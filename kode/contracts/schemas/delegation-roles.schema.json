@@ -3,15 +3,19 @@
   "type": "array",
   "items": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
       "id": {
-        "type": "string"
+        "type": "string",
+        "minLength": 1
       },
       "name": {
-        "type": "string"
+        "type": "string",
+        "minLength": 1
       },
       "description": {
-        "type": "string"
+        "type": "string",
+        "minLength": 1
       },
       "targetKind": {
         "enum": [
@@ -26,15 +30,21 @@
         ]
       },
       "profileId": {
-        "type": "string"
+        "type": "string",
+        "minLength": 1
       },
       "agent": {
         "type": "string"
       },
       "botId": {
-        "type": "string"
+        "type": "string",
+        "minLength": 1
       },
       "bot_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "botName": {
         "type": "string"
       },
       "bot_name": {
@@ -52,6 +62,12 @@
           "main"
         ]
       },
+      "botStatus": {
+        "enum": [
+          "available",
+          "unavailable"
+        ]
+      },
       "bot_status": {
         "enum": [
           "available",
@@ -59,8 +75,7 @@
         ]
       },
       "enabled": {
-        "type": "boolean",
-        "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+        "type": "boolean"
       },
       "model": {
         "type": "string"
@@ -69,8 +84,7 @@
         "type": "string"
       },
       "fast": {
-        "type": "boolean",
-        "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+        "type": "boolean"
       },
       "modelConfig": {
         "type": "object"
@@ -84,8 +98,7 @@
         ]
       },
       "readOnly": {
-        "type": "boolean",
-        "description": "When omitted, peers queue and parent/child messages may interrupt. Explicit true or false overrides the default."
+        "type": "boolean"
       },
       "maxDepth": {
         "type": "integer",
@@ -103,21 +116,130 @@
       "name",
       "description"
     ],
-    "anyOf": [
+    "not": {
+      "required": [
+        "fallback"
+      ]
+    },
+    "allOf": [
       {
-        "required": [
-          "profileId"
-        ]
+        "if": {
+          "anyOf": [
+            {
+              "properties": {
+                "targetKind": {
+                  "const": "bot"
+                }
+              },
+              "required": [
+                "targetKind"
+              ]
+            },
+            {
+              "properties": {
+                "target_kind": {
+                  "const": "bot"
+                }
+              },
+              "required": [
+                "target_kind"
+              ]
+            }
+          ]
+        },
+        "then": {
+          "anyOf": [
+            {
+              "required": [
+                "botId"
+              ]
+            },
+            {
+              "required": [
+                "bot_id"
+              ]
+            }
+          ]
+        },
+        "else": {
+          "required": [
+            "profileId"
+          ]
+        }
       },
       {
-        "required": [
-          "botId"
-        ]
+        "if": {
+          "properties": {
+            "targetKind": {
+              "const": "bot"
+            }
+          },
+          "required": [
+            "targetKind"
+          ]
+        },
+        "then": {
+          "required": [
+            "botId"
+          ]
+        }
       },
       {
-        "required": [
-          "bot_id"
-        ]
+        "if": {
+          "properties": {
+            "target_kind": {
+              "const": "bot"
+            }
+          },
+          "required": [
+            "target_kind"
+          ]
+        },
+        "then": {
+          "anyOf": [
+            {
+              "required": [
+                "bot_id"
+              ]
+            },
+            {
+              "required": [
+                "botId"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "if": {
+          "anyOf": [
+            {
+              "properties": {
+                "targetKind": {
+                  "const": "agent"
+                }
+              },
+              "required": [
+                "targetKind"
+              ]
+            },
+            {
+              "properties": {
+                "target_kind": {
+                  "const": "agent"
+                }
+              },
+              "required": [
+                "target_kind"
+              ]
+            }
+          ]
+        },
+        "then": {
+          "required": [
+            "profileId"
+          ]
+        }
       }
     ]
   },

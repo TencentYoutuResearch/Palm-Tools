@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2860 / 2860 | 100.0% |
-| en | English | 2860 / 2860 | 100.0% |
-| ja | 日本語 | 2762 / 2860 | 96.6% |
-| es | Español | 2757 / 2860 | 96.4% |
-| fr | Français | 2757 / 2860 | 96.4% |
-| de | Deutsch | 2757 / 2860 | 96.4% |
-| ru | Русский | 2757 / 2860 | 96.4% |
-| pt | Português (Brasil) | 2757 / 2860 | 96.4% |
+| zh | 中文 | 2862 / 2862 | 100.0% |
+| en | English | 2862 / 2862 | 100.0% |
+| ja | 日本語 | 2764 / 2862 | 96.6% |
+| es | Español | 2759 / 2862 | 96.4% |
+| fr | Français | 2759 / 2862 | 96.4% |
+| de | Deutsch | 2759 / 2862 | 96.4% |
+| ru | Русский | 2759 / 2862 | 96.4% |
+| pt | Português (Brasil) | 2759 / 2862 | 96.4% |
 
-源文案 2860 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2862 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2888,3 +2888,5 @@
 | 跟随伙伴配置 | Follows partner config | パートナー設定に追従 | Sigue configuración del compañero | Suit la config du partenaire | Folgt Partner-Konfig | По настройкам партнёра | Segue config. do parceiro |
 | 当前筛选条件下暂无职责 | No roles match the current filter | 現在のフィルタ条件に一致する役割はありません | Ningún rol coincide con el filtro actual | Aucun rôle ne correspond au filtre actuel | Keine Rollen entsprechen dem aktuellen Filter | Нет ролей, соответствующих текущему фильтру | Nenhuma função corresponde ao filtro atual |
 | 为每类职责指定 Agent / 模型直跑，或直接委派给已配置的伙伴。 | Assign an Agent / model directly or delegate each role to a configured partner. | 役割ごとに Agent / モデルの直接実行、または設定済みパートナーへの委任を指定します。 | Asigna un agente/modelo directamente o delega cada rol a un compañero configurado. | Assignez directement un agent/modèle ou déléguez chaque rôle à un partenaire configuré. | Weisen Sie jeder Rolle direkt einen Agenten/ein Modell zu oder delegieren Sie sie an einen Partner. | Назначьте прямой запуск агента/модели или делегируйте роль настроенному партнёру. | Atribua um agente/modelo diretamente ou delegue cada função a um parceiro configurado. |
+| 仅开新子会话（child）生效 | Child session mode only | 子セッション（child）のみ有効 | Solo aplica en modo subsesión (child) | Mode sous-session (child) uniquement | Nur im Sub-Session-Modus (child) aktiv | Только для дочерних сессий (child) | Válido apenas para sub-sessões (child) |
+| 发到伙伴主会话模式不创建子会话，保存时将忽略此上限。 | Delivering to a partner's main session does not spawn child sessions; this cap is ignored on save. | パートナーのメインセッションへの配信では子セッションを作成しないため、保存時にこの上限は無視されます。 | Entregar a la sesión principal del compañero no crea subsesiones; este límite se ignora al guardar. | L'envoi vers la session principale du partenaire ne crée pas de sous-session ; ce plafond est ignoré à l'enregistrement. | Die Zustellung an die Hauptsitzung eines Partners erstellt keine Sub-Sessions; dieses Limit wird beim Speichern ignoriert. | Доставка в основную сессию партнёра не создаёт дочерние сессии; при сохранении этот лимит игнорируется. | Enviar para a sessão principal do parceiro não cria sub-sessões; este limite é ignorado ao salvar. |

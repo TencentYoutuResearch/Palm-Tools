@@ -199,6 +199,45 @@
       configEntries,
     }
   }
+  function findScrollAncestor(el) {
+    let cur = el?.parentElement || null
+    while (cur) {
+      if (cur.classList?.contains?.('kode-settings-main')) return cur
+      if (typeof getComputedStyle === 'function') {
+        const style = getComputedStyle(cur)
+        if (/(auto|scroll|overlay)/.test(style?.overflowY || '')) return cur
+      }
+      cur = cur.parentElement || null
+    }
+    return null
+  }
+  function computeDelegationPopoverPlacement(anchorEl, { hasSearch = false, preferredHeight = 280, minListHeight = 112, defaultListHeight = 232 } = {}) {
+    if (!anchorEl || typeof anchorEl.getBoundingClientRect !== 'function') {
+      return { placement: 'bottom', listMaxHeight: defaultListHeight }
+    }
+    const anchorRect = anchorEl.getBoundingClientRect()
+    const viewportHeight = typeof window !== 'undefined' && typeof window.innerHeight === 'number' && window.innerHeight > 0
+      ? window.innerHeight
+      : 900
+    const scrollParent = findScrollAncestor(anchorEl)
+    let boundsTop = 0
+    let boundsBottom = viewportHeight
+    if (scrollParent && typeof scrollParent.getBoundingClientRect === 'function') {
+      const parentRect = scrollParent.getBoundingClientRect()
+      boundsTop = Math.max(0, parentRect.top)
+      boundsBottom = Math.min(viewportHeight, parentRect.bottom)
+    }
+    const margin = 8
+    const spaceBelow = Math.max(0, boundsBottom - anchorRect.bottom - margin)
+    const spaceAbove = Math.max(0, anchorRect.top - boundsTop - margin)
+    const flip = spaceBelow < preferredHeight && spaceAbove > spaceBelow
+    const placement = flip ? 'top' : 'bottom'
+    const available = flip ? spaceAbove : spaceBelow
+    const chromeHeight = hasSearch ? 48 : 10
+    const rawListHeight = Math.floor(available - chromeHeight)
+    const listMaxHeight = Math.max(minListHeight, Math.min(defaultListHeight, rawListHeight))
+    return { placement, listMaxHeight }
+  }
   function DelegationRoleEditor({ role, profiles, bots: propBots, botsLoaded: propBotsLoaded, currentBotId = null, busy, isNew, onSave, onRemove, onCancel }) {
     const botsData = typeof useBotsData === 'function' ? useBotsData() : null
     const bots = Array.isArray(propBots) ? propBots : (Array.isArray(botsData?.bots) ? botsData.bots : [])
@@ -224,35 +263,76 @@
       }
     })
     const [openPopover, setOpenPopover] = useState(null) // 'bot' | 'agent' | 'model' | null
+    const [popoverPlacement, setPopoverPlacement] = useState({ placement: 'bottom', listMaxHeight: 232 })
+    const [activeIndex, setActiveIndex] = useState(-1)
     const [botSearch, setBotSearch] = useState('')
     const [modelSearch, setModelSearch] = useState('')
     const [confirm, setConfirm] = useState(false)
     const botAnchorRef = useRef(null)
     const agentAnchorRef = useRef(null)
     const modelAnchorRef = useRef(null)
+    const botTriggerRef = useRef(null)
+    const agentTriggerRef = useRef(null)
+    const modelTriggerRef = useRef(null)
+    const botSearchRef = useRef(null)
+    const modelSearchRef = useRef(null)
+    const agentListRef = useRef(null)
+    const popoverPrefix = `kode-del-${String(role.id || 'new').replace(/[^A-Za-z0-9_-]/g, '_')}`
+    const botListboxId = `${popoverPrefix}-bot-listbox`
+    const agentListboxId = `${popoverPrefix}-agent-listbox`
+    const modelListboxId = `${popoverPrefix}-model-listbox`
     const activeProfileId = draft.targetKind === 'agent' ? draft.profileId : ''
     const store = directory(undefined, 'local', true, activeProfileId, draft.targetKind === 'agent' ? (draft.model || undefined) : undefined)
+    const focusTriggerFor = (kind) => {
+      const ref = kind === 'bot' ? botTriggerRef : (kind === 'agent' ? agentTriggerRef : modelTriggerRef)
+      ref.current?.focus?.()
+    }
+    const closePopover = ({ restoreFocus = false } = {}) => {
+      const prev = openPopover
+      setOpenPopover(null)
+      setActiveIndex(-1)
+      if (restoreFocus && prev) focusTriggerFor(prev)
+    }
     useEffect(() => { if (activeProfileId) void store.load() }, [store, activeProfileId])
     useEffect(() => {
-      if (!openPopover || typeof document === 'undefined') return
+      if (!openPopover) return
       const activeRef = openPopover === 'bot' ? botAnchorRef : (openPopover === 'agent' ? agentAnchorRef : modelAnchorRef)
+      const hasSearch = openPopover !== 'agent'
+      const updatePlacement = () => {
+        const next = computeDelegationPopoverPlacement(activeRef.current, { hasSearch })
+        setPopoverPlacement(prev => (prev.placement === next.placement && prev.listMaxHeight === next.listMaxHeight ? prev : next))
+      }
+      updatePlacement()
+      if (openPopover === 'bot') botSearchRef.current?.focus?.()
+      else if (openPopover === 'model') modelSearchRef.current?.focus?.()
+      else if (openPopover === 'agent') agentListRef.current?.focus?.()
+      if (typeof document === 'undefined') return
+      const scrollParent = findScrollAncestor(activeRef.current)
       const onPointerDown = (event) => {
         const el = activeRef.current
         if (el && typeof el.contains === 'function' && !el.contains(event.target)) {
           setOpenPopover(null)
+          setActiveIndex(-1)
         }
       }
       const onKeyDown = (event) => {
         if (event.key === 'Escape') {
+          event.preventDefault?.()
           event.stopPropagation?.()
           setOpenPopover(null)
+          setActiveIndex(-1)
+          focusTriggerFor(openPopover)
         }
       }
       document.addEventListener?.('mousedown', onPointerDown)
       document.addEventListener?.('keydown', onKeyDown)
+      scrollParent?.addEventListener?.('scroll', updatePlacement, { passive: true })
+      if (typeof window !== 'undefined') window.addEventListener?.('resize', updatePlacement)
       return () => {
         document.removeEventListener?.('mousedown', onPointerDown)
         document.removeEventListener?.('keydown', onKeyDown)
+        scrollParent?.removeEventListener?.('scroll', updatePlacement)
+        if (typeof window !== 'undefined') window.removeEventListener?.('resize', updatePlacement)
       }
     }, [openPopover])
     const snap = useSyncExternalStore(store.subscribe, store.getSnapshot)
@@ -267,6 +347,7 @@
     const fastCap = current && current.fastCapability
     const draftConfig = draft.modelConfig || {}
     const isBot = draft.targetKind === 'bot'
+    const isMainBotMode = isBot && draft.botSessionMode === 'main'
     const loading = !isBot && Boolean(draft.profileId && !snap.data && !snap.error)
     const modelError = !isBot ? (data.modelError || snap.error || null) : null
     const missingProfile = !isBot && !!draft.profileId && !list.some((p) => p.id === draft.profileId)
@@ -321,15 +402,79 @@
       }
       if (draft.permissionCeiling) out.permissionCeiling = draft.permissionCeiling
       if (draft.readOnly !== '') out.readOnly = draft.readOnly === 'true'
-      for (const key of ['maxDepth', 'maxChildren']) {
-        if (draft[key] !== '') out[key] = Number(draft[key])
-      }
+      if (draft.maxDepth !== '') out.maxDepth = Number(draft.maxDepth)
+      if (!isMainBotMode && draft.maxChildren !== '') out.maxChildren = Number(draft.maxChildren)
       void onSave(out)
     }
 
+    const firstEnabledIndex = (items, isDisabled) => items.findIndex((item) => !isDisabled(item))
+    const lastEnabledIndex = (items, isDisabled) => {
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        if (!isDisabled(items[i])) return i
+      }
+      return -1
+    }
+    const moveEnabledIndex = (items, currentIndex, step, isDisabled) => {
+      const len = items.length
+      if (!len) return -1
+      let idx = currentIndex
+      for (let tries = 0; tries < len; tries += 1) {
+        idx = idx < 0 ? (step > 0 ? 0 : len - 1) : (idx + step + len) % len
+        if (!isDisabled(items[idx])) return idx
+      }
+      return -1
+    }
+    const resolveActiveIndex = (items, isSelected, isDisabled) => {
+      if (activeIndex >= 0 && activeIndex < items.length && !isDisabled(items[activeIndex])) return activeIndex
+      const selectedIdx = items.findIndex((item) => !isDisabled(item) && isSelected(item))
+      if (selectedIdx >= 0) return selectedIdx
+      return firstEnabledIndex(items, isDisabled)
+    }
+    const handlePopoverKeyDown = (event, items, currentActive, isDisabled, onPick) => {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault?.()
+        setActiveIndex(moveEnabledIndex(items, currentActive, 1, isDisabled))
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault?.()
+        setActiveIndex(moveEnabledIndex(items, currentActive, -1, isDisabled))
+      } else if (event.key === 'Home') {
+        event.preventDefault?.()
+        setActiveIndex(firstEnabledIndex(items, isDisabled))
+      } else if (event.key === 'End') {
+        event.preventDefault?.()
+        setActiveIndex(lastEnabledIndex(items, isDisabled))
+      } else if (event.key === 'Enter') {
+        event.preventDefault?.()
+        if (currentActive >= 0 && currentActive < items.length && !isDisabled(items[currentActive])) {
+          onPick(items[currentActive])
+          closePopover({ restoreFocus: true })
+        }
+      } else if (event.key === 'Escape') {
+        event.preventDefault?.()
+        event.stopPropagation?.()
+        closePopover({ restoreFocus: true })
+      }
+    }
+
+    const openPopoverKind = (name) => {
+      if (busy) return
+      setActiveIndex(-1)
+      setOpenPopover(name)
+    }
     const togglePopover = (name) => {
       if (busy) return
-      setOpenPopover((prev) => (prev === name ? null : name))
+      if (openPopover === name) {
+        closePopover({ restoreFocus: false })
+      } else {
+        openPopoverKind(name)
+      }
+    }
+    const handleTriggerKeyDown = (event, name) => {
+      if (busy) return
+      if (!openPopover && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+        event.preventDefault?.()
+        openPopoverKind(name)
+      }
     }
 
     const warn = []
@@ -413,8 +558,26 @@
     if (draft.permissionCeiling) govSummaryParts.push(draft.permissionCeiling)
     if (draft.readOnly === 'true') govSummaryParts.push(kodeT('只读'))
     if (draft.maxDepth !== '') govSummaryParts.push(`maxDepth=${draft.maxDepth}`)
-    if (draft.maxChildren !== '') govSummaryParts.push(`maxChildren=${draft.maxChildren}`)
+    if (!isMainBotMode && draft.maxChildren !== '') govSummaryParts.push(`maxChildren=${draft.maxChildren}`)
     const govSummaryText = govSummaryParts.length ? govSummaryParts.join(' · ') : kodeT('默认继承')
+
+    const isBotOptionDisabled = (botItem) => Boolean(currentBotId && botItem.id === currentBotId)
+    const botActiveIndex = openPopover === 'bot'
+      ? resolveActiveIndex(filteredBots, (b) => b.id === draft.botId, isBotOptionDisabled)
+      : -1
+    const botActiveOptionId = botActiveIndex >= 0 ? `${popoverPrefix}-bot-opt-${botActiveIndex}` : undefined
+
+    const agentActiveIndex = openPopover === 'agent'
+      ? resolveActiveIndex(list, (p) => p.id === draft.profileId, () => false)
+      : -1
+    const agentActiveOptionId = agentActiveIndex >= 0 ? `${popoverPrefix}-agent-opt-${agentActiveIndex}` : undefined
+
+    const modelActiveIndex = openPopover === 'model'
+      ? resolveActiveIndex(filteredModels, (m) => m.id === draft.model, () => false)
+      : -1
+    const modelActiveOptionId = modelActiveIndex >= 0 ? `${popoverPrefix}-model-opt-${modelActiveIndex}` : undefined
+    const popoverFlipClass = popoverPlacement.placement === 'top' ? ' is-flipped' : ''
+    const popoverListStyle = { maxHeight: `${popoverPlacement.listMaxHeight}px` }
 
     const switchTargetKind = (nextKind) => {
       if (busy || draft.targetKind === nextKind) return
@@ -513,12 +676,15 @@
               h('div', { className: 'kode-del-popover-anchor', ref: botAnchorRef, 'data-popover-root': 'bot' },
                 h('button', {
                   type: 'button',
+                  ref: botTriggerRef,
                   className: `kode-del-select-trigger is-bot${botUnavailable || botSelfLoop ? ' is-error' : ''}`,
                   disabled: busy,
                   'aria-label': '选择伙伴',
                   'aria-haspopup': 'listbox',
+                  'aria-controls': botListboxId,
                   'aria-expanded': openPopover === 'bot',
                   onClick: () => togglePopover('bot'),
+                  onKeyDown: (e) => handleTriggerKeyDown(e, 'bot'),
                 },
                   h('span', { className: 'kode-del-select-trigger-left' },
                     selectedBot
@@ -538,41 +704,61 @@
                   h('span', { className: 'kode-del-select-caret', 'aria-hidden': true }, '▾')),
 
                 openPopover === 'bot' && h('div', {
-                  className: 'kode-del-floating-popover is-open',
-                  role: 'listbox',
-                  'aria-label': '选择目标伙伴',
+                  className: `kode-del-floating-popover is-open${popoverFlipClass}`,
                   'data-popover-panel': 'bot',
+                  'data-placement': popoverPlacement.placement,
                   onClick: (e) => e.stopPropagation(),
                 },
                   h('div', { className: 'kode-del-popover-search' },
                     h('input', {
                       type: 'text',
+                      ref: botSearchRef,
                       value: botSearch,
                       placeholder: '搜索伙伴名称或默认模型…',
                       'aria-label': '搜索伙伴',
-                      onChange: (e) => setBotSearch(e.target.value),
+                      'aria-controls': botListboxId,
+                      'aria-activedescendant': botActiveOptionId,
+                      onChange: (e) => { setBotSearch(e.target.value); setActiveIndex(-1) },
+                      onKeyDown: (e) => handlePopoverKeyDown(
+                        e,
+                        filteredBots,
+                        botActiveIndex,
+                        isBotOptionDisabled,
+                        (botItem) => set({ botId: botItem.id }),
+                      ),
                     })),
-                  h('div', { className: 'kode-del-popover-list' },
+                  h('div', {
+                    id: botListboxId,
+                    className: 'kode-del-popover-list',
+                    role: 'listbox',
+                    'aria-label': '选择目标伙伴',
+                    'aria-activedescendant': botActiveOptionId,
+                    style: popoverListStyle,
+                  },
                     filteredBots.length
-                      ? filteredBots.map(botItem => {
-                        const blockedSelf = Boolean(currentBotId && botItem.id === currentBotId)
+                      ? filteredBots.map((botItem, idx) => {
+                        const blockedSelf = isBotOptionDisabled(botItem)
                         const selected = !blockedSelf && botItem.id === draft.botId
+                        const isActive = idx === botActiveIndex
                         const health = blockedSelf ? 'self' : botRecordHealth(botItem)
                         const agName = delegationBotAgentName(botItem, list)
                         const modName = delegationBotModelName(botItem, list)
                         return h('button', {
                           key: botItem.id,
+                          id: `${popoverPrefix}-bot-opt-${idx}`,
                           type: 'button',
                           role: 'option',
-                          className: 'kode-del-popover-option is-bot',
+                          className: `kode-del-popover-option is-bot${isActive ? ' is-active' : ''}`,
                           'data-bot-id': botItem.id,
+                          'data-active': isActive ? 'true' : 'false',
                           'aria-selected': selected,
                           disabled: blockedSelf,
                           title: blockedSelf ? kodeT('不能委派给当前伙伴自身（防自环）') : undefined,
+                          onMouseEnter: () => { if (!blockedSelf) setActiveIndex(idx) },
                           onClick: () => {
                             if (blockedSelf) return
                             set({ botId: botItem.id })
-                            setOpenPopover(null)
+                            closePopover({ restoreFocus: true })
                           },
                         },
                           h('span', { className: 'kode-del-popover-option-left' },
@@ -639,12 +825,15 @@
                 h('div', { className: 'kode-del-popover-anchor', ref: agentAnchorRef, 'data-popover-root': 'agent' },
                   h('button', {
                     type: 'button',
+                    ref: agentTriggerRef,
                     className: `kode-del-select-trigger${missingProfile ? ' is-error' : ''}`,
                     disabled: busy,
                     'aria-label': 'Agent',
                     'aria-haspopup': 'listbox',
+                    'aria-controls': agentListboxId,
                     'aria-expanded': openPopover === 'agent',
                     onClick: () => togglePopover('agent'),
+                    onKeyDown: (e) => handleTriggerKeyDown(e, 'agent'),
                   },
                     h('span', { className: 'kode-del-select-trigger-left' },
                       renderDelegationAgentAvatar({
@@ -659,28 +848,50 @@
                     h('span', { className: 'kode-del-select-caret', 'aria-hidden': true }, '▾')),
 
                   openPopover === 'agent' && h('div', {
-                    className: 'kode-del-floating-popover is-open',
-                    role: 'listbox',
-                    'aria-label': '选择 Agent',
+                    className: `kode-del-floating-popover is-open${popoverFlipClass}`,
                     'data-popover-panel': 'agent',
+                    'data-placement': popoverPlacement.placement,
                     onClick: (e) => e.stopPropagation(),
                   },
-                    h('div', { className: 'kode-del-popover-list' },
+                    h('div', {
+                      id: agentListboxId,
+                      ref: agentListRef,
+                      tabIndex: -1,
+                      className: 'kode-del-popover-list',
+                      role: 'listbox',
+                      'aria-label': '选择 Agent',
+                      'aria-activedescendant': agentActiveOptionId,
+                      style: popoverListStyle,
+                      onKeyDown: (e) => handlePopoverKeyDown(
+                        e,
+                        list,
+                        agentActiveIndex,
+                        () => false,
+                        (profileItem) => {
+                          set({ profileId: profileItem.id, model: '', reasoningEffort: '', fast: undefined, modelConfig: {} })
+                          setModelSearch('')
+                        },
+                      ),
+                    },
                       list.length
-                        ? list.map(profileItem => {
+                        ? list.map((profileItem, idx) => {
                           const selected = profileItem.id === draft.profileId
+                          const isActive = idx === agentActiveIndex
                           const itemProfile = delegationRoleAvatarProfile(profileItem.id, '', list, avatarRules?.rules, avatarLibrary?.avatars)
                           return h('button', {
                             key: profileItem.id,
+                            id: `${popoverPrefix}-agent-opt-${idx}`,
                             type: 'button',
                             role: 'option',
-                            className: 'kode-del-popover-option',
+                            className: `kode-del-popover-option${isActive ? ' is-active' : ''}`,
                             'data-agent-id': profileItem.id,
+                            'data-active': isActive ? 'true' : 'false',
                             'aria-selected': selected,
+                            onMouseEnter: () => setActiveIndex(idx),
                             onClick: () => {
                               set({ profileId: profileItem.id, model: '', reasoningEffort: '', fast: undefined, modelConfig: {} })
                               setModelSearch('')
-                              setOpenPopover(null)
+                              closePopover({ restoreFocus: true })
                             },
                           },
                             h('span', { className: 'kode-del-popover-option-left' },
@@ -702,12 +913,15 @@
                 h('div', { className: 'kode-del-popover-anchor', ref: modelAnchorRef, 'data-popover-root': 'model' },
                   h('button', {
                     type: 'button',
+                    ref: modelTriggerRef,
                     className: `kode-del-select-trigger${missingModel ? ' is-error' : ''}`,
                     disabled: busy || loading,
                     'aria-label': '模型',
                     'aria-haspopup': 'listbox',
+                    'aria-controls': modelListboxId,
                     'aria-expanded': openPopover === 'model',
                     onClick: () => togglePopover('model'),
+                    onKeyDown: (e) => handleTriggerKeyDown(e, 'model'),
                   },
                     h('span', { className: 'kode-del-select-trigger-left' },
                       h('span', { className: 'kode-del-select-trigger-copy' },
@@ -716,34 +930,54 @@
                     h('span', { className: 'kode-del-select-caret', 'aria-hidden': true }, '▾')),
 
                   openPopover === 'model' && h('div', {
-                    className: 'kode-del-floating-popover is-open is-model',
-                    role: 'listbox',
-                    'aria-label': '选择模型',
+                    className: `kode-del-floating-popover is-open is-model${popoverFlipClass}`,
                     'data-popover-panel': 'model',
+                    'data-placement': popoverPlacement.placement,
                     onClick: (e) => e.stopPropagation(),
                   },
                     h('div', { className: 'kode-del-popover-search' },
                       h('input', {
                         type: 'text',
+                        ref: modelSearchRef,
                         value: modelSearch,
                         placeholder: '搜索模型名称或能力标签…',
                         'aria-label': '搜索模型',
-                        onChange: (e) => setModelSearch(e.target.value),
+                        'aria-controls': modelListboxId,
+                        'aria-activedescendant': modelActiveOptionId,
+                        onChange: (e) => { setModelSearch(e.target.value); setActiveIndex(-1) },
+                        onKeyDown: (e) => handlePopoverKeyDown(
+                          e,
+                          filteredModels,
+                          modelActiveIndex,
+                          () => false,
+                          (m) => set({ model: m.id, reasoningEffort: '', fast: undefined, modelConfig: {} }),
+                        ),
                       })),
-                    h('div', { className: 'kode-del-popover-list' },
+                    h('div', {
+                      id: modelListboxId,
+                      className: 'kode-del-popover-list',
+                      role: 'listbox',
+                      'aria-label': '选择模型',
+                      'aria-activedescendant': modelActiveOptionId,
+                      style: popoverListStyle,
+                    },
                       filteredModels.length
-                        ? filteredModels.map(m => {
+                        ? filteredModels.map((m, idx) => {
                           const selected = m.id === draft.model
+                          const isActive = idx === modelActiveIndex
                           return h('button', {
                             key: m.id || '__default__',
+                            id: `${popoverPrefix}-model-opt-${idx}`,
                             type: 'button',
                             role: 'option',
-                            className: 'kode-del-popover-option',
+                            className: `kode-del-popover-option${isActive ? ' is-active' : ''}`,
                             'data-model-id': m.id,
+                            'data-active': isActive ? 'true' : 'false',
                             'aria-selected': selected,
+                            onMouseEnter: () => setActiveIndex(idx),
                             onClick: () => {
                               set({ model: m.id, reasoningEffort: '', fast: undefined, modelConfig: {} })
-                              setOpenPopover(null)
+                              closePopover({ restoreFocus: true })
                             },
                           },
                             h('span', { className: 'kode-del-popover-option-left' },
@@ -858,13 +1092,21 @@
                 'aria-label': '最大嵌套深度',
                 onChange: (e) => set({ maxDepth: e.target.value }),
               })),
-            h('label', { className: 'kode-field kode-del-field' },
-              h('span', null, '活跃子会话上限'),
+            h('label', { className: `kode-field kode-del-field${isMainBotMode ? ' is-disabled' : ''}` },
+              h('span', { className: 'kode-del-field-label' },
+                h('span', null, '活跃子会话上限'),
+                isMainBotMode ? h(SettingsTag, { tone: 'kind' }, '仅开新子会话（child）生效') : null),
               h('input', {
-                type: 'number', min: 1, max: 64, step: 1, value: draft.maxChildren, disabled: busy,
+                type: 'number', min: 1, max: 64, step: 1,
+                value: isMainBotMode ? '' : draft.maxChildren,
+                placeholder: isMainBotMode ? kodeT('仅开新子会话（child）生效') : undefined,
+                disabled: busy || isMainBotMode,
                 'aria-label': '活跃子会话上限',
                 onChange: (e) => set({ maxChildren: e.target.value }),
-              })))),
+              }),
+              isMainBotMode
+                ? h('span', { className: 'kode-config-note' }, '发到伙伴主会话模式不创建子会话，保存时将忽略此上限。')
+                : null))),
 
         // 7. Footer Actions
         h('div', { className: 'kode-settings-footer' },

@@ -46,8 +46,14 @@ pub(crate) fn desktop_effort_args(protocol: &str, model: &model_discovery::Disco
 
 fn api_error_detail(error: ApiError) -> String {
     match error {
-        ApiError::ServiceUnavailable(d) | ApiError::BadRequest(d) | ApiError::Conflict(d)
-        | ApiError::NotFound(d) | ApiError::Internal(d) => d,
+        ApiError::ServiceUnavailable(d)
+        | ApiError::BadRequest(d)
+        | ApiError::Forbidden(d)
+        | ApiError::Conflict(d)
+        | ApiError::TooManyRequests(d)
+        | ApiError::BadGateway(d)
+        | ApiError::NotFound(d)
+        | ApiError::Internal(d) => d,
         ApiError::Unauthorized => "unauthorized".into(),
     }
 }

@@ -2693,12 +2693,16 @@ body[data-ds-dark-theme] .kode-del-editor{--kode-del-bot:#a78bfa;--kode-del-bot-
 .kode-del-select-caret{color:var(--dsw-alias-label-tertiary);font-size:11px;flex:none;transition:transform 140ms ease}
 .kode-del-select-trigger[aria-expanded=true] .kode-del-select-caret{transform:rotate(180deg)}
 .kode-del-floating-popover{position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:65;border-radius:var(--dsw-radius-lg,12px);border:.5px solid var(--dsw-alias-border-l1);background:var(--kode-del-popover-bg);box-shadow:var(--kode-del-popover-shadow);overflow:hidden;animation:kode-del-pop-in 120ms ease-out}
+.kode-del-floating-popover.is-flipped{top:auto;bottom:calc(100% + 6px);animation-name:kode-del-pop-in-up}
 @keyframes kode-del-pop-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
+@keyframes kode-del-pop-in-up{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 .kode-del-popover-search{padding:8px 10px;border-bottom:.5px solid var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-bg-module-platform) 60%,var(--kode-del-popover-bg))}
 .kode-del-editor .kode-del-popover-search>input{width:100%;box-sizing:border-box;padding:5px 9px;border-radius:var(--dsw-radius-sm,6px);border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base,var(--dsw-alias-settings-card-fill));color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px}
 .kode-del-popover-list{display:flex;flex-direction:column;padding:4px;max-height:232px;overflow-y:auto}
 .kode-del-popover-option{width:100%;box-sizing:border-box;border:0;background:transparent;color:inherit;font:inherit;padding:7px 9px;border-radius:var(--dsw-radius-md,8px);display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;min-width:0;cursor:pointer}
-.kode-del-popover-option:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.kode-del-popover-option:hover:not(:disabled),.kode-del-popover-option.is-active:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.kode-del-popover-option.is-active:not(:disabled){outline:1.5px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#3b71e8) 55%,transparent);outline-offset:-1.5px}
+.kode-del-popover-option.is-bot.is-active:not(:disabled){outline-color:color-mix(in srgb,var(--kode-del-bot) 60%,transparent)}
 .kode-del-popover-option[aria-selected=true]{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3b71e8) 14%,var(--kode-del-popover-bg))}
 .kode-del-popover-option.is-bot[aria-selected=true]{background:color-mix(in srgb,var(--kode-del-bot) 15%,var(--kode-del-popover-bg))}
 .kode-del-popover-option:disabled{opacity:.48;cursor:not-allowed}
@@ -2750,6 +2754,8 @@ body[data-ds-dark-theme] .kode-del-av-status.is-archived{background:#f85149}
 .kode-del-gov-details>summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary);list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .kode-del-gov-details>summary::-webkit-details-marker{display:none}
 .kode-del-gov-details[open]>summary{margin-bottom:10px;color:var(--dsw-alias-label-primary)}
+.kode-del-field.is-disabled{opacity:.7}
+.kode-del-field.is-disabled input:disabled{cursor:not-allowed;opacity:.75}
 /* Error / Warning Callout */
 .kode-del-callout{padding:10px 12px;border-radius:var(--dsw-radius-md,8px);font-size:12px;line-height:1.5;display:flex;align-items:flex-start;gap:8px}
 .kode-del-callout.is-error{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#cf222e) 11%,transparent);border:.5px solid color-mix(in srgb,var(--dsw-alias-state-error-primary,#cf222e) 42%,transparent);color:var(--dsw-alias-label-primary)}

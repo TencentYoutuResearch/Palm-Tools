@@ -59,6 +59,9 @@ pub enum Sessions {
         title: Option<String>,
         #[arg(long)]
         prompt: Option<String>,
+        /// Optional idempotency key for safe retries when delegating via --bot or --role.
+        #[arg(long)]
+        idempotency_key: Option<String>,
         /// Wait for the initial `--prompt` turn to finish and return its reply.
         #[arg(long)]
         wait: bool,
@@ -239,6 +242,7 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
             resume,
             title,
             prompt,
+            idempotency_key,
             wait,
             timeout_secs,
         } => {
@@ -258,7 +262,8 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
             } else {
                 None
             };
-            let body = build_create_body(
+            let caller_session = std::env::var("KODE_SESSION_ID").ok();
+            let mut body = build_create_body(
                 backend.as_deref(),
                 resolved_bot.as_deref(),
                 bot_session_mode.as_deref(),
@@ -271,6 +276,7 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
                 title.as_deref(),
                 prompt.as_deref(),
             )?;
+            attach_delegation_context(&mut body, caller_session.as_deref(), idempotency_key.as_deref());
             let has_prompt = prompt.as_deref().is_some_and(|p| !p.trim().is_empty());
             let created = bridge
                 .request(Method::POST, &bridge.sessions_base(), Some(body))
@@ -556,6 +562,19 @@ fn build_create_body(
     Ok(body)
 }
 
+fn attach_delegation_context(
+    body: &mut Value,
+    caller_session_id: Option<&str>,
+    idempotency_key: Option<&str>,
+) {
+    if let Some(sid) = caller_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        body["caller_session_id"] = json!(sid);
+    }
+    if let Some(key) = idempotency_key.map(str::trim).filter(|s| !s.is_empty()) {
+        body["idempotency_key"] = json!(key);
+    }
+}
+
 fn session_handle_from_dto(dto: &Value) -> Result<String> {
     if let Some(uuid) = dto["session_uuid"]
         .as_str()
@@ -569,6 +588,9 @@ fn session_handle_from_dto(dto: &Value) -> Result<String> {
     }
     if let Some(rsid) = dto["runtime_session_id"].as_str().filter(|s| !s.is_empty()) {
         return Ok(rsid.to_owned());
+    }
+    if let Some(target_sid) = dto["target"]["session_id"].as_str().filter(|s| !s.is_empty()) {
+        return Ok(target_sid.to_owned());
     }
     bail!("created session did not include an identifier")
 }
@@ -865,9 +887,16 @@ mod wait_tests {
         assert_eq!(child["permission_mode"], "plan");
         assert!(child.get("backend_key").is_none());
 
-        let main = build_create_body(None, Some("bot_design"), Some("main"), None, None, None, None, RuntimeChoice::Dsh, None, None, Some("sync")).unwrap();
+        let mut main = build_create_body(None, Some("bot_design"), Some("main"), None, None, None, None, RuntimeChoice::Dsh, None, None, Some("sync")).unwrap();
         assert_eq!(main["bot_id"], "bot_design");
         assert_eq!(main["bot_session_mode"], "main");
+        attach_delegation_context(&mut main, Some(" 42 "), Some(" idem-42 "));
+        assert_eq!(main["caller_session_id"], "42");
+        assert_eq!(main["idempotency_key"], "idem-42");
+        assert_eq!(
+            session_handle_from_dto(&json!({"target": {"session_id": "session-bot-main"}})).unwrap(),
+            "session-bot-main"
+        );
 
         // Role target forwards role_id + optional bot_session_mode.
         let role = build_create_body(None, None, Some("child"), Some("design-review"), None, None, None, RuntimeChoice::Auto, None, None, Some("audit")).unwrap();
@@ -902,6 +931,7 @@ mod wait_tests {
                     assert_eq!(body["bot_id"], "bot_design_01");
                     assert_eq!(body["bot_session_mode"], "main");
                     assert_eq!(body["prompt"], "记录决议");
+                    assert_eq!(body["idempotency_key"], "cli-main-1");
                     Json(json!({"id": 42, "bot_id": "bot_design_01", "bot_session_mode": "main", "delivered_to_main": true}))
                 }),
             );
@@ -930,6 +960,7 @@ mod wait_tests {
                 resume: None,
                 title: None,
                 prompt: Some("记录决议".into()),
+                idempotency_key: Some("cli-main-1".into()),
                 wait: false,
                 timeout_secs: 5,
             },

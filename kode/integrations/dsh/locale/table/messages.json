@@ -25148,6 +25148,24 @@
       "de": "Weisen Sie jeder Rolle direkt einen Agenten/ein Modell zu oder delegieren Sie sie an einen Partner.",
       "ru": "Назначьте прямой запуск агента/модели или делегируйте роль настроенному партнёру.",
       "pt": "Atribua um agente/modelo diretamente ou delegue cada função a um parceiro configurado."
+    },
+    "仅开新子会话（child）生效": {
+      "en": "Child session mode only",
+      "ja": "子セッション（child）のみ有効",
+      "es": "Solo aplica en modo subsesión (child)",
+      "fr": "Mode sous-session (child) uniquement",
+      "de": "Nur im Sub-Session-Modus (child) aktiv",
+      "ru": "Только для дочерних сессий (child)",
+      "pt": "Válido apenas para sub-sessões (child)"
+    },
+    "发到伙伴主会话模式不创建子会话，保存时将忽略此上限。": {
+      "en": "Delivering to a partner's main session does not spawn child sessions; this cap is ignored on save.",
+      "ja": "パートナーのメインセッションへの配信では子セッションを作成しないため、保存時にこの上限は無視されます。",
+      "es": "Entregar a la sesión principal del compañero no crea subsesiones; este límite se ignora al guardar.",
+      "fr": "L'envoi vers la session principale du partenaire ne crée pas de sous-session ; ce plafond est ignoré à l'enregistrement.",
+      "de": "Die Zustellung an die Hauptsitzung eines Partners erstellt keine Sub-Sessions; dieses Limit wird beim Speichern ignoriert.",
+      "ru": "Доставка в основную сессию партнёра не создаёт дочерние сессии; при сохранении этот лимит игнорируется.",
+      "pt": "Enviar para a sessão principal do parceiro não cria sub-sessões; este limite é ignorado ao salvar."
     }
   }
 }

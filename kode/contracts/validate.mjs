@@ -54,13 +54,29 @@ function check(schema, value, path, errors) {
   if (Object.hasOwn(schema, 'const') && value !== schema.const) errors.push(`${path}: unexpected constant`);
   if (schema.enum && !schema.enum.includes(value)) errors.push(`${path}: invalid enum value`);
   if (type === 'number' && (value < schema.minimum || value > schema.maximum)) errors.push(`${path}: outside numeric range`);
-  if (type === 'string' && (value.length > schema.maxLength
+  if (type === 'string' && (value.length < schema.minLength || value.length > schema.maxLength
     || (schema.pattern && !new RegExp(schema.pattern, 'u').test(value)))) {
     errors.push(`${path}: invalid string length or format`);
   }
   if (type === 'array') {
     if (value.length > schema.maxItems) errors.push(`${path}: too many items`);
     if (schema.items) value.forEach((item, index) => check(schema.items, item, `${path}[${index}]`, errors));
+  }
+  if (schema.not) {
+    const notErrors = [];
+    check(schema.not, value, path, notErrors);
+    if (!notErrors.length) errors.push(`${path}: matched forbidden schema`);
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (const sub of schema.allOf) check(sub, value, path, errors);
+  }
+  if (Array.isArray(schema.anyOf)) {
+    const matched = schema.anyOf.some(sub => {
+      const subErrors = [];
+      check(sub, value, path, subErrors);
+      return !subErrors.length;
+    });
+    if (!matched) errors.push(`${path}: failed anyOf constraint`);
   }
   if (schema.if) {
     const conditionErrors = [];
@@ -72,7 +88,13 @@ function check(schema, value, path, errors) {
     for (const key of schema.required ?? []) {
       if (!Object.hasOwn(value, key)) errors.push(`${path}.${key}: required`);
     }
-    for (const [key, property] of Object.entries(schema.properties ?? {})) {
+    const known = schema.properties ?? {};
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(value)) {
+        if (!Object.hasOwn(known, key)) errors.push(`${path}.${key}: unknown property`);
+      }
+    }
+    for (const [key, property] of Object.entries(known)) {
       if (Object.hasOwn(value, key)) check(property, value[key], `${path}.${key}`, errors);
     }
   }

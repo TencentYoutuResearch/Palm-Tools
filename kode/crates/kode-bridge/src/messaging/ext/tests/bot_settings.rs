@@ -827,3 +827,445 @@ async fn bot_target_delegation_catalog_child_main_and_guards() {
         assert!(resp.text().await.unwrap().contains("ERR_BOT_UNAVAILABLE"), "{key}");
     }
 }
+
+#[tokio::test]
+async fn main_mode_persists_lineage_across_concurrent_deliveries_and_enforces_cycle_and_depth() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let work = tempfile::tempdir().unwrap();
+    let http = reqwest::Client::new();
+
+    // Bots A, X -> B (main) -> A/X/C.
+    let bot_b = bots(&s, json!({"action":"upsert","bot":{"name":"PartnerB","backend_key":"claude"}}))
+        .await["saved_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bot_c = bots(&s, json!({"action":"upsert","bot":{"name":"PartnerC","backend_key":"claude"}}))
+        .await["saved_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bot_a = bots(&s, json!({"action":"upsert","bot":{
+        "name":"PartnerA","backend_key":"claude",
+        "delegation":{"roles":[
+            {"id":"to-b-d1","name":"To B Depth 1","description":"One hop only","targetKind":"bot","botId":bot_b,"botSessionMode":"main","maxDepth":1,"enabled":true}
+        ]}
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+    let bot_x = bots(&s, json!({"action":"upsert","bot":{
+        "name":"PartnerX","backend_key":"claude",
+        "delegation":{"roles":[
+            {"id":"to-b-d3","name":"To B Depth 3","description":"Three hops","targetKind":"bot","botId":bot_b,"botSessionMode":"main","maxDepth":3,"enabled":true}
+        ]}
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+
+    let token_a = register(&s, "session-p1-a");
+    let token_x = register(&s, "session-p1-x");
+    let token_b = register(&s, "session-p1-b-main");
+    bots(&s, json!({"action":"set_main_session","id":bot_a,"session":{"runtime":"dsh","session_id":"session-p1-a"}})).await;
+    bots(&s, json!({"action":"set_main_session","id":bot_x,"session":{"runtime":"dsh","session_id":"session-p1-x"}})).await;
+    bots(&s, json!({"action":"set_main_session","id":bot_b,"session":{"runtime":"dsh","session_id":"session-p1-b-main"}})).await;
+
+    let call = |token: String, args: Value| {
+        let http = http.clone();
+        let url = format!("{}/api/v1/messaging/session-tools/call", s.url);
+        async move {
+            http.post(url)
+                .bearer_auth(token)
+                .json(&json!({"name":"kode_sessions_create","arguments":args}))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    // Concurrent deliveries from A (maxDepth=1) and X (maxDepth=3) to B's main session must not clobber each other.
+    let (res_a, res_x) = tokio::join!(
+        call(token_a.clone(), json!({
+            "title":"From-A","task":"handle from A","idempotency_key":"p1-from-a","role_id":"to-b-d1"
+        })),
+        call(token_x.clone(), json!({
+            "title":"From-X","task":"handle from X","idempotency_key":"p1-from-x","role_id":"to-b-d3"
+        })),
+    );
+    assert_eq!(res_a.status(), reqwest::StatusCode::OK);
+    assert_eq!(res_x.status(), reqwest::StatusCode::OK);
+
+    // B omits optional `delegation_chain`:
+    // 1) B -> A must be rejected with ERR_DELEGATION_CYCLE.
+    let back_to_a = call(token_b.clone(), json!({
+        "title":"Cycle-A","task":"loop back","idempotency_key":"p1-back-a",
+        "bot_id":bot_a,"runtime":"tui","cwd":work.path()
+    })).await;
+    assert_eq!(back_to_a.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(back_to_a.text().await.unwrap().contains("ERR_DELEGATION_CYCLE"));
+
+    // 2) B -> X must ALSO be rejected with ERR_DELEGATION_CYCLE (proving concurrent edges did not overwrite each other).
+    let back_to_x = call(token_b.clone(), json!({
+        "title":"Cycle-X","task":"loop back","idempotency_key":"p1-back-x",
+        "bot_id":bot_x,"runtime":"tui","cwd":work.path()
+    })).await;
+    assert_eq!(back_to_x.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(back_to_x.text().await.unwrap().contains("ERR_DELEGATION_CYCLE"));
+
+    // 3) B -> C must be rejected with ERR_MAX_DEPTH_EXCEEDED (strictest remainingDepth=0 from A's maxDepth=1).
+    let to_c = call(token_b.clone(), json!({
+        "title":"Beyond-Depth","task":"delegate further","idempotency_key":"p1-to-c",
+        "bot_id":bot_c,"runtime":"tui","cwd":work.path()
+    })).await;
+    assert_eq!(to_c.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(to_c.text().await.unwrap().contains("ERR_MAX_DEPTH_EXCEEDED"));
+}
+
+#[tokio::test]
+async fn main_mode_rejects_readonly_and_stricter_ceiling_on_higher_privilege_main_and_skips_max_children() {
+    let s = server().await;
+    let http = reqwest::Client::new();
+
+    // Target bot B has high permission ceiling ("bypassPermissions") and a live main session running at "acceptEdits".
+    let bot_b = bots(&s, json!({"action":"upsert","bot":{
+        "name":"HighPrivB","backend_key":"claude","permission_ceiling":"bypassPermissions"
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+    let _token_b = register(&s, "session-high-priv-b");
+    let pub_b: crate::runtime::Publication = serde_json::from_value(json!({
+        "runtime":"dsh","boot_id":"dsh-boot-1",
+        "sessions":[{"session_id":"session-high-priv-b","dto":{
+            "runtime":"dsh","runtime_session_id":"session-high-priv-b",
+            "title":"HighPrivB","backend_key":"claude","status":"idle",
+            "permission_mode":"acceptEdits","runtime_online":true
+        },"events":[]}]
+    })).unwrap();
+    s.ctx.runtimes.publish(&s.ctx, pub_b).unwrap();
+    bots(&s, json!({"action":"set_main_session","id":bot_b,"session":{"runtime":"dsh","session_id":"session-high-priv-b"}})).await;
+
+    // Bot A defines three main-mode roles targeting Bot B:
+    // 1) readOnly: true (requires plan) -> MUST be rejected against acceptEdits main session.
+    // 2) permissionCeiling: "default" -> MUST be rejected against acceptEdits main session.
+    // 3) permissionCeiling: "bypassPermissions" + maxChildren: 1 -> MUST be allowed repeatedly (maxChildren skipped for main).
+    let bot_a = bots(&s, json!({"action":"upsert","bot":{
+        "name":"CallerA","backend_key":"claude","permission_ceiling":"bypassPermissions",
+        "delegation":{"roles":[
+            {"id":"ro-main","name":"RO Main","description":"Read only","targetKind":"bot","botId":bot_b,"botSessionMode":"main","readOnly":true,"enabled":true},
+            {"id":"cap-main","name":"Cap Main","description":"Default cap","targetKind":"bot","botId":bot_b,"botSessionMode":"main","permissionCeiling":"default","enabled":true},
+            {"id":"ok-main","name":"OK Main","description":"Full cap","targetKind":"bot","botId":bot_b,"botSessionMode":"main","permissionCeiling":"bypassPermissions","maxChildren":1,"enabled":true}
+        ]}
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+    let token_a = register(&s, "session-caller-a");
+    bots(&s, json!({"action":"set_main_session","id":bot_a,"session":{"runtime":"dsh","session_id":"session-caller-a"}})).await;
+
+    let call = |args: Value| {
+        let http = http.clone();
+        let url = format!("{}/api/v1/messaging/session-tools/call", s.url);
+        let token = token_a.clone();
+        async move {
+            http.post(url)
+                .bearer_auth(token)
+                .json(&json!({"name":"kode_sessions_create","arguments":args}))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    // 1) readOnly=true to higher-privilege existing main session -> 403 Forbidden.
+    let ro_resp = call(json!({
+        "title":"ReadOnly-Audit","task":"inspect only","idempotency_key":"ro-main-1","role_id":"ro-main"
+    })).await;
+    assert_eq!(ro_resp.status(), reqwest::StatusCode::FORBIDDEN);
+    let ro_text = ro_resp.text().await.unwrap();
+    assert!(ro_text.contains("read-only") && ro_text.contains("acceptEdits"), "{ro_text}");
+
+    // 2) stricter permissionCeiling="default" to acceptEdits existing main session -> 403 Forbidden.
+    let cap_resp = call(json!({
+        "title":"Default-Cap","task":"check","idempotency_key":"cap-main-1","role_id":"cap-main"
+    })).await;
+    assert_eq!(cap_resp.status(), reqwest::StatusCode::FORBIDDEN);
+    let cap_text = cap_resp.text().await.unwrap();
+    assert!(cap_text.contains("acceptEdits") && cap_text.contains("default"), "{cap_text}");
+
+    // 3) Matching/higher ceiling succeeds and skips maxChildren even if a child link exists under ok-main.
+    let ok1: Value = call(json!({
+        "title":"Allowed-1","task":"sync 1","idempotency_key":"ok-main-1","role_id":"ok-main"
+    })).await.error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(ok1["delivered_to_main"], true);
+    let ok2: Value = call(json!({
+        "title":"Allowed-2","task":"sync 2","idempotency_key":"ok-main-2","role_id":"ok-main"
+    })).await.error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(ok2["delivered_to_main"], true);
+}
+
+#[tokio::test]
+async fn concurrent_main_bootstrap_creates_single_session_and_propagates_set_main_and_adopt_errors() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let work = tempfile::tempdir().unwrap();
+    let http = reqwest::Client::new();
+
+    // Target bot with NO main_session yet.
+    let bot_target = bots(&s, json!({"action":"upsert","bot":{
+        "name":"NoMainYet","backend_key":"claude"
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+
+    let caller_1 = register(&s, "session-concurrent-c1");
+    let caller_2 = register(&s, "session-concurrent-c2");
+
+    let call = |token: String, args: Value| {
+        let http = http.clone();
+        let url = format!("{}/api/v1/messaging/session-tools/call", s.url);
+        async move {
+            http.post(url)
+                .bearer_auth(token)
+                .json(&json!({"name":"kode_sessions_create","arguments":args}))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    // Two distinct callers concurrently delegate in main mode to the same unbootstrapped bot.
+    let (r1, r2) = tokio::join!(
+        call(caller_1.clone(), json!({
+            "title":"Boot-1","task":"first message","idempotency_key":"boot-c1",
+            "bot_id":bot_target,"bot_session_mode":"main","runtime":"tui","cwd":work.path()
+        })),
+        call(caller_2.clone(), json!({
+            "title":"Boot-2","task":"second message","idempotency_key":"boot-c2",
+            "bot_id":bot_target,"bot_session_mode":"main","runtime":"tui","cwd":work.path()
+        })),
+    );
+    let v1: Value = r1.error_for_status().unwrap().json().await.unwrap();
+    let v2: Value = r2.error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(recorded.lock().creates.len(), 1, "concurrent main bootstrap must create exactly 1 main session");
+    assert_eq!(v1["target"]["session_id"], v2["target"]["session_id"], "both callers must deliver to the same main session");
+    assert_eq!(v1["delivered_to_main"], true);
+    assert_eq!(v2["delivered_to_main"], true);
+    assert!(
+        (v1["created"] == true && v2["created"] == false)
+            || (v1["created"] == false && v2["created"] == true),
+        "exactly one caller bootstraps and the other delivers to the bootstrapped main session"
+    );
+
+    // P2-6 & P1-4 error propagation:
+    // 1) SetMainSession failure (target bot deleted while create_session is in-flight) must propagate 500, never delivered_to_main=true.
+    let s_err = server().await;
+    let bot_vanish = bots(&s_err, json!({"action":"upsert","bot":{
+        "name":"VanishingBot","backend_key":"claude"
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+    let bot_conflict = bots(&s_err, json!({"action":"upsert","bot":{
+        "name":"ConflictTarget","backend_key":"claude"
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+    let bot_other_main = bots(&s_err, json!({"action":"upsert","bot":{
+        "name":"OtherMainOwner","backend_key":"claude"
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+    let _other_tok = register(&s_err, "existing-main-uuid");
+    bots(&s_err, json!({"action":"set_main_session","id":bot_other_main,"session":{"runtime":"gui","session_id":"existing-main-uuid"}})).await;
+    let err_caller = register(&s_err, "session-err-caller");
+
+    // Scripted host: deletes bot_vanish on first create (causing SetMainSession to fail),
+    // and returns session_uuid="existing-main-uuid" on second create (causing Adopt to fail).
+    let empty: Publication =
+        serde_json::from_value(json!({"runtime":"gui","boot_id":BOOT,"sessions":[]})).unwrap();
+    s_err.ctx.runtimes.publish(&s_err.ctx, empty).unwrap();
+    let hub_clone = s_err.hub.clone();
+    let ctx_clone = s_err.ctx.clone();
+    let vanish_id = bot_vanish.clone();
+    let _err_host = tokio::spawn(async move {
+        let mut seq = 0u64;
+        loop {
+            let batch = ctx_clone.runtimes.claim_wait("gui", BOOT, std::time::Duration::from_secs(5)).await.unwrap();
+            for command in batch["commands"].as_array().unwrap() {
+                seq += 1;
+                let native = format!("gui:9:{seq}");
+                let mapped = publish_as(&ctx_clone, &native, "claude", "idle", json!([]));
+                let mut dto = ctx_clone.runtimes.snapshot(mapped["sessions"][0]["id"].as_u64().unwrap()).unwrap();
+                dto["id"] = mapped["sessions"][0]["id"].clone();
+                if seq == 1 {
+                    let _ = crate::messaging::bots::change(&hub_clone, crate::messaging::bots::Change::Delete { id: vanish_id.clone() });
+                } else {
+                    dto["session_uuid"] = json!("existing-main-uuid");
+                }
+                ctx_clone.runtimes.settle("gui", BOOT, command["id"].as_str().unwrap(), json!({"value":dto})).unwrap();
+            }
+        }
+    });
+
+    let set_main_fail = http
+        .post(format!("{}/api/v1/messaging/session-tools/call", s_err.url))
+        .bearer_auth(&err_caller)
+        .json(&json!({"name":"kode_sessions_create","arguments":{
+            "title":"SetMain-Fail","task":"trigger failure","idempotency_key":"set-main-fail",
+            "bot_id":bot_vanish,"bot_session_mode":"main","runtime":"tui","cwd":work.path()
+        }}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(set_main_fail.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(set_main_fail.text().await.unwrap().contains("failed to persist partner main session"));
+
+    let adopt_fail = http
+        .post(format!("{}/api/v1/messaging/session-tools/call", s_err.url))
+        .bearer_auth(&err_caller)
+        .json(&json!({"name":"kode_sessions_create","arguments":{
+            "title":"Adopt-Fail","task":"trigger adopt failure","idempotency_key":"adopt-fail",
+            "bot_id":bot_conflict,"bot_session_mode":"child","runtime":"tui","cwd":work.path()
+        }}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(adopt_fail.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(adopt_fail.text().await.unwrap().contains("failed to adopt child session"));
+}
+
+#[tokio::test]
+async fn http_sessions_create_route_enforces_all_delegation_guards_and_idempotency() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let work = tempfile::tempdir().unwrap();
+    let http = reqwest::Client::new();
+
+    // Mount the actual HTTP `/api/v1/sessions` route backed by the same Ctx & Hub.
+    let sessions_router = axum::Router::new()
+        .route(
+            "/api/v1/sessions",
+            axum::routing::post(crate::hosted_sessions::create_session_route),
+        )
+        .layer(axum::Extension(s.ctx.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sessions_url = format!("http://{}/api/v1/sessions", listener.local_addr().unwrap());
+    let route_task = tokio::spawn(async move { axum::serve(listener, sessions_router).await.unwrap() });
+
+    let bot_b = bots(&s, json!({"action":"upsert","bot":{
+        "name":"HTTPTargetB","backend_key":"claude","permission_ceiling":"acceptEdits"
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+    let bot_c = bots(&s, json!({"action":"upsert","bot":{
+        "name":"HTTPTargetC","backend_key":"claude"
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+    let bot_a = bots(&s, json!({"action":"upsert","bot":{
+        "name":"HTTPCallerA","backend_key":"claude","permission_ceiling":"default",
+        "delegation":{"roles":[
+            {"id":"bot-local-role","name":"LocalBotRole","description":"Bot-scoped role","targetKind":"bot","botId":bot_b,"botSessionMode":"child","maxDepth":1,"readOnly":true,"enabled":true}
+        ]}
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+
+    let _tok_a = register(&s, "session-http-a");
+    let tok_b = register(&s, "session-http-b-main");
+    bots(&s, json!({"action":"set_main_session","id":bot_a,"session":{"runtime":"dsh","session_id":"session-http-a"}})).await;
+    bots(&s, json!({"action":"set_main_session","id":bot_b,"session":{"runtime":"dsh","session_id":"session-http-b-main"}})).await;
+
+    let post_session = |body: Value| {
+        let http = http.clone();
+        let url = sessions_url.clone();
+        async move { http.post(url).json(&body).send().await.unwrap() }
+    };
+
+    // 1) Self-delegation via HTTP route blocked with 400 ERR_SELF_DELEGATION.
+    let self_res = post_session(json!({
+        "caller_session_id": "session-http-a",
+        "bot_id": bot_a,
+        "prompt": "self task",
+        "runtime": "tui",
+        "cwd": work.path()
+    })).await;
+    assert_eq!(self_res.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(self_res.text().await.unwrap().contains("ERR_SELF_DELEGATION"));
+
+    // 2) Role resolution prioritizes caller bot's own roles + enforces readOnly permission ceiling (403 on acceptEdits).
+    let esc_res = post_session(json!({
+        "caller_session_id": "session-http-a",
+        "role_id": "bot-local-role",
+        "permission_mode": "acceptEdits",
+        "prompt": "try escalate",
+        "runtime": "tui",
+        "cwd": work.path()
+    })).await;
+    assert_eq!(esc_res.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // 3) Valid bot-scoped role via HTTP route with idempotency_key succeeds, deduplicates retry, and returns 409 on conflict.
+    let req_body = json!({
+        "caller_session_id": "session-http-a",
+        "role_id": "bot-local-role",
+        "idempotency_key": "http-idem-1",
+        "title": "HTTP-Child-Audit",
+        "prompt": "inspect code",
+        "runtime": "tui",
+        "cwd": work.path()
+    });
+    let created_1: Value = post_session(req_body.clone()).await.error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(created_1["created"], true);
+    assert_eq!(created_1["role_id"], "bot-local-role");
+    assert_eq!(created_1["permission_mode"], "plan");
+    assert_eq!(created_1["roleReadOnly"], true);
+    assert_eq!(recorded.lock().creates.len(), 1);
+
+    // Same idempotency_key + same params -> identical cached response, no duplicate spawn.
+    let created_retry: Value = post_session(req_body).await.error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(created_retry, created_1);
+    assert_eq!(recorded.lock().creates.len(), 1);
+
+    // Same idempotency_key + different params -> 409 Conflict.
+    let conflict = post_session(json!({
+        "caller_session_id": "session-http-a",
+        "role_id": "bot-local-role",
+        "idempotency_key": "http-idem-1",
+        "title": "Different-Title",
+        "prompt": "different prompt",
+        "runtime": "tui",
+        "cwd": work.path()
+    })).await;
+    assert_eq!(conflict.status(), reqwest::StatusCode::CONFLICT);
+
+    // 4) From the child session created with maxDepth=1:
+    //    - delegating back to A -> 400 ERR_DELEGATION_CYCLE
+    //    - delegating forward to C -> 403 ERR_MAX_DEPTH_EXCEEDED
+    let child_sid = created_1["target"]["session_id"].as_str().unwrap().to_owned();
+    let cycle_res = post_session(json!({
+        "caller_session_id": child_sid,
+        "bot_id": bot_a,
+        "prompt": "back to A",
+        "runtime": "tui",
+        "cwd": work.path()
+    })).await;
+    assert_eq!(cycle_res.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(cycle_res.text().await.unwrap().contains("ERR_DELEGATION_CYCLE"));
+
+    let depth_res = post_session(json!({
+        "caller_session_id": child_sid,
+        "bot_id": bot_c,
+        "prompt": "too deep",
+        "runtime": "tui",
+        "cwd": work.path()
+    })).await;
+    assert_eq!(depth_res.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(depth_res.text().await.unwrap().contains("ERR_MAX_DEPTH_EXCEEDED"));
+
+    // 5) Main-mode delivery via HTTP route uses the durable message queue (NOT command_direct) and enforces permission_ceiling.
+    //    Caller A has permission_ceiling="default" while Bot B's main runs at default ceiling="acceptEdits" -> rejected with 403!
+    let main_blocked = post_session(json!({
+        "caller_session_id": "session-http-a",
+        "bot_id": bot_b,
+        "bot_session_mode": "main",
+        "prompt": "should not escalate into acceptEdits main"
+    })).await;
+    assert_eq!(main_blocked.status(), reqwest::StatusCode::FORBIDDEN);
+
+    //    When Bot B's ceiling matches caller (update Bot B ceiling to "default"), main delivery queues a real message.
+    bots(&s, json!({"action":"upsert","bot":{"id":bot_b,"name":"HTTPTargetB","backend_key":"claude","permission_ceiling":"default"}})).await;
+    let main_ok: Value = post_session(json!({
+        "caller_session_id": "session-http-a",
+        "bot_id": bot_b,
+        "bot_session_mode": "main",
+        "idempotency_key": "http-main-queue-1",
+        "title": "Queue-Check",
+        "prompt": "queued via hub.send"
+    })).await.error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(main_ok["delivered_to_main"], true);
+    let msg_id = main_ok["message_id"].as_str().unwrap();
+    let queued_msg = get(&s, &tok_b, &format!("messages/{msg_id}")).await;
+    assert!(queued_msg["content"].as_str().unwrap().contains("queued via hub.send"));
+    assert!(recorded.lock().inputs.is_empty(), "must use message queue, never command_direct");
+
+    route_task.abort();
+}
