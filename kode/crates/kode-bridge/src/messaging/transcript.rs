@@ -69,6 +69,36 @@ pub(super) fn recent_compressed_before(path:&Path,limit:usize,tail_bytes:usize,b
     if bytes.len()>tail_bytes {bytes.drain(..bytes.len()-tail_bytes);cut=true;}
     from_tail(&bytes,cut,limit,before)
 }
+/// Fast availability probe matching `recent_before(path, 1, tail_bytes, None)["available"]`:
+/// files larger than `tail_bytes` are truncated (`cut == true`) and therefore always available
+/// without reading or parsing bytes; smaller files inspect only their content.
+pub(super) fn available_uncompressed(path: &Path, tail_bytes: usize) -> Result<bool> {
+    if std::fs::metadata(path)?.len() > tail_bytes as u64 {
+        return Ok(true);
+    }
+    Ok(recent_before(path, 1, tail_bytes, None)?["available"] != false)
+}
+/// Fast availability probe for zstd-compressed Codex rollouts matching
+/// `recent_compressed_before(path, 1, tail_bytes, None)["available"]`:
+/// stops streaming as soon as decoded bytes exceed `tail_bytes` (`cut == true`)
+/// instead of decompressing multi-megabyte archived rollouts to EOF.
+pub(super) fn available_compressed(path: &Path, tail_bytes: usize) -> Result<bool> {
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(std::io::BufReader::new(std::fs::File::open(path)?))
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let mut bytes = Vec::with_capacity(tail_bytes.min(64 * 1024));
+    let mut chunk = [0u8; 8192];
+    loop {
+        let read = decoder.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if bytes.len() > tail_bytes {
+            return Ok(true);
+        }
+    }
+    Ok(from_tail(&bytes, false, 1, None)?["available"] != false)
+}
 fn from_tail(bytes:&[u8],cut:bool,limit:usize,before:Option<i64>)->Result<Value> {
     // A tail may begin in UTF-8 or JSON; discard just that incomplete record.
     let begin=if !cut {0}else{bytes.iter().position(|byte|*byte==b'\n').map(|position|position+1).unwrap_or(bytes.len())};
@@ -145,5 +175,36 @@ mod tests {
         assert_eq!(result["available"],false);
         assert_eq!(result["history_window"],json!({"count":0,"truncated":false}));
         assert!(result["messages"].as_array().unwrap().is_empty());
+        assert_eq!(available_uncompressed(&path, 4096).unwrap(), false);
+    }
+    #[test]
+    fn fast_availability_matches_recent_for_plain_and_compressed_files() {
+        let root = tempfile::tempdir().unwrap();
+        let empty = root.path().join("empty.jsonl");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(available_uncompressed(&empty, 4096).unwrap(), false);
+
+        let small_msg = root.path().join("small.jsonl");
+        let line = json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}).to_string();
+        std::fs::write(&small_msg, &line).unwrap();
+        assert_eq!(available_uncompressed(&small_msg, 4096).unwrap(), true);
+
+        let large_plain = root.path().join("large.jsonl");
+        std::fs::write(&large_plain, vec![b' '; 8192]).unwrap();
+        assert_eq!(available_uncompressed(&large_plain, 4096).unwrap(), true);
+
+        let small_zst_empty = root.path().join("empty.jsonl.zst");
+        std::fs::write(&small_zst_empty, ruzstd::encoding::compress_to_vec(br#"{"type":"session_meta"}"#.as_slice(), ruzstd::encoding::CompressionLevel::Fastest)).unwrap();
+        assert_eq!(available_compressed(&small_zst_empty, 4096).unwrap(), false);
+
+        let small_zst_msg = root.path().join("msg.jsonl.zst");
+        std::fs::write(&small_zst_msg, ruzstd::encoding::compress_to_vec(line.as_bytes(), ruzstd::encoding::CompressionLevel::Fastest)).unwrap();
+        assert_eq!(available_compressed(&small_zst_msg, 4096).unwrap(), true);
+
+        let large_zst = root.path().join("large.jsonl.zst");
+        let repeated = format!("{line}\n").repeat(200);
+        assert!(repeated.len() > 4096);
+        std::fs::write(&large_zst, ruzstd::encoding::compress_to_vec(repeated.as_bytes(), ruzstd::encoding::CompressionLevel::Fastest)).unwrap();
+        assert_eq!(available_compressed(&large_zst, 4096).unwrap(), true);
     }
 }

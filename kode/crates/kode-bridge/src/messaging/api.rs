@@ -157,6 +157,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/workbench/workspaces", get(workspaces).post(change_workspace))
         .route("/api/v1/messaging/workbench/workspaces/hosts", get(workspace_hosts))
         .route("/api/v1/messaging/workbench/transcript", post(workbench_transcript))
+        .route("/api/v1/messaging/workbench/transcripts/check", post(workbench_transcripts_check))
         .route("/api/v1/messaging/workbench/native-title", post(workbench_native_title))
         // Session indexes and Agent bindings grow with persisted conversations.
         .route("/api/v1/messaging/workbench/documents/:key", get(workbench_document).post(save_workbench_document).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)))
@@ -708,6 +709,94 @@ async fn workbench_transcript(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(in
         super::transcript::recent_compressed_before(&path,limit,tail_bytes,input.before)
     }).await.map_err(anyhow::Error::from)??;
     Ok(Json(messages))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TranscriptCheckItem {
+    backend_key: String,
+    session_id: String,
+    cwd: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TranscriptCheckBatch {
+    tabs: Vec<TranscriptCheckItem>,
+    #[serde(default)]
+    tail_bytes: Option<usize>,
+}
+/// Batch transcript availability check for sidebar directory projection:
+/// loads the agent catalog once and probes files with `available_uncompressed` /
+/// `available_compressed` so archived `.jsonl.zst` rollouts do not decompress to EOF.
+async fn workbench_transcripts_check(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(input): Json<TranscriptCheckBatch>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    if input.tabs.is_empty() {
+        return Ok(Json(json!({"available": []})));
+    }
+    let catalog = super::agents::catalog(&hub)?;
+    let mut execution = None;
+    let mut resolved = Vec::with_capacity(input.tabs.len());
+    for tab in input.tabs {
+        if !valid_id(&tab.session_id) || !std::path::Path::new(&tab.cwd).is_absolute() {
+            resolved.push(None);
+            continue;
+        }
+        let bound = super::agents::bound_backend(&catalog, &tab.backend_key, &tab.session_id)
+            .transpose()
+            .ok()
+            .flatten();
+        let mut config = bound.or_else(|| catalog.history_backend(&tab.backend_key));
+        if config.is_none()
+            && kode_core::session::jsonl_tail::Backend::from_backend_key(&tab.backend_key).is_none()
+        {
+            if execution.is_none() {
+                execution = Some(super::agents::execution_catalog(&hub).await.ok());
+            }
+            if let Some(Some(agents)) = execution.as_ref() {
+                config = agents
+                    .backends
+                    .get(agents.canonical_key(&tab.backend_key))
+                    .cloned();
+            }
+        }
+        let protocol = config
+            .as_ref()
+            .map(|cfg| cfg.protocol_key(&tab.backend_key))
+            .unwrap_or(&tab.backend_key);
+        let backend = kode_core::session::jsonl_tail::Backend::from_backend_key(protocol);
+        resolved.push(backend.map(|b| (b, tab.cwd, tab.session_id)));
+    }
+    let tail_bytes = input.tail_bytes.unwrap_or(4096).clamp(4096, 64 * 1024 * 1024);
+    let available = tokio::task::spawn_blocking(move || -> Vec<bool> {
+        resolved
+            .into_iter()
+            .map(|entry| {
+                // Keep unreadable/unsupported formats listed, matching single-tab `hasTranscript`.
+                let Some((backend, cwd, session_id)) = entry else {
+                    return true;
+                };
+                if let Some(path) = kode_core::session::jsonl_tail::resolve_transcript_path(
+                    backend,
+                    std::path::Path::new(&cwd),
+                    &session_id,
+                ) {
+                    return super::transcript::available_uncompressed(&path, tail_bytes).unwrap_or(true);
+                }
+                if let Some(path) =
+                    kode_core::session::jsonl_tail::find_compressed_codex_session(backend, &session_id)
+                {
+                    return super::transcript::available_compressed(&path, tail_bytes).unwrap_or(true);
+                }
+                false
+            })
+            .collect()
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(json!({"available": available})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

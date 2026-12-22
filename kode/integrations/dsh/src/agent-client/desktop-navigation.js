@@ -16,7 +16,7 @@
     if (startupMarks.has(stage) || !kodeEmbedded() || !globalThis.performance) return
     startupMarks.add(stage)
     window.kodeHost.request('view-diag', { level: 'info', event: 'dsh-startup', message: `${stage} page_ms=${ Math.round(performance.now()) }${details ? ` ${details}` : ''}` })
-    if (stage === 'session-directory-complete' || (startupMarks.has('composer-editable') && startupMarks.has('session-directory-loaded'))) {
+    if (startupMarks.has('composer-editable') && startupMarks.has('session-directory-complete')) {
       flushDshStartupSettled()
     }
   }

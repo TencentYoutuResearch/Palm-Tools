@@ -265,3 +265,42 @@ test('deferred sidebar transcript checks cap concurrency at four', async () => {
   assert.equal(settled.hosts[0].pendingSessionChecks, undefined)
   assert.equal(peak, 4)
 })
+
+test('deferred sidebar transcript checks batch via transcripts/check when supported', async () => {
+  const ctx = context()
+  const tabs = Array.from({ length: 10 }, (_, idx) => ({
+    backend_key: 'codex',
+    session_id: `batch-${idx}`,
+    cwd: '/work/project',
+    transport_kind: 'runtime',
+  }))
+  const calls = []
+  const backendClient = {
+    async call(path, body) {
+      calls.push({ path, body })
+      if (path.endsWith('/session-index')) return { revision: 1, value: { gui: { tabs } } }
+      if (path.endsWith('/workspaces')) return { revision: 0, value: null }
+      if (path.endsWith('/node')) return { node_id: 'here' }
+      if (path.endsWith('/transcripts/check')) {
+        return { available: body.tabs.map((_, idx) => idx % 2 === 0) }
+      }
+      throw new Error(`unexpected call: ${path}`)
+    },
+  }
+  const manager = new ProjectHosts(ctx, { backendClient })
+  const first = await manager.directory('local', { deferCold: true })
+  assert.equal(first.hosts[0].pendingSessionChecks, true)
+  let settled
+  for (let i = 0; i < 20; i++) {
+    await new Promise(resolve => setImmediate(resolve))
+    settled = await manager.directory('local', { deferCold: true })
+    if (!settled.hosts[0].pendingSessionChecks) break
+  }
+  assert.equal(settled.hosts[0].pendingSessionChecks, undefined)
+  const batchCalls = calls.filter(c => c.path.endsWith('/transcripts/check'))
+  assert.equal(batchCalls.length, 1, 'all 10 tabs should resolve in a single batch call')
+  assert.equal(batchCalls[0].body.tabs.length, 10)
+  assert.equal(calls.filter(c => c.path.endsWith('/transcript')).length, 0)
+  const listedIds = settled.hosts[0].sessions.map(s => s.nativeThreadId).filter(Boolean).sort()
+  assert.deepEqual(listedIds, ['batch-0', 'batch-2', 'batch-4', 'batch-6', 'batch-8'])
+})
