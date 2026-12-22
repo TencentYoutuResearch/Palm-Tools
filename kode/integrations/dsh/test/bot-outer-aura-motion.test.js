@@ -296,7 +296,7 @@ test('BotsNest mounts Scheme 1 outer aura DOM, data-bot-state, data-selected, an
 
 test('unified CSS declares v6 C1 180° point-symmetric card counter-flow, GPU point-symmetric avatar spin, hollow mask-composite rings, orthogonal selected Chrome bar, and untouched Plan A awaiting/done stationary beacon/twinkle', () => {
   assert.doesNotMatch(stylesSource, /@property --kode-aura-angle|kode-aura-orbit-|kode-aura-breathe-/, 'removes main-thread @property angle repaints and legacy cubic-bezier/ease-in-out orbits')
-  assert.match(stylesSource, /\.kode-bot-line\{overflow:visible;border-radius:var\(--dsw-radius-md,8px\);corner-shape:round\}/)
+  assert.match(stylesSource, /\.kode-bot-line\{overflow:visible;border-radius:var\(--dsw-radius-md,8px\);corner-shape:round;transition:transform 150ms cubic-bezier\(\.2,\.8,\.2,1\)\}/)
   assert.match(stylesSource, /\.kode-bot-outer-aura\{position:absolute;inset:-2\.5px;border-radius:calc\(var\(--dsw-radius-md,8px\) \+ 2\.5px\);corner-shape:round;padding:1\.75px;overflow:hidden;contain:paint;isolation:isolate;pointer-events:none;-webkit-mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);-webkit-mask-composite:xor;mask:linear-gradient\(#000 0 0\) content-box,linear-gradient\(#000 0 0\);mask-composite:exclude;/)
   assert.doesNotMatch(stylesSource, /\.kode-bot-aura-glow\{[^}]*filter:\s*drop-shadow/, 'removes per-frame filter:drop-shadow rasterization on continuous aura animations')
   // v6 C1 working states: 17-stop gamma=0.65 flattened-sine dual-half GPU translate3d counter-flow + rotate(180deg) + GPU soft wash, and 33-stop 180° point-symmetric GPU avatar spin
@@ -327,8 +327,19 @@ test('unified CSS declares v6 C1 180° point-symmetric card counter-flow, GPU po
   assert.doesNotMatch(stylesSource, /kode-aura-orbit-serene/)
   assert.doesNotMatch(stylesSource, /\.kode-bot-line\[data-bot-state=done\] \.kode-bot-outer-aura\{[^}]*(?:orbit|--kode-aura-angle)/)
   assert.doesNotMatch(stylesSource, /\.kode-agent-avatar\[data-avatar-state=done\]>\.kode-agent-avatar-face::before\{[^}]*(?:orbit|--kode-aura-angle)/)
-  // Orthogonal Chrome bar, expanded card inner avatar ring suppression (while preserving Plan A corner dot motion), and focus ring
-  assert.match(stylesSource, /\.kode-bot-row\.is-selected::after\{[^}]*left:2px;top:7px;bottom:7px;width:2\.5px;/)
+  // Proposal C floating micro-protruding card + 3px stepped right edge + external pointer notch + full 360° closed outer aura + light depth-of-field recession (Proposal A completely removed)
+  assert.doesNotMatch(stylesSource, /--kode-tab-bg|--kode-bot-tab-bridge|radial-gradient\(circle at 0 (?:0|100%),transparent 7\.75px|80%,rgba\(0,0,0,\.12\) 96%,transparent 100%|\.kode-bot-line\[data-selected=true\] \.kode-bot-outer-aura\{right:0/, 'Proposal A tab bridge, concave ears, black-fog fade, and open-right C-ring are completely removed')
+  assert.match(stylesSource, /\.kode-bots-section\.is-solo \.kode-bots-section-body\{[^}]*margin-right:calc\(2px - var\(--dsh-sidebar-inline-padding,8px\)\);[^}]*overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable\}/)
+  assert.match(stylesSource, /\.kode-bots-list\.is-sections\{padding:6px 14px 10px 4px\}/)
+  assert.match(stylesSource, /\.kode-bot-line\{overflow:visible;border-radius:var\(--dsw-radius-md,8px\);corner-shape:round;transition:transform 150ms cubic-bezier\(\.2,\.8,\.2,1\)\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]\{--kode-bot-chrome-bar:#182235;[^}]*z-index:4;transform:translate3d\(4px,0,0\)\}/)
+  assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bot-line\[data-selected=true\]\{--kode-bot-chrome-bar:#eef2fa;/)
+  assert.match(stylesSource, /\.kode-bot-row\.is-selected::after\{content:"";position:absolute;right:0;top:0;bottom:0;width:3px;z-index:4;background:var\(--kode-bot-chrome-bar,#182235\);box-shadow:-1px 0 0 var\(--kode-bot-chrome-outline,rgba\(255,255,255,\.94\)\);pointer-events:none\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]::after\{content:"";position:absolute;right:-8\.5px;top:50%;transform:translateY\(-50%\);width:0;height:0;border-top:4\.5px solid transparent;border-bottom:4\.5px solid transparent;border-left:4\.5px solid var\(--kode-bot-chrome-bar,#182235\);filter:drop-shadow\(0 0 1px var\(--kode-bot-chrome-outline,rgba\(255,255,255,\.94\)\)\);pointer-events:none;z-index:5\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]>\.kode-bot-gear\{right:9px\}/)
+  assert.match(stylesSource, /\.kode-bot-item\.has-banner\.is-image\.is-selected::before\{opacity:\.9;filter:brightness\(1\.04\) saturate\(1\.06\)\}/)
+  assert.match(stylesSource, /\.kode-bots-list\.is-sections \.kode-bot-item\.has-banner\.is-image:not\(\.is-selected\)::before\{opacity:\.42\}/)
+  assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-line,\.kode-bot-row,\.kode-bot-item\.has-banner\.is-image::before,\.kode-bots-list\.is-sections \.kode-bot-line \.kode-agent-avatar-art\{transition:none\}\}/)
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face\{display:none;animation:none\}/)
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar>\.kode-agent-avatar-face::before\{content:none;animation:none\}/)
   assert.match(stylesSource, /\.kode-bot-row \.kode-bot-avatar-frame \.kode-agent-avatar:not\(\[data-avatar-state=idle\]\)>\.kode-agent-avatar-art\{[^}]*radial-gradient/)
@@ -524,7 +535,7 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
       return res.result.value
     }
 
-    // 1. Box-model check: 0px occlusion of inner card background + overflow split + selected Chrome bar coexistence
+    // 1. Box-model check: 0px occlusion of inner card background + overflow split + Proposal C floating micro-protrusion, 3px right stepped bar, external pointer triangle, and full 360° closed outer aura
     const boxAudit = await evalJs(`(() => {
       const ids = ['running-sel', 'delegating', 'awaiting-sel', 'done', 'idle-sel'];
       return Object.fromEntries(ids.map(id => {
@@ -534,24 +545,40 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
         const lineCs = getComputedStyle(line);
         const rowCs = getComputedStyle(row);
         const auraCs = getComputedStyle(aura);
-        const afterCs = getComputedStyle(row, '::after');
+        const lineBeforeCs = getComputedStyle(line, '::before');
+        const lineAfterCs = getComputedStyle(line, '::after');
+        const rowAfterCs = getComputedStyle(row, '::after');
         const rr = row.getBoundingClientRect();
         const ar = aura.getBoundingClientRect();
         const pad = parseFloat(auraCs.paddingTop);
         // Inner edge of the hollow aura ring relative to card outer edge (positive means strictly OUTSIDE the card -> 0px occlusion!)
         const innerGapTop = rr.top - (ar.top + pad);
         const innerGapLeft = rr.left - (ar.left + pad);
-        const innerGapRight = (ar.right - pad) - rr.right;
+        const innerGapRight = (ar.right - parseFloat(auraCs.paddingRight)) - rr.right;
         const innerGapBottom = (ar.bottom - pad) - rr.bottom;
         const hit = document.elementFromPoint(rr.left + 20, rr.top + rr.height / 2);
         return [id, {
+          selected: line.dataset.selected === 'true',
           lineOverflow: lineCs.overflow,
+          lineTransform: lineCs.transform,
           rowOverflow: rowCs.overflow,
+          rowHeight: Math.round(rr.height * 10) / 10,
+          rowBorderRightWidth: parseFloat(rowCs.borderRightWidth) || 0,
+          rowBorderTopRightRadius: parseFloat(rowCs.borderTopRightRadius) || 0,
+          rowBorderBottomRightRadius: parseFloat(rowCs.borderBottomRightRadius) || 0,
+          rowBoxShadow: rowCs.boxShadow,
+          rowAfterWidth: parseFloat(rowAfterCs.width) || 0,
+          rowAfterRight: parseFloat(rowAfterCs.right),
+          rowAfterPointer: rowAfterCs.pointerEvents,
           auraOpacity: parseFloat(auraCs.opacity),
           auraPointerEvents: auraCs.pointerEvents,
+          auraPadRight: parseFloat(auraCs.paddingRight) || 0,
           innerGapTop, innerGapLeft, innerGapRight, innerGapBottom,
-          afterContent: afterCs.content,
-          afterWidth: parseFloat(afterCs.width) || 0,
+          lineBeforeContent: lineBeforeCs.content,
+          notchContent: lineAfterCs.content,
+          notchRight: parseFloat(lineAfterCs.right),
+          notchBorderLeftWidth: parseFloat(lineAfterCs.borderLeftWidth) || 0,
+          notchPointer: lineAfterCs.pointerEvents,
           hitOpen: hit?.id === 'open-' + id,
         }];
       }));
@@ -564,14 +591,30 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
       assert.ok(item.auraOpacity >= 0.3, `${id} outer aura is visible (opacity=${item.auraOpacity})`)
       assert.equal(item.auraPointerEvents, 'none')
       assert.ok(item.innerGapTop > 0.5 && item.innerGapLeft > 0.5 && item.innerGapRight > 0.5 && item.innerGapBottom > 0.5,
-        `${id} hollow ring inner boundary sits strictly outside .kode-bot-row (0px wallpaper occlusion): ${JSON.stringify(item)}`)
-      assert.equal(item.hitOpen, true, `${id} outer aura does not intercept clicks on .kode-bot-open`)
+        `${id} full 360deg hollow ring sits strictly outside .kode-bot-row on all 4 sides (0px wallpaper occlusion): ${JSON.stringify(item)}`)
+      assert.ok(Math.abs(item.auraPadRight - 1.75) < 0.05, `${id} keeps closed 360deg outer aura padding on right edge`)
+      assert.equal(item.hitOpen, true, `${id} outer aura and right pointer notch do not intercept clicks on .kode-bot-open`)
     }
     assert.equal(boxAudit['idle-sel'].auraOpacity, 0, 'idle selected card has no status aura')
-    assert.equal(boxAudit['running-sel'].afterWidth, 2.5, 'selected + running card shows orthogonal 2.5px Chrome left bar')
-    assert.equal(boxAudit['awaiting-sel'].afterWidth, 2.5, 'selected + awaiting card shows orthogonal 2.5px Chrome left bar')
-    assert.equal(boxAudit['idle-sel'].afterWidth, 2.5, 'selected + idle card shows orthogonal 2.5px Chrome left bar')
-    assert.equal(boxAudit['delegating'].afterContent, 'none', 'unselected card renders no left Chrome bar')
+    assert.equal(boxAudit['running-sel'].rowHeight, boxAudit['delegating'].rowHeight, 'selected and unselected cards share identical layout height (0 vertical jitter)')
+    for (const id of ['running-sel', 'awaiting-sel', 'idle-sel']) {
+      const item = boxAudit[id]
+      assert.equal(item.lineTransform, 'matrix(1, 0, 0, 1, 4, 0)', `${id} selected card protrudes +4px via integer-pixel GPU translate3d`)
+      assert.ok(item.rowBorderRightWidth > 0, `${id} selected card keeps full 4-sided border`)
+      assert.equal(item.rowBorderTopRightRadius, 8, `${id} selected card keeps full 8px top-right radius`)
+      assert.equal(item.rowBorderBottomRightRadius, 8, `${id} selected card keeps full 8px bottom-right radius`)
+      assert.notEqual(item.rowBoxShadow, 'none', `${id} selected card elevates with lift shadow`)
+      assert.equal(item.rowAfterWidth, 3, `${id} renders 3px stepped right chrome bar`)
+      assert.equal(item.rowAfterRight, 0, `${id} stepped bar sits flush on card right inner edge`)
+      assert.equal(item.rowAfterPointer, 'none', `${id} stepped bar never steals pointer events`)
+      assert.equal(item.lineBeforeContent, 'none', `${id} removes Proposal A top concave ear`)
+      assert.equal(item.notchContent, '""', `${id} renders Proposal C external right pointer triangle`)
+      assert.equal(item.notchRight, -8.5, `${id} pointer triangle sits at right:-8.5px (1.5px clear outside -2.5px outer aura)`)
+      assert.ok(item.notchBorderLeftWidth >= 4 && item.notchBorderLeftWidth <= 5, `${id} pointer triangle keeps ~4.5px depth (computed=${item.notchBorderLeftWidth})`)
+      assert.equal(item.notchPointer, 'none', `${id} pointer triangle never steals pointer events`)
+    }
+    assert.equal(boxAudit['delegating'].lineTransform, 'none', 'unselected card stays at x=0')
+    assert.equal(boxAudit['delegating'].notchContent, 'none', 'unselected card renders no external pointer triangle')
 
     // 2. v6 C1 + Plan A lifecycle motion audit:
     //    - working partner cards (running, delegating) stream ::before (top L->R) & ::after (rotate(180deg) bottom R->L) via kode-aura-stream-260 + soft wash
@@ -969,6 +1012,131 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
     assert.equal(focusAudit.activeId, 'open-running-sel', 'Tab focuses the first partner card trigger')
     assert.equal(focusAudit.outlineStyle, 'solid', 'keyboard focus renders a visible focus ring')
     assert.equal(focusAudit.outlineOffset, 4, 'outermost focus ring sits outside the -2.5px status aura')
+
+    // 6. Proposal C scrollable solo container audit: dark/light themes × standard 256px & narrow 212px × 6 states × image/solid cards: 0px horizontal overflow, unclipped triangle & outer aura, 0px height shift, depth-of-field contrast, hover gear/pending hit-testing, and reduced-motion transitions
+    const scrollAudit = await evalJs(`(() => {
+      const imgBanner = "url(\\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 48'%3E%3Crect width='120' height='48' fill='%234c6ef5'/%3E%3C/svg%3E\\")";
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed;left:420px;top:16px;width:212px;height:260px;display:flex;flex-direction:column;padding:0 8px;box-sizing:border-box;background:var(--dsw-specific-sidebar-fill);--dsh-sidebar-inline-padding:8px;--dsh-scrollbar-width:6px;';
+      host.innerHTML = \`
+        <section class="kode-bots-section is-solo" style="height:100%">
+          <div class="kode-bots-section-body" id="solo-scroller">
+            <div class="kode-bots-list is-sections">
+              \${['running','delegating','awaiting','done','failed','idle'].map((st, idx) => \`
+                <div class="kode-bot-line" id="solo-line-\${st}" data-bot-state="\${st}" \${idx === 0 ? 'data-selected="true"' : ''}>
+                  <div class="kode-bot-aura-glow" aria-hidden="true"><div class="kode-bot-outer-aura"></div></div>
+                  <div class="kode-bot-row kode-bot-item\${idx < 3 ? ' has-banner is-image' : ''}\${idx === 0 ? ' is-selected' : ''}" \${idx < 3 ? \`style="--kode-bot-banner-img:\${imgBanner}"\` : ''}>
+                    <button type="button" class="kode-bot-open" id="solo-open-\${st}" aria-label="\${st}"></button>
+                    <span class="kode-bot-meta">
+                      <span class="kode-bot-meta-top"><span class="kode-bot-name">\${st} 伙伴名称超长测试</span><span class="kode-bot-time" id="solo-time-\${st}">刚刚</span></span>
+                      <span class="kode-bot-meta-bottom"><span class="kode-bot-sub">sub</span>\${st === 'awaiting' ? '<button type="button" class="kode-pending-badge" id="solo-pending-awaiting">待确认</button>' : ''}</span>
+                    </span>
+                  </div>
+                  <button type="button" class="kode-bot-gear" id="solo-gear-\${st}" aria-label="gear">G</button>
+                </div>
+              \`).join('')}
+            </div>
+          </div>
+        </section>\`;
+      document.body.appendChild(host);
+      const scroller = document.getElementById('solo-scroller');
+      const states = ['running','delegating','awaiting','done','failed','idle'];
+      const results = {};
+      for (const theme of ['dark', 'light']) {
+        if (theme === 'dark') document.body.setAttribute('data-ds-dark-theme', 'true');
+        else document.body.removeAttribute('data-ds-dark-theme');
+        for (const s of states) {
+          const ln = document.getElementById('solo-line-' + s);
+          ln.removeAttribute('data-selected');
+          ln.querySelector('.kode-bot-row').classList.remove('is-selected');
+        }
+        void scroller.offsetWidth;
+        const baselineHeights = Object.fromEntries(states.map(s => [s, document.getElementById('solo-line-' + s).querySelector('.kode-bot-row').getBoundingClientRect().height]));
+        results[theme] = {};
+        for (const st of states) {
+          for (const s of states) {
+            const ln = document.getElementById('solo-line-' + s);
+            const rw = ln.querySelector('.kode-bot-row');
+            if (s === st) { ln.setAttribute('data-selected', 'true'); rw.classList.add('is-selected'); }
+            else { ln.removeAttribute('data-selected'); rw.classList.remove('is-selected'); }
+          }
+          // Finish transform & banner opacity transitions immediately so geometry and steady-state contrast reflect settled state
+          for (const s of states) {
+            document.getElementById('solo-line-' + s).getAnimations({ subtree: true }).forEach(a => { if (a instanceof CSSTransition) a.finish(); });
+          }
+          void scroller.offsetWidth;
+          const activeLine = document.getElementById('solo-line-' + st);
+          const activeRow = activeLine.querySelector('.kode-bot-row');
+          const inactiveRow = document.getElementById('solo-line-' + (st === 'running' ? 'delegating' : 'running')).querySelector('.kode-bot-row');
+          if (st === 'running') scroller.scrollTop = 0;
+          else activeLine.scrollIntoView({ block: 'nearest' });
+          void scroller.offsetWidth;
+          const sr = scroller.getBoundingClientRect();
+          const lr = activeLine.getBoundingClientRect();
+          const rr = activeRow.getBoundingClientRect();
+          const clientRight = sr.left + scroller.clientWidth;
+          const openBtn = document.getElementById('solo-open-' + st);
+          const gear = document.getElementById('solo-gear-' + st);
+          openBtn.focus();
+          const gr = gear.getBoundingClientRect();
+          const gearHit = document.elementFromPoint(gr.left + gr.width / 2, gr.top + gr.height / 2);
+          let pendingHit = true;
+          if (st === 'awaiting') {
+            const pb = document.getElementById('solo-pending-awaiting');
+            const pr = pb.getBoundingClientRect();
+            pendingHit = document.elementFromPoint(pr.left + pr.width / 2, pr.top + pr.height / 2)?.id === 'solo-pending-awaiting';
+          }
+          const timeEl = document.getElementById('solo-time-' + st);
+          timeEl.getAnimations().filter(a => a instanceof CSSTransition).forEach(a => a.finish());
+          const selImgOpacity = st === 'running' ? parseFloat(getComputedStyle(activeRow, '::before').opacity) : null;
+          const unselImgOpacity = st === 'running' ? parseFloat(getComputedStyle(inactiveRow, '::before').opacity) : null;
+          const selImgMask = st === 'running' ? (getComputedStyle(activeRow, '::before').maskImage || getComputedStyle(activeRow, '::before').webkitMaskImage) : '';
+          results[theme][st] = {
+            horizOverflow: scroller.scrollWidth > scroller.clientWidth,
+            topAuraUnclipped: st !== 'running' || (lr.top - 2.5 >= sr.top),
+            notchUnclipped: rr.right + 8.5 <= clientRight,
+            heightDelta: Math.abs(rr.height - baselineHeights[st]),
+            selImgOpacity,
+            unselImgOpacity,
+            selImgMask,
+            gearHit: gearHit?.id === 'solo-gear-' + st,
+            pendingHit,
+            timeOpacityOnFocus: parseFloat(getComputedStyle(timeEl).opacity),
+          };
+        }
+      }
+      document.body.setAttribute('data-ds-dark-theme', 'true');
+      host.remove();
+      return results;
+    })()`)
+
+    for (const theme of ['dark', 'light']) {
+      for (const st of ['running', 'delegating', 'awaiting', 'done', 'failed', 'idle']) {
+        const entry = scrollAudit[theme][st]
+        assert.equal(entry.horizOverflow, false, `${theme}/${st} 212px solo scrollable list has 0px horizontal overflow`)
+        assert.equal(entry.topAuraUnclipped, true, `${theme}/${st} first card top -2.5px outer aura clears scrollport top edge`)
+        assert.equal(entry.notchUnclipped, true, `${theme}/${st} selected +4px protrude + 8.5px pointer triangle stays unclipped inside 14px right gutter`)
+        assert.ok(entry.heightDelta < 0.05, `${theme}/${st} switching active partner causes 0px vertical height jitter (delta=${entry.heightDelta})`)
+        assert.equal(entry.gearHit, true, `${theme}/${st} selected card hover/focus gear button stays clickable`)
+        assert.equal(entry.pendingHit, true, `${theme}/${st} selected card PendingBadge stays clickable`)
+        assert.equal(entry.timeOpacityOnFocus, 0, `${theme}/${st} timestamp hides when gear gains focus`)
+      }
+      assert.ok(scrollAudit[theme].running.selImgOpacity > scrollAudit[theme].running.unselImgOpacity + 0.35,
+        `${theme} selected image banner is distinctly brighter than receded unselected card (${scrollAudit[theme].running.selImgOpacity} vs ${scrollAudit[theme].running.unselImgOpacity})`)
+      assert.doesNotMatch(scrollAudit[theme].running.selImgMask, /transparent 100%/,
+        `${theme} selected image banner keeps full right-edge artwork without Proposal A black-fog fade`)
+    }
+
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+    const reducedTransition = await evalJs(`(() => ({
+      line: getComputedStyle(document.getElementById('line-running-sel')).transitionProperty,
+      row: getComputedStyle(document.getElementById('row-running-sel')).transitionProperty,
+      transform: getComputedStyle(document.getElementById('line-running-sel')).transform,
+    }))()`)
+    assert.equal(reducedTransition.line, 'none', 'prefers-reduced-motion disables .kode-bot-line transitions')
+    assert.equal(reducedTransition.row, 'none', 'prefers-reduced-motion disables .kode-bot-row transitions')
+    assert.equal(reducedTransition.transform, 'matrix(1, 0, 0, 1, 4, 0)', 'prefers-reduced-motion preserves static +4px protruding position')
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
   } finally {
     try { ws?.close() } catch {}
     try { chrome.kill('SIGKILL') } catch {}

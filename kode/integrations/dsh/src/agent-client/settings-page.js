@@ -243,7 +243,7 @@
   function NotificationSettingsBody() {
     const service = avatarContext?.get('kodeNotifications')
     const subscribe = React.useCallback(fn => service?.subscribe(fn) ?? (() => {}), [service])
-    const empty = React.useMemo(() => ({ permission: 'loading', completed: true, waiting: true }), [])
+    const empty = React.useMemo(() => ({ permission: 'loading', completed: true, waiting: true, silentSubsessions: true }), [])
     const snapshot = useSyncExternalStore(subscribe, () => service?.getSnapshot() ?? empty)
     const [busy, setBusy] = useState(false), [error, setError] = useState('')
     const state = notificationState(snapshot)
@@ -259,7 +259,11 @@
           (state.enable || state.system) && h('span', { className: 'kode-notification-actions' },
             h(Button, { size: 'sm', variant: state.enable ? 'primary' : 'outline', disabled: busy, onClick: () => void run(() => state.enable ? service.enable() : service.openSettings()) },
               busy ? '正在打开…' : state.enable ? '允许通知' : '前往系统设置'))),
-        ...[{ key: 'completed', label: '会话完成', detail: '主动停止和执行失败不提醒' }, { key: 'waiting', label: '等待操作', detail: '请求回答、计划确认或操作审批时提醒' }].map(item => h('label', { className: 'kode-integration-row', key: item.key, title: item.detail }, h('span', null, h('strong', null, item.label)), h('input', { type: 'checkbox', role: 'switch', checked: snapshot[item.key], disabled: !service, onChange: event => service.update({ [item.key]: event.target.checked }) })))),
+        ...[
+          { key: 'completed', label: '会话完成', detail: '主动停止和执行失败不提醒' },
+          { key: 'waiting', label: '等待操作', detail: '请求回答、计划确认或操作审批时提醒' },
+          { key: 'silentSubsessions', label: '子会话静默通知', detail: '子会话的完成与等待操作提醒不播放提示音，主会话不受影响' },
+        ].map(item => h('label', { className: 'kode-integration-row', key: item.key, title: item.detail }, h('span', null, h('strong', null, item.label)), h('input', { type: 'checkbox', role: 'switch', checked: item.key === 'silentSubsessions' ? snapshot[item.key] !== false : snapshot[item.key], disabled: !service, onChange: event => service.update({ [item.key]: event.target.checked }) })))),
       h(Failure, { text: error }))
   }
   function SidebarLayoutSettingsBody() {

@@ -1,5 +1,6 @@
 import { writable } from 'svelte/store'
 import { ipc, type AvatarLibrary } from './ipc.ts'
+import { isSafeToastAvatarDataUrl } from './toast.ts'
 
 export type AvatarStatus = 'running' | 'awaiting' | 'idle' | 'error'
 
@@ -12,6 +13,69 @@ const EMPTY_LIBRARY: AvatarLibrary = {
 }
 
 export const avatarLibrary = writable<AvatarLibrary>(EMPTY_LIBRARY)
+
+const MAX_RESOLVED_GALLERY_AVATAR_CACHE = 64
+const resolvedGalleryAvatarCache = new Map<string, string | null>()
+const pendingGalleryAvatarLookups = new Map<string, Promise<string | null>>()
+
+function setCachedGalleryAvatar(avatarId: string, frame: string | null) {
+  if (resolvedGalleryAvatarCache.has(avatarId)) {
+    resolvedGalleryAvatarCache.delete(avatarId)
+  }
+  resolvedGalleryAvatarCache.set(avatarId, frame)
+  while (resolvedGalleryAvatarCache.size > MAX_RESOLVED_GALLERY_AVATAR_CACHE) {
+    const oldest = resolvedGalleryAvatarCache.keys().next().value
+    if (oldest === undefined) break
+    resolvedGalleryAvatarCache.delete(oldest)
+  }
+}
+
+export function getCachedGalleryAvatarFrame(avatarId?: string | null): string | null | undefined {
+  const key = avatarId?.trim()
+  if (!key || !resolvedGalleryAvatarCache.has(key)) return undefined
+  const value = resolvedGalleryAvatarCache.get(key) ?? null
+  // Refresh recency for LRU eviction.
+  resolvedGalleryAvatarCache.delete(key)
+  resolvedGalleryAvatarCache.set(key, value)
+  return value
+}
+
+export function clearResolvedGalleryAvatarCache() {
+  resolvedGalleryAvatarCache.clear()
+  pendingGalleryAvatarLookups.clear()
+}
+
+/**
+ * Resolve a single preview frame for a gallery avatar via `resolve_bot_notification_avatar`
+ * when `avatarLibrary` misses (e.g. exceeded its 16 MiB budget), with bounded LRU caching,
+ * concurrent lookup deduplication, and strict raster `data:image/*;base64,` validation.
+ */
+export async function resolveGalleryAvatarFallback(
+  avatarId: string,
+  resolver: (avatar: string) => Promise<string | null> = (id) => ipc.resolveBotNotificationAvatar(id),
+): Promise<string | null> {
+  const key = avatarId.trim()
+  if (!key) return null
+  const cached = getCachedGalleryAvatarFrame(key)
+  if (cached !== undefined) return cached
+  const inFlight = pendingGalleryAvatarLookups.get(key)
+  if (inFlight) return inFlight
+
+  const lookup = Promise.resolve()
+    .then(() => resolver(key))
+    .then((raw) => {
+      const safe = isSafeToastAvatarDataUrl(raw) ? raw.trim() : null
+      setCachedGalleryAvatar(key, safe)
+      return safe
+    })
+    .catch(() => null)
+    .finally(() => {
+      pendingGalleryAvatarLookups.delete(key)
+    })
+
+  pendingGalleryAvatarLookups.set(key, lookup)
+  return lookup
+}
 
 let loadPromise: Promise<void> | null = null
 let loadVersion = 0
@@ -73,7 +137,10 @@ export function resolveBackgroundMedia(
 }
 
 export function loadAvatarLibrary(force = false): Promise<void> {
-  if (force) loadPromise = null
+  if (force) {
+    loadPromise = null
+    clearResolvedGalleryAvatarCache()
+  }
   if (loadPromise) return loadPromise
   const version = ++loadVersion
   loadPromise = ipc

@@ -220,11 +220,11 @@ test('instant answers, cancellation and teardown do not emit spurious wait notif
   await h.ctx.waterfall('user-questions/request', { agent: h.agent, signal: abort.signal }, () => {})
   h.dispose(); await delay(10); assert.equal(stream.rows().length, 0)
 })
-function browser({ openTarget = { sessionId: 'current-main' }, openError, navigationError, desktop, embedded, timers } = {}) {
+function browser({ openTarget = { sessionId: 'current-main' }, openError, navigationError, desktop, embedded, timers, initialSaved } = {}) {
   const notifications = [], events = [], effects = [], hooks = new Map(), opened = [], changes = new Set()
   const actions = []
   let focusCount = 0
-  let current = 'local', focused = false, selected = 'other', saved
+  let current = 'local', focused = false, selected = 'other', saved = initialSaved
   class Notification {
     static permission = 'granted'
     static async requestPermission() { return Notification.permission }
@@ -249,7 +249,7 @@ function browser({ openTarget = { sessionId: 'current-main' }, openError, naviga
   }
   const service = installSessionNotifications(ctx, transport, env)
   const send = (patch = {}, stream = 0) => events[stream].onmessage({ data: JSON.stringify({ id: 'event-1', kind: 'completed', sessionId: 's', key: 's:turn1', title: 'My task', ...patch }) })
-  return { env, service, send, events, notifications, opened, actions, get focusCount() { return focusCount }, dispose: () => effects.forEach(fn => fn()), focus: id => { focused = true; selected = id }, switch(host) { current = host; for (const fn of changes) fn() } }
+  return { env, service, send, events, notifications, opened, actions, get saved() { return saved }, get focusCount() { return focusCount }, dispose: () => effects.forEach(fn => fn()), focus: id => { focused = true; selected = id }, switch(host) { current = host; for (const fn of changes) fn() } }
 }
 
 test('Web notice click opens the latest main session on the notifying host, then clears that partner', async () => {
@@ -320,6 +320,7 @@ test('Electron bot notice uses the native carrier and clears unread after a GUI-
     b.send(botNotice)
     assert.equal(calls[0].key, 'local:bn_live')
     assert.equal(calls[0].sessionId, botNotice.session_id)
+    assert.equal(calls[0].silent, true, 'subsession bot notice defaults to silent when silentSubsessions is on')
     nativeClick('local:bn_live')
     await delay(0)
     assert.deepEqual(b.opened, [], 'GUI ownership stays with the native runtime')
@@ -480,19 +481,104 @@ test('notification settings explain denied permission and expose independently n
   const source = await readAgentClientSource()
   const fragment = source.slice(source.indexOf('  function notificationState('), source.indexOf('  const settingsSections ='))
   const h = (type, props, ...children) => ({ type, props, children: children.flat() })
-  const state = { permission: 'denied', completed: true, waiting: false }, service = { subscribe() {}, getSnapshot: () => state }
+  const updates = []
+  const state = { permission: 'denied', completed: true, waiting: false, silentSubsessions: true }
+  const service = { subscribe() {}, getSnapshot: () => state, update: patch => updates.push(patch) }
   const scope = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconInfoOutlineRegular: 'info', h, React: { Fragment: 'fragment', useCallback: fn => fn, useMemo: fn => fn() }, useSyncExternalStore: (_subscribe, get) => get(), useState: initial => [initial, () => {}], Button: 'button', Failure: 'failure', IconCheckOutlineRegular: 'check', IconWarningOutlineRegular: 'warning', IconLoadingOutlineRegular: 'loading', avatarContext: { get: () => service } }
   vm.runInNewContext(fragment, scope)
-  const view = scope.NotificationSettingsBody(), nodes = []
-  const visit = value => { if (!value || typeof value !== 'object') return; nodes.push(value); for (const child of value.children ?? []) visit(child) }; visit(view)
+  const collect = tree => { const out = []; const visit = value => { if (!value || typeof value !== 'object') return; out.push(value); for (const child of value.children ?? []) visit(child) }; visit(tree); return out }
+  const view = scope.NotificationSettingsBody(), nodes = collect(view)
   assert.ok(JSON.stringify(view).includes('macOS 系统设置'))
-  assert.equal(nodes.filter(node => node.props?.role === 'switch').length, 2)
+  const switches = nodes.filter(node => node.props?.role === 'switch')
+  assert.equal(switches.length, 3)
   assert.equal(nodes.some(node => node.type === 'button'), false)
+  const silentRow = nodes.find(node => node.type === 'label' && node.props?.title === '子会话的完成与等待操作提醒不播放提示音，主会话不受影响')
+  assert.ok(silentRow)
+  assert.ok(JSON.stringify(silentRow).includes('子会话静默通知'))
+  const silentSwitch = collect(silentRow).find(node => node.props?.role === 'switch')
+  assert.equal(silentSwitch.props.checked, true)
+  silentSwitch.props.onChange({ target: { checked: false } })
+  assert.deepEqual(updates.map(patch => ({ ...patch })), [{ silentSubsessions: false }])
+  state.silentSubsessions = false
+  const silentSwitchOff = collect(scope.NotificationSettingsBody()).filter(node => node.props?.role === 'switch')[2]
+  assert.equal(silentSwitchOff.props.checked, false)
+  delete state.silentSubsessions
+  const silentSwitchFallback = collect(scope.NotificationSettingsBody()).filter(node => node.props?.role === 'switch')[2]
+  assert.equal(silentSwitchFallback.props.checked, true)
   state.permission = 'granted'
   assert.ok(!JSON.stringify(scope.NotificationSettingsBody()).includes('发送测试通知'))
   state.systemSettings = true
   assert.ok(JSON.stringify(scope.NotificationSettingsBody()).includes('前往系统设置'))
   assert.ok(!JSON.stringify(scope.NotificationSettingsBody()).includes('已获授权'))
+})
+
+test('silentSubsessions defaults to true, falls back for legacy configs, persists and controls silent flag', () => {
+  const fresh = browser()
+  try {
+    assert.equal(fresh.service.getSnapshot().silentSubsessions, true)
+    let notified = 0
+    const off = fresh.service.subscribe(() => { notified++ })
+    fresh.service.update({ silentSubsessions: false })
+    assert.equal(fresh.service.getSnapshot().silentSubsessions, false)
+    assert.equal(notified, 1)
+    assert.deepEqual(JSON.parse(fresh.saved), { completed: true, waiting: true, silentSubsessions: false })
+    off()
+    const reloaded = browser({ initialSaved: fresh.saved })
+    try { assert.equal(reloaded.service.getSnapshot().silentSubsessions, false) }
+    finally { reloaded.dispose() }
+  } finally { fresh.dispose() }
+
+  const legacy = browser({ initialSaved: JSON.stringify({ completed: true, waiting: false }) })
+  try {
+    assert.deepEqual(
+      { completed: legacy.service.getSnapshot().completed, waiting: legacy.service.getSnapshot().waiting, silentSubsessions: legacy.service.getSnapshot().silentSubsessions },
+      { completed: true, waiting: false, silentSubsessions: true },
+    )
+  } finally { legacy.dispose() }
+
+  const web = browser()
+  try {
+    // Main session notices stay audible when silentSubsessions is enabled.
+    web.send({ id: 'm1', key: 'm1', sessionId: 'main' })
+    web.send({ id: 'm2', key: 'm2', sessionId: 'main', parentSessionId: 'main', rootSessionId: 'main', targetSessionId: 'main' })
+    web.send({ ...botNotice, notification_id: 'bn_main', session_id: 'main', source_session_id: 'main' })
+    assert.deepEqual(web.notifications.slice(0, 3).map(n => n.options.silent), [false, false, false])
+
+    // Subsession notices via parentSessionId, rootSessionId, targetSessionId or bot source_session_id !== session_id are silent.
+    web.send({ id: 'c1', key: 'c1', sessionId: 'child-1', parentSessionId: 'main' })
+    web.send({ id: 'c2', key: 'c2', sessionId: 'child-2', rootSessionId: 'root-1' })
+    web.send({ id: 'c3', key: 'c3', kind: 'question', sessionId: 'child-3', targetSessionId: 'target-1' })
+    web.send({ ...botNotice, notification_id: 'bn_sub', session_id: 'main', source_session_id: 'sub-1' })
+    assert.deepEqual(web.notifications.slice(3, 7).map(n => n.options.silent), [true, true, true, true])
+
+    // Turning off silentSubsessions restores audible subsession notices, while honoring explicit upstream silent: true.
+    web.service.update({ silentSubsessions: false })
+    web.send({ id: 'c4', key: 'c4', sessionId: 'child-4', parentSessionId: 'main' })
+    web.send({ id: 'c5', key: 'c5', sessionId: 'child-5', rootSessionId: 'root-1' })
+    web.send({ id: 'c6', key: 'c6', sessionId: 'child-6', targetSessionId: 'target-1' })
+    web.send({ ...botNotice, notification_id: 'bn_sub_off', session_id: 'main', source_session_id: 'sub-2' })
+    web.send({ id: 'u1', key: 'u1', sessionId: 'main', silent: true })
+    web.send({ id: 'u2', key: 'u2', sessionId: 'child-7', parentSessionId: 'main', silent: true })
+    web.send({ ...botNotice, notification_id: 'bn_upstream_silent', session_id: 'main', source_session_id: 'main', silent: true })
+    assert.deepEqual(web.notifications.slice(7, 14).map(n => n.options.silent), [false, false, false, false, true, true, true])
+  } finally { web.dispose() }
+
+  const calls = []
+  const desktop = browser({ desktop: { async notify(request) { calls.push(request); return { status: 'shown' } } } })
+  try {
+    desktop.send({ id: 'd1', key: 'd1', sessionId: 'child-d1', parentSessionId: 'main' })
+    desktop.send({ id: 'd2', key: 'd2', sessionId: 'main' })
+    desktop.service.update({ silentSubsessions: false })
+    desktop.send({ id: 'd3', key: 'd3', sessionId: 'child-d3', parentSessionId: 'main' })
+    desktop.send({ id: 'd4', key: 'd4', sessionId: 'main', silent: true })
+    const deliveries = calls.filter(call => !call.close)
+    assert.deepEqual(deliveries.map(call => [call.sessionId, call.silent]), [
+      ['child-d1', true],
+      ['main', false],
+      ['child-d3', false],
+      ['main', true],
+    ])
+  } finally { desktop.dispose() }
 })
 
 

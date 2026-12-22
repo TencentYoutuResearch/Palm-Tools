@@ -7,12 +7,20 @@
  */
 import { marked, Renderer, type Token, type Tokens } from 'marked'
 import DOMPurify from 'dompurify'
+import {
+  TOAST_DETAIL_MAX_LENGTH,
+  TOAST_MARKDOWN_INPUT_MAX_LENGTH,
+  boundToastMarkdownInput,
+} from './toast.ts'
+
+export { TOAST_DETAIL_MAX_LENGTH, TOAST_MARKDOWN_INPUT_MAX_LENGTH, boundToastMarkdownInput }
 
 const TOAST_ALLOWED_TAGS = ['strong', 'em', 'code', 'del', 'span']
 const TOAST_ALLOWED_TAG_SET = new Set(TOAST_ALLOWED_TAGS)
 const STRIP_BLOCK_TAGS = new Set(['script', 'style', 'iframe', 'video', 'audio', 'object', 'embed'])
 const SAFE_URL_SCHEME = /^(?:https?:|mailto:|\/|#)/i
 const UNSAFE_URL_SCHEME = /^(?:javascript|vbscript|data):/i
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => ({
@@ -24,13 +32,35 @@ function escapeHtml(text: string): string {
   }[char]!))
 }
 
-function decodeBasicEntities(text: string): string {
-  return text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&')
+function decodeHtmlEntities(text: string): string {
+  return text.replace(
+    /&(?:#(\d+)|#x([0-9a-fA-F]+)|(lt|gt|quot|apos|nbsp|amp));/g,
+    (match, dec?: string, hex?: string, named?: string) => {
+      if (dec !== undefined || hex !== undefined) {
+        const code = dec !== undefined ? Number.parseInt(dec, 10) : Number.parseInt(hex!, 16)
+        if (Number.isInteger(code) && code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)) {
+          return String.fromCodePoint(code)
+        }
+        return match
+      }
+      switch (named) {
+        case 'lt':
+          return '<'
+        case 'gt':
+          return '>'
+        case 'quot':
+          return '"'
+        case 'apos':
+          return "'"
+        case 'nbsp':
+          return ' '
+        case 'amp':
+          return '&'
+        default:
+          return match
+      }
+    },
+  )
 }
 
 function collapseInlineSpaces(text: string): string {
@@ -203,27 +233,111 @@ function sanitizeToastHtml(html: string): string {
     .trim()
 }
 
+type HtmlPiece =
+  | { kind: 'open'; tag: string }
+  | { kind: 'close'; tag: string }
+  | { kind: 'text'; value: string }
+
+function truncateToastInlineHtml(html: string, limit = TOAST_DETAIL_MAX_LENGTH): string {
+  if (!html || limit <= 0) return ''
+  const pieces: HtmlPiece[] = []
+  const tokenRe = /<(\/?)([a-z0-9]+)\b[^>]*>|([^<]+)/gi
+  let match: RegExpExecArray | null
+  while ((match = tokenRe.exec(html)) !== null) {
+    if (match[2]) {
+      const tag = match[2].toLowerCase()
+      if (!TOAST_ALLOWED_TAG_SET.has(tag)) continue
+      pieces.push({ kind: match[1] === '/' ? 'close' : 'open', tag })
+    } else if (match[3]) {
+      const decoded = decodeHtmlEntities(match[3])
+      if (decoded) pieces.push({ kind: 'text', value: decoded })
+    }
+  }
+
+  let totalGraphemes = 0
+  for (const piece of pieces) {
+    if (piece.kind === 'text') {
+      for (const _ of graphemeSegmenter.segment(piece.value)) totalGraphemes += 1
+    }
+  }
+  if (totalGraphemes === 0) return ''
+  if (totalGraphemes <= limit) return html
+  if (limit === 1) return '…'
+
+  const keepBudget = limit - 1
+  const kept: Array<{ grapheme: string; tags: string[] }> = []
+  const stack: string[] = []
+
+  outer: for (const piece of pieces) {
+    if (piece.kind === 'open') {
+      stack.push(piece.tag)
+    } else if (piece.kind === 'close') {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i] === piece.tag) {
+          stack.splice(i, 1)
+          break
+        }
+      }
+    } else {
+      for (const { segment } of graphemeSegmenter.segment(piece.value)) {
+        kept.push({ grapheme: segment, tags: [...stack] })
+        if (kept.length === keepBudget) break outer
+      }
+    }
+  }
+
+  while (kept.length > 0 && /^\s+$/u.test(kept[kept.length - 1].grapheme)) {
+    kept.pop()
+  }
+  const ellipsisTags = kept.length > 0 ? kept[kept.length - 1].tags : []
+  if (kept.length === 0 || kept[kept.length - 1].grapheme !== '…') {
+    kept.push({ grapheme: '…', tags: ellipsisTags })
+  }
+
+  let out = ''
+  let active: string[] = []
+  for (const item of kept) {
+    let common = 0
+    while (common < active.length && common < item.tags.length && active[common] === item.tags[common]) {
+      common += 1
+    }
+    for (let i = active.length - 1; i >= common; i--) {
+      out += `</${active[i]}>`
+    }
+    for (let i = common; i < item.tags.length; i++) {
+      out += `<${item.tags[i]}>`
+    }
+    active = item.tags
+    out += escapeHtml(item.grapheme)
+  }
+  for (let i = active.length - 1; i >= 0; i--) {
+    out += `</${active[i]}>`
+  }
+  return out
+}
+
 /**
  * Render an opt-in safe inline Markdown subset for a toast summary.
- * Returns DOMPurify-sanitized HTML limited to `strong / em / code / del / span` with no attributes.
+ * Bounds input to `<= 1024` graphemes, renders DOMPurify-sanitized HTML limited to
+ * `strong / em / code / del / span` with no attributes, and truncates visible text to `<= 220` graphemes.
  */
 export function renderToastInlineMarkdown(source: string): string {
-  const trimmed = source.trim()
-  if (!trimmed) return ''
-  const tokens = stripDangerousHtmlTokens(marked.lexer(trimmed, { gfm: true }))
+  const bounded = boundToastMarkdownInput(source, TOAST_MARKDOWN_INPUT_MAX_LENGTH).trim()
+  if (!bounded) return ''
+  const tokens = stripDangerousHtmlTokens(marked.lexer(bounded, { gfm: true }))
   const renderer = createInlineToastRenderer()
   const rendered = marked.parser(tokens, { renderer, gfm: true })
-  return sanitizeToastHtml(rendered)
+  return truncateToastInlineHtml(sanitizeToastHtml(rendered), TOAST_DETAIL_MAX_LENGTH)
 }
 
 /**
  * Convert an opt-in Markdown toast summary into clean plain text (for tooltips/accessibility)
- * without exposing raw Markdown delimiters like `**`, `` ` ``, or `~~`.
+ * truncated to `<= 220` graphemes without exposing raw Markdown delimiters like `**`, `` ` ``, or `~~`.
  */
 export function toastMarkdownToPlainText(source: string): string {
   const safeHtml = renderToastInlineMarkdown(source)
   if (!safeHtml) return ''
-  return decodeBasicEntities(safeHtml.replace(/<[^>]+>/g, ''))
+  return decodeHtmlEntities(safeHtml.replace(/<[^>]+>/g, ''))
     .replace(/\s+/g, ' ')
     .trim()
 }

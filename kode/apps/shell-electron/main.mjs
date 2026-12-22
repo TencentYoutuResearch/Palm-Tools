@@ -244,9 +244,8 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices, register
     if (action === 'view-diag') return views.diagnose(owner, params)
     if (action === 'reconnect-local-dsh') {
       if (owner.extension !== 'kode.new-ui') throw new Error('DSH view required')
-      const resolved = await engine.invoke('extension_resolve_view', { extension: owner.extension, view: owner.name })
-      if (new URL(resolved.url).origin !== owner.origin) throw new Error('DSH origin changed; reopen its view')
-      await owner.view.webContents.loadURL(resolved.url)
+      // The backend may come back on another port; the view keeps its origin.
+      await views.reconnect(owner)
       return
     }
     send('extension-view-action', { extension: owner.extension, view: owner.name, action, params })

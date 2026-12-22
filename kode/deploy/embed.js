@@ -142,7 +142,84 @@
   }
 
   // Host → view.
+  const MAX_TOASTS = 3
+  const SAFE_AVATAR_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i
+  const VALID_SEVERITIES = new Set(['info', 'success', 'warning', 'error'])
+  const VALID_STATUSES = new Set(['running', 'done', 'awaiting', 'failed', 'system'])
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+  const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null
+
   let layer = null
+  let anonToastSeq = 0
+  const activeToasts = new Map()
+
+  const isSafeAvatarDataUrl = value =>
+    typeof value === 'string' && SAFE_AVATAR_DATA_URL_RE.test(value.trim())
+
+  const collapseInlineText = value =>
+    String(value ?? '').replace(/[\r\n\t]+/g, ' ').replace(/ {2,}/g, ' ').trim()
+
+  const normalizeSeverity = severity =>
+    VALID_SEVERITIES.has(severity) ? severity : 'info'
+
+  const normalizeStatus = (status, severity) => {
+    if (VALID_STATUSES.has(status)) return status
+    if (severity === 'success') return 'done'
+    if (severity === 'warning') return 'awaiting'
+    if (severity === 'error') return 'failed'
+    return 'system'
+  }
+
+  const firstGrapheme = text => {
+    const clean = collapseInlineText(text)
+    if (!clean) return ''
+    if (graphemeSegmenter) {
+      for (const { segment } of graphemeSegmenter.segment(clean)) {
+        return segment.toUpperCase()
+      }
+    }
+    return (Array.from(clean)[0] ?? '').toUpperCase()
+  }
+
+  const createSemanticIconSvg = (status, severity) => {
+    const svg = document.createElementNS(SVG_NS, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('width', '14')
+    svg.setAttribute('height', '14')
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('stroke', 'currentColor')
+    svg.setAttribute('stroke-width', '2')
+    svg.setAttribute('stroke-linecap', 'round')
+    svg.setAttribute('stroke-linejoin', 'round')
+    svg.setAttribute('aria-hidden', 'true')
+    const addPath = d => {
+      const path = document.createElementNS(SVG_NS, 'path')
+      path.setAttribute('d', d)
+      svg.append(path)
+    }
+    if (status === 'done' || severity === 'success') {
+      addPath('M20 6 9 17l-5-5')
+    } else if (status === 'awaiting' || severity === 'warning') {
+      addPath('M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z')
+      addPath('M12 9v4')
+      addPath('M12 17h.01')
+    } else if (status === 'failed' || severity === 'error') {
+      addPath('M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z')
+      addPath('m15 9-6 6')
+      addPath('m9 9 6 6')
+    } else if (status === 'running') {
+      addPath('M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z')
+      addPath('M12 16v-4')
+      addPath('M12 8h.01')
+    } else {
+      addPath('m4 17 6-6-6-6')
+      addPath('M12 19h8')
+    }
+    return svg
+  }
+
   const ensureLayer = () => {
     if (layer?.isConnected) return layer
     const host = document.createElement('kode-host-layer')
@@ -150,44 +227,331 @@
     const shadow = host.attachShadow({ mode: 'closed' })
     shadow.innerHTML = `<style>
       :host { all: initial; }
-      .stack { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-      .toast { pointer-events: auto; max-width: 360px; padding: 10px 12px; border-radius: 10px; border: 1px solid; box-shadow: 0 8px 24px rgba(0,0,0,.14); cursor: default; animation: in .16s ease-out; }
-      .toast.light { background: #fff; color: #1f2328; border-color: rgba(31,35,40,.12); }
-      .toast.dark { background: #26272b; color: #ececed; border-color: rgba(255,255,255,.12); }
-      .toast .title { font-weight: 600; }
-      .toast .detail { margin-top: 2px; opacity: .78; white-space: pre-wrap; word-break: break-word; }
-      .toast.error { border-left: 3px solid #d1453b; }
-      .toast.warning { border-left: 3px solid #c98a12; }
+      *, *::before, *::after { box-sizing: border-box; }
+      .stack {
+        display: flex;
+        flex-direction: column-reverse;
+        gap: 8px;
+        align-items: flex-end;
+        max-width: calc(100vw - 32px);
+        font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      .toast {
+        --accent: #8a95ab;
+        --accent-tx: #a9b3c7;
+        --accent-soft: rgba(138, 149, 171, 0.16);
+        --bg: rgba(24, 29, 41, 0.92);
+        --fg: #eef2f8;
+        --fg-muted: #a0aac0;
+        --fg-subtle: #8a95ab;
+        --border: rgba(255, 255, 255, 0.14);
+        --surface-avatar: #202737;
+        --seam: #181d29;
+        --hover: rgba(255, 255, 255, 0.08);
+        --shadow: 0 8px 26px rgba(0, 0, 0, 0.44), 0 1px 4px rgba(0, 0, 0, 0.24);
+        pointer-events: auto;
+        width: min(320px, calc(100vw - 32px));
+        max-width: 100%;
+        padding: 9px 10px;
+        border-radius: 20px;
+        border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--border));
+        background: var(--bg);
+        color: var(--fg);
+        backdrop-filter: blur(18px) saturate(1.4);
+        -webkit-backdrop-filter: blur(18px) saturate(1.4);
+        box-shadow: var(--shadow);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        overflow: hidden;
+        cursor: default;
+        animation: in .18s cubic-bezier(.2, .9, .2, 1);
+      }
+      .toast.light {
+        --accent: #64748b;
+        --accent-tx: #475569;
+        --accent-soft: rgba(100, 116, 139, 0.12);
+        --bg: rgba(255, 255, 255, 0.94);
+        --fg: #141926;
+        --fg-muted: #4e5970;
+        --fg-subtle: #64748b;
+        --border: rgba(15, 23, 42, 0.12);
+        --surface-avatar: #e7ecf5;
+        --seam: #ffffff;
+        --hover: rgba(15, 23, 42, 0.06);
+        --shadow: 0 8px 24px rgba(15, 23, 42, 0.14), 0 1px 4px rgba(15, 23, 42, 0.06);
+      }
+      .toast[data-status="running"] { --accent: #5596ff; --accent-tx: #7cb0ff; --accent-soft: rgba(85, 150, 255, 0.16); }
+      .toast[data-status="done"] { --accent: #4ed17e; --accent-tx: #5ee08e; --accent-soft: rgba(78, 209, 126, 0.15); }
+      .toast[data-status="awaiting"] { --accent: #f7ad31; --accent-tx: #fbbf24; --accent-soft: rgba(247, 173, 49, 0.17); }
+      .toast[data-status="failed"] { --accent: #ef4444; --accent-tx: #f87171; --accent-soft: rgba(239, 68, 68, 0.16); }
+      .toast.light[data-status="running"] { --accent: #3b71e8; --accent-tx: #1d4ed8; --accent-soft: rgba(59, 113, 232, 0.12); }
+      .toast.light[data-status="done"] { --accent: #16a34a; --accent-tx: #15803d; --accent-soft: rgba(22, 163, 74, 0.12); }
+      .toast.light[data-status="awaiting"] { --accent: #d97706; --accent-tx: #b45309; --accent-soft: rgba(217, 119, 6, 0.13); }
+      .toast.light[data-status="failed"] { --accent: #dc2626; --accent-tx: #b91c1c; --accent-soft: rgba(220, 38, 38, 0.12); }
+      .avatar-wrap {
+        position: relative;
+        flex: none;
+        width: 32px;
+        height: 32px;
+      }
+      .avatar-face {
+        width: 32px;
+        height: 32px;
+        border-radius: 50%;
+        flex: none;
+        overflow: hidden;
+        display: grid;
+        place-items: center;
+        background: var(--surface-avatar);
+        color: var(--accent-tx);
+        box-shadow: inset 0 0 0 1px var(--border);
+      }
+      .avatar-face.is-fallback {
+        background: var(--accent-soft);
+        box-shadow: none;
+      }
+      .avatar-img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+      .avatar-badge {
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1;
+        letter-spacing: -0.02em;
+        color: var(--accent-tx);
+        user-select: none;
+      }
+      .status-dot {
+        position: absolute;
+        right: -1.5px;
+        bottom: -1.5px;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        border: 2px solid var(--seam);
+        background: var(--accent);
+      }
+      .status-dot[hidden] { display: none; }
+      .body {
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .title {
+        min-width: 0;
+        font-size: 12.5px;
+        font-weight: 600;
+        line-height: 1.32;
+        color: var(--fg);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .detail {
+        min-width: 0;
+        font-size: 11.5px;
+        line-height: 1.35;
+        color: var(--fg-muted);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        overflow-wrap: anywhere;
+      }
+      .detail[hidden] { display: none; }
+      .close {
+        flex: none;
+        width: 22px;
+        height: 22px;
+        padding: 0;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--fg-subtle);
+        font: 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+      }
+      .close:hover { background: var(--hover); color: var(--fg); }
+      .close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       @keyframes in { from { opacity: 0; transform: translateY(6px); } }
-    </style><div class="stack"></div>`
+      @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+    </style><div class="stack" role="region" aria-live="polite" aria-label="Notifications"></div>`
     root.appendChild(host)
     layer = shadow.querySelector('.stack')
     return layer
   }
-  const showToast = ({ title = '', detail = '', severity = 'info', theme = 'light', durationMs = 4000 }) => {
-    const item = document.createElement('div')
-    item.className = `toast ${theme === 'dark' ? 'dark' : 'light'} ${severity}`
-    const head = document.createElement('div')
-    head.className = 'title'
-    head.textContent = title
-    item.append(head)
-    if (detail) {
-      const body = document.createElement('div')
-      body.className = 'detail'
-      body.textContent = detail
-      item.append(body)
-    }
-    item.addEventListener('click', () => item.remove())
-    ensureLayer().append(item)
-    setTimeout(() => item.remove(), Math.max(1500, durationMs))
+
+  const removeToastByKey = key => {
+    const entry = activeToasts.get(key)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    entry.el.remove()
+    activeToasts.delete(key)
   }
+
+  const renderAvatarFallback = (face, status, severity, sourceLabel) => {
+    face.replaceChildren()
+    face.classList.add('is-fallback')
+    const initial = status !== 'system' ? firstGrapheme(sourceLabel) : ''
+    if (initial) {
+      const badge = document.createElement('span')
+      badge.className = 'avatar-badge'
+      badge.textContent = initial
+      face.append(badge)
+    } else {
+      face.append(createSemanticIconSvg(status, severity))
+    }
+  }
+
+  const renderAvatarContent = (entry, nextAvatarDataUrl) => {
+    const safeUrl = isSafeAvatarDataUrl(nextAvatarDataUrl) ? nextAvatarDataUrl.trim() : null
+    if (entry.renderedAvatarUrl === safeUrl && entry.avatarRendered) return
+    entry.renderedAvatarUrl = safeUrl
+    entry.avatarRendered = true
+    if (safeUrl) {
+      entry.avatarFace.replaceChildren()
+      entry.avatarFace.classList.remove('is-fallback')
+      const img = document.createElement('img')
+      img.className = 'avatar-img'
+      img.alt = ''
+      img.draggable = false
+      img.addEventListener('error', () => {
+        if (entry.renderedAvatarUrl !== safeUrl) return
+        entry.renderedAvatarUrl = null
+        renderAvatarFallback(entry.avatarFace, entry.status, entry.severity, entry.sourceLabel)
+      })
+      img.src = safeUrl
+      entry.avatarFace.append(img)
+    } else {
+      renderAvatarFallback(entry.avatarFace, entry.status, entry.severity, entry.sourceLabel)
+    }
+  }
+
+  const showToast = (message = {}) => {
+    const hasId = message.id !== undefined && message.id !== null && String(message.id) !== ''
+    const key = hasId ? String(message.id) : `anon:${++anonToastSeq}`
+    const severity = normalizeSeverity(message.severity)
+    const status = normalizeStatus(message.status, severity)
+    const theme = message.theme === 'dark' ? 'dark' : 'light'
+    const title = collapseInlineText(message.title)
+    const sourceLabel = collapseInlineText(message.sourceLabel)
+    const rawDetail = collapseInlineText(message.detail)
+    const detail = rawDetail || (status !== 'system' && sourceLabel && sourceLabel !== title ? sourceLabel : '')
+    const durationMs = Math.max(1500, Number(message.durationMs) || 4000)
+
+    const existing = activeToasts.get(key)
+    if (existing) {
+      existing.severity = severity
+      existing.status = status
+      existing.sourceLabel = sourceLabel
+      existing.el.className = `toast ${theme} ${severity}`
+      existing.el.setAttribute('data-status', status)
+      existing.el.setAttribute('role', severity === 'error' ? 'alert' : 'status')
+      existing.statusDot.hidden = status === 'system'
+      if (title) existing.titleEl.textContent = title
+      existing.detailEl.textContent = detail
+      existing.detailEl.hidden = !detail
+      // Update avatar in place without resetting timer or recreating the card.
+      if (Object.prototype.hasOwnProperty.call(message, 'avatarDataUrl')) {
+        renderAvatarContent(existing, message.avatarDataUrl)
+      }
+      return
+    }
+
+    const item = document.createElement('div')
+    item.className = `toast ${theme} ${severity}`
+    item.setAttribute('data-toast-id', key)
+    item.setAttribute('data-status', status)
+    item.setAttribute('role', severity === 'error' ? 'alert' : 'status')
+
+    const avatarWrap = document.createElement('div')
+    avatarWrap.className = 'avatar-wrap'
+    avatarWrap.setAttribute('aria-hidden', 'true')
+
+    const avatarFace = document.createElement('div')
+    avatarFace.className = 'avatar-face'
+    avatarWrap.append(avatarFace)
+
+    const statusDot = document.createElement('span')
+    statusDot.className = 'status-dot'
+    statusDot.hidden = status === 'system'
+    avatarWrap.append(statusDot)
+
+    const body = document.createElement('div')
+    body.className = 'body'
+
+    const titleEl = document.createElement('div')
+    titleEl.className = 'title'
+    titleEl.textContent = title
+    body.append(titleEl)
+
+    const detailEl = document.createElement('div')
+    detailEl.className = 'detail'
+    detailEl.textContent = detail
+    detailEl.hidden = !detail
+    body.append(detailEl)
+
+    const closeBtn = document.createElement('button')
+    closeBtn.type = 'button'
+    closeBtn.className = 'close'
+    closeBtn.setAttribute('aria-label', 'Dismiss notification')
+    closeBtn.textContent = '×'
+    closeBtn.addEventListener('click', event => {
+      event.stopPropagation()
+      removeToastByKey(key)
+    })
+
+    item.append(avatarWrap, body, closeBtn)
+
+    const entry = {
+      key,
+      el: item,
+      avatarFace,
+      statusDot,
+      titleEl,
+      detailEl,
+      severity,
+      status,
+      sourceLabel,
+      renderedAvatarUrl: null,
+      avatarRendered: false,
+      timer: setTimeout(() => removeToastByKey(key), durationMs),
+    }
+
+    renderAvatarContent(entry, message.avatarDataUrl)
+    activeToasts.set(key, entry)
+    ensureLayer().append(item)
+
+    while (activeToasts.size > MAX_TOASTS) {
+      const oldestKey = activeToasts.keys().next().value
+      if (oldestKey === undefined) break
+      removeToastByKey(oldestKey)
+    }
+  }
+
   Object.defineProperty(window, '__kodeHostReceive', {
     value: message => {
       if (message?.type === 'toast') showToast(message)
+      if (message?.type === 'toast-dismiss' && message.id !== undefined && message.id !== null) {
+        removeToastByKey(String(message.id))
+      }
       // Kode's own appearance, which can differ from the system's.
       if (message?.type === 'theme' && (message.theme === 'dark' || message.theme === 'light')) {
         root.setAttribute('data-kode-theme', message.theme)
         root.style.colorScheme = message.theme
+        for (const entry of activeToasts.values()) {
+          entry.el.classList.toggle('dark', message.theme === 'dark')
+          entry.el.classList.toggle('light', message.theme === 'light')
+        }
       }
       window.dispatchEvent(new CustomEvent('kode-host', { detail: message }))
     },

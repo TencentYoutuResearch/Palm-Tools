@@ -23,8 +23,23 @@ const body = source
   .slice(source.indexOf('export function extensionUrl('))
   .replace(/\bexport\s+(?=function|class)/g, '')
 
-function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController } = {}) {
+function fakeOrigin(port = 23456) {
+  return {
+    forwarded: [],
+    closed: 0,
+    async forward(raw) {
+      this.forwarded.push(raw)
+      const url = new URL(raw)
+      url.port = String(port)
+      return url
+    },
+    async close() { this.closed += 1 },
+  }
+}
+
+function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController, dshOrigin = fakeOrigin(), viewRecord } = {}) {
   let nowValue = 1000
+  let backendUrl = 'http://127.0.0.1:6712/'
   const events = []
   const calls = []
   const createdViews = []
@@ -101,7 +116,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
         resolveCount += 1
         if (resolveDelayMs > 0) await new Promise(r => setTimeout(r, resolveDelayMs))
         return {
-          url: 'http://127.0.0.1:6712/',
+          url: backendUrl,
           contribution: { drag_region: null, html_attributes: {} },
         }
       }
@@ -133,6 +148,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
     shell: { openExternal: async () => {} },
     readFile: async path => {
       if (String(path).endsWith('embed.js')) return '/*embed*/__KODE_EMBED_CONFIG__'
+      if (viewRecord && String(path).endsWith('.dsh-view.json')) return JSON.stringify(viewRecord)
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
     },
     join,
@@ -149,6 +165,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
     configureExtensionProxy: async () => {},
     prepareExtensionAssets: async () => false,
     recoverExtensionStyles: async () => false,
+    StableOrigin: class { constructor() { throw new Error('Tests inject dshOrigin') } },
   }
 
   const { Views } = compileFunction(
@@ -171,11 +188,13 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
     { shell: '/tmp/shell', embed: '/tmp/embed.js' },
     desktop,
     browser,
-    { hideDebounceMs, now: () => nowValue, log },
+    { hideDebounceMs, now: () => nowValue, log, dshOrigin },
   )
 
   return {
     views,
+    dshOrigin,
+    setBackend: url => { backendUrl = url },
     powerMonitor: mocks.powerMonitor,
     events,
     calls,
@@ -536,4 +555,84 @@ test('DSH is shown at DOM readiness while subresources are still loading', { tim
   finishLoad()
   assert.ok(h.calls.some(([channel, event, payload]) =>
     channel === 'kode:event' && event === 'extension-view-action' && payload.action === 'app-update-state'))
+})
+
+test('DSH loads its stable origin and a backend restart on another port keeps that origin', async t => {
+  const bootId = '0f8fad5b-d9cb-469f-a165-70867728950e'
+  const h = createHarness({ viewRecord: { url: 'http://127.0.0.1:6712/?token=launch', bootId } })
+  t.after(() => h.views.destroy())
+  h.setBackend('http://127.0.0.1:6712/?token=launch')
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 }, fragment: 'kode-open-session=a' })
+  const record = h.views.get('kode.new-ui', 'dsh')
+  const wc = record.view.webContents
+  assert.deepEqual(wc.loadedUrls, ['http://127.0.0.1:23456/?token=launch#kode-open-session=a'])
+  assert.equal(record.origin, 'http://127.0.0.1:23456')
+  assert.equal(record.url, 'http://127.0.0.1:6712/?token=launch')
+  // The DSH ownership record names the backend, not the stable origin.
+  assert.equal(record.bootId, bootId)
+  assert.deepEqual(h.dshOrigin.forwarded, ['http://127.0.0.1:6712/?token=launch'])
+  // Native bridges trust only the stable origin the page actually runs on.
+  assert.equal(h.views.owner({ sender: wc, senderFrame: wc.mainFrame }), record)
+  assert.equal(h.views.owner({ sender: wc, senderFrame: { url: 'http://127.0.0.1:6712/' } }), undefined)
+  const navigation = { url: 'http://127.0.0.1:6712/other', preventDefault() { this.prevented = true } }
+  wc.emit('will-navigate', navigation)
+  assert.equal(navigation.prevented, true)
+
+  // In-place reconnect after the backend restarted elsewhere.
+  h.setBackend('http://127.0.0.1:7001/?token=relaunch')
+  await h.views.reconnect(record)
+  assert.equal(wc.loadedUrls.at(-1), 'http://127.0.0.1:23456/?token=relaunch')
+  assert.equal(record.url, 'http://127.0.0.1:7001/?token=relaunch')
+  assert.equal(h.views.get('kode.new-ui', 'dsh'), record)
+
+  // A fresh view after Kode/extension restart lands on the same origin too.
+  h.views.closeExtension('kode.new-ui')
+  h.setBackend('http://127.0.0.1:7555/?token=third')
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  const reopened = h.views.get('kode.new-ui', 'dsh')
+  assert.notEqual(reopened, record)
+  assert.equal(reopened.origin, record.origin)
+  assert.equal(reopened.bootId, undefined, 'a stale ownership record for another backend is ignored')
+  assert.equal(reopened.view.webContents.loadedUrls.at(-1), 'http://127.0.0.1:23456/?token=third')
+
+  h.views.destroy()
+  assert.equal(h.dshOrigin.closed, 1)
+})
+
+test('reconnect refuses a changed origin and other extensions keep their own backend origin', async t => {
+  const origin = fakeOrigin()
+  const h = createHarness({ dshOrigin: origin })
+  t.after(() => h.views.destroy())
+  await h.views.show({ extension: 'kode.multi', view: 'main', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  const other = h.views.get('kode.multi', 'main')
+  assert.equal(other.origin, 'http://127.0.0.1:6712')
+  assert.deepEqual(other.view.webContents.loadedUrls, ['http://127.0.0.1:6712/'])
+  assert.deepEqual(origin.forwarded, [])
+
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  const record = h.views.get('kode.new-ui', 'dsh')
+  origin.forward = async raw => Object.assign(new URL(raw), { port: '24000' })
+  await assert.rejects(h.views.reconnect(record), /DSH origin changed/)
+  assert.equal(record.view.webContents.loadedUrls.length, 1)
+
+  // A backend URL outside loopback is never forwarded or loaded.
+  h.setBackend('http://10.1.2.3:6712/')
+  origin.forward = async () => assert.fail('non-loopback backend reached the forwarder')
+  await assert.rejects(h.views.reconnect(record), /loopback origin/)
+})
+
+test('without a stable origin (disabled or failing) DSH still loads its backend directly', async t => {
+  const h = createHarness({ dshOrigin: null })
+  t.after(() => h.views.destroy())
+  await h.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  assert.equal(h.views.get('kode.new-ui', 'dsh').origin, 'http://127.0.0.1:6712')
+
+  const failing = fakeOrigin()
+  failing.forward = async () => { throw new Error('No free loopback port for the DSH stable origin') }
+  const f = createHarness({ dshOrigin: failing })
+  t.after(() => f.views.destroy())
+  const warn = t.mock.method(console, 'warn', () => {})
+  await f.views.show({ extension: 'kode.new-ui', view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  assert.equal(f.views.get('kode.new-ui', 'dsh').origin, 'http://127.0.0.1:6712')
+  assert.match(String(warn.mock.calls[0].arguments.join(' ')), /stable origin unavailable/)
 })

@@ -8,7 +8,20 @@
  */
 import { derived, get, writable } from 'svelte/store'
 import { notifyBotOnDesktop } from './bot_report_notification.ts'
-import { dismissToastsByNotification, pushToast, resolveToastStatus, toastAvatarFromSpec, type ToastInput } from './toast.ts'
+import {
+  TOAST_DETAIL_MAX_LENGTH,
+  TOAST_MARKDOWN_INPUT_MAX_LENGTH,
+  TOAST_TITLE_MAX_LENGTH,
+  boundToastMarkdownInput,
+  clipToastText,
+  dismissToastsByNotification,
+  formatToastSingleLine,
+  pushToast,
+  resolveToastStatus,
+  toastAvatarFromSpec,
+  type ToastInput,
+} from './toast.ts'
+import { toastMarkdownToPlainText } from './toast_markdown.ts'
 import { isBotNotificationUiMessage, type BotNotificationUiMessage } from './bot_notifications.ts'
 import { extensionIpc, type ExtensionInfo, type ExtensionPanel, type ExtensionUiMessage, type ExtensionProgress, type ExtensionSessionView, type ExtensionViewAction } from './ipc.ts'
 
@@ -130,16 +143,27 @@ export function buildKodeNotifyToast(
   })
   const notificationGroup = message.group?.trim() || (message.bot_id ? `bot:${message.bot_id}` : undefined)
   const notificationId = message.id?.trim() || undefined
-  const semanticTitle = message.subtitle?.trim() || message.title
+  const semanticTitle = formatToastSingleLine(message.subtitle?.trim() || message.title, TOAST_TITLE_MAX_LENGTH)
+  const sourceLabel = message.bot_name?.trim()
+    ? formatToastSingleLine(message.bot_name.trim(), TOAST_TITLE_MAX_LENGTH)
+    : undefined
+  const boundedBody = message.body?.trim()
+    ? boundToastMarkdownInput(message.body, TOAST_MARKDOWN_INPUT_MAX_LENGTH)
+    : ''
+  const detail = (boundedBody && toastMarkdownToPlainText(boundedBody))
+    ? boundedBody
+    : (message.body_plain?.trim()
+      ? clipToastText(message.body_plain, TOAST_DETAIL_MAX_LENGTH)
+      : undefined)
   return {
     severity: message.severity,
     format: 'markdown',
     status,
     title: semanticTitle,
-    detail: message.body || message.body_plain || undefined,
+    detail,
     avatar,
     sourceKind,
-    sourceLabel: message.bot_name?.trim() || undefined,
+    sourceLabel,
     botId: message.bot_id ?? null,
     ...(notificationId ? { notificationId } : {}),
     ...(notificationGroup ? { notificationGroup } : {}),

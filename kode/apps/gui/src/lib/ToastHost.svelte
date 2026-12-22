@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
+    TOAST_DETAIL_MAX_LENGTH,
+    TOAST_TITLE_MAX_LENGTH,
+    formatToastSingleLine,
     toasts,
     removeToast,
     pauseToast,
@@ -11,7 +14,13 @@
     type ToastSeverity,
     type ToastStatus,
   } from './toast'
-  import { avatarLibrary, findGalleryAvatar, loadAvatarLibrary, type AvatarStatus } from './avatars'
+  import {
+    avatarLibrary,
+    findGalleryAvatar,
+    loadAvatarLibrary,
+    resolveGalleryAvatarFallback,
+    type AvatarStatus,
+  } from './avatars'
   import { currentLocale } from './i18n'
   import { renderToastInlineMarkdown, toastMarkdownToPlainText } from './toast_markdown'
   import AvatarSprite from './AvatarSprite.svelte'
@@ -28,6 +37,8 @@
 
   let now = $state(Date.now())
   let failedImageUrls = $state<Record<string, true>>({})
+  let resolvedAvatarUrls = $state<Record<string, string | null>>({})
+  const pendingGalleryFallbacks = new Set<string>()
 
   let isZh = $derived($currentLocale === 'zh-CN')
 
@@ -35,10 +46,25 @@
     now = Date.now()
   })
 
-  // Load avatar library lazily whenever a toast carries an avatarId.
+  // Load avatar library lazily whenever a toast carries an avatarId, and fall back
+  // to `resolve_bot_notification_avatar` when a gallery avatar exceeds the 16 MiB budget.
   $effect(() => {
-    if ($toasts.some((item) => Boolean(item.avatar?.avatarId?.trim()))) {
+    const list = $toasts
+    const library = $avatarLibrary
+    if (list.some((item) => Boolean(item.avatar?.avatarId?.trim()))) {
       void loadAvatarLibrary()
+    }
+    for (const item of list) {
+      const avatarId = item.avatar?.avatarId?.trim()
+      if (!avatarId) continue
+      if (hasSpriteMatch(library, avatarId, item.status)) continue
+      if (Object.prototype.hasOwnProperty.call(resolvedAvatarUrls, avatarId)) continue
+      if (pendingGalleryFallbacks.has(avatarId)) continue
+      pendingGalleryFallbacks.add(avatarId)
+      void resolveGalleryAvatarFallback(avatarId).then((url) => {
+        pendingGalleryFallbacks.delete(avatarId)
+        resolvedAvatarUrls = { ...resolvedAvatarUrls, [avatarId]: url }
+      })
     }
   })
 
@@ -82,13 +108,30 @@
 
   type AvatarTier = 'sprite' | 'image' | 'cli' | 'system'
 
-  function resolveAvatarTier(toast: Toast, library: AvatarLibrary): AvatarTier {
+  function resolveToastImageUrl(
+    toast: Toast,
+    resolvedFallbacks: Record<string, string | null>,
+  ): string | null {
+    const direct = toast.avatar?.imageUrl?.trim()
+    if (direct && !failedImageUrls[direct]) return direct
+    const avatarId = toast.avatar?.avatarId?.trim()
+    if (avatarId) {
+      const fallback = resolvedFallbacks[avatarId]
+      if (fallback && !failedImageUrls[fallback]) return fallback
+    }
+    return null
+  }
+
+  function resolveAvatarTier(
+    toast: Toast,
+    library: AvatarLibrary,
+    resolvedFallbacks: Record<string, string | null>,
+  ): AvatarTier {
     const av = toast.avatar
     if (av?.avatarId?.trim() && hasSpriteMatch(library, av.avatarId, toast.status)) {
       return 'sprite'
     }
-    const imageUrl = av?.imageUrl?.trim()
-    if (imageUrl && !failedImageUrls[imageUrl]) {
+    if (resolveToastImageUrl(toast, resolvedFallbacks)) {
       return 'image'
     }
     if (av?.backendKey?.trim()) {
@@ -122,14 +165,17 @@
     return zh ? '忽略' : 'Dismiss'
   }
 
-  function cardAriaLabel(toast: Toast, zh: boolean): string {
+  function cardAriaLabel(toast: Toast, displayTitle: string, zh: boolean): string {
     const action = openActionLabel(toast, zh)
-    if (toast.parentSessionTitle) {
+    const parentTitle = toast.parentSessionTitle
+      ? formatToastSingleLine(toast.parentSessionTitle, TOAST_TITLE_MAX_LENGTH)
+      : ''
+    if (parentTitle) {
       return zh
-        ? `${toast.title}，${action}「${toast.parentSessionTitle}」`
-        : `${toast.title}, open ${toast.parentSessionTitle}`
+        ? `${displayTitle}，${action}「${parentTitle}」`
+        : `${displayTitle}, open ${parentTitle}`
     }
-    return `${toast.title} (${action})`
+    return `${displayTitle} (${action})`
   }
 
   function subagentPrefix(toast: Toast, zh: boolean): string {
@@ -188,13 +234,17 @@
 <div class="toast-host" role="region" aria-live="polite" aria-label={isZh ? '应用内通知' : 'Notifications'}>
   {#each $toasts as t (t.id)}
     {@const clickable = isToastClickable(t)}
-    {@const tier = resolveAvatarTier(t, $avatarLibrary)}
+    {@const imageUrl = resolveToastImageUrl(t, resolvedAvatarUrls)}
+    {@const tier = resolveAvatarTier(t, $avatarLibrary, resolvedAvatarUrls)}
     {@const isSystemPill = t.sourceKind === 'system' && tier === 'system'}
+    {@const displayTitle = formatToastSingleLine(t.title, TOAST_TITLE_MAX_LENGTH)}
     {@const showLineage = t.sourceKind === 'subagent' && Boolean(t.parentSessionTitle?.trim())}
     {@const rawDetail = !showLineage ? (t.detail?.trim() || '') : ''}
     {@const useMarkdownDetail = Boolean(rawDetail) && t.format === 'markdown'}
     {@const markdownHtml = useMarkdownDetail ? renderToastInlineMarkdown(rawDetail) : ''}
-    {@const plainSubtitle = !showLineage ? (rawDetail || (t.sourceKind !== 'system' ? t.sourceLabel?.trim() : '')) : ''}
+    {@const plainSubtitle = !showLineage
+      ? formatToastSingleLine(rawDetail || (t.sourceKind !== 'system' ? (t.sourceLabel?.trim() || '') : ''), TOAST_DETAIL_MAX_LENGTH)
+      : ''}
     {@const subtitleTooltip = useMarkdownDetail ? toastMarkdownToPlainText(rawDetail) : plainSubtitle}
     {@const pct = toastProgressPercent(t, now)}
 
@@ -217,8 +267,7 @@
         <button
           type="button"
           class="toast-card-hit"
-          aria-label={cardAriaLabel(t, isZh)}
-          title={subtitleTooltip || undefined}
+          aria-label={cardAriaLabel(t, displayTitle, isZh)}
           onclick={() => handleActivate(t)}
         ></button>
       {/if}
@@ -245,14 +294,14 @@
                   label={t.sourceLabel ?? t.title}
                 />
               </div>
-            {:else if tier === 'image' && t.avatar?.imageUrl}
+            {:else if tier === 'image' && imageUrl}
               <div class="toast-avatar-face">
                 <img
                   class="toast-avatar-img"
-                  src={t.avatar.imageUrl}
+                  src={imageUrl}
                   alt=""
                   draggable="false"
-                  onerror={() => markImageFailed(t.avatar!.imageUrl!)}
+                  onerror={() => markImageFailed(imageUrl)}
                 />
               </div>
             {:else}
@@ -269,11 +318,13 @@
 
       <div class="toast-body">
         <div class="toast-top">
-          <strong class="toast-title">{t.title}</strong>
+          <strong class="toast-title">{displayTitle}</strong>
         </div>
         {#if showLineage && t.parentSessionTitle}
-          <div class="toast-sub">
-            <span>{subagentPrefix(t, isZh)}</span><span class="toast-arrow">→</span><span>{subagentTarget(t.parentSessionTitle, isZh)}</span>
+          {@const lineagePrefix = formatToastSingleLine(subagentPrefix(t, isZh), TOAST_TITLE_MAX_LENGTH)}
+          {@const lineageTarget = subagentTarget(formatToastSingleLine(t.parentSessionTitle, TOAST_TITLE_MAX_LENGTH), isZh)}
+          <div class="toast-sub toast-lineage">
+            <span class="toast-lineage-prefix">{lineagePrefix}</span><span class="toast-arrow">→</span><span class="toast-lineage-target">{lineageTarget}</span>
           </div>
         {:else if useMarkdownDetail}
           {#if markdownHtml}
@@ -693,6 +744,9 @@
     gap: 1px;
     pointer-events: none;
   }
+  .toast:not(.clickable) .toast-body {
+    pointer-events: auto;
+  }
   .toast-top {
     display: flex;
     align-items: center;
@@ -700,6 +754,7 @@
     min-width: 0;
   }
   .toast-title {
+    min-width: 0;
     font-size: 12.5px;
     font-weight: 640;
     line-height: 1.32;
@@ -713,6 +768,25 @@
     font-size: 11px;
     line-height: 1.35;
     color: var(--toast-text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .toast-sub.toast-lineage {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .toast-lineage-prefix {
+    flex: none;
+    max-width: 50%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .toast-lineage-target {
+    flex: 1 1 auto;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -737,6 +811,7 @@
     color: var(--toast-text);
   }
   .toast-arrow {
+    flex: none;
     color: var(--accent-tx);
     font-weight: 700;
     margin: 0 3px;
