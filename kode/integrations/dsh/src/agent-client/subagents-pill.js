@@ -49,8 +49,8 @@
     const entries = subagentEntries({ childSessions, subagents })
     const floor = entries.reduce((latest, entry) => Math.max(latest, entry.recent_floor ?? 0), turnFloor ?? 0)
     return entries.filter(entry => {
-      if (entry.archived) return false
       if (isActiveEntry(entry)) return true
+      if (entry.archived) return false
       const activity = Math.max(entry.started_at ?? 0, entry.last_active_at ?? 0)
       if (floor && activity) return activity >= floor
       if (turnSeq && entry.seq) return entry.seq >= turnSeq
@@ -516,6 +516,9 @@
     const children = useProjection?.('kodeNativeSubagents')
     const activity = useProjection?.('kodeSessionActivity')
     const turns = useProjection?.('turnOutline') ?? []
+    const childRelay = useProjection?.('kodeSessionPanel', state =>
+      state?.relays?.findLast(row => row.relation === 'child_assignment' || row.relation === 'child_report')?.id)
+    useEffect(() => { if (childRelay) void refreshSessionTree() }, [childRelay])
     const links = useLinkedSessions()
     const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
     const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? (() => emptyLiveSessions))?.byId ?? {}
@@ -573,5 +576,5 @@
       turnFloor: activity?.recent_turn_floor,
       turnSeq: turns[Math.max(0, turns.length - 2)]?.seq,
     })
-    return h(SubagentsPill, { entries, onOpenSession: id => void avatarContext?.get('uiWorkspace')?.openSession(id) })
+    return h(SubagentsPill, { entries, onOpenSession: id => void openPeerSession(id) })
   }

@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2760 / 2760 | 100.0% |
-| en | English | 2760 / 2760 | 100.0% |
-| ja | 日本語 | 2656 / 2760 | 96.2% |
-| es | Español | 2651 / 2760 | 96.1% |
-| fr | Français | 2651 / 2760 | 96.1% |
-| de | Deutsch | 2651 / 2760 | 96.1% |
-| ru | Русский | 2651 / 2760 | 96.1% |
-| pt | Português (Brasil) | 2651 / 2760 | 96.1% |
+| zh | 中文 | 2761 / 2761 | 100.0% |
+| en | English | 2761 / 2761 | 100.0% |
+| ja | 日本語 | 2656 / 2761 | 96.2% |
+| es | Español | 2651 / 2761 | 96.0% |
+| fr | Français | 2651 / 2761 | 96.0% |
+| de | Deutsch | 2651 / 2761 | 96.0% |
+| ru | Русский | 2651 / 2761 | 96.0% |
+| pt | Português (Brasil) | 2651 / 2761 | 96.0% |
 
-源文案 2760 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2761 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2055,6 +2055,7 @@
 | 已置顶 | Pinned | — | — | — | — | — | — |
 | 其他伙伴 | Other partners | — | — | — | — | — | — |
 | {name} 的对话背景预览 | Conversation background preview for {name} | — | — | — | — | — | — |
+| 会话已归档或不在当前主机目录中 | This session is archived or missing from the current host directory | — | — | — | — | — | — |
 | 跳转对端会话：{name} | Open peer conversation: {name} | — | — | — | — | — | — |
 | 待处理 | Needs attention | — | — | — | — | — | — |
 | 计划 | Planned | — | — | — | — | — | — |

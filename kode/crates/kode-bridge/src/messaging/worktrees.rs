@@ -2203,10 +2203,13 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
 /// cleanup TTL is a grace period for unclaimed worktrees only.
 fn finished_owners(hub: &Hub) -> HashSet<String> {
     let mut finished = HashSet::new();
+    let mut active = Vec::new();
     if let Ok(document) = hub.store.document(super::session_lifecycle::DOCUMENT) {
         for (id, row) in super::session_lifecycle::state_document(&document["value"]) {
             if matches!(row.state, super::session_lifecycle::State::Done | super::session_lifecycle::State::Archived | super::session_lifecycle::State::Purged) {
                 finished.insert(id);
+            } else if row.state == super::session_lifecycle::State::Active {
+                active.push(id);
             }
         }
     }
@@ -2217,9 +2220,10 @@ fn finished_owners(hub: &Hub) -> HashSet<String> {
             .flat_map(|(_, table)| table["archivedSessionIds"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned))));
         finished.extend(archived);
     }
+    let active: HashSet<_> = super::session_lifecycle::expand_ids(hub, &active).into_iter().collect();
     for task in super::ext::tasks::view(hub, None).unwrap_or_default() {
         if matches!(task.status.as_str(), "done" | "cancelled") {
-            finished.extend(task.session_uuid);
+            finished.extend(task.session_uuid.filter(|id| !active.contains(id)));
         }
     }
     // The lifecycle document keys principals, worktrees are bound to native or

@@ -138,12 +138,13 @@ test('a Kode notice asks for a report to the user instead of a reply to the noti
 
 test('title is preserved independently of the body and its continuation offsets', () => {
   const title = '审阅 "SSH" 状态 🦊'
-  const source = { ...message('🦊'.repeat(4000)), title, in_reply_to: 'original' }
+  const source = { ...message('🦊'.repeat(4000)), title, relation: 'child_report', in_reply_to: 'original' }
   const input = relayInput(source, 'input-id')
   const parsed = readRelayEnvelope(input.content[0].text)
   const offset = Number(/offset=(\d+);/.exec(parsed.content)[1])
   assert.ok(Buffer.byteLength(JSON.stringify(input)) <= 8192)
   assert.equal(parsed.title, title)
+  assert.equal(parsed.relation, 'child_report')
   assert.equal(parsed.replyTo, 'original')
   assert.equal(parsed.content.split('\n')[0], '🦊'.repeat(offset))
   const page = messagePage(source, offset)

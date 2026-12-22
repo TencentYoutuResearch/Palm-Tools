@@ -475,6 +475,30 @@ fn mark_owner_done(f: &Fixture, owner: &str) {
 }
 
 #[tokio::test]
+async fn active_alias_is_not_finished_by_an_old_task() {
+    let f = Fixture::new();
+    let updated = now();
+    let task = serde_json::from_value(json!({
+        "id":"task", "bot":"bot_test", "kind":"task", "title":"task", "detail":"",
+        "status":"done", "reason":"", "payload":null, "session_uuid":"native-child",
+        "nudged":0, "last_activity":updated, "created":updated, "updated":updated, "closed":updated,
+    })).unwrap();
+    f.hub.ext.store.save_task(&task).unwrap();
+    let index = f.hub.store.document("session-index").unwrap();
+    f.hub.store.save_document("session-index", index["revision"].as_u64().unwrap(),
+        json!({"native_sessions":[{"dsh_session_id":"dsh-child","session_id":"native-child"}]})).unwrap();
+    assert!(finished_owners(&f.hub).contains("dsh-child"));
+
+    let key = crate::messaging::session_lifecycle::DOCUMENT;
+    let document = f.hub.store.document(key).unwrap();
+    f.hub.store.save_document(key, document["revision"].as_u64().unwrap(),
+        json!({"version":1,"sessions":{"dsh-child":{"state":"active","reactivated_at":updated}}})).unwrap();
+    let finished = finished_owners(&f.hub);
+    assert!(!finished.contains("native-child"));
+    assert!(!finished.contains("dsh-child"));
+}
+
+#[tokio::test]
 async fn finished_owner_skips_ttl_even_with_build_artifacts() {
     let f = Fixture::new();
     let repo = f.repo("app");
