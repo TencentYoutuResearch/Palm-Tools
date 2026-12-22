@@ -117,6 +117,19 @@ Envelope _assistantMessageEvent(int index) => Envelope(
   },
 );
 
+Envelope _attentionEvent(
+  String type,
+  int ts, [
+  Map<String, dynamic> payload = const {},
+]) => Envelope(
+  protocolVersion: 'v1',
+  schemaVersion: 1,
+  sessionId: 7,
+  ts: ts,
+  type: type,
+  payload: payload,
+);
+
 Future<void> _settle() async {
   await Future<void>.delayed(const Duration(milliseconds: 20));
 }
@@ -297,6 +310,155 @@ void main() {
       isNull,
     );
   });
+
+  testWidgets('history replay clears stale attention and unblocks sending', (
+    tester,
+  ) async {
+    final api = _FakeApiClient()
+      ..history = [
+        _attentionEvent('ask_user_question', 1, {
+          'request_id': 'ask-old',
+          'question_id': 'ask-old',
+        }),
+        _attentionEvent('interaction.resolved', 2, {'request_id': 'ask-old'}),
+        _attentionEvent('session.attention_cleared', 3),
+        _assistantMessageEvent(4),
+      ];
+    final events = StreamController<Envelope>();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        eventStreamProvider.overrideWith((ref) => events.stream),
+      ],
+    );
+    addTearDown(events.close);
+    addTearDown(container.dispose);
+    container.read(sessionAttentionProvider.notifier).reconcile(7, 'ask');
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: KillLaTheme.light(),
+          home: const SessionDetailScreen(sessionId: 7),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Waiting for your response'), findsNothing);
+    expect(container.read(sessionAttentionProvider)[7], isNull);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('session-composer-input')),
+      'continue without a pending prompt',
+    );
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.pump();
+
+    expect(api.sent, ['continue without a pending prompt\n']);
+  });
+
+  testWidgets('reconnect clears attention when the clear event was missed', (
+    tester,
+  ) async {
+    final ask = _attentionEvent('ask_user_question', 1, {
+      'request_id': 'ask-old',
+      'question_id': 'ask-old',
+    });
+    final api = _FakeApiClient()..history = [ask];
+    final events = StreamController<Envelope>();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        eventStreamProvider.overrideWith((ref) => events.stream),
+      ],
+    );
+    addTearDown(events.close);
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: KillLaTheme.light(),
+          home: const SessionDetailScreen(sessionId: 7),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Waiting for your response'), findsOneWidget);
+    expect(container.read(sessionAttentionProvider)[7], 'ask');
+
+    api.history = [
+      ask,
+      _attentionEvent('interaction.resolved', 2, {'request_id': 'ask-old'}),
+      _attentionEvent('session.attention_cleared', 3),
+    ];
+    events.add(
+      Envelope(
+        protocolVersion: 'v1',
+        schemaVersion: 1,
+        sessionId: 0,
+        ts: 4,
+        type: 'connection.hello',
+        payload: const {'event_seq': 4},
+      ),
+    );
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    expect(api.historyCalls.length, 2);
+    expect(container.read(sessionAttentionProvider)[7], isNull);
+    expect(find.text('Waiting for your response'), findsNothing);
+  });
+
+  testWidgets('an unresolved question still blocks sending', (tester) async {
+    final api = _FakeApiClient()
+      ..history = [
+        _attentionEvent('ask_user_question', 1, {
+          'request_id': 'ask-live',
+          'question_id': 'ask-live',
+        }),
+      ];
+    final events = StreamController<Envelope>();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        eventStreamProvider.overrideWith((ref) => events.stream),
+      ],
+    );
+    addTearDown(events.close);
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: KillLaTheme.light(),
+          home: const SessionDetailScreen(sessionId: 7),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(container.read(sessionAttentionProvider)[7], 'ask');
+
+    await tester.enterText(
+      find.byKey(const ValueKey('session-composer-input')),
+      'blocked message',
+    );
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.pump();
+
+    expect(api.sent, isEmpty);
+    expect(
+      find.text('Answer the pending question or plan before sending.'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets(
     'native tool status updates merge into one card and keep input details',
     (tester) async {
