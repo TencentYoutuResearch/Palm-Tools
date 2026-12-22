@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { evaluateBody, main, validationBlock } from './check-pr-local-validation.mjs';
+
+const complete = `## Summary
+
+Gate the PR body.
+
+## Local validation
+
+- base_sha: \`1646c8f7\`
+- commands: \`node --test kode/scripts/check-bare-cjk.test.mjs\`, \`git diff --check\`
+- passed: 12, failed: 0, skipped: 0
+
+## Release Note
+
+English release note.
+`;
+
+test('accepts a structured Local validation block with all fields', () => {
+  const result = evaluateBody(complete);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.missing, []);
+  assert.equal(result.fields.base_sha, '1646c8f7');
+  assert.deepEqual(result.fields.commands, [
+    'node --test kode/scripts/check-bare-cjk.test.mjs', 'git diff --check',
+  ]);
+  assert.equal(result.fields.passed, 12);
+  assert.equal(result.fields.failed, 0);
+  assert.equal(result.fields.skipped, 0);
+});
+
+test('recognizes equivalent headings, fenced commands and count-first wording', () => {
+  for (const heading of ['## Validation', '**Local validation:**', '### 验证结果（rebase 前 `0b63de4a`）']) {
+    const body = `${heading}\n\n\`\`\`\nnode --test kode/scripts/check-bare-cjk.test.mjs\n\`\`\`\n\nbase_sha: 9cd15d26\n1854 tests, 1812 pass, **0 fail**, 41 skipped\n`;
+    assert.equal(evaluateBody(body).ok, true, heading);
+  }
+  const block = validationBlock(complete);
+  assert.equal(block.heading, '## Local validation');
+  assert.match(block.text, /base_sha/);
+  assert.doesNotMatch(block.text, /Release Note/);
+});
+
+test('reports every missing field without inventing values from other sections', () => {
+  const result = evaluateBody('## Validation\n\n- `npm test`: 92 passed, 0 failed\n\n## Release Note\n\nbase_sha: 1646c8f7, 7 skipped\n');
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.missing, ['base_sha', 'skipped']);
+  assert.equal(result.fields.passed, 92);
+  assert.equal(result.fields.failed, 0);
+  assert.equal(evaluateBody('no validation section').missing.length, 6);
+  assert.equal(evaluateBody('').ok, false);
+});
+
+test('reads the pull_request event payload and records warnings/summary', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'kode-pr-body-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const event = join(directory, 'event.json');
+  const summary = join(directory, 'summary.md');
+  writeFileSync(event, JSON.stringify({ pull_request: { body: complete } }));
+  assert.equal(main(['--event', event], { GITHUB_STEP_SUMMARY: summary }), 0);
+  assert.match(readSummary(summary), /Status: complete/);
+  writeFileSync(event, JSON.stringify({ pull_request: { body: '## Local validation\n\n- base_sha: `1646c8f7`\n' } }));
+  assert.equal(main(['--event', event, '--strict'], { GITHUB_STEP_SUMMARY: summary }), 1);
+  assert.equal(main(['--event', event], { GITHUB_STEP_SUMMARY: summary }), 0);
+  assert.match(readSummary(summary), /incomplete \(commands, passed, failed, skipped\)/);
+});
+
+function readSummary(path) {
+  return readFileSync(path, 'utf8');
+}
+
+test('json output is machine readable', () => {
+  const result = JSON.parse(capture(['--body', complete, '--json']));
+  assert.equal(result.ok, true);
+  assert.equal(result.fields.base_sha, '1646c8f7');
+});
+
+test('emits workflow annotations only inside Actions', () => {
+  const args = ['--body', '## Local validation\n\n- base_sha: `1646c8f7`\n'];
+  assert.match(capture(args), /::warning title=Local validation::/, 'with GITHUB_ACTIONS=true');
+  assert.doesNotMatch(capture(args, {}), /::warning/, 'outside Actions');
+});
+
+function capture(args, env = { GITHUB_ACTIONS: 'true' }) {
+  const lines = [];
+  const log = console.log;
+  console.log = (line) => lines.push(line);
+  try {
+    main(args, env);
+  } finally {
+    console.log = log;
+  }
+  return lines.join('\n');
+}

@@ -29,6 +29,14 @@ test('maps diff paths to package checks and gates Electron walkthrough', () => {
   assert.equal(planVerification(['README.md'], 'all', crateName).length, 0);
 });
 
+test('plans PR check script unit tests when their sources change', () => {
+  assert.deepEqual(planVerification(['kode/scripts/check-bare-cjk.mjs'], 'auto').map(check => check.args), [
+    ['--test', 'scripts/check-pr-local-validation.test.mjs', 'scripts/check-bare-cjk.test.mjs'],
+  ]);
+  assert.equal(planVerification(['kode/scripts/check-pr-local-validation.test.mjs'], 'auto').length, 1);
+  assert.equal(planVerification(['kode/scripts/bare-cjk-allowlist.json'], 'auto').length, 0);
+});
+
 test('isolates runtime configuration without mutating the parent environment', () => {
   const env = {
     KODE_GUI_RUNTIME: 'desktop', KODE_SPECOPS_BIN: '/mock/specops',

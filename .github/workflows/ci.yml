@@ -274,3 +274,46 @@ jobs:
           name: electron-desktop-${{ matrix.os }}
           path: kode/target/ci-electron/*
           if-no-files-found: error
+
+  # The push-main matrix is asynchronous, so a red main has no PR check to
+  # report it. Keep the failed-run conclusion (GitHub then notifies watchers)
+  # and add one explicit annotation + summary line for the GitHub watch flow.
+  # There is no webhook/bot credential here: delivery into the Kode main
+  # session depends on that existing watch connector polling notifications.
+  main-failure-notice:
+    name: Main CI failure notice
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(needs.*.result, 'failure') }}
+    needs: [headless, frontend, specops, electron]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Annotate the failed main run
+        shell: bash
+        env:
+          HEADLESS_RESULT: ${{ needs.headless.result }}
+          FRONTEND_RESULT: ${{ needs.frontend.result }}
+          SPECOPS_RESULT: ${{ needs.specops.result }}
+          ELECTRON_RESULT: ${{ needs.electron.result }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          failed=()
+          for pair in "headless:$HEADLESS_RESULT" "frontend:$FRONTEND_RESULT" "specops:$SPECOPS_RESULT" "electron:$ELECTRON_RESULT"; do
+            name="${pair%%:*}"
+            result="${pair##*:}"
+            if [[ "$result" == failure ]]; then
+              failed+=("$name")
+            fi
+          done
+          message="Main CI failed at $HEAD_SHA: ${failed[*]}. See $RUN_URL"
+          echo "::error title=Main CI failed::$message"
+          {
+            echo "## Main CI failed"
+            echo
+            echo "- Commit: \`$HEAD_SHA\`"
+            echo "- Failed jobs: ${failed[*]}"
+            echo "- Run: $RUN_URL"
+            echo
+            echo "GitHub notifies repository watchers of the failed workflow run; the existing Kode GitHub watch flow can surface that notification in the main session. No webhook or bot credential is configured in this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
