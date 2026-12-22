@@ -58,6 +58,7 @@
     // Disposer of the remote session's live stream while a receipt is open.
     const watching = useRef(null)
     useEffect(() => () => { following.current = null; watching.current?.(); watching.current = null }, [])
+    useEffect(() => composerHeightGuard.install(keyboard?.editor), [keyboard])
     useEffect(() => {
       if (!props.sessionId || typeof markDshStartup !== 'function' || !globalThis.MutationObserver) return
       const root = keyboard?.editor?.getRootElement?.()

@@ -14,6 +14,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const markdownToolbarLabels = { get codeLabel() { return kodeT('代码') }, get wrapLabel() { return kodeT('自动换行') }, get unwrapLabel() { return kodeT('取消自动换行') } }
   const markdownLabels = { code: { get copyLabel() { return kodeT('复制') }, get copiedLabel() { return kodeT('已复制') }, toolbarLabels: markdownToolbarLabels }, get footnotes() { return kodeT('脚注') } }
   // @include agent-directory.js
+  // @include composer-height-guard.js
   // @include composer.js
   // @include quote-reply.js
   /* @localMarkdownFileLinks */
