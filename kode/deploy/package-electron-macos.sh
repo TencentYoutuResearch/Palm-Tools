@@ -21,6 +21,9 @@ bash apps/shell-electron/build.sh --package
 APP="$ROOT/target/electron-app/Kode-darwin-$ELECTRON_ARCH/Kode.app"
 RES="$APP/Contents/Resources"
 test -s "$RES/resources/kode-remote-memory-bridge-linux-musl.tar.gz"
+# Notarization unpacks nested archives. A Mach-O inside the vendored plugin
+# cannot be Developer ID signed in place, so reject it before submitting.
+node deploy/vendor-macho.mjs "$RES/resources/extensions/kode-new-ui/vendor/kode-dsh.tgz"
 # Require the actual target architecture, including every Electron helper and
 # all Rust/Bun sidecars. screen-layout is a deliberately universal helper.
 verify_arch() {

@@ -11,6 +11,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findMachOInTgz } from '../../../deploy/vendor-macho.mjs'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 // Refuse mixed-version artifacts: all custom browser bundles must be rebuilt
@@ -29,6 +30,11 @@ try {
       const rel = relative(root, path).split(sep).join('/')
       if (!rel) return true
       if (rel.split('/').includes('node_modules')) return false
+      // The desktop view runs headless under `dsh web`; only the owned Desktop
+      // shell installer needs screen-layout, and Electron ships its own signed
+      // copy in Contents/Resources/bin. A linker-signed Mach-O sealed inside
+      // the vendored tarball cannot be notarized.
+      if (rel === 'assets/desktop/screen-layout') return false
       // Remote hosts need per-platform Rust bundles; desktop views do not.
       if (rel.startsWith('assets/remote')) return rel === 'assets/remote'
       return roots.has(rel.split('/')[0]) || ['README.md', 'cordis.patch.yml', 'cordis.remote.patch.yml', 'package.json'].includes(rel)
@@ -56,6 +62,10 @@ try {
   // Never duplicate optional platform binaries in the vendored plugin.
   const heavy = files.find(file => /(?:^|\/)(?:libreoffice-kit|sherpa-onnx)(?:[-./]|$)/i.test(file.path))
   if (heavy) throw new Error('Optional engine bundled in desktop plugin: ' + heavy.path)
+  // Fail at the source: nested Mach-O files cannot be Developer ID signed once
+  // packed, and notarization inspects archives inside the submitted .app.
+  const nested = await findMachOInTgz(join(staging, filename))
+  if (nested.length) throw new Error('Nested Mach-O in desktop plugin: ' + nested.map(file => `${file.path} (${file.kind})`).join(', '))
 
   await rm(output, { recursive: true, force: true })
   await cp(join(root, 'kode-extension'), output, { recursive: true })

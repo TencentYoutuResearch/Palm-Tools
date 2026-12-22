@@ -4,6 +4,7 @@ import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promi
 import { execFileSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findMachOInTgz } from '../../deploy/vendor-macho.mjs'
 
 // deploy/resources is copied once, outside app.asar and the DSH tarball.
 // Reject extra variants, original artwork, links and incomplete sets before signing.
@@ -37,6 +38,10 @@ const root = resolve(here, '../..')
 const resources = join(root, 'deploy/resources')
 await checkAvatars(resources)
 if (process.argv[2] === '--check-avatars') process.exit(0)
+// The notary service unpacks archives nested in the .app and rejects a Mach-O
+// without Developer ID signing; such a binary cannot be signed inside a tarball.
+const nested = await findMachOInTgz(join(resources, 'extensions/kode-new-ui/vendor/kode-dsh.tgz'))
+if (nested.length) throw new Error('Nested Mach-O in vendored plugin: ' + nested.map(file => `${file.path} (${file.kind})`).join(', '))
 const { packager } = await import('@electron/packager')
 const profile = process.argv[2] ?? 'release'
 if (!['release', 'debug'].includes(profile)) throw new Error('Expected release or debug profile')
