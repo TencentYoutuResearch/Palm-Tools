@@ -193,38 +193,125 @@ test('queue summaries show structured source, summary text and readonly pill wit
   }
 })
 
-test('withdrawal UI confirms with the user and only reports success after removal', async () => {
+test('session communication cards omit the withdraw button while preserving historical delivery and reply statuses', () => {
+  assert.equal(source.includes('function WithdrawMessage'), false)
   const calls = []
-  let current = 'loading', effect, confirmed = false
-  const scope = {
-    h: (type, props, label) => ({ type, props, label }),
-    useState: initial => initial === 'loading' ? [current, value => { current = value }] : ['', () => {}],
-    useEffect: fn => { effect = fn },
-    kodeT: key => key, confirm: () => confirmed,
-    fetchHost: async (path, options) => {
-      calls.push([path, JSON.parse(options.body)])
-      return { ok: true, state: calls.length === 1 ? null : 'requested' }
-    },
-    parseHostJson: response => response,
-    clearTimeout, setTimeout,
+  const directory = {
+    nodeId: 'local',
+    sessions: [{ address: { node_id: 'local', session_id: 'peer' }, title: '评审助手' }],
+    error: '',
   }
-  vm.runInNewContext(source.slice(source.indexOf('  function WithdrawMessage'), source.indexOf('  function MessagingTool(')), scope)
-  const render = () => scope.WithdrawMessage({ id: 'msg', sessionId: 'sender' })
-  render()
-  effect()
-  await new Promise(resolve => setImmediate(resolve))
-  const button = render()
-  button.props.onClick()
-  assert.equal(current, null)
-  confirmed = true
-  button.props.onClick()
-  render()
-  effect()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(calls[1], ['/api/kode/dispatch/cancellation', { message_id: 'msg', source_session: 'sender', request: true }])
-  assert.equal(render().label, '撤回请求处理中')
-  current = 'cancel_unconfirmed'
-  assert.match(render().label, /未确认/)
-  current = 'queued_removed'
-  assert.equal(render().label, '已撤回')
+  const sessions = { list: { subscribe() {}, getSnapshot: () => ({ byId: { sender: { title: '当前会话' }, peer: { title: '评审助手' } } }) } }
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
+  const between = (from, to) => {
+    const start = source.indexOf(from)
+    assert.notEqual(start, -1, `missing start marker: ${from}`)
+    const end = source.indexOf(to, start)
+    assert.notEqual(end, -1, `missing end marker: ${to}`)
+    return source.slice(start, end)
+  }
+  const scope = {
+    h,
+    kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (_, k) => params[k] ?? '') : key,
+    React: { Fragment: 'fragment' },
+    useSyncExternalStore: (_sub, get) => get(),
+    useState: initial => [initial, () => {}],
+    useEffect: fn => fn(),
+    useMemo: fn => fn(),
+    refreshNames() {},
+    namesStore: { subscribe() {}, getSnapshot: () => directory },
+    fetchHost: path => { calls.push(path); throw new Error(`unexpected fetchHost(${path})`) },
+    textContent: content => typeof content === 'string' ? content : content?.[0]?.text ?? '',
+    cardKey: id => id,
+    DisclosurePanelRows: 'DisclosurePanelRows',
+    PanelMarkdown: 'PanelMarkdown',
+    Failure: 'Failure',
+    SessionImages: 'SessionImages',
+    RelayEchoVisibility: 'RelayEchoVisibility',
+    IconPaperPlaneOutlineRegular: 'plane',
+    IconMailReadOutlineRegular: 'mail-read',
+    IconChevronDownOutlineRegular: 'chevron',
+  }
+  vm.runInNewContext([
+    between('  const deliveryStatusLabels =', '\n') + '\n',
+    between('  function relayTitlePrefix(', '  let namesSnapshot ='),
+    between('  function useNames(', '  // Presentation only'),
+    between('  const relayKinds = {', '  // Agent prose reads'),
+    between('  function relayTime(', '  function HistoricalRelay('),
+    between('  function relayKind(', '  function KodeCommunication('),
+    between('  function MessagingTool(', '  function SessionWorktreeStatus('),
+  ].join('\n'), scope)
+
+  const expand = node => !node || typeof node !== 'object' ? node
+    : Array.isArray(node) ? node.map(expand)
+    : typeof node.type === 'function' ? expand(node.type(node.props))
+    : { ...node, children: expand(node.children) }
+  const buttonsOf = (node, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) { node.forEach(item => buttonsOf(item, out)); return out }
+    if (node.type === 'button') out.push(node)
+    buttonsOf(node.children, out)
+    return out
+  }
+  const textOf = node => node == null || node === false ? ''
+    : typeof node !== 'object' ? String(node)
+    : Array.isArray(node) ? node.map(textOf).join('')
+    : textOf(node.children)
+
+  const relays = [
+    { id: 'm-wait', direction: 'sent', nodeId: 'local', sessionId: 'peer', title: '待回复请求', content: '请看下', status: 'queued' },
+    { id: 'm-ans', direction: 'sent', nodeId: 'local', sessionId: 'peer', title: '已答复请求', content: '已处理', status: 'accepted', answered: true },
+    { id: 'm-uncertain', direction: 'sent', nodeId: 'local', sessionId: 'peer', title: '待确认消息', content: '网络抖动', status: 'uncertain' },
+    { id: 'm-fail', direction: 'sent', nodeId: 'local', sessionId: 'peer', title: '失败消息', content: '拒绝投递', status: 'rejected' },
+  ]
+  for (const row of relays) {
+    const card = expand(scope.MessagingTool({
+      toolName: 'kode_sessions_send',
+      phase: 'result',
+      sessionId: 'sender',
+      sessions,
+      useDisclosure: () => ({ expanded: true, setExpanded() {} }),
+      useProjection: () => relays,
+      block: {
+        isError: false,
+        args: { text: key => ({ node_id: row.nodeId, session_id: row.sessionId, title: row.title, content: row.content })[key] },
+        content: [{ type: 'text', text: JSON.stringify({ message: { id: row.id, status: row.status, created_at: 1700000000000 } }) }],
+      },
+    }))
+    assert.equal(buttonsOf(card).some(btn => /撤回/.test(textOf(btn))), false)
+    assert.doesNotMatch(JSON.stringify(card), /撤回消息|无法确认撤回状态/)
+  }
+
+  const waitingCard = expand(scope.MessagingTool({
+    toolName: 'kode_sessions_send',
+    phase: 'result',
+    sessionId: 'sender',
+    sessions,
+    useDisclosure: () => ({ expanded: true, setExpanded() {} }),
+    useProjection: () => relays,
+    block: {
+      isError: false,
+      args: { text: key => ({ node_id: 'local', session_id: 'peer', title: '待回复请求', content: '请看下' })[key] },
+      content: [{ type: 'text', text: JSON.stringify({ message: { id: 'm-wait', status: 'queued' } }) }],
+    },
+  }))
+  assert.match(JSON.stringify(waitingCard), /等待对方回复，已入队/)
+
+  const panelRows = scope.CommunicationRows({ sessionId: 'sender', sessions, messages: relays }).props
+  const renderedDetails = relays.map(row => ({ props: panelRows.rowProps(row), detail: expand(panelRows.content(row)) }))
+  assert.equal(renderedDetails.some(entry => /撤回/.test(JSON.stringify(entry))), false)
+  assert.match(renderedDetails[0].props.hint, /等待对方回复，已入队/)
+  assert.match(renderedDetails[1].props.hint, /已收到回复/)
+  assert.match(JSON.stringify(renderedDetails[2].detail), /投递结果待确认，对方可能已收到/)
+  assert.match(JSON.stringify(renderedDetails[3].detail), /未送达：已拒绝/)
+
+  const incoming = expand(scope.RelayCard({
+    relay: { id: 'r-in', address: 'local/peer', replyTo: 'm-ans', title: '评审结论', content: '通过' },
+    nameOf: scope.useNames(sessions),
+    sessionId: 'sender',
+    useProjection: () => relays,
+  }))
+  assert.equal(buttonsOf(incoming).some(btn => /撤回/.test(textOf(btn))), false)
+  assert.match(JSON.stringify(incoming), /收到对方回复/)
+  assert.deepEqual(calls, [])
 })

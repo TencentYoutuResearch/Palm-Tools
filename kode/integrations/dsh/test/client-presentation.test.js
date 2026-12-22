@@ -2892,6 +2892,9 @@ test('sessions_send cards collapse to the two session names and title, with stat
   assert.match(text(card(true)), /机密正文/)
   assert.doesNotMatch(text(card(true)), /发送时：|投递状态不代表/)
   const expand = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? node.map(expand) : typeof node.type === 'function' ? expand(node.type(node.props)) : { ...node, children: expand(node.children) }
+  const openWithId = JSON.stringify(expand(card(true, false, { id: 'm1', status: 'queued' })))
+  assert.doesNotMatch(openWithId, /撤回消息|无法确认撤回状态/, 'expanded send card renders no withdraw button')
+  assert.match(openWithId, /已发送，已入队/, 'expanded send card preserves delivery status')
   const failed = JSON.stringify(expand(card(false, true)))
   assert.match(failed, /"className":"kode-relay-badge","data-badge":"fail"/, 'a failed send is told by the red corner badge')
   assert.match(failed, /"className":"kode-sr-only"},"children":\["，已发送，未送达：通信未成功"\]/, 'and named for screen readers')

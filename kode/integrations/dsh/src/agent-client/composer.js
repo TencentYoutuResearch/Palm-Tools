@@ -261,7 +261,6 @@
             : receipt.state === 'degraded' ? `已派发给 ${who}（${receipt.detail || '对方 Kode 版本过旧，无法自动回报'}）`
             : receipt.state === 'failed' ? `${who} 未能接收：${receipt.detail || '投递失败'}`
             : `派发失败：${receipt.error}`),
-        receipt.id && !dispatchFinal(receipt.state) && h(WithdrawMessage, { key: receipt.id, id: receipt.id, sessionId: props.sessionId }),
         receipt.state !== 'sending' && h('button', { type: 'button', 'aria-label': '关闭', onClick: () => { following.current = null; watching.current?.(); watching.current = null; setDispatchReceipt(null) } }, '×')),
       body)
   }
