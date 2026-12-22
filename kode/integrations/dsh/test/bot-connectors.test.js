@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BotConnectors, CONNECTOR_CATALOG, MCP_APP_CATALOG, resolveMcpAppUrl, buildWatchSpecForConnector, connectorHowToAsk } from '../src/bot-connectors.js'
+import { BotConnectors, CONNECTOR_CATALOG, MCP_APP_CATALOG, resolveMcpAppUrl, buildWatchSpecForConnector, connectorHowToAsk, connectorsPrompt, sanitizeMcpPromptUrl } from '../src/bot-connectors.js'
 
 function mockBackend() {
   const docs = new Map()
@@ -488,12 +488,134 @@ test('each 伙伴 binds its own WeCom bot: routing by bot, first sender adopted,
   assert.deepEqual(synced, [])
 })
 
-test('a GitHub connector without a folder watches a legacy default_cwd, else the first associated workspace', async () => {
+test('GitHub connector default workspace follows unified priority existing -> workspaces[0] -> legacy default_cwd (excluding normalized/realpath botHome) -> fallback', async t => {
   const store = new BotConnectors(mockBackend(), { execFile: async () => ({ stdout: '', stderr: '' }) })
-  const linked = await store.upsert({ id: 'b_new', name: '新伙伴', workspaces: ['/repo/linked', '/repo/other'] }, { type: 'github', config: { repo: 'org/repo' } })
-  assert.equal(linked.config.workspace, '/repo/linked')
-  const legacy = await store.upsert({ id: 'b_old', name: '老伙伴', default_cwd: '/repo/legacy', workspaces: ['/repo/linked'] }, { type: 'github', config: { repo: 'org/repo' } })
-  assert.equal(legacy.config.workspace, '/repo/legacy')
-  const none = await store.upsert({ id: 'b_home', name: '空伙伴' }, { type: 'github', config: { repo: 'org/repo' } })
+
+  // 1. workspaces[0] beats legacy default_cwd
+  const both = await store.upsert(
+    { id: 'b_both', name: '双配置伙伴', home: '/bots/b_both', default_cwd: '/repo/legacy', workspaces: ['/repo/linked', '/repo/other'] },
+    { type: 'github', config: { repo: 'org/repo' } },
+  )
+  assert.equal(both.config.workspace, '/repo/linked')
+
+  // 2. existing workspace beats workspaces[0] when updating without explicit workspace field
+  const updatedExisting = await store.upsert(
+    { id: 'b_both', name: '双配置伙伴', home: '/bots/b_both', workspaces: ['/repo/other'] },
+    { id: both.id, type: 'github', config: { repo: 'org/repo-v2' } },
+  )
+  assert.equal(updatedExisting.config.workspace, '/repo/linked')
+
+  // 3. legacy default_cwd is used when workspaces is empty and default_cwd != botHome
+  const legacyOnly = await store.upsert(
+    { id: 'b_old', name: '老伙伴', home: '/bots/b_old', default_cwd: '/repo/legacy', workspaces: [] },
+    { type: 'github', config: { repo: 'org/repo-legacy' } },
+  )
+  assert.equal(legacyOnly.config.workspace, '/repo/legacy')
+
+  // 4. trailing-slash or symlinked default_cwd pointing to botHome is filtered out in favor of fallback workspaces[0]
+  const tmp = await mkdtemp(join(tmpdir(), 'kode-gh-home-norm-'))
+  t.after(() => rm(tmp, { recursive: true, force: true }))
+  const realHome = join(tmp, 'real-bot-home')
+  const symHome = join(tmp, 'sym-bot-home')
+  await mkdir(realHome, { recursive: true })
+  await symlink(realHome, symHome)
+
+  const trailingSlashHome = await store.upsert(
+    { id: 'b_slash', name: '尾斜杠伙伴', home: '/bots/b_slash', default_cwd: '/bots/b_slash/', workspaces: [] },
+    { type: 'github', config: { repo: 'org/slash' } },
+    { workspaces: [{ path: '/repo/fallback' }] },
+  )
+  assert.equal(trailingSlashHome.config.workspace, '/repo/fallback')
+
+  const symlinkedHome = await store.upsert(
+    { id: 'b_sym', name: '软链伙伴', home: realHome, default_cwd: `${symHome}/`, workspaces: [] },
+    { type: 'github', config: { repo: 'org/sym' } },
+    { workspaces: [{ path: '/repo/fallback-sym' }] },
+  )
+  assert.equal(symlinkedHome.config.workspace, '/repo/fallback-sym')
+
+  const none = await store.upsert({ id: 'b_home', name: '空伙伴', home: '/bots/b_home', default_cwd: '/bots/b_home/' }, { type: 'github', config: { repo: 'org/none' } })
   assert.equal(none.config.workspace, '')
+})
+
+test('sanitizeMcpPromptUrl and connectorsPrompt strip userinfo and sensitive query params and refuse invalid URLs', () => {
+  assert.equal(
+    sanitizeMcpPromptUrl('https://alice:s3cr3t@mcp.example.com/sse?token=tok123&api_key=k456&access_token=at789&sig=s000&region=ap#frag_secret'),
+    'https://mcp.example.com/sse?region=ap',
+  )
+  assert.equal(
+    sanitizeMcpPromptUrl('https://user:pass@mcp.example.com/mcp?secret=xyz'),
+    'https://mcp.example.com/mcp',
+  )
+  assert.equal(sanitizeMcpPromptUrl('not-a-valid-url?token=leak123'), null)
+  assert.equal(sanitizeMcpPromptUrl('file:///etc/passwd'), null)
+
+  const howClean = connectorHowToAsk({
+    type: 'mcp',
+    name: 'InternalMCP',
+    config: { url: 'https://admin:pwd123@mcp.internal.example/v1?token=secret_tok&signature=sig_1&team=infra' },
+  })
+  assert.equal(howClean, '直接通过 MCP 地址 https://mcp.internal.example/v1?team=infra 调用 InternalMCP 工具')
+
+  const howInvalid = connectorHowToAsk({
+    type: 'mcp',
+    name: 'BrokenMCP',
+    config: { url: '://bad-url?token=leak_bad' },
+  })
+  assert.equal(howInvalid, '通过已配置的 MCP 服务器调用 BrokenMCP')
+
+  const prompt = connectorsPrompt([
+    {
+      type: 'mcp',
+      name: 'InternalMCP',
+      enabled: true,
+      config: {
+        url: 'https://admin:pwd123@mcp.internal.example/v1?api_key=key_secret&env=prod',
+        notes: '备用 https://u:p@backup.example/mcp?access_token=note_secret',
+      },
+    },
+    {
+      type: 'mcp',
+      name: 'BrokenMCP',
+      enabled: true,
+      config: { url: 'not-a-url?secret=raw_secret' },
+    },
+  ])
+  assert.match(prompt, /https:\/\/mcp\.internal\.example\/v1\?env=prod/)
+  assert.match(prompt, /https:\/\/backup\.example\/mcp/)
+  assert.match(prompt, /通过已配置的 MCP 服务器调用 BrokenMCP/)
+  for (const secret of ['admin', 'pwd123', 'key_secret', 'u:p@', 'note_secret', 'raw_secret', 'not-a-url']) {
+    assert.equal(prompt.includes(secret), false, `Prompt leaked ${secret}: ${prompt}`)
+  }
+})
+
+test('admitWeComSender fires onPromptChange when first sender is auto-admitted or admin updates members', async () => {
+  const refreshed = []
+  const wecom = { ensureBotSecret: async () => {}, syncBots: async () => {}, notifyMembers: async () => {} }
+  const store = new BotConnectors(mockBackend(), {
+    wecom,
+    execFile: async () => ({ stdout: '', stderr: '' }),
+    onPromptChange: async botId => { refreshed.push(botId) },
+  })
+  const conn = await store.upsert(
+    { id: 'bot-wecom', name: '企微伙伴' },
+    { type: 'wecom', config: { bot_id: 'aib-refresh', secret: 'sec' } },
+  )
+
+  // First sender auto-admitted -> allowed_senders goes 0 -> 1 -> triggers onPromptChange
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-refresh', chat_id: 'c1', sender: 'alice', content: 'hello' }), true)
+  assert.deepEqual(refreshed, ['bot-wecom'])
+
+  // Repeat message from already-allowed sender does not mutate allowed_senders -> no redundant refresh
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-refresh', chat_id: 'c1', sender: 'alice', content: 'again' }), true)
+  assert.deepEqual(refreshed, ['bot-wecom'])
+
+  // Admin command adding bob -> allowed_senders goes 1 -> 2 -> triggers onPromptChange
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-refresh', chat_id: 'c1', sender: 'alice', content: '允许 bob' }), false)
+  assert.deepEqual(refreshed, ['bot-wecom', 'bot-wecom'])
+
+  // Admin command removing bob -> allowed_senders goes 2 -> 1 -> triggers onPromptChange
+  assert.equal(await store.acceptsWeComMention({ bot_id: 'aib-refresh', chat_id: 'c1', sender: 'alice', content: '移除 bob' }), false)
+  assert.deepEqual(refreshed, ['bot-wecom', 'bot-wecom', 'bot-wecom'])
+  assert.ok(conn.id)
 })

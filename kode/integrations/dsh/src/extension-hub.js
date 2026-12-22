@@ -1,5 +1,5 @@
 /** Thin adapter to Kode's authoritative backend. */
-import { usesNativePluginArgs, withNativePlugins } from './native-extensions.js'
+import { resolveAllowedPluginIds, usesNativePluginArgs, withNativePlugins } from './native-extensions.js'
 import { botCapabilities, codexPluginServers } from './bot-capabilities.js'
 import { withLegacyBotRuntime } from './bot-runtime-overlay.js'
 export const HUB_PATH = '/api/v1/messaging/workbench/agent-hub'
@@ -12,10 +12,9 @@ function sanitizeBotContext(context) {
   if (!botId) return undefined
   const sanitized = { ...context, botId }
   if (Object.hasOwn(context, 'child')) sanitized.child = Boolean(context.child)
-  if (context.allowedPluginIds != null) {
-    sanitized.allowedPluginIds = Array.isArray(context.allowedPluginIds) || context.allowedPluginIds instanceof Set
-      ? [...new Set([...context.allowedPluginIds].filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()))]
-      : []
+  const allowedSet = resolveAllowedPluginIds(context)
+  if (allowedSet !== null) {
+    sanitized.allowedPluginIds = [...allowedSet]
   }
   return sanitized
 }
@@ -65,11 +64,14 @@ export class ExtensionHub {
     const safeContext = sanitizeBotContext(context)
     if (!safeContext && !usesNativePluginArgs(profile)) return profile
     const hub = snapshot ?? await this.read()
-    const native = withNativePlugins(profile, hub?.sources ?? [], hub?.profileTargets, hub?.targets, safeContext)
+    const native = withNativePlugins(profile, hub?.sources ?? [], hub?.profileTargets, hub?.targets, safeContext, options)
     const scoped = threadId ? withLegacyBotRuntime(native, safeContext, threadId) : native
-    return safeContext
-      ? { ...scoped, botContext: safeContext, botCapabilities: botCapabilities(hub, safeContext, options) }
-      : scoped
+    if (!safeContext) return scoped
+    const capabilities = botCapabilities(hub, safeContext, options)
+    if (native.nativePluginWarnings?.length) {
+      capabilities.warnings = [...capabilities.warnings, ...native.nativePluginWarnings]
+    }
+    return { ...scoped, botContext: safeContext, botCapabilities: capabilities }
   }
   async *reviewCodexServers({ signal } = {}) {
     const hub = await this.read(signal)

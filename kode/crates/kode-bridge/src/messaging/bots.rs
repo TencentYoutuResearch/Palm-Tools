@@ -721,6 +721,9 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
                 )?);
             }
         } else if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
+            if omitted("default_cwd") {
+                bot.default_cwd.clone_from(&existing.default_cwd);
+            }
             if omitted("auto_workspace_binding") {
                 bot.auto_workspace_binding = existing.auto_workspace_binding;
             }
@@ -812,7 +815,9 @@ fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>
             // path (including symlink spelling) for terminal and GUI sessions.
             if let Some(cwd) = &mut bot.default_cwd {
                 *cwd = cwd.trim().to_owned();
-                normalize_workspaces(vec![cwd.clone()])?;
+                if !cwd.is_empty() {
+                    normalize_workspaces(vec![cwd.clone()])?;
+                }
             }
             let previous = roster.bots.iter().find(|b| !bot.id.is_empty() && b.id == bot.id).and_then(|b| b.default_cwd.as_deref());
             bot.default_cwd = legacy_default_cwd(bot.default_cwd.take(), previous, &roster.root(), &bot.id)?;
@@ -1105,6 +1110,80 @@ mod tests {
         associated.workspaces.push(project_str.clone());
         apply(&mut roster, Change::Upsert { bot: associated }, 6).unwrap();
         assert_eq!(roster.bots[0].workspaces.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn partial_upsert_omitting_default_cwd_preserves_legacy_value_until_explicit_null() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let bots_root = tempfile::tempdir().unwrap();
+        let legacy_project = tempfile::tempdir().unwrap();
+        let legacy_str = legacy_project.path().canonicalize().unwrap().to_string_lossy().into_owned();
+
+        let ctx = crate::build_test_ctx(kode_core::config::Config::default(), "fixture-admin".into());
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: "local".into(),
+                database: store_dir.path().join("control.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+
+        // Seed a legacy roster where bot_old still carries a legacy default_cwd.
+        let seeded = json!({
+            "root": bots_root.path(),
+            "bots": [{
+                "id": "bot_old",
+                "name": "Legacy Partner",
+                "backend_key": "claude",
+                "persona": "v1",
+                "default_cwd": legacy_str
+            }]
+        });
+        hub.store.save_documents(vec![(DOCUMENT, 0, seeded)]).unwrap();
+
+        // 1. Partial upsert WITHOUT `default_cwd` key must preserve the legacy value.
+        let omitted_res = change_request(
+            &hub,
+            json!({
+                "action": "upsert",
+                "bot": {
+                    "id": "bot_old",
+                    "name": "Legacy Partner Renamed",
+                    "backend_key": "claude",
+                    "persona": "v2"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        let updated = omitted_res.roster.bots.iter().find(|b| b.id == "bot_old").unwrap();
+        assert_eq!(updated.name, "Legacy Partner Renamed");
+        assert_eq!(
+            updated.default_cwd.as_deref(),
+            Some(legacy_str.as_str()),
+            "omitting default_cwd in partial upsert must preserve existing legacy default_cwd"
+        );
+
+        // 2. Explicit `"default_cwd": null` clears the legacy value.
+        let cleared_res = change_request(
+            &hub,
+            json!({
+                "action": "upsert",
+                "bot": {
+                    "id": "bot_old",
+                    "name": "Legacy Partner Renamed",
+                    "backend_key": "claude",
+                    "persona": "v3",
+                    "default_cwd": null
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        let cleared = cleared_res.roster.bots.iter().find(|b| b.id == "bot_old").unwrap();
+        assert_eq!(cleared.default_cwd, None, "explicit null clears legacy default_cwd");
     }
 
     #[test]

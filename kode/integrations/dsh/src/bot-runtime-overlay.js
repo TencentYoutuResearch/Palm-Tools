@@ -7,9 +7,11 @@ import {
   REDACTED_VALUE,
   detectSensitiveHeaders,
   isReservedMcpServerName,
+  redactInlineSecrets,
   redactMcpHeaders,
   redactMcpServer,
   redactMcpUrl,
+  resolveConnectorServerName,
 } from './bot-capabilities.js'
 
 const component = value => typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/.test(value)
@@ -25,31 +27,6 @@ const isRealFile = path => {
 }
 
 const SECRET_FIELD_RE = /^(?:env|headers|http_headers|secret|secrets|token|tokens|password|passwd|pwd|api[-_]?key|apikey|auth|authorization|proxy[-_]?authorization|credential|credentials|cookie|cookies|set-cookie|private[-_]?key|access[-_]?token|refresh[-_]?token|oauth|oauth[-_]?token|bearer|session[-_]?id|client[-_]?secret)$/i
-const INLINE_SECRET_PATTERNS = [
-  /(\b(?:Bearer|Basic|Token)\s+)(?!\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*)(?!\[REDACTED\])([^\s"'`,;)\]}<>]+)/gi,
-  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}\b/g,
-  /\bgh[pousr]_[A-Za-z0-9_]{12,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{12,}\b/g,
-  /\bglpat-[A-Za-z0-9_-]{8,}\b/g,
-  /\bxox[baprs]-[A-Za-z0-9-]{8,}\b/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{20,}\b/g,
-  /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g,
-  /(\b(?:api[-_]?key|apikey|token|access[-_]?token|secret|password|passwd|pwd)\s*[:=]\s*)(?!\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*)(?!\[REDACTED\])([^\s"'`,;)\]}<>]+)/gi,
-  /(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi,
-]
-
-function redactInlineSecrets(value) {
-  if (typeof value !== 'string' || !value) return value
-  let text = value
-  text = text.replace(INLINE_SECRET_PATTERNS[0], (_, prefix) => `${prefix}${REDACTED_VALUE}`)
-  for (let i = 1; i <= 8; i++) {
-    text = text.replace(INLINE_SECRET_PATTERNS[i], REDACTED_VALUE)
-  }
-  text = text.replace(INLINE_SECRET_PATTERNS[9], (_, prefix) => `${prefix}${REDACTED_VALUE}`)
-  text = text.replace(INLINE_SECRET_PATTERNS[10], (_, scheme) => `${scheme}${REDACTED_VALUE}:${REDACTED_VALUE}@`)
-  return text
-}
 
 function sanitizeMetadataValue(value, depth = 0) {
   if (depth > 4) return undefined
@@ -283,20 +260,19 @@ function normalizeManifestConnector(entry, botId) {
   if (owner && botId && owner !== botId) return null
   if (owner && !botId) return null
   const cfg = isRecord ? entry.config : entry
-  const name = isRecord
-    ? (cfg.server_name ?? cfg.serverName ?? (cfg.app_id && cfg.app_id !== 'custom' ? cfg.app_id : null) ?? entry.serverName ?? entry.name)
-    : (entry.serverName ?? entry.name)
-  if (typeof name !== 'string' || !name.trim() || isReservedMcpServerName(name)) return null
+  const resolved = resolveConnectorServerName(entry)
+  if (resolved.blocked) return null
+  const { name } = resolved
   const url = cfg.url ?? cfg.serverUrl ?? cfg.httpUrl ?? entry.url ?? entry.serverUrl ?? entry.httpUrl
   if (typeof url === 'string' && url.trim()) {
     const rawType = cfg.transport ?? (cfg.type !== 'mcp' ? cfg.type : undefined) ?? entry.transport ?? (entry.type !== 'mcp' ? entry.type : undefined)
     const headers = cfg.headers ?? cfg.http_headers ?? entry.headers ?? entry.http_headers ?? {}
-    return { ...redactMcpServer({ name: name.trim(), type: rawType === 'sse' ? 'sse' : 'http', url: url.trim(), headers }), source: 'connector' }
+    return { ...redactMcpServer({ name, type: rawType === 'sse' ? 'sse' : 'http', url: url.trim(), headers }), source: 'connector' }
   }
   if (typeof (cfg.command ?? entry.command) === 'string' && (cfg.command ?? entry.command).trim()) {
     return {
       ...redactMcpServer({
-        name: name.trim(),
+        name,
         command: (cfg.command ?? entry.command).trim(),
         args: Array.isArray(cfg.args ?? entry.args) ? (cfg.args ?? entry.args).map(String) : [],
         env: cfg.env ?? entry.env ?? {},

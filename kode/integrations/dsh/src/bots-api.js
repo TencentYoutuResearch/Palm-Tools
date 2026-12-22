@@ -594,9 +594,11 @@ export async function syncBotConfig(backend, payload) {
 
 export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, wecom = null, tapd = null, execFile, storageDir, globalHome = homedir() } = {}) {
   const send = (res, status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
+  let refreshBotHome = async () => {}
   const connectorsStore = new BotConnectors(backend, {
     wecom,
     tapd,
+    onPromptChange: botId => refreshBotHome(botId),
     ...(execFile ? { execFile } : {}),
     ...(storageDir ? { storageFile: join(storageDir, 'dsh-bot-connectors.json') } : {}),
   })
@@ -1003,11 +1005,13 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     if (!promptOnly && (nameChanged || (row.projections?.values?.title ?? row.title) !== bot.name)) {
       await controller.rename({ sessionId, title: bot.name })
     }
+    let switchedAgent = false
     if (!promptOnly && (selectionChanged || wrongAgent || wrongModel || (injectPrompt && !execution.profile))) {
       if (!agent || !runtime.selectConversation) throw new Error('此 Agent 暂不可用，请稍后重试。')
       await runtime.selectConversation({
         sessionId, profileId: agent.id, model: bot.model || undefined,
       }, { allowAgentSwitch: true, resetModel: !bot.model })
+      switchedAgent = true
     }
     if (!injectPrompt) return sessionId
     const settings = await botPromptSettings(roster, bot, voiceStore, connectorsStore)
@@ -1018,14 +1022,22 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     const hash = promptHash(prompt)
     const projection = target.ctx.sessionProjections?.stateOf?.(target.session, 'kodeBotMainPrompt')
     const applied = projection ? projection.applied : row.projections?.values?.kodeBotMainPrompt
-    if (applied?.botId !== bot.id || applied.hash !== hash) {
-      // In the bot home the rule files are rewritten first; the session is
-      // then only told to re-read AGENTS.md instead of receiving the full text.
-      const home = roster.homes?.[bot.id]
-      const inHome = Boolean(home && workspace && sameWorkspace(workspace, home))
-      const sessionAgent = execution.profile ?? agent
-      const rules = inHome && rulesSupported(sessionAgent) ? (await ensureBotHome(ctx, roster, bot, { prompt })).rules : null
-      const text = rules?.ready ? CONFIG_RELOAD_NOTICE : [
+    const home = roster.homes?.[bot.id]
+    const inHome = Boolean(home && workspace && sameWorkspace(workspace, home))
+    // After switching the conversation's Agent, evaluate rule-file capability
+    // against the target `agent` rather than the pre-switch `execution.profile`.
+    const sessionAgent = (!promptOnly && (switchedAgent || agent))
+      ? agent
+      : (sessionExecution(row, runtime?.profiles, target).profile ?? execution.profile ?? agent)
+    const droppedRuleFileSupport = Boolean(
+      switchedAgent && inHome && rulesSupported(execution.profile) && !rulesSupported(sessionAgent)
+    )
+    if (applied?.botId !== bot.id || applied.hash !== hash || droppedRuleFileSupport) {
+      // In the bot home the rule files are rewritten first; Agents that load
+      // project rule files are then only told to re-read AGENTS.md, while
+       // Agents without rule-file support receive the full inline prompt.
+      const rules = inHome ? (await ensureBotHome(ctx, roster, bot, { prompt })).rules : null
+      const text = rules?.ready && rulesSupported(sessionAgent) ? CONFIG_RELOAD_NOTICE : [
         'Kode 已更新这个伙伴的配置。以下配置覆盖之前的角色、口吻和连接器说明；继续保留此前对话与任务。只需简短确认，本轮不要改文件、执行写操作或对外发消息。',
         prompt,
       ].join('\n\n')
@@ -1085,6 +1097,16 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     if (!home) return ensureBotHome(ctx, roster, bot)
     const settings = await botPromptSettings(roster, bot, voiceStore, connectorsStore)
     return ensureBotHome(ctx, roster, bot, { prompt: botPrompt(roster, bot, { ...settings, workspace: home }) })
+  }
+  refreshBotHome = async botId => {
+    if (!botId) return
+    try {
+      const roster = await backend.call(BOTS)
+      if (!roster?.homes?.[botId] || !roster?.bots?.some(row => row.id === botId)) return
+      await withBot(botId, () => refreshHome(botId))
+    } catch (error) {
+      ctx.logger?.warn?.('Kode partners: refreshing AGENTS.md for %s failed: %s', botId, error.message)
+    }
   }
   const start = async input => {
     const roster = await backend.call(BOTS)
@@ -1262,20 +1284,32 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
       if (input?.action === 'connector_upsert') {
         const roster = await backend.call(BOTS), bot = roster.bots.find(row => row.id === input.bot_id)
         if (!bot) throw new Error('这个伙伴已不存在')
-        const connector = await connectorsStore.upsert(bot, input.connector ?? input)
-        if (roster.homes?.[bot.id]) await withBot(bot.id, () => refreshHome(bot.id)).catch(error => ctx.logger?.warn?.('Kode partners: refreshing AGENTS.md for %s failed: %s', bot.id, error.message))
+        const botHome = bot.home ?? roster.homes?.[bot.id] ?? null
+        const registry = ctx.get('workspaceRegistry')
+        const candidateWorkspaces = registry?.list?.()?.length
+          ? botWorkspaceCandidates(roster, registry.list(), ...(await workspaceFilters().then(f => [f.worktreeRoot, f.worktreeParents], () => [])))
+          : []
+        const connector = await connectorsStore.upsert(
+          { ...bot, ...(botHome ? { home: botHome } : {}) },
+          input.connector ?? input,
+          { botHome, root: roster.root ?? roster.default_root ?? null, workspaces: candidateWorkspaces },
+        )
+        await refreshBotHome(bot.id)
         return send(res, 200, { ...await viewAfterWrite(), connector })
       }
       if (input?.action === 'connector_toggle') {
-        await connectorsStore.toggle(input.id, input.enabled)
+        const toggled = await connectorsStore.toggle(input.id, input.enabled)
+        await refreshBotHome(toggled?.bot_id)
         return send(res, 200, await viewAfterWrite())
       }
       if (input?.action === 'connector_delete') {
-        await connectorsStore.remove(input.id)
+        const removed = await connectorsStore.remove(input.id)
+        await refreshBotHome(removed?.bot_id)
         return send(res, 200, await viewAfterWrite())
       }
       if (input?.action === 'connector_wecom_members') {
-        await connectorsStore.updateWeComMembers(input.id, input)
+        const updated = await connectorsStore.updateWeComMembers(input.id, input)
+        await refreshBotHome(updated?.bot_id)
         return send(res, 200, await viewAfterWrite())
       }
       if (input?.action === 'connector_rotate') {

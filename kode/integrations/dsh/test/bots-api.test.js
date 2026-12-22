@@ -1305,3 +1305,233 @@ test('a config update rewrites AGENTS.md first and asks the home main to re-read
   assert.equal(prompted.length, 3)
   assert.match(prompted[2].content[0].text, /^Kode 已更新这个伙伴的配置。[\s\S]*v3 persona/)
 })
+
+test('connector upsert, toggle, delete, wecom member updates, and admitWeComSender all refresh botHome AGENTS.md with redacted MCP URLs', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-bothome-connectors-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'b1')
+  await mkdir(home, { recursive: true })
+
+  const bot = { id: 'b1', name: 'Kit', backend_key: 'claude', permission_ceiling: 'default', persona: 'Ops partner' }
+  const docs = new Map()
+  const watches = new Map()
+  let watchSeq = 1
+  const wecom = {
+    ensureBotSecret: async () => {},
+    syncBots: async () => {},
+    notifyMembers: async () => {},
+  }
+  const services = {
+    kodeAgents: runtime,
+    sessionController: { list: async () => ({ items: [] }) },
+    workspaceRegistry: { list: () => [], archivedSessionIds: [] },
+  }
+  const backend = {
+    call: async (path, body) => {
+      if (path === botsPath) {
+        return {
+          bots: [bot],
+          homes: { b1: home },
+          workspaces: { b1: home },
+          persona_prompts: { b1: '<kode-agent-persona name="Kit">\nOps partner\n</kode-agent-persona>' },
+        }
+      }
+      if (path.startsWith('/api/v1/messaging/workbench/documents/')) {
+        const key = decodeURIComponent(path.split('/').pop())
+        const entry = docs.get(key) ?? { revision: 0, value: null }
+        if (!body) return entry
+        const next = { revision: entry.revision + 1, value: body.value }
+        docs.set(key, next)
+        return next
+      }
+      if (path === '/api/v1/messaging/workbench/watches') {
+        if (!body) return { watches: [...watches.values()], runs: [] }
+        if (body.action === 'upsert') {
+          const id = body.id ?? `w_${watchSeq++}`
+          watches.set(id, { id, bot: body.bot, enabled: body.enabled, spec: body.spec })
+          return { saved: id, watches: [...watches.values()] }
+        }
+        if (body.action === 'toggle') {
+          const w = watches.get(body.id)
+          if (w) w.enabled = body.enabled
+          return { watches: [...watches.values()] }
+        }
+        if (body.action === 'delete') {
+          watches.delete(body.id)
+          return { watches: [...watches.values()] }
+        }
+      }
+      return {}
+    },
+  }
+
+  let handler
+  const ctx = {
+    get: name => services[name],
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    webServer: { register: route => { if (route.path === '/api/kode/bots') handler = route.handler; return () => {} } },
+  }
+  registerBotsApi(ctx, backend, { wecom, storageDir: root, execFile: async () => ({ stdout: '', stderr: '' }) })
+  const request = async body => {
+    const req = { method: 'POST', headers: { 'content-type': 'application/json' }, async *[Symbol.asyncIterator]() { yield JSON.stringify(body) } }
+    const res = { headers: {}, setHeader(k, v) { this.headers[k] = v }, end(text) { this.body = JSON.parse(text) } }
+    await handler(req, res)
+    return res
+  }
+
+  // 1. Custom MCP connector with userinfo + token query writes sanitized URL to AGENTS.md
+  const mcpRes = await request({
+    action: 'connector_upsert',
+    bot_id: 'b1',
+    connector: {
+      type: 'mcp',
+      name: 'PrivateMCP',
+      config: {
+        app_id: 'custom',
+        url: 'https://alice:topsecret@mcp.internal.example/sse?token=tok_leak&api_key=key_leak&env=prod',
+      },
+    },
+  })
+  assert.equal(mcpRes.statusCode, 200)
+  const mcpId = mcpRes.body.connector.id
+  let agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.match(agentsMd, /https:\/\/mcp\.internal\.example\/sse\?env=prod/)
+  assert.doesNotMatch(agentsMd, /alice|topsecret|tok_leak|key_leak/)
+
+  // 2. WeCom bot connector upsert -> auto-admit first sender -> admin command -> card member update -> toggle -> delete
+  const wecomRes = await request({
+    action: 'connector_upsert',
+    bot_id: 'b1',
+    connector: {
+      type: 'wecom',
+      name: '研发企微',
+      config: { bot_id: 'aib-team1', secret: 'wecom-sec' },
+    },
+  })
+  assert.equal(wecomRes.statusCode, 200)
+  const wecomId = wecomRes.body.connector.id
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.match(agentsMd, /第一个发消息的人会自动成为允许的成员/)
+
+  // First WeCom mention auto-admits sender 'alice' and refreshes AGENTS.md via callback
+  assert.equal(await wecom.acceptMention({ bot_id: 'aib-team1', chat_id: 'chat-1', sender: 'alice', content: 'hi' }), true)
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.match(agentsMd, /已允许 1 位成员/)
+
+  // Admin 'alice' allows 'bob' in WeCom chat -> refreshes AGENTS.md to 2 members
+  assert.equal(await wecom.acceptMention({ bot_id: 'aib-team1', chat_id: 'chat-1', sender: 'alice', content: '允许 bob' }), false)
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.match(agentsMd, /已允许 2 位成员/)
+
+  // connector_wecom_members adds 'carol' -> refreshes AGENTS.md to 3 members
+  const membersRes = await request({ action: 'connector_wecom_members', id: wecomId, allow: ['carol'] })
+  assert.equal(membersRes.statusCode, 200)
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.match(agentsMd, /已允许 3 位成员/)
+
+  // connector_toggle false -> removes 研发企微 from AGENTS.md
+  assert.equal((await request({ action: 'connector_toggle', id: wecomId, enabled: false })).statusCode, 200)
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.doesNotMatch(agentsMd, /研发企微/)
+  assert.match(agentsMd, /PrivateMCP/)
+
+  // connector_delete removes PrivateMCP -> no connectors section left in AGENTS.md
+  assert.equal((await request({ action: 'connector_delete', id: mcpId })).statusCode, 200)
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.doesNotMatch(agentsMd, /PrivateMCP/)
+})
+
+test('sync_main switching Agent across rule-file support boundaries recomputes rulesSupported from target Agent', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-bothome-switch-agent-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'b1')
+  await mkdir(home, { recursive: true })
+
+  const id = 'session-switch-main'
+  const claudeProfile = { id: 'p-claude', name: 'Claude Code', type: 'claude' }
+  const codebuddyProfile = { id: 'p-cb', name: 'CodeBuddy', type: 'codebuddy' }
+  let currentBoundProfile = codebuddyProfile
+  const switchedTo = []
+
+  const crossRuntime = {
+    hasRuntime: () => true,
+    profiles: {
+      list: () => [claudeProfile, codebuddyProfile],
+      sharedState: { desktop_ids: { 'p-claude': 'claude', 'p-cb': 'codebuddy' } },
+      binding: () => ({ profile: currentBoundProfile }),
+    },
+    selectConversation: async ({ profileId }) => {
+      switchedTo.push(profileId)
+      currentBoundProfile = profileId === 'p-claude' ? claudeProfile : codebuddyProfile
+    },
+  }
+
+  let bot = {
+    id: 'b1',
+    name: 'Kit',
+    backend_key: 'claude',
+    permission_ceiling: 'default',
+    persona: 'v1 cross-agent persona',
+    main_session: { runtime: 'dsh', session_id: id },
+  }
+  const session = createTestSession(id)
+  const viewOfPrompt = () => session.snapshotEvents().reduce(botMainPromptProjection.apply, botMainPromptProjection.init())
+  const prompted = []
+  const agent = {
+    session,
+    followup: message => prompted.push(message),
+    ctx: {
+      sessionProjections: { stateOf: () => viewOfPrompt() },
+      sessions: { flush: async () => {} },
+    },
+  }
+  const services = {
+    kodeAgents: crossRuntime,
+    sessionController: {
+      // Simulate stale row captured before selectConversation switches the session.
+      list: async () => ({
+        items: [{
+          sessionId: id,
+          cwd: home,
+          title: 'Kit',
+          projections: { values: { kodeBotMainPrompt: viewOfPrompt().applied } },
+        }],
+      }),
+      rename: async () => {},
+      resolveAgent: async () => ({ agent }),
+    },
+  }
+  const backend = {
+    call: async (path) => {
+      if (path !== botsPath) return {}
+      return {
+        bots: [bot],
+        main_aliases: { b1: [id] },
+        homes: { b1: home },
+        workspaces: { b1: home },
+        effective_prompts: { b1: `<kode-agent-persona name="Kit">\n${bot.persona}\n</kode-agent-persona>` },
+      }
+    },
+  }
+  const request = botsRequest(services, backend)
+
+  // 1. Switching FROM CodeBuddy (no rule files) TO Claude (supports rule files):
+  // Even though pre-switch execution.profile was codebuddy, target is claude -> writes AGENTS.md & sends CONFIG_RELOAD_NOTICE.
+  const res1 = await request({ action: 'sync_main', id: 'b1', session_id: id })
+  assert.equal(res1.statusCode, 200)
+  assert.deepEqual(switchedTo, ['p-claude'])
+  assert.equal(prompted.length, 1)
+  assert.match(prompted[0].content[0].text, /重新读取 AGENTS\.md/)
+  assert.doesNotMatch(prompted[0].content[0].text, /v1 cross-agent persona/)
+  assert.match(await readFile(join(home, 'AGENTS.md'), 'utf8'), /v1 cross-agent persona/)
+
+  // 2. Switching FROM Claude (supports rule files) TO CodeBuddy (no rule files), EVEN WITHOUT changing persona:
+  // Target is codebuddy -> must send full inline persona rather than CONFIG_RELOAD_NOTICE.
+  bot = { ...bot, backend_key: 'codebuddy' }
+  const res2 = await request({ action: 'sync_main', id: 'b1', session_id: id })
+  assert.equal(res2.statusCode, 200)
+  assert.deepEqual(switchedTo, ['p-claude', 'p-cb'])
+  assert.equal(prompted.length, 2)
+  assert.doesNotMatch(prompted[1].content[0].text, /重新读取 AGENTS\.md/)
+  assert.match(prompted[1].content[0].text, /v1 cross-agent persona/)
+})

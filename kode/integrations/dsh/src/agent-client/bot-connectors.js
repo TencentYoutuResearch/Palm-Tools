@@ -261,6 +261,47 @@
   }
 
   function BotConnectorEditor({ type, mcpApp = null, existing, bot, data, busy, error = '', onSave, onCancel }) {
+    const normalizeConnectorWorkspacePath = value => {
+      if (typeof value !== 'string') return ''
+      const raw = value.trim().replace(/\\/g, '/')
+      if (!raw) return ''
+      const rooted = raw.startsWith('/')
+      const parts = []
+      for (const seg of raw.split('/')) {
+        if (!seg || seg === '.') continue
+        if (seg === '..') { if (parts.length) parts.pop(); continue }
+        parts.push(seg)
+      }
+      const joined = (rooted ? '/' : '') + parts.join('/')
+      return joined || (rooted ? '/' : '')
+    }
+    const defaultGithubConnectorWorkspace = () => {
+      if (existing?.config?.workspace !== undefined && existing?.config?.workspace !== null) {
+        return existing.config.workspace
+      }
+      const ownHome = bot?.home ?? (data?.root && bot?.id ? `${data.root}/${bot.id}` : '')
+      const normHome = normalizeConnectorWorkspacePath(ownHome)
+      const pickNonHome = candidate => {
+        if (typeof candidate !== 'string') return ''
+        const trimmed = candidate.trim()
+        if (!trimmed) return ''
+        const stripped = trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
+        const norm = normalizeConnectorWorkspacePath(stripped)
+        if (!norm || (normHome && norm === normHome)) return ''
+        return stripped
+      }
+      for (const ws of Array.isArray(bot?.workspaces) ? bot.workspaces : []) {
+        const picked = pickNonHome(ws)
+        if (picked) return picked
+      }
+      const legacyPicked = pickNonHome(bot?.default_cwd)
+      if (legacyPicked) return legacyPicked
+      for (const row of Array.isArray(data?.workspaces) ? data.workspaces : []) {
+        const picked = pickNonHome(typeof row === 'string' ? row : row?.path)
+        if (picked) return picked
+      }
+      return ''
+    }
     const apps = data.mcp_app_catalog?.length ? data.mcp_app_catalog : DEFAULT_MCP_APPS
     const resolvedApp = type === 'mcp' ? (mcpApp ?? apps.find(item => item.id === existing?.config?.app_id) ?? null) : null
     const meta = connectorMeta(type, resolvedApp?.id, apps)
@@ -275,7 +316,7 @@
       chat_name: existing?.config?.chat_name ?? '',
       events_hint: existing?.config?.events_hint ?? '',
       repo: existing?.config?.repo ?? '',
-      workspace: existing?.config?.workspace ?? bot.workspaces?.[0] ?? (bot.default_cwd && bot.default_cwd !== bot.home ? bot.default_cwd : null) ?? data.workspaces?.[0]?.path ?? '',
+      workspace: defaultGithubConnectorWorkspace(),
       branch: existing?.config?.branch ?? '',
       watch_commits: existing?.config?.watch_commits !== false,
       room: existing?.config?.room ?? '',

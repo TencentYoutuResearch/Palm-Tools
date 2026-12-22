@@ -296,7 +296,7 @@
 | src/agent-client/mentions.js | 321 | ${wsCount} 工作区 |
 | src/agent-client/cli-access-ui.js | 231 | ) ? `安装 ${profile.name} CLI` : `登录 ${profile.name}`, className:  |
 | src/agent-client/agent-appearance-and-model.js | 374 | , title: isPartnerMain ? `${bot.name} · 伙伴（${base?.name ?? currentSession?.agent?.name ?? type ?? bot.agent_type ??  |
-| src/agent-client/bot-connectors.js | 730 | , { action: 'connector_test', id: conn.id }, kodeT('已向「{name}」发送测试触发事件，请留意看板或主对话。', { name: bot.name })) }, busy ===  |
+| src/agent-client/bot-connectors.js | 771 | , { action: 'connector_test', id: conn.id }, kodeT('已向「{name}」发送测试触发事件，请留意看板或主对话。', { name: bot.name })) }, busy ===  |
 | src/agent-client/agent-controls.js | 44 | : `dsh 模式：${label(roster.find(p => p.id === current))}`,  |
 | src/agent-client/capability-hub.js | 569 | : `为 ${bot.name} ${checked ?  |
 | src/agent-client/capability-hub.js | 364 | : `为 ${item.name} 选择安装伙伴`,  |
@@ -333,7 +333,7 @@
 | src/agent-client/bot-profile.js | 2491 | 同时装于：${others.join('、')} |
 | src/agent-client/remote-device-conversation.js | 10 | 命令第 ${n} 行 |
 | src/agent-client/cli-access-ui.js | 259 | 在 ${hostName} 上操作；完成后返回此处验证。 |
-| src/agent-client/bot-connectors.js | 405 | 在企微后台「智能机器人」里选 API 模式 → 长连接，复制 Bot ID 和 Secret 填到这里。一个企微机器人对应一个伙伴；它所在的单聊和群都会转给这个伙伴，回复也由它发出。 |
+| src/agent-client/bot-connectors.js | 446 | 在企微后台「智能机器人」里选 API 模式 → 长连接，复制 Bot ID 和 Secret 填到这里。一个企微机器人对应一个伙伴；它所在的单聊和群都会转给这个伙伴，回复也由它发出。 |
 | src/agent-client/bot-profile.js | 2463 | 安装给${bot.name} |
 | src/agent-client/memory-audit.js | 265 | 审计确认正文重复，保留 ${keep.id} |
 | src/agent-client/remote-device-conversation.js | 23 | 展开 ${n} 行 |

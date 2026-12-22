@@ -541,6 +541,20 @@ test('Feat-BotHome UI: BotConnectorEditor workspace prefers existing -> bot.work
   )
   assert.equal(
     pickWorkspace({
+      bot: { name: 'A', home: '/bots/a', workspaces: [], default_cwd: '/bots/a/' },
+    }),
+    '/work/fallback',
+    'filters out default_cwd matching bot.home with trailing slash',
+  )
+  assert.equal(
+    pickWorkspace({
+      bot: { name: 'A', home: '/bots/a/', workspaces: [], default_cwd: '/bots/x/../a' },
+    }),
+    '/work/fallback',
+    'filters out default_cwd matching normalized bot.home',
+  )
+  assert.equal(
+    pickWorkspace({
       bot: { name: 'A', home: '/bots/a', workspaces: [], default_cwd: null },
     }),
     '/work/fallback',

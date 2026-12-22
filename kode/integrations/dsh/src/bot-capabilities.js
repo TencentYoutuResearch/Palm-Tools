@@ -1,29 +1,62 @@
 import { fileURLToPath } from 'node:url'
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { permitted, policyFor } from './native-extensions.js'
+import {
+  RESERVED_MCP_SERVER_NAMES,
+  isReservedMcpServerName,
+  matchesAllowedPlugin,
+  permitted,
+  policyFor,
+  resolveAllowedPluginIds,
+} from './native-extensions.js'
 
 const id = value => typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/.test(value)
 const manifests = ['plugin.json', ...['codex', 'claude', 'cursor', 'codebuddy'].map(kind => `.${kind}-plugin/plugin.json`)]
 const configs = ['mcp.json', '.mcp.json', 'mcp_config.json']
 
-export const RESERVED_MCP_SERVER_NAMES = Object.freeze([
-  'kode',
-  'memory',
-  'kode-shared-services',
-  'kode-memory-mcp',
-  'kode-sessions-mcp',
-])
-const RESERVED_MCP_NAME_SET = new Set(RESERVED_MCP_SERVER_NAMES)
+export { RESERVED_MCP_SERVER_NAMES, isReservedMcpServerName }
 
 export const REDACTED_VALUE = '[REDACTED]'
+export const REDACTED_INVALID_URL = '[redacted-invalid-url]'
 
-const SENSITIVE_KEY_RE = /(?:^|[-_])(?:auth|authorization|proxy-authorization|token|secret|password|passwd|pwd|api[-_]?key|apikey|credential|credentials|cookie|set-cookie|session[-_]?id|private[-_]?key|access[-_]?key|bearer)(?:$|[-_])|(?:authorization|cookie|token|secret|password|passwd|api[-_]?key|apikey|credential|private[-_]?key)/i
-const SENSITIVE_VALUE_RE = /^(?:(?:Bearer|Basic|Token)\s+\S+|(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})/i
-const SENSITIVE_QUERY_PARAM_RE = /^(?:token|access_token|refresh_token|api_key|apikey|key|secret|password|passwd|pwd|auth|authorization|credential|session_id|sig|signature)$/i
+const SENSITIVE_KEY_RE = /(?:^|[-_])(?:auth|authorization|proxy-authorization|token|secret|password|passwd|pwd|api[-_]?key|apikey|credential|credentials|cookie|set-cookie|session[-_]?id|private[-_]?key|access[-_]?key|client[-_]?secret|bearer)(?:$|[-_])|(?:authorization|cookie|token|secret|password|passwd|api[-_]?key|apikey|credential|private[-_]?key|client[-_]?secret)/i
+const SENSITIVE_QUERY_PARAM_RE = /^(?:token|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|session[-_]?token|api[-_]?token|security[-_]?token|api[-_]?key|apikey|access[-_]?key|accesskey|secret[-_]?key|secretkey|private[-_]?key|privatekey|client[-_]?secret|key|secret|password|passwd|pwd|auth|authorization|bearer|credential|credentials|cookie|session[-_]?id|sessionid|sig|signature)$/i
+const SENSITIVE_QUERY_SUFFIX_RE = /(?:[-_](?:token|key|secret|password|sig|signature|credential))$/i
 
-export function isReservedMcpServerName(name) {
-  return typeof name === 'string' && RESERVED_MCP_NAME_SET.has(name.trim().toLowerCase())
+const INLINE_SECRET_PATTERNS = [
+  /(\b(?:Bearer|Basic|Token)\s+)(?!\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*)(?!\[REDACTED\])([^\s"'`,;)\]}<>]+)/gi,
+  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}\b/g,
+  /\bgh[pousr]_[A-Za-z0-9_]{12,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{12,}\b/g,
+  /\bglpat-[A-Za-z0-9_-]{8,}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{8,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/g,
+  /\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g,
+  /(\b(?:api[-_]?key|apikey|token|access[-_]?token|refresh[-_]?token|secret|password|passwd|pwd|client[-_]?secret|private[-_]?key|session[-_]?id|sig|signature)\s*[:=]\s*)(?!\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*)(?!\[REDACTED\])([^\s"'`,;)\]}<>]+)/gi,
+  /(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi,
+]
+
+export function redactInlineSecrets(value) {
+  if (typeof value !== 'string' || !value) return value
+  let text = value
+  text = text.replace(INLINE_SECRET_PATTERNS[0], (_, prefix) => `${prefix}${REDACTED_VALUE}`)
+  for (let i = 1; i <= 8; i++) {
+    text = text.replace(INLINE_SECRET_PATTERNS[i], REDACTED_VALUE)
+  }
+  text = text.replace(INLINE_SECRET_PATTERNS[9], (_, prefix) => `${prefix}${REDACTED_VALUE}`)
+  text = text.replace(INLINE_SECRET_PATTERNS[10], (_, scheme) => `${scheme}${REDACTED_VALUE}:${REDACTED_VALUE}@`)
+  return text
+}
+
+function hasInlineSecret(value) {
+  if (typeof value !== 'string' || !value) return false
+  return redactInlineSecrets(value) !== value
+}
+
+function isSensitiveQueryKey(key) {
+  const normalized = String(key ?? '').trim()
+  return SENSITIVE_QUERY_PARAM_RE.test(normalized) || SENSITIVE_QUERY_SUFFIX_RE.test(normalized)
 }
 
 function isEnvReferenceValue(value) {
@@ -36,7 +69,7 @@ export function isLiteralSensitiveHeader(name, value) {
   if (value == null) return false
   const text = String(value).trim()
   if (!text || isEnvReferenceValue(text)) return false
-  return SENSITIVE_KEY_RE.test(String(name ?? '')) || SENSITIVE_VALUE_RE.test(text)
+  return SENSITIVE_KEY_RE.test(String(name ?? '')) || hasInlineSecret(text)
 }
 
 function headerEntries(headers) {
@@ -76,9 +109,14 @@ export function redactMcpHeaders(headers) {
 }
 
 export function redactMcpUrl(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return rawUrl
+  if (typeof rawUrl !== 'string') return rawUrl
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return rawUrl
   let parsed
-  try { parsed = new URL(rawUrl) } catch { return rawUrl }
+  try { parsed = new URL(trimmed) } catch { return REDACTED_INVALID_URL }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+    return REDACTED_INVALID_URL
+  }
   let changed = false
   if (parsed.username || parsed.password) {
     if (parsed.username) parsed.username = REDACTED_VALUE
@@ -86,8 +124,23 @@ export function redactMcpUrl(rawUrl) {
     changed = true
   }
   for (const [key, value] of [...parsed.searchParams.entries()]) {
-    if ((SENSITIVE_QUERY_PARAM_RE.test(key) || SENSITIVE_VALUE_RE.test(value)) && !isEnvReferenceValue(value)) {
+    if ((isSensitiveQueryKey(key) || hasInlineSecret(value)) && !isEnvReferenceValue(value)) {
       parsed.searchParams.set(key, REDACTED_VALUE)
+      changed = true
+    }
+  }
+  if (parsed.hash) {
+    const rawHash = parsed.hash.slice(1)
+    const hashParams = new URLSearchParams(rawHash)
+    let hashSensitive = hasInlineSecret(rawHash)
+    for (const [key, value] of hashParams.entries()) {
+      if ((isSensitiveQueryKey(key) || hasInlineSecret(value)) && !isEnvReferenceValue(value)) {
+        hashSensitive = true
+        break
+      }
+    }
+    if (hashSensitive) {
+      parsed.hash = `#${REDACTED_VALUE}`
       changed = true
     }
   }
@@ -171,8 +224,53 @@ function canonicalSlug(value, allowSlugify = false) {
   const trimmed = value.trim()
   if (id(trimmed)) return trimmed
   if (!allowSlugify || trimmed.includes('..') || /[/\\]/.test(trimmed)) return ''
-  const slug = trimmed.toLowerCase().replace(/[^a-z0-9_.+-]+/g, '-').replace(/^-+|-+$/g, '')
+  const slug = trimmed.toLowerCase().replace(/[^a-z0-9_.+-]+/g, '-').replace(/^[^a-z0-9_]+|[^a-z0-9_]+$/g, '')
   return id(slug) ? slug : ''
+}
+
+export function resolveConnectorServerName(entry) {
+  if (!entry || typeof entry !== 'object') return { blocked: { name: '', reason: 'invalid_name', source: 'connector' } }
+  const isConnectorRecord = Boolean(entry.config && typeof entry.config === 'object')
+  const cfg = isConnectorRecord ? entry.config : entry
+
+  const explicitRaw = cfg.server_name ?? cfg.serverName ?? entry.server_name ?? entry.serverName
+  if (explicitRaw != null && String(explicitRaw).trim() !== '') {
+    const explicit = String(explicitRaw).trim()
+    if (isReservedMcpServerName(explicit)) {
+      return { blocked: { name: explicit, reason: 'reserved_name', source: 'connector' } }
+    }
+    const slug = canonicalSlug(explicit, false)
+    if (!slug) return { blocked: { name: explicit, reason: 'invalid_name', source: 'connector' } }
+    return { name: slug }
+  }
+
+  const rawAppId = cfg.app_id ?? cfg.appId ?? entry.app_id ?? entry.appId
+  const appId = typeof rawAppId === 'string' && rawAppId.trim() && rawAppId.trim() !== 'custom' ? rawAppId.trim() : null
+  const displayName = entry.name ?? cfg.name
+  const fallbackId = entry.id ?? cfg.id
+
+  for (const candidate of [appId, displayName, fallbackId]) {
+    if (typeof candidate === 'string' && isReservedMcpServerName(candidate)) {
+      return { blocked: { name: candidate.trim(), reason: 'reserved_name', source: 'connector' } }
+    }
+  }
+
+  if (typeof displayName === 'string' && (displayName.includes('..') || /[/\\]/.test(displayName))) {
+    return { blocked: { name: displayName.trim(), reason: 'invalid_name', source: 'connector' } }
+  }
+
+  const allowSlugify = isConnectorRecord || Boolean(rawAppId || fallbackId)
+  const name = (appId ? canonicalSlug(appId, true) : '')
+    || (typeof displayName === 'string' ? canonicalSlug(displayName, allowSlugify) : '')
+    || (typeof fallbackId === 'string' ? canonicalSlug(fallbackId, false) : '')
+
+  if (!name) {
+    return { blocked: { name: String(displayName ?? fallbackId ?? ''), reason: 'invalid_name', source: 'connector' } }
+  }
+  if (isReservedMcpServerName(name)) {
+    return { blocked: { name, reason: 'reserved_name', source: 'connector' } }
+  }
+  return { name }
 }
 
 function pluginServers(root, blocked = []) {
@@ -254,19 +352,9 @@ function normalizeConnectorServer(entry, botId, child) {
   }
 
   const cfg = isConnectorRecord ? entry.config : entry
-  const rawName = isConnectorRecord
-    ? (cfg.server_name ?? cfg.serverName ?? (cfg.app_id && cfg.app_id !== 'custom' ? cfg.app_id : null) ?? entry.serverName ?? entry.name)
-    : (entry.serverName ?? entry.name)
-  const name = typeof rawName === 'string' && isReservedMcpServerName(rawName)
-    ? rawName.trim()
-    : canonicalSlug(rawName, isConnectorRecord)
-
-  if (!name) {
-    return { blocked: { name: String(rawName ?? ''), reason: 'invalid_name', source: 'connector' } }
-  }
-  if (isReservedMcpServerName(name)) {
-    return { blocked: { name, reason: 'reserved_name', source: 'connector' } }
-  }
+  const resolvedName = resolveConnectorServerName(entry)
+  if (resolvedName.blocked) return resolvedName
+  const { name } = resolvedName
 
   const rawUrl = cfg.url ?? cfg.serverUrl ?? cfg.httpUrl ?? entry.url ?? entry.serverUrl ?? entry.httpUrl
   if (typeof rawUrl === 'string') {
@@ -319,6 +407,7 @@ export function projectBotMcpServers(hub, context, options = {}) {
   if (!botId) return { servers, blocked, warnings, redactedServers }
 
   const normalizedContext = { ...context, botId, child: Boolean(context.child) }
+  const allowedSet = resolveAllowedPluginIds(context)
   const pluginRoots = new Set()
 
   const recordBlocked = entry => {
@@ -386,9 +475,9 @@ export function projectBotMcpServers(hub, context, options = {}) {
       const key = pkg.key ?? pkg.path
       return typeof key === 'string' && !isAbsolute(key) && !key.split(/[/\\]/).includes('..')
         && pkg.mcp?.length && policyFor(source, key).mode === 'selected'
-    }).map(pkg => ({ ...pkg, path: join(releaseRoot, pkg.key ?? pkg.path) })) : []
+    }).map(pkg => ({ ...pkg, key: pkg.key ?? pkg.path, path: join(releaseRoot, pkg.key ?? pkg.path) })) : []
     for (const row of [...Object.values(source.stagedPlugins ?? {}).flat(), ...packages]) {
-      if (!permitted(source, row, normalizedContext)) continue
+      if (!permitted(source, row, normalizedContext) || !matchesAllowedPlugin(source, row, allowedSet)) continue
       try {
         const root = releasePath(row.path)
         if (pluginRoots.has(root)) continue
@@ -425,6 +514,7 @@ export function botCapabilities(hub, context, options = {}) {
   const botId = typeof context?.botId === 'string' ? context.botId.trim() : ''
   if (!botId) return { skills, servers: new Map(), blocked: [], warnings: [], redactedServers: [] }
   const normalizedContext = { ...context, botId }
+  const allowedSet = resolveAllowedPluginIds(context)
   const addSkill = (name, root) => {
     if (!id(name) || skills.has(name) || skillRoots.has(root)) return
     const text = readInside(root, 'SKILL.md')
@@ -451,7 +541,7 @@ export function botCapabilities(hub, context, options = {}) {
     }
     const releasePath = path => releaseRoot ? contained(releaseRoot, path) : realpathSync(path)
     for (const row of source.stagedSkills ?? []) {
-      if (!permitted(source, row, normalizedContext) || !id(source.id)) continue
+      if (!permitted(source, row, normalizedContext) || !matchesAllowedPlugin(source, row, allowedSet) || !id(source.id)) continue
       try { addSkill(`${source.id}--${row.name}`, releasePath(row.path)) } catch {}
     }
   }

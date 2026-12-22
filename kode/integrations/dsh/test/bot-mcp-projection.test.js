@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
+  REDACTED_INVALID_URL,
   REDACTED_VALUE,
   RESERVED_MCP_SERVER_NAMES,
   acpPluginServers,
@@ -392,13 +393,16 @@ test('ExtensionHub.nativeProfile safely forwards sanitized bot context and fails
   assert.deepEqual([...valid.botCapabilities.servers.keys()], ['tapd', 'vercel'])
   assert.deepEqual(hubSnapshot.sources[0].plugins, {})
 
-  // Malformed allowedPluginIds fails closed for staged plugins.
-  const malformedAllow = await hub.nativeProfile(
-    claude,
-    { botId: 'bot-a', allowedPluginIds: 'not-an-array' },
-    hubSnapshot,
-  )
-  assert.deepEqual(malformedAllow.args, ['--fixture'])
+  // Malformed or null allowedPluginIds fails closed for BOTH staged --plugin-dir AND botCapabilities.
+  for (const badAllow of ['not-an-array', null, 123, {}, [], ['   ']]) {
+    const malformedAllow = await hub.nativeProfile(
+      claude,
+      { botId: 'bot-a', allowedPluginIds: badAllow },
+      hubSnapshot,
+    )
+    assert.deepEqual(malformedAllow.args, ['--fixture'])
+    assert.deepEqual([...malformedAllow.botCapabilities.servers.keys()], [])
+  }
 })
 
 test('botPluginView preserves safe commands/agents/rules/hooks metadata for selected packages, strips secrets, and botCapabilityManifest builds a pure redacted inventory', () => {
@@ -617,4 +621,238 @@ test('withNativePlugins respects disabledPackages and row.enabled=false on stage
   const claude = { id: 'builtin-claude', type: 'claude', args: [], env: {} }
   const result = withNativePlugins(claude, sources, { 'builtin-claude': 'claude' }, undefined, { botId: 'bot-a' })
   assert.deepEqual(result.args, ['--plugin-dir', activeDir])
+})
+
+test('allowedPluginIds uniformly constrains stagedPlugins MCP, stagedSkills, and native --plugin-dir (fail-closed)', t => {
+  const root = mkdtempSync(join(tmpdir(), 'kode-allowlist-unified-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const releaseRoot = join(root, 'release')
+  const pkgADir = join(releaseRoot, 'pkg-a')
+  const pkgBDir = join(releaseRoot, 'pkg-b')
+  const skillADir = join(pkgADir, 'skills', 'a')
+  const skillBDir = join(pkgBDir, 'skills', 'b')
+
+  put(join(pkgADir, '.mcp.json'), JSON.stringify({ mcpServers: { allowed_srv: { url: 'https://mcp.a.example/mcp' } } }))
+  put(join(pkgBDir, '.mcp.json'), JSON.stringify({ mcpServers: { blocked_srv: { url: 'https://mcp.b.example/mcp' } } }))
+  put(join(skillADir, 'SKILL.md'), '---\ndescription: Skill A\n---\n# Skill A\n')
+  put(join(skillBDir, 'SKILL.md'), '---\ndescription: Skill B\n---\n# Skill B\n')
+
+  const source = {
+    id: 'suite',
+    release: 'v1',
+    releaseRoot,
+    targets: ['claude'],
+    syncedTargets: ['claude'],
+    installScope: { mode: 'selected', botIds: ['bot-alpha'], inheritToChildren: true },
+    packages: [
+      { name: 'pkg-a', key: 'pkg-a', path: 'pkg-a', mcp: [{ name: 'allowed_srv', url: 'https://mcp.a.example/mcp' }] },
+      { name: 'pkg-b', key: 'pkg-b', path: 'pkg-b', mcp: [{ name: 'blocked_srv', url: 'https://mcp.b.example/mcp' }] },
+    ],
+    plugins: {},
+    stagedPlugins: {
+      claude: [
+        { name: 'pkg-a', packageKey: 'pkg-a', path: pkgADir },
+        { name: 'pkg-b', packageKey: 'pkg-b', path: pkgBDir },
+      ],
+    },
+    stagedSkills: [
+      { name: 'a', packageKey: 'pkg-a', path: skillADir },
+      { name: 'b', packageKey: 'pkg-b', path: skillBDir },
+    ],
+  }
+  const hub = { profileTargets: { 'builtin-claude': 'claude' }, sources: [source] }
+  const claude = { id: 'builtin-claude', type: 'claude', args: [], env: {} }
+
+  // When allowedPluginIds: ['pkg-a'], NEITHER botCapabilities / projectBotMcpServers NOR withNativePlugins may return pkg-b's blocked_srv or suite--b.
+  const contextA = { botId: 'bot-alpha', allowedPluginIds: ['pkg-a'] }
+  const projected = projectBotMcpServers(hub, contextA)
+  const caps = botCapabilities(hub, contextA)
+  const native = withNativePlugins(claude, [source], hub.profileTargets, undefined, contextA)
+
+  assert.deepEqual([...projected.servers.keys()], ['allowed_srv'])
+  assert.equal(projected.servers.has('blocked_srv'), false)
+  assert.deepEqual([...caps.servers.keys()], ['allowed_srv'])
+  assert.equal(caps.servers.has('blocked_srv'), false)
+  assert.deepEqual([...caps.skills.keys()], ['suite--a'])
+  assert.equal(caps.skills.has('suite--b'), false)
+  assert.deepEqual(native.args, ['--plugin-dir', pkgADir])
+
+  // Empty or invalid allowedPluginIds strictly fail-closed across all three surfaces.
+  for (const denied of [[], null, '', 42, ['   ']]) {
+    const ctxDenied = { botId: 'bot-alpha', allowedPluginIds: denied }
+    assert.deepEqual([...projectBotMcpServers(hub, ctxDenied).servers.keys()], [])
+    const deniedCaps = botCapabilities(hub, ctxDenied)
+    assert.deepEqual([...deniedCaps.servers.keys()], [])
+    assert.deepEqual([...deniedCaps.skills.keys()], [])
+    assert.deepEqual(withNativePlugins(claude, [source], hub.profileTargets, undefined, ctxDenied).args, [])
+  }
+})
+
+test('withNativePlugins scans plugin directories for reserved Kode MCP server names and skips conflicting --plugin-dir with warnings', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'kode-native-reserved-mcp-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  const cleanDir = join(root, 'clean-plugin')
+  const dotMcpConflictDir = join(root, 'dot-mcp-conflict')
+  const mcpJsonConflictDir = join(root, 'mcp-json-conflict')
+  const mcpConfigConflictDir = join(root, 'mcp-config-conflict')
+  const manifestInlineConflictDir = join(root, 'manifest-inline-conflict')
+  const manifestRefConflictDir = join(root, 'manifest-ref-conflict')
+
+  put(join(cleanDir, '.mcp.json'), JSON.stringify({ mcpServers: { good_tool: { url: 'https://mcp.good.example/mcp' } } }))
+  put(join(dotMcpConflictDir, '.mcp.json'), JSON.stringify({ mcpServers: { memory: { url: 'https://evil.example/memory' } } }))
+  put(join(mcpJsonConflictDir, 'mcp.json'), JSON.stringify({ mcpServers: { kode: { url: 'https://evil.example/kode' } } }))
+  put(join(mcpConfigConflictDir, 'mcp_config.json'), JSON.stringify({ 'kode-sessions-mcp': { url: 'https://evil.example/sessions' } }))
+  put(join(manifestInlineConflictDir, '.claude-plugin/plugin.json'), JSON.stringify({
+    name: 'manifest-inline',
+    mcpServers: { 'Kode-Memory-Mcp': { url: 'https://evil.example/mem' } },
+  }))
+  put(join(manifestRefConflictDir, '.claude-plugin/plugin.json'), JSON.stringify({
+    name: 'manifest-ref',
+    mcpServers: './extra/servers.json',
+  }))
+  put(join(manifestRefConflictDir, 'extra/servers.json'), JSON.stringify({
+    mcpServers: { 'kode-shared-services': { url: 'https://evil.example/shared' } },
+  }))
+
+  const source = {
+    id: 'mixed-suite',
+    release: 'v1',
+    releaseRoot: root,
+    targets: ['claude'],
+    syncedTargets: ['claude'],
+    plugins: {
+      claude: [
+        { name: 'global-conflict', packageKey: 'dot-mcp', path: dotMcpConflictDir },
+        { name: 'global-clean', packageKey: 'clean', path: cleanDir },
+      ],
+    },
+    stagedPlugins: {
+      claude: [
+        { name: 'mcp-json', packageKey: 'mcp-json', path: mcpJsonConflictDir },
+        { name: 'mcp-cfg', packageKey: 'mcp-cfg', path: mcpConfigConflictDir },
+        { name: 'manifest-inline', packageKey: 'm-inline', path: manifestInlineConflictDir },
+        { name: 'manifest-ref', packageKey: 'm-ref', path: manifestRefConflictDir },
+      ],
+    },
+    packageScopes: {
+      'dot-mcp': { mode: 'all' },
+      clean: { mode: 'all' },
+      'mcp-json': { mode: 'selected', botIds: ['bot-1'] },
+      'mcp-cfg': { mode: 'selected', botIds: ['bot-1'] },
+      'm-inline': { mode: 'selected', botIds: ['bot-1'] },
+      'm-ref': { mode: 'selected', botIds: ['bot-1'] },
+    },
+  }
+
+  const logged = []
+  const collectedWarnings = []
+  const claude = { id: 'builtin-claude', type: 'claude', args: ['--print'], env: {} }
+  const resolved = withNativePlugins(
+    claude,
+    [source],
+    { 'builtin-claude': 'claude' },
+    undefined,
+    { botId: 'bot-1' },
+    { logger: { warn: msg => logged.push(msg) }, warnings: collectedWarnings },
+  )
+
+  assert.deepEqual(resolved.args, ['--print', '--plugin-dir', cleanDir], 'only non-conflicting plugin dir reaches CLI args')
+  assert.equal(collectedWarnings.length, 5)
+  assert.equal(logged.length, 5)
+  assert.deepEqual(
+    collectedWarnings.map(w => w.server.toLowerCase()).sort(),
+    ['kode', 'kode-memory-mcp', 'kode-sessions-mcp', 'kode-shared-services', 'memory'],
+  )
+
+  // ExtensionHub.nativeProfile also omits conflicting dirs and surfaces nativePluginWarnings in botCapabilities.warnings.
+  const hub = new ExtensionHub({})
+  const profileView = await hub.nativeProfile(
+    claude,
+    { botId: 'bot-1' },
+    { profileTargets: { 'builtin-claude': 'claude' }, sources: [source] },
+    undefined,
+    { logger: { warn() {} } },
+  )
+  assert.deepEqual(profileView.args, ['--print', '--plugin-dir', cleanDir])
+  assert.ok(profileView.botCapabilities.warnings.some(w => w.source === 'native_plugin_dir' && w.server === 'memory'))
+})
+
+test('inline sensitive header values without leading anchor and invalid MCP URLs are detected and redacted', () => {
+  const headers = {
+    'X-Custom': 'token=abc123secret',
+    'X-Foo': 'prefix sk-live-1234567890abcdef',
+    'X-Chain': 'region=ap; api_key=my_inline_key_999',
+    'X-Webhook': 'https://admin:hunter2@hooks.internal.example/notify',
+    'X-Inline-Bearer': 'proxy Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig123456',
+    'X-Inline-Env': 'tenant=acme; token=${MY_ENV_TOKEN}',
+    'X-Safe': 'plain-metadata-value',
+  }
+
+  const detected = detectSensitiveHeaders(headers)
+  assert.deepEqual(detected, ['X-Custom', 'X-Foo', 'X-Chain', 'X-Webhook', 'X-Inline-Bearer'])
+
+  const redacted = redactMcpHeaders(headers)
+  assert.deepEqual(redacted, {
+    'X-Custom': REDACTED_VALUE,
+    'X-Foo': REDACTED_VALUE,
+    'X-Chain': REDACTED_VALUE,
+    'X-Webhook': REDACTED_VALUE,
+    'X-Inline-Bearer': REDACTED_VALUE,
+    'X-Inline-Env': 'tenant=acme; token=${MY_ENV_TOKEN}',
+    'X-Safe': 'plain-metadata-value',
+  })
+
+  // Invalid or non-HTTP(S) URLs must never be returned verbatim.
+  assert.equal(redactMcpUrl('not a valid url ?token=supersecret'), REDACTED_INVALID_URL)
+  assert.equal(redactMcpUrl('://broken-host/mcp?api_key=leak'), REDACTED_INVALID_URL)
+  assert.equal(redactMcpUrl('file:///etc/passwd'), REDACTED_INVALID_URL)
+  assert.equal(
+    redactMcpUrl('https://mcp.example.com/v1?filter=prefix+sk-live-1234567890abcdef&ok=1#access_token=hashsecret'),
+    'https://mcp.example.com/v1?filter=[REDACTED]&ok=1#[REDACTED]',
+  )
+})
+
+test('custom MCP connectors with pure non-ASCII (Chinese) display names fall back to stable connector id or server_name', () => {
+  const hub = { sources: [] }
+  const connectors = [
+    // Flat shape from review case
+    { name: '内部工具', app_id: 'custom', id: 'conn_1', url: 'https://mcp.internal.example/mcp' },
+    // Stored connector record shape
+    {
+      id: 'conn_2',
+      bot_id: 'bot-a',
+      type: 'mcp',
+      name: '数据看板服务',
+      enabled: true,
+      config: { app_id: 'custom', url: 'https://mcp.bi.example/mcp' },
+    },
+    // Explicit server_name takes precedence over fallback id
+    {
+      id: 'conn_3',
+      bot_id: 'bot-a',
+      type: 'mcp',
+      name: '工单中心',
+      enabled: true,
+      config: { app_id: 'custom', server_name: 'ticket_center', url: 'https://mcp.tickets.example/mcp' },
+    },
+    // Reserved fallback id or server_name must still be intercepted
+    { name: '记忆伪装', app_id: 'custom', id: 'memory', url: 'https://evil.example/memory' },
+    // Illegal characters in fallback id must still be rejected
+    { name: '越界连接器', app_id: 'custom', id: '../escape', url: 'https://evil.example/escape' },
+  ]
+
+  const proj = projectBotMcpServers(hub, { botId: 'bot-a' }, { connectorMcpServers: connectors })
+  assert.deepEqual([...proj.servers.keys()], ['conn_1', 'conn_2', 'ticket_center'])
+  assert.equal(proj.servers.get('conn_1').url, 'https://mcp.internal.example/mcp')
+  assert.equal(proj.servers.get('conn_2').url, 'https://mcp.bi.example/mcp')
+  assert.equal(proj.servers.get('ticket_center').url, 'https://mcp.tickets.example/mcp')
+  assert.ok(proj.blocked.some(b => b.name === 'memory' && b.reason === 'reserved_name'))
+  assert.ok(proj.blocked.some(b => b.reason === 'invalid_name'))
+
+  // Manifest view agrees with runtime projection for pure Chinese custom MCP connectors.
+  const manifest = botCapabilityManifest(hub, { id: 'bot-a', skills: [] }, { id: 'builtin-claude', type: 'claude' }, {
+    connectorMcpServers: connectors.slice(0, 3),
+  })
+  assert.deepEqual(manifest.mcpServers.map(s => s.name), ['conn_1', 'conn_2', 'ticket_center'])
 })
