@@ -27,7 +27,9 @@ export class CodexSession {
     ]
   }
   connectRpc() {
-    this.rpc = new RpcProcess(this.profile, this.cwd)
+    // Codex gates thread/goal/* on its app-server startup config, so per-thread
+    // config overrides alone cannot enable goal clear/pause when user config disables goals.
+    this.rpc = new RpcProcess({ ...this.profile, args: [...(this.profile.args ?? []), '-c', 'features.goals=true'] }, this.cwd)
     this.rpc.on('notification', message => {
       if (message.params?.threadId && this.threadId && message.params.threadId !== this.threadId) {
         const id = message.params.threadId
