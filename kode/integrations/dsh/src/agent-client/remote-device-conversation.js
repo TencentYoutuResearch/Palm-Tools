@@ -587,11 +587,15 @@
     const [historyError, setHistoryError] = useState('')
     const [olderBusy, setOlderBusy] = useState(false)
     const [hasMore, setHasMore] = useState(false)
+    const [historyRevision, setHistoryRevision] = useState(0)
     const scroll = React.useRef(null)
     const historyScope = React.useRef(null)
     const cursorRef = React.useRef(0)
     const windowRef = React.useRef(REMOTE_HISTORY_PAGE)
     const initialScrollDone = React.useRef(false)
+    const olderAnchor = React.useRef(null)
+    const olderPending = React.useRef(false)
+    const touchStart = React.useRef(null)
     const library = useAvatarLibrary(Boolean(session.avatar_id || session.banner))
 
     // `from=0&limit=N` is the newest N events in chronological order; `from>0`
@@ -604,16 +608,17 @@
       return (Array.isArray(res?.events) ? res.events : (Array.isArray(res) ? res : [])).filter(validRemoteEvent)
     }, [device.device_id, session.id])
 
-    const applyHistory = useCallback(page => {
+    const applyHistory = useCallback((page, older = false) => {
       if (page.length) {
         setEvents(prior => mergeRemoteEvents(prior, page))
         cursorRef.current = Math.max(cursorRef.current, ...page.map(e => Number(e.ts) || 0))
+        if (older) setHistoryRevision(value => value + 1)
       }
       setHistoryError('')
     }, [])
 
-    const applyTail = useCallback((page, limit) => {
-      applyHistory(page)
+    const applyTail = useCallback((page, limit, older = false) => {
+      applyHistory(page, older)
       windowRef.current = Math.min(limit, page.length || limit)
       // A short window is the oldest one; a capped window greys out the button.
       setHasMore(page.length >= limit && limit < REMOTE_HISTORY_MAX)
@@ -623,10 +628,15 @@
     // they never race; every rejection becomes a retryable history message.
     const withHistoryScope = useCallback(async work => {
       const scope = historyScope.current
-      if (!scope?.current() || scope.pending) return
+      if (!scope?.current() || scope.pending) return false
       scope.pending = true
-      try { await work(scope) }
-      catch (err) { if (scope.current()) setHistoryError(remoteHistoryError(err)) }
+      try {
+        await work(scope)
+        return true
+      } catch (err) {
+        if (scope.current()) setHistoryError(remoteHistoryError(err))
+        return false
+      }
       finally { scope.pending = false }
     }, [])
 
@@ -634,19 +644,39 @@
       if (older) setOlderBusy(true)
       try {
         const page = await readHistory(limit, 0, scope.signal)
-        if (scope.current()) applyTail(page, limit)
+        if (scope.current()) {
+          if (older && !page.length) olderAnchor.current = null
+          applyTail(page, limit, older)
+        }
       } finally {
         if (older) setOlderBusy(false)
       }
     }), [withHistoryScope, readHistory, applyTail])
 
-    // One button click adds exactly one page of earlier events (never auto).
+    // Scrolling to the top or pulling down adds one earlier page; the button
+    // remains as a keyboard/accessibility fallback.
     const loadOlder = useCallback(() => {
       if (olderBusy || !hasMore) return
       const limit = Math.min(windowRef.current + REMOTE_HISTORY_PAGE, REMOTE_HISTORY_MAX)
       if (limit <= windowRef.current) return
       return loadTail(limit, true)
     }, [olderBusy, hasMore, loadTail])
+    const requestOlder = useCallback(() => {
+      if (olderPending.current || olderBusy || !hasMore) return
+      olderPending.current = true
+      const el = scroll.current
+      const anchor = el ? { top: el.scrollTop, height: el.scrollHeight } : null
+      olderAnchor.current = anchor
+      const request = loadOlder()
+      if (request === undefined) {
+        olderAnchor.current = null
+        olderPending.current = false
+        return
+      }
+      Promise.resolve(request).then(applied => {
+        if (!applied && olderAnchor.current === anchor) olderAnchor.current = null
+      }).finally(() => { olderPending.current = false })
+    }, [olderBusy, hasMore, loadOlder])
     const retryHistory = useCallback(() => loadTail(Math.max(windowRef.current, REMOTE_HISTORY_PAGE)), [loadTail])
 
     const poll = useCallback(() => withHistoryScope(async scope => {
@@ -747,13 +777,21 @@
 
     useEffect(() => {
       const el = scroll.current
-      if (!el || !rows.length) return
+      if (!el) return
+      if (olderAnchor.current) {
+        const anchor = olderAnchor.current
+        olderAnchor.current = null
+        const delta = el.scrollHeight - anchor.height
+        if (delta > 0) el.scrollTop = anchor.top + delta
+        return
+      }
+      if (!rows.length) return
       const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
       if (!initialScrollDone.current || nearBottom) {
         el.scrollTop = el.scrollHeight
         initialScrollDone.current = true
       }
-    }, [rows.length, sessionBusy])
+    }, [rows.length, sessionBusy, historyRevision])
 
     const operate = async (op, body) => {
       if ((devicesSnapshot.activeDeviceId ? activeDeviceState(devicesSnapshot) : directoryDeviceState(device, devicesSnapshot)) !== 'online'
@@ -907,13 +945,33 @@
       !canOperate && h(RemoteDeviceRecovery),
       preview && canOperate && h(Modal, { open: true, title: '文件预览', closeLabel: '关闭', onClose: () => { previewIntent.current++; setPreview(null) } },
         h(preview.kind === 'directory' ? ConversationDirectoryPreview : ConversationFilePreview, { key: preview.path, file: preview })),
-      h(MarkdownDelegateProvider, { openFile: previewFile }, h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' },
+      h(MarkdownDelegateProvider, { openFile: previewFile }, h('div', {
+        className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite',
+        onScroll: () => {
+          const el = scroll.current
+          if (el && el.scrollTop <= 96) requestOlder()
+        },
+        onTouchStart: event => {
+          touchStart.current = event.touches && event.touches[0] ? event.touches[0].clientY : null
+        },
+        onTouchMove: event => {
+          const el = scroll.current
+          if (!el || touchStart.current === null || el.scrollTop > 0) return
+          const touch = event.touches && event.touches[0]
+          if (touch && touch.clientY - touchStart.current >= 56) {
+            touchStart.current = null
+            requestOlder()
+          }
+        },
+        onTouchEnd: () => { touchStart.current = null },
+        onTouchCancel: () => { touchStart.current = null },
+      },
         h('div', { className: 'kode-remote-chat-column' },
           hasMore && h('div', { className: 'kode-remote-load-older' },
             h(Button, {
               size: 'sm', variant: 'outline', type: 'button',
               disabled: olderBusy || windowRef.current >= REMOTE_HISTORY_MAX,
-              onClick: () => void loadOlder(),
+              onClick: () => void requestOlder(),
             }, olderBusy ? '正在读取…' : '加载更早'),
           ),
           !transcript.length && h('p', { className: 'kode-config-note kode-remote-waiting' }, '等待远端会话消息…'),

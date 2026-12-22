@@ -736,17 +736,19 @@ class ApiClient {
   }
 
   /// `fromMs` 是旧版毫秒游标,`afterSeq` 是 kode.json/v1 的排他 seq 游标;
-  /// 两者可同时传,服务端会各自按语义过滤。
+  /// `before` 是向上翻页的排他毫秒游标。三者可组合,服务端会各自按语义过滤。
   Future<List<Envelope>> getHistory(
     int id, {
     int? fromMs,
     int? limit,
     int? afterSeq,
+    int? before,
   }) async {
     final qp = <String, dynamic>{};
     if (fromMs != null) qp['from'] = fromMs;
     if (limit != null) qp['limit'] = limit;
     if (afterSeq != null) qp['after_seq'] = afterSeq;
+    if (before != null) qp['before'] = before;
     final resp = await _get(
       '/api/v1/sessions/$id/history',
       queryParameters: qp.isEmpty ? null : qp,

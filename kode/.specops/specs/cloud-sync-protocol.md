@@ -128,6 +128,10 @@ local: only semantic events are persisted, replayed, and forwarded to mobile.
 An initial history request (`from=0`) returns the newest bounded semantic window
 in chronological order so high-volume sessions still show their current
 conversation.
+Backward paging uses the optional `before=<unix_ms>` cursor: it returns the
+newest `limit` semantic events with `ts < before`, still in chronological order.
+`before` composes with `from` as an inclusive lower bound; clients merge pages
+by event identity and keep their reading position while older rows prepend.
 
 Workers that declare `peer.link.v1` in their hello can forward opaque
 messaging link frames to each other (`peer`, `peer.state`,

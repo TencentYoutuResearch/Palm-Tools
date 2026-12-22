@@ -40,11 +40,29 @@ test('avatarAnimationStatus and avatarAnimationFrames implement Scheme B 4-frame
     },
   }
   // delegating uses running/03 slice(8, 12); running reclaims running/01 slice(0, 4).
+  // awaiting / failed / error are evenly sampled to at most 4 frames (preserving first & last semantic frames).
+  // done stays on static frame 0 (idle[0] when no dedicated done frames exist).
   assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'delegating')), makeFrames('run', 24).slice(8, 12))
   assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'running')), makeFrames('run', 24).slice(0, 4))
-  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'awaiting')), makeFrames('await', 16))
-  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'failed')), makeFrames('err', 12))
-  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'error')), makeFrames('err', 12))
+  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'awaiting')), [
+    '/frames/await/0.png',
+    '/frames/await/5.png',
+    '/frames/await/10.png',
+    '/frames/await/15.png',
+  ])
+  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'failed')), [
+    '/frames/err/0.png',
+    '/frames/err/4.png',
+    '/frames/err/7.png',
+    '/frames/err/11.png',
+  ])
+  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'error')), [
+    '/frames/err/0.png',
+    '/frames/err/4.png',
+    '/frames/err/7.png',
+    '/frames/err/11.png',
+  ])
+  assert.deepEqual(plain(scope.avatarAnimationFrames(fullArtwork, 'done')), ['/frames/idle/0.png'])
 
   // Safe fallback when custom artwork has fewer than 12 running frames or no running frames at all.
   const shortRunning = { animations: { idle: makeFrames('idle', 6), running: makeFrames('run', 6), awaiting: makeFrames('await', 4) } }
@@ -57,8 +75,9 @@ test('avatarAnimationStatus and avatarAnimationFrames implement Scheme B 4-frame
 
   const idleOnly = { animations: { idle: makeFrames('idle', 6) } }
   assert.deepEqual(plain(scope.avatarAnimationFrames(idleOnly, 'delegating')), makeFrames('idle', 6).slice(0, 4))
-  assert.deepEqual(plain(scope.avatarAnimationFrames(idleOnly, 'running')), makeFrames('idle', 6))
-  assert.deepEqual(plain(scope.avatarAnimationFrames(idleOnly, 'failed')), makeFrames('idle', 6))
+  assert.deepEqual(plain(scope.avatarAnimationFrames(idleOnly, 'running')), ['/frames/idle/0.png', '/frames/idle/2.png', '/frames/idle/3.png', '/frames/idle/5.png'])
+  assert.deepEqual(plain(scope.avatarAnimationFrames(idleOnly, 'failed')), ['/frames/idle/0.png', '/frames/idle/2.png', '/frames/idle/3.png', '/frames/idle/5.png'])
+  assert.deepEqual(plain(scope.avatarAnimationFrames(idleOnly, 'done')), ['/frames/idle/0.png'])
 })
 
 test('AgentAvatar drives delegating at 360ms (every 2 ticks) on the single 180ms ticker and honors visibility/reduced-motion/offscreen guards', () => {

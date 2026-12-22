@@ -2247,6 +2247,7 @@ async fn get_session(
 #[derive(Deserialize)]
 struct HistoryQuery {
     from: Option<u64>,
+    before: Option<u64>,
     limit: Option<usize>,
 }
 
@@ -2259,6 +2260,7 @@ async fn get_history(
     let auth = worker_auth_from_headers(&state, &headers, "sessions.content.read")?;
     let limit = query.limit.unwrap_or(1000).clamp(1, 2000) as i64;
     let from = query.from.unwrap_or(0);
+    let before = query.before;
     let (local_id, boot_id, live) = state.inner.db.lock()
         .query_row(
             "SELECT local_id, boot_id, COALESCE(json_extract(dto_json, '$.status'), 'starting')<>'exited'
@@ -2272,11 +2274,15 @@ async fn get_history(
     // Never hold SQLite while waiting for the agent: setup completion and
     // concurrent live events also need it. Legacy/offline agents use the mirror.
     if live {
+        let mut payload = json!({"local_session_id": local_id, "from": from, "limit": limit});
+        if let Some(before) = before {
+            payload["before"] = json!(before);
+        }
         let (status, mut body) = mobile_setup::dispatch_for_boot(
             &state,
             &headers,
             kode_relay_protocol::SETUP_KIND_HISTORY,
-            json!({"local_session_id": local_id, "from": from, "limit": limit}),
+            payload,
             Some(&boot_id),
         ).await?;
         if status == 200 {
@@ -2285,9 +2291,14 @@ async fn get_history(
                 let tx = db.transaction()?;
                 for raw in page.into_iter().take(limit as usize) {
                     let Ok(event) = serde_json::from_value::<AgentEnvelope>(raw) else { continue };
-                    if event.session_id != local_id || event.ts < from || matches!(
-                        event.kind.as_str(), "pty_bytes" | "shell.pty_bytes" | "session.status"
-                    ) {
+                    if event.session_id != local_id
+                        || event.ts < from
+                        || before.is_some_and(|before| event.ts >= before)
+                        || matches!(
+                            event.kind.as_str(),
+                            "pty_bytes" | "shell.pty_bytes" | "session.status"
+                        )
+                    {
                         continue;
                     }
                     let mut envelope = translate_agent_event(session_id, event)?;
@@ -2301,7 +2312,13 @@ async fn get_history(
         }
     }
     // Apply the window once across backfill, live rows and command receipts.
-    let events = query_history(&state.inner.db.lock(), session_id, from as i64, limit)?;
+    let events = query_history(
+        &state.inner.db.lock(),
+        session_id,
+        from as i64,
+        limit,
+        before.map(|value| value as i64),
+    )?;
     Ok(Json(json!({ "events": events })))
 }
 
@@ -2310,31 +2327,60 @@ fn query_history(
     session_id: i64,
     from: i64,
     limit: i64,
+    before: Option<i64>,
 ) -> Result<Vec<Value>, ApiError> {
-    let sql = if from == 0 {
+    let rows: Vec<String> = if let Some(before) = before {
+        // Backward paging returns the newest semantic window older than the
+        // cursor while preserving chronological display order.
+        let mut stmt = db.prepare(
+            "SELECT envelope_json FROM (
+               SELECT id, ts, envelope_json FROM events
+               WHERE cloud_session_id=?1 AND ts>=?2 AND ts<?3
+                 AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status')
+               ORDER BY ts DESC, id DESC LIMIT ?4
+             ) ORDER BY ts, id",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id, from, before, limit], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    } else if from == 0 {
         // Initial mobile load wants the newest semantic window, but the
         // response remains chronological for rendering. Runtime status is
         // projection state and must not consume the bounded timeline window;
         // the session DTO already carries its latest value.
-        "SELECT envelope_json FROM (
-           SELECT id, ts, envelope_json FROM events
-           WHERE cloud_session_id=?1
-             AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status')
-           ORDER BY ts DESC, id DESC LIMIT ?3
-         ) ORDER BY ts, id"
+        let mut stmt = db.prepare(
+            "SELECT envelope_json FROM (
+               SELECT id, ts, envelope_json FROM events
+               WHERE cloud_session_id=?1
+                 AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status')
+               ORDER BY ts DESC, id DESC LIMIT ?3
+             ) ORDER BY ts, id",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id, from, limit], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
     } else {
-        "SELECT envelope_json FROM events
-         WHERE cloud_session_id=?1 AND ts>=?2
-           AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status')
-         ORDER BY ts, id LIMIT ?3"
+        let mut stmt = db.prepare(
+            "SELECT envelope_json FROM events
+             WHERE cloud_session_id=?1 AND ts>=?2
+               AND kind NOT IN ('pty_bytes','shell.pty_bytes','session.status')
+             ORDER BY ts, id LIMIT ?3",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id, from, limit], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
     };
-    let mut stmt = db.prepare(sql)?;
-    let rows = stmt.query_map(params![session_id, from, limit], |row| {
-        row.get::<_, String>(0)
-    })?;
     let mut events = Vec::new();
-    for row in rows {
-        let raw = row?;
+    for raw in rows {
         events.push(
             serde_json::from_str::<Value>(&raw)
                 .map_err(|_| ApiError::Internal("invalid stored event".into()))?,
@@ -3145,10 +3191,24 @@ mod tests {
             .unwrap();
         }
 
-        let history = query_history(&db, cloud_id, 0, 1_000).unwrap();
+        let history = query_history(&db, cloud_id, 0, 1_000, None).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0]["type"], "message");
         assert_eq!(history[0]["payload"]["text"], "still visible");
+
+        let older = json!({
+            "protocol_version":"v1","schema_version":1,"session_id":cloud_id,
+            "ts":0,"type":"message","payload":{"role":"user","text":"older"}
+        });
+        db.execute(
+            "INSERT INTO events(device_id,cloud_session_id,event_key,ts,kind,envelope_json)
+             VALUES('d',?1,'older',0,'message',?2)",
+            params![cloud_id, older.to_string()],
+        )
+        .unwrap();
+        let older_history = query_history(&db, cloud_id, 0, 1_000, Some(1)).unwrap();
+        assert_eq!(older_history.len(), 1);
+        assert_eq!(older_history[0]["payload"]["text"], "older");
     }
 
     #[test]
@@ -3520,7 +3580,7 @@ mod tests {
         let db=state.inner.db.lock();
         let sessions:i64=db.query_row("SELECT COUNT(*) FROM sessions",[],|row|row.get(0)).unwrap();
         assert_eq!(sessions,1);
-        assert_eq!(query_history(&db,first,0,100).unwrap().len(),1);
+        assert_eq!(query_history(&db,first,0,100,None).unwrap().len(),1);
     }
 
     #[tokio::test]
@@ -3739,7 +3799,7 @@ mod tests {
         update_command_result(&state, &device_id, command_id, "accepted", None).unwrap();
         update_command_result(&state, &device_id, command_id, "executed", None).unwrap();
         update_command_result(&state, &device_id, command_id, "accepted", None).unwrap();
-        let durable = query_history(&state.inner.db.lock(), cloud_session_id, 0, 100).unwrap();
+        let durable = query_history(&state.inner.db.lock(), cloud_session_id, 0, 100, None).unwrap();
         let receipts: Vec<_> = durable.iter().filter(|row|row["type"]=="command.status").collect();
         assert_eq!(receipts.len(),1);
         assert_eq!(receipts[0]["payload"]["status"],"executed");

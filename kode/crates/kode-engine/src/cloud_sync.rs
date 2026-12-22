@@ -54,9 +54,10 @@ impl CloudSyncManager {
         session_id: i64,
         from: u64,
         limit: usize,
+        before: Option<u64>,
     ) -> Result<Value, String> {
         kode_bridge::cloud_sync::CloudSyncManager::new(self.ctx.clone())
-            .worker_session_history(worker_id, session_id, from, limit)
+            .worker_session_history(worker_id, session_id, from, limit, before)
             .await
     }
     pub async fn worker_session_command(
@@ -254,9 +255,10 @@ pub async fn cloud_sync_worker_history(
     session_id: i64,
     from: u64,
     limit: usize,
+    before: Option<u64>,
 ) -> Result<Value, String> {
     manager
-        .worker_session_history(&worker_id, session_id, from, limit)
+        .worker_session_history(&worker_id, session_id, from, limit, before)
         .await
 }
 pub async fn cloud_sync_worker_command(

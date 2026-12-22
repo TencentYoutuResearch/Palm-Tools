@@ -226,6 +226,7 @@ pub(super) async fn tick(hub: &Arc<Hub>) {
                 Some(cursor),
                 None,
                 Some(HISTORY_LIMIT),
+                None,
             ),
         )
         .await

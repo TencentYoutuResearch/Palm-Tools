@@ -560,12 +560,13 @@ export const ipc = {
     invoke<WorkerInventory>('cloud_sync_worker_inventory', { workerId }),
   cloudSyncWorkerSessions: (workerId: string) =>
     invoke<WorkerSessionResponse>('cloud_sync_worker_sessions', { workerId }),
-  cloudSyncWorkerHistory: (workerId: string, sessionId: number, limit = 500, from = 0) =>
+  cloudSyncWorkerHistory: (workerId: string, sessionId: number, limit = 500, from = 0, before?: number) =>
     invoke<{ events: AccountDeviceEvent[] }>('cloud_sync_worker_history', {
       workerId,
       sessionId,
       from,
       limit,
+      before: before ?? null,
     }),
   cloudSyncWorkerCommand: (
     workerId: string,
@@ -633,9 +634,16 @@ export const ipc = {
     invoke<{ mime: string; data_base64: string }>('fetch_remote_device_image', { deviceId, imageId }),
   accountDeviceSessions: (deviceId: string) =>
     invoke<{ sessions: AccountDeviceSession[] }>('cloud_account_devices', { request: { action: 'sessions', device_id: deviceId } }),
-  accountDeviceHistory: (deviceId: string, sessionId: number, limit = 500) =>
+  accountDeviceHistory: (deviceId: string, sessionId: number, limit = 500, before?: number) =>
     invoke<{ events: AccountDeviceEvent[] }>('cloud_account_devices', {
-      request: { action: 'history', device_id: deviceId, session_id: sessionId, from: 0, limit },
+      request: {
+        action: 'history',
+        device_id: deviceId,
+        session_id: sessionId,
+        from: 0,
+        limit,
+        ...(before == null ? {} : { before }),
+      },
     }),
   accountDeviceCommand: (
     deviceId: string,

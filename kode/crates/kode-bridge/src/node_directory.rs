@@ -358,15 +358,15 @@ async fn collect_directory(
 ) -> (Vec<ResolvedNode>, Vec<SourceError>) {
     let cloud = CloudSyncManager::new(ctx.clone());
     let mut nodes = configured_nodes(ctx, hub, &cloud);
-    nodes[0].info.profile.repos = cloud_sync::registered_repo_slugs(ctx).await;
     let status = cloud.status();
     // An account-level directory and the active backend's Worker catalog are
     // independent: `account_viewer` reads the saved account backend, not the
     // active one, so relay devices stay visible while a self-hosted sync
-    // server is active. Give each lookup its own 3s budget and run both at
-    // once so a slow relay cannot hide the Workers (or vice versa).
+    // server is active. Give each lookup its own 3s budget and run all three at
+    // once so slow local git probes or relay calls do not serialize each other.
     let (relay_signed_in, self_hosted_active) = cloud_directory_sources(&status);
-    let (relay_devices, workers) = tokio::join!(
+    let (repos, relay_devices, workers) = tokio::join!(
+        cloud_sync::registered_repo_slugs(ctx),
         fetch_directory(
             relay_signed_in,
             "account_relay",
@@ -375,6 +375,7 @@ async fn collect_directory(
         ),
         fetch_directory(self_hosted_active, "worker", "workers", cloud.list_workers()),
     );
+    nodes[0].info.profile.repos = repos;
     let mut source_errors = Vec::new();
     for (result, kind, key, id_key) in [
         (relay_devices, "account_relay", "devices", "device_id"),
@@ -1055,6 +1056,7 @@ pub async fn read_node_session_history(
     after_seq: Option<u64>,
     from: Option<u64>,
     limit: Option<u32>,
+    before: Option<u64>,
 ) -> Result<(NodeInfo, Value), String> {
     let base = session_path(sid, "history")?;
     let query = |seq: Option<u64>| {
@@ -1067,6 +1069,9 @@ pub async fn read_node_session_history(
         }
         if let Some(seq) = seq {
             parts.push(format!("after_seq={seq}"));
+        }
+        if let Some(before) = before {
+            parts.push(format!("before={before}"));
         }
         if parts.is_empty() {
             String::new()
@@ -1594,6 +1599,7 @@ async fn dispatch(
                     session_id,
                     from: Some(0),
                     limit: Some(2000),
+                    before: None,
                     after_seq: url::form_urlencoded::parse(
                         uri.query().unwrap_or_default().as_bytes(),
                     )
@@ -1604,7 +1610,7 @@ async fn dispatch(
             .await
         } else {
             manager
-                .worker_session_history(id, session_id, 0, 2000)
+                .worker_session_history(id, session_id, 0, 2000, None)
                 .await
         }
         .map_err(bad_gateway)?;
@@ -1662,6 +1668,7 @@ async fn dispatch(
                     sid,
                     q.get("from").and_then(|v| v.parse().ok()).unwrap_or(0),
                     q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(1000),
+                    q.get("before").and_then(|v| v.parse().ok()),
                 )
                 .await
         } else if method == Method::GET {

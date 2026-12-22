@@ -145,7 +145,7 @@
       return existing
     }
     {
-      let snapshot = { data: undefined, busy: false, error: '' }, pending, revision = 0
+      let snapshot = { data: undefined, busy: false, error: '' }, pending, revision = 0, loadedAt = 0
       const listeners = new Set(), publish = patch => { snapshot = { ...snapshot, ...patch }; for (const fn of listeners) fn() }
       // A fast startup can publish the default model before this conversation's
       // projection arrives. The owner-local journal restores that choice for the
@@ -184,7 +184,7 @@
           selection: { provider: remembered.provider, model: remembered.model, ...(remembered.reasoningEffort ? { reasoningEffort: remembered.reasoningEffort } : {}) },
           ...(data.fast === undefined && typeof remembered.fast === 'boolean' ? { fast: remembered.fast } : {}) }
       }
-      const publishSelection = data => publish({ data: reconcileSelection(data), error: '' })
+      const publishSelection = data => { loadedAt = Date.now(); publish({ data: reconcileSelection(data), error: '' }) }
       const store = {
         subscribe: fn => {
           listeners.add(fn)
@@ -201,39 +201,46 @@
           if (poll !== undefined) { clearInterval(poll); modelPolls.delete(store) }
         },
         refreshIfObserved() { if (listeners.size) void store.load() },
-        load: (refresh = false) => pending ??= (async () => {
-          const ticket = ++revision
-          const delays = host === 'local' && !snapshot.data ? startupRetryDelays : []
-          try {
-            for (let attempt = 0; ticket === revision; attempt++) {
-              try {
-                // The home picker and existing conversations can display Agent
-                // metadata while a cold CLI model probe runs independently.
-                if (!configurationOnly && !profilesOnly && !refresh && !snapshot.data) {
-                  const metadata = await call(undefined, id, false, host, false, undefined, undefined, false, true)
-                  if (ticket === revision && metadata.modelsPending) {
-                    publishSelection(metadata)
-                    if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-metadata-loaded' : 'default-agent-metadata-loaded')
-                    followModelsPending(store, metadata)
-                  } else if (ticket === revision) {
-                    // Older hosts or warm local caches already return full data.
-                    publishSelection(metadata)
-                    if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded')
-                    break
+        load: (options = false) => {
+          const opts = typeof options === 'object' && options !== null ? options : { refresh: Boolean(options) }
+          const refresh = Boolean(opts.refresh), silent = Boolean(opts.silent), maxAgeMs = Number(opts.maxAgeMs) || 0
+          if (!refresh && maxAgeMs > 0 && snapshot.data && !snapshot.data.modelsPending && loadedAt > 0 && (Date.now() - loadedAt) < maxAgeMs) {
+            return Promise.resolve()
+          }
+          return pending ??= (async () => {
+            const ticket = ++revision
+            const delays = host === 'local' && !snapshot.data ? startupRetryDelays : []
+            try {
+              for (let attempt = 0; ticket === revision; attempt++) {
+                try {
+                  // The home picker and existing conversations can display Agent
+                  // metadata while a cold CLI model probe runs independently.
+                  if (!configurationOnly && !profilesOnly && !refresh && !snapshot.data) {
+                    const metadata = await call(undefined, id, false, host, false, undefined, undefined, false, true)
+                    if (ticket === revision && metadata.modelsPending) {
+                      publishSelection(metadata)
+                      if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-metadata-loaded' : 'default-agent-metadata-loaded')
+                      followModelsPending(store, metadata)
+                    } else if (ticket === revision) {
+                      // Older hosts or warm local caches already return full data.
+                      publishSelection(metadata)
+                      if (typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded')
+                      break
+                    }
                   }
+                  const data = await call(undefined, id, refresh, host, configurationOnly, profileId, modelHint)
+                  if (ticket === revision) { publishSelection(data); if (!configurationOnly && !profilesOnly && typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded'); followModelsPending(store, data) }
+                  break
+                } catch (error) {
+                  // Desktop can serve the page before the Kode Agent route is mounted.
+                  if (error.code !== 'KODE_SERVICE_UPDATE_REQUIRED' || attempt >= delays.length) throw error
+                  await new Promise(resolve => setTimeout(resolve, delays[attempt]))
                 }
-                const data = await call(undefined, id, refresh, host, configurationOnly, profileId, modelHint)
-                if (ticket === revision) { publishSelection(data); if (!configurationOnly && !profilesOnly && typeof markDshStartup === 'function') markDshStartup(id ? 'session-agent-model-loaded' : 'default-agent-model-loaded'); followModelsPending(store, data) }
-                break
-              } catch (error) {
-                // Desktop can serve the page before the Kode Agent route is mounted.
-                if (error.code !== 'KODE_SERVICE_UPDATE_REQUIRED' || attempt >= delays.length) throw error
-                await new Promise(resolve => setTimeout(resolve, delays[attempt]))
               }
-            }
-          } catch (error) { if (ticket === revision) publish({ error: error.message }) }
-          finally { pending = undefined }
-        })(),
+            } catch (error) { if (ticket === revision && !(silent && snapshot.data)) publish({ error: error.message }) }
+            finally { pending = undefined }
+          })()
+        },
         operate: async body => {
           if (snapshot.busy) return
           publish({ busy: true, error: '' })

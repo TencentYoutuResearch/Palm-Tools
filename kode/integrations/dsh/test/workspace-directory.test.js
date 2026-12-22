@@ -213,3 +213,95 @@ test('sidebar directory shares the session index and probes transcripts only for
   assert.equal(calls.filter(x => x.path.endsWith('/session-index')).length, reads)
   assert.ok(!calls.some(x => x.path.includes('/catalog')))
 })
+
+test('deferred sidebar transcript checks cap concurrency at four', async () => {
+  const ctx = context()
+  const tabs = Array.from({ length: 10 }, (_, idx) => ({
+    backend_key: 'fixture',
+    session_id: `extra-${idx}`,
+    cwd: '/work/project',
+    transport_kind: 'runtime',
+  }))
+  let active = 0
+  let peak = 0
+  const waiters = []
+  const backendClient = {
+    async call(path) {
+      if (path.endsWith('/session-index')) return { revision: 1, value: { gui: { tabs } } }
+      if (path.endsWith('/workspaces')) return { revision: 0, value: null }
+      if (path.endsWith('/node')) return { node_id: 'here' }
+      if (path.endsWith('/transcript')) {
+        active += 1
+        peak = Math.max(peak, active)
+        await new Promise(resolve => waiters.push(resolve))
+        active -= 1
+        return { available: true }
+      }
+      throw new Error(path)
+    },
+  }
+  const manager = new ProjectHosts(ctx, { backendClient })
+  const first = await manager.directory('local', { deferCold: true })
+  assert.equal(first.hosts[0].pendingSessionChecks, true)
+  for (let i = 0; i < 40 && waiters.length < 4; i++) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.equal(peak, 4, 'deferred transcript checks should cap concurrency at 4')
+  let drained = 0
+  for (let i = 0; i < 60 && drained < tabs.length; i++) {
+    while (waiters.length) {
+      waiters.shift()()
+      drained += 1
+    }
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.equal(drained, tabs.length)
+  let settled
+  for (let i = 0; i < 20; i++) {
+    await new Promise(resolve => setImmediate(resolve))
+    settled = await manager.directory('local', { deferCold: true })
+    if (!settled.hosts[0].pendingSessionChecks) break
+  }
+  assert.equal(settled.hosts[0].pendingSessionChecks, undefined)
+  assert.equal(peak, 4)
+})
+
+test('deferred sidebar transcript checks batch via transcripts/check when supported', async () => {
+  const ctx = context()
+  const tabs = Array.from({ length: 10 }, (_, idx) => ({
+    backend_key: 'codex',
+    session_id: `batch-${idx}`,
+    cwd: '/work/project',
+    transport_kind: 'runtime',
+  }))
+  const calls = []
+  const backendClient = {
+    async call(path, body) {
+      calls.push({ path, body })
+      if (path.endsWith('/session-index')) return { revision: 1, value: { gui: { tabs } } }
+      if (path.endsWith('/workspaces')) return { revision: 0, value: null }
+      if (path.endsWith('/node')) return { node_id: 'here' }
+      if (path.endsWith('/transcripts/check')) {
+        assert.ok(body.tabs.every(t => typeof t.backend_key === 'string' && typeof t.session_id === 'string' && typeof t.cwd === 'string'))
+        return { available: body.tabs.map((_, idx) => idx % 2 === 0) }
+      }
+      throw new Error(`unexpected call: ${path}`)
+    },
+  }
+  const manager = new ProjectHosts(ctx, { backendClient })
+  const first = await manager.directory('local', { deferCold: true })
+  assert.equal(first.hosts[0].pendingSessionChecks, true)
+  let settled
+  for (let i = 0; i < 20; i++) {
+    await new Promise(resolve => setImmediate(resolve))
+    settled = await manager.directory('local', { deferCold: true })
+    if (!settled.hosts[0].pendingSessionChecks) break
+  }
+  assert.equal(settled.hosts[0].pendingSessionChecks, undefined)
+  const batchCalls = calls.filter(c => c.path.endsWith('/transcripts/check'))
+  assert.equal(batchCalls.length, 1, 'all 10 tabs should resolve in a single batch call')
+  assert.equal(batchCalls[0].body.tabs.length, 10)
+  assert.equal(calls.filter(c => c.path.endsWith('/transcript')).length, 0)
+  const listedIds = settled.hosts[0].sessions.map(s => s.nativeThreadId).filter(Boolean).sort()
+  assert.deepEqual(listedIds, ['batch-0', 'batch-2', 'batch-4', 'batch-6', 'batch-8'])
+})

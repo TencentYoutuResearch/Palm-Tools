@@ -6,6 +6,8 @@ import { notificationGroup } from './bot-notifications.mjs'
 import { islandLayout } from './island-layout.mjs'
 
 const MIN_ISLAND_WIDTH = 96
+const DEFAULT_WING_WIDTH = 116
+const MIN_WING_WIDTH = 48
 
 /** Native-only DSH integration. Each notice and panel is owned by the exact
  * extension WebContents which created it; browsing pages cannot call it. */
@@ -128,7 +130,7 @@ export class Desktop {
   childCreated(owner, child, details) {
     if (details.frameName !== 'kode-token-island') { child.close(); return }
     this.islands.get(owner)?.child.close()
-    const record = { child, width: MIN_ISLAND_WIDTH, height: 28, wing: 116, hudHeight: 0 }
+    const record = { child, width: MIN_ISLAND_WIDTH, height: 28, wing: DEFAULT_WING_WIDTH, hudHeight: 0 }
     this.islands.set(owner, record)
     child.setAlwaysOnTop(true, 'pop-up-menu')
     child.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
@@ -161,7 +163,7 @@ export class Desktop {
     if (!island || !Number.isFinite(size?.width) || !Number.isFinite(size?.height)) return
     island.width = Math.max(MIN_ISLAND_WIDTH, Math.min(760, Math.round(size.width)))
     island.height = Math.max(28, Math.min(900, Math.round(size.height)))
-    if (Number.isFinite(size.wing)) island.wing = Math.max(116, Math.min(280, Math.round(size.wing)))
+    if (Number.isFinite(size.wing)) island.wing = Math.max(MIN_WING_WIDTH, Math.min(280, Math.round(size.wing)))
     island.hudHeight = Number.isFinite(size.hudHeight) ? Math.max(0, Math.min(900, Math.ceil(size.hudHeight))) : 0
     this.refresh()
   }

@@ -119,7 +119,10 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
             if (path.includes('/history')) return { ok: true, json: async () => ({ events: historyEvents }) }
             return { ok: true, json: async () => ({ accepted: true }) }
           }
-          if (String(url).includes('/api/kode/session-tree')) return { ok: true, json: async () => ({ links }) }
+          if (String(url).includes('/api/kode/session-tree')) {
+            requests.push({ url: String(url) })
+            return { ok: true, json: async () => ({ links }) }
+          }
           if (String(url).includes('/api/kode/avatars')) return { ok: true, json: async () => ({ avatars: [] }) }
           if (String(url).includes('/api/kode/bots')) return { ok: true, json: async () => (botsData ?? { bots: [], agents: [] }) }
           if (String(url).includes('view=directory')) return { ok: true, json: async () => (workspaceDirectory ?? { current: 'local', hosts: [], sessions: [] }) }
@@ -348,6 +351,29 @@ test('sessionTreeLinks enriches child links with Host agent, catalog, inbox, and
     { child: 'dsh-2', parent: 'main-1', kind: 'subtask', title: 'Task B Live', agent: 'claude', agent_type: 'claude', model: 'configured', created: 200, status: 'busy', updated_at: 6000 },
     { child: 'tui-3', parent: 'main-1', kind: 'helper', title: 'TUI Busy', agent: 'codex', model: 'gui-model', created: 300, status: 'busy' },
   ])
+})
+
+test('a new relay refreshes the child tree even when the projection length stays capped', async () => {
+  const source = await readAgentClientSource()
+  const h = createHarness()
+  await h.mount(source)
+  const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
+  let relays = [{ id: 'assignment' }]
+  const props = { sessionId: 'session-main', sessions: h.ctx.sessions,
+    useProjection: (key, select) => key === 'kodeSessionPanel' ? select({ relays }) : undefined }
+  const render = () => expand(dock.component(props))
+  const reads = () => h.requests.filter(request => request.url.includes('/api/kode/session-tree')).length
+
+  h.resetRender(render)
+  await tick()
+  const initial = reads()
+  assert.ok(initial > 0)
+  h.render(render)
+  assert.equal(reads(), initial)
+  relays = [{ id: 'report' }]
+  h.render(render)
+  await tick()
+  assert.equal(reads(), initial + 1)
 })
 
 test('a conversation without children shows no pill', async () => {
@@ -951,6 +977,8 @@ test('SubagentsPill resolves avatarRules for child sessions and CLI subagents wh
   baseFetch.resetRender(() => expand(dock.component(props)))
   await tick()
   let tree = baseFetch.render(() => expand(dock.component(props)))
+  await tick()
+  tree = baseFetch.render(() => expand(dock.component(props)))
   findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0].props.onClick()
   tree = baseFetch.render(() => expand(dock.component(props)))
   const rows = findAll(tree, node => node.type === 'button' && className(node) === 'kode-subagents-row')
@@ -1112,6 +1140,8 @@ test('SubagentsPill B1 avatar stack sorts by priority + recency, caps at 3 + +N,
   const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
   const props = { sessionId: 'session-main', sessions: h.ctx.sessions, useProjection: () => undefined }
   h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  h.render(() => expand(dock.component(props)))
   await tick()
   const tree = h.render(() => expand(dock.component(props)))
   const pill = findAll(tree, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]

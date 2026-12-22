@@ -45,5 +45,10 @@ void main() {
     await api.getHistory(7, fromMs: 0);
     expect(queries.last.containsKey('after_seq'), isFalse);
     expect(queries.last['from'], '0');
+
+    await api.getHistory(7, fromMs: 0, limit: 500, before: 200);
+    expect(queries.last['before'], '200');
+    await api.getHistory(7, fromMs: 0, limit: 500);
+    expect(queries.last.containsKey('before'), isFalse);
   });
 }

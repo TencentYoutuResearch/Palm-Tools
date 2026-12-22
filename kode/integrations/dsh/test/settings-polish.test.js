@@ -703,7 +703,7 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   vm.runInNewContext([
     between('  function useNames(', '  // Presentation only'),
     between('  const relayKinds = {', '  // Agent prose reads'),
-    between('  function RelayToggle(', '  function HistoricalRelay('),
+    between('  function showPeerNavigationError(', '  function HistoricalRelay('),
     between('  const deliveryStatusLabels =', '\n') + '\n',
     between('  function relayKind(', '  function KodeCommunication('),
   ].join('\n'), scope)
@@ -963,7 +963,7 @@ test('adopted partner child session s-child uses its own avatarRules avatar (Dee
     between('  function relayTitlePrefix(', '  let namesSnapshot ='),
     between('  function useNames(', '  // Presentation only'),
     between('  const relayKinds = {', '  // Agent prose reads'),
-    between('  function RelayToggle(', '  function HistoricalRelay('),
+    between('  function showPeerNavigationError(', '  function HistoricalRelay('),
     between('  const deliveryStatusLabels =', '\n') + '\n',
     between('  function relayKind(', '  function KodeCommunication('),
     between('  function MessagingTool(', '  function SessionWorktreeStatus('),

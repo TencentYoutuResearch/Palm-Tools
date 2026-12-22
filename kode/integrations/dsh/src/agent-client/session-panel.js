@@ -410,7 +410,7 @@
                 'aria-label': jumpLabel,
                 onClick: event => {
                   event?.stopPropagation?.()
-                  void avatarContext?.get('uiWorkspace')?.openSession(row.sessionId)
+                  void openPeerSession(row.sessionId)
                 },
               }, ...peerIdentity)]
               : peerIdentity)),
@@ -685,6 +685,7 @@
       if (!store) return
       const update = () => setLinks(store.links)
       store.listeners.add(update)
+      if (links !== store.links) update()
       void refreshSessionTree()
       const timer = setInterval(() => { if (!globalThis.document?.hidden) void refreshSessionTree() }, 15000)
       return () => { store.listeners.delete(update); clearInterval(timer) }
@@ -1024,38 +1025,6 @@
     const original = entries.find(entry => entry.options.key === 'turn-trigger' && entry.component !== RelayTrigger)
     return original ? h(original.component, props) : null
   }
-  function WithdrawMessage({ id, sessionId }) {
-    const [state, setState] = useState('loading')
-    const [error, setError] = useState('')
-    useEffect(() => {
-      if (state !== 'loading' && state !== 'submit' && state !== 'requested') return
-      let disposed = false, timer
-      const check = async request => {
-        try {
-          const response = await fetchHost('/api/kode/dispatch/cancellation', {
-            method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ message_id: id, source_session: sessionId, request }),
-          }, 'local')
-          const value = await parseHostJson(response)
-          if (!response.ok) throw new Error(value.error || '撤回失败')
-          if (disposed) return
-          setState(value.state)
-          if (state === 'requested' && value.state === 'requested') timer = setTimeout(() => check(false), 2000)
-        } catch (err) {
-          if (!disposed) { setError(err.message); setState('error') }
-        }
-      }
-      if (state === 'requested') timer = setTimeout(() => check(false), 2000)
-      else void check(state === 'submit')
-      return () => { disposed = true; clearTimeout(timer) }
-    }, [state, id, sessionId])
-    if (state === 'loading') return null
-    if (state === 'error') return h('button', { type: 'button', title: error, onClick: () => setState('loading') }, '无法确认撤回状态，重试')
-    if (state) return h('span', { role: 'status' }, state === 'queued_removed' ? '已撤回' : state === 'cancel_unconfirmed' ? '未确认撤回，请核对执行状态' : '撤回请求处理中')
-    return h('button', { type: 'button', onClick: () => {
-      if (globalThis.confirm(kodeT('撤回这条消息？如果对方已经开始处理，可能会中断当前任务。'))) setState('submit')
-    } }, '撤回消息')
-  }
   function MessagingTool({ toolName, block, phase, useDisclosure, sessions, sessionId, useProjection }) {
     const { expanded: open, setExpanded: setOpen } = useDisclosure()
     const nameOf = useNames(sessions)
@@ -1077,8 +1046,6 @@
       return h('section', { className: 'kode-relay', 'aria-label': title, 'data-open': open ? '' : undefined },
         // The send time is the bridge's created_at; a failed call has no result, so no time rather than the call's.
         h(RelayToggle, { peer: { direction: 'to', name: peer, avatar: peerAvatar, nodeId: targetNode, sessionId: targetSession }, time: relayTime(result?.message?.created_at, '发送于'), title: relayTitle({ title: args?.text('title') ?? result?.message?.title ?? relayTitlePrefix(content).title, replyTo: args?.text('in_reply_to') }), open, onToggle: () => setOpen(!open), kind, badge: outcome.badge, state: [relayKinds[kind].label, outcome.label].filter(Boolean).join('，') }),
-        open && sessionId && result?.message?.id && !block.isError && kind !== 'answered'
-          && h(WithdrawMessage, { key: result.message.id, id: result.message.id, sessionId }),
         open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relayTitlePrefix(content).content, className: 'kode-relay-body' }), block.isError && h(Failure, { text: '通信未成功。' })),
       )
     }

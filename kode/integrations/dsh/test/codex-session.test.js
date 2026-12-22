@@ -172,6 +172,16 @@ test('Codex Fast applies a per-turn service tier without changing thread or glob
     assert.ok(records.filter(row => row.method === 'thread/start').every(row => !('serviceTier' in row.params)))
   } finally { await session.close(); await rm(root, { recursive: true, force: true }) }
 })
+test('Codex enables goals at app-server startup so paused goals can be cleared when user config disables them', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-codex-goals-gate-'))
+  const session = new CodexSession({ executable: process.execPath, args: [fixture] }, root)
+  try {
+    await session.open({}, [])
+    await session.goal('Long-running goal')
+    await session.goal('pause')
+    assert.match((await session.goal('clear')).text, /已清除/)
+  } finally { await session.close(); await rm(root, { recursive: true, force: true }) }
+})
 test('unrelated resume errors never restore other threads or create a replacement conversation',async()=>{
  const threadId='01a18080-9adf-7920-906f-6bbbc7f2d971'
  for(const message of ['permission denied','session 00000000-0000-0000-0000-000000000000 is archived']){

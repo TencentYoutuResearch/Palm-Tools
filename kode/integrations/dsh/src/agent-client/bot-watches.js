@@ -28,19 +28,93 @@
   let watchesSnapshot = { data: null, error: '' }, watchesFollowing = false, watchesController = null, watchesWake = null
   const watchesListeners = new Set()
   function publishWatches(next) { watchesSnapshot = next; for (const listener of watchesListeners) listener() }
+  // Resolves true when the timer elapsed, false when woken early.
   const waitWatches = ms => new Promise(resolve => {
-    const timer = setTimeout(() => { if (watchesWake === done) watchesWake = null; resolve() }, ms)
-    const done = () => { clearTimeout(timer); if (watchesWake === done) watchesWake = null; resolve() }
+    const timer = setTimeout(() => { if (watchesWake === done) watchesWake = null; resolve(true) }, ms)
+    const done = () => { clearTimeout(timer); if (watchesWake === done) watchesWake = null; resolve(false) }
     watchesWake = done
   })
   const hasWatchActivity = data => Boolean(data?.watches?.length || data?.runs?.length || data?.tasks?.length)
+  // When the local notification stream announces `watches_changed`, the board
+  // is read with short GETs on each change (plus a 60 s safety read) instead
+  // of parking a 40 s `after=` long poll on one of the page's six HTTP/1.1
+  // connections. Any stream outage falls back to the long poll below.
+  const WATCHES_SAFETY_MS = 60000
+  const watchesChannel = () => {
+    const service = typeof avatarContext === 'object' ? avatarContext?.get?.('kodeNotifications') ?? avatarContext?.kodeNotifications : undefined
+    return typeof service?.onWatchesChanged === 'function' && typeof service.onStreamState === 'function' && typeof service.supports === 'function' ? service : undefined
+  }
+  const watchesPushed = service => Boolean(service?.supports('local', 'watches_changed'))
+  async function followPushedWatches(service) {
+    // `force` re-reads regardless of revision (first read, reconnect, safety
+    // timer, error); `target` is the newest revision announced by the Host.
+    let force = true, target, pushed = true
+    const stale = () => force || (target !== undefined && target !== watchesSnapshot.data?.revision)
+    const offChanged = service.onWatchesChanged((host, event) => {
+      if (host !== 'local') return
+      if (Number.isSafeInteger(event?.revision)) target = event.revision
+      else force = true
+      if (stale()) watchesWake?.()
+    })
+    const offState = service.onStreamState(host => {
+      if (host !== 'local') return
+      const next = watchesPushed(service)
+      // A reconnect may have missed a change; a lost stream returns to the long poll.
+      if (next && !pushed) force = true
+      pushed = next
+      watchesWake?.()
+    })
+    try {
+      while (watchesListeners.size && watchesPushed(service)) {
+        if (!stale()) {
+          if (await waitWatches(WATCHES_SAFETY_MS)) force = true
+          continue
+        }
+        force = false
+        const controller = new AbortController()
+        watchesController = controller
+        try {
+          const data = await watchesCall(undefined, '', controller.signal)
+          if (watchesListeners.size) publishWatches({ data, error: '' })
+          // Do not chase a revision the read already covers or a Host restart reset.
+          if (target !== undefined && Number.isSafeInteger(data?.revision) && data.revision >= target) target = undefined
+        } catch (error) {
+          if (controller.signal.aborted) continue
+          force = true
+          publishWatches({ ...watchesSnapshot, error: error.message })
+          await waitWatches(5000)
+        } finally {
+          if (watchesController === controller) watchesController = null
+        }
+      }
+    } finally { offChanged(); offState() }
+  }
   async function followWatches() {
     if (watchesFollowing) return
     watchesFollowing = true
     try {
+      if (!watchesSnapshot.data && typeof whenDshStartupSettled === 'function' && typeof kodeEmbedded === 'function' && kodeEmbedded()) {
+        await new Promise(resolve => {
+          let settled = false
+          const finish = () => {
+            if (settled) return
+            settled = true
+            cancel()
+            if (watchesWake === finish) watchesWake = null
+            resolve()
+          }
+          const cancel = whenDshStartupSettled(finish)
+          watchesWake = finish
+        })
+        if (!watchesListeners.size) return
+      }
       while (watchesListeners.size) {
+        const service = watchesChannel()
+        if (watchesPushed(service)) { await followPushedWatches(service); continue }
         const controller = new AbortController()
         watchesController = controller
+        // Leave the long poll as soon as the stream (re)announces `watches_changed`.
+        const offReady = service?.onStreamState(host => { if (host === 'local' && watchesPushed(service)) { controller.abort(); watchesWake?.() } })
         try {
           const snapshot = watchesSnapshot.data
           const revision = snapshot?.revision
@@ -56,6 +130,7 @@
           publishWatches({ ...watchesSnapshot, error: error.message })
           await waitWatches(5000)
         } finally {
+          offReady?.()
           if (watchesController === controller) watchesController = null
         }
       }

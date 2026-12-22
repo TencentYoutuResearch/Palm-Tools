@@ -8,6 +8,18 @@ const send = message => process.stdout.write(JSON.stringify(message) + '\n')
 const result = (id, value) => send({ id, result: value })
 const notify = (method, params) => send({ method, params })
 let turn = 0, goal = null, archived = process.env.KODE_FIXTURE_ARCHIVED_THREAD === '1', compactActive = false
+// Match Codex app-server: thread/goal/* reads process-start config, not thread config.
+// Default to disabled so tests prove CodexSession enables goals even for user configs that disable them.
+const goalsEnabled = (() => {
+  let enabled = false
+  for (let i = 2; i < process.argv.length; i++) {
+    const arg = process.argv[i]
+    const config = arg === '-c' || arg === '--config' ? process.argv[++i] : arg.startsWith('--config=') ? arg.slice('--config='.length) : arg.startsWith('-c=') ? arg.slice('-c='.length) : null
+    if (config === 'features.goals=true') enabled = true
+    else if (config === 'features.goals=false') enabled = false
+  }
+  return enabled
+})()
 const dynamic = new Map()
 const input = readline.createInterface({ input: process.stdin })
 input.on('line', line => { void receive(JSON.parse(line)).catch(error => send({ id: null, error: { message: error.message } })) })
@@ -20,6 +32,7 @@ async function receive(message) {
   if (method === 'model/list') return result(id, { data: [{ id: 'fixture', model: 'fixture', displayName: 'Fixture', supportedReasoningEfforts:[{reasoningEffort:'medium',description:'Balanced'},{reasoningEffort:'high',description:'Deep'}],defaultReasoningEffort:'medium',serviceTiers:[{id:'priority',name:'Fast',description:'2x speed'}],additionalSpeedTiers:['fast'],defaultServiceTier:null }], nextCursor: null })
   if (method === 'collaborationMode/list') return result(id,{data:[{name:'Default',mode:'default'},{name:'Plan',mode:'plan'}]})
   if (method === 'thread/settings/update') return result(id, {})
+  if (method?.startsWith('thread/goal/') && !goalsEnabled) return send({ id, error: { code: -32600, message: 'goals feature is disabled' } })
   if (method === 'thread/goal/get') return result(id, {goal})
   if (method === 'thread/goal/clear') { const cleared=!!goal;goal=null;notify('thread/goal/cleared',{threadId:params.threadId});return result(id,{cleared}) }
   if (method === 'thread/goal/set') {

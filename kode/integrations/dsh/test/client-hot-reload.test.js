@@ -7,6 +7,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
+const plain = value => JSON.parse(JSON.stringify(value))
 const start = source.indexOf("    ctx.slots.inject('tool.call.toolview', function* () {")
 const end = source.indexOf("    ctx.effect(", start)
 
@@ -87,6 +88,39 @@ test('fork guard installs, deduplicates and unloads through real Cordis service 
       await assert.rejects(() => ctx.uiWorkspace.forkSession('a'), /rename failed/)
     }
     assert.equal(opened.length, 6)
+  } finally { await ctx.fiber.dispose() }
+})
+
+test('new-session defaults to kode-native, preserves explicit presets, and unloads cleanly', async () => {
+  const ctx = new Context(), starts = [], opens = []
+  class Ui extends Service {
+    constructor(ctx) { super(ctx, 'uiWorkspace') }
+    startSession(workspaceId, options) { starts.push({ workspaceId, options }); return 'started' }
+    openWorkspace(workspaceId, beforeOpen, options) { opens.push({ workspaceId, beforeOpen, options }); return Promise.resolve('opened') }
+  }
+  await ctx.plugin(Ui)
+  const scope = {}
+  vm.runInNewContext(source.slice(source.indexOf('  const methodOf ='), source.indexOf('  let sharedTarget')), scope)
+  try {
+    for (let cycle = 1; cycle <= 2; cycle++) {
+      const fiber = await ctx.plugin({ inject: ['uiWorkspace'], apply(child) {
+        child.effect(() => scope.installNativeNewSessionDefault(child.uiWorkspace), 'test.native-new-session')
+      } })
+      assert.equal(ctx.uiWorkspace.startSession('workspace-a'), 'started')
+      assert.deepEqual(plain(starts.at(-1)), { workspaceId: 'workspace-a', options: { agentPreset: 'kode-native' } })
+      assert.equal(ctx.uiWorkspace.startSession(undefined, { agentPreset: 'cordis' }), 'started')
+      assert.deepEqual(plain(starts.at(-1)), { options: { agentPreset: 'cordis' } })
+      assert.equal(await ctx.uiWorkspace.openWorkspace('workspace-a', undefined, { clearPreviousDraft: false }), 'opened')
+      assert.deepEqual(plain(opens.at(-1)), {
+        workspaceId: 'workspace-a',
+        options: { clearPreviousDraft: false, agentPreset: 'kode-native' },
+      })
+      assert.equal(await ctx.uiWorkspace.openWorkspace('workspace-a', undefined, { agentPreset: 'cordis' }), 'opened')
+      assert.deepEqual(plain(opens.at(-1)), { workspaceId: 'workspace-a', options: { agentPreset: 'cordis' } })
+      await fiber.dispose()
+      assert.equal(ctx.uiWorkspace.startSession('workspace-a', { clearPreviousDraft: false }), 'started')
+      assert.deepEqual(plain(starts.at(-1)), { workspaceId: 'workspace-a', options: { clearPreviousDraft: false } })
+    }
   } finally { await ctx.fiber.dispose() }
 })
 

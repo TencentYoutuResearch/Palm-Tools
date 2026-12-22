@@ -114,6 +114,9 @@
       if (Array.isArray(value?.bots) && typeof publishBots === 'function') publishBots({ data: value, error: '' })
       else if (typeof refreshBots === 'function') await refreshBots()
       const mainSessionId = partnerBot.main_session_id ?? target?.sessionId
+      if (mainSessionId && typeof setSessionAvatarHint === 'function') {
+        setSessionAvatarHint(host, mainSessionId, nextAvatar, { partnerMain: true, botId: partnerBot.id, source: 'user-save' })
+      }
       if (nextAvatar == null && mainSessionId && typeof projectCall === 'function') {
         await projectCall({ action: 'host-operation', id: host, operation: 'session-avatar', args: { sessionId: mainSessionId, avatarId: null } }).catch(() => {})
       }
@@ -126,7 +129,11 @@
       if (typeof stores !== 'undefined') for (const entry of stores.values()) if (entry !== mainStore) void entry.load()
       return
     }
-    if (target.sessionId) await projectCall({ action: 'host-operation', id: host, operation: 'session-avatar', args: { sessionId: target.sessionId, avatarId } })
+    if (target.sessionId) {
+      await projectCall({ action: 'host-operation', id: host, operation: 'session-avatar', args: { sessionId: target.sessionId, avatarId } })
+      if (avatarId && typeof setSessionAvatarHint === 'function') setSessionAvatarHint(host, target.sessionId, avatarId, { source: 'user-save' })
+      else if (!avatarId && typeof clearSessionAvatarHint === 'function') clearSessionAvatarHint(host, target.sessionId)
+    }
     else await call({ action: 'agent-avatar', profileId: target.profile.id, avatarId }, undefined, false, host)
     await refreshWorkspaceDirectory()
     for (const entry of stores.values()) void entry.load()
@@ -236,20 +243,30 @@
         avatars: avatarLibrary?.avatars,
       })
       : null
+    const catalogRow = catalogById?.[sessionId]
+    const botSession = bot && !isPartnerMain ? bot.sessions?.find(row => String(row?.id) === String(sessionId)) : undefined
+    const treeLink = (treeLinks ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
+    const hint = typeof peekSessionAvatarHint === 'function'
+      ? peekSessionAvatarHint(host, sessionId)
+      : (typeof getSessionAvatarHint === 'function' ? getSessionAvatarHint(host, sessionId) : null)
+    const earlyProfile = base ?? (currentSession?.agent
+      ? currentSession.agent
+      : isPartnerMain
+        ? { id: bot.agent_id, name: bot.name, type: bot.agent_type || 'custom', ...(bot.avatar ? { avatar: { id: bot.avatar } } : {}) }
+        : hint?.avatarId
+          ? { type: botSession?.agent_type ?? treeLink?.agent_type ?? 'custom', avatar: { id: hint.avatarId } }
+          : null)
     // The card reserves the identity block while this session's profile loads; it never borrows the previous session's.
-    if (!base) return panel ? h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity kode-skeleton', 'aria-busy': true },
+    if (!earlyProfile) return panel ? h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity kode-skeleton', 'aria-busy': true },
       h(LoadingStatus, { label: '正在读取会话身份' }),
       h('span', { className: 'kode-identity-avatar', 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '32' })),
       h('span', { className: 'kode-identity-lines', 'aria-hidden': true },
         h('span', { className: 'kode-identity-name' }, h('strong', null, h(SkeletonBar, { width: '7em' }))),
         h('span', { className: 'kode-identity-type' }, h(SkeletonBar, { width: '4em' }))),
       h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay }))) : null
-    const catalogRow = catalogById?.[sessionId]
-    const botSession = bot && !isPartnerMain ? bot.sessions?.find(row => String(row?.id) === String(sessionId)) : undefined
-    const treeLink = (treeLinks ?? []).find(row => row?.child === sessionId && row.parent && row.parent !== sessionId)
-    const rawSessionAvatar = currentSession?.agent?.avatar ?? base.avatar
-    const explicitAvatar = currentSession?.agent?.avatar?.id ? currentSession.agent.avatar : base.avatar?.id ? base.avatar : null
-    const resolvedModel = data?.selection?.model ?? currentSession?.model ?? botSession?.model ?? treeLink?.model ?? base.defaultModel
+    const rawSessionAvatar = currentSession?.agent?.avatar ?? earlyProfile.avatar
+    const explicitAvatar = currentSession?.agent?.avatar?.id ? currentSession.agent.avatar : earlyProfile.avatar?.id ? earlyProfile.avatar : null
+    const resolvedModel = data?.selection?.model ?? currentSession?.model ?? botSession?.model ?? treeLink?.model ?? earlyProfile.defaultModel
     let resolvedAvatar
     if (typeof resolveSessionAvatarId === 'function') {
       const avatarId = resolveSessionAvatarId({
@@ -258,9 +275,11 @@
         row: currentSession,
         data,
         bot,
+        roster,
         treeLinks,
         avatarRules: avatarRules?.rules,
         avatars: avatarLibrary?.avatars,
+        hint,
       })
       if (avatarId) {
         resolvedAvatar = isPartnerMain && bot?.avatar === avatarId
@@ -272,9 +291,9 @@
     } else {
       const ruleProfile = !isPartnerMain && typeof resolveProfileWithAvatarRules === 'function'
         ? resolveProfileWithAvatarRules({
-          profile: base,
-          agentId: base.id ?? currentSession?.agent?.id ?? botSession?.agent_id ?? base.name,
-          agentType: base.type ?? currentSession?.agent?.type ?? botSession?.agent_type,
+          profile: earlyProfile,
+          agentId: earlyProfile.id ?? currentSession?.agent?.id ?? botSession?.agent_id ?? earlyProfile.name,
+          agentType: earlyProfile.type ?? currentSession?.agent?.type ?? botSession?.agent_type,
           model: resolvedModel,
           rules: avatarRules?.rules,
           avatars: avatarLibrary?.avatars,
@@ -287,12 +306,15 @@
     const sessionTitle = !isPartnerMain && (bot || parentInfo)
       ? [currentSession?.title, catalogRow?.title, catalogRow?.displayTitle, botSession?.title, treeLink?.title].find(value => typeof value === 'string' && value.trim())?.trim()
       : undefined
+    const resolvedName = isPartnerMain ? (bot.name ?? earlyProfile.name) : (sessionTitle || earlyProfile.name)
     const profile = {
-      ...base,
-      name: isPartnerMain ? (bot.name ?? base.name) : (sessionTitle || base.name),
+      ...earlyProfile,
+      name: resolvedName,
       avatar: resolvedAvatar,
     }
-    const type = data.types?.[profile.type]?.name ?? profile.type
+    const type = base
+      ? (data?.types?.[profile.type]?.name ?? profile.type)
+      : ((typeof panelAgentNames === 'object' ? panelAgentNames?.[profile.type] : undefined) ?? (profile.type && profile.type !== 'custom' ? profile.type : undefined))
     const openPartnerSettings = () => {
       dismissOverlay?.()
       if (bot) void openBotSettings(bot, 'identity')
@@ -320,6 +342,15 @@
             ? 'done'
             : (status ?? (currentSession?.running ? 'running' : 'idle'))
     const avatar = h(AgentAvatar, { profile, host, size: panel ? 32 : 24, status: avatarStatus })
+    if (!base && !resolvedName) {
+      return panel ? h(SessionIdentitySection, null, h('div', { className: 'kode-environment-identity kode-skeleton', 'aria-busy': true },
+        h(LoadingStatus, { label: '正在读取会话身份' }),
+        h('span', { className: 'kode-identity-avatar' }, avatar),
+        h('span', { className: 'kode-identity-lines', 'aria-hidden': true },
+          h('span', { className: 'kode-identity-name' }, h('strong', null, h(SkeletonBar, { width: '7em' }))),
+          h('span', { className: 'kode-identity-type' }, h(SkeletonBar, { width: '4em' }))),
+        h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay }))) : null
+    }
     if (panel) {
       // Two lines beside a 32px avatar: the name with its edit pencil right after it, then the Agent type.
       // Partner cards also expose an explicit ⚙ 设置 capsule on the identity header bar.
@@ -340,7 +371,7 @@
             h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay }))
           : h(HandoffAction, { sessionId, sessions, panel: true, dismissOverlay })))
     }
-    return h('span', { className: 'kode-agent-identity', title: isPartnerMain ? `${bot.name} · 伙伴（${base.name}）` : `${profile.name} · ${type}` },
+    return h('span', { className: 'kode-agent-identity', title: isPartnerMain ? `${bot.name} · 伙伴（${base?.name ?? currentSession?.agent?.name ?? type ?? bot.agent_type ?? 'Agent'}）` : `${profile.name}${type ? ` · ${type}` : ''}` },
       h('button', { type: 'button', className: 'kode-session-avatar-button', 'aria-label': '设置会话头像与背景', onClick: choose }, avatar), h('span', null, profile.name))
   }
   // DSH only offers rows inside 环境, but identity belongs to the session, not its environment.
@@ -1001,7 +1032,10 @@
     if (!avatarId) return null
     const artwork = avatarArtworkById(avatars, avatarId)
     if (artwork) return artwork
-    return { id: avatarId, url: `/api/kode/avatars/media?avatar=${encodeURIComponent(avatarId)}&state=idle` }
+    const fallbackUrl = `/api/kode/avatars/media?avatar=${encodeURIComponent(avatarId)}&state=idle`
+    const snap = typeof avatarSnapshot === 'object' ? avatarSnapshot : null
+    if (snap && !snap.loaded && !snap.error) return { id: avatarId, fallbackUrl }
+    return { id: avatarId, url: fallbackUrl }
   }
   function resolveProfileWithAvatarRules({ profile, agentId, agentType, model, rules, avatars, explicitAvatar } = {}) {
     const base = profile && typeof profile === 'object' ? profile : { type: agentType || 'custom' }

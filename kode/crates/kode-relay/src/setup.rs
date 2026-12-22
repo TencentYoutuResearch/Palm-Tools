@@ -70,6 +70,7 @@ pub(crate) async fn directories(
 #[derive(Deserialize)]
 pub(crate) struct HistoryQuery {
     from: Option<u64>,
+    before: Option<u64>,
     limit: Option<usize>,
 }
 
@@ -160,7 +161,10 @@ pub(crate) async fn history(
     };
     let from = query.from.unwrap_or(0);
     let limit = query.limit.unwrap_or(1000).clamp(1, 2000);
-    let payload = json!({ "local_session_id": local_session_id, "from": from, "limit": limit });
+    let mut payload = json!({ "local_session_id": local_session_id, "from": from, "limit": limit });
+    if let Some(before) = query.before {
+        payload["before"] = json!(before);
+    }
     let (status, body) = request(&state, &caller, &device_id, SETUP_KIND_HISTORY, payload).await?;
     if !(200..300).contains(&status) {
         return Ok(response((status, body)));
@@ -176,9 +180,18 @@ pub(crate) async fn history(
         device
             .commands
             .values()
-            .filter(|receipt| receipt.cloud_session_id == session_id && receipt.envelope.ts >= from)
+            .filter(|receipt| {
+                receipt.cloud_session_id == session_id
+                    && receipt.envelope.ts >= from
+                    && query
+                        .before
+                        .map_or(true, |before| receipt.envelope.ts < before)
+            })
             .map(|receipt| receipt.envelope.clone()),
     );
+    if let Some(before) = query.before {
+        events.retain(|event| event.ts < before);
+    }
     events.sort_by_key(|event| event.ts);
     Ok(Json(json!({ "events": events })).into_response())
 }

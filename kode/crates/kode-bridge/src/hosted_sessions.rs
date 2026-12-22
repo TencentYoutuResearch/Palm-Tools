@@ -712,16 +712,20 @@ pub(crate) async fn get_history_route(
 ) -> Result<Json<Value>, ApiError> {
     let from = q.from.unwrap_or(0);
     let limit = q.limit.unwrap_or(200).min(1000);
+    let before = q.before;
     match resolve_session_target(&ctx, &target, None).await {
         Ok(SessionTarget::Local(id)) => Ok(get_history(Extension(ctx), Path(id), Query(q)).await),
         Ok(SessionTarget::Runtime { id, history_ids }) => {
-            let mut events = ctx.runtimes.history(id, from, limit).unwrap_or_default();
+            let mut events = ctx
+                .runtimes
+                .history_before(id, from, before, limit)
+                .unwrap_or_default();
             if events.is_empty() && history_ids.len() > 1 {
                 for prev_id in history_ids {
                     if prev_id != id {
                         let prev = ctx
                             .runtimes
-                            .history(prev_id, from, limit)
+                            .history_before(prev_id, from, before, limit)
                             .unwrap_or_default();
                         if !prev.is_empty() {
                             events = prev;

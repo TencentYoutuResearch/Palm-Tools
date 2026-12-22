@@ -2637,7 +2637,8 @@ var nativeScope = (host, value) => `host:${JSON.stringify([host, value])}`;
 var nativeThread = (host, group) => host === "local" ? {} : { threadIdentifier: nativeScope(host, group) };
 function installSessionNotifications(ctx, transport, env = globalThis) {
   const storageKey = "kode.session-notifications.v1", listeners = /* @__PURE__ */ new Set(), runtimeListeners = /* @__PURE__ */ new Set(), streams = /* @__PURE__ */ new Map(), shown = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set();
-  const botListeners = /* @__PURE__ */ new Set();
+  const botListeners = /* @__PURE__ */ new Set(), stateListeners = /* @__PURE__ */ new Set();
+  const namedListeners = new Map(["directory_changed", "watches_changed", "browser_agent_command"].map((name) => [name, /* @__PURE__ */ new Set()]));
   let preferences = { completed: true, waiting: true, silentSubsessions: true };
   try {
     const saved = JSON.parse(env.localStorage?.getItem(storageKey) ?? "{}");
@@ -2788,8 +2789,8 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
       if (shown.get(key)?.notification !== notification) return;
       env.window.focus();
       close(key);
-      const open = botNotice ? onBotClick(host, event) : transport.select(host, { sessionId: target });
-      void open.catch((error) => {
+      const open2 = botNotice ? onBotClick(host, event) : transport.select(host, { sessionId: target });
+      void open2.catch((error) => {
         ctx.logger?.warn?.("\u65E0\u6CD5\u6253\u5F00\u901A\u77E5\u4F1A\u8BDD\uFF1A%s", error.message);
       });
     };
@@ -2804,19 +2805,49 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     }
     while (shown.size > 64) close(shown.keys().next().value);
   };
-  const connect = () => {
-    const host = transport.current;
-    if (transport.getSnapshot().switching || streams.has(host) || !env.EventSource) return;
+  const wanted = () => {
+    const current = transport.current;
+    return current === "local" || current == null ? ["local"] : ["local", current];
+  };
+  const connectionOf = () => streams.get(transport.current ?? "local")?.state ?? connection;
+  const emitState = (host) => {
+    connection = connectionOf();
+    publish();
+    for (const fn of stateListeners) try {
+      fn(host, streams.get(host)?.state ?? "closed");
+    } catch {
+    }
+  };
+  const dispatch = (set2, host, event) => {
+    let data;
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (!data || typeof data !== "object") return;
+    for (const fn of set2) try {
+      fn(host, data);
+    } catch {
+    }
+  };
+  const open = (host) => {
     const events = new env.EventSource(transport.path("/api/kode/notifications", host));
+    const entry = { events, state: "connecting", features: /* @__PURE__ */ new Set() };
+    const live = () => streams.get(host) === entry;
     events.onopen = () => {
-      connection = "connected";
-      publish();
+      if (!live()) return;
+      entry.state = "connected";
+      emitState(host);
     };
     events.onerror = () => {
-      connection = "reconnecting";
-      publish();
+      if (!live()) return;
+      entry.features.clear();
+      entry.state = events.readyState === 2 ? "closed" : "reconnecting";
+      emitState(host);
     };
     events.onmessage = (event) => {
+      if (!live()) return;
       try {
         receive(host, JSON.parse(event.data));
       } catch (error) {
@@ -2825,7 +2856,41 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
         ctx.logger?.warn?.("\u4F1A\u8BDD\u901A\u77E5\u5904\u7406\u5931\u8D25\uFF1A%s", error.message);
       }
     };
-    streams.set(host, events);
+    events.addEventListener?.("kode_capabilities", (event) => {
+      if (!live()) return;
+      let features;
+      try {
+        features = JSON.parse(event.data)?.features;
+      } catch {
+      }
+      entry.features = new Set(Array.isArray(features) ? features.filter((item) => typeof item === "string") : []);
+      if (entry.state !== "connected") entry.state = "connected";
+      emitState(host);
+    });
+    for (const [name, set2] of namedListeners) events.addEventListener?.(name, (event) => {
+      if (live()) dispatch(set2, host, event);
+    });
+    streams.set(host, entry);
+  };
+  const connect = () => {
+    if (transport.getSnapshot().switching || !env.EventSource) return;
+    const keep = new Set(wanted());
+    for (const [host, entry] of streams) {
+      if (keep.has(host) && entry.events.readyState !== 2) continue;
+      streams.delete(host);
+      entry.events.close();
+      emitState(host);
+    }
+    for (const host of keep) if (!streams.has(host)) open(host);
+    const next = connectionOf();
+    if (next !== connection) {
+      connection = next;
+      publish();
+    }
+  };
+  const named = (set2) => (fn) => {
+    set2.add(fn);
+    return () => set2.delete(fn);
   };
   const service = {
     subscribe: (fn) => {
@@ -2840,6 +2905,23 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     onBotNotifications: (fn) => {
       botListeners.add(fn);
       return () => botListeners.delete(fn);
+    },
+    /** `fn(host, { revision })`; revision 0 marks a fresh connection to that Host. */
+    onDirectoryChanged: named(namedListeners.get("directory_changed")),
+    /** `fn(host, { revision })` when the partner watch/run/task board changes. */
+    onWatchesChanged: named(namedListeners.get("watches_changed")),
+    /** `fn(host, { sessionId, clientId })`: a sidebar browser command is waiting. */
+    onBrowserAgentCommand: named(namedListeners.get("browser_agent_command")),
+    /** `fn(host, state)` whenever a Host stream opens, drops, closes or announces its features. */
+    onStreamState: (fn) => {
+      stateListeners.add(fn);
+      return () => stateListeners.delete(fn);
+    },
+    streamState: (host = "local") => streams.get(host)?.state ?? "closed",
+    /** True only while the Host stream is open and its server announced the feature. */
+    supports: (host, feature) => {
+      const entry = streams.get(host ?? "local");
+      return entry?.state === "connected" && entry.features.has(feature);
     },
     update(patch) {
       for (const key of ["completed", "waiting", "silentSubsessions"]) if (typeof patch?.[key] === "boolean") preferences[key] = patch[key];
@@ -2874,11 +2956,14 @@ function installSessionNotifications(ctx, transport, env = globalThis) {
     stopNativeClicks?.();
     unsubscribe();
     env.window.removeEventListener("focus", onFocus);
-    for (const stream of streams.values()) stream.close();
+    for (const entry of streams.values()) entry.events.close();
+    streams.clear();
     for (const key of shown.keys()) close(key);
     listeners.clear();
     runtimeListeners.clear();
     botListeners.clear();
+    stateListeners.clear();
+    for (const set2 of namedListeners.values()) set2.clear();
   }, "kode.notifications");
   return service;
 }

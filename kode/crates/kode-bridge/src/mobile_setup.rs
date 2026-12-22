@@ -305,6 +305,7 @@ fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
         return (400, json!({"error":"bad_request","detail":"local_session_id is required"}));
     };
     let from = payload["from"].as_u64().unwrap_or(0);
+    let before = payload["before"].as_u64();
     let limit = payload["limit"].as_u64().unwrap_or(1000).clamp(1, 2000) as usize;
     let events = if ctx.runtimes.contains(id) {
         let target_id = ctx
@@ -324,7 +325,7 @@ fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
                 ctx.runtimes.resolve_live("", primary, &aliases)
             })
             .unwrap_or(id);
-        match ctx.runtimes.mobile_history(target_id, from, limit) {
+        match ctx.runtimes.mobile_history_before(target_id, from, before, limit) {
             Ok(events) => events,
             Err(error) => {
                 return (503, json!({"error":"runtime_unavailable","detail":error.to_string()}))
@@ -342,7 +343,13 @@ fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
             )
         })
         .collect();
-    if from == 0 && events.len() > limit {
+    if let Some(before) = before {
+        events.retain(|event| event.ts < before);
+        let keep_from = events.len().saturating_sub(limit);
+        if keep_from > 0 {
+            events.drain(..keep_from);
+        }
+    } else if from == 0 && events.len() > limit {
         events.drain(..events.len() - limit);
     } else {
         events.truncate(limit);
@@ -1033,6 +1040,19 @@ fi
         )
         .await;
         assert_eq!(body["events"][0]["payload"]["n"], 2, "a cursor pages forward");
+        let (_, body) = execute_hosted(
+            ctx.clone(),
+            kode_relay_protocol::SETUP_KIND_HISTORY,
+            json!({"local_session_id": 7, "from": 0, "limit": 2, "before": 103}),
+        )
+        .await;
+        let older: Vec<u64> = body["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["payload"]["n"].as_u64().unwrap())
+            .collect();
+        assert_eq!(older, [0, 2], "before returns the newest page older than the cursor");
         let (status, _) =
             execute_hosted(ctx, kode_relay_protocol::SETUP_KIND_HISTORY, json!({})).await;
         assert_eq!(status, 400);

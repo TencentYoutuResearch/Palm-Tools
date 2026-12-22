@@ -193,6 +193,8 @@ pub struct Session {
     /// CLI thread uuid / stable native id, used for duplicate detection.
     pub native_id: String,
     pub online: bool,
+    #[serde(default)]
+    pub busy: bool,
     pub updated_at: u64,
     pub state: State,
     pub state_changed_at: u64,
@@ -200,6 +202,10 @@ pub struct Session {
     pub child_kind: Option<String>,
     /// Bound bot task status (`done` / `cancelled` / …).
     pub task_status: Option<String>,
+    #[serde(default)]
+    pub task_closed_at: Option<u64>,
+    #[serde(default)]
+    pub reactivated_at: Option<u64>,
     pub pending_question: bool,
     pub pending_plan: bool,
     /// Long-lived main conversation of a Kode bot ("伙伴"): never automatically
@@ -212,7 +218,8 @@ impl Session {
     /// Sessions with unanswered questions, unapproved plans or unpushed work
     /// must never be closed or archived automatically: only a reminder.
     pub fn protected(&self) -> bool {
-        self.pending_question
+        self.busy
+            || self.pending_question
             || self.pending_plan
             || self.worktree.as_ref().is_some_and(|w| w.dirty || w.unpushed || w.state == WorktreeState::Dirty)
     }
@@ -361,11 +368,13 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
                         parent.task_status.as_deref().is_some_and(|t| matches!(t, "done" | "cancelled"))
                     }));
                 let task_done = s.task_status.as_deref().is_some_and(|t| matches!(t, "done" | "cancelled"));
-                if !parent_done && !task_done {
+                let reactivated_active = s.state == State::Active && s.reactivated_at
+                    .is_some_and(|at| s.task_closed_at.is_none_or(|closed| at >= closed));
+                if reactivated_active || (!parent_done && !task_done) {
                     continue;
                 }
                 if !safe_to_close(s) {
-                    push(&mut actions, &mut counts, action(ActionKind::Remind, "protected", &s.id, "pending question/plan or unmerged worktree"));
+                    push(&mut actions, &mut counts, action(ActionKind::Remind, "protected", &s.id, "busy turn, pending question/plan or unmerged worktree"));
                     continue;
                 }
                 archived.insert(s.id.clone());
@@ -387,7 +396,7 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
             }
             if s.protected() {
                 if s.incomplete() {
-                    push(&mut actions, &mut counts, action(ActionKind::Remind, "protected", &s.id, "pending question/plan or unmerged worktree"));
+                    push(&mut actions, &mut counts, action(ActionKind::Remind, "protected", &s.id, "busy turn, pending question/plan or unmerged worktree"));
                 }
                 continue;
             }
@@ -396,7 +405,7 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
             // a full idle timeout (or forever, since `Done` is not `Active`).
             let finished = s.state == State::Done;
             if s.online
-                && (finished || (matches!(s.state, State::Active) && now.saturating_sub(s.updated_at) >= policy.idle_timeout_ms()))
+                && (finished || (matches!(s.state, State::Active) && now.saturating_sub(s.updated_at.max(s.reactivated_at.unwrap_or(0))) >= policy.idle_timeout_ms()))
             {
                 let (category, reason) = if finished {
                     ("done_release", "session finished: stop the agent process, keep the transcript")
@@ -572,6 +581,8 @@ pub fn tree(sessions: &[Session], policy: &Policy, now: u64) -> TreeView {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StateRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactivated_at: Option<u64>,
     pub state: State,
     #[serde(default)]
     pub state_changed_at: u64,
@@ -597,6 +608,10 @@ fn effective_state(stored: Option<&StateRow>, archived: bool, fallback: State) -
         return (State::Archived, None);
     }
     (state, stored.map(|row| row.state_changed_at))
+}
+
+fn runtime_busy(dto: &Value) -> bool {
+    matches!(dto["status"].as_str(), Some("busy" | "starting"))
 }
 
 fn runtime_aliases(dto: &Value) -> impl Iterator<Item = &str> {
@@ -632,7 +647,7 @@ pub fn apply(
         let to = transition(from, to)?;
         next.insert(
             item.session_id.clone(),
-            StateRow { state: to, state_changed_at: now, alias_of: item.alias_of.clone() },
+            StateRow { reactivated_at: None, state: to, state_changed_at: now, alias_of: item.alias_of.clone() },
         );
     }
     Ok(next)
@@ -677,9 +692,11 @@ pub fn sessions_from_directory<'a>(
                     .or_else(|| dto["runtime_session_id"].as_str())
                     .unwrap_or_default().into(),
                 online: online && !matches!(state, State::Archived | State::Purged),
+                busy: runtime_busy(dto),
                 updated_at: dto["updated_at"].as_u64().unwrap_or(now),
                 state,
                 state_changed_at: state_changed_at.unwrap_or(now),
+                reactivated_at: stored.and_then(|row| row.reactivated_at),
                 parent_id: link.and_then(|l| l["parent"].as_str()).map(str::to_owned),
                 child_kind: link.and_then(|l| l["kind"].as_str()).map(str::to_owned),
                 ..Default::default()
@@ -892,7 +909,7 @@ mod tests {
         assert!(!applied.actions.iter().any(|a| a.kind == ActionKind::Purge));
         let purged = plan(&[archived.clone()], &policy(), now, Mode::Purge);
         assert!(purged.actions.iter().any(|a| a.kind == ActionKind::Purge));
-        let states = apply(&BTreeMap::from([("old".into(), StateRow { state: State::Archived, state_changed_at: 1_000, alias_of: None })]), &purged, now, Mode::Purge).unwrap();
+        let states = apply(&BTreeMap::from([("old".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 1_000, alias_of: None })]), &purged, now, Mode::Purge).unwrap();
         assert_eq!(states["old"].state, State::Purged);
         let mut child = session("child");
         child.parent_id = Some("old".into());
@@ -988,7 +1005,7 @@ mod tests {
         assert_eq!(admission_for_parent(&hub, "other").1, Admission::Start);
         let doc = hub.store.document(DOCUMENT).unwrap();
         hub.store.save_document(DOCUMENT, doc["revision"].as_u64().unwrap(), states_to_value(&BTreeMap::from([
-            ("child-0".into(), StateRow { state: State::Archived, state_changed_at: 1, alias_of: None }),
+            ("child-0".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 1, alias_of: None }),
         ]))).unwrap();
         assert_eq!(admission_for_parent(&hub, "parent").1, Admission::Start, "an archived child frees a slot");
     }
@@ -1227,7 +1244,7 @@ mod tests {
         let planned = plan(&[done.clone()], &policy(), now, Mode::Apply);
         assert_eq!(planned.counts.get("done_release"), Some(&1), "{planned:?}");
         assert!(planned.actions.iter().any(|a| a.kind == ActionKind::ReleaseProcess));
-        let states = BTreeMap::from([("done".into(), StateRow { state: State::Done, state_changed_at: now, alias_of: None })]);
+        let states = BTreeMap::from([("done".into(), StateRow { reactivated_at: None, state: State::Done, state_changed_at: now, alias_of: None })]);
         assert_eq!(apply(&states, &planned, now, Mode::Apply).unwrap(), states, "releasing a done session keeps its state");
         assert!(has_work(&planned));
     }
@@ -1241,7 +1258,7 @@ mod tests {
         }, &ctx).unwrap();
         let document = hub.store.document(DOCUMENT).unwrap();
         hub.store.save_document(DOCUMENT, document["revision"].as_u64().unwrap(), states_to_value(&BTreeMap::from([
-            ("archived".into(), StateRow { state: State::Archived, state_changed_at: 1, alias_of: Some("keeper".into()) }),
+            ("archived".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 1, alias_of: Some("keeper".into()) }),
         ]))).unwrap();
         assert!(!mark_done(&hub, &["archived".into()]).unwrap());
         let revision = hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap();
@@ -1274,7 +1291,9 @@ mod tests {
             source: None, target: address("child"), content: "请调研".into(), title: None,
             idempotency_key: "assign-1".into(), in_reply_to: None, interrupt: false, ttl_seconds: 86400,
         }).unwrap();
-        let content = "状态：完成\n结论：已合入";
+        assert_eq!(hub.claim("child").unwrap().len(), 1);
+        hub.settle("child", &assignment.id, super::super::model::Status::Accepted, None).unwrap();
+        let content = "Status: COMPLETE\nThe change was merged.";
         let _reply = hub.send("child", super::super::model::SendRequest {
             source: None, target: address("parent"), content: content.into(), title: None,
             idempotency_key: "reply-1".into(), in_reply_to: Some(assignment.id.clone()), interrupt: false, ttl_seconds: 86400,
@@ -1322,6 +1341,126 @@ mod tests {
         assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "archived");
         assert!(hub.store.document("workspaces").unwrap()["value"]["global"]["archivedSessionIds"]
             .as_array().unwrap().iter().any(|v| v == "child"), "the archive list follows the same cascade");
+    }
+
+    #[tokio::test]
+    async fn reactivate_clears_archived_session_ids_and_exempts_active_done_task_until_idle_or_completed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "wake-test".into(), database: dir.path().join("backend.sqlite"), peers: vec![],
+        }, &ctx).unwrap();
+        hub.store.register(super::super::model::RegisterRequest {
+            session_id: "child".into(), title: "child".into(), runtime: "dsh".into(), owner_token: None,
+        }).unwrap();
+        let index = hub.store.document("session-index").unwrap();
+        hub.store.save_document("session-index", index["revision"].as_u64().unwrap(),
+            json!({"native_sessions":[{"dsh_session_id":"child","session_id":"child-alias"}]})).unwrap();
+        let workspace = super::super::workspaces::ensure(&hub).unwrap();
+        let mut value = workspace["value"].clone();
+        value["global"]["archivedSessionIds"] = json!(["child", "child-alias", "other"]);
+        value["tables"]["workspaces"]["test"] = json!({
+            "path": "/tmp/example", "title": "Example", "sessionIds": [],
+            "archivedSessionIds": ["child-alias", "other"],
+        });
+        hub.store.save_document("workspaces", workspace["revision"].as_u64().unwrap(), value).unwrap();
+        save_test_task(&hub, "old", "done", crate::now_ms().saturating_sub(1_000));
+
+        assert!(reactivate(&hub, "child").unwrap());
+        let workspace = hub.store.document("workspaces").unwrap();
+        assert_eq!(workspace["value"]["global"]["archivedSessionIds"], json!(["other"]));
+        assert_eq!(workspace["value"]["tables"]["workspaces"]["test"]["archivedSessionIds"], json!(["other"]));
+        let now = crate::now_ms();
+        let snapshot = snapshot(&hub, now).unwrap();
+        assert_eq!(snapshot.states["child-alias"].state, State::Active);
+        let mut child = snapshot.sessions.into_iter().find(|row| row.id == "child").unwrap();
+        assert_eq!(child.state, State::Active);
+        assert_eq!(child.task_status.as_deref(), Some("done"));
+        child.online = true;
+        for offset in [0, MAINTENANCE_INTERVAL.as_millis() as u64, 300_000] {
+            assert!(!has_work(&plan(&[child.clone()], &policy(), now + offset, Mode::Apply)));
+        }
+        let idle = plan(&[child], &policy(), now + policy().idle_timeout_ms(), Mode::Apply);
+        assert!(idle.actions.iter().any(|item| item.category == "idle_release"));
+
+        assert!(mark_done(&hub, &["child".into(), "child-alias".into()]).unwrap());
+        assert!(maintain(&hub).unwrap().is_some());
+        let states = state_document(&hub.store.document(DOCUMENT).unwrap()["value"]);
+        assert_eq!(states["child"].state, State::Archived);
+        assert_eq!(states["child"].reactivated_at, None);
+    }
+
+    fn save_test_task(hub: &super::super::Hub, id: &str, status: &str, updated: u64) {
+        let task = serde_json::from_value(json!({
+            "id": id, "bot": "bot_test", "kind": "task", "title": id, "detail": "",
+            "status": status, "reason": "", "payload": null, "session_uuid": "child",
+            "nudged": 0, "last_activity": updated, "created": updated, "updated": updated,
+            "closed": (status == "done").then_some(updated)
+        })).unwrap();
+        hub.ext.store.save_task(&task).unwrap();
+    }
+
+    #[test]
+    fn busy_turn_protects_finished_task_and_idle_release() {
+        let mut child = session("child");
+        child.busy = true;
+        child.task_status = Some("done".into());
+        let now = child.updated_at + policy().idle_timeout_ms() + 1;
+        assert!(!has_work(&plan(&[child.clone()], &policy(), now, Mode::Apply)));
+        child.task_status = None;
+        assert!(!has_work(&plan(&[child.clone()], &policy(), now, Mode::Apply)));
+        child.busy = false;
+        assert!(plan(&[child], &policy(), now, Mode::Apply).actions.iter().any(|item| item.category == "idle_release"));
+        assert!(completion_report("  StAtUs: CoMpLeTe\nReport"));
+    }
+
+    #[tokio::test]
+    async fn queued_child_assignment_protects_finished_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "pending-assignment-test".into(), database: dir.path().join("backend.sqlite"), peers: vec![],
+        }, &ctx).unwrap();
+        for id in ["parent", "child"] {
+            hub.store.register(super::super::model::RegisterRequest {
+                session_id: id.into(), title: id.into(), runtime: "dsh".into(), owner_token: None,
+            }).unwrap();
+        }
+        hub.store.save_document("session-tree", 0,
+            json!({"version":1,"links":{"child":{"parent":"parent","kind":"subtask"}}})).unwrap();
+        let now = crate::now_ms();
+        save_test_task(&hub, "closed", "done", now);
+        hub.send("parent", super::super::model::SendRequest {
+            source: None,
+            target: super::super::model::Address { node_id: hub.node_id().into(), session_id: "child".into() },
+            content: "Continue".into(), title: None, idempotency_key: "child-assignment".into(),
+            in_reply_to: None, interrupt: false, ttl_seconds: 60,
+        }).unwrap();
+        assert_eq!(hub.store.pending_count("child").unwrap(), 1);
+        let mut child = snapshot(&hub, now).unwrap().sessions.into_iter().find(|row| row.id == "child").unwrap();
+        assert!(child.busy);
+        child.reactivated_at = None;
+        assert!(!has_work(&plan(&[child], &policy(), now, Mode::Apply)));
+    }
+
+    #[tokio::test]
+    async fn read_inventory_prefers_newest_or_open_task_over_older_done_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "task-order-test".into(), database: dir.path().join("backend.sqlite"), peers: vec![],
+        }, &ctx).unwrap();
+        hub.store.register(super::super::model::RegisterRequest {
+            session_id: "child".into(), title: "child".into(), runtime: "dsh".into(), owner_token: None,
+        }).unwrap();
+        let now = crate::now_ms();
+        save_test_task(&hub, "old", "done", now - 2);
+        save_test_task(&hub, "new", "done", now);
+        let child = || snapshot(&hub, now).unwrap().sessions.into_iter().find(|row| row.id == "child").unwrap();
+        assert_eq!(child().task_closed_at, Some(now));
+        save_test_task(&hub, "open", "doing", now - 1);
+        assert_eq!(child().task_status.as_deref(), Some("doing"));
+        assert_eq!(child().task_closed_at, None);
     }
 
     #[tokio::test]
@@ -1432,11 +1571,11 @@ mod tests {
                 DOCUMENT,
                 doc["revision"].as_u64().unwrap(),
                 states_to_value(&BTreeMap::from([
-                    ("done-child".into(), StateRow { state: State::Done, state_changed_at: 10, alias_of: None }),
-                    ("archived-child".into(), StateRow { state: State::Archived, state_changed_at: 10, alias_of: Some("keeper".into()) }),
-                    ("purged-child".into(), StateRow { state: State::Purged, state_changed_at: 10, alias_of: None }),
-                    ("quiet-archived".into(), StateRow { state: State::Archived, state_changed_at: 10, alias_of: None }),
-                    ("remote-target".into(), StateRow { state: State::Archived, state_changed_at: 10, alias_of: None }),
+                    ("done-child".into(), StateRow { reactivated_at: None, state: State::Done, state_changed_at: 10, alias_of: None }),
+                    ("archived-child".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 10, alias_of: Some("keeper".into()) }),
+                    ("purged-child".into(), StateRow { reactivated_at: None, state: State::Purged, state_changed_at: 10, alias_of: None }),
+                    ("quiet-archived".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 10, alias_of: None }),
+                    ("remote-target".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 10, alias_of: None }),
                 ])),
             )
             .unwrap();
@@ -1560,7 +1699,7 @@ mod tests {
         hub.settle("archived-child", &sent_archived.id, super::super::model::Status::Accepted, None).unwrap();
         let doc = hub.store.document(DOCUMENT).unwrap();
         let mut rearchived = state_document(&doc["value"]);
-        rearchived.insert("archived-child".into(), StateRow { state: State::Archived, state_changed_at: now + 1, alias_of: None });
+        rearchived.insert("archived-child".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: now + 1, alias_of: None });
         hub.store.save_document(DOCUMENT, doc["revision"].as_u64().unwrap(), states_to_value(&rearchived)).unwrap();
         let replay = hub.send("parent", first_req).unwrap();
         assert_eq!(replay.id, sent_archived.id);
@@ -1650,15 +1789,19 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
         .collect();
     let archived_set: HashSet<&str> = archived_ids.iter().map(String::as_str).collect();
     let link_rows = links["links"].as_object().cloned().unwrap_or_default();
-    let tasks: HashMap<String, String> = if include_plan_inputs {
-        super::ext::tasks::view(hub, None)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|task| task.session_uuid.map(|id| (id, task.status)))
-            .collect()
-    } else {
-        HashMap::new()
-    };
+    let mut tasks = HashMap::new();
+    if include_plan_inputs {
+        for task in super::ext::tasks::view(hub, None).unwrap_or_default() {
+            if let Some(id) = task.session_uuid {
+                let closed = matches!(task.status.as_str(), "done" | "cancelled")
+                    .then(|| task.closed.unwrap_or(task.updated));
+                let entry = tasks.entry(id).or_insert_with(|| (task.status.clone(), closed));
+                if entry.1.is_some() && closed.is_none() {
+                    *entry = (task.status, closed);
+                }
+            }
+        }
+    }
     let ctx = hub.ctx.upgrade();
     // Include cold rows for archive aliases but only probe live owners.
     let historical = ctx.as_ref().map(|ctx| ctx.runtimes.shared_identities()).unwrap_or_default();
@@ -1745,6 +1888,16 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
             .or_else(|| projection?.get("local_id")?.as_u64())?;
         crate::pending_interaction(ctx, local_id)
     };
+    let busy_for = |id: &str, dto: &Value, projection: Option<&Value>| {
+        runtime_busy(dto)
+            || (include_plan_inputs && (
+                hub.store.pending_count(id).is_ok_and(|count| count > 0)
+                || projection.and_then(|row| row["local_id"].as_u64().or_else(|| row["dto"]["id"].as_u64()))
+                    .or_else(|| id.strip_prefix("kode:runtime:gui:").and_then(|id| id.parse().ok()))
+                    .is_some_and(|local_id| hub.ext.store.last_session_lifecycle(local_id)
+                        .is_ok_and(|event| event.is_some_and(|(kind, _)| kind == "session.turn_started")))
+            ))
+    };
     let worktree_for = |id: &str, native_id: &str, dto: &Value| {
         std::iter::once(id).chain(std::iter::once(native_id)).chain(runtime_aliases(dto))
             .filter_map(|key| worktrees.get(key))
@@ -1777,7 +1930,8 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
             let protection_projection = projection.or_else(|| live_projections_by_alias.get(id.as_str()).copied());
             let pending = pending_for(&id, protection_projection);
             let protection_dto = protection_projection.map(|row| &row["dto"]).unwrap_or(dto);
-            let task_status = tasks.get(&native_id).cloned().or_else(|| tasks.get(&id).cloned());
+            let task = [tasks.get(&native_id), tasks.get(&id)]
+                .into_iter().flatten().min_by_key(|(_, closed)| closed.is_some());
             let bot_main = is_bot_main(&id, &native_id, dto);
             Session {
                 id: id.clone(),
@@ -1787,12 +1941,15 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
                 cwd: dto["cwd"].as_str().unwrap_or_default().into(),
                 native_id: native_id.clone(),
                 online: info.online && !matches!(state, State::Archived | State::Purged),
+                busy: busy_for(&id, protection_dto, protection_projection),
                 updated_at: info.updated_at.max(dto["updated_at"].as_u64().unwrap_or(0)),
                 state,
                 state_changed_at: state_changed_at.unwrap_or(now),
+                reactivated_at: stored.and_then(|row| row.reactivated_at),
                 parent_id: link.and_then(|l| l["parent"].as_str()).map(str::to_owned),
                 child_kind: link.and_then(|l| l["kind"].as_str()).map(str::to_owned),
-                task_status,
+                task_status: task.map(|(status, _)| status.clone()),
+                task_closed_at: task.and_then(|(_, closed)| *closed),
                 pending_question: pending.as_ref().is_some_and(|e| e.r#type == "ask_user_question"),
                 pending_plan: pending.as_ref().is_some_and(|e| e.r#type == "plan_proposed"),
                 bot_main,
@@ -1813,8 +1970,15 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
         let projection = projections[&row.id];
         let dto = &projection["dto"];
         let pending = pending_for(&row.id, Some(projection));
+        row.busy = busy_for(&row.id, dto, Some(projection));
         row.pending_question = pending.as_ref().is_some_and(|e| e.r#type == "ask_user_question");
         row.pending_plan = pending.as_ref().is_some_and(|e| e.r#type == "plan_proposed");
+        if let Some((status, closed)) = [tasks.get(&row.native_id), tasks.get(&row.id)]
+            .into_iter().flatten().min_by_key(|(_, closed)| closed.is_some())
+        {
+            row.task_status = Some(status.clone());
+            row.task_closed_at = *closed;
+        }
         row.bot_main = is_bot_main(&row.id, &row.native_id, dto);
         row.worktree = worktree_for(&row.id, &row.native_id, dto);
     }
@@ -1826,8 +1990,12 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
 /// only when `apply` is set; purge needs the explicit `Mode::Purge`. Process
 /// release / worktree cleanup are returned as effects for an explicit opt-in,
 /// never performed by the default archive-only run.
+// Serialize the paired lifecycle and workspace writes for maintenance and wake.
+static ARCHIVE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: bool) -> Result<Value> {
     let now = crate::now_ms();
+    let archive_write = ARCHIVE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
     let snapshot = snapshot(hub, now)?;
     let planned = plan(&snapshot.sessions, &snapshot.policy, now, mode);
     let mut written = false;
@@ -1861,6 +2029,7 @@ pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: b
             hub.store.save_document("workspaces", doc["revision"].as_u64().unwrap_or(0), value)?;
         }
     }
+    drop(archive_write);
     let mut effects: Vec<Value> = planned
         .actions
         .iter()
@@ -1906,7 +2075,7 @@ pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: b
 /// Expand ids with the durable aliases the lifecycle snapshot uses: dsh ↔
 /// native ids from the session index, and runtime projection ids from the
 /// runtime directory. One pass over each source, then closure over the pairs.
-fn expand_ids(hub: &super::Hub, ids: &[String]) -> Vec<String> {
+pub(super) fn expand_ids(hub: &super::Hub, ids: &[String]) -> Vec<String> {
     let mut set: HashSet<String> = ids.iter().filter(|id| !id.is_empty()).cloned().collect();
     let mut pairs: Vec<(String, String)> = Vec::new();
     if let Ok(document) = hub.store.document("session-index") {
@@ -1944,52 +2113,74 @@ fn expand_ids(hub: &super::Hub, ids: &[String]) -> Vec<String> {
     ids
 }
 
-/// Write `Active` for a `done` or `archived` session when new local work wakes
-/// it. Read-only lookups, failed deliveries and `purged` records are unaffected,
-/// and already-active or absent records write nothing.
+/// Wake a finished local session and clear its workspace archive aliases.
 pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
     if session_id.trim().is_empty() {
         return Ok(false);
     }
+    let _archive_write = ARCHIVE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
     let ids = expand_ids(hub, &[session_id.to_owned()]);
-    if ids.is_empty() {
-        return Ok(false);
-    }
+    let closed = super::ext::tasks::view(hub, None)?.iter().any(|task| {
+        matches!(task.status.as_str(), "done" | "cancelled")
+            && task.session_uuid.as_ref().is_some_and(|id| ids.contains(id))
+    });
     let now = crate::now_ms();
+    let mut changed = false;
     for _ in 0..4 {
         let document = hub.store.document(DOCUMENT)?;
         let revision = document["revision"].as_u64().unwrap_or(0);
         let mut states = state_document(&document["value"]);
-        let before = states.clone();
-        for id in &ids {
-            let Some(prior) = states.get(id.as_str()).cloned() else { continue };
-            if !matches!(prior.state, State::Done | State::Archived) {
-                continue;
-            }
-            let Ok(state) = transition(prior.state, State::Active) else { continue };
-            states.insert(
-                id.clone(),
-                StateRow {
-                    state,
-                    state_changed_at: now,
-                    alias_of: None,
-                },
-            );
-        }
-        if states == before {
+        if ids.iter().any(|id| states.get(id).is_some_and(|row| row.state == State::Purged)) {
             return Ok(false);
         }
-        match hub.store.save_document(DOCUMENT, revision, states_to_value(&states)) {
+        let workspace = super::workspaces::ensure(hub)?;
+        let mut value = workspace["value"].clone();
+        let remove_aliases = |row: &mut Value| {
+            if let Some(list) = row.get_mut("archivedSessionIds").and_then(Value::as_array_mut) {
+                list.retain(|entry| !entry.as_str().is_some_and(|id| ids.iter().any(|alias| alias == id)));
+            }
+        };
+        remove_aliases(&mut value["global"]);
+        if let Some(tables) = value["tables"]["workspaces"].as_object_mut() {
+            for table in tables.values_mut() {
+                remove_aliases(table);
+            }
+        }
+        let unarchive = value != workspace["value"];
+        let wake = unarchive || closed || ids.iter().any(|id| {
+            states.get(id).is_some_and(|row| matches!(row.state, State::Done | State::Archived))
+        });
+        if wake && !changed {
+            for id in &ids {
+                states.insert(id.clone(), StateRow {
+                    state: State::Active, state_changed_at: now, alias_of: None, reactivated_at: Some(now),
+                });
+            }
+            if let Err(error) = hub.store.save_document(DOCUMENT, revision, states_to_value(&states)) {
+                tracing::debug!(%error, "session lifecycle reactivate retry");
+                continue;
+            }
+            changed = true;
+        }
+        if !unarchive {
+            return Ok(changed);
+        }
+        super::workspaces::validate(&value)?;
+        match hub.store.save_document("workspaces", workspace["revision"].as_u64().unwrap_or(0), value) {
             Ok(_) => return Ok(true),
-            Err(error) => tracing::debug!(%error, "session lifecycle reactivate retry"),
+            Err(error) => tracing::debug!(%error, "session lifecycle unarchive retry"),
         }
     }
-    Ok(false)
+    anyhow::bail!("session lifecycle wake could not commit after retries")
 }
 
 /// Write `Done` for these ids through the same revision-CAS document as
 /// `execute`. Archived/purged records are never resurrected.
 pub fn mark_done(hub: &super::Hub, ids: &[String]) -> Result<bool> {
+    mark_done_inner(hub, ids, false)
+}
+
+fn mark_done_inner(hub: &super::Hub, ids: &[String], from_parent_archive: bool) -> Result<bool> {
     let now = crate::now_ms();
     for _ in 0..4 {
         let document = hub.store.document(DOCUMENT)?;
@@ -1999,9 +2190,12 @@ pub fn mark_done(hub: &super::Hub, ids: &[String]) -> Result<bool> {
         for id in ids.iter().filter(|id| !id.is_empty()) {
             let prior = states.get(id.as_str());
             let from = prior.map(|r| r.state).unwrap_or_default();
+            if from_parent_archive && from == State::Active && prior.is_some_and(|r| r.reactivated_at.is_some()) {
+                continue;
+            }
             let Ok(state) = transition(from, State::Done) else { continue };
             if state == from { continue; }
-            states.insert(id.clone(), StateRow {
+            states.insert(id.clone(), StateRow { reactivated_at: None,
                 state, state_changed_at: now, alias_of: prior.and_then(|r| r.alias_of.clone()),
             });
         }
@@ -2019,6 +2213,7 @@ pub fn mark_done(hub: &super::Hub, ids: &[String]) -> Result<bool> {
 fn completion_report(content: &str) -> bool {
     let first = content.lines().next().unwrap_or_default().trim_start();
     first.starts_with("状态：完成") || first.starts_with("状态:完成")
+        || first.get(.."status: complete".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("status: complete"))
 }
 
 /// A child session that reports "状态：完成" back to the conversation that
@@ -2083,7 +2278,7 @@ pub fn note_archived(hub: &super::Hub) -> Result<bool> {
     if children.is_empty() {
         return Ok(false);
     }
-    mark_done(hub, &expand_ids(hub, &children))
+    mark_done_inner(hub, &expand_ids(hub, &children), true)
 }
 
 /// One synchronous pass after a completion signal: archive-driven marks, then

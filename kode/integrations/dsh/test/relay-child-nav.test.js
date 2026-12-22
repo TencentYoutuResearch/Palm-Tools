@@ -88,6 +88,7 @@ test('profile card CommunicationRows + SessionPanelRow: split chevron is indepen
     between('  const deliveryStatusLabels =', '\n') + '\n',
     between('  function useNames(', '  // Presentation only'),
     between('  const relayKinds = {', '  // Agent prose reads'),
+    between('  function showPeerNavigationError(', '  function RelayToggle('),
     between('  function SessionPanelRow(', '  function SessionGitLocation('),
     between('  function relayKind(', '  function KodeCommunication('),
   ].join('\n'), scope)
@@ -177,6 +178,7 @@ test('inline RelayToggle / RelayCard / MessagingTool: non-button header, Style A
     between('  function relayTitlePrefix(', '  let namesSnapshot ='),
     between('  function useNames(', '  // Presentation only'),
     between('  const relayKinds = {', '  // Agent prose reads'),
+    between('  function showPeerNavigationError(', '  function RelayToggle('),
     between('  function relayTime(', '  function HistoricalRelay('),
     between('  function relayKind(', '  function CommunicationRows('),
     between('  function MessagingTool(', '  function SessionWorktreeStatus('),
@@ -980,4 +982,16 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
     chrome.kill('SIGKILL')
     await rm(userDataDir, { recursive: true, force: true })
   }
+})
+
+test('opening an unavailable peer reports the error without unarchiving it', async () => {
+  const opened = [], errors = []
+  const failure = new Error('archived')
+  const scope = {
+    avatarContext: new Map([['uiWorkspace', { openSession: async id => { opened.push(id); throw failure } }]]),
+  }
+  vm.runInNewContext(between('  function showPeerNavigationError(', '  function RelayToggle('), scope)
+  await scope.openPeerSession('historical-peer', { onError: error => errors.push(error) })
+  assert.deepEqual(opened, ['historical-peer'])
+  assert.deepEqual(errors, [failure])
 })

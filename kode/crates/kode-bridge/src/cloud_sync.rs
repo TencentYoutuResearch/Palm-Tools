@@ -550,15 +550,20 @@ impl CloudSyncManager {
         session_id: i64,
         from: u64,
         limit: usize,
+        before: Option<u64>,
     ) -> Result<Value, String> {
         let (server_url, token, worker_id) = self.monitor_http_context(worker_id).await?;
-        let response = self
+        let mut request = self
             .inner
             .client
             .get(format!("{server_url}/api/v1/sessions/{session_id}/history"))
             .query(&[("from", from), ("limit", limit.clamp(1, 2000) as u64)])
             .bearer_auth(token)
-            .header(WORKER_HEADER, &worker_id)
+            .header(WORKER_HEADER, &worker_id);
+        if let Some(before) = before {
+            request = request.query(&[("before", before)]);
+        }
+        let response = request
             .send()
             .await
             .map_err(friendly_network_error)?;
@@ -2528,6 +2533,17 @@ pub(crate) fn repo_slug(remote: &str) -> Option<String> {
     (valid(owner) && valid(repo)).then(|| path.to_owned())
 }
 
+const REPO_SLUGS_CACHE_TTL: Duration = Duration::from_secs(30);
+
+struct RepoSlugsCacheEntry {
+    at: std::time::Instant,
+    paths: Vec<String>,
+    repos: Vec<String>,
+}
+
+static REPO_SLUGS_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<RepoSlugsCacheEntry>>> =
+    std::sync::OnceLock::new();
+
 pub(crate) async fn registered_repo_slugs(ctx: &Arc<crate::Ctx>) -> Vec<String> {
     let ctx = ctx.clone();
     tokio::task::spawn_blocking(move || repo_slugs_from_workspace_catalog(&ctx))
@@ -2535,14 +2551,23 @@ pub(crate) async fn registered_repo_slugs(ctx: &Arc<crate::Ctx>) -> Vec<String> 
         .unwrap_or_default()
 }
 
-fn repo_slugs_from_workspace_catalog(ctx: &crate::Ctx) -> Vec<String> {
-    let hub = ctx.node_hub.lock().upgrade();
-    let (_, workspaces) = crate::node_directory::local_workspaces(hub.as_ref());
+fn repo_slugs_for_paths(paths: Vec<String>) -> Vec<String> {
+    let mut sorted = paths;
+    sorted.sort();
+    sorted.dedup();
+    if sorted.is_empty() {
+        return Vec::new();
+    }
+    let cache = REPO_SLUGS_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.at.elapsed() < REPO_SLUGS_CACHE_TTL && entry.paths == sorted {
+                return entry.repos.clone();
+            }
+        }
+    }
     let mut repos = std::collections::BTreeSet::new();
-    for workspace in workspaces {
-        let Some(path) = workspace["path"].as_str() else {
-            continue;
-        };
+    for path in &sorted {
         let output = std::process::Command::new("git")
             .current_dir(path)
             .args(["config", "--local", "--get", "remote.origin.url"])
@@ -2555,7 +2580,25 @@ fn repo_slugs_from_workspace_catalog(ctx: &crate::Ctx) -> Vec<String> {
             repos.insert(slug);
         }
     }
-    repos.into_iter().collect()
+    let resolved: Vec<String> = repos.into_iter().collect();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(RepoSlugsCacheEntry {
+            at: std::time::Instant::now(),
+            paths: sorted,
+            repos: resolved.clone(),
+        });
+    }
+    resolved
+}
+
+fn repo_slugs_from_workspace_catalog(ctx: &crate::Ctx) -> Vec<String> {
+    let hub = ctx.node_hub.lock().upgrade();
+    let (_, workspaces) = crate::node_directory::local_workspaces(hub.as_ref());
+    let paths = workspaces
+        .into_iter()
+        .filter_map(|workspace| workspace["path"].as_str().map(str::to_owned))
+        .collect();
+    repo_slugs_for_paths(paths)
 }
 
 pub(crate) fn host_name() -> String {
@@ -2996,6 +3039,35 @@ mod tests {
         assert!(repo_slug("file:///Users/example/repo").is_none());
         assert!(repo_slug("git@example.com:/Users/example/repo").is_none());
         assert!(repo_slug("https://example.com/org/repo/token").is_none());
+    }
+
+    #[test]
+    fn repo_slugs_for_paths_caches_within_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_string_lossy().into_owned();
+        let run = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-q"]);
+        run(&["remote", "add", "origin", "https://github.com/org/initial.git"]);
+
+        let first = repo_slugs_for_paths(vec![path.clone()]);
+        assert_eq!(first, vec!["org/initial".to_string()]);
+
+        // Mutating the remote within TTL still hits the cached entry for the same path set.
+        run(&["remote", "set-url", "origin", "https://github.com/org/updated.git"]);
+        let second = repo_slugs_for_paths(vec![path.clone()]);
+        assert_eq!(second, vec!["org/initial".to_string()]);
+
+        // Changing the workspace path set invalidates the cached key and re-reads git config.
+        let other = tempfile::tempdir().unwrap();
+        let third = repo_slugs_for_paths(vec![path, other.path().to_string_lossy().into_owned()]);
+        assert_eq!(third, vec!["org/updated".to_string()]);
     }
 
     #[test]

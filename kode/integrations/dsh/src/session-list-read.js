@@ -140,7 +140,9 @@ export async function readSessionListSnapshot(controller, signal, options = {}) 
     state.stats.scans++
     entry = { stop, readers: 0, revision: readRevision, startedAt: scanStartedAt, source }
     const current = entry
-    entry.promise = Promise.resolve().then(() => controller.list({}, stop.signal)).then(directory => {
+    entry.promise = Promise.resolve()
+      .then(() => (state.rawList ? state.rawList(stop.signal).then(items => ({ items })) : controller.list({}, stop.signal)))
+      .then(directory => {
       const scanMs = performance.now() - scanStartedAt
       const at = Date.now()
       state.stats.lastScanMs = Math.round(scanMs)
@@ -205,4 +207,33 @@ export async function readSessionListSnapshot(controller, signal, options = {}) 
 export async function readSessionList(controller, signal, options = {}) {
   const snapshot = await readSessionListSnapshot(controller, signal, options)
   return snapshot.directory
+}
+
+/**
+ * Route upstream `SessionController`'s internal `listState.list()` through the
+ * shared revision-fenced snapshot cache so `POST /api/session/list` reuses the
+ * startup directory scan instead of running a duplicate full-disk traversal,
+ * while preserving `SessionController.list()`'s per-caller `remoteAccess` filter.
+ */
+export function installSessionListCache(controller, { maxAgeMs = 5000 } = {}) {
+  const owner = controllerOwner(controller)
+  const listState = owner?.listState
+  if (!listState || typeof listState.list !== 'function') return () => {}
+  const state = controllerState(controller)
+  if (state.rawList) return () => {}
+  const original = listState.list
+  const bound = original.bind(listState)
+  const hadOwn = Object.prototype.hasOwnProperty.call(listState, 'list')
+  state.rawList = bound
+  const wrapped = async function cachedSessionList(signal) {
+    const snapshot = await readSessionListSnapshot(controller, signal, { maxAgeMs, source: 'rpc:session-list' })
+    return snapshot.directory?.items ?? []
+  }
+  listState.list = wrapped
+  return () => {
+    if (state.rawList === bound) state.rawList = null
+    if (listState.list !== wrapped) return
+    if (hadOwn) listState.list = original
+    else delete listState.list
+  }
 }

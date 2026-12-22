@@ -8,6 +8,8 @@ import { EventSourceParserStream } from 'eventsource-parser/stream'
 import { readSessionTree, resolveSessionRoute } from './messaging-api.js'
 import { clipNotificationText, sessionNoticeSubtitle } from '../packages/transport/notifications.js'
 
+const BOARD = '/api/v1/messaging/workbench/watches'
+
 async function followBotNotifications(backend, receive, signal, logger) {
   const path = '/api/v1/messaging/extensions/ui/stream'
   let retry = 1000
@@ -43,7 +45,7 @@ export function registerNotificationSettings(ctx, { platform = process.platform,
     } catch { return send(503, { error: '无法打开系统设置，请手动打开“系统设置 → 通知”。' }) }
   } })
 }
-export function registerSessionNotifications(ctx, { waitMs = 250, backend = null } = {}) {
+export function registerSessionNotifications(ctx, { waitMs = 250, backend = null, browserAgent = null, boardWatch = false, boardThrottleMs = 250 } = {}) {
   const streams = new Set(), pending = new Map(), recent = [], timers = new Set(), finished = new WeakMap()
   const stop = new AbortController(), seenBotNotices = new Set()
   let unreadByBot = null
@@ -61,6 +63,14 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
   // Keep the legacy sessionId on the triggering session. Clicks use targetSessionId.
   const sessionFields = async agent => ({ sessionId: agent.id, ...await resolveSessionRoute(ctx, agent.id, readLinks) })
   const send = (res, data, id) => res.write(`${id ? `id: ${id}\n` : ''}data: ${JSON.stringify(data)}\n\n`)
+  // Named events reach only clients that subscribe to them; older clients'
+  // `onmessage` handlers never see them.
+  const sendNamed = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+  const broadcastNamed = (event, data) => {
+    for (const res of streams) {
+      try { if (!sendNamed(res, event, data)) res.end() } catch { streams.delete(res); res.end() }
+    }
+  }
   const broadcast = (data, id) => {
     for (const res of streams) {
       try { if (!send(res, data, id)) res.end() } catch { streams.delete(res); res.end() }
@@ -113,6 +123,51 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
       desktop_only, title: data.title, body: data.body, body_plain, silent: data.silent === true })
   }
   if (backend) void followBotNotifications(backend, receiveBotNotification, stop.signal, ctx.logger)
+  // One Node-side long poll on the bridge board replaces a 40 s blocking
+  // browser `fetch` per window: it runs only while a notification stream is
+  // open and fans `watches_changed` out over the stream the page already holds.
+  const boardEnabled = Boolean(boardWatch && backend?.call)
+  let boardRevision, boardLoop, boardTimer, boardEmitted = 0, boardSent
+  const emitBoard = () => {
+    if (closed || boardRevision === undefined || boardRevision === boardSent || boardTimer) return
+    const wait = boardEmitted + boardThrottleMs - Date.now()
+    if (wait > 0) {
+      boardTimer = setTimeout(() => { boardTimer = undefined; emitBoard() }, wait)
+      boardTimer.unref?.()
+      return
+    }
+    boardEmitted = Date.now(); boardSent = boardRevision
+    broadcastNamed('watches_changed', { revision: boardRevision })
+  }
+  const followBoard = () => {
+    if (!boardEnabled || boardLoop || closed) return
+    const lifetime = new AbortController()
+    const signal = AbortSignal.any([stop.signal, lifetime.signal])
+    boardLoop = lifetime
+    void (async () => {
+      let retry = 1000
+      while (!signal.aborted && streams.size) {
+        try {
+          const path = boardRevision === undefined ? BOARD : `${BOARD}?after=${boardRevision}`
+          const value = await backend.call(path, undefined, signal)
+          if (!Number.isSafeInteger(value?.revision)) throw new Error('board revision unavailable')
+          retry = 1000
+          if (value.revision !== boardRevision) { boardRevision = value.revision; emitBoard() }
+        } catch (error) {
+          if (signal.aborted) break
+          ctx.logger?.debug?.('Kode board feed unavailable: %s', error.message)
+          await delay(retry, undefined, { signal, ref: false }).catch(() => {})
+          retry = Math.min(retry * 2, 30_000)
+        }
+      }
+    })().finally(() => { if (boardLoop === lifetime) boardLoop = undefined })
+  }
+  const features = ['directory_changed', ...(browserAgent?.onWake ? ['browser_agent_command'] : []), ...(boardEnabled ? ['watches_changed'] : [])]
+  const stopWake = browserAgent?.onWake?.(({ sessionId, clientId }) => {
+    // A wake-up signal only: the command itself stays in the broker until the
+    // owning renderer polls for it with its own client ID.
+    if (!closed) broadcastNamed('browser_agent_command', { sessionId, clientId })
+  })
   const notice = (kind, fields, agent, key) => ({ kind, ...fields, key, id: key,
     title: clipNotificationText(String(ctx.get?.('sessionTitle')?.get(agent.session)?.title ?? agent.session.header.title ?? '').trim() || '未命名会话', 80),
     subtitle: sessionNoticeSubtitle[kind], silent: false })
@@ -133,6 +188,11 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
     }),
     ctx.on('kode/runtimes-changed', () => {
       if (!closed) broadcast({ kind: 'runtimes-changed' })
+    }),
+    // Mirrors `/api/kode/runtimes` (kept for older clients and SSH portals) so a
+    // window needs only this one stream for directory invalidations.
+    ctx.on('kode/directory-changed', revision => {
+      if (!closed && Number.isSafeInteger(revision)) broadcastNamed('directory_changed', { revision })
     }),
   ]
   for (const [event, kind] of [['user-questions/request', 'question'], ['approval/request', 'approval']]) {
@@ -165,16 +225,23 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
     res.flushHeaders?.()
     streams.add(res)
+    sendNamed(res, 'kode_capabilities', { features })
+    sendNamed(res, 'directory_changed', { revision: 0 })
+    if (boardRevision !== undefined) sendNamed(res, 'watches_changed', { revision: boardRevision })
+    followBoard()
     const last = recent.findIndex(item => item.cursor === req.headers['last-event-id'])
     const replay = last >= 0 ? recent.slice(last + 1) : [...pending.values()]
     for (const item of replay) send(res, item.data, item.cursor)
     if (unreadByBot) send(res, { kind: 'bot-notifications-snapshot', unread_by_bot: Object.fromEntries(unreadByBot) })
     res.write(': connected\n\n')
     const heartbeat = setInterval(() => { if (!res.write(': keep-alive\n\n')) res.end() }, 15000)
-    res.on('close', () => { clearInterval(heartbeat); streams.delete(res) })
+    res.on('close', () => {
+      clearInterval(heartbeat); streams.delete(res)
+      if (!streams.size) { boardLoop?.abort(); boardLoop = undefined }
+    })
   } })
   return () => {
-    closed = true; stop.abort(); route(); for (const dispose of disposers) dispose()
+    closed = true; stop.abort(); route(); stopWake?.(); boardLoop?.abort(); clearTimeout(boardTimer); for (const dispose of disposers) dispose()
     for (const timer of timers) clearTimeout(timer)
     for (const res of streams) res.end()
     pending.clear(); recent.length = 0

@@ -17808,6 +17808,9 @@
     "{name} 的对话背景预览": {
       "en": "Conversation background preview for {name}"
     },
+    "会话已归档或不在当前主机目录中": {
+      "en": "This session is archived or missing from the current host directory"
+    },
     "跳转对端会话：{name}": {
       "en": "Open peer conversation: {name}"
     },

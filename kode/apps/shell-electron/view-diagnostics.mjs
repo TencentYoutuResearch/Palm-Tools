@@ -47,6 +47,34 @@ const STARTUP_METRIC_KEYS = new Map([
   ['count', 'count'],
 ])
 
+export const WALLPAPER_DIAGNOSTIC_EVENT = 'wallpaper-timing'
+export const WALLPAPER_DIAGNOSTIC_WINDOW_MS = 10_000
+export const WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW = 64
+
+export const WALLPAPER_TIMING_STAGES = new Set([
+  'session-opened',
+  'avatar-library-ready',
+  'video-src-set',
+  'loadeddata',
+  'canplay',
+  'playing',
+  'video-error',
+])
+
+export const WALLPAPER_TIMING_MODES = new Set(['off', 'still', 'motion'])
+export const WALLPAPER_HOST_KINDS = new Set(['local', 'remote'])
+export const WALLPAPER_ERROR_KINDS = new Set([
+  'AbortError',
+  'NotAllowedError',
+  'NotSupportedError',
+  'MediaError',
+  'MediaError(1)',
+  'MediaError(2)',
+  'MediaError(3)',
+  'MediaError(4)',
+  'PlayError',
+])
+
 /** Hash a fragment or URL route without retaining origins, paths or queries. */
 export function diagnosticRoute(raw) {
   if (typeof raw !== 'string') return undefined
@@ -89,6 +117,59 @@ export function startupDiagnostics(params) {
     if (Number.isFinite(numeric) && numeric >= 0) result[targetKey] = Math.round(numeric)
   }
   return result
+}
+
+/** Extract whitelisted wallpaper timing stage, sanitized flags/enums & numeric timings only. */
+export function wallpaperDiagnostics(params) {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return null
+  const rawStage = typeof params.stage === 'string' ? params.stage.trim() : ''
+  if (!rawStage || !WALLPAPER_TIMING_STAGES.has(rawStage)) return null
+  const result = { phase: 'dsh-wallpaper', stage: rawStage }
+  if (typeof params.navId === 'number' && Number.isSafeInteger(params.navId) && params.navId >= 1 && params.navId <= 1_000_000_000) {
+    result.navId = params.navId
+  }
+  for (const key of ['elapsedMs', 'rendererElapsedMs']) {
+    const value = params[key]
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER) {
+      result.rendererElapsedMs = Math.max(0, Math.round(value))
+      break
+    }
+  }
+  if (typeof params.pageMs === 'number' && Number.isFinite(params.pageMs) && params.pageMs >= 0 && valueSafeMs(params.pageMs)) {
+    result.pageMs = Math.max(0, Math.round(params.pageMs))
+  }
+  for (const flag of ['hintUsed', 'cacheLikely', 'partnerMain']) {
+    if (typeof params[flag] === 'boolean') result[flag] = params[flag]
+  }
+  if (typeof params.hostKind === 'string' && WALLPAPER_HOST_KINDS.has(params.hostKind)) {
+    result.hostKind = params.hostKind
+  }
+  if (typeof params.mode === 'string' && WALLPAPER_TIMING_MODES.has(params.mode)) {
+    result.mode = params.mode
+  }
+  if (typeof params.readyState === 'number' && Number.isInteger(params.readyState) && params.readyState >= 0 && params.readyState <= 4) {
+    result.readyState = params.readyState + 0
+  }
+  if (rawStage === 'video-error' && typeof params.errorKind === 'string' && WALLPAPER_ERROR_KINDS.has(params.errorKind)) {
+    result.errorKind = params.errorKind
+  }
+  return result
+}
+
+const valueSafeMs = value => value <= Number.MAX_SAFE_INTEGER
+
+/** Bound per-view wallpaper diagnostics to prevent log flooding while allowing sustained benchmarking. */
+export function allowWallpaperDiagnostic(record, now = Date.now()) {
+  if (!record || typeof record !== 'object') return false
+  const timestamp = typeof now === 'number' && Number.isFinite(now) ? now : Date.now()
+  const state = record.wallpaperDiagRate
+  if (!state || timestamp - state.windowStart >= WALLPAPER_DIAGNOSTIC_WINDOW_MS || timestamp < state.windowStart) {
+    record.wallpaperDiagRate = { windowStart: timestamp, count: 1 }
+    return true
+  }
+  if (state.count >= WALLPAPER_DIAGNOSTIC_MAX_PER_WINDOW) return false
+  state.count += 1
+  return true
 }
 
 /** Main-process elapsed offsets since view creation and Electron load milestones. */

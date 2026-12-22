@@ -889,3 +889,73 @@ test('usage island hover opens, leave collapses with debounce, internal click pi
   tree = elec.render()
   assert.equal(eNotch().props['aria-expanded'], false, 'single pointerdown outside rail in nativeWindow dismisses immediately')
 })
+
+test('headless Chrome verifies compact physical camera wings eliminate excess black outer padding without clipping halos or token readout', async () => {
+  const chrome = resolveChrome()
+  assert.ok(chrome, 'Headless Chrome binary exists')
+  const { nativeIslandStyle } = vm.runInNewContext(source + '\n({ nativeIslandStyle })', { Intl })
+  const dir = await mkdtemp(join(tmpdir(), 'kode-notch-wing-tight-'))
+  try {
+    const htmlPath = join(dir, 'index.html')
+    await writeFile(htmlPath, `<!doctype html>
+<html data-kode-menu-camera="true" style="--kode-camera-gap:185px;--kode-camera-center:165.5px;--kode-wing-width:73px;--kode-menu-height:32px">
+<head><meta charset="utf-8"><style>
+${css}
+${nativeIslandStyle}
+</style></head>
+<body>
+<div class="kode-token-rail" data-dsh="true">
+  <button type="button" class="kode-token-notch" data-state="idle" aria-expanded="false">
+    <span class="kode-notch-aura-wash" aria-hidden="true"></span>
+    <span class="kode-notch-aura-rim" aria-hidden="true"></span>
+    <span class="kode-token-notch-grid">
+      <span class="kode-island-host">
+        <span class="kode-c2-halo" data-backend="codex"></span>
+        <span class="kode-c2-halo" data-backend="antigravity"></span>
+      </span>
+      <span class="kode-island-camera-gap" aria-hidden="true"></span>
+      <span class="kode-island-usage">
+        <span class="kode-c2-halo" data-backend="claude"></span>
+        <span class="kode-island-token-stack" data-metric="tokens"><strong>66M</strong><span class="kode-island-period-label">今日</span></span>
+      </span>
+    </span>
+  </button>
+</div>
+<pre id="out"></pre>
+<script>
+const notch = document.querySelector('.kode-token-notch');
+const host = notch.querySelector('.kode-island-host');
+const gap = notch.querySelector('.kode-island-camera-gap');
+const usage = notch.querySelector('.kode-island-usage');
+const nr = notch.getBoundingClientRect();
+const gr = gap.getBoundingClientRect();
+const hKids = [...host.children].map(el => el.getBoundingClientRect());
+const uKids = [...usage.children].map(el => el.getBoundingClientRect());
+document.getElementById('out').textContent = JSON.stringify({
+  notchWidth: Math.round(nr.width),
+  notchHeight: Math.round(nr.height),
+  leftOuterPad: +(hKids[0].left - nr.left).toFixed(1),
+  leftInnerPad: +(gr.left - hKids.at(-1).right).toFixed(1),
+  rightInnerPad: +(uKids[0].left - gr.right).toFixed(1),
+  rightOuterPad: +(nr.right - uKids.at(-1).right).toFixed(1),
+  hostOverflow: host.scrollWidth - host.clientWidth,
+  usageOverflow: usage.scrollWidth - usage.clientWidth,
+});
+</script>
+</body></html>`, 'utf8')
+    const dumped = execFileSync(chrome, [...headlessArgs, '--disable-gpu', '--no-sandbox', '--dump-dom', `file://${htmlPath}`], { encoding: 'utf8', timeout: 20000 })
+    const m = dumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
+    assert.ok(m, 'Headless Chrome emitted compact wing telemetry')
+    const data = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'))
+    assert.equal(data.notchWidth, 331, '73 + 185 + 73 = 331px symmetrical notch capsule')
+    assert.equal(data.notchHeight, 32)
+    assert.equal(data.leftInnerPad, 9)
+    assert.equal(data.rightInnerPad, 9)
+    assert.ok(data.leftOuterPad >= 9 && data.leftOuterPad <= 16, `compact left outer padding (${data.leftOuterPad}px)`)
+    assert.ok(data.rightOuterPad >= 9 && data.rightOuterPad <= 16, `compact right outer padding (${data.rightOuterPad}px)`)
+    assert.equal(data.hostOverflow, 0, 'left wing content does not overflow or clip')
+    assert.equal(data.usageOverflow, 0, 'right wing content does not overflow or clip')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

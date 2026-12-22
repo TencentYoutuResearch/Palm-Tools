@@ -78,6 +78,7 @@ pub async fn cloud_sync_worker_history(
     session_id: i64,
     from: u64,
     limit: usize,
+    before: Option<u64>,
     app: AppHandle,
 ) -> Result<Value, String> {
     kode_engine::cloud_sync::cloud_sync_worker_history(
@@ -86,6 +87,7 @@ pub async fn cloud_sync_worker_history(
         session_id,
         from,
         limit,
+        before,
     )
     .await
 }

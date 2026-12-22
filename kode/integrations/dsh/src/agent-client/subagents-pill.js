@@ -462,8 +462,15 @@
   }
   // Local conversations: links come from Kode's session tree, in-process
   // children from the native CLI subagent projection.
+  const SESSION_TREE_TTL_MS = 3000
   const sessionTreeStore = { links: [], loaded: 0, pending: undefined, listeners: new Set() }
-  async function refreshSessionTree() {
+  async function refreshSessionTree(options = {}) {
+    const force = options === true || Boolean(options?.force)
+    const defaultTtl = typeof SESSION_TREE_TTL_MS === 'number' ? SESSION_TREE_TTL_MS : 3000
+    const maxAgeMs = typeof options?.maxAgeMs === 'number' ? options.maxAgeMs : defaultTtl
+    if (!force && maxAgeMs > 0 && sessionTreeStore.loaded > 0 && (Date.now() - sessionTreeStore.loaded) < maxAgeMs) {
+      return sessionTreeStore.links
+    }
     if (sessionTreeStore.pending) return sessionTreeStore.pending
     sessionTreeStore.pending = (async () => {
       try {
@@ -474,9 +481,11 @@
             sessionTreeStore.links = links
             for (const fn of sessionTreeStore.listeners) fn()
           }
+          sessionTreeStore.loaded = Date.now()
         }
       } catch {}
-      finally { sessionTreeStore.loaded = Date.now(); sessionTreeStore.pending = undefined }
+      finally { sessionTreeStore.pending = undefined }
+      return sessionTreeStore.links
     })()
     return sessionTreeStore.pending
   }
@@ -506,6 +515,7 @@
     useEffect(() => {
       const update = () => setLinks(sessionTreeStore.links)
       sessionTreeStore.listeners.add(update)
+      if (links !== sessionTreeStore.links) update()
       void refreshSessionTree()
       const timer = setInterval(() => { if (!globalThis.document?.hidden) void refreshSessionTree() }, 15000)
       return () => { sessionTreeStore.listeners.delete(update); clearInterval(timer) }
@@ -516,6 +526,19 @@
     const children = useProjection?.('kodeNativeSubagents')
     const activity = useProjection?.('kodeSessionActivity')
     const turns = useProjection?.('turnOutline') ?? []
+    const relayRevision = useProjection?.('kodeSessionPanel', state => {
+      const relays = state?.relays
+      return relays?.length ? `${relays.length}:${relays.at(-1)?.id}` : ''
+    })
+    useEffect(() => {
+      if (!relayRevision) return
+      let stale = false
+      // An in-flight poll may have read the tree before this relay was published.
+      void Promise.resolve(sessionTreeStore.pending).then(() => {
+        if (!stale) return refreshSessionTree()
+      })
+      return () => { stale = true }
+    }, [relayRevision])
     const links = useLinkedSessions()
     const listed = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
     const live = useSyncExternalStore(sessions?.subscribe ?? noopLiveSubscribe, sessions?.getSnapshot ?? (() => emptyLiveSessions))?.byId ?? {}
@@ -526,7 +549,13 @@
     const directorySessions = directory?.hosts?.find(item => item.id === host)?.sessions ?? []
     const botSessions = roster?.bots?.flatMap(bot => bot?.sessions ?? []) ?? []
     const catalogSize = Object.keys(listed?.byId ?? {}).length
-    useEffect(() => { if (catalogSize > 0) void refreshSessionTree() }, [catalogSize])
+    const prevCatalogSize = useRef(catalogSize)
+    useEffect(() => {
+      if (catalogSize > 0 && prevCatalogSize.current !== catalogSize) {
+        prevCatalogSize.current = catalogSize
+        void refreshSessionTree({ force: true })
+      }
+    }, [catalogSize])
     const childSessions = sessionTreeChildLinks(links, sessionId).map(link => {
       const row = listed?.byId?.[link.child]
       const directoryRow = directorySessions.find(item => item.id === link.child)
@@ -573,5 +602,5 @@
       turnFloor: activity?.recent_turn_floor,
       turnSeq: turns[Math.max(0, turns.length - 2)]?.seq,
     })
-    return h(SubagentsPill, { entries, onOpenSession: id => void avatarContext?.get('uiWorkspace')?.openSession(id) })
+    return h(SubagentsPill, { entries, onOpenSession: id => void openPeerSession(id) })
   }

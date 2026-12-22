@@ -55,7 +55,7 @@
 
   function onMetrics({ width, wing }: { width: number; wing: number }) {
     const nextWidth = Math.max(96, Math.round(width))
-    const nextWing = Math.max(96, Math.round(wing))
+    const nextWing = Math.max(48, Math.round(wing))
     if (nextWidth === lastReportedWidth && nextWing === lastReportedWing) return
     lastReportedWidth = nextWidth
     lastReportedWing = nextWing

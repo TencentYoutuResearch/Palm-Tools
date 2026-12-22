@@ -39,6 +39,29 @@
       if (forkSession && methodOf(ui, 'forkSession') === forkSession) ui.forkSession = originalForkSession
     }
   }
+  /** Create Kode sessions on the native executor from the start. A blank
+   * official session that is promoted afterwards rejects pending inbox state
+   * and invalidates staged file receipts when the old session is disposed. */
+  function installNativeNewSessionDefault(ui) {
+    const originalStart = ui && methodOf(ui, 'startSession')
+    const originalOpen = ui && methodOf(ui, 'openWorkspace')
+    if (!originalStart && !originalOpen) return () => {}
+    const withNativePreset = options => options?.agentPreset === undefined
+      ? { ...(options ?? {}), agentPreset: 'kode-native' }
+      : options
+    const startSession = originalStart && function(workspaceId, options) {
+      return originalStart.call(this, workspaceId, withNativePreset(options))
+    }
+    const openWorkspace = originalOpen && function(workspaceId, beforeOpen, options) {
+      return originalOpen.call(this, workspaceId, beforeOpen, withNativePreset(options))
+    }
+    if (startSession) ui.startSession = startSession
+    if (openWorkspace) ui.openWorkspace = openWorkspace
+    return () => {
+      if (startSession && methodOf(ui, 'startSession') === startSession) ui.startSession = originalStart
+      if (openWorkspace && methodOf(ui, 'openWorkspace') === openWorkspace) ui.openWorkspace = originalOpen
+    }
+  }
   function installInputPresentation(ctx) {
     ctx.inject(['inputTriggers', 'commandUi', 'remote.commands'], scope => {
       const input = scope.inputTriggers, commands = scope.commandUi
