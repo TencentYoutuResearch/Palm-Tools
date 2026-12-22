@@ -410,7 +410,7 @@
                 'aria-label': jumpLabel,
                 onClick: event => {
                   event?.stopPropagation?.()
-                  void avatarContext?.get('uiWorkspace')?.openSession(row.sessionId)
+                  void openPeerSession(row.sessionId)
                 },
               }, ...peerIdentity)]
               : peerIdentity)),

@@ -371,7 +371,7 @@ test('remote conversations fold Kode reports and separate child sessions from CL
     devices: [{ device_id: 'self-dev', name: 'Local', online: true }, remoteDevice],
     sessions: [parent, child,
       { ...child, id: 44, title: 'Old alias task', child_last_active_at: 1999, updated_at: 9999 },
-      { ...child, id: 45, title: 'Archived', child_archived: true, status: 'busy' },
+      { ...child, id: 45, title: 'Reactivated child', child_archived: true, status: 'busy' },
       { ...child, id: 46, title: 'Awaiting approval', status: 'waiting', child_last_active_at: 1999 },
     ],
     historyEvents: [
@@ -400,12 +400,13 @@ test('remote conversations fold Kode reports and separate child sessions from CL
   assert.doesNotMatch(collectText(conv), /你在独立会话里完成了这次关注任务/)
 
   const pill = findAll(conv, n => n.type === 'button' && className(n) === 'kode-subagents-pill')[0]
-  assert.match(collectText(pill), /1\/2 子会话 · 1\/1 Subagent/)
+  assert.match(collectText(pill), /2\/3 子会话 · 1\/1 Subagent/)
   pill.props.onClick()
   conv = h.render(() => expand(h.mainShell.component({})))
   const rows = findAll(conv, n => n.type === 'button' && className(n) === 'kode-subagents-row')
-  assert.doesNotMatch(rows.map(collectText).join(' | '), /Old alias task|Archived/)
+  assert.doesNotMatch(rows.map(collectText).join(' | '), /Old alias task/)
   assert.match(rows.map(collectText).join(' | '), /Awaiting approval/)
+  assert.match(rows.map(collectText).join(' | '), /Reactivated child/)
   const childRow = rows.find(row => collectText(row).includes('子任务会话'))
   assert.equal(findAll(childRow, n => n.type === 'small').length, 0)
   assert.doesNotMatch(collectText(childRow), /子会话 · 任务 · 已完成/)

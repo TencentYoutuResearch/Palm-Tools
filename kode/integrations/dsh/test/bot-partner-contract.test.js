@@ -244,7 +244,7 @@ test('P2: permission, archive, skills, memory and communication jump are all pre
   assert.match(source, /function SessionSkillsSection/)
   assert.match(source, /function SessionSharedMemorySection/)
   assert.doesNotMatch(source, /kode-relay-jump/, 'expanded communication card no longer repeats a bottom jump button')
-  assert.match(source, /className: 'kode-relay-peer-link',[\s\S]*?openSession\(row\.sessionId\)/, 'direct peer jump sits on the From/To avatar+name element')
+  assert.match(source, /className: 'kode-relay-peer-link',[\s\S]*?openPeerSession\(row\.sessionId\)/, 'direct peer jump sits on the From/To avatar+name element')
   assert.match(source, /id: 'kode-shared-memory', order: 240, label: \(\) => kodeT\('共享记忆'\)/)
 })
 

@@ -6,7 +6,7 @@
     if (!match || ((match[5] || match[6]) && match[1] !== (match[5] || match[6])) || data.source.senderSessionId !== `kode:${match[2].replace('/', ':')}`) return undefined
     let images
     try { images = JSON.parse(/^\[Kode image attachments: (.+)\]$/m.exec(match[4])?.[1] ?? '[]') } catch {}
-    return { ...(images?.length ? { images } : {}), id: match[1], address: match[2], replyTo: match[3], ...relayTitlePrefix(match[4]) }
+    return { ...(images?.length ? { images } : {}), id: match[1], address: match[2], replyTo: match[3], ...relayTitlePrefix(match[4].replace(/^\[Kode message relation: (?:child_assignment|child_report|peer_request|peer_reply)\]\n/, '')) }
   }
   // Optional `[Kode message title: "<JSON string>"]` first line; anything malformed stays plain content.
   function relayTitlePrefix(text) {
@@ -294,6 +294,24 @@
   // outbound; this session is never named. The time sits at the title line end, one stable right column; a card
   // narrower than 481px moves it to the peer line end so the title keeps the width (both copies exist, CSS shows one).
   // The badge tells a failed relay once, by the red corner, and is named for screen readers here.
+  function showPeerNavigationError() {
+    const toast = document.createElement('div')
+    toast.className = 'kode-navigation-error'
+    toast.setAttribute('role', 'alert')
+    toast.textContent = kodeT('会话已归档或不在当前主机目录中')
+    document.body.append(toast)
+    setTimeout(() => toast.remove(), 5000)
+  }
+  async function openPeerSession(sessionId, { unarchive, onError = showPeerNavigationError } = {}) {
+    try {
+      const workspace = avatarContext?.get?.('uiWorkspace')
+      if (!workspace?.openSession) throw new Error('Session navigation unavailable')
+      if (unarchive) await unarchive(sessionId)
+      await workspace.openSession(sessionId)
+    } catch (error) {
+      onError(error)
+    }
+  }
   function RelayToggle({ peer, peerAvatar, title, time, open, onToggle, kind, badge, state }) {
     const label = peer.direction === 'to' ? ['To', '接收方'] : ['From', '发送方']
     const resolvedAvatar = peer?.avatar ?? peerAvatar
@@ -332,7 +350,7 @@
             'aria-label': jumpLabel,
             onClick: event => {
               event?.stopPropagation?.()
-              void avatarContext?.get?.('uiWorkspace')?.openSession?.(peer.sessionId)
+              void openPeerSession(peer.sessionId)
             },
           }, ...peerIdentity, h('span', { className: 'kode-relay-peer-ext', 'aria-hidden': true }, '↗'))]
           : peerIdentity),
