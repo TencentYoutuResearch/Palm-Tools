@@ -677,9 +677,23 @@
     const anchorRef = useCallback(node => setRoot(node?.closest('[data-conversation-content]') ?? null), [])
     useEffect(() => {
       if (!root || (!activeBackground && !video)) return
-      if (activeBackground) root.style.setProperty('--kode-scene-image', `url(${JSON.stringify(activeBackground)})`)
       root.setAttribute('data-kode-scene', '')
-      return () => { root.style.removeProperty('--kode-scene-image'); root.removeAttribute('data-kode-scene') }
+      const owner = root.ownerDocument
+      const view = owner?.defaultView
+      const applySceneImage = () => {
+        if (activeBackground) root.style.setProperty('--kode-scene-image', `url(${JSON.stringify(activeBackground)})`)
+      }
+      // CSS background requests started during navigation can delay window load.
+      if (activeBackground && view && owner.readyState !== 'complete') {
+        view.addEventListener('load', applySceneImage, { once: true })
+      } else {
+        applySceneImage()
+      }
+      return () => {
+        view?.removeEventListener('load', applySceneImage)
+        root.style.removeProperty('--kode-scene-image')
+        root.removeAttribute('data-kode-scene')
+      }
     }, [root, activeBackground, video])
     const showVideo = root && video && (display === 'motion' || !activeBackground)
     return h(React.Fragment, null,
