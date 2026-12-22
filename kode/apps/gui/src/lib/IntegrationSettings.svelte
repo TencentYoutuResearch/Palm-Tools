@@ -24,7 +24,7 @@
     { key: 'session_max_children', min: 1, max: 64, fallback: 10, label: 'maxChildren' },
     { key: 'session_recent_days', min: 1, max: 3650, fallback: 7, label: 'recentDays' },
   ]
-  type Digest = { enabled: boolean; on_child_report?: boolean; bot_overrides: Record<string, boolean | string[]>; idle_minutes: number; max_daily_proposals: number }
+  type Digest = { enabled: boolean; content_language?: string | null; on_child_report?: boolean; bot_overrides: Record<string, boolean | string[]>; idle_minutes: number; max_daily_proposals: number }
   type DigestNumberField = 'idle_minutes'
   const DIGEST_CHOICES: { field: DigestNumberField; label: string; options: number[] }[] = [
     { field: 'idle_minutes', label: 'digestIdleMinutes', options: [5, 10, 15, 30] },
@@ -148,6 +148,17 @@
           </div>
           <button class="toggle" class:enabled={digest.enabled} type="button" role="switch" aria-checked={digest.enabled}
             aria-labelledby="digest" disabled={busy} onclick={() => digest && saveDigest({ enabled: !digest.enabled })}><span></span></button>
+        </div>
+        <div class="digest-row">
+          <label for="memory-content-language">{tr('settings.integrations.memoryContentLanguage')}</label>
+          <select id="memory-content-language" class="digest-select" disabled={busy}
+            value={digest.content_language ?? ''}
+            onchange={(event) => saveDigest({ content_language: event.currentTarget.value || null })}>
+            <option value="">{tr('settings.integrations.memoryFollowSystem')}</option>
+            {#each [...new Set(['en', 'zh-CN', 'ja', 'es', 'fr', 'de', 'ru', 'pt-BR', ...(digest.content_language ? [digest.content_language] : [])])] as locale (locale)}
+              <option value={locale}>{new Intl.DisplayNames([$currentLocale], { type: 'language' }).of(locale)}</option>
+            {/each}
+          </select>
         </div>
         {#if digest.enabled}
           <div class="digest-options" role="group" aria-labelledby="digest">

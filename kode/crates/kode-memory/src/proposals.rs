@@ -331,7 +331,7 @@ impl MemoryStore {
                 let snippet = if self.fact_health(&id)?.expired {
                     String::new()
                 } else {
-                    snippet_of(&body, "", 160)
+                    snippet_of(&body, "", MEMORY_SNIPPET_BYTES)
                 };
                 return Ok(Some(DuplicateCandidate {
                     id,

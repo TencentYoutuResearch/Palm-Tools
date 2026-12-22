@@ -111,6 +111,8 @@
   "settings.integrations.digestQuota": { "message": "配额与冷却" },
   "settings.integrations.digestChildReport": { "message": "子会话汇报时立即总结" },
   "settings.integrations.digestIdleMinutes": { "message": "对话空闲自动总结" },
+  "settings.integrations.memoryContentLanguage": { "message": "记忆内容语言" },
+  "settings.integrations.memoryFollowSystem": { "message": "跟随系统" },
   "settings.integrations.digestDailyLimit": { "message": "滚动 24 小时配额" },
   "settings.integrations.digestQuotaHelp": { "message": "审批通过会释放配额，拒绝冷却单独计算。" },
   "settings.integrations.worktreeTitle": { "message": "Git Worktree" },

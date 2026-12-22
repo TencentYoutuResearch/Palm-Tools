@@ -4774,7 +4774,7 @@ async fn memory_list_pending(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json
         .map(|(p, superseded_body)| {
             let energy = budget.current_energy(&p.meta.author);
             PendingDto {
-                title: p.meta.title,
+                title: p.meta.title.as_deref().map(kode_memory::store::short_memory_title),
                 id: p.meta.id,
                 author: p.meta.author,
                 session: p.meta.session,

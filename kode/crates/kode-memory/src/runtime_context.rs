@@ -390,6 +390,8 @@ pub enum DigestOverride {
 #[serde(deny_unknown_fields)]
 pub struct AutoDigest {
     pub enabled: bool,
+    #[serde(default)]
+    pub content_language: Option<String>,
     #[serde(default = "default_true")]
     pub on_child_report: bool,
     #[serde(default, skip_serializing)]
@@ -401,9 +403,18 @@ pub struct AutoDigest {
 
 fn default_true() -> bool { true }
 
+fn valid_locale(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let language = parts.next().unwrap_or_default();
+    (2..=3).contains(&language.len())
+        && language.bytes().all(|byte| byte.is_ascii_lowercase())
+        && value.len() <= 35
+        && parts.all(|part| (2..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+}
+
 impl Default for AutoDigest {
     fn default() -> Self {
-        Self { enabled: false, on_child_report: true, backends: vec![], bot_overrides: Default::default(), max_daily_proposals: 12, idle_minutes: 10 }
+        Self { enabled: false, content_language: None, on_child_report: true, backends: vec![], bot_overrides: Default::default(), max_daily_proposals: 12, idle_minutes: 10 }
     }
 }
 
@@ -417,8 +428,26 @@ impl AutoDigest {
             }
     }
 
+    pub fn content_locale(&self) -> Option<String> {
+        if self.content_language.is_some() {
+            return self.resolve_content_locale(None);
+        }
+        let path = std::env::var_os("KODE_GUI_STATE_PATH")
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::config_dir().map(|dir| dir.join("kode/state.json")));
+        let state = path.map(|path| read_settings(&path)).unwrap_or_default();
+        let locale = state["locale"].as_str().filter(|locale| valid_locale(locale))
+            .map(str::to_owned).or_else(sys_locale::get_locale);
+        self.resolve_content_locale(locale.as_deref())
+    }
+
+    fn resolve_content_locale(&self, system: Option<&str>) -> Option<String> {
+        self.content_language.as_deref().or(system).filter(|value| valid_locale(value)).map(str::to_owned)
+    }
+
     fn valid(&self) -> bool {
-        (1..=50).contains(&self.max_daily_proposals)
+        self.content_language.as_deref().is_none_or(valid_locale)
+            && (1..=50).contains(&self.max_daily_proposals)
             && (1..=1440).contains(&self.idle_minutes)
             && self.bot_overrides.keys().all(|k| !k.is_empty() && k.len() <= 128)
     }
@@ -461,6 +490,18 @@ impl AutoDigest {
 #[cfg(test)]
 mod auto_digest_tests {
     use super::*;
+
+    #[test]
+    fn content_language_follows_current_locale_and_migrates_missing_field() {
+        let mut old = serde_json::to_value(AutoDigest::default()).unwrap();
+        old.as_object_mut().unwrap().remove("content_language");
+        let mut config = AutoDigest::from_runtime_value(old);
+        assert_eq!(config.resolve_content_locale(Some("zh-CN")).as_deref(), Some("zh-CN"));
+        assert_eq!(config.resolve_content_locale(Some("en")).as_deref(), Some("en"));
+        config.content_language = Some("ja".into());
+        assert_eq!(config.resolve_content_locale(Some("en")).as_deref(), Some("ja"));
+        assert_eq!(config.resolve_content_locale(Some("zh-CN")).as_deref(), Some("ja"));
+    }
 
     #[test]
     fn rolling_quota_range_and_default() {

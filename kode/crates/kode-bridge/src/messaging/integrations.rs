@@ -536,7 +536,7 @@ pub async fn memory_pending(hub: &Hub, scope: Option<&str>) -> Result<Value> {
                 let energy = budget.current_energy(&p.meta.author);
                 json!({
                     "id": p.meta.id,
-                    "title": p.meta.title,
+                    "title": p.meta.title.as_deref().map(kode_memory::store::short_memory_title),
                     "author": p.meta.author,
                     "subject": routing.presentation(&p.meta.author),
                     "scope_subject": routing.presentation(&p.meta.scope),

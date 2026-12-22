@@ -7,7 +7,7 @@ use std::path::Path;
 pub const AUTO_RECALL_MIN_SCORE: f32 = 0.42;
 pub const AUTO_RECALL_MIN_CONFIDENCE: f32 = 0.75;
 pub const AUTO_RECALL_MAX_ITEMS: usize = 3;
-const AUTO_RECALL_BUDGET_BYTES: usize = 900;
+const AUTO_RECALL_BUDGET_BYTES: usize = 680;
 const OPEN: &str = "<kode-memory-auto-recall>\n";
 const CLOSE: &str = "</kode-memory-auto-recall>";
 
@@ -111,8 +111,8 @@ impl MemoryStore {
                 if snippet.is_empty() {
                     continue;
                 }
-                let title = hit.title.as_deref().unwrap_or("").trim();
-                let text = if title.is_empty() || snippet.starts_with(title) {
+                let title = super::short_memory_title(hit.title.as_deref().unwrap_or_default());
+                let text = if title.is_empty() || snippet.starts_with(&title) {
                     snippet.to_owned()
                 } else {
                     format!("{title}: {snippet}")

@@ -137,6 +137,13 @@ test('built TUI settings at desktop and short window sizes', async t => {
                   ['Triggers', 'Quota & cooldown'])
                 assert.equal(await quota.getAttribute('class'), 'digest-select')
                 assert.match(await content.locator('.digest-row-copy .row-desc').innerText(), /Approvals free up quota; rejection cooldown/)
+                const language = content.getByRole('combobox', { name: 'Memory content language' })
+                assert.equal(await language.inputValue(), '')
+                await language.selectOption('ja')
+                await language.locator('option:checked').filter({ hasText: /Japanese/ }).waitFor()
+                assert.equal(await quota.inputValue(), '50')
+                await language.selectOption('')
+                assert.equal(await language.inputValue(), '')
               }
             })
           }

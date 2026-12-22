@@ -80,7 +80,7 @@ test('memory text renders code spans and never exposes agent-authored text as tr
   const bare = flat.filter(node => node.children?.some(child => typeof child === 'string' && /[一-鿿]/u.test(child)))
   assert.deepEqual(bare, [])
   assert.equal(parts.map(part => part.type === MemoryText ? part.props.value : `\`${part.children[0].props.value}\``).join(''), body)
-  assert.equal(memoryLead('\n  第一行标题：' + '很长的正文'.repeat(40) + '\n第二行'), ('第一行标题：' + '很长的正文'.repeat(40)).slice(0, 79) + '…')
+  assert.equal(memoryLead('\n  第一行标题：' + '很长的正文'.repeat(40) + '\n第二行'), ('第一行标题：' + '很长的正文'.repeat(40)).slice(0, 48))
   assert.equal(memorySubjectLabel({ project_name: 'Kode' }, 'project:x'), 'Kode')
   assert.equal(memorySubjectLabel(null, 'shared'), 't:共享记忆', 'the shared-scope fallback follows the interface language even inside kodeT parameters')
   const marked = memoryDiffBody([{ type: 'same', text: 'a' }, { type: 'ins', text: 'b' }], 'ins')

@@ -13,21 +13,23 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2748 / 2748 | 100.0% |
-| en | English | 2748 / 2748 | 100.0% |
-| ja | 日本語 | 2644 / 2748 | 96.2% |
-| es | Español | 2639 / 2748 | 96.0% |
-| fr | Français | 2639 / 2748 | 96.0% |
-| de | Deutsch | 2639 / 2748 | 96.0% |
-| ru | Русский | 2639 / 2748 | 96.0% |
-| pt | Português (Brasil) | 2639 / 2748 | 96.0% |
+| zh | 中文 | 2750 / 2750 | 100.0% |
+| en | English | 2750 / 2750 | 100.0% |
+| ja | 日本語 | 2646 / 2750 | 96.2% |
+| es | Español | 2641 / 2750 | 96.0% |
+| fr | Français | 2641 / 2750 | 96.0% |
+| de | Deutsch | 2641 / 2750 | 96.0% |
+| ru | Русский | 2641 / 2750 | 96.0% |
+| pt | Português (Brasil) | 2641 / 2750 | 96.0% |
 
-源文案 2748 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2750 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 记忆内容语言 | Memory content language | メモリ内容の言語 | Idioma del contenido de memoria | Langue du contenu de la mémoire | Sprache der Speicherinhalte | Язык содержимого памяти | Idioma do conteúdo da memória |
+| 跟随系统 | Follow system | システム設定に従う | Seguir el sistema | Suivre le système | Systemeinstellung verwenden | Язык системы | Seguir o sistema |
 | 升级 Kode 至 {version} | Update Kode to {version} | — | — | — | — | — | — |
 | 正在下载更新… | Downloading update… | — | — | — | — | — | — |
 | 正在下载更新… {progress}% | Downloading update… {progress}% | — | — | — | — | — | — |

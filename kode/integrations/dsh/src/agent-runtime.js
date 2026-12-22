@@ -31,7 +31,7 @@ import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
 import { botSkillCommandInput, botSkillInput, delegationTriggerInput, shouldReadDelegationTrigger, shouldReadTaskBoard, stripTaskBoardInput, taskBoardInput } from './delegation-trigger.js'
-import { autoRecallEvent, memoryEvent, memoryPromptInput, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
+import { autoRecallEvent, memoryEvent, memoryPromptInput, memoryLanguageInstruction, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
 import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, relayTitle, rememberToolHits } from './memory-keywords.js'
 
 export { profileRoute } from './agent-profiles.js'
@@ -895,6 +895,10 @@ export class AgentRuntimeAdapter {
         hasContext, readOnlyMemory, backend: profile.type || 'dsh', codex,
       })
       if (memoryPrompt) input.push(memoryPrompt)
+      if (checkMemory && !readOnlyMemory) {
+        const text = memoryLanguageInstruction(toolsCatalog?.memoryContentLocale)
+        if (text) input.push({ type: 'text', text, ...(!codex ? { annotations: { audience: ['assistant'] } } : {}) })
+      }
       const requested = checkMemory && !readOnlyMemory && requestsMemory(messages)
       const pending = Boolean(binding.threadId) && binding.memoryReminderThreadId === binding.threadId
       if (checkMemory && !readOnlyMemory && (requested || pending)) appendMemoryReminder(input, codex, pending && binding.memoryMissed)

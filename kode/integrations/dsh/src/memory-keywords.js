@@ -3,12 +3,13 @@
  * Strip peer-assignment envelopes without modifying the user's native input.
  */
 import { createHash } from 'node:crypto'
+import { memoryPreview } from './memory-prompt.js'
 import { relayPattern } from './relay-pattern.js'
 
 export const AUTO_RECALL_MIN_SCORE = 0.42
 export const AUTO_RECALL_MAX_ITEMS = 3
 const AUTO_RECALL_MIN_CONFIDENCE = 0.75
-const AUTO_RECALL_BUDGET_BYTES = 900
+const AUTO_RECALL_BUDGET_BYTES = 780
 const OPEN = '<kode-memory-auto-recall>\n'
 const CLOSE = '</kode-memory-auto-recall>'
 
@@ -249,7 +250,7 @@ export async function maybeAutoRecall({ execute, agent, signal, seen, query, cur
         continue
       }
       if (typeof hit.snippet !== 'string') continue
-      const snippet = [...hit.snippet.replace(/\s+/g, ' ').trim()].slice(0, 220).join('').replaceAll('<', '\\u003c')
+      const snippet = memoryPreview(hit.snippet).replaceAll('<', '\\u003c')
       if (!snippet) continue
       const line = `- [${hit.id}] ${snippet}\n`
       if (Buffer.byteLength(block + line + CLOSE) > AUTO_RECALL_BUDGET_BYTES) continue

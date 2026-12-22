@@ -587,7 +587,7 @@
                     >{originLabel(p.origin)}</span>
                     <span class="li-date" title={formatLocalDateTimeFull(p.created)}>{formatLocalDateTimeShort(p.created)}</span>
                   </div>
-                  <div class="li-body">{p.body}</div>
+                  <div class="li-body">{p.title || p.body}</div>
                   <div class="li-row3">
                     <span class="li-scope">{p.scope}</span>
                     {#if p.subsystem}

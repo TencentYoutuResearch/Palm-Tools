@@ -32,6 +32,24 @@ function fixture(sample = async () => result) {
   return { queue, turn, config, send, calls, logs, samples }
 }
 
+test('sampling keeps its byte budget and uses the host-resolved memory language', async () => {
+  let instruction
+  const f = fixture(async (_profile, _cwd, _model, _input, prompt) => {
+    instruction = prompt
+    return JSON.stringify([{ title: 'Fichier de verrouillage', body: 'Verrouiller le fichier.', evidence: ['Test réussi'], confidence: .95 }])
+  })
+  const digest = f.turn.service.digest
+  f.turn.service.digest = async input => ({ ...await digest(input), content_locale: 'fr' })
+  f.turn.messages[0].content[0].text = 'Inspect ' + '掌'.repeat(500)
+  f.turn.conclusion = 'Always ' + '掌'.repeat(600)
+  assert.ok(Buffer.byteLength(JSON.stringify(signals(f.turn, []))) <= 2400)
+  await f.send()
+  await f.send(true)
+  assert.ok(Buffer.byteLength(f.samples[0]) <= 2400)
+  assert.match(instruction, /locale fr/)
+  assert.equal(f.calls.at(-1).draft.title, 'Fichier de verrouillage')
+})
+
 test('off creates no job, service calls or samples and records the policy decision', async () => {
   const f = fixture()
   f.config.enabled = false

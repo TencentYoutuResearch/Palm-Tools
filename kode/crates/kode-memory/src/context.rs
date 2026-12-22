@@ -6,9 +6,9 @@ use crate::runtime_context::project_identity::read_scopes;
 use std::collections::{HashMap, HashSet};
 
 /// Host startup snapshot byte budget (IDs, scope and kind reserved per row).
-pub const STARTUP_CONTEXT_BUDGET_BYTES: usize = 2400;
+pub const STARTUP_CONTEXT_BUDGET_BYTES: usize = 1600;
 /// One row must not consume the whole budget.
-const MAX_SNIPPET_BYTES: usize = 420;
+const MAX_SNIPPET_BYTES: usize = 240;
 use std::io::{BufRead, BufReader};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -484,8 +484,7 @@ impl MemoryStore {
                     budget = boundary;
                 }
             }
-            hit.snippet
-                .truncate(floor_char_boundary(&hit.snippet, budget));
+            hit.snippet = snippet_of(&hit.snippet, "", budget);
             remaining = remaining.saturating_sub(64 + hit.scope.len() + hit.snippet.len());
         }
         rows.retain(|h| !h.snippet.is_empty());
@@ -551,12 +550,11 @@ fn context_snippet(body: &str, title: Option<&str>) -> String {
         })
         .map(|(i, c)| i + c.len_utf8())
         .unwrap_or_else(|| floor_char_boundary(body, MAX_SNIPPET_BYTES));
-    let sentence = body[..floor_char_boundary(body, end.min(MAX_SNIPPET_BYTES))].trim();
+    let sentence = snippet_of(body, "", end.min(MAX_SNIPPET_BYTES));
     let title = title.map(str::trim).filter(|t| !t.is_empty());
     match title {
-        Some(title) if !sentence.starts_with(title) => format!("{title}：{sentence}"),
-        Some(_) => sentence.to_owned(),
-        None => sentence.to_owned(),
+        Some(title) if !sentence.starts_with(title) => format!("{} — {sentence}", super::short_memory_title(title)),
+        _ => sentence,
     }
 }
 

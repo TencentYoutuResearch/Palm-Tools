@@ -46,7 +46,7 @@
 @media(max-width:600px){.kode-digest-trigger-summary{display:none}.kode-digest-row{align-items:flex-start}.kode-digest-row-copy{flex-basis:100%}.kode-digest-inline,.kode-digest-popover{padding:10px}}
 /* Card parts inside the audit comparison: flat body text with inline code and diff marks. */
 .kode-audit .kode-memory-body{padding:0;border-radius:0;background:none;line-height:1.65}
-.kode-audit .kode-memory-body[data-clamped]{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;max-height:none;overflow:hidden}
+.kode-memory-card .kode-memory-body[data-clamped]{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;max-height:none;overflow:hidden}
 .kode-audit .kode-memory-body code{padding:1px 5px;border-radius:5px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;overflow-wrap:anywhere}
 .kode-audit .kode-memory-body :is(ins,del){padding:1px 0;border-radius:3px;text-decoration:none}
 .kode-audit .kode-memory-body ins{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#22c55e) 24%,transparent)}

@@ -26,6 +26,7 @@ pub struct Request {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Draft {
+    title: Option<String>,
     body: String,
     evidence: Vec<String>,
     confidence: f64,
@@ -197,6 +198,7 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     let Some(draft) = input.draft else {
         return Ok(json!({
             "reason": "ready",
+            "content_locale": config.content_locale(),
             "quota_bucket": identity.author,
             "local_node_id": hub.node_id(),
             "local_report_session": (input.report_task.is_none() && remote_node.is_none() && sources.len() == 1).then_some(&identity.session),
@@ -219,14 +221,6 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
         &identity,
     )
     .await?;
-    let title: String = draft
-        .body
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(80)
-        .collect();
     if draft.applies_to.len() > 8
         || draft.applies_to.iter().any(|path| {
             path.starts_with('/')
@@ -238,7 +232,7 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     }
     let result = agent_tool(
         "memory_propose",
-        &json!({"body":draft.body,"tags":["auto_digest"],"title":title,"applies_to":draft.applies_to,
+        &json!({"body":draft.body,"tags":["auto_digest"],"title":draft.title.as_deref().or_else(|| draft.body.lines().next()),"applies_to":draft.applies_to,
         "confidence":draft.confidence,"evidence":draft.evidence}),
         &memory.store,
         &memory.budget,
@@ -311,6 +305,7 @@ mod tests {
             report_node: None,
             report_task: None,
             draft: Some(Draft {
+                title: None,
                 body: concat!(
                     "For concurrent JSON settings writers, lock the complete read-modify-write ",
                     "cycle including the rename; atomic rename alone lets two writers read the ",

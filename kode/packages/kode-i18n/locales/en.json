@@ -111,6 +111,8 @@
   "settings.integrations.digestQuota": { "message": "Quota & cooldown" },
   "settings.integrations.digestChildReport": { "message": "Digest child reports immediately" },
   "settings.integrations.digestIdleMinutes": { "message": "Digest on idle" },
+  "settings.integrations.memoryContentLanguage": { "message": "Memory content language" },
+  "settings.integrations.memoryFollowSystem": { "message": "Follow system" },
   "settings.integrations.digestDailyLimit": { "message": "Rolling 24-hour quota" },
   "settings.integrations.digestQuotaHelp": { "message": "Approvals free up quota; rejection cooldown is tracked separately." },
   "settings.integrations.worktreeTitle": { "message": "Git Worktrees" },
