@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+/**
+ * Check a pull request body for the structured "Local validation" block.
+ *
+ *   node kode/scripts/check-pr-local-validation.mjs --event "$GITHUB_EVENT_PATH"
+ *   node kode/scripts/check-pr-local-validation.mjs --body-file body.md --json
+ *
+ * The check reads the pull_request event payload locally (no network, no gh
+ * call), so it adds seconds to the lightweight PR job rather than queueing an
+ * extra runner. Missing fields are reported as ::warning:: annotations and a
+ * step-summary record; --strict turns them into a failure.
+ */
+import { appendFileSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+
+/** Markdown or bold heading naming the validation section. */
+const HEADING = /^[ \t]{0,3}(?:#{1,6}[ \t]*)?(?:[*_]{1,2})?[ \t]*(?:local[ \t]+validation|validation|verification|本地验证|验证(?:结果)?)[ \t]*(?:\*\*)?[ \t]*:?[ \t]*(?:[*_]{1,2})?[ \t]*(?:[（(].*[)）])?[ \t]*$/gim;
+const NEXT_HEADING = /^#{1,6}[ \t]+\S/gm;
+const SHA = /\b(?:base[_ ]sha|base(?: commit)?|基准(?:提交)?)\s*[:=]\s*[`'"（(]?\s*([0-9a-f]{7,40})\b/i;
+const COMMANDS_LABEL = /^[ \t]*(?:[-*][ \t]*)?commands?\s*[:=]\s*(.*)$/im;
+const FENCE = /```[^\n]*\n([\s\S]*?)```/g;
+const INLINE_CODE = /`([^`\n]+)`/g;
+const COMMAND_HINT = /(?:^|[ \t])(?:npm|pnpm|npx|node|cargo|rustup|bash|sh|git|python3?|ruby|actionlint|gh|make)(?:\s|$)|^\.\//;
+const countPattern = labels => new RegExp(
+  `(?:${labels})\\b\\s*[:=]?\\s*\\*{0,2}\\s*(\\d+)` +
+  `|\\*{0,2}(\\d+)\\s*\\*{0,2}\\s*(?:pre-existing[ \\t]+)?(?:${labels})\\b`, 'i');
+const COUNTS = {
+  passed: countPattern('pass(?:ed)?|success(?:ful)?'),
+  failed: countPattern('fail(?:ed)?|failures?|errors?'),
+  skipped: countPattern('skip(?:ped)?|ignored?'),
+};
+export const FIELD_NAMES = ['Local validation block', 'base_sha', 'commands', 'passed', 'failed', 'skipped'];
+
+/** Extract the validation section so counts from other sections cannot satisfy it. */
+export function validationBlock(body) {
+  HEADING.lastIndex = 0;
+  const heading = HEADING.exec(body ?? '');
+  if (!heading) return null;
+  const start = heading.index + heading[0].length;
+  NEXT_HEADING.lastIndex = start;
+  const next = NEXT_HEADING.exec(body);
+  return { heading: heading[0].trim(), text: body.slice(start, next ? next.index : Math.min(body.length, start + 6000)) };
+}
+
+function readCount(text, pattern) {
+  const match = pattern.exec(text);
+  return match ? Number(match[1] ?? match[2]) : null;
+}
+
+function readCommands(text) {
+  const label = COMMANDS_LABEL.exec(text);
+  const labeled = label?.[1]?.trim();
+  const fenced = [...text.matchAll(FENCE)].flatMap(match => match[1].split('\n'));
+  const inline = [...text.matchAll(INLINE_CODE)].map(match => match[1].trim());
+  const candidates = [...(labeled ? [labeled, ...inline] : inline), ...fenced]
+    .map(value => value.replace(/^\s*[-*]\s*/, '').replace(/^[-*]{2}|[-*]{2}$/g, '').trim())
+    .filter(value => COMMAND_HINT.test(value));
+  return [...new Set(candidates)];
+}
+
+/** Machine-checkable existence check for the block and its required fields. */
+export function evaluateBody(body) {
+  const section = validationBlock(body);
+  const fields = { base_sha: null, commands: [], passed: null, failed: null, skipped: null };
+  if (!section) return { heading: null, fields, missing: [...FIELD_NAMES], ok: false };
+  fields.base_sha = SHA.exec(section.text)?.[1] ?? null;
+  fields.commands = readCommands(section.text);
+  for (const name of ['passed', 'failed', 'skipped']) fields[name] = readCount(section.text, COUNTS[name]);
+  const missing = FIELD_NAMES.slice(1).filter(name => {
+    const value = fields[name];
+    return Array.isArray(value) ? value.length === 0 : value === null;
+  });
+  return { heading: section.heading, fields, missing, ok: missing.length === 0 };
+}
+
+function readBody(options) {
+  if (options.body !== undefined) return options.body;
+  if (options['body-file']) return readFileSync(resolve(options['body-file']), 'utf8');
+  const eventPath = options.event ?? process.env.GITHUB_EVENT_PATH;
+  if (!eventPath) throw new Error('provide --body, --body-file, --event or GITHUB_EVENT_PATH');
+  const event = JSON.parse(readFileSync(eventPath, 'utf8'));
+  if (!event.pull_request) throw new Error('event payload has no pull_request object');
+  return event.pull_request.body ?? '';
+}
+
+function summary(result) {
+  const lines = ['## Local validation (PR body)', '',
+    `- Structured block: ${result.heading ? `\`${result.heading}\`` : 'missing'}`,
+    `- base_sha: \`${result.fields.base_sha ?? 'missing'}\``,
+    `- commands: ${result.fields.commands.length || 'missing'}`,
+    `- passed / failed / skipped: ${result.fields.passed ?? 'missing'} / ${result.fields.failed ?? 'missing'} / ${result.fields.skipped ?? 'missing'}`,
+    `- Status: ${result.ok ? 'complete' : `incomplete (${result.missing.join(', ')})`}`, ''];
+  if (result.fields.commands.length) lines.push(...result.fields.commands.map(command => `- \`${command}\``), '');
+  if (!result.ok) lines.push('Add a `## Local validation` section with `base_sha`, the commands run, and passed / failed / skipped counts. See `kode/scripts/verify.md`.', '');
+  return lines.join('\n');
+}
+
+export function main(argv = process.argv.slice(2), env = process.env) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      event: { type: 'string' }, body: { type: 'string' }, 'body-file': { type: 'string' },
+      strict: { type: 'boolean' }, json: { type: 'boolean' },
+    },
+  });
+  const result = evaluateBody(readBody(values));
+  if (values.json) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    for (const field of result.missing) {
+      console.log(`::warning title=Local validation::PR body is missing ${field} in its Local validation block.`);
+    }
+    console.log(result.ok
+      ? `Local validation block found (${result.heading}); ${result.fields.commands.length} command(s), passed ${result.fields.passed}, failed ${result.fields.failed}, skipped ${result.fields.skipped}.`
+      : `Local validation block incomplete: ${result.missing.join(', ')}.`);
+    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary(result));
+  }
+  return values.strict && !result.ok ? 1 : 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  process.exitCode = main();
+}

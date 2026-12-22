@@ -1,0 +1,30 @@
+{
+  "$comment": "Exact Chinese string literals that are product names, asset directory names or protocol text rather than translated UI copy. Keep entries few, scoped and justified; prefer kodeT() or an inline // i18n-allow-next-line suppression for one-offs.",
+  "literals": [
+    {
+      "text": "混元",
+      "files": ["kode/apps/shell-electron/package.mjs"],
+      "reason": "Avatar gallery asset directory name consumed by the packaging check."
+    },
+    {
+      "text": "豆包",
+      "files": ["kode/apps/shell-electron/package.mjs"],
+      "reason": "Avatar gallery asset directory name consumed by the packaging check."
+    },
+    {
+      "text": "娘",
+      "files": ["kode/apps/shell-electron/package.mjs"],
+      "reason": "Suffix of the avatar gallery directory name, not UI copy."
+    },
+    {
+      "text": "企业微信",
+      "files": ["kode/integrations/dsh/src/agent-client/bot-connectors.js"],
+      "reason": "Official WeCom product name used as a connector catalog label."
+    },
+    {
+      "text": "企微",
+      "files": ["kode/integrations/dsh/src/agent-client/bot-connectors.js"],
+      "reason": "Short WeCom product name used as a connector badge."
+    }
+  ]
+}

@@ -29,6 +29,12 @@ jobs:
         with:
           toolchain: '1.89'
 
+      - name: Check PR local validation block
+        # Reads the event payload locally; no API call and no extra runner.
+        # Soft only: missing fields are annotated and recorded in the summary,
+        # so an urgent merge is never blocked. Use --strict locally to gate.
+        run: node kode/scripts/check-pr-local-validation.mjs --event "$GITHUB_EVENT_PATH"
+
       - name: Check changed files
         shell: bash
         run: |
@@ -39,11 +45,21 @@ jobs:
             exit 1
           fi
           git diff --name-only --no-renames --diff-filter=AMT -z HEAD^1 HEAD -- '*.js' '*.mjs' '*.cjs' > "$RUNNER_TEMP/changed-js"
+          git diff --name-only --no-renames --diff-filter=AMT -z HEAD^1 HEAD -- '*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx' '*.mts' '*.cts' > "$RUNNER_TEMP/changed-i18n"
           while IFS= read -r -d '' file; do
             if [[ -f "$file" && ! -L "$file" ]]; then
               node --check "./$file"
             fi
           done < "$RUNNER_TEMP/changed-js"
+
+      - name: Scan changed sources for bare Chinese literals
+        # Advisory until the existing client catalogs are migrated: the step
+        # summary records every finding, and --warn keeps the queue unblocked.
+        run: |
+          node kode/scripts/check-bare-cjk.mjs --files-file "$RUNNER_TEMP/changed-i18n" --root "$GITHUB_WORKSPACE" --warn
+
+      - name: Test PR check scripts
+        run: node --test kode/scripts/check-pr-local-validation.test.mjs kode/scripts/check-bare-cjk.test.mjs
 
       - name: Check Cargo lockfile
         working-directory: kode

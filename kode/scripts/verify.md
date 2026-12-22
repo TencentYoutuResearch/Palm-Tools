@@ -15,6 +15,42 @@ the changed projects. The all tier includes the Electron walkthrough when
 the Electron shell changed. Install each project's usual dependencies before
 executing its checks.
 
+# PR local validation block
+
+Pull request bodies should carry a structured validation section so reviewers
+can see what was actually run. `kode/scripts/check-pr-local-validation.mjs`
+checks it from the pull request event payload in the lightweight PR job. The
+check is advisory: missing fields become `::warning::` annotations and a step
+summary record, never a blocked merge. `--strict` turns them into a failure
+for local use.
+
+    ## Local validation
+
+    - base_sha: `1646c8f7`
+    - commands: `node --test kode/scripts/check-bare-cjk.test.mjs`, `git diff --check`
+    - passed: 5, failed: 0, skipped: 0
+
+`Validation` / `Verification` headings, fenced commands and count-first
+wording (`1854 tests, 1812 pass, **0 fail**, 41 skipped`) are also accepted.
+The six required fields are the section, `base_sha`, commands, passed, failed
+and skipped; counts from other sections do not count.
+
+    node kode/scripts/check-pr-local-validation.mjs --body-file body.md --json
+    node --test kode/scripts/check-pr-local-validation.test.mjs
+
+# Bare Chinese literal scan
+
+The same PR job scans changed JS/JSX/TS files for Chinese string literals that
+are not wrapped in `kodeT()`. Comments, regexes, test/fixture directories and
+generated bundles are ignored. Exceptions are explicit: exact, file-scoped
+literals in `kode/scripts/bare-cjk-allowlist.json` (product names, protocol
+text, asset directory names) or a `// i18n-allow-next-line: <reason>` comment
+immediately above the literal. The workflow runs with `--warn` until the
+existing client catalogs are migrated; omit `--warn` to make it a hard gate.
+
+    node kode/scripts/check-bare-cjk.mjs --base HEAD^1 --warn
+    node --test kode/scripts/check-bare-cjk.test.mjs
+
 # Relay state and node directory
 
 Set KODE_RELAY_STATE_DB to a SQLite file on a persistent volume to retain the
