@@ -109,8 +109,13 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   if (values.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {
+    // Plain text outside Actions: unit tests call main() with a synthetic env,
+    // so their output can never be mistaken for workflow commands.
+    const annotations = env.GITHUB_ACTIONS === 'true';
     for (const field of result.missing) {
-      console.log(`::warning title=Local validation::PR body is missing ${field} in its Local validation block.`);
+      console.log(annotations
+        ? `::warning title=Local validation::PR body is missing ${field} in its Local validation block.`
+        : `warning: PR body is missing ${field} in its Local validation block.`);
     }
     console.log(result.ok
       ? `Local validation block found (${result.heading}); ${result.fields.commands.length} command(s), passed ${result.fields.passed}, failed ${result.fields.failed}, skipped ${result.fields.skipped}.`

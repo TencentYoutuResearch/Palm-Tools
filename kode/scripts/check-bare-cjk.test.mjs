@@ -89,14 +89,16 @@ test('CLI is strict by default and soft with --warn', t => {
   assert.equal(main(args, {}), 1);
   assert.equal(main([...args, '--warn'], {}), 0);
   assert.equal(JSON.parse(capture([...args, '--json'])).findings.length, 1);
+  assert.match(capture(args, { GITHUB_ACTIONS: 'true' }), /::error file=view\.js,line=1::/);
+  assert.doesNotMatch(capture(args, {}), /::error/);
 });
 
-function capture(args) {
+function capture(args, env = {}) {
   const lines = [];
   const log = console.log;
   console.log = (line) => lines.push(line);
   try {
-    main(args, {});
+    main(args, env);
   } finally {
     console.log = log;
   }

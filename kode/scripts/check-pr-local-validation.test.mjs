@@ -78,12 +78,18 @@ test('json output is machine readable', () => {
   assert.equal(result.fields.base_sha, '1646c8f7');
 });
 
-function capture(args) {
+test('emits workflow annotations only inside Actions', () => {
+  const args = ['--body', '## Local validation\n\n- base_sha: `1646c8f7`\n'];
+  assert.match(capture(args), /::warning title=Local validation::/, 'with GITHUB_ACTIONS=true');
+  assert.doesNotMatch(capture(args, {}), /::warning/, 'outside Actions');
+});
+
+function capture(args, env = { GITHUB_ACTIONS: 'true' }) {
   const lines = [];
   const log = console.log;
   console.log = (line) => lines.push(line);
   try {
-    main(args, {});
+    main(args, env);
   } finally {
     console.log = log;
   }

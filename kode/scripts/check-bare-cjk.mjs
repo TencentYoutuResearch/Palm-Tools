@@ -173,8 +173,14 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   if (values.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {
+    // Plain text outside Actions: unit tests call main() with a synthetic env,
+    // so their output can never be mistaken for workflow commands.
+    const annotations = env.GITHUB_ACTIONS === 'true';
+    const level = values.warn ? 'warning' : 'error';
     for (const finding of result.findings.slice(0, MAX_REPORTED)) {
-      console.log(`::${values.warn ? 'warning' : 'error'} file=${finding.file},line=${finding.line}::Bare Chinese string literal not wrapped in kodeT(): ${escapeAnnotation(finding.text)}`);
+      console.log(annotations
+        ? `::${level} file=${finding.file},line=${finding.line}::Bare Chinese string literal not wrapped in kodeT(): ${escapeAnnotation(finding.text)}`
+        : `${level}: ${finding.file}:${finding.line}: Bare Chinese string literal not wrapped in kodeT(): ${finding.text}`);
     }
     console.log(`Scanned ${result.scanned.length} changed source file(s); ${result.findings.length} bare Chinese literal(s).`);
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary(result));
