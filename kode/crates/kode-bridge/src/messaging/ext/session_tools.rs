@@ -2343,14 +2343,14 @@ async fn exec_bot_delegation(
     };
 
     if !is_main_bootstrap {
-        crate::messaging::session_tree::link(
-            &hub.store,
+        crate::messaging::session_tree::register_child_session(
+            hub,
             crate::messaging::session_tree::Link {
                 child: &target_session_id,
                 child_id: runtime_public_id,
                 child_node_id: None,
                 parent: &caller.session_id,
-                parent_id: None,
+                parent_id: caller.runtime_id,
                 kind: if task_id.is_some() { "subtask" } else { "helper" },
                 title: &title,
                 agent: dto["agent"]
@@ -2363,7 +2363,8 @@ async fn exec_bot_delegation(
                     .filter(|s| !s.is_empty())
                     .or(model.as_deref()),
             },
-        );
+            Some(target_bot.id.as_str()),
+        )?;
     }
 
     let message = if task_text.is_empty() {
