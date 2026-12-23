@@ -41,6 +41,28 @@ Android 模拟器无法直接访问本机 Kode bridge 或受到 IOA/WOA 拦截�
 [adb reverse 隧道配对](../../docs/arch/mobile-emulator-tunnel.md) 直连本机
 `kode --kode-workbench-server`。
 
+## iOS ad-hoc 导出
+
+```bash
+# 在 kode 目录下执行。先出不签名的归档，再用仓库里的导出配置重签。
+cd apps/mobile && flutter build ipa --no-codesign && cd ../..
+xcodebuild -exportArchive -archivePath apps/mobile/build/ios/archive/Runner.xcarchive \
+  -exportOptionsPlist apps/mobile/ios/ExportOptions-adhoc.plist \
+  -exportPath apps/mobile/build/ios/export
+node deploy/verify-ios-ipa.mjs apps/mobile/build/ios/export/kode_mobile.ipa \
+  --export-options apps/mobile/ios/ExportOptions-adhoc.plist \
+  --packaging-log apps/mobile/build/ios/export/Packaging.log
+```
+
+导出后必须跑最后一步。手表应用或扩展没有描述文件时，`xcodebuild -exportArchive` 仍然报 `EXPORT SUCCEEDED`，只是导出的包里该目标没有签名权限，安装到手表面前才被拒绝。归档是带 `--no-codesign` 构建的，签名权限要到导出时才写入，所以只能检查导出的结果。
+
+`ExportOptions-adhoc.plist` 的 `provisioningProfiles` 必须覆盖工程里每一个会进 IPA 的目标。新增手表应用或扩展时同步添加映射，PR 检查会用不依赖 Xcode 的静态模式核对：
+
+```bash
+node deploy/verify-ios-ipa.mjs --export-options apps/mobile/ios/ExportOptions-adhoc.plist \
+  --project apps/mobile/ios/Runner.xcodeproj/project.pbxproj
+```
+
 ## 手机创建 session
 
 在 session 列表右上角点 **+ / New session**，选择桌面已启用的 backend、模型和工作目录。
