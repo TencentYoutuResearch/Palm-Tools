@@ -114,7 +114,7 @@ pub struct Hub {
 
 #[derive(Default)]
 struct ArchiveCache {
-    revision: Option<u64>,
+    revisions: Option<(u64, u64)>,
     ids: Arc<HashSet<String>>,
 }
 
@@ -403,26 +403,27 @@ impl Hub {
     pub(crate) fn cloud_routes(&self) -> Vec<relay_link::CloudPeer> {
         self.relay.routes(self)
     }
-    // Hold through publication so a concurrent retirement cannot be undone
-    // by a stale Host publishing against the previous revision.
+    // Hold through publication so archive membership and event visibility
+    // are evaluated against the same revision.
     fn reconcile_archive_visibility(&self) -> Result<parking_lot::MutexGuard<'_, ArchiveCache>> {
         let mut cache = self.archives.lock();
-        let revision = self.store.document_revision("workspaces")?;
-        if cache.revision == Some(revision) {
+        let revisions = (
+            self.store.document_revision("workspaces")?,
+            self.store.document_revision(session_lifecycle::DOCUMENT)?,
+        );
+        if cache.revisions == Some(revisions) {
             return Ok(cache);
         }
-        let document = self.store.shared_document("workspaces")?;
-        let current = document["revision"].as_u64().unwrap_or_default();
-        let ids: HashSet<String> = document["value"]["global"]["archivedSessionIds"]
-            .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
+        let workspace = self.store.shared_document("workspaces")?;
+        let lifecycle = self.store.shared_document(session_lifecycle::DOCUMENT)?;
+        let ids = session_lifecycle::archive_projection(&workspace["value"], &lifecycle["value"]);
         if *cache.ids != ids {
-            if let Some(ctx) = self.ctx.upgrade() {
-                let archived = ids.iter().map(String::as_str).collect();
-                ctx.runtimes.retire_archived(&ctx, &archived)?;
-            }
             cache.ids = Arc::new(ids);
         }
-        cache.revision = Some(current);
+        cache.revisions = Some((
+            workspace["revision"].as_u64().unwrap_or_default(),
+            lifecycle["revision"].as_u64().unwrap_or_default(),
+        ));
         Ok(cache)
     }
 
@@ -461,6 +462,15 @@ impl Hub {
     pub fn node_id(&self) -> &str {
         &self.config.node_id
     }
+    pub fn is_local_node(&self, node: Option<&str>) -> bool {
+        node.map(str::trim).is_none_or(|node| {
+            matches!(node, "" | "local" | "self")
+                || node == self.node_id()
+                || self.ctx.upgrade().is_some_and(|ctx| {
+                    crate::cloud_sync::CloudSyncManager::matches_installation(&ctx, node)
+                })
+        })
+    }
     pub(crate) fn agent_authority(&self) -> Result<Option<String>> {
         agent_authority::node(self)
     }
@@ -471,7 +481,7 @@ impl Hub {
         api::router(self.clone()).merge(ext::router(self.clone()))
     }
     async fn workspace(self: &Arc<Self>, node: &str, command: workspaces::Command) -> Result<serde_json::Value> {
-        if node == self.node_id() || node.is_empty() { return workspaces::execute(self.clone(), command).await }
+        if self.is_local_node(Some(node)) { return workspaces::execute(self.clone(), command).await }
         if !self.routable(node) { bail!("unknown workspace execution node") }
         let timeout = std::time::Duration::from_secs(match command {
             workspaces::Command::AgentConfiguration | workspaces::Command::DelegationConfiguration { .. } => 5,
