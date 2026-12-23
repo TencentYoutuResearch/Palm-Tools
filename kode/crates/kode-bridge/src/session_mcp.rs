@@ -239,7 +239,11 @@ impl Client {
                 let result = self
                     .call(&format!("events?after={after}&wait={wait}&wait_ms={wait_ms}"), None)
                     .await?;
-                pages::events(result, after)
+                let mut page = pages::events(result, after)?;
+                if wait > 0 && page["events"].as_array().is_some_and(Vec::is_empty) {
+                    page["timed_out"] = json!(true);
+                }
+                Ok(page)
             },
             _=>bail!("Unknown session tool"),
         }
@@ -509,6 +513,7 @@ mod transport_tests {
         };
         let result = client.execute("kode_sessions_wait", json!({"after": 7, "timeout_seconds": 2})).await.unwrap();
         assert!(result["events"].as_array().unwrap().is_empty());
+        assert_eq!(result["timed_out"], true);
         assert_eq!(requests.load(Ordering::Relaxed), 1);
         server.abort();
     }

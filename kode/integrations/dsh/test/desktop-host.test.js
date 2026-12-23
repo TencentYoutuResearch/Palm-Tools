@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, stat, chmod, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, stat, chmod, readFile, rm, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
@@ -154,7 +154,7 @@ test('Desktop advertises only while it owns the runtime, and re-advertises after
   t.after(() => rm(folder, { recursive: true, force: true }))
   const workbench = join(folder, 'workbench.json'), path = workbench + '.dsh-view.json'
   let owner = false
-  let ownershipReads = 0
+  let authentications = 0
   const events = new EventEmitter()
   const server = createServer()
   t.after(() => server.close())
@@ -167,8 +167,11 @@ test('Desktop advertises only while it owns the runtime, and re-advertises after
       server,
       getOrigin: () => server.listening ? `http://127.0.0.1:${server.address().port}/` : undefined,
     },
-    connection: { authenticatedUrl: url => url + '?token=fixture' },
-  }, workbench, () => { ownershipReads++; return owner })
+    connection: { authenticatedUrl: url => {
+      authentications++
+      return url + '?token=fixture'
+    } },
+  }, workbench, () => owner)
   t.after(dispose)
   const published = () => stat(path).then(() => true, () => false)
   async function expected(value) {
@@ -185,9 +188,9 @@ test('Desktop advertises only while it owns the runtime, and re-advertises after
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   await expected(true)
   assert.equal(JSON.parse(await readFile(path, 'utf8')).bootId, owner)
-  const idleReads = ownershipReads
-  await delay(550)
-  assert.equal(ownershipReads, idleReads)
+  const idleAuthentications = authentications
+  await delay(1100)
+  assert.equal(authentications, idleAuthentications)
   owner = false
   events.emit('kode/runtimes-changed')
   await expected(false)
@@ -196,4 +199,43 @@ test('Desktop advertises only while it owns the runtime, and re-advertises after
   await expected(true)
   await dispose()
   await expected(false)
+})
+
+test('an already-listening desktop host retries its first write and repairs its advertisement', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'kode-desktop-repair-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const workbench = join(folder, 'workbench.json')
+  const path = workbench + '.dsh-view.json'
+  await mkdir(path)
+  const server = createServer()
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  let attempts = 0
+  const dispose = announceDesktopHost({
+    webServer: { server, getOrigin: () => `http://127.0.0.1:${server.address().port}/` },
+    connection: { authenticatedUrl: origin => {
+      attempts++
+      return origin + '?token=fixture'
+    } },
+  }, workbench)
+  t.after(dispose)
+
+  async function until(check) {
+    const deadline = Date.now() + 4000
+    while (!await check()) {
+      assert.ok(Date.now() < deadline, 'advertisement did not recover')
+      await delay(20)
+    }
+  }
+  const read = async () => JSON.parse(await readFile(path, 'utf8').catch(() => '{}'))
+  await until(async () => attempts >= 2)
+  assert.ok((await stat(path)).isDirectory(), 'the first write could not rename over a directory')
+  await rm(path, { recursive: true })
+  await until(async () => (await read()).pid === process.pid)
+  const { id } = await read()
+  await writeFile(path, JSON.stringify({ id: 'other-process' }))
+  await until(async () => (await read()).id === id)
+  await rm(path)
+  await until(async () => (await read()).id === id)
+  await dispose()
 })

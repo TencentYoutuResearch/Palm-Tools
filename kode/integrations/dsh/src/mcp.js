@@ -80,7 +80,8 @@ async function execute(name, args, signal) {
     const wait = name === 'kode_sessions_wait' ? Math.min(30, Math.max(1, args.timeout_seconds ?? 15)) : 0
     const after = Math.max(0, args.after ?? 0)
     const result = await client.call(`${prefix}events?after=${after}&wait=${wait}&wait_ms=${wait * 1000}`, undefined, signal)
-    return eventPage(result, after)
+    const page = eventPage(result, after)
+    return wait && !result.events.length ? { ...page, timed_out: true } : page
   }
   throw new Error('unknown tool')
 }

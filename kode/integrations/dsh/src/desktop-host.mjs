@@ -1,5 +1,7 @@
 /** Rendezvous between the local Kode view and the existing DSH Web Host. */
 import { randomUUID } from 'node:crypto'
+import { watch } from 'node:fs'
+import { basename, dirname } from 'node:path'
 import { open, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -113,6 +115,9 @@ export function announceDesktopHost(ctx, workbench, runtimeOwner = () => true) {
   let stopped = false
   let current
   let publishedOwner
+  let retry
+  let retries = 0
+  let watcher
   const withdraw = async () => {
     if ((await readRecord(path))?.id === id) await unlink(path).catch(error => { if (error.code !== 'ENOENT') throw error })
     publishedOwner = undefined
@@ -123,11 +128,15 @@ export function announceDesktopHost(ctx, workbench, runtimeOwner = () => true) {
       if (publishedOwner) await withdraw()
       return
     }
-    if (publishedOwner === owner) return
+    if (publishedOwner === owner) {
+      if ((await readRecord(path))?.id === id) return true
+      publishedOwner = undefined
+    }
     const origin = localWebUrl(ctx.webServer.getOrigin?.())
     if (!origin) return
     const value = entryUrl(ctx, origin)
     if (!localWebUrl(value)?.searchParams.get('token')) return
+    watchAddress()
     const temp = `${path}.${id}.tmp`
     try {
       const bootId = typeof owner === 'string' ? owner : undefined
@@ -135,6 +144,7 @@ export function announceDesktopHost(ctx, workbench, runtimeOwner = () => true) {
       if (stopped || runtimeOwner() !== owner) return
       await rename(temp, path)
       publishedOwner = owner
+      return (await readRecord(path))?.id === id
     } finally { await unlink(temp).catch(() => {}) }
   }
   let pending = false
@@ -145,21 +155,52 @@ export function announceDesktopHost(ctx, workbench, runtimeOwner = () => true) {
     current = (async () => {
       while (pending && !stopped) {
         pending = false
-        await refresh().catch(() => {})
+        const published = await refresh().catch(() => false)
+        if (published || stopped || !runtimeOwner()) {
+          clearTimeout(retry)
+          retry = undefined
+          retries = 0
+        } else if (!retry && retries < 15) {
+          retries++
+          retry = setTimeout(() => {
+            retry = undefined
+            tick()
+          }, 1000).unref()
+        }
       }
     })().finally(() => {
       current = undefined
       if (pending) tick()
     })
   }
-  const unsubscribe = ctx.on?.('kode/runtimes-changed', tick)
+  const wake = () => {
+    retries = 0
+    tick()
+  }
+  // Watch the directory because atomic replacement changes the file inode.
+  const watchAddress = () => {
+    if (watcher || stopped) return
+    try {
+      watcher = watch(dirname(path), { persistent: false }, (_, filename) => {
+        if (publishedOwner && (filename == null || filename === basename(path))) tick()
+      })
+      watcher.on('error', () => {
+        watcher?.close()
+        watcher = undefined
+      })
+    } catch { /* The directory may still be starting up. */ }
+  }
+  const unsubscribe = ctx.on?.('kode/runtimes-changed', wake)
   const server = ctx.webServer.server
-  server?.on('listening', tick)
+  server?.on('listening', wake)
+  watchAddress()
   tick()
   return async () => {
     stopped = true
     unsubscribe?.()
-    server?.off('listening', tick)
+    server?.off('listening', wake)
+    clearTimeout(retry)
+    watcher?.close()
     await current
     if (publishedOwner) await withdraw()
   }
