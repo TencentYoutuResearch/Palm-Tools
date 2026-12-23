@@ -278,6 +278,11 @@ pub async fn execute_hosted(ctx:Arc<Ctx>,kind:&str,mut payload:Value)->(u16,Valu
         };
         return (200,json!({"backends":backend_catalog(&routes),"home":dirs::home_dir().map(|path|path.to_string_lossy().into_owned())}));
     }
+    // Dispatch creates carry an execution-side receipt key and use the same
+    // placement and fingerprint rules as hosted HTTP.
+    if kind == "create_session" && dispatch_create(&payload) {
+        return execute(ctx, kind, payload).await;
+    }
     if matches!(kind,"models"|"create_session"){
         let key=payload["backend_key"].as_str().unwrap_or_default().to_owned();
         // Legacy prefixed keys keep working for older phones and direct callers.
@@ -367,7 +372,27 @@ fn history(ctx: &Ctx, payload: &Value) -> (u16, Value) {
     (200, json!({ "events": events }))
 }
 
+fn dispatch_create(payload: &Value) -> bool {
+    payload["idempotency_key"].as_str().is_some_and(|key| key.starts_with(kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX))
+}
+
 async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Value, ApiError> {
+    if kind == "create_session" && dispatch_create(&payload) {
+        // Cloud setup has a narrower contract than the admin hosted route.
+        // Carry only the dispatch fields across this boundary.
+        if payload["permission_mode"].as_str().is_some_and(|mode| {
+            !matches!(mode, "default" | "acceptEdits" | "plan" | "bypass" | "bypassPermissions")
+        }) {
+            return Err(ApiError::BadRequest("Unsupported permission mode".into()));
+        }
+        let mut request = json!({});
+        for field in ["idempotency_key", "backend_key", "cwd", "title", "prompt", "permission_mode"] {
+            if let Some(value) = payload.get(field) {
+                request[field] = value.clone();
+            }
+        }
+        return crate::hosted_sessions::create_dispatched_session(ctx, request).await;
+    }
     if matches!(kind,"models"|"create_session") {
         let runtime=payload["backend_key"].as_str().and_then(|key|key.split_once(':')).map(|(runtime,_)|runtime).filter(|runtime|matches!(*runtime,"dsh"|"gui"));
         if let Some(runtime)=runtime {

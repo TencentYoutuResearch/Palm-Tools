@@ -118,12 +118,17 @@ fn link_task_session(hub: &Hub, task: &TaskRecord, session: &SessionRef, remote:
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct Input {
     pub(super) id: Option<String>,
+    #[serde(skip)]
+    pub(super) new_id: Option<String>,
+    #[serde(skip)]
+    pub(super) dispatch: Option<Value>,
     pub(super) bot: Option<String>,
     pub(super) kind: Option<String>,
     pub(super) title: Option<String>,
     pub(super) detail: Option<String>,
     pub(super) status: Option<String>,
     pub(super) reason: Option<String>,
+    #[serde(deserialize_with = "task_payload")]
     pub(super) payload: Option<Value>,
     /// Milliseconds; `0` clears it.
     pub(super) due: Option<u64>,
@@ -138,6 +143,14 @@ pub(crate) struct Input {
     pub(super) trace_id: Option<String>,
     #[serde(default)]
     pub(super) parent_task_id: Option<String>,
+}
+
+fn task_payload<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Value>, D::Error> {
+    let mut payload = Option::<Value>::deserialize(deserializer)?;
+    if let Some(payload) = payload.as_mut().and_then(Value::as_object_mut) {
+        payload.remove("dispatch");
+    }
+    Ok(payload)
 }
 
 #[derive(Deserialize)]
@@ -359,7 +372,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
                 return Err(bad(format!("一个伙伴最多同时跟踪 {MAX_OPEN} 个未完成的任务")));
             }
             TaskRecord {
-                id: format!("task-{}", uuid::Uuid::new_v4().simple()),
+                id: input.new_id.unwrap_or_else(|| format!("task-{}", uuid::Uuid::new_v4().simple())),
                 bot: bot.id,
                 kind: BotTaskKind::Task.as_str().into(),
                 title: String::new(),
@@ -420,6 +433,14 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             }
         }
         task.payload = payload;
+    }
+    if let Some(dispatch) = input.dispatch {
+        if dispatch["intent"] == true && dispatch["pinned"] != true
+            && dispatch.to_string().len() > MAX_PAYLOAD_BYTES
+        {
+            return Err(bad("Dispatch intent exceeds 16 KiB"));
+        }
+        task.payload["dispatch"] = dispatch;
     }
     if let Some(deps) = input.depends_on {
         let deps: Vec<String> = deps.into_iter().map(|d| d.trim().to_owned()).filter(|d| !d.is_empty()).collect();
@@ -839,6 +860,17 @@ pub(super) fn check(hub: &Hub, now: u64) {
         crate::messaging::bot_prompt::build_session_aliases(&index, snapshots)
     });
     for mut task in tasks.into_iter().filter(|t| t.kind == BotTaskKind::Task.as_str()) {
+        if task.session_uuid.is_none() && task.payload["dispatch"]["intent"] == true
+            && task.payload["dispatch"]["state"] != kode_protocol::TaskDispatchState::Dispatched.as_str()
+        {
+            let receipt = &task.payload["dispatch"]["receipt"];
+            if receipt.is_object() {
+                if let Err(error) = super::scheduler::apply_dispatched(hub, &task, receipt, true) {
+                    tracing::warn!(%error, task_id = %task.id, "could not bind dispatch receipt");
+                }
+                continue;
+            }
+        }
         if task.payload["session_node_id"].as_str().is_some_and(|node| hub.is_local_node(Some(node))) {
             let public_id = task.session_uuid.as_deref().and_then(|key| key.parse::<u64>().ok());
             let identity = public_id.zip(snapshots.as_ref()).and_then(|(id, snapshots)| {

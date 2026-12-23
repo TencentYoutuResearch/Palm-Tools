@@ -480,6 +480,115 @@ pub(super) async fn dispatch(
     }))
 }
 
+/// Resume the same operation after cancellation, process restart, or a lost
+/// response. Once chosen, the node and the normalized create body are pinned.
+pub(super) async fn run_intent(hub: &Arc<Hub>, id: &str, notify: bool) -> Result<Value, String> {
+    static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
+    let bucket = id.bytes().fold(0usize, |sum, byte| sum.wrapping_add(byte as usize)) % LOCKS.len();
+    let _guard = LOCKS[bucket].lock().await;
+    let read = || hub.ext.store.task(id).map_err(|error| error.to_string())?
+        .ok_or_else(|| "Dispatch task no longer exists".to_owned());
+    let mut task = read()?;
+    let dispatch = &task.payload["dispatch"];
+    if dispatch["receipt"].is_object() {
+        let receipt = dispatch["receipt"].clone();
+        if task.closed.is_none() && task.session_uuid.is_none() {
+            apply_dispatched(hub, &task, &receipt, notify)?;
+        }
+        return Ok(receipt);
+    }
+    if task.closed.is_some() {
+        return Ok(dispatch.clone());
+    }
+    if dispatch["state"] == TaskDispatchState::Blocked.as_str() {
+        // Re-evaluate the persisted task against the current prerequisites.
+        patch_dispatch(hub, &task, json!({}), None, None)?;
+        task = read()?;
+        if task.payload["dispatch"]["state"] == TaskDispatchState::Blocked.as_str() {
+            return Ok(task.payload["dispatch"].clone());
+        }
+    }
+    let dispatch = &task.payload["dispatch"];
+    let ctx = hub.ctx.upgrade().ok_or_else(|| "backend stopping".to_owned())?;
+    if task.session_id.is_some() || task.session_uuid.is_some() {
+        return Err("Task is already linked to a session".into());
+    }
+    if dispatch["pinned"] != true {
+        let constraints: DispatchConstraints = serde_json::from_value(dispatch["constraints"].clone())
+            .map_err(|error| error.to_string())?;
+        let candidates = gather_candidates(hub, &ctx).await;
+        task = read()?;
+        let intent = &task.payload["dispatch"];
+        if task.closed.is_some() || intent["state"] == TaskDispatchState::Blocked.as_str() {
+            return Ok(intent.clone());
+        }
+        if task.session_id.is_some() || task.session_uuid.is_some() {
+            return Err("Task is already linked to a session".into());
+        }
+        let Some(decision) = select_node(&candidates, &constraints) else {
+            let reason = rejection_reasons(&candidates, &constraints).join("；");
+            let next_retry_at = crate::now_ms().saturating_add(RETRY_MS);
+            patch_dispatch(hub, &task, json!({"reason": reason, "next_retry_at": next_retry_at}), None, None)?;
+            if intent["queue_if_offline"] == false {
+                return Err(reason);
+            }
+            return Ok(read()?.payload["dispatch"].clone());
+        };
+        let request = &intent["request"];
+        let candidate = candidates.iter().find(|candidate| candidate.node_id == decision.node_id);
+        let trace_id = request["trace_id"].as_str().unwrap_or_default();
+        let mut body = create_body(request, &constraints, candidate, Some(id), trace_id);
+        let fields = body.as_object_mut().expect("normalized create body is an object");
+        fields.retain(|key, _| matches!(key.as_str(),
+            "backend_key" | "cwd" | "title" | "prompt" | "permission_mode" | "idempotency_key" | "trace_id"
+        ));
+        fields.entry("backend_key").or_insert_with(|| json!(""));
+        patch_dispatch(hub, &task, json!({
+            "node_id": decision.node_id, "decision": decision, "pinned": true, "request": body,
+        }), None, None)?;
+        task = read()?;
+    }
+    let dispatch = &task.payload["dispatch"];
+    let node = dispatch["node_id"].as_str().ok_or("Dispatch intent has no target node")?;
+    let mut body = dispatch["request"].clone();
+    body.as_object_mut().ok_or("Invalid pinned dispatch request")?.remove("trace_id");
+    let key = body["idempotency_key"].clone();
+    let result = crate::node_directory::create_remote_session(&ctx, Some(hub), node, body).await;
+    let mut task = read()?;
+    let (node, session) = match result {
+        Ok((node, session)) if tasks::SessionRef::dispatched(hub, &json!({
+            "node_id": node.node_id, "transport": node.preferred_transport, "session": session,
+        })).is_some() => (node, session),
+        other => {
+            let error = match other {
+                Err(error) => error,
+                Ok(_) => "Creation receipt has no session identity".into(),
+            };
+            let attempts = task.payload["dispatch"]["attempts"].as_u64().unwrap_or(0) + 1;
+            let next = retry_at(crate::now_ms(), attempts);
+            patch_dispatch(hub, &task, json!({
+                "attempts": attempts, "next_retry_at": next, "reason": error,
+            }), None, None)?;
+            return Ok(read()?.payload["dispatch"].clone());
+        }
+    };
+    let receipt = json!({
+        "state": TaskDispatchState::Dispatched.as_str(),
+        "node_id": node.node_id,
+        "transport": node.preferred_transport,
+        "session": session,
+        "decision": task.payload["dispatch"]["decision"],
+        "trace_id": task.payload["dispatch"]["request"]["trace_id"],
+        "idempotency_key": key,
+    });
+    patch_dispatch(hub, &task, json!({"receipt": receipt}), None, None)?;
+    task = read()?;
+    if task.closed.is_none() {
+        apply_dispatched(hub, &task, &receipt, notify)?;
+    }
+    Ok(receipt)
+}
+
 fn string_list(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect()
 }
@@ -492,37 +601,50 @@ fn patch_dispatch(
     status: Option<&str>,
     reason: Option<&str>,
 ) -> Result<(), String> {
-    let mut payload = task.payload.clone();
-    if !payload.is_object() { payload = json!({}); }
-    let mut dispatch = payload["dispatch"].as_object().cloned().unwrap_or_default();
+    let mut dispatch = task.payload["dispatch"].as_object().cloned().unwrap_or_default();
     for (key, value) in patch.as_object().cloned().unwrap_or_default() {
         dispatch.insert(key, value);
     }
-    payload["dispatch"] = Value::Object(dispatch);
-    let input = tasks::Input { id: Some(task.id.clone()), status: status.map(str::to_owned), reason: reason.map(str::to_owned), payload: Some(payload), ..Default::default() };
+    let input = tasks::Input { id: Some(task.id.clone()), status: status.map(str::to_owned), reason: reason.map(str::to_owned), dispatch: Some(Value::Object(dispatch)), ..Default::default() };
     tasks::upsert(hub, input).map(|_| ()).map_err(|e| e.1)
 }
 
 /// Claim a successful dispatch: bind the remote `SessionRef`, the dispatch
 /// decision and the trace to the task, then wake the bot once.
-fn apply_dispatched(hub: &Hub, task: &TaskRecord, result: &Value) -> Result<(), String> {
+pub(super) fn apply_dispatched(hub: &Hub, task: &TaskRecord, result: &Value, notify: bool) -> Result<(), String> {
+    // The watcher and the direct return path can observe the same receipt.
+    // Serialize and reload before invoking the shared binding path.
+    static BIND_GATE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _guard = BIND_GATE.lock();
+    let Some(task) = hub.ext.store.task(&task.id).map_err(|error| error.to_string())? else {
+        return Ok(());
+    };
+    if task.payload["dispatch"]["intent"] == true
+        && (task.session_uuid.is_some() || task.closed.is_some()
+            || task.payload["dispatch"]["state"] == TaskDispatchState::Dispatched.as_str()
+            || result["idempotency_key"] != task.payload["dispatch"]["request"]["idempotency_key"])
+    {
+        return Ok(());
+    }
     let node_id = result["node_id"].as_str().unwrap_or_default().to_owned();
     let transport = result["transport"].as_str().filter(|t| crate::messaging::model::valid_id(t)).unwrap_or("headless");
     let session = tasks::SessionRef::dispatched(hub, result);
     let sid = session.as_ref().map(|session| session.session_id.clone()).unwrap_or_default();
-    let mut payload = task.payload.clone();
-    if !payload.is_object() { payload = json!({}); }
-    let attempts = payload["dispatch"]["attempts"].clone();
-    payload["dispatch"] = json!({"state": TaskDispatchState::Dispatched.as_str(), "node_id": node_id, "transport": transport,
-        "session": result["session"].clone(), "decision": result["decision"].clone(), "trace_id": result["trace_id"], "attempts": attempts});
-    payload["session_node_id"] = json!(node_id);
-    if payload.get("remote_cursor_seq").is_none() {
-        payload["remote_cursor_seq"] = json!(0);
+    let mut dispatch = task.payload["dispatch"].clone();
+    if !dispatch.is_object() {
+        dispatch = json!({});
     }
-    let input = tasks::Input { id: Some(task.id.clone()), status: Some("in_progress".into()), reason: Some(String::new()), payload: Some(payload), session, ..Default::default() };
+    dispatch["state"] = json!(TaskDispatchState::Dispatched.as_str());
+    dispatch["node_id"] = json!(node_id);
+    dispatch["transport"] = json!(transport);
+    dispatch["decision"] = result["decision"].clone();
+    dispatch["trace_id"] = result["trace_id"].clone();
+    let input = tasks::Input { id: Some(task.id.clone()), status: Some("in_progress".into()), reason: Some(String::new()), dispatch: Some(dispatch), session, ..Default::default() };
     tasks::upsert(hub, input).map_err(|e| e.1)?;
-    let message = format!("【任务 · {}】已在节点 {}（{}）派发执行会话 {}，trace_id={}。远端进展会自动汇报；请核对结论后更新任务状态并向用户汇报。", task.title, node_id, transport, if sid.is_empty() { "(待会话发布)" } else { &sid }, result["trace_id"].as_str().unwrap_or_default());
-    attention::post_to_main(hub, &task.bot, message, format!("task.{}.dispatched", task.id), None);
+    if notify {
+        let message = format!("【任务 · {}】已在节点 {}（{}）派发执行会话 {}，trace_id={}。远端进展会自动汇报；请核对结论后更新任务状态并向用户汇报。", task.title, node_id, transport, if sid.is_empty() { "(待会话发布)" } else { &sid }, result["trace_id"].as_str().unwrap_or_default());
+        attention::post_to_main(hub, &task.bot, message, format!("task.{}.dispatched", task.id), None);
+    }
     Ok(())
 }
 
@@ -546,7 +668,21 @@ pub(super) async fn tick(hub: &Arc<Hub>) {
     let now = crate::now_ms();
     for task in tasks.into_iter().filter(|t| !matches!(t.status.as_str(), "done" | "cancelled")) {
         let state = task.payload["dispatch"]["state"].as_str().unwrap_or_default().to_owned();
-        if state == TaskDispatchState::Blocked.as_str() {
+        if task.payload["dispatch"]["intent"] == true {
+            let intent = &task.payload["dispatch"];
+            let ready = state == TaskDispatchState::Queued.as_str()
+                || state == TaskDispatchState::Blocked.as_str()
+                    && dependency_gate(&string_list(&task.payload["depends_on"]), &statuses).is_none();
+            if ready && intent["receipt"].is_null()
+                && intent["next_retry_at"].as_u64().unwrap_or(0) <= now
+                && task.session_id.is_none() && task.session_uuid.is_none()
+                && (intent["queue_if_offline"] != false || intent["pinned"] == true || intent["reason"].is_null())
+            {
+                if let Err(error) = run_intent(hub, &task.id, true).await {
+                    tracing::debug!(%error, task_id = %task.id, "durable dispatch still pending");
+                }
+            }
+        } else if state == TaskDispatchState::Blocked.as_str() {
             run_blocked(hub, &task, &statuses).await;
         } else if state == TaskDispatchState::Queued.as_str() {
             run_queued(hub, &task, now).await;
@@ -573,7 +709,7 @@ async fn run_blocked(hub: &Arc<Hub>, task: &TaskRecord, statuses: &BTreeMap<Stri
         let constraints: DispatchConstraints = serde_json::from_value(task.payload["dispatch"]["constraints"].clone()).unwrap_or_default();
         match dispatch(hub, Some(&task.id), &constraints, &request, false).await {
             Ok(result) if result["state"] == TaskDispatchState::Dispatched.as_str() => {
-                if let Err(e) = apply_dispatched(hub, task, &result) {
+                if let Err(e) = apply_dispatched(hub, task, &result, true) {
                     tracing::debug!(error = %e, "blocked claim not applied");
                 }
             }
@@ -628,7 +764,7 @@ async fn run_queued(hub: &Arc<Hub>, task: &TaskRecord, now: u64) {
     let constraints: DispatchConstraints = serde_json::from_value(task.payload["dispatch"]["constraints"].clone()).unwrap_or_default();
     match dispatch(hub, Some(&task.id), &constraints, &request, false).await {
         Ok(result) if result["state"] == TaskDispatchState::Dispatched.as_str() => {
-            if let Err(e) = apply_dispatched(hub, task, &result) {
+            if let Err(e) = apply_dispatched(hub, task, &result, true) {
                 tracing::debug!(error = %e, "queued claim not applied");
             }
         }

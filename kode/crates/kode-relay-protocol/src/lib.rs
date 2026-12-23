@@ -21,6 +21,9 @@ pub const SHARED_RUNTIME_ID_FLOOR: u64 = 1 << 40;
 pub const SETUP_KIND_HISTORY: &str = "history";
 
 /// The desktop serves bounded history pages instead of replaying on connect.
+/// The receiver can replay a dispatch create from its own durable receipt.
+pub const FEATURE_DISPATCH_CREATE: &str = "setup.dispatch-create.v1";
+pub const DISPATCH_CREATE_KEY_PREFIX: &str = "dispatch-create-";
 pub const FEATURE_SETUP_HISTORY: &str = "setup.history.v1";
 
 /// Setup request kind that appends one chunk of a phone attachment to a file

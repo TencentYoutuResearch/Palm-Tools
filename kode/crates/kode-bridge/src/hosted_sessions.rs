@@ -5,6 +5,7 @@
 use super::*;
 use crate::runtime::ResolveTargetError;
 use std::collections::HashSet;
+use sha2::{Digest, Sha256};
 
 #[derive(Debug)]
 pub(crate) enum SessionTarget {
@@ -391,16 +392,19 @@ pub(crate) async fn resolve_session_target(
 
 // Keep DSH-only options out of the local PTY request types. Cross-node
 // handoffs arrive here through the same HTTP route as normal hosted creates.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct HostedRequest<T> {
     #[serde(flatten)]
     request: T,
     #[serde(flatten)]
     options: DshOptions,
+    idempotency_key: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct DshOptions {
+    #[serde(skip)]
+    create_request_id: Option<String>,
     fast: Option<bool>,
     model_config: Option<std::collections::BTreeMap<String, String>>,
 }
@@ -479,6 +483,7 @@ pub(crate) async fn create_runtime_session(
     if let Some(effort) = reasoning_effort {
         payload["reasoning_effort"] = json!(effort);
     }
+    let create_request_id = options.create_request_id.clone();
     options.apply(&mut payload);
     if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
         payload["title"] = json!(t);
@@ -492,7 +497,7 @@ pub(crate) async fn create_runtime_session(
         }
     }
 
-    let request_id = uuid::Uuid::new_v4().to_string();
+    let request_id = create_request_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let created = ctx
         .runtimes
         .request(runtime, None, "create_session", payload, &request_id)
@@ -514,22 +519,25 @@ pub(crate) async fn create_runtime_session(
             ))
         })?;
 
+    let mut input_unconfirmed = false;
     let sent_initial_prompt = if runtime == "dsh" {
         if let Some(initial) = prompt.map(text_input_body).filter(|s| !s.is_empty()) {
-            let prompt_req_id = uuid::Uuid::new_v4().to_string();
+            let prompt_req_id = create_request_id.as_ref().map(|id| format!("{id}:input"))
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             // `create_runtime_session` already owns the new session's exact
             // identity; going through the migration resolver here can mistake
             // a blank DSH reservation for an in-flight mode switch.
-            ctx.runtimes
-                .command_direct(
-                    public_id,
-                    "input",
-                    json!({ "text": initial }),
-                    &prompt_req_id,
-                )
-                .await
-                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-            true
+            match ctx.runtimes.command_direct(public_id, "input", json!({ "text": initial }), &prompt_req_id).await {
+                Ok(_) => true,
+                Err(error) if create_request_id.is_some() => {
+                    // Creation is confirmed. A failed or uncertain first input
+                    // cannot suppress the receipt for the already-created child.
+                    tracing::warn!(%error, session_id = public_id, "Initial dispatch input was not confirmed");
+                    input_unconfirmed = true;
+                    false
+                }
+                Err(error) => return Err(ApiError::BadRequest(error.to_string())),
+            }
         } else {
             false
         }
@@ -553,6 +561,9 @@ pub(crate) async fn create_runtime_session(
     });
     dto["id"] = json!(public_id);
     dto["runtime"] = json!(runtime);
+    if input_unconfirmed {
+        dto["initial_input"] = json!("unconfirmed");
+    }
     if let Some(rsid) = created["runtime_session_id"].as_str() {
         dto["runtime_session_id"] = json!(rsid);
     }
@@ -605,7 +616,7 @@ pub(crate) async fn create_session_route(
     Extension(ctx): Extension<Arc<Ctx>>,
     headers: axum::http::HeaderMap,
     Json(CreateSessionRouteReq {
-        hosted: HostedRequest { request: mut req, options },
+        hosted: HostedRequest { request: mut req, options, idempotency_key: hosted_idem },
         bot_id,
         bot_session_mode,
         role_id,
@@ -677,17 +688,113 @@ pub(crate) async fn create_session_route(
         return Ok(Json(result));
     }
 
-    let target_runtime = if authority.is_some() && req.transport.as_deref() == Some("pty") {
+    // Keep the durable creation receipt for non-delegated hosted creates too:
+    // #280's delegation fields stay additive, and a retry with the same key
+    // reaches the same receipt owner as the dispatch worker.
+    create_hosted_session(ctx, HostedRequest {
+        request: req,
+        options,
+        idempotency_key: idempotency_key.or(hosted_idem),
+    }).await.map(Json)
+}
+
+// The distinct method prevents a dispatch retry from reaching older peers
+// whose POST endpoint would silently ignore the idempotency key.
+pub(crate) async fn retryable_create_session_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Json(input): Json<HostedRequest<CreateSessionReq>>,
+) -> Result<Json<Value>, ApiError> {
+    if input.idempotency_key.is_none() {
+        return Err(ApiError::BadRequest("idempotency_key is required".into()));
+    }
+    create_hosted_session(ctx, input).await.map(Json)
+}
+
+// Both hosted HTTP and Worker setup reach the same durable receipt owner.
+pub(crate) async fn create_dispatched_session(ctx: Arc<Ctx>, payload: Value) -> Result<Value, ApiError> {
+    let input = serde_json::from_value(payload).map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    create_hosted_session(ctx, input).await
+}
+
+async fn create_hosted_session(ctx: Arc<Ctx>, input: HostedRequest<CreateSessionReq>) -> Result<Value, ApiError> {
+    let Some(key) = input.idempotency_key.as_deref() else {
+        return create_hosted_inner(&ctx, input, None).await;
+    };
+    if !crate::messaging::model::valid_id(key) {
+        return Err(ApiError::BadRequest("Invalid idempotency_key".into()));
+    }
+    let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+    let state_key = format!("hosted-create:{hash}");
+    let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&input).map_err(create_internal)?));
+    let hub = ctx.node_hub.lock().upgrade()
+        .ok_or_else(|| ApiError::ServiceUnavailable("Durable session creation is unavailable".into()))?;
+    tokio::spawn(async move {
+        static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
+        let bucket = u8::from_str_radix(&hash[..2], 16).expect("hex digest") as usize % LOCKS.len();
+        let _guard = LOCKS[bucket].lock().await;
+        let prior = hub.hosted_create_state(&state_key).map_err(create_internal)?;
+        let runtime = if let Some(prior) = prior {
+            if prior["fingerprint"] != fingerprint {
+                return Err(ApiError::Conflict("Session creation key already identifies a different request".into()));
+            }
+            if prior["receipt"].is_object() {
+                return Ok(prior["receipt"].clone());
+            }
+            // In-process PTY/ACP sessions have no durable runtime reservation.
+            // Replaying an unconfirmed launch could spawn a second native CLI.
+            Some(prior["runtime"].as_str().ok_or_else(|| ApiError::Conflict(
+                "Session creation outcome is unconfirmed; use the original key when checking the result".into()
+            ))?.to_owned())
+        } else {
+            let target = hosted_target(&ctx, &input.request)?;
+            hub.save_hosted_create_state(&state_key, &json!({
+                "fingerprint": fingerprint, "runtime": target, "receipt": null,
+            })).map_err(create_internal)?;
+            target.map(str::to_owned)
+        };
+        let mut input = input;
+        input.options.create_request_id = Some(format!("dispatch-runtime-{hash}"));
+        let receipt = create_hosted_inner(&ctx, input, Some(runtime.as_deref())).await?;
+        hub.save_hosted_create_state(&state_key, &json!({
+            "fingerprint": fingerprint, "runtime": runtime, "receipt": receipt,
+        })).map_err(create_internal)?;
+        Ok(receipt)
+    }).await.map_err(create_internal)?
+}
+
+fn create_internal(error: impl std::fmt::Display) -> ApiError {
+    ApiError::Internal(error.to_string())
+}
+
+fn hosted_target(ctx: &Ctx, req: &CreateSessionReq) -> Result<Option<&'static str>, ApiError> {
+    let authority = ctx.agent_authority().map_err(|error| ApiError::Internal(error.to_string()))?;
+    if req.agent_authority_node_id.as_ref().is_some_and(|expected| authority.as_ref() != Some(expected)) {
+        return Err(ApiError::Conflict("This SSH backend is not paired to the controlling Kode backend".into()));
+    }
+    if authority.is_some() && req.transport.as_deref() == Some("pty") {
         // SSH terminals need this process to own the PTY and its byte stream.
-        None
+        Ok(None)
     } else { select_target_runtime(
-        &ctx,
+        ctx,
         req.runtime.as_deref(),
         &req.backend_key,
         req.headless,
-    )? };
+    ) }
+}
 
-    let result_dto = if let Some(runtime) = target_runtime {
+async fn create_hosted_inner(
+    ctx: &Arc<Ctx>,
+    HostedRequest { request: mut req, options, .. }: HostedRequest<CreateSessionReq>,
+    pinned_runtime: Option<Option<&str>>,
+) -> Result<Value, ApiError> {
+    let target = match pinned_runtime {
+        Some(runtime) => runtime,
+        None => hosted_target(ctx, &req)?,
+    };
+    if req.runtime.as_deref().is_some_and(|runtime| runtime.trim().eq_ignore_ascii_case("headless")) {
+        req.headless = true;
+    }
+    if let Some(runtime) = target {
         let cwd = req
             .cwd
             .as_deref()
@@ -702,7 +809,7 @@ pub(crate) async fn create_session_route(
                 cwd.display()
             )));
         }
-        create_runtime_session(
+        let dto = create_runtime_session(
             &ctx,
             runtime,
             &req.backend_key,
@@ -716,20 +823,19 @@ pub(crate) async fn create_session_route(
             req.prompt.as_deref(),
             req.system_prompt.as_deref(),
         )
-        .await?
-    } else {
-        options.check_runtime(false)?;
-        let Json(mut local_dto) = create_session(Extension(ctx.clone()), Json(req)).await?;
-        let mut value =
-            serde_json::to_value(&local_dto).map_err(|e| ApiError::Internal(e.to_string()))?;
-        value["runtime"] = json!("headless");
-        let mut snapshots = [json!({ "local_id": local_dto.id, "dto": value })];
-        messaging::project_ctx_sessions(&ctx, &mut snapshots);
-        let _ = &mut local_dto;
-        snapshots[0]["dto"].take()
-    };
+        .await?;
+        return Ok(dto);
+    }
 
-    Ok(Json(result_dto))
+    options.check_runtime(false)?;
+    let Json(mut local_dto) = create_session(Extension(ctx.clone()), Json(req)).await?;
+    let mut value =
+        serde_json::to_value(&local_dto).map_err(|e| ApiError::Internal(e.to_string()))?;
+    value["runtime"] = json!("headless");
+    let mut snapshots = [json!({ "local_id": local_dto.id, "dto": value })];
+    messaging::project_ctx_sessions(&ctx, &mut snapshots);
+    let _ = &mut local_dto;
+    Ok(snapshots[0]["dto"].take())
 }
 
 pub(crate) async fn get_session_route(
@@ -1147,7 +1253,7 @@ pub(crate) async fn post_mode_route(
 pub(crate) async fn post_model_route(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(target): Path<String>,
-    Json(HostedRequest { request: req, options }): Json<HostedRequest<ModelReq>>,
+    Json(HostedRequest { request: req, options, .. }): Json<HostedRequest<ModelReq>>,
 ) -> Result<Json<Value>, ApiError> {
     match resolve_session_target(&ctx, &target, Some("model")).await? {
         SessionTarget::Local(id) => {

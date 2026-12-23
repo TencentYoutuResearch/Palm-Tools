@@ -793,13 +793,22 @@ impl CloudSyncManager {
         body: Value,
     ) -> Result<Value, String> {
         let (server_url, token, worker_id) = self.monitor_http_context(worker_id).await?;
+        let idempotency_key = body["idempotency_key"].as_str()
+            .filter(|key| crate::messaging::model::valid_id(key))
+            .map(str::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let method = if idempotency_key.starts_with(kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX) {
+            reqwest::Method::PUT
+        } else {
+            reqwest::Method::POST
+        };
         let response = self
             .inner
             .client
-            .post(format!("{server_url}/api/v1/sessions"))
+            .request(method, format!("{server_url}/api/v1/sessions"))
             .bearer_auth(token)
             .header(WORKER_HEADER, &worker_id)
-            .header("Idempotency-Key", Uuid::new_v4().to_string())
+            .header("Idempotency-Key", idempotency_key)
             .json(&body)
             .send()
             .await
@@ -1787,7 +1796,9 @@ impl CloudSyncManager {
                                     }
                                     // Persist acceptance before spawning. An interrupted create is
                                     // uncertain and must never be replayed after a reconnect.
-                                    if kind == "create_session" {
+                                    if kind == "create_session" && !payload["idempotency_key"].as_str()
+                                        .is_some_and(|key| key.starts_with(kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX))
+                                    {
                                         let seen = self.inner.config.lock().active_backend()
                                             .is_some_and(|backend| backend.command_receipts.iter().any(|r| r.id == request_id));
                                         if seen {
@@ -1977,6 +1988,9 @@ impl CloudSyncManager {
     fn agent_capabilities(&self) -> Vec<String> {
         let mut capabilities = machine_capabilities();
         capabilities.push(kode_relay_protocol::FEATURE_SETUP_HISTORY.into());
+        if self.inner.ctx.node_hub.lock().upgrade().is_some() {
+            capabilities.push(kode_relay_protocol::FEATURE_DISPATCH_CREATE.into());
+        }
         if self.inner.ctx.peer_relay.declaration().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_PEER_LINK.into());
         }

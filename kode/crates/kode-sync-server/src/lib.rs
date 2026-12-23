@@ -534,7 +534,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/v1/bindings/current", delete(revoke_current_binding))
         .route(
             "/api/v1/sessions",
-            get(list_sessions).post(mobile_setup::create),
+            get(list_sessions).post(mobile_setup::create).put(mobile_setup::create),
         )
         .route("/api/v1/backends", get(mobile_setup::backends))
         .route("/api/v1/backends/:key/models", get(mobile_setup::models))
