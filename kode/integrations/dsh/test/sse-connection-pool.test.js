@@ -377,7 +377,8 @@ test('watches read on push events instead of a 40 s long poll and fall back when
   assert.equal(channel.listeners, 0)
 })
 
-test('agent client reuses the notification stream for directory changes instead of a runtimes EventSource', () => {
+test('agent client reuses the notification stream and sends no idle directory requests', t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
   const source = readFileSync(new URL('../src/agent-client.js', import.meta.url), 'utf8')
   const start = source.indexOf('    ctx.inject([\'kodeTransport\']')
   const end = source.indexOf("    ctx.slots.inject('conversation.input.activity'", start)
@@ -386,7 +387,7 @@ test('agent client reuses the notification stream for directory changes instead 
   const transport = { current: 'local', path: path => path, subscribe: () => () => {} }
   const listeners = new Set()
   vm.runInNewContext(source.slice(start, end), {
-    transport, API: '/api/kode',
+    transport, API: '/api/kode', setInterval, clearInterval, setTimeout, clearTimeout,
     refreshWorkspaceDirectory: () => { refreshes++ },
     refreshSessionTree: () => { treeRefreshes++ },
     ctx: {
@@ -395,7 +396,9 @@ test('agent client reuses the notification stream for directory changes instead 
     },
     EventSource: class { constructor(path) { opened.push(path) } close() {} },
   })
+  t.mock.timers.tick(60_000)
   assert.deepEqual(opened, [], 'no /api/kode/runtimes or /api/kode/agents/runtimes EventSource')
+  assert.equal(treeRefreshes, 0, 'no session-tree requests without a directory event')
   directory('local', { revision: 0 })
   directory('local', { revision: 1 })
   directory('local', { revision: 1 })

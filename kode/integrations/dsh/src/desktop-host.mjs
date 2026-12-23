@@ -137,15 +137,29 @@ export function announceDesktopHost(ctx, workbench, runtimeOwner = () => true) {
       publishedOwner = owner
     } finally { await unlink(temp).catch(() => {}) }
   }
+  let pending = false
   const tick = () => {
-    if (!current) current = refresh().catch(() => {}).finally(() => { current = undefined })
+    if (stopped) return
+    pending = true
+    if (current) return
+    current = (async () => {
+      while (pending && !stopped) {
+        pending = false
+        await refresh().catch(() => {})
+      }
+    })().finally(() => {
+      current = undefined
+      if (pending) tick()
+    })
   }
-  const timer = setInterval(tick, 500)
-  timer.unref()
+  const unsubscribe = ctx.on?.('kode/runtimes-changed', tick)
+  const server = ctx.webServer.server
+  server?.on('listening', tick)
   tick()
   return async () => {
     stopped = true
-    clearInterval(timer)
+    unsubscribe?.()
+    server?.off('listening', tick)
     await current
     if (publishedOwner) await withdraw()
   }

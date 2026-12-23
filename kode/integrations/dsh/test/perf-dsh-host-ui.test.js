@@ -932,3 +932,41 @@ test('bots-api decouples directory, session-tree, and environment so any single 
     assert.ok(view.bots[0].sessions.some(s => s.id === 'sub-1'), 'session-tree must deliver via fallback while directory is stalled')
   }
 })
+
+test('runtime ownership announces acquisition, expiry, and recovery without periodic checks', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const changes = []
+  const bridge = new RuntimeBridge({ emit: event => changes.push([event, bridge.ownsRuntime]) }, {
+    call: async () => ({}),
+  })
+  t.after(() => bridge.close())
+  await bridge.call('claim')
+  t.mock.timers.tick(10_000)
+  await bridge.call('claim')
+  t.mock.timers.tick(5_000)
+  assert.deepEqual(changes, [['kode/runtimes-changed', true]])
+  t.mock.timers.tick(10_000)
+  await bridge.call('publish')
+  await bridge.close()
+  assert.deepEqual(changes, [
+    ['kode/runtimes-changed', true],
+    ['kode/runtimes-changed', false],
+    ['kode/runtimes-changed', true],
+    ['kode/runtimes-changed', false],
+  ])
+})
+
+test('protected event paths do not restart periodic requests', () => {
+  const source = path => readFileSync(new URL(path, import.meta.url), 'utf8')
+  assert.doesNotMatch(source('../src/desktop-host.mjs'), /\bsetInterval\s*\(/)
+  const pills = source('../src/agent-client/subagents-pill.js')
+  // The one interval updates elapsed-time labels without fetching.
+  assert.doesNotMatch(pills.replace(/setInterval\(\(\) => setNow\(Date\.now\(\)\), 1000\)/g, ''), /\bsetInterval\s*\(/)
+  assert.doesNotMatch(pills, /setTimeout\s*\([^;]*?refreshSessionTree/)
+  assert.doesNotMatch(source('../../../apps/gui/src-tauri/src/model_monitor.rs'), /\binterval\s*\([^;]*?from_millis\([0-9]{1,3}\)/)
+  for (const file of ['host.js', 'mcp.js']) {
+    const endpoints = [...source(`../src/${file}`).matchAll(/events\?after=[^`]+/g)]
+    assert.ok(endpoints.length, file)
+    for (const [endpoint] of endpoints) assert.match(endpoint, /&wait(?:_ms)?=/, file)
+  }
+})

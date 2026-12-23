@@ -229,10 +229,17 @@ impl Client {
                 pages::message(self.call(&format!("messages/{id}"),None).await?,offset)
             },
             "kode_sessions_read"|"kode_sessions_wait"=>{
-                let after=args["after"].as_u64().unwrap_or(0);let duration=if name.ends_with("wait"){args["timeout_seconds"].as_u64().unwrap_or(15).clamp(1,30)}else{0};
-                let until=tokio::time::Instant::now()+Duration::from_secs(duration);
-                // The backend holds the request open until an event arrives.
-                loop{let wait=until.saturating_duration_since(tokio::time::Instant::now()).as_secs();let result=self.call(&format!("events?after={after}&wait={wait}"),None).await?;if result["events"].as_array().is_some_and(|rows|!rows.is_empty()) || tokio::time::Instant::now()>=until{return pages::events(result,after)};tokio::time::sleep(Duration::from_millis(250)).await;}
+                let after = args["after"].as_u64().unwrap_or(0);
+                let wait = if name == "kode_sessions_wait" {
+                    args["timeout_seconds"].as_u64().unwrap_or(15).clamp(1, 30)
+                } else {
+                    0
+                };
+                let wait_ms = wait * 1000;
+                let result = self
+                    .call(&format!("events?after={after}&wait={wait}&wait_ms={wait_ms}"), None)
+                    .await?;
+                pages::events(result, after)
             },
             _=>bail!("Unknown session tool"),
         }
@@ -472,6 +479,39 @@ pub(crate) async fn reserve_gui_session_with_policy(
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn idle_session_wait_sends_one_http_request() {
+        use axum::{extract::{Query, State}, routing::get, Json, Router};
+        use std::{collections::HashMap, sync::{Arc, atomic::{AtomicUsize, Ordering}}};
+
+        async fn events(
+            State(requests): State<Arc<AtomicUsize>>,
+            Query(query): Query<HashMap<String, u64>>,
+        ) -> Json<Value> {
+            requests.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(query["wait_ms"], 2_000);
+            tokio::time::sleep(Duration::from_millis(query["wait_ms"])).await;
+            Json(json!({"events": [], "cursor": 7, "latest_seq": 7}))
+        }
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let router = Router::new().route("/api/v1/messaging/events", get(events))
+            .with_state(requests.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut client = Client {
+            http: reqwest::Client::new(),
+            origin,
+            token: "fixture".into(),
+            catalog: Some((std::time::Instant::now(), vec![json!({"name": "kode_sessions_wait"})])),
+        };
+        let result = client.execute("kode_sessions_wait", json!({"after": 7, "timeout_seconds": 2})).await.unwrap();
+        assert!(result["events"].as_array().unwrap().is_empty());
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        server.abort();
+    }
 
     #[tokio::test]
     async fn catalog_expires_after_thirty_seconds_and_list_invalidates() {
