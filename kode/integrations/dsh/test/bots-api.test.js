@@ -982,6 +982,7 @@ test('bots API lists linked descendants from DSH and Rust with agent/model field
     main_aliases: { b1: ['main', 'native-main'] },
   }
   const services = {
+    workspaceRegistry: { archivedSessionIds: ['archived-gui'], list: () => [] },
     kodeAgents: {
       ...runtime, profiles: { ...runtime.profiles, binding: id => id === 'local-helper' ? { profile: runtime.profiles.list()[1], threadId: 'native-helper' } : undefined },
       appearance: {
@@ -1007,7 +1008,6 @@ test('bots API lists linked descendants from DSH and Rust with agent/model field
     if (path.endsWith('/runtime/sessions?live_only=1')) return { sessions: [
       { id: 91, runtime: 'gui', runtime_session_id: 'gui-helper', session_uuid: 'gui-thread', title: 'Rust helper', backend_key: 'codex', model: 'remote-model', status: 'failed' },
     ] }
-    if (path.endsWith('/documents/workspaces')) return { value: { global: { archivedSessionIds: ['archived-gui'] } } }
     return {}
   } }
   const { body } = await botsRequest(services, backend)({ action: 'adopt', session: 'other-agent', id: 'b2' })

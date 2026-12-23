@@ -2713,6 +2713,27 @@ async fn exec_sessions_create_inner(
             crate::node_directory::create_remote_session(bridge_ctx, Some(hub), node, payload)
                 .await
                 .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
+        let child = created["runtime_session_id"]
+            .as_str()
+            .filter(|key| valid_id(key))
+            .map(str::to_owned)
+            .or_else(|| super::orchestration_tools::session_id_from_created(&created))
+            .ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "remote node did not return a session identity".into()))?;
+        crate::messaging::session_tree::register_child_session(
+            hub,
+            crate::messaging::session_tree::Link {
+                child: &child,
+                child_id: created["id"].as_u64(),
+                child_node_id: Some(&node.node_id),
+                parent: &caller.session_id,
+                parent_id: caller.runtime_id,
+                kind: if args["task_id"].as_str().is_some_and(|id| !id.is_empty()) { "subtask" } else { "helper" },
+                title: text("title").unwrap_or_default(),
+                agent: created["agent"].as_str().or_else(|| created["backend_key"].as_str()),
+                model: created["model"].as_str(),
+            },
+            None,
+        )?;
         let mut response = json!({"ok":true,"remote":true,"node_id":node.node_id,"transport":node.preferred_transport,"session":created});
         if traced {
             let bound_task = super::orchestration_tools::bind_remote_task(
@@ -3053,6 +3074,7 @@ async fn exec_sessions_create_inner(
             {
                 break;
             }
+            // subsecond-timer: bounded startup/shutdown retry - wait up to four seconds for the new DSH principal.
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         (dsh_sid.clone(), dsh_sid, pub_id, "dsh", dto)

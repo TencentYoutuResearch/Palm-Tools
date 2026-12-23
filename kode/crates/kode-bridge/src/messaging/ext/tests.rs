@@ -1513,7 +1513,7 @@ async fn notify_main_api_queues_a_keyed_message_to_the_partner_main() {
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let _host = host(s.ctx.clone(), recorded.clone());
     let work = tempfile::tempdir().unwrap();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","workspaces":[work.path()]}})).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let main = publish_runtime(
         &s,

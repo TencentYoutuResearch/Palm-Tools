@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { readFile } from 'node:fs/promises'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
+const partnerStatusSource = await readFile(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 
 function slice(startMarker, endMarker) {
   const start = source.indexOf(startMarker)
@@ -144,6 +146,7 @@ function createHarness(overrides = {}) {
   }
 
   const code = [
+    partnerStatusSource,
     slice('var directoryBindingCache = new WeakMap()', 'async function parseHostJson('),
     slice('  // Use the shipped native/browse flow without recursing into our project dialog.', '  function RemoteHostForm('),
     slice('  function BotWorkspacePicker(', '  function WorkspaceAccessDetails('),
