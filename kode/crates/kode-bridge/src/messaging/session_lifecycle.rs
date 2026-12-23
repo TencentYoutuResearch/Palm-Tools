@@ -738,9 +738,45 @@ mod tests {
     }
 
     #[test]
-    fn maintenance_runs_every_two_minutes_after_a_short_delay() {
-        assert!((60..=120).contains(&MAINTENANCE_DELAY.as_secs()));
-        assert_eq!(MAINTENANCE_INTERVAL.as_secs(), 120);
+    fn maintenance_has_a_short_startup_delay_and_a_long_idle_backstop() {
+        assert!(MAINTENANCE_DELAY.as_secs() <= 2);
+        assert!((900..=1800).contains(&MAINTENANCE_INTERVAL.as_secs()));
+    }
+
+    #[tokio::test]
+    async fn archive_pair_rolls_back_on_stale_workspace_or_sql_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "archive-test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "archive-test".into(),
+            database: dir.path().join("backend.sqlite"),
+            peers: vec![],
+        }, &ctx).unwrap();
+        let workspace = super::super::workspaces::ensure(&hub).unwrap();
+        let revision = workspace["revision"].as_u64().unwrap();
+        let mut value = workspace["value"].clone();
+        value["global"]["archivedSessionIds"] = json!(["child"]);
+        let before = hub.store.document(DOCUMENT).unwrap();
+        let next = states_to_value(&BTreeMap::from([(
+            "child".to_owned(),
+            StateRow { state: State::Archived, ..Default::default() },
+        )]));
+        let save = |expected| hub.store.save_documents([
+            (DOCUMENT, before["revision"].as_u64().unwrap(), next.clone()),
+            ("workspaces", expected, value.clone()),
+        ]);
+        assert!(save(revision + 1).unwrap_err().to_string().contains("configuration changed"));
+        hub.store.db.lock().execute_batch(
+            "CREATE TEMP TRIGGER reject_archive BEFORE UPDATE ON workbench_documents
+             WHEN NEW.key='workspaces' BEGIN SELECT RAISE(ABORT,'injected archive failure'); END;",
+        ).unwrap();
+        assert!(save(revision).unwrap_err().to_string().contains("injected archive failure"));
+        assert_eq!(hub.store.document(DOCUMENT).unwrap(), before);
+        assert_eq!(hub.store.document("workspaces").unwrap(), workspace);
+        hub.store.db.lock().execute_batch("DROP TRIGGER reject_archive").unwrap();
+        save(revision).unwrap();
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "archived");
+        assert_eq!(hub.store.document("workspaces").unwrap()["value"]["global"]["archivedSessionIds"], json!(["child"]));
     }
 
     #[test]
@@ -1451,6 +1487,29 @@ mod tests {
         assert!(child.busy);
         child.reactivated_at = None;
         assert!(!has_work(&plan(&[child], &policy(), now, Mode::Apply)));
+        let workspace = super::super::workspaces::ensure(&hub).unwrap();
+        let revision = workspace["revision"].as_u64().unwrap();
+        let mut value = workspace["value"].clone();
+        value["global"]["archivedSessionIds"] = json!(["child"]);
+        let before = hub.store.document(DOCUMENT).unwrap();
+        let mut next = state_document(&before["value"]);
+        next.insert("child".into(), StateRow { state: State::Archived, ..Default::default() });
+        let error = hub.store.save_documents([
+            (DOCUMENT, before["revision"].as_u64().unwrap(), states_to_value(&next)),
+            ("workspaces", revision, value.clone()),
+        ]).unwrap_err();
+        assert!(error.to_string().contains("queued input"));
+        assert_eq!(hub.store.document(DOCUMENT).unwrap(), before);
+        assert_eq!(hub.store.document("workspaces").unwrap(), workspace);
+
+        // Simulate an old Host writing only the workspace index before a restart.
+        hub.store.save_document("workspaces", revision, value).unwrap();
+        maintain(&hub).unwrap();
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "active");
+        let current = hub.store.document("workspaces").unwrap();
+        assert_eq!(current["value"]["global"]["archivedSessionIds"], json!([]));
+        assert_eq!(hub.ext.store.state("lifecycle_workspace_cursor").unwrap().unwrap()["revision"], current["revision"]);
+
     }
 
     #[tokio::test]
