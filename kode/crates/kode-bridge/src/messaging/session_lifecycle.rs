@@ -897,6 +897,7 @@ mod tests {
         let mut result = json!({"sessions":[{"runtime":"dsh","runtime_session_id":"child"}]});
         super::super::session_visibility::filter_archived(&mut result, &archives.ids);
         assert_eq!(result["sessions"].as_array().unwrap().len(), 1);
+        drop(archives);
 
         let mut legacy = workspaces["value"].clone();
         legacy["tables"]["workspaces"]["legacy"]["archivedSessionIds"] = json!([principal]);
