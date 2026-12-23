@@ -11,11 +11,13 @@ export function desktopUpdateState(input) {
     ? source.phase : 'idle'
   const version = string(source.update?.version)
   const manualReason = string(source.update?.manualReason)
+  const releaseNotes = string(source.update?.releaseNotes ?? source.update?.body).trim().slice(0, 8000).trimEnd()
   return {
     phase,
     update: version ? {
       version,
       manual: source.update.manual === true,
+      ...(releaseNotes ? { releaseNotes } : {}),
       ...(manualReason ? { manualReason } : {}),
     } : null,
     currentVersion: string(source.currentVersion),

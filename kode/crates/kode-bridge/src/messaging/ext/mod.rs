@@ -86,6 +86,16 @@ const MAX_META_BYTES: usize = 16 * 1024;
 const FINAL_MESSAGE_CHARS: usize = 16_000;
 const INITIAL_INPUT_TIMEOUT: Duration = Duration::from_secs(90);
 
+impl Hub {
+    pub(crate) fn hosted_create_state(&self, key: &str) -> anyhow::Result<Option<Value>> {
+        self.ext.store.state(key)
+    }
+
+    pub(crate) fn save_hosted_create_state(&self, key: &str, state: &Value) -> anyhow::Result<()> {
+        self.ext.store.set_state(key, state)
+    }
+}
+
 pub struct Gateway {
     pub(super) store: store::Store,
     notification_gate: parking_lot::Mutex<()>,

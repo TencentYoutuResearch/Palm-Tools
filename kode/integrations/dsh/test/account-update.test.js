@@ -1,53 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import vm from 'node:vm'
-import { desktopUpdateState } from '../src/desktop-update-contract.mjs'
 
-const source = readFileSync(new URL('../src/agent-client/account-devices.js', import.meta.url), 'utf8')
+import { fixture, findUpdateNode } from './account-update-fixture.js'
+
 const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
-const launcher = source.slice(source.indexOf('  function AccountUpdateButton'), source.indexOf('  function AccountSettingsBody'))
-
-function fixture() {
-  const requests = []
-  let state
-  let cleanup
-  const window = new EventTarget()
-  window.kodeHost = { request: action => requests.push(action) }
-  const scope = vm.createContext({
-    window, setInterval, clearInterval, normalizeDesktopUpdate: desktopUpdateState,
-    useEffect: effect => { cleanup ??= effect() },
-    useState: initial => [initial === null ? state : initial, value => { state = value }],
-    h: (type, props, ...children) => ({ type, props, children }),
-    kodeT: (label, params = {}) => label.replace(/\{(\w+)\}/g, (_, key) => params[key]),
-    useKodeAccount: () => ({ status: {} }),
-    isKodeAccountSignedIn: () => false,
-    kodeAccountDisplayName: () => '',
-    kodeSyncStateLabel: () => ({}),
-    useAccountDevices: () => ({ devices: [] }),
-    Menu: 'Menu',
-    IconSettingsOutlineRegular: 'settings',
-    IconUsersOutlineRegular: 'users',
-    IconLoadingOutlineRegular: 'loading',
-    IconRefreshOutlineRegular: 'refresh',
-    IconDownloadOutlineRegular: 'download',
-  })
-  vm.runInContext(launcher, scope)
-  return {
-    requests,
-    render: wide => {
-      const node = scope.KodeAccountLauncher({ wide })
-      const [ , menu, update ] = node.children
-      assert.equal(menu.props.anchor.props.className, 'kode-account-trigger')
-      return { node, menu, badge: update.type(update.props) }
-    },
-    settings: () => scope.AccountUpdateButton({ expanded: true }),
-    update: detail => window.dispatchEvent(new CustomEvent('kode-host', {
-      detail: { type: 'kode-app-update', ...detail },
-    })),
-    dispose: () => cleanup?.(),
-  }
-}
 
 test('account launcher shows the update to the right and offers retry after a check error', t => {
   const ui = fixture()
@@ -103,13 +60,16 @@ test('account update settings show the installed version and offer check and bet
   t.after(ui.dispose)
   ui.settings()
   ui.update({ phase: 'idle', currentVersion: '1.0.0', error: 'offline', beta: false })
-  const [version, status, check, , beta] = ui.settings().children
-  assert.equal(version.children[0], 'Kode 1.0.0')
-  assert.equal(status.props.role, 'alert')
+  const panel = ui.settings()
+  const version = findUpdateNode(panel, node => node.props?.tone === 'version')
+  const status = findUpdateNode(panel, node => node.props?.role === 'alert')
+  const check = findUpdateNode(panel, node => node.type === 'Button' && node.children.includes('检查更新'))
+  const beta = findUpdateNode(panel, node => node.props?.role === 'switch')
+  assert.equal(version.children[0], 'v1.0.0')
   assert.match(status.children[0], /offline/)
   check.props.onClick()
   assert.equal(ui.requests.at(-1), 'app-update-check')
-  beta.children[0].props.onChange({ currentTarget: { checked: true } })
+  beta.props.onChange({ currentTarget: { checked: true } })
   assert.equal(ui.requests.at(-1), 'app-update-beta-on')
 })
 
@@ -175,4 +135,44 @@ test('collapsed rail CSS is a 36px vertical stack without the horizontal overflo
   assert.match(styles, /\.kode-account-update\[data-update-state="busy"\]::after\{/)
   assert.match(styles, /\.kode-account-update:not\(\[data-update-state="idle"\]\)\{[^}]*14%,transparent\)[^}]*36%,transparent\)/)
   assert.match(styles, /@media\(prefers-reduced-motion:no-preference\)\{\.kode-account-update\[data-update-state="busy"\]>:is\(svg,\.ic\)\{animation:/)
+})
+
+test('expanded update states expose the applicable status and controls', t => {
+  const ui = fixture()
+  t.after(ui.dispose)
+  ui.settings()
+  const update = { version: '2.0.0', body: 'Release notes' }
+  const cases = [
+    [{ checked: true }, '没有可用更新'],
+    [{ unavailable: true }, '此安装不支持检查更新'],
+    [{ pendingVersion: '2.0.0' }, '版本 2.0.0 暂无适用的安装包'],
+    [{ phase: 'checking' }, '正在检查更新…'],
+    [{ phase: 'downloading', update }, '正在下载更新…'],
+    [{ phase: 'installing', update }, '正在安装更新…'],
+    [{ phase: 'installed', update }, '重启 Kode 以完成更新'],
+    [{ update: { ...update, manual: true, manualReason: 'missing-feed' } }, '发现新版本 2.0.0'],
+    [{ update: { ...update, manual: true, manualReason: 'unsigned-installation' } }, '发现新版本 2.0.0'],
+    [{ error: 'offline' }, '更新失败'],
+  ]
+  for (const [state, status] of cases) {
+    ui.update(state)
+    const panel = ui.settings()
+    const find = predicate => findUpdateNode(panel, predicate)
+    assert.ok(find(node => node.props?.['aria-live'] === 'polite'))
+    assert.ok(find(node => node.type === 'strong' && node.children.includes(status)), status)
+    if (state.update?.manual) {
+      const download = find(node => node.type === 'Button' && node.children.includes('在浏览器下载 Kode 2.0.0'))
+      assert.equal(download.props.variant, 'outline')
+      download.props.onClick()
+      assert.equal(ui.requests.at(-1), 'app-update-install')
+      assert.ok(find(node => node.type === 'details'))
+      const capability = state.update.manualReason === 'missing-feed' ? '无自动更新源' : '未签名构建'
+      assert.ok(find(node => node.type === 'SettingsTag' && node.children.includes(capability)))
+    }
+    if (state.phase === 'installed') assert.equal(find(node => node.children.includes('重启 Kode')).props.variant, 'primary')
+    if (state.phase === 'downloading') {
+      assert.equal(find(node => node.props?.role === 'progressbar').props['aria-valuenow'], undefined)
+      assert.equal(ui.render(false).badge.props['data-indeterminate'], true)
+    }
+  }
 })

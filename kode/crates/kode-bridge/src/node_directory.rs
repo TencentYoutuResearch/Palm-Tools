@@ -695,11 +695,20 @@ pub(crate) async fn create_remote_session(
     node: &str,
     body: Value,
 ) -> Result<(NodeInfo, Value), String> {
+    // Older create endpoints may ignore the key on POST. PUT guarantees
+    // that such a peer cannot accidentally create a second dispatch session.
+    let method = if body["idempotency_key"].as_str()
+        .is_some_and(|key| key.starts_with(kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX))
+    {
+        Method::PUT
+    } else {
+        Method::POST
+    };
     node_json(
         ctx,
         hub,
         node,
-        Method::POST,
+        method,
         "/api/v1/sessions",
         None,
         Some(body),

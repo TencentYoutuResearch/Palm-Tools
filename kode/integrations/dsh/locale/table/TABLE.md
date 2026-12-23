@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2944 / 2944 | 100.0% |
-| en | English | 2944 / 2944 | 100.0% |
-| ja | 日本語 | 2846 / 2944 | 96.7% |
-| es | Español | 2841 / 2944 | 96.5% |
-| fr | Français | 2841 / 2944 | 96.5% |
-| de | Deutsch | 2841 / 2944 | 96.5% |
-| ru | Русский | 2841 / 2944 | 96.5% |
-| pt | Português (Brasil) | 2841 / 2944 | 96.5% |
+| zh | 中文 | 2957 / 2957 | 100.0% |
+| en | English | 2957 / 2957 | 100.0% |
+| ja | 日本語 | 2859 / 2957 | 96.7% |
+| es | Español | 2854 / 2957 | 96.5% |
+| fr | Français | 2854 / 2957 | 96.5% |
+| de | Deutsch | 2854 / 2957 | 96.5% |
+| ru | Русский | 2854 / 2957 | 96.5% |
+| pt | Português (Brasil) | 2854 / 2957 | 96.5% |
 
-源文案 2944 条；Client 源码中尚未收录的中文文案 133 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2957 条；Client 源码中尚未收录的中文文案 133 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2933,6 +2933,19 @@
 | （默认分支为 {branch}）。如需切回默认分支并快进更新，可点击「同步主目录」。 |  (default branch is {branch}). To switch back to the default branch and fast-forward, click “Sync primary directory”. | （デフォルトブランチは {branch}）。デフォルトブランチに戻して高速更新するには「メインディレクトリを同期」をクリックしてください。 |  (la rama predeterminada es {branch}). Para volver a la rama predeterminada y actualizar rápidamente, haz clic en «Sincronizar directorio principal». |  (la branche par défaut est {branch}). Pour revenir à la branche par défaut et avancer rapidement, cliquez sur « Synchroniser le répertoire principal ». |  (Standardbranch ist {branch}). Um zum Standardbranch zurückzukehren und schnell vorzuspulen, auf „Hauptverzeichnis synchronisieren“ klicken. |  (ветка по умолчанию — {branch}). Чтобы вернуться к ветке по умолчанию и обновиться вперёд, нажмите «Синхронизировать основной каталог». |  (o branch padrão é {branch}). Para voltar ao branch padrão e avançar, clique em “Sincronizar diretório principal”. |
 | （默认） | (default) | （デフォルト） | (predeterminado) | (par défaut) | (Standard) | (по умолчанию) | (padrão) |
 | ，能量余额 {energy} / {max} | , energy balance {energy} / {max} | 、エネルギー残高 {energy} / {max} | , saldo de energía {energy} / {max} | , solde d’énergie {energy} / {max} | , Energieguthaben {energy} / {max} | , баланс энергии {energy} / {max} | , saldo de energia {energy} / {max} |
+| 软件更新 | Software updates | ソフトウェア更新 | Actualizaciones de software | Mises à jour logicielles | Softwareupdates | Обновления ПО | Atualizações de software |
+| 启动时及每 4 小时自动检查更新。 | Checks for updates at startup and every 4 hours. | 起動時と4時間ごとに更新を確認します。 | Busca actualizaciones al iniciar y cada 4 horas. | Recherche des mises à jour au démarrage et toutes les 4 heures. | Sucht beim Start und alle 4 Stunden nach Updates. | Проверка обновлений при запуске и каждые 4 часа. | Verifica atualizações na inicialização e a cada 4 horas. |
+| 发现新版本 {version} | Version {version} available | バージョン {version} を利用できます | Versión {version} disponible | Version {version} disponible | Version {version} verfügbar | Доступна версия {version} | Versão {version} disponível |
+| 重启会中断当前会话，请先保存工作。 | Restarting interrupts the current session. Save your work first. | 再起動すると現在のセッションが中断されます。先に作業を保存してください。 | Al reiniciar se interrumpe la sesión actual. Guarda tu trabajo primero. | Le redémarrage interrompt la session en cours. Enregistrez votre travail au préalable. | Ein Neustart unterbricht die aktuelle Sitzung. Speichere zuerst deine Arbeit. | Перезапуск прервёт текущий сеанс. Сначала сохраните работу. | Reiniciar interrompe a sessão atual. Salve seu trabalho primeiro. |
+| 此构建未签名。请在浏览器下载安装包并手动更新。 | This build is unsigned. Download the installer in your browser and update manually. | このビルドは未署名です。ブラウザーでインストーラーをダウンロードし、手動で更新してください。 | Esta compilación no está firmada. Descarga el instalador en el navegador y actualiza manualmente. | Cette version n’est pas signée. Téléchargez le programme d’installation dans votre navigateur et effectuez la mise à jour manuellement. | Dieser Build ist unsigniert. Lade das Installationsprogramm im Browser herunter und aktualisiere manuell. | Эта сборка не подписана. Скачайте установщик в браузере и обновите приложение вручную. | Esta compilação não é assinada. Baixe o instalador no navegador e atualize manualmente. |
+| 此版本没有自动更新源。请在浏览器下载安装包并手动更新。 | This release has no automatic update feed. Download the installer in your browser and update manually. | このリリースには自動更新フィードがありません。ブラウザーでインストーラーをダウンロードし、手動で更新してください。 | Esta versión no tiene un canal de actualización automática. Descarga el instalador en el navegador y actualiza manualmente. | Cette version n’a pas de flux de mise à jour automatique. Téléchargez le programme d’installation dans votre navigateur et effectuez la mise à jour manuellement. | Für diese Version fehlt die automatische Updatequelle. Lade das Installationsprogramm im Browser herunter und aktualisiere manuell. | Для этого выпуска нет источника автообновлений. Скачайте установщик в браузере и обновите приложение вручную. | Esta versão não tem uma fonte de atualizações automáticas. Baixe o instalador no navegador e atualize manualmente. |
+| 未签名构建 | Unsigned build | 未署名ビルド | Compilación sin firma | Version non signée | Unsignierter Build | Неподписанная сборка | Compilação não assinada |
+| 无自动更新源 | No automatic update feed | 自動更新フィードなし | Sin canal de actualización automática | Aucun flux de mise à jour automatique | Keine automatische Updatequelle | Нет источника автообновлений | Sem fonte de atualizações automáticas |
+| 重启 Kode | Restart Kode | Kode を再起動 | Reiniciar Kode | Redémarrer Kode | Kode neu starten | Перезапустить Kode | Reiniciar Kode |
+| 在浏览器下载 Kode {version} | Download Kode {version} in browser | ブラウザーで Kode {version} をダウンロード | Descargar Kode {version} en el navegador | Télécharger Kode {version} dans le navigateur | Kode {version} im Browser herunterladen | Скачать Kode {version} в браузере | Baixar Kode {version} no navegador |
+| 版本说明 | Release notes | リリースノート | Notas de la versión | Notes de version | Versionshinweise | Примечания к выпуску | Notas da versão |
+| 试用 Beta 版本 | Try Beta releases | ベータ版を試す | Probar versiones beta | Essayer les versions bêta | Betaversionen ausprobieren | Попробовать бета-версии | Experimentar versões beta |
+| 提前获取新功能和修复。 | Get new features and fixes early. | 新機能と修正をいち早く利用できます。 | Accede antes a las novedades y correcciones. | Profitez en avant-première des nouveautés et des correctifs. | Erhalte neue Funktionen und Korrekturen früher. | Получайте новые функции и исправления раньше. | Receba novos recursos e correções antecipadamente. |
 | 流式解析中 | Streaming | ストリーミング解析中 | Analizando en flujo | Analyse en flux | Wird gestreamt | Потоковый разбор | Analisando em fluxo |
 | 伙伴预览校验未通过 | Partner preview validation failed | パートナープレビューの検証に失敗しました | Error al validar la vista previa del compañero | Échec de la validation de l’aperçu du partenaire | Validierung der Partner-Vorschau fehlgeschlagen | Проверка предпросмотра партнёра не пройдена | Falha na validação da prévia do parceiro |
 | 配置需修正 | Needs fix | 要修正 | Requiere corrección | À corriger | Korrektur erforderlich | Требуется исправление | Precisa de correção |

@@ -1170,7 +1170,8 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
         body["expires_at"] = json!(crate::now_ms() + REQUEST_TIMEOUT.as_millis() as u64);
         let dsh_creation = runtime == "dsh" && kind == "create_session";
-        let handoff_creation = dsh_creation && request_id.starts_with("handoff:") && request_id.ends_with(":create");
+        let recover_creation = dsh_creation && (request_id.starts_with("dispatch-runtime-")
+            || request_id.starts_with("handoff:") && request_id.ends_with(":create"));
         {
             let guard = self.db.lock();
             let db = guard.as_ref().context("runtime unavailable")?;
@@ -1185,11 +1186,16 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 if prior != fingerprint {
                     bail!("request identity conflicts with another operation")
                 };
+                if recover_creation && status == "claimed" && request_id.starts_with("dispatch-runtime-") {
+                    if let Some(recovered) = recover_dsh_creation(db, request_id, &payload, &json!({}))? {
+                        return Ok(recovered);
+                    }
+                }
                 if status == "done" {
                     let raw = result.as_deref().context("missing runtime result")?;
                     let receipt: Value = serde_json::from_str(raw)?;
                     if dsh_creation && (receipt["error"].is_string() || incomplete_creation(&receipt["value"])) {
-                        if handoff_creation {
+                        if recover_creation {
                             if let Some(recovered) = recover_dsh_creation(db, request_id, &payload, &receipt)? {
                                 return Ok(recovered);
                             }
@@ -1249,9 +1255,14 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                     [request_id],
                     |r| r.get(0),
                 )?;
+                if result.is_none() && recover_creation && request_id.starts_with("dispatch-runtime-") {
+                    if let Some(recovered) = recover_dsh_creation(db, request_id, &payload, &json!({}))? {
+                        return Ok(recovered);
+                    }
+                }
                 if let Some(result) = result {
                     let receipt = serde_json::from_str(&result)?;
-                    if handoff_creation {
+                    if recover_creation {
                         if let Some(recovered) = recover_dsh_creation(db, request_id, &payload, &receipt)? {
                             return Ok(recovered);
                         }
@@ -1698,7 +1709,8 @@ fn recover_dsh_creation(
         return Ok(None);
     }
     if payload["cwd"].as_str().is_none_or(|cwd| dto["cwd"] != cwd)
-        || payload["backend_key"].as_str().is_none_or(|key| dto["runtime_backend_key"] != key)
+        || (!request_id.starts_with("dispatch-runtime-")
+            && payload["backend_key"].as_str().is_none_or(|key| dto["runtime_backend_key"] != key))
     {
         bail!("The recovered DSH session no longer matches the requested workspace or Agent");
     }
@@ -2533,6 +2545,45 @@ mod tests {
             assert_eq!(retry.await.unwrap().unwrap()["runtime_session_id"], "same-session");
             assert_eq!(ctx.runtimes.request("dsh", None, kind, json!({}), "recover-request").await.unwrap()["runtime_session_id"], "same-session");
         }
+    }
+
+    #[tokio::test]
+    async fn dispatch_create_recovers_published_identity_when_runtime_settle_was_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime.sqlite");
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&path).unwrap();
+        let boot = "test-boot";
+        ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": boot, "sessions": [],
+        })).unwrap()).unwrap();
+        let key = "dispatch-runtime-fixture";
+        let payload = json!({"backend_key": "codex", "cwd": dir.path(), "publish_empty_session": true});
+        let native_id = format!("mobile-open-{:x}", Sha256::digest(key.as_bytes()));
+        let request = {
+            let ctx = ctx.clone();
+            let payload = payload.clone();
+            tokio::spawn(async move { ctx.runtimes.request("dsh", None, "create_session", payload, key).await })
+        };
+        let claimed = ctx.runtimes.claim_wait("dsh", boot, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(claimed["commands"][0]["id"], key);
+        let published = ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": boot, "sessions": [{
+                "session_id": native_id,
+                "dto": {"runtime_backend_key": "dsh:codex-profile", "cwd": dir.path()},
+                "events": [],
+            }],
+        })).unwrap()).unwrap();
+        request.abort();
+        let _ = request.await;
+        drop(ctx);
+
+        let restarted = crate::build_test_ctx(Default::default(), "test".into());
+        restarted.runtimes.open(&path).unwrap();
+        let receipt = restarted.runtimes.request("dsh", None, "create_session", payload, key).await.unwrap();
+        assert_eq!(receipt["runtime_session_id"], native_id);
+        assert_eq!(receipt["id"], published["sessions"][0]["id"]);
+        assert_eq!(restarted.runtimes.claim("dsh", boot).unwrap()["commands"], json!([]));
     }
 
     #[tokio::test]

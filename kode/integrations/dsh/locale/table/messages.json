@@ -25554,6 +25554,123 @@
       "ru": ", баланс энергии {energy} / {max}",
       "pt": ", saldo de energia {energy} / {max}"
     },
+    "软件更新": {
+      "en": "Software updates",
+      "ja": "ソフトウェア更新",
+      "es": "Actualizaciones de software",
+      "fr": "Mises à jour logicielles",
+      "de": "Softwareupdates",
+      "ru": "Обновления ПО",
+      "pt": "Atualizações de software"
+    },
+    "启动时及每 4 小时自动检查更新。": {
+      "en": "Checks for updates at startup and every 4 hours.",
+      "ja": "起動時と4時間ごとに更新を確認します。",
+      "es": "Busca actualizaciones al iniciar y cada 4 horas.",
+      "fr": "Recherche des mises à jour au démarrage et toutes les 4 heures.",
+      "de": "Sucht beim Start und alle 4 Stunden nach Updates.",
+      "ru": "Проверка обновлений при запуске и каждые 4 часа.",
+      "pt": "Verifica atualizações na inicialização e a cada 4 horas."
+    },
+    "发现新版本 {version}": {
+      "en": "Version {version} available",
+      "ja": "バージョン {version} を利用できます",
+      "es": "Versión {version} disponible",
+      "fr": "Version {version} disponible",
+      "de": "Version {version} verfügbar",
+      "ru": "Доступна версия {version}",
+      "pt": "Versão {version} disponível"
+    },
+    "重启会中断当前会话，请先保存工作。": {
+      "en": "Restarting interrupts the current session. Save your work first.",
+      "ja": "再起動すると現在のセッションが中断されます。先に作業を保存してください。",
+      "es": "Al reiniciar se interrumpe la sesión actual. Guarda tu trabajo primero.",
+      "fr": "Le redémarrage interrompt la session en cours. Enregistrez votre travail au préalable.",
+      "de": "Ein Neustart unterbricht die aktuelle Sitzung. Speichere zuerst deine Arbeit.",
+      "ru": "Перезапуск прервёт текущий сеанс. Сначала сохраните работу.",
+      "pt": "Reiniciar interrompe a sessão atual. Salve seu trabalho primeiro."
+    },
+    "此构建未签名。请在浏览器下载安装包并手动更新。": {
+      "en": "This build is unsigned. Download the installer in your browser and update manually.",
+      "ja": "このビルドは未署名です。ブラウザーでインストーラーをダウンロードし、手動で更新してください。",
+      "es": "Esta compilación no está firmada. Descarga el instalador en el navegador y actualiza manualmente.",
+      "fr": "Cette version n’est pas signée. Téléchargez le programme d’installation dans votre navigateur et effectuez la mise à jour manuellement.",
+      "de": "Dieser Build ist unsigniert. Lade das Installationsprogramm im Browser herunter und aktualisiere manuell.",
+      "ru": "Эта сборка не подписана. Скачайте установщик в браузере и обновите приложение вручную.",
+      "pt": "Esta compilação não é assinada. Baixe o instalador no navegador e atualize manualmente."
+    },
+    "此版本没有自动更新源。请在浏览器下载安装包并手动更新。": {
+      "en": "This release has no automatic update feed. Download the installer in your browser and update manually.",
+      "ja": "このリリースには自動更新フィードがありません。ブラウザーでインストーラーをダウンロードし、手動で更新してください。",
+      "es": "Esta versión no tiene un canal de actualización automática. Descarga el instalador en el navegador y actualiza manualmente.",
+      "fr": "Cette version n’a pas de flux de mise à jour automatique. Téléchargez le programme d’installation dans votre navigateur et effectuez la mise à jour manuellement.",
+      "de": "Für diese Version fehlt die automatische Updatequelle. Lade das Installationsprogramm im Browser herunter und aktualisiere manuell.",
+      "ru": "Для этого выпуска нет источника автообновлений. Скачайте установщик в браузере и обновите приложение вручную.",
+      "pt": "Esta versão não tem uma fonte de atualizações automáticas. Baixe o instalador no navegador e atualize manualmente."
+    },
+    "未签名构建": {
+      "en": "Unsigned build",
+      "ja": "未署名ビルド",
+      "es": "Compilación sin firma",
+      "fr": "Version non signée",
+      "de": "Unsignierter Build",
+      "ru": "Неподписанная сборка",
+      "pt": "Compilação não assinada"
+    },
+    "无自动更新源": {
+      "en": "No automatic update feed",
+      "ja": "自動更新フィードなし",
+      "es": "Sin canal de actualización automática",
+      "fr": "Aucun flux de mise à jour automatique",
+      "de": "Keine automatische Updatequelle",
+      "ru": "Нет источника автообновлений",
+      "pt": "Sem fonte de atualizações automáticas"
+    },
+    "重启 Kode": {
+      "en": "Restart Kode",
+      "ja": "Kode を再起動",
+      "es": "Reiniciar Kode",
+      "fr": "Redémarrer Kode",
+      "de": "Kode neu starten",
+      "ru": "Перезапустить Kode",
+      "pt": "Reiniciar Kode"
+    },
+    "在浏览器下载 Kode {version}": {
+      "en": "Download Kode {version} in browser",
+      "ja": "ブラウザーで Kode {version} をダウンロード",
+      "es": "Descargar Kode {version} en el navegador",
+      "fr": "Télécharger Kode {version} dans le navigateur",
+      "de": "Kode {version} im Browser herunterladen",
+      "ru": "Скачать Kode {version} в браузере",
+      "pt": "Baixar Kode {version} no navegador"
+    },
+    "版本说明": {
+      "en": "Release notes",
+      "ja": "リリースノート",
+      "es": "Notas de la versión",
+      "fr": "Notes de version",
+      "de": "Versionshinweise",
+      "ru": "Примечания к выпуску",
+      "pt": "Notas da versão"
+    },
+    "试用 Beta 版本": {
+      "en": "Try Beta releases",
+      "ja": "ベータ版を試す",
+      "es": "Probar versiones beta",
+      "fr": "Essayer les versions bêta",
+      "de": "Betaversionen ausprobieren",
+      "ru": "Попробовать бета-версии",
+      "pt": "Experimentar versões beta"
+    },
+    "提前获取新功能和修复。": {
+      "en": "Get new features and fixes early.",
+      "ja": "新機能と修正をいち早く利用できます。",
+      "es": "Accede antes a las novedades y correcciones.",
+      "fr": "Profitez en avant-première des nouveautés et des correctifs.",
+      "de": "Erhalte neue Funktionen und Korrekturen früher.",
+      "ru": "Получайте новые функции и исправления раньше.",
+      "pt": "Receba novos recursos e correções antecipadamente."
+    },
     "流式解析中": {
       "en": "Streaming",
       "ja": "ストリーミング解析中",
