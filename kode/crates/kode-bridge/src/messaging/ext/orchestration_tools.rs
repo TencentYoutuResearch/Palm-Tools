@@ -5,7 +5,7 @@
 //! dispatch, structured handoff, and the `device × workspace × action` policy
 //! gate. All new wire fields are additive payload keys; no SQLite migration.
 
-use super::{policy, scheduler, session_tools::CallerCtx, tasks, Error, Result};
+use super::{policy, scheduler, session_tools::CallerCtx, store, tasks, Error, Result};
 use crate::messaging::{bots, handoff, Hub};
 use axum::http::StatusCode;
 use kode_protocol::{DispatchConstraints, TaskDispatchState, PROTOCOL_NAME};
@@ -83,7 +83,7 @@ pub(super) fn definitions(has_bot: bool) -> Vec<Value> {
                     "properties": {
                         "title": {"type": "string"},
                         "task": {"type": "string", "description": "Initial assignment text"},
-                        "idempotency_key": {"type": "string"},
+                        "idempotency_key": {"type": "string", "description": "Reuse this key to check or retry the same dispatch. Supply a key when dispatching without a task_id if the call may need to be retried."},
                         "task_id": {"type": "string", "description": "Existing or new board task id to bind"},
                         "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Task ids that must be done first"},
                         "trace_id": {"type": "string"},
@@ -351,6 +351,162 @@ mod tests {
         worker.abort();
     }
 
+    fn dispatch_fixture(dir: &std::path::Path) -> (Arc<crate::Ctx>, Arc<Hub>) {
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = Hub::open_with_agent_home(
+            crate::messaging::Config {
+                node_id: "local-dispatch-fixture".into(),
+                database: dir.join("fixture.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+            dir.join("agent-home"),
+        ).unwrap();
+        let _ = crate::cloud_sync::CloudSyncManager::isolated_for_test(
+            ctx.clone(), dir.join("cloud.json"),
+        );
+        (ctx, hub)
+    }
+
+    fn dispatch_bot(hub: &Hub) -> bots::Bot {
+        hub.store.save_document("bots", 0, json!({"bots": [{
+            "id": "kit", "name": "Kit", "backend_key": "codex",
+            "main_session": {"session_id": "session-main", "runtime": "dsh"},
+        }]})).unwrap();
+        bots::roster(hub).unwrap().1.bots.remove(0)
+    }
+
+    #[tokio::test]
+    async fn dispatch_check_binds_durable_receipt_after_restart_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, hub) = dispatch_fixture(dir.path());
+        let bot = dispatch_bot(&hub);
+        let key = "dispatch-create-repair";
+        let published = ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "test-boot",
+            "sessions": [{"session_id": "child-exact", "dto": {}, "events": []}],
+        })).unwrap()).unwrap();
+        let id = published["sessions"][0]["id"].as_u64().unwrap();
+        let task = tasks::upsert(&hub, tasks::Input {
+            bot: Some(bot.id),
+            title: Some("Interrupted dispatch".into()),
+            dispatch: Some(json!({
+                "intent": true, "state": "queued", "node_id": hub.node_id(),
+                "request": {"idempotency_key": key},
+                "receipt": {
+                    "idempotency_key": key, "state": "dispatched", "node_id": hub.node_id(),
+                    "session": {"id": id, "runtime": "dsh", "runtime_session_id": "child-exact"},
+                },
+            })),
+            ..Default::default()
+        }).unwrap_or_else(|error| panic!("{}", error.1));
+        assert!(task.session_id.is_none() && task.session_uuid.is_none());
+        drop(hub);
+        drop(ctx);
+
+        let (_ctx, hub) = dispatch_fixture(dir.path());
+        tasks::check(&hub, crate::now_ms());
+        let task = hub.ext.store.task(&task.id).unwrap().unwrap();
+        assert_eq!(task.session_id, Some(id));
+        assert_eq!(task.session_uuid.as_deref(), Some("child-exact"));
+        let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        assert_eq!(tree["value"]["links"]["child-exact"]["child_id"], id);
+        assert_eq!(tree["value"]["links"]["child-exact"]["parent"], "session-main");
+        assert_eq!(bots::roster(&hub).unwrap().1.adopted["child-exact"], "kit");
+        let roster = hub.store.document("bots").unwrap();
+        tasks::check(&hub, crate::now_ms());
+        assert_eq!(hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap(), tree);
+        assert_eq!(hub.store.document("bots").unwrap(), roster);
+    }
+
+    #[tokio::test]
+    async fn dispatch_retry_reuses_creation_after_cancellation_and_lost_http_receipt() {
+        use axum::response::IntoResponse;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, hub) = dispatch_fixture(dir.path());
+        let bot = dispatch_bot(&hub);
+        ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "test-boot", "sessions": [],
+        })).unwrap()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        *ctx.listen_addr.lock() = Some(listener.local_addr().unwrap());
+
+        let posts = Arc::new(AtomicUsize::new(0));
+        let allow_failure = Arc::new(tokio::sync::Notify::new());
+        let receipt_saved = Arc::new(tokio::sync::Notify::new());
+        let response = {
+            let (posts, allow_failure, receipt_saved) = (posts.clone(), allow_failure.clone(), receipt_saved.clone());
+            let ctx = ctx.clone();
+            move |axum::Json(body): axum::Json<Value>| {
+                let (posts, allow_failure, receipt_saved) = (posts.clone(), allow_failure.clone(), receipt_saved.clone());
+                let ctx = ctx.clone();
+                async move {
+                    let attempt = posts.fetch_add(1, Ordering::SeqCst);
+                    let result = crate::hosted_sessions::create_dispatched_session(ctx, body).await;
+                    match result {
+                        Ok(receipt) if attempt == 0 => {
+                            assert_eq!(receipt["runtime_session_id"], "created-once");
+                            receipt_saved.notify_one();
+                            allow_failure.notified().await;
+                            StatusCode::GATEWAY_TIMEOUT.into_response()
+                        }
+                        Ok(receipt) => axum::Json(receipt).into_response(),
+                        Err(error) => error.into_response(),
+                    }
+                }
+            }
+        };
+        let app = axum::Router::new().route("/api/v1/sessions", axum::routing::put(response));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let args = json!({"preferred_node": hub.node_id(), "title": "Lost receipt", "idempotency_key": "retry"});
+        let inflight = {
+            let (hub, bot, args) = (hub.clone(), bot.clone(), args.clone());
+            tokio::spawn(async move { exec_dispatch_task(&hub, Some(&bot), &args).await })
+        };
+
+        let batch = ctx.runtimes.claim_wait("dsh", "test-boot", Duration::from_secs(10)).await.unwrap();
+        let command = &batch["commands"][0];
+        let pending = hub.ext.store.tasks(Some(&bot.id), u64::MAX).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].session_uuid.is_none());
+        assert!(pending[0].payload["dispatch"]["pinned"] == true);
+        let published = ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "test-boot",
+            "sessions": [{"session_id": "created-once", "dto": {}, "events": []}],
+        })).unwrap()).unwrap();
+        let numeric = published["sessions"][0]["id"].as_u64().unwrap();
+        ctx.runtimes.settle("dsh", "test-boot", command["id"].as_str().unwrap(), json!({
+            "value": {"id": numeric, "runtime_session_id": "created-once"},
+        })).unwrap();
+        let input = ctx.runtimes.claim_wait("dsh", "test-boot", Duration::from_secs(5)).await.unwrap();
+        assert_eq!(input["commands"][0]["kind"], "input");
+        ctx.runtimes.settle("dsh", "test-boot", input["commands"][0]["id"].as_str().unwrap(), json!({
+            "value": {"ok": true},
+        })).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), receipt_saved.notified()).await.unwrap();
+        inflight.abort();
+        assert!(matches!(inflight.await, Err(error) if error.is_cancelled()));
+        allow_failure.notify_one();
+
+        let result = exec_dispatch_task(&hub, Some(&bot), &args).await.unwrap_or_else(|error| panic!("{}", error.1));
+        assert_eq!(result["state"], "dispatched");
+        assert_eq!(result["task_id"], pending[0].id);
+        assert_eq!(result["session"]["runtime_session_id"], "created-once");
+        let task = hub.ext.store.task(&pending[0].id).unwrap().unwrap();
+        assert_eq!(task.session_uuid.as_deref(), Some("created-once"));
+        assert_eq!(task.session_id, Some(numeric));
+        assert_eq!(posts.load(Ordering::SeqCst), 2);
+        let cached = exec_dispatch_task(&hub, Some(&bot), &args).await.unwrap_or_else(|error| panic!("{}", error.1));
+        assert_eq!(cached["session"], result["session"]);
+        assert_eq!(posts.load(Ordering::SeqCst), 2);
+        let batch = ctx.runtimes.claim_wait("dsh", "test-boot", Duration::from_millis(50)).await.unwrap();
+        assert_eq!(batch["commands"], json!([]));
+        server.abort();
+    }
+
     #[tokio::test]
     async fn local_dispatch_persists_and_projects_adopted_children() {
         let dir = tempfile::tempdir().unwrap();
@@ -398,7 +554,7 @@ mod tests {
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         *ctx.listen_addr.lock() = Some(listener.local_addr().unwrap());
-        let app = axum::Router::new().route("/api/v1/sessions", axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+        let app = axum::Router::new().route("/api/v1/sessions", axum::routing::put(move |axum::Json(body): axum::Json<Value>| {
             let dto = if body["title"] == "Pending runtime" {
                 json!({"runtime_session_id": "mobile-late", "runtime": "dsh"})
             } else {
@@ -759,74 +915,89 @@ async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Valu
         GateOutcome::Ticket(ticket) => return Ok(ticket),
         GateOutcome::Allow { effective_permission } => effective_permission,
     };
-    let idempotency_key = args["idempotency_key"]
-        .as_str()
-        .map(str::to_owned)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("dispatch-{}", uuid::Uuid::new_v4().simple()));
+    let queue_if_offline = args["queue_if_offline"].as_bool().unwrap_or(true);
+    let bot_id = bot.map(|bot| bot.id.as_str()).unwrap_or_default();
+    let supplied_key = args["idempotency_key"].as_str().filter(|key| !key.is_empty());
+    if supplied_key.is_some_and(|key| !crate::messaging::model::valid_id(key)) {
+        return Err(Error(StatusCode::BAD_REQUEST, "Invalid dispatch idempotency_key".into()));
+    }
+    let fresh_id = || format!("task-{}", uuid::Uuid::new_v4().simple());
+    let id = task_id.clone().unwrap_or_else(|| supplied_key.map(|key| {
+        format!("task-dispatch-{}", store::digest(&format!("{bot_id}\n{key}")))
+    }).unwrap_or_else(fresh_id));
+    let key = format!("{}{}", kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX, store::digest(&format!("{}\n{id}\n{}", hub.node_id(), supplied_key.unwrap_or_default())));
     let request = json!({
         "title": args["title"].as_str().unwrap_or("Unified Dispatch"),
         "task": args["task"].as_str().unwrap_or(args["title"].as_str().unwrap_or_default()),
         "backend": constraints.backend,
         "workspace": constraints.workspace,
         "permission_mode": effective_permission.as_deref().or_else(|| args["permission_mode"].as_str()),
-        "idempotency_key": idempotency_key,
+        "idempotency_key": key,
         "trace_id": trace_id,
     });
-    let outcome = scheduler::dispatch(
-        hub,
-        task_id.as_deref(),
-        &constraints,
-        &request,
-        args["queue_if_offline"].as_bool().unwrap_or(true),
-    )
-    .await
-    .map_err(gateway)?;
+    {
+        // Lookup and first save are one critical section. A concurrent retry
+        // must see the same task, even when the caller supplied only a key.
+        static INTENT_GATE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _guard = INTENT_GATE.lock();
+        let existing = hub.ext.store.task(&id)?;
+        if let Some(task) = &existing {
+            if bot.is_some_and(|bot| bot.id != task.bot) {
+                return Err(Error(StatusCode::FORBIDDEN, "Dispatch task belongs to another bot".into()));
+            }
+            let prior = &task.payload["dispatch"];
+            if prior["intent"] == true && prior["request"]["idempotency_key"] != key {
+                return Err(Error(StatusCode::CONFLICT, "Task already has a dispatch intent".into()));
+            }
+            if prior["receipt"].is_null() {
+                if task.closed.is_some() {
+                    return Err(Error(StatusCode::CONFLICT, "Closed tasks cannot be dispatched".into()));
+                }
+                if task.session_id.is_some() || task.session_uuid.is_some() {
+                    return Err(Error(StatusCode::CONFLICT, "Task is already linked to a session".into()));
+                }
+            }
+        }
+        if existing.as_ref().is_none_or(|task| task.payload["dispatch"]["intent"] != true) {
+            tasks::upsert(hub, tasks::Input {
+                id: task_id.clone(),
+                new_id: Some(id.clone()),
+                bot: task_id.is_none().then(|| bot_id.to_owned()),
+                kind: Some("task".into()),
+                title: Some(args["title"].as_str().unwrap_or("统一派单").chars().take(200).collect()),
+                detail: Some(args["task"].as_str().unwrap_or_default().chars().take(8000).collect()),
+                dispatch: Some(json!({
+                    "intent": true,
+                    "state": TaskDispatchState::Queued.as_str(),
+                    "node_id": node_hint,
+                    "constraints": constraints,
+                    "request": request,
+                    "receipt": null,
+                    "queue_if_offline": queue_if_offline,
+                })),
+                depends_on: depends_on(args),
+                trace_id: Some(trace_id.clone()),
+                ..Default::default()
+            })?;
+        }
+    }
+    let dispatch_hub = hub.clone();
+    let dispatch_id = id.clone();
+    // Dropping the MCP invocation leaves the dispatch worker running.
+    let outcome = tokio::spawn(async move { scheduler::run_intent(&dispatch_hub, &dispatch_id, false).await })
+        .await.map_err(|error| gateway(error.to_string()))?
+        .map_err(gateway)?;
     let state = outcome["state"].as_str().unwrap_or("queued");
-    let bot_id = bot.map(|b| b.id.clone()).unwrap_or_default();
-    let payload = json!({
-        "dispatch": {
-            "state": state,
-            "node_id": outcome["node_id"],
-            "constraints": constraints,
-            "request": request,
-            "decision": outcome["decision"],
-            "attempts": outcome["attempts"],
-            "next_retry_at": outcome["next_retry_at"],
-        },
-        "trace_id": trace_id,
-    });
-    let session = if state == TaskDispatchState::Dispatched.as_str() || state == "immediate" {
-        tasks::SessionRef::dispatched(hub, &outcome)
-    } else {
-        None
-    };
-    let deps = depends_on(args);
-    let record = tasks::upsert(
-        hub,
-        tasks::Input {
-            id: task_id.clone(),
-            bot: (task_id.is_none()).then(|| bot_id.clone()),
-            kind: Some("task".into()),
-            title: Some(args["title"].as_str().unwrap_or("统一派单").chars().take(200).collect()),
-            detail: Some(args["task"].as_str().unwrap_or_default().chars().take(8000).collect()),
-            status: (session.is_some()).then(|| "in_progress".to_owned()),
-            payload: Some(payload),
-            depends_on: deps,
-            trace_id: Some(trace_id.clone()),
-            session,
-            ..Default::default()
-        },
-    )?;
     Ok(json!({
         "state": state,
-        "task_id": record.id,
-        "trace_id": trace_id,
+        "task_id": id,
+        "trace_id": outcome["trace_id"].as_str().unwrap_or(&trace_id),
         "node_id": outcome["node_id"],
         "transport": outcome["transport"],
         "session": outcome["session"],
         "decision": outcome["decision"],
         "next_retry_at": outcome["next_retry_at"],
+        "reason": outcome["reason"],
         "protocol": PROTOCOL_NAME,
     }))
 }

@@ -1,5 +1,6 @@
 //! Online desktop setup requests. Reads are ephemeral; creates keep a durable
-//! idempotency receipt, including unknown outcomes. Never replay a create.
+//! idempotency receipt. Durable dispatch requests can recheck an uncertain
+//! result on a desktop that honors the original creation key.
 use super::*;
 use tokio::sync::oneshot;
 
@@ -189,9 +190,29 @@ pub(super) struct CreateRequest {
 pub(super) async fn create(
     axum::extract::State(state): axum::extract::State<ServerState>,
     headers: HeaderMap,
-    Json(req): Json<CreateRequest>,
+    method: axum::http::Method,
+    Json(mut body): Json<Value>,
 ) -> Result<Response, ApiError> {
-    if req.backend_key.trim().is_empty()
+    let durable = method == axum::http::Method::PUT;
+    let mut dispatch_fields = serde_json::Map::new();
+    if durable {
+        if let Some(body) = body.as_object_mut() {
+            body.remove("idempotency_key"); // The authenticated HTTP header owns the key.
+            for key in ["title", "prompt"] {
+                if let Some(value) = body.remove(key) {
+                    if !value.is_string() {
+                        return Err(ApiError::BadRequest(format!("Invalid dispatch {key}")));
+                    }
+                    dispatch_fields.insert(key.to_owned(), value);
+                }
+            }
+        }
+    }
+    let Json(req) = match Json::<CreateRequest>::from_bytes(body.to_string().as_bytes()) {
+        Ok(body) => body,
+        Err(error) => return Ok(error.into_response()),
+    };
+    if (!durable && req.backend_key.trim().is_empty())
         || req.backend_key.len() > 256
         || req.cwd.as_ref().is_some_and(|v| v.len() > 4096)
         || req.reasoning_effort.as_ref().is_some_and(|v| v.len() > 64)
@@ -204,13 +225,15 @@ pub(super) async fn create(
             "Invalid backend, path, model or permission mode".into(),
         ));
     }
-    dispatch(
-        &state,
-        &headers,
-        "create_session",
-        serde_json::to_value(req).unwrap(),
-    )
-    .await
+    let mut payload = serde_json::to_value(req).unwrap();
+    if durable {
+        let key = headers.get("Idempotency-Key").and_then(|value| value.to_str().ok())
+            .filter(|key| key.starts_with(kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX))
+            .ok_or_else(|| ApiError::BadRequest("Dispatch creation requires a dispatch idempotency key".into()))?;
+        payload["idempotency_key"] = json!(key);
+        payload.as_object_mut().expect("serialized create request is an object").extend(dispatch_fields);
+    }
+    dispatch(&state, &headers, "create_session", payload).await
 }
 
 fn response((status, body): Reply) -> Response {
@@ -253,7 +276,7 @@ pub(super) async fn dispatch_for_boot(
         "sessions.content.read"
     };
     let auth = worker_auth_from_headers(state, headers, scope)?;
-    let id = format!("setup_{}", Uuid::new_v4().simple());
+    let mut id = format!("setup_{}", Uuid::new_v4().simple());
     // A desktop monitor token can inspect and control a sibling Worker without
     // a mobile pairing. Wake that Worker before sending the setup frame so its
     // agent does not reject the request while sync_enabled is still false.
@@ -269,6 +292,8 @@ pub(super) async fn dispatch_for_boot(
         // Offline and legacy desktops serve history from the SQLite mirror.
         return Ok((204, Value::Null));
     }
+    let durable = creating && payload["idempotency_key"].as_str()
+        .is_some_and(|key| key.starts_with(kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX));
     if creating {
         let key = headers
             .get("Idempotency-Key")
@@ -277,42 +302,48 @@ pub(super) async fn dispatch_for_boot(
             .ok_or_else(|| ApiError::BadRequest("Idempotency-Key is required".into()))?;
         let db = state.inner.db.lock();
         let existing = db.query_row(
-            "SELECT payload_json, status_code, response_json FROM session_creates WHERE binding_id=?1 AND idempotency_key=?2",
-            params![auth.binding_id, key], |row| Ok((row.get::<_,String>(0)?, row.get::<_,Option<u16>>(1)?, row.get::<_,Option<String>>(2)?)),
+            "SELECT payload_json, status_code, response_json, id FROM session_creates WHERE binding_id=?1 AND idempotency_key=?2",
+            params![auth.binding_id, key], |row| Ok((row.get::<_,String>(0)?, row.get::<_,Option<u16>>(1)?, row.get::<_,Option<String>>(2)?, row.get::<_,String>(3)?)),
         ).optional()?;
-        if let Some((original, status, body)) = existing {
+        if let Some((original, status, body, existing_id)) = existing {
             if original != payload.to_string() {
                 return Err(ApiError::Conflict(
                     "A creation request cannot be changed when checking its result".into(),
                 ));
             }
-            return Ok(match (status, body) {
-                (Some(status), Some(body)) => {
-                    (status, serde_json::from_str(&body).unwrap_or(Value::Null))
-                }
-                _ => (
-                    202,
-                    json!({"error":"creation_unconfirmed","detail":"Creation is still pending or its result is unknown. Check again or inspect the session list before starting another session."}),
-                ),
-            });
+            if let (Some(status), Some(body)) = (status, body) {
+                return Ok((status, serde_json::from_str(&body).unwrap_or(Value::Null)));
+            }
+            if !durable {
+                return Ok((202, json!({"error":"creation_unconfirmed","detail":"Creation is still pending or its result is unknown. Check again using the same request."})));
+            }
+            id = existing_id;
+        } else {
+            if agent.is_none() {
+                return Err(ApiError::Conflict(
+                    "Desktop is offline; session was not created".into(),
+                ));
+            }
+            db.execute("INSERT INTO session_creates(id,binding_id,device_id,idempotency_key,payload_json) VALUES(?1,?2,?3,?4,?5)",
+                params![id, auth.binding_id, auth.worker_id, key, payload.to_string()])?;
         }
-        if agent.is_none() {
-            return Err(ApiError::Conflict(
-                "Desktop is offline; session was not created".into(),
-            ));
-        }
-        db.execute("INSERT INTO session_creates(id,binding_id,device_id,idempotency_key,payload_json) VALUES(?1,?2,?3,?4,?5)",
-            params![id, auth.binding_id, auth.worker_id, key, payload.to_string()])?;
+    }
+    if durable && !agent.as_ref().is_some_and(|agent| {
+        agent.capabilities.iter().any(|feature| feature == kode_relay_protocol::FEATURE_DISPATCH_CREATE)
+    }) {
+        return Err(ApiError::Conflict("Desktop does not support durable dispatch creation".into()));
     }
     let agent = agent
         .ok_or_else(|| ApiError::Conflict("Desktop is offline; connect it and retry".into()))?;
     let (tx, rx) = oneshot::channel();
     let pending_key = (auth.worker_id.clone(), id.clone());
-    state
-        .inner
-        .setup_pending
-        .lock()
-        .insert(pending_key.clone(), tx);
+    {
+        let mut pending = state.inner.setup_pending.lock();
+        if pending.contains_key(&pending_key) {
+            return Ok((202, json!({"error":"creation_unconfirmed","detail":"Creation is still pending."})));
+        }
+        pending.insert(pending_key.clone(), tx);
+    }
     let guard = PendingGuard {
         state: state.clone(),
         key: pending_key,
@@ -328,7 +359,7 @@ pub(super) async fn dispatch_for_boot(
             409,
             json!({"error":"desktop_offline","detail":"Desktop disconnected; request was not sent"}),
         );
-        if creating {
+        if creating && !durable {
             store_result(state, &auth.worker_id, &id, &reply)?;
         }
         return Ok(reply);
@@ -421,7 +452,9 @@ fn store_result(
     reply: &Reply,
 ) -> Result<(), ApiError> {
     state.inner.db.lock().execute(
-        "UPDATE session_creates SET status_code=?1,response_json=?2 WHERE id=?3 AND device_id=?4 AND status_code IS NULL",
+        "UPDATE session_creates SET status_code=?1,response_json=?2
+         WHERE id=?3 AND device_id=?4 AND status_code IS NULL
+         AND (json_extract(payload_json, '$.idempotency_key') IS NULL OR (?1 >= 200 AND ?1 < 300))",
         params![reply.0, reply.1.to_string(), id, device_id])?;
     Ok(())
 }

@@ -386,7 +386,7 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/bindings/current", delete(mobile::forget))
         .route(
             "/api/v1/sessions",
-            get(mobile::list_sessions).post(setup::create),
+            get(mobile::list_sessions).post(setup::create).put(setup::create),
         )
         .route("/api/v1/backends", get(setup::backends))
         .route("/api/v1/backends/:key/models", get(setup::models))
