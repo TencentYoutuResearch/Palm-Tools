@@ -76,7 +76,7 @@ jobs:
           fi
 
       - name: Test PR check scripts
-        run: node --test kode/scripts/check-pr-local-validation.test.mjs kode/scripts/check-bare-cjk.test.mjs kode/scripts/ratchet.test.mjs kode/scripts/verify.test.mjs
+        run: node --test kode/scripts/check-pr-local-validation.test.mjs kode/scripts/check-bare-cjk.test.mjs kode/scripts/ratchet.test.mjs kode/scripts/verify.test.mjs kode/deploy/verify-ios-ipa.test.mjs
 
       - name: Check Cargo lockfile
         working-directory: kode
@@ -91,6 +91,13 @@ jobs:
       - name: Check DSH translations
         working-directory: kode/integrations/dsh
         run: npm run i18n:check
+
+      - name: Check the iOS export options against the project
+        # Needs no Xcode. Every target that ends up inside the IPA must be mapped
+        # in ExportOptions-adhoc.plist, because the export otherwise signs a Watch
+        # app or an extension without a profile and still reports success.
+        working-directory: kode
+        run: node deploy/verify-ios-ipa.mjs --export-options apps/mobile/ios/ExportOptions-adhoc.plist --project apps/mobile/ios/Runner.xcodeproj/project.pbxproj
 
   session-contracts:
     name: Session relation contracts

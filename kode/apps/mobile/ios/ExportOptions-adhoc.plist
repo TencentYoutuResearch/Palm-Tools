@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>ad-hoc</string>
+	<key>signingStyle</key>
+	<string>manual</string>
+	<key>teamID</key>
+	<string>CRY5MTFJN7</string>
+	<key>signingCertificate</key>
+	<string>iPhone Distribution: Xiaosong Wang (CRY5MTFJN7)</string>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>com.tencent.kodeMobile</key>
+		<string>kode_adhoc_wildcard_v4</string>
+		<key>com.tencent.kodeMobile.watchkitapp</key>
+		<string>kode_adhoc_wildcard_v4</string>
+	</dict>
+	<key>stripSwiftSymbols</key>
+	<true/>
+	<key>uploadSymbols</key>
+	<false/>
+</dict>
+</plist>
