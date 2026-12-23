@@ -84,7 +84,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
   }
 
   return {
-    async mount(source, DateClass = Date) {
+    async mount(source, DateClass = Date, timers = {}) {
       vm.runInNewContext(source, {
         Date: DateClass,
         window: {
@@ -108,6 +108,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
         clearTimeout() {},
         setInterval: () => 0,
         clearInterval() {},
+        ...timers,
         fetch: async (url, init) => {
           const body = init?.body ? JSON.parse(init.body) : null
           if (body) requests.push({ url: String(url), body })
@@ -355,13 +356,14 @@ test('sessionTreeLinks enriches child links with Host agent, catalog, inbox, and
   ])
 })
 
-test('a new relay refreshes the child tree even when the projection length stays capped', async () => {
+test('the child tree stays idle until a relay changes even when its projection length stays capped', async t => {
   const source = await readAgentClientSource()
   const h = createHarness()
   class FixedDate extends Date {
     static now() { return 10_000 }
   }
-  await h.mount(source, FixedDate)
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  await h.mount(source, FixedDate, { setTimeout, clearTimeout, setInterval, clearInterval })
   const dock = h.registry.find(row => row.options.id === 'kode-subagents-pill')
   let relays = [{ id: 'assignment' }]
   const props = { sessionId: 'session-main', sessions: h.ctx.sessions,
@@ -373,8 +375,10 @@ test('a new relay refreshes the child tree even when the projection length stays
   await new Promise(setImmediate)
   const initial = reads()
   assert.ok(initial > 0)
+  t.mock.timers.tick(60_000)
+  await new Promise(setImmediate)
   h.render(render)
-  assert.equal(reads(), initial)
+  assert.equal(reads() - initial, 0, 'no session-tree HTTP reads while idle')
   relays = [{ id: 'report' }]
   h.render(render)
   await new Promise(setImmediate)
