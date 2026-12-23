@@ -1,8 +1,8 @@
 import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
@@ -83,8 +83,65 @@ test('collapsed account launcher is a centered 36px footer stack in every update
   if (!chrome) { t.skip('headless Chrome is not installed'); return }
 
   const dir = await mkdtemp(join(tmpdir(), 'kode-collapsed-rail-'))
+  const browser = spawn(chrome, [
+    ...headlessArgs, '--disable-gpu', '--no-sandbox', '--remote-debugging-port=0',
+    `--user-data-dir=${join(dir, 'chrome-profile')}`, 'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+  let ws
   try {
-    const htmlPath = join(dir, 'collapsed-rail.html')
+    const debuggerUrl = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Chrome DevTools startup timed out')), 15000)
+      const finish = (error, url) => {
+        clearTimeout(timer)
+        if (error) reject(error)
+        else resolve(url)
+      }
+      let stderr = ''
+      browser.stderr.on('data', chunk => {
+        stderr += chunk
+        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
+        if (match) finish(null, match[1])
+      })
+      browser.once('error', finish)
+      browser.once('exit', code => finish(new Error(`Chrome exited (${code}): ${stderr}`)))
+    })
+    const port = new URL(debuggerUrl).port
+    const targets = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(10000) }).then(response => response.json())
+    const page = targets.find(target => target.type === 'page')
+    assert.ok(page, 'Chrome opened a page target')
+    ws = new WebSocket(page.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Chrome DevTools connection timed out')), 10000)
+      ws.addEventListener('open', () => { clearTimeout(timer); resolve() }, { once: true })
+      ws.addEventListener('error', () => { clearTimeout(timer); reject(new Error('Chrome DevTools connection failed')) }, { once: true })
+    })
+    let nextId = 0
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++nextId
+      const finish = message => {
+        clearTimeout(timer)
+        ws.removeEventListener('message', receive)
+        if (message.error) reject(new Error(message.error.message))
+        else resolve(message.result)
+      }
+      const receive = event => {
+        const message = JSON.parse(event.data)
+        if (message.id === id) finish(message)
+      }
+      const timer = setTimeout(() => finish({ error: { message: `Chrome DevTools timed out on ${method}` } }), 10000)
+      ws.addEventListener('message', receive)
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+    const emulateMotion = value => cdp('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value }],
+    })
+    const evaluate = async expression => {
+      const response = await cdp('Runtime.evaluate', { expression, returnByValue: true })
+      assert.equal(response.exceptionDetails, undefined, expression)
+      return response.result.value
+    }
+    await emulateMotion('no-preference')
+    const { frameTree } = await cdp('Page.getFrameTree')
     const html = `<!doctype html>
 <html>
 <head>
@@ -178,16 +235,13 @@ test('collapsed account launcher is a centered 36px footer stack in every update
 </script>
 </body>
 </html>`
-    await writeFile(htmlPath, html, 'utf8')
-    const dumped = execFileSync(chrome, [
-      ...headlessArgs,
-      '--disable-gpu', '--no-sandbox',
-      `--user-data-dir=${join(dir, 'chrome-profile')}`,
-      '--dump-dom', `file://${htmlPath}`,
-    ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] })
-    const match = dumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
-    assert.ok(match, 'headless Chrome dumped computed geometry JSON')
-    const result = JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'))
+    await cdp('Page.setDocumentContent', { frameId: frameTree.frame.id, html })
+    assert.equal(await evaluate("matchMedia('(prefers-reduced-motion: no-preference)').matches"), true)
+    const result = JSON.parse(await evaluate("document.getElementById('out').textContent"))
+    await emulateMotion('reduce')
+    assert.equal(await evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches"), true)
+    const reduced = await evaluate("setState({ update: 'busy' }); read()")
+    assert.equal(reduced.updateAnimation, 'none', 'busy respects reduced motion')
 
     const alpha = color => {
       const slash = color.match(/\/\s*([\d.]+)\)/)
@@ -262,7 +316,7 @@ test('collapsed account launcher is a centered 36px footer stack in every update
         assert.equal(s.updateProgressContent, '""', `${name}: busy paints the progress slot`)
         assert.ok(parseFloat(s.updateProgress) > 7 && parseFloat(s.updateProgress) <= 8,
           `${name}: busy consumes --kode-update-progress (25% of 32px -> ${s.updateProgress})`)
-        assert.notEqual(s.updateAnimation, 'none', `${name}: busy spins when motion is allowed`)
+        assert.equal(s.updateAnimation, 'kode-loading-spin', `${name}: busy spins when motion is allowed`)
       } else {
         assert.equal(s.updateProgressContent, 'none', `${name}: no progress slot outside busy`)
       }
@@ -276,6 +330,10 @@ test('collapsed account launcher is a centered 36px footer stack in every update
     assert.equal(baseline.avatarBackground, 'rgba(0, 0, 0, 0)', 'baseline avatar has no tinted circle')
     assert.equal(baseline.dotZIndex, 'auto', 'baseline sync dot has no stacking context')
   } finally {
+    ws?.close()
+    if (browser.pid && browser.exitCode === null && browser.signalCode === null) {
+      await new Promise(resolve => { browser.once('exit', resolve); browser.kill() })
+    }
     await rm(dir, { recursive: true, force: true })
   }
 })
