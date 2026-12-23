@@ -287,9 +287,15 @@ impl MetricsLog {
     /// 读取最近 7 天事件并聚合。streaming 读取,大文件不会 OOM。
     /// 坏行(JSON parse error)直接跳过,不影响其它行。
     pub fn aggregate_7d(&self) -> std::io::Result<Aggregate7d> {
-        let now = now_secs();
+        self.aggregate_7d_at(now_secs())
+    }
+
+    /// `aggregate_7d()` 的确定性版本:7 天窗口和「今日」边界全部由传入的 `now` 决定。
+    /// 生产路径传 `now_secs()`,测试传固定时间戳 — 写入与聚合共用同一个 `now`,
+    /// 跨午夜时不会出现事件按旧的一天算、聚合按新的一天算。
+    fn aggregate_7d_at(&self, now: i64) -> std::io::Result<Aggregate7d> {
         let cutoff_7d = now - 7 * 24 * 3600;
-        // "今日"= 当前 utc 0 点 之后(简化 — GUI 需求是粗略数字,不必处理时区)
+        // "今日"= `now` 所在 utc 日 0 点 之后(简化 — GUI 需求是粗略数字,不必处理时区)
         let cutoff_today = now - (now % 86400);
 
         let mut agg = Aggregate7d::default();
@@ -438,6 +444,9 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    // 固定 UTC 日界:窗口/今日相关的测试不依赖运行时的真实时钟。
+    const TEST_DAY_START: i64 = 20_000 * 86400;
+
     fn make_log(tmp: &TempDir) -> MetricsLog {
         // .kode 目录得先有(模拟 MemoryStore::open 已建)
         std::fs::create_dir_all(tmp.path().join(".kode")).unwrap();
@@ -473,7 +482,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let log = make_log(&tmp);
 
-        let now = now_secs();
+        let now = TEST_DAY_START + 12 * 3600;
         // 8 天前的事件 — 应被过滤
         let mut old = MetricsEvent::new(EventKind::Propose).author("a");
         old.ts = now - 8 * 86400;
@@ -483,7 +492,7 @@ mod tests {
         recent.ts = now - 3600;
         log.append(&recent);
 
-        let agg = log.aggregate_7d().unwrap();
+        let agg = log.aggregate_7d_at(now).unwrap();
         assert_eq!(agg.totals, 1);
         assert_eq!(agg.by_kind.get("propose").copied(), Some(1));
     }
@@ -626,7 +635,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let log = make_log(&tmp);
 
-        let now = now_secs();
+        let now = TEST_DAY_START + 12 * 3600; // 当日 12:00 UTC
         // 1 小时前(今日内)
         let mut a = MetricsEvent::new(EventKind::Propose).author("x");
         a.ts = now - 3600;
@@ -636,10 +645,39 @@ mod tests {
         b.ts = now - 2 * 86400;
         log.append(&b);
 
-        let agg = log.aggregate_7d().unwrap();
+        let agg = log.aggregate_7d_at(now).unwrap();
         assert_eq!(agg.today_proposes, 1);
         // 7 天内 propose 总计是 2
         assert_eq!(agg.by_kind.get("propose").copied(), Some(2));
+    }
+
+    #[test]
+    fn today_proposes_boundary_crosses_midnight_with_injected_now() {
+        let midnight = TEST_DAY_START + 86400;
+        let yesterday_late = midnight - 3600; // 前一日 23:00 UTC
+        let mut a = MetricsEvent::new(EventKind::Propose).author("x");
+        a.ts = yesterday_late;
+
+        // 午夜前一秒:该事件仍在「今日」内
+        let before_tmp = TempDir::new().unwrap();
+        let before = make_log(&before_tmp);
+        before.append(&a);
+        let agg = before.aggregate_7d_at(midnight - 1).unwrap();
+        assert_eq!(agg.today_proposes, 1);
+        assert_eq!(agg.by_kind.get("propose").copied(), Some(1));
+
+        // 午夜后一秒:同一条事件已出「今日」,恰好落在日界上的事件计入
+        let after_tmp = TempDir::new().unwrap();
+        let after = make_log(&after_tmp);
+        after.append(&a);
+        let mut at_boundary = MetricsEvent::new(EventKind::Propose).author("x");
+        at_boundary.ts = midnight;
+        after.append(&at_boundary);
+        let agg = after.aggregate_7d_at(midnight + 1).unwrap();
+        assert_eq!(agg.today_proposes, 1);
+        // 7 天内 propose 总计是 2
+        assert_eq!(agg.by_kind.get("propose").copied(), Some(2));
+        assert_eq!(agg.totals, 2);
     }
 }
 
