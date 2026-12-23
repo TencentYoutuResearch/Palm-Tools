@@ -1689,13 +1689,15 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       sessions: sessionList,
       incomingTexts: _cachedIncomingTexts,
     );
-    final localQueue = queuedMessages
-        .where(
-          (item) =>
-              item.status == SessionMessageQueueStatus.submitting ||
-              item.status == SessionMessageQueueStatus.failed,
-        )
-        .toList(growable: false);
+    final localQueue = summary?.runtimeBackendKey?.startsWith('dsh:') == true
+        ? queuedMessages
+              .where(
+                (item) =>
+                    item.status == SessionMessageQueueStatus.submitting ||
+                    item.status == SessionMessageQueueStatus.failed,
+              )
+              .toList(growable: false)
+        : const <QueuedSessionMessage>[];
     final serverOwnedOutbounds =
         queuedMessages
             .where((item) => item.serverItemId != null)
