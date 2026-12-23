@@ -2370,23 +2370,80 @@ pub async fn settle_after_completion(hub: &std::sync::Arc<super::Hub>) -> Option
     Some(result)
 }
 
+/// Backfill the state rows for workspaces written before the paired transaction
+/// existed. The visible workspace membership is authoritative for old data.
+fn repair_archive_membership(hub: &super::Hub, snapshot: &Snapshot, now: u64) -> Result<bool> {
+    let archive = archive_ids(&snapshot.workspaces["value"]);
+    let mut states = snapshot.states.clone();
+    for (id, row) in &mut states {
+        if row.state == State::Archived && !archive.contains(id.as_str()) {
+            *row = StateRow { state_changed_at: now, reactivated_at: Some(now), ..Default::default() };
+        }
+    }
+    for id in archive {
+        let row = states.entry(id.to_owned()).or_default();
+        if !matches!(row.state, State::Archived | State::Purged) {
+            *row = StateRow { state: State::Archived, state_changed_at: now, ..Default::default() };
+        }
+    }
+    if states == snapshot.states {
+        return Ok(false);
+    }
+    hub.store.save_documents([
+        (DOCUMENT, snapshot.revision, states_to_value(&states)),
+        ("workspaces", snapshot.workspaces["revision"].as_u64().unwrap_or_default(), snapshot.workspaces["value"].clone()),
+    ])?;
+    Ok(true)
+}
+
 /// First background pass after start, then the steady interval.
-pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
-pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(120);
+pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(900);
 
 /// Background pass, as the lifecycle settings allow: archive and release idle
 /// processes like `prune --apply --release`. Never purges records or removes
 /// worktrees (those stay explicit) and writes nothing when there is no work.
 pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
     let now = crate::now_ms();
-    // A completion signal often has no effects. Recheck live Git state in
-    // execute() before applying a candidate plan, not on every signal.
-    let snapshot = read_inventory(hub, now, Inventory::Background)?;
-    let planned = plan(&snapshot.sessions, &snapshot.policy, now, Mode::DryRun);
-    if !has_work(&planned) {
-        return Ok(None);
+    // A process can stop after accepting input and before applying the wake.
+    // The durable queue and projected runtime state recover those wakes.
+    let mut snapshot = read_inventory(hub, now, Inventory::Background)?;
+    let cursor = hub.ext.store.state("lifecycle_workspace_cursor")?.unwrap_or(Value::Null);
+    let mut woke = false;
+    for session in snapshot.sessions.iter().filter(|row| row.busy && row.state == State::Archived) {
+        woke |= reactivate(hub, &session.id)?;
     }
-    execute(hub, Mode::Apply, true, false).map(Some)
+    if woke {
+        snapshot = read_inventory(hub, now, Inventory::Background)?;
+    }
+    if cursor.is_null() && repair_archive_membership(hub, &snapshot, now)? {
+        snapshot = read_inventory(hub, now, Inventory::Background)?;
+    }
+    // The workspace revision is durable. Keep the applied membership as well,
+    // so a pin-only or layout edit does not replay old parent completions.
+    let revision = &snapshot.workspaces["revision"];
+    let archived = &snapshot.workspaces["value"]["global"]["archivedSessionIds"];
+    if cursor["revision"] != *revision {
+        let previous = cursor["archived"].as_array();
+        if archived.as_array().into_iter().flatten().any(|id| {
+            previous.is_none_or(|ids| !ids.contains(id))
+        }) && note_archived(hub)? {
+            snapshot = read_inventory(hub, now, Inventory::Background)?;
+        }
+    }
+    let planned = plan(&snapshot.sessions, &snapshot.policy, now, Mode::DryRun);
+    let result = if has_work(&planned) {
+        Some(execute(hub, Mode::Apply, true, false)?)
+    } else {
+        None
+    };
+    if cursor["revision"] != snapshot.workspaces["revision"] {
+        hub.ext.store.set_state("lifecycle_workspace_cursor", &json!({
+            "revision": snapshot.workspaces["revision"],
+            "archived": snapshot.workspaces["value"]["global"]["archivedSessionIds"],
+        }))?;
+    }
+    Ok(result)
 }
 
 fn has_work(planned: &Plan) -> bool {

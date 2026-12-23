@@ -461,6 +461,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
     task.updated = now;
     store.save_task(&task)?;
     if matches!(task.status.as_str(), "done" | "cancelled") {
+        hub.store.lifecycle_wake.send_replace(());
         if let Err(error) = crate::messaging::session_lifecycle::note_task_finished(hub, task.session_uuid.as_deref(), task.session_id) {
             tracing::debug!(%error, "task completion signal skipped");
         }
