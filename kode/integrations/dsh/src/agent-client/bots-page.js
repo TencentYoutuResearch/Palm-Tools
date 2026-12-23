@@ -23,6 +23,20 @@
       const cfg = typeof row === 'object' && row?.config && typeof row.config === 'object' ? row.config : {}
       return [{ type, name: (typeof row === 'object' && text(row?.name, 64)) || fallbackConnectorName(type, cfg.app_id), config: cfg }]
     }).slice(0, 8)
+    const normalizePath = value => {
+      if (typeof value !== 'string') return null
+      const trimmed = value.trim()
+      if (!trimmed || trimmed.length > 4096 || trimmed.includes('\0')) return null
+      return trimmed
+    }
+    const rawWorkspaces = Array.isArray(raw.workspaces)
+      ? raw.workspaces.map(row => normalizePath(typeof row === 'string' ? row : row?.path ?? row?.name)).filter(Boolean)
+      : []
+    const storedWorkspaces = [...new Set(rawWorkspaces)].slice(0, 16)
+    const legacyCwd = normalizePath(raw.default_cwd)
+    const displayWorkspaces = storedWorkspaces.length
+      ? storedWorkspaces
+      : (legacyCwd && (/^(?:\/|~\/|[A-Za-z]:[\\/])/.test(legacyCwd) || legacyCwd.includes('/')) ? [legacyCwd] : [])
     return {
       bot: {
         name, tagline: text(raw.tagline, 120), persona: typeof raw.persona === 'string' ? raw.persona.trim().slice(0, 16000) : '',
@@ -30,11 +44,14 @@
         backend_key: backend?.backend_key ?? '', model: text(raw.model, 160),
         permission_ceiling: BOT_CEILINGS.some(row => row.value === raw.permission_ceiling) ? raw.permission_ceiling : 'default',
         default_cwd: null,
+        ...(storedWorkspaces.length ? { workspaces: storedWorkspaces } : {}),
         avatar: typeof raw.avatar === 'string' && /^gallery\/[^/\\\x00]+$/.test(raw.avatar) && !raw.avatar.includes('..') ? raw.avatar : null,
         banner, template: text(raw.template, 64), ...(raw.outbound === 'draft' ? { outbound: 'draft' } : {}),
       },
       skills,
       connectors,
+      workspaces: displayWorkspaces,
+      requestedAgent: text(raw.backend_key, 120),
       // Routines name a catalog entry; the time and WeCom chat may differ.
       routines: (Array.isArray(raw.routines) ? raw.routines : []).flatMap(row => {
         const routine = catalog.find(item => item.id === (typeof row === 'string' ? row : row?.id))
@@ -106,18 +123,73 @@
   function BotProposalCard({ code, streaming }) {
     const { data } = useBots(), library = useAvatarLibrary(true)
     const [state, setState] = useState(() => proposalRuns.get(code)?.state ?? { phase: 'idle' })
+    const [personaExpanded, setPersonaExpanded] = useState(false)
     useEffect(() => {
       const run = proposalRuns.get(code)
       if (!run) return
       run.listeners.add(setState); setState(run.state)
       return () => run.listeners.delete(setState)
     }, [code])
-    if (streaming) return h('div', { className: 'kode-bot-proposal is-loading', role: 'status' }, h(IconLoadingOutlineRegular, { size: 16 }), '正在生成伙伴预览…')
-    if (!data) return h('div', { className: 'kode-bot-proposal is-loading', role: 'status' }, '正在读取伙伴…')
+    useEffect(() => { setPersonaExpanded(false) }, [code])
+    if (streaming || !data) {
+      const loadingTitle = streaming ? '正在生成伙伴预览…' : '正在读取伙伴…'
+      return h('div', { className: 'kode-bot-proposal is-loading', role: 'status', 'aria-live': 'polite' },
+        h('div', { className: 'kode-bp-topband', 'aria-hidden': true }),
+        h('div', { className: 'kode-bp-head' },
+          h('div', { className: 'kode-bp-id' },
+            h('span', { className: 'kode-bp-avatar-fallback is-loading', 'aria-hidden': true }, h(IconLoadingOutlineRegular, { size: 18 })),
+            h('div', { className: 'kode-bp-titles' },
+              h('div', { className: 'kode-bp-name-row' },
+                h('span', { className: 'kode-bp-name' }, loadingTitle),
+                streaming && h('span', { className: 'kode-bp-badge is-bot' }, '流式解析中')),
+              h('div', { className: 'kode-bp-skel', style: { width: '68%' }, 'aria-hidden': true })))),
+        h('div', { className: 'kode-bp-body', 'aria-hidden': true },
+          h('div', { className: 'kode-bp-skel is-block', style: { width: '92%' } }),
+          h('div', { className: 'kode-bp-grid' },
+            h('div', { className: 'kode-bp-skel is-cell' }),
+            h('div', { className: 'kode-bp-skel is-cell' }))))
+    }
     let proposal
-    try { proposal = botProposal(code, data.agents, data.routines ?? []) } catch (failure) { return h('div', { className: 'kode-bot-proposal' }, h(Failure, { text: failure.message })) }
-    const { bot, skills, routines, connectors } = proposal
+    try { proposal = botProposal(code, data.agents, data.routines ?? []) } catch (failure) {
+      return h('div', { className: 'kode-bot-proposal is-error', role: 'alert' },
+        h('div', { className: 'kode-bp-topband is-error', 'aria-hidden': true }),
+        h('div', { className: 'kode-bp-head' },
+          h('div', { className: 'kode-bp-id' },
+            h('span', { className: 'kode-bp-avatar-fallback is-error', 'aria-hidden': true }, '!'),
+            h('div', { className: 'kode-bp-titles' },
+              h('div', { className: 'kode-bp-name-row' },
+                h('h3', { className: 'kode-bp-name' }, '伙伴预览校验未通过'),
+                h('span', { className: 'kode-bp-badge is-err' }, '配置需修正'))))),
+        h('div', { className: 'kode-bp-body' },
+          h('div', { className: 'kode-bp-notice is-err' }, h(Failure, { text: failure.message }))),
+        h('div', { className: 'kode-bp-footer' },
+          h('span', { className: 'kode-bp-footer-note' }, '请让对话重新输出伙伴预览卡。')))
+    }
+    const { bot, skills, routines, connectors, workspaces = [] } = proposal
     const agent = data.agents.find(row => row.backend_key === bot.backend_key)
+    const agentLabel = agent?.name ?? (bot.backend_key ? kodeT('{name} 不可用', { name: bot.backend_key }) : kodeT('默认 Agent'))
+    const toneLabel = typeof toneMeta === 'function' ? toneMeta(bot.tone).label : (bot.tone || '靠谱同事')
+    const ceilingText = typeof ceilingLabel === 'function' ? ceilingLabel(bot.permission_ceiling) : (BOT_CEILINGS.find(row => row.value === bot.permission_ceiling)?.label ?? bot.permission_ceiling)
+    const formatCron = expr => typeof cronLabel === 'function' ? cronLabel(expr) : expr
+    const compactPath = value => String(value).replace(/^\/(?:Users|home)\/[^/]+/, '~')
+    const isWorking = state.phase === 'working'
+    const isDone = state.phase === 'done'
+    const hasPartialFail = isDone && state.failed?.length > 0
+    const cardTone = hasPartialFail ? ' is-warn' : isDone ? ' is-done' : state.error ? ' is-error' : isWorking ? ' is-working' : ''
+    const topBandTone = isDone && !hasPartialFail ? ' is-done' : state.error ? ' is-error' : ''
+    const avatarStatus = isWorking ? 'delegating' : isDone ? 'done' : 'idle'
+    const monogram = Array.from(String(bot.name || '伙').trim())[0] || '伙'
+    const avatarNode = typeof AgentAvatar !== 'undefined' && AgentAvatar && typeof botProfile === 'function'
+      ? h('span', { className: 'kode-bp-avatar' },
+        h(AgentAvatar, { profile: botProfile({ ...bot, agent_type: agent?.type }), host: 'local', size: 44, status: avatarStatus, preview: true }))
+      : h('span', { className: `kode-bp-avatar-fallback${isWorking ? ' is-working' : isDone ? ' is-done' : ''}`, 'aria-hidden': true }, monogram)
+    const phaseBadge = isWorking
+      ? h('span', { className: 'kode-bp-badge is-accent' }, h('span', { className: 'kode-bp-dot is-blue is-pulse', 'aria-hidden': true }), '创建中')
+      : hasPartialFail
+        ? h('span', { className: 'kode-bp-badge is-warn' }, '已创建 · 部分失败')
+        : isDone
+          ? h('span', { className: 'kode-bp-badge is-ok' }, '✓ 已创建')
+          : h('span', { className: 'kode-bp-badge is-bot' }, '待确认')
     const create = () => {
       if (proposalRuns.has(code)) return
       const run = { state: { phase: 'working', note: '正在创建伙伴…' }, listeners: new Set([setState]) }
@@ -130,19 +202,95 @@
         })
         .catch(failure => { proposalRuns.delete(code); publish({ phase: 'idle', error: failure.message }) })
     }
-    const open = () => {
-      if (state.sessionId && typeof openBotChat === 'function') { void openBotChat(state.sessionId); return }
+    const openSettings = () => {
       requestedBotProfile = state.id; openBotsPage?.(); window.dispatchEvent(new CustomEvent('kode-bot-profile'))
     }
-    return h('div', { className: 'kode-bot-proposal' },
-      h(BotNameplate, { bot: { ...bot, skills, connectors, agent_type: agent?.type }, library, agentName: agent?.name ?? bot.backend_key, routines }),
-      proposal.agentMissing && h('p', { className: 'kode-config-note' }, kodeT('对话里选的 Agent 在这台电脑不可用，改用 {name}。', { name: agent?.name ?? kodeT('默认 Agent') })),
-      state.phase === 'done'
-        ? h('div', { className: 'kode-bot-proposal-actions' }, h(Button, { variant: 'primary', onClick: open }, state.sessionId ? '已创建 · 打开对话' : '已创建 · 打开伙伴'), state.failed?.length > 0 && h(Failure, { text: kodeT('这些没设置成功，可以在伙伴设置里重试：{list}', { list: state.failed.join('、') }) }))
-        : h('div', { className: 'kode-bot-proposal-actions' },
-          h(Button, { variant: 'primary', disabled: state.phase === 'working' || !bot.backend_key, onClick: create }, state.phase === 'working' ? state.note : '创建伙伴并打招呼'),
-          state.phase !== 'working' && h('span', { className: 'kode-secondary' }, '想改哪里直接告诉我。')),
-      h(Failure, { text: state.error }))
+    const open = () => {
+      if (state.sessionId && typeof openBotChat === 'function') { void openBotChat(state.sessionId); return }
+      openSettings()
+    }
+    const skillChips = skills.length > 0
+      ? (typeof BotSkillChips !== 'undefined' && BotSkillChips
+        ? h(BotSkillChips, { skills })
+        : h('span', { className: 'kode-bot-skill-chips' }, ...skills.map(skill => h('span', { key: skill.slug, className: 'kode-bot-skill-chip', title: skill.description || skill.slug }, `✦ ${skill.name}`))))
+      : null
+    const connectorChips = connectors.length > 0
+      ? (typeof BotConnectorChips !== 'undefined' && BotConnectorChips
+        ? h(BotConnectorChips, { connectors })
+        : h('span', { className: 'kode-bot-skill-chips' }, ...connectors.map((conn, index) => h('span', { key: conn.id ?? `${conn.type}:${index}`, className: 'kode-bot-skill-chip' }, conn.name || conn.type))))
+      : null
+    const hasLeftSpec = workspaces.length > 0 || Boolean(skillChips) || Boolean(connectorChips)
+    const hasRightSpec = routines.length > 0
+    const showGrid = hasLeftSpec || hasRightSpec
+    const gridSingle = hasLeftSpec !== hasRightSpec
+    return h('div', { className: `kode-bot-proposal${cardTone}`, 'data-phase': state.phase },
+      h('div', { className: `kode-bp-topband${topBandTone}`, 'aria-hidden': true }),
+      isWorking && h('div', { className: 'kode-bp-progress', 'aria-hidden': true }, h('div', { className: 'kode-bp-progress-fill' })),
+      h('div', { className: 'kode-bp-head' },
+        h('div', { className: 'kode-bp-id' },
+          avatarNode,
+          h('div', { className: 'kode-bp-titles' },
+            h('div', { className: 'kode-bp-name-row' },
+              h('h3', { className: 'kode-bp-name' }, bot.name),
+              phaseBadge),
+            bot.tagline && h('p', { className: 'kode-bp-tagline', title: bot.tagline }, bot.tagline))),
+        h('div', { className: 'kode-bp-head-right' },
+          h('span', { className: 'kode-bp-tag is-accent' }, agentLabel),
+          bot.model && h('span', { className: 'kode-bp-tag is-mono' }, bot.model))),
+      h('div', { className: 'kode-bp-body' },
+        h('div', { className: 'kode-bp-tags' },
+          h('span', { className: 'kode-bp-tag', title: bot.tone_note || undefined }, kodeT('语气 · {label}', { label: toneLabel })),
+          h('span', { className: 'kode-bp-tag' }, ceilingText),
+          bot.outbound === 'draft' && h('span', { className: 'kode-bp-tag is-bot' }, '对外消息先起草')),
+        bot.persona && h('div', { className: 'kode-bp-persona-box' },
+          h('div', { className: 'kode-bp-persona-head' },
+            h('span', { className: 'kode-bp-sec-label' }, '职责与人设'),
+            h('button', {
+              type: 'button',
+              className: 'kode-bp-text-toggle',
+              'aria-expanded': personaExpanded,
+              onClick: () => setPersonaExpanded(value => !value),
+            }, personaExpanded ? '收起人设 ▴' : '展开完整人设 ▾')),
+          h('p', { className: `kode-bp-persona-text${personaExpanded ? '' : ' is-clamped'}` }, bot.persona)),
+        showGrid && h('div', { className: `kode-bp-grid${gridSingle ? ' is-single' : ''}` },
+          hasLeftSpec && h('div', { className: 'kode-bp-spec-cell' },
+            h('span', { className: 'kode-bp-sec-label' }, '工作区与能力'),
+            workspaces.length > 0 && h('div', { className: 'kode-bp-workspaces' },
+              ...workspaces.map(path => h('div', { key: path, className: 'kode-bp-kv-row', title: path },
+                h('span', { className: 'kode-bp-kv-icon', 'aria-hidden': true }, '📁'),
+                h('span', { className: 'kode-bp-kv-path' }, compactPath(path))))),
+            skillChips,
+            connectorChips),
+          hasRightSpec && h('div', { className: 'kode-bp-spec-cell' },
+            h('span', { className: 'kode-bp-sec-label' }, kodeT('日常节奏（{n}）', { n: routines.length })),
+            h('ul', { className: 'kode-bp-routine-list' }, ...routines.map(routine =>
+              h('li', { key: routine.id, className: 'kode-bp-routine-item' },
+                h('div', { className: 'kode-bp-routine-main' },
+                  h('strong', { className: 'kode-bp-routine-name' }, routine.name),
+                  h('span', { className: 'kode-bp-routine-meta' }, `${formatCron(routine.cron)}${routine.wecom_chat_id ? kodeT(' · 同步到企微 {name}', { name: routine.wecom_chat_id }) : ''}`)),
+                h('span', { className: 'kode-bp-tag' }, '启用')))))),
+        proposal.agentMissing && h('div', { className: 'kode-bp-notice is-warn', role: 'status' },
+          h('span', { 'aria-hidden': true }, '⚠'),
+          h('span', null, kodeT('对话里选的 Agent 在这台电脑不可用，改用 {name}。', { name: agent?.name ?? kodeT('默认 Agent') }))),
+        hasPartialFail && h('div', { className: 'kode-bp-notice is-warn', role: 'alert' },
+          h('span', { 'aria-hidden': true }, '⚠'),
+          h(Failure, { text: kodeT('这些没设置成功，可以在伙伴设置里重试：{list}', { list: state.failed.join('、') }) })),
+        state.error && h('div', { className: 'kode-bp-notice is-err', role: 'alert' },
+          h(Failure, { text: state.error }))),
+      h('div', { className: 'kode-bp-footer kode-bot-proposal-actions' },
+        isDone
+          ? h('span', { className: `kode-bp-footer-note${hasPartialFail ? '' : ' is-ok'}` },
+            hasPartialFail ? '伙伴已创建，可在伙伴设置中重试失败项' : '✓ 伙伴已创建并准备就绪')
+          : isWorking
+            ? h('span', { className: 'kode-bp-footer-note' },
+              h('span', { className: 'kode-bp-dot is-blue is-pulse', 'aria-hidden': true }),
+              state.note || '正在创建伙伴…')
+            : h('span', { className: 'kode-bp-footer-note' }, '想改哪里直接告诉我。'),
+        h('div', { className: 'kode-bp-footer-actions' },
+          isDone && (state.sessionId || hasPartialFail) && h(Button, { variant: 'outline', size: 'sm', onClick: openSettings }, '伙伴设置'),
+          isDone
+            ? h(Button, { variant: 'primary', onClick: open }, state.sessionId ? '已创建 · 打开对话' : '已创建 · 打开伙伴')
+            : h(Button, { variant: 'primary', disabled: isWorking || !bot.backend_key, onClick: create }, isWorking ? '创建中…' : '创建伙伴并打招呼'))))
   }
   function BotPluginChips({ plugins = [], empty = '' }) {
     if (!plugins.length) return empty ? h('span', { className: 'kode-secondary' }, empty) : null

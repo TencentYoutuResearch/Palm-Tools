@@ -25553,6 +25553,357 @@
       "de": ", Energieguthaben {energy} / {max}",
       "ru": ", баланс энергии {energy} / {max}",
       "pt": ", saldo de energia {energy} / {max}"
+    },
+    "流式解析中": {
+      "en": "Streaming",
+      "ja": "ストリーミング解析中",
+      "es": "Analizando en flujo",
+      "fr": "Analyse en flux",
+      "de": "Wird gestreamt",
+      "ru": "Потоковый разбор",
+      "pt": "Analisando em fluxo"
+    },
+    "伙伴预览校验未通过": {
+      "en": "Partner preview validation failed",
+      "ja": "パートナープレビューの検証に失敗しました",
+      "es": "Error al validar la vista previa del compañero",
+      "fr": "Échec de la validation de l’aperçu du partenaire",
+      "de": "Validierung der Partner-Vorschau fehlgeschlagen",
+      "ru": "Проверка предпросмотра партнёра не пройдена",
+      "pt": "Falha na validação da prévia do parceiro"
+    },
+    "配置需修正": {
+      "en": "Needs fix",
+      "ja": "要修正",
+      "es": "Requiere corrección",
+      "fr": "À corriger",
+      "de": "Korrektur erforderlich",
+      "ru": "Требуется исправление",
+      "pt": "Precisa de correção"
+    },
+    "请让对话重新输出伙伴预览卡。": {
+      "en": "Ask the conversation to output the partner preview card again.",
+      "ja": "会話にパートナープレビューカードの再出力を依頼してください。",
+      "es": "Pide en la conversación que vuelva a generar la tarjeta de vista previa del compañero.",
+      "fr": "Demandez à la conversation de régénérer la carte d’aperçu du partenaire.",
+      "de": "Bitte die Unterhaltung, die Partner-Vorschaukarte erneut auszugeben.",
+      "ru": "Попросите в диалоге заново вывести карточку предпросмотра партнёра.",
+      "pt": "Peça na conversa para gerar novamente o cartão de prévia do parceiro."
+    },
+    "创建中": {
+      "en": "Creating",
+      "ja": "作成中",
+      "es": "Creando",
+      "fr": "Création",
+      "de": "Wird erstellt",
+      "ru": "Создание",
+      "pt": "Criando"
+    },
+    "已创建 · 部分失败": {
+      "en": "Created · Partial failure",
+      "ja": "作成済み · 一部失敗",
+      "es": "Creado · Fallo parcial",
+      "fr": "Créé · Échec partiel",
+      "de": "Erstellt · Teilweise fehlgeschlagen",
+      "ru": "Создано · Частичный сбой",
+      "pt": "Criado · Falha parcial"
+    },
+    "✓ 已创建": {
+      "en": "✓ Created",
+      "ja": "✓ 作成済み",
+      "es": "✓ Creado",
+      "fr": "✓ Créé",
+      "de": "✓ Erstellt",
+      "ru": "✓ Создано",
+      "pt": "✓ Criado"
+    },
+    "职责与人设": {
+      "en": "Role & Persona",
+      "ja": "役割とペルソナ",
+      "es": "Rol y personalidad",
+      "fr": "Rôle et persona",
+      "de": "Rolle & Persona",
+      "ru": "Роль и персона",
+      "pt": "Papel e persona"
+    },
+    "收起人设 ▴": {
+      "en": "Collapse persona ▴",
+      "ja": "ペルソナを折りたたむ ▴",
+      "es": "Contraer persona ▴",
+      "fr": "Réduire le persona ▴",
+      "de": "Persona einklappen ▴",
+      "ru": "Свернуть персону ▴",
+      "pt": "Recolher persona ▴"
+    },
+    "展开完整人设 ▾": {
+      "en": "Expand full persona ▾",
+      "ja": "ペルソナ全文を展開 ▾",
+      "es": "Ver persona completa ▾",
+      "fr": "Afficher tout le persona ▾",
+      "de": "Vollständige Persona anzeigen ▾",
+      "ru": "Развернуть персону ▾",
+      "pt": "Expandir persona completa ▾"
+    },
+    "工作区与能力": {
+      "en": "Workspaces & Capabilities",
+      "ja": "ワークスペースと機能",
+      "es": "Espacios de trabajo y capacidades",
+      "fr": "Espaces de travail et capacités",
+      "de": "Arbeitsbereiche & Fähigkeiten",
+      "ru": "Рабочие области и возможности",
+      "pt": "Espaços de trabalho e recursos"
+    },
+    "日常节奏（{n}）": {
+      "en": "Routines ({n})",
+      "ja": "ルーチン（{n}）",
+      "es": "Rutinas ({n})",
+      "fr": "Routines ({n})",
+      "de": "Routinen ({n})",
+      "ru": "Рутины ({n})",
+      "pt": "Rotinas ({n})"
+    },
+    "伙伴已创建，可在伙伴设置中重试失败项": {
+      "en": "Partner created. Retry failed items in Partner settings.",
+      "ja": "パートナーを作成しました。失敗した項目はパートナー設定から再試行できます。",
+      "es": "Compañero creado. Reintenta los elementos fallidos en la configuración del compañero.",
+      "fr": "Partenaire créé. Réessayez les éléments en échec dans les paramètres du partenaire.",
+      "de": "Partner erstellt. Fehlgeschlagene Punkte können in den Partner-Einstellungen wiederholt werden.",
+      "ru": "Партнёр создан. Повторите неудавшиеся шаги в настройках партнёра.",
+      "pt": "Parceiro criado. Tente novamente os itens com falha nas configurações do parceiro."
+    },
+    "✓ 伙伴已创建并准备就绪": {
+      "en": "✓ Partner created and ready",
+      "ja": "✓ パートナーの作成が完了し準備できました",
+      "es": "✓ Compañero creado y listo",
+      "fr": "✓ Partenaire créé et prêt",
+      "de": "✓ Partner erstellt und bereit",
+      "ru": "✓ Партнёр создан и готов к работе",
+      "pt": "✓ Parceiro criado e pronto"
+    },
+    "协作会话": {
+      "en": "Delegated session",
+      "ja": "連携セッション",
+      "es": "Sesión colaborativa",
+      "fr": "Session collaborative",
+      "de": "Kollaborationssitzung",
+      "ru": "Совместная сессия",
+      "pt": "Sessão colaborativa"
+    },
+    "执行中": {
+      "en": "Running",
+      "ja": "実行中",
+      "es": "En ejecución",
+      "fr": "En cours",
+      "de": "Wird ausgeführt",
+      "ru": "Выполняется",
+      "pt": "Em execução"
+    },
+    "✓ 已完成": {
+      "en": "✓ Completed",
+      "ja": "✓ 完了",
+      "es": "✓ Completado",
+      "fr": "✓ Terminé",
+      "de": "✓ Abgeschlossen",
+      "ru": "✓ Завершено",
+      "pt": "✓ Concluído"
+    },
+    "✕ 伙伴不可用": {
+      "en": "✕ Partner unavailable",
+      "ja": "✕ パートナー利用不可",
+      "es": "✕ Compañero no disponible",
+      "fr": "✕ Partenaire indisponible",
+      "de": "✕ Partner nicht verfügbar",
+      "ru": "✕ Партнёр недоступен",
+      "pt": "✕ Parceiro indisponível"
+    },
+    "✕ 派发失败": {
+      "en": "✕ Dispatch failed",
+      "ja": "✕ 委任に失敗",
+      "es": "✕ Error de envío",
+      "fr": "✕ Échec de l’envoi",
+      "de": "✕ Delegation fehlgeschlagen",
+      "ru": "✕ Ошибка делегирования",
+      "pt": "✕ Falha no envio"
+    },
+    "已派发 · 等待回复": {
+      "en": "Dispatched · Awaiting reply",
+      "ja": "委任済み · 返信待ち",
+      "es": "Enviado · Esperando respuesta",
+      "fr": "Envoyé · En attente de réponse",
+      "de": "Zugewiesen · Warte auf Antwort",
+      "ru": "Отправлено · Ожидание ответа",
+      "pt": "Enviado · Aguardando resposta"
+    },
+    "派发于": {
+      "en": "Dispatched at",
+      "ja": "委任時刻",
+      "es": "Enviado el",
+      "fr": "Envoyé le",
+      "de": "Zugewiesen am",
+      "ru": "Отправлено",
+      "pt": "Enviado em"
+    },
+    "打开主会话": {
+      "en": "Open main session",
+      "ja": "メインセッションを開く",
+      "es": "Abrir sesión principal",
+      "fr": "Ouvrir la session principale",
+      "de": "Hauptsitzung öffnen",
+      "ru": "Открыть основную сессию",
+      "pt": "Abrir sessão principal"
+    },
+    "打开子会话": {
+      "en": "Open child session",
+      "ja": "子セッションを開く",
+      "es": "Abrir subsesión",
+      "fr": "Ouvrir la sous-session",
+      "de": "Untersitzung öffnen",
+      "ru": "Открыть дочернюю сессию",
+      "pt": "Abrir subsessão"
+    },
+    "打开会话：{name}": {
+      "en": "Open session: {name}",
+      "ja": "セッションを開く：{name}",
+      "es": "Abrir sesión: {name}",
+      "fr": "Ouvrir la session : {name}",
+      "de": "Sitzung öffnen: {name}",
+      "ru": "Открыть сессию: {name}",
+      "pt": "Abrir sessão: {name}"
+    },
+    "本机 · 复用主上下文": {
+      "en": "Local · Reuse main context",
+      "ja": "ローカル · メイン文脈を再利用",
+      "es": "Local · Reutilizar contexto principal",
+      "fr": "Local · Réutiliser le contexte principal",
+      "de": "Lokal · Hauptkontext wiederverwenden",
+      "ru": "Локально · Общий основной контекст",
+      "pt": "Local · Reutilizar contexto principal"
+    },
+    "只读审查": {
+      "en": "Read-only review",
+      "ja": "読み取り専用レビュー",
+      "es": "Revisión de solo lectura",
+      "fr": "Revue en lecture seule",
+      "de": "Schreibgeschützte Prüfung",
+      "ru": "Проверка только для чтения",
+      "pt": "Revisão somente leitura"
+    },
+    "工作区可写": {
+      "en": "Workspace write",
+      "ja": "ワークスペース書き込み可",
+      "es": "Escritura en espacio de trabajo",
+      "fr": "Écriture dans l’espace de travail",
+      "de": "Arbeitsbereich beschreibbar",
+      "ru": "Запись в рабочую область",
+      "pt": "Escrita no espaço de trabalho"
+    },
+    "伙伴 · {name}": {
+      "en": "Partner · {name}",
+      "ja": "パートナー · {name}",
+      "es": "Compañero · {name}",
+      "fr": "Partenaire · {name}",
+      "de": "Partner · {name}",
+      "ru": "Партнёр · {name}",
+      "pt": "Parceiro · {name}"
+    },
+    "主会话排队": {
+      "en": "Main session queue",
+      "ja": "メインセッション待機",
+      "es": "Cola en sesión principal",
+      "fr": "File de session principale",
+      "de": "Hauptsitzung-Warteschlange",
+      "ru": "Очередь основной сессии",
+      "pt": "Fila na sessão principal"
+    },
+    "独立子会话": {
+      "en": "Isolated child session",
+      "ja": "独立子セッション",
+      "es": "Subsesión aislada",
+      "fr": "Sous-session isolée",
+      "de": "Isolierte Untersitzung",
+      "ru": "Отдельная дочерняя сессия",
+      "pt": "Subsessão isolada"
+    },
+    "职责 · {name}": {
+      "en": "Role · {name}",
+      "ja": "役割 · {name}",
+      "es": "Rol · {name}",
+      "fr": "Rôle · {name}",
+      "de": "Rolle · {name}",
+      "ru": "Роль · {name}",
+      "pt": "Papel · {name}"
+    },
+    "已完成，可打开会话查看完整结果。": {
+      "en": "Completed. Open the session to view full details.",
+      "ja": "完了しました。セッションを開いて詳細を確認できます。",
+      "es": "Completado. Abre la sesión para ver todos los detalles.",
+      "fr": "Terminé. Ouvrez la session pour voir tous les détails.",
+      "de": "Abgeschlossen. Öffne die Sitzung für alle Details.",
+      "ru": "Завершено. Откройте сессию, чтобы посмотреть подробности.",
+      "pt": "Concluído. Abra a sessão para ver os detalhes completos."
+    },
+    "会话委派：{name}": {
+      "en": "Session delegation: {name}",
+      "ja": "セッション委任：{name}",
+      "es": "Delegación de sesión: {name}",
+      "fr": "Délégation de session : {name}",
+      "de": "Sitzungsdelegation: {name}",
+      "ru": "Делегирование сессии: {name}",
+      "pt": "Delegação de sessão: {name}"
+    },
+    "委派任务": {
+      "en": "Delegated task",
+      "ja": "委任タスク",
+      "es": "Tarea delegada",
+      "fr": "Tâche déléguée",
+      "de": "Delegierte Aufgabe",
+      "ru": "Делегированная задача",
+      "pt": "Tarefa delegada"
+    },
+    "收起 ▴": {
+      "en": "Collapse ▴",
+      "ja": "折りたたむ ▴",
+      "es": "Contraer ▴",
+      "fr": "Réduire ▴",
+      "de": "Einklappen ▴",
+      "ru": "Свернуть ▴",
+      "pt": "Recolher ▴"
+    },
+    "展开全文 ▾": {
+      "en": "Expand full text ▾",
+      "ja": "全文を展開 ▾",
+      "es": "Expandir texto ▾",
+      "fr": "Développer ▾",
+      "de": "Vollständig anzeigen ▾",
+      "ru": "Развернуть ▾",
+      "pt": "Expandir texto ▾"
+    },
+    "回执摘要": {
+      "en": "Receipt summary",
+      "ja": "返信サマリー",
+      "es": "Resumen de respuesta",
+      "fr": "Résumé du retour",
+      "de": "Rückmeldungsübersicht",
+      "ru": "Сводка ответа",
+      "pt": "Resumo do retorno"
+    },
+    "原绑定伙伴不可用，派发已中止且不做静默降级。请重新选择可用伙伴或改用 Agent / 模型职责。": {
+      "en": "The bound partner is unavailable. Dispatch was aborted without silent fallback. Choose another partner or switch to an Agent/model role.",
+      "ja": "紐付けられたパートナーは利用できません。サイレントフォールバックは行わず委任を中止しました。別のパートナーを選ぶか、Agent / モデル役割へ切り替えてください。",
+      "es": "El compañero vinculado no está disponible. El envío se canceló sin degradación silenciosa. Elige otro compañero o cambia a un rol de Agent/modelo.",
+      "fr": "Le partenaire associé est indisponible. L’envoi a été interrompu sans repli silencieux. Choisissez un autre partenaire ou passez à un rôle Agent/modèle.",
+      "de": "Der verknüpfte Partner ist nicht verfügbar. Die Delegation wurde ohne stilles Fallback abgebrochen. Wähle einen anderen Partner oder wechsle zu einer Agent-/Modellrolle.",
+      "ru": "Привязанный партнёр недоступен. Делегирование остановлено без скрытого отката. Выберите другого партнёра или переключитесь на роль Agent / модели.",
+      "pt": "O parceiro vinculado está indisponível. O envio foi interrompido sem fallback silencioso. Escolha outro parceiro ou mude para um papel de Agent/modelo."
+    },
+    "派发失败：": {
+      "en": "Dispatch failed: ",
+      "ja": "委任に失敗しました：",
+      "es": "Error de envío: ",
+      "fr": "Échec de l’envoi : ",
+      "de": "Delegation fehlgeschlagen: ",
+      "ru": "Ошибка делегирования: ",
+      "pt": "Falha no envio: "
     }
   }
 }

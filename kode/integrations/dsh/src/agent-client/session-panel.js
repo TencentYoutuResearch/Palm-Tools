@@ -1356,11 +1356,228 @@
         open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relayTitlePrefix(content).content, className: 'kode-relay-body' }), block.isError && h(Failure, { text: '通信未成功。' })),
       )
     }
+    if (toolName === 'kode_sessions_create') {
+      return h(DelegationCreateCard, { block, phase, args, raw, result, open, setOpen, nameOf, relays, sessionId })
+    }
     return h('section', { className: 'kode-message-tool' }, h('button', { type: 'button', className: 'kode-tool-heading', onClick: () => setOpen(!open), 'aria-expanded': open }, h(IconPaperPlaneOutlineRegular, { size: 14 }), h('span', null, title), h('span', { className: block.isError ? 'kode-error' : 'kode-secondary' }, status), h(IconChevronDownOutlineRegular, { size: 12 })),
       target && h('div', { className: 'kode-tool-target' }, kodeT('From {from}（当前） To {to}', { from: nameOf(undefined, sessionId), to: nameOf(args?.text('node_id'), args?.text('session_id')) })),
-      toolName === 'kode_sessions_create' && h('div', { className: 'kode-tool-target' }, kodeT('新会话：{name}{host}', { name: result?.title ?? args?.text('title') ?? '协作助手', host: args?.text('host') ? ` · ${args.text('host')}` : '' })),
       open && h('div', { className: 'kode-tool-detail' }, block.isError && h(Failure, { text: '通信未成功。' }), Array.isArray(result?.sessions) && h('ul', null, ...result.sessions.map(s => h('li', { key: `${s.address.node_id}/${s.address.session_id}` }, nameOf(s.address.node_id, s.address.session_id)))), Array.isArray(result?.events) && h('div', null, ...result.events.map((event, index) => h('p', { key: index }, event.message?.content ?? event.content ?? '收到一条投递状态更新')))),
     )
+  }
+  function DelegationCreateCard({ block, phase, args, raw, result, open, setOpen, nameOf, relays }) {
+    const t = typeof kodeT === 'function' ? kodeT : (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
+    const argText = key => {
+      const value = args?.text?.(key)
+      return typeof value === 'string' ? value.trim() : ''
+    }
+    const argValue = key => (typeof args?.value === 'function' ? args.value(key) : undefined)
+    const compactPath = value => String(value).replace(/^\/(?:Users|home)\/[^/]+/, '~')
+    const targetNode = result?.address?.node_id ?? undefined
+    const targetSession = result?.address?.session_id ?? undefined
+    const localNodeId = typeof namesStore === 'object' ? namesStore?.getSnapshot?.()?.nodeId : undefined
+    const canOpen = Boolean(targetSession && !String(targetSession).startsWith('kode:notice:') && (!targetNode || (localNodeId != null && targetNode === localNodeId)))
+
+    const isError = Boolean(block?.isError || result?.error)
+    const rawError = (typeof result?.error === 'string' && result.error.trim())
+      || (typeof result?.message === 'string' && result.message.trim())
+      || (isError && typeof raw === 'string' && raw.trim() && !raw.trim().startsWith('{') ? raw.trim() : '')
+    const isBotUnavailable = /ERR_BOT_UNAVAILABLE/.test(rawError) || /ERR_BOT_UNAVAILABLE/.test(String(raw ?? ''))
+
+    const roster = typeof useBotsData === 'function' ? useBotsData() : null
+    const rosterBots = Array.isArray(roster?.bots) ? roster.bots : []
+    const botId = result?.bot_id || argText('bot_id') || ''
+    const roleId = result?.role_id || argText('role_id') || ''
+    const matchedBot = (botId && rosterBots.find(row => row.id === botId))
+      || (targetSession && typeof botOfSession === 'function' ? botOfSession(roster, targetSession) : null)
+      || null
+    const isBot = Boolean(
+      botId
+      || result?.target_kind === 'bot'
+      || result?.bot_session_mode
+      || result?.delivered_to_main
+      || argText('bot_session_mode')
+      || isBotUnavailable
+      || (matchedBot && !roleId && !argText('agent') && !argText('model') && !result?.agent && !result?.model),
+    )
+    const botSessionMode = isBot ? (result?.bot_session_mode || (result?.delivered_to_main ? 'main' : '') || argText('bot_session_mode') || 'child') : ''
+    const botName = result?.bot_name || matchedBot?.name || botId || t('伙伴')
+    const agentName = result?.agent || argText('agent') || ''
+    const modelName = result?.model || argText('model') || ''
+    const effort = result?.reasoning_effort || argText('reasoning_effort') || ''
+    const sessionTitle = result?.title || argText('title') || (targetSession ? nameOf(targetNode, targetSession) : '') || t('协作会话')
+    const taskText = argText('task')
+
+    const assignmentId = result?.assignment?.id
+    const sentRelay = assignmentId && Array.isArray(relays) ? relays.find(row => row.direction === 'sent' && row.id === assignmentId) : undefined
+    const replyRelay = assignmentId && Array.isArray(relays) ? relays.find(row => row.direction === 'received' && row.replyTo === assignmentId) : undefined
+    const statuses = typeof useSessionStatuses === 'function' ? useSessionStatuses() : null
+    const liveStatus = targetSession ? statuses?.get?.(targetSession) : undefined
+    const catalogById = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
+    const catalogRow = targetSession ? catalogById?.[targetSession] : undefined
+
+    const dgState = isError
+      ? 'error'
+      : phase !== 'result'
+        ? 'creating'
+        : (sentRelay?.answered || replyRelay || result?.status === 'completed')
+          ? 'done'
+          : (liveStatus?.running === true || catalogRow?.running === true)
+            ? 'running'
+            : liveStatus?.completionUnread === true
+              ? 'done'
+              : 'dispatched'
+
+    const toneClass = dgState === 'error' ? ' is-error' : dgState === 'done' ? ' is-done' : isBot ? ' is-bot' : ' is-role'
+    const avatarStatus = dgState === 'error' ? 'failed' : dgState === 'done' ? 'done' : dgState === 'dispatched' ? 'awaiting' : isBot ? 'delegating' : 'running'
+    const peerAvatar = targetSession && typeof nameOf?.avatar === 'function' ? nameOf.avatar(targetNode, targetSession) : null
+    let avatarNode = null
+    if (typeof AgentAvatar !== 'undefined' && AgentAvatar) {
+      if (isBot && matchedBot && typeof botProfile === 'function') {
+        avatarNode = h('span', { className: 'kode-dg-avatar', 'aria-hidden': true },
+          h(AgentAvatar, { profile: botProfile(matchedBot), host: 'local', size: 34, status: avatarStatus }))
+      } else if (peerAvatar?.kind === 'bot' && peerAvatar.bot && typeof botProfile === 'function') {
+        avatarNode = h('span', { className: 'kode-dg-avatar', 'aria-hidden': true },
+          h(AgentAvatar, { profile: botProfile(peerAvatar.bot), host: 'local', size: 34, status: avatarStatus }))
+      } else if (peerAvatar?.kind === 'agent' && peerAvatar.profile) {
+        avatarNode = h('span', { className: 'kode-dg-avatar', 'aria-hidden': true },
+          h(AgentAvatar, { profile: peerAvatar.profile, host: peerAvatar.host, size: 34, status: avatarStatus }))
+      }
+    }
+    if (!avatarNode) {
+      const glyph = Array.from(String(isBot ? botName : (agentName || roleId || sessionTitle)).trim())[0] || '协'
+      avatarNode = h('span', { className: `kode-dg-avatar-fallback${isBot ? ' is-bot' : ' is-role'}`, 'aria-hidden': true },
+        h('span', { className: `kode-dg-avatar-ring is-${dgState}${isBot ? ' is-bot' : ''}` }),
+        glyph)
+    }
+
+    const statusBadge = dgState === 'creating'
+      ? h('span', { className: `kode-dg-badge${isBot ? ' is-bot' : ' is-accent'}` },
+        h('span', { className: `kode-dg-dot${isBot ? ' is-bot' : ' is-blue'} is-pulse`, 'aria-hidden': true }), '创建中')
+      : dgState === 'running'
+        ? h('span', { className: `kode-dg-badge${isBot ? ' is-bot' : ' is-accent'}` },
+          h('span', { className: `kode-dg-dot${isBot ? ' is-bot' : ' is-blue'} is-pulse`, 'aria-hidden': true }), '执行中')
+        : dgState === 'done'
+          ? h('span', { className: 'kode-dg-badge is-ok' }, '✓ 已完成')
+          : dgState === 'error'
+            ? h('span', { className: 'kode-dg-badge is-err' }, isBotUnavailable ? '✕ 伙伴不可用' : '✕ 派发失败')
+            : h('span', { className: 'kode-dg-badge is-warn' },
+              h('span', { className: 'kode-dg-dot is-amber', 'aria-hidden': true }), '已派发 · 等待回复')
+
+    const formatDuration = ms => {
+      const secs = Math.max(0, Math.round(ms / 1000))
+      const mins = Math.floor(secs / 60), rem = secs % 60
+      return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
+    }
+    const createdTime = typeof relayTime === 'function' ? relayTime(result?.assignment?.created_at ?? result?.created_at, '派发于') : undefined
+    const elapsedText = typeof result?.elapsed === 'string' && result.elapsed.trim()
+      ? result.elapsed.trim()
+      : (Number.isFinite(result?.duration_ms) && result.duration_ms >= 0 ? formatDuration(result.duration_ms) : '')
+    const timeNode = createdTime
+      ? h('time', { className: 'kode-dg-time', dateTime: createdTime.iso, title: createdTime.hover }, elapsedText ? `${elapsedText} · ${createdTime.short}` : createdTime.short)
+      : (elapsedText ? h('span', { className: 'kode-dg-time' }, elapsedText) : null)
+
+    const openBtnLabel = botSessionMode === 'main' ? '打开主会话' : isBot ? '打开子会话' : '打开会话'
+    const openAriaLabel = t('打开会话：{name}', { name: sessionTitle })
+
+    const rawWorkspace = typeof result?.workspace === 'object' && result.workspace
+      ? (result.workspace.name || result.workspace.path)
+      : (typeof result?.workspace === 'string' ? result.workspace : '')
+    const workspaceLabel = rawWorkspace
+      || (result?.cwd ? compactPath(result.cwd) : '')
+      || argText('workspace')
+      || (argText('cwd') ? compactPath(argText('cwd')) : '')
+    const argWorktree = argValue('worktree')
+    const worktreeBranch = result?.worktree?.branch
+      || (typeof argWorktree === 'object' && argWorktree?.branch)
+      || (result?.worktree || argWorktree === true ? t('独立 worktree') : '')
+    const hostLabel = argText('host') || (botSessionMode === 'main' ? t('本机 · 复用主上下文') : '')
+    const rawPermission = result?.roleReadOnly ? 'plan' : (argText('permission_mode') || argText('permission') || '')
+    const permissionLabel = ({
+      plan: '只读审查',
+      'read-only': '只读审查',
+      default: '改动前询问',
+      acceptEdits: '工作区可写',
+      'workspace-write': '工作区可写',
+      bypassPermissions: '完全访问',
+      'danger-full-access': '完全访问',
+    })[rawPermission] || ''
+    const runtimeLabel = (result?.runtime === 'tui' || argText('runtime') === 'tui') ? 'TUI' : ''
+    const hasMeta = Boolean(workspaceLabel || worktreeBranch || hostLabel || permissionLabel || runtimeLabel)
+
+    const modelSummary = [agentName, modelName, effort].filter(Boolean).join(' · ')
+    const targetBadges = isBot
+      ? [
+        h('span', { key: 'bot', className: 'kode-dg-tag is-bot' }, t('伙伴 · {name}', { name: botName })),
+        h('span', { key: 'mode', className: `kode-dg-tag${botSessionMode === 'main' ? ' is-warn' : ' is-bot'}` },
+          botSessionMode === 'main' ? '主会话排队' : '独立子会话'),
+      ]
+      : [
+        h('span', { key: 'role', className: 'kode-dg-tag is-accent' }, roleId ? t('职责 · {name}', { name: roleId }) : '模型直跑'),
+        ...(modelSummary ? [h('span', { key: 'model', className: 'kode-dg-tag is-mono' }, modelSummary)] : []),
+      ]
+
+    const deliveryStatus = sentRelay?.deliveryStatus ?? sentRelay?.status ?? result?.assignment?.status
+    const deliveryLabel = deliveryStatus && typeof deliveryStatusLabels === 'object' ? deliveryStatusLabels[deliveryStatus] : ''
+    const receiptRaw = replyRelay?.content ? (typeof relayTitlePrefix === 'function' ? relayTitlePrefix(replyRelay.content).content : replyRelay.content) : ''
+    const receiptText = receiptRaw.trim() || (dgState === 'done' ? t('已完成，可打开会话查看完整结果。') : '')
+
+    return h('section', {
+      className: `kode-delegation-card${toneClass}`,
+      'aria-label': t('会话委派：{name}', { name: sessionTitle }),
+      'data-target-kind': isBot ? 'bot' : 'role',
+      'data-bot-mode': botSessionMode || undefined,
+      'data-state': dgState,
+    },
+      h('div', { className: 'kode-dg-head' },
+        h('div', { className: 'kode-dg-head-left' },
+          avatarNode,
+          h('div', { className: 'kode-dg-title-col' },
+            h('div', { className: 'kode-dg-title-line' },
+              h('span', { className: 'kode-dg-title', title: sessionTitle }, sessionTitle)),
+            h('div', { className: 'kode-dg-sub-line' }, ...targetBadges))),
+        h('div', { className: 'kode-dg-head-right' },
+          statusBadge,
+          timeNode,
+          canOpen && h('button', {
+            type: 'button',
+            className: 'kode-dg-open-btn',
+            title: openAriaLabel,
+            'aria-label': openAriaLabel,
+            onClick: () => void openPeerSession(targetSession),
+          }, openBtnLabel, h('span', { 'aria-hidden': true }, ' ↗')))),
+      (hasMeta || taskText) && h('div', { className: 'kode-dg-body' },
+        hasMeta && h('div', { className: 'kode-dg-meta-strip' },
+          workspaceLabel && h('span', { className: 'kode-dg-tag', title: result?.cwd || workspaceLabel }, `📁 ${workspaceLabel}`),
+          worktreeBranch && h('span', { className: 'kode-dg-tag is-mono' }, `⎇ ${worktreeBranch}`),
+          hostLabel && h('span', { className: 'kode-dg-tag' }, `🖥 ${hostLabel}`),
+          permissionLabel && h('span', { className: 'kode-dg-tag' }, permissionLabel),
+          runtimeLabel && h('span', { className: 'kode-dg-tag is-mono' }, runtimeLabel)),
+        taskText && h('div', { className: 'kode-dg-task-box' },
+          h('div', { className: 'kode-dg-task-head' },
+            h('span', { className: 'kode-dg-sec-label' }, '委派任务'),
+            h('button', {
+              type: 'button',
+              className: 'kode-dg-text-toggle',
+              'aria-expanded': Boolean(open),
+              onClick: () => setOpen(!open),
+            }, open ? '收起 ▴' : '展开全文 ▾')),
+          h('p', { className: `kode-dg-task-text${open ? '' : ' is-clamped'}` }, taskText))),
+      dgState === 'done' && receiptText && h('div', { className: 'kode-dg-receipt' },
+        h('div', { className: 'kode-dg-receipt-main' },
+          h('strong', null, '回执摘要'),
+          receiptText)),
+      dgState !== 'done' && dgState !== 'error' && deliveryLabel && h('div', { className: 'kode-dg-status-strip' },
+        h('span', { className: 'kode-dg-status-label' }, deliveryLabel)),
+      dgState === 'error' && h('div', { className: 'kode-dg-alert', role: 'alert' },
+        h('div', { className: 'kode-dg-alert-main' },
+          isBotUnavailable
+            ? h('span', null,
+              h('strong', null, 'ERR_BOT_UNAVAILABLE：'),
+              t('原绑定伙伴不可用，派发已中止且不做静默降级。请重新选择可用伙伴或改用 Agent / 模型职责。'),
+              rawError && !/^ERR_BOT_UNAVAILABLE$/.test(rawError) && h('span', { className: 'kode-dg-alert-raw' }, `（${rawError}）`))
+            : h('span', null,
+              h('strong', null, '派发失败：'),
+              rawError || t('通信未成功。')))))
   }
   function SessionWorktreeStatus({ git, worktree, repository, host, expanded = false }) {
     const [busyAction, setBusyAction] = useState('')
