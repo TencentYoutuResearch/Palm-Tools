@@ -422,6 +422,22 @@ async fn owned_session_lifecycle_streams_turn_events_without_polling() {
     assert_eq!(done["final_message"]["truncated"], false);
 }
 
+/// Old rosters could point a bot at a project with `default_cwd`; saves can no
+/// longer set one, so tests that cover such bots seed the stored document.
+async fn legacy_bot(s: &Server, bot: Value, cwd: impl serde::Serialize) -> Value {
+    let created = bots(s, json!({"action":"upsert","bot":bot})).await;
+    let id = created["saved_id"].clone();
+    let doc = s.hub.store.document("bots").unwrap();
+    let mut value = doc["value"].clone();
+    for row in value["bots"].as_array_mut().unwrap() {
+        if row["id"] == id {
+            row["default_cwd"] = json!(cwd);
+        }
+    }
+    s.hub.store.save_document("bots", doc["revision"].as_u64().unwrap(), value).unwrap();
+    created
+}
+
 async fn bots(s: &Server, change: Value) -> Value {
     reqwest::Client::new()
         .post(format!("{}/api/v1/messaging/workbench/bots", s.url))
@@ -468,13 +484,22 @@ async fn bot_upsert_identifies_the_saved_bot_and_gui_wake_uses_its_workspace() {
     let root_result = bots(&s, json!({"action":"set_root","root":root.path()})).await;
     assert!(root_result.get("saved_id").is_none());
     let first = bots(&s, json!({"action":"upsert","bot":{"name":"Other","backend_key":"claude"}})).await;
-    let created = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let created = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude"}), work.path()).await;
     let id = created["saved_id"].as_str().unwrap();
     assert_eq!(created["bots"][1]["id"], id);
     assert!(created.get("default_bot").is_none());
     assert_ne!(first["saved_id"], id);
     let renamed = bots(&s, json!({"action":"upsert","bot":{"id":id,"name":"Kit Updated","backend_key":"claude","default_cwd":work.path()}})).await;
     assert_eq!(renamed["saved_id"], id);
+    assert_eq!(renamed["bots"][1]["default_cwd"], json!(work.path()), "an unchanged legacy default_cwd is kept on edits");
+    let refused = reqwest::Client::new().post(format!("{}/api/v1/messaging/workbench/bots", s.url)).bearer_auth(ADMIN)
+        .json(&json!({"action":"upsert","bot":{"name":"New","backend_key":"claude","default_cwd":work.path()}})).send().await.unwrap();
+    assert_eq!(refused.status(), 400, "a new bot cannot point its main conversation at a project");
+    assert!(refused.text().await.unwrap().contains("workspaces"));
+    let roster: Value = reqwest::Client::new().get(format!("{}/api/v1/messaging/workbench/bots", s.url)).bearer_auth(ADMIN)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(roster["workspaces"][id], json!(root.path().join(id)), "the main workspace is the bot home");
+    assert_eq!(roster["homes"][id], roster["workspaces"][id]);
     let main = bots(&s, json!({"action":"set_main_session","id":id,"session":{"runtime":"gui","session_id":"unloaded-native-main"}})).await;
     assert!(main.get("saved_id").is_none());
 
@@ -487,10 +512,14 @@ async fn bot_upsert_identifies_the_saved_bot_and_gui_wake_uses_its_workspace() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }).await.expect("GUI was asked to wake the unloaded main session");
-    assert_eq!(payload["cwd"], json!(work.path()));
+    assert_eq!(payload["cwd"], json!(root.path().join(id)), "a legacy default_cwd no longer moves the main conversation");
     assert_eq!(payload["resume_session_uuid"], "unloaded-native-main");
     assert_eq!(payload["title"], "Kit Updated");
     assert!(root.path().join(id).is_dir());
+    let agents = std::fs::read_to_string(root.path().join(id).join("AGENTS.md")).unwrap();
+    assert!(agents.contains(crate::messaging::bot_prompt::PERSONA_BLOCK_START) && agents.contains("<kode-agent-persona name=\"Kit Updated\">"));
+    assert!(agents.contains(work.path().to_str().unwrap()), "the legacy folder stays an associated workspace");
+    assert!(std::fs::read_to_string(root.path().join(id).join("CLAUDE.md")).unwrap().contains("\n@AGENTS.md\n"));
     host.abort();
 }
 
@@ -506,10 +535,12 @@ async fn bot_sessions_carry_persona_scope_and_ceiling() {
         client.post(format!("{}/api/ext/v1/sessions", s.url)).bearer_auth(token.to_owned()).json(&body).send()
     };
 
+    let root = tempfile::tempdir().unwrap();
+    bots(&s, json!({"action":"set_root","root":root.path()})).await;
     let default_cwd = tempfile::tempdir().unwrap();
-    let default_cwd_str = default_cwd.path().to_str().unwrap().to_owned();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"You review code.","backend_key":"claude","permission_ceiling":"default","default_cwd":default_cwd.path()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","persona":"You review code.","backend_key":"claude","permission_ceiling":"default"}), default_cwd.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    let kit_home = root.path().join(&kit_id);
     let rex = bots(&s, json!({"action":"upsert","bot":{"name":"Rex","persona":"You write tests.","backend_key":"codex","permission_ceiling":"plan"}})).await;
     let rex_id = rex["saved_id"].as_str().unwrap().to_owned();
     let old_alias = create(&token, json!({"bot":"default","idempotency_key":"old-alias"})).await.unwrap();
@@ -537,17 +568,16 @@ async fn bot_sessions_carry_persona_scope_and_ceiling() {
     {
         let recorded = recorded.lock();
         let payload = &recorded.creates[0];
-        assert_eq!((payload["backend_key"].as_str(), payload["cwd"].as_str(), payload["permission_mode"].as_str()), (Some("claude"), Some(default_cwd_str.as_str()), Some("default")));
+        assert_eq!((payload["backend_key"].as_str(), payload["cwd"].as_str(), payload["permission_mode"].as_str()), (Some("claude"), kit_home.to_str(), Some("default")), "a bot session without cwd runs in the bot home");
         let persona = payload["system_prompt"].as_str().unwrap();
         assert!(persona.contains("You review code.") && persona.contains(&format!("bot:{kit_id}")));
     }
     let kit_session = created["session"]["id"].as_u64().unwrap();
     wait_for_in(&s, &token, "session.input_result", &format!("&session={kit_session}")).await;
     assert_eq!(recorded.lock().inputs, ["Review src/lib.rs"], "a system prompt persona is not repeated as a message");
+    assert!(std::fs::read_to_string(kit_home.join("AGENTS.md")).unwrap().contains("You review code."), "the home is prepared with its rule files");
 
     // Rex has no workspace of its own choosing: it gets a folder under the bots root.
-    let root = tempfile::tempdir().unwrap();
-    bots(&s, json!({"action":"set_root","root":root.path()})).await;
     let own: Value = create(&token, json!({"bot":rex_id,"idempotency_key":"rex-0"})).await.unwrap().error_for_status().unwrap().json().await.unwrap();
     let home = root.path().join(&rex_id);
     assert_eq!(recorded.lock().creates[1]["cwd"].as_str(), home.to_str());
@@ -688,7 +718,7 @@ async fn published_events_wake_a_bot_without_a_main_conversation_into_a_run_sess
     let _host = host(s.ctx.clone(), recorded.clone());
     let client = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"You triage.","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","persona":"You triage.","backend_key":"claude","permission_ceiling":"default"}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
 
     let bad = client
@@ -785,7 +815,7 @@ async fn a_bot_with_a_main_conversation_takes_every_run_there() {
     let _host = host(s.ctx.clone(), recorded.clone());
     let client = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"You triage.","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","persona":"You triage.","backend_key":"claude","permission_ceiling":"default"}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     publish_as(&s.ctx, "gui:main", "claude", "idle", json!([]));
     bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"gui","session_id":"gui:main"}})).await;
@@ -1080,7 +1110,7 @@ async fn an_unclaimed_run_message_does_not_hold_the_bots_other_watches() {
     let _host = host(s.ctx.clone(), Arc::new(Mutex::new(Recorded::default())));
     let http = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default"}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
         .json(&json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":"gui:main","dto":{"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()},"events":[]}]}))
@@ -1147,7 +1177,7 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     let _host = host(s.ctx.clone(), recorded.clone());
     let http = reqwest::Client::new();
     let work = tempfile::tempdir().unwrap();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default"}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     // Published through the runtime API, the main conversation is a messaging principal.
     let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
@@ -1319,7 +1349,7 @@ async fn file_changes_wake_a_bot_but_its_own_edits_do_not() {
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let _host = host(s.ctx.clone(), recorded.clone());
     let repo = tempfile::tempdir().unwrap();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","persona":"p","backend_key":"claude","permission_ceiling":"default","default_cwd":std::env::temp_dir()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","persona":"p","backend_key":"claude","permission_ceiling":"default"}), std::env::temp_dir()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Docs","on":{"topic":"fs.changed","match":{"workspace":repo.path(),"paths":"docs/**"}},"do":"Check the docs.","policy":{"coalesce_secs":1}}})).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -2747,7 +2777,7 @@ async fn dsh_created_children_are_linked_in_the_shared_store() {
 async fn lifecycle_exits_do_not_notify_watches_but_real_exits_do() {
     let s = server().await;
     let work = tempfile::tempdir().unwrap();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","permission_ceiling":"default","default_cwd":work.path()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default"}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     watches(&s, json!({"action":"upsert","bot":kit_id,"spec":{"name":"Endings","on":{"topic":"session.exited"},"do":"Report the ending.","policy":{"coalesce_secs":0,"notify":"never"}}})).await;
     let id = 7u64;
@@ -2809,7 +2839,7 @@ async fn a_child_that_reported_itself_does_not_get_a_task_completion_notice() {
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let _host = host(s.ctx.clone(), recorded.clone());
     let work = tempfile::tempdir().unwrap();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude"}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let main = publish_runtime(&s, "gui", "gui:main", json!({"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()}), json!([])).await;
     let main_principal = format!("kode:runtime:gui:{}", main["sessions"][0]["id"].as_u64().unwrap());
@@ -2853,7 +2883,7 @@ async fn a_child_that_reported_itself_does_not_get_a_task_completion_notice() {
 async fn a_task_completion_is_deduplicated_per_turn_even_while_waiting() {
     let s = server().await;
     let work = tempfile::tempdir().unwrap();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude"}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let main = publish_runtime(&s, "gui", "gui:main", json!({"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()}), json!([])).await;
     let _ = format!("kode:runtime:gui:{}", main["sessions"][0]["id"].as_u64().unwrap());
@@ -2903,7 +2933,7 @@ async fn a_delegated_worktree_reminder_goes_to_the_parent_not_the_child() {
     crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change { worktree_root_dir: Some(managed.to_string_lossy().into()), ..Default::default() }).unwrap();
     s.hub.store.save_document("workspaces", 0, json!({"version":2,"tables":{"workspaces":{"app":{"path":repo,"title":"app","sessionIds":[]}}},"global":{"initialized":true,"workspaceIds":["app"],"archivedSessionIds":[],"pinnedSessionIds":[]}})).unwrap();
 
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":repo}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude"}), &repo).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let main = publish_runtime(&s, "gui", "gui:main", json!({"title":"Kit","backend_key":"claude","status":"idle","cwd":repo}), json!([])).await;
     let main_id = main["sessions"][0]["id"].as_u64().unwrap();
@@ -2951,7 +2981,7 @@ async fn a_restarted_main_conversation_follows_its_live_successor() {
     let s = server().await;
     let work = tempfile::tempdir().unwrap();
     let cwd = work.path().to_string_lossy().into_owned();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude"}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     publish_runtime(&s, "dsh", "session-old", json!({"title":"Kit","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
     bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"dsh","session_id":"session-old"}})).await;
@@ -2992,7 +3022,7 @@ async fn a_child_session_is_never_promoted_to_a_bot_main_conversation() {
     let s = server().await;
     let work = tempfile::tempdir().unwrap();
     let cwd = work.path().to_string_lossy().into_owned();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude"}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     publish_runtime(&s, "dsh", "session-old", json!({"title":"Kit","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-fox","cwd":cwd}), json!([])).await;
     bots(&s, json!({"action":"set_main_session","id":kit_id,"session":{"runtime":"dsh","session_id":"session-old"}})).await;
@@ -3024,7 +3054,7 @@ async fn a_poisoned_watch_edge_self_heals_without_touching_real_children() {
     let s = server().await;
     let work = tempfile::tempdir().unwrap();
     let cwd = work.path().to_string_lossy().into_owned();
-    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude","default_cwd":work.path()}})).await;
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude"}), work.path()).await;
     let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
     let old = json!({"title":"Kit","backend_key":"dsh:claude","status":"idle","native_thread_id":"thread-fox","cwd":cwd});
     publish_runtime(&s, "dsh", "session-old", old, json!([])).await;

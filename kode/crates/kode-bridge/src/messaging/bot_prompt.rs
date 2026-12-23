@@ -10,12 +10,290 @@ use std::{
     path::Path,
 };
 
+/// Project skill folders, relative to the bot home. Codex and Antigravity read
+/// project skills from `.agents/skills`; `.codex/skills`, `.tclaude/skills`
+/// and `.tcodex/skills` are user-global locations only (see `bot-skills.js`
+/// `GLOBAL_SKILL_DIRS`), so they are deliberately absent here. Keep in sync
+/// with `SKILL_DIRS` in `integrations/dsh/src/bot-skills.js`.
 const SKILL_DIRS: &[&str] = &[
     ".claude/skills",
     ".agents/skills",
     ".codebuddy/skills",
     ".cursor/skills",
 ];
+
+/// Markers of the Kode-managed region in the bot home's `AGENTS.md` and
+/// `CLAUDE.md`. Everything outside them belongs to the user and is kept.
+/// Shared byte-for-byte with `integrations/dsh/src/bot-rule-files.js`.
+pub const PERSONA_BLOCK_START: &str = "<!-- kode:bot-persona:start -->";
+pub const PERSONA_BLOCK_END: &str = "<!-- kode:bot-persona:end -->";
+const PERSONA_BLOCK_START_ESCAPED: &str = "&lt;!-- kode:bot-persona:start --&gt;";
+const PERSONA_BLOCK_END_ESCAPED: &str = "&lt;!-- kode:bot-persona:end --&gt;";
+const PERSONA_BLOCK_NOTE: &str = "<!-- Kode 按伙伴配置自动生成，配置变更时会覆盖本区块；手写内容请放在区块之外。 -->";
+const CLAUDE_IMPORT: &str = "@AGENTS.md";
+
+pub fn neutralize_persona_markers(prompt: &str) -> String {
+    prompt
+        .replace(PERSONA_BLOCK_START, PERSONA_BLOCK_START_ESCAPED)
+        .replace(PERSONA_BLOCK_END, PERSONA_BLOCK_END_ESCAPED)
+}
+
+/// The managed `AGENTS.md` region for a bot's effective prompt.
+pub fn agents_block(prompt: &str) -> String {
+    let body = neutralize_persona_markers(prompt);
+    format!(
+        "{PERSONA_BLOCK_START}\n{PERSONA_BLOCK_NOTE}\n{}\n{PERSONA_BLOCK_END}",
+        body.trim()
+    )
+}
+
+/// The managed `CLAUDE.md` region: Claude Code imports the single source.
+pub fn claude_block() -> String {
+    format!("{PERSONA_BLOCK_START}\n{CLAUDE_IMPORT}\n{PERSONA_BLOCK_END}")
+}
+
+fn managed_range(text: &str) -> Option<(usize, usize)> {
+    let start = text.find(PERSONA_BLOCK_START)?;
+    let end = start + text[start..].find(PERSONA_BLOCK_END)? + PERSONA_BLOCK_END.len();
+    Some((start, end))
+}
+
+/// Replace the managed region of `existing`, or put `block` in front of the
+/// user's own text when there is none yet. Idempotent.
+pub fn merge_managed_block(existing: Option<&str>, block: &str) -> String {
+    match existing {
+        Some(text) if !text.trim().is_empty() => match managed_range(text) {
+            Some((start, end)) => format!("{}{block}{}", &text[..start], &text[end..]),
+            None => format!("{block}\n\n{text}"),
+        },
+        _ => format!("{block}\n"),
+    }
+}
+
+/// `CLAUDE.md` that already imports `@AGENTS.md` outside a managed region is
+/// the user's own and stays untouched (`None`).
+pub fn merge_claude_md(existing: Option<&str>) -> Option<String> {
+    if let Some(text) = existing {
+        if managed_range(text).is_none() && text.lines().any(|line| line.trim() == CLAUDE_IMPORT) {
+            return None;
+        }
+    }
+    Some(merge_managed_block(existing, &claude_block()))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RuleFilesOutcome {
+    /// Files rewritten on this call (unchanged content is never written).
+    pub agents_written: bool,
+    pub claude_written: bool,
+}
+
+fn invalid_rule_path(msg: impl Into<String>) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, msg.into())
+}
+
+fn verify_bot_home_dir(home: &Path) -> std::io::Result<std::path::PathBuf> {
+    let meta = std::fs::symlink_metadata(home)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(invalid_rule_path(format!(
+            "refusing to access rule files in symlinked or non-directory botHome: {}",
+            home.display()
+        )));
+    }
+    home.canonicalize()
+}
+
+fn verify_parent_inside_home(canon_home: &Path, file_path: &Path) -> std::io::Result<()> {
+    let parent = file_path
+        .parent()
+        .ok_or_else(|| invalid_rule_path("rule file has no parent directory"))?;
+    let meta = std::fs::symlink_metadata(parent)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(invalid_rule_path(format!(
+            "refusing symlinked or invalid rule file parent directory: {}",
+            parent.display()
+        )));
+    }
+    let canon_parent = parent.canonicalize()?;
+    if canon_parent != canon_home {
+        return Err(invalid_rule_path(format!(
+            "rule file parent directory escapes botHome: {}",
+            canon_parent.display()
+        )));
+    }
+    Ok(())
+}
+
+fn assert_strictly_inside_home(canon_home: &Path, canon_file: &Path) -> std::io::Result<()> {
+    if !canon_file.starts_with(canon_home)
+        || canon_file == canon_home
+        || canon_file.parent() != Some(canon_home)
+    {
+        return Err(invalid_rule_path(format!(
+            "rule file escapes botHome: {}",
+            canon_file.display()
+        )));
+    }
+    Ok(())
+}
+
+fn read_safe_rule_file(home: &Path, canon_home: &Path, name: &str) -> std::io::Result<Option<String>> {
+    let path = home.join(name);
+    verify_parent_inside_home(canon_home, &path)?;
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(invalid_rule_path(format!(
+            "refusing to read symlinked rule file: {}",
+            path.display()
+        )));
+    }
+    if !meta.is_file() {
+        return Err(invalid_rule_path(format!(
+            "rule file path is not a regular file: {}",
+            path.display()
+        )));
+    }
+    let canon_file = path.canonicalize()?;
+    assert_strictly_inside_home(canon_home, &canon_file)?;
+    #[cfg(unix)]
+    let text = {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)?;
+        let mut buf = String::new();
+        file.read_to_string(&mut buf)?;
+        buf
+    };
+    #[cfg(not(unix))]
+    let text = std::fs::read_to_string(&canon_file)?;
+    Ok(Some(text))
+}
+
+fn write_if_changed_atomic(
+    canon_home: &Path,
+    name: &str,
+    next: &str,
+    existing: Option<&str>,
+) -> std::io::Result<bool> {
+    if existing == Some(next) {
+        return Ok(false);
+    }
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        return Err(invalid_rule_path(format!("invalid rule file name: {name}")));
+    }
+    let dest = canon_home.join(name);
+    verify_parent_inside_home(canon_home, &dest)?;
+    let existing_meta = match std::fs::symlink_metadata(&dest) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(invalid_rule_path(format!(
+                    "refusing to overwrite symlinked rule file: {}",
+                    dest.display()
+                )));
+            }
+            if !meta.is_file() {
+                return Err(invalid_rule_path(format!(
+                    "rule file destination is not a regular file: {}",
+                    dest.display()
+                )));
+            }
+            let canon_dest = dest.canonicalize()?;
+            assert_strictly_inside_home(canon_home, &canon_dest)?;
+            Some(meta)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+
+    use std::io::Write;
+    let mut tmp = tempfile::NamedTempFile::new_in(canon_home)?;
+    tmp.write_all(next.as_bytes())?;
+    tmp.flush()?;
+    if let Some(meta) = &existing_meta {
+        let _ = std::fs::set_permissions(tmp.path(), meta.permissions());
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o644));
+        }
+    }
+    match std::fs::symlink_metadata(&dest) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            return Err(invalid_rule_path(format!(
+                "refusing to replace symlink or non-regular rule file: {}",
+                dest.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    tmp.persist(&dest).map_err(|err| err.error)?;
+    Ok(true)
+}
+
+/// Write (or refresh) the single-source `AGENTS.md` and the `CLAUDE.md` that
+/// imports it in `home`. Content outside the managed markers is preserved and
+/// unchanged files are not rewritten (no mtime churn).
+pub fn write_bot_rule_files(home: &Path, prompt: &str) -> std::io::Result<RuleFilesOutcome> {
+    let canon_home = verify_bot_home_dir(home)?;
+    let agents = read_safe_rule_file(home, &canon_home, "AGENTS.md")?;
+    let next_agents = merge_managed_block(agents.as_deref(), &agents_block(prompt));
+    let agents_written = write_if_changed_atomic(&canon_home, "AGENTS.md", &next_agents, agents.as_deref())?;
+    let claude = read_safe_rule_file(home, &canon_home, "CLAUDE.md")?;
+    let claude_written = match merge_claude_md(claude.as_deref()) {
+        Some(next) => write_if_changed_atomic(&canon_home, "CLAUDE.md", &next, claude.as_deref())?,
+        None => false,
+    };
+    Ok(RuleFilesOutcome { agents_written, claude_written })
+}
+
+/// Make a bot's home ready for a session: folder, skill links and rule files,
+/// all at the same moment. Returns the home path.
+pub fn prepare_bot_home(hub: &Hub, bot: &Bot, root: &Path) -> anyhow::Result<std::path::PathBuf> {
+    use anyhow::Context;
+    let home = bot.home(root);
+    if let Ok(meta) = std::fs::symlink_metadata(&home) {
+        if meta.file_type().is_symlink() {
+            anyhow::bail!("refusing to prepare symlinked bot home {}", home.display());
+        }
+    }
+    std::fs::create_dir_all(&home).with_context(|| format!("cannot create {}", home.display()))?;
+    let canon_root = root.canonicalize().with_context(|| format!("cannot canonicalize {}", root.display()))?;
+    let canon_home = verify_bot_home_dir(&home).with_context(|| format!("invalid bot home {}", home.display()))?;
+    if !canon_home.starts_with(&canon_root) || canon_home == canon_root {
+        anyhow::bail!("bot home {} escapes root {}", home.display(), root.display());
+    }
+    repair_bot_skill_links(&home, &bot.skills);
+    if let Err(error) = write_bot_rule_files(&home, &effective_prompt(hub, bot)) {
+        tracing::warn!(bot = %bot.id, %error, "could not write the partner's AGENTS.md/CLAUDE.md");
+    }
+    Ok(home)
+}
+
+/// Refresh rule files of a home that already exists; never creates folders.
+pub fn refresh_bot_rule_files(hub: &Hub, bot: &Bot, root: &Path) {
+    let home = bot.home(root);
+    match std::fs::symlink_metadata(&home) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => {}
+        Ok(meta) if meta.file_type().is_symlink() => {
+            tracing::warn!(bot = %bot.id, path = %home.display(), "refusing to refresh rule files in symlinked bot home");
+            return;
+        }
+        _ => return,
+    }
+    if let Err(error) = write_bot_rule_files(&home, &effective_prompt(hub, bot)) {
+        tracing::warn!(bot = %bot.id, %error, "could not refresh the partner's AGENTS.md/CLAUDE.md");
+    }
+}
 
 fn tone_preset(id: &str) -> (&'static str, &'static str) {
     match id {
@@ -65,6 +343,228 @@ pub fn tone_prompt(tone: Option<&str>, tone_note: Option<&str>) -> String {
         lines.push(format!("- 用户的额外口吻要求（优先遵守）：{bounded}"));
     }
     lines.join("\n")
+}
+
+fn is_env_reference_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed == "[REDACTED]" {
+        return true;
+    }
+    let rest = ["Bearer ", "Basic ", "Token ", "bearer ", "basic ", "token "]
+        .iter()
+        .find_map(|prefix| trimmed.strip_prefix(prefix))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    if let Some(inner) = rest.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+        let var = inner.strip_prefix("env:").unwrap_or(inner);
+        return !var.is_empty()
+            && var.bytes().enumerate().all(|(i, b)| {
+                b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit())
+            });
+    }
+    if let Some(var) = rest.strip_prefix('$') {
+        return !var.is_empty()
+            && var.bytes().enumerate().all(|(i, b)| {
+                b == b'_' || b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit())
+            });
+    }
+    false
+}
+
+fn looks_like_secret_token(value: &str) -> bool {
+    let text = value.trim();
+    if text.is_empty() || is_env_reference_value(text) {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("bearer ")
+        || lower.starts_with("basic ")
+        || lower.starts_with("token ")
+    {
+        return true;
+    }
+    for prefix in ["sk-", "pk-", "rk-", "glpat-"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if rest.len() >= 8
+                && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return true;
+            }
+        }
+    }
+    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if rest.len() >= 12 && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return true;
+            }
+        }
+    }
+    for prefix in ["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if rest.len() >= 8 && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return true;
+            }
+        }
+    }
+    if let Some(rest) = text.strip_prefix("AKIA") {
+        if rest.len() == 16
+            && rest.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    if let Some(rest) = text.strip_prefix("AIza") {
+        if rest.len() >= 20
+            && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return true;
+        }
+    }
+    if text.starts_with("eyJ") {
+        let parts: Vec<&str> = text.split('.').collect();
+        if parts.len() == 3
+            && parts[0].len() >= 9
+            && parts[1].starts_with("eyJ")
+            && parts[1].len() >= 9
+            && parts[2].len() >= 6
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_sensitive_query_param(key: &str, value: &str) -> bool {
+    if is_env_reference_value(value) {
+        return false;
+    }
+    let k = key.trim().to_ascii_lowercase();
+    let sensitive_key = matches!(
+        k.as_str(),
+        "token"
+            | "access_token"
+            | "access-token"
+            | "refresh_token"
+            | "refresh-token"
+            | "id_token"
+            | "id-token"
+            | "auth_token"
+            | "auth-token"
+            | "session_token"
+            | "session-token"
+            | "api_token"
+            | "api-token"
+            | "security_token"
+            | "security-token"
+            | "key"
+            | "api_key"
+            | "api-key"
+            | "apikey"
+            | "access_key"
+            | "access-key"
+            | "accesskey"
+            | "secret_key"
+            | "secret-key"
+            | "secretkey"
+            | "private_key"
+            | "private-key"
+            | "privatekey"
+            | "client_secret"
+            | "client-secret"
+            | "secret"
+            | "password"
+            | "passwd"
+            | "pwd"
+            | "auth"
+            | "authorization"
+            | "bearer"
+            | "credential"
+            | "credentials"
+            | "cookie"
+            | "session_id"
+            | "session-id"
+            | "sessionid"
+            | "sig"
+            | "signature"
+    ) || [
+        "_token", "-token", "_key", "-key", "_secret", "-secret",
+        "_password", "-password", "_signature", "-signature", "_sig", "-sig",
+        "_credential", "-credential",
+    ]
+    .iter()
+    .any(|suffix| k.ends_with(suffix));
+    sensitive_key || looks_like_secret_token(value)
+}
+
+/// Sanitize an MCP URL before writing it into prompts or `botHome/AGENTS.md`:
+/// strips `user:pass@` userinfo, `#fragment`, and sensitive query parameters,
+/// and rejects invalid or non-HTTP(S) URLs so raw malformed strings never leak.
+/// Kept byte-for-byte identical to `sanitizeMcpPromptUrl` in `bot-connectors.js`.
+pub fn sanitize_mcp_prompt_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    let mut changed = false;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        changed = true;
+    }
+    if parsed.fragment().is_some() {
+        parsed.set_fragment(None);
+        changed = true;
+    }
+    if parsed.query().is_some() {
+        let mut query_changed = false;
+        let mut kept: Vec<(String, String)> = Vec::new();
+        for (k, v) in parsed.query_pairs() {
+            if is_sensitive_query_param(&k, &v) {
+                query_changed = true;
+                changed = true;
+            } else {
+                kept.push((k.into_owned(), v.into_owned()));
+            }
+        }
+        if query_changed {
+            if kept.is_empty() {
+                parsed.set_query(None);
+            } else {
+                let mut qp = parsed.query_pairs_mut();
+                qp.clear();
+                for (k, v) in kept {
+                    qp.append_pair(&k, &v);
+                }
+            }
+        }
+    }
+    Some(if changed { parsed.into() } else { trimmed.to_owned() })
+}
+
+fn sanitize_urls_in_prompt_text(text: &str) -> String {
+    let is_url_stop = |c: char| {
+        c.is_whitespace()
+            || matches!(c, '"' | '\'' | '<' | '>' | ')' | '）' | '，' | '；' | ';')
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("http://").into_iter().chain(rest.find("https://")).min() {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let end = after.find(is_url_stop).unwrap_or(after.len());
+        let candidate = &after[..end];
+        match sanitize_mcp_prompt_url(candidate) {
+            Some(clean) => out.push_str(&clean),
+            None => out.push_str("[redacted-invalid-url]"),
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn connector_how_to_ask(conn: &Value, bot_name: &str) -> String {
@@ -171,7 +671,7 @@ fn connector_how_to_ask(conn: &Value, bot_name: &str) -> String {
         }
         "mcp" => {
             let name = conn["name"].as_str().unwrap_or("MCP");
-            match str_field("url") {
+            match str_field("url").and_then(sanitize_mcp_prompt_url) {
                 Some(url) => format!("直接通过 MCP 地址 {url} 调用 {name} 工具"),
                 None => format!("通过已配置的 MCP 服务器调用 {name}"),
             }
@@ -203,17 +703,25 @@ pub fn connectors_prompt(connectors_doc: &Value, bot_id: &str, bot_name: &str) -
     for conn in active {
         let name = conn["name"].as_str().unwrap_or("连接器");
         let kind = conn["type"].as_str().unwrap_or("custom");
-        let how = conn["how_to_ask"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| connector_how_to_ask(conn, bot_name));
+        let how = if kind == "mcp" {
+            conn["how_to_ask"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(sanitize_urls_in_prompt_text)
+                .unwrap_or_else(|| connector_how_to_ask(conn, bot_name))
+        } else {
+            conn["how_to_ask"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| connector_how_to_ask(conn, bot_name))
+        };
         let note = if kind == "mcp" {
             conn["config"]["notes"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|n| format!("；备注：{n}"))
+                .map(|n| format!("；备注：{}", sanitize_urls_in_prompt_text(n)))
                 .unwrap_or_default()
         } else {
             String::new()
@@ -258,8 +766,16 @@ pub fn effective_prompt_from_docs(bot: &Bot, voices_doc: &Value, connectors_doc:
         tone_prompt(tone, tone_note),
         connectors_prompt(connectors_doc, &bot.id, &bot.name),
         orchestration_prompt().to_owned(),
-        if bot.workspaces.is_empty() { String::new() } else {
-            format!("已授权关联工作区（可读取、引用与派发子任务）：\n{}", bot.authorized_workspaces().collect::<Vec<_>>().join("\n"))
+        // A legacy `default_cwd` is listed too: the main conversation now runs
+        // in the bot home, so that project is only reachable as an association.
+        {
+            let mut paths: Vec<&str> = Vec::new();
+            for path in bot.authorized_workspaces() {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+            if paths.is_empty() { String::new() } else { format!("已授权关联工作区（可读取、引用与派发子任务）：\n{}", paths.join("\n")) }
         },
         "用户要求添加目录时，调用 bot_workspaces_propose 提交审批。用户要求下载或克隆仓库时，优先使用用户指定的项目路径，否则从 kode_sessions_list 的已有项目工作区推断公共父目录，无已有项目时使用 ~/Projects。以仓库名作为子目录，提交 action=add、workspaces=[目标路径]、git_url、name 和 reason。批准后系统自动克隆、注册全局工作区并关联当前伙伴。".to_owned(),
     ];
@@ -520,6 +1036,53 @@ mod tests {
     }
 
     #[test]
+    fn rule_files_are_idempotent_and_keep_handwritten_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let first = write_bot_rule_files(home, "<kode-agent-persona name=\"Kit\">\nReview.\n</kode-agent-persona>").unwrap();
+        assert_eq!(first, RuleFilesOutcome { agents_written: true, claude_written: true });
+        let agents = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
+        assert!(agents.starts_with(PERSONA_BLOCK_START) && agents.trim_end().ends_with(PERSONA_BLOCK_END));
+        assert!(agents.contains("<kode-agent-persona name=\"Kit\">"));
+        assert_eq!(std::fs::read_to_string(home.join("CLAUDE.md")).unwrap(), format!("{}\n", claude_block()));
+        assert!(claude_block().contains("\n@AGENTS.md\n"));
+
+        let mtime = |name: &str| std::fs::metadata(home.join(name)).unwrap().modified().unwrap();
+        let (agents_mtime, claude_mtime) = (mtime("AGENTS.md"), mtime("CLAUDE.md"));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let again = write_bot_rule_files(home, "<kode-agent-persona name=\"Kit\">\nReview.\n</kode-agent-persona>\n").unwrap();
+        assert_eq!(again, RuleFilesOutcome::default(), "unchanged content is not rewritten");
+        assert_eq!((mtime("AGENTS.md"), mtime("CLAUDE.md")), (agents_mtime, claude_mtime));
+
+        // Handwritten text around the block survives a persona change.
+        let edited = format!("# My notes\n\n{}\n\n## Keep me\n- user rule\n", agents.trim_end());
+        std::fs::write(home.join("AGENTS.md"), &edited).unwrap();
+        let changed = write_bot_rule_files(home, "New persona").unwrap();
+        assert!(changed.agents_written && !changed.claude_written);
+        let agents = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
+        assert!(agents.starts_with("# My notes\n\n") && agents.ends_with("\n\n## Keep me\n- user rule\n"));
+        assert!(agents.contains("New persona") && !agents.contains("Review."));
+        assert_eq!(agents.matches(PERSONA_BLOCK_START).count(), 1);
+    }
+
+    #[test]
+    fn rule_files_respect_existing_user_files() {
+        // A user's AGENTS.md without markers keeps its text after the block.
+        let merged = merge_managed_block(Some("Project rules\n"), &agents_block("P"));
+        assert_eq!(merged, format!("{}\n\nProject rules\n", agents_block("P")));
+        assert_eq!(merge_managed_block(Some(&merged), &agents_block("P")), merged);
+        // A user's CLAUDE.md that already imports @AGENTS.md is left alone.
+        assert_eq!(merge_claude_md(Some("# Mine\n@AGENTS.md\n")), None);
+        // Otherwise the import is added in front and handwritten text is kept.
+        assert_eq!(merge_claude_md(Some("# Mine\n")).unwrap(), format!("{}\n\n# Mine\n", claude_block()));
+        let managed = format!("intro\n{}\noutro\n", claude_block());
+        assert_eq!(merge_claude_md(Some(&managed)).unwrap(), managed);
+        // A dangling start marker is not mistaken for a block.
+        let dangling = format!("{PERSONA_BLOCK_START}\nhalf");
+        assert!(merge_managed_block(Some(&dangling), &agents_block("P")).ends_with(&dangling));
+    }
+
+    #[test]
     fn session_aliases_bridge_dsh_and_native_cli_threads() {
         let index = json!({
             "value": {
@@ -538,5 +1101,161 @@ mod tests {
         assert!(expanded.contains(&"uuid-main".to_string()));
         assert!(expanded.contains(&"gui:999:1".to_string()));
         assert!(expanded.contains(&"kode:runtime:gui:42".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_bot_rule_files_rejects_symlink_files_and_symlink_parent_home() {
+        use std::os::unix::fs::symlink;
+
+        let sandbox = tempfile::tempdir().unwrap();
+        let home = sandbox.path().join("bot-home");
+        let outside = sandbox.path().join("outside");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // 1. Symlinked AGENTS.md pointing outside botHome
+        let victim_agents = outside.join("host-agents.md");
+        std::fs::write(&victim_agents, "HOST SECRET AGENTS\n").unwrap();
+        symlink(&victim_agents, home.join("AGENTS.md")).unwrap();
+        assert!(write_bot_rule_files(&home, "Overwrite attempt").is_err());
+        assert_eq!(std::fs::read_to_string(&victim_agents).unwrap(), "HOST SECRET AGENTS\n");
+        std::fs::remove_file(home.join("AGENTS.md")).unwrap();
+
+        // 2. Dangling symlink at AGENTS.md pointing outside botHome
+        let dangling = outside.join("dangling-target.md");
+        symlink(&dangling, home.join("AGENTS.md")).unwrap();
+        assert!(write_bot_rule_files(&home, "Dangling attempt").is_err());
+        assert!(!dangling.exists());
+        std::fs::remove_file(home.join("AGENTS.md")).unwrap();
+
+        // 3. Symlinked CLAUDE.md pointing outside botHome
+        let victim_claude = outside.join("host-claude.md");
+        std::fs::write(&victim_claude, "HOST SECRET CLAUDE\n").unwrap();
+        symlink(&victim_claude, home.join("CLAUDE.md")).unwrap();
+        assert!(write_bot_rule_files(&home, "Persona").is_err());
+        assert_eq!(std::fs::read_to_string(&victim_claude).unwrap(), "HOST SECRET CLAUDE\n");
+        std::fs::remove_file(home.join("CLAUDE.md")).unwrap();
+
+        // 4. Parent directory (botHome itself) is a symlink to outside directory
+        let sym_home = sandbox.path().join("sym-home");
+        symlink(&outside, &sym_home).unwrap();
+        assert!(write_bot_rule_files(&sym_home, "Parent escape").is_err());
+        assert!(!outside.join("AGENTS.md").exists());
+        assert!(!outside.join("CLAUDE.md").exists());
+
+        // 5. Normal atomic write leaves only AGENTS.md and CLAUDE.md
+        let ok = write_bot_rule_files(&home, "Clean atomic write").unwrap();
+        assert_eq!(ok, RuleFilesOutcome { agents_written: true, claude_written: true });
+        let mut names: Vec<String> = std::fs::read_dir(&home)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["AGENTS.md", "CLAUDE.md"]);
+    }
+
+    #[test]
+    fn mcp_connector_urls_strip_userinfo_and_sensitive_query_params_before_agents_md() {
+        assert_eq!(
+            sanitize_mcp_prompt_url(
+                "https://alice:s3cr3t@mcp.example.com/sse?token=tok123&api_key=k456&access_token=at789&sig=s000&region=ap#frag_secret"
+            )
+            .as_deref(),
+            Some("https://mcp.example.com/sse?region=ap")
+        );
+        assert_eq!(
+            sanitize_mcp_prompt_url("https://user:pass@mcp.example.com/mcp?secret=xyz").as_deref(),
+            Some("https://mcp.example.com/mcp")
+        );
+        assert_eq!(sanitize_mcp_prompt_url("not-a-valid-url?token=raw_leak"), None);
+        assert_eq!(sanitize_mcp_prompt_url("file:///etc/passwd"), None);
+
+        let mut bot: Bot = serde_json::from_value(json!({
+            "name": "安全伙伴",
+            "backend_key": "claude",
+            "persona": "守护凭据安全。"
+        }))
+        .unwrap();
+        bot.id = "bot_sec".into();
+        let connectors = json!({
+            "value": {
+                "connectors": [
+                    {
+                        "id": "c_mcp_1",
+                        "bot_id": "bot_sec",
+                        "type": "mcp",
+                        "name": "PrivateMCP",
+                        "enabled": true,
+                        "config": {
+                            "url": "https://admin:superpass@mcp.internal.example/v1?token=tok_secret&signature=sig_secret&team=platform",
+                            "notes": "备用入口 https://u:p@backup.internal.example/mcp?api_key=backup_secret"
+                        }
+                    },
+                    {
+                        "id": "c_mcp_bad",
+                        "bot_id": "bot_sec",
+                        "type": "mcp",
+                        "name": "BrokenMCP",
+                        "enabled": true,
+                        "config": {
+                            "url": "://broken-url?token=broken_secret"
+                        }
+                    }
+                ]
+            }
+        });
+        let prompt = effective_prompt_from_docs(&bot, &json!({}), &connectors);
+        let dir = tempfile::tempdir().unwrap();
+        write_bot_rule_files(dir.path(), &prompt).unwrap();
+        let agents_md = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+
+        assert!(agents_md.contains("https://mcp.internal.example/v1?team=platform"));
+        assert!(agents_md.contains("https://backup.internal.example/mcp"));
+        assert!(agents_md.contains("通过已配置的 MCP 服务器调用 BrokenMCP"));
+        for secret in [
+            "admin",
+            "superpass",
+            "tok_secret",
+            "sig_secret",
+            "u:p@",
+            "backup_secret",
+            "broken_secret",
+            "://broken-url",
+        ] {
+            assert!(!agents_md.contains(secret), "leaked {secret} into AGENTS.md: {agents_md}");
+        }
+    }
+
+    #[test]
+    fn managed_block_neutralizes_embedded_markers_and_remains_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(
+            home.join("AGENTS.md"),
+            format!("# Header\n\n{}\n\n## Footer\n", agents_block("Initial")),
+        )
+        .unwrap();
+
+        let embedded = format!(
+            "Line 1\n{PERSONA_BLOCK_END}\nMiddle secret\n{PERSONA_BLOCK_START}\nTail line"
+        );
+        let first = write_bot_rule_files(home, &embedded).unwrap();
+        assert!(first.agents_written);
+        let text1 = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
+        assert_eq!(text1.matches(PERSONA_BLOCK_START).count(), 1);
+        assert_eq!(text1.matches(PERSONA_BLOCK_END).count(), 1);
+        assert!(text1.contains("&lt;!-- kode:bot-persona:end --&gt;"));
+        assert!(text1.contains("&lt;!-- kode:bot-persona:start --&gt;"));
+
+        let second = write_bot_rule_files(home, &embedded).unwrap();
+        assert!(!second.agents_written, "must be idempotent");
+
+        let third = write_bot_rule_files(home, "Replaced cleanly").unwrap();
+        assert!(third.agents_written);
+        let text3 = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
+        assert!(text3.starts_with("# Header\n\n") && text3.ends_with("\n\n## Footer\n"));
+        assert!(text3.contains("Replaced cleanly"));
+        assert!(!text3.contains("Middle secret") && !text3.contains("Tail line"));
     }
 }

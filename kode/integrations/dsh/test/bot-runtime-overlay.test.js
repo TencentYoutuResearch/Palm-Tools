@@ -272,3 +272,24 @@ test('legacy bots-runtime conversations stay resumable read-only without affecti
   assert.equal(withLegacyBotRuntime(agyProfile, context, agyId, emptyHome), agyProfile)
   assert.equal(existsSync(join(emptyHome, '.kode')), false)
 })
+
+test('botPluginView retains safe commands/agents/rules/hooks for selected packages and strips secrets', t => {
+  const { hub, source, context } = fixture(t)
+  source.packages[0].commands = [{ name: 'review', description: 'Review PR', token: 'secret-cmd-token' }]
+  source.packages[0].agents = [{ name: 'triage', description: 'Triage issues', env: { API_KEY: 'secret-env' } }]
+  source.packages[0].rules = [{ name: 'guard', description: 'Safety guard' }]
+  source.packages[0].hooks = [{ name: 'PreToolUse', description: 'Check command', secret: 'hook-secret' }]
+
+  const allowed = botPluginView(hub, { id: context.botId, skills: context.skills }, { type: 'codex' })
+  assert.equal(allowed.capabilityCounts.commands, 1)
+  assert.equal(allowed.capabilityCounts.agents, 1)
+  assert.equal(allowed.capabilityCounts.rules, 1)
+  assert.equal(allowed.capabilityCounts.hooks, 1)
+  assert.deepEqual(allowed.effectivePlugins[0].commands, [{ name: 'review', description: 'Review PR' }])
+  assert.deepEqual(allowed.effectivePlugins[0].agents, [{ name: 'triage', description: 'Triage issues' }])
+  assert.deepEqual(allowed.effectivePlugins[0].hooks, [{ name: 'PreToolUse', description: 'Check command' }])
+  assert.doesNotMatch(JSON.stringify(allowed), /secret-cmd-token|secret-env|hook-secret/)
+
+  const denied = botPluginView(hub, { id: 'unrelated', skills: [] }, { type: 'codex' })
+  assert.equal(denied.effectivePlugins.length, 0)
+})
