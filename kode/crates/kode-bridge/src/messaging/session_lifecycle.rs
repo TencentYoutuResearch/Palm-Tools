@@ -1758,6 +1758,7 @@ pub struct Snapshot {
     pub states: BTreeMap<String, StateRow>,
     pub policy: Policy,
     pub revision: u64,
+    workspaces: Value,
 }
 pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
     read_snapshot(hub, now, true)
@@ -1993,7 +1994,59 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
         row.worktree = worktree_for(&row.id, &row.native_id, dto);
     }
     sessions.extend(runtime_only);
-    Ok(Snapshot { sessions, states, policy, revision })
+    Ok(Snapshot { sessions, states, policy, revision, workspaces })
+}
+
+pub(super) fn archive_ids(value: &Value) -> HashSet<&str> {
+    value["global"]["archivedSessionIds"].as_array().into_iter().flatten()
+        .filter_map(Value::as_str).collect()
+}
+
+/// Workspace clients still own explicit archive and restore operations.
+pub(super) fn save_workspace_archive(
+    hub: &super::Hub,
+    expected: u64,
+    value: Value,
+) -> Result<Value> {
+    let _guard = ARCHIVE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
+    let old = hub.store.document("workspaces")?;
+    anyhow::ensure!(old["revision"].as_u64() == Some(expected), "configuration changed; reload before saving");
+    let before = archive_ids(&old["value"]);
+    let after = archive_ids(&value);
+    if before == after {
+        return hub.store.save_document("workspaces", expected, value);
+    }
+    let now = crate::now_ms();
+    let inventory = read_inventory(hub, now, Inventory::Background)?;
+    let mut states = inventory.states;
+    for id in before.symmetric_difference(&after) {
+        let row = states.entry((*id).to_owned()).or_default();
+        if row.state == State::Purged {
+            continue;
+        }
+        let archived = after.contains(id);
+        if archived {
+            anyhow::ensure!(
+                !inventory.sessions.iter().any(|session| (session.id == *id || session.native_id == *id) && session.busy)
+                    && hub.store.pending_count(id)? == 0,
+                "The target session has active work or queued input"
+            );
+        }
+        if archived && row.state == State::Archived {
+            continue;
+        }
+        *row = StateRow {
+            state: if archived { State::Archived } else { State::Active },
+            state_changed_at: now,
+            alias_of: None,
+            reactivated_at: (!archived).then_some(now),
+        };
+    }
+    let mut saved = hub.store.save_documents([
+        ("workspaces", expected, value),
+        (DOCUMENT, inventory.revision, states_to_value(&states)),
+    ])?;
+    Ok(saved.remove(0))
 }
 
 /// Execute a plan: the state document and existing archive list are written
@@ -2011,8 +2064,10 @@ pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: b
     let mut written = false;
     if mode.writes() {
         let next = apply(&snapshot.states, &planned, now, mode)?;
-        hub.store.save_document(DOCUMENT, snapshot.revision, states_to_value(&next))?;
-        written = true;
+        let mut edits = Vec::new();
+        if next != snapshot.states {
+            edits.push((DOCUMENT, snapshot.revision, states_to_value(&next)));
+        }
         let archived: Vec<String> = planned
             .actions
             .iter()
@@ -2020,7 +2075,7 @@ pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: b
             .map(|a| a.session_id.clone())
             .collect();
         if !archived.is_empty() {
-            let doc = super::workspaces::ensure(hub)?;
+            let doc = snapshot.workspaces;
             let mut value = doc["value"].clone();
             let list = value["global"]["archivedSessionIds"].as_array_mut();
             let mut ids: Vec<Value> = if let Some(list) = list {
@@ -2036,7 +2091,11 @@ pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: b
             }
             value["global"]["archivedSessionIds"] = json!(ids);
             super::workspaces::validate(&value)?;
-            hub.store.save_document("workspaces", doc["revision"].as_u64().unwrap_or(0), value)?;
+            edits.push(("workspaces", doc["revision"].as_u64().unwrap_or(0), value));
+        }
+        if !edits.is_empty() {
+            hub.store.save_documents(edits)?;
+            written = true;
         }
     }
     drop(archive_write);
@@ -2135,7 +2194,6 @@ pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
             && task.session_uuid.as_ref().is_some_and(|id| ids.contains(id))
     });
     let now = crate::now_ms();
-    let mut changed = false;
     for _ in 0..4 {
         let document = hub.store.document(DOCUMENT)?;
         let revision = document["revision"].as_u64().unwrap_or(0);
@@ -2160,25 +2218,25 @@ pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
         let wake = unarchive || closed || ids.iter().any(|id| {
             states.get(id).is_some_and(|row| matches!(row.state, State::Done | State::Archived))
         });
-        if wake && !changed {
-            for id in &ids {
-                states.insert(id.clone(), StateRow {
-                    state: State::Active, state_changed_at: now, alias_of: None, reactivated_at: Some(now),
-                });
-            }
-            if let Err(error) = hub.store.save_document(DOCUMENT, revision, states_to_value(&states)) {
-                tracing::debug!(%error, "session lifecycle reactivate retry");
-                continue;
-            }
-            changed = true;
+        if !wake {
+            return Ok(false);
         }
-        if !unarchive {
-            return Ok(changed);
+        for id in &ids {
+            states.insert(id.clone(), StateRow {
+                state: State::Active, state_changed_at: now, alias_of: None, reactivated_at: Some(now),
+            });
         }
-        super::workspaces::validate(&value)?;
-        match hub.store.save_document("workspaces", workspace["revision"].as_u64().unwrap_or(0), value) {
+        let mut edits = vec![(DOCUMENT, revision, states_to_value(&states))];
+        if unarchive {
+            super::workspaces::validate(&value)?;
+            edits.push(("workspaces", workspace["revision"].as_u64().unwrap_or(0), value));
+        }
+        match hub.store.save_documents(edits) {
             Ok(_) => return Ok(true),
-            Err(error) => tracing::debug!(%error, "session lifecycle unarchive retry"),
+            Err(error) if error.to_string().contains("configuration changed") => {
+                tracing::debug!(%error, "session lifecycle reactivate retry");
+            }
+            Err(error) => return Err(error),
         }
     }
     anyhow::bail!("session lifecycle wake could not commit after retries")
@@ -2217,7 +2275,7 @@ fn mark_done_inner(hub: &super::Hub, ids: &[String], from_parent_archive: bool) 
             Err(error) => tracing::debug!(%error, "session lifecycle mark_done retry"),
         }
     }
-    Ok(false)
+    anyhow::bail!("session lifecycle completion could not commit after retries")
 }
 
 fn completion_report(content: &str) -> bool {

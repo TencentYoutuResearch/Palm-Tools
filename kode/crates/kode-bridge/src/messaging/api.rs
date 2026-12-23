@@ -445,18 +445,18 @@ async fn save_workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path
         super::delegation_roles::validate(&update.value)?;
         return Ok(Json(hub.store.save_document(&key, update.expected_revision, update.value)?));
     }
-    // Tab moves and pin changes also save this document. Only newly archived
-    // parents need a lifecycle pass (and potentially a live Git recheck).
     if key == "workspaces" {
         let worker = hub.clone();
-        let (saved, archive_added) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let (saved, added) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             super::workspaces::validate(&update.value)?;
-            let prior = worker.reconcile_archive_visibility()?.ids.clone();
-            let added = update.value["global"]["archivedSessionIds"].as_array().into_iter().flatten()
-                .filter_map(serde_json::Value::as_str).any(|id| !prior.contains(id));
-            Ok((worker.store.save_document(&key, update.expected_revision, update.value)?, added))
+            let old = worker.store.document("workspaces")?;
+            let before = super::session_lifecycle::archive_ids(&old["value"]);
+            let added = super::session_lifecycle::archive_ids(&update.value)
+                .iter().any(|id| !before.contains(id));
+            let saved = super::session_lifecycle::save_workspace_archive(&worker, update.expected_revision, update.value)?;
+            Ok((saved, added))
         }).await.map_err(anyhow::Error::from)??;
-        if archive_added {
+        if added {
             super::session_lifecycle::settle_after_completion(&hub).await;
         }
         return Ok(Json(saved));

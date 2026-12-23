@@ -704,7 +704,6 @@ async fn archive_terminal(
     } else {
         bail!("The terminal runtime is unavailable");
     }
-    let _gate = hub.gate.lock();
     for _ in 0..6 {
         let row = super::workspaces::ensure(hub)?;
         let revision = row["revision"]
@@ -720,7 +719,7 @@ async fn archive_terminal(
         if let Some(pinned) = value["global"]["pinnedSessionIds"].as_array_mut() {
             pinned.retain(|id| id != archive_key && id != stable_id);
         }
-        match hub.store.save_document("workspaces", revision, value) {
+        match super::session_lifecycle::save_workspace_archive(hub, revision, value) {
             Ok(_) => return Ok(json!({"address":target,"archived":true})),
             Err(error) if error.to_string().contains("configuration changed") => continue,
             Err(error) => return Err(error),
