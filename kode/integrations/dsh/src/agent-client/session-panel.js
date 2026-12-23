@@ -1345,15 +1345,30 @@
     const status = block.isError ? '调用失败' : phase !== 'result' ? '进行中' : msgStatus ? (Object.hasOwn(deliveryStatusLabels, msgStatus) ? deliveryStatusLabels[msgStatus] : msgStatus) : result?.timed_out ? '暂未收到新消息' : '已返回'
     if (toolName === 'kode_sessions_send' && target) {
       const targetNode = args?.text('node_id'), targetSession = args?.text('session_id')
-      const peer = nameOf(targetNode, targetSession)
-      const peerAvatar = typeof nameOf?.avatar === 'function' ? nameOf.avatar(targetNode, targetSession) : null
+      const resolvedPeer = typeof nameOf?.resolve === 'function'
+        ? nameOf.resolve(targetNode, targetSession, { refreshOnMiss: !block.isError })
+        : null
+      const rawPeer = resolvedPeer ? resolvedPeer.name : nameOf(targetNode, targetSession)
+      const t = typeof kodeT === 'function' ? kodeT : key => key
+      const peerUnresolved = resolvedPeer
+        ? !resolvedPeer.known
+        : (rawPeer === '会话名称暂不可用' || rawPeer === t('会话名称暂不可用'))
+      const invalidTarget = Boolean(block.isError && (!targetSession || !targetNode || peerUnresolved))
+      const targetSummary = targetSession
+        ? (targetSession.length > 24 ? `${targetSession.slice(0, 20)}…` : targetSession)
+        : target
+      const peer = invalidTarget ? '无效目标会话' : rawPeer
+      const peerTitle = invalidTarget
+        ? (targetSummary ? `${t('无效目标会话')}（${targetSummary}）` : t('无效目标会话'))
+        : undefined
+      const peerAvatar = !invalidTarget && typeof nameOf?.avatar === 'function' ? nameOf.avatar(targetNode, targetSession) : null
       // Prefer the projected row (it carries later receipts and the answered flag); the call's own result is the fallback.
       const sent = result?.message?.id && relays?.find(row => row.direction === 'sent' && row.id === result.message.id && row.nodeId === targetNode && row.sessionId === targetSession)
       const kind = sent ? relayKind(sent, relays) : args?.text('in_reply_to') ? 'replied' : 'sent'
       const outcome = block.isError ? { badge: 'fail', label: '未送达：通信未成功' } : phase !== 'result' ? {} : relayBadge(sent || { direction: 'sent', status: result?.message?.status }, kind)
       return h('section', { className: 'kode-relay', 'aria-label': title, 'data-open': open ? '' : undefined },
         // The send time is the bridge's created_at; a failed call has no result, so no time rather than the call's.
-        h(RelayToggle, { peer: { direction: 'to', name: peer, avatar: peerAvatar, nodeId: targetNode, sessionId: targetSession }, time: relayTime(result?.message?.created_at, '发送于'), title: relayTitle({ title: args?.text('title') ?? result?.message?.title ?? relayTitlePrefix(content).title, replyTo: args?.text('in_reply_to') }), open, onToggle: () => setOpen(!open), kind, badge: outcome.badge, state: [relayKinds[kind].label, outcome.label].filter(Boolean).join('，') }),
+        h(RelayToggle, { peer: { direction: 'to', name: peer, title: peerTitle, canJump: !invalidTarget, avatar: peerAvatar, nodeId: targetNode, sessionId: invalidTarget ? undefined : targetSession }, time: relayTime(result?.message?.created_at, '发送于'), title: relayTitle({ title: args?.text('title') ?? result?.message?.title ?? relayTitlePrefix(content).title, replyTo: args?.text('in_reply_to') }), open, onToggle: () => setOpen(!open), kind, badge: outcome.badge, state: [relayKinds[kind].label, outcome.label].filter(Boolean).join('，') }),
         open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relayTitlePrefix(content).content, className: 'kode-relay-body' }), block.isError && h(Failure, { text: '通信未成功。' })),
       )
     }
@@ -1423,8 +1438,33 @@
     const agentName = cleanText(matchedAgent?.name) || rawAgent
     const modelName = cleanText(result?.model) || argText('model')
     const effort = cleanText(result?.reasoning_effort) || argText('reasoning_effort')
-    const peerTitle = targetSession && typeof nameOf === 'function' ? cleanText(nameOf(targetNode, targetSession)) : ''
-    const sessionTitle = cleanText(result?.title) || argText('title') || peerTitle || t('协作会话')
+    const isPlaceholderPeerTitle = value => {
+      if (!value) return true
+      return value === '会话名称暂不可用'
+        || value === '未命名会话'
+        || value === t('会话名称暂不可用')
+        || value === t('未命名会话')
+    }
+    const treeLinks = typeof useSessionTreeLinks === 'function'
+      ? useSessionTreeLinks()
+      : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
+    const targetIsLocal = !targetNode || (localNodeId != null ? targetNode === localNodeId : !/^(?:ssh[:/]|remote[:/])/i.test(targetNode))
+    const treeTitle = (() => {
+      if (!targetSession || !targetIsLocal || !Array.isArray(treeLinks)) return ''
+      const link = treeLinks.find(row => row && (
+        String(row.child) === targetSession
+        || (row.alias != null && String(row.alias) === targetSession)
+        || (Array.isArray(row.aliases) && row.aliases.some(alias => String(alias) === targetSession))
+        || (row.child_id != null && String(row.child_id) === targetSession)
+      ))
+      const candidate = cleanText(link?.title)
+      return candidate && !isPlaceholderPeerTitle(candidate) && candidate !== targetSession && !/^session-[0-9a-f-]+$/i.test(candidate)
+        ? candidate
+        : ''
+    })()
+    const rawPeerTitle = targetSession && typeof nameOf === 'function' ? cleanText(nameOf(targetNode, targetSession)) : ''
+    const peerTitle = isPlaceholderPeerTitle(rawPeerTitle) ? '' : rawPeerTitle
+    const sessionTitle = cleanText(result?.title) || argText('title') || treeTitle || peerTitle || t('协作会话')
     const taskText = argText('task')
 
     const assignmentId = cleanText(result?.assignment?.id)

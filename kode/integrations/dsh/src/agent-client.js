@@ -101,6 +101,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           current = transport.current; stagedAgent = undefined; connect()
           resetMentionsCache(current)
           void refreshWorkspaceDirectory(); refreshProjectHostReaders()
+          if (nameListeners.size && !document.hidden) void refreshNames()
         })
         connect()
         // The local Host relays directory changes from its SSH portals too.
@@ -137,7 +138,10 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           source.addEventListener('heartbeat', expectHeartbeat)
           source.addEventListener('directory_changed', event => {
             expectHeartbeat()
-            changed(JSON.parse(event.data).revision)
+            const next = JSON.parse(event.data).revision
+            const advanced = Number.isSafeInteger(next) && next > revision
+            changed(next)
+            if (advanced && nameListeners.size && !document.hidden) void refreshNames()
           })
           expectHeartbeat()
         }
@@ -418,12 +422,40 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         if (nameListeners.size && !document.hidden) void refreshNames({ minIntervalMs })
       }
       const wake = () => poll(NAMES_WAKE_THROTTLE_MS)
+      const refreshOnEvent = () => poll(0)
       const timer = setInterval(() => poll(NAMES_FALLBACK_POLL_MS - 5000), NAMES_FALLBACK_POLL_MS)
+      const notifications = ctx.get?.('kodeNotifications') ?? ctx.kodeNotifications
+      const stopDirectory = typeof notifications?.onDirectoryChanged === 'function'
+        ? notifications.onDirectoryChanged(host => {
+          if (host && host !== (transport?.current ?? 'local')) return
+          refreshOnEvent()
+        })
+        : undefined
+      const onTreeChanged = () => refreshOnEvent()
+      sessionTreeStore.listeners.add(onTreeChanged)
+      let prevSessionIds = new Set(Object.keys(ctx.sessions?.list?.getSnapshot?.()?.byId ?? {}))
+      const stopSessions = ctx.sessions?.list?.subscribe?.(() => {
+        const nextById = ctx.sessions?.list?.getSnapshot?.()?.byId ?? {}
+        const nextIds = Object.keys(nextById)
+        let added = false
+        for (const id of nextIds) {
+          if (!prevSessionIds.has(id)) { added = true; break }
+        }
+        prevSessionIds = new Set(nextIds)
+        if (added) refreshOnEvent()
+      })
       window.addEventListener?.('focus', wake)
+      window.addEventListener?.('online', refreshOnEvent)
+      window.addEventListener?.('kode-system-resume', refreshOnEvent)
       document.addEventListener?.('visibilitychange', wake)
       return () => {
         clearInterval(timer)
+        stopDirectory?.()
+        sessionTreeStore.listeners.delete(onTreeChanged)
+        stopSessions?.()
         window.removeEventListener?.('focus', wake)
+        window.removeEventListener?.('online', refreshOnEvent)
+        window.removeEventListener?.('kode-system-resume', refreshOnEvent)
         document.removeEventListener?.('visibilitychange', wake)
       }
     }, 'kode.session-names')
