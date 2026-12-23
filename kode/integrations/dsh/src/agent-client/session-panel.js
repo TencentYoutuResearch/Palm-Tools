@@ -164,7 +164,7 @@
     return h('div', { 'data-session-panel-row': '', 'data-kode-panel-row': '', 'data-kode-compact': compact ? '' : undefined, 'data-kode-removing': remove?.busy ? '' : undefined, 'data-kode-remove-failed': remove?.failed ? '' : undefined },
       preview ? h(Tooltip, { label: h('span', {style:{display:'grid',gap:3,whiteSpace:'normal',overflowWrap:'anywhere'}}, h('strong',null,preview[0]), ...preview.slice(1).map((line,i) => h('span',{key:i},line))), side: 'bottom', maxWidth: 360, delayMs: 350, portal: true }, anchor) : anchor,
       remove && h(Tooltip, { label: remove.hint, side: 'bottom', delayMs: 350, portal: true },
-        h('button', { type: 'button', 'data-row-part': 'remove', className: 'kode-panel-remove', 'aria-label': remove.label, 'aria-disabled': remove.busy || undefined, 'aria-busy': remove.busy || undefined,
+        h('button', { type: 'button', 'data-row-part': 'remove', className: remove.className ? `kode-panel-remove ${remove.className}` : 'kode-panel-remove', 'aria-label': remove.label, 'aria-disabled': remove.busy || undefined, 'aria-busy': remove.busy || undefined,
           onClick: event => { if (!remove.busy) remove.onRemove(event) } },
           h(remove.busy ? IconLoadingOutlineRegular : IconCloseOutlineRegular, { size: 14, 'aria-hidden': true, className: remove.busy ? 'kode-spin' : undefined }))),
       trailing && h('span', { 'data-row-part': 'trailing', 'data-split-chevron': splitToggle ? '' : undefined },
@@ -434,14 +434,23 @@
   }
   // Remove hides a link in this session only; the backend records it and refreshes the projection. Until that
   // refresh lands the row stays hidden locally, keyed by Host and session so a switch never hides another card's row.
-  function useRowDismissal({ sessionId, host, path, noun }) {
+  function useRowDismissal({ sessionId, host, path, noun, className, errorClassName }) {
     const key = host + '\0' + sessionId
     const [state, setState] = useState({ key, hidden: [], pending: null, error: null })
     const current = state.key === key ? state : { key, hidden: [], pending: null, error: null }
+    const findNeighbourRow = (start, step) => {
+      let node = start?.[step]
+      while (node && !node.matches?.('[data-kode-panel-row],[data-session-panel-row]')) node = node[step]
+      return node ?? null
+    }
     const remove = async (url, event) => {
       if (current.pending) return
-      const row = event?.currentTarget?.closest?.('[data-kode-panel-row]')
-      const neighbour = [row?.nextElementSibling, row?.previousElementSibling].find(node => node?.matches?.('[data-kode-panel-row]'))
+      if (transport?.getSnapshot?.().switching) {
+        setState({ ...current, pending: null, error: { url, text: '正在切换主机，请稍候。' } })
+        return
+      }
+      const row = event?.currentTarget?.closest?.('[data-kode-panel-row],[data-session-panel-row]')
+      const neighbour = findNeighbourRow(row, 'nextElementSibling') ?? findNeighbourRow(row, 'previousElementSibling')
       setState({ ...current, pending: url, error: null })
       let error = null
       try {
@@ -453,7 +462,10 @@
         }
       } catch { error = '无法连接主机，请重试。' }
       // A Host switch during the request leaves the answer to the panel that asked.
-      if ((transport?.current ?? 'local') !== host) return
+      if ((transport?.current ?? 'local') !== host) {
+        setState(prior => prior.key === key && prior.pending === url ? { ...prior, pending: null } : prior)
+        return
+      }
       setState(prior => {
         const base = prior.key === key ? prior : current
         return error ? { ...base, pending: null, error: { url, text: error } } : { ...base, pending: null, error: null, hidden: [...base.hidden, url] }
@@ -463,9 +475,10 @@
     }
     const props = (url, name) => ({
       label: kodeT('从此会话移除 {name}', { name }), hint: kodeT('仅从此会话移除，不会修改{noun}本身', { noun }),
+      className,
       busy: current.pending === url, failed: current.error?.url === url, onRemove: event => void remove(url, event),
     })
-    const error = url => current.error?.url === url ? h('p', { key: 'error', className: 'kode-error kode-panel-row-error', role: 'alert' }, current.error.text) : null
+    const error = url => current.error?.url === url ? h('p', { key: 'error', className: errorClassName ? `kode-error kode-panel-row-error ${errorClassName}` : 'kode-error kode-panel-row-error', role: 'alert' }, current.error.text) : null
     return { hidden: new Set(current.hidden), props, error }
   }
   function SessionReviewLinks({ sessionId, useProjection, renderFactorySlot, nativeChanges }) {
@@ -523,6 +536,260 @@
   }
   function FallbackPanelSection({ slots, nativeId, component, ...props }) {
     return useSlotEntry(slots, CARD_SECTIONS, nativeId) ? null : h(component, props)
+  }
+  const TAPD_METADATA_INTERVAL = 120000
+  const TAPD_STATUS_DEBOUNCE_MS = 400
+  const tapdText = value => typeof value === 'string' && value.trim() ? value.trim() : undefined
+  function tapdLink(value) {
+    try {
+      const url = new URL(tapdText(value) ?? '')
+      return url.protocol === 'https:' && ['tapd.woa.com', 'tapd.cn', 'www.tapd.cn'].includes(url.hostname)
+        && !url.username && !url.password ? url.href : undefined
+    } catch { return undefined }
+  }
+  function TapdBugIcon({ size }) {
+    return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+      h('path', { d: 'M9 4 7 2m8 2 2-2M8 9V8a4 4 0 0 1 8 0v1M7 11 4 9m3 6H3m5 3-3 3m12-10 3-2m-3 6h4m-5 3 3 3' }),
+      h('rect', { x: 7, y: 9, width: 10, height: 12, rx: 5 }),
+      h('path', { d: 'M12 12v6' }))
+  }
+  const TapdStoryIcon = (typeof require === 'function' && require('@deepseek-ai/dsh-client-ui-primitives')?.IconListPenOutlineRegular) || IconEditOutlineRegular
+  function tapdTicketType(path) {
+    const value = String(path ?? '').toLowerCase()
+    if (/(?:^|\/)(?:bugtrace|bugs?(?:_|\/|$))|[?&]bug_id=/.test(value)) return { name: '缺陷', icon: TapdBugIcon }
+    if (/(?:^|\/)tasks?(?:_|\/|$)|[?&]task_id=/.test(value)) return { name: '任务', icon: IconChecklistOutlineRegular }
+    return { name: '需求', icon: TapdStoryIcon }
+  }
+  function tapdTicketId(url) {
+    for (const param of ['bug_id', 'story_id', 'task_id', 'id']) {
+      const value = tapdText(url.searchParams.get(param))
+      if (value) return value
+    }
+    const segments = url.pathname.split('/').filter(Boolean)
+    const last = segments.at(-1)
+    if (last && !/^(?:view|detail|edit|list)$/i.test(last)) return last
+    return segments.findLast(segment => /^\d+$/.test(segment)) || last || ''
+  }
+  function cleanTapdTitle(raw) {
+    const value = tapdText(raw)
+    if (!value) return undefined
+    const cleaned = value.replace(/\*\*|~~|`/g, '').trim()
+    return cleaned || undefined
+  }
+  function isPlaceholderTapdTitle(raw) {
+    const cleaned = cleanTapdTitle(raw)
+    if (!cleaned) return true
+    return /^(?:#?\d+|tapd(?:\s*[:：\-]?\s*#?|\s*#)\d+|(?:缺陷|需求|任务|bug|story|task)\s*#?\d+)$/i.test(cleaned)
+  }
+  function tapdTicketName(row) {
+    const title = cleanTapdTitle(row?.title)
+    if (title && !isPlaceholderTapdTitle(title)) return title
+    const url = new URL(row.url)
+    const type = tapdTicketType(url.pathname + url.search)
+    const id = tapdTicketId(url)
+    const typeName = kodeT(type.name)
+    return id ? `${typeName} #${id}` : typeName
+  }
+  const tapdStatusLabels = {
+    new: '新建',
+    open: '打开',
+    opened: '打开',
+    planning: '规划中',
+    developing: '开发中',
+    in_progress: '处理中',
+    processing: '处理中',
+    reopened: '重新打开',
+    postponed: '延期解决',
+    deferred: '延期解决',
+    resolved: '已解决',
+    implemented: '已实现',
+    verifying: '验证中',
+    testing: '测试中',
+    released: '已发布',
+    online: '已上线',
+    closed: '已关闭',
+    rejected: '已拒绝',
+    suspended: '挂起',
+    done: '已完成',
+    completed: '已完成',
+  }
+  const tapdClosedStatuses = new Set(['已关闭', '关闭', '已完成', '完成', '已上线', '上线', '已发布', '发布', '已拒绝', '拒绝', '挂起', '已挂起', '已取消', '取消'])
+  const tapdVerifyStatuses = new Set(['已解决', '已实现', '待验证', '验证中', '待测试', '测试中', '待验收', '验收中', '待发布', '待上线'])
+  const tapdPendingStatuses = new Set(['打开', '新建', '已打开', '规划中', '待评审', '评审中', '开发', '开发中', '待开发', '实现中', '处理中', '进行中', '重新打开', '重新打开中', '延期解决', '延期', '待处理', '接受/处理'])
+  function tapdTicketStatus(raw) {
+    const trimmed = tapdText(raw)
+    if (!trimmed) return null
+    const normalized = trimmed.toLowerCase().replace(/[\s-]+/g, '_')
+    const label = tapdStatusLabels[normalized] ?? tapdStatusLabels[trimmed.toLowerCase()] ?? trimmed
+    if (tapdClosedStatuses.has(label)) return { label, tone: 'closed' }
+    if (tapdVerifyStatuses.has(label)) return { label, tone: 'verify' }
+    if (tapdPendingStatuses.has(label)) return { label, tone: 'pending' }
+    return { label, tone: 'custom' }
+  }
+  // Deferred tickets stay out of the panel's live list; the TAPD item itself is untouched.
+  function tapdDeferredTicket(value) {
+    return /^(postponed|deferred|延期)/i.test(tapdText(value) ?? '')
+  }
+  function mergeTapdRow(row, metaMap) {
+    const meta = metaMap?.[row.url] ?? metaMap?.[tapdLink(row.url)]
+    const projTitle = cleanTapdTitle(row.title)
+    const metaTitle = cleanTapdTitle(meta?.title)
+    const title = (metaTitle && !isPlaceholderTapdTitle(metaTitle))
+      ? metaTitle
+      : (projTitle && !isPlaceholderTapdTitle(projTitle))
+        ? projTitle
+        : undefined
+    const status = tapdText(meta?.status) ?? tapdText(row.status)
+    return { ...row, title, ...(status ? { status } : {}) }
+  }
+  // Quiet TAPD title/status refresh pinned to the active Host; a Host switch during the fetch marks it stale.
+  async function requestTapdMetadata(sessionId, host = transport?.current ?? 'local', { refresh = false } = {}) {
+    if (transport?.getSnapshot?.().switching) return { stale: true, host }
+    if ((transport?.current ?? 'local') !== host) return { stale: true, host }
+    const url = `/api/kode/tapd-metadata?sessionId=${encodeURIComponent(sessionId)}${refresh ? '&refresh=1' : ''}`
+    let response, body
+    try {
+      response = await fetchHost(url, { method: 'GET', credentials: 'same-origin' }, host)
+    } catch { return { error: true, host } }
+    if ((transport?.current ?? 'local') !== host) return { stale: true, host }
+    if (!response?.ok) return { error: true, host }
+    try { body = await response.json() } catch { return { error: true, host } }
+    if ((transport?.current ?? 'local') !== host) return { stale: true, host }
+    if (!Array.isArray(body?.rows)) return { error: true, host }
+    const rows = {}
+    for (const row of body.rows) {
+      const href = tapdLink(row?.url)
+      if (!href) continue
+      const title = cleanTapdTitle(row.title)
+      const realTitle = title && !isPlaceholderTapdTitle(title) ? title : undefined
+      const status = tapdText(row.status)
+      if (realTitle || status) {
+        const entry = { ...(realTitle ? { title: realTitle } : {}), ...(status ? { status } : {}) }
+        rows[row.url] = { ...rows[row.url], ...entry }
+        if (href !== row.url) rows[href] = { ...rows[href], ...entry }
+      }
+    }
+    return { host, rows }
+  }
+  function useTapdMetadata(sessionId, host, switching, urlsKey, statusDigest = '', hasIncomplete = false) {
+    const key = host + '\0' + sessionId
+    const [metadata, setMetadata] = useState({ key, rows: {} })
+    const incompleteRef = useRef(hasIncomplete)
+    incompleteRef.current = hasIncomplete
+    const refreshRef = useRef(null)
+    const digestRef = useRef({ scope: '', digest: '' })
+    useEffect(() => {
+      if (!sessionId || !urlsKey || switching) {
+        refreshRef.current = null
+        return undefined
+      }
+      const doc = globalThis.document
+      const visible = () => doc?.visibilityState !== 'hidden'
+      let alive = true, latest = 0, last = 0
+      const refresh = async () => {
+        const mine = ++latest
+        last = Date.now()
+        const result = await requestTapdMetadata(sessionId, host)
+        // Unmounted, superseded, another Host, or failed: keep what is on screen.
+        if (!alive || mine !== latest || result.stale || result.error || result.host !== host) return
+        setMetadata(prior => {
+          const base = prior.key === key ? prior.rows : {}, rows = { ...base }
+          for (const [url, fields] of Object.entries(result.rows)) rows[url] = { ...base[url], ...fields }
+          return { key, rows }
+        })
+      }
+      refreshRef.current = refresh
+      digestRef.current = { scope: `${key}\0${urlsKey}`, digest: statusDigest }
+      void refresh()
+      const timer = setInterval(() => { if (visible()) void refresh() }, TAPD_METADATA_INTERVAL)
+      const onVisibility = () => { if (visible() && Date.now() - last >= TAPD_METADATA_INTERVAL) void refresh() }
+      doc?.addEventListener?.('visibilitychange', onVisibility)
+      return () => {
+        alive = false
+        if (refreshRef.current === refresh) refreshRef.current = null
+        clearInterval(timer)
+        doc?.removeEventListener?.('visibilitychange', onVisibility)
+      }
+    }, [key, urlsKey, switching])
+    useEffect(() => {
+      if (!sessionId || !urlsKey || switching) return undefined
+      const scope = `${key}\0${urlsKey}`
+      if (digestRef.current.scope !== scope) {
+        digestRef.current = { scope, digest: statusDigest }
+        return undefined
+      }
+      if (digestRef.current.digest === statusDigest) return undefined
+      digestRef.current = { scope, digest: statusDigest }
+      if (!incompleteRef.current) return undefined
+      const doc = globalThis.document
+      const timer = setTimeout(() => {
+        if (doc?.visibilityState !== 'hidden') void refreshRef.current?.()
+      }, TAPD_STATUS_DEBOUNCE_MS)
+      return () => clearTimeout(timer)
+    }, [key, urlsKey, statusDigest, switching])
+    return metadata.key === key ? metadata.rows : {}
+  }
+  function TapdSection({ sessionId, useProjection, renderFactorySlot }) {
+    const hostStateKey = useSyncExternalStore(
+      useCallback(listener => transport?.subscribe?.(listener) ?? (() => {}), []),
+      useCallback(() => `${transport?.current ?? 'local'}\0${transport?.getSnapshot?.()?.switching ? '1' : '0'}`, []),
+    )
+    const [host, switchingFlag] = hostStateKey.split('\0')
+    const switching = switchingFlag === '1'
+    const key = host + '\0' + sessionId
+    const dismissal = useRowDismissal({
+      sessionId, host, path: '/api/kode/tapd-dismiss', noun: kodeT('TAPD 单'),
+      className: 'kode-tapd-remove', errorClassName: 'kode-tapd-remove-error',
+    })
+    const rawLinks = useProjection('kodeTapdLinks') ?? []
+    const links = Array.isArray(rawLinks) ? rawLinks.filter(row => tapdLink(row?.url)) : []
+    const urlsKey = [...new Set(links.map(row => row.url))].sort().join('\n')
+    const statusDigest = [...links]
+      .sort((a, b) => a.url.localeCompare(b.url))
+      .map(row => `${row.url}\t${tapdText(row.status) ?? ''}`)
+      .join('\n')
+    const metadataRef = useRef({ key: '', rows: {} })
+    const cachedMeta = metadataRef.current.key === key ? metadataRef.current.rows : {}
+    const hasIncomplete = links.some(row => {
+      const merged = mergeTapdRow(row, cachedMeta)
+      return !merged.title || !tapdText(merged.status)
+    })
+    const metadata = useTapdMetadata(sessionId, host, switching, urlsKey, statusDigest, hasIncomplete)
+    metadataRef.current = { key, rows: metadata }
+    const rows = links
+      .filter(row => !dismissal.hidden.has(row.url))
+      .map(row => mergeTapdRow(row, metadata))
+      .filter(row => !tapdDeferredTicket(row.status))
+    if (!rows.length) return null
+    const sorted = rows.slice().reverse()
+    return h(PanelList, {
+      key: `${host}:${sessionId}`,
+      rows: sorted,
+      visibleLimit: 3,
+      renderFactorySlot,
+      renderRow: row => {
+        const url = new URL(row.url)
+        const type = tapdTicketType(url.pathname + url.search)
+        const title = tapdTicketName(row)
+        const status = tapdTicketStatus(row.status)
+        const typeName = kodeT(type.name)
+        const statusLabel = status ? kodeT(status.label) : undefined
+        const accessibleName = row.title ? `${typeName}，${title}` : title
+        const actionLabel = statusLabel ? `${accessibleName}，${statusLabel}` : accessibleName
+        return h(React.Fragment, { key: row.url },
+          h(SessionPanelRow, {
+            href: row.url,
+            icon: h('span', { className: 'kode-tapd-symbol' },
+              h(type.icon, { size: 16 }),
+              status && h('i', { 'data-ticket-tone': status.tone })),
+            preview: [title, ...(status ? [status.label] : []), row.url],
+            label: title,
+            actionLabel,
+            remove: dismissal.props(row.url, accessibleName),
+          }),
+          dismissal.error(row.url))
+      },
+    })
   }
   function BotSessionBoardSection({ sessionId, renderFactorySlot, dismissOverlay }) {
     const host = useWorkspaceDirectory().current
@@ -855,6 +1122,7 @@
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-sessions', order: 40, label: () => kodeT('子任务与会话'), inject: session }, BotSessionsSection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-board', order: 50, label: () => kodeT('伙伴看板'), inject: session }, BotSessionBoardSection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-bot-connectors', order: 60, label: () => kodeT('连接器'), inject: session }, BotSessionConnectorsSection)
+      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-tapd-links', order: 60, label: () => 'TAPD', inject: session }, TapdSection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-session-policy', order: 70, label: () => kodeT('权限与归档'), inject: session }, SessionPolicySection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-session-skills', order: 80, label: () => kodeT('工作区技能'), inject: session }, SessionSkillsSection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-review-links', order: 100, label: () => kodeT('代码评审'), inject: session },
@@ -868,6 +1136,11 @@
       h(native, props), props.usePanel ? h(ForgeReviewLinks, props) : h(SessionReviewLinks, props)))
     wrapSlot(ctx, CARD_SECTIONS, entry => entry.options.id === 'subagents', native => props => h(React.Fragment, null,
       h(FilteredSubagentCatalog, { ...props, native }), h(NativeSubagentRows, props)))
+    // Transition guard: Kode now owns the TAPD card (`kode-tapd-links`). If the legacy
+    // `@palm-device/dsh-session-panel` plugin is still loaded, silence only its `palm-tapd-links`
+    // slot so neither a duplicate card nor a second 120s metadata poll runs, while keeping
+    // `palm-device-activity` and `palm-build-host` untouched.
+    wrapSlot(ctx, CARD_SECTIONS, entry => entry.options.id === 'palm-tapd-links', () => () => null)
     wrapSlot(ctx, 'conversation.session.panel.section.actions', entry => entry.options.key === 'subagents',
       native => props => h(FilteredSubagentCatalog, { ...props, native }))
     ctx.slots.inject('conversation.session.panel.section.actions', function* () {
