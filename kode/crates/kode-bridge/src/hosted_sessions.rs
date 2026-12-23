@@ -1092,6 +1092,8 @@ pub(crate) async fn post_input_route(
     Path(target): Path<String>,
     Json(req): Json<InputReq>,
 ) -> Result<StatusCode, ApiError> {
+    let mode = kode_relay_protocol::InputMode::parse(req.mode.as_deref())
+        .map_err(ApiError::BadRequest)?;
     match resolve_session_target(&ctx, &target, Some("input")).await? {
         SessionTarget::Local(id) => post_input(Extension(ctx), Path(id), Json(req)).await,
         SessionTarget::Runtime { id, .. } => {
@@ -1107,13 +1109,22 @@ pub(crate) async fn post_input_route(
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ApiError::BadRequest("text is required".into()))?;
             let rid = uuid::Uuid::new_v4().to_string();
+            let payload = input_payload(text, mode);
             ctx.runtimes
-                .command_direct(id, "input", json!({ "text": text }), &rid)
+                .command_direct(id, "input", payload, &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
             Ok(StatusCode::NO_CONTENT)
         }
     }
+}
+
+pub(crate) fn input_payload(text: &str, mode: Option<kode_relay_protocol::InputMode>) -> Value {
+    let mut payload = json!({ "text": text });
+    if let Some(mode) = mode {
+        payload["mode"] = json!(mode.as_str());
+    }
+    payload
 }
 
 pub(crate) async fn post_interrupt_route(

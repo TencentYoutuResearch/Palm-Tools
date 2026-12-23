@@ -515,6 +515,43 @@ async fn durable_input(relay: &Harness, session_id: i64, key: &str) -> Value {
 }
 
 #[tokio::test]
+async fn input_mode_is_forwarded_and_invalid_values_are_rejected() {
+    let h = harness().await;
+    let mut agent = h.agent(ALICE, "desk").await;
+    let mut phone = h.phone(ALICE_PHONE, "desk").await;
+    agent.expect_gate(true, json!([session(9, "tests")])).await;
+    let session_id = next_json(&mut phone).await["session_id"].as_i64().unwrap();
+    let path = format!("/api/v1/sessions/{session_id}/input");
+
+    let (status, body) = h
+        .call(
+            reqwest::Method::POST,
+            &path,
+            ALICE_PHONE,
+            "desk",
+            Some(json!({"text": "redirect", "mode": "steer"})),
+        )
+        .await;
+    assert_eq!(status, 202, "{body}");
+    let command = agent.frame().await;
+    assert_eq!(command["payload"]["text"], "redirect");
+    assert_eq!(command["payload"]["mode"], "steer");
+
+    let (status, body) = h
+        .call(
+            reqwest::Method::POST,
+            &path,
+            ALICE_PHONE,
+            "desk",
+            Some(json!({"text": "bad", "mode": "warp"})),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "bad_request");
+    assert!(body["detail"].as_str().unwrap_or_default().contains("unsupported input mode"));
+}
+
+#[tokio::test]
 async fn commands_settle_through_history_and_deduplicate() {
     let h = harness().await;
     let mut agent = h.agent(ALICE, "desk").await;

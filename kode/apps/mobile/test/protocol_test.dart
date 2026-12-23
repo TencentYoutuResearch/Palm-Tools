@@ -261,11 +261,15 @@ void main() {
         'tokens': {'input': 1000, 'output': 200, 'cached': 50, 'total': 1200},
         'context_pct': 12.5,
         'cost_usd': 0.0123,
+        'steering_available': true,
+        'busy_send_mode': 'steer',
       });
       expect(s.id, 42);
       expect(s.title, 'fix nav');
       expect(s.tokens.cached, 50);
       expect(s.contextPct, 12.5);
+      expect(s.steeringAvailable, isTrue);
+      expect(s.busySendMode, 'steer');
     });
 
     test('tolerates missing tokens / context', () {
@@ -278,6 +282,8 @@ void main() {
       });
       expect(s.tokens.total, 0);
       expect(s.contextPct, isNull);
+      expect(s.steeringAvailable, isFalse);
+      expect(s.busySendMode, 'queue');
     });
 
     test('copyWith updates live status without losing metadata', () {
@@ -289,12 +295,16 @@ void main() {
         'status': 'idle',
         'cwd': '/tmp/project',
         'tokens': {'total': 12},
+        'steering_available': true,
+        'busy_send_mode': 'steer',
       });
       final busy = s.copyWith(status: 'busy');
       expect(busy.status, 'busy');
       expect(busy.title, 'active task');
       expect(busy.cwd, '/tmp/project');
       expect(busy.tokens.total, 12);
+      expect(busy.steeringAvailable, isTrue);
+      expect(busy.busySendMode, 'steer');
     });
   });
 }

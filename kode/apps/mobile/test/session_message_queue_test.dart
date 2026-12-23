@@ -11,6 +11,8 @@ import 'package:kode_mobile/src/ui/theme.dart';
 
 class _FakeApiClient extends ApiClient {
   final sent = <String>[];
+  final sentModes = <String?>[];
+  List<SessionDto> sessions = const [];
   var interrupts = 0;
   List<Envelope> history = const [];
   final historyCalls = <({int? before, int? limit})>[];
@@ -27,7 +29,7 @@ class _FakeApiClient extends ApiClient {
       );
 
   @override
-  Future<List<SessionDto>> listSessions() async => const [];
+  Future<List<SessionDto>> listSessions() async => sessions;
 
   @override
   Future<List<Envelope>> getHistory(
@@ -46,8 +48,13 @@ class _FakeApiClient extends ApiClient {
   }
 
   @override
-  Future<InputDispatchReceipt> sendInputText(int id, String text) async {
+  Future<InputDispatchReceipt> sendInputText(
+    int id,
+    String text, {
+    String? mode,
+  }) async {
     sent.add(text);
+    sentModes.add(mode);
     return onSend?.call() ??
         const InputDispatchReceipt(commandId: 'cmd-test', status: 'dispatched');
   }
@@ -551,6 +558,51 @@ void main() {
     );
   });
 
+  test('explicit steer mode is preserved through a retry', () async {
+    final api = _FakeApiClient();
+    var failures = 1;
+    api.onSend = () {
+      if (failures-- > 0) throw StateError('offline');
+      return Future.value(
+        const InputDispatchReceipt(
+          commandId: 'cmd-steer',
+          status: 'dispatched',
+        ),
+      );
+    };
+    final events = StreamController<Envelope>();
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        eventStreamProvider.overrideWith((ref) => events.stream),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await events.close();
+    });
+
+    final queued = container
+        .read(sessionMessageQueueProvider.notifier)
+        .enqueue(sessionId: 7, text: 'correct course', mode: 'steer');
+    await _settle();
+    expect(api.sentModes, ['steer']);
+    expect(
+      container.read(sessionMessageQueueProvider)[7]!.single.status,
+      SessionMessageQueueStatus.failed,
+    );
+
+    container
+        .read(sessionMessageQueueProvider.notifier)
+        .retry(7, queued!.id);
+    await _settle();
+    expect(api.sentModes, ['steer', 'steer']);
+    expect(
+      container.read(sessionMessageQueueProvider)[7]!.single.mode,
+      'steer',
+    );
+  });
+
   test('executed command receipt changes queued message to sent', () async {
     final api = _FakeApiClient();
     final events = StreamController<Envelope>();
@@ -887,6 +939,83 @@ void main() {
 
     expect(container.read(sessionDraftProvider).containsKey(7), isFalse);
     expect(api.sent, ['send this draft\n']);
+  });
+
+  testWidgets('busy composer can override the desktop steer default', (
+    tester,
+  ) async {
+    final api = _FakeApiClient()
+      ..sessions = [
+        SessionDto(
+          id: 7,
+          backendKey: 'codex',
+          title: 'Active task',
+          model: 'gpt-test',
+          status: 'busy',
+          tokens: TokensDto(),
+          steeringAvailable: true,
+          busySendMode: 'steer',
+        ),
+      ];
+    final events = StreamController<Envelope>();
+    addTearDown(events.close);
+    final container = ProviderContainer(
+      overrides: [
+        apiClientProvider.overrideWithValue(api),
+        eventStreamProvider.overrideWith((ref) => events.stream),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: KillLaTheme.light(),
+          home: const SessionDetailScreen(sessionId: 7),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('session-composer-input')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('session-busy-send-menu')),
+      findsOneWidget,
+    );
+    expect(find.byIcon(Icons.bolt_rounded), findsOneWidget);
+
+    Future<void> send(String text) async {
+      await tester.enterText(
+        find.byKey(const ValueKey('session-composer-input')),
+        text,
+      );
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await tester.pump();
+    }
+
+    await send('follow desktop');
+    expect(api.sentModes, [null]);
+
+    await tester.tap(find.byKey(const ValueKey('session-composer-input')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('session-busy-send-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Queue'));
+    await tester.pumpAndSettle();
+    await send('queue this one');
+    expect(api.sentModes.last, 'queue');
+
+    await tester.tap(find.byKey(const ValueKey('session-composer-input')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('session-busy-send-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Steer'));
+    await tester.pumpAndSettle();
+    await send('steer this one');
+    expect(api.sentModes.last, 'steer');
   });
 
   testWidgets('focused busy composer exposes permissions, audio, and stop', (

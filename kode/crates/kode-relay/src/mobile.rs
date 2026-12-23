@@ -141,6 +141,18 @@ fn session_dto(caller: &Caller, device_id: &str, session_id: i64) -> Result<Valu
 #[derive(Deserialize)]
 pub(crate) struct InputReq {
     text: String,
+    /// Optional delivery hint; absent leaves the desktop's busy-send policy in charge.
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+fn input_payload(text: String, mode: Option<&str>) -> Result<Value, ApiError> {
+    let mode = kode_relay_protocol::InputMode::parse(mode).map_err(ApiError::BadRequest)?;
+    let mut payload = json!({"text": text});
+    if let Some(mode) = mode {
+        payload["mode"] = json!(mode.as_str());
+    }
+    Ok(payload)
 }
 
 pub(crate) async fn post_input(
@@ -157,14 +169,8 @@ pub(crate) async fn post_input(
             "message exceeds {MAX_TEXT_BYTES} bytes"
         )));
     }
-    dispatch(
-        &state,
-        session_id,
-        &headers,
-        "input",
-        json!({"text": req.text}),
-    )
-    .await
+    let payload = input_payload(req.text, req.mode.as_deref())?;
+    dispatch(&state, session_id, &headers, "input", payload).await
 }
 
 pub(crate) async fn post_interrupt(

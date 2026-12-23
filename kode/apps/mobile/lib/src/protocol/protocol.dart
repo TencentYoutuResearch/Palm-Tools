@@ -331,6 +331,10 @@ class SessionDto {
   final String? runtimeBackendKey;
   final String? permissionMode;
   final List<Map<String, dynamic>>? permissionModes;
+  /// Whether the session's running Agent supports mid-turn steering.
+  final bool steeringAvailable;
+  /// Desktop default for sending while busy: `queue` or `steer`.
+  final String busySendMode;
   final String? botId;
   final String? botName;
   final String? botTagline;
@@ -375,6 +379,8 @@ class SessionDto {
     this.runtimeBackendKey,
     this.permissionMode,
     this.permissionModes,
+    this.steeringAvailable = false,
+    this.busySendMode = 'queue',
     this.botId,
     this.botName,
     this.botTagline,
@@ -414,6 +420,8 @@ class SessionDto {
     permissionModes: (j['permission_modes'] as List?)
         ?.map((option) => Map<String, dynamic>.from(option as Map))
         .toList(),
+    steeringAvailable: j['steering_available'] == true,
+    busySendMode: j['busy_send_mode'] == 'steer' ? 'steer' : 'queue',
     botId: j['bot_id'] as String?,
     botName: j['bot_name'] as String?,
     botTagline: j['bot_tagline'] as String?,
@@ -445,6 +453,8 @@ class SessionDto {
     TokensDto? tokens,
     double? contextPct,
     double? costUsd,
+    bool? steeringAvailable,
+    String? busySendMode,
   }) => SessionDto(
     id: id,
     backendKey: backendKey,
@@ -462,6 +472,8 @@ class SessionDto {
     runtimeBackendKey: runtimeBackendKey,
     permissionMode: permissionMode,
     permissionModes: permissionModes,
+    steeringAvailable: steeringAvailable ?? this.steeringAvailable,
+    busySendMode: busySendMode ?? this.busySendMode,
     botId: botId,
     botName: botName,
     botTagline: botTagline,

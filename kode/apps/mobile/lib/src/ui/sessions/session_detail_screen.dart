@@ -113,7 +113,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   bool _modelBusy = false;
   bool _modeBusy = false; // POST /mode in flight
   bool _interrupting = false;
-  bool _permissionMenuOpen = false;
+  bool _composerMenuOpen = false;
+  /// One-screen override for busy-send behavior; null follows the desktop.
+  String? _busySendOverride;
 
   static const _appChannel = MethodChannel('kode/app');
 
@@ -1012,7 +1014,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     _flushLive();
     final outbound = ref
         .read(sessionMessageQueueProvider.notifier)
-        .enqueue(sessionId: widget.sessionId, text: text);
+        .enqueue(
+          sessionId: widget.sessionId,
+          text: text,
+          mode: _explicitBusySendMode(),
+        );
     if (outbound == null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     setState(() {
@@ -1039,6 +1045,21 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     _inputCtrl.clear();
     ref.read(sessionDraftProvider.notifier).clear(widget.sessionId);
     _dismissKeyboard();
+  }
+
+  /// Only an explicit composer choice is sent; null follows the desktop
+  /// `ui-conversation.busyEnter` policy at execution time.
+  String? _explicitBusySendMode() {
+    final override = _busySendOverride;
+    if (override == null) return null;
+    final summary = ref
+        .read(sessionsProvider)
+        .valueOrNull
+        ?.where((session) => session.id == widget.sessionId)
+        .firstOrNull;
+    final status = _liveStatus ?? summary?.status ?? 'starting';
+    if (status != 'busy' || !(summary?.steeringAvailable ?? false)) return null;
+    return override;
   }
 
   void _reconcileAttentionFromItems() {
@@ -1362,6 +1383,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         : (summaryTitle.isNotEmpty ? summaryTitle : 'Untitled session');
     final cwd = summary?.cwd?.trim();
     final sessionStatus = _liveStatus ?? summary?.status ?? 'starting';
+    final steeringAvailable = summary?.steeringAvailable ?? false;
+    final busySendMode =
+        _busySendOverride ??
+        (summary?.busySendMode == 'steer' ? 'steer' : 'queue');
     final queuedMessages = ref.watch(
       sessionMessageQueueProvider.select(
         (queues) => queues[widget.sessionId] ?? const [],
@@ -1543,6 +1568,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               permissionModes: summary?.permissionModes,
               permissionMode: summary?.permissionMode,
               working: sessionStatus == 'busy',
+              steeringAvailable: steeringAvailable,
+              busySendMode: busySendMode,
+              onBusySendModeChanged: (mode) {
+                setState(() => _busySendOverride = mode);
+              },
               model: modelLabel,
               onModelTap: sessionStatus == 'idle' && !_modelBusy
                   ? () => _chooseModel(
@@ -1989,6 +2019,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   Widget _buildInput(
     String backendLabel, {
     required bool working,
+    required bool steeringAvailable,
+    required String busySendMode,
+    required ValueChanged<String> onBusySendModeChanged,
     required String model,
     List<Map<String, dynamic>>? permissionModes,
     String? permissionMode,
@@ -2042,7 +2075,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                               .read(sessionDraftProvider.notifier)
                               .save(widget.sessionId, text),
                           onTapOutside: (_) {
-                            if (!_permissionMenuOpen) _dismissKeyboard();
+                            if (!_composerMenuOpen) _dismissKeyboard();
                           },
                           minLines: 1,
                           maxLines: _listening ? 6 : 4,
@@ -2087,12 +2120,24 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                                   options: permissionModes,
                                   busy: _modeBusy,
                                   onPick: (mode) {
-                                    _closePermissionMenu();
+                                    _closeComposerMenu();
                                     _switchMode(mode);
                                   },
-                                  onOpened: _openPermissionMenu,
-                                  onCanceled: _closePermissionMenu,
+                                  onOpened: _openComposerMenu,
+                                  onCanceled: _closeComposerMenu,
                                 ),
+                                if (working && steeringAvailable) ...[
+                                  const SizedBox(width: 4),
+                                  _BusySendChip(
+                                    mode: busySendMode,
+                                    onPick: (mode) {
+                                      _closeComposerMenu();
+                                      onBusySendModeChanged(mode);
+                                    },
+                                    onOpened: _openComposerMenu,
+                                    onCanceled: _closeComposerMenu,
+                                  ),
+                                ],
                                 const SizedBox(width: 4),
                                 Expanded(
                                   child: Tooltip(
@@ -2198,7 +2243,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       );
       return;
     }
-    _permissionMenuOpen = true;
+    _composerMenuOpen = true;
     List<({String path, String name})> picked;
     try {
       picked = await pickComposerAttachments(context, limit: remaining);
@@ -2210,7 +2255,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         );
       }
     } finally {
-      _permissionMenuOpen = false;
+      _composerMenuOpen = false;
     }
     if (picked.isEmpty) return;
     final skipped = await _attachments.addAll(picked);
@@ -2221,12 +2266,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
-  void _openPermissionMenu() {
-    _permissionMenuOpen = true;
+  void _openComposerMenu() {
+    _composerMenuOpen = true;
   }
 
-  void _closePermissionMenu() {
-    _permissionMenuOpen = false;
+  void _closeComposerMenu() {
+    _composerMenuOpen = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _inputFocus.requestFocus();
     });
@@ -3265,6 +3310,89 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
+  }
+}
+
+/// Composer busy-send control. Only shown while the Agent is running and
+/// supports steering; selecting Queue/Steer overrides the desktop default for
+/// messages sent from this screen.
+class _BusySendChip extends StatelessWidget {
+  static const _menuItemHeight = 48.0;
+  static const _menuVerticalPadding = 4.0;
+  static const _menuGap = 8.0;
+  static const _menuHeight = 2 * _menuItemHeight + 2 * _menuVerticalPadding;
+
+  final String mode;
+  final ValueChanged<String> onPick;
+  final VoidCallback onOpened;
+  final VoidCallback onCanceled;
+
+  const _BusySendChip({
+    required this.mode,
+    required this.onPick,
+    required this.onOpened,
+    required this.onCanceled,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final steer = mode == 'steer';
+    return PopupMenuButton<String>(
+      tooltip: 'Busy send: ${steer ? 'Steer' : 'Queue'}',
+      initialValue: mode,
+      position: PopupMenuPosition.under,
+      offset: Offset(0, -(_menuHeight + 40 + _menuGap)),
+      constraints: const BoxConstraints.tightFor(width: 224),
+      menuPadding: const EdgeInsets.symmetric(vertical: _menuVerticalPadding),
+      elevation: 16,
+      shadowColor: Colors.black.withValues(
+        alpha: Theme.of(context).brightness == Brightness.dark ? .58 : .32,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      borderRadius: BorderRadius.circular(8),
+      requestFocus: false,
+      onOpened: onOpened,
+      onCanceled: onCanceled,
+      onSelected: onPick,
+      itemBuilder: (_) => const [
+        PopupMenuItem(
+          value: 'queue',
+          height: _menuItemHeight,
+          child: _ModeMenuItem(
+            icon: Icons.low_priority_rounded,
+            label: 'Queue',
+            sub: 'Send after the current turn',
+          ),
+        ),
+        PopupMenuItem(
+          value: 'steer',
+          height: _menuItemHeight,
+          child: _ModeMenuItem(
+            icon: Icons.bolt_rounded,
+            label: 'Steer',
+            sub: 'Redirect the running turn now',
+          ),
+        ),
+      ],
+      child: Container(
+        key: const ValueKey('session-busy-send-menu'),
+        width: 40,
+        height: 40,
+        margin: EdgeInsets.zero,
+        decoration: BoxDecoration(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Center(
+          child: Icon(
+            steer ? Icons.bolt_rounded : Icons.low_priority_rounded,
+            size: 20,
+            color: steer ? colors.primary : colors.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
   }
 }
 

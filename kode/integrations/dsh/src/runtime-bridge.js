@@ -226,6 +226,7 @@ export class RuntimeBridge {
     this.publishWake = null; this.commandTask = null; this.publishTask = null; this.policyCheckPending = null
     this.coldRetries = new Map()
     this.startupDirectory = null
+    this.busySendCache = undefined
   }
   clearSessionState(sessionId) {
     for (const [id, stream] of this.streams) if (stream.sessionId === sessionId) this.streams.delete(id)
@@ -384,6 +385,39 @@ export class RuntimeBridge {
     })
   }
   service(name) { return this.ctx.get?.(name) ?? this.ctx[name] }
+  invalidateSettings(ns) {
+    if (ns !== 'ui-conversation') return false
+    const known = this.busySendCache !== undefined
+    this.busySendCache = undefined
+    return known
+  }
+  /** Busy-send preference shared with the desktop composer's busyEnter setting. */
+  busySendMode() {
+    if (this.busySendCache !== undefined) return this.busySendCache
+    const settings = this.service('settings')
+    if (!settings?.describe) return 'queue'
+    try {
+      const row = settings.describe().find?.(entry => entry.ns === 'ui-conversation')
+      if (!row) return 'queue'
+      this.busySendCache = row.value?.busyEnter === 'steer' ? 'steer' : 'queue'
+      return this.busySendCache
+    } catch (error) {
+      this.ctx.logger?.warn?.('Kode: could not read ui-conversation.busyEnter: %s', error?.message ?? error)
+      return 'queue'
+    }
+  }
+  steeringAvailable(agent, sessionId) {
+    const adapter = this.service('kodeAgents')?.adapter
+    if (!adapter) return false
+    if (agent && typeof adapter.supportsSteering === 'function') return adapter.supportsSteering(agent) === true
+    return adapter.supportsSteeringSession?.(sessionId) === true
+  }
+  inputMode(sessionId, payload) {
+    const explicit = payload.mode === 'steer' || payload.mode === 'queue' ? payload.mode : undefined
+    if ((explicit ?? this.busySendMode()) !== 'steer') return 'queue'
+    const agent = this.service('agents')?.get?.(sessionId)
+    return agent?.status === 'running' && this.steeringAvailable(agent, sessionId) ? 'steer' : 'queue'
+  }
   get ownsRuntime() { return !this.stop.signal.aborted && Date.now() < (this.runtimeLeaseUntil ?? 0) }
   updateRuntimeLease(until) {
     const wasOwner = this.ownsRuntime
@@ -418,7 +452,7 @@ export class RuntimeBridge {
     const running = agent ? agent.status === 'running' : Boolean(row.running)
     const title = sessionTitle(row.projections?.values?.title) ?? observedTitle ?? sessionTitle(row.title)
       ?? sessionTitle(this.known?.get(row.sessionId)?.title) ?? '未命名会话'
-    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title, model: selection.model ?? profile?.defaultModel ?? '', reasoning_effort: selection.reasoningEffort ?? profile?.defaultReasoningEffort ?? null, status: running ? 'busy' : 'idle', cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, updated_at: row.updatedAt ?? row.updated_at, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
+    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title, model: selection.model ?? profile?.defaultModel ?? '', reasoning_effort: selection.reasoningEffort ?? profile?.defaultReasoningEffort ?? null, status: running ? 'busy' : 'idle', steering_available: this.steeringAvailable(agent, row.sessionId), busy_send_mode: this.busySendMode(), cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, updated_at: row.updatedAt ?? row.updated_at, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
   }
   publish(options = {}) {
     if (this.publishActive) {
@@ -1382,7 +1416,7 @@ export class RuntimeBridge {
     if (kind === 'bot_report') {
       if (typeof payload.session_id !== 'string' || !payload.session_id.trim()) throw new Error('Bot main session identity required')
       if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Report text required')
-      return this.prompt(payload.session_id, id, payload)
+      return this.prompt(payload.session_id, id, { ...payload, mode: 'queue' })
     }
     if (kind === 'import_session') {
       // Kode GUI hands over a native session it has just stopped running in a
@@ -1429,7 +1463,7 @@ export class RuntimeBridge {
         await registry.unarchiveSession(sessionId)
         this.markDirty(sessionId, { structural: true })
       }
-      const accepted = await this.prompt(sessionId, id, payload)
+      const accepted = await this.prompt(sessionId, id, { ...payload, mode: this.inputMode(sessionId, payload) })
       this.coldStamps.delete(sessionId)
       this.markDirty(sessionId)
       return accepted
@@ -1534,7 +1568,7 @@ export class RuntimeBridge {
    *  result, a task update) keeps a report source instead of the user's. */
   async prompt(sessionId, requestId, payload) {
     const controller = this.service('sessionController'), content = [{ type: 'text', text: payload.text }]
-    if (!['watch', 'subtask', 'system'].includes(payload.report_kind)) return controller.prompt({ sessionId, requestId, mode: 'queue', content }, this.stop.signal)
+    if (!['watch', 'subtask', 'system'].includes(payload.report_kind)) return controller.prompt({ sessionId, requestId, mode: payload.mode === 'steer' ? 'steer' : 'queue', content }, this.stop.signal)
     const { agent, error } = await controller.resolveAgent(sessionId)
     if (error) throw new Error(error.message)
     const title = typeof payload.report_title === 'string' && payload.report_title.trim() ? payload.report_title.trim().slice(0, 120) : 'Kode 通知'
@@ -1868,6 +1902,9 @@ export function installRuntimeBridge(ctx, backend, options) {
   for (const eventName of ['session/created', 'session/disposed', 'agent/created', 'agent/disposed']) {
     ctx.on(eventName, payload => bridge.markDirty(eventSessionId(payload), { structural: true }), { global: true })
   }
+  ctx.on('settings/document-updated', ns => {
+    if (bridge.invalidateSettings(ns)) bridge.markDirty()
+  }, { global: true })
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     if (frame.type === 'chunk') return bridge.queueStream(frame.attemptId, frame)
     bridge.markDirty(agent?.id)

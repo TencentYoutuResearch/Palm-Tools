@@ -1221,7 +1221,14 @@ export class AgentRuntimeAdapter {
   }
   supportsSteering(agent) {
     const profile = this.profiles.binding(agent.id)?.profile ?? this.profiles.list().find(profile => profileRoute(profile.id) === agent.options?.provider)
-    return Boolean(profile && (['codex', 'claude', 'cursor', 'codebuddy', 'antigravity'].includes(profile.type) || profile.protocol === 'codex' || this.live.get(agent.id)?.supportsSteering?.()) && !this.live.get(agent.id)?.steeringUnsupported)
+    return this.profileSupportsSteering(profile, this.live.get(agent.id))
+  }
+  /** Profile/live steering support used when the Agent itself is not live. */
+  supportsSteeringSession(sessionId) {
+    return this.profileSupportsSteering(this.profiles.binding(sessionId)?.profile, this.live.get(sessionId))
+  }
+  profileSupportsSteering(profile, live) {
+    return Boolean(profile && (['codex', 'claude', 'cursor', 'codebuddy', 'antigravity'].includes(profile.type) || profile.protocol === 'codex' || live?.supportsSteering?.()) && !live?.steeringUnsupported)
   }
   canSteer(id) { return this.live.get(id)?.canSteer?.() === true }
   async steer(agent, message, signal, { admit, accepted }) {

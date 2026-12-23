@@ -4,6 +4,21 @@ use std::path::PathBuf;
 use super::*;
 
 #[test]
+fn hosted_input_payload_carries_the_optional_delivery_mode() {
+    assert_eq!(
+        crate::hosted_sessions::input_payload("hello", None),
+        json!({"text": "hello"})
+    );
+    assert_eq!(
+        crate::hosted_sessions::input_payload(
+            "correct",
+            Some(kode_relay_protocol::InputMode::Steer)
+        ),
+        json!({"text": "correct", "mode": "steer"})
+    );
+}
+
+#[test]
 fn fs_list_strips_windows_verbatim_prefixes() {
     assert_eq!(
         display_fs_path(std::path::Path::new(r"\\?\C:\Users\dev\project")),
@@ -436,6 +451,7 @@ async fn mobile_text_input_submits_with_a_separate_carriage_return() {
         axum::Json(InputReq {
             text: Some("hello\n".to_string()),
             bytes_b64: None,
+            mode: None,
         }),
     )
     .await

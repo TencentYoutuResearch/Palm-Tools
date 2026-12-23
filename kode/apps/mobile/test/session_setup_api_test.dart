@@ -279,4 +279,42 @@ void main() {
       await server.close(force: true);
     }
   });
+
+  test('sendInputText forwards an optional busy-send mode', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final bodies = <Map<String, dynamic>>[];
+    final subscription = server.listen((req) async {
+      if (req.uri.path == '/healthz') {
+        req.response.write('ok');
+        await req.response.close();
+        return;
+      }
+      final raw = await utf8.decoder.bind(req).join();
+      bodies.add(jsonDecode(raw) as Map<String, dynamic>);
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(
+        jsonEncode({'command_id': 'cmd-input', 'status': 'dispatched'}),
+      );
+      await req.response.close();
+    });
+    try {
+      final api = ApiClient(
+        Endpoint(
+          serverUrl: 'http://${server.address.host}:${server.port}',
+          token: 'test',
+          deviceId: 'desktop',
+          deviceName: 'Desktop',
+        ),
+      );
+      await api.sendInputText(8, 'queue later');
+      await api.sendInputText(8, 'redirect now', mode: 'steer');
+      expect(bodies, [
+        {'text': 'queue later'},
+        {'text': 'redirect now', 'mode': 'steer'},
+      ]);
+    } finally {
+      await subscription.cancel();
+      await server.close(force: true);
+    }
+  });
 }

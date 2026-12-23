@@ -132,7 +132,11 @@ class _FakeApiClient extends ApiClient {
   }) async => const [];
 
   @override
-  Future<InputDispatchReceipt> sendInputText(int id, String text) async {
+  Future<InputDispatchReceipt> sendInputText(
+    int id,
+    String text, {
+    String? mode,
+  }) async {
     sent.add(text);
     return const InputDispatchReceipt(
       commandId: 'cmd-voice',

@@ -158,11 +158,16 @@ returns both the selected `device_id` and the credential-owning
 `bound_device_id`. Omitting the header preserves single-Worker behavior for
 older mobile clients.
 
-`POST input` accepts `{ "text": "…" }`, requires `sessions.send`, validates a
-64 KiB maximum, and accepts `Idempotency-Key`. It returns `202` only after the
-command has been persisted and dispatched to an online desktop. Command state
-is `dispatched → accepted → executed` or `failed/expired`; transitions are also
-published as `command.status` events.
+`POST input` accepts `{ "text": "…" }` plus an optional `"mode": "queue" |
+"steer"`, requires `sessions.send`, validates a 64 KiB maximum, and accepts
+`Idempotency-Key`. It returns `202` only after the command has been persisted
+and dispatched to an online desktop. `mode` is forwarded as a best-effort
+delivery hint: DSH applies `steer` only while the addressed Agent is running
+and supports mid-turn steering; otherwise it queues. When `mode` is omitted,
+DSH follows the desktop `ui-conversation.busyEnter` busy-send setting (queue by
+default); older desktops keep queueing. Command state is `dispatched → accepted
+→ executed` or `failed/expired`; transitions are also published as
+`command.status` events.
 
 `DELETE /api/v1/sessions/:id` uses the same dispatch rules with command kind
 `delete`. The desktop stops that session and emits `session.exited`, which
