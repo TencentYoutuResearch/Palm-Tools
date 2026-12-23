@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
+import { desktopUpdateState } from '../src/desktop-update-contract.mjs'
 
 const source = readFileSync(new URL('../src/agent-client/account-devices.js', import.meta.url), 'utf8')
 const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
@@ -14,7 +15,7 @@ function fixture() {
   const window = new EventTarget()
   window.kodeHost = { request: action => requests.push(action) }
   const scope = vm.createContext({
-    window, setInterval, clearInterval,
+    window, setInterval, clearInterval, normalizeDesktopUpdate: desktopUpdateState,
     useEffect: effect => { cleanup ??= effect() },
     useState: initial => [initial === null ? state : initial, value => { state = value }],
     h: (type, props, ...children) => ({ type, props, children }),

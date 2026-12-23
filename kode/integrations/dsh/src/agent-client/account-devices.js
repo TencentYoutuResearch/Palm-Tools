@@ -1,4 +1,5 @@
   // Kode Account (primary) + DSH native account (secondary) + Multi-Device Switching.
+  const normalizeDesktopUpdate = /* @desktopUpdateState */ null
   const KODE_RELAY_STORAGE_KEY = 'kode.accountRelayUrl'
   // Diagnostics scope follows the open remote view; clearing it keeps later
   // views from being attributed to a node/session the user already left.
@@ -325,7 +326,7 @@
       const onHost = ({ detail }) => {
         if (detail?.type !== 'kode-app-update') return
         clearInterval(retry)
-        setState(detail)
+        setState(normalizeDesktopUpdate(detail))
       }
       window.addEventListener('kode-host', onHost)
       requestState()

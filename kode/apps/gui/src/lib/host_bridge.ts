@@ -1,3 +1,4 @@
+import { desktopUpdateProgress, desktopUpdateState } from '../../../../integrations/dsh/src/desktop-update-contract.mjs'
 /** The renderer's only desktop dependency. Native methods and engine RPC share
  * the same contract, but only the shell adapter talks to the native host. */
 import { tauriBridge } from './host_tauri.ts'
@@ -46,10 +47,8 @@ export interface ChannelBinding<T> {
   onMessage(cb: (value: T) => void): void
   dispose(): void
 }
-export interface UpdateHandle {
-  version: string
+export interface UpdateHandle extends Omit<NonNullable<ReturnType<typeof desktopUpdateState>['update']>, 'manual'> {
   manual?: boolean
-  manualReason?: string
   body?: string | null
   close(): Promise<void>
   downloadAndInstall(callback: (event:
@@ -143,20 +142,23 @@ function electronBridge(native: ElectronHost): HostBridge {
     getVersion: () => invoke('app.getVersion'),
     relaunch: () => invoke('app.relaunch'),
     createUpdate(metadata) {
-      const { id, version, manual, body, manualReason } = metadata as { id: string; version: string; manual: boolean; body?: string; manualReason?: string }
+      const { id, body } = metadata as { id: string; body?: string }
+      const update = desktopUpdateState({ update: metadata }).update
+      if (!update) throw new Error('Missing desktop update version')
+      const { manual } = update
       return {
-        version, manual, body, manualReason,
+        ...update, body,
         close: () => invoke('updates.close', { id }),
         async downloadAndInstall(callback) {
           if (!manual) callback({ event: 'Started', data: {} })
           let downloaded = 0
           const stop = native.onEvent('updates.progress', (payload) => {
-            const progress = payload as { id: string; transferred: number; total: number }
-            if (progress.id !== id || !Number.isFinite(progress.total) || progress.total <= 0 ||
-                !Number.isFinite(progress.transferred) || progress.transferred < downloaded) return
-            callback({ event: 'Started', data: { contentLength: progress.total } })
-            callback({ event: 'Progress', data: { chunkLength: progress.transferred - downloaded } })
-            downloaded = progress.transferred
+            if ((payload as { id?: string } | null)?.id !== id) return
+            const progress = desktopUpdateProgress(payload)
+            if (progress.downloaded < downloaded) return
+            callback({ event: 'Started', data: { contentLength: progress.contentLength ?? undefined } })
+            callback({ event: 'Progress', data: { chunkLength: progress.downloaded - downloaded } })
+            downloaded = progress.downloaded
           })
           try { await invoke('updates.download', { id }) }
           finally { stop() }

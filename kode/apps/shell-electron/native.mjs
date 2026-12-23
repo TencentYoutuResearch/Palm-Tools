@@ -1,6 +1,13 @@
 /** Native window/clipboard/dialog commands. No session state lives here. */
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, nativeImage, screen, shell } from 'electron'
 
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const { desktopUpdateProgress, desktopUpdateState } = await import(app.isPackaged
+  ? pathToFileURL(join(process.resourcesPath, 'desktop-update-contract.mjs')).href
+  : '../../integrations/dsh/src/desktop-update-contract.mjs')
+
 const physical = (point, scale) => ({ x: Math.round(point.x * scale), y: Math.round(point.y * scale) })
 const monitor = display => ({
   name: display.label ?? null,
@@ -88,9 +95,16 @@ export function nativeCommands(window, send, updater, installUpdate) {
     'shortcut.unregister': ({ accelerator }) => globalShortcut.unregister(accelerator),
     'app.getVersion': () => app.getVersion(),
     'app.relaunch': () => { if (updater.ready()) return installUpdate(); app.relaunch(); app.quit() },
-    'check_app_update': updater.check,
-    'updates.download': args => updater.download(args, ({ transferred, total }) => {
-      send('updates.progress', { id: args.id, transferred, total })
+    'check_app_update': async args => {
+      const result = await updater.check(args)
+      const { update, pendingVersion, unavailable } = desktopUpdateState(result)
+      return {
+        update: update ? { ...update, id: result.update.id, body: result.update.body } : null,
+        pendingVersion, unavailable,
+      }
+    },
+    'updates.download': args => updater.download(args, progress => {
+      send('updates.progress', { id: args.id, ...desktopUpdateProgress(progress) })
     }),
     'updates.close': updater.close,
     'focus_main_window': () => focus(window),
