@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { agentFor, botAgentTypes, botRoutines, botsView, botWorkspaceCandidates, botTemplates, greetingPrompt, registerBotsApi, runBotForWatch, storedBot, syncBotConfig } from '../src/bots-api.js'
@@ -539,11 +539,20 @@ test('a bot greets with its permission ceiling and /new keeps the effective prom
   assert.deepEqual(fresh.body, { sessionId: 'greet-2' })
   assert.equal(created.length, 2)
   assert.equal(created[1].permission, 'workspace-write')
-  assert.match(created[1].task, /你是大管家。/)
-  assert.match(created[1].task, /少说废话/)
-  assert.match(created[1].task, /Docs（mcp）：Fixture docs/)
-  assert.match(created[1].task, /kode_dispatch_task/)
-  assert.match(created[1].task, /不会自动加载到当前工作区（\/repo）/)
+  // Once Kode reports the bot home, the main conversation moves there and the
+  // persona lives in AGENTS.md instead of being repeated in the first message.
+  assert.equal(created[1].workspace, botHome, 'a main conversation always runs in the bot home, never default_cwd')
+  const agentsMd = await readFile(join(botHome, 'AGENTS.md'), 'utf8')
+  assert.match(agentsMd, /^<!-- kode:bot-persona:start -->/)
+  assert.match(agentsMd, /你是大管家。/)
+  assert.match(agentsMd, /少说废话/)
+  assert.match(agentsMd, /Docs（mcp）：Fixture docs/)
+  assert.match(agentsMd, /kode_dispatch_task/)
+  assert.doesNotMatch(agentsMd, /不会自动加载到当前工作区/)
+  assert.match(await readFile(join(botHome, 'CLAUDE.md'), 'utf8'), /\n@AGENTS\.md\n/)
+  assert.doesNotMatch(created[1].task, /你是大管家。|少说废话|kode_dispatch_task/, 'the persona is not duplicated in the first user message')
+  assert.match(created[1].task, /AGENTS\.md/)
+  assert.ok(created[1].task.length < 400, created[1].task)
   assert.match(created[1].bot_main_prompt.hash, /^[a-f0-9]{64}$/)
   assert.match(created[1].task, /\/new/)
   assert.doesNotMatch(created[1].task, /第一次碰面/)
@@ -1162,4 +1171,367 @@ test('a missing known main blocks both ordinary start and greet', async () => {
     assert.match(result.body.error, /找不到这个伙伴的主会话/)
   }
   assert.equal(created.length, 0)
+})
+
+test('a main conversation runs in the bot home with AGENTS.md/CLAUDE.md and a short first message; other paths keep the persona', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-bothome-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'b1'), cbHome = join(root, 'b2'), brokenHome = join(root, 'b3')
+  await mkdir(home, { recursive: true })
+  await writeFile(join(home, 'AGENTS.md'), '# Handwritten\n')
+  await mkdir(join(brokenHome, 'AGENTS.md'), { recursive: true })
+  const persona = name => `<kode-agent-persona name="${name}">\n${name} persona\n</kode-agent-persona>\n\n伙伴定位：盯进度`
+  const roster = {
+    bots: [
+      { id: 'b1', name: 'Kit', backend_key: 'claude', permission_ceiling: 'default', default_cwd: '/legacy/repo', workspaces: ['/p/linked'] },
+      { id: 'b2', name: 'Cody', backend_key: 'codebuddy', permission_ceiling: 'default' },
+      { id: 'b3', name: 'Ann', backend_key: 'claude', permission_ceiling: 'default' },
+    ],
+    homes: { b1: home, b2: cbHome, b3: brokenHome },
+    workspaces: { b1: home, b2: cbHome, b3: brokenHome },
+    effective_prompts: { b1: persona('Kit'), b2: persona('Cody'), b3: persona('Ann') },
+    prompt_documents: { voice: true, connectors: true },
+  }
+  const rt = {
+    hasRuntime: () => true,
+    profiles: { list: () => [{ id: 'p-claude', name: 'Claude Code', type: 'claude' }, { id: 'p-cb', name: 'CodeBuddy', type: 'codebuddy' }], sharedState: { desktop_ids: {} } },
+  }
+  const registered = [], created = []
+  const services = {
+    kodeAgents: rt,
+    kodeSessionCreator: { create: async input => { created.push(input); return { address: { session_id: `s${created.length}` } } } },
+    sessionController: { list: async () => ({ items: [] }) },
+    workspaceRegistry: { list: () => registered, archivedSessionIds: [], resolveByPath: async path => registered.find(row => row.path === path), create: async (path, title) => { registered.push({ path, title }); return { id: `w${registered.length}` } } },
+  }
+  const backend = { call: async (path, body) => {
+    if (body?.action === 'set_main_session') { roster.bots.find(row => row.id === body.id).main_session = body.session; return roster }
+    return path === '/api/v1/messaging/workbench/bots' ? roster : {}
+  } }
+  const request = botsRequest(services, backend)
+
+  // The requested project and the legacy default_cwd never move a main conversation.
+  const started = await request({ action: 'start', id: 'b1', message: 'Review src/lib.rs', workspace: '/elsewhere', idempotency_key: 'k1' })
+  assert.deepEqual(started.body, { sessionId: 's1' })
+  assert.equal(created[0].workspace, home)
+  assert.deepEqual(registered[0], { path: home, title: 'Kit' })
+  assert.doesNotMatch(created[0].task, /kode-agent-persona|Kit persona/, 'the persona is not repeated in the first user message')
+  assert.match(created[0].task, /^你是 Kode 伙伴「Kit」。请遵循本工作区 AGENTS\.md/)
+  assert.ok(created[0].task.endsWith('\n\nReview src/lib.rs'))
+  assert.match(created[0].bot_main_prompt.hash, /^[a-f0-9]{64}$/)
+  const agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.ok(agentsMd.startsWith('<!-- kode:bot-persona:start -->') && agentsMd.endsWith('\n\n# Handwritten\n'), agentsMd)
+  assert.match(agentsMd, /<kode-agent-persona name="Kit">[\s\S]*伙伴定位：盯进度/)
+  assert.match(await readFile(join(home, 'CLAUDE.md'), 'utf8'), /\n@AGENTS\.md\n/)
+
+  // The fingerprint covers the full prompt AGENTS.md carries, so a matching main reports no drift.
+  const view = botsView(roster, { runtime: rt, sessions: [{ sessionId: 's1', cwd: home, projections: { values: { kodeBotMainPrompt: created[0].bot_main_prompt } } }], archived: new Set(), workspaces: [] })
+  assert.deepEqual([view.bots[0].workspace, view.bots[0].home, view.bots[0].main_prompt_mismatch, view.bots[0].main_workspace_mismatch], [home, home, false, false])
+  assert.deepEqual(view.bots[0].workspaces, ['/p/linked'], 'associated workspaces are kept')
+
+  // An explicit watch workspace is unchanged and still carries the persona inline.
+  await runBotForWatch({ get: name => services[name] }, backend, { bot_id: 'b3', task: 'Check docs', workspace: '/repo', permission: 'plan' }, 'watch.run-explicit')
+  assert.equal(created.at(-1).workspace, '/repo')
+  assert.ok(created.at(-1).task.startsWith('<kode-agent-persona name="Ann">'))
+  // A watch run without a folder keeps a legacy default_cwd.
+  await runBotForWatch({ get: name => services[name] }, backend, { bot_id: 'b1', task: 'Look', permission: 'plan', isolated_watch: true }, 'watch.run-legacy')
+  assert.equal(created.at(-1).workspace, '/legacy/repo')
+  assert.ok(created.at(-1).task.startsWith('<kode-agent-persona name="Kit">'))
+
+  // Agents without project rule files keep the persona even in the home.
+  await request({ action: 'start', id: 'b2', message: 'hi', idempotency_key: 'k2' })
+  assert.equal(created.at(-1).workspace, cbHome)
+  assert.ok(created.at(-1).task.startsWith('<kode-agent-persona name="Cody">'))
+  assert.match(await readFile(join(cbHome, 'AGENTS.md'), 'utf8'), /Cody persona/, 'the file is still written for later Agents')
+
+  // A home whose rule files cannot be written falls back to the inline persona.
+  await request({ action: 'start', id: 'b3', message: 'hi', idempotency_key: 'k3' })
+  assert.equal(created.at(-1).workspace, brokenHome)
+  assert.ok(created.at(-1).task.startsWith('<kode-agent-persona name="Ann">'))
+
+  // The home action reports the rule files.
+  const prepared = await request({ action: 'home', id: 'b1' })
+  assert.equal(prepared.body.path, home)
+  assert.deepEqual(prepared.body.rules, { agents_written: false, claude_written: false, ready: true })
+})
+
+test('a config update rewrites AGENTS.md first and asks the home main to re-read it; a main elsewhere gets the full prompt', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-bothome-sync-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'b1'), id = 'session-main'
+  let bot = { id: 'b1', name: 'Kit', backend_key: 'claude', permission_ceiling: 'default', persona: 'v1 persona', main_session: { runtime: 'dsh', session_id: id } }
+  const session = createTestSession(id)
+  const viewOfPrompt = () => session.snapshotEvents().reduce(botMainPromptProjection.apply, botMainPromptProjection.init())
+  const prompted = []
+  const agent = { session, followup: message => prompted.push(message), ctx: { sessionProjections: { stateOf: () => viewOfPrompt() }, sessions: { flush: async () => {} } } }
+  const row = { sessionId: id, cwd: home, title: 'Kit', projections: { values: {} } }
+  const services = {
+    kodeAgents: { ...runtime, profiles: { ...runtime.profiles, binding: () => ({ profile: runtime.profiles.list()[0] }) } },
+    sessionController: {
+      list: async () => ({ items: [{ ...row, projections: { values: { kodeBotMainPrompt: viewOfPrompt().applied } } }] }),
+      rename: async () => {},
+      resolveAgent: async () => ({ agent }),
+    },
+  }
+  const backend = { call: async (path, body) => {
+    if (path !== botsPath) return {}
+    if (body?.action === 'upsert') { bot = { ...body.bot, main_session: bot.main_session }; return { saved_id: bot.id } }
+    return { bots: [bot], main_aliases: { b1: [id] }, homes: { b1: home }, workspaces: { b1: home }, effective_prompts: { b1: `<kode-agent-persona name="Kit">\n${bot.persona}\n</kode-agent-persona>` } }
+  } }
+  const request = botsRequest(services, backend)
+  const sync = () => request({ action: 'sync_main', id: 'b1', session_id: id })
+
+  assert.equal((await sync()).statusCode, 200)
+  assert.equal(prompted.length, 1)
+  assert.equal(prompted[0].source.kind, 'kode-config-sync')
+  assert.match(prompted[0].content[0].text, /重新读取 AGENTS\.md/)
+  assert.doesNotMatch(prompted[0].content[0].text, /v1 persona/, 'the full persona is not resent')
+  assert.match(await readFile(join(home, 'AGENTS.md'), 'utf8'), /v1 persona/)
+  assert.equal((await sync()).statusCode, 200)
+  assert.equal(prompted.length, 1, 'an unchanged configuration sends nothing')
+
+  // Saving the profile rewrites AGENTS.md right away; the sync only notifies.
+  const saved = await request({ action: 'upsert', bot: { ...bot, persona: 'v2 persona' } })
+  assert.equal(saved.statusCode, 200, saved.body.error)
+  assert.equal(saved.body.bots[0].main_prompt_mismatch, true)
+  assert.match(await readFile(join(home, 'AGENTS.md'), 'utf8'), /v2 persona/)
+  await sync()
+  assert.equal(prompted.length, 2)
+  assert.doesNotMatch(prompted[1].content[0].text, /v2 persona/)
+
+  // A legacy main conversation outside the home still receives the full prompt.
+  row.cwd = '/legacy/repo'
+  await request({ action: 'upsert', bot: { ...bot, persona: 'v3 persona' } })
+  await sync()
+  assert.equal(prompted.length, 3)
+  assert.match(prompted[2].content[0].text, /^Kode 已更新这个伙伴的配置。[\s\S]*v3 persona/)
+})
+
+test('connector upsert, toggle, delete, wecom member updates, and admitWeComSender all refresh botHome AGENTS.md with redacted MCP URLs', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-bothome-connectors-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'b1')
+  await mkdir(home, { recursive: true })
+
+  const bot = { id: 'b1', name: 'Kit', backend_key: 'claude', permission_ceiling: 'default', persona: 'Ops partner' }
+  const docs = new Map()
+  const watches = new Map()
+  let watchSeq = 1
+  const wecom = {
+    ensureBotSecret: async () => {},
+    syncBots: async () => {},
+    notifyMembers: async () => {},
+  }
+  const services = {
+    kodeAgents: runtime,
+    sessionController: { list: async () => ({ items: [] }) },
+    workspaceRegistry: { list: () => [], archivedSessionIds: [] },
+  }
+  const backend = {
+    call: async (path, body) => {
+      if (path === botsPath) {
+        return {
+          bots: [bot],
+          homes: { b1: home },
+          workspaces: { b1: home },
+          persona_prompts: { b1: '<kode-agent-persona name="Kit">\nOps partner\n</kode-agent-persona>' },
+        }
+      }
+      if (path.startsWith('/api/v1/messaging/workbench/documents/')) {
+        const key = decodeURIComponent(path.split('/').pop())
+        const entry = docs.get(key) ?? { revision: 0, value: null }
+        if (!body) return entry
+        const next = { revision: entry.revision + 1, value: body.value }
+        docs.set(key, next)
+        return next
+      }
+      if (path === '/api/v1/messaging/workbench/watches') {
+        if (!body) return { watches: [...watches.values()], runs: [] }
+        if (body.action === 'upsert') {
+          const id = body.id ?? `w_${watchSeq++}`
+          watches.set(id, { id, bot: body.bot, enabled: body.enabled, spec: body.spec })
+          return { saved: id, watches: [...watches.values()] }
+        }
+        if (body.action === 'toggle') {
+          const w = watches.get(body.id)
+          if (w) w.enabled = body.enabled
+          return { watches: [...watches.values()] }
+        }
+        if (body.action === 'delete') {
+          watches.delete(body.id)
+          return { watches: [...watches.values()] }
+        }
+      }
+      return {}
+    },
+  }
+
+  let handler
+  const ctx = {
+    get: name => services[name],
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    webServer: { register: route => { if (route.path === '/api/kode/bots') handler = route.handler; return () => {} } },
+  }
+  registerBotsApi(ctx, backend, { wecom, storageDir: root, execFile: async () => ({ stdout: '', stderr: '' }) })
+  const request = async body => {
+    const req = { method: 'POST', headers: { 'content-type': 'application/json' }, async *[Symbol.asyncIterator]() { yield JSON.stringify(body) } }
+    const res = { headers: {}, setHeader(k, v) { this.headers[k] = v }, end(text) { this.body = JSON.parse(text) } }
+    await handler(req, res)
+    return res
+  }
+
+  // 1. Custom MCP connector with userinfo + token query writes sanitized URL to AGENTS.md
+  const mcpRes = await request({
+    action: 'connector_upsert',
+    bot_id: 'b1',
+    connector: {
+      type: 'mcp',
+      name: 'PrivateMCP',
+      config: {
+        app_id: 'custom',
+        url: 'https://alice:topsecret@mcp.internal.example/sse?token=tok_leak&api_key=key_leak&env=prod',
+      },
+    },
+  })
+  assert.equal(mcpRes.statusCode, 200)
+  const mcpId = mcpRes.body.connector.id
+  let agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.match(agentsMd, /https:\/\/mcp\.internal\.example\/sse\?env=prod/)
+  assert.doesNotMatch(agentsMd, /alice|topsecret|tok_leak|key_leak/)
+
+  // 2. WeCom bot connector upsert -> auto-admit first sender -> admin command -> card member update -> toggle -> delete
+  const wecomRes = await request({
+    action: 'connector_upsert',
+    bot_id: 'b1',
+    connector: {
+      type: 'wecom',
+      name: '研发企微',
+      config: { bot_id: 'aib-team1', secret: 'wecom-sec' },
+    },
+  })
+  assert.equal(wecomRes.statusCode, 200)
+  const wecomId = wecomRes.body.connector.id
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.match(agentsMd, /第一个发消息的人会自动成为允许的成员/)
+
+  // First WeCom mention auto-admits sender 'alice' and refreshes AGENTS.md via callback
+  assert.equal(await wecom.acceptMention({ bot_id: 'aib-team1', chat_id: 'chat-1', sender: 'alice', content: 'hi' }), true)
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.match(agentsMd, /已允许 1 位成员/)
+
+  // Admin 'alice' allows 'bob' in WeCom chat -> refreshes AGENTS.md to 2 members
+  assert.equal(await wecom.acceptMention({ bot_id: 'aib-team1', chat_id: 'chat-1', sender: 'alice', content: '允许 bob' }), false)
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.match(agentsMd, /已允许 2 位成员/)
+
+  // connector_wecom_members adds 'carol' -> refreshes AGENTS.md to 3 members
+  const membersRes = await request({ action: 'connector_wecom_members', id: wecomId, allow: ['carol'] })
+  assert.equal(membersRes.statusCode, 200)
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.match(agentsMd, /已允许 3 位成员/)
+
+  // connector_toggle false -> removes 研发企微 from AGENTS.md
+  assert.equal((await request({ action: 'connector_toggle', id: wecomId, enabled: false })).statusCode, 200)
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.doesNotMatch(agentsMd, /研发企微/)
+  assert.match(agentsMd, /PrivateMCP/)
+
+  // connector_delete removes PrivateMCP -> no connectors section left in AGENTS.md
+  assert.equal((await request({ action: 'connector_delete', id: mcpId })).statusCode, 200)
+  agentsMd = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.doesNotMatch(agentsMd, /PrivateMCP/)
+})
+
+test('sync_main switching Agent across rule-file support boundaries recomputes rulesSupported from target Agent', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-bothome-switch-agent-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const home = join(root, 'b1')
+  await mkdir(home, { recursive: true })
+
+  const id = 'session-switch-main'
+  const claudeProfile = { id: 'p-claude', name: 'Claude Code', type: 'claude' }
+  const codebuddyProfile = { id: 'p-cb', name: 'CodeBuddy', type: 'codebuddy' }
+  let currentBoundProfile = codebuddyProfile
+  const switchedTo = []
+
+  const crossRuntime = {
+    hasRuntime: () => true,
+    profiles: {
+      list: () => [claudeProfile, codebuddyProfile],
+      sharedState: { desktop_ids: { 'p-claude': 'claude', 'p-cb': 'codebuddy' } },
+      binding: () => ({ profile: currentBoundProfile }),
+    },
+    selectConversation: async ({ profileId }) => {
+      switchedTo.push(profileId)
+      currentBoundProfile = profileId === 'p-claude' ? claudeProfile : codebuddyProfile
+    },
+  }
+
+  let bot = {
+    id: 'b1',
+    name: 'Kit',
+    backend_key: 'claude',
+    permission_ceiling: 'default',
+    persona: 'v1 cross-agent persona',
+    main_session: { runtime: 'dsh', session_id: id },
+  }
+  const session = createTestSession(id)
+  const viewOfPrompt = () => session.snapshotEvents().reduce(botMainPromptProjection.apply, botMainPromptProjection.init())
+  const prompted = []
+  const agent = {
+    session,
+    followup: message => prompted.push(message),
+    ctx: {
+      sessionProjections: { stateOf: () => viewOfPrompt() },
+      sessions: { flush: async () => {} },
+    },
+  }
+  const services = {
+    kodeAgents: crossRuntime,
+    sessionController: {
+      // Simulate stale row captured before selectConversation switches the session.
+      list: async () => ({
+        items: [{
+          sessionId: id,
+          cwd: home,
+          title: 'Kit',
+          projections: { values: { kodeBotMainPrompt: viewOfPrompt().applied } },
+        }],
+      }),
+      rename: async () => {},
+      resolveAgent: async () => ({ agent }),
+    },
+  }
+  const backend = {
+    call: async (path) => {
+      if (path !== botsPath) return {}
+      return {
+        bots: [bot],
+        main_aliases: { b1: [id] },
+        homes: { b1: home },
+        workspaces: { b1: home },
+        effective_prompts: { b1: `<kode-agent-persona name="Kit">\n${bot.persona}\n</kode-agent-persona>` },
+      }
+    },
+  }
+  const request = botsRequest(services, backend)
+
+  // 1. Switching FROM CodeBuddy (no rule files) TO Claude (supports rule files):
+  // Even though pre-switch execution.profile was codebuddy, target is claude -> writes AGENTS.md & sends CONFIG_RELOAD_NOTICE.
+  const res1 = await request({ action: 'sync_main', id: 'b1', session_id: id })
+  assert.equal(res1.statusCode, 200)
+  assert.deepEqual(switchedTo, ['p-claude'])
+  assert.equal(prompted.length, 1)
+  assert.match(prompted[0].content[0].text, /重新读取 AGENTS\.md/)
+  assert.doesNotMatch(prompted[0].content[0].text, /v1 cross-agent persona/)
+  assert.match(await readFile(join(home, 'AGENTS.md'), 'utf8'), /v1 cross-agent persona/)
+
+  // 2. Switching FROM Claude (supports rule files) TO CodeBuddy (no rule files), EVEN WITHOUT changing persona:
+  // Target is codebuddy -> must send full inline persona rather than CONFIG_RELOAD_NOTICE.
+  bot = { ...bot, backend_key: 'codebuddy' }
+  const res2 = await request({ action: 'sync_main', id: 'b1', session_id: id })
+  assert.equal(res2.statusCode, 200)
+  assert.deepEqual(switchedTo, ['p-claude', 'p-cb'])
+  assert.equal(prompted.length, 2)
+  assert.doesNotMatch(prompted[1].content[0].text, /重新读取 AGENTS\.md/)
+  assert.match(prompted[1].content[0].text, /v1 cross-agent persona/)
 })

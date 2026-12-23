@@ -5,8 +5,14 @@ import { normalizeModelConfig } from './model-config.js'
 import { admitHostRequest } from './host-admission.js'
 
 const documentPath = '/api/v1/messaging/workbench/documents/delegation-roles'
+const botsPath = '/api/v1/messaging/workbench/bots'
 const validId = /^[a-zA-Z0-9._:-]{1,160}$/
-const roleFields = new Set(['id', 'name', 'description', 'profileId', 'model', 'reasoningEffort', 'fast', 'modelConfig', 'enabled', 'permissionCeiling', 'readOnly', 'maxDepth', 'maxChildren'])
+const roleFields = new Set([
+  'id', 'name', 'description',
+  'targetKind', 'profileId', 'model', 'reasoningEffort', 'fast', 'modelConfig',
+  'botId', 'botSessionMode',
+  'enabled', 'permissionCeiling', 'readOnly', 'maxDepth', 'maxChildren',
+])
 const failure = (status, message) => Object.assign(new Error(message), { status })
 
 function fromDocument(doc) {
@@ -19,12 +25,70 @@ export async function readDelegationRoles(backend) {
   return fromDocument(await backend.call(documentPath))
 }
 
+export function roleGovernance({ permissionCeiling, readOnly, maxDepth, maxChildren }) {
+  const governance = {}
+  if (permissionCeiling !== undefined) {
+    if (!['plan', 'default', 'acceptEdits', 'bypassPermissions'].includes(permissionCeiling)) throw failure(400, 'Invalid role permissionCeiling')
+    governance.permissionCeiling = permissionCeiling
+  }
+  if (readOnly !== undefined) {
+    if (typeof readOnly !== 'boolean') throw failure(400, 'Invalid role readOnly')
+    governance.readOnly = readOnly
+  }
+  for (const [key, value, limit] of [['maxDepth', maxDepth, 8], ['maxChildren', maxChildren, 64]]) {
+    if (value === undefined) continue
+    if (!Number.isInteger(value) || value < 1 || value > limit) throw failure(400, `Invalid role ${key}`)
+    governance[key] = value
+  }
+  return governance
+}
+
 /** Only published fields enter a model's context. Profiles can contain private configuration. */
-export function catalogDelegationRoles(roles, profiles) {
+export function catalogDelegationRoles(roles, profiles, { bots = null, ownerBotId = null } = {}) {
   const names = new Map(profiles.map(profile => [profile.id, profile.name]))
-  return roles.filter(role => role.enabled && names.has(role.profileId)).map(({ id, name, description, profileId, ...selection }) => ({
-    id, name, description, profileId, agent: names.get(profileId), ...roleSelection(selection),
-  }))
+  const botMap = Array.isArray(bots) ? new Map(bots.map(bot => [bot.id, bot])) : null
+  const result = []
+  for (const role of roles) {
+    if (!role?.enabled) continue
+    const targetKind = role.targetKind ?? role.target_kind ?? 'agent'
+    if (targetKind === 'bot') {
+      const botId = role.botId ?? role.bot_id
+      if (typeof botId !== 'string' || !validId.test(botId)) continue
+      const botSessionMode = role.botSessionMode ?? role.bot_session_mode ?? 'child'
+      let botName = role.bot_name
+      let botStatus = role.bot_status
+      if (botMap) {
+        const target = botMap.get(botId)
+        const isSelf = Boolean(ownerBotId && ownerBotId === botId)
+        botStatus = !isSelf && target ? 'available' : 'unavailable'
+        botName = target?.name ?? botName
+      } else {
+        botStatus = botStatus === 'available' ? 'available' : 'unavailable'
+      }
+      result.push({
+        id: role.id,
+        name: role.name,
+        description: role.description,
+        target_kind: 'bot',
+        bot_id: botId,
+        ...(botName ? { bot_name: botName } : {}),
+        bot_session_mode: botSessionMode === 'main' ? 'main' : 'child',
+        bot_status: botStatus,
+        ...roleGovernance(role),
+      })
+      continue
+    }
+    if (!names.has(role.profileId)) continue
+    const { id, name, description, profileId, ...selection } = role
+    result.push({
+      id, name, description,
+      target_kind: 'agent',
+      profileId,
+      agent: names.get(profileId),
+      ...roleSelection(selection),
+    })
+  }
+  return result
 }
 
 // The same whitelist applies to saved roles and incoming SSH snapshots.
@@ -36,23 +100,10 @@ export function roleSelection({ model, reasoningEffort, fast, modelConfig, permi
     try { selection.modelConfig = normalizeModelConfig(modelConfig) }
     catch (error) { throw failure(400, error.message) }
   }
-  if (permissionCeiling !== undefined) {
-    if (!['plan', 'default', 'acceptEdits', 'bypassPermissions'].includes(permissionCeiling)) throw failure(400, 'Invalid role permissionCeiling')
-    selection.permissionCeiling = permissionCeiling
-  }
-  if (readOnly !== undefined) {
-    if (typeof readOnly !== 'boolean') throw failure(400, 'Invalid role readOnly')
-    selection.readOnly = readOnly
-  }
-  for (const [key, value, limit] of [['maxDepth', maxDepth, 8], ['maxChildren', maxChildren, 64]]) {
-    if (value === undefined) continue
-    if (!Number.isInteger(value) || value < 1 || value > limit) throw failure(400, `Invalid role ${key}`)
-    selection[key] = value
-  }
-  return selection
+  return { ...selection, ...roleGovernance({ permissionCeiling, readOnly, maxDepth, maxChildren }) }
 }
 
-function normalizeRoles(rows) {
+export function normalizeRoles(rows, { ownerBotId = null } = {}) {
   if (!Array.isArray(rows) || rows.length > 64) throw failure(400, '最多可设置 64 项职责。')
   const ids = new Set()
   const requiredText = (raw, max, label, multiline = false) => {
@@ -63,23 +114,69 @@ function normalizeRoles(rows) {
     return value
   }
   return rows.map(role => {
-    if (!role || typeof role !== 'object' || Object.keys(role).some(key => !roleFields.has(key))) throw failure(400, '职责字段无效。')
-    const { id, profileId, enabled } = role
+    if (!role || typeof role !== 'object') throw failure(400, '职责字段无效。')
+    if ('fallback' in role) throw failure(400, '委派职责不支持 fallback 回退字段。')
+    if (Object.keys(role).some(key => !roleFields.has(key))) throw failure(400, '职责字段无效。')
+    const { id, enabled } = role
     if (typeof id !== 'string' || !validId.test(id) || ids.has(id)) throw failure(400, '职责标识无效或重复。')
-    if (typeof profileId !== 'string' || !validId.test(profileId) || typeof enabled !== 'boolean') throw failure(400, 'Agent 或职责开关无效。')
+    if (typeof enabled !== 'boolean') throw failure(400, '职责开关无效。')
+    if (role.targetKind !== undefined && role.targetKind !== 'agent' && role.targetKind !== 'bot') {
+      throw failure(400, 'targetKind 必须是 agent 或 bot。')
+    }
+    const targetKind = role.targetKind ?? 'agent'
     ids.add(id)
     const name = requiredText(role.name, 80, '职责名称'), description = requiredText(role.description, 1000, '职责描述', true)
+    if (targetKind === 'bot') {
+      if (typeof role.botId !== 'string' || !validId.test(role.botId)) {
+        throw failure(400, '伙伴委派职责必须指定有效的 botId。')
+      }
+      if (ownerBotId && role.botId === ownerBotId) {
+        throw failure(400, `不能将职责委派给当前伙伴自身（ERR_SELF_DELEGATION）。`)
+      }
+      if (role.botSessionMode !== undefined && role.botSessionMode !== 'child' && role.botSessionMode !== 'main') {
+        throw failure(400, 'botSessionMode 必须是 child 或 main。')
+      }
+      return {
+        id, name, description,
+        targetKind: 'bot',
+        botId: role.botId,
+        botSessionMode: role.botSessionMode ?? 'child',
+        enabled,
+        ...roleGovernance(role),
+      }
+    }
+    const { profileId } = role
+    if (typeof profileId !== 'string' || !validId.test(profileId)) throw failure(400, 'Agent 或职责开关无效。')
     const model = role.model === undefined ? undefined : requiredText(role.model, 256, '模型')
     const reasoningEffort = role.reasoningEffort === undefined ? undefined : requiredText(role.reasoningEffort, 64, '推理强度')
-    return { id, name, description, profileId, enabled, ...roleSelection({ ...role, model, reasoningEffort }) }
+    return {
+      id, name, description,
+      ...(role.targetKind === 'agent' ? { targetKind: 'agent' } : {}),
+      profileId, enabled,
+      ...roleSelection({ ...role, model, reasoningEffort }),
+    }
   })
 }
 
-async function validateSelections(ctx, roles, previous) {
+async function validateSelections(ctx, backend, roles, previous) {
   const before = new Map(previous.map(role => [role.id, role]))
   const scans = new Map()
+  let botsPromise
+  const loadBots = () => {
+    botsPromise ??= backend.call(botsPath).then(roster => Array.isArray(roster?.bots) ? roster.bots : [])
+    return botsPromise
+  }
   for (const role of roles) {
     const old = before.get(role.id)
+    if ((role.targetKind ?? 'agent') === 'bot') {
+      const disablingExisting = Boolean(old && !role.enabled && old.targetKind === 'bot' && old.botId === role.botId)
+      if (disablingExisting) continue
+      const bots = await loadBots()
+      if (!bots.some(bot => bot.id === role.botId)) {
+        throw failure(400, `目标伙伴「${role.botId}」已删除或不可用（ERR_BOT_UNAVAILABLE）。`)
+      }
+      continue
+    }
     if (old && (!role.enabled || old.enabled) && old.profileId === role.profileId && old.model === role.model
       && old.reasoningEffort === role.reasoningEffort && old.fast === role.fast && isDeepStrictEqual(old.modelConfig, role.modelConfig)) continue
     const runtime = ctx.get('kodeAgents')
@@ -122,7 +219,7 @@ export function registerDelegationRolesApi(ctx, backend) {
       const roles = normalizeRoles(input.roles)
       const current = await readDelegationRoles(backend)
       if (current.revision !== input.expectedRevision) throw failure(409, '职责配置已更新，请重新加载后保存。')
-      await validateSelections(ctx, roles, current.roles)
+      await validateSelections(ctx, backend, roles, current.roles)
       const saved = await backend.call(documentPath, { expected_revision: current.revision, value: { version: 1, roles } })
       return send(200, fromDocument(saved))
     } catch (error) {

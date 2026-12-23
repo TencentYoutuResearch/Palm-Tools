@@ -189,12 +189,21 @@ impl Client {
         }
         match name {
             "kode_sessions_list"=>{
+                let catalog = self.call("session-tools/catalog", None).await.ok();
+                if args["view"].as_str() == Some("catalog") {
+                    let catalog = catalog.ok_or_else(|| anyhow::anyhow!("Session catalog unavailable"))?;
+                    let mut result = json!({});
+                    for key in ["hosts","workspaces","agentConfigurations","bots","delegationRoles","delegationRolesError","delegationTrigger","sessionNaming","delegationEnabled","delegationAutoScope","delegationAutoTrigger","botId","memoryConfig","taskBoard"] {
+                        if !catalog[key].is_null() { result[key] = catalog[key].clone(); }
+                    }
+                    return Ok(result);
+                }
                 let mut result=self.call("sessions",None).await?;
                 if let Some(query)=args["query"].as_str().map(|q|q.trim().to_lowercase()).filter(|q|!q.is_empty()){
                     if let Some(rows)=result["sessions"].as_array_mut(){rows.retain(|row|format!("{} {}",row["title"].as_str().unwrap_or_default(),row["address"]).to_lowercase().contains(&query));}
                 }
-                if let Ok(catalog)=self.call("session-tools/catalog",None).await {
-                    for key in ["workspaces","agentConfigurations","sessionNaming","delegationRoles","delegationRolesError","delegationTrigger","delegationEnabled","delegationAutoScope","delegationAutoTrigger","botId","memoryConfig","taskBoard"] {
+                if let Some(catalog) = catalog {
+                    for key in ["workspaces","agentConfigurations","bots","sessionNaming","delegationRoles","delegationRolesError","delegationTrigger","delegationEnabled","delegationAutoScope","delegationAutoTrigger","botId","memoryConfig","taskBoard"] {
                         if !catalog[key].is_null() { result[key]=catalog[key].clone(); }
                     }
                 }
@@ -271,7 +280,7 @@ fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
         });
     }
     let mut tools = vec![
-    definition("kode_sessions_list","Find local and SSH conversations by name, plus workspaces, enabled agents, delegationRoles, and the current delegationTrigger and sessionNaming rules for kode_sessions_create. Inspect matches before sending; never guess addresses.",json!({"query":{"type":"string"}}),&[]),
+    definition("kode_sessions_list","Find local and SSH conversations by name, plus workspaces, enabled agents, available bots, delegationRoles, and the current delegationTrigger and sessionNaming rules for kode_sessions_create. Pass view='catalog' to read catalog metadata without fetching sessions. Inspect matches before sending; never guess addresses.",json!({"query":{"type":"string"},"view":{"type":"string","enum":["full","catalog"]}}),&[]),
     definition("kode_sessions_send",&send_description,send_properties,&["node_id","session_id","content","idempotency_key"]),
     definition("kode_sessions_archive","Archive an idle conversation and keep its history. Use only when the user asks. Use its exact address from kode_sessions_list. Cannot archive yourself or stop active work.",json!({"node_id":{"type":"string"},"session_id":{"type":"string"}}),&["node_id","session_id"]),
     definition("kode_sessions_message_read","Read authenticated full-message pages. Offset counts Unicode code points; follow next until null. A preview is not proof of consumption.",json!({"message_id":{"type":"string"},"offset":{"type":"integer","minimum":0}}),&["message_id"]),

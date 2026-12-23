@@ -730,7 +730,8 @@ fn run_text(spec: &Spec, events: &[(String, Value)], dropped: usize, last: Optio
 }
 
 /// Where the run works: the policy's choice, else where the event happened
-/// (when that folder exists here), else the bot's own folder.
+/// (when that folder exists here), else a legacy `default_cwd`, else the
+/// bot's own folder (`Bot::task_workspace`).
 fn workspace_for(spec: &Spec, events: &[(String, Value)], bot: &crate::messaging::bots::Bot, root: &Path) -> anyhow::Result<PathBuf> {
     if let Some(path) = &spec.policy.workspace {
         return Ok(path.into());
@@ -738,7 +739,7 @@ fn workspace_for(spec: &Spec, events: &[(String, Value)], bot: &crate::messaging
     let near = events.last().and_then(|(_, p)| p["workspace"].as_str().or(p["cwd"].as_str())).map(PathBuf::from).filter(|p| p.is_dir());
     match near {
         Some(path) => Ok(path),
-        None => bot.ensure_workspace(root),
+        None => bot.ensure_task_workspace(root),
     }
 }
 
@@ -897,7 +898,8 @@ async fn launch(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot, workspace: &P
     let root = crate::messaging::bots::roster(hub)
         .map(|(_, r)| r.root())
         .unwrap_or_else(|_| crate::messaging::bots::default_root());
-    let _ = crate::messaging::bot_prompt::repair_bot_skill_links(&bot.home(&root), &bot.skills);
+    crate::messaging::bot_prompt::repair_bot_skill_links(&bot.home(&root), &bot.skills);
+    crate::messaging::bot_prompt::refresh_bot_rule_files(hub, bot, &root);
     let persona = crate::messaging::bot_prompt::effective_prompt(hub, bot);
     let payload = json!({"backend_key":bot.backend_key,"cwd":cwd,"model":bot.model,"permission_mode":permission,"system_prompt":persona,"title":title});
     let dto = request_patiently(&ctx, "gui", "create_session", payload, &rid).await?;

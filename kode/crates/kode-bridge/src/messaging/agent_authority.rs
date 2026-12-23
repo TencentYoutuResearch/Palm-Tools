@@ -116,7 +116,7 @@ pub(super) async fn request_delegation(
 
 /// Never fall back to a retired registry for a new launch. A worker reads the
 /// latest configuration and overlays only its own session bindings.
-pub(super) async fn document(hub: &Arc<Hub>) -> Result<Value> {
+pub(crate) async fn document(hub: &Arc<Hub>) -> Result<Value> {
     let Some(controller) = node(hub)? else {
         return agents::local_execution_document(hub);
     };

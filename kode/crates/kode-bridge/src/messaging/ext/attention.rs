@@ -303,11 +303,12 @@ pub fn post_to_main(hub: &Hub, bot: &str, text: String, rid: String, except: Opt
                 .cloned()
         };
         let root = roster.root();
-        let home = bot_def.home(&root);
-        let _ = std::fs::create_dir_all(&home);
-        let _ = crate::messaging::bot_prompt::repair_bot_skill_links(&home, &bot_def.skills);
+        // The main conversation runs in the bot home: folder, skill links and
+        // AGENTS.md/CLAUDE.md are made ready together before the wake.
+        let home = crate::messaging::bot_prompt::prepare_bot_home(hub, &bot_def, &root)
+            .unwrap_or_else(|_| bot_def.home(&root));
         let persona = crate::messaging::bot_prompt::effective_prompt(hub, &bot_def);
-        let cwd = bot_def.workspace(&root).to_string_lossy().into_owned();
+        let cwd = home.to_string_lossy().into_owned();
         tokio::spawn(async move {
             let wake_rid = format!("{rid}.wake");
             let mut payload = json!({

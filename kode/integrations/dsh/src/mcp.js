@@ -58,7 +58,7 @@ async function execute(name, args, signal) {
   if (name === 'kode_sessions_list') {
     if (args.view === 'catalog') {
       const catalog = await client.call(prefix + 'session-tools/catalog', undefined, signal)
-      const keys = ['hosts', 'workspaces', 'agentConfigurations', 'delegationRoles', 'delegationTrigger', 'sessionNaming',
+      const keys = ['hosts', 'workspaces', 'agentConfigurations', 'bots', 'delegationRoles', 'delegationTrigger', 'sessionNaming',
         'delegationEnabled', 'delegationAutoScope', 'delegationAutoTrigger']
       return compactSessionCatalog(Object.fromEntries(keys.filter(key => catalog[key] !== undefined).map(key => [key, catalog[key]])))
     }

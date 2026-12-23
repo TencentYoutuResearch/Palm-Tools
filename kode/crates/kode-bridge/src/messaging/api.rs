@@ -442,8 +442,12 @@ async fn save_workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path
     if key == super::delegation_roles::KEY {
         let _guard = hub.gate.lock();
         super::agent_authority::require_local_owner(&hub)?;
-        super::delegation_roles::validate(&update.value)?;
-        return Ok(Json(hub.store.save_document(&key, update.expected_revision, update.value)?));
+        let roles = super::delegation_roles::validate(&update.value)?;
+        let (_, roster) = super::bots::roster(&hub)?;
+        let previous = super::delegation_roles::all(&hub.store.document(&key)?)?;
+        super::delegation_roles::validate_bot_references(&roles, &roster, None, Some(&previous))?;
+        let normalized = json!({"version": 1, "roles": roles});
+        return Ok(Json(hub.store.save_document(&key, update.expected_revision, normalized)?));
     }
     if key == "workspaces" {
         let worker = hub.clone();

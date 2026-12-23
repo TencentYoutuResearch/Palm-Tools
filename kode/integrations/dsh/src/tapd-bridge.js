@@ -375,7 +375,7 @@ export class TapdBridge {
     this.env = env
     this.discoveryFiles = discoveryFiles
     this.fetcher = fetcher
-    this.createMcpClient = createMcpClient ?? ((url, headers) => this.defaultMcpClient(url, headers))
+    this.createMcpClient = createMcpClient ?? ((url, headers, options) => this.defaultMcpClient(url, headers, options))
     const fallbackFile = storageFile === undefined ? join(homedir(), '.config', 'kode', 'dsh-tapd-bridge.json') : storageFile
     this.document = backend ? new BackendDocument(backend, 'tapd-bridge', { fallbackFile, migrateFallback: storageFile !== undefined }) : null
     const baseFile = fallbackFile || join(homedir(), '.config', 'kode', 'dsh-tapd-bridge.json')
@@ -385,14 +385,48 @@ export class TapdBridge {
     this.resolvedApiBase = null
   }
 
-  async defaultMcpClient(url, headers) {
+  async defaultMcpClient(url, headers, { signal } = {}) {
+    signal?.throwIfAborted()
     const client = new Client({ name: 'kode-tapd-bridge', version: '0.1.0' })
-    const transport = new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } })
-    await client.connect(transport)
+    const baseFetch = this.fetcher ?? globalThis.fetch
+    const transport = new StreamableHTTPClientTransport(new URL(url), {
+      requestInit: { headers },
+      ...(baseFetch ? {
+        fetch: (input, init) => {
+          const combined = signal && init?.signal
+            ? AbortSignal.any([signal, init.signal])
+            : (signal ?? init?.signal)
+          return baseFetch(input, combined ? { ...init, signal: combined } : init)
+        },
+      } : {}),
+    })
+    const onAbort = () => {
+      void transport.close().catch(() => {})
+      void client.close().catch(() => {})
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      await client.connect(transport, signal ? { signal } : undefined)
+    } catch (error) {
+      signal?.removeEventListener('abort', onAbort)
+      await transport.close().catch(() => {})
+      await client.close().catch(() => {})
+      throw error
+    }
     return {
-      listTools: () => client.listTools(),
-      callTool: params => client.callTool(params),
-      close: () => client.close().catch(() => {}),
+      listTools: (opts) => {
+        const activeSignal = opts?.signal ?? signal
+        return client.listTools(undefined, activeSignal ? { signal: activeSignal } : undefined)
+      },
+      callTool: (params, opts) => {
+        const activeSignal = opts?.signal ?? signal
+        return client.callTool(params, undefined, activeSignal ? { signal: activeSignal } : undefined)
+      },
+      close: async () => {
+        signal?.removeEventListener('abort', onAbort)
+        await transport.close().catch(() => {})
+        await client.close().catch(() => {})
+      },
     }
   }
 
@@ -566,29 +600,67 @@ export class TapdBridge {
     return [...new Set(list.filter(Boolean))]
   }
 
-  async withMcp(auth, fn) {
+  async withMcp(auth, fn, signal) {
+    signal?.throwIfAborted()
     if (!auth.hasToken) throw new Error('尚未配置 TAPD Token')
     const candidates = this.mcpCandidates(auth)
     if (!candidates.length) throw new Error('请填写有效的自定义 TAPD MCP 地址')
     let lastError = null
     for (const url of candidates) {
+      signal?.throwIfAborted()
       const headerSets = auth.headerName.toLowerCase() === 'authorization'
         ? [{ Authorization: `Bearer ${auth.token}` }, { 'X-Tapd-Access-Token': auth.token }]
         : [{ [auth.headerName]: auth.token }, { Authorization: `Bearer ${auth.token}` }]
       for (let i = 0; i < headerSets.length; i++) {
+        signal?.throwIfAborted()
         let client
+        let closed = false
+        const closeClient = async () => {
+          if (closed) return
+          closed = true
+          await client?.close?.()
+        }
+        let onAbort
         try {
-          client = await this.createMcpClient(url, headerSets[i])
-          const result = await fn(client, url)
+          const attempt = async () => {
+            client = await this.createMcpClient(url, headerSets[i], { signal })
+            if (signal?.aborted) {
+              await closeClient()
+              signal.throwIfAborted()
+            }
+            return await fn(client, url, signal)
+          }
+          const result = signal
+            ? await Promise.race([
+                attempt(),
+                new Promise((_, reject) => {
+                  if (signal.aborted) {
+                    void closeClient()
+                    reject(signal.reason)
+                    return
+                  }
+                  onAbort = () => {
+                    void closeClient()
+                    reject(signal.reason)
+                  }
+                  signal.addEventListener('abort', onAbort, { once: true })
+                }),
+              ])
+            : await attempt()
           this.resolvedMcpUrl = url
           return result
         } catch (error) {
+          if (signal?.aborted) {
+            await closeClient()
+            throw signal.reason ?? error
+          }
           lastError = error
           const msg = String(error?.message ?? '')
           const authFail = /401|403|unauthorized|forbidden/i.test(msg)
           if (!authFail) break
         } finally {
-          await client?.close?.()
+          if (onAbort) signal?.removeEventListener('abort', onAbort)
+          await closeClient()
         }
       }
     }
@@ -596,6 +668,7 @@ export class TapdBridge {
   }
 
   async requestOpenApi(auth, method, path, { params = null, form = null, signal } = {}) {
+    signal?.throwIfAborted()
     if (!auth.hasOpenApi && !auth.hasToken) {
       throw new Error('未检测到 TAPD 凭证，请在 Kode 设置或伙伴连接器中填写 TAPD Token 或 OpenAPI 密钥')
     }
@@ -606,6 +679,7 @@ export class TapdBridge {
     if (!bases.length) throw new Error('请填写有效的自定义 TAPD OpenAPI 地址')
     let lastError = null
     for (const base of bases) {
+      signal?.throwIfAborted()
       let url = `${base.replace(/\/+$/, '')}${path}`
       if (params) {
         const search = new URLSearchParams()
@@ -636,6 +710,7 @@ export class TapdBridge {
         this.resolvedApiBase = base
         return parsed
       } catch (error) {
+        if (signal?.aborted) throw signal.reason ?? error
         lastError = error
         if (/HTTP 4\d\d|status=0/i.test(String(error?.message ?? ''))) break
       }
@@ -665,12 +740,13 @@ export class TapdBridge {
     if (auth.hasToken) {
       try {
         const raw = await this.withMcp(auth, async client => {
-          const res = await client.callTool({ name: 'proxy_execute_tool', arguments: { tool_name: 'user_participant_workspace_get', tool_args: {} } })
+          const res = await client.callTool({ name: 'proxy_execute_tool', arguments: { tool_name: 'user_participant_workspace_get', tool_args: {} } }, { signal })
           return parseMcpToolPayload(res)
-        })
+        }, signal)
         rows = normalizeWorkspaces(raw)
         channel = 'mcp'
       } catch (error) {
+        signal?.throwIfAborted()
         mcpError = error
         if (!auth.hasOpenApi) throw error
       }
@@ -696,6 +772,7 @@ export class TapdBridge {
         const out = await this.listWorkspaces({}, signal)
         return { ok: true, channel: out.channel, source: auth.source, workspace_count: out.count, workspaces: out.workspaces }
       } catch (error) {
+        signal?.throwIfAborted()
         if (!auth.hasOpenApi) throw error
       }
     }
@@ -709,7 +786,8 @@ export class TapdBridge {
     return { ok: true, channel: 'openapi', source: auth.source, workspace_count: workspaces.length, workspaces }
   }
 
-  async lookupTool({ task_description = '', tool_name = '', top_k } = {}) {
+  async lookupTool({ task_description = '', tool_name = '', top_k } = {}, signal) {
+    signal?.throwIfAborted()
     const auth = await this.resolveAuth()
     if (!auth.ready) throw new Error('TAPD 尚未配置凭证，请先在 Kode 设置或连接器中配置 TAPD Token')
     const targetName = clean(tool_name, 128)
@@ -718,16 +796,17 @@ export class TapdBridge {
       try {
         return await this.withMcp(auth, async client => {
           if (targetName) {
-            const res = await client.callTool({ name: 'lookup_tool_param_schema', arguments: { tool_name: targetName } })
+            const res = await client.callTool({ name: 'lookup_tool_param_schema', arguments: { tool_name: targetName } }, { signal })
             return parseMcpToolPayload(res)
           }
           const res = await client.callTool({
             name: 'lookup_tapd_tool',
             arguments: { task_description: query || '查询项目需求与缺陷列表', ...(top_k ? { top_k } : {}) },
-          })
+          }, { signal })
           return parseMcpToolPayload(res)
-        })
+        }, signal)
       } catch (error) {
+        signal?.throwIfAborted()
         if (!auth.hasOpenApi) throw error
       }
     }
@@ -743,6 +822,7 @@ export class TapdBridge {
   }
 
   async executeTool({ tool_name, tool_args = {}, owner_bot_id = null } = {}, signal) {
+    signal?.throwIfAborted()
     const name = clean(tool_name, 128)
     if (!name) throw new Error('请提供要执行的 TAPD tool_name（例如 stories_get、bugs_get、bugs_update）')
     if (typeof tool_args === 'string') {
@@ -750,10 +830,12 @@ export class TapdBridge {
     }
     const args = tool_args && typeof tool_args === 'object' ? { ...tool_args } : {}
     const auth = await this.resolveAuth()
+    signal?.throwIfAborted()
     if (!auth.ready) throw new Error('TAPD 尚未配置凭证，请在「Kode 设置 → 插件与集成」或「伙伴 → 连接器 → TAPD」中填入 Token')
 
     if (WORKSPACE_SCOPED_TOOLS.has(name) && !args.workspace_id) {
       const inferred = await this.resolveWorkspaceId(null, owner_bot_id, auth)
+      signal?.throwIfAborted()
       if (inferred) args.workspace_id = inferred
     }
 
@@ -761,10 +843,11 @@ export class TapdBridge {
     if (auth.hasToken && !isVersionTool) {
       try {
         return await this.withMcp(auth, async client => {
-          const res = await client.callTool({ name: 'proxy_execute_tool', arguments: { tool_name: name, tool_args: args } })
+          const res = await client.callTool({ name: 'proxy_execute_tool', arguments: { tool_name: name, tool_args: args } }, { signal })
           return parseMcpToolPayload(res)
-        })
+        }, signal)
       } catch (error) {
+        signal?.throwIfAborted()
         if (!auth.hasOpenApi) throw error
       }
     }
@@ -799,7 +882,7 @@ export class TapdBridge {
       }
       case 'stories_get': {
         const workspaceId = requireWs()
-        const params = { ...args, workspace_id: workspaceId, ...(args.id ? { id: normalizeLongId(workspaceId, args.id, 'story') } : {}) }
+        const params = { ...args, workspace_id: workspaceId, ...(args.id ? { id: normalizeLongId(workspaceId, String(args.id).replaceAll('|', ','), 'story') } : {}) }
         const res = await this.requestOpenApi(auth, 'GET', '/stories', { params, signal })
         const list = unwrapList(res, 'Story').map(item => ({
           ...item,
@@ -821,7 +904,7 @@ export class TapdBridge {
       }
       case 'bugs_get': {
         const workspaceId = requireWs()
-        const params = { ...args, workspace_id: workspaceId, ...(args.id ? { id: normalizeLongId(workspaceId, args.id, 'bug') } : {}) }
+        const params = { ...args, workspace_id: workspaceId, ...(args.id ? { id: normalizeLongId(workspaceId, String(args.id).replaceAll('|', ','), 'bug') } : {}) }
         const res = await this.requestOpenApi(auth, 'GET', '/bugs', { params, signal })
         const list = unwrapList(res, 'Bug').map(item => ({
           ...item,
@@ -854,8 +937,14 @@ export class TapdBridge {
       }
       case 'tasks_get': {
         const workspaceId = requireWs()
-        const res = await this.requestOpenApi(auth, 'GET', '/tasks', { params: { ...args, workspace_id: workspaceId }, signal })
-        return { tasks: unwrapList(res, 'Task') }
+        const params = { ...args, workspace_id: workspaceId, ...(args.id ? { id: String(args.id).replaceAll('|', ',') } : {}) }
+        const res = await this.requestOpenApi(auth, 'GET', '/tasks', { params, signal })
+        const list = unwrapList(res, 'Task').map(item => ({
+          ...item,
+          ...(item && typeof item === 'object' && !item.workspace_id ? { workspace_id: workspaceId } : {}),
+          detail_link: item?.detail_link || (item?.id ? `https://www.tapd.cn/${workspaceId}/task_view?id=${item.id}` : undefined),
+        }))
+        return { tasks: list }
       }
       case 'comments_get': {
         const workspaceId = requireWs()
@@ -935,7 +1024,7 @@ export async function runTapdTool(bridge, name, args = {}, signal) {
     case 'tapd_workspaces_list':
       return bridge.listWorkspaces(args, signal)
     case 'tapd_lookup_tool':
-      return bridge.lookupTool(args)
+      return bridge.lookupTool(args, signal)
     case 'tapd_execute':
       return bridge.executeTool(args, signal)
     default:

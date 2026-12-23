@@ -74,3 +74,56 @@ test('lookupTitles ignores invalid refs, batches at 30 ids and degrades on error
   assert.equal(Object.keys(result.titles).filter(key => key.startsWith('9999/')).length, 0)
   assert.ok(calls.every(call => call.tool_args.id.split('|').length <= 30))
 })
+
+test('lookupMetadata validates workspace_id, entity type, canonical long IDs, and misses on ambiguity', async () => {
+  let rowsToReturn = []
+  const bridge = createKodeTapdBridge({
+    status: async () => ({ ready: true }),
+    async executeTool() {
+      return { data: rowsToReturn }
+    },
+  }, { codex: null })
+
+  // 1) 123 must NOT mis-match ...0099123
+  rowsToReturn = [{ Bug: { id: '10701392490099123', workspace_id: '70139249', title: 'Wrong 99123', status: 'new' } }]
+  assert.deepEqual(
+    (await bridge.lookupMetadata([{ workspace: '70139249', type: 'bug', id: '123' }], undefined, { refresh: true })).metadata,
+    {},
+  )
+
+  // 2) Coexisting ...0000123 and ...0099123 match only their respective short IDs
+  rowsToReturn = [
+    { Bug: { id: '10701392490000123', workspace_id: '70139249', title: 'Bug 123', status: 'in_progress' } },
+    { Bug: { id: '10701392490099123', workspace_id: '70139249', title: 'Bug 99123', status: 'resolved' } },
+  ]
+  assert.deepEqual(
+    (await bridge.lookupMetadata([
+      { workspace: '70139249', type: 'bug', id: '123' },
+      { workspace: '70139249', type: 'bug', id: '99123' },
+    ], undefined, { refresh: true })).metadata,
+    {
+      '70139249/bug/123': { title: 'Bug 123', status: 'in_progress' },
+      '70139249/bug/99123': { title: 'Bug 99123', status: 'resolved' },
+    },
+  )
+
+  // 3) Mismatched workspace_id or mismatched entity type (Story wrapper for bug query) is rejected
+  rowsToReturn = [
+    { Story: { id: '10701392490000456', workspace_id: '70139249', name: 'Wrong type story', v_status: '规划中' } },
+    { Bug: { id: '10888888880000456', workspace_id: '88888888', title: 'Wrong workspace bug', status: 'new' } },
+  ]
+  assert.deepEqual(
+    (await bridge.lookupMetadata([{ workspace: '70139249', type: 'bug', id: '456' }], undefined, { refresh: true })).metadata,
+    {},
+  )
+
+  // 4) Ambiguous multiple candidates for the same canonical ID miss rather than mis-match
+  rowsToReturn = [
+    { Bug: { id: '10701392490000777', workspace_id: '70139249', title: 'Dup A', status: 'new' } },
+    { Bug: { id: '11701392490000777', workspace_id: '70139249', title: 'Dup B', status: 'closed' } },
+  ]
+  assert.deepEqual(
+    (await bridge.lookupMetadata([{ workspace: '70139249', type: 'bug', id: '777' }], undefined, { refresh: true })).metadata,
+    {},
+  )
+})

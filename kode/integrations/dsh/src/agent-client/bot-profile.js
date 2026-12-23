@@ -1487,10 +1487,12 @@
     const enabled = typeof value.enabled === 'boolean' ? value.enabled : null
     const triggerPrompt = typeof value.triggerPrompt === 'string' && value.triggerPrompt.trim() ? value.triggerPrompt.trim() : null
     const roles = Array.isArray(value.roles)
-      ? value.roles.map(role => ({
-          ...role,
-          ...(role?.modelConfig && typeof role.modelConfig === 'object' ? { modelConfig: { ...role.modelConfig } } : {}),
-        }))
+      ? value.roles.map(role => {
+          const clean = { ...role }
+          delete clean.fallback
+          if (clean.modelConfig && typeof clean.modelConfig === 'object') clean.modelConfig = { ...clean.modelConfig }
+          return clean
+        })
       : []
     return { enabled, triggerPrompt, roles }
   }
@@ -1637,7 +1639,7 @@
     const tabs = [['installed', kodeT('已安装 {n}', { n: installed.size })], ['skillhub', 'SkillHub'], ['local', '这台电脑']]
     return h('div', { className: 'kode-bot-skills' },
       h('div', { className: 'kode-segmented', role: 'tablist' }, ...tabs.map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', 'aria-selected': tab === id, onClick: () => setTab(id) }, label))),
-      bot.default_cwd && h('p', { className: 'kode-config-note' }, kodeT('这个伙伴默认在 {cwd} 工作。技能只装在伙伴自己的空间（{home}），在那里开的会话才会加载。', { cwd: bot.default_cwd, home: bot.home ?? kodeT('伙伴文件夹') })),
+      bot.default_cwd && bot.default_cwd.replace(/\/+$/, '') !== (bot.home ?? '').replace(/\/+$/, '') && h('p', { className: 'kode-config-note' }, kodeT('这个伙伴默认在 {cwd} 工作。技能只装在伙伴自己的空间（{home}），在那里开的会话才会加载。', { cwd: bot.default_cwd, home: bot.home ?? kodeT('伙伴文件夹') })),
       tab === 'installed' && (bot.skills?.length
         ? h('ul', { className: 'kode-skill-list' }, ...bot.skills.map(row => card(row, 'installed')))
         : h('p', { className: 'kode-secondary' }, '还没有技能。到 SkillHub 或这台电脑里挑几个吧。')),
@@ -1931,6 +1933,8 @@
     const reg = typeof directory === 'function' ? directory(undefined, 'local', true) : null
     const snap = reg ? useSyncExternalStore(reg.subscribe, reg.getSnapshot) : { data: null }
     const profiles = (snap?.data && snap.data.profiles) || []
+    const botsData = typeof useBotsData === 'function' ? useBotsData() : null
+    const bots = Array.isArray(botsData?.bots) ? botsData.bots : []
     const integration = typeof useIntegrationSettings === 'function' ? useIntegrationSettings('local') : { data: null }
     const [globalState, setGlobalState] = useState({ roles: null, triggerPrompt: null, defaultTriggerPrompt: null, autoScope: null, loading: true, error: '' })
     const [syncing, setSyncing] = useState(false)
@@ -2073,6 +2077,9 @@
             roles: effectiveRoles,
             profiles,
             profilesLoaded: Boolean(snap?.data),
+            bots,
+            botsLoaded: Boolean(botsData),
+            currentBotId: bot?.id || null,
             busy: busy || syncing,
             emptyText: '该伙伴暂无委派职责，可点击下方「添加职责」或从全局最新职责同步。',
             onChange: nextRoles => updateDelegation({ roles: nextRoles }),
@@ -2595,7 +2602,7 @@
       || JSON.stringify(sortedBotWorkspaces(draft.workspaces)) !== JSON.stringify(sortedBotWorkspaces(bot.workspaces))
       || (typeof botDelegationKey === 'function' ? botDelegationKey(draft.delegation) !== botDelegationKey(bot.delegation) : JSON.stringify(draft.delegation ?? null) !== JSON.stringify(bot.delegation ?? null))
       || (typeof botMemoryKey === 'function' ? botMemoryKey(draft.memory) !== botMemoryKey(bot.memory) : JSON.stringify(draft.memory ?? null) !== JSON.stringify(bot.memory ?? null))
-      || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'default_cwd', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
+      || ['name', 'tagline', 'avatar', 'banner', 'persona', 'tone', 'tone_note', 'backend_key', 'model', 'permission_ceiling', 'outbound'].some(key => (draft[key] ?? null) !== (bot[key] ?? null))
     const run = async (body, close = false) => {
       setBusy(true); setError('')
       const scope = errorScope.current
@@ -2604,39 +2611,33 @@
     }
     const mismatches = MAIN_MISMATCHES.filter(([key]) => bot[key])
     const needsAgentSync = mismatches.length > 0
-    const workspaceChanged = (draft.default_cwd ?? null) !== (bot.default_cwd ?? null)
     const previousSessions = (bot.sessions ?? []).filter(row => row.id !== bot.main_session_id && row.kind !== 'watch' && !row.id.startsWith('kode:runtime:'))
+    const normalizeBotPath = value => (typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '')
+    const ownWorkspace = bot.home ?? (data.root ? `${data.root}/${bot.id}` : '')
+    const shortWorkspacePath = path => path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
+    const hasLegacyDefaultCwd = Boolean(
+      bot.default_cwd
+      && normalizeBotPath(bot.default_cwd)
+      && normalizeBotPath(bot.default_cwd) !== normalizeBotPath(ownWorkspace),
+    )
     const save = async () => {
       const next = await run({ action: 'upsert', bot: { ...storedBotFields(draft), skills: bot.skills ?? [] } })
       const savedBot = next?.bots?.find?.(row => row.id === bot.id)
       if (savedBot) setDraft({ ...savedBot })
       if (next && bot.main_session_id) await directory(bot.main_session_id, 'local').load(true)
-      if (next && workspaceChanged && bot.main_session_id) {
-        setNotice('默认工作区已改。主对话仍在旧目录，如需在新目录继续请点「在新工作区重开对话」。')
-      } else if (next) {
-        setNotice('已保存伙伴设置。')
-      }
+      if (next) setNotice('已保存伙伴设置。')
     }
     const syncMain = async () => {
       const next = await run({ action: 'sync_main', id: bot.id, session_id: bot.main_session_id ?? undefined })
       if (next) { setNotice('已把最新配置同步到主对话。'); if (bot.main_session_id) await directory(bot.main_session_id, 'local').load(true) }
     }
     const reopenFresh = async () => {
-      const result = await run({ action: 'greet', id: bot.id, fresh: true, force: true, idempotency_key: `bot-greet-fresh-${bot.id}-${Date.now()}` })
+      const result = await run({ action: 'greet', id: bot.id, fresh: true, force: true, idempotency_key: `bot-greet-fresh-${bot.id}-${Date.now()}`, ...(ownWorkspace ? { workspace: ownWorkspace } : {}) })
       if (result?.sessionId) { if (typeof bindBotMainSession === 'function') bindBotMainSession(bot.id, result.sessionId); void refreshBots(); await ui?.()?.openSession(result.sessionId) }
     }
     const set = patch => setDraft(previous => ({ ...previous, ...patch }))
     const agents = data.agents.map(agent => ({ value: agent.backend_key, label: agent.name }))
     if (draft.backend_key && !agents.some(agent => agent.value === draft.backend_key)) agents.push({ value: draft.backend_key, label: kodeT('{name}（此电脑不可用）', { name: draft.backend_key }) })
-    const ownWorkspace = bot.home ?? `${data.root}/${bot.id}`
-    const shortWorkspacePath = path => path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
-    const places = [{
-      value: '', title: ownWorkspace,
-      label: kodeT('伙伴自己的空间（{name}）', { name: shortWorkspacePath(ownWorkspace) }),
-    }, ...data.workspaces.map(row => ({
-      value: row.path, title: row.path, label: row.title && row.title !== row.path ? row.title : shortWorkspacePath(row.path),
-    }))]
-    if (draft.default_cwd && !places.some(row => row.value === draft.default_cwd)) places.push({ value: draft.default_cwd, label: draft.default_cwd })
     const appearanceDraft = { ...draft, agent_type: data.agents.find(agent => agent.backend_key === draft.backend_key)?.type ?? draft.agent_type }
     const agentLabel = data.agents.find(agent => agent.backend_key === draft.backend_key)?.name ?? bot.agent ?? draft.backend_key
     const body = tab === 'identity' ? h(React.Fragment, null,
@@ -2687,10 +2688,14 @@
           bot.main_session_id
             ? h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void syncMain() }, '一键同步到主对话')
             : h('span', { className: 'kode-secondary' }, '这个伙伴还没有主对话，开始一次对话即可。')),
-        workspaceChanged && bot.main_session_id && h('div', { className: 'kode-bot-sync-notice', role: 'status' },
-          h('strong', null, '默认工作区已改'),
-          h('span', { className: 'kode-secondary' }, '保存后主对话仍留在原目录；要换到新目录请重开对话。'),
-          h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void reopenFresh() }, '在新工作区重开对话')),
+        hasLegacyDefaultCwd && h('div', { className: 'kode-bot-sync-notice kode-bot-home-migration-notice', role: 'status' },
+          h('strong', null, '旧主对话仍在原项目目录'),
+          h('span', { className: 'kode-secondary' },
+            kodeT('该伙伴历史上绑定了项目目录（{cwd}），现有主对话仍留在原目录不受影响。如需切换到伙伴专属空间（{home}）以自动加载 AGENTS.md / CLAUDE.md 与伙伴技能，可随时新建主对话。', {
+              cwd: shortWorkspacePath(bot.default_cwd),
+              home: ownWorkspace ? shortWorkspacePath(ownWorkspace) : kodeT('伙伴专属空间'),
+            })),
+          h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void reopenFresh() }, '在伙伴专属空间新建主对话')),
         h('div', { className: 'kode-settings-group' },
           h('div', { className: 'kode-settings-group-head' },
             h('h3', { className: 'kode-settings-group-title' }, '执行引擎与权限')),
@@ -2717,13 +2722,14 @@
           h('div', { className: 'kode-settings-group-head' },
             h('h3', { className: 'kode-settings-group-title' }, '工作区与代码库范围')),
           h('div', { className: 'kode-settings-card' },
-            h('div', { className: 'kode-integration-row kode-bot-default-workspace' },
+            h('div', { className: 'kode-integration-row kode-bot-default-workspace kode-bot-home-row' },
               h('span', { className: 'kode-bot-row-copy' },
-                h('strong', null, '默认工作区'),
-                h('span', { className: 'kode-config-note' }, '新开主对话默认所在的目录；伙伴专属技能仅在伙伴自己的空间自动加载。')),
-              h('div', { className: 'kode-settings-row-control kode-bot-default-workspace-control' },
-                h(SelectField, { label: '默认工作区', showLabel: false, value: draft.default_cwd ?? '', options: places, disabled: busy, onChange: value => set({ default_cwd: value || null }) }))),
+                h('strong', null, '伙伴专属空间'),
+                h('span', { className: 'kode-config-note' }, '主对话统一运行在此专属空间，已自动维护 AGENTS.md / CLAUDE.md(@AGENTS.md) 与伙伴技能链接；具体项目开发会派发子会话进入关联项目。')),
+              h('div', { className: 'kode-settings-row-control kode-bot-default-workspace-control kode-bot-home-path' },
+                h(SettingsTag, { tone: 'kind', title: ownWorkspace || undefined }, ownWorkspace ? shortWorkspacePath(ownWorkspace) : '—'))),
             h('div', { className: 'kode-integration-row kode-bot-row-block' },
+              h('p', { className: 'kode-config-note kode-bot-workspaces-scope-note' }, '关联项目范围：用于记忆召回、关注任务（watch）/ 连接器（connector）与派发子会话的默认目标，不会作为主会话的工作目录（cwd）。'),
               h(BotWorkspacePicker, { catalog: data.workspaces, value: draft.workspaces ?? [], missing: bot.missing_workspaces, disabled: busy, slots, renderFactorySlot, onChange: workspaces => set({ workspaces }) })),
             h('div', { className: 'kode-integration-row kode-bot-row-block' },
               h('label', null,
@@ -2773,8 +2779,8 @@
             h('div', { className: 'kode-integration-row' },
               h('span', { className: 'kode-bot-row-copy' },
                 h('strong', null, '伙伴空间目录'),
-                h('span', { className: 'kode-config-note' }, '存放伙伴专属技能、临时脚本与独立产物。')),
-              h(SettingsTag, { tone: 'kind' }, bot.home ?? '—')),
+                h('span', { className: 'kode-config-note' }, '存放伙伴人设（AGENTS.md / CLAUDE.md）、专属技能、临时脚本与独立产物。')),
+              h(SettingsTag, { tone: 'kind', title: ownWorkspace || undefined }, bot.home ?? '—')),
             previousSessions.length > 0 && h('div', { className: 'kode-integration-row kode-settings-select-row' },
               h('span', { className: 'kode-bot-row-copy' },
                 h('strong', null, '切换主会话'),

@@ -23,7 +23,7 @@ const textOf = node => {
   return (node.children ?? []).map(textOf).join('')
 }
 
-function loadClientHarness({ storage = new Map(), bots = [], sessionsById = {}, workspaces = [] } = {}) {
+function loadClientHarness({ storage = new Map(), bots = [], botsRoot = null, sessionsById = {}, workspaces = [] } = {}) {
   const registered = new Map()
   const panelSelections = []
   const openedSessions = []
@@ -170,9 +170,10 @@ function loadClientHarness({ storage = new Map(), bots = [], sessionsById = {}, 
       ok: true,
       headers: { get: () => 'application/json' },
       json: async () => String(url).includes('/api/kode/bots')
-        ? { bots }
+        ? { bots, ...(botsRoot ? { root: botsRoot } : {}) }
         : { current: 'local', hosts: [{ id: 'local', name: '此计算机', status: 'online', workspaces: [], sessions: [] }] },
     }),
+    AbortController,
     setInterval: () => 0,
     clearInterval() {},
     setTimeout,
@@ -631,4 +632,73 @@ test('Sidebar peer sections support long-press drag reordering, drop-edge previe
   assert.equal(storage.get('kode.dsh.sidebarSectionOrder'), JSON.stringify(['worktrees', 'workspaces', 'bots']))
   assert.equal(scope.shouldSuppressSidebarSectionClick(botsHeader), true, 'release click right after drag is suppressed')
   detach()
+})
+
+test('Feat-BotHome UI: workspace sidebar folds bot.home (and root/id fallback) out of Workspaces while keeping legacy default_cwd project folders', () => {
+  const bots = [
+    { id: 'b-home', name: '新伙伴', home: '/Users/example/.kode/plugins/bots/b-home/', default_cwd: null, workspace: '/Users/example/.kode/plugins/bots/b-home' },
+    { id: 'b-legacy', name: '旧伙伴', home: '/Users/example/.kode/plugins/bots/b-legacy', default_cwd: '/work/repo', workspace: '/work/repo' },
+    { id: 'b-cold', name: '冷启动伙伴', home: null, default_cwd: null, workspace: null },
+  ]
+  const harness = loadClientHarness({ bots, botsRoot: '/Users/example/.kode/plugins/bots' })
+  const baseBrowserProps = {
+    wide: true,
+    useSessions: sel => sel({
+      ids: ['s-home', 's-legacy-home', 's-cold-home', 's-repo'],
+      byId: {
+        's-home': { id: 's-home', title: 'home chat' },
+        's-legacy-home': { id: 's-legacy-home', title: 'legacy home chat' },
+        's-cold-home': { id: 's-cold-home', title: 'cold home chat' },
+        's-repo': { id: 's-repo', title: 'repo chat' },
+      },
+      projectionsBySession: {},
+      phase: 'ready',
+    }),
+    useWorkspaces: sel => sel({
+      items: [
+        { workspaceId: 'w-home', title: 'b-home', path: '/Users/example/.kode/plugins/bots/b-home', sessionIds: ['s-home'] },
+        { workspaceId: 'w-legacy-home', title: 'b-legacy', path: '/Users/example/.kode/plugins/bots/b-legacy/', sessionIds: ['s-legacy-home'] },
+        { workspaceId: 'w-cold-home', title: 'b-cold', path: '/Users/example/.kode/plugins/bots/b-cold', sessionIds: ['s-cold-home'] },
+        { workspaceId: 'w-repo', title: 'repo', path: '/work/repo', sessionIds: ['s-repo'] },
+      ],
+      archivedSessionIds: [],
+      pinnedSessionIds: [],
+      phase: 'ready',
+      state: 'idle',
+    }),
+    useStore: sel => sel({ archivedFilter: 'default', groupExpansion: {}, sessionOrderByAccount: {} }),
+    useSectionScroller: () => ({ bindScrollerRef() {} }),
+    actions: {},
+    open() {},
+    startSession() {},
+    renderSlot: () => null,
+    requestSessionRename() {},
+    renameWorkspace() {},
+    deleteWorkspace() {},
+    insertWorkspaceBefore() {},
+    unarchiveSession() {},
+  }
+  // Seed botsSnapshot via fetch returning root + bots
+  const renderWithRoot = async () => {
+    harness.beginRender('bot-home-filter')
+    const wrapper = harness.nativeWorkspaceEntry.component(baseBrowserProps)
+    const tree = wrapper.type(wrapper.props)
+    harness.flushEffects()
+    await new Promise(resolve => setImmediate(resolve))
+    harness.beginRender('bot-home-filter')
+    const wrapper2 = harness.nativeWorkspaceEntry.component(baseBrowserProps)
+    return wrapper2.type(wrapper2.props)
+  }
+  // Verify source handles bot.home + bots.data.root fallback cleanly
+  assert.match(source, /const botRoot = normalizeBotFolder\(bots\.data\?\.root\)/)
+  assert.match(source, /!bot\.home && botRoot && bot\.id \? `\$\{botRoot\}\/\$\{bot\.id\}` : null/)
+  return renderWithRoot().then(tree => {
+    const nativeWs = tree.children.find(c => c?.type?.name === 'nativeWorkspaceComponent')
+    assert.ok(nativeWs)
+    const visiblePaths = nativeWs.props.useWorkspaces(s => s.items.map(w => w.path))
+    assert.equal(visiblePaths.includes('/Users/example/.kode/plugins/bots/b-home'), false, 'bot.home is folded out of Workspaces')
+    assert.equal(visiblePaths.includes('/Users/example/.kode/plugins/bots/b-legacy/'), false, 'legacy bot.home is folded out of Workspaces')
+    assert.equal(visiblePaths.includes('/Users/example/.kode/plugins/bots/b-cold'), false, 'cold bot without bot.home still folds root/id out of Workspaces')
+    assert.equal(visiblePaths.includes('/work/repo'), true, 'legacy default_cwd project repository stays visible in Workspaces')
+  })
 })

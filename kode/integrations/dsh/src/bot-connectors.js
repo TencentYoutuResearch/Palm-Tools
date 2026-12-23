@@ -14,8 +14,9 @@
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { execFile as execFileCb } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { BackendDocument, isDocumentConflictError } from './backend-state.js'
 import { desktopHostDeadline } from './desktop-runtime.js'
@@ -200,6 +201,105 @@ const clean = (value, max = 200) => typeof value === 'string' ? value.trim().sli
 const newId = () => `conn_${randomBytes(8).toString('hex')}`
 const newSecret = () => randomBytes(24).toString('hex')
 
+const PROMPT_SENSITIVE_QUERY_RE = /^(?:token|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|session[-_]?token|api[-_]?token|security[-_]?token|api[-_]?key|apikey|access[-_]?key|accesskey|secret[-_]?key|secretkey|private[-_]?key|privatekey|client[-_]?secret|key|secret|password|passwd|pwd|auth|authorization|bearer|credential|credentials|cookie|session[-_]?id|sessionid|sig|signature)$/i
+const PROMPT_SENSITIVE_QUERY_SUFFIX_RE = /(?:[-_](?:token|key|secret|password|sig|signature|credential))$/i
+const PROMPT_ENV_REF_RE = /^(?:(?:Bearer|Basic|Token)\s+)?(?:\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*)$/i
+const PROMPT_SECRET_VALUE_RE = /^(?:(?:Bearer|Basic|Token)\s+\S+|(?:sk|pk|rk|glpat)-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})/i
+
+function isSensitivePromptQueryParam(key, value) {
+  const text = String(value ?? '').trim()
+  if (!text || text === '[REDACTED]' || PROMPT_ENV_REF_RE.test(text)) return false
+  const normalizedKey = String(key ?? '').trim()
+  return PROMPT_SENSITIVE_QUERY_RE.test(normalizedKey)
+    || PROMPT_SENSITIVE_QUERY_SUFFIX_RE.test(normalizedKey)
+    || PROMPT_SECRET_VALUE_RE.test(text)
+}
+
+/**
+ * Sanitize an MCP URL before embedding it in prompts or `botHome/AGENTS.md`:
+ * strips `user:pass@` userinfo, `#fragment`, and sensitive query parameters,
+ * and rejects invalid or non-HTTP(S) URLs so raw malformed values never leak.
+ * Kept byte-for-byte identical to `sanitize_mcp_prompt_url` in `bot_prompt.rs`.
+ */
+export function sanitizeMcpPromptUrl(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  let parsed
+  try { parsed = new URL(trimmed) } catch { return null }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null
+  let changed = false
+  if (parsed.username || parsed.password) {
+    parsed.username = ''
+    parsed.password = ''
+    changed = true
+  }
+  if (parsed.hash) {
+    parsed.hash = ''
+    changed = true
+  }
+  if (parsed.search) {
+    let queryChanged = false
+    const kept = []
+    for (const [k, v] of parsed.searchParams.entries()) {
+      if (isSensitivePromptQueryParam(k, v)) {
+        queryChanged = true
+        changed = true
+      } else {
+        kept.push([k, v])
+      }
+    }
+    if (queryChanged) {
+      parsed.search = ''
+      for (const [k, v] of kept) parsed.searchParams.append(k, v)
+    }
+  }
+  return changed ? parsed.toString() : trimmed
+}
+
+function sanitizeUrlsInPromptText(text) {
+  if (typeof text !== 'string' || !text) return ''
+  return text.replace(/https?:\/\/[^\s"'<>）)，；;]+/gi, match => sanitizeMcpPromptUrl(match) ?? '[redacted-invalid-url]')
+}
+
+function canonicalWorkspacePath(value) {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  const stripped = trimmed.length > 1 ? trimmed.replace(/[/\\]+$/, '') : trimmed
+  try { return realpathSync(stripped) } catch { return resolve(stripped) }
+}
+
+function resolveDefaultGithubWorkspace(cfg, bot, options = {}) {
+  if ('workspace' in cfg && cfg.workspace !== undefined && cfg.workspace !== null) {
+    return clean(cfg.workspace, 512)
+  }
+  const existingWs = options?.existing?.config?.workspace
+  if (existingWs !== undefined && existingWs !== null) {
+    return clean(existingWs, 512)
+  }
+  const rawHome = bot?.home ?? options?.botHome ?? (options?.root && bot?.id ? join(options.root, bot.id) : '')
+  const normHome = rawHome ? canonicalWorkspacePath(rawHome) : ''
+  const pickNonHome = candidate => {
+    const cleaned = clean(candidate, 512)
+    if (!cleaned || !cleaned.startsWith('/')) return ''
+    const trimmed = cleaned.length > 1 ? cleaned.replace(/\/+$/, '') : cleaned
+    if (normHome && canonicalWorkspacePath(trimmed) === normHome) return ''
+    return trimmed
+  }
+  for (const ws of Array.isArray(bot?.workspaces) ? bot.workspaces : []) {
+    const picked = pickNonHome(ws)
+    if (picked) return picked
+  }
+  const legacyPicked = pickNonHome(bot?.default_cwd)
+  if (legacyPicked) return legacyPicked
+  for (const row of Array.isArray(options?.workspaces) ? options.workspaces : []) {
+    const picked = pickNonHome(typeof row === 'string' ? row : row?.path)
+    if (picked) return picked
+  }
+  return ''
+}
+
 function validHttpUrl(text) {
   try {
     const parsed = new URL(text)
@@ -261,8 +361,10 @@ export function connectorHowToAsk(connector, botName = '伙伴') {
       return cfg.schedule_cron
         ? `按定时（${cfg.schedule_cron}）自动检查 ${(cfg.services ?? ['gmail', 'calendar']).join(' / ')}`
         : `通过本机 MCP 或专属 Webhook 触发 ${(cfg.services ?? ['gmail', 'calendar']).join(' / ')}`
-    case 'mcp':
-      return cfg.url ? `直接通过 MCP 地址 ${cfg.url} 调用 ${connector.name} 工具` : `通过已配置的 MCP 服务器调用 ${connector.name}`
+    case 'mcp': {
+      const safeUrl = sanitizeMcpPromptUrl(cfg.url)
+      return safeUrl ? `直接通过 MCP 地址 ${safeUrl} 调用 ${connector.name} 工具` : `通过已配置的 MCP 服务器调用 ${connector.name}`
+    }
     default:
       return ''
   }
@@ -273,8 +375,9 @@ export function connectorsPrompt(connectors = [], botName = '伙伴') {
   if (!active.length) return ''
   const lines = ['你当前已启用的连接器与外部应用（需要时主动使用或按以下入口协同）：']
   for (const conn of active) {
-    const how = conn.how_to_ask || connectorHowToAsk(conn, botName)
-    const note = conn.type === 'mcp' && conn.config?.notes ? `；备注：${conn.config.notes}` : ''
+    const rawHow = conn.how_to_ask || connectorHowToAsk(conn, botName)
+    const how = conn.type === 'mcp' ? sanitizeUrlsInPromptText(rawHow) : rawHow
+    const note = conn.type === 'mcp' && conn.config?.notes ? `；备注：${sanitizeUrlsInPromptText(conn.config.notes.trim())}` : ''
     lines.push(`- ${conn.name}（${conn.type}）：${how}${note}`)
   }
   return lines.join('\n')
@@ -323,7 +426,7 @@ export function webhookPathFor(connectorId) {
   return `/api/kode/bot-webhooks/${encodeURIComponent(connectorId)}`
 }
 
-export function normalizeConnectorConfig(type, raw = {}, bot = null) {
+export function normalizeConnectorConfig(type, raw = {}, bot = null, options = {}) {
   const cfg = raw && typeof raw === 'object' ? raw : {}
   if (type === 'wecom' && clean(cfg.bot_id, 128)) {
     // One WeCom AI bot per 伙伴: routing needs only the bot; senders are an allow-list.
@@ -365,7 +468,9 @@ export function normalizeConnectorConfig(type, raw = {}, bot = null) {
     }
   }
   if (type === 'github') {
-    const workspace = 'workspace' in cfg ? clean(cfg.workspace, 512) : (bot?.default_cwd ?? '')
+    // Unified priority: existing -> bot.workspaces[0] -> legacy default_cwd
+    // (normalized & excluding botHome) -> data.workspaces[0].
+    const workspace = resolveDefaultGithubWorkspace(cfg, bot, options)
     return {
       repo: cleanGithubRepo(cfg.repo),
       workspace: workspace.startsWith('/') ? workspace : '',
@@ -530,11 +635,12 @@ function safeEqual(a, b) {
 }
 
 export class BotConnectors {
-  constructor(backend, { wecom = null, tapd = null, execFile = execFileAsync, storageFile, readTimeoutMs = 1200 } = {}) {
+  constructor(backend, { wecom = null, tapd = null, execFile = execFileAsync, storageFile, readTimeoutMs = 1200, onPromptChange = null } = {}) {
     this.backend = backend
     this.wecom = wecom
     this.tapd = tapd
     this.execFile = execFile
+    this.onPromptChange = typeof onPromptChange === 'function' ? onPromptChange : null
     const fallbackFile = storageFile === undefined ? join(homedir(), '.config', 'kode', 'dsh-bot-connectors.json') : storageFile
     this.readTimeoutMs = readTimeoutMs
     this.reads = new Map()
@@ -594,6 +700,13 @@ export class BotConnectors {
     return Array.isArray(raw?.connectors) ? raw.connectors : []
   }
 
+  async notifyPromptChange(botId) {
+    if (!botId || !this.onPromptChange) return
+    try {
+      await this.onPromptChange(botId)
+    } catch {}
+  }
+
   async acceptsWeComMention({ bot_id, chat_id, chat_type, sender, content }) {
     const connectors = await this.readCurrent()
     const owner = bot_id && connectors.find(row => row.type === 'wecom' && row.config?.bot_id === bot_id)
@@ -609,6 +722,7 @@ export class BotConnectors {
    */
   async admitWeComSender(id, { chat_id, chat_type, sender, content = '' }) {
     let notice = null
+    let promptChangedBotId = null
     const accepted = await this.serial(async () => {
       const all = await this.readCurrent()
       const row = all.find(item => item.id === id)
@@ -624,15 +738,21 @@ export class BotConnectors {
           notice = { kind: 'reply', chat_id, text: '不能移除管理员自己。' }
           return false
         }
-        row.config = { ...row.config, allowed_senders: allow ? [...new Set([...allowed, target])] : allowed.filter(item => item !== target) }
+        const nextAllowed = allow ? [...new Set([...allowed, target])] : allowed.filter(item => item !== target)
+        const membersChanged = nextAllowed.length !== allowed.length || nextAllowed.some((item, index) => item !== allowed[index])
+        row.config = { ...row.config, allowed_senders: nextAllowed }
         row.pending_senders = pending.filter(item => item.sender !== target)
         row.updated_at = now
         await this.writeAll(all)
+        if (membersChanged) promptChangedBotId = row.bot_id
         notice = { kind: 'reply', chat_id, text: allow ? `已允许 ${target}，TA 现在可以呼叫我了。` : `已移除 ${target}。` }
         return false
       }
       if (allowed.includes(sender) || !allowed.length) {
-        if (!allowed.length) row.config = { ...row.config, allowed_senders: [sender] }
+        if (!allowed.length) {
+          row.config = { ...row.config, allowed_senders: [sender] }
+          promptChangedBotId = row.bot_id
+        }
         row.pending_senders = pending.filter(item => item.sender !== sender)
         row.last_event_at = now
         row.event_count = (row.event_count ?? 0) + 1
@@ -652,6 +772,9 @@ export class BotConnectors {
       if (notify) notice = { kind: 'pending', admin: allowed[0], ...entry }
       return false
     })
+    if (promptChangedBotId) {
+      await this.notifyPromptChange(promptChangedBotId)
+    }
     if (notice) {
       const botId = (await this.readCurrent()).find(item => item.id === id)?.config?.bot_id
       void Promise.resolve(this.wecom?.notifyMembers?.(botId, notice)).catch(() => {})
@@ -784,7 +907,7 @@ export class BotConnectors {
     }
   }
 
-  async upsert(bot, input) {
+  async upsert(bot, input, options = {}) {
     return this.serial(async () => {
       const type = clean(input?.type, 32)
       if (!VALID_TYPES.has(type)) throw new Error('不支持的连接器类型')
@@ -792,7 +915,7 @@ export class BotConnectors {
       const all = await this.readCurrent()
       const explicitExisting = input.id ? all.find(row => row.id === input.id && row.bot_id === bot.id) : null
       if (input.id && !explicitExisting) throw new Error('找不到这个连接器')
-      const config = normalizeConnectorConfig(type, input.config ?? explicitExisting?.config ?? {}, bot)
+      const config = normalizeConnectorConfig(type, input.config ?? explicitExisting?.config ?? {}, bot, { ...options, existing: explicitExisting })
       const existing = explicitExisting ?? all.find(row => row.bot_id === bot.id && sameConnectorTarget(row, type, config)) ?? null
       if (!existing && all.filter(row => row.bot_id === bot.id).length >= MAX_CONNECTORS_PER_BOT) {
         throw new Error(`一个伙伴最多配置 ${MAX_CONNECTORS_PER_BOT} 个连接器`)
@@ -952,7 +1075,7 @@ export class BotConnectors {
       const keep = all.filter(row => row.id !== id)
       await this.writeAll(keep)
       if (target.type === 'wecom') await this.syncWeComBots(keep)
-      return { deleted: id }
+      return { deleted: id, bot_id: target.bot_id }
     })
   }
 
@@ -975,7 +1098,8 @@ export class BotConnectors {
 
   async syncByWatchToggle(watchId, enabled) {
     if (!watchId) return false
-    return this.serial(async () => {
+    let changedBotId = null
+    const synced = await this.serial(async () => {
       const all = await this.readCurrent()
       const target = all.find(row => row.watch_id === watchId)
       if (!target) return false
@@ -983,20 +1107,28 @@ export class BotConnectors {
       target.updated_at = Date.now()
       await this.writeAll(all)
       if (target.type === 'wecom') await this.syncWeComBots(all)
+      changedBotId = target.bot_id
       return true
     })
+    if (changedBotId) await this.notifyPromptChange(changedBotId)
+    return synced
   }
 
   async removeByWatchId(watchId) {
     if (!watchId) return false
-    return this.serial(async () => {
+    let affectedBotIds = []
+    const removed = await this.serial(async () => {
       const all = await this.readCurrent()
+      const dropped = all.filter(row => row.watch_id === watchId)
+      if (!dropped.length) return false
+      affectedBotIds = [...new Set(dropped.map(row => row.bot_id).filter(Boolean))]
       const keep = all.filter(row => row.watch_id !== watchId)
-      if (keep.length === all.length) return false
       await this.writeAll(keep)
       await this.syncWeComBots(keep)
       return true
     })
+    for (const botId of affectedBotIds) await this.notifyPromptChange(botId)
+    return removed
   }
 
   /** Clean up orphaned `连接器 · ...` watches left behind by earlier failed writes. */

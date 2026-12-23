@@ -470,6 +470,13 @@ impl Store {
         )?;
         Ok(())
     }
+
+    pub fn delete_state(&self, key: &str) -> Result<()> {
+        self.db
+            .lock()
+            .execute("DELETE FROM ext_state WHERE key=?1", [key])?;
+        Ok(())
+    }
 }
 
 impl Owned {

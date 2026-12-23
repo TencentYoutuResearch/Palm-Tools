@@ -1320,7 +1320,7 @@ export class RuntimeBridge {
       if (fast !== undefined && selectedModel?.fastCapability?.transport !== 'model-variant') appendFastPreference(agent.session, route, fast, selectedModel?.fastCapability?.tier)
       const modelConfig = selection ? selection.modelConfig : preference?.modelConfig
       if (modelConfig) appendModelConfigPreference(agent.session, route, modelConfig)
-      await runtime.profiles.bind(agent.id, profile.id, profile); runtime.recordBinding(agent, profile)
+      await runtime.profiles.bind(agent.id, profile.id, profile); runtime.recordBinding(agent, profile, payload.bot_runtime)
       if (typeof payload.title === 'string' && payload.title.trim()) {
         await controller.rename?.({ sessionId: agent.id, title: payload.title.trim().slice(0, 120) }).catch(() => {})
       }

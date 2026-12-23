@@ -183,7 +183,7 @@ fn is_ephemeral_gui_runtime_id(id: &str) -> bool {
 
 /// Prefer the most recent matching row on the original runtime, then any
 /// attached runtime. Reuse the caller's live batch for every bot.
-pub(super) fn live_main<'a>(rows: &'a [Value], main: &MainSession, aliases: &[String]) -> Option<&'a Value> {
+pub(crate) fn live_main<'a>(rows: &'a [Value], main: &MainSession, aliases: &[String]) -> Option<&'a Value> {
     let matches = |key: &str| !key.is_empty() && (key == main.session_id || aliases.iter().any(|s| s == key));
     rows.iter().filter(|row| {
         let dto = &row["dto"];
@@ -350,10 +350,25 @@ impl Bot {
         self.default_cwd.as_deref().into_iter().chain(self.workspaces.iter().map(String::as_str))
     }
 
-    /// The bot's workspace: its own setting, else a folder of its own under
-    /// the roster root. Created on first use.
+    /// The bot's own workspace, where its main conversation runs: always its
+    /// home under the roster root (`root/<id>`), so the generated `AGENTS.md`
+    /// / `CLAUDE.md` and skill links apply. A legacy `default_cwd` is still
+    /// read, but only as an associated project (`authorized_workspaces`) and
+    /// as the fallback of task runs (`task_workspace`). Created on first use.
     pub fn workspace(&self, root: &std::path::Path) -> PathBuf {
-        self.default_cwd.as_deref().map(PathBuf::from).unwrap_or_else(|| root.join(&self.id))
+        self.home(root)
+    }
+
+    /// Where a task run (watch, connector) that names no folder works: a
+    /// legacy `default_cwd` keeps its old behavior, else the bot's home.
+    pub fn task_workspace(&self, root: &std::path::Path) -> PathBuf {
+        self.default_cwd.as_deref().map(PathBuf::from).unwrap_or_else(|| self.home(root))
+    }
+
+    pub fn ensure_task_workspace(&self, root: &std::path::Path) -> Result<PathBuf> {
+        let path = self.task_workspace(root);
+        std::fs::create_dir_all(&path).with_context(|| format!("cannot create {}", path.display()))?;
+        Ok(path)
     }
 
     /// The bot's own folder, whatever its workspace: generated assets and
@@ -694,10 +709,12 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
     if expected.is_some_and(|expected| expected != revision) {
         return Err(RevisionConflict.into());
     }
+    let mut delegation_explicit = false;
     if let Change::Upsert { bot } = &mut change {
         // Merge under the same lock as the write. JSON null deliberately
         // clears an override; an omitted key from an old editor preserves it.
         let omitted = |key: &str| payload.is_some_and(|v| v.get(key).is_none());
+        delegation_explicit = payload.map_or(bot.delegation.is_some(), |v| v.get("delegation").is_some_and(|d| !d.is_null()));
         if bot.id.is_empty() {
             if bot.delegation.is_none() && (payload.is_none() || omitted("delegation")) {
                 bot.delegation = Some(BotDelegation::snapshot(
@@ -706,6 +723,9 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
                 )?);
             }
         } else if let Some(existing) = roster.bots.iter().find(|row| row.id == bot.id) {
+            if omitted("default_cwd") {
+                bot.default_cwd.clone_from(&existing.default_cwd);
+            }
             if omitted("auto_workspace_binding") {
                 bot.auto_workspace_binding = existing.auto_workspace_binding;
             }
@@ -728,9 +748,13 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
             bail!("a partner main conversation cannot be adopted as a child");
         }
     }
-    let prepare_only = matches!(&change, Change::PrepareHome { .. });
-    let saved_id = apply(&mut roster, change, crate::now_ms())?;
-    if prepare_only {
+    let prepare_only = match &change { Change::PrepareHome { id } => Some(id.clone()), _ => None };
+    let upsert = matches!(&change, Change::Upsert { .. });
+    let saved_id = apply_with_options(&mut roster, change, crate::now_ms(), delegation_explicit)?;
+    if let Some(id) = prepare_only {
+        if let Some(bot) = roster.bots.iter().find(|b| b.id == id) {
+            super::bot_prompt::prepare_bot_home(hub, bot, &roster.root())?;
+        }
         return Ok(ChangeResult { roster, saved_id, warnings: vec![] });
     }
     if let (Some(id), Some(pinned)) = (&saved_id, pinned) {
@@ -750,10 +774,44 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
             error
         }
     })?;
+    // A profile edit refreshes the rule files of a home that already exists
+    // (unchanged content is not rewritten); new homes are made on first use.
+    if let (true, Some(id)) = (upsert, &saved_id) {
+        if let Some(bot) = roster.bots.iter().find(|b| &b.id == id) {
+            super::bot_prompt::refresh_bot_rule_files(hub, bot, &roster.root());
+        }
+    }
     Ok(ChangeResult { roster, saved_id, warnings: vec![] })
 }
 
+pub const DEFAULT_CWD_PROJECT_ERROR: &str = "伙伴主会话固定在伙伴自己的空间（botHome），不能再把 default_cwd 设为项目路径；请把项目加入关联工作区（workspaces）。 / default_cwd can no longer point at a project: a partner's main conversation runs in its own home; add the project to `workspaces` instead.";
+
+fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// `default_cwd` is kept for reading old rosters only. A save may keep the
+/// stored legacy value or clear it; pointing it at the bot's home is the same
+/// as clearing it. Setting a new or different project path is refused so the
+/// main conversation stays in the home; associate projects via `workspaces`.
+fn legacy_default_cwd(requested: Option<String>, previous: Option<&str>, root: &std::path::Path, id: &str) -> Result<Option<String>> {
+    let Some(cwd) = requested.filter(|cwd| !cwd.is_empty()) else { return Ok(None) };
+    let path = std::path::Path::new(&cwd);
+    let home_like = if id.is_empty() { path.starts_with(root) || same_path(path, root) } else { same_path(path, &root.join(id)) };
+    if home_like {
+        return Ok(None);
+    }
+    if previous.is_some_and(|old| old == cwd || same_path(std::path::Path::new(old), path)) {
+        return Ok(previous.map(str::to_owned));
+    }
+    bail!(DEFAULT_CWD_PROJECT_ERROR)
+}
+
 pub(super) fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {
+    apply_with_options(roster, change, now, true)
+}
+
+fn apply_with_options(roster: &mut Roster, change: Change, now: u64, validate_bot_refs: bool) -> Result<Option<String>> {
     match change {
         Change::Upsert { mut bot } => {
             bot.name = bot.name.trim().into();
@@ -763,9 +821,37 @@ pub(super) fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Opt
             // path (including symlink spelling) for terminal and GUI sessions.
             if let Some(cwd) = &mut bot.default_cwd {
                 *cwd = cwd.trim().to_owned();
-                normalize_workspaces(vec![cwd.clone()])?;
+                if !cwd.is_empty() {
+                    normalize_workspaces(vec![cwd.clone()])?;
+                }
+            }
+            let previous = roster.bots.iter().find(|b| !bot.id.is_empty() && b.id == bot.id).and_then(|b| b.default_cwd.as_deref());
+            bot.default_cwd = legacy_default_cwd(bot.default_cwd.take(), previous, &roster.root(), &bot.id)?;
+            if let Some(config) = &mut bot.delegation {
+                for role in &mut config.roles {
+                    role.sanitize();
+                }
             }
             bot.validate()?;
+            if validate_bot_refs {
+                if let Some(config) = &bot.delegation {
+                    let owner_id = (!bot.id.is_empty()).then_some(bot.id.as_str());
+                    let previous_roles = owner_id.and_then(|id| {
+                        roster
+                            .bots
+                            .iter()
+                            .find(|existing| existing.id == id)
+                            .and_then(|existing| existing.delegation.as_ref())
+                            .map(|delegation| delegation.roles.as_slice())
+                    });
+                    delegation_roles::validate_bot_references(
+                        &config.roles,
+                        roster,
+                        owner_id,
+                        previous_roles,
+                    )?;
+                }
+            }
             bot.updated_at = now;
             if let Some(existing) = roster.bots.iter_mut().find(|b| !bot.id.is_empty() && b.id == bot.id) {
                 bot.created_at = existing.created_at;
@@ -820,11 +906,11 @@ pub(super) fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Opt
             bot.updated_at = now;
         }
         Change::PrepareHome { id } => {
+            // Rule files need the voice/connector documents: the caller
+            // (`change_with_saved_id`) writes them right after this.
             let root = roster.root();
             let bot = roster.bots.iter().find(|b| b.id == id).context("unknown bot")?;
-            bot.ensure_workspace(&root)?;
-            let home = bot.home(&root);
-            std::fs::create_dir_all(&home).with_context(|| format!("cannot create {}", home.display()))?;
+            let home = bot.ensure_workspace(&root)?;
             super::bot_prompt::repair_bot_skill_links(&home, &bot.skills);
         }
         Change::SetRoot { root } => {
@@ -999,7 +1085,135 @@ mod tests {
         let mut pinned = kit.clone();
         let chosen = std::env::temp_dir().join("work-repo");
         pinned.default_cwd = Some(chosen.to_string_lossy().into_owned());
-        assert_eq!(pinned.workspace(&roster.root()), chosen, "a chosen workspace wins");
+        assert_eq!(pinned.workspace(&roster.root()), custom_root.join(&kit.id), "the main conversation always runs in the home");
+        assert_eq!(pinned.task_workspace(&roster.root()), chosen, "a legacy default_cwd still backs task runs");
+        assert_eq!(kit.task_workspace(&roster.root()), custom_root.join(&kit.id));
+        assert_eq!(pinned.authorized_workspaces().collect::<Vec<_>>(), vec![chosen.to_str().unwrap()], "and stays an associated project");
+    }
+
+    #[test]
+    fn default_cwd_is_legacy_read_only_and_workspaces_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let project_str = project.path().to_string_lossy().into_owned();
+        let mut roster = Roster { root: Some(root.path().to_string_lossy().into_owned()), ..Roster::default() };
+
+        // A new bot cannot start with a project as its default_cwd.
+        let mut fresh = bot("Kit");
+        fresh.default_cwd = Some(project_str.clone());
+        let error = apply(&mut roster, Change::Upsert { bot: fresh }, 1).unwrap_err().to_string();
+        assert!(error.contains("botHome") && error.contains("workspaces"), "{error}");
+        assert!(roster.bots.is_empty());
+
+        // Old rosters with a project default_cwd still parse and keep it on edits.
+        let legacy: Roster = serde_json::from_value(json!({
+            "root": root.path(),
+            "bots": [{"id":"bot_old","name":"Old","backend_key":"claude","default_cwd":project_str,"workspaces":[other.path()]}]
+        })).unwrap();
+        roster = legacy;
+        let mut renamed = roster.bots[0].clone();
+        renamed.name = "Old 2".into();
+        apply(&mut roster, Change::Upsert { bot: renamed.clone() }, 2).unwrap();
+        assert_eq!(roster.bots[0].default_cwd.as_deref(), Some(project_str.as_str()), "legacy value is kept");
+        assert_eq!(roster.bots[0].workspaces.len(), 1, "associated workspaces are kept");
+        assert_eq!(roster.bots[0].workspace(&roster.root()), root.path().join("bot_old"));
+
+        // Moving it to another project is refused; the roster is unchanged.
+        let mut moved = roster.bots[0].clone();
+        moved.default_cwd = Some(other.path().to_string_lossy().into_owned());
+        assert!(apply(&mut roster, Change::Upsert { bot: moved }, 3).is_err());
+        assert_eq!(roster.bots[0].default_cwd.as_deref(), Some(project_str.as_str()));
+
+        // Pointing it at the bot home, or clearing it, drops the legacy value.
+        let mut home = roster.bots[0].clone();
+        home.default_cwd = Some(root.path().join("bot_old").to_string_lossy().into_owned());
+        apply(&mut roster, Change::Upsert { bot: home }, 4).unwrap();
+        assert_eq!(roster.bots[0].default_cwd, None);
+        assert_eq!(roster.bots[0].workspaces.len(), 1);
+        let mut again = roster.bots[0].clone();
+        again.default_cwd = Some(project_str.clone());
+        assert!(apply(&mut roster, Change::Upsert { bot: again }, 5).is_err(), "once cleared it cannot come back");
+
+        // Projects are associated through workspaces instead.
+        let mut associated = roster.bots[0].clone();
+        associated.workspaces.push(project_str.clone());
+        apply(&mut roster, Change::Upsert { bot: associated }, 6).unwrap();
+        assert_eq!(roster.bots[0].workspaces.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn partial_upsert_omitting_default_cwd_preserves_legacy_value_until_explicit_null() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let bots_root = tempfile::tempdir().unwrap();
+        let legacy_project = tempfile::tempdir().unwrap();
+        let legacy_str = legacy_project.path().canonicalize().unwrap().to_string_lossy().into_owned();
+
+        let ctx = crate::build_test_ctx(kode_core::config::Config::default(), "fixture-admin".into());
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: "local".into(),
+                database: store_dir.path().join("control.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+
+        // Seed a legacy roster where bot_old still carries a legacy default_cwd.
+        let seeded = json!({
+            "root": bots_root.path(),
+            "bots": [{
+                "id": "bot_old",
+                "name": "Legacy Partner",
+                "backend_key": "claude",
+                "persona": "v1",
+                "default_cwd": legacy_str
+            }]
+        });
+        hub.store.save_documents(vec![(DOCUMENT, 0, seeded)]).unwrap();
+
+        // 1. Partial upsert WITHOUT `default_cwd` key must preserve the legacy value.
+        let omitted_res = change_request(
+            &hub,
+            json!({
+                "action": "upsert",
+                "bot": {
+                    "id": "bot_old",
+                    "name": "Legacy Partner Renamed",
+                    "backend_key": "claude",
+                    "persona": "v2"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        let updated = omitted_res.roster.bots.iter().find(|b| b.id == "bot_old").unwrap();
+        assert_eq!(updated.name, "Legacy Partner Renamed");
+        assert_eq!(
+            updated.default_cwd.as_deref(),
+            Some(legacy_str.as_str()),
+            "omitting default_cwd in partial upsert must preserve existing legacy default_cwd"
+        );
+
+        // 2. Explicit `"default_cwd": null` clears the legacy value.
+        let cleared_res = change_request(
+            &hub,
+            json!({
+                "action": "upsert",
+                "bot": {
+                    "id": "bot_old",
+                    "name": "Legacy Partner Renamed",
+                    "backend_key": "claude",
+                    "persona": "v3",
+                    "default_cwd": null
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        let cleared = cleared_res.roster.bots.iter().find(|b| b.id == "bot_old").unwrap();
+        assert_eq!(cleared.default_cwd, None, "explicit null clears legacy default_cwd");
     }
 
     #[test]
