@@ -207,17 +207,17 @@ test('settings surfaces carry every interface language and no untranslated stati
   assert.equal(table.messages['{name} 安装作用域'].en, '{name} install scope')
 })
 
-test('i18n:check gates the dictionary matrix but only advises on the line-numbered coverage snapshot', async () => {
+test('i18n:check gates the dictionary matrix and only advises on both readable snapshots', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'kode-i18n-artifacts-'))
   try {
     const paths = { table: join(dir, 'TABLE.md'), coverage: join(dir, 'COVERAGE.md') }
     const data = coverage(table, await scanChinese(), await templateDisplayTexts(), await deployDisplayTexts())
-    // Fixtures come from the generators, not the checked-in snapshot: a stale
-    // COVERAGE.md in the worktree must never make this test fail.
+    // Fixtures come from the generators, not the checked-in snapshots: a stale
+    // TABLE.md or COVERAGE.md in the worktree must never make this test fail.
     const { table: freshTable, coverage: freshCoverage } = renderArtifacts(table, data)
     await writeFile(paths.table, freshTable)
     await writeFile(paths.coverage, freshCoverage)
-    assert.deepEqual(await checkArtifacts(table, data, paths), { problems: [], advisories: [] })
+    assert.deepEqual(await checkArtifacts(table, data, paths), [])
     assert.equal(table.$languages.length, 8, 'all eight built-in languages stay declared')
     assert.deepEqual(check(table), [], 'messages.json validation is unchanged')
 
@@ -225,15 +225,17 @@ test('i18n:check gates the dictionary matrix but only advises on the line-number
     // churn that used to force every parallel PR to regenerate COVERAGE.md.
     await writeFile(paths.coverage, `${freshCoverage}- \`99999\` shifted line\n`)
     const shifted = await checkArtifacts(table, data, paths)
-    assert.deepEqual(shifted.problems, [], 'a stale COVERAGE.md never fails a PR')
-    assert.match(shifted.advisories.join('\n'), /COVERAGE\.md.*npm run i18n:report/)
+    assert.equal(shifted.length, 1, 'a stale COVERAGE.md is one advisory and never a failure')
+    assert.match(shifted[0], /COVERAGE\.md.*npm run i18n:report/)
 
-    // The dictionary matrix has no line numbers, so it remains PR-gated.
+    // Two PRs that each add copy rows regenerated TABLE.md and then conflicted
+    // on it (#312 against #313). messages.json is what i18n:check validates, so
+    // a stale matrix is advisory in the same way.
     await writeFile(paths.table, `${freshTable}\nstale matrix\n`)
     const stale = await checkArtifacts(table, data, paths)
-    assert.equal(stale.problems.length, 1)
-    assert.match(stale.problems[0], /TABLE\.md.*npm run i18n:table/)
-    assert.match(stale.advisories.join('\n'), /COVERAGE\.md/, 'advisories never become failures')
+    assert.deepEqual(stale.map(row => /(?:TABLE|COVERAGE)\.md/.exec(row)[0]).sort(), ['COVERAGE.md', 'TABLE.md'])
+    assert.match(stale.find(row => /TABLE\.md/.test(row)), /TABLE\.md.*npm run i18n:table/)
+    assert.ok(stale.every(row => /regenerated at release/.test(row)), 'each advisory names the release as the place the snapshot is refreshed')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

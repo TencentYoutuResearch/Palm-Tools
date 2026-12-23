@@ -5,7 +5,7 @@
  * coverage walk are all derived from it.
  *
  *   node scripts/i18n-table.js check   verify keys, placeholders and columns
- *   node scripts/i18n-table.js table   regenerate locale/table/TABLE.md
+ *   node scripts/i18n-table.js table   regenerate locale/table/TABLE.md (release/manual snapshot)
  *   node scripts/i18n-table.js report  regenerate locale/table/COVERAGE.md (release/manual snapshot)
  *   node scripts/i18n-table.js scan    print unmigrated Chinese UI copy
  */
@@ -176,11 +176,12 @@ function tableDoc(table, coverageData) {
     '# Kode UI 多语言文案表',
     '',
     '本文件由 `npm run i18n:table` 从 [`messages.json`](messages.json) 生成，请勿手工编辑。',
+    '它是发布时重生成的快照，可能落后于 `messages.json`；以 `messages.json` 为准，PR 不需要同步重生成。',
     '每行是一条中文源文案（同时是 Client locale 字典的 key），每列是一种语言。',
     '',
     '适配新语言：在 `messages.json` 的 `$languages` / `$labels` 中加入语言 id 与显示名，',
     '按需补各行的该语言列（缺列的行自动回退到 `en`，不会显示字典 key），',
-    '然后运行 `npm run i18n:check && npm run i18n:table && npm run build:client`。',
+    '然后运行 `npm run i18n:check && npm run build:client`；`npm run i18n:table` 只在发布或需要刷新快照时运行。',
     '字典由 `scripts/build-agent-client.js` 注入 `lib/agent-client.js`，运行时通过',
     "`ctx.locale.register('kode', …)` 注册；切换语言时 slot 组件与 `useKodeLocale()` 订阅者即时刷新。",
     '',
@@ -311,27 +312,27 @@ export function renderArtifacts(table, data) {
 /**
  * Compare the readable artifacts with what their generators would emit.
  *
- * TABLE.md is the key × language matrix derived from messages.json: drift means
- * the shipped dictionaries and the readable table disagree, so it stays a
- * PR-gated check. COVERAGE.md embeds Client source line numbers, so an unrelated
- * source edit makes it stale. It is a release/manual snapshot (see
- * kode/scripts/verify.md): a stale copy is an advisory, never a failure, so
- * parallel PRs never have to regenerate the same line-numbered file.
+ * Neither is a PR artifact. TABLE.md only mirrors `messages.json`, which
+ * `i18n:check` validates directly, and COVERAGE.md embeds Client source line
+ * numbers, so an unrelated source edit makes it stale. Both are release/manual
+ * snapshots (see kode/scripts/verify.md): a stale copy is an advisory, never a
+ * failure, so parallel PRs never have to regenerate the same generated file.
  *
- * `paths` accepts plain paths or file URLs, which lets tests pass fixtures.
+ * Returns one advisory per stale artifact. `paths` accepts plain paths or file
+ * URLs, which lets tests pass fixtures.
  */
 export async function checkArtifacts(table, data, paths = {}) {
-  const problems = [], advisories = []
   const rendered = renderArtifacts(table, data)
-  for (const [path, expected, regenerate, bucket] of [
-    [paths.table ?? docPath, rendered.table, 'npm run i18n:table', problems],
-    [paths.coverage ?? coveragePath, rendered.coverage, 'npm run i18n:report', advisories],
+  const advisories = []
+  for (const [path, expected, regenerate] of [
+    [paths.table ?? docPath, rendered.table, 'npm run i18n:table'],
+    [paths.coverage ?? coveragePath, rendered.coverage, 'npm run i18n:report'],
   ]) {
     const label = typeof path === 'string' ? path : fileURLToPath(path)
     const actual = await readFile(path, 'utf8').catch(() => null)
-    if (actual !== expected) bucket.push(`${label} is stale; run ${regenerate}`)
+    if (actual !== expected) advisories.push(`${label} is stale; it is regenerated at release, run ${regenerate} to refresh the snapshot`)
   }
-  return { problems, advisories }
+  return advisories
 }
 
 if (import.meta.main) {
@@ -341,11 +342,9 @@ if (import.meta.main) {
   const data = coverage(table, entries, await templateDisplayTexts(), await deployDisplayTexts())
   const problems = check(table)
   if (command === 'check') {
-    // Only the dictionary matrix is a PR artifact. The line-numbered coverage
-    // walk is a release/manual snapshot, so its staleness is advisory only.
-    const { problems: stale, advisories } = await checkArtifacts(table, data)
-    problems.push(...stale)
-    for (const advisory of advisories) console.warn(`i18n: note: ${advisory} (release/manual snapshot, advisory only)`)
+    // Only the dictionary matrix is a PR artifact. The readable table and the
+    // coverage walk are release/manual snapshots: their staleness is advisory.
+    for (const advisory of await checkArtifacts(table, data)) console.warn(`i18n: note: ${advisory} (advisory only)`)
     for (const row of data.missingAssets) problems.push(`assets/bot-templates.json ${row.field}: "${row.text}" has no dictionary row`)
     for (const row of data.missingDeploy) problems.push(`${row.file}: deploy copy "${row.text}" has no dictionary row`)
     // Every explicit kodeT key must have a row, otherwise it silently falls

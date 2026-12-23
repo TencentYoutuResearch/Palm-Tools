@@ -1,11 +1,12 @@
 # Kode UI 多语言文案表
 
 本文件由 `npm run i18n:table` 从 [`messages.json`](messages.json) 生成，请勿手工编辑。
+它是发布时重生成的快照，可能落后于 `messages.json`；以 `messages.json` 为准，PR 不需要同步重生成。
 每行是一条中文源文案（同时是 Client locale 字典的 key），每列是一种语言。
 
 适配新语言：在 `messages.json` 的 `$languages` / `$labels` 中加入语言 id 与显示名，
 按需补各行的该语言列（缺列的行自动回退到 `en`，不会显示字典 key），
-然后运行 `npm run i18n:check && npm run i18n:table && npm run build:client`。
+然后运行 `npm run i18n:check && npm run build:client`；`npm run i18n:table` 只在发布或需要刷新快照时运行。
 字典由 `scripts/build-agent-client.js` 注入 `lib/agent-client.js`，运行时通过
 `ctx.locale.register('kode', …)` 注册；切换语言时 slot 组件与 `useKodeLocale()` 订阅者即时刷新。
 

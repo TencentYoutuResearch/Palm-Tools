@@ -44,21 +44,22 @@ and skipped; counts from other sections do not count.
 validates `locale/table/messages.json`: declared languages and labels, the
 `zh`/`en` baselines, balanced `{name}` placeholders, empty/newline/invisible
 characters, partner-template and SSH deploy display copy, and every `kodeT()`
-key used by the Client. It also fails on a stale `locale/table/TABLE.md`,
-because that matrix is derived from `messages.json` and describes the shipped
-dictionaries; refresh it with `npm run i18n:table` when the table changes.
+key used by the Client.
 
-`locale/table/COVERAGE.md` is different. `npm run i18n:report` walks the Client
-sources and embeds their line numbers, so any unrelated source edit makes it
-stale and parallel PRs regenerate the same conflict-prone file. It is a
-release/manual snapshot, not a PR artifact: `i18n:check` emits an advisory note
-when it is stale and never fails. The release workflow regenerates it from the
-release sources and publishes a fresh `i18n-coverage.md` asset; locally, run
-`npm run i18n:report` during release prep or when starting a localization
-walk-through. Do not regenerate it in a routine PR.
+`locale/table/TABLE.md` and `locale/table/COVERAGE.md` are not PR artifacts.
+`TABLE.md` only mirrors `messages.json`, which `i18n:check` validates directly.
+`COVERAGE.md` comes from `npm run i18n:report`, which walks the Client sources
+and embeds their line numbers. Two PRs that each add copy rows used to
+regenerate `TABLE.md` and then conflict on it, and any unrelated source edit
+makes `COVERAGE.md` stale. Both are release/manual snapshots: `i18n:check`
+emits an advisory note when one is stale and never fails. The release workflow
+regenerates both from the release sources and publishes them as the
+`i18n-table.md` and `i18n-coverage.md` assets. Locally, run `npm run
+i18n:table` or `npm run i18n:report` during release prep or when starting a
+localization walk-through. Do not regenerate either in a routine PR.
 
     npm run i18n:check
-    npm run i18n:table            # only when messages.json changed
+    npm run i18n:table            # release prep / manual snapshot only
     npm run i18n:report           # release prep / manual walk-through only
     node --test test/i18n-table.test.js
 
