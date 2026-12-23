@@ -1,4 +1,8 @@
 {
+  "$imported": {
+    "push-only-mock": true,
+    "vm-context": true
+  },
   "kode/crates/kode-bridge/src/file_preview.rs": [
     "tree-write: session_tree::link("
   ],
@@ -191,14 +195,547 @@
   "kode/integrations/dsh/src/workspace-registry.js": [
     "archive-state: if (this.archivedSessionIds.includes(sessionId)) {"
   ],
+  "kode/integrations/dsh/test/account-update-ui.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/agent-hub.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/agent-rebind-navigation.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/avatar-load-perf.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/bot-delegation-memory.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/bot-outer-aura-motion.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/bot-partner-contract.test.js": [
+    "push-only-mock: const renderNest = () => scope.BotsNest({ collapsed: false, data: { bots }, watches, statuses, openSession: id => opened.push(id) })",
+    "push-only-mock: const renderSection = () => scope.BotsSidebarSection({ wide: true, openSession: id => opened.push(id) })",
+    "push-only-mock: openSession: async id => { openSessionCalls.push(id)",
+    "push-only-mock: openSession: async id => { openSessionCalls.push(id)",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/bot-runtime-directory-flow.test.js": [
+    "push-only-mock: ui: () => ({ openSession: async id => opened.push(id) }),",
+    "push-only-mock: ui: () => ({ openSession: async id => opened.push(id) }),",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/bot-skills.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/bots-startup.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext("
+  ],
+  "kode/integrations/dsh/test/browser-agent-page.test.js": [
+    "vm-context: vm.runInContext("
+  ],
+  "kode/integrations/dsh/test/browser-page.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext("
+  ],
+  "kode/integrations/dsh/test/chat-presentation.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/cli-access-ui.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/client-combo-reload.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext("
+  ],
+  "kode/integrations/dsh/test/client-hot-reload.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/client-presentation.test.js": [
+    "push-only-mock: const props = { workspaces, sessions, layout: { beginNavigation: () => events.push('cancel-restoration') }, uiWorkspace: { openSession: id => events.push(id) } }",
+    "push-only-mock: const scope={avatarContext:{sessions,get:name=>name==='uiWorkspace'?{openSession:async id=>opened.push(id)}:name==='workspaces'?{list:{getSnapshot:()=>({items:[{workspaceId:'project-workspace',sessionIds:['source']}]})}}:undefined},transport:{current:'local'},directory:()=>({getSnapshot:()=>({data:sourceData})}),fetchHost:async url=>{requests.push(url);return{ok:true,json:async()=>({prompt:url.includes('mode=background')?'background prompt':'avatar and background prompt'})}},parseHostJson:response=>response.json(),call:async body=>selected.push(body),projectCall:async body=>renamed.push(body),refreshWorkspaceDirectory:async()=>{},requestAnimationFrame:fn=>fn()}",
+    "push-only-mock: const uiWorkspace = { openSession: id => { opened.push(id) }, forkSession(sessionId) { return sessions.fork({ sessionId, increaseTitle: true }) } }",
+    "push-only-mock: get: name => name === 'uiWorkspace' ? { clearMain: () => calls.push(['clearMain']), openSession: async id => calls.push(['open', id]) } : name === 'workspaces' ? { list: { getSnapshot: () => ({ items: [] }) } } : undefined,",
+    "push-only-mock: return renderTree(scope.KodeBotsPage({ ui: () => ({ openSession: id => openedSessions.push(id) }) }))",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/collapsed-rail-ui.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/composer-arrow-guard.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/composer-height.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/composer-recall.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/composer-voice.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/delegating-state-and-layout.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/delegation-settings.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/desktop-install.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/directory-events.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/dock-reserve-ui.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/dsh-button-audit.test.js": [
+    "push-only-mock: openSession: id => opened.push(id),",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/history-edit.test.js": [
+    "push-only-mock: const binding = bind({ get: name => name === 'kodeTransport' ? transport : { openSession: id => opened.push(id) } }, 'source')",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/html-cmd-click.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/i18n-table.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/inline-chat-cards.test.js": [
+    "push-only-mock: avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/kode-panels.test.js": [
+    "vm-context: vm.runInContext("
+  ],
+  "kode/integrations/dsh/test/local-host-return.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/main-session-poison.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/memory-digest-ui.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/memory-page-ui.test.js": [
+    "push-only-mock: openSession: id => openedSessions.push(id),",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/mentions.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/model-avatar-rules-ui.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/model-config-options.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/model-menu.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/model-selection-restore.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/notch-cli-select.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/notch-halo-planc.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/notch-whole-aura.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/partner-global-board.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/partner-status-unify.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/partner-unread-read-write.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/perf-dsh-host-ui.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext("
+  ],
+  "kode/integrations/dsh/test/perf-renderer-gpu.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/profile-purple-anim.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/quote-reply.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
   "kode/integrations/dsh/test/relay-child-nav.test.js": [
-    "archive-state: getSnapshot: () => ({ archivedSessionIds: [...archived], phase: 'loading' }),",
-    "bare-open: uiWorkspace.openSession(original)",
-    "push-only-mock: avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),"
+    "push-only-mock: avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/remote-device-conversation.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/remote-sidebar.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/renderer-retention.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/service-recovery.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/service-settings-navigation.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext("
+  ],
+  "kode/integrations/dsh/test/session-appearance-media-cache.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/session-lifecycle.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInContext("
+  ],
+  "kode/integrations/dsh/test/session-name-fallback.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/session-notifications.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/session-panel-data.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/settings-polish.test.js": [
+    "push-only-mock: const openSession = id => opened.push(id)",
+    "push-only-mock: const render = () => scope.BotsNest({ data: { bots }, watches, statuses, openSession: id => opened.push(id) })",
+    "push-only-mock: const render = row => scope.BotsNest({ data: { bots: [row] }, watches: { unseen: { b1: 1 } }, statuses, openSession: id => opened.push(id) })",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/shared-conversation-seq.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/sidebar-account-retention.test.js": [
+    "vm-context: vm.runInContext("
+  ],
+  "kode/integrations/dsh/test/sidebar-bots-hierarchy.test.js": [
+    "push-only-mock: const emptyRail = scope.BotsSidebarSection({ wide: false, workspacesHidden: true, openSession: id => opened.push(id) })",
+    "push-only-mock: const withWs = scope.BotsSidebarSection({ wide: false, workspacesHidden: false, openSession: id => opened.push(id) })",
+    "push-only-mock: const withoutWs = scope.BotsSidebarSection({ wide: false, workspacesHidden: true, openSession: id => opened.push(id) })",
+    "push-only-mock: uiWorkspace: { openSession: async id => { openedSessions.push(id) } },",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/sidebar-device-ux.test.js": [
+    "push-only-mock: uiWorkspace: { openSession: async id => { openedLocalSessions.push(id) } },",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/sidebar-directory-poll.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/sidebar-native-refresh.test.js": [
+    "vm-context: vm.runInContext("
+  ],
+  "kode/integrations/dsh/test/sidebar-snippet-plain-md.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/sidebar-stable-bot-order.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/sse-connection-pool.test.js": [
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/steering-controls.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
   ],
   "kode/integrations/dsh/test/subagents-pill.test.js": [
-    "archive-state: const sidebarProps = { wide: true, useSessions: sel => sel({ ids: [], byId: {} }), useWorkspaces: sel => sel({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }) }",
-    "archive-state: merged: { sessions: catalog, workspaces: { archivedSessionIds: [] } },",
-    "push-only-mock: uiWorkspace: { openSession: async id => { opened.push(id) } },"
+    "push-only-mock: uiWorkspace: { openSession: async id => { opened.push(id) } },",
+    "vm-context: vm.runInContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/subsession-avatar.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/tapd-panel.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/transport-readiness.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/usage-island-history.test.js": [
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/wallpaper-ui.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/workbench-ui.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/worktree-lifecycle.test.js": [
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext(",
+    "vm-context: vm.runInNewContext("
+  ],
+  "kode/integrations/dsh/test/worktree-projects.test.js": [
+    "vm-context: vm.runInNewContext("
   ]
 }
