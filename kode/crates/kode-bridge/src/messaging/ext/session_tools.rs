@@ -1682,7 +1682,7 @@ async fn exec_bot_delegation(
     if let Some(node) = args["node_id"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !matches!(*s, "local" | "self") && *s != hub.node_id())
+        .filter(|s| !hub.is_local_node(Some(s)))
     {
         return Err(bad(format!(
             "Cross-device node_id '{node}' does not support partner (bot) delegation yet"
@@ -2256,42 +2256,37 @@ async fn exec_bot_delegation(
                 .store
                 .set_state(&format!("role_session:{id}"), &metadata)?;
         }
-        // Adopt under the TARGET bot so the child runs as that partner.
-        bots::change(
-            hub,
-            bots::Change::Adopt {
-                session: adopt_key.clone(),
-                id: Some(target_bot.id.clone()),
-            },
-        )
-        .map_err(|e| {
-            Error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!(
-                    "failed to adopt child session for partner '{}': {e}",
-                    target_bot.id
-                ),
-            )
-        })?;
-        if target_session_id != adopt_key {
-            bots::change(
-                hub,
-                bots::Change::Adopt {
-                    session: target_session_id.clone(),
-                    id: Some(target_bot.id.clone()),
-                },
-            )
-            .map_err(|e| {
-                Error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!(
-                        "failed to adopt child session alias for partner '{}': {e}",
-                        target_bot.id
-                    ),
-                )
-            })?;
-        }
     }
+
+    let canonical_child = if !is_main_bootstrap {
+        crate::messaging::session_tree::register_child_session(
+            hub,
+            crate::messaging::session_tree::Link {
+                child: dto["runtime_session_id"]
+                    .as_str()
+                    .filter(|key| valid_id(key))
+                    .unwrap_or(&adopt_key),
+                child_id: runtime_public_id,
+                child_node_id: None,
+                parent: &caller.session_id,
+                parent_id: caller.runtime_id,
+                kind: if task_id.is_some() { "subtask" } else { "helper" },
+                title: &title,
+                agent: dto["agent"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| dto["backend_key"].as_str())
+                    .or(Some(backend_key.as_str())),
+                model: dto["model"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or(model.as_deref()),
+            },
+            Some(target_bot.id.as_str()),
+        )?
+    } else {
+        adopt_key.clone()
+    };
 
     if let Some(tid) = task_id.as_deref() {
         let _ = tasks::upsert(
@@ -2300,8 +2295,9 @@ async fn exec_bot_delegation(
                 id: Some(tid.to_owned()),
                 session: Some(tasks::SessionRef {
                     runtime: actual_runtime.to_owned(),
-                    session_id: adopt_key.clone(),
+                    session_id: canonical_child,
                     node_id: None,
+                    relation_registered: !is_main_bootstrap,
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -2341,31 +2337,6 @@ async fn exec_bot_delegation(
     } else {
         format!("{persona}\n\n{core_assignment}")
     };
-
-    if !is_main_bootstrap {
-        crate::messaging::session_tree::register_child_session(
-            hub,
-            crate::messaging::session_tree::Link {
-                child: &target_session_id,
-                child_id: runtime_public_id,
-                child_node_id: None,
-                parent: &caller.session_id,
-                parent_id: caller.runtime_id,
-                kind: if task_id.is_some() { "subtask" } else { "helper" },
-                title: &title,
-                agent: dto["agent"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| dto["backend_key"].as_str())
-                    .or(Some(backend_key.as_str())),
-                model: dto["model"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .or(model.as_deref()),
-            },
-            Some(target_bot.id.as_str()),
-        )?;
-    }
 
     let message = if task_text.is_empty() {
         None
@@ -2743,19 +2714,6 @@ async fn exec_sessions_create_inner(
                 .await
                 .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
         let mut response = json!({"ok":true,"remote":true,"node_id":node.node_id,"transport":node.preferred_transport,"session":created});
-        let child = super::orchestration_tools::session_id_from_created(&response["session"])
-            .ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "remote node did not return the created session identity".into()))?;
-        crate::messaging::session_tree::register_child_session(hub, crate::messaging::session_tree::Link {
-            child: &child,
-            child_id: None,
-            child_node_id: Some(&node.node_id),
-            parent: &caller.session_id,
-            parent_id: caller.runtime_id,
-            kind: if args["task_id"].is_string() { "subtask" } else { "helper" },
-            title: &title,
-            agent: Some(&backend),
-            model: text("model"),
-        }, None)?;
         if traced {
             let bound_task = super::orchestration_tools::bind_remote_task(
                 hub,
@@ -3184,7 +3142,7 @@ async fn exec_sessions_create_inner(
         hub,
         crate::messaging::session_tree::Link {
             child: dto["runtime_session_id"].as_str().filter(|key| valid_id(key)).unwrap_or(&adopt_key),
-            child_id: runtime_public_id.or_else(|| dto["id"].as_u64()),
+            child_id: runtime_public_id,
             child_node_id: None,
             parent: &caller.session_id,
             parent_id: caller.runtime_id,

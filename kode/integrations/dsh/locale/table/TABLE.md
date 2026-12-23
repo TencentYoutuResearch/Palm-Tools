@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2918 / 2918 | 100.0% |
-| en | English | 2918 / 2918 | 100.0% |
-| ja | 日本語 | 2820 / 2918 | 96.6% |
-| es | Español | 2815 / 2918 | 96.5% |
-| fr | Français | 2815 / 2918 | 96.5% |
-| de | Deutsch | 2815 / 2918 | 96.5% |
-| ru | Русский | 2815 / 2918 | 96.5% |
-| pt | Português (Brasil) | 2815 / 2918 | 96.5% |
+| zh | 中文 | 2957 / 2957 | 100.0% |
+| en | English | 2957 / 2957 | 100.0% |
+| ja | 日本語 | 2859 / 2957 | 96.7% |
+| es | Español | 2854 / 2957 | 96.5% |
+| fr | Français | 2854 / 2957 | 96.5% |
+| de | Deutsch | 2854 / 2957 | 96.5% |
+| ru | Русский | 2854 / 2957 | 96.5% |
+| pt | Português (Brasil) | 2854 / 2957 | 96.5% |
 
-源文案 2918 条；Client 源码中尚未收录的中文文案 131 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2957 条；Client 源码中尚未收录的中文文案 133 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2946,3 +2946,42 @@
 | 版本说明 | Release notes | リリースノート | Notas de la versión | Notes de version | Versionshinweise | Примечания к выпуску | Notas da versão |
 | 试用 Beta 版本 | Try Beta releases | ベータ版を試す | Probar versiones beta | Essayer les versions bêta | Betaversionen ausprobieren | Попробовать бета-версии | Experimentar versões beta |
 | 提前获取新功能和修复。 | Get new features and fixes early. | 新機能と修正をいち早く利用できます。 | Accede antes a las novedades y correcciones. | Profitez en avant-première des nouveautés et des correctifs. | Erhalte neue Funktionen und Korrekturen früher. | Получайте новые функции и исправления раньше. | Receba novos recursos e correções antecipadamente. |
+| 流式解析中 | Streaming | ストリーミング解析中 | Analizando en flujo | Analyse en flux | Wird gestreamt | Потоковый разбор | Analisando em fluxo |
+| 伙伴预览校验未通过 | Partner preview validation failed | パートナープレビューの検証に失敗しました | Error al validar la vista previa del compañero | Échec de la validation de l’aperçu du partenaire | Validierung der Partner-Vorschau fehlgeschlagen | Проверка предпросмотра партнёра не пройдена | Falha na validação da prévia do parceiro |
+| 配置需修正 | Needs fix | 要修正 | Requiere corrección | À corriger | Korrektur erforderlich | Требуется исправление | Precisa de correção |
+| 请让对话重新输出伙伴预览卡。 | Ask the conversation to output the partner preview card again. | 会話にパートナープレビューカードの再出力を依頼してください。 | Pide en la conversación que vuelva a generar la tarjeta de vista previa del compañero. | Demandez à la conversation de régénérer la carte d’aperçu du partenaire. | Bitte die Unterhaltung, die Partner-Vorschaukarte erneut auszugeben. | Попросите в диалоге заново вывести карточку предпросмотра партнёра. | Peça na conversa para gerar novamente o cartão de prévia do parceiro. |
+| 创建中 | Creating | 作成中 | Creando | Création | Wird erstellt | Создание | Criando |
+| 已创建 · 部分失败 | Created · Partial failure | 作成済み · 一部失敗 | Creado · Fallo parcial | Créé · Échec partiel | Erstellt · Teilweise fehlgeschlagen | Создано · Частичный сбой | Criado · Falha parcial |
+| ✓ 已创建 | ✓ Created | ✓ 作成済み | ✓ Creado | ✓ Créé | ✓ Erstellt | ✓ Создано | ✓ Criado |
+| 职责与人设 | Role & Persona | 役割とペルソナ | Rol y personalidad | Rôle et persona | Rolle & Persona | Роль и персона | Papel e persona |
+| 收起人设 ▴ | Collapse persona ▴ | ペルソナを折りたたむ ▴ | Contraer persona ▴ | Réduire le persona ▴ | Persona einklappen ▴ | Свернуть персону ▴ | Recolher persona ▴ |
+| 展开完整人设 ▾ | Expand full persona ▾ | ペルソナ全文を展開 ▾ | Ver persona completa ▾ | Afficher tout le persona ▾ | Vollständige Persona anzeigen ▾ | Развернуть персону ▾ | Expandir persona completa ▾ |
+| 工作区与能力 | Workspaces & Capabilities | ワークスペースと機能 | Espacios de trabajo y capacidades | Espaces de travail et capacités | Arbeitsbereiche & Fähigkeiten | Рабочие области и возможности | Espaços de trabalho e recursos |
+| 日常节奏（{n}） | Routines ({n}) | ルーチン（{n}） | Rutinas ({n}) | Routines ({n}) | Routinen ({n}) | Рутины ({n}) | Rotinas ({n}) |
+| 伙伴已创建，可在伙伴设置中重试失败项 | Partner created. Retry failed items in Partner settings. | パートナーを作成しました。失敗した項目はパートナー設定から再試行できます。 | Compañero creado. Reintenta los elementos fallidos en la configuración del compañero. | Partenaire créé. Réessayez les éléments en échec dans les paramètres du partenaire. | Partner erstellt. Fehlgeschlagene Punkte können in den Partner-Einstellungen wiederholt werden. | Партнёр создан. Повторите неудавшиеся шаги в настройках партнёра. | Parceiro criado. Tente novamente os itens com falha nas configurações do parceiro. |
+| ✓ 伙伴已创建并准备就绪 | ✓ Partner created and ready | ✓ パートナーの作成が完了し準備できました | ✓ Compañero creado y listo | ✓ Partenaire créé et prêt | ✓ Partner erstellt und bereit | ✓ Партнёр создан и готов к работе | ✓ Parceiro criado e pronto |
+| 协作会话 | Delegated session | 連携セッション | Sesión colaborativa | Session collaborative | Kollaborationssitzung | Совместная сессия | Sessão colaborativa |
+| 执行中 | Running | 実行中 | En ejecución | En cours | Wird ausgeführt | Выполняется | Em execução |
+| ✓ 已完成 | ✓ Completed | ✓ 完了 | ✓ Completado | ✓ Terminé | ✓ Abgeschlossen | ✓ Завершено | ✓ Concluído |
+| ✕ 伙伴不可用 | ✕ Partner unavailable | ✕ パートナー利用不可 | ✕ Compañero no disponible | ✕ Partenaire indisponible | ✕ Partner nicht verfügbar | ✕ Партнёр недоступен | ✕ Parceiro indisponível |
+| ✕ 派发失败 | ✕ Dispatch failed | ✕ 委任に失敗 | ✕ Error de envío | ✕ Échec de l’envoi | ✕ Delegation fehlgeschlagen | ✕ Ошибка делегирования | ✕ Falha no envio |
+| 已派发 · 等待回复 | Dispatched · Awaiting reply | 委任済み · 返信待ち | Enviado · Esperando respuesta | Envoyé · En attente de réponse | Zugewiesen · Warte auf Antwort | Отправлено · Ожидание ответа | Enviado · Aguardando resposta |
+| 派发于 | Dispatched at | 委任時刻 | Enviado el | Envoyé le | Zugewiesen am | Отправлено | Enviado em |
+| 打开主会话 | Open main session | メインセッションを開く | Abrir sesión principal | Ouvrir la session principale | Hauptsitzung öffnen | Открыть основную сессию | Abrir sessão principal |
+| 打开子会话 | Open child session | 子セッションを開く | Abrir subsesión | Ouvrir la sous-session | Untersitzung öffnen | Открыть дочернюю сессию | Abrir subsessão |
+| 打开会话：{name} | Open session: {name} | セッションを開く：{name} | Abrir sesión: {name} | Ouvrir la session : {name} | Sitzung öffnen: {name} | Открыть сессию: {name} | Abrir sessão: {name} |
+| 本机 · 复用主上下文 | Local · Reuse main context | ローカル · メイン文脈を再利用 | Local · Reutilizar contexto principal | Local · Réutiliser le contexte principal | Lokal · Hauptkontext wiederverwenden | Локально · Общий основной контекст | Local · Reutilizar contexto principal |
+| 只读审查 | Read-only review | 読み取り専用レビュー | Revisión de solo lectura | Revue en lecture seule | Schreibgeschützte Prüfung | Проверка только для чтения | Revisão somente leitura |
+| 工作区可写 | Workspace write | ワークスペース書き込み可 | Escritura en espacio de trabajo | Écriture dans l’espace de travail | Arbeitsbereich beschreibbar | Запись в рабочую область | Escrita no espaço de trabalho |
+| 伙伴 · {name} | Partner · {name} | パートナー · {name} | Compañero · {name} | Partenaire · {name} | Partner · {name} | Партнёр · {name} | Parceiro · {name} |
+| 主会话排队 | Main session queue | メインセッション待機 | Cola en sesión principal | File de session principale | Hauptsitzung-Warteschlange | Очередь основной сессии | Fila na sessão principal |
+| 独立子会话 | Isolated child session | 独立子セッション | Subsesión aislada | Sous-session isolée | Isolierte Untersitzung | Отдельная дочерняя сессия | Subsessão isolada |
+| 职责 · {name} | Role · {name} | 役割 · {name} | Rol · {name} | Rôle · {name} | Rolle · {name} | Роль · {name} | Papel · {name} |
+| 已完成，可打开会话查看完整结果。 | Completed. Open the session to view full details. | 完了しました。セッションを開いて詳細を確認できます。 | Completado. Abre la sesión para ver todos los detalles. | Terminé. Ouvrez la session pour voir tous les détails. | Abgeschlossen. Öffne die Sitzung für alle Details. | Завершено. Откройте сессию, чтобы посмотреть подробности. | Concluído. Abra a sessão para ver os detalhes completos. |
+| 会话委派：{name} | Session delegation: {name} | セッション委任：{name} | Delegación de sesión: {name} | Délégation de session : {name} | Sitzungsdelegation: {name} | Делегирование сессии: {name} | Delegação de sessão: {name} |
+| 委派任务 | Delegated task | 委任タスク | Tarea delegada | Tâche déléguée | Delegierte Aufgabe | Делегированная задача | Tarefa delegada |
+| 收起 ▴ | Collapse ▴ | 折りたたむ ▴ | Contraer ▴ | Réduire ▴ | Einklappen ▴ | Свернуть ▴ | Recolher ▴ |
+| 展开全文 ▾ | Expand full text ▾ | 全文を展開 ▾ | Expandir texto ▾ | Développer ▾ | Vollständig anzeigen ▾ | Развернуть ▾ | Expandir texto ▾ |
+| 回执摘要 | Receipt summary | 返信サマリー | Resumen de respuesta | Résumé du retour | Rückmeldungsübersicht | Сводка ответа | Resumo do retorno |
+| 原绑定伙伴不可用，派发已中止且不做静默降级。请重新选择可用伙伴或改用 Agent / 模型职责。 | The bound partner is unavailable. Dispatch was aborted without silent fallback. Choose another partner or switch to an Agent/model role. | 紐付けられたパートナーは利用できません。サイレントフォールバックは行わず委任を中止しました。別のパートナーを選ぶか、Agent / モデル役割へ切り替えてください。 | El compañero vinculado no está disponible. El envío se canceló sin degradación silenciosa. Elige otro compañero o cambia a un rol de Agent/modelo. | Le partenaire associé est indisponible. L’envoi a été interrompu sans repli silencieux. Choisissez un autre partenaire ou passez à un rôle Agent/modèle. | Der verknüpfte Partner ist nicht verfügbar. Die Delegation wurde ohne stilles Fallback abgebrochen. Wähle einen anderen Partner oder wechsle zu einer Agent-/Modellrolle. | Привязанный партнёр недоступен. Делегирование остановлено без скрытого отката. Выберите другого партнёра или переключитесь на роль Agent / модели. | O parceiro vinculado está indisponível. O envio foi interrompido sem fallback silencioso. Escolha outro parceiro ou mude para um papel de Agent/modelo. |
+| 派发失败： | Dispatch failed:  | 委任に失敗しました： | Error de envío:  | Échec de l’envoi :  | Delegation fehlgeschlagen:  | Ошибка делегирования:  | Falha no envio:  |
