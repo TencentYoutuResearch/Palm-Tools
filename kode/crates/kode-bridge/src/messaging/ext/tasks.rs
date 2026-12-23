@@ -4,7 +4,7 @@
 //! Plans (`kind: plan`) wait for the user to approve their steps; drafted
 //! outbound messages (`kind: outbound`) wait for the user to send them.
 use super::{attention, store::TaskRecord, Error, Result};
-use crate::messaging::Hub;
+use crate::messaging::{bots, session_tree, Hub};
 use crate::messaging::model::{MAX_CONTENT_BYTES, valid_id};
 use axum::{
     extract::{Query, State},
@@ -56,6 +56,62 @@ pub(crate) struct SessionRef {
     /// so the bot_tasks table and every old task row need zero migration.
     #[serde(default)]
     pub(super) node_id: Option<String>,
+    #[serde(skip)]
+    pub(super) created: Option<Value>,
+}
+
+fn remote_node<'a>(local: &str, node: Option<&'a str>) -> Option<&'a str> {
+    node.filter(|node| !node.is_empty() && !matches!(*node, "local" | "self") && *node != local)
+}
+
+impl SessionRef {
+    pub(super) fn dispatched(hub: &Hub, outcome: &Value) -> Option<Self> {
+        let created = &outcome["session"];
+        let node = outcome["node_id"].as_str();
+        let local = remote_node(hub.node_id(), node).is_none();
+        let session_id = if local {
+            created["runtime_session_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
+        } else {
+            None
+        }.or_else(|| super::orchestration_tools::session_id_from_created(created))?;
+        Some(Self {
+            runtime: if local { created["runtime"].as_str() } else { outcome["transport"].as_str() }
+                .filter(|runtime| valid_id(runtime))
+                .unwrap_or("gui").to_owned(),
+            session_id,
+            node_id: node.map(str::to_owned),
+            created: local.then(|| created.clone()),
+        })
+    }
+}
+
+fn link_task_session(hub: &Hub, task: &TaskRecord, session: &SessionRef, remote: Option<&str>) {
+    let Some(bot) = bots::roster(hub).ok().and_then(|(_, roster)| {
+        roster.bots.into_iter().find(|bot| bot.id == task.bot)
+    }) else { return };
+    let execution = session.created.as_ref().unwrap_or(&Value::Null);
+    if session.created.is_some() {
+        if let Err(error) = bots::change(hub, bots::Change::Adopt {
+            session: session.session_id.clone(),
+            id: Some(bot.id),
+        }) {
+            tracing::warn!(%error, task_id = %task.id, "could not adopt dispatched session");
+        }
+    }
+    let Some(main) = bot.main_session else { return };
+    let child = remote.map_or_else(|| session.session_id.clone(), |node| format!("{node}:{}", session.session_id));
+    session_tree::link(&hub.store, session_tree::Link {
+        child: &child,
+        child_id: task.session_id,
+        child_node_id: remote,
+        parent: &main.session_id,
+        parent_id: None,
+        kind: "subtask",
+        title: &task.title,
+        agent: execution["agent"].as_str().filter(|agent| !agent.is_empty())
+            .or_else(|| execution["backend_key"].as_str()),
+        model: execution["model"].as_str(),
+    });
 }
 
 #[derive(Deserialize, Default)]
@@ -383,31 +439,30 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             payload.remove("remote_cursor_seq");
         }
     }
-    if let Some(session) = input.session {
+    if let Some(mut session) = input.session {
         if !crate::messaging::model::valid_id(&session.runtime) || session.session_id.is_empty() || session.session_id.len() > 160 {
             return Err(bad("要关联的会话无效"));
         }
-        let remote = session
-            .node_id
-            .as_deref()
-            .filter(|node| !node.is_empty() && !matches!(*node, "local" | "self"));
-        // A conversation created a moment ago may not be published yet; the
-        // link is kept and resolved on the next check (across TUI <-> DSH aliases).
-        // Remote sessions live on another node: keep the node id in the payload
-        // (no SQLite migration) and never resolve them against local runtimes.
+        let remote = remote_node(hub.node_id(), session.node_id.as_deref());
         task.session_id = if remote.is_some() {
             None
+        } else if let Some(id) = session.created.as_ref().and_then(|dto| dto["id"].as_u64()) {
+            Some(id)
         } else {
             hub.ctx.upgrade().and_then(|ctx| {
-            let snapshots = ctx.runtimes.shared_identities();
-            let index = hub
-                .store
-                .document("dsh-session-index")
-                .map(|d| d["value"].clone())
-                .unwrap_or_default();
-            let aliases = crate::messaging::bot_prompt::build_session_aliases(&index, &snapshots);
-            let expanded = crate::messaging::bot_prompt::expand_session_key(&session.session_id, &aliases);
-            ctx.runtimes.resolve_any(&session.runtime, &session.session_id, &expanded)
+                let snapshots = ctx.runtimes.shared_identities();
+                let index = hub.store.document("dsh-session-index")
+                    .map(|d| d["value"].clone()).unwrap_or_default();
+                let aliases = crate::messaging::bot_prompt::build_session_aliases(&index, &snapshots);
+                let expanded = crate::messaging::bot_prompt::expand_session_key(&session.session_id, &aliases);
+                let id = session.session_id.parse::<u64>().ok().filter(|id| ctx.runtimes.contains(*id))
+                    .or_else(|| ctx.runtimes.resolve_any(&session.runtime, &session.session_id, &expanded))?;
+                if let Some(dto) = ctx.runtimes.snapshot(id) {
+                    if let Some(key) = dto["runtime_session_id"].as_str().filter(|key| valid_id(key)) {
+                        session.session_id = key.to_owned();
+                    }
+                }
+                Some(id)
             })
         };
         task.payload["session_runtime"] = json!(session.runtime);
@@ -415,15 +470,9 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             task.payload["session_node_id"] = json!(node);
         } else if let Some(payload) = task.payload.as_object_mut() {
             payload.remove("session_node_id");
+            payload.remove("remote_cursor_seq");
         }
-        // The conversation doing a board task works for the bot's main one.
-        if let Some(main) = crate::messaging::bots::roster(hub).ok().and_then(|(_, roster)| roster.bots.into_iter().find(|b| b.id == task.bot)).and_then(|bot| bot.main_session) {
-            let child = remote.map_or_else(|| session.session_id.clone(), |node| format!("{node}:{}", session.session_id));
-            crate::messaging::session_tree::link(
-                &hub.store,
-                crate::messaging::session_tree::Link { child: &child, child_id: task.session_id, child_node_id: remote, parent: &main.session_id, parent_id: None, kind: "subtask", title: &task.title, agent: None, model: None },
-            );
-        }
+        link_task_session(hub, &task, &session, remote);
         task.session_uuid = Some(session.session_id);
         task.last_activity = now;
         if task.status == BotTaskStatus::Planned.as_str() && input.status.is_none() {

@@ -279,7 +279,7 @@ pub(super) fn resolve_remote_cwd(value: &Value, wanted: &str) -> Option<String> 
 /// Bridge session ids are numeric on local/direct hosts and opaque strings on
 /// cloud workers; normalize both without inventing a new wire shape.
 pub(super) fn session_id_from_created(value: &Value) -> Option<String> {
-    for key in ["id", "session_id", "sessionId", "session_uuid"] {
+    for key in ["id", "session_id", "sessionId", "session_uuid", "uuid"] {
         if let Some(id) = value[key].as_str() {
             if !id.is_empty() {
                 return Some(id.to_owned());
@@ -378,6 +378,7 @@ pub(super) fn bind_remote_task(
             runtime: args["runtime"].as_str().unwrap_or("gui").to_owned(),
             session_id: sid,
             node_id: Some(node_id.to_owned()),
+            ..Default::default()
         }),
         payload: Some(json!({
             "session_node_id": node_id,
@@ -541,9 +542,10 @@ async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Valu
     .map_err(gateway)?;
     let state = outcome["state"].as_str().unwrap_or("queued");
     let bot_id = bot.map(|b| b.id.clone()).unwrap_or_default();
-    let mut payload = json!({
+    let payload = json!({
         "dispatch": {
             "state": state,
+            "node_id": outcome["node_id"],
             "constraints": constraints,
             "request": request,
             "decision": outcome["decision"],
@@ -553,22 +555,7 @@ async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Valu
         "trace_id": trace_id,
     });
     let session = if state == TaskDispatchState::Dispatched.as_str() || state == "immediate" {
-        let created = &outcome["session"];
-        let sid = session_id_from_created(created);
-        if let Some(sid) = sid {
-            payload["session_node_id"] = json!(outcome["node_id"]);
-            Some(tasks::SessionRef {
-                runtime: outcome["transport"]
-                    .as_str()
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or("gui")
-                    .to_owned(),
-                session_id: sid,
-                node_id: outcome["node_id"].as_str().map(str::to_owned),
-            })
-        } else {
-            None
-        }
+        tasks::SessionRef::dispatched(hub, &outcome)
     } else {
         None
     };
