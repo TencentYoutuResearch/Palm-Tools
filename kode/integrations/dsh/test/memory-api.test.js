@@ -190,13 +190,15 @@ test('auto digest configuration is owner-only and rejects unrecognized fields', 
   assert.equal((await post()).status, 403)
   assert.equal((await api.request({ query: '?view=auto-digest' })).status, 403)
   api.setOwner(true)
-  for (const patch of [{ force: true }, { idle_minutes: 0 }, { idle_minutes: 1441 }, { backends: [false] }, { max_daily_proposals: 0 }, { max_daily_proposals: 51 }, { on_child_report: 'false' }]) {
+  for (const patch of [{ force: true }, { idle_minutes: 0 }, { idle_minutes: 1441 }, { backends: [false] }, { max_daily_proposals: 0 }, { max_daily_proposals: 51 }, { on_child_report: 'false' }, { content_language: 42 }, { content_language: true }]) {
     assert.equal((await post(patch)).status, 400)
   }
   assert.deepEqual(calls, [])
   assert.deepEqual((await post()).body, config)
+  assert.deepEqual((await post({ content_language: null })).body, { ...config, content_language: null })
+  assert.deepEqual((await post({ content_language: 'zh-CN' })).body, { ...config, content_language: 'zh-CN' })
   const updated = { ...config, backends: undefined, on_child_report: false, idle_minutes: 1440, max_daily_proposals: 50 }
   const { backends, ...expected } = updated
   assert.deepEqual((await post(updated)).body, expected)
-  assert.deepEqual(calls, Array(2).fill('/api/v1/messaging/memory/auto-digest'))
+  assert.deepEqual(calls, Array(4).fill('/api/v1/messaging/memory/auto-digest'))
 })

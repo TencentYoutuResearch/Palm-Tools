@@ -58,10 +58,11 @@ export function registerMemoryApi(ctx, backend) {
       if (!input || typeof input !== 'object') return fail(400, 'KODE_MEMORY_BAD_JSON', 'Invalid JSON payload')
       if (input.action === 'auto-digest') {
         const config = input.config
-        const fields = ['enabled', 'on_child_report', 'backends', 'bot_overrides', 'max_daily_proposals', 'idle_minutes']
+        const fields = ['enabled', 'on_child_report', 'backends', 'bot_overrides', 'max_daily_proposals', 'idle_minutes', 'content_language']
         if (!config || Object.keys(input).some(k => !['action', 'config'].includes(k))
           || Object.keys(config).some(k => !fields.includes(k)) || typeof config.enabled !== 'boolean'
           || ('on_child_report' in config && typeof config.on_child_report !== 'boolean')
+          || ('content_language' in config && config.content_language !== null && typeof config.content_language !== 'string')
           || ('backends' in config && (!Array.isArray(config.backends) || !config.backends.every(b => typeof b === 'string')))
           || !config.bot_overrides || typeof config.bot_overrides !== 'object' || Array.isArray(config.bot_overrides)
           || !Object.entries(config.bot_overrides).every(([id, v]) => VALID_ID.test(id) && (typeof v === 'boolean'
