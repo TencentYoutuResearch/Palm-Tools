@@ -2,6 +2,7 @@ name: PR checks
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -16,6 +17,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Check PR routing and hold status
+        shell: bash
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          if [[ "$PR_TITLE" == *'[DO NOT MERGE]'* ]] ||
+            jq -e 'any(.[]; ascii_downcase == "do-not-merge" or ascii_downcase == "hold")' <<< "$PR_LABELS" >/dev/null; then
+            echo "::error::This PR is on hold."
+            exit 1
+          fi
+          if [[ "$BASE_REF" == main && "$HEAD_REF" != hotfix/* ]] &&
+            [[ "$HEAD_REF" != dev || "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]]; then
+            echo "::error::Only this repository's dev branch and hotfix/* branches may target main."
+            exit 1
+          fi
       - uses: actions/checkout@v6
         with:
           fetch-depth: 2
