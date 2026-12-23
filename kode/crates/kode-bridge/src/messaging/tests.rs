@@ -2277,12 +2277,20 @@ async fn idle_hub_does_not_rerun_session_maintenance_or_archive_reconciliation()
     use std::{sync::atomic::Ordering, time::Duration};
 
     let s = server("idle-maintenance", vec![]).await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while s.hub.archives.lock().revision.is_none() {
-            tokio::task::yield_now().await;
+    // Both workers have an initial pass. Start the idle measurement once
+    // the archive revision and the startup lifecycle cursor are applied.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let archive_ready = s.hub.archives.lock().revision.is_some();
+            let lifecycle_ready = s.hub.ext.store.state("lifecycle_workspace_cursor").unwrap().is_some();
+            if archive_ready && lifecycle_ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.expect("initial archive reconciliation");
-    let initial = s.hub.archive_reconcile_calls.load(Ordering::Relaxed);
+    }).await.expect("initial lifecycle maintenance and archive reconciliation");
+    let initial_maintenance = s.hub.maintenance_calls.load(Ordering::Relaxed);
+    let initial_reconcile = s.hub.archive_reconcile_calls.load(Ordering::Relaxed);
     tokio::time::pause();
     for _ in 0..40 {
         tokio::time::advance(Duration::from_millis(250)).await;
@@ -2291,8 +2299,8 @@ async fn idle_hub_does_not_rerun_session_maintenance_or_archive_reconciliation()
     tokio::time::resume();
     // Let any queued blocking work finish before reading the counters.
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(s.hub.maintenance_calls.load(Ordering::Relaxed), 0);
-    assert_eq!(s.hub.archive_reconcile_calls.load(Ordering::Relaxed) - initial, 0);
+    assert_eq!(s.hub.maintenance_calls.load(Ordering::Relaxed) - initial_maintenance, 0);
+    assert_eq!(s.hub.archive_reconcile_calls.load(Ordering::Relaxed) - initial_reconcile, 0);
 }
 
 #[tokio::test]
