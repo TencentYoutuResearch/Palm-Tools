@@ -64,7 +64,7 @@ pub(super) fn session_principal(hub: &Hub, session: u64) -> Option<String> {
 
 /// Where the bot's main conversation receives messages. A dsh conversation
 /// is woken by dsh when it is not loaded; any other one has to be online.
-fn main_principal(hub: &Hub, bot: &Bot) -> Option<String> {
+pub(super) fn main_principal(hub: &Hub, bot: &Bot) -> Option<String> {
     let main = bot.main_session.as_ref()?;
     let ctx = hub.ctx.upgrade()?;
     let mut keys = expand(hub, &ctx, vec![main.session_id.clone()]);

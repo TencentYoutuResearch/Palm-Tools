@@ -35,7 +35,16 @@ pub enum Sessions {
     Get { id: String },
     /// Create a new session, placing it into DSH, TUI, or headless runtime.
     Create {
-        backend: String,
+        backend: Option<String>,
+        /// Delegate directly to a partner (bot) by name or ID.
+        #[arg(long, value_name = "NAME_OR_ID", conflicts_with = "role")]
+        bot: Option<String>,
+        /// Session delivery mode when targeting a partner: child (default) or main.
+        #[arg(long, value_parser = ["child", "main"])]
+        bot_session_mode: Option<String>,
+        /// Create a session from an enabled delegation role ID.
+        #[arg(long, value_name = "ROLE_ID", conflicts_with = "bot")]
+        role: Option<String>,
         #[arg(long)]
         cwd: Option<String>,
         #[arg(long)]
@@ -50,6 +59,9 @@ pub enum Sessions {
         title: Option<String>,
         #[arg(long)]
         prompt: Option<String>,
+        /// Optional idempotency key for safe retries when delegating via --bot or --role.
+        #[arg(long)]
+        idempotency_key: Option<String>,
         /// Wait for the initial `--prompt` turn to finish and return its reply.
         #[arg(long)]
         wait: bool,
@@ -220,6 +232,9 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
         }
         Sessions::Create {
             backend,
+            bot,
+            bot_session_mode,
+            role,
             cwd,
             model,
             mode,
@@ -227,32 +242,42 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
             resume,
             title,
             prompt,
+            idempotency_key,
             wait,
             timeout_secs,
         } => {
-            let mut body = json!({
-                "backend_key": backend,
-                "runtime": runtime.as_str(),
-            });
-            if let Some(cwd) = cwd {
-                body["cwd"] = json!(cwd);
-            }
-            if let Some(model) = model {
-                body["model"] = json!(model);
-            }
-            if let Some(mode) = mode {
-                body["permission_mode"] = json!(mode);
-            }
-            if let Some(resume) = resume {
-                body["resume_session_uuid"] = json!(resume);
-            }
-            if let Some(title) = title {
-                body["title"] = json!(title);
-            }
+            let resolved_bot = if let Some(bot_ref) = bot.as_deref() {
+                if backend.is_some() || model.is_some() {
+                    bail!("--bot cannot be combined with a backend or --model");
+                }
+                if bridge.node.is_none() {
+                    let roster = bridge
+                        .request(Method::GET, kode_relay_protocol::BOT_ROSTER_PATH, None)
+                        .await?;
+                    let rows = roster["bots"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                    Some(resolve_bot_id(rows, bot_ref)?)
+                } else {
+                    Some(bot_ref.trim().to_owned())
+                }
+            } else {
+                None
+            };
+            let caller_session = std::env::var("KODE_SESSION_ID").ok();
+            let mut body = build_create_body(
+                backend.as_deref(),
+                resolved_bot.as_deref(),
+                bot_session_mode.as_deref(),
+                role.as_deref(),
+                cwd.as_deref(),
+                model.as_deref(),
+                mode.as_deref(),
+                runtime,
+                resume.as_deref(),
+                title.as_deref(),
+                prompt.as_deref(),
+            )?;
+            attach_delegation_context(&mut body, caller_session.as_deref(), idempotency_key.as_deref());
             let has_prompt = prompt.as_deref().is_some_and(|p| !p.trim().is_empty());
-            if let Some(prompt) = prompt {
-                body["prompt"] = json!(prompt);
-            }
             let created = bridge
                 .request(Method::POST, &bridge.sessions_base(), Some(body))
                 .await?;
@@ -450,6 +475,106 @@ pub async fn run(bridge: &Bridge, command: Sessions) -> Result<()> {
     }
 }
 
+fn resolve_bot_id(rows: &[Value], target: &str) -> Result<String> {
+    let target = target.trim();
+    if let Some(row) = rows.iter().find(|row| row["id"].as_str() == Some(target)) {
+        return Ok(row["id"].as_str().unwrap_or(target).to_owned());
+    }
+    let matches: Vec<_> = rows
+        .iter()
+        .filter(|row| row["name"].as_str() == Some(target))
+        .collect();
+    match matches.as_slice() {
+        [row] => Ok(row["id"].as_str().unwrap_or(target).to_owned()),
+        [] => bail!("unknown partner {target:?} (ERR_BOT_UNAVAILABLE)"),
+        _ => bail!(
+            "ambiguous partner {target:?}; use one of: {}",
+            matches
+                .iter()
+                .filter_map(|row| row["id"].as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_create_body(
+    backend: Option<&str>,
+    bot_id: Option<&str>,
+    bot_session_mode: Option<&str>,
+    role_id: Option<&str>,
+    cwd: Option<&str>,
+    model: Option<&str>,
+    mode: Option<&str>,
+    runtime: RuntimeChoice,
+    resume: Option<&str>,
+    title: Option<&str>,
+    prompt: Option<&str>,
+) -> Result<Value> {
+    if bot_id.is_some() && role_id.is_some() {
+        bail!("--bot cannot be combined with --role");
+    }
+    let mut body = json!({
+        "runtime": runtime.as_str(),
+    });
+    if let Some(bot_id) = bot_id {
+        if backend.is_some() || model.is_some() {
+            bail!("--bot cannot be combined with a backend or --model");
+        }
+        body["bot_id"] = json!(bot_id);
+        body["bot_session_mode"] = json!(bot_session_mode.unwrap_or("child"));
+    } else if let Some(role_id) = role_id {
+        if backend.is_some() || model.is_some() {
+            bail!("--role cannot be combined with a backend or --model");
+        }
+        body["role_id"] = json!(role_id);
+        if let Some(bsm) = bot_session_mode {
+            body["bot_session_mode"] = json!(bsm);
+        }
+    } else {
+        if bot_session_mode.is_some() {
+            bail!("--bot-session-mode requires --bot or --role");
+        }
+        let Some(backend) = backend.map(str::trim).filter(|s| !s.is_empty()) else {
+            bail!("backend is required unless --bot or --role is specified");
+        };
+        body["backend_key"] = json!(backend);
+        if let Some(model) = model {
+            body["model"] = json!(model);
+        }
+    }
+    if let Some(cwd) = cwd {
+        body["cwd"] = json!(cwd);
+    }
+    if let Some(mode) = mode {
+        body["permission_mode"] = json!(mode);
+    }
+    if let Some(resume) = resume {
+        body["resume_session_uuid"] = json!(resume);
+    }
+    if let Some(title) = title {
+        body["title"] = json!(title);
+    }
+    if let Some(prompt) = prompt {
+        body["prompt"] = json!(prompt);
+    }
+    Ok(body)
+}
+
+fn attach_delegation_context(
+    body: &mut Value,
+    caller_session_id: Option<&str>,
+    idempotency_key: Option<&str>,
+) {
+    if let Some(sid) = caller_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        body["caller_session_id"] = json!(sid);
+    }
+    if let Some(key) = idempotency_key.map(str::trim).filter(|s| !s.is_empty()) {
+        body["idempotency_key"] = json!(key);
+    }
+}
+
 fn session_handle_from_dto(dto: &Value) -> Result<String> {
     if let Some(uuid) = dto["session_uuid"]
         .as_str()
@@ -463,6 +588,9 @@ fn session_handle_from_dto(dto: &Value) -> Result<String> {
     }
     if let Some(rsid) = dto["runtime_session_id"].as_str().filter(|s| !s.is_empty()) {
         return Ok(rsid.to_owned());
+    }
+    if let Some(target_sid) = dto["target"]["session_id"].as_str().filter(|s| !s.is_empty()) {
+        return Ok(target_sid.to_owned());
     }
     bail!("created session did not include an identifier")
 }
@@ -736,6 +864,109 @@ mod wait_tests {
             .unwrap();
         assert!(result["reply"].is_null());
         assert!(current_history_cursor(&bridge, "missing").await.is_err());
+        server.abort();
+    }
+
+    #[test]
+    fn bot_resolution_and_create_body_validation() {
+        let rows = vec![
+            json!({"id":"bot_design","name":"小艺（设计）"}),
+            json!({"id":"bot_dup1","name":"重复名"}),
+            json!({"id":"bot_dup2","name":"重复名"}),
+        ];
+        assert_eq!(resolve_bot_id(&rows, "bot_design").unwrap(), "bot_design");
+        assert_eq!(resolve_bot_id(&rows, "小艺（设计）").unwrap(), "bot_design");
+        assert!(resolve_bot_id(&rows, "已删除伙伴").unwrap_err().to_string().contains("ERR_BOT_UNAVAILABLE"));
+        let ambig = resolve_bot_id(&rows, "重复名").unwrap_err().to_string();
+        assert!(ambig.contains("bot_dup1") && ambig.contains("bot_dup2"));
+
+        // Direct bot_id defaults bot_session_mode to child and respects explicit main.
+        let child = build_create_body(None, Some("bot_design"), None, None, Some("/repo"), None, Some("plan"), RuntimeChoice::Auto, None, Some("UI"), Some("check")).unwrap();
+        assert_eq!(child["bot_id"], "bot_design");
+        assert_eq!(child["bot_session_mode"], "child");
+        assert_eq!(child["permission_mode"], "plan");
+        assert!(child.get("backend_key").is_none());
+
+        let mut main = build_create_body(None, Some("bot_design"), Some("main"), None, None, None, None, RuntimeChoice::Dsh, None, None, Some("sync")).unwrap();
+        assert_eq!(main["bot_id"], "bot_design");
+        assert_eq!(main["bot_session_mode"], "main");
+        attach_delegation_context(&mut main, Some(" 42 "), Some(" idem-42 "));
+        assert_eq!(main["caller_session_id"], "42");
+        assert_eq!(main["idempotency_key"], "idem-42");
+        assert_eq!(
+            session_handle_from_dto(&json!({"target": {"session_id": "session-bot-main"}})).unwrap(),
+            "session-bot-main"
+        );
+
+        // Role target forwards role_id + optional bot_session_mode.
+        let role = build_create_body(None, None, Some("child"), Some("design-review"), None, None, None, RuntimeChoice::Auto, None, None, Some("audit")).unwrap();
+        assert_eq!(role["role_id"], "design-review");
+        assert_eq!(role["bot_session_mode"], "child");
+
+        // Legacy backend create remains backward compatible.
+        let legacy = build_create_body(Some("codex"), None, None, None, Some("/repo"), Some("gpt-5.3-codex"), Some("acceptEdits"), RuntimeChoice::Tui, None, None, None).unwrap();
+        assert_eq!(legacy["backend_key"], "codex");
+        assert_eq!(legacy["model"], "gpt-5.3-codex");
+        assert_eq!(legacy["permission_mode"], "acceptEdits");
+
+        // Conflicts & missing required args fail cleanly.
+        assert!(build_create_body(None, None, None, None, None, None, None, RuntimeChoice::Auto, None, None, None).is_err());
+        assert!(build_create_body(Some("codex"), Some("bot_design"), None, None, None, None, None, RuntimeChoice::Auto, None, None, None).is_err());
+        assert!(build_create_body(Some("codex"), None, Some("child"), None, None, None, None, RuntimeChoice::Auto, None, None, None).is_err());
+        assert!(build_create_body(None, Some("bot_design"), None, Some("r1"), None, None, None, RuntimeChoice::Auto, None, None, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn sessions_create_with_bot_name_resolves_roster_and_posts_payload() {
+        let app = Router::new()
+            .route(
+                kode_relay_protocol::BOT_ROSTER_PATH,
+                get(|| async {
+                    Json(json!({"bots": [{"id": "bot_design_01", "name": "小艺（设计）"}]}))
+                }),
+            )
+            .route(
+                "/api/v1/sessions",
+                axum::routing::post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["bot_id"], "bot_design_01");
+                    assert_eq!(body["bot_session_mode"], "main");
+                    assert_eq!(body["prompt"], "记录决议");
+                    assert_eq!(body["idempotency_key"], "cli-main-1");
+                    Json(json!({"id": 42, "bot_id": "bot_design_01", "bot_session_mode": "main", "delivered_to_main": true}))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let bridge = Bridge {
+            node: None,
+            _ssh_tunnel: None,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            host: format!("http://{}", listener.local_addr().unwrap()),
+            token: Some("test".into()),
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        run(
+            &bridge,
+            Sessions::Create {
+                backend: None,
+                bot: Some("小艺（设计）".into()),
+                bot_session_mode: Some("main".into()),
+                role: None,
+                cwd: None,
+                model: None,
+                mode: None,
+                runtime: RuntimeChoice::Auto,
+                resume: None,
+                title: None,
+                prompt: Some("记录决议".into()),
+                idempotency_key: Some("cli-main-1".into()),
+                wait: false,
+                timeout_secs: 5,
+            },
+        )
+        .await
+        .unwrap();
         server.abort();
     }
 }

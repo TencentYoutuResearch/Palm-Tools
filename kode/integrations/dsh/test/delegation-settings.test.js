@@ -160,29 +160,43 @@ test('editor chooses only the selected Agent’s advertised model and effort and
   const m = harness(), writes = []
   const props = { profiles: m.profiles, role: { id: 'r', name: '前端', profileId: 'cli', description: '交互', enabled: true, model: 'a', reasoningEffort: 'high' }, onSave: role => writes.push(JSON.parse(JSON.stringify(role))) }
   const view = () => nodes(m.render(m.scope.DelegationRoleEditor, props))
-  const select = label => view().find(n => n.type === 'SelectField' && n.props.label === label)
-  assert.equal(select('推理强度').props.value, 'high')
-  select('模型').props.onChange('b')
-  assert.equal(select('推理强度'), undefined)
-  select('Agent').props.onChange('custom')
-  assert.equal(select('模型').props.value, '')
+  const trigger = label => view().find(n => n.type === 'button' && n.props['aria-label'] === label && n.props['aria-haspopup'] === 'listbox')
+  const effortRadios = () => view().filter(n => n.type === 'button' && n.props.role === 'radio' && 'data-effort' in (n.props || {}))
+  assert.equal(effortRadios().find(r => r.props['data-effort'] === 'high').props['aria-checked'], true)
+  // Switch model via floating model popover -> model 'b' has no reasoningEfforts
+  trigger('模型').props.onClick()
+  const modelB = view().find(n => n.type === 'button' && n.props['data-model-id'] === 'b')
+  assert.ok(modelB, 'floating model popover lists model b')
+  modelB.props.onClick()
+  assert.equal(effortRadios().find(r => r.props['data-effort'] === 'high'), undefined)
+  assert.equal(effortRadios().find(r => r.props['data-effort'] === '').props.disabled, true)
+  // Switch Agent via floating agent popover -> resets model to default
+  trigger('Agent').props.onClick()
+  const customAgent = view().find(n => n.type === 'button' && n.props['data-agent-id'] === 'custom')
+  assert.ok(customAgent, 'floating agent popover lists custom')
+  customAgent.props.onClick()
+  assert.equal(trigger('模型').props['aria-expanded'], false)
   view().find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
-  assert.deepEqual(writes, [{ id: 'r', enabled: true, profileId: 'custom', name: '前端', description: '交互' }])
+  assert.deepEqual(writes, [{ id: 'r', enabled: true, targetKind: 'agent', profileId: 'custom', name: '前端', description: '交互' }])
+  assert.equal('fallback' in writes[0], false)
 })
 
 test('delegation role rows render value-only tags for Agent, model, and effort without redundant field labels', async () => {
   const m = harness()
   m.render(); await settle()
   let tree = m.render()
-  let tags = nodes(tree).filter(n => n.type === 'SettingsTag')
+  const valueLineTags = t => nodes(nodes(t).find(n => n.props?.className === 'kode-agent-version-line')).filter(n => n.type === 'SettingsTag')
+  let tags = valueLineTags(tree)
   assert.deepEqual(tags.map(t => t.children[0]), ['CodeBuddy'])
+  const titleTags = nodes(nodes(tree).find(n => n.props?.className === 'kode-delegation-title-group')).filter(n => n.type === 'SettingsTag')
+  assert.deepEqual(titleTags.map(t => t.children[0]), ['模型直跑'])
 
   nodes(tree).find(n => n.type === 'Button' && n.children.includes('编辑')).props.onClick()
   tree = m.render()
   const editor = nodes(tree).find(n => n.type === m.scope.DelegationRoleEditor)
-  await editor.props.onSave({ ...editor.props.role, profileId: 'custom', model: 'a', reasoningEffort: 'high' })
+  await editor.props.onSave({ ...editor.props.role, targetKind: 'agent', profileId: 'custom', model: 'a', reasoningEffort: 'high' })
   tree = m.render()
-  tags = nodes(tree).filter(n => n.type === 'SettingsTag')
+  tags = valueLineTags(tree)
   assert.deepEqual(tags.map(t => t.children[0]), ['TCodex', 'a', 'high'])
   for (const tag of tags) assert.doesNotMatch(String(tag.children[0]), /CLI|模型|推理强度/)
 })
@@ -241,7 +255,7 @@ test('delegation editor supports Cursor fastCapability, modelConfigOptions and l
   assert.ok(rowTags.includes('256K'))
   assert.ok(!rowTags.includes('需修复'), 'normalized legacy bracketed model ID does not trigger false 需修复 warning')
 
-  // 2. Editor renders FastSwitch + modelConfig SelectField, submits them, and resets on model switch
+  // 2. Editor renders segmented reasoningEffort + FastSwitch + modelConfig SelectField, submits them, and resets on model switch
   states.length = 0
   const writes = []
   const props = {
@@ -251,24 +265,27 @@ test('delegation editor supports Cursor fastCapability, modelConfigOptions and l
   }
   const view = () => nodes(render(scope.DelegationRoleEditor, props))
   const select = label => view().find(n => n.type === 'SelectField' && n.props.label === label)
-  assert.equal(select('模型').props.value, 'grok-4.7')
-  assert.equal(select('推理强度').props.value, 'high')
+  const trigger = label => view().find(n => n.type === 'button' && n.props['aria-label'] === label && n.props['aria-haspopup'] === 'listbox')
+  const effortRadios = () => view().filter(n => n.type === 'button' && n.props.role === 'radio' && 'data-effort' in (n.props || {}))
+  assert.equal(effortRadios().find(r => r.props['data-effort'] === 'high').props['aria-checked'], true)
   assert.equal(select('上下文窗口').props.value, '256k')
   const fastSwitch = view().find(n => n.type === 'FastSwitch')
   assert.ok(fastSwitch)
   assert.equal(fastSwitch.props.checked, true)
+  assert.equal(fastSwitch.props.disabled, false)
   view().find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
   assert.deepEqual(writes[0], {
-    id: 'c1', enabled: true, profileId: 'cursor-cli', name: '快速审查', description: '检查代码',
+    id: 'c1', enabled: true, targetKind: 'agent', profileId: 'cursor-cli', name: '快速审查', description: '检查代码',
     model: 'grok-4.7', reasoningEffort: 'high', fast: true, modelConfig: { context: '256k' },
   })
-  // Switching to a model without fast/modelConfig clears dependent values
-  select('模型').props.onChange('plain-model')
-  assert.equal(view().find(n => n.type === 'FastSwitch'), undefined)
+  // Switching to a model without fast/modelConfig clears dependent values via floating model popover
+  trigger('模型').props.onClick()
+  view().find(n => n.type === 'button' && n.props['data-model-id'] === 'plain-model').props.onClick()
+  assert.equal(view().find(n => n.type === 'FastSwitch').props.disabled, true)
   assert.equal(select('上下文窗口'), undefined)
   view().find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
   assert.deepEqual(writes[1], {
-    id: 'c1', enabled: true, profileId: 'cursor-cli', name: '快速审查', description: '检查代码',
+    id: 'c1', enabled: true, targetKind: 'agent', profileId: 'cursor-cli', name: '快速审查', description: '检查代码',
     model: 'plain-model',
   })
 })
@@ -333,7 +350,8 @@ test('delegation role rows and editor header render 32px AgentAvatar matched by 
   assert.equal(titleGroups[0].children[1].props.className, 'kode-agent-name')
   assert.equal(titleGroups[0].children[2].props.className, 'kode-delegation-avatar-pill')
   assert.equal(titleGroups[0].children[2].children[0], 'Opus Nebula')
-  assert.equal(titleGroups[1].children.filter(Boolean).length, 2, 'unmatched role omits matched avatar pill')
+  assert.equal(titleGroups[1].children.filter(n => n?.props?.className === 'kode-delegation-avatar-pill').length, 0, 'unmatched role omits matched avatar pill')
+  assert.equal(titleGroups[1].children.find(n => n?.type === 'SettingsTag')?.children[0], '模型直跑')
   const identities = nodes(listTree).filter(n => n.props?.className?.includes('kode-delegation-identity'))
   assert.equal(identities.length, 2)
   assert.equal(nodes(identities[0]).find(n => n.type === 'AgentAvatar'), undefined, 'full-width identity block stays clean below header')
@@ -356,4 +374,522 @@ test('delegation role rows and editor header render 32px AgentAvatar matched by 
   const previewAvatar = nodes(preview).find(n => n.type === 'AgentAvatar')
   assert.equal(previewAvatar.props.size, 32)
   assert.equal(previewAvatar.props.profile.avatar.id, 'gallery/opus-nebula')
+})
+
+function textOf(node) {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  if (node && typeof node === 'object') return (node.children ?? []).map(textOf).join('')
+  return ''
+}
+
+function buildBotUiHarness({ profiles, modelsByProfile, bots, botsLoaded = true, currentBotId = null } = {}) {
+  const states = []
+  const effects = []
+  const cleanups = []
+  const docListeners = new Map()
+  let cursor = 0
+  const profileList = profiles ?? [
+    { id: 'builtin-codex', name: 'Codex', type: 'codex', defaultModel: 'gpt-5.3-codex' },
+    { id: 'builtin-claude', name: 'Claude Code', type: 'claude', defaultModel: 'claude-sonnet-4-6' },
+  ]
+  const defaultModels = {
+    'builtin-codex': [
+      { id: 'gpt-5.3-codex', name: 'gpt-5.3-codex', contextWindow: 400000, reasoningEfforts: [{ id: 'low', name: 'low' }, { id: 'medium', name: 'medium' }, { id: 'high', name: 'high' }], fastCapability: { defaultEnabled: false } },
+    ],
+    'builtin-claude': [
+      { id: 'claude-sonnet-4-6', name: 'claude-sonnet-4-6', contextWindow: 200000, reasoningEfforts: [{ id: 'low', name: 'low' }, { id: 'high', name: 'high' }], fastCapability: { defaultEnabled: true } },
+    ],
+  }
+  const directory = (_session, _host, _config, profileId) => ({
+    subscribe: () => () => {},
+    getSnapshot: () => ({
+      data: {
+        profiles: profileList,
+        models: (modelsByProfile ?? defaultModels)[profileId] ?? [],
+      },
+    }),
+    load: async () => {},
+  })
+  const document = {
+    addEventListener(name, fn) {
+      if (!docListeners.has(name)) docListeners.set(name, new Set())
+      docListeners.get(name).add(fn)
+    },
+    removeEventListener(name, fn) {
+      docListeners.get(name)?.delete(fn)
+    },
+    dispatch(name, event) {
+      for (const fn of [...(docListeners.get(name) ?? [])]) fn(event)
+    },
+  }
+  const scope = {
+    kodeT,
+    React: { Fragment: 'fragment' },
+    h: createElement,
+    AbortController,
+    crypto,
+    directory,
+    document,
+    useBotsData: () => (botsLoaded ? { bots: bots ?? [] } : null),
+    useState: value => {
+      const i = cursor++
+      if (!(i in states)) states[i] = typeof value === 'function' ? value() : value
+      return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next }]
+    },
+    useRef: value => { const i = cursor++; return states[i] ??= { current: value } },
+    useEffect: (fn, deps) => {
+      const i = cursor++
+      const old = states[i]
+      if (!old || deps.some((value, index) => value !== old[index])) {
+        states[i] = deps
+        effects.push(() => {
+          cleanups[i]?.()
+          cleanups[i] = fn() || undefined
+        })
+      }
+    },
+    useSyncExternalStore: (_sub, get) => get(),
+    parseHostJson: res => res.json(),
+    fetchHost: async () => Response.json({ revision: 1, roles: [] }),
+    AgentAvatar: 'AgentAvatar',
+    BotAvatar: 'BotAvatar',
+    FastSwitch: 'FastSwitch',
+  }
+  for (const type of ['Button', 'SettingsAddButton', 'SettingsTitle', 'IconChecklistOutlineRegular', 'IconHubOutlineRegular', 'SettingsTag', 'Failure', 'LoadingStatus', 'SkeletonRows', 'SelectField']) scope[type] = type
+  vm.runInNewContext(roles, scope)
+  const render = (fn, props = {}) => {
+    cursor = 0
+    const tree = fn(props)
+    effects.splice(0).forEach(effect => effect())
+    return tree
+  }
+  return { scope, render, document, profiles: profileList, currentBotId }
+}
+
+test('delegation editor enforces finalized field order, zero fallback, and 0px floating popover CSS/behavior', () => {
+  const styles = fragment('styles')
+  assert.match(styles, /\.kode-del-floating-popover\{[^}]*position:absolute;[^}]*z-index:65/)
+  assert.match(styles, /\.kode-del-list-card,[^}]*\.kode-del-editor\{overflow:visible\}/)
+  assert.doesNotMatch(roles, /out\.fallback|draft\.fallback|回退降级/, 'delegation-settings.js must not configure or emit fallback')
+
+  const bots = [
+    { id: 'bot_design', name: '小艺（设计）', backend_key: 'claude', agent: 'Claude Code', model: 'claude-sonnet-4-6', workspaces: ['/srv/kode'], skills: ['ui-audit', 'playwright'] },
+    { id: 'bot_review', name: '深思（审查）', backend_key: 'codex', agent: 'Codex', model: 'gpt-5.3-codex', skills: ['smart-code-review'] },
+  ]
+  const h = buildBotUiHarness({ bots })
+  const props = {
+    profiles: h.profiles,
+    bots,
+    botsLoaded: true,
+    role: { id: 'design-review', name: 'UI 交互设计与走查', description: '输出交互稿', targetKind: 'bot', botId: 'bot_design', botSessionMode: 'child', enabled: true },
+    onSave: () => {},
+    onCancel: () => {},
+  }
+  const tree = h.render(h.scope.DelegationRoleEditor, props)
+  const form = nodes(tree).find(n => n.type === 'form')
+  const sections = form.children.filter(Boolean)
+  // Exact order: 0 preview -> 1 name -> 2 description -> 3 targetKind switch -> 4 mutually exclusive panel -> 5 collapsible governance -> 6 footer
+  assert.equal(sections[0].props.className, 'kode-delegation-editor-preview')
+  assert.ok(textOf(sections[1]).includes('职责名称'))
+  assert.ok(textOf(sections[2]).includes('职责描述'))
+  assert.ok(textOf(sections[3]).includes('执行目标'))
+  assert.equal(sections[4].props['data-panel'], 'bot')
+  assert.equal(sections[5].type, 'details')
+  assert.ok(textOf(sections[5]).includes('权限与嵌套上限（高级治理 · 可选）'))
+  assert.equal(sections[6].props.className, 'kode-settings-footer')
+  assert.ok(!textOf(tree).toLowerCase().includes('fallback'))
+
+  // Floating partner popover: opens on click, filters via search, closes on Escape & outside mousedown & selection
+  const findTrigger = (t, label) => nodes(t).find(n => n.type === 'button' && n.props['aria-label'] === label && n.props['aria-haspopup'] === 'listbox')
+  assert.equal(findTrigger(tree, '选择伙伴').props['aria-expanded'], false)
+  findTrigger(tree, '选择伙伴').props.onClick()
+  let openTree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(findTrigger(openTree, '选择伙伴').props['aria-expanded'], true)
+  const botPopover = nodes(openTree).find(n => n.props?.['data-popover-panel'] === 'bot')
+  assert.ok(botPopover && botPopover.props.className.includes('kode-del-floating-popover'))
+  // Search filters partners
+  const searchInput = nodes(botPopover).find(n => n.type === 'input' && n.props['aria-label'] === '搜索伙伴')
+  searchInput.props.onChange({ target: { value: '深思' } })
+  openTree = h.render(h.scope.DelegationRoleEditor, props)
+  const opts = nodes(openTree).filter(n => n.type === 'button' && n.props.role === 'option')
+  assert.deepEqual(opts.map(o => o.props['data-bot-id']), ['bot_review'])
+  // Escape closes popover
+  h.document.dispatch('keydown', { key: 'Escape', stopPropagation() {} })
+  let closedTree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(findTrigger(closedTree, '选择伙伴').props['aria-expanded'], false)
+  assert.equal(nodes(closedTree).find(n => n.props?.['data-popover-panel'] === 'bot'), undefined)
+
+  // Reopen and close via outside mousedown
+  findTrigger(closedTree, '选择伙伴').props.onClick()
+  openTree = h.render(h.scope.DelegationRoleEditor, props)
+  const anchorNode = nodes(openTree).find(n => n.props?.['data-popover-root'] === 'bot')
+  anchorNode.props.ref.current = { contains: () => false }
+  h.document.dispatch('mousedown', { target: {} })
+  closedTree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(findTrigger(closedTree, '选择伙伴').props['aria-expanded'], false)
+})
+
+test('targetKind=bot saves clean payload without fallback or model overrides, and missing targetKind defaults to agent', () => {
+  const bots = [
+    { id: 'bot_design', name: '小艺（设计）', backend_key: 'claude', agent: 'Claude Code', model: 'claude-sonnet-4-6', workspaces: ['/srv/kode'], skills: ['ui-audit'] },
+    { id: 'bot_review', name: '深思（审查）', backend_key: 'codex', agent: 'Codex', model: 'gpt-5.3-codex' },
+  ]
+  const h = buildBotUiHarness({ bots })
+  const writes = []
+  // Start from legacy role lacking targetKind (treated as agent) with model overrides
+  const legacyRole = {
+    id: 'r-legacy',
+    name: '安全审查',
+    description: '审查代码',
+    profileId: 'builtin-codex',
+    model: 'gpt-5.3-codex',
+    reasoningEffort: 'high',
+    fast: true,
+    enabled: true,
+  }
+  const props = { profiles: h.profiles, bots, botsLoaded: true, role: legacyRole, onSave: role => writes.push(JSON.parse(JSON.stringify(role))), onCancel: () => {} }
+  let tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(tree.props['data-target-kind'], 'agent')
+
+  // Switch to Partner tab, pick bot_review, choose main session mode, set governance cap, and save
+  const botTabBtn = nodes(tree).find(n => n.type === 'button' && n.props['data-kind'] === 'bot')
+  botTabBtn.props.onClick()
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(tree.props['data-target-kind'], 'bot')
+
+  const trigger = nodes(tree).find(n => n.type === 'button' && n.props['aria-label'] === '选择伙伴')
+  trigger.props.onClick()
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  nodes(tree).find(n => n.type === 'button' && n.props['data-bot-id'] === 'bot_review').props.onClick()
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+
+  const mainModeBtn = nodes(tree).find(n => n.type === 'button' && n.props['data-mode'] === 'main')
+  mainModeBtn.props.onClick()
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+
+  const depthInput = nodes(tree).find(n => n.type === 'input' && n.props['aria-label'] === '最大嵌套深度')
+  depthInput.props.onChange({ target: { value: '2' } })
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+
+  nodes(tree).find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+  assert.deepEqual(writes, [{
+    id: 'r-legacy',
+    enabled: true,
+    name: '安全审查',
+    description: '审查代码',
+    targetKind: 'bot',
+    botId: 'bot_review',
+    botSessionMode: 'main',
+    maxDepth: 2,
+  }])
+  for (const forbidden of ['fallback', 'profileId', 'model', 'reasoningEffort', 'fast', 'modelConfig']) {
+    assert.equal(forbidden in writes[0], false, `bot payload must not leak ${forbidden}`)
+  }
+})
+
+test('partner context disables self-selection in floating popover and blocks self-delegation save', () => {
+  const bots = [
+    { id: 'bot_self', name: '主架构师', backend_key: 'codex', agent: 'Codex', model: 'gpt-5.3-codex' },
+    { id: 'bot_other', name: '小艺（设计）', backend_key: 'claude', agent: 'Claude Code', model: 'claude-sonnet-4-6' },
+  ]
+  const h = buildBotUiHarness({ bots, currentBotId: 'bot_self' })
+  const writes = []
+  const props = {
+    profiles: h.profiles,
+    bots,
+    botsLoaded: true,
+    currentBotId: 'bot_self',
+    role: { id: 'r-self', name: '架构任务', description: '排查问题', targetKind: 'bot', botId: 'bot_self', botSessionMode: 'child', enabled: true },
+    onSave: role => writes.push(role),
+    onCancel: () => {},
+  }
+  let tree = h.render(h.scope.DelegationRoleEditor, props)
+  // Self-loop warning shown and save disabled
+  assert.ok(textOf(tree).includes('ERR_SELF_DELEGATION'))
+  const saveBtn = nodes(tree).find(n => n.type === 'Button' && n.props.type === 'submit')
+  assert.equal(saveBtn.props.disabled, true)
+
+  // Open partner popover: self option is disabled and marked 当前伙伴 · 防自环
+  nodes(tree).find(n => n.type === 'button' && n.props['aria-label'] === '选择伙伴').props.onClick()
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  const selfOpt = nodes(tree).find(n => n.type === 'button' && n.props['data-bot-id'] === 'bot_self')
+  const otherOpt = nodes(tree).find(n => n.type === 'button' && n.props['data-bot-id'] === 'bot_other')
+  assert.equal(selfOpt.props.disabled, true)
+  assert.ok(textOf(selfOpt).includes('当前伙伴 · 防自环'))
+  assert.equal(otherOpt.props.disabled, false)
+
+  // Selecting non-self partner clears block and enables save
+  otherOpt.props.onClick()
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(nodes(tree).find(n => n.type === 'Button' && n.props.type === 'submit').props.disabled, false)
+  nodes(tree).find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].botId, 'bot_other')
+})
+
+test('deleted or archived partner displays ERR_BOT_UNAVAILABLE with reselect and switch-to-agent actions', () => {
+  const bots = [
+    { id: 'bot_active', name: '小艺（设计）', backend_key: 'claude', agent: 'Claude Code', model: 'claude-sonnet-4-6' },
+    { id: 'bot_archived', name: '旧版安全官', backend_key: 'codex', archived: true },
+  ]
+  const h = buildBotUiHarness({ bots })
+  const writes = []
+  const props = {
+    profiles: h.profiles,
+    bots,
+    botsLoaded: true,
+    role: { id: 'r-del', name: '安全合规审计', description: '合规检查', targetKind: 'bot', botId: 'bot_archived', botSessionMode: 'child', enabled: true },
+    onSave: role => writes.push(role),
+    onCancel: () => {},
+  }
+  let tree = h.render(h.scope.DelegationRoleEditor, props)
+  const alert = nodes(tree).find(n => n.props?.role === 'alert')
+  assert.ok(alert && textOf(alert).includes('ERR_BOT_UNAVAILABLE'))
+  assert.equal(nodes(tree).find(n => n.type === 'Button' && n.props.type === 'submit').props.disabled, true, 'cannot save unavailable partner without explicit recovery')
+
+  // Clicking 重选伙伴 opens the floating partner picker (archived bot is not selectable)
+  const reselectBtn = nodes(alert).find(n => n.type === 'Button' && textOf(n) === '重选伙伴')
+  assert.ok(reselectBtn)
+  reselectBtn.props.onClick()
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.ok(nodes(tree).find(n => n.props?.['data-popover-panel'] === 'bot'))
+  assert.equal(nodes(tree).find(n => n.props?.['data-bot-id'] === 'bot_archived'), undefined)
+
+  // Clicking 改用 Agent / 模型 switches to Agent tab and restores saveability
+  const switchAgentBtn = nodes(tree).find(n => n.type === 'Button' && textOf(n) === '改用 Agent / 模型')
+  assert.ok(switchAgentBtn)
+  switchAgentBtn.props.onClick()
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(tree.props['data-target-kind'], 'agent')
+  assert.equal(nodes(tree).find(n => n.type === 'Button' && n.props.type === 'submit').props.disabled, false)
+})
+
+test('DelegationRolesEditorList distinguishes badges and filters by 全部 / 伙伴 / 模型 / 异常待修复', () => {
+  const bots = [
+    { id: 'bot_design', name: '小艺（设计）', backend_key: 'claude', agent: 'Claude Code', model: 'claude-sonnet-4-6' },
+    { id: 'bot_review', name: '深思（审查）', backend_key: 'codex', agent: 'Codex', model: 'gpt-5.3-codex' },
+  ]
+  const h = buildBotUiHarness({ bots })
+  const roleList = [
+    { id: 'r-agent', name: '高难度架构实现', description: '重构', profileId: 'builtin-codex', model: 'gpt-5.3-codex', enabled: true },
+    { id: 'r-bot-child', name: 'UI 交互设计与走查', description: '走查', targetKind: 'bot', botId: 'bot_design', botSessionMode: 'child', enabled: true },
+    { id: 'r-bot-main', name: '代码安全与 PR 审查', description: '审查', targetKind: 'bot', botId: 'bot_review', botSessionMode: 'main', enabled: true },
+    { id: 'r-bot-gone', name: '安全合规审计', description: '审计', targetKind: 'bot', botId: 'bot_deleted_01', botName: '旧版安全官', botSessionMode: 'child', enabled: true },
+  ]
+  const props = { roles: roleList, profiles: h.profiles, profilesLoaded: true, bots, botsLoaded: true, onChange: () => {} }
+  let tree = h.render(h.scope.DelegationRolesEditorList, props)
+
+  // All 4 rows rendered with distinct semantic badges
+  const rowItems = t => nodes(t).filter(n => n.type === 'li' && n.props?.className === 'kode-agent-row')
+  assert.equal(rowItems(tree).length, 4)
+  assert.ok(textOf(rowItems(tree)[0]).includes('模型直跑'))
+  assert.ok(textOf(rowItems(tree)[1]).includes('伙伴承接'))
+  assert.ok(textOf(rowItems(tree)[1]).includes('@小艺（设计）'))
+  assert.ok(textOf(rowItems(tree)[1]).includes('开新子会话'))
+  assert.ok(textOf(rowItems(tree)[2]).includes('发到伙伴主会话'))
+  assert.ok(textOf(rowItems(tree)[3]).includes('伙伴已删除 · 需重选'))
+  assert.ok(textOf(rowItems(tree)[3]).includes('重选伙伴'))
+
+  // Filter chips: 全部 / 伙伴 / 模型 / 异常待修复 (expand DelegationRoleFilterBar child component)
+  const filterBar = t => {
+    const el = nodes(t).find(n => n.type === h.scope.DelegationRoleFilterBar)
+    assert.ok(el, 'DelegationRoleFilterBar is rendered')
+    return nodes(el.type(el.props))
+  }
+  const chip = (t, id) => filterBar(t).find(n => n.type === 'button' && n.props['data-filter'] === id)
+  assert.ok(chip(tree, 'all') && chip(tree, 'bot') && chip(tree, 'agent') && chip(tree, 'issue'))
+
+  chip(tree, 'bot').props.onClick()
+  tree = h.render(h.scope.DelegationRolesEditorList, props)
+  assert.deepEqual(rowItems(tree).map(li => li.props.key), ['r-bot-child', 'r-bot-main', 'r-bot-gone'])
+
+  chip(tree, 'agent').props.onClick()
+  tree = h.render(h.scope.DelegationRolesEditorList, props)
+  assert.deepEqual(rowItems(tree).map(li => li.props.key), ['r-agent'])
+
+  chip(tree, 'issue').props.onClick()
+  tree = h.render(h.scope.DelegationRolesEditorList, props)
+  assert.deepEqual(rowItems(tree).map(li => li.props.key), ['r-bot-gone'])
+
+  chip(tree, 'all').props.onClick()
+  tree = h.render(h.scope.DelegationRolesEditorList, props)
+  assert.equal(rowItems(tree).length, 4)
+})
+
+test('main botSessionMode disables maxChildren with clear annotation and omits maxChildren on save', () => {
+  const bots = [
+    { id: 'bot_design', name: '小艺（设计）', backend_key: 'claude', agent: 'Claude Code', model: 'claude-sonnet-4-6' },
+  ]
+  const h = buildBotUiHarness({ bots })
+  const writes = []
+  const props = {
+    profiles: h.profiles,
+    bots,
+    botsLoaded: true,
+    role: {
+      id: 'r-main-cap',
+      name: '设计同步',
+      description: '同步设计规范',
+      targetKind: 'bot',
+      botId: 'bot_design',
+      botSessionMode: 'child',
+      maxDepth: 2,
+      maxChildren: 5,
+      enabled: true,
+    },
+    onSave: role => writes.push(JSON.parse(JSON.stringify(role))),
+    onCancel: () => {},
+  }
+  let tree = h.render(h.scope.DelegationRoleEditor, props)
+  const maxChildrenInput = t => nodes(t).find(n => n.type === 'input' && n.props['aria-label'] === '活跃子会话上限')
+  assert.equal(maxChildrenInput(tree).props.disabled, false)
+  assert.equal(maxChildrenInput(tree).props.value, 5)
+  assert.ok(textOf(tree).includes('maxChildren=5'))
+
+  // Switch to main mode -> maxChildren disabled, annotated, hidden from gov summary, omitted on save
+  nodes(tree).find(n => n.type === 'button' && n.props['data-mode'] === 'main').props.onClick()
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(maxChildrenInput(tree).props.disabled, true)
+  assert.ok(textOf(tree).includes('仅开新子会话（child）生效'))
+  assert.ok(!textOf(tree).includes('maxChildren=5'))
+
+  nodes(tree).find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].botSessionMode, 'main')
+  assert.equal(writes[0].maxDepth, 2)
+  assert.equal('maxChildren' in writes[0], false, 'main mode must not save meaningless maxChildren')
+})
+
+test('floating popover flips upward when bottom space in scroll ancestor is tight while preserving 0px push', () => {
+  const styles = fragment('styles')
+  assert.match(styles, /\.kode-del-floating-popover\.is-flipped\{top:auto;bottom:calc\(100% \+ 6px\)/)
+  assert.match(styles, /\.kode-del-floating-popover\{[^}]*position:absolute;[^}]*z-index:65/)
+
+  const bots = [
+    { id: 'bot_design', name: '小艺（设计）', backend_key: 'claude', agent: 'Claude Code', model: 'claude-sonnet-4-6' },
+    { id: 'bot_review', name: '深思（审查）', backend_key: 'codex', agent: 'Codex', model: 'gpt-5.3-codex' },
+  ]
+  const h = buildBotUiHarness({ bots })
+  const scrollAncestor = {
+    classList: { contains: cls => cls === 'kode-settings-main' },
+    getBoundingClientRect: () => ({ top: 40, bottom: 540, height: 500 }),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const nearBottomAnchor = {
+    parentElement: scrollAncestor,
+    getBoundingClientRect: () => ({ top: 460, bottom: 500, height: 40 }),
+  }
+  const nearTopAnchor = {
+    parentElement: scrollAncestor,
+    getBoundingClientRect: () => ({ top: 80, bottom: 120, height: 40 }),
+  }
+
+  // Pure placement helper verification
+  const flipped = h.scope.computeDelegationPopoverPlacement(nearBottomAnchor, { hasSearch: true })
+  assert.equal(flipped.placement, 'top')
+  assert.ok(flipped.listMaxHeight >= 112 && flipped.listMaxHeight <= 232)
+
+  const downward = h.scope.computeDelegationPopoverPlacement(nearTopAnchor, { hasSearch: true })
+  assert.equal(downward.placement, 'bottom')
+  assert.equal(downward.listMaxHeight, 232)
+
+  // Live DelegationRoleEditor applies is-flipped and bounded maxHeight when anchor is near scroll bottom
+  const props = {
+    profiles: h.profiles,
+    bots,
+    botsLoaded: true,
+    role: { id: 'flip-role', name: '底部职责', description: '测试翻转', targetKind: 'bot', botId: 'bot_design', botSessionMode: 'child', enabled: true },
+    onSave: () => {},
+    onCancel: () => {},
+  }
+  let tree = h.render(h.scope.DelegationRoleEditor, props)
+  const anchorNode = nodes(tree).find(n => n.props?.['data-popover-root'] === 'bot')
+  anchorNode.props.ref.current = nearBottomAnchor
+
+  nodes(tree).find(n => n.type === 'button' && n.props['aria-label'] === '选择伙伴').props.onClick()
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  const panel = nodes(tree).find(n => n.props?.['data-popover-panel'] === 'bot')
+  assert.ok(panel.props.className.includes('is-flipped'), 'popover adds is-flipped when bottom space is tight')
+  assert.equal(panel.props['data-placement'], 'top')
+  const list = nodes(panel).find(n => n.props?.role === 'listbox')
+  assert.match(String(list.props.style.maxHeight), /^\d+px$/)
+})
+
+test('floating popovers support full keyboard navigation, auto-focus search, ARIA attributes, and focus return on Escape', () => {
+  const bots = [
+    { id: 'bot_self', name: '当前伙伴', backend_key: 'codex', agent: 'Codex', model: 'gpt-5.3-codex' },
+    { id: 'bot_design', name: '小艺（设计）', backend_key: 'claude', agent: 'Claude Code', model: 'claude-sonnet-4-6' },
+    { id: 'bot_review', name: '深思（审查）', backend_key: 'codex', agent: 'Codex', model: 'gpt-5.3-codex' },
+    { id: 'bot_qa', name: '质检伙伴', backend_key: 'claude', agent: 'Claude Code', model: 'claude-sonnet-4-6' },
+  ]
+  const h = buildBotUiHarness({ bots, currentBotId: 'bot_self' })
+  const writes = []
+  const props = {
+    profiles: h.profiles,
+    bots,
+    botsLoaded: true,
+    currentBotId: 'bot_self',
+    role: { id: 'kb-role', name: '键盘测试', description: '可访问性', targetKind: 'bot', botId: 'bot_design', botSessionMode: 'child', enabled: true },
+    onSave: role => writes.push(role),
+    onCancel: () => {},
+  }
+  const focusLog = []
+  const makeEl = name => ({ focus() { focusLog.push(name) }, contains: () => true })
+
+  let tree = h.render(h.scope.DelegationRoleEditor, props)
+  const botTrigger = t => nodes(t).find(n => n.type === 'button' && n.props['aria-label'] === '选择伙伴')
+  const searchInput = t => nodes(t).find(n => n.type === 'input' && n.props['aria-label'] === '搜索伙伴')
+  const listbox = t => nodes(t).find(n => n.props?.role === 'listbox' && n.props['aria-label'] === '选择目标伙伴')
+
+  botTrigger(tree).props.ref.current = makeEl('bot-trigger')
+  assert.equal(botTrigger(tree).props['aria-controls'], 'kode-del-kb-role-bot-listbox')
+
+  // Open via ArrowDown on trigger -> auto-focus search input
+  botTrigger(tree).props.onKeyDown({ key: 'ArrowDown', preventDefault() {} })
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  searchInput(tree).props.ref.current = makeEl('bot-search')
+  // Trigger effect check on a fresh open cycle to confirm focus() is invoked on search input
+  h.document.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} })
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(focusLog.at(-1), 'bot-trigger', 'Escape returns focus to trigger button')
+
+  // Reopen with search ref pre-bound
+  botTrigger(tree).props.onClick()
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(focusLog.at(-1), 'bot-search', 'opening searchable popover auto-focuses search input')
+  assert.equal(listbox(tree).props.id, botTrigger(tree).props['aria-controls'])
+  // Initial active option is selected bot_design (index 1, skipping disabled index 0 bot_self)
+  assert.equal(searchInput(tree).props['aria-activedescendant'], 'kode-del-kb-role-bot-opt-1')
+  assert.equal(listbox(tree).props['aria-activedescendant'], 'kode-del-kb-role-bot-opt-1')
+
+  // ArrowDown -> index 2 (bot_review)
+  searchInput(tree).props.onKeyDown({ key: 'ArrowDown', preventDefault() {} })
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(searchInput(tree).props['aria-activedescendant'], 'kode-del-kb-role-bot-opt-2')
+
+  // End -> index 3 (bot_qa)
+  searchInput(tree).props.onKeyDown({ key: 'End', preventDefault() {} })
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(searchInput(tree).props['aria-activedescendant'], 'kode-del-kb-role-bot-opt-3')
+
+  // Home -> index 1 (skips disabled self option at index 0!)
+  searchInput(tree).props.onKeyDown({ key: 'Home', preventDefault() {} })
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(searchInput(tree).props['aria-activedescendant'], 'kode-del-kb-role-bot-opt-1')
+
+  // ArrowUp wraps around past disabled index 0 to index 3 (bot_qa)
+  searchInput(tree).props.onKeyDown({ key: 'ArrowUp', preventDefault() {} })
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(searchInput(tree).props['aria-activedescendant'], 'kode-del-kb-role-bot-opt-3')
+
+  // Enter selects bot_qa, closes popover, and returns focus to trigger
+  searchInput(tree).props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  tree = h.render(h.scope.DelegationRoleEditor, props)
+  assert.equal(botTrigger(tree).props['aria-expanded'], false)
+  assert.equal(focusLog.at(-1), 'bot-trigger', 'Enter selection returns focus to trigger')
+  nodes(tree).find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+  assert.equal(writes[0].botId, 'bot_qa')
 })

@@ -1094,3 +1094,50 @@ test('delegationTriggerPolicy, shouldReadDelegationTrigger, and DelegationTrigge
   await settle()
   assert.match(explicitHarness.renderer.textOf(botTree), /当前全局为仅显式触发/)
 })
+
+test('BotDelegationTab passes currentBotId for self-loop guard and normalizeBotDelegation strips fallback', async () => {
+  const selfBot = {
+    id: 'bot-arch',
+    name: '主架构师',
+    backend_key: 'codex',
+    permission_ceiling: 'default',
+    delegation: {
+      enabled: true,
+      triggerPrompt: null,
+      roles: [
+        { id: 'r-design', name: 'UI 走查', description: '视觉走查', targetKind: 'bot', botId: 'bot-design', botSessionMode: 'child', enabled: true, fallback: { profileId: 'claude' } },
+      ],
+    },
+  }
+  const otherBot = { id: 'bot-design', name: '小艺（设计）', backend_key: 'claude', agent: 'Claude Code', model: 'claude-sonnet-4-6' }
+  const harness = buildClientHarness({ globalRoles: [] })
+  harness.scope.publishBots({ data: { bots: [selfBot, otherBot] }, error: '' })
+
+  // normalizeBotDelegation strips any legacy fallback field
+  const normalized = plain(harness.scope.normalizeBotDelegation(selfBot.delegation))
+  assert.equal('fallback' in normalized.roles[0], false)
+
+  const data = { agents: [{ backend_key: 'codex', name: 'Codex', profile_id: 'codex' }], workspaces: [] }
+  const render = () => harness.renderer.expand(harness.renderer.h(harness.scope.BotSettingsPage, { bot: selfBot, data, initialTab: 'delegation' }))
+  let tree = render()
+  await settle()
+  tree = render()
+
+  // Expand the bot-target role editor and open floating partner picker
+  const editBtn = harness.renderer.findAll(tree, n => n.type === 'Button' && harness.renderer.textOf(n) === '编辑')[0]
+  assert.ok(editBtn)
+  editBtn.props.onClick()
+  tree = render()
+
+  const botTrigger = harness.renderer.findAll(tree, n => n.type === 'button' && n.props['aria-label'] === '选择伙伴')[0]
+  assert.ok(botTrigger)
+  botTrigger.props.onClick()
+  tree = render()
+
+  const selfOption = harness.renderer.findAll(tree, n => n.type === 'button' && n.props['data-bot-id'] === 'bot-arch')[0]
+  const otherOption = harness.renderer.findAll(tree, n => n.type === 'button' && n.props['data-bot-id'] === 'bot-design')[0]
+  assert.ok(selfOption, 'current partner appears in popover list')
+  assert.equal(selfOption.props.disabled, true, 'current partner is disabled to prevent self-loop')
+  assert.ok(harness.renderer.textOf(selfOption).includes('当前伙伴 · 防自环'))
+  assert.equal(otherOption.props.disabled, false)
+})

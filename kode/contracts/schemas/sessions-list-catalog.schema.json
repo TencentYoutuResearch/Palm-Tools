@@ -35,6 +35,48 @@
     "delegationRoles": {
       "$ref": "delegation-roles.schema.json"
     },
+    "bots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tagline": {
+            "type": "string"
+          },
+          "backend_key": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "has_main_session": {
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "unavailable"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      }
+    },
     "sessionNaming": {
       "type": "object",
       "required": [

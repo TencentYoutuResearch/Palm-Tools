@@ -923,4 +923,43 @@ mod multicall_tests {
         assert_eq!(database, Some("/tmp/sync.db".into()));
         assert_eq!(public_url.as_deref(), Some("https://sync.example.com"));
     }
+
+    #[test]
+    fn parses_bot_role_upsert_and_sessions_create_bot_target_flags() {
+        // 3A: kode bot role upsert supports --target-kind, --bot, --bot-session-mode (and --mode alias).
+        assert!(Cli::try_parse_from([
+            "kode", "bot", "role", "upsert", "主架构师",
+            "--name", "UI 走查", "--description", "输出交互走查",
+            "--target-kind", "bot", "--bot", "小艺（设计）", "--bot-session-mode", "main",
+        ]).is_ok());
+        assert!(Cli::try_parse_from([
+            "kode", "bot", "role", "upsert", "主架构师",
+            "--name", "UI 走查", "--description", "输出交互走查",
+            "--bot", "bot_design_01", "--mode", "child",
+        ]).is_ok());
+        assert!(Cli::try_parse_from([
+            "kode", "bot", "role", "upsert", "主架构师",
+            "--name", "UI 走查", "--bot", "bot_1", "--bot-session-mode", "invalid",
+        ]).is_err());
+
+        // 3A: kode sessions create supports --bot, --bot-session-mode, --role without conflicting with --mode.
+        assert!(Cli::try_parse_from([
+            "kode", "sessions", "create",
+            "--bot", "小艺（设计）", "--bot-session-mode", "child",
+            "--mode", "plan", "--prompt", "走查暗色主题",
+        ]).is_ok());
+        assert!(Cli::try_parse_from([
+            "kode", "sessions", "create",
+            "--role", "design-review", "--bot-session-mode", "main",
+            "--prompt", "按职责走查",
+        ]).is_ok());
+        assert!(Cli::try_parse_from([
+            "kode", "sessions", "create",
+            "--bot", "a", "--role", "b",
+        ]).is_err());
+
+        // 3A minimal set: no top-level `delegation` or `delegate` subcommands.
+        assert!(Cli::try_parse_from(["kode", "delegation", "list"]).is_err());
+        assert!(Cli::try_parse_from(["kode", "delegate", "--bot", "a"]).is_err());
+    }
 }

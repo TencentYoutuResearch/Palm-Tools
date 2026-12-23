@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { registerDelegationRolesApi, catalogDelegationRoles } from '../src/delegation-roles.js'
+import { registerDelegationRolesApi, catalogDelegationRoles, normalizeRoles } from '../src/delegation-roles.js'
 
 const role = { id: 'frontend', name: '前端', description: '开发交互与前端界面', profileId: 'custom-ui', model: 'model-a', reasoningEffort: 'high', enabled: true }
 
-function fixture() {
+function fixture({ bots = [] } = {}) {
   let handler, document = { revision: 0, value: null }
   const calls = [], scans = []
   const profile = { id: 'custom-ui', name: '自定义前端', type: 'codebuddy', env: { PRIVATE: 'secret' } }
@@ -13,6 +13,7 @@ function fixture() {
     listModels: async (...args) => { scans.push(args); return [{ id: 'model-a', reasoningEfforts: [{ id: 'high' }] }] },
   } }
   const backend = { call: async (path, input) => {
+    if (path === '/api/v1/messaging/workbench/bots') return { bots: structuredClone(bots) }
     assert.equal(path, '/api/v1/messaging/workbench/documents/delegation-roles')
     calls.push(input)
     if (input) {
@@ -28,7 +29,7 @@ function fixture() {
     await handler(req, res, { principal: { kind } })
     return { status: res.statusCode, data: res.data }
   }
-  return { request, scans, calls, profile, runtime }
+  return { request, scans, calls, profile, runtime, bots }
 }
 
 test('owner role configuration uses the existing profile, model scan and optimistic revision', async () => {
@@ -63,7 +64,7 @@ test('model-facing role catalog publishes enabled records with known profiles an
   const { profile } = fixture()
   const { enabled, ...rest } = role
   const data = catalogDelegationRoles([role, { ...role, id: 'off', enabled: false }, { ...role, profileId: 'removed' }], [profile])
-  assert.deepEqual(data, [{ ...rest, agent: profile.name }])
+  assert.deepEqual(data, [{ ...rest, target_kind: 'agent', agent: profile.name }])
 })
 
 test('Cursor roles preserve legacy IDs and revalidate changes to Fast or model options alone', async () => {
@@ -97,4 +98,72 @@ test('role option schemas reject invalid maps and require a model even for Fast 
     assert.equal(result.status, 400)
   }
   assert.equal(scans.length, 0)
+})
+
+test('bot target roles sanitize agent fields, forbid fallback, and enforce ERR_BOT_UNAVAILABLE and ERR_SELF_DELEGATION', async () => {
+  const bots = [
+    { id: 'bot_design_01', name: '小艺（设计）', backend_key: 'claude' },
+    { id: 'bot_arch_00', name: '主架构师', backend_key: 'codex' },
+  ]
+  const { request, profile } = fixture({ bots })
+  const save = (expectedRevision, roles) => request('POST', { expectedRevision, roles })
+
+  // Save a bot role with stale agent fields: sanitized cleanly and defaulted to child mode.
+  const noisyBotRole = {
+    id: 'design-review', name: 'UI 走查', description: '输出交互与双色截图',
+    targetKind: 'bot', botId: 'bot_design_01',
+    profileId: 'custom-ui', model: 'model-a', fast: true,
+    maxDepth: 2, enabled: true,
+  }
+  const saved = await save(0, [noisyBotRole])
+  assert.equal(saved.status, 200)
+  assert.deepEqual(saved.data.roles, [{
+    id: 'design-review', name: 'UI 走查', description: '输出交互与双色截图',
+    targetKind: 'bot', botId: 'bot_design_01', botSessionMode: 'child',
+    maxDepth: 2, enabled: true,
+  }])
+
+  // Forbid fallback field explicitly.
+  const withFallback = await save(1, [{ ...saved.data.roles[0], fallback: { profileId: 'custom-ui' } }])
+  assert.equal(withFallback.status, 400)
+  assert.match(withFallback.data.error, /fallback/)
+
+  // Missing/deleted bot fails on save with ERR_BOT_UNAVAILABLE.
+  const missingBot = await save(1, [{
+    id: 'dead', name: '已删', description: '测试',
+    targetKind: 'bot', botId: 'bot_deleted', botSessionMode: 'main', enabled: true,
+  }])
+  assert.equal(missingBot.status, 400)
+  assert.match(missingBot.data.error, /ERR_BOT_UNAVAILABLE/)
+
+  // Self-delegation in bot context fails with ERR_SELF_DELEGATION.
+  assert.throws(
+    () => normalizeRoles([{
+      id: 'self', name: '自环', description: '不允许',
+      targetKind: 'bot', botId: 'bot_arch_00', enabled: true,
+    }], { ownerBotId: 'bot_arch_00' }),
+    /ERR_SELF_DELEGATION/,
+  )
+
+  // Deleting target bot allows disabling the broken role, but re-enabling fails with ERR_BOT_UNAVAILABLE.
+  bots.splice(0, 1)
+  assert.equal((await save(1, [{ ...saved.data.roles[0], enabled: false }])).status, 200)
+  const reenable = await save(2, [{ ...saved.data.roles[0], enabled: true }])
+  assert.equal(reenable.status, 400)
+  assert.match(reenable.data.error, /ERR_BOT_UNAVAILABLE/)
+
+  // Catalog projects target_kind, bot_id, bot_name, bot_session_mode, bot_status (available/unavailable).
+  const catalog = catalogDelegationRoles([
+    { id: 'r-ok', name: 'A', description: 'D', targetKind: 'bot', botId: 'bot_arch_00', botSessionMode: 'main', enabled: true },
+    { id: 'r-dead', name: 'B', description: 'D', targetKind: 'bot', botId: 'bot_design_01', enabled: true },
+  ], [profile], { bots: [{ id: 'bot_arch_00', name: '主架构师' }] })
+  assert.deepEqual(catalog, [
+    { id: 'r-ok', name: 'A', description: 'D', target_kind: 'bot', bot_id: 'bot_arch_00', bot_name: '主架构师', bot_session_mode: 'main', bot_status: 'available' },
+    { id: 'r-dead', name: 'B', description: 'D', target_kind: 'bot', bot_id: 'bot_design_01', bot_session_mode: 'child', bot_status: 'unavailable' },
+  ])
+  // Self target in bot context is marked unavailable.
+  const selfCatalog = catalogDelegationRoles([
+    { id: 'r-self', name: 'Self', description: 'D', targetKind: 'bot', botId: 'bot_arch_00', enabled: true },
+  ], [profile], { bots: [{ id: 'bot_arch_00', name: '主架构师' }], ownerBotId: 'bot_arch_00' })
+  assert.equal(selfCatalog[0].bot_status, 'unavailable')
 })

@@ -1477,10 +1477,12 @@
     const enabled = typeof value.enabled === 'boolean' ? value.enabled : null
     const triggerPrompt = typeof value.triggerPrompt === 'string' && value.triggerPrompt.trim() ? value.triggerPrompt.trim() : null
     const roles = Array.isArray(value.roles)
-      ? value.roles.map(role => ({
-          ...role,
-          ...(role?.modelConfig && typeof role.modelConfig === 'object' ? { modelConfig: { ...role.modelConfig } } : {}),
-        }))
+      ? value.roles.map(role => {
+          const clean = { ...role }
+          delete clean.fallback
+          if (clean.modelConfig && typeof clean.modelConfig === 'object') clean.modelConfig = { ...clean.modelConfig }
+          return clean
+        })
       : []
     return { enabled, triggerPrompt, roles }
   }
@@ -1921,6 +1923,8 @@
     const reg = typeof directory === 'function' ? directory(undefined, 'local', true) : null
     const snap = reg ? useSyncExternalStore(reg.subscribe, reg.getSnapshot) : { data: null }
     const profiles = (snap?.data && snap.data.profiles) || []
+    const botsData = typeof useBotsData === 'function' ? useBotsData() : null
+    const bots = Array.isArray(botsData?.bots) ? botsData.bots : []
     const integration = typeof useIntegrationSettings === 'function' ? useIntegrationSettings('local') : { data: null }
     const [globalState, setGlobalState] = useState({ roles: null, triggerPrompt: null, defaultTriggerPrompt: null, autoScope: null, loading: true, error: '' })
     const [syncing, setSyncing] = useState(false)
@@ -2063,6 +2067,9 @@
             roles: effectiveRoles,
             profiles,
             profilesLoaded: Boolean(snap?.data),
+            bots,
+            botsLoaded: Boolean(botsData),
+            currentBotId: bot?.id || null,
             busy: busy || syncing,
             emptyText: '该伙伴暂无委派职责，可点击下方「添加职责」或从全局最新职责同步。',
             onChange: nextRoles => updateDelegation({ roles: nextRoles }),

@@ -102,3 +102,30 @@ test('seeded properties reject lossy values and invalid fields and accept valid 
     assert.equal(validate('evolution-roles', [{ ...evaluation, success_rate: 1.01 + random(1000) }]).ok, false);
   }
 });
+
+test('delegation-roles enforces conditional targetKind/target_kind requirements and rejects fallback or unknown fields', () => {
+  // Valid legacy agent role (no targetKind), explicit camelCase agent, snake_case catalog agent, camelCase bot, snake_case bot.
+  assert.deepEqual(validate('delegation-roles', [
+    { id: 'r1', name: 'A', description: 'D', profileId: 'builtin-codex' },
+    { id: 'r2', name: 'B', description: 'D', targetKind: 'agent', profileId: 'builtin-claude', enabled: true },
+    { id: 'r3', name: 'C', description: 'D', target_kind: 'agent', profileId: 'builtin-codex', agent: 'Codex' },
+    { id: 'r4', name: 'D', description: 'D', targetKind: 'bot', botId: 'bot_1', botSessionMode: 'child', enabled: true },
+    { id: 'r5', name: 'E', description: 'D', target_kind: 'bot', bot_id: 'bot_1', bot_name: 'Partner', bot_session_mode: 'main', bot_status: 'available' },
+  ]), { ok: true, errors: [] });
+
+  // Invalid conditional cases:
+  // 1) targetKind=bot without botId (even if profileId is present)
+  assert.equal(validate('delegation-roles', [{ id: 'b1', name: 'B', description: 'D', targetKind: 'bot' }]).ok, false);
+  assert.equal(validate('delegation-roles', [{ id: 'b2', name: 'B', description: 'D', targetKind: 'bot', profileId: 'builtin-codex' }]).ok, false);
+  assert.equal(validate('delegation-roles', [{ id: 'b3', name: 'B', description: 'D', target_kind: 'bot' }]).ok, false);
+  assert.equal(validate('delegation-roles', [{ id: 'b4', name: 'B', description: 'D', targetKind: 'bot', botId: '' }]).ok, false);
+  // 2) targetKind=agent (or omitted) without profileId (even if botId is present)
+  assert.equal(validate('delegation-roles', [{ id: 'a1', name: 'A', description: 'D', targetKind: 'agent' }]).ok, false);
+  assert.equal(validate('delegation-roles', [{ id: 'a2', name: 'A', description: 'D', targetKind: 'agent', botId: 'bot_1' }]).ok, false);
+  assert.equal(validate('delegation-roles', [{ id: 'a3', name: 'A', description: 'D' }]).ok, false);
+  assert.equal(validate('delegation-roles', [{ id: 'a4', name: 'A', description: 'D', target_kind: 'agent' }]).ok, false);
+  // 3) fallback explicitly forbidden
+  assert.equal(validate('delegation-roles', [{ id: 'f1', name: 'F', description: 'D', targetKind: 'bot', botId: 'bot_1', fallback: { profileId: 'builtin-codex' } }]).ok, false);
+  // 4) unknown extra fields rejected
+  assert.equal(validate('delegation-roles', [{ id: 'u1', name: 'U', description: 'D', profileId: 'builtin-codex', unknownExtra: true }]).ok, false);
+});

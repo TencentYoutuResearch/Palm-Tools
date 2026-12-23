@@ -1531,9 +1531,12 @@ fn url_decode_simple(s: &str) -> String {
 #[derive(Debug)]
 enum ApiError {
     Unauthorized,
+    Forbidden(String),
     NotFound(String),
     BadRequest(String),
     Conflict(String),
+    TooManyRequests(String),
+    BadGateway(String),
     ServiceUnavailable(String),
     Internal(String),
 }
@@ -1542,9 +1545,12 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (code, name, detail) = match self {
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", String::new()),
+            ApiError::Forbidden(d) => (StatusCode::FORBIDDEN, "forbidden", d),
             ApiError::NotFound(d) => (StatusCode::NOT_FOUND, "not_found", d),
             ApiError::BadRequest(d) => (StatusCode::BAD_REQUEST, "bad_request", d),
             ApiError::Conflict(d) => (StatusCode::CONFLICT, "conflict", d),
+            ApiError::TooManyRequests(d) => (StatusCode::TOO_MANY_REQUESTS, "too_many_requests", d),
+            ApiError::BadGateway(d) => (StatusCode::BAD_GATEWAY, "bad_gateway", d),
             ApiError::ServiceUnavailable(d) => {
                 (StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable", d)
             }
