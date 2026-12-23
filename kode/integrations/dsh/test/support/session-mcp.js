@@ -17,6 +17,7 @@ export async function sessionMcp(hub, registration) {
     {
       env: {
         ...process.env,
+        KODE_MANAGED_SESSION: '',
         KODE_MESSAGING_URL: hub.url,
         KODE_MESSAGING_TOKEN_FILE: file,
       },

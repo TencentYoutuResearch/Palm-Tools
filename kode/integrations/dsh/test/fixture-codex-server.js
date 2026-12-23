@@ -26,7 +26,7 @@ input.on('line', line => { void receive(JSON.parse(line)).catch(error => send({ 
 async function receive(message) {
   const { id, method, params } = message
   const record = data => appendFile(process.env.KODE_FIXTURE_RPC_LOG, JSON.stringify({ ...data, label: process.env.KODE_FIXTURE_AGENT_LABEL, hostCredentialPresent: Boolean(process.env.KODE_BRIDGE_TOKEN || process.env.KODE_MESSAGING_ADMIN_TOKEN_FILE || process.env.KODE_SESSION_ID) }) + '\n')
-  if (process.env.KODE_FIXTURE_RPC_LOG && method) await record({ method, params })
+  if (process.env.KODE_FIXTURE_RPC_LOG && method) await record({ method, params, managedSession: process.env.KODE_MANAGED_SESSION })
   if (method === 'initialize') return result(id, { userAgent: 'fixture' })
   if (method === 'initialized') return
   if (method === 'model/list') return result(id, { data: [{ id: 'fixture', model: 'fixture', displayName: 'Fixture', supportedReasoningEfforts:[{reasoningEffort:'medium',description:'Balanced'},{reasoningEffort:'high',description:'Deep'}],defaultReasoningEffort:'medium',serviceTiers:[{id:'priority',name:'Fast',description:'2x speed'}],additionalSpeedTiers:['fast'],defaultServiceTier:null }], nextCursor: null })
@@ -51,6 +51,13 @@ async function receive(message) {
   if (method === 'thread/resume' && process.env.KODE_FIXTURE_REQUIRE_ROLLOUT &&
       !existsSync(join(process.env.CODEX_HOME, params.threadId))) {
     return send({ id, error: { code: -32600, message: process.env.KODE_FIXTURE_RESUME_ERROR ?? `no rollout found for thread id ${params.threadId}` } })
+  }
+  if ((method === 'thread/start' || method === 'thread/resume' || method === 'thread/fork')
+      && process.env.KODE_FIXTURE_REQUIRE_DISABLED_MAILBOX_TRANSPORT === '1'
+      && params?.config?.mcp_servers?.kode_sessions
+      && !params.config.mcp_servers.kode_sessions.command
+      && !params.config.mcp_servers.kode_sessions.url) {
+    return send({ id, error: { code: -32602, message: 'Invalid transport configuration for mcp_servers.kode_sessions: missing command or url' } })
   }
   if (method === 'thread/start' && process.env.KODE_FIXTURE_START_ERROR) {
     return send({ id, error: { code: -32600, message: process.env.KODE_FIXTURE_START_ERROR } })

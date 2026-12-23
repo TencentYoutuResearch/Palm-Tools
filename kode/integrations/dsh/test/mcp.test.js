@@ -1,7 +1,8 @@
 import { checkMcpPages } from './support/mcp-pages.js'
+import { sessionMcp } from './support/session-mcp.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { createInterface } from 'node:readline'
@@ -11,6 +12,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { BackendClient } from '../src/backend-client.js'
+import { promisify } from 'node:util'
 const url = process.env.KODE_TEST_BACKEND_URL
 const tokenFile = process.env.KODE_TEST_TOKEN_FILE
 
@@ -20,7 +22,7 @@ test('MCP exposes session-bound model tools over real stdio and HTTP', { skip: !
   const source = await admin.call('/api/v1/messaging/sessions', { session_id: `mcp-${randomUUID()}`, title: 'MCP caller', runtime: 'external' })
   const target = await admin.call('/api/v1/messaging/sessions', { session_id: `target-${randomUUID()}`, title: 'Target', runtime: 'external' })
   const ownToken = join(root, 'session.token'); await writeFile(ownToken, source.owner_token, { mode: 0o600 })
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/mcp.js', import.meta.url))], { env: { ...process.env, KODE_MESSAGING_URL: url, KODE_MESSAGING_TOKEN_FILE: ownToken }, stdio: ['pipe', 'pipe', 'inherit'] })
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/mcp.js', import.meta.url))], { env: { ...process.env, KODE_MANAGED_SESSION: '', KODE_MESSAGING_URL: url, KODE_MESSAGING_TOKEN_FILE: ownToken }, stdio: ['pipe', 'pipe', 'inherit'] })
   const pending = new Map(); let next = 0
   const lines = createInterface({ input: child.stdout })
   lines.on('line', line => { const result = JSON.parse(line); pending.get(result.id)?.(result); pending.delete(result.id) })
@@ -64,7 +66,52 @@ test('MCP exposes session-bound model tools over real stdio and HTTP', { skip: !
   }
 })
 
-test('stdio MCP marks an empty wait as timed out but leaves an empty read unmarked', { timeout: 5000 }, async t => {
+test('managed stdio MCP unconditionally rejects both static token files and native admin-token + numeric KODE_SESSION_ID credentials', async () => {
+  const mcpPath = fileURLToPath(new URL('../src/mcp.js', import.meta.url))
+  for (const env of [
+    { KODE_MANAGED_SESSION: '1', KODE_MESSAGING_TOKEN_FILE: '/nonexistent/kode-fixture-token' },
+    {
+      KODE_MANAGED_SESSION: '1',
+      KODE_MESSAGING_ADMIN_TOKEN_FILE: '/nonexistent/kode-admin-token',
+      KODE_SESSION_ID: '42',
+    },
+    { KODE_MANAGED_SESSION: '1' },
+  ]) {
+    await assert.rejects(promisify(execFile)(process.execPath, [mcpPath], {
+      env,
+      timeout: 5000,
+    }), error => {
+      assert.equal(error.code, 1)
+      assert.equal(error.stdout, '')
+      assert.match(error.stderr, /Static Kode messaging is disabled in managed sessions/)
+      return true
+    })
+  }
+})
+
+test('sessionMcp helper explicitly clears KODE_MANAGED_SESSION so tests succeed inside managed sessions', { timeout: 5000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-session-mcp-helper-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const server = createServer((_req, res) => {
+    res.setHeader('content-type', 'application/json')
+    res.end('{}')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const previous = process.env.KODE_MANAGED_SESSION
+  process.env.KODE_MANAGED_SESSION = '1'
+  t.after(() => {
+    if (previous === undefined) delete process.env.KODE_MANAGED_SESSION
+    else process.env.KODE_MANAGED_SESSION = previous
+  })
+  const mcp = await sessionMcp(
+    { root, url: `http://127.0.0.1:${server.address().port}` },
+    { owner_token: 'fixture-owner-token', session: { address: { session_id: 'helper-fixture' } } },
+  )
+  await mcp.close()
+})
+
+test('external stdio MCP registers messaging tools and marks only empty waits as timed out', { timeout: 5000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-mcp-wait-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const token = join(root, 'session.token')
@@ -87,14 +134,18 @@ test('stdio MCP marks an empty wait as timed out but leaves an empty read unmark
       ...process.env,
       KODE_MESSAGING_URL: `http://127.0.0.1:${server.address().port}`,
       KODE_MESSAGING_TOKEN_FILE: token,
+      KODE_MANAGED_SESSION: '',
     },
     stdio: ['pipe', 'pipe', 'inherit'],
   })
   t.after(() => child.kill())
   const lines = createInterface({ input: child.stdout })
   const pages = []
-  lines.on('line', line => pages.push(JSON.parse(JSON.parse(line).result.content[0].text)))
   const exited = once(child, 'exit')
+  const listed = once(lines, 'line')
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 'list', method: 'tools/list' }) + '\n')
+  assert.ok(JSON.parse((await listed)[0]).result.tools.some(tool => tool.name === 'kode_sessions_send'))
+  lines.on('line', line => pages.push(JSON.parse(JSON.parse(line).result.content[0].text)))
   for (const [id, name] of ['kode_sessions_wait', 'kode_sessions_read'].entries()) {
     const response = once(lines, 'line')
     child.stdin.write(JSON.stringify({

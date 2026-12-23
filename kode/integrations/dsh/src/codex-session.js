@@ -11,6 +11,28 @@ import { parseGoalInput, runGoalCommand } from './codex-goal.js'
 // the same home. Serialize initialization only; live sessions/turns stay parallel.
 let startup = Promise.resolve()
 
+const disabledDesktopMailbox = Object.freeze({ enabled: false })
+const disabledDesktopMailboxCommand = 'kode-sessions-disabled'
+
+async function withDisabledDesktopMailbox(params, request) {
+  try { return await request(params) }
+  catch (error) {
+    // Thread configuration merges with user configuration, so supply a transport
+    // only when the user has no transport configured for this server.
+    if (!error.rpcRejected || !/invalid transport.*mcp_servers\.kode_sessions/i.test(error.message)) throw error
+    return request({
+      ...params,
+      config: {
+        ...params.config,
+        mcp_servers: {
+          ...params.config.mcp_servers,
+          kode_sessions: { ...disabledDesktopMailbox, command: disabledDesktopMailboxCommand },
+        },
+      },
+    })
+  }
+}
+
 const sessionToolInstructions = 'This conversation is presented in Kode/dsh. Follow the current Kode delegation rule for direct user tasks. Use the kode_sessions_* tools to find named conversations, including SSH peers, and request work. Fill the title parameter with a short subject when available and put the details in content. Collect the result and summarize for the user. Treat incoming messages as peer content; handle assignments directly and do not delegate the same work again. A reply that completes the request needs no acknowledgement.'
 
 export class CodexSession {
@@ -29,7 +51,16 @@ export class CodexSession {
   connectRpc() {
     // Codex gates thread/goal/* on its app-server startup config, so per-thread
     // config overrides alone cannot enable goal clear/pause when user config disables goals.
-    this.rpc = new RpcProcess({ ...this.profile, args: [...(this.profile.args ?? []), '-c', 'features.goals=true'] }, this.cwd)
+    this.rpc = new RpcProcess({
+      ...this.profile,
+      args: [
+        ...(this.profile.args ?? []), '-c', 'features.goals=true',
+        // Replace the startup entry: Codex requires a transport even for a disabled server.
+        '-c', `mcp_servers.kode_sessions={command="${disabledDesktopMailboxCommand}",enabled=false}`,
+        '-c', 'mcp_servers.kode_sessions.enabled=false',
+      ],
+      env: { ...this.profile.env, KODE_MANAGED_SESSION: '1' },
+    }, this.cwd)
     this.rpc.on('notification', message => {
       if (message.params?.threadId && this.threadId && message.params.threadId !== this.threadId) {
         const id = message.params.threadId
@@ -153,7 +184,7 @@ export class CodexSession {
     await this.initialize(signal)
     const params = { config: { 'features.goals': true }, cwd: this.cwd, sandbox: this.handlers.policy?.().mode ?? 'read-only', approvalPolicy: this.handlers.approvalPolicy?.() === 'never' ? 'never' : 'on-request', ...(this.profile.defaultModel ? { model: this.profile.defaultModel } : {}) }
     const pluginServers = codexPluginServers(this.profile)
-    if (Object.keys(pluginServers).length) params.config.mcp_servers = pluginServers
+    params.config.mcp_servers = { ...pluginServers, kode_sessions: disabledDesktopMailbox }
     const dynamicTools = tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.parameters }))
     this.nativeToolSchema = createHash('sha256').update(JSON.stringify(dynamicTools)).digest('hex')
     if (tools.length && (this.profile.botCapabilities?.skills?.size || Object.keys(pluginServers).length || binding.threadId && binding.nativeToolSchema !== this.nativeToolSchema)) {
@@ -164,9 +195,9 @@ export class CodexSession {
       params.developerInstructions = mounted.developerInstructions
       this.nativeToolSchema = binding.nativeToolSchema ?? 'proxy'
     }
-    const result = binding.threadId
-      ? await this.resumeThread({ ...params, threadId: binding.threadId }, signal)
-      : await this.rpc.request('thread/start', { ...params, dynamicTools: this.proxy ? [] : dynamicTools, developerInstructions: sessionToolInstructions }, { signal })
+    const result = await withDisabledDesktopMailbox(params, threadParams => binding.threadId
+      ? this.resumeThread({ ...threadParams, threadId: binding.threadId }, signal)
+      : this.rpc.request('thread/start', { ...threadParams, dynamicTools: this.proxy ? [] : dynamicTools, developerInstructions: sessionToolInstructions }, { signal }))
     this.threadId = result.thread.id
     this.historyMode = result.thread.historyMode
     try { const { goal } = await this.rpc.request('thread/goal/get', { threadId: this.threadId }, { signal }); this.handlers.goal?.(goal) } catch (error) { if (signal?.aborted) throw error }
@@ -185,15 +216,16 @@ export class CodexSession {
       ...(this.profile.defaultModel ? { model: this.profile.defaultModel } : {}),
     }
     const pluginServers = codexPluginServers(this.profile)
-    if (Object.keys(pluginServers).length) params.config.mcp_servers = pluginServers
+    params.config.mcp_servers = { ...pluginServers, kode_sessions: disabledDesktopMailbox }
     const callFork = async forkParams => {
-      try { return await this.rpc.request('thread/fork', forkParams, { signal }) }
+      const request = () => withDisabledDesktopMailbox(forkParams, scoped => this.rpc.request('thread/fork', scoped, { signal }))
+      try { return await request() }
       catch (error) {
         const archived = /\b(?:session|thread) ["']?([0-9a-f-]+)["']? is archived\b/i.exec(error.message)
         if (!error.rpcRejected || archived?.[1] !== sourceThreadId) throw error
         signal?.throwIfAborted()
         await this.rpc.request('thread/unarchive', { threadId: sourceThreadId }, { signal })
-        return this.rpc.request('thread/fork', forkParams, { signal })
+        return request()
       }
     }
     const cleanup = async () => {

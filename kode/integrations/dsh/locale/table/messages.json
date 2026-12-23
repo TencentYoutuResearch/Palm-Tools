@@ -14304,6 +14304,15 @@
       "ru": "Недействительная сессия или проект.",
       "pt": "Sessão ou projeto inválido."
     },
+    "无效目标会话": {
+      "en": "Invalid target session",
+      "ja": "無効な対象セッション",
+      "es": "Sesión de destino no válida",
+      "fr": "Session cible invalide",
+      "de": "Ungültige Zielsitzung",
+      "ru": "Недопустимая целевая сессия",
+      "pt": "Sessão de destino inválida"
+    },
     "无未合入提交且工作区干净，可安全移除": {
       "en": "No unmerged commits, clean workspace, safe to remove",
       "de": "Keine nicht gemergten Commits und sauberer Arbeitsbereich, daher sicher entfernbar",

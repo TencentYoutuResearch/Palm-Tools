@@ -153,7 +153,7 @@ export class BackendAgentProfiles extends AgentProfiles {
         const key = this.sharedState?.desktop_ids?.[binding.profile.id]
         if (key) binding.backendKey ??= key
       }
-      if (isDeepStrictEqual(state.bindings, previous, true)) {
+      if (isDeepStrictEqual(state.bindings, { ...previous })) {
         this.bindings = previous
         return structuredClone(result)
       }
@@ -185,7 +185,7 @@ export class BackendAgentProfiles extends AgentProfiles {
       const result = operation(state)
       // bind() still checks the latest registry, but an existing binding
       // should not rewrite the entire agents document on every turn.
-      if (bindingOnly && isDeepStrictEqual(state.bindings, this.bindings, true)) return structuredClone(result)
+      if (bindingOnly && isDeepStrictEqual(state.bindings, { ...this.bindings })) return structuredClone(result)
       this.adopt(await this.document.write(state))
       return structuredClone(result)
     })

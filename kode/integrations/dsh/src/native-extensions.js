@@ -12,6 +12,7 @@ export const RESERVED_MCP_SERVER_NAMES = Object.freeze([
   'kode-shared-services',
   'kode-memory-mcp',
   'kode-sessions-mcp',
+  'kode_sessions',
 ])
 const RESERVED_MCP_NAME_SET = new Set(RESERVED_MCP_SERVER_NAMES)
 export function isReservedMcpServerName(name) {

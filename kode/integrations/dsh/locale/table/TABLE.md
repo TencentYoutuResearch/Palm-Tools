@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2958 / 2958 | 100.0% |
-| en | English | 2958 / 2958 | 100.0% |
-| ja | 日本語 | 2860 / 2958 | 96.7% |
-| es | Español | 2855 / 2958 | 96.5% |
-| fr | Français | 2855 / 2958 | 96.5% |
-| de | Deutsch | 2855 / 2958 | 96.5% |
-| ru | Русский | 2855 / 2958 | 96.5% |
-| pt | Português (Brasil) | 2855 / 2958 | 96.5% |
+| zh | 中文 | 2959 / 2959 | 100.0% |
+| en | English | 2959 / 2959 | 100.0% |
+| ja | 日本語 | 2861 / 2959 | 96.7% |
+| es | Español | 2856 / 2959 | 96.5% |
+| fr | Français | 2856 / 2959 | 96.5% |
+| de | Deutsch | 2856 / 2959 | 96.5% |
+| ru | Русский | 2856 / 2959 | 96.5% |
+| pt | Português (Brasil) | 2856 / 2959 | 96.5% |
 
-源文案 2958 条；Client 源码中尚未收录的中文文案 133 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2959 条；Client 源码中尚未收录的中文文案 133 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -1652,6 +1652,7 @@
 | 无提交 | No commits | コミットなし | Sin commits | Aucun commit | Keine Commits | Нет коммитов | Nenhum commit |
 | 无效 SSH 配置路径。 | Invalid SSH config path. | SSH 設定のパスが無効です。 | Ruta de configuración SSH no válida. | Chemin de configuration SSH invalide. | Ungültiger SSH-Konfigurationspfad. | Недопустимый путь к конфигурации SSH. | Caminho de configuração do SSH inválido. |
 | 无效会话或项目。 | Invalid session or project. | セッションまたはプロジェクトが無効です。 | Sesión o proyecto no válidos. | Session ou projet invalide. | Ungültige Sitzung oder ungültiges Projekt. | Недействительная сессия или проект. | Sessão ou projeto inválido. |
+| 无效目标会话 | Invalid target session | 無効な対象セッション | Sesión de destino no válida | Session cible invalide | Ungültige Zielsitzung | Недопустимая целевая сессия | Sessão de destino inválida |
 | 无未合入提交且工作区干净，可安全移除 | No unmerged commits, clean workspace, safe to remove | 未マージのコミットがなくワークスペースもクリーンなため、安全に削除できます | Sin commits sin fusionar y espacio de trabajo limpio; se puede quitar sin riesgo | Aucun commit non fusionné et espace de travail propre, suppression sans risque | Keine nicht gemergten Commits und sauberer Arbeitsbereich, daher sicher entfernbar | Нет неслитых коммитов, рабочая область чистая — можно безопасно удалить | Sem commits não mesclados e espaço de trabalho limpo; pode ser removido com segurança |
 | 无法保存头像规则，请重试。 | Could not save avatar rules. Please try again. | アバタールールを保存できませんでした。もう一度お試しください。 | No se pudieron guardar las reglas de avatar. Inténtalo de nuevo. | Impossible d'enregistrer les règles d'avatar. Veuillez réessayer. | Avatar-Regeln konnten nicht gespeichert werden. Bitte versuchen Sie es erneut. | Не удалось сохранить правила аватаров. Попробуйте ещё раз. | Não foi possível salvar as regras de avatar. Tente novamente. |
 | 无法保存显示设置，请检查当前设备的存储权限。 | Couldn't save display settings. Check storage permissions on this device. | 表示設定を保存できませんでした。このデバイスのストレージ権限を確認してください。 | No se pudo guardar la configuración de visualización. Comprueba los permisos de almacenamiento de este dispositivo. | Impossible d’enregistrer les paramètres d’affichage. Vérifiez les autorisations de stockage de cet appareil. | Die Anzeigeeinstellungen konnten nicht gespeichert werden. Prüfe die Speicherberechtigungen auf diesem Gerät. | Не удалось сохранить настройки отображения. Проверьте разрешения на доступ к хранилищу на этом устройстве. | Não foi possível salvar as configurações de exibição. Verifique as permissões de armazenamento deste dispositivo. |
