@@ -544,13 +544,19 @@ test('linked rows use durable activity and exclude archived children', async () 
 test('a migrated local dispatch appears in the recent capsule and folds under its partner', async () => {
   const child = 'mobile-dispatched'
   const parent = 'session-main'
+  const untimed = 'mobile-untimed'
   const runtime = [{
     id: 42, runtime: 'dsh', runtime_session_id: child, status: 'idle',
     child_started_at: 1000, child_last_active_at: 3500,
+  }, {
+    id: 43, runtime: 'dsh', runtime_session_id: untimed, status: 'idle', parent_session_id: 41,
   }]
   const legacy = 'local-abcdef:42'
   const row = { parent, kind: 'subtask', title: 'Dispatched', created: 900 }
-  const links = sessionTreeLinks({ links: { [child]: { ...row, child_id: 42 } } }, { runtimeSessions: runtime })
+  const links = sessionTreeLinks({ links: {
+    [child]: { ...row, child_id: 42 },
+    [untimed]: { ...row, title: 'Untimed dispatch', child_id: 43 },
+  } }, { runtimeSessions: runtime })
   const legacyLinks = sessionTreeLinks({ links: { [legacy]: { ...row, child_node_id: 'local-abcdef' } } }, { runtimeSessions: runtime })
   assert.equal(legacyLinks[0].last_active_at, undefined)
   assert.equal(links[0].last_active_at, 3500)
@@ -568,18 +574,21 @@ test('a migrated local dispatch appears in the recent capsule and folds under it
   pill.props.onClick()
   const tree = h.render(() => expand(dock.component(props)))
   assert.match(collectText(tree), /Dispatched/)
+  assert.match(collectText(tree), /Untimed dispatch[\s\S]*—/)
 
   const view = botsView({
     bots: [{ id: 'kit', name: 'Kit', main_session: { runtime: 'dsh', session_id: parent } }],
-    adopted: { [child]: 'kit' },
-  }, { sessions: [{ sessionId: parent }, { sessionId: child }], archived: new Set(), workspaces: [], links })
-  assert.ok(view.bots[0].sessions.some(session => session.id === child && session.adopted && session.kind === 'subtask'))
+    adopted: { [child]: 'kit', [untimed]: 'kit' },
+  }, { sessions: [parent, child, untimed].map(sessionId => ({ sessionId })), archived: new Set(), workspaces: [], sessionLinks: links })
+  for (const id of [child, untimed]) {
+    assert.ok(view.bots[0].sessions.some(session => session.id === id && session.adopted && session.kind === 'subtask'))
+  }
 
   const sidebar = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
   const lifecycle = await readFile(new URL('../src/agent-client/session-lifecycle-tree.js', import.meta.url), 'utf8')
   const start = sidebar.indexOf('const foldState =')
   const end = sidebar.indexOf('const { foldedChildParents', start)
-  const catalog = { ids: [parent, child] }
+  const catalog = { ids: [parent, child, untimed] }
   const folded = vm.runInNewContext(lifecycle + '\n' + sidebar.slice(start, end) + '\nfoldState', {
     React: { useMemo: callback => callback() },
     decorated: { sessions: catalog, foldedChildren: [], archivedIds: [] },
@@ -588,6 +597,7 @@ test('a migrated local dispatch appears in the recent capsule and folds under it
     cssString: JSON.stringify,
   })
   assert.equal(folded.foldedChildParents.get(child), parent)
+  assert.equal(folded.foldedChildParents.get(untimed), parent)
   assert.match(folded.foldedCss, /session:mobile-dispatched.*display:none/)
 })
 
