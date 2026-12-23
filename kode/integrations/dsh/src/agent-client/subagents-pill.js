@@ -304,6 +304,7 @@
     }, [unreadSignature])
     useEffect(() => {
       if (!open || !running) return
+      // Update elapsed-time labels while the open panel is showing active work.
       const timer = setInterval(() => setNow(Date.now()), 1000)
       return () => clearInterval(timer)
     }, [open, running])
