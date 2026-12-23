@@ -286,6 +286,9 @@
     ['account', '账号与设备'],
     ['agents', 'Agent 与模型'],
     ['collab', '协作与委派'],
+    ['worktrees', 'Worktree'],
+    // i18n-allow-next-line: dictionary key; the heading and the nav label both resolve it through kodeT when rendered
+    ['memory', '共享记忆'],
     ['sessions', '会话与通知'],
     ['personalization', '个性化'],
   ]
@@ -293,7 +296,9 @@
     const normalized = typeof section === 'string' && section.startsWith('kode-') ? section.slice(5) : section
     if (!normalized || ['account', 'devices', 'mobile', 'ssh'].includes(normalized)) return 'account'
     if (['agents', 'interface'].includes(normalized)) return 'agents'
-    if (['collab', 'delegation', 'integrations', 'worktrees'].includes(normalized)) return 'collab'
+    if (['collab', 'delegation', 'integrations', 'messaging'].includes(normalized)) return 'collab'
+    if (['worktrees', 'worktree'].includes(normalized)) return 'worktrees'
+    if (['memory', 'digest'].includes(normalized)) return 'memory'
     if (['sessions', 'behavior', 'notifications'].includes(normalized)) return 'sessions'
     if (['personalization', 'appearance'].includes(normalized)) return 'personalization'
     return 'account'
@@ -353,8 +358,13 @@
       }),
       collab: () => h(React.Fragment, null,
         h(DelegationSettingsBody, { slots }),
-        h('div', { className: 'kode-settings-group', 'aria-label': 'Git Worktree' }, h(WorktreeSettings, { host: 'local', slots })),
-        h(IntegrationSettingsBody, { host: 'local', slots })),
+        h('div', { className: 'kode-settings-group', 'aria-label': kodeT('会话通信') }, h(SessionMessagingSettings, { host: 'local', slots }))),
+      worktrees: () => h('div', { className: 'kode-settings-group', 'aria-label': 'Git Worktree' },
+        h(WorktreeSettings, { host: 'local', slots,
+          action: typeof openWorktreesPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openWorktreesPage() }, kodeT('打开 Worktree 管理 ↗')) })),
+      memory: () => h('div', { className: 'kode-settings-group', 'aria-label': kodeT('共享记忆') },
+        h(SharedMemorySettingsBody, { host: 'local', slots,
+          action: typeof openMemoryPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openMemoryPage({ host: 'local', tab: 'facts' }) }, kodeT('打开共享记忆 ↗')) })),
       sessions: () => h(React.Fragment, null,
         h('div', { className: 'kode-settings-group', 'aria-label': '会话生命周期' }, h(SessionBehaviorSettings, { host: 'local', slots })),
         h('div', { className: 'kode-settings-group', 'aria-label': '系统通知' }, h(NotificationSettingsBody))),
@@ -374,14 +384,20 @@
   function KodeAccountSettings(props) { return KodeSettings({ ...props, section: 'account' }) }
   function KodeAgentsSettings(props) { return KodeSettings({ ...props, section: 'agents' }) }
   function KodeCollabSettings(props) { return KodeSettings({ ...props, section: 'collab' }) }
+  function KodeWorktreesSettings(props) { return KodeSettings({ ...props, section: 'worktrees' }) }
+  function KodeMemorySettings(props) { return KodeSettings({ ...props, section: 'memory' }) }
   function KodeSessionsSettings(props) { return KodeSettings({ ...props, section: 'sessions' }) }
   function KodePersonalizationSettings(props) { return KodeSettings({ ...props, section: 'personalization' }) }
+  // Whole-number orders 1..7 sit between the shell's own sections (general 0, models 10), so no row shares an order.
   const kodeSettingsSections = [
     { id: 'kode-account', section: 'account', order: 1, label: '账号与设备', component: KodeAccountSettings, icon: ({ size = 16 } = {}) => h(IconShieldOutlineMedium, { size }) },
     { id: 'kode-agents', section: 'agents', order: 2, label: 'Agent 与模型', component: KodeAgentsSettings, icon: ({ size = 16 } = {}) => h(IconAgentPresetOutlineMedium, { size }) },
     { id: 'kode-collab', section: 'collab', order: 3, label: '协作与委派', component: KodeCollabSettings, icon: ({ size = 16 } = {}) => h(IconHubOutlineMedium, { size }) },
-    { id: 'kode-sessions', section: 'sessions', order: 4, label: '会话与通知', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
-    { id: 'kode-personalization', section: 'personalization', order: 5, label: '个性化', component: KodePersonalizationSettings, icon: ({ size = 16 } = {}) => h(IconSparkleMedium, { size }) },
+    { id: 'kode-worktrees', section: 'worktrees', order: 4, label: 'Worktree', component: KodeWorktreesSettings, icon: ({ size = 16 } = {}) => h(IconBranchOutlineMedium, { size }) },
+    // i18n-allow-next-line: dictionary key; the nav label resolves it through kodeT(section.label) when rendered
+    { id: 'kode-memory', section: 'memory', order: 5, label: '共享记忆', component: KodeMemorySettings, icon: ({ size = 16 } = {}) => memoryIcon(size) },
+    { id: 'kode-sessions', section: 'sessions', order: 6, label: '会话与通知', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
+    { id: 'kode-personalization', section: 'personalization', order: 7, label: '个性化', component: KodePersonalizationSettings, icon: ({ size = 16 } = {}) => h(IconSparkleMedium, { size }) },
   ]
   function DefaultModelSettings({ data, disabled, onChange, note = true }) {
     const selection = data?.defaultModelSelection, models = data?.models ?? []
