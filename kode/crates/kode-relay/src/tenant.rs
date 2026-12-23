@@ -435,7 +435,17 @@ impl SessionIndex {
 /// retain their existing null-as-unchanged behavior.
 fn patch_dto(dto: &mut Value, envelope: &CloudEnvelope) {
     match envelope.kind.as_str() {
-        "session.created" | "session.updated" => *dto = envelope.payload.clone(),
+        "session.created" | "session.updated" => {
+            let mut updated = envelope.payload.clone();
+            for field in ["steering_available", "busy_send_mode", "queued_inputs"] {
+                if updated.get(field).is_none() {
+                    if let Some(value) = dto.get(field) {
+                        updated[field] = value.clone();
+                    }
+                }
+            }
+            *dto = updated;
+        }
         "meta" => {
             if let Some(effort) = envelope.payload.get("reasoning_effort") {
                 dto["reasoning_effort"] = effort.clone();

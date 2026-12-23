@@ -1,4 +1,5 @@
 // Riverpod providers — 全 app 共享的 endpoint / api / ws 状态。
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -861,6 +862,12 @@ Object _sessionFields(SessionDto s) => (
   s.permissionMode,
   s.steeringAvailable,
   s.busySendMode,
+  Object.hashAll(
+    s.queuedInputs.map(
+      (item) =>
+          Object.hash(item.id, item.text, item.hasAttachments, item.createdAt),
+    ),
+  ),
   s.botId,
   s.botName,
   s.botTagline,
@@ -1318,6 +1325,7 @@ class QueuedSessionMessage {
   final String id;
   final String semanticMessageId;
   final String text;
+
   /// Explicit `queue`/`steer` override; null follows the desktop busy-send policy.
   final String? mode;
   final DateTime queuedAt;
@@ -1617,3 +1625,22 @@ final sessionMessageQueueProvider =
       SessionMessageQueueNotifier,
       Map<int, List<QueuedSessionMessage>>
     >(SessionMessageQueueNotifier.new);
+
+final busySendPreferenceProvider =
+    AsyncNotifierProvider<BusySendPreference, String>(BusySendPreference.new);
+
+class BusySendPreference extends AsyncNotifier<String> {
+  static const _key = 'busy_send_mode';
+
+  @override
+  Future<String> build() async {
+    final preferences = await SharedPreferences.getInstance();
+    return preferences.getString(_key) == 'steer' ? 'steer' : 'queue';
+  }
+
+  Future<void> setMode(String mode) async {
+    state = AsyncData(mode);
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_key, mode);
+  }
+}

@@ -36,13 +36,22 @@ pub(crate) async fn backends(
     ))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ModelHintQuery {
+    model_hint: Option<String>,
+}
+
 pub(crate) async fn models(
     State(state): State<RelayState>,
     Path(key): Path<String>,
+    Query(query): Query<ModelHintQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (caller, device_id) = open(&state, &headers).await?;
-    let payload = json!({ "backend_key": key });
+    let mut payload = json!({"backend_key": key});
+    if let Some(hint) = query.model_hint {
+        payload["model_hint"] = json!(hint);
+    }
     Ok(response(
         request(&state, &caller, &device_id, "models", payload).await?,
     ))

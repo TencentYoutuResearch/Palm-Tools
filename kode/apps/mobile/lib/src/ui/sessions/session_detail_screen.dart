@@ -116,8 +116,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   bool _modeBusy = false; // POST /mode in flight
   bool _interrupting = false;
   bool _composerMenuOpen = false;
+
   /// One-screen override for busy-send behavior; null follows the desktop.
   String? _busySendOverride;
+  bool _queueExpanded = true;
+  String? _editingQueueItem;
+  final Set<String> _pendingQueueActions = {};
 
   static const _appChannel = MethodChannel('kode/app');
 
@@ -987,6 +991,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   }
 
   Future<void> _send() async {
+    if (_editingQueueItem case final itemId?) {
+      final text = _inputCtrl.text.trim();
+      if (text.isNotEmpty) await _runQueueAction(itemId, 'edit', text: text);
+      return;
+    }
     if (_modelBusy) return;
     if (_historyLoaded) _reconcileAttentionFromItems();
     if (ref.read(sessionAttentionProvider)[widget.sessionId] != null) {
@@ -1049,19 +1058,146 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     _dismissKeyboard();
   }
 
-  /// Only an explicit composer choice is sent; null follows the desktop
-  /// `ui-conversation.busyEnter` policy at execution time.
   String? _explicitBusySendMode() {
-    final override = _busySendOverride;
-    if (override == null) return null;
     final summary = ref
         .read(sessionsProvider)
         .valueOrNull
         ?.where((session) => session.id == widget.sessionId)
         .firstOrNull;
-    final status = _liveStatus ?? summary?.status ?? 'starting';
-    if (status != 'busy' || !(summary?.steeringAvailable ?? false)) return null;
-    return override;
+    if ((_liveStatus ?? summary?.status) != 'busy') return null;
+    return _busySendOverride ??
+        ref.read(busySendPreferenceProvider).valueOrNull;
+  }
+
+  Future<void> _runQueueAction(
+    String itemId,
+    String action, {
+    String? text,
+  }) async {
+    if (!_pendingQueueActions.add(itemId)) return;
+    setState(() {});
+    try {
+      final api = ref.read(apiClientProvider);
+      if (api == null) throw StateError('Desktop connection unavailable');
+      switch (action) {
+        case 'edit':
+          await api.editQueuedMessage(widget.sessionId, itemId, text!);
+          if (mounted && _editingQueueItem == itemId) {
+            _editingQueueItem = null;
+            if (_inputCtrl.text.trim() == text) _inputCtrl.clear();
+          }
+        case 'steer':
+          await api.steerQueuedMessage(widget.sessionId, itemId);
+        case 'remove':
+          await api.removeQueuedMessage(widget.sessionId, itemId);
+      }
+    } catch (error) {
+      if (!mounted) return;
+      final consumed =
+          error is ApiException &&
+          (error.error == 'already_consumed' ||
+              error.detail.contains('already_consumed'));
+      if (consumed && _editingQueueItem == itemId) _editingQueueItem = null;
+      final message = consumed
+          ? '消息已被消费，输入内容已保留。'
+          : error is ApiException &&
+                (error.status == 404 || error.status == 405)
+          ? '当前桌面版本不支持修改待发送队列。'
+          : error is ApiException &&
+                (error.error == 'steer_unsupported' ||
+                    error.detail.contains('steer_unsupported'))
+          ? '当前会话不支持直发。'
+          : '队列操作失败：$error';
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    } finally {
+      _pendingQueueActions.remove(itemId);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Widget _serverQueue(List<QueuedInput> items, String mode) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: TextButton(
+                onPressed: () =>
+                    setState(() => _queueExpanded = !_queueExpanded),
+                child: Text('待发送队列 (${items.length})'),
+              ),
+            ),
+            TextButton(
+              onPressed: _pendingQueueActions.isNotEmpty
+                  ? null
+                  : () async {
+                      for (final item in items) {
+                        if (!mounted) break;
+                        await _runQueueAction(item.id, 'steer');
+                      }
+                    },
+              child: const Text('全部直发'),
+            ),
+            TextButton(
+              onPressed: () => setState(
+                () => _busySendOverride = mode == 'queue' ? 'steer' : 'queue',
+              ),
+              child: Text(mode == 'queue' ? '默认: 排队' : '默认: 直发'),
+            ),
+          ],
+        ),
+        if (_queueExpanded)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 136),
+            child: ListView(
+              shrinkWrap: true,
+              padding: EdgeInsets.zero,
+              children: [
+                for (final item in items)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          item.textPreview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (item.hasAttachments)
+                        const Icon(Icons.attach_file, size: 16),
+                      TextButton(
+                        onPressed: _pendingQueueActions.contains(item.id)
+                            ? null
+                            : () {
+                                setState(() => _editingQueueItem = item.id);
+                                _inputCtrl.text = item.text;
+                                _inputFocus.requestFocus();
+                              },
+                        child: const Text('修改'),
+                      ),
+                      TextButton(
+                        onPressed: _pendingQueueActions.contains(item.id)
+                            ? null
+                            : () => _runQueueAction(item.id, 'steer'),
+                        child: const Text('直发'),
+                      ),
+                      TextButton(
+                        onPressed: _pendingQueueActions.contains(item.id)
+                            ? null
+                            : () => _runQueueAction(item.id, 'remove'),
+                        child: const Text('撤回'),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
   }
 
   void _reconcileAttentionFromItems() {
@@ -1181,11 +1317,13 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           'reasoning_effort': selected.reasoningEffort,
         };
       });
-      ref.read(sessionsProvider.notifier).confirmModel(
-        widget.sessionId,
-        selected.model,
-        selected.reasoningEffort,
-      );
+      ref
+          .read(sessionsProvider.notifier)
+          .confirmModel(
+            widget.sessionId,
+            selected.model,
+            selected.reasoningEffort,
+          );
       // The next desktop event reconciles aliases and defaults. An immediate
       // list request can still return the pre-command snapshot.
     } catch (error) {
@@ -1377,7 +1515,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         summary?.backendKey ?? (_meta['backend_key'] as String?) ?? 'agent';
     // History can contain an older selection. A live summary also owns
     // explicit effort clears, even when the previous meta had a value.
-    final model = summary?.model.isNotEmpty == true ? summary!.model : metaModel;
+    final model = summary?.model.isNotEmpty == true
+        ? summary!.model
+        : metaModel;
     final effort = summary == null
         ? _meta['reasoning_effort'] as String?
         : summary.reasoningEffort;
@@ -1396,9 +1536,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         (index) => index.of(widget.sessionId, liveStatus: _liveStatus),
       ),
     );
-    final steeringAvailable = summary?.steeringAvailable ?? false;
     final busySendMode =
         _busySendOverride ??
+        ref.watch(busySendPreferenceProvider).valueOrNull ??
         (summary?.busySendMode == 'steer' ? 'steer' : 'queue');
     final queuedMessages = ref.watch(
       sessionMessageQueueProvider.select(
@@ -1475,7 +1615,23 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       sessions: sessionList,
       incomingTexts: _cachedIncomingTexts,
     );
-    final entries = _cachedEntries;
+    final pendingTexts = (summary?.queuedInputs ?? const <QueuedInput>[])
+        .map((item) => item.text.trim())
+        .toSet();
+    final entries = pendingTexts.isEmpty
+        ? _cachedEntries
+        : [
+            for (final entry in _cachedEntries)
+              if (entry is! ItemEntry ||
+                  entry.item.payload['optimistic'] != true ||
+                  !pendingTexts.contains(
+                    (entry.item.payload['text'] as String?)?.trim(),
+                  ))
+                entry,
+          ];
+    final visibleEntryIndex = pendingTexts.isEmpty
+        ? null
+        : {for (final (index, entry) in entries.indexed) entry.key: index};
 
     return GlassScaffold(
       resizeToAvoidBottomInset: false,
@@ -1560,14 +1716,20 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                 ),
             ],
           ),
-          aboveComposer: SessionSubagentsBar(
-            items: subagentItemsFor(
-              summary,
-              widget.sessionId,
-              related,
-              fromHistory: _cachedHistorySubagents,
-            ),
-            onOpenSession: _openChildSession,
+          aboveComposer: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SessionSubagentsBar(
+                items: subagentItemsFor(
+                  summary,
+                  widget.sessionId,
+                  related,
+                  fromHistory: _cachedHistorySubagents,
+                ),
+                onOpenSession: _openChildSession,
+              ),
+              _serverQueue(summary?.queuedInputs ?? const [], busySendMode),
+            ],
           ),
           composer: GlassSurface(
             key: const ValueKey('session-floating-composer'),
@@ -1580,7 +1742,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               permissionModes: summary?.permissionModes,
               permissionMode: summary?.permissionMode,
               working: activity == SessionActivity.busy,
-              steeringAvailable: steeringAvailable,
               busySendMode: busySendMode,
               onBusySendModeChanged: (mode) {
                 setState(() => _busySendOverride = mode);
@@ -1672,7 +1833,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                       itemCount: entries.length,
                       // History/live events can insert before an active answer,
                       // and discarding an outbound message shifts later rows.
-                      findChildIndexCallback: _cachedFindChildIndex,
+                      findChildIndexCallback: visibleEntryIndex == null
+                          ? _cachedFindChildIndex
+                          : (key) => key is ValueKey<String>
+                                ? visibleEntryIndex[key.value]
+                                : null,
                       itemBuilder: (_, i) {
                         return KeyedSubtree(
                           key: ValueKey(entries[i].key),
@@ -2036,7 +2201,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   Widget _buildInput(
     String backendLabel, {
     required bool working,
-    required bool steeringAvailable,
     required String busySendMode,
     required ValueChanged<String> onBusySendModeChanged,
     required String model,
@@ -2073,6 +2237,30 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                       onDismissError: _dictation.dismissError,
                     ),
                   ),
+                  if (_editingQueueItem != null)
+                    TextButton(
+                      onPressed:
+                          _pendingQueueActions.contains(_editingQueueItem)
+                          ? null
+                          : () => setState(() => _editingQueueItem = null),
+                      child: const Text('正在编辑队列消息 · 取消'),
+                    ),
+                  if (working)
+                    Row(
+                      children: [
+                        _BusySendChip(
+                          mode: busySendMode,
+                          onPick: onBusySendModeChanged,
+                          onOpened: _openComposerMenu,
+                          onCanceled: _closeComposerMenu,
+                        ),
+                        Text(
+                          busySendMode == 'steer'
+                              ? '运行中 · 将直接插入'
+                              : '运行中 · 将加入队列',
+                        ),
+                      ],
+                    ),
                   ComposerAttachmentStrip(attachments: _attachments),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
@@ -2143,18 +2331,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                                   onOpened: _openComposerMenu,
                                   onCanceled: _closeComposerMenu,
                                 ),
-                                if (working && steeringAvailable) ...[
-                                  const SizedBox(width: 4),
-                                  _BusySendChip(
-                                    mode: busySendMode,
-                                    onPick: (mode) {
-                                      _closeComposerMenu();
-                                      onBusySendModeChanged(mode);
-                                    },
-                                    onOpened: _openComposerMenu,
-                                    onCanceled: _closeComposerMenu,
-                                  ),
-                                ],
                                 const SizedBox(width: 4),
                                 Expanded(
                                   child: Tooltip(

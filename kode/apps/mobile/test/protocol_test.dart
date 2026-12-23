@@ -3,6 +3,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 
 void main() {
+  test('session queue snapshots decode and survive unrelated updates', () {
+    final session = SessionDto.fromJson({
+      'id': 1,
+      'queued_inputs': [
+        {
+          'id': 'pending',
+          'text': 'Full text',
+          'text_preview': 'Full',
+          'has_attachments': true,
+        },
+      ],
+    });
+    final item = session.copyWith(status: 'busy').queuedInputs.single;
+    expect(item.id, 'pending');
+    expect(item.text, 'Full text');
+    expect(item.textPreview, 'Full');
+    expect(item.hasAttachments, isTrue);
+    expect(SessionDto.fromJson({'id': 2}).queuedInputs, isEmpty);
+  });
+
   test('runtime permission options survive snapshot updates', () {
     final session = SessionDto.fromJson({
       'id': 8,

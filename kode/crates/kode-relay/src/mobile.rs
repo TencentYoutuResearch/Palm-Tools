@@ -173,6 +173,36 @@ pub(crate) async fn post_input(
     dispatch(&state, session_id, &headers, "input", payload).await
 }
 
+pub(crate) async fn patch_queue_item(
+    State(state): State<RelayState>,
+    Path((session_id, item_id)): Path<(i64, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let text = body["text"].as_str().filter(|text| !text.trim().is_empty() && text.len() <= MAX_TEXT_BYTES)
+        .ok_or_else(|| ApiError::BadRequest("invalid queue edit text".into()))?;
+    let payload = json!({"item_id": item_id, "text": text});
+    dispatch(&state, session_id, &headers, "queue_edit", payload).await
+}
+
+pub(crate) async fn post_queue_steer(
+    State(state): State<RelayState>,
+    Path((session_id, item_id)): Path<(i64, String)>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let payload = json!({"item_id": item_id});
+    dispatch(&state, session_id, &headers, "queue_steer", payload).await
+}
+
+pub(crate) async fn delete_queue_item(
+    State(state): State<RelayState>,
+    Path((session_id, item_id)): Path<(i64, String)>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let payload = json!({"item_id": item_id});
+    dispatch(&state, session_id, &headers, "queue_remove", payload).await
+}
+
 pub(crate) async fn post_interrupt(
     State(state): State<RelayState>,
     Path(session_id): Path<i64>,

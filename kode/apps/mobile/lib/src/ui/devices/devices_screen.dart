@@ -146,6 +146,22 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                   ],
                 ),
               ),
+            ListTile(
+              title: const Text('运行中默认发送方式'),
+              trailing: DropdownButton<String>(
+                value:
+                    ref.watch(busySendPreferenceProvider).valueOrNull ??
+                    'queue',
+                items: const [
+                  DropdownMenuItem(value: 'queue', child: Text('排队发送')),
+                  DropdownMenuItem(value: 'steer', child: Text('直接插入')),
+                ],
+                onChanged: (mode) {
+                  if (mode != null) {
+                    ref.read(busySendPreferenceProvider.notifier).setMode(mode);
+                },
+              ),
+            ),
             Expanded(
               child: RefreshIndicator(
                 onRefresh: () async {

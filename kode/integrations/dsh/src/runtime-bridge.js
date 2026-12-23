@@ -5,6 +5,7 @@ import { eventLoopLagMs, memoryUsageMb, recordPerfEvent, startupTrace } from './
 import { coldHistoryBudget, coldHistoryNextBudgetAt } from './startup-priority.js'
 import { ByteBudgetLruCache } from './byte-lru-cache.js'
 import { requireProfileExecutable } from './agent-defaults.js'
+import { queueOrigin } from './queue-steering.js'
 import { relayImages } from './message-pages.js'
 import { creationModelPreference, cursorModelVariant, resolveDefaultSelection } from './model-alias.js'
 import { appendPluginRecord } from './session-store-compat.js'
@@ -226,7 +227,6 @@ export class RuntimeBridge {
     this.publishWake = null; this.commandTask = null; this.publishTask = null; this.policyCheckPending = null
     this.coldRetries = new Map()
     this.startupDirectory = null
-    this.busySendCache = undefined
   }
   clearSessionState(sessionId) {
     for (const [id, stream] of this.streams) if (stream.sessionId === sessionId) this.streams.delete(id)
@@ -386,21 +386,16 @@ export class RuntimeBridge {
   }
   service(name) { return this.ctx.get?.(name) ?? this.ctx[name] }
   invalidateSettings(ns) {
-    if (ns !== 'ui-conversation') return false
-    const known = this.busySendCache !== undefined
-    this.busySendCache = undefined
-    return known
+    return ns === 'ui-conversation'
   }
   /** Busy-send preference shared with the desktop composer's busyEnter setting. */
   busySendMode() {
-    if (this.busySendCache !== undefined) return this.busySendCache
     const settings = this.service('settings')
     if (!settings?.describe) return 'queue'
     try {
       const row = settings.describe().find?.(entry => entry.ns === 'ui-conversation')
       if (!row) return 'queue'
-      this.busySendCache = row.value?.busyEnter === 'steer' ? 'steer' : 'queue'
-      return this.busySendCache
+      return row.value?.busyEnter === 'steer' ? 'steer' : 'queue'
     } catch (error) {
       this.ctx.logger?.warn?.('Kode: could not read ui-conversation.busyEnter: %s', error?.message ?? error)
       return 'queue'
@@ -444,6 +439,15 @@ export class RuntimeBridge {
       throw error
     }
   }
+  queuedInputs(agent) {
+    return [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]
+      .filter(row => queueOrigin(row) === 'user')
+      .map(row => {
+        const text = textOf(row.content)
+        return { id: row.id, text_preview: text.slice(0, 160), text,
+          has_attachments: row.content.some(part => part.type !== 'text'), created_at: row.createdAt ?? row.timestamp ?? null }
+      })
+  }
   projection(row, agent, observedTitle) {
     const state = agent?.ctx?.sessionProjections?.stateOf(agent.session, 'modelSelection') ?? row.projections?.values?.modelSelection
     const selection = state?.pending ?? state?.next ?? agent?.session.requestHeader?.()?.config ?? state?.lastUsed ?? {}
@@ -452,7 +456,7 @@ export class RuntimeBridge {
     const running = agent ? agent.status === 'running' : Boolean(row.running)
     const title = sessionTitle(row.projections?.values?.title) ?? observedTitle ?? sessionTitle(row.title)
       ?? sessionTitle(this.known?.get(row.sessionId)?.title) ?? '未命名会话'
-    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title, model: selection.model ?? profile?.defaultModel ?? '', reasoning_effort: selection.reasoningEffort ?? profile?.defaultReasoningEffort ?? null, status: running ? 'busy' : 'idle', steering_available: this.steeringAvailable(agent, row.sessionId), busy_send_mode: this.busySendMode(), cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, updated_at: row.updatedAt ?? row.updated_at, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
+    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title, model: selection.model ?? profile?.defaultModel ?? '', reasoning_effort: selection.reasoningEffort ?? profile?.defaultReasoningEffort ?? null, status: running ? 'busy' : 'idle', steering_available: this.steeringAvailable(agent, row.sessionId), busy_send_mode: this.busySendMode(), queued_inputs: this.queuedInputs(agent), cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, updated_at: row.updatedAt ?? row.updated_at, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
   }
   publish(options = {}) {
     if (this.publishActive) {
@@ -1276,9 +1280,14 @@ export class RuntimeBridge {
       await runtime.profiles.reload?.()
       const profile = runtime.profiles.list().find(profile => `dsh:${profile.id}` === payload.backend_key)
       if (!profile) throw new Error('Agent configuration unavailable')
-      const models = await runtime.adapter.listModels(profileRoute(profile.id), profile)
+      const provider = profileRoute(profile.id)
+      const catalogue = await runtime.adapter.listModels(provider, profile)
+      const defaultModel = profile.defaultModel ?? catalogue.find(model => model.isDefault)?.id
+      const models = payload.model_hint
+        ? await runtime.adapter.listModels(provider, profile, payload.model_hint, true)
+        : catalogue
       return { models: models.map(model => ({
-        id: model.id, label: model.name, is_default: profile.defaultModel ? model.id === profile.defaultModel : model.isDefault,
+        id: model.id, label: model.name, is_default: model.id === defaultModel,
         reasoning_efforts: model.reasoningEfforts, default_reasoning_effort: model.defaultReasoningEffort,
         ...(model.fastCapability ? { fastCapability: model.fastCapability } : {}),
         ...(model.modelConfigOptions?.length ? { modelConfigOptions: model.modelConfigOptions } : {}),
@@ -1293,6 +1302,7 @@ export class RuntimeBridge {
       const profile = profiles.find(profile => `dsh:${profile.id}` === key)
         ?? (!payload.strict_selection && profiles.find(profile => desktopIds[profile.id] === key && Boolean(key)))
         ?? (!payload.strict_selection && !runtime.profiles.authorityNodeId && profiles.find(profile => profile.type === key || profile.name === key))
+        ?? (!payload.strict_selection && key === 'antigravity' && profiles.find(profile => profile.id === 'builtin-antigravity'))
         ?? (!key && !runtime.profiles.authorityNodeId && profiles.find(profile => profile.type === 'codex'))
       if (!profile) throw new Error('Agent configuration unavailable')
       await assertExistingDirectory(payload.cwd)
@@ -1323,6 +1333,7 @@ export class RuntimeBridge {
         models = await runtime.adapter.listModels(provider, profile, undefined)
       }
       const selection = models ? resolveDefaultSelection(models, preference, profile.defaultModel, {
+        explicitReasoningEffort: payload.reasoning_effort != null,
         cursor: profile.type === 'cursor', exact: Boolean(payload.model && (payload.strict_selection || runtime.profiles.authorityNodeId)),
       }) : null
       const selectedModel = selection ? models.find(row => row.id === selection.model) : undefined
@@ -1439,6 +1450,49 @@ export class RuntimeBridge {
       await controller.rename({ sessionId, title: payload.title })
       return { accepted: true }
     }
+    if (['queue_edit', 'queue_steer', 'queue_remove'].includes(kind)) {
+      const itemId = payload.item_id
+      if (typeof itemId !== 'string' || !itemId) throw new Error('Queue item identity required')
+      const { agent, error } = await controller.resolveAgent(sessionId)
+      if (error) throw new Error(error.message)
+      const { inbox } = agent
+      const index = inbox.nextTurn.findIndex(row => row.id === itemId)
+      const row = inbox.nextTurn[index] ?? inbox.nextStep.find(row => row.id === itemId)
+      if (row && queueOrigin(row) !== 'user') throw new Error('already_consumed')
+      if (kind === 'queue_remove') {
+        if (!row) {
+          const events = agent.session.snapshotEvents()
+          const withdrawn = events.some(event => event.type === 'plugin:kode/mobile-queue-withdrawn' && event.data.itemId === itemId)
+          if (!withdrawn) throw new Error('already_consumed')
+          await agent.ctx.sessions.flush(agent.session)
+        } else {
+          if (!agent.cancelInput) throw new Error('queue_unsupported')
+          if ((await agent.cancelInput(itemId)).state !== 'queued_removed') throw new Error('already_consumed')
+          appendPluginRecord(agent.session, 'plugin:kode/mobile-queue-withdrawn', { itemId })
+          await agent.ctx.sessions.flush(agent.session)
+        }
+      } else if (!row) {
+        throw new Error('already_consumed')
+      } else if (kind === 'queue_edit') {
+        if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Message must contain text')
+        const content = [{ type: 'text', text: payload.text }]
+        const attachments = row.content.filter(part => part.type !== 'text')
+        if (attachments.length) inbox.replace(itemId, { ...row, content: [...content, ...attachments] })
+        else await controller.updateQueue({ sessionId, itemId, action: { kind: 'edit', content } })
+      } else {
+        if (!this.steeringAvailable(agent, sessionId) || index < 0) throw new Error('steer_unsupported')
+        if (agent.status === 'running') {
+          await controller.updateQueue({ sessionId, itemId, action: { kind: 'steer' } })
+        } else {
+          agent.assertSteeringAvailable?.(row)
+          inbox.splice('next-turn', index, 1, [], true)
+          try { agent.steer(row) }
+          catch (error) { inbox.splice('next-turn', index, 0, [row]); throw error }
+        }
+      }
+      this.markDirty(sessionId)
+      return { accepted: true, item_id: itemId }
+    }
     if (kind === 'input') {
       if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Message must contain text')
       if (payload.only_if_blank === true) {
@@ -1463,10 +1517,18 @@ export class RuntimeBridge {
         await registry.unarchiveSession(sessionId)
         this.markDirty(sessionId, { structural: true })
       }
-      const accepted = await this.prompt(sessionId, id, { ...payload, mode: this.inputMode(sessionId, payload) })
+      const mode = this.inputMode(sessionId, payload)
+      const accepted = await this.prompt(sessionId, id, { ...payload, mode })
       this.coldStamps.delete(sessionId)
       this.markDirty(sessionId)
-      return accepted
+      const agent = this.service('agents')?.get?.(sessionId)
+      let receipt
+      for (const event of agent?.session.snapshotEvents?.() ?? []) {
+        if (event.type !== 'agent/inbox/spliced') continue
+        receipt = event.data.inserted.find(row => row.source?.rpcId === id)
+        if (receipt) return { ...accepted, delivery: event.data.target === 'next-step' ? 'steered' : 'queued', item_id: receipt.id }
+      }
+      return { ...accepted, delivery: mode === 'steer' ? 'steered' : 'queued', item_id: id }
     }
     if (kind === 'interrupt') {
       const result = await controller.cancel({ sessionId })
@@ -1892,7 +1954,7 @@ export class RuntimeBridge {
 export function installRuntimeBridge(ctx, backend, options) {
   const bridge = new RuntimeBridge(ctx, backend, options)
   const eventSessionId = payload => payload?.agent?.id ?? payload?.session?.id ?? payload?.id ?? payload?.header?.id ?? null
-  for (const eventName of ['session/event', 'agent/status']) {
+  for (const eventName of ['session/event', 'agent/status', 'agent/inbox/spliced']) {
     ctx.on(eventName, payload => {
       bridge.markDirty(eventSessionId(payload))
       if (eventName === 'agent/status') void bridge.releaseOnIdle(payload.agent)

@@ -575,6 +575,11 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route("/api/v1/sessions/:id/history", get(get_history))
         .route("/api/v1/sessions/:id/input", post(post_input))
+        .route(
+            "/api/v1/sessions/:id/queue/:item_id",
+            axum::routing::patch(patch_queue_item).delete(delete_queue_item),
+        )
+        .route("/api/v1/sessions/:id/queue/:item_id/steer", post(post_queue_steer))
         .route("/api/v1/sessions/:id/interrupt", post(post_interrupt))
         .route("/api/v1/sessions/:id/answer", post(post_answer))
         .route(
@@ -2422,6 +2427,36 @@ async fn post_input(
     }
     let payload = input_payload(req.text, req.mode.as_deref())?;
     dispatch_mobile_command(&state, session_id, &headers, "input", payload)
+}
+
+async fn patch_queue_item(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path((session_id, item_id)): Path<(i64, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let text = body["text"].as_str().filter(|text| !text.trim().is_empty() && text.len() <= MAX_TEXT_BYTES)
+        .ok_or_else(|| ApiError::BadRequest("invalid queue edit text".into()))?;
+    let payload = json!({"item_id": item_id, "text": text});
+    dispatch_mobile_command(&state, session_id, &headers, "queue_edit", payload)
+}
+
+async fn post_queue_steer(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path((session_id, item_id)): Path<(i64, String)>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let payload = json!({"item_id": item_id});
+    dispatch_mobile_command(&state, session_id, &headers, "queue_steer", payload)
+}
+
+async fn delete_queue_item(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path((session_id, item_id)): Path<(i64, String)>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let payload = json!({"item_id": item_id});
+    dispatch_mobile_command(&state, session_id, &headers, "queue_remove", payload)
 }
 
 async fn post_interrupt(

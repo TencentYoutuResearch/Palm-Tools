@@ -64,6 +64,9 @@ fn api_error_detail(error: ApiError) -> String {
 /// runtime.
 fn canonical_backend_key(key: &str) -> Option<String> {
     let raw = key.trim();
+    if raw == "dsh:builtin-antigravity" {
+        return Some("antigravity".into());
+    }
     let bare = match raw.split_once(':') {
         Some(("dsh" | "gui", rest)) => rest.trim(),
         _ => raw,
@@ -694,6 +697,7 @@ mod tests {
         assert_eq!(canonical_backend_key("gui:codebuddy").as_deref(), Some("codebuddy"));
         assert_eq!(canonical_backend_key("dsh:kode-codebuddy").as_deref(), Some("codebuddy"));
         assert_eq!(canonical_backend_key("dsh:kode-tclaude").as_deref(), Some("tclaude"));
+        assert_eq!(canonical_backend_key("dsh:builtin-antigravity").as_deref(), Some("antigravity"));
         assert_eq!(canonical_backend_key("builtin-dsh"), None);
         assert_eq!(canonical_backend_key("dsh:builtin-claude"), None);
         assert_eq!(canonical_backend_key("gui:"), None);

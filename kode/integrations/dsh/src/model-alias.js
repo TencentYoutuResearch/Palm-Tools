@@ -60,7 +60,10 @@ export function resolveDefaultSelection(models, preference, fallbackModel, optio
   }
   if (preference?.reasoningEffort !== undefined && (typeof preference.reasoningEffort !== 'string' || !preference.reasoningEffort.trim())) throw new Error('推理强度无效。')
   const supportsEffort = value => selected.reasoningEfforts?.some(row => row.id === value)
-  const reasoningEffort = preference?.reasoningEffort ?? (supportsEffort(intent.reasoningEffort) ? intent.reasoningEffort : selected.defaultReasoningEffort)
+  let reasoningEffort = preference?.reasoningEffort ?? (supportsEffort(intent.reasoningEffort) ? intent.reasoningEffort : selected.defaultReasoningEffort)
+  if (!selected.reasoningEfforts?.length && (options?.explicitReasoningEffort === false || ['default', 'enabled'].includes(reasoningEffort))) {
+    reasoningEffort = undefined
+  }
   if (reasoningEffort && !supportsEffort(reasoningEffort)) throw new Error('此模型未公布该推理强度，请重新选择。')
   const explicitConfig = preference?.modelConfig === undefined ? undefined : validateModelConfig(selected, preference.modelConfig)
   const previous = options?.previous

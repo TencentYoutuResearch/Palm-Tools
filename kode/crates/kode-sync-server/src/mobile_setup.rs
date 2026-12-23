@@ -25,12 +25,22 @@ pub(super) async fn backends(
     dispatch(&state, &headers, "backends", json!({})).await
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ModelHintQuery {
+    model_hint: Option<String>,
+}
+
 pub(super) async fn models(
     axum::extract::State(state): axum::extract::State<ServerState>,
     Path(key): Path<String>,
+    Query(query): Query<ModelHintQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    dispatch(&state, &headers, "models", json!({"backend_key":key})).await
+    let mut payload = json!({"backend_key": key});
+    if let Some(hint) = query.model_hint {
+        payload["model_hint"] = json!(hint);
+    }
+    dispatch(&state, &headers, "models", payload).await
 }
 
 #[derive(Deserialize)]
