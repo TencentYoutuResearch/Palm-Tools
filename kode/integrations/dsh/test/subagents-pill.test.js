@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { sessionTreeLinks } from '../src/messaging-api.js'
+import { botsView } from '../src/bots-api.js'
 import { emptySessionActivity, foldSessionActivity, sessionActivityView } from '../src/session-activity.js'
 
 function createHarness({ historyEvents = [], devices = [], sessions = [], links = [], localSessions = {}, running = {}, sessionStatuses = new Map(), workspaceDirectory = null, botsData = null } = {}) {
@@ -538,6 +539,56 @@ test('linked rows use durable activity and exclude archived children', async () 
   assert.doesNotMatch(text, /Old task/)
   assert.match(text, /Still working/, 'an older still-running child is never hidden')
   assert.match(text, /Prev task/); assert.match(text, /Current task/)
+})
+
+test('a migrated local dispatch appears in the recent capsule and folds under its partner', async () => {
+  const child = 'mobile-dispatched'
+  const parent = 'session-main'
+  const runtime = [{
+    id: 42, runtime: 'dsh', runtime_session_id: child, status: 'idle',
+    child_started_at: 1000, child_last_active_at: 3500,
+  }]
+  const legacy = 'local-abcdef:42'
+  const row = { parent, kind: 'subtask', title: 'Dispatched', created: 900 }
+  const links = sessionTreeLinks({ links: { [child]: { ...row, child_id: 42 } } }, { runtimeSessions: runtime })
+  const legacyLinks = sessionTreeLinks({ links: { [legacy]: { ...row, child_node_id: 'local-abcdef' } } }, { runtimeSessions: runtime })
+  assert.equal(legacyLinks[0].last_active_at, undefined)
+  assert.equal(links[0].last_active_at, 3500)
+
+  const h = createHarness({ links })
+  await h.mount(await readAgentClientSource())
+  const dock = h.registry.find(entry => entry.options.id === 'kode-subagents-pill')
+  const props = { sessionId: parent, sessions: h.ctx.sessions, useProjection: key => key === 'kodeSessionActivity'
+    ? { recent_turn_floor: 2000 } : undefined }
+  h.resetRender(() => expand(dock.component(props)))
+  await tick()
+  const pill = findAll(h.render(() => expand(dock.component(props))),
+    node => node.type === 'button' && className(node) === 'kode-subagents-pill')[0]
+  assert.ok(pill)
+  pill.props.onClick()
+  const tree = h.render(() => expand(dock.component(props)))
+  assert.match(collectText(tree), /Dispatched/)
+
+  const view = botsView({
+    bots: [{ id: 'kit', name: 'Kit', main_session: { runtime: 'dsh', session_id: parent } }],
+    adopted: { [child]: 'kit' },
+  }, { sessions: [{ sessionId: parent }, { sessionId: child }], archived: new Set(), workspaces: [], links })
+  assert.ok(view.bots[0].sessions.some(session => session.id === child && session.adopted && session.kind === 'subtask'))
+
+  const sidebar = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
+  const lifecycle = await readFile(new URL('../src/agent-client/session-lifecycle-tree.js', import.meta.url), 'utf8')
+  const start = sidebar.indexOf('const foldState =')
+  const end = sidebar.indexOf('const { foldedChildParents', start)
+  const catalog = { ids: [parent, child] }
+  const folded = vm.runInNewContext(lifecycle + '\n' + sidebar.slice(start, end) + '\nfoldState', {
+    React: { useMemo: callback => callback() },
+    decorated: { sessions: catalog, foldedChildren: [], archivedIds: [] },
+    merged: { sessions: catalog, workspaces: { archivedSessionIds: [] } },
+    ownsNativeCatalog: true, currentHost: 'local', linkedSessions: links,
+    cssString: JSON.stringify,
+  })
+  assert.equal(folded.foldedChildParents.get(child), parent)
+  assert.match(folded.foldedCss, /session:mobile-dispatched.*display:none/)
 })
 
 test('missing real activity shows an em dash instead of a zero-second duration', async () => {

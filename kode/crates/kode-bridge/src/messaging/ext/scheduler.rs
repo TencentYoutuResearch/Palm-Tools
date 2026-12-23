@@ -503,20 +503,13 @@ fn patch_dispatch(
     tasks::upsert(hub, input).map(|_| ()).map_err(|e| e.1)
 }
 
-fn session_id(result: &Value) -> String {
-    let session = &result["session"];
-    ["id", "session_id", "uuid", "session_uuid"]
-        .iter()
-        .find_map(|k| session[*k].as_str().map(str::to_owned).or_else(|| session[*k].as_u64().map(|n| n.to_string())))
-        .unwrap_or_default()
-}
-
 /// Claim a successful dispatch: bind the remote `SessionRef`, the dispatch
 /// decision and the trace to the task, then wake the bot once.
 fn apply_dispatched(hub: &Hub, task: &TaskRecord, result: &Value) -> Result<(), String> {
     let node_id = result["node_id"].as_str().unwrap_or_default().to_owned();
     let transport = result["transport"].as_str().filter(|t| crate::messaging::model::valid_id(t)).unwrap_or("headless");
-    let sid = session_id(result);
+    let session = tasks::SessionRef::dispatched(hub, result);
+    let sid = session.as_ref().map(|session| session.session_id.clone()).unwrap_or_default();
     let mut payload = task.payload.clone();
     if !payload.is_object() { payload = json!({}); }
     let attempts = payload["dispatch"]["attempts"].clone();
@@ -526,7 +519,6 @@ fn apply_dispatched(hub: &Hub, task: &TaskRecord, result: &Value) -> Result<(), 
     if payload.get("remote_cursor_seq").is_none() {
         payload["remote_cursor_seq"] = json!(0);
     }
-    let session = (!sid.is_empty() && sid.len() <= 160).then(|| tasks::SessionRef { runtime: transport.to_owned(), session_id: sid.clone(), node_id: Some(node_id.clone()) });
     let input = tasks::Input { id: Some(task.id.clone()), status: Some("in_progress".into()), reason: Some(String::new()), payload: Some(payload), session, ..Default::default() };
     tasks::upsert(hub, input).map_err(|e| e.1)?;
     let message = format!("【任务 · {}】已在节点 {}（{}）派发执行会话 {}，trace_id={}。远端进展会自动汇报；请核对结论后更新任务状态并向用户汇报。", task.title, node_id, transport, if sid.is_empty() { "(待会话发布)" } else { &sid }, result["trace_id"].as_str().unwrap_or_default());
@@ -801,7 +793,6 @@ mod tests {
         let request = json!({"prompt":"do it"});
         assert_eq!(idempotency_key(&request, Some("task-1"), "tr"), idempotency_key(&request, Some("task-1"), "tr"));
         assert_eq!(idempotency_key(&json!({"idempotency_key":"my.key-1"}), None, "tr"), "my.key-1");
-        assert_eq!(session_id(&json!({"session":{"id":42}})), "42");
         assert!(retry_at(1_000, 8) - 1_000 <= MAX_RETRY_MS);
         assert_eq!(string_list(&json!(["a", 3, "b"])), vec!["a", "b"]);
     }

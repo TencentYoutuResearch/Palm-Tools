@@ -1799,6 +1799,7 @@ async fn exec_sessions_create(
                     runtime: actual_runtime.to_owned(),
                     session_id: adopt_key.clone(),
                     node_id: None,
+                    ..Default::default()
                 }),
                 ..Default::default()
             },
@@ -2032,6 +2033,7 @@ fn exec_bot_task_update(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<Valu
                 runtime: rt.to_owned(),
                 session_id: sid.to_owned(),
                 node_id: args["link_node_id"].as_str().map(str::to_owned).filter(|s| !s.is_empty()),
+                ..Default::default()
             }
         });
     let record = tasks::upsert(

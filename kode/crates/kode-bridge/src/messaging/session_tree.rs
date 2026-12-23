@@ -95,6 +95,41 @@ pub(crate) fn link(store: &Store, link: Link) {
     }
 }
 
+/// Complete an edge whose runtime published after the task was linked.
+pub(super) fn set_child_identity(store: &Store, child: &str, canonical: &str, id: u64) -> bool {
+    edit_links(store, |links| {
+        let Some(row) = links.get_mut(child) else { return false };
+        if !row["child_id"].is_null() || !row["child_node_id"].is_null() {
+            return false;
+        }
+        row["child_id"] = json!(id);
+        if child != canonical {
+            if let Some(row) = links.remove(child) {
+                links.entry(canonical.to_owned()).or_insert(row);
+            }
+        }
+        true
+    })
+}
+
+pub(super) fn edit_links(
+    store: &Store,
+    mut edit: impl FnMut(&mut serde_json::Map<String, Value>) -> bool,
+) -> bool {
+    for _ in 0..4 {
+        let Ok(mut document) = store.document(DOCUMENT) else { return false };
+        let Some(links) = document["value"]["links"].as_object_mut() else { return true };
+        if !edit(links) {
+            return true;
+        }
+        let revision = document["revision"].as_u64().unwrap_or(0);
+        if store.save_document(DOCUMENT, revision, document["value"].take()).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Forget child links by key. Idempotent and revision-checked like [`link`];
 /// used when a resumed main conversation heals a stale self-referential edge.
 pub(crate) fn unlink(store: &Store, keys: &[String]) {
