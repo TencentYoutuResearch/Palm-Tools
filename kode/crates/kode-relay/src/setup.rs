@@ -266,9 +266,29 @@ pub(crate) struct CreateRequest {
 pub(crate) async fn create(
     State(state): State<RelayState>,
     headers: HeaderMap,
-    Json(req): Json<CreateRequest>,
+    method: axum::http::Method,
+    Json(mut body): Json<Value>,
 ) -> Result<Response, ApiError> {
-    if req.backend_key.trim().is_empty()
+    let durable = method == axum::http::Method::PUT;
+    let mut dispatch_fields = serde_json::Map::new();
+    if durable {
+        if let Some(body) = body.as_object_mut() {
+            body.remove("idempotency_key"); // The authenticated HTTP header owns the key.
+            for key in ["title", "prompt"] {
+                if let Some(value) = body.remove(key) {
+                    if !value.is_string() {
+                        return Err(ApiError::BadRequest(format!("Invalid dispatch {key}")));
+                    }
+                    dispatch_fields.insert(key.to_owned(), value);
+                }
+            }
+        }
+    }
+    let Json(req) = match Json::<CreateRequest>::from_bytes(body.to_string().as_bytes()) {
+        Ok(body) => body,
+        Err(error) => return Ok(error.into_response()),
+    };
+    if (!durable && req.backend_key.trim().is_empty())
         || req.backend_key.len() > 256
         || req.cwd.as_ref().is_some_and(|v| v.len() > 4096)
         || req.reasoning_effort.as_ref().is_some_and(|v| v.len() > 64)
@@ -286,41 +306,56 @@ pub(crate) async fn create(
     }
     let key = idempotency_key(&headers)
         .ok_or_else(|| ApiError::BadRequest("Idempotency-Key is required".into()))?;
+    if durable && !key.starts_with(kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX) {
+        return Err(ApiError::BadRequest("Dispatch creation requires a dispatch idempotency key".into()));
+    }
     let (caller, device_id) = open(&state, &headers).await?;
-    let payload = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let mut payload = serde_json::to_value(&req).unwrap_or(Value::Null);
+    if durable {
+        payload["idempotency_key"] = json!(key);
+        payload.as_object_mut().expect("serialized create request is an object").extend(dispatch_fields);
+    }
     let payload_text = payload.to_string();
-    let request_id = format!("setup_{}", Uuid::new_v4().simple());
+    let request_id;
     {
         let mut tenant = caller.tenant.lock();
         let device = tenant
             .devices
             .get_mut(&device_id)
             .ok_or_else(|| ApiError::NotFound("device".into()))?;
+        if durable && !device.capabilities.iter().any(|feature| feature == kode_relay_protocol::FEATURE_DISPATCH_CREATE) {
+            return Err(ApiError::Conflict("Desktop does not support durable dispatch creation".into()));
+        }
         if let Some(existing) = device.creates.get(&key) {
             if existing.payload != payload_text {
                 return Err(ApiError::Conflict(
                     "A creation request cannot be changed when checking its result".into(),
                 ));
             }
-            return Ok(response(existing.result.clone().unwrap_or_else(|| (
-                202,
-                json!({"error":"creation_unconfirmed","detail":"Creation is still pending or its result is unknown. Check again or inspect the session list before starting another session."}),
-            ))));
+            if let Some(reply) = &existing.result {
+                return Ok(response(reply.clone()));
+            }
+            if !durable || device.setup_pending.contains_key(&existing.request_id) {
+                return Ok(response((202, json!({"error":"creation_unconfirmed","detail":"Creation is still pending or its result is unknown. Check again using the same request."}))));
+            }
+            request_id = existing.request_id.clone();
+        } else {
+            if device.agent.is_none() {
+                return Err(ApiError::Conflict(
+                    "Desktop is offline; session was not created".into(),
+                ));
+            }
+            request_id = format!("setup_{}", Uuid::new_v4().simple());
+            device.creates.insert(
+                key.clone(),
+                CreateReceipt {
+                    request_id: request_id.clone(),
+                    payload: payload_text,
+                    result: None,
+                    created_ms: now_ms(),
+                },
+            );
         }
-        if device.agent.is_none() {
-            return Err(ApiError::Conflict(
-                "Desktop is offline; session was not created".into(),
-            ));
-        }
-        device.creates.insert(
-            key.clone(),
-            CreateReceipt {
-                request_id: request_id.clone(),
-                payload: payload_text,
-                result: None,
-                created_ms: now_ms(),
-            },
-        );
     }
     let reply = send(
         &state,
@@ -386,6 +421,9 @@ async fn send(
             .agent
             .clone()
             .ok_or_else(|| ApiError::Conflict("Desktop is offline; connect it and retry".into()))?;
+        if device.setup_pending.contains_key(request_id) {
+            return Ok(Some((202, json!({"error":"creation_unconfirmed","detail":"Creation is still pending."}))));
+        }
         device.setup_pending.insert(request_id.to_string(), tx);
         let frame = ServerFrame::SetupRequest {
             request_id: request_id.to_string(),
@@ -455,7 +493,9 @@ pub(crate) fn complete(
             }
         }
         if let Some(receipt) = device.creates.get_mut(key) {
-            receipt.result = Some((status, body.clone()));
+            if !key.starts_with(kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX) || (200..300).contains(&status) {
+                receipt.result = Some((status, body.clone()));
+            }
         }
     }
     if let Some(tx) = device.setup_pending.remove(request_id) {

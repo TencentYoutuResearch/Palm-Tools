@@ -3124,17 +3124,26 @@ test('the proposal card waits for the block to finish and creates once however o
     botsCall: async body => { if (body.action === 'upsert') { creates++; await new Promise(resolve => { release = resolve }) } return { bots: [{ id: 'bot_new' }] } },
     publishBots: () => {}, botsSnapshot: { data: { bots: [] } },
   })
+  const findFirst = (node, predicate) => {
+    if (!node || typeof node !== 'object') return null
+    if (Array.isArray(node)) { for (const child of node) { const hit = findFirst(child, predicate); if (hit) return hit } return null }
+    if (predicate(node)) return node
+    return findFirst(node.children, predicate)
+  }
   assert.equal(scope.BotProposalCard({ code: '{"na', streaming: true }).props.role, 'status')
   const code = JSON.stringify({ name: 'Kit', backend_key: 'claude' })
   const card = scope.BotProposalCard({ code, streaming: false })
-  const button = card.children[2].children[0]
+  const button = findFirst(card, n => n.type === 'button' && n.props?.variant === 'primary')
+  assert.ok(button, 'renders primary create button')
   button.props.onClick(); button.props.onClick()
   assert.equal(creates, 1)
-  assert.equal(scope.BotProposalCard({ code, streaming: false }).children[2].children[0].props.disabled, true, 'a re-rendered card shows the running creation')
+  const runningButton = findFirst(scope.BotProposalCard({ code, streaming: false }), n => n.type === 'button' && n.props?.variant === 'primary')
+  assert.equal(runningButton?.props?.disabled, true, 'a re-rendered card shows the running creation')
   release(); await new Promise(resolve => setTimeout(resolve, 0))
   assert.deepEqual(plain(states.at(-1)), { phase: 'done', id: 'bot_new', failed: [] })
   const bad = scope.BotProposalCard({ code: 'oops', streaming: false })
-  assert.equal(bad.children[0].type, 'failure')
+  assert.equal(bad.props.role, 'alert')
+  assert.ok(findFirst(bad, n => n.type === 'failure'), 'invalid proposal renders Failure')
 })
 
 test('the 伙伴 page aligns with 940px settings layout, drops global Kanban, renders partner directory cards, and registers the kode-bot proposal card', async () => {

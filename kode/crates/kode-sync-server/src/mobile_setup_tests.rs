@@ -228,6 +228,40 @@ async fn setup_requests_are_scoped_and_creates_are_not_replayed() {
             .status(),
         400
     );
+    // Durable dispatch can retry against the execution-side receipt after an
+    // uncertain worker response. Legacy POST above keeps its original contract.
+    let dispatch_key = "dispatch-create-test";
+    let dispatch = || client
+        .put(format!("{origin}/api/v1/sessions"))
+        .bearer_auth("desktop")
+        .header("Idempotency-Key", dispatch_key)
+        .json(&json!({"backend_key":"codex","title":"Retry me","prompt":"Do the task"}));
+    assert_eq!(dispatch().send().await.unwrap().status(), 409);
+    state.inner.agents.lock().get_mut("desktop").unwrap().capabilities
+        .push(kode_relay_protocol::FEATURE_DISPATCH_CREATE.into());
+    let req = dispatch();
+    let first = tokio::spawn(async move { req.send().await.unwrap() });
+    let frame: Value = serde_json::from_str(agent.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(frame["payload"]["idempotency_key"], dispatch_key);
+    assert_eq!(frame["payload"]["prompt"], "Do the task");
+    let request_id = frame["request_id"].as_str().unwrap();
+    mobile_setup::complete(&state, "desktop", request_id, "boot", 504, json!({"error":"creation_unconfirmed"})).unwrap();
+    assert_eq!(first.await.unwrap().status(), 504);
+
+    let req = dispatch();
+    let second = tokio::spawn(async move { req.send().await.unwrap() });
+    let retry: Value = serde_json::from_str(agent.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(retry["request_id"], request_id);
+    assert_eq!(retry["payload"], frame["payload"]);
+    mobile_setup::complete(&state, "desktop", request_id, "boot", 200, json!({
+        "id": 100, "runtime_session_id": "child-exact", "backend_key": "codex", "status": "idle",
+    })).unwrap();
+    let receipt: Value = second.await.unwrap().json().await.unwrap();
+    state.inner.agents.lock().remove("desktop");
+    let cached: Value = dispatch().send().await.unwrap().json().await.unwrap();
+    assert_eq!(receipt["runtime_session_id"], "child-exact");
+    assert_eq!(cached, receipt);
+
     // A receipt survives a server restart and does not need an online desktop.
     let reopened = ServerState::open(ServerConfig {
         database_path: dir.path().join("sync.db"),

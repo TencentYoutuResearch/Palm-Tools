@@ -1253,7 +1253,9 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/host/reload", post(host_reload))
         .route(
             "/api/v1/sessions",
-            get(hosted_sessions::list_sessions_route).post(hosted_sessions::create_session_route),
+            get(hosted_sessions::list_sessions_route)
+                .post(hosted_sessions::create_session_route)
+                .put(hosted_sessions::retryable_create_session_route),
         )
         .route("/api/v1/sessions/history", get(list_sessions_history))
         .route(
@@ -1615,7 +1617,7 @@ fn session_to_dto(s: &Session) -> SessionDto {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct CreateSessionReq {
     #[serde(default)]
     naming_prompt: Option<String>,

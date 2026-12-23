@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { chmodSync, watch } from 'node:fs'
 import { mkdir, mkdtemp, stat, chmod, readFile, rm, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { announceDesktopHost, existingDesktopHost, localWebUrl, waitForDesktopHost } from '../src/desktop-host.mjs'
 
@@ -238,4 +239,67 @@ test('an already-listening desktop host retries its first write and repairs its 
   await rm(path)
   await until(async () => (await read()).id === id)
   await dispose()
+})
+
+test('dispose withdraws its own record when a directory event interrupts a repair', { timeout: 5000 }, async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'kode-desktop-dispose-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const workbench = join(folder, 'workbench.json'), path = workbench + '.dsh-view.json'
+  const server = createServer((req, res) => {
+    assert.equal(req.url, '/?token=fixture')
+    res.writeHead(302, { location: '/', 'set-cookie': 'fixture=owner; HttpOnly' }).end()
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const origin = `http://127.0.0.1:${server.address().port}/`
+  const events = new EventEmitter()
+  let armed = false, loosened = false, dispose, stop
+  let injected
+  const interrupted = new Promise(resolve => { injected = resolve })
+  // Loosen the record from inside the refresh, before it reads the record: the
+  // injected directory event cannot repair the file before the repair starts.
+  const runtimeOwner = () => {
+    if (armed && !loosened) { loosened = true; chmodSync(path, 0o644) }
+    return true
+  }
+  const getOrigin = () => {
+    // A repair refresh reaches getOrigin right after noticing that its record
+    // is no longer private. Start disposal at exactly that point instead of
+    // waiting for an OS-specific watcher delivery.
+    if (armed && !stop) { stop = dispose(); injected() }
+    return origin
+  }
+  dispose = announceDesktopHost({
+    on(event, listener) { events.on(event, listener); return () => events.off(event, listener) },
+    webServer: { getOrigin },
+    connection: { authenticatedUrl: url => `${url}?token=fixture` },
+  }, workbench, runtimeOwner)
+  t.after(dispose)
+  const deadline = Date.now() + 3000
+  while (!await stat(path).catch(() => null)) {
+    assert.ok(Date.now() < deadline, 'Host record was not published')
+    await delay(10)
+  }
+  assert.deepEqual(await existingDesktopHost(workbench), { pid: process.pid, url: `${origin}?token=fixture` })
+  armed = true
+  events.emit('kode/runtimes-changed')
+  await interrupted
+  await stop
+  // Restore the mode only if the buggy implementation left the record behind.
+  if (await stat(path).catch(() => null)) await chmod(path, 0o600)
+  assert.equal(await existingDesktopHost(workbench), undefined)
+  assert.equal(await stat(path).catch(() => null), null, 'the withdrawn record must not remain on disk')
+  // Neither the closed watcher nor a pending retry may publish again.
+  const noise = join(folder, 'noise')
+  const observed = new Promise(resolve => {
+    const spy = watch(folder, { persistent: false }, (_, filename) => {
+      if (filename === basename(noise)) { spy.close(); resolve() }
+    })
+    t.after(() => spy.close())
+  })
+  events.emit('kode/runtimes-changed')
+  await writeFile(noise, 'noise')
+  await observed
+  assert.equal(await existingDesktopHost(workbench), undefined)
+  assert.equal(await stat(path).catch(() => null), null)
 })
