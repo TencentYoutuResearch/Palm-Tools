@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2788 / 2788 | 100.0% |
-| en | English | 2788 / 2788 | 100.0% |
-| ja | 日本語 | 2690 / 2788 | 96.5% |
-| es | Español | 2685 / 2788 | 96.3% |
-| fr | Français | 2685 / 2788 | 96.3% |
-| de | Deutsch | 2685 / 2788 | 96.3% |
-| ru | Русский | 2685 / 2788 | 96.3% |
-| pt | Português (Brasil) | 2685 / 2788 | 96.3% |
+| zh | 中文 | 2821 / 2821 | 100.0% |
+| en | English | 2821 / 2821 | 100.0% |
+| ja | 日本語 | 2723 / 2821 | 96.5% |
+| es | Español | 2718 / 2821 | 96.3% |
+| fr | Français | 2718 / 2821 | 96.3% |
+| de | Deutsch | 2718 / 2821 | 96.3% |
+| ru | Русский | 2718 / 2821 | 96.3% |
+| pt | Português (Brasil) | 2718 / 2821 | 96.3% |
 
-源文案 2788 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2821 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -2816,3 +2816,36 @@
 | 点击查看输出 | Click to view output | クリックして出力を表示 | Clic para ver la salida | Cliquer pour voir la sortie | Zum Anzeigen der Ausgabe klicken | Нажмите, чтобы открыть вывод | Clique para ver a saída |
 | 子会话静默通知 | Silent child-session notifications | 子セッションをサイレント通知 | Notificaciones silenciosas para sesiones hijas | Notifications silencieuses pour les sessions enfants | Stille Benachrichtigungen für Untersitzungen | Беззвучные уведомления для дочерних сессий | Notificações silenciosas para sessões filhas |
 | 子会话的完成与等待操作提醒不播放提示音，主会话不受影响 | Mute notification sounds for child-session completions and action requests; main sessions are unaffected | 子セッションの完了や操作待ちの通知音を鳴らしません（メインセッションには影響しません） | Silencia el sonido de aviso al completarse o esperar acción en sesiones hijas; la sesión principal no se ve afectada | Coupe le son des notifications de fin ou d’attente d’action des sessions enfants ; la session principale n’est pas affectée | Kein Hinweiston bei Abschluss- oder Aktionsbenachrichtigungen von Untersitzungen; Hauptsitzungen bleiben unverändert | Отключает звук уведомлений о завершении и ожидании действий в дочерних сессиях; основные сессии не затрагиваются | Silencia o som das notificações de conclusão e espera de ação das sessões filhas; as sessões principais não são afetadas |
+| TAPD 单 | TAPD ticket | TAPD チケット | ticket de TAPD | ticket TAPD | TAPD-Ticket | тикет TAPD | ticket TAPD |
+| 正在切换主机，请稍候。 | Switching hosts, please wait. | ホストを切り替えています。しばらくお待ちください。 | Cambiando de host, espera un momento. | Changement d’hôte en cours, veuillez patienter. | Host wird gewechselt, bitte warten. | Переключение хоста, подождите. | Trocando de host, aguarde. |
+| 缺陷 | Bug | 不具合 | Error | Anomalie | Fehler | Дефект | Defeito |
+| 需求 | Story | 要件 | Historia | Exigence | Anforderung | Требование | História |
+| 规划中 | Planning | 計画中 | En planificación | En planification | In Planung | Планируется | Em planejamento |
+| 开发中 | Developing | 開発中 | En desarrollo | En développement | In Entwicklung | В разработке | Em desenvolvimento |
+| 处理中 | In progress | 対応中 | En proceso | En cours | In Bearbeitung | В работе | Em andamento |
+| 重新打开 | Reopened | 再オープン | Reabierto | Rouvert | Wiedereröffnet | Открыт повторно | Reaberto |
+| 延期解决 | Postponed | 延期 | Pospuesto | Reporté | Zurückgestellt | Отложено | Adiado |
+| 已解决 | Resolved | 解決済み | Resuelto | Résolu | Gelöst | Решено | Resolvido |
+| 已实现 | Implemented | 実装済み | Implementado | Implémenté | Umgesetzt | Реализовано | Implementado |
+| 验证中 | Verifying | 検証中 | En verificación | En vérification | Wird überprüft | На проверке | Em verificação |
+| 测试中 | Testing | テスト中 | En pruebas | En test | Im Test | Тестируется | Em teste |
+| 已发布 | Released | リリース済み | Publicado | Publié | Veröffentlicht | Выпущено | Publicado |
+| 已上线 | Live | 公開済み | En producción | En ligne | Live | В проде | No ar |
+| 挂起 | Suspended | 保留中 | Suspendido | Suspendu | Ausgesetzt | Приостановлено | Suspenso |
+| 待验证 | Pending verification | 検証待ち | Pendiente de verificación | En attente de vérification | Überprüfung ausstehend | Ожидает проверки | Aguardando verificação |
+| 待测试 | Pending test | テスト待ち | Pendiente de pruebas | En attente de test | Test ausstehend | Ожидает тестирования | Aguardando teste |
+| 待验收 | Pending acceptance | 受入待ち | Pendiente de aceptación | En attente de validation | Abnahme ausstehend | Ожидает приёмки | Aguardando aceitação |
+| 验收中 | Accepting | 受入中 | En aceptación | En validation | In Abnahme | На приёмке | Em aceitação |
+| 待发布 | Pending release | リリース待ち | Pendiente de publicación | En attente de publication | Veröffentlichung ausstehend | Ожидает выпуска | Aguardando publicação |
+| 待上线 | Pending launch | 公開待ち | Pendiente de salida | En attente de mise en ligne | Livegang ausstehend | Ожидает выхода в прод | Aguardando lançamento |
+| 已挂起 | Suspended | 保留済み | Suspendido | Suspendu | Ausgesetzt | Приостановлено | Suspenso |
+| 已打开 | Open | オープン | Abierto | Ouvert | Geöffnet | Открыто | Aberto |
+| 待评审 | Pending review | レビュー待ち | Pendiente de revisión | En attente de revue | Review ausstehend | Ожидает ревью | Aguardando revisão |
+| 评审中 | In review | レビュー中 | En revisión | En revue | Im Review | На ревью | Em revisão |
+| 待开发 | To develop | 開発待ち | Por desarrollar | À développer | Zu entwickeln | Ожидает разработки | A desenvolver |
+| 实现中 | Implementing | 実装中 | En implementación | En implémentation | In Umsetzung | Реализуется | Em implementação |
+| 重新打开中 | Reopened | 再オープン中 | Reabierto | Rouvert | Wiedereröffnet | Открыт повторно | Reaberto |
+| 延期 | Postponed | 延期 | Pospuesto | Reporté | Zurückgestellt | Отложено | Adiado |
+| 接受/处理 | Accepted / In progress | 受付・対応中 | Aceptado / En proceso | Accepté / En cours | Angenommen / In Bearbeitung | Принято / В работе | Aceito / Em andamento |
+| 上线 | Live | 公開 | En producción | Mise en ligne | Live | В проде | No ar |
+| 发布 | Released | リリース | Publicado | Publié | Veröffentlicht | Выпущено | Publicado |

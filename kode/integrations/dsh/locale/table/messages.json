@@ -194,13 +194,13 @@
       "pt": "Filtrar tarefas de {name}"
     },
     "{n} 待处理": {
-      "en": "{n} need attention",
-      "ja": "{n} 件の対応待ち",
-      "es": "{n} pendientes de atención",
-      "fr": "{n} à traiter",
-      "de": "{n} warten auf Rückmeldung",
-      "ru": "{n} требуют внимания",
-      "pt": "{n} aguardam atenção"
+      "en": "{n} pending",
+      "ja": "{n} 件待ち",
+      "es": "{n} pendientes",
+      "fr": "{n} en attente",
+      "de": "{n} ausstehend",
+      "ru": "Ожидает: {n}",
+      "pt": "{n} pendentes"
     },
     "{n} 进行": {
       "en": "{n} in progress",
@@ -219,8 +219,7 @@
       "de": "Schreibgeschützt (Remotehost)",
       "ru": "Только чтение (удалённый хост)",
       "pt": "Somente leitura (host remoto)"
-    }
-,
+    },
     "记忆内容语言": {
       "en": "Memory content language",
       "ja": "メモリ内容の言語",
@@ -18277,15 +18276,6 @@
       "ru": "Навыков: {n}",
       "pt": "{n} habilidades"
     },
-    "{n} 待处理": {
-      "en": "{n} pending",
-      "ja": "{n} 件待ち",
-      "es": "{n} pendientes",
-      "fr": "{n} en attente",
-      "de": "{n} ausstehend",
-      "ru": "Ожидает: {n}",
-      "pt": "{n} pendentes"
-    },
     "{n} 未读": {
       "en": "{n} unread",
       "ja": "{n} 件未読",
@@ -24510,6 +24500,303 @@
       "de": "Kein Hinweiston bei Abschluss- oder Aktionsbenachrichtigungen von Untersitzungen; Hauptsitzungen bleiben unverändert",
       "ru": "Отключает звук уведомлений о завершении и ожидании действий в дочерних сессиях; основные сессии не затрагиваются",
       "pt": "Silencia o som das notificações de conclusão e espera de ação das sessões filhas; as sessões principais não são afetadas"
+    },
+    "TAPD 单": {
+      "en": "TAPD ticket",
+      "ja": "TAPD チケット",
+      "es": "ticket de TAPD",
+      "fr": "ticket TAPD",
+      "de": "TAPD-Ticket",
+      "ru": "тикет TAPD",
+      "pt": "ticket TAPD"
+    },
+    "正在切换主机，请稍候。": {
+      "en": "Switching hosts, please wait.",
+      "ja": "ホストを切り替えています。しばらくお待ちください。",
+      "es": "Cambiando de host, espera un momento.",
+      "fr": "Changement d’hôte en cours, veuillez patienter.",
+      "de": "Host wird gewechselt, bitte warten.",
+      "ru": "Переключение хоста, подождите.",
+      "pt": "Trocando de host, aguarde."
+    },
+    "缺陷": {
+      "en": "Bug",
+      "ja": "不具合",
+      "es": "Error",
+      "fr": "Anomalie",
+      "de": "Fehler",
+      "ru": "Дефект",
+      "pt": "Defeito"
+    },
+    "需求": {
+      "en": "Story",
+      "ja": "要件",
+      "es": "Historia",
+      "fr": "Exigence",
+      "de": "Anforderung",
+      "ru": "Требование",
+      "pt": "História"
+    },
+    "规划中": {
+      "en": "Planning",
+      "ja": "計画中",
+      "es": "En planificación",
+      "fr": "En planification",
+      "de": "In Planung",
+      "ru": "Планируется",
+      "pt": "Em planejamento"
+    },
+    "开发中": {
+      "en": "Developing",
+      "ja": "開発中",
+      "es": "En desarrollo",
+      "fr": "En développement",
+      "de": "In Entwicklung",
+      "ru": "В разработке",
+      "pt": "Em desenvolvimento"
+    },
+    "处理中": {
+      "en": "In progress",
+      "ja": "対応中",
+      "es": "En proceso",
+      "fr": "En cours",
+      "de": "In Bearbeitung",
+      "ru": "В работе",
+      "pt": "Em andamento"
+    },
+    "重新打开": {
+      "en": "Reopened",
+      "ja": "再オープン",
+      "es": "Reabierto",
+      "fr": "Rouvert",
+      "de": "Wiedereröffnet",
+      "ru": "Открыт повторно",
+      "pt": "Reaberto"
+    },
+    "延期解决": {
+      "en": "Postponed",
+      "ja": "延期",
+      "es": "Pospuesto",
+      "fr": "Reporté",
+      "de": "Zurückgestellt",
+      "ru": "Отложено",
+      "pt": "Adiado"
+    },
+    "已解决": {
+      "en": "Resolved",
+      "ja": "解決済み",
+      "es": "Resuelto",
+      "fr": "Résolu",
+      "de": "Gelöst",
+      "ru": "Решено",
+      "pt": "Resolvido"
+    },
+    "已实现": {
+      "en": "Implemented",
+      "ja": "実装済み",
+      "es": "Implementado",
+      "fr": "Implémenté",
+      "de": "Umgesetzt",
+      "ru": "Реализовано",
+      "pt": "Implementado"
+    },
+    "验证中": {
+      "en": "Verifying",
+      "ja": "検証中",
+      "es": "En verificación",
+      "fr": "En vérification",
+      "de": "Wird überprüft",
+      "ru": "На проверке",
+      "pt": "Em verificação"
+    },
+    "测试中": {
+      "en": "Testing",
+      "ja": "テスト中",
+      "es": "En pruebas",
+      "fr": "En test",
+      "de": "Im Test",
+      "ru": "Тестируется",
+      "pt": "Em teste"
+    },
+    "已发布": {
+      "en": "Released",
+      "ja": "リリース済み",
+      "es": "Publicado",
+      "fr": "Publié",
+      "de": "Veröffentlicht",
+      "ru": "Выпущено",
+      "pt": "Publicado"
+    },
+    "已上线": {
+      "en": "Live",
+      "ja": "公開済み",
+      "es": "En producción",
+      "fr": "En ligne",
+      "de": "Live",
+      "ru": "В проде",
+      "pt": "No ar"
+    },
+    "挂起": {
+      "en": "Suspended",
+      "ja": "保留中",
+      "es": "Suspendido",
+      "fr": "Suspendu",
+      "de": "Ausgesetzt",
+      "ru": "Приостановлено",
+      "pt": "Suspenso"
+    },
+    "待验证": {
+      "en": "Pending verification",
+      "ja": "検証待ち",
+      "es": "Pendiente de verificación",
+      "fr": "En attente de vérification",
+      "de": "Überprüfung ausstehend",
+      "ru": "Ожидает проверки",
+      "pt": "Aguardando verificação"
+    },
+    "待测试": {
+      "en": "Pending test",
+      "ja": "テスト待ち",
+      "es": "Pendiente de pruebas",
+      "fr": "En attente de test",
+      "de": "Test ausstehend",
+      "ru": "Ожидает тестирования",
+      "pt": "Aguardando teste"
+    },
+    "待验收": {
+      "en": "Pending acceptance",
+      "ja": "受入待ち",
+      "es": "Pendiente de aceptación",
+      "fr": "En attente de validation",
+      "de": "Abnahme ausstehend",
+      "ru": "Ожидает приёмки",
+      "pt": "Aguardando aceitação"
+    },
+    "验收中": {
+      "en": "Accepting",
+      "ja": "受入中",
+      "es": "En aceptación",
+      "fr": "En validation",
+      "de": "In Abnahme",
+      "ru": "На приёмке",
+      "pt": "Em aceitação"
+    },
+    "待发布": {
+      "en": "Pending release",
+      "ja": "リリース待ち",
+      "es": "Pendiente de publicación",
+      "fr": "En attente de publication",
+      "de": "Veröffentlichung ausstehend",
+      "ru": "Ожидает выпуска",
+      "pt": "Aguardando publicação"
+    },
+    "待上线": {
+      "en": "Pending launch",
+      "ja": "公開待ち",
+      "es": "Pendiente de salida",
+      "fr": "En attente de mise en ligne",
+      "de": "Livegang ausstehend",
+      "ru": "Ожидает выхода в прод",
+      "pt": "Aguardando lançamento"
+    },
+    "已挂起": {
+      "en": "Suspended",
+      "ja": "保留済み",
+      "es": "Suspendido",
+      "fr": "Suspendu",
+      "de": "Ausgesetzt",
+      "ru": "Приостановлено",
+      "pt": "Suspenso"
+    },
+    "已打开": {
+      "en": "Open",
+      "ja": "オープン",
+      "es": "Abierto",
+      "fr": "Ouvert",
+      "de": "Geöffnet",
+      "ru": "Открыто",
+      "pt": "Aberto"
+    },
+    "待评审": {
+      "en": "Pending review",
+      "ja": "レビュー待ち",
+      "es": "Pendiente de revisión",
+      "fr": "En attente de revue",
+      "de": "Review ausstehend",
+      "ru": "Ожидает ревью",
+      "pt": "Aguardando revisão"
+    },
+    "评审中": {
+      "en": "In review",
+      "ja": "レビュー中",
+      "es": "En revisión",
+      "fr": "En revue",
+      "de": "Im Review",
+      "ru": "На ревью",
+      "pt": "Em revisão"
+    },
+    "待开发": {
+      "en": "To develop",
+      "ja": "開発待ち",
+      "es": "Por desarrollar",
+      "fr": "À développer",
+      "de": "Zu entwickeln",
+      "ru": "Ожидает разработки",
+      "pt": "A desenvolver"
+    },
+    "实现中": {
+      "en": "Implementing",
+      "ja": "実装中",
+      "es": "En implementación",
+      "fr": "En implémentation",
+      "de": "In Umsetzung",
+      "ru": "Реализуется",
+      "pt": "Em implementação"
+    },
+    "重新打开中": {
+      "en": "Reopened",
+      "ja": "再オープン中",
+      "es": "Reabierto",
+      "fr": "Rouvert",
+      "de": "Wiedereröffnet",
+      "ru": "Открыт повторно",
+      "pt": "Reaberto"
+    },
+    "延期": {
+      "en": "Postponed",
+      "ja": "延期",
+      "es": "Pospuesto",
+      "fr": "Reporté",
+      "de": "Zurückgestellt",
+      "ru": "Отложено",
+      "pt": "Adiado"
+    },
+    "接受/处理": {
+      "en": "Accepted / In progress",
+      "ja": "受付・対応中",
+      "es": "Aceptado / En proceso",
+      "fr": "Accepté / En cours",
+      "de": "Angenommen / In Bearbeitung",
+      "ru": "Принято / В работе",
+      "pt": "Aceito / Em andamento"
+    },
+    "上线": {
+      "en": "Live",
+      "ja": "公開",
+      "es": "En producción",
+      "fr": "Mise en ligne",
+      "de": "Live",
+      "ru": "В проде",
+      "pt": "No ar"
+    },
+    "发布": {
+      "en": "Released",
+      "ja": "リリース",
+      "es": "Publicado",
+      "fr": "Publié",
+      "de": "Veröffentlicht",
+      "ru": "Выпущено",
+      "pt": "Publicado"
     }
   }
 }
