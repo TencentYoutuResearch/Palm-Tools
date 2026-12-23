@@ -2291,12 +2291,20 @@ async fn idle_hub_does_not_rerun_session_maintenance_or_archive_reconciliation()
     }).await.expect("initial lifecycle maintenance and archive reconciliation");
     let initial_maintenance = s.hub.maintenance_calls.load(Ordering::Relaxed);
     let initial_reconcile = s.hub.archive_reconcile_calls.load(Ordering::Relaxed);
+    // Keep Tokio from advancing automatically to the long maintenance
+    // backstop when the fixture has no runnable tasks between steps.
+    let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
+    let clock = tokio::task::spawn_blocking(move || hold_clock.recv());
     tokio::time::pause();
+    let started = tokio::time::Instant::now();
     for _ in 0..40 {
         tokio::time::advance(Duration::from_millis(250)).await;
         tokio::task::yield_now().await;
     }
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
     tokio::time::resume();
+    drop(release_clock);
+    clock.await.unwrap().unwrap_err();
     // Let any queued blocking work finish before reading the counters.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(s.hub.maintenance_calls.load(Ordering::Relaxed) - initial_maintenance, 0);
