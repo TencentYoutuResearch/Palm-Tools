@@ -39,9 +39,6 @@
   "kode/crates/kode-bridge/src/messaging/directory_feed.rs": [
     "sleep(Duration::from_millis(60)"
   ],
-  "kode/crates/kode-bridge/src/messaging/ext/session_tools.rs": [
-    "sleep(Duration::from_millis(100)"
-  ],
   "kode/crates/kode-bridge/src/messaging/extension_antigravity.rs": [
     "sleep(Duration::from_millis(20)"
   ],
