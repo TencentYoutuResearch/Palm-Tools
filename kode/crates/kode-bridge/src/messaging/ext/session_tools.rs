@@ -2306,6 +2306,7 @@ async fn exec_bot_delegation(
                     runtime: actual_runtime.to_owned(),
                     session_id: adopt_key.clone(),
                     node_id: None,
+                    ..Default::default()
                 }),
                 ..Default::default()
             },
