@@ -1661,6 +1661,16 @@ fn existing_main_permission_mode(
     }
 }
 
+/// DSH answers `create_session` before its agent/created hook registers the
+/// messaging principal. Wait for that registration by event, bounded by a
+/// deadline, so a slow hook holds the caller without anyone polling the session table.
+async fn await_dsh_registration(hub: &Arc<Hub>, dsh_sid: &str) -> Result<()> {
+    if !hub.store.wait_for_session(dsh_sid, Duration::from_secs(4)).await? {
+        tracing::debug!(session = dsh_sid, "DSH did not register the session principal before the deadline");
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn exec_bot_delegation(
     hub: &Arc<Hub>,
@@ -2099,17 +2109,7 @@ async fn exec_bot_delegation(
                 })?
                 .to_owned();
             let pub_id = dto["id"].as_u64();
-            for _ in 0..40 {
-                if hub
-                    .store
-                    .sessions()?
-                    .iter()
-                    .any(|s| s.address.session_id == dsh_sid)
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+            await_dsh_registration(hub, &dsh_sid).await?;
             (dsh_sid.clone(), dsh_sid, pub_id, "dsh", dto)
         } else if requested_runtime != "local" && bridge_ctx.runtimes.available("gui") {
             let dto = bridge_ctx
@@ -3064,19 +3064,7 @@ async fn exec_sessions_create_inner(
             .ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "DSH did not return runtime_session_id".into()))?
             .to_owned();
         let pub_id = dto["id"].as_u64();
-        // Wait briefly for DSH's agent/created hook to register the messaging principal.
-        for _ in 0..40 {
-            if hub
-                .store
-                .sessions()?
-                .iter()
-                .any(|s| s.address.session_id == dsh_sid)
-            {
-                break;
-            }
-            // subsecond-timer: bounded startup/shutdown retry - wait up to four seconds for the new DSH principal.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        await_dsh_registration(hub, &dsh_sid).await?;
         (dsh_sid.clone(), dsh_sid, pub_id, "dsh", dto)
     } else if requested_runtime != "local" && bridge_ctx.runtimes.available("gui") {
         let dto = bridge_ctx

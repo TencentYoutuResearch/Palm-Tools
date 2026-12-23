@@ -41,10 +41,49 @@ pub struct Store {
     /// Bumped after every message event commit: wakes long-polling readers
     /// and peer links instead of having them poll.
     pub(super) changed: tokio::sync::watch::Sender<u64>,
+    /// Bumped after every session registration commit: wakes callers that wait
+    /// for a new runtime session's agent/created hook to register its principal.
+    registered: tokio::sync::watch::Sender<u64>,
 }
 impl Store {
     pub(crate) fn subscribe_workspace_revision(&self) -> tokio::sync::watch::Receiver<u64> {
         self.workspace_revision.subscribe()
+    }
+
+    pub(crate) fn has_session(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .lock()
+            .query_row("SELECT 1 FROM sessions WHERE id=?1", [id], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    /// Resolves to whether `id` is registered once `timeout` has passed at the
+    /// latest. One event-backed wait per caller, never a poll of the session table.
+    /// Subscribe before the first read so a registration landing between the two
+    /// is still observed.
+    pub(crate) async fn wait_for_session(
+        &self,
+        id: &str,
+        timeout: std::time::Duration,
+    ) -> Result<bool> {
+        let mut registered = self.registered.subscribe();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if self.has_session(id)? {
+                return Ok(true);
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let woken = remaining > std::time::Duration::ZERO
+                && matches!(
+                    tokio::time::timeout(remaining, registered.changed()).await,
+                    Ok(Ok(()))
+                );
+            if !woken {
+                return self.has_session(id);
+            }
+        }
     }
 
     pub(super) fn document_revision(&self, key: &str) -> Result<u64> {
@@ -146,6 +185,7 @@ impl Store {
             workspace_revision: tokio::sync::watch::channel(0).0,
             lifecycle_wake: tokio::sync::watch::channel(()).0,
             changed: tokio::sync::watch::channel(0).0,
+            registered: tokio::sync::watch::channel(0).0,
         };
         for mut m in store.open_messages()? {
             if m.target.node_id == node_id {
@@ -206,6 +246,7 @@ impl Store {
         };
         db.execute("INSERT INTO sessions VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET info=excluded.info,token=excluded.token,seen=excluded.seen", params![info.address.session_id, serde_json::to_string(&info)?, token, now()])?;
         native.remove(&info.address.session_id);
+        self.registered.send_modify(|n| *n += 1);
         Ok(Registration {
             session: info,
             owner_token: token,
@@ -929,5 +970,40 @@ mod query_tests {
             assert!(details.contains(expected), "expected {expected}: {details}");
             assert!(!details.contains("SCAN messages"), "unexpected full scan: {details}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_session_is_woken_by_a_registration_or_the_deadline() {
+        let store = Store::init(Connection::open_in_memory().unwrap(), "local", None).unwrap();
+        let register = |id: &str| RegisterRequest {
+            session_id: id.into(),
+            title: "t".into(),
+            runtime: "dsh".into(),
+            owner_token: None,
+        };
+        let timeout = std::time::Duration::from_secs(4);
+        // A registration that lands while the caller waits resolves it before the deadline.
+        let start = tokio::time::Instant::now();
+        let (early, ()) = tokio::join!(
+            store.wait_for_session("early", timeout),
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                store.register(register("early")).unwrap();
+            }
+        );
+        assert_eq!(early.unwrap(), true);
+        assert!(tokio::time::Instant::now() - start < timeout);
+        assert_eq!(store.wait_for_session("early", timeout).await.unwrap(), true);
+        // Another session registering does not end the wait early; only the deadline does.
+        let start = tokio::time::Instant::now();
+        let (late, ()) = tokio::join!(
+            store.wait_for_session("late", timeout),
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                store.register(register("other")).unwrap();
+            }
+        );
+        assert_eq!(late.unwrap(), false);
+        assert_eq!(tokio::time::Instant::now() - start, timeout);
     }
 }
