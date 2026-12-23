@@ -127,6 +127,29 @@ jobs:
           path: release-assets/headless/*
           if-no-files-found: error
 
+  localization-coverage:
+    name: Generate localization coverage snapshot
+    runs-on: ubuntu-latest
+    needs: verify
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Regenerate COVERAGE.md from release sources
+        # The walk embeds Client source line numbers, so it is a release/manual
+        # snapshot rather than a PR artifact. Publish the fresh copy as a
+        # release asset; the checked-in snapshot may lag without blocking PRs.
+        working-directory: kode/integrations/dsh
+        run: |
+          npm run i18n:report
+          cp locale/table/COVERAGE.md "$RUNNER_TEMP/i18n-coverage.md"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: localization-coverage
+          path: ${{ runner.temp }}/i18n-coverage.md
+          if-no-files-found: error
+
   remote-memory-bridge:
     name: Build Linux bundles (bridge & sync server)
     if: ${{ inputs.publish_cli_to_tag == '' }}
@@ -384,6 +407,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - verify
+      - localization-coverage
       - remote-memory-bridge
       - macos-app
       - windows-app
@@ -411,6 +435,11 @@ jobs:
           name: headless-release-bundle
           path: release-assets/headless
 
+      - uses: actions/download-artifact@v6
+        with:
+          name: localization-coverage
+          path: release-assets/localization
+
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
@@ -421,6 +450,7 @@ jobs:
             release-assets/macos/*
             release-assets/windows/*
             release-assets/headless/*
+            release-assets/localization/*
             release-assets/remote-bridge/kode-remote-memory-bridge-x86_64-unknown-linux-musl.tar.gz
           fail_on_unmatched_files: true
 

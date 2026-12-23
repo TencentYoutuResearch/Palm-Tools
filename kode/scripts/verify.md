@@ -38,6 +38,66 @@ and skipped; counts from other sections do not count.
     node kode/scripts/check-pr-local-validation.mjs --body-file body.md --json
     node --test kode/scripts/check-pr-local-validation.test.mjs
 
+# Localization artifact checks
+
+`npm run i18n:check` in `kode/integrations/dsh` is the PR translation gate. It
+validates `locale/table/messages.json`: declared languages and labels, the
+`zh`/`en` baselines, balanced `{name}` placeholders, empty/newline/invisible
+characters, partner-template and SSH deploy display copy, and every `kodeT()`
+key used by the Client. It also fails on a stale `locale/table/TABLE.md`,
+because that matrix is derived from `messages.json` and describes the shipped
+dictionaries; refresh it with `npm run i18n:table` when the table changes.
+
+`locale/table/COVERAGE.md` is different. `npm run i18n:report` walks the Client
+sources and embeds their line numbers, so any unrelated source edit makes it
+stale and parallel PRs regenerate the same conflict-prone file. It is a
+release/manual snapshot, not a PR artifact: `i18n:check` emits an advisory note
+when it is stale and never fails. The release workflow regenerates it from the
+release sources and publishes a fresh `i18n-coverage.md` asset; locally, run
+`npm run i18n:report` during release prep or when starting a localization
+walk-through. Do not regenerate it in a routine PR.
+
+    npm run i18n:check
+    npm run i18n:table            # only when messages.json changed
+    npm run i18n:report           # release prep / manual walk-through only
+    node --test test/i18n-table.test.js
+
+# Host CSS override geometry checks
+
+`kode/integrations/dsh/src/agent-client/styles.js` overrides upstream DSH
+layout custom properties (for example `--dsh-chat-end-reserve`), z-index
+stacking and the conversation wallpaper/scene layers. Static CSS text matches
+cannot catch a cascade or `:has()` regression: #265, #268 and #272 were reworks
+caused by checking an override in only one DOM state.
+
+Any PR that changes those overrides must add or extend a headless Chrome
+multi-state geometry assertion in `kode/integrations/dsh/test/`. The reference
+pattern is `test/dock-reserve-ui.test.js` (#272): `runtimeCss()` evaluates
+`styles.js` in a `vm` sandbox to get the exact runtime CSS, `upstreamCss`
+reproduces the upstream custom-property chain shipped after the Kode style tag,
+and `test/headless-chrome.js` (`resolveChrome()` + `headlessArgs`) opens a
+temporary HTML fixture with `--dump-dom` (or `--screenshot` for pixel checks).
+
+Minimum requirements:
+
+- Assert `getComputedStyle()` values *and* `getBoundingClientRect()` geometry
+  from Chrome, not just CSS source text.
+- Cover at least three states: override active, the same fixture with the Kode
+  style tag disabled (upstream baseline), and each guard state that must keep
+  upstream geometry (real docked session panel, opened right sidebar, different
+  platform/locale where relevant).
+- Assert collateral geometry explicitly: reserve/inset, padding/margin,
+  transcript and composer width/position, stacking or `z-index` of the changed
+  layer, and wallpaper `background-size` / `::before` content when a wallpaper
+  layer is touched.
+- Skip gracefully when `resolveChrome()` returns null so `npm test` remains
+  runnable without a browser; local validation and CI runs should have Chrome
+  installed so the assertions really execute. New files under `test/*.test.js`
+  are picked up by `npm test` automatically.
+
+The PR job emits an advisory notice for `styles.js` and `COVERAGE.md` changes;
+it does not gate on them.
+
 # Bare Chinese literal scan
 
 The same PR job scans changed JS/JSX/TS files for Chinese string literals that

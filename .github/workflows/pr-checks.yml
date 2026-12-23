@@ -58,6 +58,19 @@ jobs:
         run: |
           node kode/scripts/check-bare-cjk.mjs --files-file "$RUNNER_TEMP/changed-i18n" --root "$GITHUB_WORKSPACE" --warn
 
+      - name: Advisory notes for shared artifacts
+        # Soft only. COVERAGE.md embeds Client source line numbers and is a
+        # release/manual snapshot; regenerating it in a PR conflicts with
+        # parallel branches. styles.js overrides need geometry assertions.
+        shell: bash
+        run: |
+          if ! git diff --quiet --no-renames HEAD^1 HEAD -- kode/integrations/dsh/locale/table/COVERAGE.md; then
+            echo "::notice::COVERAGE.md is a release/manual snapshot; refresh it with npm run i18n:report only during release prep to avoid parallel-PR conflicts."
+          fi
+          if ! git diff --quiet --no-renames HEAD^1 HEAD -- kode/integrations/dsh/src/agent-client/styles.js; then
+            echo "::notice::styles.js changed: add headless Chrome multi-state geometry assertions (kode/scripts/verify.md, test/dock-reserve-ui.test.js)."
+          fi
+
       - name: Test PR check scripts
         run: node --test kode/scripts/check-pr-local-validation.test.mjs kode/scripts/check-bare-cjk.test.mjs
 
