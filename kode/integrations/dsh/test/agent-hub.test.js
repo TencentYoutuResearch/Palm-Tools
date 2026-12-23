@@ -524,6 +524,7 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   const integrationHubSrc = readFileSync(new URL('../src/agent-client/integration-hub.js', import.meta.url), 'utf8')
   const capabilityHubSrc = readFileSync(new URL('../src/agent-client/capability-hub.js', import.meta.url), 'utf8')
   const botProfileSrc = readFileSync(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
+  const botStatusSrc = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 
   // The Bridge receives scope unchanged and owns authorization checks.
   {
@@ -820,6 +821,7 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     navigationStrokeWidth: 1.5, sidebarIconSize: 18,
   }
   vm.runInNewContext([
+    botStatusSrc,
     botProfileSrc,
     integrationHubSrc,
     capabilityHubSrc,

@@ -9,6 +9,7 @@ import { storedBot } from '../src/bots-api.js'
 import { createTestSession } from './session-fixture.js'
 
 const fragment = name => readFileSync(new URL(`../src/agent-client/${name}.js`, import.meta.url), 'utf8')
+const botStatusSource = fragment('bot-status')
 const botProfileSource = fragment('bot-profile')
 const botsPageSource = fragment('bots-page')
 const memoryPageSource = fragment('memory-page')
@@ -283,6 +284,7 @@ function buildClientHarness({
   const botProfileSlice = botProfileSource
     .replace(/async function botsCall\([^)]*\) \{[\s\S]*?\n  \}/, '/* botsCall injected by test harness */')
   vm.runInNewContext([
+    botStatusSource,
     botProfileSlice,
     botsPageSource,
     memoryPageSource,
@@ -976,6 +978,7 @@ test('BotSettingsPage skills tab upgrades to 插件与技能 with 4-stat overvie
   const botProfileSlice = botProfileSource.replace(/async function botsCall\(body\) \{[\s\S]*?\n  \}/, '')
   vm.runInNewContext([
     integrationHubSource,
+    botStatusSource,
     botProfileSlice,
     capabilityHubSource,
     'Object.assign(globalThis, { publishHubData, BOT_SETTINGS_TABS, normalizeBotSettingsTab, BotSettingsPage, BotCapabilitiesPanel })',

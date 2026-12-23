@@ -323,12 +323,8 @@
   function useSidebarWorkspacesHidden() {
     return useSyncExternalStore(sidebarWorkspacesHiddenStore.subscribe, sidebarWorkspacesHiddenStore.getSnapshot)
   }
-  /** Latest activity across the bot's sessions, falling back to the roster's own stamp. */
-  function botLastActiveAt(bot) {
-    const stamps = [bot?.last_active_at, bot?.updated_at, ...(bot?.sessions ?? []).map(row => row?.last_active_at ?? row?.updated_at)]
-      .map(value => Number(value)).filter(value => Number.isFinite(value) && value > 0)
-    return stamps.length ? Math.max(...stamps) : 0
-  }
+  /** Latest activity across the bot's sessions, falling back to the roster's own stamp.
+   *  bot-status.js owns that stamp; this section only formats it. */
   function botShortTime(at) {
     if (!at) return ''
     const date = new Date(at), now = new Date()
@@ -524,32 +520,14 @@
     return typeof bot?.tagline === 'string' && bot.tagline.trim() ? (plainBotSnippet(bot.tagline) || bot.tagline.trim()) : ''
   }
   /** Everything waiting for you across bots: plans, drafted messages, tasks
-   *  and runs that need you. */
-  function inboxItems(watches) {
-    if (!watches) return []
-    const tasks = (watches.tasks ?? []).filter(task => task.status === 'needs_user').map(task => ({ key: task.id, kind: task.kind, bot: task.bot, time: task.updated, task }))
-    const runs = (watches.runs ?? []).filter(run => run.status === 'needs_user').map(run => ({ key: run.id, kind: 'run', bot: run.bot, time: run.started, run }))
-    return [...tasks, ...runs].sort((a, b) => b.time - a.time)
-  }
+   *  and runs that need you — inboxItems() now lives in bot-status.js. */
   function useSessionStatuses() {
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     return useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, source?.getSnapshot ?? emptyAvatarSnapshot)
   }
   /** Unread bot notifications, only when the roster or the notification feed
    *  carries an explicit unread field. A child session finishing on its own
-   *  never raises a badge. */
-  function explicitUnread(value) {
-    const count = Number(value)
-    return Number.isFinite(count) && count > 0 ? count : 0
-  }
-  function botNotificationUnread(bot, watches) {
-    return Math.max(
-      explicitUnread(bot?.notification_unread),
-      explicitUnread(bot?.unread_notifications),
-      explicitUnread(watches?.notification_unread?.[bot?.id]),
-      explicitUnread(watches?.unread_notifications?.[bot?.id]),
-    )
-  }
+   *  never raises a badge; the pure counter lives in bot-status.js. */
   /** 3A: opening a partner clears all of its unread notifications on its own host. */
   const markingRead = new Set()
   function markBotNotificationsRead(bot, host) {
@@ -562,23 +540,9 @@
       .catch(() => { /* The badge stays until the service confirms; the next open retries. */ })
       .finally(() => markingRead.delete(key))
   }
-  /** The bot's sessions waiting on you (approval, plan review, question), main first. */
-  function botSessionIds(bot, catalogById) {
-    const ids = [bot?.main_session_id, ...(bot?.sessions ?? []).map(row => row.id)].filter(Boolean)
-    if (catalogById && typeof bot?.home === 'string' && bot.home) {
-      const home = bot.home.replace(/\/+$/, '')
-      for (const [id, row] of Object.entries(catalogById)) {
-        if (!row || row.parentSessionId) continue
-        const cwd = typeof row.cwd === 'string' ? row.cwd.replace(/\/+$/, '') : ''
-        if (cwd && (cwd === home || cwd.startsWith(`${home}/`))) ids.push(id)
-      }
-    }
-    return [...new Set(ids)]
-  }
-  function botPendingSessions(bot, statuses, catalogById) {
-    const ids = botSessionIds(bot, catalogById)
-    return ids.map(id => ({ id, kind: statuses?.get?.(id)?.pendingInteraction?.kind })).filter(row => pendingBadges[row.kind])
-  }
+  /** The bot's sessions waiting on you (approval, plan review, question), main first.
+   *  That pure list is botPendingSessions() in bot-status.js; below are the
+   *  store-backed linked-session views used by the avatar state. */
   function botLinkedSessionIds(bot, catalogById, links) {
     const ids = new Set(botSessionIds(bot, catalogById))
     const tree = links ?? (typeof sessionTreeStore === 'object' ? sessionTreeStore?.links : undefined)
@@ -683,12 +647,15 @@
     // Native list updates for unrelated sessions no longer rerender the section.
     useSyncExternalStore(subscribe, () => {
       const statuses = readStatuses(), rows = readCatalog()
-      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, botNotificationUnread(bot, watches), botPendingSessions(bot, statuses, rows), botActivityState(bot, statuses, rows, watches, rosterLinks), botVisualState(bot, statuses, rows, watches, rosterLinks, rosterDirSessions)]))
+      return JSON.stringify((data?.bots ?? []).map(bot => [bot.id, partnerStatus(bot, watches, statuses, rows), botActivityState(bot, statuses, rows, watches, rosterLinks), botVisualState(bot, statuses, rows, watches, rosterLinks, rosterDirSessions)]))
     })
     const statuses = readStatuses(), catalogById = readCatalog()
     const bots = data?.bots ?? []
-    const totalUnseen = bots.reduce((sum, bot) => sum + botNotificationUnread(bot, watches), 0)
-    const pending = bots.flatMap(bot => botPendingSessions(bot, statuses, catalogById))
+    // One partnerStatus() row per bot: the rail, the header badge and the
+    // subscription snapshot all read the same numbers.
+    const partnerStates = bots.map(bot => partnerStatus(bot, watches, statuses, catalogById))
+    const totalUnseen = partnerStates.reduce((sum, row) => sum + row.unreadCount, 0)
+    const pending = partnerStates.flatMap(row => row.pendingSessions)
     const pendingBadge = pending.length > 0 && h(PendingBadge, { kind: pending[0].kind, count: pending.length })
     const activity = botsActivitySummary(bots, statuses, catalogById, watches, rosterLinks)
     const activityDot = activity.state
@@ -719,11 +686,9 @@
         'aria-label': kodeT('伙伴'),
       },
         h('div', { className: 'kode-bots-rail-compact', role: 'list', 'aria-label': kodeT('伙伴') },
-          ...ordered.map(bot => {
-            const unread = botNotificationUnread(bot, watches)
-            const botPending = botPendingSessions(bot, statuses, catalogById)
+          ...ordered.map((bot, index) => {
+            const { unreadCount: unread, pendingSessions: botPending, busy } = partnerStates[index]
             const selected = Boolean(currentSessionId) && (bot.main_session_id === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId))
-            const busy = Boolean(watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status)))
             const state = botVisualState(bot, statuses, catalogById, watches, rosterLinks, rosterDirSessions)
             return h('button', {
               key: bot.id,
@@ -1231,25 +1196,26 @@
     }
     const rows = data.bots.map(bot => {
       const main = bot.main_session_id
-      const pending = botPendingSessions(bot, statuses, catalogById)
+      const status = partnerStatus(bot, watches, statuses, catalogById)
+      const pending = status.pendingSessions
       const banner = botBannerStyle(library, bot, host)
       const state = typeof botVisualState === 'function'
         ? botVisualState(bot, statuses, catalogById, watches, rosterLinks, rosterDirSessions)
         : (pending.length > 0 ? 'awaiting'
-          : watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status)) ? 'delegating'
-          : botNotificationUnread(bot, watches) > 0 ? 'done' : 'idle')
+          : status.busy ? 'delegating'
+          : status.notificationUnread > 0 ? 'done' : 'idle')
       return {
         bot, main, pending, banner, state,
         bannerStyle: banner?.kind === 'image'
           ? { '--kode-bot-banner-img': `url(${JSON.stringify(banner.url)})` }
           : banner?.kind === 'gradient' ? { '--kode-bot-banner-bg': banner.css } : undefined,
-        // Only an explicit unread notification field raises a badge; a child session
-        // finishing on its own must stay silent.
-        unread: botNotificationUnread(bot, watches),
-        time: botShortTime(botLastActiveAt(bot)),
+        // Only explicit unread fields raise a badge; a child session finishing
+        // on its own must stay silent.
+        unread: status.unreadCount,
+        time: botShortTime(status.lastActiveAt),
         snippet: botLastSnippet(bot, catalogById),
         selected: Boolean(currentSessionId) && (main === currentSessionId || (bot.sessions ?? []).some(row => row.id === currentSessionId)),
-        busy: Boolean(watches?.runs?.some(run => run.bot === bot.id && ['starting', 'running', 'needs_user'].includes(run.status))),
+        busy: status.busy,
       }
     })
     // The host view already returns a stable roster order (pin/order first,
@@ -1317,6 +1283,8 @@
       hoveredBot && typeof BotProfilePopover === 'function' && typeof document !== 'undefined' && document.body && createPortal(h(BotProfilePopover, {
         bot: hoveredBot,
         data,
+        statuses,
+        catalogById,
         busy: hoverBusy,
         floatingStyle: { position: 'fixed', left: `${hovered.left}px`, top: `${hovered.top}px`, maxHeight: `${hovered.maxHeight}px` },
         onMouseEnter: () => { if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null } },

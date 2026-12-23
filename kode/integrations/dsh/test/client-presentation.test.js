@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
+const botStatusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 // Extracted component snippets run outside the factory; mirror the zh identity lookup.
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
 const SETTINGS_UI = { kodeT, SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', IconSlidersTwoOutlineRegular: 'sliders-two', IconChecklistOutlineRegular: 'checklist', IconHubOutlineRegular: 'hub', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
@@ -3253,7 +3254,7 @@ test('the 伙伴 page aligns with 940px settings layout, drops global Kanban, re
     requestedBotTasks: undefined,
     requestedBotStart: undefined,
   }
-  vm.runInNewContext(source.slice(source.indexOf('  /** Directory card for one partner'), source.indexOf('  async function wecomCall(')), scope)
+  vm.runInNewContext(`${botStatusSource}\n${source.slice(source.indexOf('  /** Directory card for one partner'), source.indexOf('  async function wecomCall('))}`, scope)
   vm.runInNewContext(source.slice(source.indexOf('  function partnerBoardSummaries('), source.indexOf('  function columnPartnerAvatars(')), scope)
   const render = (currentData = data) => {
     cursor = 0; refCursor = 0
@@ -3452,7 +3453,7 @@ test('a proposal parses connectors, creation binds connectors and greets, and th
 
 test('the inbox gathers plans, drafted messages, tasks and runs that need the user', () => {
   const scope = { h: (type, props, ...children) => ({ type, props: props ?? {}, children }) }
-  vm.runInNewContext(source.slice(source.indexOf('  /** Everything waiting for you across bots'), source.indexOf('  function BotInboxItem(')), scope)
+  vm.runInNewContext(`${botStatusSource}\n${source.slice(source.indexOf('  /** Everything waiting for you across bots'), source.indexOf('  function BotInboxItem('))}`, scope)
   const items = scope.inboxItems({
     tasks: [
       { id: 'p', bot: 'b1', kind: 'plan', status: 'needs_user', updated: 3 },
@@ -3924,7 +3925,7 @@ test('bot rows surface the pending badge of any bot session and jump to it', () 
   assert.match(source, /panelAvatarState\(row\.status,\s*\{\s*pending: status\?\.pendingInteraction/)
   assert.match(source, /detail: panelDetailTag\(state, model, kind\)/)
   const scope = {}
-  vm.runInNewContext(`${source.slice(source.indexOf('  /** The bot\'s sessions waiting on you'), source.indexOf('  function BotsSidebarSection('))}
+  vm.runInNewContext(`${botStatusSource}\n${source.slice(source.indexOf('  /** The bot\'s sessions waiting on you'), source.indexOf('  function BotsSidebarSection('))}
 const pendingBadges = { approval: {}, 'plan-review': {}, question: {} }
 globalThis.botPendingSessions = botPendingSessions`, scope)
   const bot = { main_session_id: 'm', sessions: [{ id: 'm' }, { id: 's1' }, { id: 's2' }] }
@@ -3993,7 +3994,7 @@ test('bot avatars and pending badges aggregate side sessions and fresh bot-home 
       sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: catalogById }) } },
     },
   }
-  vm.runInNewContext(`${source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsSidebarSection('))}
+  vm.runInNewContext(`${botStatusSource}\n${source.slice(source.indexOf('  function useSessionStatuses('), source.indexOf('  function BotsSidebarSection('))}
 ${source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotsNest('))}
 ${source.slice(source.indexOf('  const emptyLocalStatuses'), source.indexOf('  function SharedConversation('))}
 Object.assign(globalThis, { botPendingSessions, BotAvatar, LocalApprovals })`, scope)

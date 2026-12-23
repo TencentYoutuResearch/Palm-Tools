@@ -29,6 +29,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include cli-access-ui.js
   // @include goal.js
   // @include desktop-navigation.js
+  // @include bot-status.js
   // @include bot-profile.js
   // @include bot-watches.js
   // @include bot-connectors.js

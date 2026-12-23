@@ -180,7 +180,7 @@
         routines?.length > 0 && h('section', null, h('h4', null, '日常节奏'), h('ul', { className: 'kode-bot-routine-list' }, ...routines.map(routine => h('li', { key: routine.id }, h('strong', null, routine.name), h('span', { className: 'kode-secondary' }, ` ${cronLabel(routine.cron)}${routine.wecom_chat_id ? kodeT(' · 同步到企微 {name}', { name: routine.wecom_chat_id }) : ''}`))))),
         children))
   }
-  function BotProfilePopover({ bot, data, anchor, busy, floatingStyle = null, onMouseEnter, onMouseLeave, onMessage, onConnectors, onBoard, onEdit, onClose, onWatches }) {
+  function BotProfilePopover({ bot, data, anchor, statuses, catalogById, busy, floatingStyle = null, onMouseEnter, onMouseLeave, onMessage, onConnectors, onBoard, onEdit, onClose, onWatches }) {
     const library = useAvatarLibrary(Boolean(bot.avatar)), ref = React.useRef(null)
     useEffect(() => {
       const away = event => { if (ref.current && !ref.current.contains(event.target) && !event.target.closest?.('.kode-bot-rail-item, .kode-bot-line')) onClose() }
@@ -192,7 +192,7 @@
     const watches = watchData?.watches.filter(row => row.bot === bot.id && row.enabled).length ?? 0
     const open = watchData?.tasks?.filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed).length ?? 0
     const conns = (bot.connectors ?? []).filter(row => row.enabled !== false).length
-    const waiting = inboxItems(watchData).filter(item => item.bot === bot.id).length, fresh = watchData?.unseen?.[bot.id] ?? 0
+    const { attentionCount: waiting, unseenCount: fresh } = partnerStatus(bot, watchData, statuses, catalogById)
     return h('div', {
       ref,
       className: `kode-bot-popover${floatingStyle ? ' is-floating' : ''}`,
@@ -365,12 +365,10 @@
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !name.trim() || !backendKey }, busy ? '创建中…' : '创建并让它打招呼')))
   }
   /** Directory card for one partner in the unified 940px 我的伙伴 grid. */
-  function BotDirectoryCard({ bot, agents, watchData, hubData = null, selected, busy, settingsBusy = busy, onMessage, onSettings, onBoard }) {
-    const waiting = inboxItems(watchData).filter(item => item.bot === bot.id).length
-    const unread = Math.max(
-      typeof botNotificationUnread === 'function' ? botNotificationUnread(bot, watchData) : 0,
-      watchData?.unseen?.[bot.id] ?? 0,
-    )
+  function BotDirectoryCard({ bot, agents, watchData, statuses, catalogById, hubData = null, selected, busy, settingsBusy = busy, onMessage, onSettings, onBoard }) {
+    const status = partnerStatus(bot, watchData, statuses, catalogById)
+    const waiting = status.attentionCount
+    const unread = status.unreadCount
     const openTasks = (watchData?.tasks ?? []).filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed && task.status !== 'cancelled').length
     const activeConns = (bot.connectors ?? []).filter(row => row.enabled !== false).length
     const pluginSummary = typeof botEffectivePlugins === 'function' ? botEffectivePlugins(hubData, bot.id) : { exclusive: [], global: [], all: [] }
@@ -633,6 +631,8 @@
             bot: item,
             agents: data.agents,
             watchData: watchState.data,
+            statuses,
+            catalogById,
             hubData: hubSnap?.data ?? null,
             selected: selected === item.id,
             busy: Boolean(busy), settingsBusy: Boolean(busy && busy !== 'greet'),
@@ -668,7 +668,7 @@
               h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy) || !data.agents.length, onClick: () => { if (quickCreate && !quickTemplate) { setQuickCreate(false) } else { openQuickForm(null) } } }, quickCreate && !quickTemplate ? '收起表单' : '打开表单'))))),
       h(BotTemplates, { templates: data.templates, routines: data.routines ?? [], busy: Boolean(busy) || !data.agents.length, onConfigure: template => openQuickForm(template), onBuild: template => void build(template), onUse: template => void use(template) }))
     const summaries = partnerBoardSummaries(data.bots, watchState.data, statuses, catalogById)
-    const boardCount = summaries.reduce((total, row) => total + row.attentionCount + row.inProgress + row.waiting, 0)
+    const boardCount = summaries.reduce((total, row) => total + row.attentionCount + row.inProgressCount + row.waitingCount, 0)
     const boardBody = data.bots.length
       ? h(BotsKanbanBoard, { data, ui, variant: 'global', host: 'local', summaries,
           onOpenBotChat: item => void message(item).catch(showPeerNavigationError),
