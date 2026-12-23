@@ -274,3 +274,29 @@ test('name backfill reads persisted titles without resuming or touching unowned 
   ] }) }, { call: async (path, body) => { calls.push({ path, body }) } }, new Set(['owned']))
   assert.deepEqual(calls, [{ path: '/api/v1/messaging/sessions/owned/title', body: { title: 'Code review' } }])
 })
+
+test('persisted local dispatch links resolve activity and navigation after migration', async () => {
+  const { read, client } = directoryFixture()
+  const call = client.call.bind(client)
+  const child = 'mobile-dispatched'
+  client.call = async (path, body) => {
+    if (path.endsWith('/session-tree')) {
+      return { value: { links: {
+        [child]: { parent: 'session-main', child_id: 42, kind: 'subtask', title: 'Dispatched', created: 900 },
+      } } }
+    }
+    if (path.endsWith('/runtime/sessions?live_only=1')) {
+      return { sessions: [{
+        id: 42, runtime: 'dsh', runtime_session_id: child, status: 'idle',
+        child_started_at: 1000, child_last_active_at: 3500,
+      }] }
+    }
+    return call(path, body)
+  }
+  const { links: [link] } = await read('session-tree')
+  assert.equal(link.child, child)
+  assert.equal(link.parent, 'session-main')
+  assert.equal(link.child_node_id, undefined)
+  assert.equal(link.started_at, 1000)
+  assert.equal(link.last_active_at, 3500)
+})

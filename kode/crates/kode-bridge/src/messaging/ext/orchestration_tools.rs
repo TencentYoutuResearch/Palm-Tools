@@ -296,6 +296,116 @@ pub(super) fn session_id_from_created(value: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn local_dispatch_persists_and_projects_adopted_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let node = "local-3f67db0399584dcbbc5f54c72d34a893";
+        let hub = Hub::open_with_agent_home(
+            crate::messaging::Config {
+                node_id: node.into(), database: dir.path().join("workbench.sqlite"), peers: vec![],
+            },
+            &ctx,
+            dir.path().join("agent-home"),
+        ).unwrap();
+        hub.store.save_document("bots", 0, json!({"bots": [{
+            "id": "kit", "name": "Kit", "backend_key": "codex",
+            "main_session": {"session_id": "session-main", "runtime": "dsh"},
+        }]})).unwrap();
+
+        let sessions = ["session-main", "mobile-new", "mobile-legacy"].map(|key| json!({
+            "session_id": key,
+            "dto": {"runtime_session_id": key, "backend_key": "codex", "model": "test-model"},
+            "events": [],
+        }));
+        let publication = serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "test-boot", "sessions": sessions,
+        })).unwrap();
+        ctx.runtimes.publish(&ctx, publication).unwrap();
+        let mut snapshots = ctx.runtimes.shared_identities().as_ref().clone();
+        let find = |key: &str| snapshots.iter().find(|row| row["dto"]["runtime_session_id"] == key)
+            .unwrap()["local_id"].as_u64().unwrap();
+        let main = find("session-main");
+        let new = find("mobile-new");
+        let legacy = find("mobile-legacy");
+        let dto = json!({
+            "id": new, "runtime": "dsh", "runtime_session_id": "mobile-new",
+            "agent": "Codex", "model": "test-model",
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        *ctx.listen_addr.lock() = Some(listener.local_addr().unwrap());
+        let app = axum::Router::new().route("/api/v1/sessions", axum::routing::post(move || {
+            let dto = dto.clone();
+            async move { axum::Json(dto) }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let bot = bots::roster(&hub).unwrap().1.bots.remove(0);
+        let result = exec_dispatch_task(&hub, Some(&bot), &json!({
+            "preferred_node": node, "title": "Dispatch test", "queue_if_offline": false,
+        })).await.unwrap_or_else(|error| panic!("dispatch failed: {} {}", error.0, error.1));
+        server.abort();
+        assert_eq!(result["state"], "dispatched");
+        assert_eq!(result["node_id"], node);
+        let task = hub.ext.store.task(result["task_id"].as_str().unwrap()).unwrap().unwrap();
+        assert_eq!(task.session_id, Some(new));
+        assert_eq!(task.session_uuid.as_deref(), Some("mobile-new"));
+        assert_eq!(task.payload["session_runtime"], "dsh");
+        assert!(task.payload.get("session_node_id").is_none());
+
+        let bad_key = format!("{node}:{legacy}");
+        crate::messaging::session_tree::link(&hub.store, crate::messaging::session_tree::Link {
+            child: &bad_key, child_id: None, child_node_id: Some(node),
+            parent: "session-main", parent_id: None, kind: "subtask", title: "Legacy dispatch",
+            agent: None, model: None,
+        });
+        let before = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        let created = before["value"]["links"][&bad_key]["created"].clone();
+        tasks::check(&hub, crate::now_ms());
+        let migrated = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        let links = &migrated["value"]["links"];
+        assert!(links.get(&bad_key).is_none());
+        assert_eq!(links["mobile-new"]["agent"], "Codex");
+        assert_eq!(links["mobile-new"]["model"], "test-model");
+        assert_eq!(links["mobile-legacy"]["created"], created);
+        for (key, id) in [("mobile-new", new), ("mobile-legacy", legacy)] {
+            assert_eq!(links[key]["child_id"], id);
+            assert!(links[key].get("child_node_id").is_none());
+            assert_eq!(bots::roster(&hub).unwrap().1.adopted[key], "kit");
+        }
+        tasks::check(&hub, crate::now_ms());
+        assert_eq!(hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap(), migrated);
+
+        crate::messaging::project_ctx_sessions(&ctx, &mut snapshots);
+        for id in [new, legacy] {
+            let dto = &snapshots.iter().find(|row| row["local_id"] == id).unwrap()["dto"];
+            assert_eq!(dto["parent_session_id"], main);
+            assert_eq!(dto["child_kind"], "subtask");
+            assert_eq!(dto["bot_id"], "kit");
+            assert_eq!(dto["bot_kind"], "adopted");
+        }
+
+        let waiting = tasks::upsert(&hub, tasks::Input {
+            bot: Some("kit".into()),
+            title: Some("Pending runtime".into()),
+            session: Some(tasks::SessionRef {
+                runtime: "dsh".into(), session_id: "mobile-late".into(), node_id: Some(node.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }).unwrap_or_else(|error| panic!("link failed: {} {}", error.0, error.1));
+        assert!(waiting.session_id.is_none());
+        let publication = serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "test-boot",
+            "sessions": [{"session_id": "mobile-late", "dto": {"runtime_session_id": "mobile-late"}, "events": []}],
+        })).unwrap();
+        ctx.runtimes.publish(&ctx, publication).unwrap();
+        tasks::check(&hub, crate::now_ms());
+        let filled = hub.ext.store.task(&waiting.id).unwrap().unwrap().session_id.unwrap();
+        let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        assert_eq!(tree["value"]["links"]["mobile-late"]["child_id"], filled);
+
+    }
+
     #[test]
     fn workspace_resolution_handles_legacy_and_wrapped_shapes() {
         let wrapped = json!({"workspaces": [
