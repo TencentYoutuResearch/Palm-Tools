@@ -9,7 +9,12 @@
  * call), so it adds seconds to the lightweight PR job rather than queueing an
  * extra runner. Missing fields are reported as ::warning:: annotations and a
  * step-summary record. Fix/refactor titles and --strict make missing fields fatal.
+ *
+ * Before a merge, `--main <ref>` also requires the base_sha of the block to be
+ * the commit that ref names: a validation run on an older main says nothing
+ * about the tree the merge will produce.
  */
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -117,18 +122,44 @@ function summary(result) {
   return lines.join('\n');
 }
 
-export function main(argv = process.argv.slice(2), env = process.env) {
+/**
+ * Compare the base_sha of the body with the commit `main` names.
+ * Returns null when they are the same commit. Otherwise it returns the two
+ * commits, with `unknown` set when no local commit matches the base_sha.
+ */
+export function staleBase(body, main, { cwd = process.cwd(), run = execFileSync } = {}) {
+  const base = SHA.exec(validationBlock(body)?.text ?? '')?.[1];
+  if (!base) return null;
+  const commit = ref => run('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd, encoding: 'utf8' }).trim();
+  const expected = commit(main);
+  let actual;
+  try { actual = commit(base); } catch { return { base, main: expected, unknown: true }; }
+  return actual === expected ? null : { base: actual, main: expected };
+}
+
+export function main(argv = process.argv.slice(2), env = process.env, { cwd } = {}) {
   const { values } = parseArgs({
     args: argv,
     options: {
       event: { type: 'string' }, body: { type: 'string' }, 'body-file': { type: 'string' },
       title: { type: 'string' }, strict: { type: 'boolean' }, json: { type: 'boolean' },
+      main: { type: 'string' },
     },
   });
   const pr = readPullRequest(values, env);
   const title = values.title ?? pr.title ?? '';
   const strict = values.strict || fixOrRefactor(title);
   const result = evaluateBody(pr.body ?? '', title);
+  // A base that is not the current main fails whatever --strict says: the
+  // caller asked for the comparison in order to gate a merge on it.
+  const stale = values.main ? staleBase(pr.body ?? '', values.main, cwd === undefined ? {} : { cwd }) : null;
+  if (stale) {
+    const message = stale.unknown
+      ? `base_sha ${stale.base} does not name a commit in this repository; validate on the current main and update the PR body`
+      : `base_sha ${stale.base.slice(0, 8)} is not the current main (${stale.main.slice(0, 8)}); validate again on the current main and update the PR body`;
+    console.log(env.GITHUB_ACTIONS === 'true' ? `::error title=Local validation::${message}` : `error: ${message}`);
+    return 1;
+  }
   if (values.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {

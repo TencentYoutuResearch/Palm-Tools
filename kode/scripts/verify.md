@@ -15,6 +15,30 @@ the changed projects. The all tier includes the Electron walkthrough when
 the Electron shell changed. Install each project's usual dependencies before
 executing its checks.
 
+# Baseline before opening or merging a pull request
+
+Two gates run before the planned checks and stop them when they fail. Both
+fetch `github/main` first; `--main` names another ref and `--no-fetch` skips
+the fetch.
+
+    node kode/scripts/verify.mjs --pre-pr --tier auto --dry-run --json
+    node kode/scripts/verify.mjs --pre-merge --tier auto --body-file pr.md --json
+
+`--pre-pr` requires that `main` merges into the branch without conflicts. A
+branch that is behind `main` is reported and allowed.
+
+`--pre-merge` also requires that the branch contains the current `main`, so
+that the tree which was validated is the tree the merge produces. With
+`--body-file` the PR body is checked as well, and its `base_sha` must be the
+commit that `main` names. A validation that ran on an older `main` is refused,
+whatever `--strict` says. The body check alone:
+
+    node kode/scripts/check-pr-local-validation.mjs --body-file pr.md --main github/main
+
+In both modes the diff that selects the planned checks is taken against
+`main`. A failing gate plans no checks: there is nothing to validate on a tree
+that cannot merge.
+
 # PR local validation block
 
 Pull request bodies should carry a structured validation section so reviewers
