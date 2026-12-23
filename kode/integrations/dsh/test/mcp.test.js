@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { createInterface } from 'node:readline'
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -61,4 +62,50 @@ test('MCP exposes session-bound model tools over real stdio and HTTP', { skip: !
     const exited = once(child, 'exit'); child.stdin.end(); await exited
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('stdio MCP marks an empty wait as timed out but leaves an empty read unmarked', { timeout: 5000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-mcp-wait-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const token = join(root, 'session.token')
+  await writeFile(token, 'fixture', { mode: 0o600 })
+  const waits = []
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost')
+    res.setHeader('content-type', 'application/json')
+    if (url.pathname.endsWith('/events')) {
+      waits.push(url.searchParams.get('wait_ms'))
+      res.end(JSON.stringify({ events: [], cursor: 7, latest_seq: 7 }))
+    } else {
+      res.end('{}')
+    }
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/mcp.js', import.meta.url))], {
+    env: {
+      ...process.env,
+      KODE_MESSAGING_URL: `http://127.0.0.1:${server.address().port}`,
+      KODE_MESSAGING_TOKEN_FILE: token,
+    },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  })
+  t.after(() => child.kill())
+  const lines = createInterface({ input: child.stdout })
+  const pages = []
+  lines.on('line', line => pages.push(JSON.parse(JSON.parse(line).result.content[0].text)))
+  const exited = once(child, 'exit')
+  for (const [id, name] of ['kode_sessions_wait', 'kode_sessions_read'].entries()) {
+    const response = once(lines, 'line')
+    child.stdin.write(JSON.stringify({
+      jsonrpc: '2.0', id, method: 'tools/call',
+      params: { name, arguments: { after: 7, timeout_seconds: 1 } },
+    }) + '\n')
+    await response
+  }
+  child.stdin.end()
+  assert.deepEqual(await exited, [0, null])
+  assert.deepEqual(waits, ['1000', '0'])
+  assert.deepEqual(pages.map(page => page.events), [[], []])
+  assert.deepEqual(pages.map(page => page.timed_out), [true, undefined])
 })
