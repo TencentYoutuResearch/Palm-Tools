@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 const SECRET: &str = "test-peer-secret-at-least-32-bytes";
 #[tokio::test]
-async fn archive_document_changes_retire_projections_without_host_publication() {
+async fn archive_document_changes_hide_sessions_without_retiring_the_runtime() {
     let server = server("archive-test", vec![]).await;
     let ctx = &server._ctx;
     let publication = serde_json::from_value(json!({
@@ -25,7 +25,11 @@ async fn archive_document_changes_retire_projections_without_host_publication() 
     let ids = server.hub.reconcile_archive_visibility().unwrap().ids.clone();
     assert!(!Arc::ptr_eq(&initial, &ids));
     assert!(ids.contains("removed"));
-    assert_eq!(ctx.runtimes.snapshots()[0]["dto"]["status"], "exited");
+    let mut snapshots = ctx.runtimes.snapshots();
+    assert_eq!(snapshots[0]["dto"]["status"], "idle");
+    super::project_ctx_sessions(ctx, &mut snapshots);
+    assert_eq!(snapshots[0]["dto"]["archived"], true);
+    assert!(crate::cloud_sync::session_snapshots(ctx).is_empty());
     assert_eq!(ctx.runtimes.history(id, 0, 10).unwrap().len(), 1);
     let mut events = ctx.bus.subscribe();
     assert!(Arc::ptr_eq(&ids, &server.hub.reconcile_archive_visibility().unwrap().ids));

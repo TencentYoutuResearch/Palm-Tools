@@ -196,6 +196,7 @@ pub(crate) fn live_unified_snapshots(ctx: &Ctx) -> Vec<Value> {
 
     snapshots.extend(deduped_runtime);
     messaging::project_ctx_sessions(ctx, &mut snapshots);
+    snapshots.retain(|snapshot| snapshot["dto"]["archived"] != true);
     snapshots
 }
 

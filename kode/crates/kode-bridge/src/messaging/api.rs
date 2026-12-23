@@ -1220,8 +1220,6 @@ fn enforce_archive_visibility(input: &mut crate::runtime::Publication, archived:
         if archived.contains(session.session_id.as_str())
             || session.dto["session_uuid"].as_str().is_some_and(|id| archived.contains(id))
         {
-            session.archived = true;
-            session.dto["status"] = json!("exited");
             session.events.clear();
         }
     }
@@ -1232,7 +1230,7 @@ mod archive_visibility_tests {
     use super::*;
 
     #[test]
-    fn old_hosts_cannot_republish_archived_sessions_or_history() {
+    fn archived_publications_preserve_process_state_and_suppress_history() {
         let mut input: crate::runtime::Publication = serde_json::from_value(json!({
             "runtime":"dsh","boot_id":"boot","sessions":[
                 {"session_id":"archived","dto":{"status":"idle"},"events":[{"key":"late","kind":"session.status","payload":{"status":"idle"}}]},
@@ -1241,10 +1239,9 @@ mod archive_visibility_tests {
             ]
         })).unwrap();
         enforce_archive_visibility(&mut input, &["archived".to_owned()].into());
-        assert_eq!(input.sessions[0].dto["status"], "exited");
+        assert_eq!(input.sessions[0].dto["status"], "idle");
         assert!(input.sessions[0].events.is_empty());
-        assert!(input.sessions[0].archived && input.sessions[1].archived && !input.sessions[2].archived);
-        assert_eq!(input.sessions[1].dto["status"], "exited");
+        assert_eq!(input.sessions[1].dto["status"], "busy");
         assert_eq!(input.sessions[2].dto["status"], "idle");
         enforce_archive_visibility(&mut input, &Default::default());
         assert_eq!(input.sessions[2].dto["status"], "idle");
@@ -1348,7 +1345,7 @@ async fn runtime_sessions(
                         let matched = row["runtime"] == "dsh"
                             && ["runtime_session_id", "native_thread_id", "session_uuid"].iter()
                                 .any(|field| row[*field].as_str() == Some(key));
-                        if matched && row["runtime_session_id"].as_str().is_some_and(|id| archives.contains(id)) {
+                        if matched && (row["archived"] == true || row["runtime_session_id"].as_str().is_some_and(|id| archives.contains(id))) {
                             row["status"] = json!("exited");
                         }
                         matched
