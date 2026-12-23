@@ -22,7 +22,7 @@
 | ru | Русский | 2685 / 2788 | 96.3% |
 | pt | Português (Brasil) | 2685 / 2788 | 96.3% |
 
-源文案 2788 条；Client 源码中尚未收录的中文文案 137 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2788 条；Client 源码中尚未收录的中文文案 138 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
