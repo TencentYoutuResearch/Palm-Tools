@@ -23,20 +23,18 @@
       const cfg = typeof row === 'object' && row?.config && typeof row.config === 'object' ? row.config : {}
       return [{ type, name: (typeof row === 'object' && text(row?.name, 64)) || fallbackConnectorName(type, cfg.app_id), config: cfg }]
     }).slice(0, 8)
-    const normalizePath = value => {
+    const normalizeWorkspacePath = value => {
       if (typeof value !== 'string') return null
       const trimmed = value.trim()
       if (!trimmed || trimmed.length > 4096 || trimmed.includes('\0')) return null
+      if (!/^(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)/.test(trimmed)) return null
       return trimmed
     }
     const rawWorkspaces = Array.isArray(raw.workspaces)
-      ? raw.workspaces.map(row => normalizePath(typeof row === 'string' ? row : row?.path ?? row?.name)).filter(Boolean)
+      ? raw.workspaces.map(row => normalizeWorkspacePath(typeof row === 'string' ? row : row?.path)).filter(Boolean)
       : []
-    const storedWorkspaces = [...new Set(rawWorkspaces)].slice(0, 16)
-    const legacyCwd = normalizePath(raw.default_cwd)
-    const displayWorkspaces = storedWorkspaces.length
-      ? storedWorkspaces
-      : (legacyCwd && (/^(?:\/|~\/|[A-Za-z]:[\\/])/.test(legacyCwd) || legacyCwd.includes('/')) ? [legacyCwd] : [])
+    const legacyCwd = normalizeWorkspacePath(raw.default_cwd)
+    const storedWorkspaces = [...new Set([...rawWorkspaces, ...(legacyCwd ? [legacyCwd] : [])])].slice(0, 16)
     return {
       bot: {
         name, tagline: text(raw.tagline, 120), persona: typeof raw.persona === 'string' ? raw.persona.trim().slice(0, 16000) : '',
@@ -50,8 +48,7 @@
       },
       skills,
       connectors,
-      workspaces: displayWorkspaces,
-      requestedAgent: text(raw.backend_key, 120),
+      workspaces: storedWorkspaces,
       // Routines name a catalog entry; the time and WeCom chat may differ.
       routines: (Array.isArray(raw.routines) ? raw.routines : []).flatMap(row => {
         const routine = catalog.find(item => item.id === (typeof row === 'string' ? row : row?.id))
@@ -121,16 +118,39 @@
   // One creation per proposal text, however often its message re-renders.
   const proposalRuns = new Map()
   function BotProposalCard({ code, streaming }) {
-    const { data } = useBots(), library = useAvatarLibrary(true)
+    const { data } = useBots()
     const [state, setState] = useState(() => proposalRuns.get(code)?.state ?? { phase: 'idle' })
     const [personaExpanded, setPersonaExpanded] = useState(false)
+    const [tracker] = useState(() => ({ code, setState: null, detach: null, listener: null }))
+    tracker.setState = setState
+    if (!tracker.listener) {
+      tracker.listener = (next, sourceCode) => {
+        if (tracker.code === sourceCode) tracker.setState(next)
+      }
+    }
+    let activeState = state
+    let activePersonaExpanded = personaExpanded
+    if (tracker.code !== code) {
+      if (tracker.detach) { tracker.detach(); tracker.detach = null }
+      tracker.code = code
+      activeState = proposalRuns.get(code)?.state ?? { phase: 'idle' }
+      activePersonaExpanded = false
+      setState(activeState)
+      if (personaExpanded) setPersonaExpanded(false)
+    }
     useEffect(() => {
+      tracker.code = code
       const run = proposalRuns.get(code)
-      if (!run) return
-      run.listeners.add(setState); setState(run.state)
-      return () => run.listeners.delete(setState)
+      setState(run?.state ?? { phase: 'idle' })
+      setPersonaExpanded(false)
+      if (!run) return () => { if (tracker.detach) { tracker.detach(); tracker.detach = null } }
+      const onRunState = next => tracker.listener(next, code)
+      run.listeners.add(onRunState)
+      return () => {
+        run.listeners.delete(onRunState)
+        if (tracker.detach) { tracker.detach(); tracker.detach = null }
+      }
     }, [code])
-    useEffect(() => { setPersonaExpanded(false) }, [code])
     if (streaming || !data) {
       const loadingTitle = streaming ? '正在生成伙伴预览…' : '正在读取伙伴…'
       return h('div', { className: 'kode-bot-proposal is-loading', role: 'status', 'aria-live': 'polite' },
@@ -172,11 +192,11 @@
     const ceilingText = typeof ceilingLabel === 'function' ? ceilingLabel(bot.permission_ceiling) : (BOT_CEILINGS.find(row => row.value === bot.permission_ceiling)?.label ?? bot.permission_ceiling)
     const formatCron = expr => typeof cronLabel === 'function' ? cronLabel(expr) : expr
     const compactPath = value => String(value).replace(/^\/(?:Users|home)\/[^/]+/, '~')
-    const isWorking = state.phase === 'working'
-    const isDone = state.phase === 'done'
-    const hasPartialFail = isDone && state.failed?.length > 0
-    const cardTone = hasPartialFail ? ' is-warn' : isDone ? ' is-done' : state.error ? ' is-error' : isWorking ? ' is-working' : ''
-    const topBandTone = isDone && !hasPartialFail ? ' is-done' : state.error ? ' is-error' : ''
+    const isWorking = activeState.phase === 'working'
+    const isDone = activeState.phase === 'done'
+    const hasPartialFail = isDone && activeState.failed?.length > 0
+    const cardTone = hasPartialFail ? ' is-warn' : isDone ? ' is-done' : activeState.error ? ' is-error' : isWorking ? ' is-working' : ''
+    const topBandTone = isDone && !hasPartialFail ? ' is-done' : activeState.error ? ' is-error' : ''
     const avatarStatus = isWorking ? 'delegating' : isDone ? 'done' : 'idle'
     const monogram = Array.from(String(bot.name || '伙').trim())[0] || '伙'
     const avatarNode = typeof AgentAvatar !== 'undefined' && AgentAvatar && typeof botProfile === 'function'
@@ -192,21 +212,25 @@
           : h('span', { className: 'kode-bp-badge is-bot' }, '待确认')
     const create = () => {
       if (proposalRuns.has(code)) return
-      const run = { state: { phase: 'working', note: '正在创建伙伴…' }, listeners: new Set([setState]) }
+      const runCode = code
+      const onRunState = next => tracker.listener(next, runCode)
+      const run = { state: { phase: 'working', note: '正在创建伙伴…' }, listeners: new Set([onRunState]) }
+      tracker.detach = () => run.listeners.delete(onRunState)
       const publish = next => { run.state = next; for (const listener of run.listeners) listener(next) }
-      proposalRuns.set(code, run); publish(run.state)
+      proposalRuns.set(runCode, run); publish(run.state)
       createBot(bot, skills, note => publish({ phase: 'working', note }), { routines, connectors, greet: true })
         .then(result => {
           publish({ phase: 'done', id: result.bot.id, ...(result.sessionId ? { sessionId: result.sessionId } : {}), failed: result.failed })
           if (result.sessionId && typeof openBotChat === 'function') void openBotChat(result.sessionId)
         })
-        .catch(failure => { proposalRuns.delete(code); publish({ phase: 'idle', error: failure.message }) })
+        .catch(failure => { proposalRuns.delete(runCode); publish({ phase: 'idle', error: failure.message }) })
     }
+    const canOpenChat = Boolean(activeState.sessionId && typeof openBotChat === 'function')
     const openSettings = () => {
-      requestedBotProfile = state.id; openBotsPage?.(); window.dispatchEvent(new CustomEvent('kode-bot-profile'))
+      requestedBotProfile = activeState.id; openBotsPage?.(); window.dispatchEvent(new CustomEvent('kode-bot-profile'))
     }
     const open = () => {
-      if (state.sessionId && typeof openBotChat === 'function') { void openBotChat(state.sessionId); return }
+      if (canOpenChat) { void openBotChat(activeState.sessionId); return }
       openSettings()
     }
     const skillChips = skills.length > 0
@@ -223,7 +247,7 @@
     const hasRightSpec = routines.length > 0
     const showGrid = hasLeftSpec || hasRightSpec
     const gridSingle = hasLeftSpec !== hasRightSpec
-    return h('div', { className: `kode-bot-proposal${cardTone}`, 'data-phase': state.phase },
+    return h('div', { className: `kode-bot-proposal${cardTone}`, 'data-phase': activeState.phase },
       h('div', { className: `kode-bp-topband${topBandTone}`, 'aria-hidden': true }),
       isWorking && h('div', { className: 'kode-bp-progress', 'aria-hidden': true }, h('div', { className: 'kode-bp-progress-fill' })),
       h('div', { className: 'kode-bp-head' },
@@ -231,7 +255,7 @@
           avatarNode,
           h('div', { className: 'kode-bp-titles' },
             h('div', { className: 'kode-bp-name-row' },
-              h('h3', { className: 'kode-bp-name' }, bot.name),
+              h('h3', { className: 'kode-bp-name', title: bot.name }, bot.name),
               phaseBadge),
             bot.tagline && h('p', { className: 'kode-bp-tagline', title: bot.tagline }, bot.tagline))),
         h('div', { className: 'kode-bp-head-right' },
@@ -248,10 +272,10 @@
             h('button', {
               type: 'button',
               className: 'kode-bp-text-toggle',
-              'aria-expanded': personaExpanded,
-              onClick: () => setPersonaExpanded(value => !value),
-            }, personaExpanded ? '收起人设 ▴' : '展开完整人设 ▾')),
-          h('p', { className: `kode-bp-persona-text${personaExpanded ? '' : ' is-clamped'}` }, bot.persona)),
+              'aria-expanded': activePersonaExpanded,
+              onClick: () => setPersonaExpanded(!activePersonaExpanded),
+            }, activePersonaExpanded ? '收起人设 ▴' : '展开完整人设 ▾')),
+          h('p', { className: `kode-bp-persona-text${activePersonaExpanded ? '' : ' is-clamped'}` }, bot.persona)),
         showGrid && h('div', { className: `kode-bp-grid${gridSingle ? ' is-single' : ''}` },
           hasLeftSpec && h('div', { className: 'kode-bp-spec-cell' },
             h('span', { className: 'kode-bp-sec-label' }, '工作区与能力'),
@@ -266,7 +290,7 @@
             h('ul', { className: 'kode-bp-routine-list' }, ...routines.map(routine =>
               h('li', { key: routine.id, className: 'kode-bp-routine-item' },
                 h('div', { className: 'kode-bp-routine-main' },
-                  h('strong', { className: 'kode-bp-routine-name' }, routine.name),
+                  h('strong', { className: 'kode-bp-routine-name', title: routine.name }, routine.name),
                   h('span', { className: 'kode-bp-routine-meta' }, `${formatCron(routine.cron)}${routine.wecom_chat_id ? kodeT(' · 同步到企微 {name}', { name: routine.wecom_chat_id }) : ''}`)),
                 h('span', { className: 'kode-bp-tag' }, '启用')))))),
         proposal.agentMissing && h('div', { className: 'kode-bp-notice is-warn', role: 'status' },
@@ -274,22 +298,22 @@
           h('span', null, kodeT('对话里选的 Agent 在这台电脑不可用，改用 {name}。', { name: agent?.name ?? kodeT('默认 Agent') }))),
         hasPartialFail && h('div', { className: 'kode-bp-notice is-warn', role: 'alert' },
           h('span', { 'aria-hidden': true }, '⚠'),
-          h(Failure, { text: kodeT('这些没设置成功，可以在伙伴设置里重试：{list}', { list: state.failed.join('、') }) })),
-        state.error && h('div', { className: 'kode-bp-notice is-err', role: 'alert' },
-          h(Failure, { text: state.error }))),
+          h(Failure, { text: kodeT('这些没设置成功，可以在伙伴设置里重试：{list}', { list: activeState.failed.join('、') }) })),
+        activeState.error && h('div', { className: 'kode-bp-notice is-err', role: 'alert' },
+          h(Failure, { text: activeState.error }))),
       h('div', { className: 'kode-bp-footer kode-bot-proposal-actions' },
         isDone
           ? h('span', { className: `kode-bp-footer-note${hasPartialFail ? '' : ' is-ok'}` },
             hasPartialFail ? '伙伴已创建，可在伙伴设置中重试失败项' : '✓ 伙伴已创建并准备就绪')
           : isWorking
-            ? h('span', { className: 'kode-bp-footer-note' },
+            ? h('span', { className: 'kode-bp-footer-note', role: 'status', 'aria-live': 'polite' },
               h('span', { className: 'kode-bp-dot is-blue is-pulse', 'aria-hidden': true }),
-              state.note || '正在创建伙伴…')
+              activeState.note || '正在创建伙伴…')
             : h('span', { className: 'kode-bp-footer-note' }, '想改哪里直接告诉我。'),
         h('div', { className: 'kode-bp-footer-actions' },
-          isDone && (state.sessionId || hasPartialFail) && h(Button, { variant: 'outline', size: 'sm', onClick: openSettings }, '伙伴设置'),
+          isDone && canOpenChat && h(Button, { variant: 'outline', size: 'sm', onClick: openSettings }, '伙伴设置'),
           isDone
-            ? h(Button, { variant: 'primary', onClick: open }, state.sessionId ? '已创建 · 打开对话' : '已创建 · 打开伙伴')
+            ? h(Button, { variant: 'primary', onClick: open }, canOpenChat ? '已创建 · 打开对话' : '已创建 · 打开伙伴')
             : h(Button, { variant: 'primary', disabled: isWorking || !bot.backend_key, onClick: create }, isWorking ? '创建中…' : '创建伙伴并打招呼'))))
   }
   function BotPluginChips({ plugins = [], empty = '' }) {

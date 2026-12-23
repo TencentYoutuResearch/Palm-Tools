@@ -24,7 +24,7 @@ description: Guide the user through creating a Kode 伙伴 (bot) by conversation
 3. **名字与一句话简介**：根据前两步给出 3 个候选名字（≤8 个字）和简介（≤40 个字），让用户挑或改。
 4. **运行的 Agent 和模型**：从上下文的 Agent 列表里选；模型不确定就用该 Agent 的默认（`model: null`）。
 5. **权限上限**：`plan`（只读规划）/ `default`（每次确认）/ `acceptEdits`（自动接受编辑）/ `bypassPermissions`（完全放开）。说明各自含义，按用途推荐一个，默认不要推荐 `bypassPermissions`。
-6. **工作区**：伙伴自己的空间（推荐，`default_cwd: null`），或上下文里的某个项目路径。说明：技能只装在伙伴自己的空间。
+6. **工作区**：伙伴主会话始终运行在伙伴自己的专属空间（`botHome`，技能也只装在伙伴自己的空间）；如需关联具体项目，从上下文 `workspaces` 里选择 0 个或多个项目路径写入 `workspaces: [...]`（不关联具体项目时传空数组 `[]`）。
 7. **技能**：用 SkillHub 搜索 2–3 个和用途相关的关键词（中英文都可以）：
    ```bash
    curl -s "https://lightmake.site/api/v1/search?q=<URL 编码的关键词>&limit=8"
@@ -62,7 +62,7 @@ description: Guide the user through creating a Kode 伙伴 (bot) by conversation
   "backend_key": "claude",
   "model": null,
   "permission_ceiling": "plan",
-  "default_cwd": null,
+  "workspaces": [],
   "avatar": "gallery/03-violet",
   "banner": "preset:blurple",
   "template": "code-reviewer",
@@ -82,6 +82,7 @@ description: Guide the user through creating a Kode 伙伴 (bot) by conversation
 字段要求：
 - JSON 必须合法，不要注释和多余字段。
 - `backend_key` 取自上下文 Agent 列表；`avatar` 取自头像列表或为 `null`；`banner` 取自横幅预设或为 `null`。
+- `workspaces` 为关联项目路径数组（元素取自上下文 `workspaces[].path`，可多选；不关联具体项目时填 `[]`）。伙伴主会话固定运行在专属 `botHome`。
 - `tone` 取自上下文 `tones` 里的 `id`（默认 `"colleague"`）；`tone_note` 是可选的补充口吻说明（字符串或 `null`）。
 - `skills[].slug` 必须是 SkillHub 结果里真实的 `slug`，`source` 固定为 `"skillhub"`；最多 8 个。
 - `template` 只有从模板开始时填模板 id，否则为 `null`。
