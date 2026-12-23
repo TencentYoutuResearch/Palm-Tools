@@ -2,7 +2,10 @@
 
 Run from any directory using the path to the script.
 
-    node kode/scripts/verify.mjs --base origin/main --tier auto --dry-run --json
+    node kode/scripts/verify.mjs --base github/dev --tier auto --dry-run --json
+
+Without `--base`, the script tries `github/dev`, `github/main`, then
+`origin/main` using local refs. An explicit `--base` overrides this order.
 
 The script selects checks from committed changes in the merge-base diff. Remove
 the dry-run flag to execute the plan. JSON mode writes the plan and results to

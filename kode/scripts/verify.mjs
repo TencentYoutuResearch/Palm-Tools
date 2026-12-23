@@ -91,14 +91,20 @@ function readCrateName(directory) {
 function main() {
   const { values } = parseArgs({
     options: {
-      base: { type: 'string', default: 'origin/main' },
+      base: { type: 'string' },
       tier: { type: 'string', default: 'auto' },
       'dry-run': { type: 'boolean' },
       json: { type: 'boolean' },
       ratchet: { type: 'boolean' },
     },
   });
-  const { base, tier, 'dry-run': dryRun = false, json = false } = values;
+  const { tier, 'dry-run': dryRun = false, json = false } = values;
+  const base = values.base ?? ['github/dev', 'github/main', 'origin/main'].find((ref) =>
+    spawnSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
+      cwd: root, stdio: 'ignore',
+    }).status === 0,
+  );
+  if (base === undefined) throw new Error('no default base found; fetch a remote or pass --base');
   if (![...tiers, 'auto', 'all'].includes(tier)) throw new Error(`unknown tier: ${tier}`);
   if (!base || base.startsWith('-')) throw new Error('invalid base ref');
   const paths = execFileSync('git', ['diff', '--name-only', '-z', `${base}...HEAD`, '--'], {

@@ -24,6 +24,22 @@
 3. **桌面兼容性**:macOS + Windows 的 Electron 构建/发布与 Tauri 兼容性检查必须通过;平台专属原生功能按系统支持范围实现。
 4. **文件可维护性**:单个源码/文档文件尽量保持 2000 行以内;逼近上限时按职责拆分。
 
+## 分支集成与验证流程（`feat → dev → main`）
+
+- `github/dev` 是固定的集成验证分支。从最新 `github/main` 开 `feat/*`、`fix/*` 或 `kode/*` 工作分支，一个方向一个 PR，使用 `gh pr create --base dev`。本地检查通过后用 `gh pr merge --squash` 合入 dev。保留 `pr-checks.yml` 轻量门禁，无需等待重型 CI。
+- 带 `do-not-merge` 或 `hold` 标签，或标题含 `[DO NOT MERGE]` 的 PR 必须隔离。#280 属于隔离范围，不进入 dev。#282 已关闭并入 #280。PR 目标为 main 时，只接受本仓库的 `dev` 与 `hotfix/*`。
+- 出包前刷新 `github/dev`，记录 `DEV_SHA=$(git rev-parse github/dev)`，从该提交的 detached worktree 出包。只有用户明确确认该包验证 OK，才把精确的 `DEV_SHA` 用 `--ff-only` 晋升 main。晋升前刷新 main 和 dev，检查 `github/main` 是 `DEV_SHA` 的祖先且 `DEV_SHA` 在 dev 历史上。若主线已分叉，先把最新 main 合入 dev 并重新锁定、出包和验收。
+- 如果晋升必须走 PR，锁住晋升 PR 的源提交，确认 PR 内容就是已验证的 `DEV_SHA`，使用 `--merge`，合并后立即把 dev fast-forward 到晋升后的 main。期间暂停其他 dev 合入。禁止对 dev → main 使用 squash、rebase 或 cherry-pick，避免相同内容生成不同历史。验证 FAIL 时，在 dev 上用 `git revert` 前进式回退，禁止 `reset --hard` 与强推，main 保持原位。
+- `ci.yml` 的 push 构建、00:00 dailybuild、GitHub 连接器 watch 和企微「kode发布姬」仍以 main 为准。`v*` tag 的目标提交必须已在 main 历史上，发布继续调用 `ci.yml` verify。分支与隔离护栏由 CI 和操作检查提供。
+
+### 开发派单模板
+
+> 从最新 `github/main` 开工作分支，一个方向一个 PR，`base=dev`。PR 标题和正文用英文，带 `## Local validation`，记录 base_sha、命令和通过/失败/跳过数。用 `node kode/scripts/verify.mjs --base github/dev` 和任务所需检查自测。通过后 squash merge 到 dev，无需等待重型 CI。不要动 main 或 #280。
+
+### 打包与晋升派单模板
+
+> 刷新并锁定 `DEV_SHA=$(git rev-parse github/dev)`，在该 SHA 的 detached worktree 出包。打包进程脱离会话并确认 PPID 为 1。交付时逐项记录 ① 源 SHA 与构建指纹 ② 构建退出码 ③ 产物存在且非空 ④ 产物校验和 ⑤ 包内版本与架构 ⑥ 隔离环境启动及本次变更的冒烟验证 ⑦ 用户对该产物的验收结论。FAIL 在 dev 上用 revert 回退。PASS 且用户针对该 SHA 明确放行后，才按上述规则用 ff-only 晋升精确 DEV_SHA。Release Note 用英文。
+
 ## 当前结构
 
 ```text
