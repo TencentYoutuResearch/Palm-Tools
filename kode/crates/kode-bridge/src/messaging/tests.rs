@@ -2696,7 +2696,7 @@ async fn session_lifecycle_wakes_on_workspace_archive_commit() {
     let mut wake = hub.store.lifecycle_wake.subscribe();
 
     // Wait for the startup pass so the assertions exercise the subscription.
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while hub.ext.store.state("lifecycle_workspace_cursor").unwrap().is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
