@@ -398,7 +398,7 @@ test('strips markdown decorators and placeholders, and immediately overrides wit
 
   const links = [
     { url: taskUrl, title: '`修复 **构建** 脚本`', status: 'developing', devices: [] },
-    { url: storyUrl, title: '456', devices: [] },
+    { url: storyUrl, title: '查看', devices: [] },
     { url: bugUrl, title: '`TAPD #556677`', devices: [] },
   ]
   const draw = h.mount(TapdSection, {
@@ -498,6 +498,24 @@ test('maps Chinese v_status and English workflow statuses to expected tones, pre
   const anchors = findAll(deferredDraw(), n => n.type === 'a')
   assert.deepEqual(anchors.map(a => textOf(a)), ['活跃单'])
   deferredDraw.unmount()
+
+  // Prototype property names (__proto__, constructor, toString) never resolve Object.prototype methods/objects.
+  for (const protoStatus of ['__proto__', 'constructor', 'toString']) {
+    const drawProto = h.mount(TapdSection, {
+      sessionId: `s-proto-${protoStatus}`,
+      useProjection: key => key === 'kodeTapdLinks'
+        ? [{ url: 'https://tapd.cn/123/story/detail/11', title: '安全单据', status: protoStatus, devices: [] }]
+        : undefined,
+      renderFactorySlot: () => null,
+    })
+    const tree = drawProto()
+    const badge = findOne(tree, n => n.props && 'data-ticket-tone' in n.props)
+    const link = findOne(tree, n => n.type === 'a')
+    assert.equal(badge?.props?.['data-ticket-tone'], 'custom', `proto status "${protoStatus}" tone`)
+    assert.equal(link?.props?.['aria-label'], `需求，安全单据，${protoStatus}`, `proto status "${protoStatus}" label`)
+    drawProto.unmount()
+  }
+
   h.restore()
 })
 
@@ -564,7 +582,7 @@ test('reacts to transport host switches via useSyncExternalStore, resets stale h
   h.restore()
 })
 
-test('polling respects 120s interval, visibilitychange, and debounced refetch on status digest change only when incomplete', async () => {
+test('polling respects 120s interval, visibilitychange, forces refresh=1 on statusDigest change even when complete, and prevents stale metadata from overwriting newer projection status', async () => {
   const calls = []
   let nextRows = []
   const transport = makeTransport('local', async url => {
@@ -587,6 +605,7 @@ test('polling respects 120s interval, visibilitychange, and debounced refetch on
   draw()
   await flush()
   assert.equal(calls.length, 1, 'initial mount fetches once')
+  assert.equal(calls[0], '/api/kode/tapd-metadata?sessionId=sess-poll')
   assert.equal(h.liveTimers().length, baselineTimers + 1, 'adds exactly one 120s metadata interval')
 
   // Reorder + unrelated devices change: no refetch.
@@ -596,7 +615,7 @@ test('polling respects 120s interval, visibilitychange, and debounced refetch on
   await flush()
   assert.equal(calls.length, 1, 'reordered links or unrelated projection changes do not refetch')
 
-  // Status digest changes while rows still lack real titles -> debounced single refetch.
+  // Status digest changes -> debounced single refetch with refresh=1.
   links = [{ url: bugUrl, status: 'in_progress', devices: [] }, { url: storyUrl, devices: [] }]
   draw(makeProps())
   assert.equal(calls.length, 1, 'status digest refetch is debounced, not synchronous')
@@ -610,6 +629,7 @@ test('polling respects 120s interval, visibilitychange, and debounced refetch on
   h.flushTimeouts()
   await flush()
   assert.equal(calls.length, 2, 'rapid status changes coalesce into one debounced fetch')
+  assert.equal(calls[1], '/api/kode/tapd-metadata?sessionId=sess-poll&refresh=1')
 
   // Re-render with resolved metadata: no loop.
   draw(makeProps())
@@ -617,26 +637,40 @@ test('polling respects 120s interval, visibilitychange, and debounced refetch on
   await flush()
   assert.equal(calls.length, 2, 'metadata state update never triggers another fetch')
 
-  // Now all links have real title + status: another projection status change does NOT trigger extra fetch.
-  links = [{ url: bugUrl, status: 'closed', devices: [] }, { url: storyUrl, status: '已实现', devices: [] }]
-  draw(makeProps())
+  // Even when all links already have real title + status: a projection status change
+  // immediately displays the new projection status (not stale cached metadata) AND triggers refresh=1!
+  links = [{ url: bugUrl, title: '真实缺陷标题', status: 'closed', devices: [] }, { url: storyUrl, title: '真实需求标题', status: '延期解决', devices: [] }]
+  const immediateTree = draw(makeProps())
+  const immediateAnchors = findAll(immediateTree, n => n.type === 'a')
+  // storyUrl became '延期解决' in projection: stale meta.status ('开发中') must NOT keep it visible,
+  // and bugUrl became 'closed': stale meta.status ('已解决') must NOT override '已关闭'!
+  assert.deepEqual(
+    immediateAnchors.map(a => [textOf(a), a.props['aria-label']]),
+    [['真实缺陷标题', '缺陷，真实缺陷标题，已关闭']],
+  )
+  nextRows = [
+    { url: storyUrl, title: '真实需求标题', status: '延期解决' },
+    { url: bugUrl, title: '真实缺陷标题', status: '已关闭' },
+  ]
   h.flushTimeouts()
   await flush()
-  assert.equal(calls.length, 2, 'no extra status-digest fetch once all links have real title and status')
+  assert.equal(calls.length, 3, 'statusDigest change triggers refresh=1 even when all rows already had title and status')
+  assert.equal(calls[2], '/api/kode/tapd-metadata?sessionId=sess-poll&refresh=1')
 
-  // 120s interval polls when visible, skips when hidden, catches up on visibilitychange.
+  // 120s interval polls when visible (without refresh=1), skips when hidden, catches up on visibilitychange.
   h.tickInterval(120000)
   await flush()
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 4)
+  assert.equal(calls[3], '/api/kode/tapd-metadata?sessionId=sess-poll')
 
   h.doc.visibilityState = 'hidden'
   h.tickInterval(120000)
   await flush()
-  assert.equal(calls.length, 3, 'hidden page never polls')
+  assert.equal(calls.length, 4, 'hidden page never polls')
 
   h.showDoc()
   await flush()
-  assert.equal(calls.length, 4, 'visibilitychange catches up after 120s')
+  assert.equal(calls.length, 5, 'visibilitychange catches up after 120s')
 
   draw.unmount()
   assert.equal(h.liveTimers().length, baselineTimers, 'unmount clears the TAPD metadata interval')

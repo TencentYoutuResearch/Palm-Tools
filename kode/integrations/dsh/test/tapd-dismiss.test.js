@@ -38,4 +38,20 @@ test('owner dismissal persists a Kode record and retries historical removals', a
   state = reduceTapd(initialTapd(), { type: 'plugin:palm-device/tapd-dismiss', data: { url } })
   assert.deepEqual(await request(alias), removed)
   assert.equal(flushes, 3)
+
+  // Historical workspace/id dismissed entry in state still satisfies retry without 404
+  state = { ...initialTapd(), dismissed: ['70139249/167745959'], links: [] }
+  assert.deepEqual(await request(alias), removed)
+  assert.equal(flushes, 4)
+
+  // Dismissing bug 123 does not hide or short-circuit story 123 in the same workspace
+  const bug123 = 'https://tapd.woa.com/70139249/bug/detail/123'
+  const story123 = 'https://tapd.woa.com/70139249/story/detail/123'
+  state = { ...initialTapd(), links: [{ url: bug123, devices: [] }, { url: story123, devices: [] }] }
+  assert.deepEqual(await request(bug123), removed)
+  assert.deepEqual(state.links.map(item => item.url), [story123])
+  assert.deepEqual(state.dismissed, ['70139249/bug/123'])
+  assert.deepEqual(await request(story123), removed)
+  assert.deepEqual(state.links, [])
+  assert.deepEqual(state.dismissed, ['70139249/bug/123', '70139249/story/123'])
 })

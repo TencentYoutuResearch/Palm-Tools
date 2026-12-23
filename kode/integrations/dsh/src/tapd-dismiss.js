@@ -1,4 +1,4 @@
-import { tapdKey } from './tapd-activity.js'
+import { isTapdDismissed, tapdKey } from './tapd-activity.js'
 
 export function tapdDismissHandler({ sessions, stateOf, admit, append }) {
   return async (req, res, peer) => {
@@ -28,7 +28,7 @@ export function tapdDismissHandler({ sessions, stateOf, admit, append }) {
     if (!session) return send(404, { error: '请重新打开目标会话。' })
     try {
       const state = stateOf(session)
-      if (!state?.dismissed.includes(key)) {
+      if (!isTapdDismissed(state?.dismissed, url)) {
         const row = state?.links.find(item => tapdKey(item.url) === key)
         if (!row) return send(404, { error: '此会话中没有该单据。' })
         append(session, 'plugin:kode/tapd-dismiss', { url: row.url })

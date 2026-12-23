@@ -579,7 +579,7 @@
   function isPlaceholderTapdTitle(raw) {
     const cleaned = cleanTapdTitle(raw)
     if (!cleaned) return true
-    return /^(?:#?\d+|tapd(?:\s*[:：\-]?\s*#?|\s*#)\d+|(?:缺陷|需求|任务|bug|story|task)\s*#?\d+)$/i.test(cleaned)
+    return /^(?:https?:\/\/\S+|#?\d+|tapd(?:\s*[:：\-]?\s*#?\s*\d*)?|(?:缺陷|需求|任务|bug|story|task)\s*#?\d+|查看(?:详情)?|点击查看|打开(?:链接)?|链接|详情|open|view|link|details?)$/i.test(cleaned)
   }
   function tapdTicketName(row) {
     const title = cleanTapdTitle(row?.title)
@@ -590,7 +590,7 @@
     const typeName = kodeT(type.name)
     return id ? `${typeName} #${id}` : typeName
   }
-  const tapdStatusLabels = {
+  const tapdStatusLabels = Object.assign(Object.create(null), {
     new: '新建',
     open: '打开',
     opened: '打开',
@@ -612,7 +612,7 @@
     suspended: '挂起',
     done: '已完成',
     completed: '已完成',
-  }
+  })
   const tapdClosedStatuses = new Set(['已关闭', '关闭', '已完成', '完成', '已上线', '上线', '已发布', '发布', '已拒绝', '拒绝', '挂起', '已挂起', '已取消', '取消'])
   const tapdVerifyStatuses = new Set(['已解决', '已实现', '待验证', '验证中', '待测试', '测试中', '待验收', '验收中', '待发布', '待上线'])
   const tapdPendingStatuses = new Set(['打开', '新建', '已打开', '规划中', '待评审', '评审中', '开发', '开发中', '待开发', '实现中', '处理中', '进行中', '重新打开', '重新打开中', '延期解决', '延期', '待处理', '接受/处理'])
@@ -620,7 +620,12 @@
     const trimmed = tapdText(raw)
     if (!trimmed) return null
     const normalized = trimmed.toLowerCase().replace(/[\s-]+/g, '_')
-    const label = tapdStatusLabels[normalized] ?? tapdStatusLabels[trimmed.toLowerCase()] ?? trimmed
+    const lower = trimmed.toLowerCase()
+    const label = Object.hasOwn(tapdStatusLabels, normalized)
+      ? tapdStatusLabels[normalized]
+      : Object.hasOwn(tapdStatusLabels, lower)
+        ? tapdStatusLabels[lower]
+        : trimmed
     if (tapdClosedStatuses.has(label)) return { label, tone: 'closed' }
     if (tapdVerifyStatuses.has(label)) return { label, tone: 'verify' }
     if (tapdPendingStatuses.has(label)) return { label, tone: 'pending' }
@@ -631,7 +636,8 @@
     return /^(postponed|deferred|延期)/i.test(tapdText(value) ?? '')
   }
   function mergeTapdRow(row, metaMap) {
-    const meta = metaMap?.[row.url] ?? metaMap?.[tapdLink(row.url)]
+    const href = tapdLink(row.url)
+    const meta = metaMap?.[row.url] ?? (href ? metaMap?.[href] : undefined)
     const projTitle = cleanTapdTitle(row.title)
     const metaTitle = cleanTapdTitle(meta?.title)
     const title = (metaTitle && !isPlaceholderTapdTitle(metaTitle))
@@ -639,7 +645,10 @@
       : (projTitle && !isPlaceholderTapdTitle(projTitle))
         ? projTitle
         : undefined
-    const status = tapdText(meta?.status) ?? tapdText(row.status)
+    const projStatus = tapdText(row.status)
+    const metaStatus = tapdText(meta?.status)
+    const useMetaStatus = Boolean(metaStatus && (!projStatus || !('projectedStatus' in (meta ?? {})) || meta.projectedStatus === projStatus))
+    const status = useMetaStatus ? metaStatus : (projStatus ?? metaStatus)
     return { ...row, title, ...(status ? { status } : {}) }
   }
   // Quiet TAPD title/status refresh pinned to the active Host; a Host switch during the fetch marks it stale.
@@ -671,38 +680,64 @@
     }
     return { host, rows }
   }
-  function useTapdMetadata(sessionId, host, switching, urlsKey, statusDigest = '', hasIncomplete = false) {
+  function useTapdMetadata(sessionId, host, switching, urlsKey, statusDigest = '', projectedStatuses = {}) {
     const key = host + '\0' + sessionId
     const [metadata, setMetadata] = useState({ key, rows: {} })
-    const incompleteRef = useRef(hasIncomplete)
-    incompleteRef.current = hasIncomplete
+    const projectedRef = useRef(projectedStatuses)
+    projectedRef.current = projectedStatuses
+    const prevProjectedRef = useRef({ key: '', statuses: {} })
     const refreshRef = useRef(null)
+    const pendingForceRef = useRef(false)
     const digestRef = useRef({ scope: '', digest: '' })
     useEffect(() => {
       if (!sessionId || !urlsKey || switching) {
         refreshRef.current = null
+        pendingForceRef.current = false
         return undefined
       }
       const doc = globalThis.document
       const visible = () => doc?.visibilityState !== 'hidden'
       let alive = true, latest = 0, last = 0
-      const refresh = async () => {
+      const refresh = async (forceRefresh = false) => {
         const mine = ++latest
         last = Date.now()
-        const result = await requestTapdMetadata(sessionId, host)
+        if (forceRefresh) pendingForceRef.current = false
+        const snapshotAtFetch = { ...projectedRef.current }
+        const result = await requestTapdMetadata(sessionId, host, { refresh: forceRefresh })
         // Unmounted, superseded, another Host, or failed: keep what is on screen.
         if (!alive || mine !== latest || result.stale || result.error || result.host !== host) return
         setMetadata(prior => {
           const base = prior.key === key ? prior.rows : {}, rows = { ...base }
-          for (const [url, fields] of Object.entries(result.rows)) rows[url] = { ...base[url], ...fields }
+          for (const [url, fields] of Object.entries(result.rows)) {
+            rows[url] = {
+              ...base[url],
+              ...fields,
+              ...('status' in fields ? { projectedStatus: snapshotAtFetch[url] } : {}),
+            }
+          }
           return { key, rows }
         })
       }
       refreshRef.current = refresh
+      const prevScope = prevProjectedRef.current
+      let forceInitial = false
+      if (prevScope.key === key) {
+        for (const [url, cur] of Object.entries(projectedRef.current)) {
+          if (Object.hasOwn(prevScope.statuses, url) && prevScope.statuses[url] !== cur) {
+            forceInitial = true
+            break
+          }
+        }
+      }
+      prevProjectedRef.current = { key, statuses: { ...projectedRef.current } }
       digestRef.current = { scope: `${key}\0${urlsKey}`, digest: statusDigest }
-      void refresh()
-      const timer = setInterval(() => { if (visible()) void refresh() }, TAPD_METADATA_INTERVAL)
-      const onVisibility = () => { if (visible() && Date.now() - last >= TAPD_METADATA_INTERVAL) void refresh() }
+      void refresh(forceInitial)
+      const timer = setInterval(() => { if (visible()) void refresh(pendingForceRef.current) }, TAPD_METADATA_INTERVAL)
+      const onVisibility = () => {
+        if (!visible()) return
+        if (pendingForceRef.current) void refresh(true)
+        else if (Date.now() - last >= TAPD_METADATA_INTERVAL) void refresh(false)
+      }
       doc?.addEventListener?.('visibilitychange', onVisibility)
       return () => {
         alive = false
@@ -714,16 +749,17 @@
     useEffect(() => {
       if (!sessionId || !urlsKey || switching) return undefined
       const scope = `${key}\0${urlsKey}`
+      prevProjectedRef.current = { key, statuses: { ...projectedRef.current } }
       if (digestRef.current.scope !== scope) {
         digestRef.current = { scope, digest: statusDigest }
         return undefined
       }
       if (digestRef.current.digest === statusDigest) return undefined
       digestRef.current = { scope, digest: statusDigest }
-      if (!incompleteRef.current) return undefined
       const doc = globalThis.document
       const timer = setTimeout(() => {
-        if (doc?.visibilityState !== 'hidden') void refreshRef.current?.()
+        if (doc?.visibilityState !== 'hidden') void refreshRef.current?.(true)
+        else pendingForceRef.current = true
       }, TAPD_STATUS_DEBOUNCE_MS)
       return () => clearTimeout(timer)
     }, [key, urlsKey, statusDigest, switching])
@@ -736,7 +772,6 @@
     )
     const [host, switchingFlag] = hostStateKey.split('\0')
     const switching = switchingFlag === '1'
-    const key = host + '\0' + sessionId
     const dismissal = useRowDismissal({
       sessionId, host, path: '/api/kode/tapd-dismiss', noun: kodeT('TAPD 单'),
       className: 'kode-tapd-remove', errorClassName: 'kode-tapd-remove-error',
@@ -744,18 +779,18 @@
     const rawLinks = useProjection('kodeTapdLinks') ?? []
     const links = Array.isArray(rawLinks) ? rawLinks.filter(row => tapdLink(row?.url)) : []
     const urlsKey = [...new Set(links.map(row => row.url))].sort().join('\n')
+    const projectedStatuses = {}
+    for (const row of links) {
+      const st = tapdText(row.status)
+      projectedStatuses[row.url] = st
+      const href = tapdLink(row.url)
+      if (href) projectedStatuses[href] = st
+    }
     const statusDigest = [...links]
       .sort((a, b) => a.url.localeCompare(b.url))
       .map(row => `${row.url}\t${tapdText(row.status) ?? ''}`)
       .join('\n')
-    const metadataRef = useRef({ key: '', rows: {} })
-    const cachedMeta = metadataRef.current.key === key ? metadataRef.current.rows : {}
-    const hasIncomplete = links.some(row => {
-      const merged = mergeTapdRow(row, cachedMeta)
-      return !merged.title || !tapdText(merged.status)
-    })
-    const metadata = useTapdMetadata(sessionId, host, switching, urlsKey, statusDigest, hasIncomplete)
-    metadataRef.current = { key, rows: metadata }
+    const metadata = useTapdMetadata(sessionId, host, switching, urlsKey, statusDigest, projectedStatuses)
     const rows = links
       .filter(row => !dismissal.hidden.has(row.url))
       .map(row => mergeTapdRow(row, metadata))
@@ -773,7 +808,7 @@
         const title = tapdTicketName(row)
         const status = tapdTicketStatus(row.status)
         const typeName = kodeT(type.name)
-        const statusLabel = status ? kodeT(status.label) : undefined
+        const statusLabel = status ? (status.tone === 'custom' ? status.label : kodeT(status.label)) : undefined
         const accessibleName = row.title ? `${typeName}，${title}` : title
         const actionLabel = statusLabel ? `${accessibleName}，${statusLabel}` : accessibleName
         return h(React.Fragment, { key: row.url },

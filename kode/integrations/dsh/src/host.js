@@ -63,11 +63,15 @@ const tapdLinks = z.array(z.object({
   url: z.string(), title: z.string().optional(), status: z.string().optional(), devices: z.array(z.string()),
 }))
 const tapdProjection = {
-  key: 'kodeTapdLinks', stateVersion: 1,
+  key: 'kodeTapdLinks', stateVersion: 2,
   stateSchema: z.object({
     dismissed: z.array(z.string()), links: tapdLinks,
     names: z.record(z.string(), z.string()), statuses: z.record(z.string(), z.string()),
-    pending: z.array(z.object({ callId: z.string(), workspace: z.string() })).optional(),
+    pending: z.array(z.object({
+      callId: z.string(),
+      workspace: z.string().optional(),
+      type: z.enum(['bug', 'story', 'task']).optional(),
+    })).optional(),
   }),
   init: initialTapd, apply: reduceTapd,
   wire: { summary: false, viewSchema: tapdLinks, view: tapdView },

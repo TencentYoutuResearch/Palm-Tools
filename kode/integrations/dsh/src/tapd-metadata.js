@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { addAbortListener } from 'node:events'
 import { effectiveCliPath } from './agent-defaults.js'
 import { RpcProcess } from './rpc-process.js'
-import { tapdReference, tapdRows } from './tapd-activity.js'
+import { canonicalTapdId, tapdReference, tapdRows } from './tapd-activity.js'
 
 const server = 'tapd_taihu'
 const defaultServers = { [server]: { url: 'https://mcpgw.knot.woa.com/tapd/', http_headers: {} } }
@@ -21,10 +21,15 @@ export function tapdQuery(workspace, type, ids) {
   }
 }
 
-export function matchTapdId(rows, id) {
-  if (rows.has(id)) return rows.get(id)
-  const matches = [...rows].filter(([candidate]) => candidate.endsWith(id))
-  if (matches.length === 1) return matches[0][1]
+export function matchTapdId(rows, id, workspace) {
+  if (!workspace) return rows.get(id)
+  const target = canonicalTapdId(workspace, id)
+  if (!target) return undefined
+  const matches = []
+  for (const [candidate, value] of rows) {
+    if (canonicalTapdId(workspace, candidate) === target) matches.push(value)
+  }
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 async function withDeadline(signal, run) {
@@ -61,12 +66,12 @@ async function withCodex(servers, signal, run, home = homedir()) {
   }
 }
 
-export function createTapdQueryClient({ tapd, hub, codex = withCodex } = {}) {
+export function createTapdQueryClient({ tapd, hub, codex = withCodex, timeoutMs = 25000, directTimeoutMs = 10000 } = {}) {
   return async (args, parentSignal) => {
-    const timeout = AbortSignal.timeout(25000)
+    const timeout = AbortSignal.timeout(timeoutMs)
     const signal = parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout
     if (typeof tapd?.executeTool === 'function') {
-      const direct = AbortSignal.any([signal, AbortSignal.timeout(10000)])
+      const direct = AbortSignal.any([signal, AbortSignal.timeout(directTimeoutMs)])
       try {
         if (!tapd.status || (await withDeadline(direct, () => tapd.status())).ready) {
           const result = await withDeadline(direct, () => tapd.executeTool(args, direct))
@@ -112,7 +117,7 @@ export function metadataHandler({ sessions, stateOf, admit, lookup, now = Date.n
     const unique = new Map(refs.map(ref => [metadataKey(ref), ref]))
     const stale = [...unique].filter(([key]) => !inflight.has(key) && (refresh || !(cache.get(key)?.until > now())))
     if (stale.length) {
-      const batch = Promise.resolve().then(() => lookup(stale.map(([, ref]) => ref))).catch(() => ({}))
+      const batch = Promise.resolve().then(() => lookup(stale.map(([, ref]) => ref), { refresh })).catch(() => ({}))
       for (const [key] of stale) {
         const job = batch.then(rows => {
           const value = rows[key]

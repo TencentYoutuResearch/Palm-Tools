@@ -164,6 +164,12 @@ test('OpenAPI v2 channel handles short bug/story IDs and idempotent versions_ens
         data: { Version: { id: 'v1', name: 'kyc v2.4.0.5' } },
       }), { status: 200 })
     }
+    if (parsedUrl.pathname === '/tasks' && init.method === 'GET') {
+      return new Response(JSON.stringify({
+        status: 1,
+        data: [{ Task: { id: parsedUrl.searchParams.get('id'), name: '补齐 TAPD 卡片回归', status: 'progressing' } }],
+      }), { status: 200 })
+    }
     return new Response(JSON.stringify({ status: 1, data: [] }), { status: 200 })
   }
 
@@ -196,6 +202,14 @@ test('OpenAPI v2 channel handles short bug/story IDs and idempotent versions_ens
       tool_args: { name: 'kyc v2.4.0.5', creator: 'marxwang' },
     })
     assert.equal(secondEnsure.created, false)
+
+    const taskRes = await runTapdTool(bridge, 'tapd_execute', {
+      tool_name: 'tasks_get',
+      tool_args: { id: '88001' },
+    })
+    assert.equal(taskRes.tasks[0].id, '88001')
+    assert.equal(taskRes.tasks[0].workspace_id, '70139249')
+    assert.equal(taskRes.tasks[0].detail_link, 'https://www.tapd.cn/70139249/task_view?id=88001')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -263,6 +277,54 @@ test('one-step TAPD bot connector saves token privately and routes owner workspa
     const response = { headers: {}, setHeader(k, v) { this.headers[k] = v }, end(body) { this.body = body } }
     await route.handler({ method: 'GET', url: '/api/kode/tapd' }, response, { principal: { kind: 'guest' } })
     assert.equal(response.statusCode, 403)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('never-resolving MCP client closes immediately and propagates abort when signal times out or aborts', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-tapd-abort-'))
+  const backend = mockBackend()
+  let connectSignal
+  let callSignal
+  let closeCalls = 0
+  let clientAttempts = 0
+
+  const bridge = new TapdBridge(backend, {
+    storageFile: join(dir, 'tapd.json'),
+    env: {},
+    discoveryFiles: [],
+    createMcpClient: async (_url, _headers, options) => {
+      clientAttempts++
+      connectSignal = options?.signal
+      return {
+        async listTools() { return { tools: [] } },
+        callTool(_params, opts) {
+          callSignal = opts?.signal
+          return new Promise(() => {})
+        },
+        async close() {
+          closeCalls++
+        },
+      }
+    },
+  })
+
+  try {
+    await bridge.configure(
+      { site: 'auto', default_workspace_id: '70139249' },
+      { token: 'abort-test-pat', api_user: 'fallback_user', api_password: 'fallback_password' },
+    )
+    const timeoutSignal = AbortSignal.timeout(30)
+    await assert.rejects(
+      runTapdTool(bridge, 'tapd_execute', { tool_name: 'stories_get', tool_args: { id: '123' } }, timeoutSignal),
+      err => err?.name === 'TimeoutError' || err?.name === 'AbortError' || timeoutSignal.aborted,
+    )
+    assert.equal(timeoutSignal.aborted, true, 'timeout signal is aborted')
+    assert.equal(connectSignal?.aborted, true, 'createMcpClient received aborted signal')
+    assert.equal(callSignal?.aborted, true, 'callTool received aborted signal')
+    assert.equal(closeCalls, 1, 'hanging MCP client was closed immediately once')
+    assert.equal(clientAttempts, 1, 'abort does not retry fallback MCP endpoints or headers')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

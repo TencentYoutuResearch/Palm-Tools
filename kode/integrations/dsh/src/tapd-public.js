@@ -1,5 +1,5 @@
 /** Resolve TAPD metadata through the Host's provider access. */
-import { tapdRowMetadata, tapdRows } from './tapd-activity.js'
+import { canonicalTapdId, tapdEntries, tapdReference, tapdRowMetadata } from './tapd-activity.js'
 import { createTapdQueryClient, matchTapdId, tapdQuery } from './tapd-metadata.js'
 
 const TYPES = new Set(['bug', 'story', 'task'])
@@ -57,17 +57,39 @@ export function createKodeTapdBridge(tapd, {
   hub,
   codex = null,
 } = {}) {
-  const query = createTapdQueryClient({ tapd, hub, ...(codex !== true && { codex }) })
+  const query = createTapdQueryClient({
+    tapd,
+    hub,
+    ...(codex !== true && { codex }),
+  })
   const cache = new Map()
   const inflight = new Map()
   async function fetchGroup(workspace, type, ids, signal) {
     const result = await query(tapdQuery(workspace, type, ids), signal)
     const rows = new Map()
-    for (const row of tapdRows(result)) {
-      const id = String(row.id ?? '')
+    const seenCanonical = new Map()
+    const ambiguous = new Set()
+    for (const { row, type: entryType } of tapdEntries(result)) {
+      const detailRef = typeof row.detail_link === 'string' ? tapdReference(row.detail_link) : undefined
+      const rowType = entryType ?? detailRef?.type
+      if (rowType && rowType !== type) continue
+      const rowWs = row.workspace_id != null && String(row.workspace_id).trim() !== ''
+        ? String(row.workspace_id).trim()
+        : detailRef?.workspace
+      if (rowWs && rowWs !== workspace) continue
+      const id = String(row.id ?? detailRef?.id ?? '').trim()
       if (!/^\d{1,20}$/.test(id)) continue
+      const canon = canonicalTapdId(workspace, id)
+      if (!canon || ambiguous.has(canon)) continue
       const metadata = tapdRowMetadata(row)
-      if (metadata.title || metadata.status) rows.set(id, metadata)
+      if (!metadata.title && !metadata.status) continue
+      if (seenCanonical.has(canon)) {
+        ambiguous.add(canon)
+        rows.delete(seenCanonical.get(canon))
+        continue
+      }
+      seenCanonical.set(canon, id)
+      rows.set(id, metadata)
     }
     return rows
   }
@@ -128,7 +150,7 @@ export function createKodeTapdBridge(tapd, {
             cache.set(ref.key, { until: finishedAt + errorTtlMs })
             continue
           }
-          const value = matchTapdId(outcome.found, ref.id)
+          const value = matchTapdId(outcome.found, ref.id, ref.workspace)
           cache.set(ref.key, { value, until: finishedAt + (value ? ttlMs : missTtlMs) })
           if (value) metadata[ref.key] = value
         }
