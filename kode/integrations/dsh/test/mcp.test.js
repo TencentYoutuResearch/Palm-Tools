@@ -1,7 +1,7 @@
 import { checkMcpPages } from './support/mcp-pages.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { createInterface } from 'node:readline'
@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { BackendClient } from '../src/backend-client.js'
+import { promisify } from 'node:util'
 const url = process.env.KODE_TEST_BACKEND_URL
 const tokenFile = process.env.KODE_TEST_TOKEN_FILE
 
@@ -64,7 +65,19 @@ test('MCP exposes session-bound model tools over real stdio and HTTP', { skip: !
   }
 })
 
-test('stdio MCP marks an empty wait as timed out but leaves an empty read unmarked', { timeout: 5000 }, async t => {
+test('managed stdio MCP rejects static credentials before reading the file', async () => {
+  await assert.rejects(promisify(execFile)(process.execPath, [fileURLToPath(new URL('../src/mcp.js', import.meta.url))], {
+    env: { KODE_MANAGED_SESSION: '1', KODE_MESSAGING_TOKEN_FILE: '/nonexistent/kode-fixture-token' },
+    timeout: 5000,
+  }), error => {
+    assert.equal(error.code, 1)
+    assert.equal(error.stdout, '')
+    assert.match(error.stderr, /Static Kode messaging is disabled in managed sessions/)
+    return true
+  })
+})
+
+test('external stdio MCP registers messaging tools and marks only empty waits as timed out', { timeout: 5000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-mcp-wait-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const token = join(root, 'session.token')
@@ -87,14 +100,18 @@ test('stdio MCP marks an empty wait as timed out but leaves an empty read unmark
       ...process.env,
       KODE_MESSAGING_URL: `http://127.0.0.1:${server.address().port}`,
       KODE_MESSAGING_TOKEN_FILE: token,
+      KODE_MANAGED_SESSION: '',
     },
     stdio: ['pipe', 'pipe', 'inherit'],
   })
   t.after(() => child.kill())
   const lines = createInterface({ input: child.stdout })
   const pages = []
-  lines.on('line', line => pages.push(JSON.parse(JSON.parse(line).result.content[0].text)))
   const exited = once(child, 'exit')
+  const listed = once(lines, 'line')
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 'list', method: 'tools/list' }) + '\n')
+  assert.ok(JSON.parse((await listed)[0]).result.tools.some(tool => tool.name === 'kode_sessions_send'))
+  lines.on('line', line => pages.push(JSON.parse(JSON.parse(line).result.content[0].text)))
   for (const [id, name] of ['kode_sessions_wait', 'kode_sessions_read'].entries()) {
     const response = once(lines, 'line')
     child.stdin.write(JSON.stringify({

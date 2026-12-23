@@ -269,13 +269,20 @@ test('Codex starts, resumes and forks with selected MCP alongside the Kode proxy
   const start = new CodexSession(profile, root), resumed = new CodexSession(profile, root), forked = new CodexSession(profile, root)
   try {
     const id = await start.open({}, tools)
+    assert.deepEqual(start.rpc.child.spawnargs.slice(-9), [
+      '-c', 'features.goals=true', '-c', 'mcp_servers.kode_sessions={command="kode-sessions-disabled",enabled=false}',
+      '-c', 'mcp_servers.kode_sessions.enabled=false', 'app-server', '--listen', 'stdio://',
+    ])
     assert.equal(await resumed.open({ threadId: id, nativeToolSchema: start.nativeToolSchema }, tools), id)
     assert.ok(await forked.forkThread(id, { canUseLatest: true }, tools))
     const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
     for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
-      const { mcp_servers: scoped } = rows.find(row => row.method === method).params.config
+      const { params, managedSession } = rows.find(row => row.method === method)
+      const { mcp_servers: scoped } = params.config
+      assert.equal(managedSession, '1')
       assert.equal(scoped.private.url, server.url)
       assert.ok(scoped.kode.command)
+      assert.deepEqual(scoped.kode_sessions, { enabled: false })
     }
   } finally { await Promise.all([start.close(), resumed.close(), forked.close()]) }
 })
