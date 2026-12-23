@@ -2709,15 +2709,10 @@ pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
     }
     // The workspace revision is durable. Keep the applied membership as well,
     // so a pin-only or layout edit does not replay old parent completions.
-    let revision = &snapshot.workspaces["revision"];
-    let archived = &snapshot.workspaces["value"]["global"]["archivedSessionIds"];
-    if cursor["revision"] != *revision {
-        let previous = cursor["archived"].as_array();
-        if archived.as_array().into_iter().flatten().any(|id| {
-            previous.is_none_or(|ids| !ids.contains(id))
-        }) && note_archived(hub)? {
-            snapshot = read_inventory(hub, now, Inventory::Background)?;
-        }
+    let previous: HashSet<_> = cursor["archived"].as_array().into_iter().flatten()
+        .filter_map(Value::as_str).collect();
+    if !workspace_archive_ids(&snapshot.workspaces["value"]).is_subset(&previous) && note_archived(hub)? {
+        snapshot = read_inventory(hub, now, Inventory::Background)?;
     }
     let planned = plan(&snapshot.sessions, &snapshot.policy, now, Mode::DryRun);
     let result = if has_work(&planned) {
@@ -2725,10 +2720,13 @@ pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
     } else {
         None
     };
-    if cursor["revision"] != snapshot.workspaces["revision"] {
+    let archived = workspace_archive_ids(&snapshot.workspaces["value"]);
+    if cursor["revision"] != snapshot.workspaces["revision"] || archived != previous {
+        let mut archived: Vec<_> = archived.into_iter().collect();
+        archived.sort_unstable();
         hub.ext.store.set_state("lifecycle_workspace_cursor", &json!({
             "revision": snapshot.workspaces["revision"],
-            "archived": snapshot.workspaces["value"]["global"]["archivedSessionIds"],
+            "archived": archived,
         }))?;
     }
     Ok(result)
