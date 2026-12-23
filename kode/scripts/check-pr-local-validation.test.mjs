@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -112,4 +113,26 @@ test('separate count fields cannot borrow a previous line’s number', () => {
   const body = '## Local validation\nbase_sha: bcca13b7\ncommands: node --test\npassed: 94\nfailed: 0\nskipped: 1'
   const { passed, failed, skipped } = evaluateBody(body).fields
   assert.deepEqual({ passed, failed, skipped }, { passed: 94, failed: 0, skipped: 1 })
+})
+
+test('--main rejects a base_sha that is not the commit main names', t => {
+  const repository = mkdtempSync(join(tmpdir(), 'kode-pr-base-'));
+  t.after(() => rmSync(repository, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-C', repository, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8' }).trim();
+  git('init', '--quiet', '-b', 'main');
+  writeFileSync(join(repository, 'a.txt'), '1\n');
+  git('add', 'a.txt');
+  git('commit', '--quiet', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  writeFileSync(join(repository, 'a.txt'), '2\n');
+  git('add', 'a.txt');
+  git('commit', '--quiet', '-m', 'main moves on');
+  const head = git('rev-parse', 'HEAD');
+  const body = sha => complete.replace('1646c8f7', sha);
+  const quiet = { ...process.env, GITHUB_ACTIONS: 'false' };
+  const check = argv => main(argv, quiet, { cwd: repository });
+  assert.equal(check(['--body', body(head), '--main', 'HEAD']), 0, 'a base that is the current main passes');
+  assert.equal(check(['--body', body(base), '--main', 'HEAD']), 1, 'a base behind main fails even without --strict');
+  assert.equal(check(['--body', body(base)]), 0, 'without --main the base is not compared');
+  assert.equal(check(['--body', body('0123456789abcdef0123456789abcdef01234567'), '--main', 'HEAD']), 1, 'a base that names no commit fails');
 })

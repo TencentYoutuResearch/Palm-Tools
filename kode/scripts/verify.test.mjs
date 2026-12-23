@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { planVerification, rustEnvironment } from './verify.mjs';
+import { baseline, planVerification, rustEnvironment } from './verify.mjs';
 
 test('maps diff paths to package checks and gates Electron walkthrough', () => {
   const paths = [
@@ -114,4 +114,87 @@ test('maps contract, invariant ledger, role evaluation and formal paths to order
   assert.deepEqual(planVerification(paths, 'contract')[0].args, ['--test', 'contracts/validate.test.mjs']);
   assert.deepEqual(planVerification(['kode/scripts/ratchet.mjs'], 'auto').map(check => check.tier), ['lint', 'unit']);
   assert.ok(planVerification(paths, 'auto').filter(check => check.cwd.startsWith('kode/apps')).every(check => check.environment === 'rust'));
+});
+
+/** A repository on `main` with one commit, and a git runner rooted in it. */
+function repository(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'kode-baseline-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-C', directory, '-c', 'user.name=Verify test', '-c', 'user.email=verify@example.com',
+    '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(directory, 'a.txt'), 'main\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'base');
+  return { directory, git };
+}
+
+test('baseline reports how far a branch is behind main and the files that would conflict', t => {
+  const { directory, git } = repository(t);
+  const base = git('rev-parse', 'HEAD');
+  git('checkout', '-q', '-b', 'feature');
+  writeFileSync(join(directory, 'a.txt'), 'feature\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'feature edits a');
+  const feature = git('rev-parse', 'HEAD');
+  assert.deepEqual(baseline(directory, { main: 'main', fetch: false }),
+    { head: feature, main: base, current: true, behindBy: 0, conflicts: [] });
+
+  git('checkout', '-q', 'main');
+  writeFileSync(join(directory, 'a.txt'), 'main again\n');
+  writeFileSync(join(directory, 'b.txt'), 'added on main\n');
+  git('add', 'a.txt', 'b.txt');
+  git('commit', '-qm', 'main moves on');
+  const moved = git('rev-parse', 'HEAD');
+  git('checkout', '-q', 'feature');
+  assert.deepEqual(baseline(directory, { main: 'main', fetch: false }),
+    { head: feature, main: moved, current: false, behindBy: 1, conflicts: ['a.txt'] });
+});
+
+test('--pre-pr refuses a conflicting branch and --pre-merge refuses a PR body validated on an older main', t => {
+  const { directory, git } = repository(t);
+  mkdirSync(join(directory, 'kode/scripts'), { recursive: true });
+  for (const name of ['verify.mjs', 'check-pr-local-validation.mjs', 'ratchet.mjs']) {
+    copyFileSync(fileURLToPath(new URL(name, import.meta.url)), join(directory, 'kode/scripts', name));
+  }
+  git('add', 'kode');
+  git('commit', '-qm', 'scripts');
+  const head = git('rev-parse', 'HEAD');
+  const script = join(directory, 'kode/scripts/verify.mjs');
+  const body = sha => `## Local validation\n\n- base_sha: \`${sha}\`\n- commands: \`node --test x.test.mjs\`\n- passed: 1\n- failed: 0\n- skipped: 0\n`;
+  const gate = (flag, sha) => {
+    const file = join(directory, `${flag.slice(2)}.md`);
+    writeFileSync(file, body(sha));
+    return spawnSync(process.execPath, [script, '--main', 'main', '--no-fetch', '--tier', 'formal', '--json', flag, '--body-file', file],
+      { encoding: 'utf8' });
+  };
+
+  const stale = gate('--pre-merge', git('rev-parse', 'main~1'));
+  assert.equal(stale.status, 1, 'a base behind main stops the merge');
+  const report = JSON.parse(stale.stdout);
+  assert.equal(report.baseline.ok, true, 'the branch itself contains the current main');
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.failures.map(failure => failure.tier), ['ratchet']);
+  assert.equal(gate('--pre-merge', head).status, 0, 'a body validated on the current main passes');
+  assert.equal(gate('--pre-pr', git('rev-parse', 'main~1')).status, 0, 'before the PR the base of the body is not compared');
+
+  git('checkout', '-q', '-b', 'feature');
+  writeFileSync(join(directory, 'a.txt'), 'feature\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'feature edits a');
+  git('checkout', '-q', 'main');
+  writeFileSync(join(directory, 'a.txt'), 'main again\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'main moves on');
+  git('checkout', '-q', 'feature');
+  const conflict = spawnSync(process.execPath, [script, '--main', 'main', '--no-fetch', '--tier', 'formal', '--json', '--pre-pr'],
+    { encoding: 'utf8' });
+  assert.equal(conflict.status, 1);
+  const conflicting = JSON.parse(conflict.stdout);
+  assert.deepEqual(conflicting.baseline.conflicts, ['a.txt']);
+  assert.deepEqual(conflicting.checks, [], 'nothing is validated on a tree that cannot merge');
+  const merge = spawnSync(process.execPath, [script, '--main', 'main', '--no-fetch', '--tier', 'formal', '--json', '--pre-merge', '--dry-run'],
+    { encoding: 'utf8' });
+  assert.equal(merge.status, 1, 'a branch behind main is not ready to merge');
+  assert.equal(JSON.parse(merge.stdout).baseline.behindBy, 1);
 });
