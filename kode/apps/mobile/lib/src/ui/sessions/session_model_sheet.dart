@@ -28,6 +28,16 @@ class _SessionModelSheetState extends State<SessionModelSheet> {
   String? _effort;
 
   @override
+  void didUpdateWidget(covariant SessionModelSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.load != widget.load) {
+      _selected = null;
+      _effort = null;
+      _models = widget.load();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) => SafeArea(
     child: ConstrainedBox(
       constraints: BoxConstraints(

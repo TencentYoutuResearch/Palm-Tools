@@ -121,6 +121,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   String? _busySendOverride;
   bool _queueExpanded = true;
   String? _editingQueueItem;
+  List<AttachmentReference> _editingQueueAttachments = const [];
   final Set<String> _pendingQueueActions = {};
 
   static const _appChannel = MethodChannel('kode/app');
@@ -993,7 +994,13 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   Future<void> _send() async {
     if (_editingQueueItem case final itemId?) {
       final text = _inputCtrl.text.trim();
-      if (text.isNotEmpty) await _runQueueAction(itemId, 'edit', text: text);
+      final message = composeAttachmentMessage(
+        text,
+        _editingQueueAttachments.map((item) => item.path).toList(),
+      );
+      if (message.isNotEmpty) {
+        await _runQueueAction(itemId, 'edit', text: message);
+      }
       return;
     }
     if (_modelBusy) return;
@@ -1083,7 +1090,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           await queue.edit(widget.sessionId, itemId, text!);
           if (mounted && _editingQueueItem == itemId) {
             _editingQueueItem = null;
-            if (_inputCtrl.text.trim() == text) _inputCtrl.clear();
+            if (_inputCtrl.text.trim() ==
+                splitAttachmentMessage(text).text.trim()) {
+              _inputCtrl.clear();
+            }
+            _editingQueueAttachments = const [];
           }
         case 'steer':
           await queue.steer(widget.sessionId, itemId);
@@ -1096,7 +1107,14 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           error is ApiException &&
           (error.error == 'already_consumed' ||
               error.detail.contains('already_consumed'));
-      if (consumed && _editingQueueItem == itemId) _editingQueueItem = null;
+      if (consumed && _editingQueueItem == itemId) {
+        _editingQueueItem = null;
+        _inputCtrl.text = composeAttachmentMessage(
+          _inputCtrl.text,
+          _editingQueueAttachments.map((item) => item.path).toList(),
+        );
+        _editingQueueAttachments = const [];
+      }
       final message = consumed
           ? '消息已被消费，输入内容已保留。'
           : error is ApiException &&
@@ -1116,8 +1134,13 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
-  Widget _serverQueue(List<QueuedInput> items, String mode) {
-    if (items.isEmpty) return const SizedBox.shrink();
+  Widget _serverQueue(
+    List<QueuedInput> items,
+    List<QueuedSessionMessage> local,
+    String mode,
+  ) {
+    if (items.isEmpty && local.isEmpty) return const SizedBox.shrink();
+    final notifier = ref.read(sessionMessageQueueProvider.notifier);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1127,11 +1150,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               child: TextButton(
                 onPressed: () =>
                     setState(() => _queueExpanded = !_queueExpanded),
-                child: Text('待发送队列 (${items.length})'),
+                child: Text('待发送队列 (${items.length + local.length})'),
               ),
             ),
             TextButton(
-              onPressed: _pendingQueueActions.isNotEmpty
+              onPressed: items.isEmpty || _pendingQueueActions.isNotEmpty
                   ? null
                   : () async {
                       for (final item in items) {
@@ -1156,6 +1179,46 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               shrinkWrap: true,
               padding: EdgeInsets.zero,
               children: [
+                for (final message in local)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          message.text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (message.status ==
+                          SessionMessageQueueStatus.submitting)
+                        const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      else ...[
+                        TextButton(
+                          onPressed: () =>
+                              notifier.retry(widget.sessionId, message.id),
+                          child: const Text('重试'),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            _inputCtrl.text = message.text;
+                            _inputFocus.requestFocus();
+                            _discardOutbound('m-local-${message.id}', message);
+                          },
+                          child: const Text('回填'),
+                        ),
+                        TextButton(
+                          onPressed: () => _discardOutbound(
+                            'm-local-${message.id}',
+                            message,
+                          ),
+                          child: const Text('删除'),
+                        ),
+                      ],
+                    ],
+                  ),
                 for (final item in items)
                   Row(
                     children: [
@@ -1172,8 +1235,15 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                         onPressed: _pendingQueueActions.contains(item.id)
                             ? null
                             : () {
-                                setState(() => _editingQueueItem = item.id);
-                                _inputCtrl.text = item.text;
+                                final content = splitAttachmentMessage(
+                                  item.text,
+                                );
+                                setState(() {
+                                  _editingQueueItem = item.id;
+                                  _editingQueueAttachments =
+                                      content.attachments;
+                                });
+                                _inputCtrl.text = content.text;
                                 _inputFocus.requestFocus();
                               },
                         child: const Text('修改'),
@@ -1619,21 +1689,31 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       sessions: sessionList,
       incomingTexts: _cachedIncomingTexts,
     );
-    final pendingTexts = (summary?.queuedInputs ?? const <QueuedInput>[])
-        .map((item) => item.text.trim())
-        .toSet();
-    final entries = pendingTexts.isEmpty
+    final localQueue = queuedMessages
+        .where(
+          (item) =>
+              item.status == SessionMessageQueueStatus.submitting ||
+              item.status == SessionMessageQueueStatus.failed,
+        )
+        .toList(growable: false);
+    final serverOwnedOutbounds =
+        queuedMessages
+            .where((item) => item.serverItemId != null)
+            .map((item) => item.id)
+            .toSet()
+          ..addAll(localQueue.map((item) => item.id));
+    final entries = serverOwnedOutbounds.isEmpty
         ? _cachedEntries
         : [
             for (final entry in _cachedEntries)
               if (entry is! ItemEntry ||
                   entry.item.payload['optimistic'] != true ||
-                  !pendingTexts.contains(
-                    (entry.item.payload['text'] as String?)?.trim(),
+                  !serverOwnedOutbounds.contains(
+                    entry.item.payload['outbound_id'],
                   ))
                 entry,
           ];
-    final visibleEntryIndex = pendingTexts.isEmpty
+    final visibleEntryIndex = serverOwnedOutbounds.isEmpty
         ? null
         : {for (final (index, entry) in entries.indexed) entry.key: index};
 
@@ -1732,7 +1812,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                 ),
                 onOpenSession: _openChildSession,
               ),
-              _serverQueue(summary?.queuedInputs ?? const [], busySendMode),
+              _serverQueue(
+                summary?.queuedInputs ?? const [],
+                localQueue,
+                busySendMode,
+              ),
             ],
           ),
           composer: GlassSurface(
@@ -2263,6 +2347,18 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                               ? '运行中 · 将直接插入'
                               : '运行中 · 将加入队列',
                         ),
+                      ],
+                    ),
+                  if (_editingQueueItem != null &&
+                      _editingQueueAttachments.isNotEmpty)
+                    Wrap(
+                      spacing: 4,
+                      children: [
+                        for (final attachment in _editingQueueAttachments)
+                          Chip(
+                            label: Text(attachment.name),
+                            avatar: const Icon(Icons.attach_file, size: 16),
+                          ),
                       ],
                     ),
                   ComposerAttachmentStrip(attachments: _attachments),

@@ -1331,6 +1331,7 @@ class QueuedSessionMessage {
   final DateTime queuedAt;
   final SessionMessageQueueStatus status;
   final String? commandId;
+  final String? serverItemId;
   final String? error;
 
   const QueuedSessionMessage({
@@ -1341,12 +1342,14 @@ class QueuedSessionMessage {
     required this.queuedAt,
     this.status = SessionMessageQueueStatus.submitting,
     this.commandId,
+    this.serverItemId,
     this.error,
   });
 
   QueuedSessionMessage copyWith({
     SessionMessageQueueStatus? status,
     String? commandId,
+    String? serverItemId,
     String? error,
     bool clearCommandId = false,
     bool clearError = false,
@@ -1358,6 +1361,7 @@ class QueuedSessionMessage {
     queuedAt: queuedAt,
     status: status ?? this.status,
     commandId: clearCommandId ? null : commandId ?? this.commandId,
+    serverItemId: serverItemId ?? this.serverItemId,
     error: clearError ? null : error ?? this.error,
   );
 }
@@ -1369,7 +1373,10 @@ class QueuedSessionMessage {
 /// `command.status=executed` confirms that the desktop wrote it to the PTY.
 class SessionMessageQueueNotifier
     extends Notifier<Map<int, List<QueuedSessionMessage>>> {
-  final Map<String, ({String status, String? error, String? delivery})>
+  final Map<
+    String,
+    ({String status, String? error, String? delivery, String? itemId})
+  >
   _earlyStatuses = {};
   int _sequence = 0;
 
@@ -1399,12 +1406,14 @@ class SessionMessageQueueNotifier
         if (commandId == null || status == null) return;
         final error = envelope.payload['error'] as String?;
         final delivery = envelope.payload['delivery'] as String?;
+        final itemId = envelope.payload['item_id'] as String?;
         if (!_applyCommandStatus(
           envelope.sessionId,
           commandId,
           status,
           error,
           delivery,
+          itemId,
         )) {
           // The WebSocket can outrun the HTTP 202 response that reveals the
           // command id. Keep the newest receipt and reconcile after POST.
@@ -1412,6 +1421,7 @@ class SessionMessageQueueNotifier
             status: status,
             error: error,
             delivery: delivery,
+            itemId: itemId,
           );
         }
       });
@@ -1500,6 +1510,7 @@ class SessionMessageQueueNotifier
             : item.copyWith(
                 status: nextStatus,
                 commandId: receipt.commandId,
+                serverItemId: receipt.itemId,
                 clearError: true,
               ),
       );
@@ -1512,6 +1523,7 @@ class SessionMessageQueueNotifier
             early.status,
             early.error,
             early.delivery,
+            early.itemId,
           );
         }
       }
@@ -1535,6 +1547,7 @@ class SessionMessageQueueNotifier
     String status,
     String? error,
     String? delivery,
+    String? itemId,
   ) {
     final messages = state[sessionId] ?? const [];
     final message = messages
@@ -1565,6 +1578,7 @@ class SessionMessageQueueNotifier
             status: delivery == 'queued'
                 ? SessionMessageQueueStatus.queued
                 : SessionMessageQueueStatus.sent,
+            serverItemId: itemId,
             clearError: true,
           ),
         );
