@@ -311,7 +311,7 @@
     return Array.from(trimmed)[0].toUpperCase()
   }
 
-  function AccountUpdateButton({ expanded = false }) {
+  function AccountUpdateButton({ expanded = false, collapsed = false }) {
     const [state, setState] = useState(null)
     useEffect(() => {
       const host = window.kodeHost
@@ -340,6 +340,12 @@
     const { update, phase, currentVersion, downloaded, contentLength, error, beta, checked, unavailable, pendingVersion } = state
     const ready = phase === 'installed'
     const busy = !ready && phase !== 'idle'
+    const updateState = error ? 'error' : ready ? 'ready' : busy ? 'busy' : update ? 'available' : 'idle'
+    // The 36px rail is a vertical footer stack: an idle check button would
+    // permanently occupy a second row for no action. The menu still offers a
+    // manual check, so only actionable states render the control.
+    const actionable = Boolean(update || ready || busy || error)
+    if (collapsed && !actionable) return null
     const progress = phase === 'downloading' && contentLength > 0
       ? Math.min(100, Math.round(downloaded / contentLength * 100))
       : null
@@ -376,6 +382,7 @@
     return h('button', {
       type: 'button',
       className: 'kode-account-update',
+      'data-update-state': updateState,
       disabled: busy,
       'aria-label': title,
       title,
@@ -403,6 +410,12 @@
       { id: 'settings', label: '设置', icon: h(IconSettingsOutlineRegular, { size: 14 }) },
       { id: 'kode-account', label: 'Kode 账号管理', icon: h(IconUsersOutlineRegular, { size: 14 }) },
     ]
+    // The collapsed rail can hide the idle check button, so keep the manual
+    // check reachable from the menu when the host can service it.
+    if (window.kodeHost?.request) {
+      items.push({ id: 'check-updates', label: kodeT('检查更新'), icon: h(IconRefreshOutlineRegular, { size: 14 }) })
+    }
+    const accountLabel = signedIn ? kodeT('Kode 账号：{name}', { name: displayName }) : kodeT('登录 Kode 账号')
 
     return h('div', { className: 'kode-account-launcher', 'data-collapsed': !wide },
       // Keep native launcher invisibly mounted so DSH native login/signout modals & effects remain alive.
@@ -420,13 +433,15 @@
             if (props.openSettings) props.openSettings('general')
             else openSettings(slots, 'general')
           } else if (id === 'kode-account') openSettings(slots, 'kode-account')
+          else if (id === 'check-updates') void window.kodeHost?.request?.('app-update-check')?.catch?.(() => {})
         },
         anchor: h('button', {
           type: 'button',
           className: 'kode-account-trigger',
           'data-collapsed': !wide,
           'data-signed-in': signedIn,
-          'aria-label': signedIn ? kodeT('Kode 账号：{name}', { name: displayName }) : '登录 Kode 账号',
+          'aria-label': accountLabel,
+          title: wide ? undefined : accountLabel,
           'aria-haspopup': 'menu',
           'aria-expanded': menuOpen,
           onClick: () => setMenuOpen(v => !v),
@@ -445,7 +460,7 @@
           ),
         ),
       }),
-      h(AccountUpdateButton),
+      h(AccountUpdateButton, { collapsed: !wide }),
     )
   }
 
