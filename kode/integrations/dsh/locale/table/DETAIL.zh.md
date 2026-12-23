@@ -10,12 +10,10 @@
 
 ```bash
 npm run i18n:check
-npm run i18n:table
-npm run i18n:report
 npm run build:client
 ```
 
-`i18n:table` 会生成可读的 `TABLE.md` 对照表，`i18n:report` 会生成 `COVERAGE.md` 走查报告。命令描述、工具 schema、伙伴提示词与外发消息属于 Host 或协议侧文本，不随界面语言切换。
+`TABLE.md`（`npm run i18n:table` 生成的对照表）和 `COVERAGE.md`（`npm run i18n:report` 生成的走查报告）是发布时重生成的快照：日常 PR 以 `messages.json` 为准，不需要同步重生成，`i18n:check` 发现快照过期时只提示、不失败。命令描述、工具 schema、伙伴提示词与外发消息属于 Host 或协议侧文本，不随界面语言切换。
 
 ## 验证
 

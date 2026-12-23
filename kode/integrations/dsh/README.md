@@ -1264,13 +1264,13 @@ showing Kode-owned Chinese copy in every language:
   `/* @localeTable */`. Adding a language means adding a column (plus its label) and filling
   as many rows as are available — no source-code changes.
 - **Readable artifacts** — `npm run i18n:table` regenerates `locale/table/TABLE.md`
-  (key × language matrix with per-language coverage), which is part of the PR
-  artifact set whenever `messages.json` changes. `npm run i18n:report` regenerates
-  `locale/table/COVERAGE.md`, the walk-through of Chinese literals still outside
-  the table. Because it embeds Client source line numbers, that walk is a
-  release/manual snapshot rather than a PR artifact: the release workflow
-  publishes a fresh copy and `i18n:check` only warns when the checked-in copy is
-  stale (see `kode/scripts/verify.md`).
+  (key × language matrix with per-language coverage) and `npm run i18n:report`
+  regenerates `locale/table/COVERAGE.md`, the walk-through of Chinese literals
+  still outside the table. Neither is a PR artifact: `TABLE.md` only mirrors
+  `messages.json`, which `i18n:check` validates directly, and the coverage walk
+  embeds Client source line numbers. Both are release/manual snapshots. The
+  release workflow publishes fresh copies and `i18n:check` only warns when a
+  checked-in copy is stale (see `kode/scripts/verify.md`).
   `npm run i18n:check` fails on missing baselines, unbalanced `{name}` placeholders,
   unlisted languages, empty strings, newlines, U+200B and U+FEFF. `npm run i18n:scan`
   prints the remaining candidates; `npm run build:client` refuses an invalid table.
@@ -1289,11 +1289,12 @@ to receive the `t` seat) rather than hardcode a string.
 All eight built-in languages have complete dictionaries (coverage matrix in `TABLE.md`).
 Composed strings with `{name}` placeholders use `kodeT(key, params)` with placeholder rows in
 the same table; the Chinese template text stays the key so the identity fallback is readable.
-`i18n:check` rejects unbalanced placeholders, a stale `TABLE.md`, and any `kodeT`
-call whose key is missing from the table. A stale `COVERAGE.md` only produces an
-advisory note; refresh it with `npm run i18n:report` at release prep or when
-starting a localization walk-through. `COVERAGE.md` counts the remaining `${…}` templates
-per file so they can be migrated incrementally.
+`i18n:check` rejects unbalanced placeholders and any `kodeT` call whose key is
+missing from the table. A stale `TABLE.md` or `COVERAGE.md` only produces an
+advisory note; refresh them with `npm run i18n:table` or `npm run i18n:report`
+at release prep or when starting a localization walk-through. `COVERAGE.md`
+counts the remaining `${…}` templates per file so they can be migrated
+incrementally.
 
 The walk also removed a language-coupled selector: `styles.js` used
 `nav[aria-label="会话层级"]` to align the session header, which stopped matching as soon as
