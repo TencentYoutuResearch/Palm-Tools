@@ -2456,6 +2456,9 @@ fn is_control_line(role: &str, trimmed: &str) -> bool {
 struct InputReq {
     text: Option<String>,
     bytes_b64: Option<String>,
+    /// Optional delivery hint for runtime sessions; local PTY input ignores it.
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 #[cfg(not(windows))]

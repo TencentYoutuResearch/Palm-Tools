@@ -52,6 +52,54 @@ test('lists model efforts and projects an effort-only switch before the next tur
   assert.equal(bridge.projection({ sessionId: 's' }, agent).reasoning_effort, 'high')
 })
 
+test('mobile input follows the host busy-send setting and only steers a running, capable agent', async () => {
+  const profile = { id: 'codex-main', type: 'codex' }
+  const agent = {
+    id: 'session-1',
+    status: 'running',
+    options: { provider: 'kode-agent-codex-main' },
+    session: { header: { cwd: '/tmp' }, requestHeader: () => ({ config: {} }), snapshotEvents: () => [] },
+    ctx: { sessionProjections: { stateOf: () => undefined } },
+  }
+  const prompts = []
+  const services = {
+    kodeAgents: {
+      profiles: { list: () => [profile], binding: () => ({ profile }) },
+      adapter: { supportsSteering: candidate => candidate.id === 'session-1' },
+    },
+    agents: { get: id => id === 'session-1' ? agent : undefined },
+    sessionController: { prompt: async request => { prompts.push(request); return { accepted: true } } },
+    settings: { describe: () => [{ ns: 'ui-conversation', value: { busyEnter: 'steer' } }] },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, {})
+
+  assert.deepEqual(
+    await bridge.execute({ id: 'steer-default', session_id: 'session-1', kind: 'input', payload: { text: 'redirect' } }),
+    { accepted: true },
+  )
+  assert.equal(prompts.at(-1).mode, 'steer')
+  assert.equal(bridge.projection({ sessionId: 'session-1' }, agent).steering_available, true)
+  assert.equal(bridge.projection({ sessionId: 'session-1' }, agent).busy_send_mode, 'steer')
+
+  await bridge.execute({ id: 'queue-override', session_id: 'session-1', kind: 'input', payload: { text: 'later', mode: 'queue' } })
+  assert.equal(prompts.at(-1).mode, 'queue')
+
+  agent.status = 'idle'
+  await bridge.execute({ id: 'idle-queue', session_id: 'session-1', kind: 'input', payload: { text: 'start' } })
+  assert.equal(prompts.at(-1).mode, 'queue')
+
+  agent.status = 'running'
+  services.kodeAgents.adapter.supportsSteering = () => false
+  await bridge.execute({ id: 'unsupported-queue', session_id: 'session-1', kind: 'input', payload: { text: 'still queue' } })
+  assert.equal(prompts.at(-1).mode, 'queue')
+
+  services.kodeAgents.adapter.supportsSteering = candidate => candidate.id === 'session-1'
+  services.settings.describe = () => [{ ns: 'ui-conversation', value: { busyEnter: 'queue' } }]
+  bridge.invalidateSettings('ui-conversation')
+  await bridge.execute({ id: 'explicit-steer', session_id: 'session-1', kind: 'input', payload: { text: 'correct', mode: 'steer' } })
+  assert.equal(prompts.at(-1).mode, 'steer')
+})
+
 test('runtime exposes Fast capabilities and sends Fast-only or combined changes through conversation selection', async () => {
   const profile = { id: 'worker', type: 'cursor' }
   const fastCapability = { transport: 'config-option', defaultEnabled: true }

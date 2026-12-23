@@ -859,6 +859,8 @@ Object _sessionFields(SessionDto s) => (
   s.sessionUuid,
   s.runtimeBackendKey,
   s.permissionMode,
+  s.steeringAvailable,
+  s.busySendMode,
   s.botId,
   s.botName,
   s.botTagline,
@@ -1316,6 +1318,8 @@ class QueuedSessionMessage {
   final String id;
   final String semanticMessageId;
   final String text;
+  /// Explicit `queue`/`steer` override; null follows the desktop busy-send policy.
+  final String? mode;
   final DateTime queuedAt;
   final SessionMessageQueueStatus status;
   final String? commandId;
@@ -1325,6 +1329,7 @@ class QueuedSessionMessage {
     required this.id,
     required this.semanticMessageId,
     required this.text,
+    this.mode,
     required this.queuedAt,
     this.status = SessionMessageQueueStatus.submitting,
     this.commandId,
@@ -1341,6 +1346,7 @@ class QueuedSessionMessage {
     id: id,
     semanticMessageId: semanticMessageId,
     text: text,
+    mode: mode,
     queuedAt: queuedAt,
     status: status ?? this.status,
     commandId: clearCommandId ? null : commandId ?? this.commandId,
@@ -1401,13 +1407,16 @@ class SessionMessageQueueNotifier
   QueuedSessionMessage? enqueue({
     required int sessionId,
     required String text,
+    String? mode,
   }) {
+    assert(mode == null || mode == 'queue' || mode == 'steer');
     final normalized = text.trim();
     if (normalized.isEmpty) return null;
     final entry = QueuedSessionMessage(
       id: '${DateTime.now().microsecondsSinceEpoch}-${_sequence++}',
       semanticMessageId: sessionSemanticMessageId(sessionId, normalized),
       text: normalized,
+      mode: mode,
       queuedAt: DateTime.now(),
     );
     _replace(sessionId, [...(state[sessionId] ?? const []), entry]);
@@ -1455,7 +1464,11 @@ class SessionMessageQueueNotifier
           .replaceAll('\r\n', '\n')
           .replaceAll('\r', '\n');
       if (!payload.endsWith('\n')) payload = '$payload\n';
-      final receipt = await api.sendInputText(sessionId, payload);
+      final receipt = await api.sendInputText(
+        sessionId,
+        payload,
+        mode: message.mode,
+      );
       final nextStatus = receipt.isConfirmed
           ? SessionMessageQueueStatus.sent
           : SessionMessageQueueStatus.queued;

@@ -2392,6 +2392,18 @@ fn query_history(
 #[derive(Deserialize)]
 struct InputReq {
     text: String,
+    /// Optional delivery hint; absent leaves the desktop's busy-send policy in charge.
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+fn input_payload(text: String, mode: Option<&str>) -> Result<Value, ApiError> {
+    let mode = kode_relay_protocol::InputMode::parse(mode).map_err(ApiError::BadRequest)?;
+    let mut payload = json!({"text": text});
+    if let Some(mode) = mode {
+        payload["mode"] = json!(mode.as_str());
+    }
+    Ok(payload)
 }
 
 async fn post_input(
@@ -2408,13 +2420,8 @@ async fn post_input(
             "message exceeds {MAX_TEXT_BYTES} bytes"
         )));
     }
-    dispatch_mobile_command(
-        &state,
-        session_id,
-        &headers,
-        "input",
-        json!({"text": req.text}),
-    )
+    let payload = input_payload(req.text, req.mode.as_deref())?;
+    dispatch_mobile_command(&state, session_id, &headers, "input", payload)
 }
 
 async fn post_interrupt(
@@ -2986,6 +2993,21 @@ mod tests {
         })
         .unwrap();
         (dir, state)
+    }
+
+    #[test]
+    fn input_payload_preserves_the_optional_delivery_mode() {
+        assert_eq!(input_payload("hello".into(), None).unwrap(), json!({"text": "hello"}));
+        assert_eq!(
+            input_payload("correct".into(), Some("steer")).unwrap(),
+            json!({"text": "correct", "mode": "steer"})
+        );
+        match input_payload("hello".into(), Some("warp")).unwrap_err() {
+            ApiError::BadRequest(message) => {
+                assert!(message.contains("unsupported input mode"), "{message}")
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 
     #[test]

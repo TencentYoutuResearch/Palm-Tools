@@ -221,6 +221,10 @@ direct/SSH 节点读远端 bridge 的 `/ws`（peer link_token），account relay
 
 `text` 形式 server 端按 UTF-8 编码后写 PTY;`bytes_b64` 标准 base64 解码后写 PTY。**同时给 → 优先 bytes_b64,text 忽略**。
 
+运行时 session 还可带可选 `"mode": "queue" | "steer"`。`steer` 仅在 DSH 当前
+轮次运行且支持中途插话时生效,否则按 `queue` 处理;省略时沿用桌面
+`ui-conversation.busyEnter` 的繁忙发送设置。PTY session 忽略该字段。
+
 **响应** 204(无 body)。
 
 ### 4.6 `POST /api/v1/sessions/:id/answer`

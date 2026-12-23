@@ -30,6 +30,38 @@ pub const SETUP_KIND_ATTACHMENT: &str = "attachment";
 /// Largest attachment a phone may upload.
 pub const MAX_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
 
+/// Optional delivery preference carried by a mobile input command.
+///
+/// `Queue` keeps the existing next-turn behavior; `Steer` asks a running
+/// runtime to redirect its active turn and falls back to queue when steering
+/// is unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMode {
+    Queue,
+    Steer,
+}
+
+impl InputMode {
+    /// Parse the optional API value; absent leaves runtime defaults intact.
+    pub fn parse(value: Option<&str>) -> Result<Option<Self>, String> {
+        match value {
+            None => Ok(None),
+            Some("queue") => Ok(Some(Self::Queue)),
+            Some("steer") => Ok(Some(Self::Steer)),
+            Some(other) => Err(format!(
+                "unsupported input mode '{other}' (expected queue or steer)"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Steer => "steer",
+        }
+    }
+}
+
 /// Largest decoded chunk per request. Keeps each phone request and each
 /// relay frame far below HTTP gateway and WebSocket frame limits.
 pub const MAX_ATTACHMENT_CHUNK_BYTES: usize = 2 * 1024 * 1024;
@@ -568,6 +600,24 @@ mod tests {
             result,
             AgentFrame::CommandResult { error: None, .. }
         ));
+    }
+
+    #[test]
+    fn input_mode_accepts_only_queue_and_steer() {
+        assert_eq!(InputMode::parse(None).unwrap(), None);
+        assert_eq!(
+            InputMode::parse(Some("queue")).unwrap(),
+            Some(InputMode::Queue)
+        );
+        assert_eq!(
+            InputMode::parse(Some("steer")).unwrap(),
+            Some(InputMode::Steer)
+        );
+        assert!(InputMode::parse(Some("warp"))
+            .unwrap_err()
+            .contains("unsupported input mode"));
+        assert_eq!(InputMode::Queue.as_str(), "queue");
+        assert_eq!(InputMode::Steer.as_str(), "steer");
     }
 }
 

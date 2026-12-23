@@ -302,13 +302,23 @@ class ApiClient {
     return const InputDispatchReceipt(commandId: null, status: 'executed');
   }
 
-  Future<InputDispatchReceipt> sendInputText(int id, String text) async {
+  /// Submit one text message. [mode] optionally overrides the desktop's
+  /// busy-send policy (`queue` or `steer`); when omitted, the desktop uses
+  /// its configured `busyEnter` behavior.
+  Future<InputDispatchReceipt> sendInputText(
+    int id,
+    String text, {
+    String? mode,
+  }) async {
+    assert(mode == null || mode == 'queue' || mode == 'steer');
+    final data = <String, dynamic>{'text': text};
+    if (mode != null) data['mode'] = mode;
     final key = _idempotencyKey();
     late Response<dynamic> resp;
     for (var attempt = 0; ; attempt++) {
       resp = await _dio.post(
         '/api/v1/sessions/$id/input',
-        data: {'text': text},
+        data: data,
         options: Options(headers: {'Idempotency-Key': key}),
       );
       if (!_isMigrationConflict(resp) || attempt >= 7) break;
