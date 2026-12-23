@@ -2289,7 +2289,7 @@ async fn idle_hub_does_not_rerun_session_maintenance_or_archive_reconciliation()
     // the archive revision and the startup lifecycle cursor are applied.
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let archive_ready = s.hub.archives.lock().revision.is_some();
+            let archive_ready = s.hub.archives.lock().revisions.is_some();
             let lifecycle_ready = s.hub.ext.store.state("lifecycle_workspace_cursor").unwrap().is_some();
             if archive_ready && lifecycle_ready {
                 break;
