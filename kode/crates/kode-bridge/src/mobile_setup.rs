@@ -64,6 +64,9 @@ fn api_error_detail(error: ApiError) -> String {
 /// runtime.
 fn canonical_backend_key(key: &str) -> Option<String> {
     let raw = key.trim();
+    if raw == "dsh:builtin-antigravity" {
+        return Some("antigravity".into());
+    }
     let bare = match raw.split_once(':') {
         Some(("dsh" | "gui", rest)) => rest.trim(),
         _ => raw,
@@ -181,6 +184,10 @@ async fn backend_routes(
         push_backend_rows(&mut routes, Some("gui"), rows);
     }
     Ok(routes)
+}
+
+pub(crate) async fn runtime_backend_catalog(ctx: &Arc<Ctx>) -> Result<Vec<Value>, ApiError> {
+    Ok(backend_catalog(&backend_routes(ctx).await?))
 }
 
 /// Stable, prefix-free rows for `/api/v1/backends`. `routes` mirrors the
@@ -694,6 +701,7 @@ mod tests {
         assert_eq!(canonical_backend_key("gui:codebuddy").as_deref(), Some("codebuddy"));
         assert_eq!(canonical_backend_key("dsh:kode-codebuddy").as_deref(), Some("codebuddy"));
         assert_eq!(canonical_backend_key("dsh:kode-tclaude").as_deref(), Some("tclaude"));
+        assert_eq!(canonical_backend_key("dsh:builtin-antigravity").as_deref(), Some("antigravity"));
         assert_eq!(canonical_backend_key("builtin-dsh"), None);
         assert_eq!(canonical_backend_key("dsh:builtin-claude"), None);
         assert_eq!(canonical_backend_key("gui:"), None);
@@ -743,6 +751,21 @@ mod tests {
         assert_eq!(row["bypass_label"], "Bypass permissions");
         assert_eq!(row["model_flag"], "--model");
         assert_eq!(row["routes"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn standalone_antigravity_routes_to_the_builtin_acp_profile() {
+        let mut routes = std::collections::BTreeMap::new();
+        push_backend_rows(&mut routes, Some("dsh"), &[
+            json!({"key":"dsh:builtin-antigravity","enabled":true,"model_flag":"--model"}),
+            json!({"key":"dsh:builtin-dsh","enabled":true}),
+        ]);
+        let rows = backend_catalog(&routes);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["key"], "antigravity");
+        let route = resolve_backend_route(&routes, "antigravity", None).unwrap();
+        assert_eq!(route.runtime, Some("dsh"));
+        assert_eq!(route.key, "builtin-antigravity");
     }
 
     #[test]
@@ -989,6 +1012,10 @@ while read -r line; do :; done
         let argv = recorded_arguments(dir.path()).await;
         kill_session(Extension(ctx.clone()), Path(dto["id"].as_u64().unwrap())).await.unwrap();
         assert!(argv.contains("--model\ngemini-4-carbon\n"), "{argv}");
+        let (status, dto) = run(json!({"backend_key":"antigravity","cwd":cwd,"model":"gemini-4-carbon",
+            "reasoning_effort":"default","strict_selection":true})).await;
+        assert_eq!(status, 200, "{dto}");
+        kill_session(Extension(ctx.clone()), Path(dto["id"].as_u64().unwrap())).await.unwrap();
         // An effort this CLI publishes no row for stays unadvertised.
         let (status, body) = run(json!({"backend_key":"antigravity","cwd":cwd,"model":"gemini-4-carbon",
             "reasoning_effort":"xhigh","strict_selection":true})).await;

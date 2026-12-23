@@ -44,7 +44,15 @@ class InputDispatchReceipt {
   final String? commandId;
   final String status;
 
-  const InputDispatchReceipt({required this.commandId, required this.status});
+  final String? delivery;
+  final String? itemId;
+
+  const InputDispatchReceipt({
+    required this.commandId,
+    required this.status,
+    this.delivery,
+    this.itemId,
+  });
 
   bool get isConfirmed => commandId == null || status == 'executed';
 }
@@ -163,9 +171,16 @@ class ApiClient {
     return BackendCatalogue.fromJson(resp.data as Map<String, dynamic>);
   }
 
-  Future<ModelCatalogue> listModels(String backendKey) async {
+  Future<ModelCatalogue> listModels(String backendKey) =>
+      listModelsWithHint(backendKey);
+
+  Future<ModelCatalogue> listModelsWithHint(
+    String backendKey, {
+    String? modelHint,
+  }) async {
     final resp = await _get(
       '/api/v1/backends/${Uri.encodeComponent(backendKey)}/models',
+      queryParameters: {'model_hint': ?modelHint},
       options: Options(receiveTimeout: const Duration(seconds: 60)),
     );
     _check(resp);
@@ -330,11 +345,41 @@ class ApiClient {
       return InputDispatchReceipt(
         commandId: body['command_id'] as String?,
         status: body['status'] as String? ?? 'dispatched',
+        delivery: body['delivery'] as String?,
+        itemId: body['item_id'] as String?,
       );
     }
     // A direct kode-bridge returns 204 after writing into the local PTY. It
     // has no cloud command lifecycle, so the HTTP acknowledgement is final.
     return const InputDispatchReceipt(commandId: null, status: 'executed');
+  }
+
+  Future<void> editQueuedMessage(int sessionId, String itemId, String text) =>
+      _queueAction(sessionId, itemId, 'PATCH', data: {'text': text});
+
+  Future<void> steerQueuedMessage(int sessionId, String itemId) =>
+      _queueAction(sessionId, itemId, 'POST', suffix: '/steer');
+
+  Future<void> removeQueuedMessage(int sessionId, String itemId) =>
+      _queueAction(sessionId, itemId, 'DELETE');
+
+  Future<void> _queueAction(
+    int sessionId,
+    String itemId,
+    String method, {
+    String suffix = '',
+    Map<String, dynamic>? data,
+  }) async {
+    final response = await _dio.request(
+      '/api/v1/sessions/$sessionId/queue/${Uri.encodeComponent(itemId)}$suffix',
+      data: data,
+      options: Options(
+        method: method,
+        headers: {'Idempotency-Key': _idempotencyKey()},
+      ),
+    );
+    _check(response);
+    await _waitForActionExecution(sessionId, response);
   }
 
   /// Uploads [file] to the desktop's temp directory in ordered chunks and
@@ -612,9 +657,7 @@ class ApiClient {
             ? detail
             : 'This file exceeds the download size limit.',
       415 =>
-        detail.isNotEmpty
-            ? detail
-            : 'This file format cannot be downloaded.',
+        detail.isNotEmpty ? detail : 'This file format cannot be downloaded.',
       _ =>
         detail.isNotEmpty
             ? detail
@@ -686,8 +729,7 @@ class ApiClient {
   }) async {
     var offset = 0;
     final trimmedDevice = deviceId?.trim();
-    String? sourceDevice =
-        (trimmedDevice != null && trimmedDevice.isNotEmpty)
+    String? sourceDevice = (trimmedDevice != null && trimmedDevice.isNotEmpty)
         ? trimmedDevice
         : null;
     final defaultTarget = endpoint.isRelay

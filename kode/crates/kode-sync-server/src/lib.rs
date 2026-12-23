@@ -575,6 +575,11 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route("/api/v1/sessions/:id/history", get(get_history))
         .route("/api/v1/sessions/:id/input", post(post_input))
+        .route(
+            "/api/v1/sessions/:id/queue/:item_id",
+            axum::routing::patch(patch_queue_item).delete(delete_queue_item),
+        )
+        .route("/api/v1/sessions/:id/queue/:item_id/steer", post(post_queue_steer))
         .route("/api/v1/sessions/:id/interrupt", post(post_interrupt))
         .route("/api/v1/sessions/:id/answer", post(post_answer))
         .route(
@@ -1297,6 +1302,10 @@ enum AgentFrame {
         command_id: String,
         status: String,
         error: Option<String>,
+        #[serde(default)]
+        delivery: Option<String>,
+        #[serde(default)]
+        item_id: Option<String>,
     },
     #[serde(rename = "ping")]
     Ping,
@@ -1566,8 +1575,11 @@ fn handle_agent_frame(
         AgentFrame::CommandResult {
             command_id,
             status,
-            error,
-        } => update_command_result(state, device_id, &command_id, &status, error.as_deref())?,
+            error, delivery, item_id,
+        } => update_command_result_with_delivery(
+            state, device_id, &command_id, &status, error.as_deref(),
+            delivery.as_deref().zip(item_id.as_deref()),
+        )?,
         AgentFrame::SetupResult {
             request_id,
             boot_id,
@@ -2424,6 +2436,36 @@ async fn post_input(
     dispatch_mobile_command(&state, session_id, &headers, "input", payload)
 }
 
+async fn patch_queue_item(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path((session_id, item_id)): Path<(i64, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let text = body["text"].as_str().filter(|text| !text.trim().is_empty() && text.len() <= MAX_TEXT_BYTES)
+        .ok_or_else(|| ApiError::BadRequest("invalid queue edit text".into()))?;
+    let payload = json!({"item_id": item_id, "text": text});
+    dispatch_mobile_command(&state, session_id, &headers, "queue_edit", payload)
+}
+
+async fn post_queue_steer(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path((session_id, item_id)): Path<(i64, String)>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let payload = json!({"item_id": item_id});
+    dispatch_mobile_command(&state, session_id, &headers, "queue_steer", payload)
+}
+
+async fn delete_queue_item(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    Path((session_id, item_id)): Path<(i64, String)>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let payload = json!({"item_id": item_id});
+    dispatch_mobile_command(&state, session_id, &headers, "queue_remove", payload)
+}
+
 async fn post_interrupt(
     axum::extract::State(state): axum::extract::State<ServerState>,
     Path(session_id): Path<i64>,
@@ -2709,6 +2751,17 @@ fn update_command_result(
     status: &str,
     error: Option<&str>,
 ) -> Result<(), ApiError> {
+    update_command_result_with_delivery(state, device_id, command_id, status, error, None)
+}
+
+fn update_command_result_with_delivery(
+    state: &ServerState,
+    device_id: &str,
+    command_id: &str,
+    status: &str,
+    error: Option<&str>,
+    delivery: Option<(&str, &str)>,
+) -> Result<(), ApiError> {
     if !matches!(status, "accepted" | "executed" | "failed" | "expired") {
         return Err(ApiError::BadRequest("invalid command status".into()));
     }
@@ -2722,7 +2775,12 @@ fn update_command_result(
         ).optional()?.ok_or_else(||ApiError::NotFound("command not found".into()))?;
         // Reconnects can resend an old acceptance after a terminal receipt.
         if matches!(prior.1.as_str(), "executed" | "failed" | "expired") { return Ok(()); }
-        let envelope=cloud_event(prior.0,"command.status",json!({"command_id":command_id,"status":status,"error":error}));
+        let mut payload = json!({"command_id":command_id,"status":status,"error":error});
+        if let Some((mode, item_id)) = delivery {
+            payload["delivery"] = json!(mode);
+            payload["item_id"] = json!(item_id);
+        }
+        let envelope = cloud_event(prior.0, "command.status", payload);
         tx.execute(
             "UPDATE commands SET status=?1, updated_at=?2, error=?3 WHERE id=?4 AND device_id=?5",
             params![status, envelope.ts as i64, error, command_id, device_id],

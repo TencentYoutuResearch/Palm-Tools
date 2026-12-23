@@ -316,6 +316,32 @@ class SessionImageRef {
 }
 
 /// 协议 §4.1 / §5.3 session 对象。
+class QueuedInput {
+  final String id;
+  final String text;
+  final String textPreview;
+  final bool hasAttachments;
+  final Object? createdAt;
+
+  const QueuedInput.fromFields({
+    required this.id,
+    required this.text,
+    required this.textPreview,
+    required this.hasAttachments,
+    this.createdAt,
+  });
+
+  factory QueuedInput.fromJson(Map<String, dynamic> json) =>
+      QueuedInput.fromFields(
+        id: json['id'] as String,
+        text: json['text'] as String? ?? '',
+        textPreview:
+            json['text_preview'] as String? ?? json['text'] as String? ?? '',
+        hasAttachments: json['has_attachments'] == true,
+        createdAt: json['created_at'],
+      );
+}
+
 class SessionDto {
   final String? reasoningEffort;
   final int id;
@@ -331,10 +357,13 @@ class SessionDto {
   final String? runtimeBackendKey;
   final String? permissionMode;
   final List<Map<String, dynamic>>? permissionModes;
+
   /// Whether the session's running Agent supports mid-turn steering.
   final bool steeringAvailable;
+
   /// Desktop default for sending while busy: `queue` or `steer`.
   final String busySendMode;
+  final List<QueuedInput> queuedInputs;
   final String? botId;
   final String? botName;
   final String? botTagline;
@@ -381,6 +410,7 @@ class SessionDto {
     this.permissionModes,
     this.steeringAvailable = false,
     this.busySendMode = 'queue',
+    this.queuedInputs = const [],
     this.botId,
     this.botName,
     this.botTagline,
@@ -422,6 +452,11 @@ class SessionDto {
         .toList(),
     steeringAvailable: j['steering_available'] == true,
     busySendMode: j['busy_send_mode'] == 'steer' ? 'steer' : 'queue',
+    queuedInputs: ((j['queued_inputs'] as List?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .where((item) => item['id'] is String)
+        .map(QueuedInput.fromJson)
+        .toList(growable: false),
     botId: j['bot_id'] as String?,
     botName: j['bot_name'] as String?,
     botTagline: j['bot_tagline'] as String?,
@@ -455,6 +490,7 @@ class SessionDto {
     double? costUsd,
     bool? steeringAvailable,
     String? busySendMode,
+    List<QueuedInput>? queuedInputs,
   }) => SessionDto(
     id: id,
     backendKey: backendKey,
@@ -474,6 +510,7 @@ class SessionDto {
     permissionModes: permissionModes,
     steeringAvailable: steeringAvailable ?? this.steeringAvailable,
     busySendMode: busySendMode ?? this.busySendMode,
+    queuedInputs: queuedInputs ?? this.queuedInputs,
     botId: botId,
     botName: botName,
     botTagline: botTagline,

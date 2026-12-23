@@ -556,6 +556,9 @@ pub(crate) async fn create_runtime_session(
             "reasoning_effort": reasoning_effort,
             "status": if sent_initial_prompt { "busy" } else { "idle" },
             "cwd": cwd.to_string_lossy(),
+            "steering_available": false,
+            "busy_send_mode": "queue",
+            "queued_inputs": [],
             "tokens": { "total": 0, "input": 0, "output": 0, "cached": 0 },
         })
     });
@@ -1087,15 +1090,75 @@ pub(crate) async fn get_transcript_route(
     }
 }
 
+async fn queue_action(
+    ctx: &Ctx,
+    target: &str,
+    item_id: &str,
+    kind: &str,
+    headers: &axum::http::HeaderMap,
+    mut payload: Value,
+) -> Result<Response, ApiError> {
+    let SessionTarget::Runtime { id, .. } = resolve_session_target(ctx, target, Some(kind)).await? else {
+        return Ok((StatusCode::CONFLICT, Json(json!({"error": "queue_unsupported"}))).into_response());
+    };
+    payload["item_id"] = json!(item_id);
+    let request_id = headers.get("idempotency-key")
+        .and_then(|key| key.to_str().ok())
+        .map(|key| format!("{kind}:{id}:{item_id}:{key}"))
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    match ctx.runtimes.command_direct(id, kind, payload, &request_id).await {
+        Ok(value) => Ok(Json(value).into_response()),
+        Err(error) => {
+            let detail = error.to_string();
+            for code in ["already_consumed", "steer_unsupported", "queue_unsupported"] {
+                if detail == code || detail.ends_with(&format!(": {code}")) {
+                    return Ok((StatusCode::CONFLICT, Json(json!({"error": code}))).into_response());
+                }
+            }
+            Err(ApiError::BadRequest(detail))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct QueueEditRequest {
+    text: String,
+}
+
+pub(crate) async fn patch_queue_item_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path((target, item_id)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+    Json(payload): Json<QueueEditRequest>,
+) -> Result<Response, ApiError> {
+    queue_action(&ctx, &target, &item_id, "queue_edit", &headers, json!({"text": payload.text})).await
+}
+
+pub(crate) async fn post_queue_steer_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path((target, item_id)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    queue_action(&ctx, &target, &item_id, "queue_steer", &headers, json!({})).await
+}
+
+pub(crate) async fn delete_queue_item_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path((target, item_id)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, ApiError> {
+    queue_action(&ctx, &target, &item_id, "queue_remove", &headers, json!({})).await
+}
+
 pub(crate) async fn post_input_route(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(target): Path<String>,
     Json(req): Json<InputReq>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Response, ApiError> {
     let mode = kode_relay_protocol::InputMode::parse(req.mode.as_deref())
         .map_err(ApiError::BadRequest)?;
     match resolve_session_target(&ctx, &target, Some("input")).await? {
-        SessionTarget::Local(id) => post_input(Extension(ctx), Path(id), Json(req)).await,
+        SessionTarget::Local(id) => post_input(Extension(ctx), Path(id), Json(req)).await.map(IntoResponse::into_response),
         SessionTarget::Runtime { id, .. } => {
             if req.bytes_b64.is_some() {
                 return Err(ApiError::BadRequest(
@@ -1110,11 +1173,11 @@ pub(crate) async fn post_input_route(
                 .ok_or_else(|| ApiError::BadRequest("text is required".into()))?;
             let rid = uuid::Uuid::new_v4().to_string();
             let payload = input_payload(text, mode);
-            ctx.runtimes
+            let receipt = ctx.runtimes
                 .command_direct(id, "input", payload, &rid)
                 .await
                 .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-            Ok(StatusCode::NO_CONTENT)
+            Ok(Json(receipt).into_response())
         }
     }
 }

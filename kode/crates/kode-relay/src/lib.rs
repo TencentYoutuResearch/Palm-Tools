@@ -431,6 +431,11 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/sessions/:id/history", get(setup::history))
         .route("/api/v1/sessions/:id/input", post(mobile::post_input))
         .route(
+            "/api/v1/sessions/:id/queue/:item_id",
+            axum::routing::patch(mobile::patch_queue_item).delete(mobile::delete_queue_item),
+        )
+        .route("/api/v1/sessions/:id/queue/:item_id/steer", post(mobile::post_queue_steer))
+        .route(
             "/api/v1/sessions/:id/interrupt",
             post(mobile::post_interrupt),
         )

@@ -151,10 +151,11 @@ export class NativeAgentDriver {
   cancel(cause, options = {}) { if (cause?.kind !== 'disposed' && this.status === 'running') appendPluginRecord(this.session, 'plugin:kode/manual-stop', {}); if (!options.keepInbox) this.inbox.clear(); this.abort?.abort(cause) }
   // Internal control primitive: callers must authenticate and bind message→input.
   // Aborting the runtime is only a request, never proof of process termination.
-  async cancelInput(inputId) {
+  async cancelInput(inputId, { queuedOnly = false } = {}) {
     if (typeof inputId !== 'string' || !inputId) throw new Error('Input ID is required')
     const prior = this.session.snapshotEvents().find(event => event.type === 'plugin:kode/input-cancellation' && event.data.inputId === inputId)
     if (prior) {
+      if (queuedOnly) return { state: 'cancel_unconfirmed', reason: 'input_not_queued' }
       // Reassert an interrupted stop request only against that exact sole input.
       // Replaying a result must never stop a later or shared turn.
       if (prior.data.result.reason === 'stop_requested' && this.activeInputs.size === 1 && this.activeInputs.has(inputId)) this.cancel({ kind: 'input_cancel', inputId }, { keepInbox: true })
@@ -162,6 +163,7 @@ export class NativeAgentDriver {
       return { ...prior.data.result }
     }
     if (this.activeInputs.has(inputId)) {
+      if (queuedOnly) return { state: 'cancel_unconfirmed', reason: 'input_not_queued' }
       const result = { state: 'cancel_unconfirmed', reason: this.activeInputs.size !== 1 ? 'shared_turn' : 'stop_requested' }
       appendPluginRecord(this.session, 'plugin:kode/input-cancellation', { inputId, result })
       if (result.reason === 'stop_requested') this.cancel({ kind: 'input_cancel', inputId }, { keepInbox: true })

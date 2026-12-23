@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/account_client.dart';
 import '../api/api_client.dart';
@@ -861,6 +862,12 @@ Object _sessionFields(SessionDto s) => (
   s.permissionMode,
   s.steeringAvailable,
   s.busySendMode,
+  Object.hashAll(
+    s.queuedInputs.map(
+      (item) =>
+          Object.hash(item.id, item.text, item.hasAttachments, item.createdAt),
+    ),
+  ),
   s.botId,
   s.botName,
   s.botTagline,
@@ -1318,11 +1325,13 @@ class QueuedSessionMessage {
   final String id;
   final String semanticMessageId;
   final String text;
+
   /// Explicit `queue`/`steer` override; null follows the desktop busy-send policy.
   final String? mode;
   final DateTime queuedAt;
   final SessionMessageQueueStatus status;
   final String? commandId;
+  final String? serverItemId;
   final String? error;
 
   const QueuedSessionMessage({
@@ -1333,12 +1342,14 @@ class QueuedSessionMessage {
     required this.queuedAt,
     this.status = SessionMessageQueueStatus.submitting,
     this.commandId,
+    this.serverItemId,
     this.error,
   });
 
   QueuedSessionMessage copyWith({
     SessionMessageQueueStatus? status,
     String? commandId,
+    String? serverItemId,
     String? error,
     bool clearCommandId = false,
     bool clearError = false,
@@ -1350,6 +1361,7 @@ class QueuedSessionMessage {
     queuedAt: queuedAt,
     status: status ?? this.status,
     commandId: clearCommandId ? null : commandId ?? this.commandId,
+    serverItemId: serverItemId ?? this.serverItemId,
     error: clearError ? null : error ?? this.error,
   );
 }
@@ -1361,7 +1373,11 @@ class QueuedSessionMessage {
 /// `command.status=executed` confirms that the desktop wrote it to the PTY.
 class SessionMessageQueueNotifier
     extends Notifier<Map<int, List<QueuedSessionMessage>>> {
-  final Map<String, ({String status, String? error})> _earlyStatuses = {};
+  final Map<
+    String,
+    ({String status, String? error, String? delivery, String? itemId})
+  >
+  _earlyStatuses = {};
   int _sequence = 0;
 
   @override
@@ -1389,15 +1405,24 @@ class SessionMessageQueueNotifier
         final status = envelope.payload['status'] as String?;
         if (commandId == null || status == null) return;
         final error = envelope.payload['error'] as String?;
+        final delivery = envelope.payload['delivery'] as String?;
+        final itemId = envelope.payload['item_id'] as String?;
         if (!_applyCommandStatus(
           envelope.sessionId,
           commandId,
           status,
           error,
+          delivery,
+          itemId,
         )) {
           // The WebSocket can outrun the HTTP 202 response that reveals the
           // command id. Keep the newest receipt and reconcile after POST.
-          _earlyStatuses[commandId] = (status: status, error: error);
+          _earlyStatuses[commandId] = (
+            status: status,
+            error: error,
+            delivery: delivery,
+            itemId: itemId,
+          );
         }
       });
     });
@@ -1469,7 +1494,12 @@ class SessionMessageQueueNotifier
         payload,
         mode: message.mode,
       );
-      final nextStatus = receipt.isConfirmed
+      if (message.mode == 'steer' && receipt.delivery == 'queued') {
+        _reportSteerFallback(sessionId);
+      }
+      final nextStatus = receipt.delivery == 'queued'
+          ? SessionMessageQueueStatus.queued
+          : receipt.isConfirmed
           ? SessionMessageQueueStatus.sent
           : SessionMessageQueueStatus.queued;
       _update(
@@ -1480,13 +1510,21 @@ class SessionMessageQueueNotifier
             : item.copyWith(
                 status: nextStatus,
                 commandId: receipt.commandId,
+                serverItemId: receipt.itemId,
                 clearError: true,
               ),
       );
       if (receipt.commandId case final commandId?) {
         final early = _earlyStatuses.remove(commandId);
         if (early != null) {
-          _applyCommandStatus(sessionId, commandId, early.status, early.error);
+          _applyCommandStatus(
+            sessionId,
+            commandId,
+            early.status,
+            early.error,
+            early.delivery,
+            early.itemId,
+          );
         }
       }
     } catch (error) {
@@ -1508,6 +1546,8 @@ class SessionMessageQueueNotifier
     String commandId,
     String status,
     String? error,
+    String? delivery,
+    String? itemId,
   ) {
     final messages = state[sessionId] ?? const [];
     final message = messages
@@ -1528,11 +1568,17 @@ class SessionMessageQueueNotifier
         );
         break;
       case 'executed':
+        if (message.mode == 'steer' && delivery == 'queued') {
+          _reportSteerFallback(sessionId);
+        }
         _update(
           sessionId,
           message.id,
           (item) => item.copyWith(
-            status: SessionMessageQueueStatus.sent,
+            status: delivery == 'queued'
+                ? SessionMessageQueueStatus.queued
+                : SessionMessageQueueStatus.sent,
+            serverItemId: itemId,
             clearError: true,
           ),
         );
@@ -1551,6 +1597,24 @@ class SessionMessageQueueNotifier
     }
     return true;
   }
+
+  void _reportSteerFallback(int sessionId) {
+    ref.read(steerFallbackProvider(sessionId).notifier).state++;
+  }
+
+  ApiClient _desktop() {
+    return ref.read(apiClientProvider) ??
+        (throw StateError('Desktop connection unavailable'));
+  }
+
+  Future<void> edit(int sessionId, String itemId, String text) =>
+      _desktop().editQueuedMessage(sessionId, itemId, text);
+
+  Future<void> steer(int sessionId, String itemId) =>
+      _desktop().steerQueuedMessage(sessionId, itemId);
+
+  Future<void> removePending(int sessionId, String itemId) =>
+      _desktop().removeQueuedMessage(sessionId, itemId);
 
   void markProcessed(int sessionId, {String? semanticMessageId, String? text}) {
     final messages = state[sessionId] ?? const [];
@@ -1617,3 +1681,26 @@ final sessionMessageQueueProvider =
       SessionMessageQueueNotifier,
       Map<int, List<QueuedSessionMessage>>
     >(SessionMessageQueueNotifier.new);
+
+final busySendPreferenceProvider =
+    AsyncNotifierProvider<BusySendPreference, String>(BusySendPreference.new);
+
+class BusySendPreference extends AsyncNotifier<String> {
+  static const _key = 'busy_send_mode';
+
+  @override
+  Future<String> build() async {
+    final preferences = await SharedPreferences.getInstance();
+    return preferences.getString(_key) == 'steer' ? 'steer' : 'queue';
+  }
+
+  Future<void> setMode(String mode) async {
+    state = AsyncData(mode);
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_key, mode);
+  }
+}
+
+final steerFallbackProvider = StateProvider.autoDispose.family<int, int>(
+  (ref, id) => 0,
+);

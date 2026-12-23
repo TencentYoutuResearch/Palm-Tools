@@ -23,7 +23,11 @@ import { stripTaskBoardInput } from './delegation-trigger.js'
 const startupMethods = new Set(['initialize', 'session/new', 'session/resume', 'session/load', 'session/fork'])
 const taskBoardReplayAllowance = 65536
 const flattenOptions = options => (options ?? []).flatMap(o => o.options ?? [o])
-const isEffortOption = option => option.type === 'select' && (option.category === 'thought_level' || /(?:^|[_-])effort(?:$|[_-])/i.test(option.id))
+const isEffortOption = option => option.type === 'select' && (
+  option.category === 'thought_level' || /(?:^|[_-])effort(?:$|[_-])/i.test(option.id)
+  || (['thinking_level', 'thought', 'reasoning'].some(key => key === option.category || key === option.id)
+    && Array.isArray(option.options) && flattenOptions(option.options).some(row => typeof row?.value === 'string' && row.value.trim()))
+)
 const isFastOption = option => /^(?:fast|fast[_-]mode)$/i.test(option.id)
 const effortOption = state => state?.configOptions?.find(isEffortOption)
 const fastOption = state => state?.configOptions?.find(isFastOption)
@@ -418,7 +422,8 @@ export class AcpSession {
     if (!this.threadId) throw new Error('Native session is not ready for renaming')
     await this.request('_session/rename', { sessionId: this.threadId, title }, signal)
   }
-  async listModels(signal, { model } = {}) {
+  async listModels(signal, { model, modelHint } = {}) {
+    const requestedModel = modelHint ?? model
     const cursor = this.profile.type === 'cursor'
     let cursorModels
     if (cursor) {
@@ -460,14 +465,15 @@ export class AcpSession {
       return option ? flattenOptions(option.options).map(row => ({ id: row.value, displayName: row.name }))
         : (this.state.models?.availableModels ?? []).map(row => ({ id: row.modelId, displayName: row.name }))
     }
-    if (model && model !== 'default') {
-      const requested = cursor ? resolveModelIntent(sessionModels(), model, { cursor }).model : model
+    const defaultModel = currentModel()
+    if (requestedModel && requestedModel !== 'default' && requestedModel !== defaultModel) {
+      const requested = cursor ? resolveModelIntent(sessionModels(), requestedModel, { cursor }).model : requestedModel
       await this.selectModel(requested, signal)
     }
     const current = currentModel()
     return sessionModels().map(row => ({
-      ...row, model: row.id, isDefault: row.id === current, inputModalities,
-      ...(row.id === current ? { ...modelCapabilities(this.state, cursor), ...(model && row.id !== model ? { aliases: [model] } : {}) } : {}),
+      ...row, model: row.id, isDefault: row.id === (modelHint === undefined ? current : defaultModel), inputModalities,
+      ...(row.id === current ? { ...modelCapabilities(this.state, cursor), ...(requestedModel && row.id !== requestedModel ? { aliases: [requestedModel] } : {}) } : {}),
     }))
   }
   async waitForCommands(signal = this.lifetime.signal) {

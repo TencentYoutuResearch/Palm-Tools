@@ -91,7 +91,8 @@ test('mounts an authorized Gongfeng server with the unchanged Codex home and fin
     const assert = require('node:assert/strict')
     assert.ok(process.env.PATH.split(require('node:path').delimiter).includes(${JSON.stringify(codexBin)}))
   `
-  // The fake CLIs are only on the Host's unified fallback path.
+  // The fake CLIs are only on the Host's unified fallback path. Keep the
+  // desktop PATH within the fixture so a runner's installed gh cannot win.
   putCli(put, 'gh', `${verifyEnv}
     assert.deepEqual(process.argv.slice(2), ['auth', 'token', '--hostname', 'github.com'])
     console.log('fixture-token')
@@ -120,7 +121,7 @@ test('mounts an authorized Gongfeng server with the unchanged Codex home and fin
       console.log(JSON.stringify({id,result}))
     })
   `)
-  setEnv(t, { PATH: '/usr/bin:/bin', CODEX_HOME: join(home, 'unrelated'), GH_TOKEN: undefined, GITHUB_TOKEN: undefined, KODE_CLI_PREFIX: undefined })
+  setEnv(t, { PATH: join(home, 'desktop-bin'), CODEX_HOME: join(home, 'unrelated'), GH_TOKEN: undefined, GITHUB_TOKEN: undefined, KODE_CLI_PREFIX: undefined })
   const fetch = t.mock.method(globalThis, 'fetch', async (url, { headers }) => {
     assert.equal(url, 'https://api.github.com/repos/example/project/pulls/86')
     assert.equal(headers.Authorization, 'Bearer fixture-token')
@@ -145,7 +146,7 @@ test('Gongfeng failures are throttled, redact provider data, and preserve succes
       console.log(JSON.stringify({id,result}))
     })
   `)
-  setEnv(t, { PATH: '/usr/bin:/bin', KODE_CLI_PREFIX: undefined })
+  setEnv(t, { PATH: join(home, 'desktop-bin'), KODE_CLI_PREFIX: undefined })
   const warn = t.mock.method(console, 'warn', () => {})
   const other = mrUrl.replace('/119', '/120')
   for (let i = 0; i < 2; i++) assert.deepEqual(await lookupReviews([mrUrl, other], { home }), { [other]: 'draft' })

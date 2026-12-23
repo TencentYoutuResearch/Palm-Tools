@@ -1310,10 +1310,19 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/shells/:id/input", post(shell_input))
         .route("/api/v1/shells/:id/resize", post(shell_resize))
         .route("/api/v1/shells/:id/snapshot", get(shell_snapshot))
-        .route("/api/v1/backends", get(list_backends))
+        .route("/api/v1/backends", get(list_hosted_backends))
         .route("/api/v1/model-usage", get(get_model_usage))
         .route("/api/v1/model-quota", get(get_model_quota))
-        .route("/api/v1/backends/:key/models", get(list_backend_models))
+        .route(
+            "/api/v1/sessions/:id/queue/:item_id",
+            axum::routing::patch(hosted_sessions::patch_queue_item_route)
+                .delete(hosted_sessions::delete_queue_item_route),
+        )
+        .route(
+            "/api/v1/sessions/:id/queue/:item_id/steer",
+            post(hosted_sessions::post_queue_steer_route),
+        )
+        .route("/api/v1/backends/:key/models", get(list_backend_models_route))
         .route("/api/v1/fs/list", get(fs_list))
         .route("/api/v1/fs/edit", post(fs_edit))
         .route("/api/v1/fs/preview", get(fs_preview))
@@ -1565,6 +1574,9 @@ impl IntoResponse for ApiError {
 #[derive(Serialize)]
 struct SessionDto {
     transport_kind: &'static str,
+    steering_available: bool,
+    busy_send_mode: &'static str,
+    queued_inputs: Vec<Value>,
     id: SessionId,
     backend_key: String,
     title: String,
@@ -1597,6 +1609,9 @@ fn status_label(s: CoreStatus) -> &'static str {
 
 fn session_to_dto(s: &Session) -> SessionDto {
     SessionDto {
+        steering_available: false,
+        busy_send_mode: "queue",
+        queued_inputs: Vec::new(),
         transport_kind: if s.args == ["--acp"] { "acp" } else { "pty" },
         id: s.id,
         backend_key: s.backend_key.clone(),
@@ -3612,6 +3627,38 @@ async fn list_backends(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value
     .await
     .unwrap_or_default();
     Ok(Json(json!({ "backends": out, "default_backend_key": default })))
+}
+
+async fn list_hosted_backends(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value>, ApiError> {
+    let Json(mut value) = list_backends(Extension(ctx.clone())).await?;
+    let hosted = mobile_setup::runtime_backend_catalog(&ctx).await.unwrap_or_default();
+    if let Some(backends) = value["backends"].as_array_mut() {
+        for backend in hosted {
+            if !backends.iter().any(|row| row["key"] == backend["key"]) {
+                backends.push(backend);
+            }
+        }
+    }
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct ModelHintQuery {
+    model_hint: Option<String>,
+}
+
+async fn list_backend_models_route(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(key): Path<String>,
+    Query(query): Query<ModelHintQuery>,
+) -> Response {
+    let (status, value) = mobile_setup::execute_hosted(
+        ctx.clone(), "models", json!({"backend_key": key, "model_hint": query.model_hint}),
+    ).await;
+    if status == 400 && value["detail"].as_str().is_some_and(|detail| detail.starts_with("Unknown backend '")) {
+        return list_backend_models(Extension(ctx), Path(key)).await.into_response();
+    }
+    (StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), Json(value)).into_response()
 }
 
 async fn list_backend_models(

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import { AgentRuntimeAdapter, installModelCatalogGuard, runInCatalogEnumeration } from '../src/agent-runtime.js'
+import { resolveDefaultSelection } from '../src/model-alias.js'
 const provider = 'kode-agent-builtin-codex'
 const model = 'gpt-6.1-sol'
 const advertised = { provider, id: model, name: model, reasoningEfforts: [{ id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }], defaultReasoningEffort: 'medium' }
@@ -152,4 +153,13 @@ test('catalog enumeration resolves models from generic catalog without per-model
     await adapter.close()
     await fiber.dispose()
   }
+})
+
+test('unadvertised inherited and model-default effort do not block session creation', () => {
+  const models = [{ id: 'plain', isDefault: true, defaultReasoningEffort: 'high', reasoningEfforts: [] }]
+  assert.deepEqual(resolveDefaultSelection(models, { reasoningEffort: 'high' }, undefined, { explicitReasoningEffort: false }), { model: 'plain' })
+  for (const reasoningEffort of ['default', 'enabled']) {
+    assert.deepEqual(resolveDefaultSelection(models, { reasoningEffort }), { model: 'plain' })
+  }
+  assert.throws(() => resolveDefaultSelection(models, { reasoningEffort: 'high' }), /未公布该推理强度/)
 })

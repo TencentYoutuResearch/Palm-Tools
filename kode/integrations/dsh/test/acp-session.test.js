@@ -198,6 +198,29 @@ test('Claude model aliases use authoritative native resolution and retain the ca
   await assert.rejects(session.selectModel('unknown-model'), /Native model rejected/)
 })
 
+test('ACP model hints keep the default while probing alternate reasoning controls', async () => {
+  const session = new AcpSession({ type: 'antigravity' }, '/tmp')
+  session.threadId = 'probe'
+  session.info = { agentCapabilities: {} }
+  session.waitForCommands = async () => {}
+  const modelOption = {
+    type: 'select', id: 'model', category: 'model', currentValue: 'base',
+    options: [{ value: 'base', name: 'Base' }, { value: 'alternate', name: 'Alternate' }],
+  }
+  const options = (value, choices) => [
+    { ...modelOption, currentValue: value },
+    { type: 'select', id: 'thought', category: 'thinking_level', options: choices, currentValue: 'high' },
+  ]
+  session.state = { configOptions: options('base', []) }
+  assert.equal((await session.listModels())[0].reasoningEfforts, undefined)
+  session.selectModel = async model => {
+    session.state = { configOptions: options(model, [{ value: 'high', name: 'High' }]) }
+  }
+  const rows = await session.listModels(undefined, { modelHint: 'alternate' })
+  assert.equal(rows.find(row => row.isDefault).id, 'base')
+  assert.deepEqual(rows.find(row => row.id === 'alternate').reasoningEfforts.map(row => row.id), ['high'])
+})
+
 test('ACP discovers all workspaces and pages only when listing and restoration are advertised', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-acp-directory-')), log = join(root, 'requests.jsonl')
   const profile = { type: 'custom', executable: process.execPath, args: [fixture], env: { KODE_ACP_FIXTURE_LOG: log } }

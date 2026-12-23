@@ -17,6 +17,12 @@ class _FakeApiClient extends ApiClient {
   List<Envelope> history = const [];
   final historyCalls = <({int? before, int? limit})>[];
   Future<InputDispatchReceipt> Function()? onSend;
+  Future<void> Function(int, String, String)? onEditQueue;
+
+  @override
+  Future<void> editQueuedMessage(int id, String itemId, String text) async {
+    await onEditQueue?.call(id, itemId, text);
+  }
 
   _FakeApiClient()
     : super(
@@ -148,6 +154,62 @@ Future<void> _pumpFrames(WidgetTester tester, [int count = 24]) async {
 }
 
 void main() {
+  testWidgets(
+    'queue editing preserves the draft after the runtime consumes the item',
+    (tester) async {
+      final api = _FakeApiClient()
+        ..sessions = [
+          SessionDto.fromJson({
+            'id': 7,
+            'backend_key': 'antigravity',
+            'runtime_backend_key': 'dsh:builtin-antigravity',
+            'status': 'busy',
+            'queued_inputs': [
+              {
+                'id': 'pending-id',
+                'text': 'original text',
+                'text_preview': 'original text',
+              },
+            ],
+          }),
+        ]
+        ..onEditQueue = (id, item, text) async {
+          expect((id, item, text), (7, 'pending-id', 'unsaved change'));
+          throw ApiException(409, 'already_consumed', '');
+        };
+      final events = StreamController<Envelope>();
+      addTearDown(events.close);
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          eventStreamProvider.overrideWith((ref) => events.stream),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: SessionDetailScreen(sessionId: 7)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('待发送队列 (1)'), findsOneWidget);
+      await tester.tap(find.text('修改'));
+      await tester.pumpAndSettle();
+      expect(find.text('正在编辑队列消息 · 取消'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('session-composer-input')),
+        'unsaved change',
+      );
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('正在编辑队列消息 · 取消'), findsNothing);
+      expect(find.text('unsaved change'), findsOneWidget);
+      expect(find.text('消息已被消费，输入内容已保留。'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'live chat ignores unrelated and PTY events, batches in order, caches grouping',
     (tester) async {
@@ -592,9 +654,7 @@ void main() {
       SessionMessageQueueStatus.failed,
     );
 
-    container
-        .read(sessionMessageQueueProvider.notifier)
-        .retry(7, queued!.id);
+    container.read(sessionMessageQueueProvider.notifier).retry(7, queued!.id);
     await _settle();
     expect(api.sentModes, ['steer', 'steer']);
     expect(

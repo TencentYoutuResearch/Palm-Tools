@@ -75,7 +75,7 @@ test('mobile input follows the host busy-send setting and only steers a running,
 
   assert.deepEqual(
     await bridge.execute({ id: 'steer-default', session_id: 'session-1', kind: 'input', payload: { text: 'redirect' } }),
-    { accepted: true },
+    { accepted: true, delivery: 'steered', item_id: 'steer-default' },
   )
   assert.equal(prompts.at(-1).mode, 'steer')
   assert.equal(bridge.projection({ sessionId: 'session-1' }, agent).steering_available, true)
@@ -95,9 +95,48 @@ test('mobile input follows the host busy-send setting and only steers a running,
 
   services.kodeAgents.adapter.supportsSteering = candidate => candidate.id === 'session-1'
   services.settings.describe = () => [{ ns: 'ui-conversation', value: { busyEnter: 'queue' } }]
-  bridge.invalidateSettings('ui-conversation')
+  assert.equal(bridge.busySendMode(), 'queue')
   await bridge.execute({ id: 'explicit-steer', session_id: 'session-1', kind: 'input', payload: { text: 'correct', mode: 'steer' } })
   assert.equal(prompts.at(-1).mode, 'steer')
+})
+
+test('runtime queue projection and operations leave relay work untouched', async () => {
+  const pending = { id: 'pending', content: [{ type: 'text', text: 'first' }], source: { kind: 'user' } }
+  const relay = { id: 'relay', content: [{ type: 'text', text: 'private' }], source: { kind: 'agent-message', form: 'relay' } }
+  const events = [{ type: 'agent/inbox/spliced', data: { inserted: [pending, relay] } }]
+  const nextTurn = [pending, relay]
+  const agent = {
+    status: 'running',
+    inbox: { nextTurn, nextStep: [] },
+    session: { snapshotEvents: () => events, append: (type, data) => events.push({ type, data }) },
+    ctx: { sessions: { flush: async () => {} } },
+    cancelInput: async (_, options) => {
+      assert.equal(options.queuedOnly, true)
+      if (nextTurn[0] === pending) nextTurn.shift()
+      return { state: 'queued_removed' }
+    },
+  }
+  const services = {
+    kodeAgents: { adapter: { supportsSteering: () => false } },
+    sessionController: {
+      resolveAgent: async () => ({ agent }),
+      updateQueue: async ({ action }) => { pending.content = action.content },
+    },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key] }, {})
+  const command = (kind, itemId, text) => bridge.execute({
+    id: kind, session_id: 'test', kind, payload: { item_id: itemId, text },
+  })
+  assert.deepEqual(bridge.queuedInputs(agent).map(row => row.id), ['pending'])
+  await assert.rejects(command('queue_edit', 'relay', 'new'), /already_consumed/)
+  await assert.rejects(command('queue_steer', 'pending'), /steer_unsupported/)
+  await command('queue_edit', 'pending', 'updated')
+  assert.deepEqual(nextTurn.map(row => row.id), ['pending', 'relay'])
+  assert.equal(bridge.queuedInputs(agent)[0].text, 'updated')
+  await command('queue_remove', 'pending')
+  await command('queue_remove', 'pending')
+  await assert.rejects(command('queue_edit', 'pending', 'late'), /already_consumed/)
+  assert.deepEqual(nextTurn.map(row => row.id), ['relay'])
 })
 
 test('runtime exposes Fast capabilities and sends Fast-only or combined changes through conversation selection', async () => {
@@ -1703,7 +1742,7 @@ test('runtime input unarchives an archived session before prompt and republishes
     kind: 'input',
     payload: { text: 'Continue archived session' },
   })
-  assert.deepEqual(accepted, { accepted: true })
+  assert.deepEqual(accepted, { accepted: true, delivery: 'queued', item_id: 'resume-input-1' })
   assert.deepEqual(order, ['unarchive:archived-resumed', 'prompt:archived-resumed'])
   assert.equal(bridge.dirty, true)
   assert.deepEqual([...archived], ['archived-silent'])
