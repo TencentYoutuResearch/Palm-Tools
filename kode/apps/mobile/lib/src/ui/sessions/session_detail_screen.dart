@@ -1118,7 +1118,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       final message = consumed
           ? '消息已被消费，输入内容已保留。'
           : error is ApiException &&
-                (error.status == 404 || error.status == 405)
+                (error.status == 404 ||
+                    error.status == 405 ||
+                    error.error == 'queue_unsupported' ||
+                    error.detail.contains(
+                      'Unsupported dsh session operation: queue_',
+                    ))
           ? '当前桌面版本不支持修改待发送队列。'
           : error is ApiException &&
                 (error.error == 'steer_unsupported' ||
@@ -1363,6 +1368,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         isScrollControlled: true,
         showDragHandle: true,
         builder: (_) => SessionModelSheet(
+          backendKey: backendKey,
           currentModel: currentModel,
           currentReasoningEffort: effort,
           load: () => api.listModels(backendKey),
@@ -2335,22 +2341,22 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                           : () => setState(() => _editingQueueItem = null),
                       child: const Text('正在编辑队列消息 · 取消'),
                     ),
-                  if (working)
-                    Row(
-                      children: [
-                        _BusySendChip(
-                          mode: busySendMode,
-                          onPick: onBusySendModeChanged,
-                          onOpened: _openComposerMenu,
-                          onCanceled: _closeComposerMenu,
-                        ),
+                  Row(
+                    children: [
+                      _BusySendChip(
+                        mode: busySendMode,
+                        onPick: onBusySendModeChanged,
+                        onOpened: _openComposerMenu,
+                        onCanceled: _closeComposerMenu,
+                      ),
+                      if (working)
                         Text(
                           busySendMode == 'steer'
                               ? '运行中 · 将直接插入'
                               : '运行中 · 将加入队列',
                         ),
-                      ],
-                    ),
+                    ],
+                  ),
                   if (_editingQueueItem != null &&
                       _editingQueueAttachments.isNotEmpty)
                     Wrap(

@@ -11,10 +11,12 @@ class SessionModelSheet extends StatefulWidget {
   const SessionModelSheet({
     super.key,
     required this.currentModel,
+    this.backendKey,
     this.currentReasoningEffort,
     required this.load,
   });
   final String currentModel;
+  final String? backendKey;
   final String? currentReasoningEffort;
   final Future<ModelCatalogue> Function() load;
 
@@ -30,7 +32,7 @@ class _SessionModelSheetState extends State<SessionModelSheet> {
   @override
   void didUpdateWidget(covariant SessionModelSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.load != widget.load) {
+    if (oldWidget.backendKey != widget.backendKey) {
       _selected = null;
       _effort = null;
       _models = widget.load();
