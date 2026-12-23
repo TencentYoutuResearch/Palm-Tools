@@ -471,7 +471,7 @@
   // Local conversations: links come from Kode's session tree, in-process
   // children from the native CLI subagent projection.
   const SESSION_TREE_TTL_MS = 3000
-  const sessionTreeStore = { links: [], loaded: 0, pending: undefined, listeners: new Set() }
+  const sessionTreeStore = { links: [], loaded: 0, pending: undefined, invalidated: false, listeners: new Set() }
   async function refreshSessionTree(options = {}) {
     const force = options === true || Boolean(options?.force)
     const defaultTtl = typeof SESSION_TREE_TTL_MS === 'number' ? SESSION_TREE_TTL_MS : 3000
@@ -479,10 +479,14 @@
     if (!force && maxAgeMs > 0 && sessionTreeStore.loaded > 0 && (Date.now() - sessionTreeStore.loaded) < maxAgeMs) {
       return sessionTreeStore.links
     }
-    if (sessionTreeStore.pending) return sessionTreeStore.pending
+    if (sessionTreeStore.pending) {
+      sessionTreeStore.invalidated ||= Boolean(options?.invalidated)
+      return sessionTreeStore.pending
+    }
     sessionTreeStore.pending = (async () => {
       try {
-        const response = await fetchHost('/api/kode/session-tree', { credentials: 'same-origin', cache: 'no-store' }, 'local')
+        const path = options?.invalidated ? '/api/kode/session-tree?refresh=1' : '/api/kode/session-tree'
+        const response = await fetchHost(path, { credentials: 'same-origin', cache: 'no-store' }, 'local')
         if (response.ok) {
           const links = (await parseHostJson(response)).links ?? []
           if (JSON.stringify(links) !== JSON.stringify(sessionTreeStore.links)) {
@@ -492,7 +496,13 @@
           sessionTreeStore.loaded = Date.now()
         }
       } catch {}
-      finally { sessionTreeStore.pending = undefined }
+      finally {
+        sessionTreeStore.pending = undefined
+        if (sessionTreeStore.invalidated) {
+          sessionTreeStore.invalidated = false
+          void refreshSessionTree({ force: true, invalidated: true })
+        }
+      }
       return sessionTreeStore.links
     })()
     return sessionTreeStore.pending
@@ -525,8 +535,7 @@
       sessionTreeStore.listeners.add(update)
       if (links !== sessionTreeStore.links) update()
       void refreshSessionTree()
-      const timer = setInterval(() => { if (!globalThis.document?.hidden) void refreshSessionTree() }, 15000)
-      return () => { sessionTreeStore.listeners.delete(update); clearInterval(timer) }
+      return () => sessionTreeStore.listeners.delete(update)
     }, [])
     return links
   }

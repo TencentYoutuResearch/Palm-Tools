@@ -110,25 +110,37 @@ test('EventSource aligns on open and reconnect and ignores repeated revisions', 
   const source = readFileSync(new URL('../src/agent-client.js', import.meta.url), 'utf8')
   const start = source.indexOf('    ctx.inject([\'kodeTransport\']')
   const end = source.indexOf("    ctx.slots.inject('conversation.input.activity'", start)
-  let refreshes = 0, directory, dispose
+  let refreshes = 0, treeReads = 0, directory, dispose
+  const timers = new Map(), listeners = new Map()
   const transport = { current: 'local', path: path => path, subscribe: () => () => {} }
   vm.runInNewContext(source.slice(start, end), {
     transport,
     API: '/api/kode',
     refreshWorkspaceDirectory: () => { refreshes++ },
+    refreshSessionTree: (options) => {
+      assert.ok(options.force && options.invalidated)
+      treeReads++
+    },
+    window: {
+      addEventListener: (name, callback) => listeners.set(name, callback),
+      removeEventListener: name => listeners.delete(name),
+    },
+    setTimeout: (callback, ms) => { timers.set(ms, callback); return ms },
+    clearTimeout: ms => timers.delete(ms),
+    console: { warn: () => {} },
     ctx: {
       get: () => ({ onRuntimesChanged: () => () => {} }),
       inject: (_keys, run) => run({ kodeTransport: transport, effect: start => { dispose = start() } }),
     },
     EventSource: class {
-      constructor() { directory = this }
-      addEventListener(name, receive) { this.receive = receive }
+      constructor() { directory = this; this.events = new Map() }
+      addEventListener(name, receive) { this.events.set(name, receive) }
       close() { this.closed = true }
     },
   })
   assert.equal(refreshes, 0)
   directory.onopen()
-  const change = revision => directory.receive({ data: JSON.stringify({ revision }) })
+  const change = revision => directory.events.get('directory_changed')({ data: JSON.stringify({ revision }) })
   change(1)
   change(1)
   change(0)
@@ -136,6 +148,18 @@ test('EventSource aligns on open and reconnect and ignores repeated revisions', 
   directory.onopen()
   change(1)
   assert.equal(refreshes, 4)
+  assert.equal(treeReads, 4)
+  listeners.get('focus')()
+  assert.equal(treeReads, 5)
+  const prior = directory
+  directory.events.get('heartbeat')()
+  timers.get(45000)()
+  assert.equal(prior.closed, true)
+  timers.get(1000)()
+  assert.notEqual(directory, prior)
+  directory.onopen()
+  assert.equal(treeReads, 6)
   dispose()
+  assert.equal(listeners.size, 0)
   assert.equal(directory.closed, true)
 })

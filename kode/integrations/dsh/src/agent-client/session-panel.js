@@ -687,8 +687,7 @@
       store.listeners.add(update)
       if (links !== store.links) update()
       void refreshSessionTree()
-      const timer = setInterval(() => { if (!globalThis.document?.hidden) void refreshSessionTree() }, 15000)
-      return () => { store.listeners.delete(update); clearInterval(timer) }
+      return () => store.listeners.delete(update)
     }, [store])
     return links
   }

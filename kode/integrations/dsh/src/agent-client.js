@@ -107,13 +107,39 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         // `/api/kode/runtimes` EventSource would take another of the page's six
         // HTTP/1.1 connections from media and API reads.
         let revision = 0
-        const align = () => { void refreshWorkspaceDirectory({ invalidated: true }) }
+        const align = () => {
+          void refreshWorkspaceDirectory({ invalidated: true })
+          void refreshSessionTree({ force: true, invalidated: true })
+        }
+        const visible = () => { if (!document.hidden) align() }
+        const wakeEvents = ['focus', 'online', 'kode-system-resume']
+        for (const event of wakeEvents) globalThis.window?.addEventListener?.(event, align)
+        globalThis.document?.addEventListener?.('visibilitychange', visible)
         const changed = next => {
           if (!Number.isSafeInteger(next) || next <= revision) return
           revision = next
           align()
         }
-        let directory, stopDirectory
+        let directory, stopDirectory, deadline, reconnect, heartbeatTimeouts = 0
+        const openDirectory = () => {
+          directory = new EventSource(transport.path('/api/kode/runtimes', 'local'))
+          const source = directory
+          const expectHeartbeat = () => {
+            clearTimeout(deadline)
+            deadline = setTimeout(() => {
+              source.close()
+              console.warn('Kode directory SSE heartbeat timeouts', ++heartbeatTimeouts)
+              reconnect = setTimeout(openDirectory, 1000)
+            }, 45000)
+          }
+          source.onopen = () => { revision = 0; expectHeartbeat(); align() }
+          source.addEventListener('heartbeat', expectHeartbeat)
+          source.addEventListener('directory_changed', event => {
+            expectHeartbeat()
+            changed(JSON.parse(event.data).revision)
+          })
+          expectHeartbeat()
+        }
         if (typeof notifications?.onDirectoryChanged === 'function') {
           stopDirectory = notifications.onDirectoryChanged((host, data) => {
             if (host !== 'local') return
@@ -122,11 +148,15 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
             changed(data?.revision)
           })
         } else if (typeof EventSource !== 'undefined') {
-          directory = new EventSource(transport.path('/api/kode/runtimes', 'local'))
-          directory.onopen = () => { revision = 0; align() }
-          directory.addEventListener('directory_changed', event => changed(JSON.parse(event.data).revision))
+          openDirectory()
         }
-        return () => { directory?.close(); stopDirectory?.(); events?.close(); stopRuntimes?.(); unsubscribe(); transport = undefined }
+        return () => {
+          if (deadline !== undefined) clearTimeout(deadline)
+          if (reconnect !== undefined) clearTimeout(reconnect)
+          for (const event of wakeEvents) globalThis.window?.removeEventListener?.(event, align)
+          globalThis.document?.removeEventListener?.('visibilitychange', visible)
+          directory?.close(); stopDirectory?.(); events?.close(); stopRuntimes?.(); unsubscribe(); transport = undefined
+        }
       }, 'kode.transport-binding')
     })
     ctx.slots.inject('conversation.input.activity', () => {
