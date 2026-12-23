@@ -876,6 +876,10 @@ void main() {
         detail: detail,
         reason: 'Needs a decision before continuing',
         status: BotTaskStatus.needsUser,
+        payload: {
+          'decision_summary': 'Review the plugin draft',
+          'decision_support': 'Approve to continue',
+        },
       ),
     ]);
     final events = StreamController<Envelope>.broadcast();

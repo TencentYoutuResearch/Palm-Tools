@@ -503,40 +503,30 @@ String _taskSummary(BotTask task) {
   return task.reason.trim();
 }
 
-String _firstPlanStep(BotTask task) {
-  final first = task.steps.firstOrNull;
-  if (first == null) return '';
-  final title = first.title.trim();
-  return title.isNotEmpty ? title : first.detail.trim();
+String _payloadText(BotTask task, String key) {
+  final value = task.payload[key];
+  return value is String ? value.trim() : '';
 }
 
 String _decisionHeadline(BotTask task, {bool detail = false}) {
-  final reason = task.reason.trim();
-  if (reason.isNotEmpty) return reason;
-  if (detail) return '';
-  final body = task.detail.trim();
-  if (task.kind == BotTaskKind.outbound) return body;
-  if (task.kind == BotTaskKind.plan) {
-    final first = _firstPlanStep(task);
-    if (first.isNotEmpty) return first;
+  final explicit = _payloadText(task, 'decision_summary');
+  if (explicit.isNotEmpty) return explicit;
+  if (detail) {
+    final body = task.detail.trim();
+    if (body.isNotEmpty) return body;
+    return task.reason.trim();
   }
-  return body;
+  return _taskSummary(task);
 }
 
 String _decisionSupport(BotTask task, {bool detail = false}) {
-  if (detail) return '';
+  final explicit = _payloadText(task, 'decision_support');
+  if (explicit.isNotEmpty) return explicit;
+  if (!detail) return '';
+  final headline = _decisionHeadline(task, detail: true);
   final reason = task.reason.trim();
-  if (task.kind == BotTaskKind.plan) {
-    final first = _firstPlanStep(task);
-    if (first.isNotEmpty && reason.isNotEmpty) return first;
-    return task.steps
-        .skip(1)
-        .map((step) => step.title.trim())
-        .where((title) => title.isNotEmpty)
-        .join(' · ');
-  }
-  if (task.kind == BotTaskKind.outbound) {
-    return task.detail.trim().isNotEmpty ? reason : '';
+  if (headline.isNotEmpty && reason.isNotEmpty && headline != reason) {
+    return reason;
   }
   return '';
 }
@@ -692,7 +682,7 @@ class _DecisionPanel extends StatelessWidget {
         children: [
           Text(
             headline,
-            maxLines: compact ? (support.isEmpty ? 5 : 4) : null,
+            maxLines: compact ? (support.isEmpty ? 5 : 6) : null,
             overflow: compact ? TextOverflow.ellipsis : TextOverflow.visible,
             style: TextStyle(
               fontSize: compact ? 13.5 : 15,
@@ -1126,6 +1116,16 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
     final quiet = _isQuietStatus(task.status);
     final decisionHeadline = _decisionHeadline(task, detail: true);
     final decisionSupport = _decisionSupport(task, detail: true);
+    final detail = task.detail.trim();
+    final detailUsedAsHeadline =
+        task.status == BotTaskStatus.needsUser &&
+        detail.isNotEmpty &&
+        decisionHeadline == detail;
+    final visibleSteps = decisionSupport.isEmpty
+        ? task.steps
+        : task.steps
+              .where((step) => step.title.trim() != decisionSupport)
+              .toList(growable: false);
     return GlassScaffold(
       appBar: GlassAppBar(
         title: Text(s.taskDetails),
@@ -1219,7 +1219,8 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
                   ),
                 ),
                 if (task.kind == BotTaskKind.outbound &&
-                    task.detail.isNotEmpty) ...[
+                    task.detail.isNotEmpty &&
+                    !detailUsedAsHeadline) ...[
                   const SizedBox(height: 10),
                   _DetailSection(
                     title: s.outboundMessageSection,
@@ -1235,14 +1236,14 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
                     ),
                   ),
                 ],
-                if (task.steps.isNotEmpty) ...[
+                if (visibleSteps.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   _DetailSection(
                     title: s.suggestedSteps,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        for (final (index, step) in task.steps.indexed) ...[
+                        for (final (index, step) in visibleSteps.indexed) ...[
                           if (index > 0) const SizedBox(height: 12),
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1315,7 +1316,8 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
                   ),
                 ],
                 if (task.detail.isNotEmpty &&
-                    task.kind != BotTaskKind.outbound) ...[
+                    task.kind != BotTaskKind.outbound &&
+                    !detailUsedAsHeadline) ...[
                   const SizedBox(height: 10),
                   _BackgroundSection(detail: task.detail),
                 ],

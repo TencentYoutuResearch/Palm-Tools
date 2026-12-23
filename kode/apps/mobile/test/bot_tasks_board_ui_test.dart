@@ -490,6 +490,76 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'restores partner task priority and honors explicit decision payload',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final pluginSummary = '问题：Plugin question\n回复：Plugin answer';
+      final pluginSupport = '同意后发送至「企微测试群」';
+      final api = _BoardApi(
+        tasks: [
+          _task(
+            id: 'generic-plan',
+            title: 'Generic plan',
+            status: 'needs_user',
+            kind: 'plan',
+            detail: 'Generic detail',
+            reason: 'Generic reason',
+            payload: {
+              'steps': [
+                {'title': 'Generic step', 'detail': 'Do the work'},
+              ],
+            },
+          ),
+          _task(
+            id: 'plugin-plan',
+            title: '企微回复草稿',
+            status: 'needs_user',
+            kind: 'plan',
+            detail: 'Plugin background',
+            reason: pluginSummary,
+            payload: {
+              'decision_summary': pluginSummary,
+              'decision_support': pluginSupport,
+              'steps': [
+                {'title': pluginSupport, 'detail': 'Internal action'},
+              ],
+            },
+          ),
+        ],
+        roster: _roster,
+      );
+      await _pumpBoard(tester, api);
+
+      expect(find.text('Generic step'), findsOneWidget);
+      expect(find.text('Generic reason'), findsNothing);
+      expect(find.text(pluginSummary), findsOneWidget);
+      expect(tester.widget<Text>(find.text(pluginSummary)).maxLines, 6);
+      expect(find.text(pluginSupport), findsOneWidget);
+
+      await tester.tap(find.text('Generic plan'));
+      await tester.pumpAndSettle();
+      expect(find.text('Generic detail'), findsOneWidget);
+      expect(find.text('Generic reason'), findsOneWidget);
+      expect(find.text('Background'), findsNothing);
+      expect(find.text('Generic step'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('企微回复草稿'));
+      await tester.pumpAndSettle();
+      expect(find.text(pluginSummary), findsOneWidget);
+      expect(find.text(pluginSupport), findsOneWidget);
+      expect(find.text('Background'), findsOneWidget);
+      expect(find.text('Plugin background'), findsOneWidget);
+      expect(find.text('Internal action'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final dark in [true, false]) {
     testWidgets(
       'long text stays readable on a narrow ${dark ? 'dark' : 'light'} board',
@@ -503,8 +573,7 @@ void main() {
           tasks: [
             _task(
               id: 'long-1',
-              title:
-                  'A very long task title that should wrap and ellipsize instead of pushing the status badge out of the card',
+              title: 'A very long task title that should wrap and ellipsize instead of pushing the status badge out of the card',
               status: 'needs_user',
               kind: 'plan',
               detail: 'Long detail text ' * 12,
