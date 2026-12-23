@@ -1966,6 +1966,99 @@ async fn bot_notice_unread_is_owner_only_and_clears_every_notice_for_that_bot() 
     assert_eq!(snapshot[0].2["unread_by_bot"], json!({(rex):1}));
 }
 
+/// A finished run nobody has looked at yet, inserted straight into the store
+/// so the badge's two halves can be seeded without running a watch dispatcher.
+fn unseen_run(id: &str, bot: &str) -> super::store::RunRecord {
+    super::store::RunRecord {
+        id: id.into(), watch_id: "watch-fixture".into(), bot: bot.into(),
+        status: "starting".into(), trigger: json!({}), session_id: None,
+        session_uuid: None, workspace: None, summary: String::new(),
+        error: None, seen: false, started: 1, finished: None,
+    }
+}
+fn finish(store: &super::store::Store, id: &str, bot: &str) {
+    store.insert_run(&unseen_run(id, bot)).unwrap();
+    store.finish_run(id, "completed", "done", None).unwrap();
+}
+
+#[tokio::test]
+async fn mark_notifications_read_clears_the_whole_badge_and_pushes_one_board_change() {
+    let s = server().await;
+    let kit = bots(&s, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    let rex = bots(&s, json!({"action":"upsert","bot":{"name":"Rex","backend_key":"codex"}})).await;
+    let rex_id = rex["saved_id"].as_str().unwrap().to_owned();
+    let store = &s.hub.ext.store;
+    finish(store, "run-kit-1", &kit_id);
+    finish(store, "run-kit-2", &kit_id);
+    finish(store, "run-rex-1", &rex_id);
+    // An unfinished run must not be marked seen: it can still become unread.
+    store.insert_run(&unseen_run("run-kit-open", &kit_id)).unwrap();
+    super::attention::notify(&s.hub, &kit_id, "kit:done", "Done", "details", "success", None, None);
+    super::attention::notify(&s.hub, &rex_id, "rex:done", "Done", "details", "success", None, None);
+
+    let before = super::watches::view(&s.hub, None).unwrap();
+    assert_eq!(before["unseen"][&kit_id], 2);
+    assert_eq!(before["unseen"][&rex_id], 1);
+    assert_eq!(super::attention::unread(&s.hub).unwrap().get(&kit_id), Some(&1));
+
+    let mut bus = s.ctx.bus.subscribe();
+    let mut ui = s.hub.ext.ui.subscribe();
+    let mark = json!({"action":"mark_notifications_read","id":kit_id});
+    let updated = bots(&s, mark.clone()).await;
+    let kit_row = updated["bots"].as_array().unwrap().iter().find(|row| row["id"] == kit_id).unwrap();
+    assert_eq!(kit_row["notification_unread"], 0, "explicit notifications are cleared");
+    let after = super::watches::view(&s.hub, None).unwrap();
+    assert!(after["unseen"].get(&kit_id).is_none(), "unseen runs are cleared by the same write");
+    assert_eq!(after["unseen"][&rex_id], 1, "the clear stays scoped to one partner");
+    assert_eq!(after["revision"].as_u64().unwrap(), before["revision"].as_u64().unwrap() + 1, "exactly one board change");
+    assert!(store.runs(Some(&kit_id), 50).unwrap().iter().any(|run| run.id == "run-kit-open" && !run.seen), "the open run is untouched");
+    assert_eq!(super::attention::unread(&s.hub).unwrap().get(&rex_id), Some(&1));
+
+    let event = loop {
+        let received = tokio::time::timeout(std::time::Duration::from_secs(5), bus.recv())
+            .await.expect("bot.board.updated emitted").unwrap();
+        if received.r#type == "bot.board.updated" { break received; }
+    };
+    assert_eq!(event.payload["revision"], after["revision"]);
+    assert_eq!(ui.try_recv().unwrap()["notification_unread"], 0);
+    assert_eq!(ui.try_recv().unwrap()["type"], "notification-close");
+
+    // A repeat with nothing left to clear must not bump the revision or emit
+    // another board event: the pushed feed never re-triggers its own writer.
+    bots(&s, mark).await;
+    assert_eq!(super::watches::view(&s.hub, None).unwrap()["revision"], after["revision"], "a no-op read publishes no board change");
+    while let Ok(received) = bus.try_recv() {
+        assert_ne!(received.r#type, "bot.board.updated", "no duplicate board push");
+    }
+}
+
+#[tokio::test]
+async fn another_hosts_mark_read_never_clears_the_local_board_or_another_bot() {
+    let local = server().await;
+    let remote = server().await;
+    let kit = bots(&local, json!({"action":"upsert","bot":{"name":"Kit","backend_key":"claude"}})).await;
+    let kit_id = kit["saved_id"].as_str().unwrap().to_owned();
+    let rex = bots(&remote, json!({"action":"upsert","bot":{"name":"Rex","backend_key":"codex"}})).await;
+    let rex_id = rex["saved_id"].as_str().unwrap().to_owned();
+    finish(&local.hub.ext.store, "run-local", &kit_id);
+    finish(&remote.hub.ext.store, "run-remote", &rex_id);
+
+    // The local board is not addressable from the other host at all.
+    assert!(super::attention::mark_read(&remote.hub, &kit_id).is_err(), "a remote host cannot name the local partner");
+    let local_before = super::watches::view(&local.hub, None).unwrap();
+    let remote_before = super::watches::view(&remote.hub, None).unwrap();
+    bots(&remote, json!({"action":"mark_notifications_read","id":rex_id})).await;
+    assert!(super::watches::view(&remote.hub, None).unwrap()["unseen"].get(&rex_id).is_none(), "the remote host clears its own runs");
+    let local_after = super::watches::view(&local.hub, None).unwrap();
+    assert_eq!(local_after["unseen"][&kit_id], 1, "the local board's unseen runs survive");
+    assert_eq!(local_after["revision"], local_before["revision"], "no local board change from a remote clear");
+    assert!(remote_before["revision"].as_u64().unwrap() < super::watches::view(&remote.hub, None).unwrap()["revision"].as_u64().unwrap());
+
+    bots(&local, json!({"action":"mark_notifications_read","id":kit_id})).await;
+    assert!(super::watches::view(&local.hub, None).unwrap()["unseen"].get(&kit_id).is_none(), "the local host clears its own runs");
+}
+
 #[tokio::test]
 async fn removed_default_bot_alias_is_rejected_by_task_and_watch_apis() {
     let s = server().await;

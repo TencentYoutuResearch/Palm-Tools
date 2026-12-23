@@ -91,6 +91,12 @@ pub(in crate::messaging) fn mark_read(hub: &Hub, id: &str) -> Result<bots::Roste
         anyhow::bail!("unknown bot");
     }
     hub.ext.store.read_bot_notifications(id)?;
+    // The badge is max(notification unread, unseen watch runs). Opening a
+    // partner clears both halves on this host, so the write side covers the
+    // same facts the client's partnerStatus().unreadCount reads.
+    if hub.ext.store.mark_runs_seen(id)? {
+        hub.ext.watches.changed(hub);
+    }
     publish_count(hub, id, 0);
     close_notification(hub, id, None);
     Ok(roster)
