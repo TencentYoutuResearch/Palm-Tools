@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/ui/sessions/backend_identity.dart';
+import 'package:kode_mobile/src/ui/sessions/session_status.dart';
 
 void main() {
   test('maps backend aliases to the same visual identity', () {
@@ -69,28 +70,24 @@ void main() {
     expect(bytes.lengthInBytes, greaterThan(0));
   });
 
-  testWidgets('status avatar only shows a dot while working', (tester) async {
+  testWidgets('status avatar shows the semantic state dot', (tester) async {
     final semantics = tester.ensureSemantics();
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(
-          body: BackendStatusAvatar(backendKey: 'codex', working: true),
-        ),
+    Widget host(SessionActivity activity) => MaterialApp(
+      home: Scaffold(
+        body: BackendStatusAvatar(backendKey: 'codex', activity: activity),
       ),
     );
 
-    expect(find.byKey(const ValueKey('working-status-dot')), findsOneWidget);
-    expect(find.bySemanticsLabel('Codex agent, working'), findsOneWidget);
+    await tester.pumpWidget(host(SessionActivity.busy));
+    expect(find.byKey(const ValueKey('session-status-dot')), findsOneWidget);
+    expect(find.bySemanticsLabel('Codex agent, Running'), findsOneWidget);
 
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(
-          body: BackendStatusAvatar(backendKey: 'codex', working: false),
-        ),
-      ),
-    );
+    await tester.pumpWidget(host(SessionActivity.delegating));
+    expect(find.byKey(const ValueKey('session-status-dot')), findsOneWidget);
+    expect(find.bySemanticsLabel('Codex agent, Delegating'), findsOneWidget);
 
-    expect(find.byKey(const ValueKey('working-status-dot')), findsNothing);
+    await tester.pumpWidget(host(SessionActivity.idle));
+    expect(find.byKey(const ValueKey('session-status-dot')), findsNothing);
     expect(find.bySemanticsLabel('Codex agent'), findsOneWidget);
     semantics.dispose();
   });

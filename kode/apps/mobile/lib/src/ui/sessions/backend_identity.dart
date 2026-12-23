@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../theme.dart';
+import '../../l10n/app_strings.dart';
+import 'session_status.dart';
 
 const _backendAssetDirectory = '../gui/public/backend-icons';
 
@@ -253,13 +254,15 @@ class BackendAvatar extends StatelessWidget {
 
 class BackendStatusAvatar extends StatelessWidget {
   final String backendKey;
-  final bool working;
+
+  /// Shared semantic activity state; owns both the dot color and its copy.
+  final SessionActivity activity;
   final double size;
 
   const BackendStatusAvatar({
     super.key,
     required this.backendKey,
-    required this.working,
+    required this.activity,
     this.size = 40,
   });
 
@@ -267,35 +270,36 @@ class BackendStatusAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final identity = backendIdentity(backendKey);
     final colors = Theme.of(context).colorScheme;
+    final strings = AppStrings.of(context);
+    final label = activity.label(strings);
     return Semantics(
-      label: working
-          ? '${identity.label} agent, working'
-          : '${identity.label} agent',
+      label: strings.agentStatusSemantics(
+        identity.label,
+        activity.hasStatusDot ? label : null,
+      ),
       image: true,
       child: ExcludeSemantics(
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              BackendAvatar(backendKey: backendKey, size: size),
-              if (working)
-                Positioned(
-                  right: -1,
-                  bottom: -1,
-                  child: Container(
-                    key: const ValueKey('working-status-dot'),
-                    width: size * 0.28,
-                    height: size * 0.28,
-                    decoration: BoxDecoration(
-                      color: KillLaColors.busy,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: colors.surface, width: 2),
+        child: Tooltip(
+          message: label,
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                BackendAvatar(backendKey: backendKey, size: size),
+                if (activity.hasStatusDot)
+                  Positioned(
+                    right: -1,
+                    bottom: -1,
+                    child: SessionStatusDot(
+                      activity: activity,
+                      size: size * 0.28,
+                      borderColor: colors.surface,
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

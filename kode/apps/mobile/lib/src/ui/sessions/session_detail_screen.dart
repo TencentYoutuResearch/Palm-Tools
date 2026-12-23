@@ -28,6 +28,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/api_client.dart';
+import '../../l10n/app_strings.dart';
 import '../../protocol/attachments.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
@@ -44,6 +45,7 @@ import 'message_markdown.dart';
 import 'speech_dictation.dart';
 import 'speech_locale.dart';
 import 'session_send_button.dart';
+import 'session_status.dart';
 import 'session_glass_layout.dart';
 import 'session_relay_cards.dart';
 import 'session_subagents_sheet.dart';
@@ -1260,7 +1262,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
-  Future<void> _sessionActions(String title, String? cwd, String status) async {
+  Future<void> _sessionActions(
+    String title,
+    String? cwd,
+    SessionActivity activity,
+  ) async {
+    final statusLabel = AppStrings.of(context).sessionStatusLabel(activity.key);
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -1268,7 +1275,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         child: ListView(
           shrinkWrap: true,
           children: [
-            ListTile(title: Text(title), subtitle: Text(status)),
+            ListTile(title: Text(title), subtitle: Text(statusLabel)),
             if (cwd != null && cwd.isNotEmpty)
               ListTile(
                 title: Text(cwd),
@@ -1382,7 +1389,13 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         ? metaTitle
         : (summaryTitle.isNotEmpty ? summaryTitle : 'Untitled session');
     final cwd = summary?.cwd?.trim();
-    final sessionStatus = _liveStatus ?? summary?.status ?? 'starting';
+    // One semantic state for the header, avatar, composer and list; the live WS
+    // status only overrides the reported wire status.
+    final activity = ref.watch(
+      sessionActivityIndexProvider.select(
+        (index) => index.of(widget.sessionId, liveStatus: _liveStatus),
+      ),
+    );
     final steeringAvailable = summary?.steeringAvailable ?? false;
     final busySendMode =
         _busySendOverride ??
@@ -1402,7 +1415,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     );
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final running = sessionStatus == 'busy';
+    final running = activity == SessionActivity.busy;
     if (_cachedRevision != _transcriptRevision || _cachedRunning != running) {
       _cachedRevision = _transcriptRevision;
       _cachedRunning = running;
@@ -1512,13 +1525,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                   const SizedBox(width: 10),
                   Expanded(
                     child: InkWell(
-                      onTap: () =>
-                          _sessionActions(displayTitle, cwd, sessionStatus),
+                      onTap: () => _sessionActions(displayTitle, cwd, activity),
                       child: _SessionHeaderTitle(
                         session: summary,
                         backendKey: backendKey,
                         title: displayTitle,
-                        status: sessionStatus,
+                        activity: activity,
                         cwd: cwd,
                       ),
                     ),
@@ -1530,7 +1542,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                     child: IconButton(
                       tooltip: 'Session info and actions',
                       onPressed: () =>
-                          _sessionActions(displayTitle, cwd, sessionStatus),
+                          _sessionActions(displayTitle, cwd, activity),
                       icon: const Icon(Icons.more_horiz_rounded),
                     ),
                   ),
@@ -1567,14 +1579,19 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               backendIdentity(backendKey).label,
               permissionModes: summary?.permissionModes,
               permissionMode: summary?.permissionMode,
-              working: sessionStatus == 'busy',
+              working: activity == SessionActivity.busy,
               steeringAvailable: steeringAvailable,
               busySendMode: busySendMode,
               onBusySendModeChanged: (mode) {
                 setState(() => _busySendOverride = mode);
               },
               model: modelLabel,
-              onModelTap: sessionStatus == 'idle' && !_modelBusy
+              // Unread completion is a `done` presentation state, not a
+              // stopped session: model switching stays available.
+              onModelTap:
+                  (activity == SessionActivity.idle ||
+                          activity == SessionActivity.done) &&
+                      !_modelBusy
                   ? () => _chooseModel(
                       summary?.runtimeBackendKey ?? backendKey,
                       model,
@@ -2491,14 +2508,14 @@ class _SessionHeaderTitle extends StatelessWidget {
   final SessionDto? session;
   final String backendKey;
   final String title;
-  final String status;
+  final SessionActivity activity;
   final String? cwd;
 
   const _SessionHeaderTitle({
     this.session,
     required this.backendKey,
     required this.title,
-    required this.status,
+    required this.activity,
     required this.cwd,
   });
 
@@ -2519,7 +2536,7 @@ class _SessionHeaderTitle extends StatelessWidget {
         SessionStatusAvatar(
           session: session,
           backendKey: backendKey,
-          working: status == 'busy',
+          activity: activity,
           size: 34,
         ),
         const SizedBox(width: 9),
@@ -2528,16 +2545,27 @@ class _SessionHeaderTitle extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                headerTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: colors.onSurface,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.15,
-                ),
+              // The status chip is bounded (and the title ellipsizes) so a
+              // narrow screen never pushes the conversation title out.
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
+                      headerTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: colors.onSurface,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.15,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  SessionStatusChip(activity: activity),
+                ],
               ),
               const SizedBox(height: 2),
               if (subtitle != null && subtitle.isNotEmpty)
