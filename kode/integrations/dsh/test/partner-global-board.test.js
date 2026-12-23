@@ -4,10 +4,9 @@ import vm from 'node:vm'
 import { readFile } from 'node:fs/promises'
 
 const source = new URL('../src/agent-client/', import.meta.url)
-const [board, profile, styles] = await Promise.all(
-  ['bot-board.js', 'bot-profile.js', 'styles.js'].map(file => readFile(new URL(file, source), 'utf8')),
+const [board, statusSource, styles] = await Promise.all(
+  ['bot-board.js', 'bot-status.js', 'styles.js'].map(file => readFile(new URL(file, source), 'utf8')),
 )
-const between = (from, to) => profile.slice(profile.indexOf(from), profile.indexOf(to))
 const bots = Array.from({ length: 6 }, (_, i) => ({ id: `b${i}`, name: `Partner ${i}` }))
 const task = (bot, status, extra = {}) => ({ id: `${bot}-${status}`, bot, status, kind: 'task', title: `Task for ${bot}`, ...extra })
 const hasClass = name => node => node.props.className?.split(' ').includes(name)
@@ -35,13 +34,7 @@ function harness(watchData) {
     WorkspaceAccessDetails: 'workspace-details',
     shortTime: String,
   }
-  vm.runInNewContext([
-    between('  function botLastActiveAt(', '  function botShortTime('),
-    between('  function inboxItems(', '  function useSessionStatuses('),
-    between('  function explicitUnread(', '  /** 3A:'),
-    between('  function botSessionIds(', '  function botLinkedSessionIds('),
-    board,
-  ].join('\n'), scope)
+  vm.runInNewContext([statusSource, board].join('\n'), scope)
   const expand = node => {
     if (!node || typeof node !== 'object') return node
     if (typeof node.type === 'function') return expand(node.type(node.props))
@@ -75,7 +68,7 @@ test('summaries combine inbox and pending sessions, and exclude runs covered by 
   const { scope } = harness(watches)
   const statuses = new Map(['attention', 'nearby'].map(id => [id, { pendingInteraction: { kind: 'question' } }]))
   const [summary] = scope.partnerBoardSummaries([{ ...bot, home: '/partner' }], watches, statuses, { nearby: { cwd: '/partner' } })
-  assert.deepEqual([summary.attentionCount, summary.inProgress, summary.unread, summary.lastActiveAt], [2, 2, 3, 42])
+  assert.deepEqual([summary.attentionCount, summary.inProgressCount, summary.unreadCount, summary.lastActiveAt], [2, 2, 3, 42])
 })
 
 test('avatar and card filters toggle, the chat button is a sibling, and column stacks cap at four', () => {

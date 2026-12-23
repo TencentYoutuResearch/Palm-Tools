@@ -10,6 +10,7 @@ import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
+const statusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 const between = (from, to) => {
   const start = source.indexOf(from)
   assert.ok(start >= 0, `missing start marker: ${from}`)
@@ -199,6 +200,7 @@ test('AgentIdentity (panel card & header), SidebarAgentAvatar, and SessionParent
     openAvatarDialog() {},
   }
   vm.runInNewContext([
+    statusSource,
     between('  const emptyAvatarStatuses', '  async function stageAvatarPrompt'),
     between('  /** Unread bot notifications', '  function BotsSidebarSection('),
     between('  function botProfile(', '  function useCurrentSessionId('),
@@ -348,6 +350,7 @@ test('BotSettingsPage topbar BotAvatar tracks live bot delegation updates (not s
     ceilingLabel: () => '常规',
   }
   vm.runInNewContext([
+    statusSource,
     between('  const emptyAvatarStatuses', '  async function stageAvatarPrompt'),
     between('  /** Unread bot notifications', '  function BotsSidebarSection('),
     between('  function botProfile(', '  function useCurrentSessionId('),

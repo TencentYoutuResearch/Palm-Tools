@@ -2,9 +2,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { readFileSync } from 'node:fs'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
+const statusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() })
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
 const findAll = (node, predicate, out = []) => {
@@ -485,6 +487,7 @@ test('Scheme A: narrow rail (!wide) renders compact partner avatars both when wo
     { id: 'b2', name: '芙莉莲', main_session_id: 'm2', last_active_at: 10 },
   ]
   vm.runInNewContext([
+    statusSource,
     source.slice(source.indexOf('  const BOTS_COLLAPSED_KEY'), source.indexOf('  function botBannerStyle(')),
     source.slice(source.indexOf('  function useCurrentSessionId()'), source.indexOf('  function botChildSessions(')),
     'Object.assign(globalThis, { BotsSidebarSection })',

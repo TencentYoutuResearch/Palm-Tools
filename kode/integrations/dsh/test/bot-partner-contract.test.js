@@ -2,14 +2,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { readFile } from 'node:fs/promises'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
+const statusSource = await readFile(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
 
 function partnerScope(extra = {}) {
   const scope = { kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key, h, ...extra }
-  vm.runInNewContext(`${source.slice(source.indexOf('  /** Latest activity across the bot'), source.indexOf('  /** Everything waiting for you across bots'))}
+  vm.runInNewContext(`${statusSource}
+${source.slice(source.indexOf('  /** Latest activity across the bot'), source.indexOf('  /** Everything waiting for you across bots'))}
 ${source.slice(source.indexOf('  /** Unread bot notifications'), source.indexOf('  /** The bot\'s sessions waiting on you'))}
 Object.assign(globalThis, { botLastActiveAt, botShortTime, botLastSnippet, botNotificationUnread, markBotNotificationsRead })`, scope)
   return scope
@@ -185,6 +188,7 @@ test('4A: ordinary workspace sessions keep their own completion badge while part
     },
   }
   vm.runInNewContext([
+    statusSource,
     source.slice(source.indexOf('  /** Unread bot notifications'), source.indexOf('  function BotsSidebarSection(')),
     source.slice(source.indexOf('  function useBotAvatarStatus('), source.indexOf('  function BotAvatar(')),
     'Object.assign(globalThis, { botVisualState, useBotAvatarStatus, botNotificationUnread })',
@@ -340,6 +344,7 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
   }
   vm.runInNewContext([
+    statusSource,
     source.slice(source.indexOf('  const BOTS_COLLAPSED_KEY'), source.indexOf('  function botBannerStyle(')),
     source.slice(source.indexOf('  function useCurrentSessionId()'), source.indexOf('  function BotModelPicker(')),
     'Object.assign(globalThis, { BotsSidebarSection, BotsNest, toggleBotsSidebarStyle })',
@@ -614,6 +619,7 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
   const sessionSettingsViewCode = source.slice(source.indexOf('  function BotSessionSettingsView('), source.indexOf('  // Where bots without a chosen workspace'))
 
   vm.runInNewContext([
+    statusSource,
     botsStoreCode,
     'function useBots() { return useSyncExternalStore(botsStore.subscribe, botsStore.getSnapshot) }',
     openBotStartCode,

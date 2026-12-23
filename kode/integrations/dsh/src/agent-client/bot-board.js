@@ -8,25 +8,7 @@
   ]
 
   function partnerBoardSummaries(bots, watchData, statuses, catalogById) {
-    const inbox = inboxItems(watchData)
-    return bots.map(bot => {
-      const tasks = (watchData?.tasks ?? []).filter(task => task.bot === bot.id && task.status !== 'cancelled')
-      const sessions = new Set(tasks.map(task => task.session_uuid).filter(Boolean))
-      const attention = new Set(inbox.filter(item => item.bot === bot.id).map(item =>
-        item.task?.session_uuid || item.run?.session_uuid || `${item.run ? 'run' : 'task'}:${item.key}`))
-      for (const pending of botPendingSessions(bot, statuses, catalogById)) attention.add(pending.id)
-      const inProgress = tasks.filter(task => task.status === 'in_progress').length +
-        (watchData?.runs ?? []).filter(run => run.bot === bot.id &&
-          ['starting', 'running'].includes(run.status) && !sessions.has(run.session_uuid)).length
-      return {
-        bot,
-        attentionCount: attention.size,
-        unread: Math.max(botNotificationUnread(bot, watchData), watchData?.unseen?.[bot.id] ?? 0),
-        inProgress,
-        waiting: tasks.filter(task => ['waiting', 'planned'].includes(task.status)).length,
-        lastActiveAt: botLastActiveAt(bot),
-      }
-    })
+    return (bots ?? []).map(bot => ({ bot, ...partnerStatus(bot, watchData, statuses, catalogById) }))
   }
 
   function columnPartnerAvatars(items, botsById, limit = 4) {
@@ -46,11 +28,11 @@
       h('button', { type: 'button', className: 'kode-partner-board-filter', 'aria-pressed': botFilter === 'all', onClick: () => onFilter('all') },
         h(PartnerBoardAvatarStack, { avatars: summaries.slice(0, 3).map(row => row.bot), overflow: summaries.length - 3, size: 22, host }),
         kodeT('全部')),
-      ...summaries.map(({ bot, attentionCount, unread, inProgress, lastActiveAt }) => {
-        const tone = attentionCount ? 'amber' : unread ? 'brand' : 'blue'
-        const count = attentionCount || unread || inProgress
+      ...summaries.map(({ bot, attentionCount, unreadCount, inProgressCount, lastActiveAt }) => {
+        const tone = attentionCount ? 'amber' : unreadCount ? 'brand' : 'blue'
+        const count = attentionCount || unreadCount || inProgressCount
         const attention = kodeT('{n} 待处理', { n: attentionCount })
-        const working = kodeT('{n} 进行', { n: inProgress })
+        const working = kodeT('{n} 进行', { n: inProgressCount })
         const chat = kodeT('打开 {name} 的主对话', { name: bot.name })
         return h('div', { key: bot.id, className: 'kode-partner-board-avatar-item' },
           h('button', { type: 'button', className: 'kode-partner-board-filter', 'aria-label': [bot.name, attention, working].join('，'),
@@ -60,7 +42,7 @@
               count > 0 && h('span', { className: `kode-partner-board-badge is-${tone}` }, count)),
             h('span', { className: 'kode-partner-board-name', title: bot.name }, bot.name),
             h('span', { className: 'kode-partner-board-counts' },
-              attentionCount || inProgress ? `${attention} · ${working}` : lastActiveAt ? shortTime(lastActiveAt) : kodeT('空闲'))),
+              attentionCount || inProgressCount ? `${attention} · ${working}` : lastActiveAt ? shortTime(lastActiveAt) : kodeT('空闲'))),
           onOpenBotChat && h('button', { type: 'button', className: 'kode-partner-board-chat-btn', title: chat,
             'aria-label': chat, onClick: () => onOpenBotChat(bot) }, '↗'))
       }))

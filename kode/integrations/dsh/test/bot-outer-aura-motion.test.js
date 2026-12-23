@@ -12,6 +12,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
 const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const statusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() })
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
 
@@ -72,6 +73,7 @@ function createBotStateScope({ statuses = new Map(), catalogById = {}, watches =
     },
   }
   vm.runInNewContext([
+    statusSource,
     source.slice(source.indexOf('  const BOTS_COLLAPSED_KEY'), source.indexOf('  function BotsSidebarSection(')),
     source.slice(source.indexOf('  function botProfile('), source.indexOf('  function BotModelPicker(')),
     'Object.assign(globalThis, { botVisualState, useBotAvatarStatus, BotAvatar, BotsNest })',
@@ -210,6 +212,7 @@ test('useBotAvatarStatus subscribes to botsStore and refreshes static bot prop t
     },
   }
   vm.runInNewContext([
+    statusSource,
     source.slice(source.indexOf('  let botsSnapshot = {'), source.indexOf('  async function refreshBots(')),
     source.slice(source.indexOf('  const unreadCount = value =>'), source.indexOf('  // Avatars change outside this view')),
     source.slice(source.indexOf('  const BOTS_COLLAPSED_KEY'), source.indexOf('  function BotsSidebarSection(')),
