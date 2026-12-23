@@ -303,9 +303,13 @@ pub fn create_model_monitor(app: &tauri::AppHandle) -> Result<(), String> {
     };
 
     #[cfg(target_os = "macos")]
-    window.on_window_event(|event| {
-        if matches!(event, tauri::WindowEvent::Destroyed) {
-            macos_dismiss::stop();
+    window.on_window_event({
+        let app = app.clone();
+        move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                macos_dismiss::stop();
+                remove_model_monitor_display_observers(&app, None);
+            }
         }
     });
     #[cfg(not(target_os = "macos"))]
@@ -503,36 +507,88 @@ fn install_model_monitor_main_window_listener(app: &tauri::AppHandle) {
         let app = app.clone();
         let refresh_generation = Arc::new(AtomicU64::new(0));
         #[cfg(target_os = "macos")]
+        let display_observers = ModelMonitorDisplayObserverLifetime {
+            app: app.clone(),
+            generation: refresh_generation.clone(),
+        };
+        #[cfg(target_os = "macos")]
         install_model_monitor_display_observers(&app, refresh_generation.clone());
-        main.on_window_event(move |event| match event {
-            tauri::WindowEvent::Destroyed => {
-                refresh_generation.fetch_add(1, Ordering::AcqRel);
-                #[cfg(target_os = "macos")]
-                MODEL_MONITOR_DISPLAY_OBSERVERS.with(|cleanup| {
-                    if let Some(cleanup) = cleanup.take() {
-                        cleanup();
+        #[cfg(not(target_os = "macos"))]
+        start_model_monitor_display_check(&app);
+        main.on_window_event(move |event| {
+            // The runtime owns this callback and drops its observer guard when
+            // it releases the window, even during teardown without an event.
+            #[cfg(target_os = "macos")]
+            let _lifetime = &display_observers;
+            match event {
+                tauri::WindowEvent::Destroyed => {
+                    refresh_generation.fetch_add(1, Ordering::AcqRel);
+                    #[cfg(target_os = "macos")]
+                    remove_model_monitor_display_observers(&app, Some(refresh_generation.clone()));
+                    if let Some(window) = app.get_webview_window(MODEL_MONITOR_LABEL) {
+                        let _ = window.close();
                     }
-                });
-                if let Some(window) = app.get_webview_window(MODEL_MONITOR_LABEL) {
-                    let _ = window.close();
                 }
+                tauri::WindowEvent::Moved(_)
+                | tauri::WindowEvent::Resized(_)
+                | tauri::WindowEvent::ScaleFactorChanged { .. }
+                | tauri::WindowEvent::Focused(_) => {
+                    let _ = sync_model_monitor_with_main(&app);
+                    schedule_model_monitors_post_transition_refresh(
+                        &app,
+                        refresh_generation.clone(),
+                    );
+                }
+                _ => {}
             }
-            tauri::WindowEvent::Moved(_)
-            | tauri::WindowEvent::Resized(_)
-            | tauri::WindowEvent::ScaleFactorChanged { .. }
-            | tauri::WindowEvent::Focused(_) => {
-                let _ = sync_model_monitor_with_main(&app);
-                schedule_model_monitors_post_transition_refresh(&app, refresh_generation.clone());
-            }
-            _ => {}
         });
     }
 }
 
 #[cfg(target_os = "macos")]
+struct ModelMonitorDisplayObserverLifetime {
+    app: tauri::AppHandle,
+    generation: Arc<AtomicU64>,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ModelMonitorDisplayObserverLifetime {
+    fn drop(&mut self) {
+        remove_model_monitor_display_observers(&self.app, Some(self.generation.clone()));
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct ModelMonitorDisplayObservers {
+    generation: Arc<AtomicU64>,
+    cleanup: Box<dyn FnOnce()>,
+}
+
+#[cfg(target_os = "macos")]
 thread_local! {
-    static MODEL_MONITOR_DISPLAY_OBSERVERS: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
-        std::cell::Cell::new(None);
+    static MODEL_MONITOR_DISPLAY_OBSERVERS: std::cell::RefCell<Option<ModelMonitorDisplayObservers>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "macos")]
+fn remove_model_monitor_display_observers(
+    app: &tauri::AppHandle,
+    generation: Option<Arc<AtomicU64>>,
+) {
+    let _ = app.run_on_main_thread(move || {
+        MODEL_MONITOR_DISPLAY_OBSERVERS.with(|observers| {
+            let matches = observers.borrow().as_ref().is_some_and(|current| {
+                generation
+                    .as_ref()
+                    .is_none_or(|generation| Arc::ptr_eq(generation, &current.generation))
+            });
+            if matches {
+                if let Some(current) = observers.take() {
+                    (current.cleanup)();
+                }
+            }
+        });
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -548,14 +604,23 @@ fn install_model_monitor_display_observers(
 
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        if handle.get_window("main").is_none()
+            || handle.get_webview_window(MODEL_MONITOR_LABEL).is_none()
+        {
+            return;
+        }
         MODEL_MONITOR_DISPLAY_OBSERVERS.with(|cleanup| {
             if let Some(previous) = cleanup.take() {
-                previous();
+                (previous.cleanup)();
             }
+            let generation = refresh_generation.clone();
             let block = block2::RcBlock::new(
                 move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| {
                     let _ = sync_model_monitor_with_main(&handle);
-                    schedule_model_monitors_post_transition_refresh(&handle, refresh_generation.clone());
+                    schedule_model_monitors_post_transition_refresh(
+                        &handle,
+                        refresh_generation.clone(),
+                    );
                 },
             );
             let workspace_center = NSWorkspace::sharedWorkspace().notificationCenter();
@@ -579,10 +644,13 @@ fn install_model_monitor_display_observers(
                     ),
                 )
             };
-            cleanup.set(Some(Box::new(move || unsafe {
-                workspace_center.removeObserver((&*space).as_ref());
-                app_center.removeObserver((&*display).as_ref());
-            })));
+            cleanup.replace(Some(ModelMonitorDisplayObservers {
+                generation,
+                cleanup: Box::new(move || unsafe {
+                    workspace_center.removeObserver((&*space).as_ref());
+                    app_center.removeObserver((&*display).as_ref());
+                }),
+            }));
         });
     });
 }
@@ -1265,6 +1333,85 @@ mod macos_dismiss {
 }
 
 #[cfg(not(target_os = "macos"))]
+fn model_monitor_display(app: &tauri::AppHandle, main: &tauri::Window) -> Option<tauri::Monitor> {
+    main.current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+#[derive(Clone, Debug, PartialEq)]
+struct ModelMonitorDisplay {
+    name: Option<String>,
+    bounds: (i32, i32, u32, u32),
+    work_area: (i32, i32, u32, u32),
+    scale: f64,
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn display_changed(
+    previous: &mut Option<ModelMonitorDisplay>,
+    current: Option<ModelMonitorDisplay>,
+) -> bool {
+    let changed = *previous != current;
+    *previous = current;
+    changed
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start_model_monitor_display_check(app: &tauri::AppHandle) {
+    let app = app.clone();
+    let mut previous = None;
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let (complete, checked) = tokio::sync::oneshot::channel();
+            let handle = app.clone();
+            if app
+                .run_on_main_thread(move || {
+                    let Some(main) = handle.get_window("main") else {
+                        return;
+                    };
+                    if handle.get_webview_window(MODEL_MONITOR_LABEL).is_none() {
+                        return;
+                    }
+                    let current = model_monitor_display(&handle, &main).map(|monitor| {
+                        let area = monitor.work_area();
+                        ModelMonitorDisplay {
+                            name: monitor.name().cloned(),
+                            bounds: (
+                                monitor.position().x,
+                                monitor.position().y,
+                                monitor.size().width,
+                                monitor.size().height,
+                            ),
+                            work_area: (
+                                area.position.x,
+                                area.position.y,
+                                area.size.width,
+                                area.size.height,
+                            ),
+                            scale: monitor.scale_factor(),
+                        }
+                    });
+                    if display_changed(&mut previous, current) {
+                        let _ = sync_model_monitor_with_main(&handle);
+                    }
+                    let _ = complete.send(previous);
+                })
+                .is_err()
+            {
+                break;
+            }
+            let Ok(snapshot) = checked.await else { break };
+            previous = snapshot;
+            // Await each sample so a blocked UI thread never accumulates work.
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
 fn sync_model_monitor_with_main(app: &tauri::AppHandle) -> Result<ModelMonitorLayout, String> {
     let (token_island, expanded, fitted_height, hud_height, collapsed_width, wing_width) =
         MONITOR_STATE
@@ -1314,17 +1461,13 @@ fn sync_model_monitor_with_main(app: &tauri::AppHandle) -> Result<ModelMonitorLa
         ));
     }
     let _ = monitor_win.show();
-    let Some(monitor) = main_win
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten())
-    else {
+    let Some(monitor) = model_monitor_display(app, &main_win) else {
         return Ok(ModelMonitorLayout::fallback_plain(
             collapsed_width,
             wing_width,
         ));
     };
+    let area = monitor.work_area();
     let scale = monitor.scale_factor();
     let width = if expanded {
         EXPANDED_WIDTH
@@ -1335,12 +1478,12 @@ fn sync_model_monitor_with_main(app: &tauri::AppHandle) -> Result<ModelMonitorLa
     let height = if expanded {
         fitted_height.unwrap_or(EXPANDED_HEIGHT)
     } else {
-        layout.collapsed_window_height(hud_height, f64::from(monitor.size().height) / scale)
+        layout.collapsed_window_height(hud_height, f64::from(area.size.height) / scale)
     };
     let _ = monitor_win.set_size(tauri::LogicalSize::new(width, height));
     let phys_w = (width * scale).round() as i32;
-    let x = monitor.position().x + ((monitor.size().width as i32 - phys_w) / 2).max(0);
-    let y = monitor.position().y;
+    let x = area.position.x + ((area.size.width as i32 - phys_w) / 2).max(0);
+    let y = area.position.y;
     let _ = monitor_win.set_position(PhysicalPosition::new(x, y));
     let _ = monitor_win.emit_to(
         tauri::EventTarget::webview_window(MODEL_MONITOR_LABEL),
@@ -1353,6 +1496,24 @@ fn sync_model_monitor_with_main(app: &tauri::AppHandle) -> Result<ModelMonitorLa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_check_detects_changes_without_a_window_event() {
+        let mut display = ModelMonitorDisplay {
+            name: Some("Display".into()),
+            bounds: (0, 0, 1920, 1080),
+            work_area: (0, 0, 1920, 1040),
+            scale: 1.0,
+        };
+        let mut previous = Some(display.clone());
+        assert!(!display_changed(&mut previous, Some(display.clone())));
+        display.work_area.1 = 40;
+        assert!(display_changed(&mut previous, Some(display.clone())));
+        display.scale = 1.25;
+        assert!(display_changed(&mut previous, Some(display)));
+        assert!(display_changed(&mut previous, None));
+        assert!(!display_changed(&mut previous, None));
+    }
 
     #[test]
     fn expanded_window_is_larger_than_default_collapsed_pill() {
