@@ -110,12 +110,16 @@ test('EventSource aligns on open and reconnect and ignores repeated revisions', 
   const source = readFileSync(new URL('../src/agent-client.js', import.meta.url), 'utf8')
   const start = source.indexOf('    ctx.inject([\'kodeTransport\']')
   const end = source.indexOf("    ctx.slots.inject('conversation.input.activity'", start)
-  let refreshes = 0, treeReads = 0, directory, dispose
+  let refreshes = 0, treeReads = 0, nameReads = 0, directory, dispose
   const timers = new Map(), listeners = new Map()
   const transport = { current: 'local', path: path => path, subscribe: () => () => {} }
   vm.runInNewContext(source.slice(start, end), {
     transport,
     API: '/api/kode',
+    nameListeners: new Set([() => {}]),
+    document: { hidden: false },
+    NAMES_EVENT_THROTTLE_MS: 800,
+    refreshNames: options => { assert.equal(options.minIntervalMs, 800); nameReads++ },
     refreshWorkspaceDirectory: () => { refreshes++ },
     refreshSessionTree: (options) => {
       assert.ok(options.force && options.invalidated)
@@ -145,9 +149,11 @@ test('EventSource aligns on open and reconnect and ignores repeated revisions', 
   change(1)
   change(0)
   assert.equal(refreshes, 2)
+  assert.equal(nameReads, 1)
   directory.onopen()
   change(1)
   assert.equal(refreshes, 4)
+  assert.equal(nameReads, 2)
   assert.equal(treeReads, 4)
   listeners.get('focus')()
   assert.equal(treeReads, 5)
