@@ -1071,20 +1071,25 @@ async fn concurrent_main_bootstrap_creates_single_session_and_propagates_set_mai
     let hub_clone = s_err.hub.clone();
     let ctx_clone = s_err.ctx.clone();
     let vanish_id = bot_vanish.clone();
+    let conflict_id = bot_conflict.clone();
     let _err_host = tokio::spawn(async move {
         let mut seq = 0u64;
         loop {
             let batch = ctx_clone.runtimes.claim_wait("gui", BOOT, std::time::Duration::from_secs(5)).await.unwrap();
             for command in batch["commands"].as_array().unwrap() {
                 seq += 1;
-                let native = format!("gui:9:{seq}");
+                let native = if seq == 2 {
+                    "existing-main-uuid".to_owned()
+                } else {
+                    format!("gui:9:{seq}")
+                };
                 let mapped = publish_as(&ctx_clone, &native, "claude", "idle", json!([]));
                 let mut dto = ctx_clone.runtimes.snapshot(mapped["sessions"][0]["id"].as_u64().unwrap()).unwrap();
                 dto["id"] = mapped["sessions"][0]["id"].clone();
                 if seq == 1 {
                     let _ = crate::messaging::bots::change(&hub_clone, crate::messaging::bots::Change::Delete { id: vanish_id.clone() });
-                } else {
-                    dto["session_uuid"] = json!("existing-main-uuid");
+                } else if seq == 3 {
+                    let _ = crate::messaging::bots::change(&hub_clone, crate::messaging::bots::Change::Delete { id: conflict_id.clone() });
                 }
                 ctx_clone.runtimes.settle("gui", BOOT, command["id"].as_str().unwrap(), json!({"value":dto})).unwrap();
             }
@@ -1104,18 +1109,40 @@ async fn concurrent_main_bootstrap_creates_single_session_and_propagates_set_mai
     assert_eq!(set_main_fail.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
     assert!(set_main_fail.text().await.unwrap().contains("failed to persist partner main session"));
 
-    let adopt_fail = http
+    let tree_before = s_err.hub.store.document("session-tree").unwrap();
+    let bots_before = s_err.hub.store.document("bots").unwrap();
+    let main_collision_fail = http
         .post(format!("{}/api/v1/messaging/session-tools/call", s_err.url))
         .bearer_auth(&err_caller)
         .json(&json!({"name":"kode_sessions_create","arguments":{
-            "title":"Adopt-Fail","task":"trigger adopt failure","idempotency_key":"adopt-fail",
+            "title":"Main-Collision","task":"trigger main collision","idempotency_key":"adopt-fail-main",
             "bot_id":bot_conflict,"bot_session_mode":"child","runtime":"tui","cwd":work.path()
         }}))
         .send()
         .await
         .unwrap();
-    assert_eq!(adopt_fail.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(adopt_fail.text().await.unwrap().contains("failed to adopt child session"));
+    assert_eq!(main_collision_fail.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(main_collision_fail
+        .text()
+        .await
+        .unwrap()
+        .contains("a partner main conversation cannot be linked as a child"));
+    assert_eq!(s_err.hub.store.document("session-tree").unwrap(), tree_before);
+    assert_eq!(s_err.hub.store.document("bots").unwrap(), bots_before);
+
+    let adopt_vanished_fail = http
+        .post(format!("{}/api/v1/messaging/session-tools/call", s_err.url))
+        .bearer_auth(&err_caller)
+        .json(&json!({"name":"kode_sessions_create","arguments":{
+            "title":"Adopt-Vanished","task":"trigger unknown bot in register_child_session","idempotency_key":"adopt-fail-vanished",
+            "bot_id":bot_conflict,"bot_session_mode":"child","runtime":"tui","cwd":work.path()
+        }}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(adopt_vanished_fail.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(adopt_vanished_fail.text().await.unwrap().contains("unknown bot"));
+    assert_eq!(s_err.hub.store.document("session-tree").unwrap(), tree_before);
 }
 
 #[tokio::test]
@@ -1268,4 +1295,155 @@ async fn http_sessions_create_route_enforces_all_delegation_guards_and_idempoten
     assert!(recorded.lock().inputs.is_empty(), "must use message queue, never command_direct");
 
     route_task.abort();
+}
+
+#[tokio::test]
+async fn bot_delegation_with_task_id_registers_child_relation_once_and_guards_local_vs_remote_nodes() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let cloud = crate::cloud_sync::CloudSyncManager::isolated_for_test(
+        s.ctx.clone(),
+        s._root.path().join("cloud.json"),
+    );
+    let install_id = cloud.installation_id();
+    let work = tempfile::tempdir().unwrap();
+    let http = reqwest::Client::new();
+
+    let bot_caller = bots(&s, json!({"action":"upsert","bot":{
+        "name":"CallerArchitect","backend_key":"claude"
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+    let bot_target = bots(&s, json!({"action":"upsert","bot":{
+        "name":"TargetPartner","backend_key":"claude"
+    }})).await["saved_id"].as_str().unwrap().to_owned();
+
+    // Caller bot has a main session ("session-caller-main"), while the actual delegating
+    // caller is a separate worker session ("session-caller-worker") adopted by bot_caller.
+    // If tasks::upsert falsely ran link_task_session (relation_registered=false), it would
+    // link parent="session-caller-main" and adopt under bot_caller instead of caller.session_id & bot_target!
+    let _main_tok = register(&s, "session-caller-main");
+    let worker_tok = register(&s, "session-caller-worker");
+    bots(&s, json!({"action":"set_main_session","id":bot_caller,"session":{"runtime":"dsh","session_id":"session-caller-main"}})).await;
+    bots(&s, json!({"action":"adopt","session":"session-caller-worker","id":bot_caller})).await;
+
+    s.hub.ext.store.save_task(&super::super::store::TaskRecord {
+        id: "task-pr280-p1".into(),
+        bot: bot_caller.clone(),
+        kind: "task".into(),
+        title: "Board Task Original Title".into(),
+        detail: String::new(),
+        status: "planned".into(),
+        reason: String::new(),
+        payload: json!({}),
+        session_id: None,
+        session_uuid: None,
+        due: None,
+        nudged: 0,
+        last_activity: 0,
+        created: 1_000,
+        updated: 1_000,
+        closed: None,
+    }).unwrap();
+
+    let call = |args: Value| {
+        let http = http.clone();
+        let url = format!("{}/api/v1/messaging/session-tools/call", s.url);
+        let token = worker_tok.clone();
+        async move {
+            http.post(url)
+                .bearer_auth(token)
+                .json(&json!({"name":"kode_sessions_create","arguments":args}))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    // 1) Cross-device node_id guard: remote node must be rejected before creating any session.
+    for (idx, remote) in ["remote-peer-node", "  remote-peer-node  "].into_iter().enumerate() {
+        let resp = call(json!({
+            "title":"Remote-Reject","task":"should fail","idempotency_key":format!("remote-reject-{idx}"),
+            "bot_id":bot_target,"node_id":remote,"runtime":"tui","cwd":work.path()
+        })).await;
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+        let text = resp.text().await.unwrap();
+        assert!(text.contains("Cross-device node_id 'remote-peer-node' does not support partner (bot) delegation yet"), "{text}");
+    }
+    assert_eq!(recorded.lock().creates.len(), 0);
+
+    // 2) Delegating with task_id + local cloud installation_id node_id:
+    //    - passes is_local_node guard (which manual local/self/node_id check would have rejected!)
+    //    - calls register_child_session ONCE (bumping session-tree & bots document revisions by 1 each)
+    //    - keeps parent="session-caller-worker" and owner=bot_target (never clobbered by link_task_session).
+    let tree_rev_before = s.hub.store.document("session-tree").unwrap()["revision"].as_u64().unwrap_or(0);
+    let bots_rev_before = s.hub.store.document("bots").unwrap()["revision"].as_u64().unwrap();
+
+    let created: Value = call(json!({
+        "title":"Delegated-Subtask","task":"implement fix","idempotency_key":"task-child-install-node",
+        "bot_id":bot_target,"bot_session_mode":"child","task_id":"task-pr280-p1",
+        "node_id":install_id,"runtime":"tui","cwd":work.path()
+    }))
+    .await
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+
+    assert_eq!(created["created"], true);
+    assert_eq!(created["bot_id"], bot_target);
+    assert_eq!(created["task_id"], "task-pr280-p1");
+    let pub_id = created["runtime_session_id"].as_u64().unwrap();
+    let target_sid = created["target"]["session_id"].as_str().unwrap();
+
+    let tree_doc = s.hub.store.document("session-tree").unwrap();
+    let bots_doc = s.hub.store.document("bots").unwrap();
+    assert_eq!(
+        tree_doc["revision"].as_u64().unwrap(),
+        tree_rev_before + 1,
+        "session-tree must be written once by register_child_session, not twice via link_task_session"
+    );
+    assert_eq!(
+        bots_doc["revision"].as_u64().unwrap(),
+        bots_rev_before + 1,
+        "bots roster must be written once by register_child_session, without extra manual Adopt or link_task_session"
+    );
+
+    let canonical_child = "gui:1:1";
+    let links = tree_doc["value"]["links"].as_object().unwrap();
+    assert_eq!(links.len(), 1, "only canonical child link should exist: {links:?}");
+    let edge = &links[canonical_child];
+    assert_eq!(edge["parent"], "session-caller-worker");
+    assert_eq!(edge["kind"], "subtask");
+    assert_eq!(edge["title"], "Delegated-Subtask");
+    assert_eq!(edge["child_id"], pub_id);
+
+    let (_, roster) = crate::messaging::bots::roster(&s.hub).unwrap();
+    assert_eq!(roster.adopted.get(canonical_child), Some(&bot_target));
+    assert!(
+        !roster.adopted.contains_key(target_sid),
+        "manual duplicate target_session_id adoption must not pollute roster.adopted"
+    );
+    let bots_view = get(&s, ADMIN, "workbench/bots").await;
+    assert_eq!(bots_view["adopted_aliases"][canonical_child], bot_target);
+    assert_eq!(bots_view["adopted_aliases"][target_sid], bot_target);
+
+    let linked_task = s.hub.ext.store.task("task-pr280-p1").unwrap().unwrap();
+    assert_eq!(linked_task.session_uuid.as_deref(), Some(canonical_child));
+    assert_eq!(linked_task.session_id, Some(pub_id));
+
+    // 3) Standard local node_id aliases ("", "local", "self", hub.node_id()) also pass is_local_node.
+    for (idx, local_alias) in ["", "  ", "local", "self", s.hub.node_id()].into_iter().enumerate() {
+        let res: Value = call(json!({
+            "title":format!("Local-Alias-{idx}"),"task":"ok","idempotency_key":format!("local-alias-{idx}"),
+            "bot_id":bot_target,"node_id":local_alias,"runtime":"tui","cwd":work.path()
+        }))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(res["created"], true, "local alias '{local_alias}' must succeed");
+    }
 }
