@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, stat, chmod, readFile, rm, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -154,10 +154,21 @@ test('Desktop advertises only while it owns the runtime, and re-advertises after
   t.after(() => rm(folder, { recursive: true, force: true }))
   const workbench = join(folder, 'workbench.json'), path = workbench + '.dsh-view.json'
   let owner = false
+  let ownershipReads = 0
+  const events = new EventEmitter()
+  const server = createServer()
+  t.after(() => server.close())
   const dispose = announceDesktopHost({
-    webServer: { getOrigin: () => 'http://127.0.0.1:12345/' },
+    on(event, listener) {
+      events.on(event, listener)
+      return () => events.off(event, listener)
+    },
+    webServer: {
+      server,
+      getOrigin: () => server.listening ? `http://127.0.0.1:${server.address().port}/` : undefined,
+    },
     connection: { authenticatedUrl: url => url + '?token=fixture' },
-  }, workbench, () => owner)
+  }, workbench, () => { ownershipReads++; return owner })
   t.after(dispose)
   const published = () => stat(path).then(() => true, () => false)
   async function expected(value) {
@@ -169,11 +180,19 @@ test('Desktop advertises only while it owns the runtime, and re-advertises after
   }
   await expected(false)
   owner = 'a33f1bbe-1136-4f4a-8582-9ba839273d11'
+  events.emit('kode/runtimes-changed')
+  await expected(false)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   await expected(true)
   assert.equal(JSON.parse(await readFile(path, 'utf8')).bootId, owner)
+  const idleReads = ownershipReads
+  await delay(550)
+  assert.equal(ownershipReads, idleReads)
   owner = false
+  events.emit('kode/runtimes-changed')
   await expected(false)
   owner = true
+  events.emit('kode/runtimes-changed')
   await expected(true)
   await dispose()
   await expected(false)
