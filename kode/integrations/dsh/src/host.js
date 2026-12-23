@@ -54,6 +54,24 @@ import { previewSessionLineage, registerAttachmentPreviewApi, registerWorkspaceP
 import { expandWorktreeRoot } from './worktree-api.js'
 import { registerBotDispatchApi } from './bot-dispatch-api.js'
 import { announceDesktopHost } from './desktop-host.mjs'
+import { z } from 'zod'
+import { initialTapd, reduceTapd, tapdView } from './tapd-activity.js'
+import { metadataHandler } from './tapd-metadata.js'
+import { tapdDismissHandler } from './tapd-dismiss.js'
+
+const tapdLinks = z.array(z.object({
+  url: z.string(), title: z.string().optional(), status: z.string().optional(), devices: z.array(z.string()),
+}))
+const tapdProjection = {
+  key: 'kodeTapdLinks', stateVersion: 1,
+  stateSchema: z.object({
+    dismissed: z.array(z.string()), links: tapdLinks,
+    names: z.record(z.string(), z.string()), statuses: z.record(z.string(), z.string()),
+    pending: z.array(z.object({ callId: z.string(), workspace: z.string() })).optional(),
+  }),
+  init: initialTapd, apply: reduceTapd,
+  wire: { summary: false, viewSchema: tapdLinks, view: tapdView },
+}
 
 export const name = 'kode'
 export const inject = ['agents', 'tools', 'sessions']
@@ -180,10 +198,11 @@ export async function apply(ctx, config = {}) {
     }), 'kode.wecom-reply-streams')
   }
   const tapd = runtimeConfig.tapdBridge === false ? null : new TapdBridge(admin, { logger: ctx.logger, storageFile: join(stateDir, 'dsh-tapd-bridge.json') })
+  const kodeTapd = createKodeTapdBridge(tapd, { hub, codex: true, logger: ctx.logger })
   if (tapd) {
     void tapd.start().catch(error => ctx.logger?.warn?.('TAPD bridge start failed: %s', error.message))
     ctx.effect(() => () => tapd.stop(), 'kode.tapd-bridge')
-    ctx.provide?.('kodeTapd', createKodeTapdBridge(tapd, { logger: ctx.logger }))
+    ctx.provide?.('kodeTapd', kodeTapd)
   }
   let tokens = Object.create(null)
   try { tokens = Object.assign(Object.create(null), JSON.parse(await readFile(stateFile, 'utf8'))) } catch (e) { if (e.code !== 'ENOENT') throw e }
@@ -431,6 +450,23 @@ export async function apply(ctx, config = {}) {
       }),
     }), 'kode.review-dismiss'))
     webCtx.effect(() => registerReviewStatusApi(webCtx, { hub }), 'kode.review-status-api')
+    webCtx.inject(['sessionProjections'], async scope => {
+      const projection = await scope.sessionProjections.register(tapdProjection)
+      const options = {
+        sessions: scope.sessions,
+        stateOf: session => projection.stateOf(session),
+        admit: req => scope.connection.admit(req),
+      }
+      scope.effect(() => scope.webServer.register({
+        kind: 'exact', path: '/api/kode/tapd-metadata',
+        handler: metadataHandler({ ...options, lookup: async refs =>
+          (await kodeTapd.lookupMetadata(refs, undefined, { refresh: true })).metadata }),
+      }), 'kode.tapd-metadata')
+      scope.effect(() => scope.webServer.register({
+        kind: 'exact', path: '/api/kode/tapd-dismiss',
+        handler: tapdDismissHandler({ ...options, append: appendPluginRecord }),
+      }), 'kode.tapd-dismiss')
+    })
     webCtx.effect(() => registerModelUsageApi(webCtx, admin, { ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-usage-cache.json') } : {}) }), 'kode.model-usage-api')
     webCtx.effect(() => registerModelQuotaApi(webCtx, admin, { warm: Boolean(runtimeConfig.sharedBackendState), warmDelayMs: 4500, ...(runtimeConfig.sharedBackendState ? { cacheFile: join(stateDir, 'dsh-model-quota-cache.json') } : {}) }), 'kode.model-quota-api')
     webCtx.effect(() => registerSessionNotifications(webCtx, { backend: admin, browserAgent, boardWatch: true }), 'kode.session-notifications')

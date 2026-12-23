@@ -799,7 +799,7 @@ export class TapdBridge {
       }
       case 'stories_get': {
         const workspaceId = requireWs()
-        const params = { ...args, workspace_id: workspaceId, ...(args.id ? { id: normalizeLongId(workspaceId, args.id, 'story') } : {}) }
+        const params = { ...args, workspace_id: workspaceId, ...(args.id ? { id: normalizeLongId(workspaceId, String(args.id).replaceAll('|', ','), 'story') } : {}) }
         const res = await this.requestOpenApi(auth, 'GET', '/stories', { params, signal })
         const list = unwrapList(res, 'Story').map(item => ({
           ...item,
@@ -821,7 +821,7 @@ export class TapdBridge {
       }
       case 'bugs_get': {
         const workspaceId = requireWs()
-        const params = { ...args, workspace_id: workspaceId, ...(args.id ? { id: normalizeLongId(workspaceId, args.id, 'bug') } : {}) }
+        const params = { ...args, workspace_id: workspaceId, ...(args.id ? { id: normalizeLongId(workspaceId, String(args.id).replaceAll('|', ','), 'bug') } : {}) }
         const res = await this.requestOpenApi(auth, 'GET', '/bugs', { params, signal })
         const list = unwrapList(res, 'Bug').map(item => ({
           ...item,
@@ -854,7 +854,8 @@ export class TapdBridge {
       }
       case 'tasks_get': {
         const workspaceId = requireWs()
-        const res = await this.requestOpenApi(auth, 'GET', '/tasks', { params: { ...args, workspace_id: workspaceId }, signal })
+        const params = { ...args, workspace_id: workspaceId, ...(args.id ? { id: String(args.id).replaceAll('|', ',') } : {}) }
+        const res = await this.requestOpenApi(auth, 'GET', '/tasks', { params, signal })
         return { tasks: unwrapList(res, 'Task') }
       }
       case 'comments_get': {

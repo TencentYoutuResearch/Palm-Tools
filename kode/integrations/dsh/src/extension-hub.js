@@ -54,18 +54,18 @@ export class ExtensionHub {
     const scoped = threadId ? withLegacyBotRuntime(native, context, threadId) : native
     return context ? { ...scoped, botContext: context, botCapabilities: botCapabilities(hub, context) } : scoped
   }
-  async *reviewCodexServers({ signal } = {}) {
+  async *reviewCodexServers({ signal, server = 'gongfeng' } = {}) {
     const hub = await this.read(signal)
     const roster = await this.backend.call(BOTS, undefined, signal)
     const seen = new Set()
     for (const bot of roster.bots ?? []) {
       signal?.throwIfAborted()
       const capabilities = botCapabilities(hub, contextOf(roster, bot.id, false))
-      const gongfeng = codexPluginServers({ botCapabilities: capabilities }).gongfeng
-      const key = JSON.stringify(gongfeng)
-      if (gongfeng && !seen.has(key)) {
+      const config = codexPluginServers({ botCapabilities: capabilities })[server]
+      const key = JSON.stringify(config)
+      if (config && !seen.has(key)) {
         seen.add(key)
-        yield { gongfeng }
+        yield { [server]: config }
       }
     }
   }

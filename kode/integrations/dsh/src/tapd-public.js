@@ -1,8 +1,8 @@
-/** Narrow public bridge for external DSH plugins to resolve TAPD item titles. Never exposes credentials. */
+/** Resolve TAPD metadata through the Host's provider access. */
+import { tapdRowMetadata, tapdRows } from './tapd-activity.js'
+import { createTapdQueryClient, matchTapdId, tapdQuery } from './tapd-metadata.js'
 
 const TYPES = new Set(['bug', 'story', 'task'])
-const TOOL_BY_TYPE = { bug: 'bugs_get', story: 'stories_get', task: 'tasks_get' }
-const TITLE_FIELD_BY_TYPE = { bug: 'title', story: 'name', task: 'name' }
 const MAX_TITLE = 160
 const MAX_BATCH = 30
 
@@ -54,28 +54,25 @@ export function createKodeTapdBridge(tapd, {
   errorTtlMs = 30_000,
   maxBatch = MAX_BATCH,
   logger,
+  hub,
+  codex = null,
 } = {}) {
-  if (!tapd || typeof tapd !== 'object' || typeof tapd.executeTool !== 'function') {
-    throw new TypeError('TAPD bridge is unavailable')
-  }
+  const query = createTapdQueryClient({ tapd, hub, ...(codex !== true && { codex }) })
   const cache = new Map()
   const inflight = new Map()
-  let lastError = null
-
   async function fetchGroup(workspace, type, ids, signal) {
-    const result = await tapd.executeTool({
-      tool_name: TOOL_BY_TYPE[type],
-      tool_args: {
-        workspace_id: workspace,
-        id: ids.join('|'),
-        fields: `id,${TITLE_FIELD_BY_TYPE[type]},status`,
-        limit: Math.max(1, Math.min(maxBatch, ids.length)),
-      },
-    }, signal)
-    return extractTapdTitles(result)
+    const result = await query(tapdQuery(workspace, type, ids), signal)
+    const rows = new Map()
+    for (const row of tapdRows(result)) {
+      const id = String(row.id ?? '')
+      if (!/^\d{1,20}$/.test(id)) continue
+      const metadata = tapdRowMetadata(row)
+      if (metadata.title || metadata.status) rows.set(id, metadata)
+    }
+    return rows
   }
 
-  async function lookupTitles(rawRefs = [], signal) {
+  async function lookupMetadata(rawRefs = [], signal, { refresh = false } = {}) {
     const refs = []
     const seen = new Set()
     for (const raw of Array.isArray(rawRefs) ? rawRefs : []) {
@@ -84,14 +81,14 @@ export function createKodeTapdBridge(tapd, {
       seen.add(ref.key)
       refs.push(ref)
     }
-    const titles = {}
+    const metadata = {}
     const errors = []
     const at = now()
     const stale = []
     for (const ref of refs) {
       const entry = cache.get(ref.key)
-      if (entry && entry.until > at) {
-        if (entry.title) titles[ref.key] = entry.title
+      if (!refresh && entry && entry.until > at) {
+        if (entry.value) metadata[ref.key] = entry.value
         continue
       }
       stale.push(ref)
@@ -117,10 +114,8 @@ export function createKodeTapdBridge(tapd, {
             .then(found => {
               return { found }
             })
-            .catch(error => {
-              const message = String(error?.message ?? error)
-              lastError = message
-              logger?.warn?.('TAPD title lookup failed: %s', message)
+            .catch(() => {
+              logger?.warn?.('TAPD metadata lookup failed')
               return { error: true }
             })
             .finally(() => inflight.delete(key))
@@ -130,23 +125,29 @@ export function createKodeTapdBridge(tapd, {
         const finishedAt = now()
         for (const ref of chunk) {
           if (outcome.error) {
-            cache.set(ref.key, { title: '', until: finishedAt + errorTtlMs })
+            cache.set(ref.key, { until: finishedAt + errorTtlMs })
             continue
           }
-          const title = outcome.found.get(ref.id) ?? ''
-          cache.set(ref.key, { title, until: finishedAt + (title ? ttlMs : missTtlMs) })
-          if (title) titles[ref.key] = title
+          const value = matchTapdId(outcome.found, ref.id)
+          cache.set(ref.key, { value, until: finishedAt + (value ? ttlMs : missTtlMs) })
+          if (value) metadata[ref.key] = value
         }
-        if (outcome.error) errors.push(lastError)
+        if (outcome.error) errors.push('TAPD unavailable')
       }))
     }))
     if (cache.size > 512) {
-      for (const [key, entry] of cache) {
-        if (entry.until <= now()) cache.delete(key)
+      for (const key of cache.keys()) {
         if (cache.size <= 512) break
+        cache.delete(key)
       }
     }
-    return { titles, ...(errors.length ? { error: errors[0] } : {}) }
+    return { metadata, ...(errors.length ? { error: errors[0] } : {}) }
+  }
+
+  async function lookupTitles(refs, signal) {
+    const { metadata, error } = await lookupMetadata(refs, signal)
+    const titles = Object.fromEntries(Object.entries(metadata).flatMap(([key, row]) => row.title ? [[key, row.title]] : []))
+    return { titles, ...(error && { error }) }
   }
 
   return {
@@ -154,5 +155,6 @@ export function createKodeTapdBridge(tapd, {
       return { available: true, resolveTitles: true }
     },
     lookupTitles,
+    lookupMetadata,
   }
 }
