@@ -831,7 +831,7 @@
         h(SettingsTitle, {
           icon: AccountComputerIcon,
           action: h(Button, { size: 'sm', variant: 'ghost', className: 'kode-account-refresh', disabled: true, tabIndex: -1 }, h(AccountRefreshIcon, { size: 14, 'aria-hidden': true })),
-        }, '关联设备'),
+        }, kodeT('关联设备')),
         h('div', { className: 'kode-settings-card kode-skeleton' }, ...deviceSkeletons())),
 
       signedIn && h('section', { className: 'kode-settings-group', 'data-account-group': 'devices' },
@@ -840,7 +840,7 @@
           action: h(Tooltip, { label: '刷新设备', side: 'left', delayMs: 350, portal: true },
             h(Button, { size: 'sm', variant: 'ghost', className: 'kode-account-refresh', 'aria-label': '刷新设备', disabled: devicesSnap.loading, onClick: () => void refreshAccountDevices() },
               h(AccountRefreshIcon, { size: 14, className: devicesSnap.loading ? 'kode-spin' : undefined, 'aria-hidden': true }))),
-        }, '关联设备'),
+        }, kodeT('关联设备')),
         h('div', { className: 'kode-settings-card', 'aria-busy': (devicesSnap.loading || !devicesSnap.loaded) && devices.length === 0 ? true : undefined },
           devicesBody(),
           devicesSnap.error && h(AccountError, { text: devicesSnap.error, standalone: true }))),

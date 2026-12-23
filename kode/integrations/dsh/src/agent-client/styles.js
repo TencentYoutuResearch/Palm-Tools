@@ -1656,7 +1656,6 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-settings-card>.kode-integration-row+.kode-integration-row{border-top:.5px solid var(--dsw-alias-border-l2)}
 .kode-settings-card>.kode-config-note{margin:0 0 14px}
 .kode-settings-card>.kode-config-note:only-child{margin:14px 0}
-.kode-messaging-settings{border-bottom:.5px solid var(--dsw-alias-border-l2)}
 .kode-messaging-settings>.kode-integration-row{border:0}
 .kode-session-naming{display:grid;gap:8px;padding:0 0 14px;min-width:0}
 .kode-session-naming>.kode-field,.kode-session-naming .kode-config-note{margin:0}
@@ -1746,7 +1745,7 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-settings-page .kode-settings-group>.kode-config-note{margin:-4px 0 4px;color:var(--dsw-alias-label-secondary)}
 .kode-settings-page .kode-config-note{font-size:12px;font-weight:400;line-height:18px}
 .kode-settings-page .kode-integration-row>span{gap:2px}
-.kode-settings-page .kode-settings-card>.kode-integration-row+.kode-integration-row,.kode-settings-page .kode-messaging-settings{border-color:var(--dsw-alias-border-l2)}
+.kode-settings-page .kode-settings-card>.kode-integration-row+.kode-integration-row{border-color:var(--dsw-alias-border-l2)}
 .kode-settings-page .kode-settings-card:has(>.kode-settings-scope),.kode-settings-page .kode-settings-card.kode-settings-scope{padding:0;border:0;background:transparent}
 .kode-field{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;max-width:100%;margin-bottom:18px;color:var(--dsw-alias-label-primary);gap:6px;font-size:13px;line-height:20px}
 .kode-field>:is([class$="_root"],[class*="Menu_root"]){display:block;min-width:0;max-width:100%;width:100%}
