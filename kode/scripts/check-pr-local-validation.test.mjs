@@ -107,3 +107,9 @@ test('fix and refactor require impact declarations and a replacement invariant w
     assert.equal(evaluateBody(removal + '\n- Replacement invariant: links persist before publication', title).ok, true)
   }
 })
+
+test('separate count fields cannot borrow a previous line’s number', () => {
+  const body = '## Local validation\nbase_sha: bcca13b7\ncommands: node --test\npassed: 94\nfailed: 0\nskipped: 1'
+  const { passed, failed, skipped } = evaluateBody(body).fields
+  assert.deepEqual({ passed, failed, skipped }, { passed: 94, failed: 0, skipped: 1 })
+})

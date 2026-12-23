@@ -25,8 +25,8 @@ const FENCE = /```[^\n]*\n([\s\S]*?)```/g;
 const INLINE_CODE = /`([^`\n]+)`/g;
 const COMMAND_HINT = /(?:^|[ \t])(?:npm|pnpm|npx|node|cargo|rustup|bash|sh|git|python3?|ruby|actionlint|gh|make)(?:\s|$)|^\.\//;
 const countPattern = labels => new RegExp(
-  `(?:${labels})\\b\\s*[:=]?\\s*\\*{0,2}\\s*(\\d+)` +
-  `|\\*{0,2}(\\d+)\\s*\\*{0,2}\\s*(?:pre-existing[ \\t]+)?(?:${labels})\\b`, 'i');
+  `(?:${labels})\\b[ \\t]*[:=]?[ \\t]*\\*{0,2}[ \\t]*(\\d+)` +
+  `|\\*{0,2}(\\d+)[ \\t]*\\*{0,2}[ \\t]*(?:pre-existing[ \\t]+)?(?:${labels})\\b(?![ \\t]*[:=])`, 'i');
 const COUNTS = {
   passed: countPattern('pass(?:ed)?|success(?:ful)?'),
   failed: countPattern('fail(?:ed)?|failures?|errors?'),
