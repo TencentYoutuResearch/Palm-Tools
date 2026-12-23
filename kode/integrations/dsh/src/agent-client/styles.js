@@ -1789,6 +1789,35 @@ input[data-pending],[data-pending]>input{opacity:.55}
 .kode-account-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3d6ff5) 18%,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-module-platform)));box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--dsw-alias-state-business-primary,#3d6ff5) 36%,transparent);color:var(--dsw-alias-label-primary);font-size:12px;font-weight:700;flex:none;overflow:visible}
 .kode-account-avatar>img{width:100%;height:100%;border-radius:999px;object-fit:cover}
 .kode-account-settings{display:flex;flex-direction:column;gap:28px;container-type:inline-size}
+.kode-update-panel{--kode-update-status:var(--dsw-alias-label-secondary);--kode-update-warning:var(--dsw-alias-state-warning-primary,#926000)}
+body[data-ds-dark-theme] .kode-update-panel{--kode-update-warning:var(--dsw-alias-state-warning-primary,#e8b65a)}
+.kode-update-panel:is([data-update-state=available],[data-update-state=busy]){--kode-update-status:var(--dsw-alias-state-business-primary)}
+.kode-update-panel[data-update-state=ready]{--kode-update-status:var(--dsw-alias-state-success-primary)}
+.kode-update-panel[data-update-state=error]{--kode-update-status:var(--dsw-alias-state-error-primary)}
+.kode-update-row .kode-update-icon{flex:none;color:var(--kode-update-status)}
+.kode-update-title{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;overflow-wrap:anywhere}
+.kode-update-title .kode-settings-tag{font-variant-numeric:tabular-nums}
+.kode-update-title .kode-update-capability{color:var(--kode-update-warning)}
+.kode-settings-page .kode-update-row .kode-account-actions button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.kode-settings-card>.kode-update-channel{border-top:.5px solid var(--dsw-alias-border-l2)}
+.kode-update-panel .kode-account-error,.kode-update-progress-track,.kode-update-notes{margin:0 0 12px}
+.kode-update-panel .kode-update-progress-bar{background:var(--kode-update-status)}
+.kode-update-progress-track[data-indeterminate=true]>.kode-update-progress-bar{width:30%;transform:translateX(115%)}
+.kode-account-update[data-indeterminate=true]::after{width:30%;transform:translateX(115%)}
+.kode-update-notes{font-size:12px;overflow-wrap:anywhere}
+.kode-update-notes>summary{cursor:pointer}
+.kode-update-notes>div{max-height:200px;overflow:auto;white-space:pre-wrap}
+.kode-update-panel :is(button,input,summary):focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:2px}
+@keyframes kode-update-indeterminate{from{transform:translateX(-100%)}to{transform:translateX(335%)}}
+@media(prefers-reduced-motion:no-preference){
+  .kode-update-progress-track[data-indeterminate=true]>.kode-update-progress-bar,.kode-account-update[data-indeterminate=true]::after{animation:kode-update-indeterminate 1.3s ease-in-out infinite}
+  .kode-update-panel[data-update-state=busy] .kode-update-icon{animation:kode-loading-spin 850ms linear infinite}
+}
+@media(prefers-reduced-motion:reduce){.kode-update-channel input[role=switch]{transition:none}}
+@container(max-width:520px){
+  .kode-settings-page .kode-update-row{flex-direction:column;align-items:stretch;gap:10px}
+  .kode-update-row>span.kode-account-actions{max-width:100%;justify-content:flex-start}
+}
 .kode-account-refresh.kode-account-refresh{width:26px;min-width:26px;height:26px;padding:0;justify-content:center}
 .kode-integration-row>span.kode-account-row-main{display:flex;align-items:center;gap:12px;min-width:0;flex:1 1 auto}
 .kode-account-row-copy{display:grid;gap:2px;min-width:0}
