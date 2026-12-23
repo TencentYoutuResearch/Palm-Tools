@@ -180,6 +180,35 @@ for (const cancelled of [true, false]) test(`native cancellation ${cancelled ? '
   } finally { await h.fiber.dispose() }
 })
 
+test('plugin disposal records an interrupted native tool result exactly once', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-native-dispose-'))
+  const h = await host({ closeSession: async () => {} })
+  const profiles = await new AgentProfiles(join(root, 'profiles.json')).open([{
+    id: 'fixture', name: 'Fixture', type: 'codex', executable: process.execPath,
+    args: [fileURLToPath(new URL('./fixture-codex-server.js', import.meta.url))],
+    env: { KODE_FIXTURE_NATIVE_DELAY_MS: '30000' },
+  }])
+  const adapter = new AgentRuntimeAdapter(h.ctx, profiles, { recordNative() {} })
+  Object.assign(h.ctx.kodeAgents, { profiles, adapter, recordBinding() {} })
+  try {
+    const { agent } = await h.ctx.agents.create({ ...options, meta: { cwd: root } })
+    agent.followup(message('initial', 'TOOL_SEQUENCE'))
+    const events = h.stored.get(agent.id).events
+    const command = event => event.type === 'tool/call' && JSON.parse(event.data.arguments).cmd === 'npm test'
+    for (let i = 0; i < 500 && !events.some(command); i++) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.ok(events.some(command), 'the long native command is active')
+    await h.fiber.dispose()
+    const results = events.filter(event => event.type === 'tool/result' && event.data.message.toolCallId.endsWith('sequence-3'))
+    assert.equal(results.length, 1)
+    assert.equal(results[0].data.message.isError, true)
+    assert.equal(events.at(-1).data.reason.kind, 'aborted')
+    if (process.env.KODE_TEST_DSH_NODE_MODULES) {
+      const { assertReleasedV4Relationships } = await import('@deepseek-ai/dsh-session-format-v3-to-v4')
+      assert.doesNotThrow(() => assertReleasedV4Relationships({ header: h.stored.get(agent.id).header, events, inheritedEventCount: 0 }, KNOWN_SESSION_EVENT_TYPES))
+    }
+  } finally { await h.fiber.dispose(); await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})
+
 for (const local of [false, true]) test(`CodeBuddy ${local ? 'user stop' : 'ACP cancelled response'} settles tools without a turn error and restores for followup`, async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-acp-cancelled-')), wire = join(root, 'wire.jsonl')
   const h = await host({ closeSession: async () => {} }, true)

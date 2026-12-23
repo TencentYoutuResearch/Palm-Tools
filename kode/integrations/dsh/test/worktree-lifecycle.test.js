@@ -233,8 +233,8 @@ test('Git Worktree settings render defaults, save custom root and restore defaul
     },
   })
 
-  const CollabSettings = harness.slots.entries('settings.section').find(e => e.options.id === 'kode-collab').component
-  const settings = () => CollabSettings({ sessions: { list: { getSnapshot: () => ({ byId: {} }) } }, slots: harness.slots, close() {} })
+  const WorktreesSettings = harness.slots.entries('settings.section').find(e => e.options.id === 'kode-worktrees').component
+  const settings = () => WorktreesSettings({ sessions: { list: { getSnapshot: () => ({ byId: {} }) } }, slots: harness.slots, close() {} })
   const draw = () => harness.render(() => collectNodes(settings(), node => node.type?.name === 'WorktreeSettings')[0])
   draw()
   await harness.flush()

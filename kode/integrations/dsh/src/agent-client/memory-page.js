@@ -358,7 +358,7 @@
           h('p', { className: 'kode-config-note' }, kodeT('审批通过会释放配额，拒绝冷却单独计算。'))))
         : h('div', { key: 'loading', className: 'kode-digest-loading', 'aria-busy': true },
           h(SkeletonBar, { width: '70%' }), h(SkeletonBar, { width: '45%' })),
-      config && h('label', { key: 'language', className: 'kode-digest-row' },
+      config && h('label', { key: 'language', className: 'kode-digest-row kode-digest-language' },
         h('span', { className: 'kode-digest-row-copy' }, kodeT('记忆内容语言')),
         h('select', { className: 'kode-digest-select', value: config.content_language ?? '', disabled: inactive,
           onChange: event => save({ content_language: event.target.value || null }) },

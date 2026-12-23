@@ -411,8 +411,8 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
   vm.runInNewContext([
     integrationHubSrc,
     capabilityHubSrc,
-    hostSettingsSrc.slice(hostSettingsSrc.indexOf('  function IntegrationSettingsBody('), hostSettingsSrc.indexOf('  function MemoryApprovalRow(')),
-    'Object.assign(globalThis, { publishHubData, normalizePluginScope, computeCapabilityConflicts, sourceMcpProfilesForScope, buildHubCapabilities, writePackageScope, KodeHubPage, IntegrationSettingsBody, SourcePreview, rememberedScopeBots })',
+    hostSettingsSrc.slice(hostSettingsSrc.indexOf('  function useIntegrationRows('), hostSettingsSrc.indexOf('  function SessionNamingSettings(')),
+    'Object.assign(globalThis, { publishHubData, normalizePluginScope, computeCapabilityConflicts, sourceMcpProfilesForScope, buildHubCapabilities, writePackageScope, KodeHubPage, SessionMessagingSettings, SharedMemorySettingsBody, SourcePreview, rememberedScopeBots })',
   ].join('\n'), scope)
 
   scope.publishHubData('local', structuredClone(hubState))

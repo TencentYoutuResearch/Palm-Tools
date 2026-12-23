@@ -152,58 +152,71 @@
       h(SettingsTitle, { icon: IconDatabaseOutlineRegular }, '服务状态'),
       card)
   }
-  function IntegrationSettingsBody({ host, slots }) {
-    const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
+  // Each card below binds its switches to one read of the host's integration settings.
+  function useIntegrationRows(host) {
+    const settings = useIntegrationSettings(host), { data, busy, update } = settings
     const integration = (key, label, note) => h('div', { className: 'kode-integration-row' },
       h('span', null, h('strong', null, label),
         h('span', { className: 'kode-config-note' }, data ? note : h(SkeletonBar, { width: '70%' }))),
       data ? h(FastSwitch, { label, checked: data.settings[key], disabled: busy,
         onChange: checked => void update({ action: 'configure', settings: { [key]: checked } }) })
         : h('span', { className: 'kode-skeleton-control', 'data-control': 'switch' }))
+    return { ...settings, integration }
+  }
+  function SessionMessagingSettings({ host, slots }) {
+    const { data, busy, error, update, recoveryNeeded, integration } = useIntegrationRows(host)
     const communication = () => integration('messaging_enabled', kodeT('会话通信'),
       kodeT('允许会话互发消息并接收子会话汇报。'))
-    const sharedMemory = () => integration('memory_enabled', kodeT('共享记忆'),
-      kodeT('让会话检索已审批的经验，并提交新记忆供审批。'))
     const namingPrompt = data?.settings.session_naming_prompt
     return h(React.Fragment, null,
-      h('div', { className: 'kode-settings-group', 'aria-label': '会话协作与记忆' },
-        h(SettingsTitle, { icon: IconSkillOutlineRegular, note: '跨会话通信、AI 命名规则与长期共享记忆。' }, '会话协作与记忆'),
-        !data && !error && h('div', { className: 'kode-settings-card kode-skeleton', 'aria-busy': true },
-          h(LoadingStatus, { label: '正在读取集成配置' }),
-          h('div', { className: 'kode-messaging-settings', 'aria-hidden': true },
-            communication(),
-            h('div', { className: 'kode-session-naming' },
-              h('div', { className: 'kode-session-naming-head' }, h('span', { className: 'kode-session-naming-title' }, h('strong', null, '自定义会话命名规则')), h('span', { className: 'kode-skeleton-control', 'data-control': 'button' })),
-              h('p', { className: 'kode-config-note' }, h(SkeletonBar, { width: '46%' })),
-              // Invisible text as long as the service's default rule wraps exactly like it at any width.
-              h('pre', { className: 'kode-session-naming-rule kode-skeleton-text' }, h('span', null, SESSION_NAMING_RULE_SIZER)))),
-          sharedMemory(),
-          h('div', { className: 'kode-host-memory-children', 'aria-hidden': true },
-            h('div', { className: 'kode-digest-inline' },
-              h('div', { className: 'kode-digest-head' }, h('strong', null, kodeT('自动总结记忆')),
-                h('span', { className: 'kode-skeleton-control', 'data-control': 'switch' })),
-              h(SkeletonBar, { width: '70%' }))),
-          typeof openMemoryPage === 'function' && h('div', { className: 'kode-integration-row' },
-              h('span', null, h('strong', null, '记忆审批'), h(SkeletonBar, { width: '8em' })),
-              h('span', { className: 'kode-skeleton-control', 'data-control': 'button' }))),
-        data && h('div', { className: 'kode-settings-card' },
-          h('div', { className: 'kode-messaging-settings', role: 'group', 'aria-label': '会话通信' },
-            communication(),
-            typeof namingPrompt === 'string' ? h(SessionNamingSettings, { prompt: namingPrompt, defaultPrompt: data.sessionNaming?.defaultPrompt, maxWords: data.sessionNaming?.maxWords, busy, update })
-              : h('div', { className: 'kode-session-naming' },
-                h('strong', null, '自定义会话命名规则'),
-                h('p', { className: 'kode-config-note' }, '当前 Kode 服务不支持自定义命名。更新服务后即可设置。'),
-                h(ServiceRecoveryLink, { host, slots }))),
-          h('div', { className: 'kode-host-memory-settings', role: 'group', 'aria-label': kodeT('共享记忆') },
-            sharedMemory(),
-            h('div', { className: 'kode-host-memory-children' },
-              typeof DigestSettings === 'function' && h(DigestSettings, {
-                key: host, host, variant: 'inline', disabled: busy, memoryDisabled: data.settings.memory_enabled === false,
-              })),
-            // The approval queue is a top-level action, not another digest knob:
-            // keep it out of the indented configuration block and its border stack.
-            typeof openMemoryPage === 'function' && h(MemoryApprovalRow, { key: host, host }))),
-        h(Failure, { text: error }), settings.recoveryNeeded && h(ServiceRecoveryLink, { host, slots })))
+      h(SettingsTitle, { icon: IconSkillOutlineRegular }, kodeT('会话通信')),
+      !data && !error && h('div', { className: 'kode-settings-card kode-skeleton', 'aria-busy': true },
+        h(LoadingStatus, { label: kodeT('正在读取集成配置') }),
+        h('div', { className: 'kode-messaging-settings', 'aria-hidden': true },
+          communication(),
+          h('div', { className: 'kode-session-naming' },
+            h('div', { className: 'kode-session-naming-head' }, h('span', { className: 'kode-session-naming-title' }, h('strong', null, kodeT('自定义会话命名规则'))), h('span', { className: 'kode-skeleton-control', 'data-control': 'button' })),
+            h('p', { className: 'kode-config-note' }, h(SkeletonBar, { width: '46%' })),
+            // Invisible text as long as the service's default rule wraps exactly like it at any width.
+            h('pre', { className: 'kode-session-naming-rule kode-skeleton-text' }, h('span', null, SESSION_NAMING_RULE_SIZER))))),
+      data && h('div', { className: 'kode-settings-card' },
+        h('div', { className: 'kode-messaging-settings', role: 'group', 'aria-label': kodeT('会话通信') },
+          communication(),
+          typeof namingPrompt === 'string' ? h(SessionNamingSettings, { prompt: namingPrompt, defaultPrompt: data.sessionNaming?.defaultPrompt, maxWords: data.sessionNaming?.maxWords, busy, update })
+            : h('div', { className: 'kode-session-naming' },
+              h('strong', null, kodeT('自定义会话命名规则')),
+              h('p', { className: 'kode-config-note' }, kodeT('当前 Kode 服务不支持自定义命名。更新服务后即可设置。')),
+              h(ServiceRecoveryLink, { host, slots })))),
+      h(Failure, { text: error }), recoveryNeeded && h(ServiceRecoveryLink, { host, slots }))
+  }
+  function SharedMemorySettingsBody({ host, slots, action }) {
+    const { data, busy, error, update, recoveryNeeded, integration } = useIntegrationRows(host)
+    const sharedMemory = () => integration('memory_enabled', kodeT('共享记忆'),
+      kodeT('让会话检索已审批的经验，并提交新记忆供审批。'))
+    // The card is the Shared memory group: its rows sit directly on the card, so the
+    // card's own row separators apply; the digest block is indented beneath the switch
+    // to show that it follows that switch, and the approval queue stays a top-level row.
+    return h(React.Fragment, null,
+      h(SettingsTitle, { icon: MemoryNavIcon, action }, kodeT('共享记忆')),
+      !data && !error && h('div', { className: 'kode-settings-card kode-skeleton', 'aria-busy': true },
+        h(LoadingStatus, { label: kodeT('正在读取集成配置') }),
+        sharedMemory(),
+        h('div', { className: 'kode-host-memory-children', 'aria-hidden': true },
+          h('div', { className: 'kode-digest-inline' },
+            h('div', { className: 'kode-digest-head' }, h('strong', null, kodeT('自动总结记忆')),
+              h('span', { className: 'kode-skeleton-control', 'data-control': 'switch' })),
+            h(SkeletonBar, { width: '70%' }))),
+        typeof openMemoryPage === 'function' && h('div', { className: 'kode-integration-row kode-memory-approval-row', 'aria-hidden': true },
+          h('span', null, h('strong', null, kodeT('记忆审批')), h(SkeletonBar, { width: '8em' })),
+          h('span', { className: 'kode-skeleton-control', 'data-control': 'button' }))),
+      data && h('div', { className: 'kode-settings-card', role: 'group', 'aria-label': kodeT('共享记忆') },
+        sharedMemory(),
+        h('div', { className: 'kode-host-memory-children' },
+          typeof DigestSettings === 'function' && h(DigestSettings, {
+            key: host, host, variant: 'inline', disabled: busy, memoryDisabled: data.settings.memory_enabled === false,
+          })),
+        typeof openMemoryPage === 'function' && h(MemoryApprovalRow, { key: host, host })),
+      h(Failure, { text: error }), recoveryNeeded && h(ServiceRecoveryLink, { host, slots }))
   }
   function MemoryApprovalRow({ host }) {
     const local = useMemorySummary(host === 'local')
@@ -343,7 +356,7 @@
     { value: '168', label: '7 天' },
     { value: '336', label: '14 天' },
   ]
-  function WorktreeSettings({ host, slots }) {
+  function WorktreeSettings({ host, slots, action }) {
     const settings = useIntegrationSettings(host), { data, busy, error, update } = settings
     const [draft, setDraft] = useState(null), [saved, setSaved] = useState(false)
     const configuredRoot = String(data?.settings?.worktree_root_dir ?? '').trim()
@@ -367,7 +380,7 @@
     }
     const titleIcon = typeof IconBranchOutlineRegular !== 'undefined' ? IconBranchOutlineRegular : IconClockOutlineRegular
     return h(React.Fragment, null,
-      h(SettingsTitle, { icon: titleIcon }, 'Git Worktree'),
+      h(SettingsTitle, { icon: titleIcon, action }, 'Git Worktree'),
       !error || data ? h('div', { className: 'kode-settings-card', 'aria-busy': !data || undefined },
         !data && h(LoadingStatus, { label: '正在读取 Worktree 配置' }),
         h('form', { className: 'kode-integration-row kode-worktree-root-row', onSubmit: event => { event.preventDefault(); if (rootDirty && !busy) void saveRoot(normalizedRoot) } },

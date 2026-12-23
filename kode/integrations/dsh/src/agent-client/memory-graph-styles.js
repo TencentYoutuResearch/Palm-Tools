@@ -20,14 +20,17 @@
 .kode-digest-head-status[data-enabled=true]{color:var(--kode-mem-green,var(--dsw-alias-state-success-primary))}
 .kode-digest-description{line-height:1.6}
 .kode-digest-loading{display:grid;gap:8px;padding:8px 0}
-.kode-host-memory-children{margin:0;padding:0 0 0 12px;border-inline-start:2px solid var(--dsw-alias-border-l2)}
-.kode-host-memory-children .kode-digest-inline{padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-module-platform)}
+/* In the settings card the digest block belongs to the Shared memory switch above it: the
+   12px indent says so, with no rule or box of its own, and every part of the block is
+   separated the way the card separates its rows. The popover keeps its own frame. */
+.kode-host-memory-children{margin:0;padding:0 0 14px 12px}
+.kode-host-memory-children .kode-digest-inline{padding:0;border:0;border-radius:0;background:transparent}
 .kode-digest-inline .kode-config-note{margin:0}
 .kode-digest-inline[data-inactive=true]{opacity:.55}
 .kode-digest-disabled-note{margin:6px 0 0}
-.kode-host-memory-children .kode-integration-row strong{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.kode-host-memory-children .kode-integration-row:last-child{padding-bottom:0;border-bottom:0}
-.kode-host-memory-settings>.kode-integration-row:last-child{border-bottom:0}
+.kode-host-memory-children .kode-digest-group,.kode-host-memory-children .kode-digest-language{padding-top:12px;border-top:.5px solid var(--dsw-alias-border-l2)}
+.kode-host-memory-children+.kode-memory-approval-row{border-top:.5px solid var(--dsw-alias-border-l2)}
+.kode-memory-approval-row>button{flex:none;white-space:nowrap}
 .kode-memory-approval-note{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .kode-digest-group{display:grid;gap:10px;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l3)}
 .kode-digest-group h4,.kode-digest-group p,.kode-digest-popover p{margin:0}
@@ -43,7 +46,7 @@
 .kode-digest-select:disabled{opacity:.55;cursor:default}
 .kode-digest-capsule{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;width:fit-content;max-width:100%;margin:4px auto;padding:4px 10px;border:1px solid var(--dsw-alias-border-l3);border-radius:12px;color:var(--dsw-alias-label-secondary);font-size:12px}
 .kode-digest-preview{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-@media(max-width:600px){.kode-digest-trigger-summary{display:none}.kode-digest-row{align-items:flex-start}.kode-digest-row-copy{flex-basis:100%}.kode-digest-inline,.kode-digest-popover{padding:10px}}
+@media(max-width:600px){.kode-digest-trigger-summary{display:none}.kode-digest-row{align-items:flex-start}.kode-digest-row-copy{flex-basis:100%}.kode-digest-popover{padding:10px}}
 /* Card parts inside the audit comparison: flat body text with inline code and diff marks. */
 .kode-audit .kode-memory-body{padding:0;border-radius:0;background:none;line-height:1.65}
 .kode-memory-card .kode-memory-body[data-clamped]{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;max-height:none;overflow:hidden}

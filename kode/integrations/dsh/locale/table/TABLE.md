@@ -13,16 +13,16 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2958 / 2958 | 100.0% |
-| en | English | 2958 / 2958 | 100.0% |
-| ja | 日本語 | 2860 / 2958 | 96.7% |
-| es | Español | 2855 / 2958 | 96.5% |
-| fr | Français | 2855 / 2958 | 96.5% |
-| de | Deutsch | 2855 / 2958 | 96.5% |
-| ru | Русский | 2855 / 2958 | 96.5% |
-| pt | Português (Brasil) | 2855 / 2958 | 96.5% |
+| zh | 中文 | 2959 / 2959 | 100.0% |
+| en | English | 2959 / 2959 | 100.0% |
+| ja | 日本語 | 2861 / 2959 | 96.7% |
+| es | Español | 2856 / 2959 | 96.5% |
+| fr | Français | 2856 / 2959 | 96.5% |
+| de | Deutsch | 2856 / 2959 | 96.5% |
+| ru | Русский | 2856 / 2959 | 96.5% |
+| pt | Português (Brasil) | 2856 / 2959 | 96.5% |
 
-源文案 2958 条；Client 源码中尚未收录的中文文案 134 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 2959 条；Client 源码中尚未收录的中文文案 133 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
@@ -467,7 +467,6 @@
 | 会话与存储空间 | Sessions & Storage | セッションとストレージ | Sesiones y almacenamiento | Sessions et stockage | Sitzungen & Speicher | Сессии и хранилище | Sessões e armazenamento |
 | 会话与通知 | Sessions | セッション | Sesiones | Sessions | Sitzungen | Сессии | Sessões |
 | 会话仍在运行 | Session still running | セッションは実行中です | La sesión sigue en ejecución | La session est toujours en cours | Session läuft noch | Сессия ещё выполняется | A sessão ainda está em execução |
-| 会话协作与记忆 | Session collaboration & memory | セッション連携とメモリ | Colaboración y memoria de sesiones | Collaboration et mémoire des sessions | Sitzungszusammenarbeit & Gedächtnis | Совместная работа сессий и память | Colaboração e memória de sessões |
 | 会话名称暂不可用 | Session name temporarily unavailable | セッション名は現在利用できません | Nombre de la sesión no disponible temporalmente | Nom de la session temporairement indisponible | Session-Name vorübergehend nicht verfügbar | Название сессии временно недоступно | Nome da sessão temporariamente indisponível |
 | 会话回复 | Session reply | セッションの返信 | Respuesta de la sesión | Réponse de la session | Session-Antwort | Ответ сессии | Resposta da sessão |
 | 会话回调 ID（长连接，群回调 ID 或单聊成员 ID） | Session callback ID (long connection, group callback ID or DM member ID) | セッションコールバック ID（長接続、グループのコールバック ID または個別チャットのメンバー ID） | ID de callback de sesión (conexión larga, ID de callback de grupo o ID de miembro en chat individual) | ID de callback de session (connexion longue, ID de callback de groupe ou ID de membre en conversation privée) | Session-Callback-ID (dauerhafte Verbindung, Gruppen-Callback-ID oder Mitglieds-ID im Direktchat) | ID обратного вызова сессии (долгое соединение, ID обратного вызова группы или ID участника личного чата) | ID de callback da sessão (conexão persistente, ID de callback do grupo ou ID de membro do chat individual) |
@@ -639,6 +638,7 @@
 | 关联会话正在运行 | Linked session is running | 関連セッションが実行中です | La sesión vinculada está en ejecución | La session liée est en cours d’exécution | Verknüpfte Session läuft | Связанная сессия выполняется | A sessão vinculada está em execução |
 | 关联工作区（可多选） | Associated workspaces (select multiple) | 関連ワークスペース（複数選択可） | Espacios de trabajo asociados (selección múltiple) | Espaces de travail associés (sélection multiple) | Verknüpfte Arbeitsbereiche (Mehrfachauswahl) | Связанные рабочие пространства (множественный выбор) | Espaços de trabalho associados (seleção múltipla) |
 | 关联记忆 ({n}) | Linked memories ({n}) | 関連メモリ ({n}) | Memorias vinculadas ({n}) | Mémoires liées ({n}) | Verknüpfte Erinnerungen ({n}) | Связанные записи ({n}) | Memórias vinculadas ({n}) |
+| 关联设备 | Linked devices | 連携デバイス | Dispositivos vinculados | Appareils liés | Verknüpfte Geräte | Связанные устройства | Dispositivos vinculados |
 | 关联项目范围：用于记忆召回、关注任务（watch）/ 连接器（connector）与派发子会话的默认目标，不会作为主会话的工作目录（cwd）。 | Associated project scope: used for memory recall, watches/connectors, and default targets when dispatching child sessions — not the main session working directory (cwd). | 関連プロジェクト範囲：メモリ検索、ウォッチ／コネクタ、子セッション委譲のデフォルト対象として使用され、メイン会話の作業ディレクトリ（cwd）にはなりません。 | Alcance de proyectos asociados: se usa para recuperación de memoria, watches/conectores y destinos predeterminados al delegar sesiones hijas, no como directorio de trabajo (cwd) de la sesión principal. | Périmètre des projets associés : utilisé pour le rappel mémoire, les watches/connecteurs et les cibles par défaut des sessions enfants déléguées, et non comme répertoire de travail (cwd) de la session principale. | Verknüpfter Projektbereich: wird für Speicherabruf, Watches/Konnektoren und Standardziele beim Delegieren von Untersitzungen genutzt – nicht als Arbeitsverzeichnis (cwd) der Hauptsitzung. | Связанные проекты: используются для извлечения памяти, watch/коннекторов и целей по умолчанию при запуске дочерних сессий, но не как рабочая директория (cwd) основной сессии. | Escopo de projetos associados: usado para recuperação de memória, watches/conectores e destinos padrão ao delegar sessões filhas, e não como diretório de trabalho (cwd) da sessão principal. |
 | 关闭 | Close | 閉じる | Cerrar | Fermer | Schließen | Закрыть | Fechar |
 | 关闭后原地折叠工作区列表，仅保留标题栏；可在侧边栏「工作区」标题栏右侧或此处随时展开。 | When turned off, collapses the workspace list in place and keeps its header. Use the toggle on the right of the Workspaces header or here to expand at any time. | オフにするとワークスペース一覧はその場で折りたたまれ、見出しだけが残ります。サイドバーの「ワークスペース」見出し右側、またはここからいつでも展開できます。 | Al desactivarlo, la lista de espacios de trabajo se pliega y solo queda el encabezado. Puedes volver a expandirla desde el control a la derecha del encabezado «Espacios de trabajo» o desde aquí. | Une fois désactivé, la liste des espaces de travail se replie sur place et seul l’en-tête reste. Vous pouvez la rouvrir à tout moment depuis l’en-tête « Espaces de travail » de la barre latérale ou ici. | Wenn deaktiviert, wird die Arbeitsbereichsliste an Ort und Stelle eingeklappt; nur die Kopfzeile bleibt. Über die Kopfzeile „Arbeitsbereiche“ oder hier lässt sie sich jederzeit wieder ausklappen. | Если выключено, список рабочих пространств сворачивается на месте, остаётся только заголовок. Развернуть можно в любой момент в заголовке «Рабочие пространства» боковой панели или здесь. | Ao desativar, a lista de espaços de trabalho é recolhida no lugar e apenas o cabeçalho permanece. Você pode expandi-la a qualquer momento pelo cabeçalho «Espaços de trabalho» ou aqui. |
@@ -1415,6 +1415,7 @@
 | 手机掌纹接力 | Mobile palm relay | スマホの掌紋リレー | Relevo de palma desde el móvil | Relais de paume via mobile | Palmabdruck-Weitergabe per Handy | Эстафета ладони через телефон | Revezamento de palma pelo celular |
 | 手机配对 | Mobile pairing | スマホとペアリング | Emparejamiento móvil | Appariement mobile | Handy-Kopplung | Сопряжение с телефоном | Pareamento com o celular |
 | 打开 | Open | 開く | Abrir | Ouvrir | Öffnen | Открыть | Abrir |
+| 打开 Worktree 管理 ↗ | Open Worktree management ↗ | Worktree 管理を開く ↗ | Abrir la gestión de Worktree ↗ | Ouvrir la gestion des Worktree ↗ | Worktree-Verwaltung öffnen ↗ | Открыть управление Worktree ↗ | Abrir gerenciamento de Worktree ↗ |
 | 打开 Worktree 管理页 | Open Worktree management page | Worktree 管理ページを開く | Abrir la página de gestión de Worktree | Ouvrir la page de gestion des Worktree | Worktree-Verwaltungsseite öffnen | Открыть страницу управления Worktree | Abrir a página de gerenciamento de Worktree |
 | 打开 {name} 的主对话 | Open the main chat with {name} | {name} のメインチャットを開く | Abrir el chat principal con {name} | Ouvrir la discussion principale avec {name} | Hauptchat mit {name} öffnen | Открыть основной чат с {name} | Abrir a conversa principal com {name} |
 | 打开 {repo} 的 {kind} #{number}，{status} | Open {kind} #{number} in {repo}, {status} | {repo} の {kind} #{number} を開く、{status} | Abrir {kind} #{number} de {repo}, {status} | Ouvrir {kind} #{number} de {repo}, {status} | {kind} #{number} in {repo} öffnen, {status} | Открыть {kind} #{number} в {repo}, {status} | Abrir {kind} #{number} de {repo}, {status} |
@@ -1425,6 +1426,7 @@
 | 打开会话 {name} | Open session {name} | セッション {name} を開く | Abrir sesión {name} | Ouvrir la session {name} | Sitzung {name} öffnen | Открыть сеанс {name} | Abrir sessão {name} |
 | 打开会话后即可为当前会话单独覆盖头像与背景。 | Open a session to override its avatar and background individually. | セッションを開くと、そのセッションだけのアバターと背景を個別に上書きできます。 | Abre una sesión para sobrescribir su avatar y fondo de forma individual. | Ouvrez une session pour remplacer individuellement son avatar et son arrière-plan. | Öffnen Sie eine Sitzung, um Avatar und Hintergrund gezielt für diese Sitzung zu überschreiben. | Откройте сессию, чтобы переопределить её аватар и фон индивидуально. | Abra uma sessão para substituir individualmente seu avatar e plano de fundo. |
 | 打开会话后即可应用头像与背景。 | Open a session to apply the avatar and background. | セッションを開くとアバターと背景を適用できます。 | Abre una sesión para aplicar el avatar y el fondo. | Ouvrez une session pour appliquer l’avatar et l’arrière-plan. | Öffne eine Session, um Avatar und Hintergrund anzuwenden. | Откройте сессию, чтобы применить аватар и фон. | Abra uma sessão para aplicar o avatar e o fundo. |
+| 打开共享记忆 ↗ | Open shared memory ↗ | 共有メモリを開く ↗ | Abrir memoria compartida ↗ | Ouvrir la mémoire partagée ↗ | Gemeinsames Gedächtnis öffnen ↗ | Открыть общую память ↗ | Abrir memória compartilhada ↗ |
 | 打开完整看板 | Open full board | フルボードを開く | Abrir tablero completo | Ouvrir le tableau complet | Vollständiges Board öffnen | Открыть полную доску | Abrir quadro completo |
 | 打开审批 | Open approvals | 承認を開く | Abrir aprobaciones | Ouvrir les approbations | Genehmigungen öffnen | Открыть запросы на одобрение | Abrir aprovações |
 | 打开对话并查看未读通知 | Open chat and view unread notifications | 会話を開いて未読通知を確認 | Abrir chat y ver notificaciones | Ouvrir le chat et voir les non-lus | Chat öffnen und ungelesene Hinweise ansehen | Открыть чат и непрочитанные уведомления | Abrir chat e ver notificações não lidas |
@@ -2662,7 +2664,6 @@
 | 跟随统计范围 | Follow stats range | 統計範囲に連動 | Seguir el rango de estadísticas | Suivre la plage des statistiques | Wie Statistikzeitraum | Следовать диапазону статистики | Acompanhar o intervalo das estatísticas |
 | 跟随记忆开关 | Follow memory switch | メモリ設定に従う | Seguir interruptor de memoria | Suivre le réglage mémoire | Speicher-Schalter folgen | Как переключатель памяти | Seguir chave de memória |
 | 跨伙伴提炼工程经验与避坑准则，审批后自动纳入跨会话检索与图谱关联 | Distill engineering lessons and pitfalls across partners; approved items join cross-session recall and graph links | パートナー横断で知見と注意点を抽出し、承認後にクロスセッション検索とグラフ連携へ自動反映します | Destila lecciones y advertencias entre socios; al aprobarlas se incorporan a la recuperación entre sesiones y al grafo | Capitalise les retours d’expérience entre partenaires ; après validation, ils rejoignent la recherche inter-sessions et le graphe | Sammelt Erfahrungen und Stolperfallen über Partner hinweg; freigegebene Einträge fließen in Suche und Wissensgraph ein | Собирает инженерный опыт и подводные камни от всех партнёров; после одобрения попадает в поиск и граф | Consolida aprendizados e armadilhas entre parceiros; itens aprovados entram na busca entre sessões e no grafo |
-| 跨会话通信、AI 命名规则与长期共享记忆。 | Cross-session messaging, AI naming rules and shared long-term memory. | セッション間通信、AI の命名規則、長期共有メモリ。 | Mensajería entre sesiones, reglas de nombres de IA y memoria compartida a largo plazo. | Messagerie entre sessions, règles de nommage IA et mémoire partagée à long terme. | Nachrichten zwischen Sitzungen, KI-Namensregeln und gemeinsames Langzeitgedächtnis. | Обмен между сессиями, правила именования ИИ и общая долгосрочная память. | Mensagens entre sessões, regras de nomenclatura de IA e memória compartilhada de longo prazo. |
 | 跨设备同步与远程切换 | Sync across devices and switch remotely | デバイス間の同期とリモート切り替え | Sincronización entre dispositivos y cambio remoto | Synchronisation entre appareils et bascule à distance | Geräteübergreifende Synchronisierung und Fernwechsel | Синхронизация между устройствами и удалённое переключение | Sincronização entre dispositivos e troca remota |
 | 跳转对端会话：{name} | Open peer conversation: {name} | — | — | — | — | — | — |
 | 跳过 {n} 项（正在登录） | Skipped {n} (signing in) | {n} 件をスキップ（ログイン中） | Omitidas {n} (iniciando sesión) | {n} ignorées (connexion en cours) | {n} übersprungen (Anmeldung läuft) | Пропущено {n} (идёт вход) | Ignorados {n} (entrando) |

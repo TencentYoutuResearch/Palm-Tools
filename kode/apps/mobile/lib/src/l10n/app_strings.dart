@@ -122,4 +122,24 @@ class AppStrings {
   // Bot identity fallback
   String get partnerFallbackName => _zh ? '伙伴' : 'Partner';
   String botAvatarSemantics(String name) => _zh ? '$name 头像' : '$name avatar';
+
+  // Session activity (matches DSH panelStateLabels)
+  String sessionStatusLabel(String state) => switch (state) {
+    'starting' => _zh ? '启动中' : 'Starting',
+    'idle' => _zh ? '空闲' : 'Idle',
+    'busy' => _zh ? '运行中' : 'Running',
+    'delegating' => _zh ? '委派中' : 'Delegating',
+    'awaiting' => _zh ? '等待确认' : 'Awaiting input',
+    'done' => _zh ? '已完成' : 'Done',
+    'failed' => _zh ? '执行报错' : 'Failed',
+    'exited' => _zh ? '已结束' : 'Exited',
+    _ => statusLabel(state),
+  };
+
+  String sessionStatusSemantics(String label) =>
+      _zh ? '会话状态：$label' : 'Session status: $label';
+
+  String agentStatusSemantics(String agent, String? label) => label == null
+      ? (_zh ? '$agent 智能体' : '$agent agent')
+      : (_zh ? '$agent 智能体，$label' : '$agent agent, $label');
 }

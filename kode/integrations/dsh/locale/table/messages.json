@@ -3889,15 +3889,6 @@
       "pt": "A sessão ainda está em execução",
       "ru": "Сессия ещё выполняется"
     },
-    "会话协作与记忆": {
-      "en": "Session collaboration & memory",
-      "ja": "セッション連携とメモリ",
-      "es": "Colaboración y memoria de sesiones",
-      "fr": "Collaboration et mémoire des sessions",
-      "de": "Sitzungszusammenarbeit & Gedächtnis",
-      "ru": "Совместная работа сессий и память",
-      "pt": "Colaboração e memória de sessões"
-    },
     "会话名称暂不可用": {
       "en": "Session name temporarily unavailable",
       "de": "Session-Name vorübergehend nicht verfügbar",
@@ -5418,6 +5409,15 @@
       "de": "Verknüpfte Erinnerungen ({n})",
       "ru": "Связанные записи ({n})",
       "pt": "Memórias vinculadas ({n})"
+    },
+    "关联设备": {
+      "en": "Linked devices",
+      "ja": "連携デバイス",
+      "es": "Dispositivos vinculados",
+      "fr": "Appareils liés",
+      "de": "Verknüpfte Geräte",
+      "ru": "Связанные устройства",
+      "pt": "Dispositivos vinculados"
     },
     "关联项目范围：用于记忆召回、关注任务（watch）/ 连接器（connector）与派发子会话的默认目标，不会作为主会话的工作目录（cwd）。": {
       "en": "Associated project scope: used for memory recall, watches/connectors, and default targets when dispatching child sessions — not the main session working directory (cwd).",
@@ -12201,6 +12201,15 @@
       "ru": "Открыть",
       "pt": "Abrir"
     },
+    "打开 Worktree 管理 ↗": {
+      "en": "Open Worktree management ↗",
+      "ja": "Worktree 管理を開く ↗",
+      "es": "Abrir la gestión de Worktree ↗",
+      "fr": "Ouvrir la gestion des Worktree ↗",
+      "de": "Worktree-Verwaltung öffnen ↗",
+      "ru": "Открыть управление Worktree ↗",
+      "pt": "Abrir gerenciamento de Worktree ↗"
+    },
     "打开 Worktree 管理页": {
       "en": "Open Worktree management page",
       "ja": "Worktree 管理ページを開く",
@@ -12290,6 +12299,15 @@
       "ja": "セッションを開くとアバターと背景を適用できます。",
       "pt": "Abra uma sessão para aplicar o avatar e o fundo.",
       "ru": "Откройте сессию, чтобы применить аватар и фон."
+    },
+    "打开共享记忆 ↗": {
+      "en": "Open shared memory ↗",
+      "ja": "共有メモリを開く ↗",
+      "es": "Abrir memoria compartida ↗",
+      "fr": "Ouvrir la mémoire partagée ↗",
+      "de": "Gemeinsames Gedächtnis öffnen ↗",
+      "ru": "Открыть общую память ↗",
+      "pt": "Abrir memória compartilhada ↗"
     },
     "打开完整看板": {
       "en": "Open full board",
@@ -23156,15 +23174,6 @@
       "de": "Sammelt Erfahrungen und Stolperfallen über Partner hinweg; freigegebene Einträge fließen in Suche und Wissensgraph ein",
       "ru": "Собирает инженерный опыт и подводные камни от всех партнёров; после одобрения попадает в поиск и граф",
       "pt": "Consolida aprendizados e armadilhas entre parceiros; itens aprovados entram na busca entre sessões e no grafo"
-    },
-    "跨会话通信、AI 命名规则与长期共享记忆。": {
-      "en": "Cross-session messaging, AI naming rules and shared long-term memory.",
-      "ja": "セッション間通信、AI の命名規則、長期共有メモリ。",
-      "es": "Mensajería entre sesiones, reglas de nombres de IA y memoria compartida a largo plazo.",
-      "fr": "Messagerie entre sessions, règles de nommage IA et mémoire partagée à long terme.",
-      "de": "Nachrichten zwischen Sitzungen, KI-Namensregeln und gemeinsames Langzeitgedächtnis.",
-      "ru": "Обмен между сессиями, правила именования ИИ и общая долгосрочная память.",
-      "pt": "Mensagens entre sessões, regras de nomenclatura de IA e memória compartilhada de longo prazo."
     },
     "跨设备同步与远程切换": {
       "en": "Sync across devices and switch remotely",

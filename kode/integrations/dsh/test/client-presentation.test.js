@@ -900,20 +900,30 @@ test('MCP rows reuse the Agent sync tags and one-click authorization logs in eac
   assert.match(source, /\.kode-source-target-option:focus-visible\{outline:/)
 })
 
-test('Kode configuration registers five flat top-level settings sections with distinct icons in the native settings shell', () => {
+test('Kode configuration registers seven flat top-level settings sections with distinct icons in the native settings shell', () => {
   const c = client(undefined, {}, { layout: { selectPanel() {} } })
   const sections = c.ctx.slots.entries('settings.section').filter(row => String(row.options.id).startsWith('kode-')).sort((a, b) => a.options.order - b.options.order)
-  assert.equal(c.ctx.slots.entries('settings.section').find(row => row.options.id === 'agent-presets'), undefined, 'legacy single agent-presets section is replaced by 5 flat sections')
+  assert.equal(c.ctx.slots.entries('settings.section').find(row => row.options.id === 'agent-presets'), undefined, 'legacy single agent-presets section is replaced by 7 flat sections')
   assert.deepEqual(
     sections.map(row => ({ id: row.options.id, order: row.options.order, label: row.options.label() })),
     [
       { id: 'kode-account', order: 1, label: '账号与设备' },
       { id: 'kode-agents', order: 2, label: 'Agent 与模型' },
       { id: 'kode-collab', order: 3, label: '协作与委派' },
-      { id: 'kode-sessions', order: 4, label: '会话与通知' },
-      { id: 'kode-personalization', order: 5, label: '个性化' },
+      { id: 'kode-worktrees', order: 4, label: 'Worktree' },
+      { id: 'kode-memory', order: 5, label: '共享记忆' },
+      { id: 'kode-sessions', order: 6, label: '会话与通知' },
+      { id: 'kode-personalization', order: 7, label: '个性化' },
     ],
   )
+  // The shell sorts sections by order alone. Its own sections sit at whole numbers
+  // (account -10, general 0, models 10, plugins 15, agent presets 20, remote 25), so the
+  // Kode rows are whole numbers inside the 0..10 gap and never share an order with one.
+  for (const row of sections) {
+    assert.ok(Number.isInteger(row.options.order), `${row.options.id} order ${row.options.order} is a whole number`)
+    assert.ok(row.options.order > 0 && row.options.order < 10, `${row.options.id} order ${row.options.order} stays between the shell's general (0) and models (10) sections`)
+  }
+  assert.equal(new Set(sections.map(row => row.options.order)).size, sections.length, 'each Kode section has its own order')
   const icons = c.ctx.slots.entries('settings.section.icon')
   const builtInIcons = new Set([
     'IconUserOutlineMedium',
@@ -928,6 +938,7 @@ test('Kode configuration registers five flat top-level settings sections with di
     ['kode-account', 'IconShieldOutlineMedium'],
     ['kode-agents', 'IconAgentPresetOutlineMedium'],
     ['kode-collab', 'IconHubOutlineMedium'],
+    ['kode-worktrees', 'IconBranchOutlineMedium'],
     ['kode-sessions', 'IconNewChatOutlineMedium'],
     ['kode-personalization', 'IconSparkleMedium'],
   ]) {
@@ -939,7 +950,13 @@ test('Kode configuration registers five flat top-level settings sections with di
     assert.equal(builtInIcons.has(iconNode.type), false, `${id} icon does not collide with built-in settings icons`)
     chosenIcons.add(iconNode.type)
   }
-  assert.equal(chosenIcons.size, 5, 'all 5 flat Kode sections use distinct icons')
+  // Shared memory reuses the sidebar's brain glyph at the nav size instead of a second drawing.
+  const memoryIcon = icons.find(row => row.options.id === 'kode-memory').component({ size: 16, active: true })
+  assert.equal(memoryIcon.type, 'svg')
+  assert.equal(memoryIcon.props.width, 16)
+  assert.equal(memoryIcon.props.height, 16)
+  assert.equal(memoryIcon.children.length, 3)
+  assert.equal(chosenIcons.size, 6, 'all 7 flat Kode sections use distinct icons (six glyphs plus the memory svg)')
   assert.ok(!c.ctx.slots.entries('sidebar.panellist').some(row => row.options.id === 'kode-settings'))
   assert.ok(!c.ctx.slots.entries('main').some(row => row.options.key === 'kode-settings'))
   assert.equal(c.shell.component, c.native)
@@ -2393,14 +2410,17 @@ test('interface settings toggle the device service directly and report save fail
  assert.match(error, /无法保存/); assert.equal(enabled, false)
 })
 
-test('Kode configuration splits settings into five flat top-level sections with unified titles and external navigation', () => {
-  const c = client(undefined, { dispatchEvent() {} }, {}, { requestAnimationFrame() {}, CustomEvent: class { constructor(type) { this.type = type } } })
+test('Kode configuration splits settings into seven flat top-level sections with unified titles and external navigation', () => {
+  const openedPanels = []
+  const c = client(undefined, { dispatchEvent() {} }, { layout: { selectPanel: id => openedPanels.push(id) } }, { requestAnimationFrame() {}, CustomEvent: class { constructor(type) { this.type = type } } })
   const sections = c.ctx.slots.entries('settings.section').filter(row => String(row.options.id).startsWith('kode-')).sort((a, b) => a.options.order - b.options.order)
-  assert.deepEqual(sections.map(row => row.options.label()), ['账号与设备', 'Agent 与模型', '协作与委派', '会话与通知', '个性化'])
+  assert.deepEqual(sections.map(row => row.options.label()), ['账号与设备', 'Agent 与模型', '协作与委派', 'Worktree', '共享记忆', '会话与通知', '个性化'])
   for (const [id, title, names] of [
     ['kode-account', '账号与设备', ['AccountSettingsBody', 'MobileSettingsBody', 'HostServiceStatus', 'PowerSettings', 'SshSettings']],
     ['kode-agents', 'Agent 与模型', ['AgentSettingsBody', 'InterfaceSettingsBody']],
-    ['kode-collab', '协作与委派', ['DelegationSettingsBody', 'WorktreeSettings', 'IntegrationSettingsBody']],
+    ['kode-collab', '协作与委派', ['DelegationSettingsBody', 'SessionMessagingSettings']],
+    ['kode-worktrees', 'Worktree', ['WorktreeSettings']],
+    ['kode-memory', '共享记忆', ['SharedMemorySettingsBody']],
     ['kode-sessions', '会话与通知', ['SessionBehaviorSettings', 'NotificationSettingsBody']],
     ['kode-personalization', '个性化', ['SidebarLayoutSettingsBody', 'AvatarRulesSettings', 'PersonalizationSettings']],
   ]) {
@@ -2419,7 +2439,28 @@ test('Kode configuration splits settings into five flat top-level sections with 
     )
     assert.doesNotMatch(JSON.stringify(tree), /原生设置|二级管理/)
   }
-  const agentsTree = c.ctx.slots.entries('settings.section').find(row => row.options.id === 'kode-agents').component({ sessions: c.ctx.sessions, slots: c.ctx.slots })
+  // Worktree settings and shared memory each left the collaboration page, and neither body renders there.
+  const section = id => c.ctx.slots.entries('settings.section').find(row => row.options.id === id).component({ sessions: c.ctx.sessions, slots: c.ctx.slots })
+  const collabText = visibleText(section('kode-collab'))
+  assert.match(collabText, /会话通信/)
+  assert.doesNotMatch(collabText, /共享记忆|Git Worktree/)
+  assert.equal(findNode(section('kode-memory'), node => node.type === 'WorktreeSettings'), undefined)
+  assert.equal(findNode(section('kode-worktrees'), node => node.type?.name === 'SharedMemorySettingsBody'), undefined)
+  // Each new section's heading carries one light action that opens its management page.
+  const sectionBody = (id, name) => findNode(section(id), node => node.type?.name === name)
+  for (const [id, name, label, panel] of [
+    ['kode-worktrees', 'WorktreeSettings', '打开 Worktree 管理 ↗', 'kode-worktrees'],
+    ['kode-memory', 'SharedMemorySettingsBody', '打开共享记忆 ↗', 'kode-memory'],
+  ]) {
+    const action = sectionBody(id, name).props.action
+    assert.equal(action.type, 'Button')
+    assert.equal(visibleText(action).trim(), label)
+    assert.equal(action.props.variant, 'outline')
+    action.props.onClick()
+    assert.equal(openedPanels.at(-1), panel)
+  }
+  assert.deepEqual(openedPanels, ['kode-worktrees', 'kode-memory'])
+  const agentsTree = section('kode-agents')
   const agentBody = findNode(agentsTree, node => node.type?.name === 'AgentSettingsBody')
   agentBody.props.onOpenPersonalization()
   assert.equal(c.openedSections.at(-1), 'kode-personalization', 'AgentSettingsBody personalization jump switches external settings section')
@@ -2437,30 +2478,44 @@ test('Kode configuration splits settings into five flat top-level sections with 
   assert.match(source, /SettingsTitle, \{ icon: IconPersonalizationOutlineRegular[^}]*\}, '头像与会话背景'/)
 })
 
-test('Agent naming is grouped under conversation communication and missing support is explained', () => {
+test('Session messaging and shared memory are separate cards, and missing naming support is explained', () => {
  const shared = { messaging_enabled: false, memory_enabled: true, auto_resume_interrupted: true }
  let data
- const scope = { ...SETTINGS_UI, kodeT,
+ const openedMemory = []
+ const scope = { ...SETTINGS_UI, kodeT, MemoryNavIcon: 'MemoryNavIcon',
   h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
   React: { Fragment: 'fragment' }, Button: 'button', FastSwitch: 'FastSwitch', DigestSettings: () => {}, useState: value => [value, () => {}],
   useIntegrationSettings: () => ({ data, update() {}, busy: false, error: '' }),
+  openMemoryPage: target => openedMemory.push(target), useMemorySummary: () => ({ data: { stats: { pending: 2 } } }),
   HubSettings: 'HubSettings', Failure: 'Failure', ServiceRecoveryLink: 'ServiceRecoveryLink', useRef: () => ({ current: null }), useEffect: () => {},
  }
- vm.runInNewContext(source.slice(source.indexOf('  function IntegrationSettingsBody('), source.indexOf('  function MobileSettingsBody(')), scope)
- const render = settings => { data = { settings }; return scope.IntegrationSettingsBody({ host: 'local' }) }
- const available = render({ ...shared, session_naming_prompt: 'Example' })
+ vm.runInNewContext(source.slice(source.indexOf('  function useIntegrationRows('), source.indexOf('  function MobileSettingsBody(')), scope)
+ const render = (component, settings) => { data = { settings }; return scope[component]({ host: 'local' }) }
+ const available = render('SessionMessagingSettings', { ...shared, session_naming_prompt: 'Example' })
  const communication = findNode(available, node => node.props?.['aria-label'] === '会话通信')
  assert.ok(communication)
  assert.equal(findNode(communication, node => node.type === 'FastSwitch').props.checked, false)
  assert.equal(findNode(communication, node => node.type?.name === 'SessionNamingSettings').props.prompt, 'Example')
- assert.doesNotMatch(visibleText(communication), /共享记忆/)
- const memory = findNode(available, node => node.props?.className === 'kode-host-memory-settings')
- assert.ok(findNode(memory, node => node.type === 'FastSwitch').props.checked)
- assert.equal(findNode(memory, node => node.type === scope.DigestSettings).props.memoryDisabled, false)
- const disabled = render({ ...shared, memory_enabled: false })
+ assert.doesNotMatch(visibleText(available), /共享记忆|记忆审批/)
+ // The memory card is the group itself: its switch, digest block and approval row are the card's own rows.
+ const memory = render('SharedMemorySettingsBody', shared)
+ const memoryCard = findNode(memory, node => node.props?.role === 'group' && node.props?.['aria-label'] === '共享记忆')
+ assert.equal(memoryCard.props.className, 'kode-settings-card')
+ const [memorySwitch, digestBlock, approvalRow] = memoryCard.children
+ assert.equal(memorySwitch.props.className, 'kode-integration-row')
+ assert.equal(digestBlock.props.className, 'kode-host-memory-children')
+ assert.equal(approvalRow.type.name, 'MemoryApprovalRow', 'the approval queue is a row of the card, outside the digest block')
+ assert.equal(findNode(memoryCard, node => node.type === 'FastSwitch').props.checked, true)
+ assert.equal(findNode(memoryCard, node => node.type === scope.DigestSettings).props.memoryDisabled, false)
+ const approval = approvalRow.type(approvalRow.props)
+ assert.match(visibleText(approval), /2 条待审/)
+ findNode(approval, node => node.type === 'button').props.onClick()
+ assert.deepEqual(JSON.parse(JSON.stringify(openedMemory)), [{ host: 'local', tab: 'pending' }])
+ assert.doesNotMatch(visibleText(memory), /会话通信|命名/)
+ const disabled = render('SharedMemorySettingsBody', { ...shared, memory_enabled: false })
  assert.equal(findNode(disabled, node => node.type === scope.DigestSettings).props.memoryDisabled, true)
  assert.equal(findNode(disabled, node => node.type === 'input' && node.props.type === 'checkbox'), undefined)
- const unsupported = findNode(render(shared), node => node.props?.['aria-label'] === '会话通信')
+ const unsupported = findNode(render('SessionMessagingSettings', shared), node => node.props?.['aria-label'] === '会话通信')
  assert.match(visibleText(unsupported), /自定义会话命名规则.*更新服务后即可设置/s)
  assert.doesNotMatch(visibleText(available), /允许 Agent 发现|允许 Agent 搜索|全额返还能量/, 'switch labels speak for themselves')
  assert.ok(findNode(unsupported, node => node.type === 'ServiceRecoveryLink'))

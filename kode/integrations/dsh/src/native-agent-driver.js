@@ -219,9 +219,20 @@ export class NativeAgentDriver {
       const turn = ++this.turn
       let step = 1, advancePending = false
       this.session.append('turn/start', { turn })
-      let reason = { kind: 'completed' }, opened = false
-      const recovery = new ToolCallRecovery()
-      const stop = this.ctx.on('session/event', (session, event) => { if (session === this.session) recovery.observe(event) })
+      let reason = { kind: 'completed' }, opened = false, openedAt
+      let recovery = new ToolCallRecovery(), observedSeq = this.session.seq - 1
+      const stop = this.ctx.on('session/event', (session, event) => { if (session === this.session) { recovery.observe(event); observedSeq = event.seq } })
+      const pendingResults = () => {
+        // The observer belongs to the driver scope and can be detached while
+        // plugin teardown is still draining this turn. Reconcile from the open
+        // step whenever an append bypassed the observer.
+        if (opened && openedAt !== undefined && observedSeq !== this.session.seq - 1) {
+          recovery = new ToolCallRecovery()
+          for (const event of this.session.snapshotEvents(openedAt)) recovery.observe(event)
+          observedSeq = this.session.seq - 1
+        }
+        return recovery.results()
+      }
       try {
         const editQueued = this.inbox.nextTurn[0] && historyEditTarget(this.inbox.nextTurn[0]) !== undefined
         const nativeContinuation = !editQueued && (this.runtime.adapter.hasContinuation?.(this.id) ?? false)
@@ -236,7 +247,7 @@ export class NativeAgentDriver {
         if (!selection.provider?.startsWith('kode-agent-')) throw new Error('Select an installed Agent before sending a message')
         const human = messages.length === 1 ? humanInput(messages[0]) : undefined
         if (human?.startsWith('!')) {
-          this.session.append('step/start', { turn, step }); opened = true
+          openedAt = this.session.append('step/start', { turn, step }).seq; opened = true
           for (const message of messages) this.session.append('user/message', message, historyEditSurface(this.session, message))
           await runHumanShell(this, human.slice(1), signal)
           continue
@@ -247,7 +258,7 @@ export class NativeAgentDriver {
         const headerTools = questionHeaderTools(tools,binding?.profile)
         const previous = this.session.requestHeader()
         this.session.append('request/header', { header: { config: selection, ...(headerTools.length ? { tools: headerTools } : {}) }, reason: previous ? 'resume' : 'initial' })
-        this.session.append('step/start', { turn, step }); opened = true
+        openedAt = this.session.append('step/start', { turn, step }).seq; opened = true
         for (const message of messages) this.session.append('user/message', message, historyEditSurface(this.session, message))
         let stream = new AssistantStreamAccumulator(), assembler = new BlockAssembler(), chunkCount = 0, started = false
         let attemptId = `kode-native:${randomUUID()}`
@@ -255,8 +266,8 @@ export class NativeAgentDriver {
           // A native operation may overlap commentary and another operation. The
           // released log format requires every advertised call to settle before
           // its canonical step closes. results() is a read-only pending view.
-          if (!advancePending || recovery.results().length) return
-          this.session.append('step/end', { turn, step }); step++; this.session.append('step/start', { turn, step }); advancePending = false
+          if (!advancePending || pendingResults().length) return
+          this.session.append('step/end', { turn, step }); step++; openedAt = this.session.append('step/start', { turn, step }).seq; advancePending = false
         }
         const commitSegment = (interrupted = false) => {
           if (!started) return
@@ -288,7 +299,7 @@ export class NativeAgentDriver {
         await this.steeringTask
         this.activeInputs.clear()
         stop()
-        for (const event of recovery.results()) this.session.append('tool/result', event.data, { surfaceOp: 'append' })
+        for (const event of pendingResults()) this.session.append('tool/result', event.data, { surfaceOp: 'append' })
         if (opened) this.session.append('step/end', { turn, step })
         this.session.append('turn/end', { turn, reason })
         await this.ctx.sessions.flush(this.session)

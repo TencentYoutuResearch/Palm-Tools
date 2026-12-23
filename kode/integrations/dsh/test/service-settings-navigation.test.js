@@ -4,12 +4,13 @@ import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
-const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', IconSlidersTwoOutlineRegular: 'sliders-two', IconChecklistOutlineRegular: 'checklist', IconHubOutlineRegular: 'hub', IconShieldOutlineMedium: 'shield-medium', IconAgentPresetOutlineMedium: 'agent-preset-medium', IconHubOutlineMedium: 'hub-medium', IconNewChatOutlineMedium: 'new-chat-medium', IconSparkleMedium: 'sparkle-medium', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
+const SETTINGS_UI = { SettingsTitle: 'SettingsTitle', SettingsTag: 'SettingsTag', IconDatabaseOutlineRegular: 'database', IconSkillOutlineRegular: 'skill', IconLinkOutlineRegular: 'link', IconGaugeOutlineRegular: 'gauge', IconInfoOutlineRegular: 'info', IconRemoteConnectionOutlineRegular: 'remote', IconPersonalizationOutlineRegular: 'personalization', IconPluginPinwheelOutlineRegular: 'plugin', IconClockOutlineRegular: 'clock', IconAgentPresetOutlineRegular: 'agent-preset', IconSlidersTwoOutlineRegular: 'sliders-two', IconChecklistOutlineRegular: 'checklist', IconHubOutlineRegular: 'hub', IconShieldOutlineMedium: 'shield-medium', IconAgentPresetOutlineMedium: 'agent-preset-medium', IconHubOutlineMedium: 'hub-medium', IconNewChatOutlineMedium: 'new-chat-medium', IconSparkleMedium: 'sparkle-medium', MemoryNavIcon: 'memory-nav-icon', LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows' }
+const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
 function fixture(open = () => {}) {
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() })
   const listeners = new Map()
   const scope = {
-    h, React: { Fragment: 'fragment', useRef: value => ({ current: value }) },
+    h, kodeT, React: { Fragment: 'fragment', useRef: value => ({ current: value }) },
     useState: value => [typeof value === 'function' ? value() : value, () => {}], useEffect(fn) { fn() },
     transport: { current: 'local' }, requestedServiceHost: undefined, requestedSettingsSection: undefined,
     devicesSnapshot: {}, kodeEmbedded: () => false, glyph: () => 'terminal', TERMINAL_GLYPH: '',
@@ -45,6 +46,8 @@ test('only embedded Kode account settings render the work-mode card below the se
   const nonAccountComponents = [
     scope.KodeAgentsSettings,
     scope.KodeCollabSettings,
+    scope.KodeWorktreesSettings,
+    scope.KodeMemorySettings,
     scope.KodeSessionsSettings,
     scope.KodePersonalizationSettings,
   ]
@@ -129,9 +132,13 @@ test('service recovery navigation selects the failing Host without switching the
   for (const [section, component, type, expectedHost] of [
     ['agents', scope.KodeAgentsSettings, 'agents', undefined],
     ['interface', scope.KodeAgentsSettings, 'agents', undefined],
-    ['integrations', scope.KodeCollabSettings, scope.IntegrationSettingsBody, 'local'],
+    ['integrations', scope.KodeCollabSettings, scope.SessionMessagingSettings, 'local'],
+    ['messaging', scope.KodeCollabSettings, scope.SessionMessagingSettings, 'local'],
     ['delegation', scope.KodeCollabSettings, 'delegation', undefined],
-    ['worktrees', scope.KodeCollabSettings, scope.WorktreeSettings, 'local'],
+    ['worktrees', scope.KodeWorktreesSettings, scope.WorktreeSettings, 'local'],
+    ['worktree', scope.KodeWorktreesSettings, scope.WorktreeSettings, 'local'],
+    ['memory', scope.KodeMemorySettings, scope.SharedMemorySettingsBody, 'local'],
+    ['digest', scope.KodeMemorySettings, scope.SharedMemorySettingsBody, 'local'],
     ['mobile', scope.KodeAccountSettings, scope.MobileSettingsBody, 'local'],
     ['behavior', scope.KodeSessionsSettings, scope.SessionBehaviorSettings, 'local'],
     ['notifications', scope.KodeSessionsSettings, 'notifications', undefined],
@@ -149,16 +156,21 @@ test('service recovery navigation selects the failing Host without switching the
     assert.equal(nodes(scoped).filter(node => node.type === 'nav').length, 0, 'flat top-level settings section renders without inner tab nav')
     assert.equal(nodes(scoped).filter(node => node.type === 'section' && String(node.props?.id ?? '').startsWith('kode-settings-')).length, 1, 'only the active settings panel mounts')
     const content = typeof body.type === 'function' ? nodes(body.type(body.props)) : nodes(scoped)
-    const groupHeading = { integrations: '会话协作与记忆', mobile: '手机配对' }[section]
+    const groupHeading = { integrations: '会话通信', messaging: '会话通信', worktrees: 'Git Worktree', worktree: 'Git Worktree', memory: '共享记忆', digest: '共享记忆', mobile: '手机配对' }[section]
     if (groupHeading) assert.ok(content.some(node => node.type === 'SettingsTitle' && node.children.includes(groupHeading)))
   }
+  // Worktree settings and shared memory left the collaboration page; each owns a section.
+  const collabBody = nodes(scope.KodeCollabSettings({ slots }))
+  assert.equal(collabBody.filter(node => [scope.WorktreeSettings, scope.SharedMemorySettingsBody].includes(node.type)).length, 0)
   // Verify resolveSettingsSection & openSettings external routing table
   for (const [input, expected] of [
     [undefined, 'account'], ['account', 'account'], ['devices', 'account'], ['mobile', 'account'], ['ssh', 'account'],
     ['kode-account', 'account'], ['kode-devices', 'account'], ['kode-mobile', 'account'], ['kode-ssh', 'account'],
     ['agents', 'agents'], ['interface', 'agents'], ['kode-agents', 'agents'], ['kode-interface', 'agents'],
-    ['collab', 'collab'], ['delegation', 'collab'], ['integrations', 'collab'], ['worktrees', 'collab'],
-    ['kode-collab', 'collab'], ['kode-delegation', 'collab'], ['kode-integrations', 'collab'], ['kode-worktrees', 'collab'],
+    ['collab', 'collab'], ['delegation', 'collab'], ['integrations', 'collab'], ['messaging', 'collab'],
+    ['kode-collab', 'collab'], ['kode-delegation', 'collab'], ['kode-integrations', 'collab'], ['kode-messaging', 'collab'],
+    ['worktrees', 'worktrees'], ['worktree', 'worktrees'], ['kode-worktrees', 'worktrees'], ['kode-worktree', 'worktrees'],
+    ['memory', 'memory'], ['digest', 'memory'], ['kode-memory', 'memory'], ['kode-digest', 'memory'],
     ['sessions', 'sessions'], ['behavior', 'sessions'], ['notifications', 'sessions'],
     ['kode-sessions', 'sessions'], ['kode-behavior', 'sessions'], ['kode-notifications', 'sessions'],
     ['personalization', 'personalization'], ['appearance', 'personalization'],
@@ -172,7 +184,9 @@ test('service recovery navigation selects the failing Host without switching the
   for (const [input, expected] of [
     ['kode-account', 'kode-account'], ['kode-devices', 'kode-account'], ['kode-mobile', 'kode-account'], ['kode-ssh', 'kode-account'],
     ['kode-agents', 'kode-agents'], ['kode-interface', 'kode-agents'], ['agent-presets', 'kode-agents'],
-    ['kode-collab', 'kode-collab'], ['kode-delegation', 'kode-collab'], ['kode-integrations', 'kode-collab'], ['kode-worktrees', 'kode-collab'],
+    ['kode-collab', 'kode-collab'], ['kode-delegation', 'kode-collab'], ['kode-integrations', 'kode-collab'], ['kode-messaging', 'kode-collab'],
+    ['kode-worktrees', 'kode-worktrees'], ['kode-worktree', 'kode-worktrees'],
+    ['kode-memory', 'kode-memory'], ['kode-digest', 'kode-memory'],
     ['kode-sessions', 'kode-sessions'], ['kode-behavior', 'kode-sessions'], ['kode-notifications', 'kode-sessions'],
     ['kode-personalization', 'kode-personalization'], ['kode-appearance', 'kode-personalization'],
     ['general', 'general'], ['models', 'models'],
@@ -209,7 +223,7 @@ test('failed navigation cannot leave a stale service Host for a later settings v
 
 test('integration and mobile errors link to service management instead of offering restart actions', () => {
   const { scope, slots } = fixture()
-  for (const component of [scope.IntegrationSettingsBody, scope.MobileSettingsBody]) {
+  for (const component of [scope.SessionMessagingSettings, scope.SharedMemorySettingsBody, scope.MobileSettingsBody]) {
     const tree = nodes(component({ host: 'worker', slots }))
     assert.equal(tree.filter(node => node.type === scope.ServiceRecoveryLink).length, 1)
     assert.equal(tree.find(node => node.type === scope.ServiceRecoveryLink).props.host, 'worker')
