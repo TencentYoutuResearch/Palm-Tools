@@ -940,6 +940,7 @@ pub(super) fn spawn_projector(hub: Arc<Hub>) {
             let Some(ctx) = hub.ctx.upgrade() else { return };
             match project(gateway, &ctx, &mut machine, &mut cursor) {
                 Ok(completed) if !completed.is_empty() => {
+                    hub.store.lifecycle_wake.send_replace(());
                     let hub = hub.clone();
                     tokio::spawn(async move {
                         for (id, cursor) in completed {

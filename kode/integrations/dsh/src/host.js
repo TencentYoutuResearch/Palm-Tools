@@ -30,7 +30,7 @@ import { registerSessionReadiness } from './host-admission.js'
 import { reapOrphanAgentGroups } from './managed-agent-process.js'
 import { registerSessionNotifications, registerNotificationSettings } from './session-notifications.js'
 import { sessionMessagePreview } from './session-message-preview.js'
-import { archiveDshSession, installSessionCleanup } from './session-archive.js'
+import { archiveDshSession } from './session-archive.js'
 import { appendPluginRecord } from './session-store-compat.js'
 import { dismissHandler } from './review-dismiss.js'
 import { registerReviewStatusApi } from './review-status-api.js'
@@ -192,7 +192,6 @@ export async function apply(ctx, config = {}) {
   ctx.effect(() => () => browserAgent.close(), 'kode.browser-agent-lifetime')
   ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerBrowserAgentApi(scope, browserAgent), 'kode.browser-agent-api'))
   ctx.inject?.(['webServer', 'connection'], scope => scope.effect(() => registerAttachmentPreviewApi(scope), 'kode.attachment-preview-api'))
-  if (node.session_archive === true) ctx.effect(() => installSessionCleanup(ctx, admin, id => active.get(id)), 'kode.session-cleanup')
   const installing = new Map()
   const installRetryAt = new Map()
   const stop = new AbortController()

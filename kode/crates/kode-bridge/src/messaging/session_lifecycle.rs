@@ -738,9 +738,45 @@ mod tests {
     }
 
     #[test]
-    fn maintenance_runs_every_two_minutes_after_a_short_delay() {
-        assert!((60..=120).contains(&MAINTENANCE_DELAY.as_secs()));
-        assert_eq!(MAINTENANCE_INTERVAL.as_secs(), 120);
+    fn maintenance_has_a_short_startup_delay_and_a_long_idle_backstop() {
+        assert!(MAINTENANCE_DELAY.as_secs() <= 2);
+        assert!((900..=1800).contains(&MAINTENANCE_INTERVAL.as_secs()));
+    }
+
+    #[tokio::test]
+    async fn archive_pair_rolls_back_on_stale_workspace_or_sql_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "archive-test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "archive-test".into(),
+            database: dir.path().join("backend.sqlite"),
+            peers: vec![],
+        }, &ctx).unwrap();
+        let workspace = super::super::workspaces::ensure(&hub).unwrap();
+        let revision = workspace["revision"].as_u64().unwrap();
+        let mut value = workspace["value"].clone();
+        value["global"]["archivedSessionIds"] = json!(["child"]);
+        let before = hub.store.document(DOCUMENT).unwrap();
+        let next = states_to_value(&BTreeMap::from([(
+            "child".to_owned(),
+            StateRow { state: State::Archived, ..Default::default() },
+        )]));
+        let save = |expected| hub.store.save_documents([
+            (DOCUMENT, before["revision"].as_u64().unwrap(), next.clone()),
+            ("workspaces", expected, value.clone()),
+        ]);
+        assert!(save(revision + 1).unwrap_err().to_string().contains("configuration changed"));
+        hub.store.db.lock().execute_batch(
+            "CREATE TEMP TRIGGER reject_archive BEFORE UPDATE ON workbench_documents
+             WHEN NEW.key='workspaces' BEGIN SELECT RAISE(ABORT,'injected archive failure'); END;",
+        ).unwrap();
+        assert!(save(revision).unwrap_err().to_string().contains("injected archive failure"));
+        assert_eq!(hub.store.document(DOCUMENT).unwrap(), before);
+        assert_eq!(hub.store.document("workspaces").unwrap(), workspace);
+        hub.store.db.lock().execute_batch("DROP TRIGGER reject_archive").unwrap();
+        save(revision).unwrap();
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "archived");
+        assert_eq!(hub.store.document("workspaces").unwrap()["value"]["global"]["archivedSessionIds"], json!(["child"]));
     }
 
     #[test]
@@ -1451,6 +1487,29 @@ mod tests {
         assert!(child.busy);
         child.reactivated_at = None;
         assert!(!has_work(&plan(&[child], &policy(), now, Mode::Apply)));
+        let workspace = super::super::workspaces::ensure(&hub).unwrap();
+        let revision = workspace["revision"].as_u64().unwrap();
+        let mut value = workspace["value"].clone();
+        value["global"]["archivedSessionIds"] = json!(["child"]);
+        let before = hub.store.document(DOCUMENT).unwrap();
+        let mut next = state_document(&before["value"]);
+        next.insert("child".into(), StateRow { state: State::Archived, ..Default::default() });
+        let error = hub.store.save_documents([
+            (DOCUMENT, before["revision"].as_u64().unwrap(), states_to_value(&next)),
+            ("workspaces", revision, value.clone()),
+        ]).unwrap_err();
+        assert!(error.to_string().contains("queued input"));
+        assert_eq!(hub.store.document(DOCUMENT).unwrap(), before);
+        assert_eq!(hub.store.document("workspaces").unwrap(), workspace);
+
+        // Simulate an old Host writing only the workspace index before a restart.
+        hub.store.save_document("workspaces", revision, value).unwrap();
+        maintain(&hub).unwrap();
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "active");
+        let current = hub.store.document("workspaces").unwrap();
+        assert_eq!(current["value"]["global"]["archivedSessionIds"], json!([]));
+        assert_eq!(hub.ext.store.state("lifecycle_workspace_cursor").unwrap().unwrap()["revision"], current["revision"]);
+
     }
 
     #[tokio::test]
@@ -1758,6 +1817,7 @@ pub struct Snapshot {
     pub states: BTreeMap<String, StateRow>,
     pub policy: Policy,
     pub revision: u64,
+    workspaces: Value,
 }
 pub fn snapshot(hub: &super::Hub, now: u64) -> Result<Snapshot> {
     read_snapshot(hub, now, true)
@@ -1993,7 +2053,59 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
         row.worktree = worktree_for(&row.id, &row.native_id, dto);
     }
     sessions.extend(runtime_only);
-    Ok(Snapshot { sessions, states, policy, revision })
+    Ok(Snapshot { sessions, states, policy, revision, workspaces })
+}
+
+pub(super) fn archive_ids(value: &Value) -> HashSet<&str> {
+    value["global"]["archivedSessionIds"].as_array().into_iter().flatten()
+        .filter_map(Value::as_str).collect()
+}
+
+/// Workspace clients still own explicit archive and restore operations.
+pub(super) fn save_workspace_archive(
+    hub: &super::Hub,
+    expected: u64,
+    value: Value,
+) -> Result<Value> {
+    let _guard = ARCHIVE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
+    let old = hub.store.document("workspaces")?;
+    anyhow::ensure!(old["revision"].as_u64() == Some(expected), "configuration changed; reload before saving");
+    let before = archive_ids(&old["value"]);
+    let after = archive_ids(&value);
+    if before == after {
+        return hub.store.save_document("workspaces", expected, value);
+    }
+    let now = crate::now_ms();
+    let inventory = read_inventory(hub, now, Inventory::Background)?;
+    let mut states = inventory.states;
+    for id in before.symmetric_difference(&after) {
+        let row = states.entry((*id).to_owned()).or_default();
+        if row.state == State::Purged {
+            continue;
+        }
+        let archived = after.contains(id);
+        if archived {
+            anyhow::ensure!(
+                !inventory.sessions.iter().any(|session| (session.id == *id || session.native_id == *id) && session.busy)
+                    && hub.store.pending_count(id)? == 0,
+                "The target session has active work or queued input"
+            );
+        }
+        if archived && row.state == State::Archived {
+            continue;
+        }
+        *row = StateRow {
+            state: if archived { State::Archived } else { State::Active },
+            state_changed_at: now,
+            alias_of: None,
+            reactivated_at: (!archived).then_some(now),
+        };
+    }
+    let mut saved = hub.store.save_documents([
+        ("workspaces", expected, value),
+        (DOCUMENT, inventory.revision, states_to_value(&states)),
+    ])?;
+    Ok(saved.remove(0))
 }
 
 /// Execute a plan: the state document and existing archive list are written
@@ -2011,8 +2123,10 @@ pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: b
     let mut written = false;
     if mode.writes() {
         let next = apply(&snapshot.states, &planned, now, mode)?;
-        hub.store.save_document(DOCUMENT, snapshot.revision, states_to_value(&next))?;
-        written = true;
+        let mut edits = Vec::new();
+        if next != snapshot.states {
+            edits.push((DOCUMENT, snapshot.revision, states_to_value(&next)));
+        }
         let archived: Vec<String> = planned
             .actions
             .iter()
@@ -2020,7 +2134,7 @@ pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: b
             .map(|a| a.session_id.clone())
             .collect();
         if !archived.is_empty() {
-            let doc = super::workspaces::ensure(hub)?;
+            let doc = snapshot.workspaces;
             let mut value = doc["value"].clone();
             let list = value["global"]["archivedSessionIds"].as_array_mut();
             let mut ids: Vec<Value> = if let Some(list) = list {
@@ -2036,7 +2150,11 @@ pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: b
             }
             value["global"]["archivedSessionIds"] = json!(ids);
             super::workspaces::validate(&value)?;
-            hub.store.save_document("workspaces", doc["revision"].as_u64().unwrap_or(0), value)?;
+            edits.push(("workspaces", doc["revision"].as_u64().unwrap_or(0), value));
+        }
+        if !edits.is_empty() {
+            hub.store.save_documents(edits)?;
+            written = true;
         }
     }
     drop(archive_write);
@@ -2135,7 +2253,6 @@ pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
             && task.session_uuid.as_ref().is_some_and(|id| ids.contains(id))
     });
     let now = crate::now_ms();
-    let mut changed = false;
     for _ in 0..4 {
         let document = hub.store.document(DOCUMENT)?;
         let revision = document["revision"].as_u64().unwrap_or(0);
@@ -2160,25 +2277,25 @@ pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
         let wake = unarchive || closed || ids.iter().any(|id| {
             states.get(id).is_some_and(|row| matches!(row.state, State::Done | State::Archived))
         });
-        if wake && !changed {
-            for id in &ids {
-                states.insert(id.clone(), StateRow {
-                    state: State::Active, state_changed_at: now, alias_of: None, reactivated_at: Some(now),
-                });
-            }
-            if let Err(error) = hub.store.save_document(DOCUMENT, revision, states_to_value(&states)) {
-                tracing::debug!(%error, "session lifecycle reactivate retry");
-                continue;
-            }
-            changed = true;
+        if !wake {
+            return Ok(false);
         }
-        if !unarchive {
-            return Ok(changed);
+        for id in &ids {
+            states.insert(id.clone(), StateRow {
+                state: State::Active, state_changed_at: now, alias_of: None, reactivated_at: Some(now),
+            });
         }
-        super::workspaces::validate(&value)?;
-        match hub.store.save_document("workspaces", workspace["revision"].as_u64().unwrap_or(0), value) {
+        let mut edits = vec![(DOCUMENT, revision, states_to_value(&states))];
+        if unarchive {
+            super::workspaces::validate(&value)?;
+            edits.push(("workspaces", workspace["revision"].as_u64().unwrap_or(0), value));
+        }
+        match hub.store.save_documents(edits) {
             Ok(_) => return Ok(true),
-            Err(error) => tracing::debug!(%error, "session lifecycle unarchive retry"),
+            Err(error) if error.to_string().contains("configuration changed") => {
+                tracing::debug!(%error, "session lifecycle reactivate retry");
+            }
+            Err(error) => return Err(error),
         }
     }
     anyhow::bail!("session lifecycle wake could not commit after retries")
@@ -2217,7 +2334,7 @@ fn mark_done_inner(hub: &super::Hub, ids: &[String], from_parent_archive: bool) 
             Err(error) => tracing::debug!(%error, "session lifecycle mark_done retry"),
         }
     }
-    Ok(false)
+    anyhow::bail!("session lifecycle completion could not commit after retries")
 }
 
 fn completion_report(content: &str) -> bool {
@@ -2312,23 +2429,80 @@ pub async fn settle_after_completion(hub: &std::sync::Arc<super::Hub>) -> Option
     Some(result)
 }
 
+/// Backfill the state rows for workspaces written before the paired transaction
+/// existed. The visible workspace membership is authoritative for old data.
+fn repair_archive_membership(hub: &super::Hub, snapshot: &Snapshot, now: u64) -> Result<bool> {
+    let archive = archive_ids(&snapshot.workspaces["value"]);
+    let mut states = snapshot.states.clone();
+    for (id, row) in &mut states {
+        if row.state == State::Archived && !archive.contains(id.as_str()) {
+            *row = StateRow { state_changed_at: now, reactivated_at: Some(now), ..Default::default() };
+        }
+    }
+    for id in archive {
+        let row = states.entry(id.to_owned()).or_default();
+        if !matches!(row.state, State::Archived | State::Purged) {
+            *row = StateRow { state: State::Archived, state_changed_at: now, ..Default::default() };
+        }
+    }
+    if states == snapshot.states {
+        return Ok(false);
+    }
+    hub.store.save_documents([
+        (DOCUMENT, snapshot.revision, states_to_value(&states)),
+        ("workspaces", snapshot.workspaces["revision"].as_u64().unwrap_or_default(), snapshot.workspaces["value"].clone()),
+    ])?;
+    Ok(true)
+}
+
 /// First background pass after start, then the steady interval.
-pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
-pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(120);
+pub const MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(900);
 
 /// Background pass, as the lifecycle settings allow: archive and release idle
 /// processes like `prune --apply --release`. Never purges records or removes
 /// worktrees (those stay explicit) and writes nothing when there is no work.
 pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
     let now = crate::now_ms();
-    // A completion signal often has no effects. Recheck live Git state in
-    // execute() before applying a candidate plan, not on every signal.
-    let snapshot = read_inventory(hub, now, Inventory::Background)?;
-    let planned = plan(&snapshot.sessions, &snapshot.policy, now, Mode::DryRun);
-    if !has_work(&planned) {
-        return Ok(None);
+    // A process can stop after accepting input and before applying the wake.
+    // The durable queue and projected runtime state recover those wakes.
+    let mut snapshot = read_inventory(hub, now, Inventory::Background)?;
+    let cursor = hub.ext.store.state("lifecycle_workspace_cursor")?.unwrap_or(Value::Null);
+    let mut woke = false;
+    for session in snapshot.sessions.iter().filter(|row| row.busy && row.state == State::Archived) {
+        woke |= reactivate(hub, &session.id)?;
     }
-    execute(hub, Mode::Apply, true, false).map(Some)
+    if woke {
+        snapshot = read_inventory(hub, now, Inventory::Background)?;
+    }
+    if cursor.is_null() && repair_archive_membership(hub, &snapshot, now)? {
+        snapshot = read_inventory(hub, now, Inventory::Background)?;
+    }
+    // The workspace revision is durable. Keep the applied membership as well,
+    // so a pin-only or layout edit does not replay old parent completions.
+    let revision = &snapshot.workspaces["revision"];
+    let archived = &snapshot.workspaces["value"]["global"]["archivedSessionIds"];
+    if cursor["revision"] != *revision {
+        let previous = cursor["archived"].as_array();
+        if archived.as_array().into_iter().flatten().any(|id| {
+            previous.is_none_or(|ids| !ids.contains(id))
+        }) && note_archived(hub)? {
+            snapshot = read_inventory(hub, now, Inventory::Background)?;
+        }
+    }
+    let planned = plan(&snapshot.sessions, &snapshot.policy, now, Mode::DryRun);
+    let result = if has_work(&planned) {
+        Some(execute(hub, Mode::Apply, true, false)?)
+    } else {
+        None
+    };
+    if cursor["revision"] != snapshot.workspaces["revision"] {
+        hub.ext.store.set_state("lifecycle_workspace_cursor", &json!({
+            "revision": snapshot.workspaces["revision"],
+            "archived": snapshot.workspaces["value"]["global"]["archivedSessionIds"],
+        }))?;
+    }
+    Ok(result)
 }
 
 fn has_work(planned: &Plan) -> bool {

@@ -252,9 +252,6 @@ impl Hub {
                 let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) else {
                     break;
                 };
-                if let Err(e) = hub.reconcile_archive_visibility() {
-                    tracing::warn!(error=%e,"archive visibility reconciliation failed");
-                }
                 delay = match hub.tick().await {
                     Ok(false) => std::time::Duration::from_secs(15),
                     Ok(true) => std::time::Duration::from_millis(250),
@@ -280,25 +277,77 @@ impl Hub {
             }
         });
         let weak = Arc::downgrade(self);
+        let mut revisions = self.store.workspace_revision.subscribe();
+        let mut stop = self.ext.stop_signal();
+        tokio::spawn(async move {
+            loop {
+                revisions.borrow_and_update();
+                let Some(hub) = weak.upgrade() else { break };
+                let result = tokio::task::spawn_blocking(move || {
+                    hub.reconcile_archive_visibility().map(drop)
+                }).await;
+                let retry = match result {
+                    Ok(Ok(())) => false,
+                    error => {
+                        tracing::warn!(?error, "archive visibility reconciliation failed");
+                        true
+                    }
+                };
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    result = revisions.changed() => if result.is_err() { break },
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)), if retry => {}
+                }
+            }
+        });
+        let weak = Arc::downgrade(self);
+        let mut wake = self.store.lifecycle_wake.subscribe();
+        let mut stop = self.ext.stop_signal();
         tokio::spawn(async move {
             // Archive and release idle sessions in the background, as the
             // lifecycle settings allow (disabled settings plan no work).
-            tokio::time::sleep(session_lifecycle::MAINTENANCE_DELAY).await;
+            tokio::select! {
+                _ = stop.changed() => return,
+                _ = tokio::time::sleep(session_lifecycle::MAINTENANCE_DELAY) => {}
+                _ = wake.changed() => {}
+            }
+            let mut backstop = session_lifecycle::MAINTENANCE_INTERVAL;
             while let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) {
+                wake.borrow_and_update();
                 let pass = hub.clone();
-                match tokio::task::spawn_blocking(move || session_lifecycle::maintain(&pass)).await {
+                let failed = match tokio::task::spawn_blocking(move || session_lifecycle::maintain(&pass)).await {
                     Ok(Ok(Some(result))) => {
                         if let Some(ctx) = hub.ctx.upgrade() {
                             let effects = result["effects"].as_array().cloned().unwrap_or_default();
                             session_lifecycle::release_processes(&ctx, &effects).await;
                         }
+                        false
                     }
-                    Ok(Ok(None)) => {}
-                    Ok(Err(e)) => tracing::warn!(error=%e,"session lifecycle maintenance failed"),
-                    Err(e) => tracing::warn!(error=%e,"session lifecycle maintenance panicked"),
-                }
+                    Ok(Ok(None)) => false,
+                    Ok(Err(e)) => {
+                        tracing::warn!(error=%e, "session lifecycle maintenance failed");
+                        true
+                    }
+                    Err(e) => {
+                        tracing::warn!(error=%e, "session lifecycle maintenance panicked");
+                        true
+                    }
+                };
                 drop(hub);
-                tokio::time::sleep(session_lifecycle::MAINTENANCE_INTERVAL).await;
+                let delay = if failed { std::time::Duration::from_secs(1) } else { backstop };
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    _ = tokio::time::sleep(delay) => {
+                        if !failed {
+                            backstop = (backstop * 2).min(std::time::Duration::from_secs(1800));
+                        }
+                    }
+                    result = wake.changed() => {
+                        if result.is_err() { break }
+                        backstop = session_lifecycle::MAINTENANCE_INTERVAL;
+                        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    }
+                }
             }
         });
         let weak = Arc::downgrade(self);

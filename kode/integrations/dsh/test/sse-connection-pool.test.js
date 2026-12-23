@@ -381,13 +381,14 @@ test('agent client reuses the notification stream for directory changes instead 
   const source = readFileSync(new URL('../src/agent-client.js', import.meta.url), 'utf8')
   const start = source.indexOf('    ctx.inject([\'kodeTransport\']')
   const end = source.indexOf("    ctx.slots.inject('conversation.input.activity'", start)
-  let refreshes = 0, dispose, directory
+  let refreshes = 0, treeRefreshes = 0, dispose, directory
   const opened = []
   const transport = { current: 'local', path: path => path, subscribe: () => () => {} }
   const listeners = new Set()
   vm.runInNewContext(source.slice(start, end), {
     transport, API: '/api/kode',
     refreshWorkspaceDirectory: () => { refreshes++ },
+    refreshSessionTree: () => { treeRefreshes++ },
     ctx: {
       get: () => ({ onRuntimesChanged: () => () => {}, onDirectoryChanged: fn => { directory = fn; listeners.add(fn); return () => listeners.delete(fn) } }),
       inject: (_keys, run) => run({ kodeTransport: transport, effect: start => { dispose = start() } }),
@@ -403,6 +404,7 @@ test('agent client reuses the notification stream for directory changes instead 
   directory('local', { revision: 0 })
   directory('local', { revision: 1 })
   assert.equal(refreshes, 4)
+  assert.equal(treeRefreshes, 4)
   dispose()
   assert.equal(listeners.size, 0)
 })

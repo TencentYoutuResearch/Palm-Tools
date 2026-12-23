@@ -2687,6 +2687,41 @@ async fn completion_reply_over_http_marks_the_child_done() {
     assert_eq!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["child"]["state"], "done");
 }
 
+#[tokio::test]
+async fn session_lifecycle_wakes_on_workspace_archive_commit() {
+    let s = server("archive-subscription", vec![]).await;
+    let hub = &s.hub;
+    let workspace = super::workspaces::ensure(hub).unwrap();
+    let revision = workspace["revision"].as_u64().unwrap();
+    let mut wake = hub.store.lifecycle_wake.subscribe();
+
+    // Wait for the startup pass so the assertions exercise the subscription.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while hub.ext.store.state("lifecycle_workspace_cursor").unwrap().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+
+    hub.store.save_document("session-tree", 0, json!({
+        "version": 1,
+        "links": {"child": {"parent": "parent", "kind": "helper"}}
+    })).unwrap();
+    let mut value = workspace["value"].clone();
+    value["global"]["archivedSessionIds"] = json!(["parent"]);
+    super::session_lifecycle::save_workspace_archive(hub, revision, value).unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let stored = hub.store.document("session-lifecycle").unwrap();
+            if stored["value"]["sessions"]["child"]["state"] == "done" {
+                assert_eq!(stored["value"]["sessions"]["parent"]["state"], "archived");
+                break;
+            }
+            wake.changed().await.unwrap();
+        }
+    }).await.expect("workspace revision wakes the lifecycle worker");
+}
+
 /// dsh's archive-session writes the workspaces document directly; its hook
 /// must mark the archived parent's children done.
 #[tokio::test]
