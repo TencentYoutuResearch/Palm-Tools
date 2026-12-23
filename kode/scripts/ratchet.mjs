@@ -25,13 +25,52 @@ function presentFile(directory, path) {
   }
 }
 
+/** A changed path that is itself evidence: contracts, the ledger, or a test file. */
 const evidence = path => /^kode\/(?:contracts\/|testing\/invariants\.json$)/.test(path)
-  || /(?:^|\/)(?:tests?|__tests__)(?:\/|\.rs$)|\.test\.[^/]+$/.test(path);
+  || /(?:^|\/)(?:tests?|__tests__)(?:\/|\.rs$)/.test(path)
+  || /(?:^|\/)[^/]*_tests\.rs$/.test(path)
+  || /\.test\.[^/]+$/.test(path);
 
 const production = path => /^kode\//.test(path) && !evidence(path)
   && /\.(?:rs|[cm]?[jt]sx?|svelte|vue|py|sh)$/.test(path);
 
-export function evaluate(invariants, { directory = root, paths = [], titles = [], strict = false } = {}) {
+// Rust also keeps tests inside production .rs files (inline `#[cfg(test)] mod tests`),
+// so paths alone cannot describe the evidence in a fix/refactor diff.
+const testAttribute = /^\+\s*#\[(?:(?:[A-Za-z_]\w*::)*test(?:\s*\([^)]*\))?|rstest|test_case(?:\s*\([^)]*\))?)\]/;
+const cfgTestAttribute = /^\+\s*#\[cfg\(test\)\]/;
+const testModule = /^\+\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+tests\b/;
+
+/** Paths under kode/ whose unified diff adds Rust test items. */
+export function rustTestEvidence(diff) {
+  const paths = new Set();
+  let path = null;
+  let cfgTest = false;
+  let moduleAdded = false;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      path = null;
+      cfgTest = moduleAdded = false;
+      continue;
+    }
+    const header = /^\+\+\+ b\/(.+)$/.exec(line);
+    if (header) {
+      path = /^kode\//.test(header[1]) ? header[1] : null;
+      continue;
+    }
+    if (!path || !line.startsWith('+') || line.startsWith('+++')) continue;
+    if (testAttribute.test(line)) {
+      paths.add(path);
+    } else if (cfgTestAttribute.test(line)) {
+      cfgTest = true;
+    } else if (testModule.test(line)) {
+      moduleAdded = true;
+    }
+    if (cfgTest && moduleAdded) paths.add(path);
+  }
+  return paths;
+}
+
+export function evaluate(invariants, { directory = root, paths = [], titles = [], strict = false, diff = '' } = {}) {
   const errors = [];
   const warnings = [];
   const matched = [];
@@ -56,8 +95,9 @@ export function evaluate(invariants, { directory = root, paths = [], titles = []
     const touched = paths.filter(path => applies_to.some(glob => matchesGlob(path, glob)) || verified_by.includes(path));
     if (touched.length) matched.push({ id, paths: touched });
   }
-  if (titles.some(fixOrRefactor)
-    && paths.some(production) && !paths.some(path => evidence(path) && presentFile(directory, path))) {
+  const inlineTests = rustTestEvidence(diff);
+  if (titles.some(fixOrRefactor) && paths.some(production)
+    && !paths.some(path => (evidence(path) || inlineTests.has(path)) && presentFile(directory, path))) {
     warnings.push('Fix/refactor changes production code without updating a test, contract, or the invariant ledger.');
   }
   return { ok: !errors.length && (!strict || !warnings.length), total: ids.size, matched, errors, warnings };
@@ -71,8 +111,10 @@ function main() {
   const commit = base === undefined ? null : git('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).trim();
   const paths = commit ? git('diff', '--name-only', '--no-renames', '-z', `${commit}..HEAD`, '--').split('\0').filter(Boolean) : [];
   const titles = commit ? git('log', '--format=%s', `${commit}..HEAD`, '--').trim().split('\n') : [];
+  const diff = commit ? git('diff', '--unified=0', '--no-renames', '--no-ext-diff', '--no-color',
+    `${commit}..HEAD`, '--', '*.rs') : '';
   if (title) titles.push(title);
-  const result = evaluate(JSON.parse(readFileSync(resolve(root, ledger), 'utf8')), { paths, titles, strict });
+  const result = evaluate(JSON.parse(readFileSync(resolve(root, ledger), 'utf8')), { paths, titles, diff, strict });
   if (json) console.log(JSON.stringify(result, null, 2));
   else {
     console.log(`## Invariant ratchet (${result.total} entries, ${result.matched.length} matched)`);
