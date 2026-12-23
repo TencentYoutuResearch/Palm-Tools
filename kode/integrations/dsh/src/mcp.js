@@ -7,10 +7,10 @@ import { eventPage, messagePage, messageTitleParameter } from './message-pages.j
 import { compactSessionCatalog, filterSessionDirectory, sessionListParameters } from './session-search.js'
 const prefix = '/api/v1/messaging/'
 const readToken = async file => (await readFile(file, 'utf8')).trim()
-const nativeSession = process.env.KODE_MESSAGING_ADMIN_TOKEN_FILE && /^\d+$/.test(process.env.KODE_SESSION_ID ?? '')
-if (process.env.KODE_MANAGED_SESSION === '1' && (process.env.KODE_MESSAGING_TOKEN_FILE || !nativeSession)) {
+if (process.env.KODE_MANAGED_SESSION === '1') {
   throw new Error('Static Kode messaging is disabled in managed sessions. Use the session-bound kode tools.')
 }
+const nativeSession = process.env.KODE_MESSAGING_ADMIN_TOKEN_FILE && /^\d+$/.test(process.env.KODE_SESSION_ID ?? '')
 let client = new BackendClient(process.env.KODE_MESSAGING_URL ?? 'http://127.0.0.1:47870', '')
 if (process.env.KODE_MESSAGING_TOKEN_FILE) client = client.forSession(await readToken(process.env.KODE_MESSAGING_TOKEN_FILE))
 else if (nativeSession) {

@@ -141,7 +141,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
             const next = JSON.parse(event.data).revision
             const advanced = Number.isSafeInteger(next) && next > revision
             changed(next)
-            if (advanced && nameListeners.size && !document.hidden) void refreshNames()
+            if (advanced && nameListeners.size && !document.hidden) void refreshNames({ minIntervalMs: NAMES_EVENT_THROTTLE_MS })
           })
           expectHeartbeat()
         }
@@ -418,16 +418,39 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.effect(() => {
       const NAMES_FALLBACK_POLL_MS = 120_000
       const NAMES_WAKE_THROTTLE_MS = 30_000
+      const EVENT_THROTTLE_MS = typeof NAMES_EVENT_THROTTLE_MS === 'number' ? NAMES_EVENT_THROTTLE_MS : 800
+      let eventRefreshQueued = false
+      let disposed = false
       const poll = (minIntervalMs = 0) => {
-        if (nameListeners.size && !document.hidden) void refreshNames({ minIntervalMs })
+        if (!disposed && nameListeners.size && !document.hidden) void refreshNames({ minIntervalMs })
       }
       const wake = () => poll(NAMES_WAKE_THROTTLE_MS)
-      const refreshOnEvent = () => poll(0)
+      const refreshOnEvent = () => {
+        if (disposed || eventRefreshQueued || !nameListeners.size || document.hidden) return
+        eventRefreshQueued = true
+        const run = () => {
+          eventRefreshQueued = false
+          poll(EVENT_THROTTLE_MS)
+        }
+        if (typeof queueMicrotask === 'function') queueMicrotask(run)
+        else Promise.resolve().then(run)
+      }
       const timer = setInterval(() => poll(NAMES_FALLBACK_POLL_MS - 5000), NAMES_FALLBACK_POLL_MS)
       const notifications = ctx.get?.('kodeNotifications') ?? ctx.kodeNotifications
+      const lastDirectoryRevision = new Map()
       const stopDirectory = typeof notifications?.onDirectoryChanged === 'function'
-        ? notifications.onDirectoryChanged(host => {
-          if (host && host !== (transport?.current ?? 'local')) return
+        ? notifications.onDirectoryChanged((host, data) => {
+          const activeHost = transport?.current ?? 'local'
+          const targetHost = host || 'local'
+          if (targetHost !== activeHost) return
+          const rev = data?.revision
+          if (Number.isSafeInteger(rev) && rev > 0) {
+            const prev = lastDirectoryRevision.get(targetHost) ?? 0
+            if (rev <= prev) return
+            lastDirectoryRevision.set(targetHost, rev)
+          } else if (rev === 0) {
+            lastDirectoryRevision.set(targetHost, 0)
+          }
           refreshOnEvent()
         })
         : undefined
@@ -449,6 +472,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       window.addEventListener?.('kode-system-resume', refreshOnEvent)
       document.addEventListener?.('visibilitychange', wake)
       return () => {
+        disposed = true
         clearInterval(timer)
         stopDirectory?.()
         sessionTreeStore.listeners.delete(onTreeChanged)

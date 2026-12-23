@@ -52,6 +52,13 @@ async function receive(message) {
       !existsSync(join(process.env.CODEX_HOME, params.threadId))) {
     return send({ id, error: { code: -32600, message: process.env.KODE_FIXTURE_RESUME_ERROR ?? `no rollout found for thread id ${params.threadId}` } })
   }
+  if ((method === 'thread/start' || method === 'thread/resume' || method === 'thread/fork')
+      && process.env.KODE_FIXTURE_REQUIRE_DISABLED_MAILBOX_TRANSPORT === '1'
+      && params?.config?.mcp_servers?.kode_sessions
+      && !params.config.mcp_servers.kode_sessions.command
+      && !params.config.mcp_servers.kode_sessions.url) {
+    return send({ id, error: { code: -32602, message: 'Invalid transport configuration for mcp_servers.kode_sessions: missing command or url' } })
+  }
   if (method === 'thread/start' && process.env.KODE_FIXTURE_START_ERROR) {
     return send({ id, error: { code: -32600, message: process.env.KODE_FIXTURE_START_ERROR } })
   }

@@ -557,7 +557,7 @@
         if (!stale) return refreshSessionTree({ force: true })
       })
       if (typeof nameListeners !== 'undefined' && nameListeners?.size && !(typeof document !== 'undefined' && document.hidden) && typeof refreshNames === 'function') {
-        void refreshNames()
+        void refreshNames({ minIntervalMs: typeof NAMES_EVENT_THROTTLE_MS === 'number' ? NAMES_EVENT_THROTTLE_MS : 800 })
       }
       return () => { stale = true }
     }, [relayRevision])

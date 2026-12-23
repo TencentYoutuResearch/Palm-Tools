@@ -382,14 +382,18 @@
   }
   function CommunicationRows({ sessionId, sessions, messages, renderFactorySlot }) {
     const nameOf = useNames(sessions)
-    const localNodeId = namesStore.getSnapshot()?.nodeId
+    const directorySnap = namesStore.getSnapshot()
+    const workspaceSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
     return h(DisclosurePanelRows, { key: cardKey(sessionId), rows: messages.toReversed(), renderFactorySlot,
       rowProps: row => {
         const key = relayKind(row, messages), kind = relayKinds[key], peer = relayPeer(row, nameOf), title = relayTitle(row)
         const { badge, label: delivery } = relayBadge(row, key), state = [kind.label, delivery].filter(Boolean).join('，')
         const peerAvatar = row.sessionId && typeof nameOf?.avatar === 'function' ? nameOf.avatar(row.nodeId, row.sessionId) : null
         const avatarNode = peerAvatar && typeof renderRelayPeerAvatar === 'function' ? renderRelayPeerAvatar(peerAvatar, 16) : null
-        const canJump = Boolean(row.sessionId && !String(row.sessionId).startsWith('kode:notice:') && (!row.nodeId || row.nodeId === localNodeId))
+        const rowScope = typeof resolvePeerHostScope === 'function'
+          ? resolvePeerHostScope(row.nodeId, { directory: directorySnap, workspaceDirectory: workspaceSnap })
+          : { isCurrentHost: !row.nodeId || row.nodeId === directorySnap?.nodeId }
+        const canJump = Boolean(row.sessionId && !String(row.sessionId).startsWith('kode:notice:') && rowScope.isCurrentHost)
         const jumpLabel = canJump ? kodeT('跳转对端会话：{name}', { name: peer.name }) : undefined
         const peerIdentity = [
           ...(avatarNode ? [avatarNode] : []),
@@ -1343,8 +1347,9 @@
     const title = { kode_sessions_list: '查找会话', kode_sessions_create: '创建协作会话', kode_sessions_send: args?.text('in_reply_to') ? '回复会话' : '发送会话消息', kode_sessions_read: '读取会话消息', kode_sessions_wait: '等待会话回复' }[toolName]
     const msgStatus = typeof result?.message?.status === 'string' ? result.message.status : ''
     const status = block.isError ? '调用失败' : phase !== 'result' ? '进行中' : msgStatus ? (Object.hasOwn(deliveryStatusLabels, msgStatus) ? deliveryStatusLabels[msgStatus] : msgStatus) : result?.timed_out ? '暂未收到新消息' : '已返回'
-    if (toolName === 'kode_sessions_send' && target) {
-      const targetNode = args?.text('node_id'), targetSession = args?.text('session_id')
+    if (toolName === 'kode_sessions_send' && (target || block.isError)) {
+      const targetNode = args?.text('node_id')?.trim() || undefined
+      const targetSession = args?.text('session_id')?.trim() || undefined
       const resolvedPeer = typeof nameOf?.resolve === 'function'
         ? nameOf.resolve(targetNode, targetSession, { refreshOnMiss: !block.isError })
         : null
@@ -1353,7 +1358,13 @@
       const peerUnresolved = resolvedPeer
         ? !resolvedPeer.known
         : (rawPeer === '会话名称暂不可用' || rawPeer === t('会话名称暂不可用'))
-      const invalidTarget = Boolean(block.isError && (!targetSession || !targetNode || peerUnresolved))
+      const errorText = [
+        typeof result?.error === 'string' ? result.error : result?.error?.message,
+        typeof result?.message === 'string' ? result.message : '',
+        typeof raw === 'string' ? raw : '',
+      ].filter(Boolean).join('\n')
+      const invalidTarget = Boolean(block.isError && (!targetSession || !targetNode || isInvalidSendTargetError(errorText)))
+      const canJumpPeer = !invalidTarget && !(block.isError && peerUnresolved)
       const targetSummary = targetSession
         ? (targetSession.length > 24 ? `${targetSession.slice(0, 20)}…` : targetSession)
         : target
@@ -1368,7 +1379,7 @@
       const outcome = block.isError ? { badge: 'fail', label: '未送达：通信未成功' } : phase !== 'result' ? {} : relayBadge(sent || { direction: 'sent', status: result?.message?.status }, kind)
       return h('section', { className: 'kode-relay', 'aria-label': title, 'data-open': open ? '' : undefined },
         // The send time is the bridge's created_at; a failed call has no result, so no time rather than the call's.
-        h(RelayToggle, { peer: { direction: 'to', name: peer, title: peerTitle, canJump: !invalidTarget, avatar: peerAvatar, nodeId: targetNode, sessionId: invalidTarget ? undefined : targetSession }, time: relayTime(result?.message?.created_at, '发送于'), title: relayTitle({ title: args?.text('title') ?? result?.message?.title ?? relayTitlePrefix(content).title, replyTo: args?.text('in_reply_to') }), open, onToggle: () => setOpen(!open), kind, badge: outcome.badge, state: [relayKinds[kind].label, outcome.label].filter(Boolean).join('，') }),
+        h(RelayToggle, { peer: { direction: 'to', name: peer, title: peerTitle, canJump: canJumpPeer, avatar: peerAvatar, nodeId: targetNode, sessionId: invalidTarget ? undefined : targetSession }, time: relayTime(result?.message?.created_at, '发送于'), title: relayTitle({ title: args?.text('title') ?? result?.message?.title ?? relayTitlePrefix(content).title, replyTo: args?.text('in_reply_to') }), open, onToggle: () => setOpen(!open), kind, badge: outcome.badge, state: [relayKinds[kind].label, outcome.label].filter(Boolean).join('，') }),
         open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relayTitlePrefix(content).content, className: 'kode-relay-body' }), block.isError && h(Failure, { text: '通信未成功。' })),
       )
     }
@@ -1379,6 +1390,16 @@
       target && h('div', { className: 'kode-tool-target' }, kodeT('From {from}（当前） To {to}', { from: nameOf(undefined, sessionId), to: nameOf(args?.text('node_id'), args?.text('session_id')) })),
       open && h('div', { className: 'kode-tool-detail' }, block.isError && h(Failure, { text: '通信未成功。' }), Array.isArray(result?.sessions) && h('ul', null, ...result.sessions.map(s => h('li', { key: `${s.address.node_id}/${s.address.session_id}` }, nameOf(s.address.node_id, s.address.session_id)))), Array.isArray(result?.events) && h('div', null, ...result.events.map((event, index) => h('p', { key: index }, event.message?.content ?? event.content ?? '收到一条投递状态更新')))),
     )
+  }
+  function isInvalidSendTargetError(text) {
+    if (typeof text !== 'string' || !text.trim()) return false
+    if (/\bunknown\s+target\b/i.test(text)) return true
+    if (/\bmissing\s+field\s+[`"']?(?:node_id|session_id)[`"']?/i.test(text)) return true
+    if (/\binvalid\b[^\r\n]*\b(?:target|session|session_id|node_id)\b/i.test(text)) return true
+    if (/Kode backend is missing\b[^\r\n]*\(HTTP 404\)/i.test(text)) return false
+    if (/\b(?:target|session|recipient|peer|node)\b[^\r\n]*\b(?:not\s+found|does\s+not\s+exist|unregistered)\b/i.test(text)) return true
+    if (/(?:^|[\s(])(?:HTTP\s*)?(?:400|404)(?:[\s):]|$)[^\r\n]*\b(?:target|session|session_id|node|node_id|recipient|peer|address)\b/i.test(text)) return true
+    return false
   }
   const DELEGATION_PERMISSION_LABELS = Object.assign(Object.create(null), {
     plan: '只读审查',
@@ -1398,8 +1419,16 @@
     const compactPath = value => String(value).replace(/^\/(?:Users|home)\/[^/]+/, '~')
     const targetNode = cleanText(result?.address?.node_id) || undefined
     const targetSession = cleanText(result?.address?.session_id) || undefined
-    const localNodeId = typeof namesStore === 'object' ? namesStore?.getSnapshot?.()?.nodeId : undefined
-    const canOpen = Boolean(targetSession && !targetSession.startsWith('kode:notice:') && (!targetNode || (localNodeId != null && targetNode === localNodeId)))
+    const directorySnap = typeof namesStore === 'object' ? namesStore?.getSnapshot?.() : undefined
+    const workspaceDirectory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
+    const targetScope = typeof resolvePeerHostScope === 'function'
+      ? resolvePeerHostScope(targetNode, { directory: directorySnap, workspaceDirectory })
+      : {
+        isLocalHost: !targetNode || targetNode === 'local' || targetNode === 'self',
+        isCurrentHost: !targetNode || targetNode === 'self' || (directorySnap?.nodeId != null && targetNode === directorySnap.nodeId),
+      }
+    const targetIsLocal = targetScope.isLocalHost
+    const canOpen = Boolean(targetSession && !targetSession.startsWith('kode:notice:') && targetScope.isCurrentHost)
 
     const isError = Boolean(block?.isError || result?.error)
     const rawError = cleanText(result?.error)
@@ -1413,8 +1442,8 @@
     const rosterAgents = Array.isArray(roster?.agents) ? roster.agents : []
     const botId = cleanText(result?.bot_id) || argText('bot_id')
     const roleId = cleanText(result?.role_id) || argText('role_id')
-    const matchedBot = (botId && rosterBots.find(row => row && row.id === botId))
-      || (targetSession && typeof botOfSession === 'function' ? botOfSession(roster, targetSession) : null)
+    const matchedBot = (botId && (!targetNode || targetIsLocal) && rosterBots.find(row => row && row.id === botId))
+      || (targetSession && targetIsLocal && typeof botOfSession === 'function' ? botOfSession(roster, targetSession) : null)
       || null
     const rawAgent = cleanText(result?.agent) || argText('agent')
     const rawProfileId = cleanText(result?.profile_id)
@@ -1448,15 +1477,12 @@
     const treeLinks = typeof useSessionTreeLinks === 'function'
       ? useSessionTreeLinks()
       : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : [])
-    const targetIsLocal = !targetNode || (localNodeId != null ? targetNode === localNodeId : !/^(?:ssh[:/]|remote[:/])/i.test(targetNode))
+    const matchTreeChild = typeof matchesSessionTreeChild === 'function'
+      ? matchesSessionTreeChild
+      : (linkChild, sid) => linkChild != null && String(linkChild).trim() === sid
     const treeTitle = (() => {
       if (!targetSession || !targetIsLocal || !Array.isArray(treeLinks)) return ''
-      const link = treeLinks.find(row => row && (
-        String(row.child) === targetSession
-        || (row.alias != null && String(row.alias) === targetSession)
-        || (Array.isArray(row.aliases) && row.aliases.some(alias => String(alias) === targetSession))
-        || (row.child_id != null && String(row.child_id) === targetSession)
-      ))
+      const link = treeLinks.find(row => row && matchTreeChild(row.child, targetSession))
       const candidate = cleanText(link?.title)
       return candidate && !isPlaceholderPeerTitle(candidate) && candidate !== targetSession && !/^session-[0-9a-f-]+$/i.test(candidate)
         ? candidate
@@ -1471,9 +1497,9 @@
     const sentRelay = assignmentId && Array.isArray(relays) ? relays.find(row => row && row.direction === 'sent' && row.id === assignmentId) : undefined
     const replyRelay = assignmentId && Array.isArray(relays) ? relays.find(row => row && row.direction === 'received' && row.replyTo === assignmentId) : undefined
     const statuses = typeof useSessionStatuses === 'function' ? useSessionStatuses() : null
-    const liveStatus = targetSession && typeof statuses?.get === 'function' ? statuses.get(targetSession) : undefined
+    const liveStatus = targetSession && targetScope.isCurrentHost && typeof statuses?.get === 'function' ? statuses.get(targetSession) : undefined
     const catalogById = typeof useSessionCatalog === 'function' ? useSessionCatalog() : null
-    const catalogRow = targetSession && catalogById && typeof catalogById === 'object' && Object.hasOwn(catalogById, targetSession)
+    const catalogRow = targetSession && targetScope.isCurrentHost && catalogById && typeof catalogById === 'object' && Object.hasOwn(catalogById, targetSession)
       ? catalogById[targetSession]
       : undefined
 

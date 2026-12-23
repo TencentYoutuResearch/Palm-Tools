@@ -286,3 +286,40 @@ test('Codex starts, resumes and forks with selected MCP alongside the Kode proxy
     }
   } finally { await Promise.all([start.close(), resumed.close(), forked.close()]) }
 })
+
+test('withDisabledDesktopMailbox retries thread/start, thread/resume, and thread/fork with fallback command on invalid transport error', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-codex-mailbox-retry-')), log = join(root, 'rpc.jsonl')
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const server = { name: 'private', type: 'http', url: 'https://example.org/mcp', headers: {} }
+  const profile = {
+    executable: process.execPath,
+    args: [fixture],
+    env: {
+      KODE_FIXTURE_RPC_LOG: log,
+      KODE_FIXTURE_REQUIRE_DISABLED_MAILBOX_TRANSPORT: '1',
+      CODEX_HOME: join(root, 'home'),
+    },
+    botCapabilities: { servers: new Map([[server.name, server]]), skills: new Map([['private', {}]]) },
+  }
+  const tools = [{ name: 'kode_skill_read', description: 'Read skill', parameters: { type: 'object' } }]
+  const start = new CodexSession(profile, root), resumed = new CodexSession(profile, root), forked = new CodexSession(profile, root)
+  try {
+    const id = await start.open({}, tools)
+    assert.equal(await resumed.open({ threadId: id, nativeToolSchema: start.nativeToolSchema }, tools), id)
+    assert.ok(await forked.forkThread(id, { canUseLatest: true }, tools))
+    const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
+      const attempts = rows.filter(row => row.method === method)
+      assert.equal(attempts.length, 2, `${method} retries once when server rejects disabled entry without transport`)
+      assert.deepEqual(attempts[0].params.config.mcp_servers.kode_sessions, { enabled: false })
+      assert.deepEqual(attempts[1].params.config.mcp_servers.kode_sessions, {
+        enabled: false,
+        command: 'kode-sessions-disabled',
+      })
+      assert.equal(attempts[1].params.config.mcp_servers.private.url, server.url)
+      assert.ok(attempts[1].params.config.mcp_servers.kode.command)
+    }
+  } finally {
+    await Promise.all([start.close(), resumed.close(), forked.close()])
+  }
+})

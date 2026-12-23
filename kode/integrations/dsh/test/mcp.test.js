@@ -1,4 +1,5 @@
 import { checkMcpPages } from './support/mcp-pages.js'
+import { sessionMcp } from './support/session-mcp.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
@@ -21,7 +22,7 @@ test('MCP exposes session-bound model tools over real stdio and HTTP', { skip: !
   const source = await admin.call('/api/v1/messaging/sessions', { session_id: `mcp-${randomUUID()}`, title: 'MCP caller', runtime: 'external' })
   const target = await admin.call('/api/v1/messaging/sessions', { session_id: `target-${randomUUID()}`, title: 'Target', runtime: 'external' })
   const ownToken = join(root, 'session.token'); await writeFile(ownToken, source.owner_token, { mode: 0o600 })
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/mcp.js', import.meta.url))], { env: { ...process.env, KODE_MESSAGING_URL: url, KODE_MESSAGING_TOKEN_FILE: ownToken }, stdio: ['pipe', 'pipe', 'inherit'] })
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/mcp.js', import.meta.url))], { env: { ...process.env, KODE_MANAGED_SESSION: '', KODE_MESSAGING_URL: url, KODE_MESSAGING_TOKEN_FILE: ownToken }, stdio: ['pipe', 'pipe', 'inherit'] })
   const pending = new Map(); let next = 0
   const lines = createInterface({ input: child.stdout })
   lines.on('line', line => { const result = JSON.parse(line); pending.get(result.id)?.(result); pending.delete(result.id) })
@@ -65,16 +66,49 @@ test('MCP exposes session-bound model tools over real stdio and HTTP', { skip: !
   }
 })
 
-test('managed stdio MCP rejects static credentials before reading the file', async () => {
-  await assert.rejects(promisify(execFile)(process.execPath, [fileURLToPath(new URL('../src/mcp.js', import.meta.url))], {
-    env: { KODE_MANAGED_SESSION: '1', KODE_MESSAGING_TOKEN_FILE: '/nonexistent/kode-fixture-token' },
-    timeout: 5000,
-  }), error => {
-    assert.equal(error.code, 1)
-    assert.equal(error.stdout, '')
-    assert.match(error.stderr, /Static Kode messaging is disabled in managed sessions/)
-    return true
+test('managed stdio MCP unconditionally rejects both static token files and native admin-token + numeric KODE_SESSION_ID credentials', async () => {
+  const mcpPath = fileURLToPath(new URL('../src/mcp.js', import.meta.url))
+  for (const env of [
+    { KODE_MANAGED_SESSION: '1', KODE_MESSAGING_TOKEN_FILE: '/nonexistent/kode-fixture-token' },
+    {
+      KODE_MANAGED_SESSION: '1',
+      KODE_MESSAGING_ADMIN_TOKEN_FILE: '/nonexistent/kode-admin-token',
+      KODE_SESSION_ID: '42',
+    },
+    { KODE_MANAGED_SESSION: '1' },
+  ]) {
+    await assert.rejects(promisify(execFile)(process.execPath, [mcpPath], {
+      env,
+      timeout: 5000,
+    }), error => {
+      assert.equal(error.code, 1)
+      assert.equal(error.stdout, '')
+      assert.match(error.stderr, /Static Kode messaging is disabled in managed sessions/)
+      return true
+    })
+  }
+})
+
+test('sessionMcp helper explicitly clears KODE_MANAGED_SESSION so tests succeed inside managed sessions', { timeout: 5000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-session-mcp-helper-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const server = createServer((_req, res) => {
+    res.setHeader('content-type', 'application/json')
+    res.end('{}')
   })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const previous = process.env.KODE_MANAGED_SESSION
+  process.env.KODE_MANAGED_SESSION = '1'
+  t.after(() => {
+    if (previous === undefined) delete process.env.KODE_MANAGED_SESSION
+    else process.env.KODE_MANAGED_SESSION = previous
+  })
+  const mcp = await sessionMcp(
+    { root, url: `http://127.0.0.1:${server.address().port}` },
+    { owner_token: 'fixture-owner-token', session: { address: { session_id: 'helper-fixture' } } },
+  )
+  await mcp.close()
 })
 
 test('external stdio MCP registers messaging tools and marks only empty waits as timed out', { timeout: 5000 }, async t => {

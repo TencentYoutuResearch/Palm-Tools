@@ -17,32 +17,49 @@
   }
   let namesSnapshot = { sessions: [], nodeId: undefined, error: '' }, namesPending, namesLastFetchedAt = 0
   let namesSnapshotPrint = JSON.stringify(namesSnapshot)
+  let namesSettledHost, lastKnownLocalNodeId
+  const NAMES_EVENT_THROTTLE_MS = 800
   const nameListeners = new Set()
   const namesStore = { subscribe: fn => { nameListeners.add(fn); return () => nameListeners.delete(fn) }, getSnapshot: () => namesSnapshot }
   async function refreshNames({ minIntervalMs = 0 } = {}) {
-    if (namesPending) return namesPending
-    if (minIntervalMs > 0 && namesLastFetchedAt > 0 && !namesSnapshot.error && (Date.now() - namesLastFetchedAt) < minIntervalMs) {
+    const reqHost = (typeof transport === 'object' && typeof transport?.current === 'string' && transport.current.trim())
+      ? transport.current.trim()
+      : 'local'
+    if (namesPending?.host === reqHost) return namesPending.promise
+    if (minIntervalMs > 0 && namesLastFetchedAt > 0 && (!namesSettledHost || namesSettledHost === reqHost) && !namesSnapshot.error && (Date.now() - namesLastFetchedAt) < minIntervalMs) {
       return namesSnapshot
     }
-    namesPending = (async () => {
+    const read = { host: reqHost }
+    namesPending = read
+    read.promise = (async () => {
       let changed = false
       try {
         const response = await fetchHost('/api/kode/sessions', { credentials: 'same-origin', cache: 'no-store' })
         if (!response.ok) throw new Error('暂时无法读取会话名称')
         const next = { ...await parseHostJson(response), error: '' }
-        namesLastFetchedAt = Date.now()
-        const print = JSON.stringify(next)
-        if (print !== namesSnapshotPrint) { namesSnapshotPrint = print; namesSnapshot = next; changed = true }
+        if (namesPending === read) {
+          namesLastFetchedAt = Date.now()
+          namesSettledHost = reqHost
+          if (reqHost === 'local' && typeof next.nodeId === 'string' && next.nodeId.trim()) {
+            lastKnownLocalNodeId = next.nodeId.trim()
+          }
+          const print = JSON.stringify(next)
+          if (print !== namesSnapshotPrint) { namesSnapshotPrint = print; namesSnapshot = next; changed = true }
+        }
       } catch {
-        const next = { ...namesSnapshot, error: '暂时无法读取会话名称' }
-        const print = JSON.stringify(next)
-        if (print !== namesSnapshotPrint) { namesSnapshotPrint = print; namesSnapshot = next; changed = true }
+        if (namesPending === read) {
+          const next = { ...namesSnapshot, error: '暂时无法读取会话名称' }
+          const print = JSON.stringify(next)
+          if (print !== namesSnapshotPrint) { namesSnapshotPrint = print; namesSnapshot = next; changed = true }
+        }
       } finally {
-        namesPending = undefined
-        if (changed) for (const fn of nameListeners) fn()
+        if (namesPending === read) {
+          namesPending = undefined
+          if (changed) for (const fn of nameListeners) fn()
+        }
       }
     })()
-    return namesPending
+    return read.promise
   }
   function useNames(sessions) {
     const directory = useSyncExternalStore(namesStore.subscribe, namesStore.getSnapshot)
@@ -59,19 +76,18 @@
         : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : []))
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
-    useEffect(() => { void refreshNames() }, [])
+    useEffect(() => { void refreshNames({ minIntervalMs: typeof NAMES_EVENT_THROTTLE_MS === 'number' ? NAMES_EVENT_THROTTLE_MS : 800 }) }, [])
     const resolveName = (nodeId, sessionId, { refreshOnMiss = true } = {}) => {
       const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
       // Watches and the task board write as Kode itself.
       if (sid.startsWith('kode:notice:')) return { name: 'Kode 通知', known: true, resolved: true }
       if (!sid) return { name: '会话名称暂不可用', known: false, resolved: false }
 
-      const explicitRemote = isExplicitRemoteNode(nodeId, workspaceDirectory)
-      const isLocal = nodeId == null || nodeId === '' || (directory?.nodeId != null ? nodeId === directory.nodeId : !explicitRemote)
-      const targetNode = nodeId ?? directory?.nodeId
+      const hostScope = resolvePeerHostScope(nodeId, { directory, workspaceDirectory })
+      const { isLocalHost, isCurrentHost, viewingLocalHost, currentHostId, targetNode, rawNode } = hostScope
 
-      // 1. Local session catalog (`local.byId`)
-      const localRow = isLocal && local?.byId && Object.hasOwn(local.byId, sid) ? local.byId[sid] : undefined
+      // 1. Local session catalog (`local.byId`) — strictly local computer only
+      const localRow = isLocalHost && viewingLocalHost && local?.byId && Object.hasOwn(local.byId, sid) ? local.byId[sid] : undefined
       const localTitle = localRow
         ? (cleanSessionTitle(localRow.title, sid)
           || cleanSessionTitle(localRow.displayTitle, sid)
@@ -80,17 +96,24 @@
 
       // 2. `/api/kode/sessions` directory (`directory.sessions`)
       const dirSessions = Array.isArray(directory?.sessions) ? directory.sessions : []
-      const row = dirSessions.find(s => s?.address?.node_id === targetNode && String(s?.address?.session_id) === sid)
-        ?? (directory?.nodeId == null && isLocal
-          ? dirSessions.find(s => String(s?.address?.session_id) === sid)
-          : undefined)
+      const row = dirSessions.find(s => (
+        String(s?.address?.session_id) === sid
+        && (
+          (targetNode && s?.address?.node_id === targetNode)
+          || (rawNode && s?.address?.node_id === rawNode)
+        )
+      )) ?? (directory?.nodeId == null && isCurrentHost
+        ? dirSessions.find(s => String(s?.address?.session_id) === sid)
+        : undefined)
       const rowTitle = cleanSessionTitle(row?.title, sid)
 
-      // 3. Current host (or matching remote host) in `workspaceDirectory`
-      const wsHostId = workspaceDirectory?.current ?? 'local'
-      const wsHost = isLocal
-        ? workspaceDirectory?.hosts?.find(item => item?.id === wsHostId)
-        : (nodeId ? workspaceDirectory?.hosts?.find(item => item && item.id !== 'local' && (item.id === nodeId || item.node_id === nodeId)) : undefined)
+      // 3. Local host, current transport host, or matching remote host in `workspaceDirectory`
+      const wsHosts = Array.isArray(workspaceDirectory?.hosts) ? workspaceDirectory.hosts : []
+      const wsHost = isLocalHost
+        ? wsHosts.find(item => item?.id === 'local')
+        : isCurrentHost
+          ? wsHosts.find(item => item && item.id !== 'local' && (item.id === currentHostId || item.node_id === currentHostId || (targetNode && (item.id === targetNode || item.node_id === targetNode))))
+          : (rawNode ? wsHosts.find(item => item && item.id !== 'local' && (item.id === rawNode || item.node_id === rawNode)) : undefined)
       const wsRow = wsHost?.sessions?.find(item => String(item?.id) === sid)
       const wsTitle = wsRow
         ? (cleanSessionTitle(wsRow.title, sid)
@@ -98,9 +121,9 @@
           || cleanSessionTitle(wsRow.projections?.values?.title, sid))
         : ''
 
-      // 4. Partner roster (`useBotsData`): main session -> bot name, child session -> session title
+      // 4. Partner roster (`useBotsData`, local only): main session -> bot name, child session -> session title
       let rosterTitle = '', rosterMatched = false
-      if (isLocal && Array.isArray(roster?.bots)) {
+      if (isLocalHost && Array.isArray(roster?.bots)) {
         for (const bot of roster.bots) {
           if (!bot || typeof bot !== 'object') continue
           if (bot.main_session_id != null && String(bot.main_session_id) === sid) {
@@ -118,16 +141,12 @@
         }
       }
 
-      // 5. Session tree (`links` matching `child` or `alias`)
+      // 5. Session tree (`useSessionTreeLinks`, local `/api/kode/session-tree` links matching normalized `child`)
       let treeTitle = '', treeMatched = false
-      if (isLocal && Array.isArray(treeLinks)) {
+      if (isLocalHost && Array.isArray(treeLinks)) {
         for (const link of treeLinks) {
           if (!link || typeof link !== 'object') continue
-          const matches = String(link.child) === sid
-            || (link.alias != null && String(link.alias) === sid)
-            || (Array.isArray(link.aliases) && link.aliases.some(alias => String(alias) === sid))
-            || (link.child_id != null && String(link.child_id) === sid)
-          if (!matches) continue
+          if (!matchesSessionTreeChild(link.child, sid)) continue
           treeMatched = true
           treeTitle = cleanSessionTitle(link.title, sid)
           if (treeTitle) break
@@ -138,8 +157,8 @@
       const title = localTitle || rowTitle || wsTitle || rosterTitle || treeTitle
       if (title) return { name: title, known: true, resolved: true }
 
-      if (refreshOnMiss && isValidSessionIdForRefresh(sid)) {
-        scheduleNamesMissRefresh(useNames)
+      if (refreshOnMiss && !row && isValidSessionIdForRefresh(sid)) {
+        scheduleNamesMissRefresh(useNames, `${rawNode || targetNode || ''}/${sid}`, directory)
       }
       const known = Boolean(row || localRow || wsRow || rosterMatched || treeMatched)
       return {
@@ -162,14 +181,91 @@
     })
     return nameOf
   }
-  function isExplicitRemoteNode(nodeId, workspaceDirectory) {
-    if (nodeId == null || nodeId === '' || nodeId === 'local') return false
-    const raw = String(nodeId).trim()
-    if (!raw || raw === 'local') return false
-    if (/^(?:ssh[:/]|remote[:/])/i.test(raw)) return true
-    const hosts = workspaceDirectory?.hosts
-    if (Array.isArray(hosts) && hosts.some(host => host && host.id !== 'local' && (host.id === raw || host.node_id === raw))) return true
-    return false
+  function resolvePeerHostScope(nodeId, { directory, workspaceDirectory } = {}) {
+    const rawNode = nodeId == null ? '' : String(nodeId).trim()
+    const transportHost = typeof transport === 'object' && typeof transport?.current === 'string' ? transport.current.trim() : ''
+    const wsCurrentHost = typeof workspaceDirectory?.current === 'string' ? workspaceDirectory.current.trim() : ''
+    const currentHostId = (transportHost && transportHost !== 'local')
+      ? transportHost
+      : (wsCurrentHost && wsCurrentHost !== 'local')
+        ? wsCurrentHost
+        : 'local'
+    const viewingLocalHost = currentHostId === 'local'
+    const hosts = Array.isArray(workspaceDirectory?.hosts) ? workspaceDirectory.hosts : []
+    const localWsHost = hosts.find(host => host && host.id === 'local')
+    const confirmedLocalInWs = Boolean(
+      rawNode
+      && (
+        (localWsHost && (
+          localWsHost.node_id === rawNode
+          || localWsHost.nodeId === rawNode
+          || (Array.isArray(localWsHost.aliases) && localWsHost.aliases.includes(rawNode))
+        ))
+        || (typeof workspaceDirectory?.localNodeId === 'string' && workspaceDirectory.localNodeId === rawNode)
+      ),
+    )
+    const matchingRemoteWsHost = rawNode
+      ? hosts.find(host => host && host.id !== 'local' && (
+        host.id === rawNode
+        || host.node_id === rawNode
+        || host.nodeId === rawNode
+        || (Array.isArray(host.aliases) && host.aliases.includes(rawNode))
+      ))
+      : undefined
+    const explicitRemote = Boolean(
+      rawNode
+      && rawNode !== 'local'
+      && rawNode !== 'self'
+      && (/^(?:ssh[:/]|remote[:/])/i.test(rawNode) || matchingRemoteWsHost),
+    )
+    const dirNodeId = typeof directory?.nodeId === 'string' && directory.nodeId.trim() ? directory.nodeId.trim() : undefined
+    const dirMatchesCurrentHost = typeof namesSettledHost === 'string' ? namesSettledHost === currentHostId : true
+    const knownLocalNodeId = typeof lastKnownLocalNodeId === 'string' && lastKnownLocalNodeId ? lastKnownLocalNodeId : undefined
+
+    let isCurrentHost = false
+    if (!rawNode || rawNode === 'self') {
+      isCurrentHost = true
+    } else if (rawNode === 'local') {
+      isCurrentHost = viewingLocalHost
+    } else if (dirMatchesCurrentHost && dirNodeId != null && rawNode === dirNodeId) {
+      isCurrentHost = true
+    } else if (!viewingLocalHost && (rawNode === currentHostId || (matchingRemoteWsHost && (matchingRemoteWsHost.id === currentHostId || matchingRemoteWsHost.node_id === currentHostId)))) {
+      isCurrentHost = true
+    } else if (viewingLocalHost && confirmedLocalInWs && !explicitRemote) {
+      isCurrentHost = true
+    }
+
+    let isLocalHost = false
+    if (!explicitRemote) {
+      if (rawNode === 'local') {
+        isLocalHost = true
+      } else if (!rawNode || rawNode === 'self') {
+        isLocalHost = viewingLocalHost
+      } else if (confirmedLocalInWs) {
+        isLocalHost = true
+      } else if (viewingLocalHost && dirMatchesCurrentHost && dirNodeId != null && rawNode === dirNodeId) {
+        isLocalHost = true
+      } else if (knownLocalNodeId != null && rawNode === knownLocalNodeId) {
+        isLocalHost = true
+      }
+    }
+
+    const targetNode = (!rawNode || rawNode === 'self')
+      ? (dirMatchesCurrentHost ? dirNodeId : undefined)
+      : (rawNode === 'local' && viewingLocalHost && dirMatchesCurrentHost && dirNodeId)
+        ? dirNodeId
+        : rawNode
+
+    return { isLocalHost, isCurrentHost, viewingLocalHost, currentHostId, targetNode, rawNode }
+  }
+  function matchesSessionTreeChild(linkChild, sessionId) {
+    if (linkChild == null || !sessionId) return false
+    const child = String(linkChild).trim()
+    if (!child) return false
+    if (child === sessionId) return true
+    const stripPrincipal = id => (id.startsWith('kode:') && !id.startsWith('kode:notice:') ? id.slice(id.lastIndexOf(':') + 1) : id)
+    const normChild = stripPrincipal(child), normSid = stripPrincipal(sessionId)
+    return Boolean(normChild && normChild === normSid)
   }
   function isPlaceholderSessionTitle(value) {
     if (typeof value !== 'string') return true
@@ -198,20 +294,28 @@
     if (id === '__proto__' || id === 'constructor' || id === 'prototype' || id === 'toString' || id === 'valueOf') return false
     return /^[A-Za-z0-9._:@/-]+$/.test(id)
   }
-  function scheduleNamesMissRefresh(owner) {
+  function scheduleNamesMissRefresh(owner, missKey, directory) {
     const NAMES_MISS_REFRESH_MS = 2000
     if (typeof refreshNames !== 'function') return
     if (typeof document !== 'undefined' && document?.hidden) return
     if (typeof namesPending !== 'undefined' && namesPending) return
-    const state = (owner._miss ??= { scheduled: false, lastAt: 0 })
-    if (state.scheduled) return
+    const state = (owner._miss ??= { scheduled: false, lastAt: 0, snapshotRef: null, pendingKeys: new Set(), checkedKeys: new Set() })
+    if (directory !== undefined && state.snapshotRef !== directory) {
+      state.snapshotRef = directory
+      state.checkedKeys.clear()
+    }
+    if (missKey && !directory?.error && state.checkedKeys.has(missKey)) return
     const now = Date.now()
     const fetchedAt = typeof namesLastFetchedAt === 'number' ? namesLastFetchedAt : 0
     const lastAt = Math.max(state.lastAt, fetchedAt)
     if (lastAt > 0 && (now - lastAt) < NAMES_MISS_REFRESH_MS) return
+    if (missKey) state.pendingKeys.add(missKey)
+    if (state.scheduled) return
     state.scheduled = true
     const run = () => {
       state.scheduled = false
+      const queued = [...state.pendingKeys]
+      state.pendingKeys.clear()
       if (typeof document !== 'undefined' && document?.hidden) return
       if (typeof namesPending !== 'undefined' && namesPending) return
       const firedAt = Date.now()
@@ -219,6 +323,10 @@
       const prevAt = Math.max(state.lastAt, currentFetchedAt)
       if (prevAt > 0 && (firedAt - prevAt) < NAMES_MISS_REFRESH_MS) return
       state.lastAt = firedAt
+      for (const key of queued) {
+        if (state.checkedKeys.size >= 256) state.checkedKeys.clear()
+        state.checkedKeys.add(key)
+      }
       void refreshNames({ minIntervalMs: NAMES_MISS_REFRESH_MS })
     }
     if (typeof queueMicrotask === 'function') queueMicrotask(run)
@@ -238,15 +346,24 @@
   }
   function resolveRelayPeerAvatar({ nodeId, sessionId, names, local, workspaceDirectory, roster, avatarRules, avatars }) {
     if (!sessionId || String(sessionId).startsWith('kode:notice:')) return null
-    const targetNode = nodeId ?? names?.nodeId
-    const row = (names?.sessions ?? []).find(s => s?.address?.node_id === targetNode && String(s?.address?.session_id) === String(sessionId))
-    const isLocal = nodeId == null || (names?.nodeId != null && nodeId === names.nodeId)
-    const wsHost = workspaceDirectory?.current ?? 'local'
-    const directoryRow = isLocal
-      ? workspaceDirectory?.hosts?.find(item => item.id === wsHost)?.sessions?.find(item => String(item.id) === String(sessionId))
-      : undefined
-    const localRow = isLocal ? local?.byId?.[sessionId] : undefined
-    const bot = isLocal && typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
+    const hostScope = resolvePeerHostScope(nodeId, { directory: names, workspaceDirectory })
+    const { isLocalHost, isCurrentHost, viewingLocalHost, currentHostId, targetNode, rawNode } = hostScope
+    const row = (names?.sessions ?? []).find(s => (
+      String(s?.address?.session_id) === String(sessionId)
+      && (
+        (targetNode && s?.address?.node_id === targetNode)
+        || (rawNode && s?.address?.node_id === rawNode)
+      )
+    ))
+    const wsHosts = Array.isArray(workspaceDirectory?.hosts) ? workspaceDirectory.hosts : []
+    const wsHostObj = isLocalHost
+      ? wsHosts.find(item => item?.id === 'local')
+      : isCurrentHost
+        ? wsHosts.find(item => item && item.id !== 'local' && (item.id === currentHostId || item.node_id === currentHostId || (targetNode && (item.id === targetNode || item.node_id === targetNode))))
+        : (rawNode ? wsHosts.find(item => item && item.id !== 'local' && (item.id === rawNode || item.node_id === rawNode)) : undefined)
+    const directoryRow = wsHostObj?.sessions?.find(item => String(item.id) === String(sessionId))
+    const localRow = isLocalHost && viewingLocalHost ? local?.byId?.[sessionId] : undefined
+    const bot = isLocalHost && typeof botOfSession === 'function' ? botOfSession(roster, sessionId) : undefined
     if (bot && bot.main_session_id != null && String(bot.main_session_id) === String(sessionId)) return { kind: 'bot', bot }
     const botSessionRow = bot?.sessions?.find(item => String(item?.id) === String(sessionId))
 
@@ -298,7 +415,7 @@
       : (explicitAvatar ? { ...agentInfo.profile, avatar: explicitAvatar } : agentInfo.profile)
     const hasVisual = Boolean(resolvedProfile?.avatar?.id || resolvedProfile?.avatar?.url || agentInfo.type || resolvedProfile?.monogram)
     if (!hasVisual) return null
-    return { kind: 'agent', profile: resolvedProfile, host: isLocal ? 'local' : wsHost }
+    return { kind: 'agent', profile: resolvedProfile, host: isLocalHost ? 'local' : (wsHostObj?.id ?? currentHostId) }
   }
   function renderRelayPeerAvatar(peerAvatar, size = 16) {
     if (!peerAvatar) return null
@@ -463,9 +580,13 @@
     const label = peer.direction === 'to' ? ['To', '接收方'] : ['From', '发送方']
     const resolvedAvatar = peer?.avatar ?? peerAvatar
     const avatarNode = resolvedAvatar && typeof renderRelayPeerAvatar === 'function' ? renderRelayPeerAvatar(resolvedAvatar, 16) : null
-    const localNodeId = typeof namesStore === 'object' ? namesStore?.getSnapshot?.()?.nodeId : undefined
+    const directorySnap = typeof namesStore === 'object' ? namesStore?.getSnapshot?.() : undefined
+    const workspaceSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
+    const peerScope = typeof resolvePeerHostScope === 'function'
+      ? resolvePeerHostScope(peer?.nodeId, { directory: directorySnap, workspaceDirectory: workspaceSnap })
+      : { isCurrentHost: !peer?.nodeId || (directorySnap?.nodeId != null && peer.nodeId === directorySnap.nodeId) }
     const peerTitle = peer?.title ?? peer.name
-    const canJump = Boolean(peer?.canJump !== false && peer?.sessionId && !String(peer.sessionId).startsWith('kode:notice:') && (!peer.nodeId || (localNodeId != null && peer.nodeId === localNodeId)))
+    const canJump = Boolean(peer?.canJump !== false && peer?.sessionId && !String(peer.sessionId).startsWith('kode:notice:') && peerScope.isCurrentHost)
     const t = typeof kodeT === 'function' ? kodeT : (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
     const jumpLabel = canJump ? t('跳转对端会话：{name}', { name: peer.name }) : undefined
     const toggleLabel = open ? t('收起消息：{title}', { title }) : t('展开消息：{title}', { title })
