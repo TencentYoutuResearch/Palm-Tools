@@ -15,6 +15,31 @@ export function rustEnvironment(environment) {
   return env;
 }
 
+/**
+ * Where the branch in `directory` stands against `main`, and whether `main`
+ * merges into it cleanly. `fetch` refreshes a `remote/branch` ref first.
+ */
+export function baseline(directory, { main = 'github/main', fetch = true } = {}) {
+  const git = (args, accepted = [0]) => {
+    const result = spawnSync('git', args, { cwd: directory, encoding: 'utf8' });
+    if (!accepted.includes(result.status)) {
+      throw new Error(`git ${args.join(' ')} failed: ${result.stderr.trim()}`);
+    }
+    return result;
+  };
+  const [remote, branch] = main.split('/');
+  if (fetch && branch) git(['fetch', '--quiet', remote, branch]);
+  const head = git(['rev-parse', 'HEAD']).stdout.trim();
+  const target = git(['rev-parse', '--verify', `${main}^{commit}`]).stdout.trim();
+  const current = git(['merge-base', '--is-ancestor', target, head], [0, 1]).status === 0;
+  const behindBy = Number(git(['rev-list', '--count', `${head}..${target}`]).stdout.trim());
+  // merge-tree prints the merged tree, then one conflicted path per line, then a blank line.
+  const lines = git(['merge-tree', '--write-tree', '--name-only', target, head], [0, 1]).stdout.split('\n');
+  const end = lines.indexOf('', 1);
+  const conflicts = lines.slice(1, end < 0 ? undefined : end).filter(Boolean);
+  return { head, main: target, current, behindBy, conflicts };
+}
+
 export function planVerification(paths, tier, crateName) {
   const checks = [];
   const include = (name) => tier === 'auto' || tier === 'all' || tier === name;
@@ -91,20 +116,40 @@ function readCrateName(directory) {
 function main() {
   const { values } = parseArgs({
     options: {
-      base: { type: 'string', default: 'origin/main' },
+      base: { type: 'string' },
       tier: { type: 'string', default: 'auto' },
       'dry-run': { type: 'boolean' },
       json: { type: 'boolean' },
       ratchet: { type: 'boolean' },
+      // --pre-pr requires that main merges into the branch cleanly.
+      // --pre-merge also requires that the branch contains the current main
+      // and, with --body-file, that the PR body names it as its base.
+      'pre-pr': { type: 'boolean' },
+      'pre-merge': { type: 'boolean' },
+      main: { type: 'string', default: 'github/main' },
+      'no-fetch': { type: 'boolean' },
+      'body-file': { type: 'string' },
+      strict: { type: 'boolean' },
     },
   });
-  const { base, tier, 'dry-run': dryRun = false, json = false } = values;
+  const gate = values['pre-merge'] ? 'pre-merge' : values['pre-pr'] ? 'pre-pr' : null;
+  const { base = gate ? values.main : 'origin/main', tier, 'dry-run': dryRun = false, json = false } = values;
   if (![...tiers, 'auto', 'all'].includes(tier)) throw new Error(`unknown tier: ${tier}`);
   if (!base || base.startsWith('-')) throw new Error('invalid base ref');
+  const started = performance.now();
+  let state;
+  if (gate) {
+    state = baseline(root, { main: values.main, fetch: !values['no-fetch'] });
+    state.ok = state.conflicts.length === 0 && (gate === 'pre-pr' || state.current);
+    if (!json) console.log(`[baseline] ${state.head.slice(0, 8)} against ${values.main} ${state.main.slice(0, 8)}: `
+      + `${state.current ? 'contains the current main' : `${state.behindBy} commit(s) behind main`}; `
+      + `${state.conflicts.length ? `conflicts in ${state.conflicts.join(', ')}` : 'main merges cleanly'}`);
+    if (!state.ok) process.exitCode = 1;
+  }
   const paths = execFileSync('git', ['diff', '--name-only', '-z', `${base}...HEAD`, '--'], {
     cwd: root, encoding: 'utf8',
   }).split('\0').filter(Boolean);
-  const checks = planVerification(paths, tier, readCrateName);
+  const checks = state?.ok === false ? [] : planVerification(paths, tier, readCrateName);
   for (const check of checks) {
     if (check.args[0] === 'scripts/ratchet.mjs') check.args.push('--base', base);
   }
@@ -112,7 +157,11 @@ function main() {
     checks.push({ tier: 'ratchet', cwd: 'kode', command: 'node',
       args: ['scripts/ratchet.mjs', '--base', base], environment: 'inherit' });
   }
-  const started = performance.now();
+  if (values['body-file']) {
+    checks.push({ tier: 'ratchet', cwd: 'kode', command: 'node', environment: 'inherit',
+      args: ['scripts/check-pr-local-validation.mjs', '--body-file', resolve(root, values['body-file']),
+        ...(values.strict ? ['--strict'] : []), ...(gate === 'pre-merge' ? ['--main', values.main] : [])] });
+  }
   const results = [];
   for (const check of checks) {
     if (!json) console.log(`[${check.tier}] ${check.cwd} $ ${[check.command, ...check.args].join(' ')}`);
@@ -138,8 +187,8 @@ function main() {
     }];
   }));
   if (json) console.log(JSON.stringify({
-    base, tier, dryRun, paths, checks, results, summary, failures,
-    duration_ms: Math.round(performance.now() - started), ok: failures.length === 0,
+    base, tier, dryRun, paths, baseline: state ?? null, checks, results, summary, failures,
+    duration_ms: Math.round(performance.now() - started), ok: failures.length === 0 && state?.ok !== false,
   }, null, 2));
 }
 

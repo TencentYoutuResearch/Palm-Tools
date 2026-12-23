@@ -15,6 +15,30 @@ the changed projects. The all tier includes the Electron walkthrough when
 the Electron shell changed. Install each project's usual dependencies before
 executing its checks.
 
+# Baseline before opening or merging a pull request
+
+Two gates run before the planned checks and stop them when they fail. Both
+fetch `github/main` first; `--main` names another ref and `--no-fetch` skips
+the fetch.
+
+    node kode/scripts/verify.mjs --pre-pr --tier auto --dry-run --json
+    node kode/scripts/verify.mjs --pre-merge --tier auto --body-file pr.md --json
+
+`--pre-pr` requires that `main` merges into the branch without conflicts. A
+branch that is behind `main` is reported and allowed.
+
+`--pre-merge` also requires that the branch contains the current `main`, so
+that the tree which was validated is the tree the merge produces. With
+`--body-file` the PR body is checked as well, and its `base_sha` must be the
+commit that `main` names. A validation that ran on an older `main` is refused,
+whatever `--strict` says. The body check alone:
+
+    node kode/scripts/check-pr-local-validation.mjs --body-file pr.md --main github/main
+
+In both modes the diff that selects the planned checks is taken against
+`main`. A failing gate plans no checks: there is nothing to validate on a tree
+that cannot merge.
+
 # PR local validation block
 
 Pull request bodies should carry a structured validation section so reviewers
@@ -44,21 +68,22 @@ and skipped; counts from other sections do not count.
 validates `locale/table/messages.json`: declared languages and labels, the
 `zh`/`en` baselines, balanced `{name}` placeholders, empty/newline/invisible
 characters, partner-template and SSH deploy display copy, and every `kodeT()`
-key used by the Client. It also fails on a stale `locale/table/TABLE.md`,
-because that matrix is derived from `messages.json` and describes the shipped
-dictionaries; refresh it with `npm run i18n:table` when the table changes.
+key used by the Client.
 
-`locale/table/COVERAGE.md` is different. `npm run i18n:report` walks the Client
-sources and embeds their line numbers, so any unrelated source edit makes it
-stale and parallel PRs regenerate the same conflict-prone file. It is a
-release/manual snapshot, not a PR artifact: `i18n:check` emits an advisory note
-when it is stale and never fails. The release workflow regenerates it from the
-release sources and publishes a fresh `i18n-coverage.md` asset; locally, run
-`npm run i18n:report` during release prep or when starting a localization
-walk-through. Do not regenerate it in a routine PR.
+`locale/table/TABLE.md` and `locale/table/COVERAGE.md` are not PR artifacts.
+`TABLE.md` only mirrors `messages.json`, which `i18n:check` validates directly.
+`COVERAGE.md` comes from `npm run i18n:report`, which walks the Client sources
+and embeds their line numbers. Two PRs that each add copy rows used to
+regenerate `TABLE.md` and then conflict on it, and any unrelated source edit
+makes `COVERAGE.md` stale. Both are release/manual snapshots: `i18n:check`
+emits an advisory note when one is stale and never fails. The release workflow
+regenerates both from the release sources and publishes them as the
+`i18n-table.md` and `i18n-coverage.md` assets. Locally, run `npm run
+i18n:table` or `npm run i18n:report` during release prep or when starting a
+localization walk-through. Do not regenerate either in a routine PR.
 
     npm run i18n:check
-    npm run i18n:table            # only when messages.json changed
+    npm run i18n:table            # release prep / manual snapshot only
     npm run i18n:report           # release prep / manual walk-through only
     node --test test/i18n-table.test.js
 
