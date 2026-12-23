@@ -1,0 +1,204 @@
+{
+  "kode/crates/kode-bridge/src/file_preview.rs": [
+    "tree-write: session_tree::link("
+  ],
+  "kode/crates/kode-bridge/src/messaging/api.rs": [
+    "local-node: if !((m.source.node_id == hub.node_id() && m.source.session_id == s)",
+    "local-node: if !(m.source.node_id == hub.node_id() && &m.source.session_id == s) {",
+    "local-node: if m.target.node_id == hub.node_id()",
+    "local-node: if session.address.node_id == hub.node_id() {",
+    "local-node: let local = message.target.node_id == hub.node_id();",
+    "local-node: || (m.target.node_id == hub.node_id() && m.target.session_id == s))"
+  ],
+  "kode/crates/kode-bridge/src/messaging/ext/orchestration_tools.rs": [
+    "tree-write: crate::messaging::session_tree::link(&hub.store, crate::messaging::session_tree::Link {"
+  ],
+  "kode/crates/kode-bridge/src/messaging/ext/tests.rs": [
+    "tree-write: let updated = store.save_document(crate::messaging::session_tree::DOCUMENT, document[\"revision\"].as_u64().unwrap(), tree.clone()).unwrap();",
+    "tree-write: s.hub.store.save_document(\"session-tree\", 0, json!({\"links\":{",
+    "tree-write: s.hub.store.save_document(\"session-tree\", 0, json!({\"version\":1,\"links\":{",
+    "tree-write: s.hub.store.save_document(crate::messaging::session_tree::DOCUMENT, 0, json!({\"version\":1,\"links\":{",
+    "tree-write: s.hub.store.save_document(crate::messaging::session_tree::DOCUMENT, tree[\"revision\"].as_u64().unwrap(), json!({\"version\":1,\"links\":{}})).unwrap();",
+    "tree-write: store.save_document(crate::messaging::session_tree::DOCUMENT, updated[\"revision\"].as_u64().unwrap(), cycle).unwrap();"
+  ],
+  "kode/crates/kode-bridge/src/messaging/ext/tests/bot_settings.rs": [
+    "tree-write: .save_document( \"session-tree\",",
+    "tree-write: crate::messaging::session_tree::link(",
+    "tree-write: crate::messaging::session_tree::link("
+  ],
+  "kode/crates/kode-bridge/src/messaging/integrations.rs": [
+    "tree-write: hub.store.save_document(super::super::session_tree::DOCUMENT, 0, json!({",
+    "tree-write: super::super::session_tree::link(&hub.store, super::super::session_tree::Link {"
+  ],
+  "kode/crates/kode-bridge/src/messaging/integrations/digest.rs": [
+    "tree-write: crate::messaging::session_tree::link("
+  ],
+  "kode/crates/kode-bridge/src/messaging/link.rs": [
+    "local-node: if m.source.node_id == hub.node_id() && m.target.node_id == peer && !m.status.terminal() {",
+    "local-node: } else if m.source.node_id == peer && m.target.node_id == hub.node_id() {"
+  ],
+  "kode/crates/kode-bridge/src/messaging/relay_link.rs": [
+    "local-node: || node_id == hub.node_id()"
+  ],
+  "kode/crates/kode-bridge/src/messaging/session_archive.rs": [
+    "local-node: && source.node_id == hub.node_id()",
+    "local-node: if target.node_id == hub.node_id() && target.session_id == parent {",
+    "local-node: if target.node_id == hub.node_id() {"
+  ],
+  "kode/crates/kode-bridge/src/messaging/session_lifecycle.rs": [
+    "tree-write: hub.store.save_document(\"session-tree\", 0,",
+    "tree-write: hub.store.save_document(\"session-tree\", 0, json!({\"version\":1,\"links\":{",
+    "tree-write: hub.store.save_document(\"session-tree\", doc[\"revision\"].as_u64().unwrap(), json!({\"version\":1,\"links\":links})).unwrap();",
+    "tree-write: hub.store.save_document(\"session-tree\", tree[\"revision\"].as_u64().unwrap(),",
+    "tree-write: hub.store.save_document(\"session-tree\", tree[\"revision\"].as_u64().unwrap(), json!({"
+  ],
+  "kode/crates/kode-bridge/src/messaging/session_tree.rs": [
+    "tree-write: edits.push((DOCUMENT, tree[\"revision\"].as_u64().unwrap_or(0), tree[\"value\"].take()));",
+    "tree-write: edits.push((DOCUMENT, tree[\"revision\"].as_u64().unwrap_or(0), value));",
+    "tree-write: fn linked_value(mut value: Value, link: &Link<'_>) -> Option<Value> {",
+    "tree-write: if let Some(value) = linked_value(tree[\"value\"].clone(), &link) {",
+    "tree-write: if store.save_document(DOCUMENT, revision, document[\"value\"].take()).is_ok() {",
+    "tree-write: let Some(value) = linked_value(document[\"value\"].clone(), &link) else { return };",
+    "tree-write: match store.save_document(DOCUMENT, document[\"revision\"].as_u64().unwrap_or(0), value) {",
+    "tree-write: match store.save_document(DOCUMENT, revision, value) {"
+  ],
+  "kode/crates/kode-bridge/src/messaging/tests.rs": [
+    "tree-write: hub.store.save_document(\"session-tree\", 0, json!({",
+    "tree-write: s.hub.store.save_document(\"session-tree\", 0, json!({",
+    "tree-write: s.hub.store.save_document(\"session-tree\", tree[\"revision\"].as_u64().unwrap(), json!({",
+    "tree-write: s.hub.store.save_document(\"session-tree\", tree[\"revision\"].as_u64().unwrap(), json!({",
+    "tree-write: s.hub.store.save_document(\"session-tree\", tree[\"revision\"].as_u64().unwrap(), json!({"
+  ],
+  "kode/crates/kode-engine/src/workbench_state.rs": [
+    "archive-state: .and_then(|document| document.pointer(\"/value/global/archivedSessionIds\"))",
+    "archive-state: client.post(format!(\"{base}/documents/workspaces\")).bearer_auth(token).json(&json!({\"expected_revision\":0,\"value\":{\"version\":2,\"tables\":{\"workspaces\":{}},\"global\":{\"initialized\":true,\"workspaceIds\":[],\"archivedSessionIds\":[],\"pinnedSessionIds\":[]}}})).send().await.unwrap().error_for_status().unwrap();",
+    "archive-state: value[\"global\"][\"archivedSessionIds\"] = json!([]);",
+    "archive-state: value[\"global\"][\"archivedSessionIds\"] = json!(archived_ids);"
+  ],
+  "kode/integrations/dsh/packages/chat/client.js": [
+    "bare-open: ctx.uiWorkspace.openSession(childId);"
+  ],
+  "kode/integrations/dsh/packages/transport/client-source.js": [
+    "archive-state: const archived = workspaces.list.getSnapshot().archivedSessionIds"
+  ],
+  "kode/integrations/dsh/packages/transport/client.js": [
+    "archive-state: const archived = workspaces.list.getSnapshot().archivedSessionIds;"
+  ],
+  "kode/integrations/dsh/src/agent-client/helpers.js": [
+    "archive-state: const archivedIds = new Set([...(host?.archivedSessionIds ?? []), ...(options?.archivedSessionIds ?? [])])",
+    "archive-state: const archivedIds = new Set([...(host?.archivedSessionIds ?? []), ...(options?.archivedSessionIds ?? [])])",
+    "archive-state: for (const id of host.archivedSessionIds ?? []) visible.add(id)"
+  ],
+  "kode/integrations/dsh/src/agent-client/session-panel.js": [
+    "archive-state: const archived = directoryState.hosts.find(item => item.id === host)?.archivedSessionIds?.includes(sessionId) === true"
+  ],
+  "kode/integrations/dsh/src/agent-client/workspace-sidebar.js": [
+    "archive-state: ? resumeCandidates(data.hosts, resumeTarget, '', nativePage.rows, { archivedSessionIds: resumeArchivedIds }).length",
+    "archive-state: archivedSessionIds,",
+    "archive-state: archivedSessionIds: lifecycleWorkspaces.archivedSessionIds, links: parentChildLinks, foldedChildParents }),",
+    "archive-state: archivedSessionIds: lifecycleWorkspaces.archivedSessionIds, links: parentChildLinks, foldedChildParents }),",
+    "archive-state: archivedSessionIds: resumeTarget?.hostId === currentHost ? lifecycleWorkspaces.archivedSessionIds : undefined,",
+    "archive-state: archivedSessionIds: resumeTarget?.hostId === currentHost ? lifecycleWorkspaces.archivedSessionIds : undefined,",
+    "archive-state: const archived = new Set([...merged.workspaces.archivedSessionIds, ...decorated.archivedIds])",
+    "archive-state: const archived = new Set(archivedSessionIds)",
+    "archive-state: const archived = new Set(archivedSessionIds)",
+    "archive-state: const archived = new Set(host.archivedSessionIds)",
+    "archive-state: const archivedSessionIds = [...new Set([...merged.workspaces.archivedSessionIds, ...decorated.archivedIds])]",
+    "archive-state: const archivedSessionIds = [...new Set([...merged.workspaces.archivedSessionIds, ...decorated.archivedIds])]",
+    "archive-state: const archivedSessionIds = new Set([...directoryArchived, ...workspaceSource.archivedSessionIds])",
+    "archive-state: const archivedSessionIds = new Set([...directoryArchived, ...workspaceSource.archivedSessionIds])",
+    "archive-state: const directoryArchived = new Set(own?.archivedSessionIds ?? [])",
+    "archive-state: const emptyNativeWorkspaces = { items: [], archivedSessionIds: [], pinnedSessionIds: [], phase: 'pending' }",
+    "archive-state: const hidden = new Set([...(host.hiddenSessionIds ?? []), ...(host.archivedSessionIds ?? []), ...(own ? archived : [])])",
+    "archive-state: const listed = row.id.startsWith('saved:') || accounted.has(row.id) || archivedSessionIds.has(row.id) || pinned.has(row.id)",
+    "archive-state: const resumeArchivedIds = resumeTarget?.hostId === currentHost ? lifecycleWorkspaces.archivedSessionIds : undefined",
+    "archive-state: for (const id of host.archivedSessionIds ?? []) directoryArchived.add(foreignId(host.id, id))",
+    "archive-state: for (const id of unarchivedIds.current) if (!directoryArchived.has(id)) archivedSessionIds.delete(id)",
+    "archive-state: for (const id of unarchivedIds.current) if (!workspaceSource.archivedSessionIds.includes(id)) unarchivedIds.current.delete(id)",
+    "archive-state: function SessionStatusAvatars({ root, rows, workspaces = [], statuses, archivedSessionIds = [], links = [], foldedChildParents }) {",
+    "archive-state: return row && !row.blank && row.origin !== 'subagent' && (archivedFilter !== 'default' || !archivedSessionIds.has(id))",
+    "archive-state: return { memberRows, sessions: { ...source, ids: [...ids].filter(id => !botSessions.has(id)), byId }, workspaces: { ...workspaceSource, items: populated, archivedSessionIds: [...archivedSessionIds], pinnedSessionIds }, routes, remoteRows }",
+    "archive-state: return { memberRows, sessions: { ...source, ids: [...ids].filter(id => !botSessions.has(id)), byId }, workspaces: { ...workspaceSource, items: populated, archivedSessionIds: [...archivedSessionIds], pinnedSessionIds }, routes, remoteRows }",
+    "archive-state: useArchived: select => select(new Set(lifecycleWorkspaces.archivedSessionIds)),",
+    "archive-state: workspaceSource?.getSnapshot()?.archivedSessionIds ?? [],",
+    "archive-state: }, [decorated.foldedChildren, decorated.archivedIds, decorated.sessions, ownsNativeCatalog, currentHost, merged.workspaces.archivedSessionIds, merged.sessions.ids, linkedSessions])",
+    "archive-state: }, [rows, activeStatuses, archivedSessionIds, links, foldedChildParents])",
+    "bare-open: Promise.resolve(match[1] === 'session' ? uiWorkspace.openSession(target) : uiWorkspace.openWorkspace(target)).catch(error => setError(error.message))"
+  ],
+  "kode/integrations/dsh/src/bots-api.js": [
+    "archive-state: archived: new Set(registry?.archivedSessionIds ?? []),",
+    "archive-state: const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])",
+    "archive-state: const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])",
+    "archive-state: const resume = registry?.archivedSessionIds?.includes(sessionId)"
+  ],
+  "kode/integrations/dsh/src/host.js": [
+    "archive-state: if (!Array.isArray(registry?.archivedSessionIds)) return 'unknown'",
+    "archive-state: if (!registry?.archivedSessionIds?.includes(sessionId) || typeof registry.unarchiveSession !== 'function') return",
+    "archive-state: if (isLiveSession(id) || registry.archivedSessionIds.includes(sessionId)) {",
+    "archive-state: return Boolean(registry?.archivedSessionIds?.includes(String(id)))"
+  ],
+  "kode/integrations/dsh/src/native-session-directory.js": [
+    "archive-state: const archived = this.ctx.get('workspaceRegistry')?.archivedSessionIds?.includes(summary.sessionId)"
+  ],
+  "kode/integrations/dsh/src/project-hosts.js": [
+    "archive-state: const hosts = [{ id: 'local', name: '此计算机', status: 'online', ...local }, ...this.hosts.map(host => ({ id: host.id, name: host.name, node_id: host.node_id, status:'connecting', workspaces:[], sessions:[], archivedSessionIds:[], pinnedSessionIds:[], ...this.directoryCache.get(host.id) }))]",
+    "archive-state: if (host.archivedSessionIds?.includes(adopted)) host.archivedSessionIds.push(key)",
+    "archive-state: if (host.archivedSessionIds?.includes(adopted)) host.archivedSessionIds.push(key)"
+  ],
+  "kode/integrations/dsh/src/restart-resume.js": [
+    "archive-state: const archived = new Set(get('workspaceRegistry')?.archivedSessionIds ?? [])",
+    "archive-state: if (get('workspaceRegistry')?.archivedSessionIds?.includes(id)) { delete this.records[id]; return true }"
+  ],
+  "kode/integrations/dsh/src/runtime-bridge.js": [
+    "archive-state: const archived = new Set(this.service('workspaceRegistry')?.archivedSessionIds ?? [])",
+    "archive-state: const archived = this.service('workspaceRegistry')?.archivedSessionIds ?? []",
+    "archive-state: if (registry?.archivedSessionIds?.includes(sessionId) && typeof registry.unarchiveSession === 'function') {",
+    "archive-state: if (this.service('workspaceRegistry')?.archivedSessionIds?.includes(sessionId)) throw new Error('The recovered DSH session is archived')"
+  ],
+  "kode/integrations/dsh/src/saved-session-state.js": [
+    "archive-state: global.archivedSessionIds ??= []; global.pinnedSessionIds ??= []",
+    "archive-state: if (!global.archivedSessionIds.includes(id)) global.archivedSessionIds.push(id)",
+    "archive-state: if (!global.archivedSessionIds.includes(id)) global.archivedSessionIds.push(id)",
+    "archive-state: if (global.archivedSessionIds.includes(id)) throw new Error('请先恢复归档，再置顶会话。')",
+    "archive-state: } else if (operation === 'unarchive-session') global.archivedSessionIds = global.archivedSessionIds.filter(key => key !== id)",
+    "archive-state: } else if (operation === 'unarchive-session') global.archivedSessionIds = global.archivedSessionIds.filter(key => key !== id)"
+  ],
+  "kode/integrations/dsh/src/session-archive.js": [
+    "archive-state: if (registry.archivedSessionIds?.includes(id)) return { archived: true }"
+  ],
+  "kode/integrations/dsh/src/session-create.js": [
+    "archive-state: if (registry.archivedSessionIds?.includes(record.sessionId)) throw new Error('The partial session was archived; inspect it before retrying')"
+  ],
+  "kode/integrations/dsh/src/workbench-import.js": [
+    "archive-state: ?? savedImportIdentity(tab, profile.id, runtime.profiles.bindings, registry.archivedSessionIds)",
+    "archive-state: const archived = new Set(registry.archivedSessionIds)",
+    "archive-state: const archived = new Set(workspaces?.global?.archivedSessionIds ?? [])",
+    "archive-state: const reuse = (refreshOnly ? localSessionId : undefined) ?? preferredId ?? await latestCopy(controller, runtime.profiles.bindings, tab.session_id, profile.id, registry.archivedSessionIds)",
+    "archive-state: if (locallyStored && registry.archivedSessionIds?.includes(id)) await registry.unarchiveSession(id)"
+  ],
+  "kode/integrations/dsh/src/workspace-backend.js": [
+    "archive-state: const archived = new Set(state.global.archivedSessionIds)"
+  ],
+  "kode/integrations/dsh/src/workspace-directory.js": [
+    "archive-state: const archivedIds = new Set(result.archivedSessionIds)",
+    "archive-state: const result = { ...(pendingCount ? { pendingSessionChecks: true, pendingSessionCheckCount: pendingCount } : {}), archivedSessionIds: [...registry.archivedSessionIds], pinnedSessionIds: [...(registry.pinnedSessionIds ?? [])], hiddenSessionIds, sessions,",
+    "archive-state: const result = { ...(pendingCount ? { pendingSessionChecks: true, pendingSessionCheckCount: pendingCount } : {}), archivedSessionIds: [...registry.archivedSessionIds], pinnedSessionIds: [...(registry.pinnedSessionIds ?? [])], hiddenSessionIds, sessions,",
+    "archive-state: if (result.archivedSessionIds.includes(adopted)) result.archivedSessionIds.push(id)",
+    "archive-state: if (result.archivedSessionIds.includes(adopted)) result.archivedSessionIds.push(id)",
+    "archive-state: if (workspaces?.global) { result.archivedSessionIds = [...workspaces.global.archivedSessionIds]; result.pinnedSessionIds = [...(workspaces.global.pinnedSessionIds ?? [])] }",
+    "archive-state: if (workspaces?.global) { result.archivedSessionIds = [...workspaces.global.archivedSessionIds]; result.pinnedSessionIds = [...(workspaces.global.pinnedSessionIds ?? [])] }"
+  ],
+  "kode/integrations/dsh/src/workspace-registry.js": [
+    "archive-state: if (this.archivedSessionIds.includes(sessionId)) {"
+  ],
+  "kode/integrations/dsh/test/relay-child-nav.test.js": [
+    "archive-state: getSnapshot: () => ({ archivedSessionIds: [...archived], phase: 'loading' }),",
+    "bare-open: uiWorkspace.openSession(original)",
+    "push-only-mock: avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),"
+  ],
+  "kode/integrations/dsh/test/subagents-pill.test.js": [
+    "archive-state: const sidebarProps = { wide: true, useSessions: sel => sel({ ids: [], byId: {} }), useWorkspaces: sel => sel({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }) }",
+    "archive-state: merged: { sessions: catalog, workspaces: { archivedSessionIds: [] } },",
+    "push-only-mock: uiWorkspace: { openSession: async id => { opened.push(id) } },"
+  ]
+}
