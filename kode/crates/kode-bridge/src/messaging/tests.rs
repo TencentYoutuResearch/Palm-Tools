@@ -2276,7 +2276,15 @@ async fn native_title_requires_admin_and_valid_native_identity() {
 async fn idle_hub_does_not_rerun_session_maintenance_or_archive_reconciliation() {
     use std::{sync::atomic::Ordering, time::Duration};
 
-    let s = server("idle-maintenance", vec![]).await;
+    let s = unstarted_server("idle-maintenance", vec![], Default::default()).await;
+    // Workspace initialization writes a revision and legitimately wakes
+    // maintenance. Seed it before the background workers subscribe.
+    s.hub.store.save_document("workspaces", 0, json!({
+        "version": 2,
+        "tables": {"workspaces": {}},
+        "global": {"initialized": true, "workspaceIds": [], "archivedSessionIds": [], "pinnedSessionIds": []}
+    })).unwrap();
+    s.hub.start();
     // Both workers have an initial pass. Start the idle measurement once
     // the archive revision and the startup lifecycle cursor are applied.
     tokio::time::timeout(Duration::from_secs(15), async {
