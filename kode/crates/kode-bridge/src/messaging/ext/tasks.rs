@@ -752,22 +752,93 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
     hub.ext.watches.changed(hub);
 }
 
+/// Rewrite old dispatch edges in storage once their local runtime identity is known.
+fn migrate_local_dispatch_links(hub: &Hub, snapshots: &[Value]) {
+    let node = hub.node_id();
+    let prefix = format!("{node}:");
+    session_tree::edit_links(&hub.store, |links| {
+        let legacy: Vec<_> = links.iter().filter_map(|(key, row)| {
+            if row["child_node_id"] != node || row["kind"] != "subtask" || !row["child_id"].is_null() {
+                return None;
+            }
+            let id = key.strip_prefix(&prefix)?.parse::<u64>().ok()?;
+            Some((key.clone(), id, row.clone()))
+        }).collect();
+        if legacy.is_empty() {
+            return false;
+        }
+        let Ok((_, roster)) = bots::roster(hub) else { return false };
+        let mut changed = false;
+        for (key, id, mut row) in legacy {
+            let Some(dto) = snapshots.iter().find(|snapshot| snapshot["local_id"] == id).map(|snapshot| &snapshot["dto"]) else { continue };
+            let Some(child) = dto["runtime_session_id"].as_str().filter(|key| valid_id(key)) else { continue };
+            if row["parent"] == child {
+                continue;
+            }
+            if !links.contains_key(child) {
+                if let Some(bot) = roster.bots.iter().find(|bot| bot.main_session.as_ref().is_some_and(|main| row["parent"] == main.session_id)) {
+                    if !roster.adopted.contains_key(child) {
+                        if let Err(error) = bots::change(hub, bots::Change::Adopt {
+                            session: child.to_owned(), id: Some(bot.id.clone()),
+                        }) {
+                            tracing::warn!(%error, child, "could not adopt migrated dispatch session");
+                            continue;
+                        }
+                    }
+                }
+                row.as_object_mut().expect("legacy link is an object").remove("child_node_id");
+                row["child_id"] = json!(id);
+                if let Some(agent) = dto["agent"].as_str().filter(|agent| !agent.is_empty()).or_else(|| dto["backend_key"].as_str()) {
+                    row["agent"] = json!(agent);
+                }
+                if let Some(model) = dto["model"].as_str() {
+                    row["model"] = json!(model);
+                }
+                links.insert(child.to_owned(), row);
+            }
+            links.remove(&key);
+            changed = true;
+        }
+        changed
+    });
+}
+
 /// Raise tasks that ran past their due time or whose conversation went quiet.
 pub(super) fn check(hub: &Hub, now: u64) {
     let store = &hub.ext.store;
     let Ok(tasks) = store.tasks(None, u64::MAX) else { return };
     let ctx = hub.ctx.upgrade();
-    let aliases = ctx.as_ref().map(|ctx| {
-        let snapshots = ctx.runtimes.shared_identities();
+    let snapshots = ctx.as_ref().map(|ctx| ctx.runtimes.shared_identities());
+    if let Some(snapshots) = snapshots.as_ref() {
+        migrate_local_dispatch_links(hub, snapshots);
+    }
+    let aliases = snapshots.as_ref().map(|snapshots| {
         let index = hub
             .store
             .document("dsh-session-index")
             .map(|d| d["value"].clone())
             .unwrap_or_default();
-        crate::messaging::bot_prompt::build_session_aliases(&index, &snapshots)
+        crate::messaging::bot_prompt::build_session_aliases(&index, snapshots)
     });
     for mut task in tasks.into_iter().filter(|t| t.kind == BotTaskKind::Task.as_str()) {
-        if task.session_id.is_none() {
+        if task.payload["session_node_id"] == hub.node_id() {
+            let public_id = task.session_uuid.as_deref().and_then(|key| key.parse::<u64>().ok());
+            let identity = public_id.zip(snapshots.as_ref()).and_then(|(id, snapshots)| {
+                snapshots.iter().find(|snapshot| snapshot["local_id"] == id).map(|snapshot| (id, &snapshot["dto"]))
+            });
+            if let Some((id, dto)) = identity {
+                if let (Some(key), Some(runtime)) = (dto["runtime_session_id"].as_str(), dto["runtime"].as_str()) {
+                    task.session_uuid = Some(key.to_owned());
+                    task.session_id = Some(id);
+                    task.payload["session_runtime"] = json!(runtime);
+                    let payload = task.payload.as_object_mut().expect("legacy task payload is an object");
+                    payload.remove("session_node_id");
+                    payload.remove("remote_cursor_seq");
+                    let _ = store.save_task(&task);
+                }
+            }
+        }
+        if task.session_id.is_none() && remote_node(hub.node_id(), task.payload["session_node_id"].as_str()).is_none() {
             let found = task
                 .session_uuid
                 .as_deref()
@@ -776,11 +847,21 @@ pub(super) fn check(hub: &Hub, now: u64) {
                 .zip(aliases.as_ref())
                 .and_then(|(((native, runtime), ctx), aliases)| {
                     let expanded = crate::messaging::bot_prompt::expand_session_key(native, aliases);
-                    ctx.runtimes.resolve_any(runtime, native, &expanded)
+                    let id = native.parse::<u64>().ok().filter(|id| ctx.runtimes.contains(*id))
+                        .or_else(|| ctx.runtimes.resolve_any(runtime, native, &expanded))?;
+                    Some((id, ctx.runtimes.snapshot(id)))
                 });
-            if let Some(id) = found {
+            if let Some((id, dto)) = found {
                 task.session_id = Some(id);
                 task.last_activity = now;
+                if let Some(key) = task.session_uuid.as_deref() {
+                    let canonical = dto.as_ref().and_then(|dto| dto["runtime_session_id"].as_str())
+                        .filter(|key| valid_id(key)).unwrap_or(key);
+                    if !session_tree::set_child_identity(&hub.store, key, canonical, id) {
+                        continue;
+                    }
+                    task.session_uuid = Some(canonical.to_owned());
+                }
                 let _ = store.save_task(&task);
             }
         }
