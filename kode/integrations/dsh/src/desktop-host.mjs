@@ -15,13 +15,15 @@ export function localWebUrl(value) {
   } catch { /* A Host may still be binding its listener. */ }
 }
 
-async function readRecord(path) {
+// Only advertising insists on private permissions; withdrawal must still
+// recognise our own record after its mode was loosened by someone else.
+async function readRecord(path, { requirePrivate = true } = {}) {
   const file = await open(path, 'r').catch(() => null)
   if (!file) return
   try {
     const stat = await file.stat()
     if (!stat.isFile() || stat.size > 4096) return
-    if (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077))) return
+    if (process.getuid && (stat.uid !== process.getuid() || (requirePrivate && (stat.mode & 0o077)))) return
     return JSON.parse(await file.readFile('utf8'))
   } catch { /* A stale or incomplete record cannot advertise a Host. */ }
   finally { await file.close() }
@@ -113,25 +115,30 @@ export function announceDesktopHost(ctx, workbench, runtimeOwner = () => true) {
   const path = addressFile(workbench)
   const id = randomUUID()
   let stopped = false
+  let generation = 0
   let current
   let publishedOwner
   let retry
   let retries = 0
   let watcher
   const withdraw = async () => {
-    if ((await readRecord(path))?.id === id) await unlink(path).catch(error => { if (error.code !== 'ENOENT') throw error })
+    // Ownership is the record's id, not the transient publishedOwner flag: an
+    // interrupted refresh can leave our record behind with the flag cleared.
+    if ((await readRecord(path, { requirePrivate: false }))?.id === id) {
+      await unlink(path).catch(error => { if (error.code !== 'ENOENT') throw error })
+    }
     publishedOwner = undefined
   }
   const refresh = async () => {
+    const epoch = generation
     const owner = runtimeOwner()
     if (stopped || !owner) {
       if (publishedOwner) await withdraw()
       return
     }
-    if (publishedOwner === owner) {
-      if ((await readRecord(path))?.id === id) return true
-      publishedOwner = undefined
-    }
+    // Keep publishedOwner across a repair: clearing it would both disable the
+    // directory watcher and let dispose skip the still-present old record.
+    if (publishedOwner === owner && (await readRecord(path))?.id === id) return true
     const origin = localWebUrl(ctx.webServer.getOrigin?.())
     if (!origin) return
     const value = entryUrl(ctx, origin)
@@ -141,7 +148,7 @@ export function announceDesktopHost(ctx, workbench, runtimeOwner = () => true) {
     try {
       const bootId = typeof owner === 'string' ? owner : undefined
       await writeFile(temp, JSON.stringify({ id, pid: process.pid, url: value, bootId }), { flag: 'wx', mode: 0o600 })
-      if (stopped || runtimeOwner() !== owner) return
+      if (stopped || epoch !== generation || runtimeOwner() !== owner) return
       await rename(temp, path)
       publishedOwner = owner
       return (await readRecord(path))?.id === id
@@ -196,12 +203,17 @@ export function announceDesktopHost(ctx, workbench, runtimeOwner = () => true) {
   watchAddress()
   tick()
   return async () => {
+    generation++
     stopped = true
     unsubscribe?.()
     server?.off('listening', wake)
     clearTimeout(retry)
+    retry = undefined
     watcher?.close()
-    await current
-    if (publishedOwner) await withdraw()
+    watcher = undefined
+    // Drain every in-flight refresh before withdrawing, so no queued callback
+    // can rename its temp file back over the withdrawn record.
+    while (current) await current
+    await withdraw()
   }
 }
