@@ -855,6 +855,63 @@ mod tests {
         assert_eq!(hub.store.document("workspaces").unwrap()["value"]["global"]["archivedSessionIds"], json!(["child"]));
     }
 
+    #[tokio::test]
+    async fn workspace_restore_clears_published_aliases_and_legacy_archive_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = || super::super::Config {
+            node_id: "archive-alias-test".into(),
+            database: dir.path().join("backend.sqlite"),
+            peers: vec![],
+        };
+        let ctx = crate::build_test_ctx(Default::default(), "archive-alias-test".into());
+        let hub = super::super::Hub::open_with_agent_home(config(), &ctx, dir.path().join("agent-home")).unwrap();
+        let publication = serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "fixture",
+            "sessions": [{"session_id": "child", "dto": {"native_thread_id": "native-child"}}],
+        })).unwrap();
+        let published = ctx.runtimes.publish(&ctx, publication).unwrap();
+        let principal = format!("kode:runtime:gui:{}", published["sessions"][0]["id"].as_u64().unwrap());
+        let start = super::super::workspaces::ensure(&hub).unwrap();
+        let mut value = start["value"].clone();
+        value["global"]["archivedSessionIds"] = json!(["child"]);
+        value["global"]["workspaceIds"].as_array_mut().unwrap().push(json!("legacy"));
+        value["tables"]["workspaces"]["legacy"] = json!({
+            "path": dir.path(), "title": "Legacy fixture", "sessionIds": ["child"],
+            "archivedSessionIds": [principal],
+        });
+        let archived = save_workspace_archive(&hub, start["revision"].as_u64().unwrap(), value).unwrap();
+        let document = hub.store.document(DOCUMENT).unwrap();
+        for id in ["child", "native-child", principal.as_str()] {
+            assert_eq!(document["value"]["sessions"][id]["visibility"], "archived", "{id}");
+        }
+        let mut value = archived["value"].clone();
+        value["global"]["archivedSessionIds"] = json!([]);
+        save_workspace_archive(&hub, archived["revision"].as_u64().unwrap(), value).unwrap();
+        drop(hub);
+        drop(ctx);
+
+        let ctx = crate::build_test_ctx(Default::default(), "archive-alias-test".into());
+        let hub = super::super::Hub::open_with_agent_home(config(), &ctx, dir.path().join("agent-home")).unwrap();
+        let workspaces = hub.store.document("workspaces").unwrap();
+        assert_eq!(workspaces["value"]["tables"]["workspaces"]["legacy"]["archivedSessionIds"], json!([]));
+        let archives = hub.reconcile_archive_visibility().unwrap();
+        for id in ["child", "native-child", principal.as_str()] {
+            assert!(!archives.ids.contains(id), "{id}");
+        }
+        let mut result = json!({"sessions":[{"runtime":"dsh","runtime_session_id":"child"}]});
+        super::super::session_visibility::filter_archived(&mut result, &archives.ids);
+        assert_eq!(result["sessions"].as_array().unwrap().len(), 1);
+        drop(archives);
+
+        let mut legacy = workspaces["value"].clone();
+        legacy["tables"]["workspaces"]["legacy"]["archivedSessionIds"] = json!([principal]);
+        hub.store.save_document("workspaces", workspaces["revision"].as_u64().unwrap(), legacy).unwrap();
+        assert!(hub.reconcile_archive_visibility().unwrap().ids.contains(&principal));
+        let command = serde_json::from_value(json!({"action":"restore-session","session_id":"child"})).unwrap();
+        assert_eq!(super::super::workspaces::local(&hub, command).unwrap()["restored"], true);
+        assert!(!hub.reconcile_archive_visibility().unwrap().ids.contains(&principal));
+    }
+
     #[test]
     fn idle_override_preserves_configuration_for_invalid_values() {
         assert_eq!(effective_idle_minutes(45, "10"), 10);
@@ -2213,59 +2270,86 @@ pub(super) fn archive_ids(value: &Value) -> HashSet<&str> {
         .filter_map(Value::as_str).collect()
 }
 
-/// Archive membership for session readers. Workspace entries cover legacy
-/// rows and workspace-scoped aliases; lifecycle rows own new transitions.
-pub(super) fn archive_projection(workspaces: &Value, lifecycle: &Value) -> HashSet<String> {
-    let mut archived: HashSet<_> = archive_ids(workspaces).into_iter().map(str::to_owned).collect();
-    archived.extend(workspaces.pointer("/tables/workspaces").and_then(Value::as_object)
+fn workspace_archive_ids(value: &Value) -> HashSet<&str> {
+    let mut archived = archive_ids(value);
+    archived.extend(value.pointer("/tables/workspaces").and_then(Value::as_object)
         .into_iter().flatten().flat_map(|(_, row)| {
-            row["archivedSessionIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned)
+            row["archivedSessionIds"].as_array().into_iter().flatten().filter_map(Value::as_str)
         }));
+    archived
+}
+
+fn remove_archive_ids(value: &mut Value, ids: &HashSet<String>) {
+    let remove = |row: &mut Value| {
+        if let Some(list) = row.get_mut("archivedSessionIds").and_then(Value::as_array_mut) {
+            list.retain(|entry| !entry.as_str().is_some_and(|id| ids.contains(id)));
+        }
+    };
+    remove(&mut value["global"]);
+    if let Some(workspaces) = value.pointer_mut("/tables/workspaces").and_then(Value::as_object_mut) {
+        for row in workspaces.values_mut() {
+            remove(row);
+        }
+    }
+}
+
+/// Archive membership for session readers.
+pub(super) fn archive_projection(workspaces: &Value, lifecycle: &Value) -> HashSet<String> {
+    let mut archived: HashSet<_> = workspace_archive_ids(workspaces).into_iter().map(str::to_owned).collect();
     archived.extend(state_document(lifecycle).into_iter().filter_map(|(id, row)| {
         (row.visibility != Visibility::Visible).then_some(id)
     }));
     archived
 }
 
-/// Workspace clients still own explicit archive and restore operations.
+/// Apply explicit archive transitions to the same identity set used by wake.
 pub(super) fn save_workspace_archive(
     hub: &super::Hub,
     expected: u64,
-    value: Value,
+    mut value: Value,
 ) -> Result<Value> {
     let _guard = ARCHIVE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
     let old = hub.store.document("workspaces")?;
     anyhow::ensure!(old["revision"].as_u64() == Some(expected), "configuration changed; reload before saving");
-    let before = archive_ids(&old["value"]);
-    let after = archive_ids(&value);
-    if before == after {
+    let before = workspace_archive_ids(&old["value"]);
+    let after = workspace_archive_ids(&value);
+    let previous_global = archive_ids(&old["value"]);
+    let next_global = archive_ids(&value);
+    let added = after.difference(&before).map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let removed = before.difference(&after).chain(previous_global.difference(&next_global))
+        .map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    if added.is_empty() && removed.is_empty() {
         return hub.store.save_document("workspaces", expected, value);
     }
+
+    let restored: HashSet<_> = expand_ids(hub, &removed).into_iter().collect();
+    let archived: HashSet<_> = expand_ids(hub, &added).into_iter()
+        .filter(|id| !restored.contains(id)).collect();
+    remove_archive_ids(&mut value, &restored);
     let now = crate::now_ms();
     let inventory = read_inventory(hub, now, Inventory::Background)?;
     let mut states = inventory.states;
-    for id in before.symmetric_difference(&after) {
-        let row = states.entry((*id).to_owned()).or_default();
-        if row.visibility == Visibility::Purged {
-            continue;
-        }
-        let archived = after.contains(id);
-        if archived {
-            anyhow::ensure!(
-                !inventory.sessions.iter().any(|session| (session.id == *id || session.native_id == *id) && session.busy)
-                    && hub.store.pending_count(id)? == 0,
-                "The target session has active work or queued input"
-            );
-        }
-        if archived && row.visibility == Visibility::Archived {
-            continue;
-        }
-        row.visibility = if archived { Visibility::Archived } else { Visibility::Visible };
-        row.state_changed_at = now;
-        row.alias_of = None;
-        if !archived {
-            row.execution = ExecutionState::Active;
-            row.reactivated_at = Some(now);
+    anyhow::ensure!(
+        !inventory.sessions.iter().any(|session| session.busy &&
+            (archived.contains(&session.id) || archived.contains(&session.native_id))),
+        "The target session has active work or queued input"
+    );
+    for (ids, visibility) in [(&archived, Visibility::Archived), (&restored, Visibility::Visible)] {
+        for id in ids {
+            if visibility == Visibility::Archived {
+                anyhow::ensure!(hub.store.pending_count(id)? == 0, "The target session has active work or queued input");
+            }
+            let row = states.entry(id.clone()).or_default();
+            if row.visibility == Visibility::Purged || (visibility == Visibility::Archived && row.visibility == visibility) {
+                continue;
+            }
+            row.visibility = visibility;
+            row.state_changed_at = now;
+            row.alias_of = None;
+            if visibility == Visibility::Visible {
+                row.execution = ExecutionState::Active;
+                row.reactivated_at = Some(now);
+            }
         }
     }
     let mut saved = hub.store.save_documents([
@@ -2371,45 +2455,26 @@ pub fn execute(hub: &super::Hub, mode: Mode, release: bool, cleanup_worktrees: b
 /// native ids from the session index, and runtime projection ids from the
 /// runtime directory. One pass over each source, then closure over the pairs.
 pub(super) fn expand_ids(hub: &super::Hub, ids: &[String]) -> Vec<String> {
-    let mut set: HashSet<String> = ids.iter().filter(|id| !id.is_empty()).cloned().collect();
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    if let Ok(document) = hub.store.document("session-index") {
-        if let Some(rows) = document["value"]["native_sessions"].as_array() {
-            for row in rows {
-                let dsh = row["dsh_session_id"].as_str().unwrap_or_default();
-                let native = row["session_id"].as_str().unwrap_or_default();
-                if !dsh.is_empty() && !native.is_empty() {
-                    pairs.push((dsh.to_owned(), native.to_owned()));
-                }
-            }
+    let snapshots = hub.ctx.upgrade().map(|ctx| ctx.runtimes.shared_identities()).unwrap_or_default();
+    let graph = super::bot_prompt::session_alias_graph(hub, &snapshots);
+    let mut pending = ids.to_vec();
+    let mut seen = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !id.is_empty() && seen.insert(id.clone()) {
+            pending.extend(graph.get(&id).into_iter().flatten().cloned());
         }
     }
-    if let Some(ctx) = hub.ctx.upgrade() {
-        for snapshot in ctx.runtimes.shared_identities().iter() {
-            let dto = &snapshot["dto"];
-            if let Some(local) = snapshot["local_id"].as_u64() {
-                let principal = format!("kode:runtime:gui:{local}");
-                for alias in runtime_aliases(dto) {
-                    pairs.push((principal.clone(), alias.to_owned()));
-                }
-            }
-        }
-    }
-    loop {
-        let mut changed = false;
-        for (a, b) in &pairs {
-            if set.contains(a) && set.insert(b.clone()) { changed = true; }
-            if set.contains(b) && set.insert(a.clone()) { changed = true; }
-        }
-        if !changed { break; }
-    }
-    let mut ids: Vec<String> = set.into_iter().collect();
+    let mut ids: Vec<_> = seen.into_iter().collect();
     ids.sort();
     ids
 }
 
 /// Wake a finished local session and clear its workspace archive aliases.
 pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
+    restore_session(hub, session_id, false)
+}
+
+pub(super) fn restore_session(hub: &super::Hub, session_id: &str, explicit: bool) -> Result<bool> {
     if session_id.trim().is_empty() {
         return Ok(false);
     }
@@ -2421,21 +2486,12 @@ pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
         let revision = document["revision"].as_u64().unwrap_or(0);
         let mut states = state_document(&document["value"]);
         if ids.iter().any(|id| states.get(id).is_some_and(|row| row.visibility == Visibility::Purged)) {
+            anyhow::ensure!(!explicit, "The session was purged");
             return Ok(false);
         }
         let workspace = super::workspaces::ensure(hub)?;
         let mut value = workspace["value"].clone();
-        let remove_aliases = |row: &mut Value| {
-            if let Some(list) = row.get_mut("archivedSessionIds").and_then(Value::as_array_mut) {
-                list.retain(|entry| !entry.as_str().is_some_and(|id| ids.iter().any(|alias| alias == id)));
-            }
-        };
-        remove_aliases(&mut value["global"]);
-        if let Some(tables) = value["tables"]["workspaces"].as_object_mut() {
-            for table in tables.values_mut() {
-                remove_aliases(table);
-            }
-        }
+        remove_archive_ids(&mut value, &ids.iter().cloned().collect());
         let unarchive = value != workspace["value"];
         let wake = unarchive || ids.iter().any(|id| {
             states.get(id).is_some_and(|row| matches!(row.state(), State::Idle | State::Done | State::Archived))
@@ -2550,9 +2606,8 @@ pub fn note_task_finished(hub: &super::Hub, session_uuid: Option<&str>, session_
 /// idle timeout; the existing cascade archives them on the same pass.
 pub fn note_archived(hub: &super::Hub) -> Result<bool> {
     let document = hub.store.document("workspaces")?;
-    let archived: Vec<String> = document["value"]["global"]["archivedSessionIds"]
-        .as_array().into_iter().flatten()
-        .filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    let lifecycle = hub.store.document(DOCUMENT)?;
+    let archived: Vec<_> = archive_projection(&document["value"], &lifecycle["value"]).into_iter().collect();
     if archived.is_empty() {
         return Ok(false);
     }
@@ -2596,7 +2651,9 @@ pub async fn settle_after_completion(hub: &std::sync::Arc<super::Hub>) -> Option
 /// Backfill the state rows for workspaces written before the paired transaction
 /// existed. The visible workspace membership is authoritative for old data.
 fn repair_archive_membership(hub: &super::Hub, snapshot: &Snapshot, now: u64) -> Result<bool> {
-    let archive = archive_ids(&snapshot.workspaces["value"]);
+    let archive: Vec<_> = workspace_archive_ids(&snapshot.workspaces["value"])
+        .into_iter().map(str::to_owned).collect();
+    let archive: HashSet<_> = expand_ids(hub, &archive).into_iter().collect();
     let mut states = snapshot.states.clone();
     for (id, row) in &mut states {
         if row.visibility == Visibility::Archived && !archive.contains(id.as_str()) {
@@ -2604,7 +2661,7 @@ fn repair_archive_membership(hub: &super::Hub, snapshot: &Snapshot, now: u64) ->
         }
     }
     for id in archive {
-        let row = states.entry(id.to_owned()).or_default();
+        let row = states.entry(id).or_default();
         if !matches!(row.state(), State::Archived | State::Purged) {
             row.visibility = Visibility::Archived;
             row.state_changed_at = now;
@@ -2652,15 +2709,10 @@ pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
     }
     // The workspace revision is durable. Keep the applied membership as well,
     // so a pin-only or layout edit does not replay old parent completions.
-    let revision = &snapshot.workspaces["revision"];
-    let archived = &snapshot.workspaces["value"]["global"]["archivedSessionIds"];
-    if cursor["revision"] != *revision {
-        let previous = cursor["archived"].as_array();
-        if archived.as_array().into_iter().flatten().any(|id| {
-            previous.is_none_or(|ids| !ids.contains(id))
-        }) && note_archived(hub)? {
-            snapshot = read_inventory(hub, now, Inventory::Background)?;
-        }
+    let previous: HashSet<_> = cursor["archived"].as_array().into_iter().flatten()
+        .filter_map(Value::as_str).collect();
+    if !workspace_archive_ids(&snapshot.workspaces["value"]).is_subset(&previous) && note_archived(hub)? {
+        snapshot = read_inventory(hub, now, Inventory::Background)?;
     }
     let planned = plan(&snapshot.sessions, &snapshot.policy, now, Mode::DryRun);
     let result = if has_work(&planned) {
@@ -2668,10 +2720,13 @@ pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
     } else {
         None
     };
-    if cursor["revision"] != snapshot.workspaces["revision"] {
+    let archived = workspace_archive_ids(&snapshot.workspaces["value"]);
+    if cursor["revision"] != snapshot.workspaces["revision"] || archived != previous {
+        let mut archived: Vec<_> = archived.into_iter().collect();
+        archived.sort_unstable();
         hub.ext.store.set_state("lifecycle_workspace_cursor", &json!({
             "revision": snapshot.workspaces["revision"],
-            "archived": snapshot.workspaces["value"]["global"]["archivedSessionIds"],
+            "archived": archived,
         }))?;
     }
     Ok(result)

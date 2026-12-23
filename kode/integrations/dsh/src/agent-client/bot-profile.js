@@ -1691,7 +1691,7 @@
       h('div', { className: 'kode-task-meta' },
         h(SelectField, { label: '状态', showLabel: false, value: task.status, options: TASK_STATUS_OPTIONS, disabled: busy, onChange: value => void act({ action: 'task_upsert', task: { id: task.id, status: value } }) }),
         task.due && h('span', { className: `kode-agent-tag${task.due < Date.now() && !task.closed ? ' is-late' : ''}` }, kodeT('截止 {time}', { time: shortTime(task.due) })),
-        task.session_uuid && h(Button, { size: 'sm', variant: 'ghost', onClick: () => void ui()?.openSession(task.session_uuid) }, '打开会话'),
+        task.session_uuid && h(Button, { size: 'sm', variant: 'ghost', onClick: () => void openPeerSession(task.session_uuid) }, '打开会话'),
         h('span', { className: 'kode-secondary' }, kodeT('更新于 {time}', { time: shortTime(task.updated) }))))
     return h('div', { className: 'kode-task-board' },
       h('p', { className: 'kode-secondary' }, '伙伴自己维护这块任务板；关联了执行会话的任务，会话完成、提问、卡住或到期时 Kode 会提醒它跟进。你也可以在这里加任务或改状态。'),
@@ -1729,12 +1729,12 @@
     if (item.kind === 'run') return h('li', { className: 'kode-inbox-item' }, who,
       h('span', { className: 'kode-agent-tag' }, '关注任务在等你'), h('strong', null, watch?.spec.name ?? '关注任务'),
       run.summary && h('p', { className: 'kode-secondary kode-inbox-text' }, run.summary),
-      run.session_uuid && h('div', { className: 'kode-bot-actions' }, h(Button, { variant: 'primary', onClick: () => void ui()?.openSession(run.session_uuid) }, '去处理')))
+      run.session_uuid && h('div', { className: 'kode-bot-actions' }, h(Button, { variant: 'primary', onClick: () => void openPeerSession(run.session_uuid) }, '去处理')))
     return h('li', { className: 'kode-inbox-item' }, who,
       h('span', { className: 'kode-agent-tag' }, '待你处理'), h('strong', null, task.title),
       (task.reason || task.detail) && h('p', { className: 'kode-secondary kode-inbox-text' }, task.reason || task.detail),
       h('div', { className: 'kode-bot-actions' },
-        task.session_uuid && h(Button, { variant: 'primary', onClick: () => void ui()?.openSession(task.session_uuid) }, '打开会话'),
+        task.session_uuid && h(Button, { variant: 'primary', onClick: () => void openPeerSession(task.session_uuid) }, '打开会话'),
         h(Button, { disabled: busy, onClick: () => void act({ action: 'task_upsert', task: { id: task.id, status: 'in_progress' } }) }, '我处理好了，让伙伴继续'),
         h(Button, { variant: 'ghost', disabled: busy, onClick: () => void act({ action: 'task_upsert', task: { id: task.id, status: 'done' } }) }, '标为完成')),
       h(Failure, { text: error }))

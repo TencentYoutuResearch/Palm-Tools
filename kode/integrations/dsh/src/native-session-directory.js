@@ -85,10 +85,23 @@ export class NativeSessionDirectory {
     }
     if (typeof input.sessionId !== 'string' || input.sessionId.length > 256) throw new Error('无效的会话 ID。')
     if (input.lookupOnly === true) {
-      const summary = await readNativeSessionSummary(this.ctx, input.sessionId, signal)
+      let summary = await readNativeSessionSummary(this.ctx, input.sessionId, signal)
+      if (!summary && input.resolveAlias === true) {
+        const { aliases } = await this.backend.call('/api/v1/messaging/workbench/workspaces', {
+          action: 'resolve-session-aliases', session_id: input.sessionId,
+        }, signal)
+        for (const alias of aliases) {
+          if (alias === input.sessionId) continue
+          const candidate = await readNativeSessionSummary(this.ctx, alias, signal)
+          if (!candidate) continue
+          if (summary) throw new Error('Multiple sessions match this identity on the current host')
+          summary = candidate
+        }
+      }
       if (!summary) throw new Error('当前主机的 DSH 目录中找不到此会话。')
       const archived = this.ctx.get('workspaceRegistry')?.archivedSessionIds?.includes(summary.sessionId)
-      return { sessionId: summary.sessionId, summary, ...(archived ? { archived: true } : {}) }
+      return { sessionId: summary.sessionId, summary, ...(archived ? { archived: true } : {}),
+        ...(summary.sessionId !== input.sessionId ? { alias: input.sessionId } : {}) }
     }
     const runtime = this.runtime()
     const binding = runtime.profiles.binding(input.sessionId)
@@ -118,7 +131,7 @@ export function registerNativeSessionDirectory(ctx, backend) {
         res.once('close', cancel)
         try {
           const page = query.has('summary')
-            ? await directory.open({ sessionId: query.get('summary'), lookupOnly: true }, request.signal)
+            ? await directory.open({ sessionId: query.get('summary'), lookupOnly: true, resolveAlias: query.get('resolve_alias') === '1' }, request.signal)
             : await directory.list(query.get('profile_id'), query.get('cursor'), request.signal)
           if (!res.destroyed) json(res, 200, page)
         } finally { res.off('close', cancel) }

@@ -16,15 +16,11 @@ export async function readHostSession(sessionId, host, fetchHost, signal) {
 /** Reacquire Host-scoped services after a generation switch; resume also restores archive membership. */
 export async function openSessionTarget(ctx, target, signal, fetchHost, catalogRead = false) {
   signal.throwIfAborted()
-  if (target.resume) {
-    await ctx.get('workspaces').unarchiveSession(target.sessionId)
-    signal.throwIfAborted()
-  }
-  // Kode's workbench directory and the native client catalog are published
-  // independently. retain(id) only accepts identities admitted on this Host.
+  // The Kode directory can carry a native thread key after takeover.
   const sessions = ctx.get('sessions')
-  const missing = () => sessions?.list && !sessions.list.getSnapshot().byId[target.sessionId]
-    && !sessions.subagentAddress?.(target.sessionId)
+  let sessionId = target.sessionId
+  const missing = () => sessions?.list && !sessions.list.getSnapshot().byId[sessionId]
+    && !sessions.subagentAddress?.(sessionId)
   const checkHost = () => {
     signal.throwIfAborted()
     if (ctx.get('sessions') !== sessions) throw new Error('会话主机已切换，请重新打开。')
@@ -32,18 +28,30 @@ export async function openSessionTarget(ctx, target, signal, fetchHost, catalogR
   // For an ordinary cold row only its identity is needed. A full refresh is
   // still authoritative for older Hosts and subagents absent from the owner route.
   if (target.resume) {
+    if (missing() && fetchHost) {
+      const query = new URLSearchParams({ summary: sessionId, resolve_alias: '1' })
+      const response = await fetchHost(`/api/kode/native-sessions?${query}`, { cache: 'no-store', signal })
+      checkHost()
+      if (response.ok) {
+        const data = await response.json()
+        checkHost()
+        if (data.alias === sessionId && data.sessionId === data.summary?.sessionId) sessionId = data.sessionId
+      }
+    }
+    await ctx.get('workspaces').unarchiveSession(sessionId)
+    checkHost()
     await sessions.refresh()
     checkHost()
   }
   if (missing()) {
     let lookupError
     if (fetchHost && sessions.handleSessionAdded) {
-      const query = new URLSearchParams({ summary: target.sessionId })
+      const query = new URLSearchParams({ summary: sessionId })
       try {
         const response = await fetchHost(`/api/kode/native-sessions?${query}`, { cache: 'no-store', signal })
         const data = await response.json()
         checkHost()
-        if (response.ok && data.summary?.sessionId === target.sessionId) {
+        if (response.ok && data.summary?.sessionId === sessionId) {
           if (missing()) sessions.handleSessionAdded(data.summary)
         } else lookupError = data.error
       } catch (error) {
@@ -61,7 +69,7 @@ export async function openSessionTarget(ctx, target, signal, fetchHost, catalogR
   const ui = ctx.get('uiWorkspace'), layout = ctx.get('layout')
   if (!ui || !layout) throw new Error('会话视图尚未就绪，请重试。')
   layout.beginNavigation()
-  await ui.openSession(target.sessionId)
+  await ui.openSession(sessionId)
 }
 
 /** The Kode directory can publish workspaces before DSH's client catalog sees them. */

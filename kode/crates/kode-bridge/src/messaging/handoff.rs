@@ -567,6 +567,10 @@ pub async fn retry(hub: Arc<Hub>, request: Retry) -> Result<Value> {
 }
 
 pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
+    execute_with_owner(hub, request, None).await
+}
+
+pub(super) async fn execute_with_owner(hub: Arc<Hub>, request: Request, owner: Option<&str>) -> Result<Value> {
     if !super::model::valid_id(&request.request_id)
         || request.request_id.len() > 128
         || !matches!(request.source_runtime.as_str(), "gui" | "dsh")
@@ -853,6 +857,21 @@ pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
         if let Some(result) = document[&request.request_id].get("result") {
             return Ok(result.clone());
         }
+        if response["existingConversation"] != true {
+            let child = response["sessionId"].as_str().context("handoff target identity missing")?;
+            let node = response["node_id"].as_str();
+            super::session_tree::register_child_session(&hub, super::session_tree::Link {
+                child,
+                child_id: hub.is_local_node(node).then(|| response["id"].as_u64()).flatten(),
+                child_node_id: node,
+                parent: &request.source_session_id,
+                parent_id: record["source_id"].as_u64(),
+                kind: if request.task_id.is_some() { "subtask" } else { "helper" },
+                title: request.brief.as_deref().unwrap_or("Handoff"),
+                agent: None,
+                model: None,
+            }, owner)?;
+        }
         document[&request.request_id]["result"] = response.clone();
         document[&request.request_id]
             .as_object_mut()
@@ -881,11 +900,8 @@ async fn dispatch(hub: &Hub, request_id: &str, record: &Value) -> Result<Value> 
     let input_id = format!("handoff:{request_id}:input");
     let recovered = target["recovered"] == true;
     if recovered {
-        let workspaces = hub.store.document("workspaces")?;
-        if workspaces["value"]["global"]["archivedSessionIds"]
-            .as_array()
-            .is_some_and(|ids| ids.contains(&target["runtime_session_id"]))
-        {
+        let archives = hub.reconcile_archive_visibility()?;
+        if target["runtime_session_id"].as_str().is_some_and(|id| archives.ids.contains(id)) {
             bail!("The recovered DSH session is archived");
         }
     }

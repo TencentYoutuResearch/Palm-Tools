@@ -143,7 +143,7 @@ test('both child sections use the same avatar row, keep their navigation, and fo
     PanelList: 'PanelList', cardKey: id => id, useSessionCatalog: () => ({ child: { title: 'Catalog title' } }),
     useSessionTreeLinks: () => links,
     botOfSession: (data, id) => data.bots.find(bot => bot.main_session_id === id || bot.sessions.some(row => row.id === id)),
-    avatarContext: { get: () => ({ openSession: id => opened.push(id) }) },
+    openPeerSession: id => opened.push(id),
     botsCall: async request => { releases.push(request); return roster },
     publishBots: value => updated.push(value),
   })

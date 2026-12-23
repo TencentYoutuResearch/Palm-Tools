@@ -640,7 +640,7 @@
     const rows = typeof sortPanelSessionRows === 'function'
       ? sortPanelSessionRows(others, { directory, statuses, byId })
       : others
-    const open = id => { dismissOverlay?.(); void avatarContext?.get('uiWorkspace')?.openSession(id) }
+    const open = id => { dismissOverlay?.(); void openPeerSession(id) }
     const resolveTitle = row => {
       const live = host === 'local' ? byId?.[row.id] : undefined
       const liveTitle = live?.title ?? live?.displayTitle ?? live?.projections?.values?.title
@@ -711,7 +711,7 @@
     if (typeof sortPanelSessionRows === 'function') {
       rows.splice(0, rows.length, ...sortPanelSessionRows(rows, { directory, statuses, byId, getId: link => link.child }))
     }
-    const open = id => { dismissOverlay?.(); void avatarContext?.get('uiWorkspace')?.openSession(id) }
+    const open = id => { dismissOverlay?.(); void openPeerSession(id) }
     return h(PanelList, { key: cardKey(sessionId), rows, renderFactorySlot, visibleLimit: 3, renderRow: link => {
       const kind = panelKindLabels[link.kind] ?? '子会话'
       const title = sessionRowTitle(link.child, byId, link.title)

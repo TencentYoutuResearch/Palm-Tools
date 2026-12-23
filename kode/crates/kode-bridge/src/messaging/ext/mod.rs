@@ -395,7 +395,7 @@ async fn list(
             let snapshots = if q.live_only == Some(1) { ctx.runtimes.directory(None, true) } else { ctx.runtimes.snapshots() };
             let mut result = json!({});
             result["sessions"] = Value::Array(snapshots.into_iter().map(|mut s|s["dto"].take()).collect());
-            super::filter_visible_runtime_sessions(&mut result, &hub.store.document("workspaces")?);
+            super::session_visibility::filter_archived(&mut result, &hub.reconcile_archive_visibility()?.ids);
             let Value::Array(rows) = result["sessions"].take() else { return Ok(Json(json!({"sessions":[]}))); };
             let mut sessions = vec![];
             for dto in rows {

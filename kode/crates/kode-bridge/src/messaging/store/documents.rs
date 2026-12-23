@@ -180,6 +180,7 @@ impl Store {
     ) -> Result<Vec<Value>> {
         let documents: Vec<_> = documents.into_iter().collect();
         let lifecycle_write = documents.iter().any(|(key, _, _)| *key == super::super::session_lifecycle::DOCUMENT);
+        let workspace_write = documents.iter().any(|(key, _, _)| *key == "workspaces");
         let mut db = self.db.lock();
         let tx = db.transaction()?;
         let mut saved: Vec<(&str, Value)> = Vec::new();
@@ -204,6 +205,19 @@ impl Store {
                         self.pending_count_locked(&tx, id)? == 0,
                         "The target session has queued input"
                     );
+                }
+            }
+            if key == super::super::session_lifecycle::DOCUMENT && workspace_write {
+                use super::super::session_lifecycle::{state_document, State};
+                let previous = self.read_locked(&tx, key)?;
+                let previous = state_document(&previous["value"]);
+                for (id, row) in state_document(&value) {
+                    if row.state() == State::Archived && !previous.get(&id).is_some_and(|row| row.state() == State::Archived) {
+                        anyhow::ensure!(
+                            self.pending_count_locked(&tx, &id)? == 0,
+                            "The target session has queued input"
+                        );
+                    }
                 }
             }
             let previous = if paths(key).is_empty() {

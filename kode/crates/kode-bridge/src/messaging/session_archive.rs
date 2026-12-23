@@ -560,7 +560,8 @@ async fn local(
             // Serialize with re-registration and recheck in case it was restored.
             let _gate = hub.gate.lock();
             let workspaces = hub.store.document("workspaces")?;
-            let archived = super::session_catalog::ArchiveLookup::new(&workspaces);
+            let lifecycle = hub.store.document(super::session_lifecycle::DOCUMENT)?;
+            let archived = super::session_catalog::ArchiveLookup::from_projection(&workspaces, &lifecycle);
             if [session, archive_id, stable_id].into_iter().any(|id| archived.contains_id(id)) {
                 hub.store.offline(session)?;
                 if archive_id != session {
