@@ -82,6 +82,7 @@ test('profile card CommunicationRows + SessionPanelRow: split chevron is indepen
     AgentAvatar: 'AgentAvatar', BotAvatar: 'BotAvatar', Tooltip: 'Tooltip',
     IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconChevronDownOutlineRegular: 'chevron',
     DisclosurePanelRows: 'DisclosurePanelRows', PanelMarkdown: 'PanelMarkdown', cardKey: id => id,
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
     avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),
   }
   vm.runInNewContext([
@@ -171,6 +172,7 @@ test('inline RelayToggle / RelayCard / MessagingTool: non-button header, Style A
     MarkdownText: 'MarkdownText', markdownLabels: {}, PanelMarkdown: 'PanelMarkdown', RelayEchoVisibility: 'RelayEchoVisibility',
     IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconChevronDownOutlineRegular: 'chevron',
     textContent: v => typeof v === 'string' ? v : '',
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
     avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),
   }
   vm.runInNewContext([
@@ -339,6 +341,7 @@ test('Scheme A child navigation & identity: HeaderChildParentLineage on left, no
     useAvatarLibrary: () => ({ loaded: true, avatars }),
     catalogBlank: () => false,
     cardKey: id => id,
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
     avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),
   }
   vm.runInNewContext([
@@ -984,14 +987,32 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
   }
 })
 
-test('opening an unavailable peer reports the error without unarchiving it', async () => {
+test('opening an unavailable peer reports the navigation error', async () => {
   const opened = [], errors = []
   const failure = new Error('archived')
   const scope = {
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
     avatarContext: new Map([['uiWorkspace', { openSession: async id => { opened.push(id); throw failure } }]]),
   }
   vm.runInNewContext(between('  function showPeerNavigationError(', '  function RelayToggle('), scope)
   await scope.openPeerSession('historical-peer', { onError: error => errors.push(error) })
   assert.deepEqual(opened, ['historical-peer'])
   assert.deepEqual(errors, [failure])
+})
+
+test('opening an archived peer restores it before navigation', async () => {
+  const calls = []
+  const scope = {
+    workspaceDirectoryStore: { getSnapshot: () => ({
+      current: 'local', hosts: [{ id: 'local', archivedSessionIds: ['historical-peer'] }],
+    }) },
+    projectCall: async request => calls.push(request),
+    avatarContext: new Map([['uiWorkspace', { openSession: async id => calls.push(id) }]]),
+  }
+  vm.runInNewContext(between('  function showPeerNavigationError(', '  function RelayToggle('), scope)
+  await scope.openPeerSession('historical-peer', { onError: assert.fail })
+  assert.deepEqual(structuredClone(calls), [
+    { action: 'host-operation', id: 'local', operation: 'unarchive-session', args: { sessionId: 'historical-peer' } },
+    'historical-peer',
+  ])
 })
