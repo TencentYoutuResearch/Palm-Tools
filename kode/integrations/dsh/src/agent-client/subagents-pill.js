@@ -556,6 +556,9 @@
       void Promise.resolve(sessionTreeStore.pending).then(() => {
         if (!stale) return refreshSessionTree({ force: true })
       })
+      if (typeof nameListeners !== 'undefined' && nameListeners?.size && !(typeof document !== 'undefined' && document.hidden) && typeof refreshNames === 'function') {
+        void refreshNames()
+      }
       return () => { stale = true }
     }, [relayRevision])
     const links = useLinkedSessions()

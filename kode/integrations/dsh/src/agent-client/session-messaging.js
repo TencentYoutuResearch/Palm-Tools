@@ -49,19 +49,107 @@
     const local = useSyncExternalStore(sessions.list.subscribe, sessions.list.getSnapshot)
     const workspaceDirectory = typeof useWorkspaceDirectory === 'function' ? useWorkspaceDirectory() : null
     const roster = typeof useBotsData === 'function' ? useBotsData() : null
+    const treeLinks = typeof useSessionTreeLinks === 'function'
+      ? useSessionTreeLinks()
+      : (typeof sessionTreeStore === 'object' && sessionTreeStore?.listeners && typeof useSyncExternalStore === 'function'
+        ? useSyncExternalStore(
+          fn => { sessionTreeStore.listeners.add(fn); return () => sessionTreeStore.listeners.delete(fn) },
+          () => sessionTreeStore.links ?? [],
+        )
+        : (typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : []))
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     useEffect(() => { void refreshNames() }, [])
-    const nameOf = (nodeId, sessionId) => {
-      const row = directory.sessions.find(s => s.address.node_id === (nodeId ?? directory.nodeId) && s.address.session_id === sessionId)
-      const localTitle = nodeId == null || nodeId === directory.nodeId ? local.byId[sessionId]?.title : undefined
-      const title = localTitle || row?.title
-      // IDs are routing addresses, never a human-facing substitute for names.
-      if (title && title !== sessionId && !/^session-[0-9a-f-]+$/i.test(title)) return title
+    const resolveName = (nodeId, sessionId, { refreshOnMiss = true } = {}) => {
+      const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
       // Watches and the task board write as Kode itself.
-      if (sessionId?.startsWith('kode:notice:')) return 'Kode 通知'
-      return directory.error || !row ? '会话名称暂不可用' : '未命名会话'
+      if (sid.startsWith('kode:notice:')) return { name: 'Kode 通知', known: true, resolved: true }
+      if (!sid) return { name: '会话名称暂不可用', known: false, resolved: false }
+
+      const explicitRemote = isExplicitRemoteNode(nodeId, workspaceDirectory)
+      const isLocal = nodeId == null || nodeId === '' || (directory?.nodeId != null ? nodeId === directory.nodeId : !explicitRemote)
+      const targetNode = nodeId ?? directory?.nodeId
+
+      // 1. Local session catalog (`local.byId`)
+      const localRow = isLocal && local?.byId && Object.hasOwn(local.byId, sid) ? local.byId[sid] : undefined
+      const localTitle = localRow
+        ? (cleanSessionTitle(localRow.title, sid)
+          || cleanSessionTitle(localRow.displayTitle, sid)
+          || cleanSessionTitle(localRow.projections?.values?.title, sid))
+        : ''
+
+      // 2. `/api/kode/sessions` directory (`directory.sessions`)
+      const dirSessions = Array.isArray(directory?.sessions) ? directory.sessions : []
+      const row = dirSessions.find(s => s?.address?.node_id === targetNode && String(s?.address?.session_id) === sid)
+        ?? (directory?.nodeId == null && isLocal
+          ? dirSessions.find(s => String(s?.address?.session_id) === sid)
+          : undefined)
+      const rowTitle = cleanSessionTitle(row?.title, sid)
+
+      // 3. Current host (or matching remote host) in `workspaceDirectory`
+      const wsHostId = workspaceDirectory?.current ?? 'local'
+      const wsHost = isLocal
+        ? workspaceDirectory?.hosts?.find(item => item?.id === wsHostId)
+        : (nodeId ? workspaceDirectory?.hosts?.find(item => item && item.id !== 'local' && (item.id === nodeId || item.node_id === nodeId)) : undefined)
+      const wsRow = wsHost?.sessions?.find(item => String(item?.id) === sid)
+      const wsTitle = wsRow
+        ? (cleanSessionTitle(wsRow.title, sid)
+          || cleanSessionTitle(wsRow.displayTitle, sid)
+          || cleanSessionTitle(wsRow.projections?.values?.title, sid))
+        : ''
+
+      // 4. Partner roster (`useBotsData`): main session -> bot name, child session -> session title
+      let rosterTitle = '', rosterMatched = false
+      if (isLocal && Array.isArray(roster?.bots)) {
+        for (const bot of roster.bots) {
+          if (!bot || typeof bot !== 'object') continue
+          if (bot.main_session_id != null && String(bot.main_session_id) === sid) {
+            rosterMatched = true
+            rosterTitle = cleanSessionTitle(bot.name, sid)
+              || cleanSessionTitle(bot.sessions?.find(item => String(item?.id) === sid)?.title, sid)
+            if (rosterTitle) break
+          }
+          const botSession = bot.sessions?.find(item => String(item?.id) === sid)
+          if (botSession) {
+            rosterMatched = true
+            rosterTitle = cleanSessionTitle(botSession.title, sid)
+            if (rosterTitle) break
+          }
+        }
+      }
+
+      // 5. Session tree (`links` matching `child` or `alias`)
+      let treeTitle = '', treeMatched = false
+      if (isLocal && Array.isArray(treeLinks)) {
+        for (const link of treeLinks) {
+          if (!link || typeof link !== 'object') continue
+          const matches = String(link.child) === sid
+            || (link.alias != null && String(link.alias) === sid)
+            || (Array.isArray(link.aliases) && link.aliases.some(alias => String(alias) === sid))
+            || (link.child_id != null && String(link.child_id) === sid)
+          if (!matches) continue
+          treeMatched = true
+          treeTitle = cleanSessionTitle(link.title, sid)
+          if (treeTitle) break
+        }
+      }
+
+      // IDs are routing addresses, never a human-facing substitute for names.
+      const title = localTitle || rowTitle || wsTitle || rosterTitle || treeTitle
+      if (title) return { name: title, known: true, resolved: true }
+
+      if (refreshOnMiss && isValidSessionIdForRefresh(sid)) {
+        scheduleNamesMissRefresh(useNames)
+      }
+      const known = Boolean(row || localRow || wsRow || rosterMatched || treeMatched)
+      return {
+        name: directory?.error || !known ? '会话名称暂不可用' : '未命名会话',
+        known,
+        resolved: false,
+      }
     }
+    const nameOf = (nodeId, sessionId) => resolveName(nodeId, sessionId).name
+    nameOf.resolve = resolveName
     nameOf.avatar = (nodeId, sessionId) => resolveRelayPeerAvatar({
       nodeId,
       sessionId,
@@ -73,6 +161,68 @@
       avatars: avatarLibrary?.avatars,
     })
     return nameOf
+  }
+  function isExplicitRemoteNode(nodeId, workspaceDirectory) {
+    if (nodeId == null || nodeId === '' || nodeId === 'local') return false
+    const raw = String(nodeId).trim()
+    if (!raw || raw === 'local') return false
+    if (/^(?:ssh[:/]|remote[:/])/i.test(raw)) return true
+    const hosts = workspaceDirectory?.hosts
+    if (Array.isArray(hosts) && hosts.some(host => host && host.id !== 'local' && (host.id === raw || host.node_id === raw))) return true
+    return false
+  }
+  function isPlaceholderSessionTitle(value) {
+    if (typeof value !== 'string') return true
+    const trimmed = value.trim()
+    if (!trimmed) return true
+    const t = typeof kodeT === 'function' ? kodeT : key => key
+    return trimmed === '会话名称暂不可用'
+      || trimmed === '未命名会话'
+      || trimmed === t('会话名称暂不可用')
+      || trimmed === t('未命名会话')
+  }
+  function cleanSessionTitle(value, sessionId) {
+    if (typeof value !== 'string') return ''
+    const trimmed = value.trim()
+    if (!trimmed || trimmed === sessionId) return ''
+    if (/^session-[0-9a-f-]+$/i.test(trimmed) || /^mobile-[0-9a-f]{8,}$/i.test(trimmed)) return ''
+    if (isPlaceholderSessionTitle(trimmed)) return ''
+    return trimmed
+  }
+  function isValidSessionIdForRefresh(sessionId) {
+    if (typeof sessionId !== 'string') return false
+    const id = sessionId.trim()
+    if (!id || id.length < 2 || id.length > 256) return false
+    if (id.startsWith('kode:notice:')) return false
+    if (/[\s\x00-\x1f]/.test(id)) return false
+    if (id === '__proto__' || id === 'constructor' || id === 'prototype' || id === 'toString' || id === 'valueOf') return false
+    return /^[A-Za-z0-9._:@/-]+$/.test(id)
+  }
+  function scheduleNamesMissRefresh(owner) {
+    const NAMES_MISS_REFRESH_MS = 2000
+    if (typeof refreshNames !== 'function') return
+    if (typeof document !== 'undefined' && document?.hidden) return
+    if (typeof namesPending !== 'undefined' && namesPending) return
+    const state = (owner._miss ??= { scheduled: false, lastAt: 0 })
+    if (state.scheduled) return
+    const now = Date.now()
+    const fetchedAt = typeof namesLastFetchedAt === 'number' ? namesLastFetchedAt : 0
+    const lastAt = Math.max(state.lastAt, fetchedAt)
+    if (lastAt > 0 && (now - lastAt) < NAMES_MISS_REFRESH_MS) return
+    state.scheduled = true
+    const run = () => {
+      state.scheduled = false
+      if (typeof document !== 'undefined' && document?.hidden) return
+      if (typeof namesPending !== 'undefined' && namesPending) return
+      const firedAt = Date.now()
+      const currentFetchedAt = typeof namesLastFetchedAt === 'number' ? namesLastFetchedAt : 0
+      const prevAt = Math.max(state.lastAt, currentFetchedAt)
+      if (prevAt > 0 && (firedAt - prevAt) < NAMES_MISS_REFRESH_MS) return
+      state.lastAt = firedAt
+      void refreshNames({ minIntervalMs: NAMES_MISS_REFRESH_MS })
+    }
+    if (typeof queueMicrotask === 'function') queueMicrotask(run)
+    else Promise.resolve().then(run)
   }
   function normalizeRelayAvatarRef(raw) {
     if (!raw) return null
@@ -314,13 +464,14 @@
     const resolvedAvatar = peer?.avatar ?? peerAvatar
     const avatarNode = resolvedAvatar && typeof renderRelayPeerAvatar === 'function' ? renderRelayPeerAvatar(resolvedAvatar, 16) : null
     const localNodeId = typeof namesStore === 'object' ? namesStore?.getSnapshot?.()?.nodeId : undefined
-    const canJump = Boolean(peer?.sessionId && !String(peer.sessionId).startsWith('kode:notice:') && (!peer.nodeId || (localNodeId != null && peer.nodeId === localNodeId)))
+    const peerTitle = peer?.title ?? peer.name
+    const canJump = Boolean(peer?.canJump !== false && peer?.sessionId && !String(peer.sessionId).startsWith('kode:notice:') && (!peer.nodeId || (localNodeId != null && peer.nodeId === localNodeId)))
     const t = typeof kodeT === 'function' ? kodeT : (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
     const jumpLabel = canJump ? t('跳转对端会话：{name}', { name: peer.name }) : undefined
     const toggleLabel = open ? t('收起消息：{title}', { title }) : t('展开消息：{title}', { title })
     const peerIdentity = [
       ...(avatarNode ? [avatarNode] : []),
-      h('strong', { className: canJump ? 'kode-relay-peer-name' : undefined, title: peer.name }, peer.name),
+      h('strong', { className: canJump ? 'kode-relay-peer-name' : undefined, title: peerTitle }, peer.name),
     ]
     return h('div', {
       className: 'kode-relay-toggle',
