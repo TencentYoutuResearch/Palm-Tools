@@ -652,9 +652,10 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn mark_runs_seen(&self, bot: &str) -> Result<()> {
-        self.db.lock().execute("UPDATE bot_watch_runs SET seen=1 WHERE bot=?1 AND finished IS NOT NULL", [bot])?;
-        Ok(())
+    /// Mark this bot's finished runs as seen; true when the board actually changed.
+    pub fn mark_runs_seen(&self, bot: &str) -> Result<bool> {
+        let changed = self.db.lock().execute("UPDATE bot_watch_runs SET seen=1 WHERE bot=?1 AND finished IS NOT NULL AND seen=0", [bot])?;
+        Ok(changed > 0)
     }
 }
 

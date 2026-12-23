@@ -86,6 +86,12 @@ fn fixture_agent_config(kinds: &[&str]) -> kode_core::config::Config {
     config
 }
 async fn server_with_config(node: &str, peers: Vec<Peer>, config: kode_core::config::Config) -> Server {
+    let server = unstarted_server(node, peers, config).await;
+    server.hub.start();
+    server
+}
+
+async fn unstarted_server(node: &str, peers: Vec<Peer>, config: kode_core::config::Config) -> Server {
     let root = tempfile::tempdir().unwrap();
     let ctx = crate::build_test_ctx(config, "admin-test".into());
     let hub = Hub::open_with_agent_home(
@@ -102,7 +108,6 @@ async fn server_with_config(node: &str, peers: Vec<Peer>, config: kode_core::con
     let url = format!("http://{}", listener.local_addr().unwrap());
     let router = hub.router();
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    hub.start();
     Server {
         hub,
         url,
@@ -260,7 +265,8 @@ async fn gui_restart_reuses_runtime_principal_without_duplicate_registration() {
 /// default apply archives without ever purging a record.
 #[tokio::test]
 async fn lifecycle_dry_run_is_read_only_and_apply_archives_without_purge() {
-    let s = server("lifecycle-api", vec![]).await;
+    // Keep background maintenance from applying the preview between HTTP requests.
+    let s = unstarted_server("lifecycle-api", vec![], Default::default()).await;
     let client = reqwest::Client::new();
     let url = format!("{}/api/v1/messaging/session-lifecycle", s.url);
     let publish = |id: &str| serde_json::from_value::<crate::runtime::Publication>(json!({
@@ -305,14 +311,19 @@ async fn lifecycle_dry_run_is_read_only_and_apply_archives_without_purge() {
 /// Explicit purge is the only path that removes a record past its retention.
 #[tokio::test]
 async fn lifecycle_purge_requires_an_explicit_flag() {
-    let s = server("lifecycle-purge", vec![]).await;
+    let s = unstarted_server("lifecycle-purge", vec![], Default::default()).await;
     let client = reqwest::Client::new();
     let url = format!("{}/api/v1/messaging/session-lifecycle", s.url);
-    let doc = s.hub.store.document("session-lifecycle").unwrap();
-    s.hub.store.save_document("session-lifecycle", doc["revision"].as_u64().unwrap(), json!({
-        "version": 1,
-        "sessions": {"session-old": {"state": "archived", "state_changed_at": 1}}
-    })).unwrap();
+    let workspace = workspaces::ensure(&s.hub).unwrap();
+    let mut value = workspace["value"].clone();
+    value["global"]["archivedSessionIds"] = json!(["session-old"]);
+    s.hub.store.save_documents([
+        ("workspaces", workspace["revision"].as_u64().unwrap(), value),
+        ("session-lifecycle", 0, json!({
+            "version": 1,
+            "sessions": {"session-old": {"state": "archived", "state_changed_at": 1}}
+        })),
+    ]).unwrap();
     s.hub.store.register(super::model::RegisterRequest {
         session_id: "session-old".into(), title: "Old".into(), runtime: "dsh".into(), owner_token: None,
     }).unwrap();
