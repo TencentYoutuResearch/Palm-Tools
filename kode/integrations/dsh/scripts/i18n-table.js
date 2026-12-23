@@ -6,7 +6,7 @@
  *
  *   node scripts/i18n-table.js check   verify keys, placeholders and columns
  *   node scripts/i18n-table.js table   regenerate locale/table/TABLE.md
- *   node scripts/i18n-table.js report  regenerate locale/table/COVERAGE.md
+ *   node scripts/i18n-table.js report  regenerate locale/table/COVERAGE.md (release/manual snapshot)
  *   node scripts/i18n-table.js scan    print unmigrated Chinese UI copy
  */
 import { readFile, writeFile } from 'node:fs/promises'
@@ -150,7 +150,7 @@ export async function deployDisplayTexts() {
   return rows
 }
 
-function coverage(table, entries, assets = [], deploy = []) {
+export function coverage(table, entries, assets = [], deploy = []) {
   const keys = new Set(Object.keys(table.messages))
   const missingAssets = assets.filter(row => !keys.has(row.text))
   const remaining = new Map(), excluded = new Map()
@@ -303,6 +303,37 @@ function coverageDoc(table, data) {
   return lines.join('\n') + '\n'
 }
 
+/** Content each generator would write for the current table and sources. */
+export function renderArtifacts(table, data) {
+  return { table: tableDoc(table, data), coverage: coverageDoc(table, data) }
+}
+
+/**
+ * Compare the readable artifacts with what their generators would emit.
+ *
+ * TABLE.md is the key × language matrix derived from messages.json: drift means
+ * the shipped dictionaries and the readable table disagree, so it stays a
+ * PR-gated check. COVERAGE.md embeds Client source line numbers, so an unrelated
+ * source edit makes it stale. It is a release/manual snapshot (see
+ * kode/scripts/verify.md): a stale copy is an advisory, never a failure, so
+ * parallel PRs never have to regenerate the same line-numbered file.
+ *
+ * `paths` accepts plain paths or file URLs, which lets tests pass fixtures.
+ */
+export async function checkArtifacts(table, data, paths = {}) {
+  const problems = [], advisories = []
+  const rendered = renderArtifacts(table, data)
+  for (const [path, expected, regenerate, bucket] of [
+    [paths.table ?? docPath, rendered.table, 'npm run i18n:table', problems],
+    [paths.coverage ?? coveragePath, rendered.coverage, 'npm run i18n:report', advisories],
+  ]) {
+    const label = typeof path === 'string' ? path : fileURLToPath(path)
+    const actual = await readFile(path, 'utf8').catch(() => null)
+    if (actual !== expected) bucket.push(`${label} is stale; run ${regenerate}`)
+  }
+  return { problems, advisories }
+}
+
 if (import.meta.main) {
   const command = process.argv[2] ?? 'check'
   const table = await readTable()
@@ -310,15 +341,11 @@ if (import.meta.main) {
   const data = coverage(table, entries, await templateDisplayTexts(), await deployDisplayTexts())
   const problems = check(table)
   if (command === 'check') {
-    // The readable artifacts are generated; a stale table is as wrong as a
-    // broken dictionary, so the same command guards both.
-    for (const [path, expected, regenerate] of [
-      [docPath, tableDoc(table, data), 'npm run i18n:table'],
-      [coveragePath, coverageDoc(table, data), 'npm run i18n:report'],
-    ]) {
-      const actual = await readFile(path, 'utf8').catch(() => null)
-      if (actual !== expected) problems.push(`${fileURLToPath(path)} is stale; run ${regenerate}`)
-    }
+    // Only the dictionary matrix is a PR artifact. The line-numbered coverage
+    // walk is a release/manual snapshot, so its staleness is advisory only.
+    const { problems: stale, advisories } = await checkArtifacts(table, data)
+    problems.push(...stale)
+    for (const advisory of advisories) console.warn(`i18n: note: ${advisory} (release/manual snapshot, advisory only)`)
     for (const row of data.missingAssets) problems.push(`assets/bot-templates.json ${row.field}: "${row.text}" has no dictionary row`)
     for (const row of data.missingDeploy) problems.push(`${row.file}: deploy copy "${row.text}" has no dictionary row`)
     // Every explicit kodeT key must have a row, otherwise it silently falls

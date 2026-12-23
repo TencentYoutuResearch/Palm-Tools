@@ -264,6 +264,8 @@ python3 integrations/dsh/scripts/test-ssh.py
 
 The SSH script does not modify `~/.ssh` or system SSH settings. It requires a usable local `sshd` and `ssh-keygen`; unsupported environments fail explicitly.
 
+`npm test` covers the Client bundle, Host APIs and browser-side geometry. Any PR that changes the host CSS overrides in `src/agent-client/styles.js` (layout custom properties, z-index stacking or wallpaper layers) must add headless Chrome multi-state geometry assertions following `test/dock-reserve-ui.test.js` (#272); `kode/scripts/verify.md` lists the minimum states and assertions. `npm run i18n:check` gates `messages.json` and `TABLE.md`, while the line-numbered `COVERAGE.md` is a release/manual snapshot with advisory-only staleness.
+
 `test/fixture-model.js` is a local OpenAI-compatible inference fixture for manual dsh runtime verification. It handles fixture prompts only and never calls a remote model. Real dsh 0.2.1-rc.2 was used to verify model tool discovery/calls, native inbox persistence, and a request/reply roundtrip between two dsh Hosts through OpenSSH. A second verification stopped the receiving dsh Host, queued a message over SSH, restarted dsh without opening the session, and observed native cold resume, a model-issued reply linked by `in_reply_to`, and accepted receipts on both nodes. Both bridge binaries must use the same protocol revision. This is integration evidence, not a model-quality evaluation.
 
 ## Agent configurations and native CLI conversations
@@ -1262,8 +1264,13 @@ showing Kode-owned Chinese copy in every language:
   `/* @localeTable */`. Adding a language means adding a column (plus its label) and filling
   as many rows as are available — no source-code changes.
 - **Readable artifacts** — `npm run i18n:table` regenerates `locale/table/TABLE.md`
-  (key × language matrix with per-language coverage), and `npm run i18n:report` regenerates
-  `locale/table/COVERAGE.md`, the walk-through of Chinese literals still outside the table.
+  (key × language matrix with per-language coverage), which is part of the PR
+  artifact set whenever `messages.json` changes. `npm run i18n:report` regenerates
+  `locale/table/COVERAGE.md`, the walk-through of Chinese literals still outside
+  the table. Because it embeds Client source line numbers, that walk is a
+  release/manual snapshot rather than a PR artifact: the release workflow
+  publishes a fresh copy and `i18n:check` only warns when the checked-in copy is
+  stale (see `kode/scripts/verify.md`).
   `npm run i18n:check` fails on missing baselines, unbalanced `{name}` placeholders,
   unlisted languages, empty strings, newlines, U+200B and U+FEFF. `npm run i18n:scan`
   prints the remaining candidates; `npm run build:client` refuses an invalid table.
@@ -1282,8 +1289,10 @@ to receive the `t` seat) rather than hardcode a string.
 All eight built-in languages have complete dictionaries (coverage matrix in `TABLE.md`).
 Composed strings with `{name}` placeholders use `kodeT(key, params)` with placeholder rows in
 the same table; the Chinese template text stays the key so the identity fallback is readable.
-`i18n:check` rejects unbalanced placeholders, stale `TABLE.md`/`COVERAGE.md`, and any `kodeT`
-call whose key is missing from the table. `COVERAGE.md` counts the remaining `${…}` templates
+`i18n:check` rejects unbalanced placeholders, a stale `TABLE.md`, and any `kodeT`
+call whose key is missing from the table. A stale `COVERAGE.md` only produces an
+advisory note; refresh it with `npm run i18n:report` at release prep or when
+starting a localization walk-through. `COVERAGE.md` counts the remaining `${…}` templates
 per file so they can be migrated incrementally.
 
 The walk also removed a language-coupled selector: `styles.js` used
@@ -1291,7 +1300,7 @@ The walk also removed a language-coupled selector: `styles.js` used
 the official `session.hierarchy` copy was translated. Both rules now key off the adjacent
 `[data-slot="conversation.session.header.actions"]` structure.
 
-Known boundaries, all tracked in `locale/table/COVERAGE.md` rather than silently rewritten:
+Known boundaries, tracked in the release/manual `locale/table/COVERAGE.md` snapshot rather than silently rewritten:
 remaining template literals and `${…}` fragments need placeholder rows plus explicit
 `kodeT` calls; Host-side command/tool descriptions, bot and WeCom templates, connector/extension
 catalog text and API errors are not GUI dictionary copy; the pinned upstream Chat bundle only

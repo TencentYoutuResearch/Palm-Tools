@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
-import { check, deployDisplayTexts, dictionaries, isUiCopy, readTable, scanChinese, templateDisplayTexts } from '../scripts/i18n-table.js'
+import { check, checkArtifacts, coverage, deployDisplayTexts, dictionaries, isUiCopy, readTable, renderArtifacts, scanChinese, templateDisplayTexts } from '../scripts/i18n-table.js'
 
 const table = await readTable()
 const source = await readAgentClientSource()
@@ -203,4 +205,36 @@ test('settings surfaces carry every interface language and no untranslated stati
   }
   assert.equal(table.messages['SSH 远端主机'].en, 'Remote SSH hosts')
   assert.equal(table.messages['{name} 安装作用域'].en, '{name} install scope')
+})
+
+test('i18n:check gates the dictionary matrix but only advises on the line-numbered coverage snapshot', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-i18n-artifacts-'))
+  try {
+    const paths = { table: join(dir, 'TABLE.md'), coverage: join(dir, 'COVERAGE.md') }
+    const data = coverage(table, await scanChinese(), await templateDisplayTexts(), await deployDisplayTexts())
+    // Fixtures come from the generators, not the checked-in snapshot: a stale
+    // COVERAGE.md in the worktree must never make this test fail.
+    const { table: freshTable, coverage: freshCoverage } = renderArtifacts(table, data)
+    await writeFile(paths.table, freshTable)
+    await writeFile(paths.coverage, freshCoverage)
+    assert.deepEqual(await checkArtifacts(table, data, paths), { problems: [], advisories: [] })
+    assert.equal(table.$languages.length, 8, 'all eight built-in languages stay declared')
+    assert.deepEqual(check(table), [], 'messages.json validation is unchanged')
+
+    // A line number moves on any unrelated Client source edit. This is the
+    // churn that used to force every parallel PR to regenerate COVERAGE.md.
+    await writeFile(paths.coverage, `${freshCoverage}- \`99999\` shifted line\n`)
+    const shifted = await checkArtifacts(table, data, paths)
+    assert.deepEqual(shifted.problems, [], 'a stale COVERAGE.md never fails a PR')
+    assert.match(shifted.advisories.join('\n'), /COVERAGE\.md.*npm run i18n:report/)
+
+    // The dictionary matrix has no line numbers, so it remains PR-gated.
+    await writeFile(paths.table, `${freshTable}\nstale matrix\n`)
+    const stale = await checkArtifacts(table, data, paths)
+    assert.equal(stale.problems.length, 1)
+    assert.match(stale.problems[0], /TABLE\.md.*npm run i18n:table/)
+    assert.match(stale.advisories.join('\n'), /COVERAGE\.md/, 'advisories never become failures')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
