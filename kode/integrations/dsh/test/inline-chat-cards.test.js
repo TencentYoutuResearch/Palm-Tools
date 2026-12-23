@@ -477,6 +477,8 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconChevronDownOutlineRegular: 'chevron',
     textContent: v => (typeof v === 'string' ? v : ''),
     workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
+    transport: { current: 'local' },
+    switchHost: (_, { sessionId }) => opened.push(sessionId),
     avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),
   }
   vm.runInNewContext([
