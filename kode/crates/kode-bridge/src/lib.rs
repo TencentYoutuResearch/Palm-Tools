@@ -1310,7 +1310,7 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/shells/:id/input", post(shell_input))
         .route("/api/v1/shells/:id/resize", post(shell_resize))
         .route("/api/v1/shells/:id/snapshot", get(shell_snapshot))
-        .route("/api/v1/backends", get(list_backends))
+        .route("/api/v1/backends", get(list_hosted_backends))
         .route("/api/v1/model-usage", get(get_model_usage))
         .route("/api/v1/model-quota", get(get_model_quota))
         .route(
@@ -3626,16 +3626,20 @@ async fn list_backends(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value
     })
     .await
     .unwrap_or_default();
-    let (_, hosted) = mobile_setup::execute_hosted(ctx, "backends", json!({})).await;
-    let mut backends = serde_json::to_value(out).unwrap_or_else(|_| json!([]));
-    if let (Some(backends), Some(runtime_backends)) = (backends.as_array_mut(), hosted["backends"].as_array()) {
-        for backend in runtime_backends {
+    Ok(Json(json!({ "backends": out, "default_backend_key": default })))
+}
+
+async fn list_hosted_backends(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value>, ApiError> {
+    let Json(mut value) = list_backends(Extension(ctx.clone())).await?;
+    let hosted = mobile_setup::runtime_backend_catalog(&ctx).await.unwrap_or_default();
+    if let Some(backends) = value["backends"].as_array_mut() {
+        for backend in hosted {
             if !backends.iter().any(|row| row["key"] == backend["key"]) {
-                backends.push(backend.clone());
+                backends.push(backend);
             }
         }
     }
-    Ok(Json(json!({ "backends": backends, "default_backend_key": default })))
+    Ok(Json(value))
 }
 
 #[derive(Deserialize)]

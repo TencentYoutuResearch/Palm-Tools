@@ -2108,18 +2108,22 @@ impl CloudSyncManager {
                 .runtimes
                 .command(local_session_id, &kind, payload.clone(), &command_id)
                 .await
-                .map(|_| ())
                 .map_err(|e| e.to_string())
         } else if kind == "delete" && !has_local_session {
-            Ok(())
+            Ok(Value::Null)
         } else {
-            execute_local_command(&self.inner.ctx, local_session_id, &kind, payload).await
+            execute_local_command(&self.inner.ctx, local_session_id, &kind, payload).await.map(|()| Value::Null)
         };
         match result {
-            Ok(()) => {
+            Ok(value) => {
                 self.record_command(&command_id, "executed")?;
-                self.send_command_result(socket, &command_id, "executed", None)
-                    .await
+                send_json(socket, &json!({
+                    "type": "command.result",
+                    "command_id": command_id,
+                    "status": "executed",
+                    "delivery": value.get("delivery"),
+                    "item_id": value.get("item_id"),
+                })).await
             }
             Err(error) => {
                 self.record_command(&command_id, "failed")?;

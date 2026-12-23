@@ -290,6 +290,8 @@ fn handle_frame(
             command_id,
             status,
             error,
+            delivery,
+            item_id,
         } => {
             if !matches!(
                 status.as_str(),
@@ -315,10 +317,17 @@ fn handle_frame(
             let previous = receipt.clone();
             receipt.status = status.clone();
             receipt.updated_ms = now;
+            let mut payload = json!({"command_id": command_id, "status": status, "error": error});
+            if let Some(delivery) = delivery {
+                payload["delivery"] = json!(delivery);
+            }
+            if let Some(item_id) = item_id {
+                payload["item_id"] = json!(item_id);
+            }
             receipt.envelope = CloudEnvelope::new(
                 receipt.cloud_session_id,
                 "command.status",
-                json!({"command_id": command_id, "status": status, "error": error}),
+                payload,
                 now,
             );
             let envelope = receipt.envelope.clone();

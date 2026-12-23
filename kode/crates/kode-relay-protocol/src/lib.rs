@@ -290,6 +290,10 @@ pub enum AgentFrame {
         status: String,
         #[serde(default)]
         error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_id: Option<String>,
     },
     #[serde(rename = "ping")]
     Ping,

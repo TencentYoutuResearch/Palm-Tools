@@ -159,6 +159,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                 onChanged: (mode) {
                   if (mode != null) {
                     ref.read(busySendPreferenceProvider.notifier).setMode(mode);
+                  }
                 },
               ),
             ),

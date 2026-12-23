@@ -1302,6 +1302,10 @@ enum AgentFrame {
         command_id: String,
         status: String,
         error: Option<String>,
+        #[serde(default)]
+        delivery: Option<String>,
+        #[serde(default)]
+        item_id: Option<String>,
     },
     #[serde(rename = "ping")]
     Ping,
@@ -1571,8 +1575,11 @@ fn handle_agent_frame(
         AgentFrame::CommandResult {
             command_id,
             status,
-            error,
-        } => update_command_result(state, device_id, &command_id, &status, error.as_deref())?,
+            error, delivery, item_id,
+        } => update_command_result_with_delivery(
+            state, device_id, &command_id, &status, error.as_deref(),
+            delivery.as_deref().zip(item_id.as_deref()),
+        )?,
         AgentFrame::SetupResult {
             request_id,
             boot_id,
@@ -2744,6 +2751,17 @@ fn update_command_result(
     status: &str,
     error: Option<&str>,
 ) -> Result<(), ApiError> {
+    update_command_result_with_delivery(state, device_id, command_id, status, error, None)
+}
+
+fn update_command_result_with_delivery(
+    state: &ServerState,
+    device_id: &str,
+    command_id: &str,
+    status: &str,
+    error: Option<&str>,
+    delivery: Option<(&str, &str)>,
+) -> Result<(), ApiError> {
     if !matches!(status, "accepted" | "executed" | "failed" | "expired") {
         return Err(ApiError::BadRequest("invalid command status".into()));
     }
@@ -2757,7 +2775,12 @@ fn update_command_result(
         ).optional()?.ok_or_else(||ApiError::NotFound("command not found".into()))?;
         // Reconnects can resend an old acceptance after a terminal receipt.
         if matches!(prior.1.as_str(), "executed" | "failed" | "expired") { return Ok(()); }
-        let envelope=cloud_event(prior.0,"command.status",json!({"command_id":command_id,"status":status,"error":error}));
+        let mut payload = json!({"command_id":command_id,"status":status,"error":error});
+        if let Some((mode, item_id)) = delivery {
+            payload["delivery"] = json!(mode);
+            payload["item_id"] = json!(item_id);
+        }
+        let envelope = cloud_event(prior.0, "command.status", payload);
         tx.execute(
             "UPDATE commands SET status=?1, updated_at=?2, error=?3 WHERE id=?4 AND device_id=?5",
             params![status, envelope.ts as i64, error, command_id, device_id],

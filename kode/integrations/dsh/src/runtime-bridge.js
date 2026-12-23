@@ -440,13 +440,25 @@ export class RuntimeBridge {
     }
   }
   queuedInputs(agent) {
-    return [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]
+    const rows = [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]
       .filter(row => queueOrigin(row) === 'user')
-      .map(row => {
-        const text = textOf(row.content)
-        return { id: row.id, text_preview: text.slice(0, 160), text,
-          has_attachments: row.content.some(part => part.type !== 'text'), created_at: row.createdAt ?? row.timestamp ?? null }
-      })
+    if (!rows.length) return []
+    const waiting = new Set(rows.map(row => row.id))
+    const timestamps = new Map()
+    const events = agent.session.snapshotEvents?.() ?? []
+    for (let i = events.length - 1; i >= 0 && waiting.size; i--) {
+      const event = events[i]
+      if (event.type !== 'agent/inbox/spliced') continue
+      for (const item of event.data.inserted) {
+        if (waiting.delete(item.id)) timestamps.set(item.id, event.time)
+      }
+    }
+    return rows.map(row => {
+      const text = textOf(row.content)
+      return { id: row.id, text_preview: text.slice(0, 160), text,
+        has_attachments: row.content.some(part => part.type !== 'text') || /^Attached file: /m.test(text),
+        created_at: row.createdAt ?? row.timestamp ?? timestamps.get(row.id) ?? null }
+    })
   }
   projection(row, agent, observedTitle) {
     const state = agent?.ctx?.sessionProjections?.stateOf(agent.session, 'modelSelection') ?? row.projections?.values?.modelSelection
@@ -1460,17 +1472,12 @@ export class RuntimeBridge {
       const row = inbox.nextTurn[index] ?? inbox.nextStep.find(row => row.id === itemId)
       if (row && queueOrigin(row) !== 'user') throw new Error('already_consumed')
       if (kind === 'queue_remove') {
-        if (!row) {
-          const events = agent.session.snapshotEvents()
-          const withdrawn = events.some(event => event.type === 'plugin:kode/mobile-queue-withdrawn' && event.data.itemId === itemId)
-          if (!withdrawn) throw new Error('already_consumed')
-          await agent.ctx.sessions.flush(agent.session)
-        } else {
-          if (!agent.cancelInput) throw new Error('queue_unsupported')
-          if ((await agent.cancelInput(itemId)).state !== 'queued_removed') throw new Error('already_consumed')
-          appendPluginRecord(agent.session, 'plugin:kode/mobile-queue-withdrawn', { itemId })
-          await agent.ctx.sessions.flush(agent.session)
-        }
+        const userInput = row || agent.session.snapshotEvents().some(event =>
+          event.type === 'agent/inbox/spliced' &&
+          event.data.inserted.some(message => message.id === itemId && queueOrigin(message) === 'user'))
+        if (!userInput) throw new Error('already_consumed')
+        if (!agent.cancelInput) throw new Error('queue_unsupported')
+        if ((await agent.cancelInput(itemId, { queuedOnly: true })).state !== 'queued_removed') throw new Error('already_consumed')
       } else if (!row) {
         throw new Error('already_consumed')
       } else if (kind === 'queue_edit') {

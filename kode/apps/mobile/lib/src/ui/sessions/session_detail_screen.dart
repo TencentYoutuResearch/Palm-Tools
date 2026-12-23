@@ -1077,19 +1077,18 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     if (!_pendingQueueActions.add(itemId)) return;
     setState(() {});
     try {
-      final api = ref.read(apiClientProvider);
-      if (api == null) throw StateError('Desktop connection unavailable');
+      final queue = ref.read(sessionMessageQueueProvider.notifier);
       switch (action) {
         case 'edit':
-          await api.editQueuedMessage(widget.sessionId, itemId, text!);
+          await queue.edit(widget.sessionId, itemId, text!);
           if (mounted && _editingQueueItem == itemId) {
             _editingQueueItem = null;
             if (_inputCtrl.text.trim() == text) _inputCtrl.clear();
           }
         case 'steer':
-          await api.steerQueuedMessage(widget.sessionId, itemId);
+          await queue.steer(widget.sessionId, itemId);
         case 'remove':
-          await api.removeQueuedMessage(widget.sessionId, itemId);
+          await queue.removePending(widget.sessionId, itemId);
       }
     } catch (error) {
       if (!mounted) return;
@@ -1498,6 +1497,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(steerFallbackProvider(widget.sessionId), (_, _) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('当前无法直接插入，消息已加入队列。')));
+    });
     final metaModel = _meta['model'] as String? ?? '';
     final metaTitle = _meta['title'] as String? ?? '';
     final related = ref

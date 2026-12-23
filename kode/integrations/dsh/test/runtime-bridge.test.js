@@ -103,14 +103,18 @@ test('mobile input follows the host busy-send setting and only steers a running,
 test('runtime queue projection and operations leave relay work untouched', async () => {
   const pending = { id: 'pending', content: [{ type: 'text', text: 'first' }], source: { kind: 'user' } }
   const relay = { id: 'relay', content: [{ type: 'text', text: 'private' }], source: { kind: 'agent-message', form: 'relay' } }
-  const events = []
+  const events = [{ type: 'agent/inbox/spliced', data: { inserted: [pending, relay] } }]
   const nextTurn = [pending, relay]
   const agent = {
     status: 'running',
     inbox: { nextTurn, nextStep: [] },
     session: { snapshotEvents: () => events, append: (type, data) => events.push({ type, data }) },
     ctx: { sessions: { flush: async () => {} } },
-    cancelInput: async () => { nextTurn.shift(); return { state: 'queued_removed' } },
+    cancelInput: async (_, options) => {
+      assert.equal(options.queuedOnly, true)
+      if (nextTurn[0] === pending) nextTurn.shift()
+      return { state: 'queued_removed' }
+    },
   }
   const services = {
     kodeAgents: { adapter: { supportsSteering: () => false } },

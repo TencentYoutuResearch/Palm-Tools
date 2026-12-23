@@ -186,6 +186,10 @@ async fn backend_routes(
     Ok(routes)
 }
 
+pub(crate) async fn runtime_backend_catalog(ctx: &Arc<Ctx>) -> Result<Vec<Value>, ApiError> {
+    Ok(backend_catalog(&backend_routes(ctx).await?))
+}
+
 /// Stable, prefix-free rows for `/api/v1/backends`. `routes` mirrors the
 /// desktop's internal routing table for diagnostics; the phone ignores it.
 fn backend_catalog(routes: &std::collections::BTreeMap<String, Vec<BackendRoute>>) -> Vec<Value> {
