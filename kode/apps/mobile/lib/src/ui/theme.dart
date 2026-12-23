@@ -19,7 +19,8 @@ import 'package:flutter/material.dart';
 /// 在写新组件时:
 ///   - 主操作色 → [accent] / [accentHover]
 ///   - 警示 / 危险 → [danger] / [dangerStrong]
-///   - busy 进行中 → [busy](火焰橙)
+///   - busy 进行中 → [busy](淡蓝)
+///   - 委派中(母闲子忙)→ [delegating](紫,DSH --kode-ws-violet)
 ///   - "需要注意" 黄(idle / awaiting answer)→ [warning]
 ///   - 文本三档:[textPrimary] / [textSecondary] / [textMuted]
 class KillLaColors {
@@ -41,8 +42,11 @@ class KillLaColors {
   /// 警示黄 —— Senketsu fiber 色,idle / 注意提示
   static const warning = Color(0xFFE8B86D);
 
-  /// 火焰橙 —— busy / running
+  /// 淡蓝 —— busy / running
   static const busy = Color(0xFF7FB4E8);
+
+  /// 紫 —— delegating(暗色皮用 DSH dark violet `#a78bfa`)
+  static const delegating = Color(0xFFA78BFA);
 
   static const textPrimary = Color(0xFFF0F3EE);
   static const textSecondary = Color(0xFFB6BDB5);
@@ -60,6 +64,9 @@ class KillLaColors {
   static const lightDanger = Color(0xFFB54750);
   static const lightWarning = Color(0xFF9A6B20);
   static const lightBusy = Color(0xFF3977A8);
+
+  /// 紫 —— delegating(亮色皮用 DSH violet `#7c3aed`)
+  static const lightDelegating = Color(0xFF7C3AED);
   static const lightTextPrimary = Color(0xFF202620);
   static const lightTextSecondary = Color(0xFF566057);
   static const lightTextMuted = Color(0xFF778178);

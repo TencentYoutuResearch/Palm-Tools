@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
-import '../theme.dart';
 import 'backend_identity.dart';
+import 'session_status.dart';
 import 'synced_image.dart';
 
 /// Shared banner presets mirroring desktop DSH & Kode GUI `BOT_BANNER_PRESETS`.
@@ -61,7 +62,10 @@ LinearGradient? resolveBannerGradient(String? banner) {
 class SessionStatusAvatar extends ConsumerWidget {
   final SessionDto? session;
   final String backendKey;
-  final bool working;
+
+  /// One shared semantic state; the fallback avatar and the synced-image badge
+  /// both render its dot, color and copy.
+  final SessionActivity activity;
   final double size;
   final SessionImageRef? avatarImage;
 
@@ -69,7 +73,7 @@ class SessionStatusAvatar extends ConsumerWidget {
     super.key,
     this.session,
     required this.backendKey,
-    required this.working,
+    required this.activity,
     this.size = 38,
     this.avatarImage,
   });
@@ -88,46 +92,53 @@ class SessionStatusAvatar extends ConsumerWidget {
     if (avatarRef == null) {
       return BackendStatusAvatar(
         backendKey: backendKey,
-        working: working,
+        activity: activity,
         size: size,
       );
     }
 
     final colors = Theme.of(context).colorScheme;
+    final strings = AppStrings.of(context);
     final badgeSize = (size * 0.30).clamp(9.0, 12.0);
     final radius = BorderRadius.circular(size * 0.32);
 
-    return SizedBox(
-      width: size,
-      height: size,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Positioned.fill(
-            child: ClipRRect(
-              borderRadius: radius,
-              child: SyncedImage(
-                imageRef: avatarRef,
-                fit: BoxFit.cover,
-                fallback: (_) =>
-                    BackendAvatar(backendKey: backendKey, size: size),
-              ),
+    return Semantics(
+      label: activity.semantics(strings),
+      child: Tooltip(
+        message: activity.label(strings),
+        child: ExcludeSemantics(
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(
+                  child: ClipRRect(
+                    borderRadius: radius,
+                    child: SyncedImage(
+                      imageRef: avatarRef,
+                      fit: BoxFit.cover,
+                      fallback: (_) =>
+                          BackendAvatar(backendKey: backendKey, size: size),
+                    ),
+                  ),
+                ),
+                if (activity.hasStatusDot)
+                  Positioned(
+                    right: -1.5,
+                    bottom: -1.5,
+                    child: SessionStatusDot(
+                      activity: activity,
+                      size: badgeSize,
+                      borderColor: colors.surface,
+                      borderWidth: 1.8,
+                    ),
+                  ),
+              ],
             ),
           ),
-          Positioned(
-            right: -1.5,
-            bottom: -1.5,
-            child: Container(
-              width: badgeSize,
-              height: badgeSize,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: working ? KillLaColors.busy : KillLaColors.accent,
-                border: Border.all(color: colors.surface, width: 1.8),
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

@@ -14,6 +14,7 @@ import '../glass.dart';
 import '../theme.dart';
 import 'backend_identity.dart';
 import 'session_appearance.dart';
+import 'session_status.dart';
 
 String _pathLeaf(String? path) {
   if (path == null || path.trim().isEmpty) return 'Workspace';
@@ -264,6 +265,8 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
     // 触发 attention notifier 启动监听 — 不读值这里,_SessionTile 自己 watch
     final attention = ref.watch(sessionAttentionProvider);
     final unread = ref.watch(sessionUnreadCountProvider);
+    // One semantic activity index shared with the conversation header.
+    final activityIndex = ref.watch(sessionActivityIndexProvider);
     // kode.json/v1 三游标账本的未读态(news - seen),旧 host 为空表。
     final ledgerUnread = ref.watch(sessionUnreadProvider);
     bool needsAttention(SessionDto s) =>
@@ -471,7 +474,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                 children: [
                   for (final (i, label) in [
                     'All',
-                    'Running (${rows.where((s) => s.status == "busy").length})',
+                    'Running (${rows.where((s) => activityIndex.of(s.id).isRunning).length})',
                     'Attention (${rows.where(needsAttention).length})',
                   ].indexed)
                     Padding(
@@ -547,7 +550,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                           _matchesQuery(s) &&
                           (_filter == 0 ||
                               (_filter == 1
-                                  ? s.status == "busy"
+                                  ? activityIndex.of(s.id).isRunning
                                   : needsAttention(s))),
                     )
                     .toList();
@@ -738,7 +741,10 @@ class _BotSessionCard extends ConsumerWidget {
     context.go('/sessions/$sessionId');
   }
 
-  void _showAllSessions(BuildContext context) {
+  void _showAllSessions(
+    BuildContext context,
+    SessionActivityIndex activityIndex,
+  ) {
     final colors = Theme.of(context).colorScheme;
     showModalBottomSheet<void>(
       context: context,
@@ -787,7 +793,7 @@ class _BotSessionCard extends ConsumerWidget {
                       leading: SessionStatusAvatar(
                         session: row,
                         backendKey: row.backendKey,
-                        working: row.status == 'busy',
+                        activity: activityIndex.of(row.id),
                         size: 34,
                       ),
                       title: Text(
@@ -840,11 +846,14 @@ class _BotSessionCard extends ConsumerWidget {
             bot.sessions.fold<int>(0, (sum, r) => sum + (counts[r.id] ?? 0)),
       ),
     );
+    final activity = ref.watch(
+      sessionActivityIndexProvider.select((index) => index.bot(bot.sessions)),
+    );
+    final activityIndex = ref.watch(sessionActivityIndexProvider);
     final colors = Theme.of(context).colorScheme;
-    final working = bot.sessions.any((row) => row.status == 'busy');
     final subtitle = (bot.tagline != null && bot.tagline!.isNotEmpty)
         ? bot.tagline!
-        : _sessionMetaLine(s);
+        : _sessionMetaLine(s, activityIndex.of(s.id), AppStrings.of(context));
 
     final botAvatarImage =
         s.avatarImage ?? ref.watch(botAvatarImagesProvider)[bot.botId];
@@ -870,7 +879,7 @@ class _BotSessionCard extends ConsumerWidget {
                         ? null
                         : () => _openSession(context, s.id),
                     onLongPress: bot.sessions.length > 1
-                        ? () => _showAllSessions(context)
+                        ? () => _showAllSessions(context, activityIndex)
                         : null,
                     child: Padding(
                       padding: EdgeInsets.symmetric(
@@ -883,7 +892,7 @@ class _BotSessionCard extends ConsumerWidget {
                             session: s,
                             avatarImage: botAvatarImage,
                             backendKey: s.backendKey,
-                            working: working,
+                            activity: activity,
                             size: inPane ? 30 : 42,
                           ),
                           SizedBox(width: inPane ? 7 : 12),
@@ -909,7 +918,10 @@ class _BotSessionCard extends ConsumerWidget {
                                       const SizedBox(width: 6),
                                       GestureDetector(
                                         behavior: HitTestBehavior.opaque,
-                                        onTap: () => _showAllSessions(context),
+                                        onTap: () => _showAllSessions(
+                                          context,
+                                          activityIndex,
+                                        ),
                                         child: Container(
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 7,
@@ -1214,7 +1226,7 @@ Map<int, List<SessionDto>> _childSessionsByParent(List<SessionDto> sessions) {
 }
 
 /// A session row followed by its folded child sessions, recursively.
-class _SessionTreeTile extends StatefulWidget {
+class _SessionTreeTile extends ConsumerStatefulWidget {
   final SessionDto session;
   final Map<int, List<SessionDto>> childrenByParent;
   final int? selectedId;
@@ -1229,10 +1241,10 @@ class _SessionTreeTile extends StatefulWidget {
   });
 
   @override
-  State<_SessionTreeTile> createState() => _SessionTreeTileState();
+  ConsumerState<_SessionTreeTile> createState() => _SessionTreeTileState();
 }
 
-class _SessionTreeTileState extends State<_SessionTreeTile> {
+class _SessionTreeTileState extends ConsumerState<_SessionTreeTile> {
   bool _open = false;
 
   @override
@@ -1240,7 +1252,11 @@ class _SessionTreeTileState extends State<_SessionTreeTile> {
     final colors = Theme.of(context).colorScheme;
     final children =
         widget.childrenByParent[widget.session.id] ?? const <SessionDto>[];
-    final running = children.where((s) => s.status == 'busy').length;
+    final running = ref.watch(
+      sessionActivityIndexProvider.select(
+        (index) => children.where((s) => index.of(s.id).isRunning).length,
+      ),
+    );
     final step = widget.inPane ? 12.0 : 18.0;
     final indent = (widget.inPane ? 8.0 : 14.0) + step * widget.depth;
     return Column(
@@ -1315,7 +1331,11 @@ class _SessionTreeTileState extends State<_SessionTreeTile> {
   }
 }
 
-String _sessionMetaLine(SessionDto s) {
+String _sessionMetaLine(
+  SessionDto s,
+  SessionActivity activity,
+  AppStrings strings,
+) {
   final parts = <String>[];
   if (s.parentSessionId != null) {
     parts.add(switch (s.childKind) {
@@ -1334,8 +1354,8 @@ String _sessionMetaLine(SessionDto s) {
   if (model.isNotEmpty && model.toLowerCase() != 'auto') {
     parts.add(model);
   }
-  if (s.status == 'busy') {
-    parts.add('Working');
+  if (activity.hasStatusDot) {
+    parts.add(strings.sessionStatusLabel(activity.key));
   }
   return parts.join(' · ');
 }
@@ -1381,8 +1401,11 @@ class _SessionTile extends ConsumerWidget {
     final unreadCount = ref.watch(
       sessionUnreadCountProvider.select((counts) => counts[s.id] ?? 0),
     );
+    final activity = ref.watch(
+      sessionActivityIndexProvider.select((index) => index.of(s.id)),
+    );
     final colors = Theme.of(context).colorScheme;
-    final metaLine = _sessionMetaLine(s);
+    final metaLine = _sessionMetaLine(s, activity, AppStrings.of(context));
 
     final tile = Semantics(
       selected: selected,
@@ -1403,7 +1426,7 @@ class _SessionTile extends ConsumerWidget {
                 SessionStatusAvatar(
                   session: s,
                   backendKey: s.backendKey,
-                  working: s.status == 'busy',
+                  activity: activity,
                   size: inPane ? 30 : 36,
                 ),
                 SizedBox(width: inPane ? 7 : 12),
@@ -1446,8 +1469,8 @@ class _SessionTile extends ConsumerWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 12,
-                            color: s.status == 'busy'
-                                ? colors.primary
+                            color: activity.hasStatusDot
+                                ? activity.color(Theme.of(context).brightness)
                                 : colors.onSurfaceVariant.withValues(
                                     alpha: 0.85,
                                   ),
