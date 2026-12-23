@@ -2633,6 +2633,18 @@ pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
     // The durable queue and projected runtime state recover those wakes.
     let mut snapshot = read_inventory(hub, now, Inventory::Background)?;
     let cursor = hub.ext.store.state("lifecycle_workspace_cursor")?.unwrap_or(Value::Null);
+    // A legacy workspace-only write can race an already accepted assignment.
+    // Only durable queued input can reverse that stale archive membership.
+    let mut reactivated = false;
+    for session in snapshot.sessions.iter().filter(|row| row.busy && row.state == State::Archived) {
+        if hub.store.pending_count(&session.id)? > 0 {
+            reactivated |= reactivate(hub, &session.id)?;
+        }
+    }
+    if reactivated {
+        snapshot = read_inventory(hub, now, Inventory::Background)?;
+    }
+
     if cursor.is_null() && repair_archive_membership(hub, &snapshot, now)? {
         snapshot = read_inventory(hub, now, Inventory::Background)?;
     }
