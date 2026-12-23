@@ -225,17 +225,55 @@ async fn archived_legacy_gui_tabs_need_no_adapter_and_are_restorable_without_los
     s.hub.store.save_document("session-index",index["revision"].as_u64().unwrap(),json!({"version":1,"gui":{"tabs":[tab],"endpoints":[]},"native_sessions":[native]})).unwrap();
     let document=super::workspaces::ensure(&s.hub).unwrap();
     let mut workspaces=document["value"].clone();workspaces["global"]["archivedSessionIds"]=json!([native_id]);
-    let archived=s.hub.store.save_document("workspaces",document["revision"].as_u64().unwrap(),workspaces.clone()).unwrap();
+    let archived=super::session_lifecycle::save_workspace_archive(&s.hub,document["revision"].as_u64().unwrap(),workspaces.clone()).unwrap();
     let client=reqwest::Client::new();
     let catalog:Value=client.get(format!("{}/api/v1/messaging/workbench/catalog",s.url)).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert!(catalog["tabs"].as_array().unwrap().is_empty());
+    assert_eq!(s.hub.store.document("workspaces").unwrap()["revision"],archived["revision"],"read-side catalog must not advance the workspaces revision");
     workspaces["global"]["archivedSessionIds"]=json!([]);
-    s.hub.store.save_document("workspaces",archived["revision"].as_u64().unwrap(),workspaces).unwrap();
+    super::session_lifecycle::save_workspace_archive(&s.hub,archived["revision"].as_u64().unwrap(),workspaces).unwrap();
     let restored:Value=client.get(format!("{}/api/v1/messaging/workbench/catalog",s.url)).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(restored["tabs"][0]["title"],"Saved metadata title");
     assert_eq!(restored["tabs"][0]["session_id"],"old-native-thread");
     assert_eq!(restored["tabs"][0]["transport_kind"],"acp");
     assert_eq!(s.hub.store.document("session-index").unwrap()["value"]["gui"]["tabs"].as_array().unwrap().len(),1);
+}
+
+/// Archive transitions own the workspaces revision through the paired
+/// workspace/lifecycle write. Reads and the observation pass must not advance
+/// it, or a legacy workspace-only write can silently resurrect archive states.
+#[tokio::test]
+async fn paired_archive_writes_keep_reads_from_advancing_the_workspace_revision() {
+    let s = server("paired-archive", vec![]).await;
+    let hub = &s.hub;
+    let document = super::workspaces::ensure(hub).unwrap();
+    let mut value = document["value"].clone();
+    value["global"]["archivedSessionIds"] = json!(["session-paired"]);
+    let archived = super::session_lifecycle::save_workspace_archive(hub, document["revision"].as_u64().unwrap(), value.clone()).unwrap();
+    let lifecycle = hub.store.document("session-lifecycle").unwrap();
+    assert_eq!(lifecycle["value"]["sessions"]["session-paired"]["visibility"], "archived");
+    let revision = archived["revision"].clone();
+    assert!(hub.reconcile_archive_visibility().unwrap().ids.contains("session-paired"));
+
+    let client = reqwest::Client::new();
+    for path in [
+        "/api/v1/messaging/workbench/catalog",
+        "/api/v1/messaging/runtime/sessions?projection=desktop",
+        "/api/v1/messaging/workbench/documents/workspaces",
+        "/api/v1/messaging/workbench/documents/session-lifecycle",
+        "/api/v1/messaging/session-lifecycle",
+    ] {
+        client.get(format!("{}{path}", s.url)).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap();
+    }
+    super::session_lifecycle::maintain(hub).unwrap();
+    assert_eq!(hub.store.document("workspaces").unwrap()["revision"], revision, "reads and maintenance must not rewrite a consistent workspace/lifecycle pair");
+    assert_eq!(hub.store.document("session-lifecycle").unwrap(), lifecycle);
+
+    value["global"]["archivedSessionIds"] = json!([]);
+    let restored = super::session_lifecycle::save_workspace_archive(hub, revision.as_u64().unwrap(), value).unwrap();
+    assert_eq!(restored["revision"], json!(revision.as_u64().unwrap() + 1));
+    assert_eq!(hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["session-paired"]["visibility"], "visible");
+    assert!(!hub.reconcile_archive_visibility().unwrap().ids.contains("session-paired"));
 }
 
 /// Registration happens inside `runtime_publish`; the restart regression must
@@ -396,7 +434,7 @@ async fn runtime_directory_applies_archive_without_losing_history_or_identity() 
     let document = super::workspaces::ensure(&s.hub).unwrap();
     let mut value = document["value"].clone();
     value["global"]["archivedSessionIds"] = json!(["session-archive-example"]);
-    let saved = s.hub.store.save_document("workspaces", document["revision"].as_u64().unwrap(), value.clone()).unwrap();
+    let saved = super::session_lifecycle::save_workspace_archive(&s.hub, document["revision"].as_u64().unwrap(), value.clone()).unwrap();
     let archived: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert!(archived["sessions"].as_array().unwrap().is_empty());
     let recovery: Value = client.get(format!("{url}?projection=desktop&recovery_id=session-archive-example"))
@@ -409,8 +447,9 @@ async fn runtime_directory_applies_archive_without_losing_history_or_identity() 
     assert!(different["sessions"].as_array().unwrap().is_empty());
 
     assert_eq!(s._ctx.runtimes.history(id, 0, 100).unwrap().len(), 1);
+    assert_eq!(s.hub.store.document("workspaces").unwrap()["revision"], saved["revision"], "read-side directory requests must not advance the workspaces revision");
     value["global"]["archivedSessionIds"] = json!([]);
-    s.hub.store.save_document("workspaces", saved["revision"].as_u64().unwrap(), value).unwrap();
+    super::session_lifecycle::save_workspace_archive(&s.hub, saved["revision"].as_u64().unwrap(), value).unwrap();
     let restored: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(restored["sessions"][0]["id"], id);
 }
