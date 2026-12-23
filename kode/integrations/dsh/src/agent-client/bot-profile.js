@@ -526,19 +526,28 @@
     return useSyncExternalStore(source?.subscribe ?? emptyAvatarSubscribe, source?.getSnapshot ?? emptyAvatarSnapshot)
   }
   /** Unread bot notifications, only when the roster or the notification feed
-   *  carries an explicit unread field. A child session finishing on its own
-   *  never raises a badge; the pure counter lives in bot-status.js. */
-  /** 3A: opening a partner clears all of its unread notifications on its own host. */
-  const markingRead = new Set()
+   *  carries an explicit unread field; the badge itself is the unified
+   *  partnerStatus().unreadCount, which also folds in local unseen watch runs.
+   *  A child session finishing on its own never raises a badge; the pure
+   *  counter lives in bot-status.js. */
+  /** 3A: opening a partner clears every fact behind that badge on its own host. */
+  const markingRead = new Map()
   function markBotNotificationsRead(bot, host) {
     const targetHost = host && host !== 'local' ? host : 'local'
     const key = `${targetHost}:${bot?.id}`
-    if (!bot?.id || markingRead.has(key) || botNotificationUnread(bot) <= 0) return
-    markingRead.add(key)
+    // Only the local board owns watch runs; a remote roster keeps its own counts.
+    const watches = targetHost === 'local' && typeof watchesSnapshot === 'object' ? watchesSnapshot?.data : undefined
+    if (!bot?.id) return
+    const unread = partnerStatus(bot, watches).unreadCount
+    if (unread <= 0) { markingRead.delete(key); return }
+    // The roster and the board push their clears separately: one request per
+    // unread epoch. Any smaller count on the way down is the same epoch,
+    // whichever push arrives first.
+    if ((markingRead.get(key) ?? 0) >= unread) return
+    markingRead.set(key, unread)
     void botsCall({ action: 'mark_notifications_read', id: bot.id }, targetHost)
       .then(value => { if (value?.bots) publishBots({ data: value, error: '' }, targetHost) })
-      .catch(() => { /* The badge stays until the service confirms; the next open retries. */ })
-      .finally(() => markingRead.delete(key))
+      .catch(() => { markingRead.delete(key) /* The badge stays until the service confirms; the next open retries. */ })
   }
   /** The bot's sessions waiting on you (approval, plan review, question), main first.
    *  That pure list is botPendingSessions() in bot-status.js; below are the
@@ -1097,9 +1106,10 @@
     }
     useEffect(() => () => clearHoverTimers(), [])
     useEffect(() => { if (collapsed) { clearHoverTimers(); setHovered(null) } }, [collapsed])
-    // 3A: switching to a partner's main conversation or one of its child sessions clears its notifications.
+    // 3A: switching to a partner's main conversation or one of its child sessions clears its unread badge.
     const currentBot = currentSessionId ? (data?.bots ?? []).find(row => row.main_session_id === currentSessionId || (row.sessions ?? []).some(item => item.id === currentSessionId)) : undefined
-    useEffect(() => { if (currentBot) markBotNotificationsRead(currentBot, host) }, [currentBot?.id, currentBot?.notification_unread, host])
+    const currentUnread = currentBot ? partnerStatus(currentBot, watches, statuses, catalogById).unreadCount : 0
+    useEffect(() => { if (currentBot) markBotNotificationsRead(currentBot, host) }, [currentBot?.id, currentUnread, host])
     useEffect(() => {
       if (collapsed || !data || !listRoot.current || typeof markDshStartup !== 'function') return
       markDshStartup('partners-rendered', `count=${data.bots.length}`)

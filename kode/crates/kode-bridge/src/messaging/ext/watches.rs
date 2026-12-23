@@ -1088,8 +1088,9 @@ pub(in crate::messaging) fn apply_change(hub: &Hub, change: Change) -> Result<Va
         }
         Change::Seen { bot } => {
             crate::messaging::bots::require_explicit_id(&bot)?;
-            store.mark_runs_seen(&bot)?;
-            hub.ext.watches.changed(hub);
+            if store.mark_runs_seen(&bot)? {
+                hub.ext.watches.changed(hub);
+            }
             return Ok(view(hub, None)?);
         }
     }
