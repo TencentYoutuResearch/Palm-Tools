@@ -16,9 +16,13 @@ on:
 permissions:
   contents: read
 
+# A push to main must run to completion: its result is the baseline that PRs
+# are read against, and a cancelled run says nothing about the commit. Each
+# main push therefore gets a concurrency group of its own. Runs for other refs
+# share a group as before and do not cancel one another.
 concurrency:
-  group: full-ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('full-ci-main-{0}', github.run_id) || format('full-ci-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: false
 
 jobs:
   headless:
