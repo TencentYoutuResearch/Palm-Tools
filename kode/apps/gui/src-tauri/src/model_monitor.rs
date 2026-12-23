@@ -312,7 +312,6 @@ pub fn create_model_monitor(app: &tauri::AppHandle) -> Result<(), String> {
     let _ = window.set_ignore_cursor_events(false);
     let _ = sync_model_monitor_with_main(app)?;
     install_model_monitor_main_window_listener(app);
-    start_model_monitor_display_sync(app);
     Ok(())
 }
 
@@ -503,9 +502,17 @@ fn install_model_monitor_main_window_listener(app: &tauri::AppHandle) {
     if let Some(main) = app.get_window("main") {
         let app = app.clone();
         let refresh_generation = Arc::new(AtomicU64::new(0));
+        #[cfg(target_os = "macos")]
+        install_model_monitor_display_observers(&app, refresh_generation.clone());
         main.on_window_event(move |event| match event {
             tauri::WindowEvent::Destroyed => {
                 refresh_generation.fetch_add(1, Ordering::AcqRel);
+                #[cfg(target_os = "macos")]
+                MODEL_MONITOR_DISPLAY_OBSERVERS.with(|cleanup| {
+                    if let Some(cleanup) = cleanup.take() {
+                        cleanup();
+                    }
+                });
                 if let Some(window) = app.get_webview_window(MODEL_MONITOR_LABEL) {
                     let _ = window.close();
                 }
@@ -522,31 +529,61 @@ fn install_model_monitor_main_window_listener(app: &tauri::AppHandle) {
     }
 }
 
-static DISPLAY_SYNC_GENERATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+thread_local! {
+    static MODEL_MONITOR_DISPLAY_OBSERVERS: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        std::cell::Cell::new(None);
+}
 
-fn start_model_monitor_display_sync(app: &tauri::AppHandle) {
-    let generation = DISPLAY_SYNC_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let mut timer = tokio::time::interval(std::time::Duration::from_millis(600));
-        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            timer.tick().await;
-            if app.get_window("main").is_none()
-                || DISPLAY_SYNC_GENERATION.load(Ordering::Acquire) != generation
-            {
-                break;
+#[cfg(target_os = "macos")]
+fn install_model_monitor_display_observers(
+    app: &tauri::AppHandle,
+    refresh_generation: Arc<AtomicU64>,
+) {
+    use objc2_app_kit::{
+        NSApplicationDidChangeScreenParametersNotification, NSWorkspace,
+        NSWorkspaceActiveSpaceDidChangeNotification,
+    };
+    use objc2_foundation::{NSNotificationCenter, NSOperationQueue};
+
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        MODEL_MONITOR_DISPLAY_OBSERVERS.with(|cleanup| {
+            if let Some(previous) = cleanup.take() {
+                previous();
             }
-            let app_for_sync = app.clone();
-            if app
-                .run_on_main_thread(move || {
-                    let _ = sync_model_monitor_with_main(&app_for_sync);
-                })
-                .is_err()
-            {
-                break;
-            }
-        }
+            let block = block2::RcBlock::new(
+                move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+                    let _ = sync_model_monitor_with_main(&handle);
+                    schedule_model_monitors_post_transition_refresh(&handle, refresh_generation.clone());
+                },
+            );
+            let workspace_center = NSWorkspace::sharedWorkspace().notificationCenter();
+            let app_center = NSNotificationCenter::defaultCenter();
+            let queue = NSOperationQueue::mainQueue();
+            // AppKit posts these notifications on their respective centers.
+            // The main queue serializes them with window events and teardown.
+            let (space, display) = unsafe {
+                (
+                    workspace_center.addObserverForName_object_queue_usingBlock(
+                        Some(NSWorkspaceActiveSpaceDidChangeNotification),
+                        None,
+                        Some(&queue),
+                        &block,
+                    ),
+                    app_center.addObserverForName_object_queue_usingBlock(
+                        Some(NSApplicationDidChangeScreenParametersNotification),
+                        None,
+                        Some(&queue),
+                        &block,
+                    ),
+                )
+            };
+            cleanup.set(Some(Box::new(move || unsafe {
+                workspace_center.removeObserver((&*space).as_ref());
+                app_center.removeObserver((&*display).as_ref());
+            })));
+        });
     });
 }
 

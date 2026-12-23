@@ -22,7 +22,7 @@ pub(super) fn agent_type(agents: &Value, backend: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-const DOCUMENT: &str = "bots";
+pub(super) const DOCUMENT: &str = "bots";
 const MAX_BOTS: usize = 64;
 const MAX_PERSONA_BYTES: usize = 16 * 1024;
 const MAX_SKILLS: usize = 32;
@@ -807,7 +807,7 @@ fn legacy_default_cwd(requested: Option<String>, previous: Option<&str>, root: &
     bail!(DEFAULT_CWD_PROJECT_ERROR)
 }
 
-fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {
+pub(super) fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {
     apply_with_options(roster, change, now, true)
 }
 

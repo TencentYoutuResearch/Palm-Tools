@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 const SECRET: &str = "test-peer-secret-at-least-32-bytes";
 #[tokio::test]
-async fn archive_document_changes_retire_projections_without_host_publication() {
+async fn archive_document_changes_hide_sessions_without_retiring_the_runtime() {
     let server = server("archive-test", vec![]).await;
     let ctx = &server._ctx;
     let publication = serde_json::from_value(json!({
@@ -25,7 +25,11 @@ async fn archive_document_changes_retire_projections_without_host_publication() 
     let ids = server.hub.reconcile_archive_visibility().unwrap().ids.clone();
     assert!(!Arc::ptr_eq(&initial, &ids));
     assert!(ids.contains("removed"));
-    assert_eq!(ctx.runtimes.snapshots()[0]["dto"]["status"], "exited");
+    let mut snapshots = ctx.runtimes.snapshots();
+    assert_eq!(snapshots[0]["dto"]["status"], "idle");
+    super::project_ctx_sessions(ctx, &mut snapshots);
+    assert_eq!(snapshots[0]["dto"]["archived"], true);
+    assert!(crate::cloud_sync::session_snapshots(ctx).is_empty());
     assert_eq!(ctx.runtimes.history(id, 0, 10).unwrap().len(), 1);
     let mut events = ctx.bus.subscribe();
     assert!(Arc::ptr_eq(&ids, &server.hub.reconcile_archive_visibility().unwrap().ids));
@@ -2269,6 +2273,53 @@ async fn native_title_requires_admin_and_valid_native_identity() {
 }
 
 #[tokio::test]
+async fn idle_hub_does_not_rerun_session_maintenance_or_archive_reconciliation() {
+    use std::{sync::atomic::Ordering, time::Duration};
+
+    let s = unstarted_server("idle-maintenance", vec![], Default::default()).await;
+    // Workspace initialization writes a revision and legitimately wakes
+    // maintenance. Seed it before the background workers subscribe.
+    s.hub.store.save_document("workspaces", 0, json!({
+        "version": 2,
+        "tables": {"workspaces": {}},
+        "global": {"initialized": true, "workspaceIds": [], "archivedSessionIds": [], "pinnedSessionIds": []}
+    })).unwrap();
+    s.hub.start();
+    // Both workers have an initial pass. Start the idle measurement once
+    // the archive revision and the startup lifecycle cursor are applied.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let archive_ready = s.hub.archives.lock().revisions.is_some();
+            let lifecycle_ready = s.hub.ext.store.state("lifecycle_workspace_cursor").unwrap().is_some();
+            if archive_ready && lifecycle_ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("initial lifecycle maintenance and archive reconciliation");
+    let initial_maintenance = s.hub.maintenance_calls.load(Ordering::Relaxed);
+    let initial_reconcile = s.hub.archive_reconcile_calls.load(Ordering::Relaxed);
+    // Keep Tokio from advancing automatically to the long maintenance
+    // backstop when the fixture has no runnable tasks between steps.
+    let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
+    let clock = tokio::task::spawn_blocking(move || hold_clock.recv());
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    for _ in 0..40 {
+        tokio::time::advance(Duration::from_millis(250)).await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+    tokio::time::resume();
+    drop(release_clock);
+    clock.await.unwrap().unwrap_err();
+    // Let any queued blocking work finish before reading the counters.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(s.hub.maintenance_calls.load(Ordering::Relaxed) - initial_maintenance, 0);
+    assert_eq!(s.hub.archive_reconcile_calls.load(Ordering::Relaxed) - initial_reconcile, 0);
+}
+
+#[tokio::test]
 async fn event_wait_is_held_open_until_a_message_arrives() {
     let s = server("local", vec![]).await;
     let alice = register(&s, "alice").await;
@@ -2278,8 +2329,14 @@ async fn event_wait_is_held_open_until_a_message_arrives() {
     let empty: Value = client.get(format!("{}/api/v1/messaging/events?after=0&wait=1", s.url)).bearer_auth(&bob.owner_token).send().await.unwrap().json().await.unwrap();
     assert!(empty["events"].as_array().unwrap().is_empty());
     assert!(started.elapsed() >= std::time::Duration::from_millis(900), "an empty wait is held for its duration");
+    let started = std::time::Instant::now();
+    let empty: Value = client.get(format!("{}/api/v1/messaging/events?after=0&wait=30&wait_ms=250", s.url))
+        .bearer_auth(&bob.owner_token).timeout(std::time::Duration::from_secs(5))
+        .send().await.unwrap().json().await.unwrap();
+    assert!(empty["events"].as_array().unwrap().is_empty());
+    assert!(started.elapsed() >= std::time::Duration::from_millis(250));
     let waiting = {
-        let (url, token) = (format!("{}/api/v1/messaging/events?after=0&wait=20", s.url), bob.owner_token.clone());
+        let (url, token) = (format!("{}/api/v1/messaging/events?after=0&wait_ms=20000", s.url), bob.owner_token.clone());
         tokio::spawn(async move { reqwest::Client::new().get(url).bearer_auth(token).send().await.unwrap().json::<Value>().await.unwrap() })
     };
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;

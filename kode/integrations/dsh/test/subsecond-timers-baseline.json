@@ -1,0 +1,127 @@
+{
+  "kode/apps/gui/src/App.svelte": [
+    "setTimeout(resolve, 100)"
+  ],
+  "kode/apps/gui/src/lib/AvatarPicker.svelte": [
+    "setInterval(tick, 180)"
+  ],
+  "kode/apps/gui/src/lib/AvatarSprite.svelte": [
+    "setInterval(tick, 180)"
+  ],
+  "kode/apps/gui/src/lib/ModelUsageIsland.svelte": [
+    "setTimeout(() => void syncMonitorLayout(true), 250)"
+  ],
+  "kode/apps/gui/src/lib/StructuredSession.svelte": [
+    "setInterval(() => { if (visible && !stopped) void refresh().catch(e => { if (!stopped) error = String(e) }) }, 500)"
+  ],
+  "kode/apps/gui/src/lib/conpty_cursor.ts": [
+    "setTimeout(release, 250)"
+  ],
+  "kode/apps/shell-electron/main.mjs": [
+    "setTimeout(r, 20)",
+    "setTimeout(resolve, 100)",
+    "setTimeout(resolve, 100)",
+    "setTimeout(resolve, 100)",
+    "setTimeout(r, 250)"
+  ],
+  "kode/apps/shell-electron/views.mjs": [
+    "setTimeout(report, 300)"
+  ],
+  "kode/crates/kode-bridge/src/hook_relay.rs": [
+    "sleep(std::time::Duration::from_millis(250)"
+  ],
+  "kode/crates/kode-bridge/src/lib.rs": [
+    "sleep(Duration::from_millis(60)"
+  ],
+  "kode/crates/kode-bridge/src/messaging/bootstrap.rs": [
+    "sleep(Duration::from_millis(100)"
+  ],
+  "kode/crates/kode-bridge/src/messaging/directory_feed.rs": [
+    "sleep(Duration::from_millis(60)"
+  ],
+  "kode/crates/kode-bridge/src/messaging/ext/session_tools.rs": [
+    "sleep(Duration::from_millis(100)"
+  ],
+  "kode/crates/kode-bridge/src/messaging/extension_antigravity.rs": [
+    "sleep(Duration::from_millis(20)"
+  ],
+  "kode/crates/kode-bridge/src/messaging/extension_files.rs": [
+    "sleep(Duration::from_millis(20)"
+  ],
+  "kode/crates/kode-bridge/src/messaging/handoff.rs": [
+    "sleep(Duration::from_millis(10)"
+  ],
+  "kode/crates/kode-bridge/src/model_switch.rs": [
+    "sleep(Duration::from_millis(150)"
+  ],
+  "kode/crates/kode-bridge/src/runtime.rs": [
+    "sleep(Duration::from_millis(100)"
+  ],
+  "kode/crates/kode-bridge/src/semantic.rs": [
+    "sleep(Duration::from_millis(500)",
+    "sleep(Duration::from_millis(300)"
+  ],
+  "kode/crates/kode-bridge/src/session_mcp.rs": [
+    "sleep(Duration::from_millis(500)"
+  ],
+  "kode/crates/kode-cli/src/sessions.rs": [
+    "sleep(Duration::from_millis(250)"
+  ],
+  "kode/crates/kode-core/src/pty/mod.rs": [
+    "sleep(std::time::Duration::from_millis(250)"
+  ],
+  "kode/crates/kode-core/src/session/codex_runtime.rs": [
+    "sleep(Duration::from_millis(10)"
+  ],
+  "kode/crates/kode-core/src/session/cursor_tail.rs": [
+    "sleep(Duration::from_millis(500)",
+    "sleep(Duration::from_millis(300)"
+  ],
+  "kode/crates/kode-engine/src/backend_runtime.rs": [
+    "sleep(Duration::from_millis(500)"
+  ],
+  "kode/crates/kode-engine/src/cloud_deploy.rs": [
+    "sleep(Duration::from_millis(750)"
+  ],
+  "kode/crates/kode-engine/src/deploy.rs": [
+    "sleep(Duration::from_millis(200)"
+  ],
+  "kode/crates/kode-engine/src/extensions/backend.rs": [
+    "sleep(Duration::from_millis(25)",
+    "sleep(Duration::from_millis(250)"
+  ],
+  "kode/crates/kode-engine/src/plugins.rs": [
+    "sleep(Duration::from_millis(50)"
+  ],
+  "kode/crates/kode-engine/src/remote_workbench.rs": [
+    "sleep(Duration::from_millis(200)"
+  ],
+  "kode/crates/kode-engine/src/shell_pty.rs": [
+    "sleep(Duration::from_millis(20)"
+  ],
+  "kode/crates/kode-engine/src/workbench_state.rs": [
+    "sleep(std::time::Duration::from_millis(100)",
+    "sleep(std::time::Duration::from_millis(100)"
+  ],
+  "kode/crates/kode-tui/src/app.rs": [
+    "interval(Duration::from_millis(100)"
+  ],
+  "kode/integrations/dsh/src/agent-client/agy-mcp-terminal.js": [
+    "setTimeout(() => void read().catch(fail), 200)"
+  ],
+  "kode/integrations/dsh/src/agent-client/cli-access-ui.js": [
+    "setTimeout(poll, 800)"
+  ],
+  "kode/integrations/dsh/src/agent-client/composer.js": [
+    "setInterval(tick, 250)"
+  ],
+  "kode/integrations/dsh/src/agent-client/session-appearance.js": [
+    "setInterval(() => { for (const tick of avatarAnimationListeners) tick() }, 180)"
+  ],
+  "kode/integrations/dsh/src/auto-digest.js": [
+    "setTimeout(watch, 500)"
+  ],
+  "kode/integrations/dsh/src/runtime-bridge.js": [
+    "setTimeout(resolve, 250)"
+  ]
+}

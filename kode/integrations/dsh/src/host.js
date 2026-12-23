@@ -828,9 +828,9 @@ export async function apply(ctx, config = {}) {
       entry.cleanupReads.set(id, seq)
       if (entry.cleanupReads.size > 512) entry.cleanupReads.delete(entry.cleanupReads.keys().next().value)
     }
-    const readEvents = async (after, signal) => {
+    const readEvents = async (after, signal, waitMs = 0) => {
       const cursor = Math.max(0, after ?? 0)
-      const result = eventPage(await client.call(`${PREFIX}events?after=${cursor}`, undefined, signal), cursor)
+      const result = eventPage(await client.call(`${PREFIX}events?after=${cursor}&wait=${Math.ceil(waitMs / 1000)}&wait_ms=${waitMs}`, undefined, signal), cursor)
       for (const event of result.events) {
         const message = event.message
         if (message?.content_truncated || !message?.in_reply_to || message.target?.node_id !== node.node_id || message.target.session_id !== agent.id) continue
@@ -865,16 +865,11 @@ export async function apply(ctx, config = {}) {
     })
     add('kode_sessions_read', 'Read bounded message and receipt previews after a durable cursor. Follow cursor until empty. Use the continuation tool for truncated content.', { after: { type: 'integer' } }, async (args, signal) => readEvents(args.after, signal))
     add('kode_sessions_wait', 'Wait once for an imminent message or receipt (1–30 seconds, default 15). For longer work, ask the peer to send the result, continue independent work, then end your turn. The incoming reply wakes an idle Kode session. Avoid repeated waits, including scripted polling loops.', { after: { type: 'integer', required: true }, timeout_seconds: { type: 'integer' } }, async (args, signal) => {
-      const until = Date.now() + Math.max(1, Math.min(30, args.timeout_seconds ?? 15)) * 1000
+      const waitMs = Math.max(1, Math.min(30, args.timeout_seconds ?? 15)) * 1000
       entry.activeWaits++
       try {
-        do {
-          const events = await readEvents(args.after, signal)
-          if (events.events.length) return events
-          await sleep(500, signal)
-          signal?.throwIfAborted()
-        } while (Date.now() < until)
-        return { events: [], cursor: args.after, timed_out: true }
+        const events = await readEvents(args.after, signal, waitMs)
+        return events.events.length ? events : { ...events, timed_out: true }
       } finally { entry.activeWaits-- }
     })
     const linkNativeLineage = async signal => {

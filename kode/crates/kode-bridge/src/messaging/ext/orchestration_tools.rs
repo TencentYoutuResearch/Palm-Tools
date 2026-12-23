@@ -300,7 +300,7 @@ mod tests {
     async fn local_dispatch_persists_and_projects_adopted_children() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
-        let node = "local-3f67db0399584dcbbc5f54c72d34a893";
+        let node = "local-00000000000000000000000000000001";
         let hub = Hub::open_with_agent_home(
             crate::messaging::Config {
                 node_id: node.into(), database: dir.path().join("workbench.sqlite"), peers: vec![],
@@ -308,12 +308,20 @@ mod tests {
             &ctx,
             dir.path().join("agent-home"),
         ).unwrap();
+        let cloud = crate::cloud_sync::CloudSyncManager::isolated_for_test(
+            ctx.clone(), dir.path().join("cloud.json"),
+        );
+        let canonical = cloud.installation_id();
+        for local in [None, Some(""), Some("local"), Some("self"), Some(node), Some(canonical.as_str())] {
+            assert!(hub.is_local_node(local));
+        }
+        assert!(!hub.is_local_node(Some("node-other")));
         hub.store.save_document("bots", 0, json!({"bots": [{
             "id": "kit", "name": "Kit", "backend_key": "codex",
             "main_session": {"session_id": "session-main", "runtime": "dsh"},
         }]})).unwrap();
 
-        let sessions = ["session-main", "mobile-new", "mobile-legacy"].map(|key| json!({
+        let sessions = ["session-main", "mobile-new", "mobile-legacy", "mobile-create"].map(|key| json!({
             "session_id": key,
             "dto": {"runtime_session_id": key, "backend_key": "codex", "model": "test-model"},
             "events": [],
@@ -328,14 +336,19 @@ mod tests {
         let main = find("session-main");
         let new = find("mobile-new");
         let legacy = find("mobile-legacy");
+        let created = find("mobile-create");
         let dto = json!({
             "id": new, "runtime": "dsh", "runtime_session_id": "mobile-new",
             "agent": "Codex", "model": "test-model",
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         *ctx.listen_addr.lock() = Some(listener.local_addr().unwrap());
-        let app = axum::Router::new().route("/api/v1/sessions", axum::routing::post(move || {
-            let dto = dto.clone();
+        let app = axum::Router::new().route("/api/v1/sessions", axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let dto = if body["title"] == "Pending runtime" {
+                json!({"runtime_session_id": "mobile-late", "runtime": "dsh"})
+            } else {
+                dto.clone()
+            };
             async move { axum::Json(dto) }
         }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -343,7 +356,6 @@ mod tests {
         let result = exec_dispatch_task(&hub, Some(&bot), &json!({
             "preferred_node": node, "title": "Dispatch test", "queue_if_offline": false,
         })).await.unwrap_or_else(|error| panic!("dispatch failed: {} {}", error.0, error.1));
-        server.abort();
         assert_eq!(result["state"], "dispatched");
         assert_eq!(result["node_id"], node);
         let task = hub.ext.store.task(result["task_id"].as_str().unwrap()).unwrap().unwrap();
@@ -352,6 +364,39 @@ mod tests {
         assert_eq!(task.payload["session_runtime"], "dsh");
         assert!(task.payload.get("session_node_id").is_none());
 
+        for key in ["session-main", "mobile-create"] {
+            hub.store.register(crate::messaging::model::RegisterRequest {
+                session_id: key.into(), runtime: "dsh".into(),
+                title: key.into(), owner_token: None,
+            }).unwrap();
+        }
+        let create_task = tasks::upsert(&hub, tasks::Input {
+            bot: Some(bot.id.clone()), title: Some("Create fixture".into()), ..Default::default()
+        }).unwrap_or_else(|error| panic!("task setup failed: {} {}", error.0, error.1));
+        let worker = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                let batch = ctx.runtimes.claim_wait("dsh", "test-boot", std::time::Duration::from_secs(5)).await.unwrap();
+                let command = &batch["commands"][0];
+                assert_eq!(command["kind"], "create_session");
+                ctx.runtimes.settle("dsh", "test-boot", command["id"].as_str().unwrap(), json!({
+                    "value": {"id": created, "runtime_session_id": "mobile-create", "runtime": "dsh", "agent": "Codex", "model": "test-model"}
+                })).unwrap();
+            })
+        };
+        let caller = super::super::session_tools::CallerCtx {
+            session_id: "session-main".into(), runtime: "dsh".into(),
+            runtime_id: Some(main), cwd: None, backend_key: Some("codex".into()),
+            permission_mode: None,
+        };
+        let create = super::super::session_tools::exec_sessions_create(&hub, &ctx, &caller, Some(&bot), &json!({
+            "title": "Create fixture", "task": "Check relation equivalence", "cwd": dir.path(),
+            "runtime": "dsh", "task_id": create_task.id, "idempotency_key": "create-contract",
+            "node_id": canonical,
+        }), None).await.unwrap_or_else(|error| panic!("create failed: {} {}", error.0, error.1));
+        worker.await.unwrap();
+        assert_eq!(create["target"]["session_id"], "mobile-create");
+
         let bad_key = format!("{node}:{legacy}");
         crate::messaging::session_tree::link(&hub.store, crate::messaging::session_tree::Link {
             child: &bad_key, child_id: None, child_node_id: Some(node),
@@ -359,15 +404,15 @@ mod tests {
             agent: None, model: None,
         });
         let before = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
-        let created = before["value"]["links"][&bad_key]["created"].clone();
+        let legacy_created = before["value"]["links"][&bad_key]["created"].clone();
         tasks::check(&hub, crate::now_ms());
         let migrated = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
         let links = &migrated["value"]["links"];
         assert!(links.get(&bad_key).is_none());
         assert_eq!(links["mobile-new"]["agent"], "Codex");
         assert_eq!(links["mobile-new"]["model"], "test-model");
-        assert_eq!(links["mobile-legacy"]["created"], created);
-        for (key, id) in [("mobile-new", new), ("mobile-legacy", legacy)] {
+        assert_eq!(links["mobile-legacy"]["created"], legacy_created);
+        for (key, id) in [("mobile-new", new), ("mobile-legacy", legacy), ("mobile-create", created)] {
             assert_eq!(links[key]["child_id"], id);
             assert!(links[key].get("child_node_id").is_none());
             assert_eq!(bots::roster(&hub).unwrap().1.adopted[key], "kit");
@@ -376,7 +421,7 @@ mod tests {
         assert_eq!(hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap(), migrated);
 
         crate::messaging::project_ctx_sessions(&ctx, &mut snapshots);
-        for id in [new, legacy] {
+        for id in [new, legacy, created] {
             let dto = &snapshots.iter().find(|row| row["local_id"] == id).unwrap()["dto"];
             assert_eq!(dto["parent_session_id"], main);
             assert_eq!(dto["child_kind"], "subtask");
@@ -384,15 +429,33 @@ mod tests {
             assert_eq!(dto["bot_kind"], "adopted");
         }
 
-        let waiting = tasks::upsert(&hub, tasks::Input {
-            bot: Some("kit".into()),
-            title: Some("Pending runtime".into()),
-            session: Some(tasks::SessionRef {
-                runtime: "dsh".into(), session_id: "mobile-late".into(), node_id: Some(node.into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }).unwrap_or_else(|error| panic!("link failed: {} {}", error.0, error.1));
+        use crate::messaging::session_lifecycle;
+
+        let assignment = create["message_id"].as_str().unwrap();
+        for message in hub.claim("mobile-create").unwrap() {
+            hub.settle("mobile-create", &message.id, crate::messaging::model::Status::Accepted, None).unwrap();
+        }
+        assert!(session_lifecycle::mark_done_on_completion(&hub, "mobile-create", "Status: complete", Some(assignment)).unwrap());
+        let completed = tasks::upsert(&hub, tasks::Input {
+            id: Some(task.id.clone()), status: Some("done".into()), ..Default::default()
+        }).unwrap_or_else(|error| panic!("completion failed: {} {}", error.0, error.1));
+        assert_eq!(completed.status, "done");
+        let states = hub.store.document(session_lifecycle::DOCUMENT).unwrap();
+        for child in ["mobile-create", "mobile-new"] {
+            let state = &states["value"]["sessions"][child];
+            assert_eq!(state["execution"], "done");
+            assert_eq!(state["visibility"], "visible");
+            assert!(session_lifecycle::reactivate(&hub, child).unwrap());
+            let reread = hub.store.document(session_lifecycle::DOCUMENT).unwrap();
+            assert_eq!(reread["value"]["sessions"][child]["execution"], "active");
+            assert_eq!(reread["value"]["sessions"][child]["visibility"], "visible");
+        }
+
+        let waiting = exec_dispatch_task(&hub, Some(&bot), &json!({
+            "preferred_node": node, "title": "Pending runtime", "queue_if_offline": false,
+        })).await.unwrap_or_else(|error| panic!("delayed dispatch failed: {} {}", error.0, error.1));
+        server.abort();
+        let waiting = hub.ext.store.task(waiting["task_id"].as_str().unwrap()).unwrap().unwrap();
         assert!(waiting.session_id.is_none());
         let publication = serde_json::from_value(json!({
             "runtime": "dsh", "boot_id": "test-boot",
@@ -403,6 +466,19 @@ mod tests {
         let filled = hub.ext.store.task(&waiting.id).unwrap().unwrap().session_id.unwrap();
         let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
         assert_eq!(tree["value"]["links"]["mobile-late"]["child_id"], filled);
+        assert!(tree["value"]["links"]["mobile-late"]["child_node_id"].is_null());
+        assert_eq!(bots::roster(&hub).unwrap().1.adopted["mobile-late"], "kit");
+        assert_eq!(hub.ext.store.state("local_dispatch_links_version").unwrap(), Some(json!(1)));
+
+        let roster_before = hub.store.document("bots").unwrap();
+        let error = crate::messaging::session_tree::register_child_session(&hub, crate::messaging::session_tree::Link {
+            child: "unowned-child", child_id: None, child_node_id: Some(node),
+            parent: "session-main", parent_id: Some(main), kind: "subtask",
+            title: "Invalid owner", agent: None, model: None,
+        }, Some("missing-bot")).unwrap_err();
+        assert!(error.to_string().contains("unknown bot"));
+        assert_eq!(hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap(), tree);
+        assert_eq!(hub.store.document("bots").unwrap(), roster_before);
 
     }
 
@@ -580,10 +656,7 @@ pub(super) async fn call(
             }
             let op = required(args, "op")?;
             if op == "mode" {
-                let local = matches!(node, "local" | "self") || node == hub.node_id()
-                    || crate::node_directory::list_public_nodes(bridge_ctx, h).await.first().is_some_and(|info|
-                        info.is_local && (info.display_name == node || info.node_id == node
-                            || info.profile.canonical_node_id.as_deref() == Some(node)));
+                let local = hub.is_local_node(Some(node)) || node == crate::cloud_sync::host_name();
                 if local {
                     let raw = serde_json::from_str::<String>(body).unwrap_or_else(|_| body.to_owned());
                     let keys = super::session_tools::session_keys(hub, sid);
@@ -748,6 +821,21 @@ async fn exec_handoff(
     });
     let parsed: handoff::Request = serde_json::from_value(request).map_err(|e| bad(e.to_string()))?;
     let result = handoff::execute(hub.clone(), parsed).await?;
+    if let Some(owner) = bot.filter(|_| hub.is_local_node(Some(target_node))) {
+        if let Some(session) = result["sessionId"].as_str().filter(|_| result["existingConversation"] != true) {
+            super::super::session_tree::register_child_session(hub, super::super::session_tree::Link {
+                child: session,
+                child_id: result["id"].as_u64(),
+                child_node_id: None,
+                parent: &caller.session_id,
+                parent_id: caller.runtime_id,
+                kind: if args["task_id"].is_string() { "subtask" } else { "helper" },
+                title: args["brief"].as_str().unwrap_or("Handoff"),
+                agent: None,
+                model: None,
+            }, Some(&owner.id))?;
+        }
+    }
     if let Some(task_id) = args["task_id"].as_str().filter(|s| !s.is_empty()) {
         let patch = json!({
             "trace_id": trace_id,

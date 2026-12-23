@@ -1044,22 +1044,18 @@ fn exec_sessions_link(hub: &Hub, caller: &CallerCtx, args: &Value) -> Result<Val
         .filter(|k| crate::messaging::session_tree::KINDS.contains(k))
         .unwrap_or("helper");
     let title = args["title"].as_str().unwrap_or_default();
-    let local = matches!(node_id, "local" | "self") || node_id == hub.node_id();
-    if local && hub.ctx.upgrade().is_some_and(|ctx| is_partner_main(hub, &ctx, session_id, None)) {
-        return Err(bad("a partner main conversation cannot be linked as a child"));
-    }
-    let child = if local { session_id.to_owned() } else { format!("{node_id}:{session_id}") };
-    crate::messaging::session_tree::link(&hub.store, crate::messaging::session_tree::Link {
-        child: &child,
+    let owner = session_owner(hub, &caller.session_id)?;
+    let child = crate::messaging::session_tree::register_child_session(hub, crate::messaging::session_tree::Link {
+        child: session_id,
         child_id: None,
-        child_node_id: (!local).then_some(node_id),
+        child_node_id: Some(node_id),
         parent: &caller.session_id,
         parent_id: caller.runtime_id,
         kind,
         title,
         agent: args["agent"].as_str(),
         model: args["model"].as_str(),
-    });
+    }, owner.as_ref().map(|bot| bot.id.as_str()))?;
     let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT)?;
     Ok(json!({
         "linked": true,
@@ -2507,7 +2503,7 @@ async fn exec_bot_delegation(
     Ok(response)
 }
 
-async fn exec_sessions_create(
+pub(super) async fn exec_sessions_create(
     hub: &Arc<Hub>,
     bridge_ctx: &Arc<crate::Ctx>,
     caller: &CallerCtx,
@@ -2682,7 +2678,7 @@ async fn exec_sessions_create_inner(
     if let Some(node) = args["node_id"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !matches!(*s, "local" | "self") && *s != hub.node_id())
+        .filter(|s| !hub.is_local_node(Some(s)))
     {
         if role_request.is_some() || explicit_effort.is_some() {
             return Err(bad("Cross-device node_id does not support role_id or reasoning_effort yet. In DSH, select a configured SSH Host with host to create a delegated session there."));
@@ -3170,24 +3166,21 @@ async fn exec_sessions_create_inner(
         }
     }
 
-    if let Some(bot_owner) = bot {
-        bots::change(
-            hub,
-            bots::Change::Adopt {
-                session: adopt_key.clone(),
-                id: Some(bot_owner.id.clone()),
-            },
-        )
-        .map_err(|e| {
-            Error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!(
-                    "failed to adopt child session for partner '{}': {e}",
-                    bot_owner.id
-                ),
-            )
-        })?;
-    }
+    let canonical_child = crate::messaging::session_tree::register_child_session(
+        hub,
+        crate::messaging::session_tree::Link {
+            child: dto["runtime_session_id"].as_str().filter(|key| valid_id(key)).unwrap_or(&adopt_key),
+            child_id: runtime_public_id,
+            child_node_id: None,
+            parent: &caller.session_id,
+            parent_id: caller.runtime_id,
+            kind: if task_id.is_some() { "subtask" } else { "helper" },
+            title: &title,
+            agent: dto["agent"].as_str().filter(|s| !s.is_empty()).or_else(|| dto["backend_key"].as_str()).or(Some(backend_key.as_str())),
+            model: dto["model"].as_str().filter(|s| !s.is_empty()).or(model.as_deref()),
+        },
+        bot.map(|owner| owner.id.as_str()),
+    )?;
 
     if let Some(tid) = task_id.as_deref() {
         let _ = tasks::upsert(
@@ -3196,8 +3189,9 @@ async fn exec_sessions_create_inner(
                 id: Some(tid.to_owned()),
                 session: Some(tasks::SessionRef {
                     runtime: actual_runtime.to_owned(),
-                    session_id: adopt_key.clone(),
+                    session_id: canonical_child,
                     node_id: None,
+                    relation_registered: true,
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -3233,21 +3227,6 @@ async fn exec_sessions_create_inner(
         caller.session_id,
     );
     let msg_key = format!("create-{}", &store::digest(&state_key)[..32]);
-    crate::messaging::session_tree::link(
-        &hub.store,
-        crate::messaging::session_tree::Link {
-            child: &target_session_id,
-            child_id: runtime_public_id,
-            child_node_id: None,
-            parent: &caller.session_id,
-            parent_id: None,
-            kind: if task_id.is_some() { "subtask" } else { "helper" },
-            title: &title,
-            agent: dto["agent"].as_str().filter(|s| !s.is_empty()).or_else(|| dto["backend_key"].as_str()).or(Some(backend_key.as_str())),
-            model: dto["model"].as_str().filter(|s| !s.is_empty()).or(model.as_deref()),
-        },
-    );
-
     let message = if task_text.is_empty() {
         None
     } else {

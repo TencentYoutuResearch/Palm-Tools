@@ -816,10 +816,11 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
                 // it locks the #182 heal loop and shows a phantom parent in dsh.
                 if !same_main_line(hub, main, session, uuid.as_deref()) {
                     let child = uuid.clone().unwrap_or_else(|| format!("kode:runtime:gui:{session}"));
-                    crate::messaging::session_tree::link(
-                        &hub.store,
+                    crate::messaging::session_tree::register_child_session(
+                        hub,
                         crate::messaging::session_tree::Link { child: &child, child_id: Some(session), child_node_id: None, parent: &main.session_id, parent_id: None, kind: "watch", title: &spec.name, agent: None, model: None },
-                    );
+                        Some(&bot.id),
+                    )?;
                 }
             }
             store.run_started(&run_id, session, uuid.as_deref())?;
@@ -859,6 +860,12 @@ fn reusable(hub: &Hub, watch: &str, workspace: &Path) -> Option<(u64, Option<Str
     }
     let ctx = hub.ctx.upgrade()?;
     let dto = ctx.runtimes.snapshot(id).filter(|dto| dto["status"] != "exited")?;
+    let archived = hub.reconcile_archive_visibility().ok()?;
+    if ["runtime_session_id", "session_uuid"].iter()
+        .any(|key| dto[*key].as_str().is_some_and(|key| archived.ids.contains(key)))
+    {
+        return None;
+    }
     if !dto["runtime"].as_str().is_some_and(|runtime| ctx.runtimes.available(runtime)) {
         return None;
     }

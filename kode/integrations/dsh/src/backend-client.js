@@ -58,6 +58,7 @@ export class BackendClient {
       : ['/api/v1/messaging/workbench/documents/agents', '/api/v1/messaging/workbench/agent-bindings'].includes(path) ? 45_000
       : /^\/api\/v1\/messaging\/workbench\/handoff(?:\/(?:history|skill|retry))?$/.test(path) ? 75000
       : path === '/api/v1/messaging/workbench/agent-versions' ? (body?.update_profile ? 3660000 : 45000)
+      : path.startsWith('/api/v1/messaging/events?') ? 35000
       : path.startsWith('/api/v1/messaging/workbench/watches?after=') ? 40000
       // Dispatch receipts long-poll the local store for up to 20 s.
       : /^\/api\/v1\/messaging\/messages\/[^/?]+\/progress\?/.test(path) ? 40000

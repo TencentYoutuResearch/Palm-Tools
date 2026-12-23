@@ -188,7 +188,7 @@ async fn read_node(hub: &Arc<Hub>, node: &str) -> Result<Vec<Value>> {
     let mut tabs = Vec::new();
     loop {
         let page = hub.workspace(node,Command::SessionCatalog { offset }).await?;
-        if page["node_id"].as_str() != Some(if node.is_empty(){hub.node_id()}else{node}) { bail!("session catalog belongs to another node") }
+        if page["node_id"].as_str() != Some(if hub.is_local_node(Some(node)) { hub.node_id() } else { node }) { bail!("session catalog belongs to another node") }
         tabs.extend(page["tabs"].as_array().ok_or_else(||anyhow::anyhow!("invalid session catalog"))?.clone());
         match page["next_offset"].as_u64() {
             Some(next) if next as usize > offset && next <= 4096 => offset = next as usize,

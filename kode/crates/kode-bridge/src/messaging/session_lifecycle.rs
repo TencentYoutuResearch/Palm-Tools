@@ -570,17 +570,94 @@ pub fn tree(sessions: &[Session], policy: &Policy, now: u64) -> TreeView {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ExecutionState {
+    #[default]
+    Active,
+    Idle,
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Visibility {
+    #[default]
+    Visible,
+    Archived,
+    Purged,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "StoredStateRow", into = "StoredStateRow")]
 pub struct StateRow {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution: ExecutionState,
+    visibility: Visibility,
     pub reactivated_at: Option<u64>,
-    pub state: State,
-    #[serde(default)]
     pub state_changed_at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_of: Option<String>,
 }
+
+// Keep the existing state field as a projection for older document readers.
+// For version-one rows it also supplies the initial values for the two axes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct StoredStateRow {
+    state: State,
+    execution: Option<ExecutionState>,
+    visibility: Option<Visibility>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reactivated_at: Option<u64>,
+    state_changed_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alias_of: Option<String>,
+}
+
+impl From<StoredStateRow> for StateRow {
+    fn from(row: StoredStateRow) -> Self {
+        Self {
+            execution: row.execution.unwrap_or(match row.state {
+                State::Idle => ExecutionState::Idle,
+                State::Done => ExecutionState::Done,
+                _ => ExecutionState::Active,
+            }),
+            visibility: row.visibility.unwrap_or(match row.state {
+                State::Archived => Visibility::Archived,
+                State::Purged => Visibility::Purged,
+                _ => Visibility::Visible,
+            }),
+            reactivated_at: row.reactivated_at,
+            state_changed_at: row.state_changed_at,
+            alias_of: row.alias_of,
+        }
+    }
+}
+
+impl From<StateRow> for StoredStateRow {
+    fn from(row: StateRow) -> Self {
+        Self {
+            state: row.state(),
+            execution: Some(row.execution),
+            visibility: Some(row.visibility),
+            reactivated_at: row.reactivated_at,
+            state_changed_at: row.state_changed_at,
+            alias_of: row.alias_of,
+        }
+    }
+}
+
+impl StateRow {
+    pub(super) fn state(&self) -> State {
+        match (self.visibility, self.execution) {
+            (Visibility::Archived, _) => State::Archived,
+            (Visibility::Purged, _) => State::Purged,
+            (Visibility::Visible, ExecutionState::Active) => State::Active,
+            (Visibility::Visible, ExecutionState::Idle) => State::Idle,
+            (Visibility::Visible, ExecutionState::Done) => State::Done,
+        }
+    }
+}
+
 pub fn state_document(value: &Value) -> BTreeMap<String, StateRow> {
     value["sessions"]
         .as_object()
@@ -590,11 +667,11 @@ pub fn state_document(value: &Value) -> BTreeMap<String, StateRow> {
         .collect()
 }
 pub fn states_to_value(states: &BTreeMap<String, StateRow>) -> Value {
-    json!({"version":1,"sessions":states})
+    json!({"version":2,"sessions":states})
 }
 
 fn effective_state(stored: Option<&StateRow>, archived: bool, fallback: State) -> (State, Option<u64>) {
-    let state = stored.map_or(fallback, |row| row.state);
+    let state = stored.map_or(fallback, |row| row.state());
     if archived && !matches!(state, State::Purged | State::Archived) {
         // The archive index carries no timestamp for the retention calculation.
         return (State::Archived, None);
@@ -627,20 +704,26 @@ pub fn apply(
     }
     let mut next = states.clone();
     for item in &planned.actions {
-        let from = next.get(&item.session_id).map(|r| r.state).unwrap_or_default();
-        let to = match item.kind {
-            // `Done → Idle` is not a valid transition; keep the finished state.
-            ActionKind::ReleaseProcess if from == State::Done => continue,
-            ActionKind::ReleaseProcess => State::Idle,
-            ActionKind::Archive => State::Archived,
-            ActionKind::Purge if mode.purges() => State::Purged,
+        let row = next.get(&item.session_id).cloned().unwrap_or_default();
+        let mut updated = row.clone();
+        match item.kind {
+            ActionKind::ReleaseProcess if row.visibility == Visibility::Visible && row.execution == ExecutionState::Active => {
+                updated.execution = ExecutionState::Idle;
+            }
+            ActionKind::Archive if row.visibility == Visibility::Visible => {
+                updated.visibility = Visibility::Archived;
+                updated.alias_of.clone_from(&item.alias_of);
+            }
+            ActionKind::Purge if mode.purges() && row.visibility == Visibility::Archived => {
+                updated.visibility = Visibility::Purged;
+                updated.alias_of.clone_from(&item.alias_of);
+            }
             _ => continue,
-        };
-        let to = transition(from, to)?;
-        next.insert(
-            item.session_id.clone(),
-            StateRow { reactivated_at: None, state: to, state_changed_at: now, alias_of: item.alias_of.clone() },
-        );
+        }
+        if updated != row {
+            updated.state_changed_at = now;
+            next.insert(item.session_id.clone(), updated);
+        }
     }
     Ok(next)
 }
@@ -752,7 +835,7 @@ mod tests {
         let before = hub.store.document(DOCUMENT).unwrap();
         let next = states_to_value(&BTreeMap::from([(
             "child".to_owned(),
-            StateRow { state: State::Archived, ..Default::default() },
+            StateRow { visibility: Visibility::Archived, ..Default::default() },
         )]));
         let save = |expected| hub.store.save_documents([
             (DOCUMENT, before["revision"].as_u64().unwrap(), next.clone()),
@@ -808,7 +891,7 @@ mod tests {
         assert_eq!(apply(&empty, &planned, now, Mode::DryRun).unwrap(), empty);
         let applied = apply(&empty, &planned, now, Mode::Apply).unwrap();
         assert_ne!(applied, empty, "an apply writes the state document");
-        assert_eq!(applied["old"].state, State::Archived);
+        assert_eq!(applied["old"].state(), State::Archived);
         assert_eq!(applied["old"].alias_of.as_deref(), Some("new"));
     }
 
@@ -821,10 +904,34 @@ mod tests {
         let planned = plan(&sessions, &policy(), now, Mode::Apply);
         assert!(planned.actions.iter().any(|a| a.kind == ActionKind::ReleaseProcess));
         let states = apply(&BTreeMap::new(), &planned, now, Mode::Apply).unwrap();
-        assert_eq!(states["a"].state, State::Idle);
+        assert_eq!(states["a"].state(), State::Idle);
         let mut resumed = sessions[0].clone();
         resumed.state = State::Idle;
         assert_eq!(transition(resumed.state, State::Active).unwrap(), State::Active);
+    }
+
+    #[test]
+    fn execution_release_and_visibility_round_trip_independently() {
+        let initial = state_document(&json!({
+            "version": 1,
+            "sessions": {"child": {"state": "active", "reactivated_at": 20}},
+        }));
+        let mut child = session("child");
+        child.updated_at = 20;
+        child.reactivated_at = Some(20);
+        let now = 20 + DEFAULT_IDLE_MINUTES * MINUTE_MS;
+        let planned = plan(&[child], &policy(), now, Mode::Apply);
+        let released = apply(&initial, &planned, now, Mode::Apply).unwrap();
+        assert_eq!(released["child"].execution, ExecutionState::Idle);
+        assert_eq!(released["child"].visibility, Visibility::Visible);
+        assert_eq!(released["child"].reactivated_at, Some(20));
+
+        let mut archived = released;
+        archived.get_mut("child").unwrap().visibility = Visibility::Archived;
+        let document = states_to_value(&archived);
+        assert_eq!(document["sessions"]["child"]["state"], "archived");
+        assert_eq!(document["sessions"]["child"]["execution"], "idle");
+        assert_eq!(state_document(&document), archived);
     }
 
     #[test]
@@ -934,8 +1041,8 @@ mod tests {
         assert!(!applied.actions.iter().any(|a| a.kind == ActionKind::Purge));
         let purged = plan(&[archived.clone()], &policy(), now, Mode::Purge);
         assert!(purged.actions.iter().any(|a| a.kind == ActionKind::Purge));
-        let states = apply(&BTreeMap::from([("old".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 1_000, alias_of: None })]), &purged, now, Mode::Purge).unwrap();
-        assert_eq!(states["old"].state, State::Purged);
+        let states = apply(&BTreeMap::from([("old".into(), StateRow { reactivated_at: None, visibility: Visibility::Archived, state_changed_at: 1_000, alias_of: None, ..Default::default() })]), &purged, now, Mode::Purge).unwrap();
+        assert_eq!(states["old"].state(), State::Purged);
         let mut child = session("child");
         child.parent_id = Some("old".into());
         let blocked = plan(&[archived, child], &policy(), now, Mode::Purge);
@@ -958,7 +1065,7 @@ mod tests {
         assert_eq!(planned.actions.iter().filter(|a| a.kind == ActionKind::Archive).count(), 1);
         assert!(!planned.actions.iter().any(|a| a.kind == ActionKind::Purge));
         let states = apply(&BTreeMap::new(), &planned, now, Mode::Apply).unwrap();
-        assert_eq!(states["stale"].state, State::Archived);
+        assert_eq!(states["stale"].state(), State::Archived);
         assert!(!states.contains_key("fresh"));
     }
 
@@ -1030,7 +1137,7 @@ mod tests {
         assert_eq!(admission_for_parent(&hub, "other").1, Admission::Start);
         let doc = hub.store.document(DOCUMENT).unwrap();
         hub.store.save_document(DOCUMENT, doc["revision"].as_u64().unwrap(), states_to_value(&BTreeMap::from([
-            ("child-0".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 1, alias_of: None }),
+            ("child-0".into(), StateRow { reactivated_at: None, visibility: Visibility::Archived, state_changed_at: 1, alias_of: None, ..Default::default() }),
         ]))).unwrap();
         assert_eq!(admission_for_parent(&hub, "parent").1, Admission::Start, "an archived child frees a slot");
     }
@@ -1116,11 +1223,11 @@ mod tests {
         for alias in ["dsh-id", "uuid"] {
             let archived = [alias.to_owned()];
             for (stored, expected) in [(State::Done, State::Archived), (State::Purged, State::Purged)] {
-                let states = BTreeMap::from([("kode:runtime:gui:42".into(), StateRow {
+                let states = BTreeMap::from([("kode:runtime:gui:42".into(), StateRow::from(StoredStateRow {
                     state: stored,
                     state_changed_at: 1,
                     ..Default::default()
-                })]);
+                }))]);
                 let sessions = sessions_from_directory(&rows, &states, &Value::Null, &archived, 100_000);
                 assert_eq!(sessions[0].state, expected, "archive alias {alias}");
                 assert!(!sessions[0].online);
@@ -1152,9 +1259,9 @@ mod tests {
             }).unwrap();
         }
         hub.store.save_document(DOCUMENT, 0, states_to_value(&BTreeMap::from([
-            ("registered-dsh".into(), StateRow { state: State::Done, ..Default::default() }),
-            ("registered-uuid".into(), StateRow { state: State::Done, ..Default::default() }),
-            ("registered-purged".into(), StateRow { state: State::Purged, ..Default::default() }),
+            ("registered-dsh".into(), StateRow { execution: ExecutionState::Done, ..Default::default() }),
+            ("registered-uuid".into(), StateRow { execution: ExecutionState::Done, ..Default::default() }),
+            ("registered-purged".into(), StateRow { visibility: Visibility::Purged, ..Default::default() }),
         ]))).unwrap();
         hub.store.save_document("session-tree", 0, json!({"version":1,"links":{
             "registered-dsh":{"parent":"parent","kind":"helper"},
@@ -1269,7 +1376,7 @@ mod tests {
         let planned = plan(&[done.clone()], &policy(), now, Mode::Apply);
         assert_eq!(planned.counts.get("done_release"), Some(&1), "{planned:?}");
         assert!(planned.actions.iter().any(|a| a.kind == ActionKind::ReleaseProcess));
-        let states = BTreeMap::from([("done".into(), StateRow { reactivated_at: None, state: State::Done, state_changed_at: now, alias_of: None })]);
+        let states = BTreeMap::from([("done".into(), StateRow { reactivated_at: None, execution: ExecutionState::Done, state_changed_at: now, alias_of: None, ..Default::default() })]);
         assert_eq!(apply(&states, &planned, now, Mode::Apply).unwrap(), states, "releasing a done session keeps its state");
         assert!(has_work(&planned));
     }
@@ -1283,17 +1390,17 @@ mod tests {
         }, &ctx).unwrap();
         let document = hub.store.document(DOCUMENT).unwrap();
         hub.store.save_document(DOCUMENT, document["revision"].as_u64().unwrap(), states_to_value(&BTreeMap::from([
-            ("archived".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 1, alias_of: Some("keeper".into()) }),
+            ("archived".into(), StateRow { reactivated_at: None, visibility: Visibility::Archived, state_changed_at: 1, alias_of: Some("keeper".into()), ..Default::default() }),
         ]))).unwrap();
         assert!(!mark_done(&hub, &["archived".into()]).unwrap());
         let revision = hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap();
         assert!(!mark_done(&hub, &["archived".into()]).unwrap(), "idempotent for an archived record");
         assert_eq!(hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap(), revision);
         let states = state_document(&hub.store.document(DOCUMENT).unwrap()["value"]);
-        assert_eq!(states["archived"].state, State::Archived, "archived rows must not become active again");
+        assert_eq!(states["archived"].state(), State::Archived, "archived rows must not become active again");
         assert_eq!(states["archived"].alias_of.as_deref(), Some("keeper"));
         assert!(mark_done(&hub, &["active".into()]).unwrap(), "an unfinished session can be marked done");
-        assert_eq!(state_document(&hub.store.document(DOCUMENT).unwrap()["value"])["active"].state, State::Done);
+        assert_eq!(state_document(&hub.store.document(DOCUMENT).unwrap()["value"])["active"].state(), State::Done);
     }
 
     #[tokio::test]
@@ -1347,7 +1454,7 @@ mod tests {
         send().await.unwrap().error_for_status().unwrap();
         let document = hub.store.document(DOCUMENT).unwrap();
         let states = state_document(&document["value"]);
-        assert_eq!(states["child"].state, State::Done);
+        assert_eq!(states["child"].state(), State::Done);
         assert_eq!(states["child"].reactivated_at, wake_at);
         send().await.unwrap().error_for_status().unwrap();
         assert_eq!(hub.store.document(DOCUMENT).unwrap(), document);
@@ -1460,7 +1567,7 @@ mod tests {
         assert_eq!(workspace["value"]["tables"]["workspaces"]["test"]["archivedSessionIds"], json!(["other"]));
         let now = crate::now_ms();
         let snapshot = snapshot(&hub, now).unwrap();
-        assert_eq!(snapshot.states["child-alias"].state, State::Active);
+        assert_eq!(snapshot.states["child-alias"].state(), State::Active);
         let mut child = snapshot.sessions.into_iter().find(|row| row.id == "child").unwrap();
         assert_eq!(child.state, State::Active);
         let child_wake = child.reactivated_at;
@@ -1476,7 +1583,7 @@ mod tests {
         assert!(mark_done(&hub, &["child".into(), "child-alias".into()]).unwrap());
         assert!(maintain(&hub).unwrap().is_some());
         let states = state_document(&hub.store.document(DOCUMENT).unwrap()["value"]);
-        assert_eq!(states["child"].state, State::Done);
+        assert_eq!(states["child"].state(), State::Done);
         assert_eq!(states["child"].reactivated_at, child_wake);
     }
 
@@ -1537,7 +1644,7 @@ mod tests {
         value["global"]["archivedSessionIds"] = json!(["child"]);
         let before = hub.store.document(DOCUMENT).unwrap();
         let mut next = state_document(&before["value"]);
-        next.insert("child".into(), StateRow { state: State::Archived, ..Default::default() });
+        next.insert("child".into(), StateRow { visibility: Visibility::Archived, ..Default::default() });
         let error = hub.store.save_documents([
             (DOCUMENT, before["revision"].as_u64().unwrap(), states_to_value(&next)),
             ("workspaces", revision, value.clone()),
@@ -1684,11 +1791,11 @@ mod tests {
                 DOCUMENT,
                 doc["revision"].as_u64().unwrap(),
                 states_to_value(&BTreeMap::from([
-                    ("done-child".into(), StateRow { reactivated_at: None, state: State::Done, state_changed_at: 10, alias_of: None }),
-                    ("archived-child".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 10, alias_of: Some("keeper".into()) }),
-                    ("purged-child".into(), StateRow { reactivated_at: None, state: State::Purged, state_changed_at: 10, alias_of: None }),
-                    ("quiet-archived".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 10, alias_of: None }),
-                    ("remote-target".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: 10, alias_of: None }),
+                    ("done-child".into(), StateRow { reactivated_at: None, execution: ExecutionState::Done, state_changed_at: 10, alias_of: None, ..Default::default() }),
+                    ("archived-child".into(), StateRow { reactivated_at: None, visibility: Visibility::Archived, state_changed_at: 10, alias_of: Some("keeper".into()), ..Default::default() }),
+                    ("purged-child".into(), StateRow { reactivated_at: None, visibility: Visibility::Purged, state_changed_at: 10, alias_of: None, ..Default::default() }),
+                    ("quiet-archived".into(), StateRow { reactivated_at: None, visibility: Visibility::Archived, state_changed_at: 10, alias_of: None, ..Default::default() }),
+                    ("remote-target".into(), StateRow { reactivated_at: None, visibility: Visibility::Archived, state_changed_at: 10, alias_of: None, ..Default::default() }),
                 ])),
             )
             .unwrap();
@@ -1800,24 +1907,24 @@ mod tests {
         assert_eq!(saved_inbound.status, super::super::model::Status::Received);
 
         let states = state_document(&hub.store.document(DOCUMENT).unwrap()["value"]);
-        assert_eq!(states["done-child"].state, State::Active);
-        assert_eq!(states["archived-child"].state, State::Active);
+        assert_eq!(states["done-child"].state(), State::Active);
+        assert_eq!(states["archived-child"].state(), State::Active);
         assert_eq!(states["archived-child"].alias_of, None);
-        assert_eq!(states["remote-target"].state, State::Active);
-        assert_eq!(states["purged-child"].state, State::Purged);
-        assert_eq!(states["quiet-archived"].state, State::Archived);
+        assert_eq!(states["remote-target"].state(), State::Active);
+        assert_eq!(states["purged-child"].state(), State::Purged);
+        assert_eq!(states["quiet-archived"].state(), State::Archived);
 
         // Idempotent replay of an already-accepted message after re-archiving must not reactivate it.
         assert_eq!(hub.claim("archived-child").unwrap().len(), 1);
         hub.settle("archived-child", &sent_archived.id, super::super::model::Status::Accepted, None).unwrap();
         let doc = hub.store.document(DOCUMENT).unwrap();
         let mut rearchived = state_document(&doc["value"]);
-        rearchived.insert("archived-child".into(), StateRow { reactivated_at: None, state: State::Archived, state_changed_at: now + 1, alias_of: None });
+        rearchived.insert("archived-child".into(), StateRow { reactivated_at: None, visibility: Visibility::Archived, state_changed_at: now + 1, alias_of: None, ..Default::default() });
         hub.store.save_document(DOCUMENT, doc["revision"].as_u64().unwrap(), states_to_value(&rearchived)).unwrap();
         let replay = hub.send("parent", first_req).unwrap();
         assert_eq!(replay.id, sent_archived.id);
         let states_after_replay = state_document(&hub.store.document(DOCUMENT).unwrap()["value"]);
-        assert_eq!(states_after_replay["archived-child"].state, State::Archived);
+        assert_eq!(states_after_replay["archived-child"].state(), State::Archived);
     }
 }
 
@@ -1839,13 +1946,13 @@ pub fn admission_for_parent(hub: &super::Hub, parent: &str) -> (Policy, Admissio
     let active: Vec<Session> = links["links"].as_object().into_iter().flatten()
         .filter(|(_, link)| link["parent"].as_str() == Some(parent))
         .filter(|(id, _)| online.contains(*id))
-        .filter(|(id, _)| !states.get(*id).is_some_and(|r| matches!(r.state, State::Archived | State::Purged | State::Done)))
+        .filter(|(id, _)| !states.get(*id).is_some_and(|r| matches!(r.state(), State::Archived | State::Purged | State::Done)))
         .map(|(id, link)| Session {
             id: id.clone(),
             parent_id: Some(parent.into()),
             child_kind: link["kind"].as_str().map(str::to_owned),
             online: true,
-            state: states.get(id).map(|r| r.state).unwrap_or_default(),
+            state: states.get(id).map(|r| r.state()).unwrap_or_default(),
             ..Default::default()
         })
         .collect();
@@ -2106,6 +2213,20 @@ pub(super) fn archive_ids(value: &Value) -> HashSet<&str> {
         .filter_map(Value::as_str).collect()
 }
 
+/// Archive membership for session readers. Workspace entries cover legacy
+/// rows and workspace-scoped aliases; lifecycle rows own new transitions.
+pub(super) fn archive_projection(workspaces: &Value, lifecycle: &Value) -> HashSet<String> {
+    let mut archived: HashSet<_> = archive_ids(workspaces).into_iter().map(str::to_owned).collect();
+    archived.extend(workspaces.pointer("/tables/workspaces").and_then(Value::as_object)
+        .into_iter().flatten().flat_map(|(_, row)| {
+            row["archivedSessionIds"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned)
+        }));
+    archived.extend(state_document(lifecycle).into_iter().filter_map(|(id, row)| {
+        (row.visibility != Visibility::Visible).then_some(id)
+    }));
+    archived
+}
+
 /// Workspace clients still own explicit archive and restore operations.
 pub(super) fn save_workspace_archive(
     hub: &super::Hub,
@@ -2125,7 +2246,7 @@ pub(super) fn save_workspace_archive(
     let mut states = inventory.states;
     for id in before.symmetric_difference(&after) {
         let row = states.entry((*id).to_owned()).or_default();
-        if row.state == State::Purged {
+        if row.visibility == Visibility::Purged {
             continue;
         }
         let archived = after.contains(id);
@@ -2136,15 +2257,16 @@ pub(super) fn save_workspace_archive(
                 "The target session has active work or queued input"
             );
         }
-        if archived && row.state == State::Archived {
+        if archived && row.visibility == Visibility::Archived {
             continue;
         }
-        *row = StateRow {
-            state: if archived { State::Archived } else { State::Active },
-            state_changed_at: now,
-            alias_of: None,
-            reactivated_at: (!archived).then_some(now),
-        };
+        row.visibility = if archived { Visibility::Archived } else { Visibility::Visible };
+        row.state_changed_at = now;
+        row.alias_of = None;
+        if !archived {
+            row.execution = ExecutionState::Active;
+            row.reactivated_at = Some(now);
+        }
     }
     let mut saved = hub.store.save_documents([
         ("workspaces", expected, value),
@@ -2298,7 +2420,7 @@ pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
         let document = hub.store.document(DOCUMENT)?;
         let revision = document["revision"].as_u64().unwrap_or(0);
         let mut states = state_document(&document["value"]);
-        if ids.iter().any(|id| states.get(id).is_some_and(|row| row.state == State::Purged)) {
+        if ids.iter().any(|id| states.get(id).is_some_and(|row| row.visibility == Visibility::Purged)) {
             return Ok(false);
         }
         let workspace = super::workspaces::ensure(hub)?;
@@ -2316,15 +2438,14 @@ pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
         }
         let unarchive = value != workspace["value"];
         let wake = unarchive || ids.iter().any(|id| {
-            states.get(id).is_some_and(|row| matches!(row.state, State::Done | State::Archived))
+            states.get(id).is_some_and(|row| matches!(row.state(), State::Idle | State::Done | State::Archived))
         });
         if !wake {
             return Ok(false);
         }
         for id in &ids {
             states.insert(id.clone(), StateRow {
-                state: State::Active, state_changed_at: now, alias_of: None, reactivated_at: Some(now),
-            });
+                execution: ExecutionState::Active, state_changed_at: now, alias_of: None, reactivated_at: Some(now), ..Default::default() });
         }
         let mut edits = vec![(DOCUMENT, revision, states_to_value(&states))];
         if unarchive {
@@ -2357,15 +2478,16 @@ fn mark_done_inner(hub: &super::Hub, ids: &[String], from_parent_archive: bool) 
         let before = states.clone();
         for id in ids.iter().filter(|id| !id.is_empty()) {
             let prior = states.get(id.as_str());
-            let from = prior.map(|r| r.state).unwrap_or_default();
-            if from_parent_archive && from == State::Active && prior.is_some_and(|r| r.reactivated_at.is_some()) {
+            if prior.is_some_and(|row| {
+                row.visibility != Visibility::Visible
+                    || row.execution == ExecutionState::Done
+                    || (from_parent_archive && row.execution == ExecutionState::Active && row.reactivated_at.is_some())
+            }) {
                 continue;
             }
-            let Ok(state) = transition(from, State::Done) else { continue };
-            if state == from { continue; }
-            states.insert(id.clone(), StateRow { reactivated_at: prior.and_then(|r| r.reactivated_at),
-                state, state_changed_at: now, alias_of: prior.and_then(|r| r.alias_of.clone()),
-            });
+            let row = states.entry(id.clone()).or_default();
+            row.execution = ExecutionState::Done;
+            row.state_changed_at = now;
         }
         if states == before {
             return Ok(false);
@@ -2404,12 +2526,13 @@ pub fn mark_done_on_completion(
     }
     let tree = hub.store.document(super::session_tree::DOCUMENT)?;
     let links = &tree["value"]["links"];
-    let link = links.get(source).or_else(|| links.get(&format!("kode:runtime:gui:{source}")));
-    let Some(link_parent) = link.and_then(|row| row["parent"].as_str()) else { return Ok(false) };
-    if !expand_ids(hub, &[parent.clone()]).contains(&link_parent.to_owned()) {
+    let ids = expand_ids(hub, &[source.to_owned(), format!("kode:runtime:gui:{source}")]);
+    let parents = expand_ids(hub, &[parent]);
+    if !ids.iter().filter_map(|id| super::session_tree::local_parent(links, id))
+        .any(|link_parent| parents.iter().any(|parent| parent == link_parent))
+    {
         return Ok(false);
     }
-    let ids = expand_ids(hub, &[source.to_owned(), format!("kode:runtime:gui:{source}")]);
     mark_done(hub, &ids)
 }
 
@@ -2476,14 +2599,15 @@ fn repair_archive_membership(hub: &super::Hub, snapshot: &Snapshot, now: u64) ->
     let archive = archive_ids(&snapshot.workspaces["value"]);
     let mut states = snapshot.states.clone();
     for (id, row) in &mut states {
-        if row.state == State::Archived && !archive.contains(id.as_str()) {
+        if row.visibility == Visibility::Archived && !archive.contains(id.as_str()) {
             *row = StateRow { state_changed_at: now, reactivated_at: Some(now), ..Default::default() };
         }
     }
     for id in archive {
         let row = states.entry(id.to_owned()).or_default();
-        if !matches!(row.state, State::Archived | State::Purged) {
-            *row = StateRow { state: State::Archived, state_changed_at: now, ..Default::default() };
+        if !matches!(row.state(), State::Archived | State::Purged) {
+            row.visibility = Visibility::Archived;
+            row.state_changed_at = now;
         }
     }
     if states == snapshot.states {
@@ -2504,18 +2628,25 @@ pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_
 /// processes like `prune --apply --release`. Never purges records or removes
 /// worktrees (those stay explicit) and writes nothing when there is no work.
 pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
+    #[cfg(test)]
+    hub.maintenance_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let now = crate::now_ms();
     // A process can stop after accepting input and before applying the wake.
     // The durable queue and projected runtime state recover those wakes.
     let mut snapshot = read_inventory(hub, now, Inventory::Background)?;
     let cursor = hub.ext.store.state("lifecycle_workspace_cursor")?.unwrap_or(Value::Null);
-    let mut woke = false;
+    // A legacy workspace-only write can race an already accepted assignment.
+    // Only durable queued input can reverse that stale archive membership.
+    let mut reactivated = false;
     for session in snapshot.sessions.iter().filter(|row| row.busy && row.state == State::Archived) {
-        woke |= reactivate(hub, &session.id)?;
+        if hub.store.pending_count(&session.id)? > 0 {
+            reactivated |= reactivate(hub, &session.id)?;
+        }
     }
-    if woke {
+    if reactivated {
         snapshot = read_inventory(hub, now, Inventory::Background)?;
     }
+
     if cursor.is_null() && repair_archive_membership(hub, &snapshot, now)? {
         snapshot = read_inventory(hub, now, Inventory::Background)?;
     }

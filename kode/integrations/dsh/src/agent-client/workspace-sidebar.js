@@ -1599,14 +1599,15 @@
       return { remoteCss: remote, savedCss: saved }
     }, [merged.remoteRows, merged.routes, merged.sessions.byId])
     const foldState = React.useMemo(() => {
-      const folds = new Map(decorated.foldedChildren.map(row => [row.id, row]))
-      if (ownsNativeCatalog && currentHost === 'local') {
-        const archived = new Set([...merged.workspaces.archivedSessionIds, ...decorated.archivedIds])
-        const visible = new Set(merged.sessions.ids)
-        for (const link of linkedSessions) {
-          if (link.archived || archived.has(link.child) || !visible.has(link.child)) continue
-          folds.set(link.child, { id: link.child, parent_session_id: link.parent, title: link.title ?? '' })
-        }
+      const archived = new Set([...merged.workspaces.archivedSessionIds, ...decorated.archivedIds])
+      const folds = new Map(decorated.foldedChildren.filter(row => !archived.has(row.id)).map(row => [row.id, row]))
+      const localLinks = ownsNativeCatalog && currentHost === 'local'
+        ? linkedSessions.filter(link => !link.archived && !archived.has(link.child))
+        : []
+      const visible = new Set(merged.sessions.ids)
+      for (const link of localLinks) {
+        if (!visible.has(link.child)) continue
+        folds.set(link.child, { id: link.child, parent_session_id: link.parent, title: link.title ?? '' })
       }
       const foldedByParent = workspaceChildSessions(decorated.sessions, [...folds.values()])
       const foldedChildParents = new Map()
@@ -1616,8 +1617,8 @@
       const foldedCss = [...foldedByParent.values()].flat()
         .map(row => `[data-row-key=${cssString('session:'+row.id)}]{display:none}`).join('\n')
       const parentChildLinks = [
-        ...decorated.foldedChildren.map(row => ({ parent: row.parent_session_id, child: row.id })),
-        ...(ownsNativeCatalog && currentHost === 'local' ? linkedSessions.filter(link => !link.archived) : []),
+        ...[...folds.values()].map(row => ({ parent: row.parent_session_id, child: row.id })),
+        ...localLinks.filter(link => !folds.has(link.child)),
       ]
       return { foldedChildParents, foldedCss, parentChildLinks }
     }, [decorated.foldedChildren, decorated.archivedIds, decorated.sessions, ownsNativeCatalog, currentHost, merged.workspaces.archivedSessionIds, merged.sessions.ids, linkedSessions])

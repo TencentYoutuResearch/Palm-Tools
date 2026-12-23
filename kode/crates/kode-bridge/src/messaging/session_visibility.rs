@@ -26,10 +26,8 @@ pub fn filter_visible_runtime_sessions(result: &mut Value, workspaces: &Value) {
 pub(super) fn filter_archived(result: &mut Value, archived: &HashSet<String>) {
     if let Some(rows) = result["sessions"].as_array_mut() {
         rows.retain(|row| {
-            row["runtime"] != "dsh"
-                || !row["runtime_session_id"]
-                    .as_str()
-                    .is_some_and(|id| archived.contains(id))
+            row["archived"] != true && (row["runtime"] != "dsh"
+                || !row["runtime_session_id"].as_str().is_some_and(|id| archived.contains(id)))
         });
     }
 }
@@ -934,17 +932,7 @@ impl Projection {
                 return cached.clone();
             }
         }
-        let mut archived = HashSet::new();
-        archived.extend(workspaces.pointer("/value/global/archivedSessionIds").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)));
-        archived.extend(workspaces.pointer("/value/tables/workspaces").and_then(Value::as_object).into_iter().flatten()
-            .flat_map(|(_, table)| table["archivedSessionIds"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned))));
-        {
-            for (id, row) in super::session_lifecycle::state_document(&document["value"]) {
-                if matches!(row.state, super::session_lifecycle::State::Archived | super::session_lifecycle::State::Purged) {
-                    archived.insert(id);
-                }
-            }
-        }
+        let archived = super::session_lifecycle::archive_projection(&workspaces["value"], &document["value"]);
         let built = Arc::new(Self {
             projects: project_index(workspaces, index),
             profiles: agents["value"]["profiles"].as_array().into_iter().flatten().enumerate()
@@ -1053,6 +1041,13 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
             &main_aliases,
             &graph,
         );
+        for (snapshot, aliases) in snapshots.iter_mut().zip(&keys) {
+            let archived = snapshot["local_id"].as_u64().is_some_and(|id| projection.archived.contains(&id.to_string()))
+                || aliases.iter().any(|key| projection.archived.contains(key));
+            if archived {
+                snapshot["dto"]["archived"] = json!(true);
+            }
+        }
         let tree = store.shared_document(super::session_tree::DOCUMENT).unwrap_or_else(|_| Arc::new(Value::Null));
         crate::session_subagents::project_ctx(ctx, snapshots);
         // Only linked children and their parents need the runtime log read;

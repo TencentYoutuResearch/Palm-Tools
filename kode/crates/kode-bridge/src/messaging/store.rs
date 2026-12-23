@@ -43,6 +43,10 @@ pub struct Store {
     pub(super) changed: tokio::sync::watch::Sender<u64>,
 }
 impl Store {
+    pub(crate) fn subscribe_workspace_revision(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.workspace_revision.subscribe()
+    }
+
     pub(super) fn document_revision(&self, key: &str) -> Result<u64> {
         let db = self.db.lock();
         if let Some(doc) = self.documents.lock().get(key) {
