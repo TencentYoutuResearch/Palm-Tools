@@ -70,7 +70,10 @@ const notarization = [process.env.APPLE_ID, process.env.APPLE_PASSWORD, process.
 if (mac && notarization.some(Boolean) && (!notarization.every(Boolean) || !identity)) {
   throw new Error('Notarization requires Developer ID signing and all three APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID credentials')
 }
-const extraResource = ['gui', 'bin', 'resources', 'embed.js']
+await cp(join(root, 'integrations/dsh/src/desktop-update-contract.mjs'), join(stage, 'desktop-update-contract.mjs'))
+const extraResource = ['gui', 'bin', 'resources', 'embed.js', 'desktop-update-contract.mjs']
+// The sealed marker opts this Developer ID build into Squirrel.Mac updates.
+// Notarization is a separate distribution check and does not enable the updater.
 if (mac && identity) {
   await writeFile(join(stage, 'signed-updates'), '')
   extraResource.push('signed-updates')
@@ -91,7 +94,7 @@ if (!output) throw new Error('Electron packager produced no application')
 const app = mac ? join(output, 'Kode.app') : output
 const packagedResources = mac ? join(app, 'Contents/Resources') : join(app, 'resources')
 await checkAvatars(join(packagedResources, 'resources'))
-const required = ['app.asar', 'gui/index.html', 'embed.js', ...['kode', 'kode-memory', 'kode-memory-mcp', 'specops'].map(name => 'bin/' + name + suffix),
+const required = ['app.asar', 'gui/index.html', 'embed.js', 'desktop-update-contract.mjs', ...['kode', 'kode-memory', 'kode-memory-mcp', 'specops'].map(name => 'bin/' + name + suffix),
   'resources/extensions/kode-new-ui/kode-extension.json', 'resources/extensions/kode-new-ui/bin/start.mjs',
   'resources/extensions/kode-new-ui/package.json', 'resources/extensions/kode-new-ui/vendor/kode-dsh.tgz',
   ...(mac ? ['bin/screen-layout', 'bin/mac-notifications.node'] : []),

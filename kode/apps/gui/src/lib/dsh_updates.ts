@@ -1,14 +1,11 @@
+import { desktopUpdateState } from '../../../../integrations/dsh/src/desktop-update-contract.mjs'
 import { get } from 'svelte/store'
 import { checkForUpdates, installAppUpdate, restartAfterUpdate, setBetaUpdates, updates } from './app_updates.ts'
 
 const currentUpdateState = () => get(updates)
 
-export function dshUpdateMessage({ update, phase, currentVersion, downloaded, contentLength, error, beta, unavailable, pendingVersion, checked }: ReturnType<typeof currentUpdateState>) {
-  return {
-    type: 'kode-app-update',
-    update: update ? { version: update.version, manual: !!update.manual, ...(update.manualReason && { manualReason: update.manualReason }) } : null,
-    phase, currentVersion, downloaded, contentLength, error, beta, unavailable, pendingVersion, checked,
-  }
+export function dshUpdateMessage(state: ReturnType<typeof currentUpdateState>) {
+  return { type: 'kode-app-update' as const, ...desktopUpdateState(state) }
 }
 
 export function handleDshUpdateAction(

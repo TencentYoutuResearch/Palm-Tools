@@ -56,3 +56,59 @@ test('fails closed when an archive cannot be inspected', async () => {
   assert.throws(() => execFileSync(process.execPath, [script, missing], { encoding: 'utf8', stdio: 'pipe' }), error =>
     /Cannot inspect/.test(error.stderr.toString()))
 })
+
+test('bundle preflight verifies the app and rejects invalid metadata or extra Mach-O', async t => {
+  const { verifyMacOSBundle } = await import('../../../deploy/verify-macos-bundle.mjs')
+  const root = await mkdtemp(join(tmpdir(), 'kode-macos-bundle-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const app = join(root, 'Kode.app')
+  const contents = join(app, 'Contents')
+  const put = async (path, data) => {
+    await mkdir(join(contents, path, '..'), { recursive: true })
+    await writeFile(join(contents, path), data)
+  }
+  const binary = Buffer.from('cffaedfe', 'hex')
+  await put('MacOS/Kode', binary)
+  for (const name of ['kode', 'kode-memory', 'kode-memory-mcp', 'specops', 'screen-layout', 'mac-notifications.node']) {
+    await put('Resources/bin/' + name, binary)
+  }
+  for (const suffix of ['', ' (GPU)', ' (Renderer)']) {
+    const name = 'Kode Helper' + suffix
+    await put(`Frameworks/${name}.app/Contents/MacOS/${name}`, binary)
+  }
+  const archive = 'Resources/resources/extensions/kode-new-ui/vendor/kode-dsh.tgz'
+  await put(archive, '')
+  await put('Resources/signed-updates', '')
+  await writeFile(join(root, 'package.js'), '')
+  execFileSync('tar', ['-czf', join(contents, archive), '-C', root, 'package.js'])
+  const plist = {
+    CFBundleIdentifier: 'com.tencent.kode.electron', CFBundleExecutable: 'Kode',
+    CFBundlePackageType: 'APPL', ApplePressAndHoldEnabled: false,
+    CFBundleVersion: '1', CFBundleShortVersionString: '1.0.0',
+    NSCameraUsageDescription: 'Camera', NSMicrophoneUsageDescription: 'Microphone',
+  }
+  const calls = []
+  const options = {
+    arch: 'arm64', developerID: true,
+    command(name, args) {
+      calls.push([name, ...args])
+      if (name === 'plutil') return JSON.stringify(plist)
+      if (name === 'lipo') return 'arm64'
+      return ''
+    },
+  }
+  await verifyMacOSBundle(app, options)
+  assert.ok(calls.some(call => call.includes('--deep') && call.at(-1) === app))
+  assert.ok(calls.some(call => call.some(arg => arg.startsWith('-R=')) && call.at(-1) === app))
+  await assert.rejects(verifyMacOSBundle(app, {
+    ...options, command(name, args) {
+      if (name === 'codesign' && args.at(-1) === app) throw new Error('Invalid app signature')
+      return options.command(name, args)
+    },
+  }), /Invalid app signature/)
+  delete plist.NSCameraUsageDescription
+  await assert.rejects(verifyMacOSBundle(app, options), /NSCameraUsageDescription/)
+  plist.NSCameraUsageDescription = 'Camera'
+  await put('Resources/extra-tool', binary)
+  await assert.rejects(verifyMacOSBundle(app, options), /Unexpected Mach-O.*extra-tool/)
+})

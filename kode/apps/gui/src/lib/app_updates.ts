@@ -1,3 +1,4 @@
+import { desktopUpdateState } from '../../../../integrations/dsh/src/desktop-update-contract.mjs'
 import { invoke } from './host_bridge.ts'
 import { getVersion } from './host_bridge.ts'
 import { relaunch } from './host_bridge.ts'
@@ -10,18 +11,10 @@ function readBeta(): boolean {
 }
 
 export const updates = writable({
-  beta: readBeta(),
-  // Deliberately session-only: test downgrade must be opted into after launch.
+  ...desktopUpdateState({ beta: readBeta() }),
+  // Test downgrade is a session-only preference.
   ignoreVersion: false,
-  currentVersion: '',
   update: null as UpdateHandle | null,
-  phase: 'idle' as 'idle' | 'checking' | 'downloading' | 'installing' | 'installed',
-  checked: false,
-  unavailable: false,
-  pendingVersion: null as string | null,
-  error: '',
-  downloaded: 0,
-  contentLength: null as number | null,
 })
 
 let generation = 0
