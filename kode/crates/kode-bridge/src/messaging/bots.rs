@@ -22,7 +22,7 @@ pub(super) fn agent_type(agents: &Value, backend: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-const DOCUMENT: &str = "bots";
+pub(super) const DOCUMENT: &str = "bots";
 const MAX_BOTS: usize = 64;
 const MAX_PERSONA_BYTES: usize = 16 * 1024;
 const MAX_SKILLS: usize = 32;
@@ -753,7 +753,7 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
     Ok(ChangeResult { roster, saved_id, warnings: vec![] })
 }
 
-fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {
+pub(super) fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Option<String>> {
     match change {
         Change::Upsert { mut bot } => {
             bot.name = bot.name.trim().into();
