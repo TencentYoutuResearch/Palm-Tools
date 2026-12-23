@@ -56,6 +56,8 @@ use anyhow::{bail, Result};
 use model::*;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -103,6 +105,10 @@ pub struct Hub {
     native: Mutex<HashMap<String, crate::SessionId>>,
     native_bindings: Mutex<NativeBindings>,
     archives: Mutex<ArchiveCache>,
+    #[cfg(test)]
+    maintenance_calls: AtomicU64,
+    #[cfg(test)]
+    archive_reconcile_calls: AtomicU64,
     worktree_cache: worktrees::Cache,
     archiving: Mutex<std::collections::HashSet<Address>>,
     workspace_pending: Mutex<HashMap<String, (String, workspaces::Command, tokio::sync::oneshot::Sender<std::result::Result<serde_json::Value, String>>)>>,
@@ -198,6 +204,10 @@ impl Hub {
             native: Mutex::new(HashMap::new()),
             native_bindings: Default::default(),
             archives: Default::default(),
+            #[cfg(test)]
+            maintenance_calls: AtomicU64::new(0),
+            #[cfg(test)]
+            archive_reconcile_calls: AtomicU64::new(0),
             worktree_cache: Default::default(),
             archiving: Mutex::new(std::collections::HashSet::new()),
             workspace_pending: Mutex::new(HashMap::new()),
@@ -406,6 +416,8 @@ impl Hub {
     // Hold through publication so archive membership and event visibility
     // are evaluated against the same revision.
     fn reconcile_archive_visibility(&self) -> Result<parking_lot::MutexGuard<'_, ArchiveCache>> {
+        #[cfg(test)]
+        self.archive_reconcile_calls.fetch_add(1, Ordering::Relaxed);
         let mut cache = self.archives.lock();
         let revisions = (
             self.store.document_revision("workspaces")?,

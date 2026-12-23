@@ -2273,6 +2273,29 @@ async fn native_title_requires_admin_and_valid_native_identity() {
 }
 
 #[tokio::test]
+async fn idle_hub_does_not_rerun_session_maintenance_or_archive_reconciliation() {
+    use std::{sync::atomic::Ordering, time::Duration};
+
+    let s = server("idle-maintenance", vec![]).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while s.hub.archives.lock().revision.is_none() {
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("initial archive reconciliation");
+    let initial = s.hub.archive_reconcile_calls.load(Ordering::Relaxed);
+    tokio::time::pause();
+    for _ in 0..40 {
+        tokio::time::advance(Duration::from_millis(250)).await;
+        tokio::task::yield_now().await;
+    }
+    tokio::time::resume();
+    // Let any queued blocking work finish before reading the counters.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(s.hub.maintenance_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(s.hub.archive_reconcile_calls.load(Ordering::Relaxed) - initial, 0);
+}
+
+#[tokio::test]
 async fn event_wait_is_held_open_until_a_message_arrives() {
     let s = server("local", vec![]).await;
     let alice = register(&s, "alice").await;
@@ -2282,8 +2305,14 @@ async fn event_wait_is_held_open_until_a_message_arrives() {
     let empty: Value = client.get(format!("{}/api/v1/messaging/events?after=0&wait=1", s.url)).bearer_auth(&bob.owner_token).send().await.unwrap().json().await.unwrap();
     assert!(empty["events"].as_array().unwrap().is_empty());
     assert!(started.elapsed() >= std::time::Duration::from_millis(900), "an empty wait is held for its duration");
+    let started = std::time::Instant::now();
+    let empty: Value = client.get(format!("{}/api/v1/messaging/events?after=0&wait=30&wait_ms=250", s.url))
+        .bearer_auth(&bob.owner_token).timeout(std::time::Duration::from_secs(5))
+        .send().await.unwrap().json().await.unwrap();
+    assert!(empty["events"].as_array().unwrap().is_empty());
+    assert!(started.elapsed() >= std::time::Duration::from_millis(250));
     let waiting = {
-        let (url, token) = (format!("{}/api/v1/messaging/events?after=0&wait=20", s.url), bob.owner_token.clone());
+        let (url, token) = (format!("{}/api/v1/messaging/events?after=0&wait_ms=20000", s.url), bob.owner_token.clone());
         tokio::spawn(async move { reqwest::Client::new().get(url).bearer_auth(token).send().await.unwrap().json::<Value>().await.unwrap() })
     };
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;

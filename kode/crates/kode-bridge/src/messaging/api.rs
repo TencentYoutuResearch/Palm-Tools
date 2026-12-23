@@ -1170,6 +1170,7 @@ struct Cursor {
     /// Seconds to hold the request open when nothing is newer than `after`.
     #[serde(default)]
     wait: u64,
+    wait_ms: Option<u64>,
 }
 async fn events(
     State(hub): State<Arc<Hub>>,
@@ -1180,7 +1181,8 @@ async fn events(
         Principal::Admin => None,
         Principal::Session(s) => Some(s),
     };
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(q.wait.min(30));
+    let wait_ms = q.wait_ms.unwrap_or_else(|| q.wait.min(30) * 1000).min(30_000);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
     loop {
         // Subscribe before reading so a commit in between still wakes us.
         let mut changed = hub.store.changed.subscribe();

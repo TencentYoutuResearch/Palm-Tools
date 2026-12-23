@@ -2628,6 +2628,8 @@ pub const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_
 /// processes like `prune --apply --release`. Never purges records or removes
 /// worktrees (those stay explicit) and writes nothing when there is no work.
 pub fn maintain(hub: &super::Hub) -> Result<Option<Value>> {
+    #[cfg(test)]
+    hub.maintenance_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let now = crate::now_ms();
     // A process can stop after accepting input and before applying the wake.
     // The durable queue and projected runtime state recover those wakes.
