@@ -2196,6 +2196,11 @@ async fn backend_handoff_case(source_runtime: &str, target_runtime: &str, brief:
     assert!(response.status().is_success(), "{}", response.text().await.unwrap());
     let result: Value = response.json().await.unwrap();
     assert_eq!(result["sessionId"], "target");
+    let edges = s.hub.store.document(super::session_tree::DOCUMENT).unwrap();
+    let edge = &edges["value"]["links"]["target"];
+    assert_eq!(edge["parent"], input["source_session_id"]);
+    assert_eq!(edge["child_id"], result["id"]);
+    assert_eq!(edge["kind"], "helper");
     let repeated: Value = client.post(&url).bearer_auth("admin-test").json(&input).send().await.unwrap().json().await.unwrap();
     assert_eq!(result, repeated);
     assert!(ctx.runtimes.claim(target_runtime, &boot).unwrap()["commands"].as_array().unwrap().is_empty());

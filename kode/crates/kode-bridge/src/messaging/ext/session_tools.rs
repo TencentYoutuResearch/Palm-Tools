@@ -1363,6 +1363,19 @@ pub(super) async fn exec_sessions_create(
                 .await
                 .map_err(|e| Error(StatusCode::BAD_GATEWAY, e))?;
         let mut response = json!({"ok":true,"remote":true,"node_id":node.node_id,"transport":node.preferred_transport,"session":created});
+        let child = super::orchestration_tools::session_id_from_created(&response["session"])
+            .ok_or_else(|| Error(StatusCode::BAD_GATEWAY, "remote node did not return the created session identity".into()))?;
+        crate::messaging::session_tree::register_child_session(hub, crate::messaging::session_tree::Link {
+            child: &child,
+            child_id: None,
+            child_node_id: Some(&node.node_id),
+            parent: &caller.session_id,
+            parent_id: caller.runtime_id,
+            kind: if args["task_id"].is_string() { "subtask" } else { "helper" },
+            title: &title,
+            agent: Some(&backend),
+            model: text("model"),
+        }, None)?;
         if traced {
             let bound_task = super::orchestration_tools::bind_remote_task(
                 hub,
@@ -1780,7 +1793,7 @@ pub(super) async fn exec_sessions_create(
         hub,
         crate::messaging::session_tree::Link {
             child: dto["runtime_session_id"].as_str().filter(|key| valid_id(key)).unwrap_or(&adopt_key),
-            child_id: runtime_public_id,
+            child_id: runtime_public_id.or_else(|| dto["id"].as_u64()),
             child_node_id: None,
             parent: &caller.session_id,
             parent_id: caller.runtime_id,

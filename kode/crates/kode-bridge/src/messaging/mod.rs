@@ -494,6 +494,7 @@ impl Hub {
     }
     async fn workspace(self: &Arc<Self>, node: &str, command: workspaces::Command) -> Result<serde_json::Value> {
         if self.is_local_node(Some(node)) { return workspaces::execute(self.clone(), command).await }
+        anyhow::ensure!(!command.local_only(), "session identity and archive state require the local execution controller");
         if !self.routable(node) { bail!("unknown workspace execution node") }
         let timeout = std::time::Duration::from_secs(match command {
             workspaces::Command::AgentConfiguration | workspaces::Command::DelegationConfiguration { .. } => 5,

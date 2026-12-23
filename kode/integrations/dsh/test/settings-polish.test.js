@@ -719,7 +719,8 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   // CommunicationRows: To/From -> clickable [16px peer avatar + peer.name] link for local peers; plain non-clickable text when non-jumpable
   const opened = []
   scope.workspaceDirectoryStore = { getSnapshot: scope.useWorkspaceDirectory }
-  scope.avatarContext = new Map([['uiWorkspace', { openSession: id => opened.push(id) }]])
+  scope.transport = { current: 'local' }
+  scope.switchHost = (_, { sessionId }) => opened.push(sessionId)
   const captured = scope.CommunicationRows({ sessionId: 'here', sessions: { list: { subscribe() {}, getSnapshot: () => local } }, messages }).props
   const [partnerRow, ruleRow, plainRow] = messages.map(captured.rowProps)
 

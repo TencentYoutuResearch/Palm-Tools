@@ -896,6 +896,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         let mut emitted = vec![];
         let mut mapped = vec![];
         let mut updates = Vec::new();
+        let mut identities = Vec::new();
         {
             let mut guard = self.db.lock();
             let db = guard.as_mut().context("runtime store unavailable")?;
@@ -1043,6 +1044,11 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         "UPDATE runtime_sessions SET dto=?2 WHERE id=?1",
                         params![id, encoded],
                     )?;
+                    let mut aliases = candidates;
+                    aliases.extend(prior.as_ref().map(|(_, old, _)| old.clone()));
+                    aliases.push(format!("kode:runtime:gui:{id}"));
+                    aliases.push(id.to_string());
+                    identities.push((id, session.session_id.clone(), aliases));
                     updates.push(emitted.len());
                     emitted.push(EventEnvelope::new(
                         id,
@@ -1130,6 +1136,14 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             tx.commit()?;
             self.host_seen.lock().insert(input.runtime, now);
             self.patch_sessions(&emitted, &updates);
+        }
+        if !identities.is_empty() {
+            let hub = ctx.node_hub.lock().upgrade();
+            if let Some(hub) = hub {
+                if let Err(error) = crate::messaging::session_tree::publish_child_identities(&hub, &identities) {
+                    tracing::warn!(%error, "could not publish child session identities");
+                }
+            }
         }
         for event in emitted {
             ctx.bus.emit(event);

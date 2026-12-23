@@ -2984,29 +2984,38 @@ async function readHostSession(sessionId, host, fetchHost, signal) {
 }
 async function openSessionTarget(ctx, target, signal, fetchHost, catalogRead = false) {
   signal.throwIfAborted();
-  if (target.resume) {
-    await ctx.get("workspaces").unarchiveSession(target.sessionId);
-    signal.throwIfAborted();
-  }
   const sessions = ctx.get("sessions");
-  const missing = () => sessions?.list && !sessions.list.getSnapshot().byId[target.sessionId] && !sessions.subagentAddress?.(target.sessionId);
+  let sessionId = target.sessionId;
+  const missing = () => sessions?.list && !sessions.list.getSnapshot().byId[sessionId] && !sessions.subagentAddress?.(sessionId);
   const checkHost = () => {
     signal.throwIfAborted();
     if (ctx.get("sessions") !== sessions) throw new Error("\u4F1A\u8BDD\u4E3B\u673A\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u3002");
   };
   if (target.resume) {
+    if (missing() && fetchHost) {
+      const query = new URLSearchParams({ summary: sessionId, resolve_alias: "1" });
+      const response = await fetchHost(`/api/kode/native-sessions?${query}`, { cache: "no-store", signal });
+      checkHost();
+      if (response.ok) {
+        const data = await response.json();
+        checkHost();
+        if (data.alias === sessionId && data.sessionId === data.summary?.sessionId) sessionId = data.sessionId;
+      }
+    }
+    await ctx.get("workspaces").unarchiveSession(sessionId);
+    checkHost();
     await sessions.refresh();
     checkHost();
   }
   if (missing()) {
     let lookupError;
     if (fetchHost && sessions.handleSessionAdded) {
-      const query = new URLSearchParams({ summary: target.sessionId });
+      const query = new URLSearchParams({ summary: sessionId });
       try {
         const response = await fetchHost(`/api/kode/native-sessions?${query}`, { cache: "no-store", signal });
         const data = await response.json();
         checkHost();
-        if (response.ok && data.summary?.sessionId === target.sessionId) {
+        if (response.ok && data.summary?.sessionId === sessionId) {
           if (missing()) sessions.handleSessionAdded(data.summary);
         } else lookupError = data.error;
       } catch (error) {
@@ -3024,7 +3033,7 @@ async function openSessionTarget(ctx, target, signal, fetchHost, catalogRead = f
   const ui = ctx.get("uiWorkspace"), layout = ctx.get("layout");
   if (!ui || !layout) throw new Error("\u4F1A\u8BDD\u89C6\u56FE\u5C1A\u672A\u5C31\u7EEA\uFF0C\u8BF7\u91CD\u8BD5\u3002");
   layout.beginNavigation();
-  await ui.openSession(target.sessionId);
+  await ui.openSession(sessionId);
 }
 async function openWorkspaceTarget(ctx, target, signal) {
   signal.throwIfAborted();

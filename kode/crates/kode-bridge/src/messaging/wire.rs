@@ -18,6 +18,7 @@ fn message(value: &Message) -> Value {
 }
 fn workspace(command: &Command) -> Value {
     match command {
+        Command::ArchiveProjection | Command::RestoreSession { .. } | Command::ResolveSessionAliases { .. } => unreachable!("the command is local to the execution controller"),
         Command::AgentConfiguration | Command::DelegationConfiguration { .. } | Command::SessionImage { .. } | Command::ArchiveSession { .. } => unreachable!("request requires a negotiated messaging v2 capability"),
         Command::SessionCatalog { offset } => json!({"action":"session-catalog","offset":offset}),
         Command::List => json!({"action":"list"}),

@@ -175,17 +175,16 @@ export async function resolveSessionRoute(ctx, sourceSessionId, readLinks) {
 async function sessionTreeSnapshot(ctx, client, directoryRead, options) {
   const document = await boundedRead(signal => client.call('/api/v1/messaging/workbench/documents/session-tree', undefined, signal), options.documentTimeoutMs)
   if (!Object.values(document?.value?.links ?? {}).some(isChildLink)) return { links: [] }
-  const archived = ctx.get?.('workspaceRegistry')?.archivedSessionIds
-  const [context, workspaces] = await Promise.all([
+  const [context, archives] = await Promise.all([
     readContext(ctx, client, directoryRead, { ...options, source: options.source ?? 'messaging:session-tree' }),
-    // The runtime snapshot omits archived children; the archive index still has their aliases.
-    archived ? null : boundedRead(signal => client.call('/api/v1/messaging/workbench/documents/workspaces', undefined, signal), options.contextTimeoutMs ?? 750).catch(() => null),
+    boundedRead(signal => client.call('/api/v1/messaging/workbench/workspaces', { action: 'archive-projection' }, signal),
+      options.contextTimeoutMs ?? 750).catch(() => null),
   ])
   const links = sessionTreeLinks(document.value, {
     ...context, runtimeSessions: context.runtimeSessions ?? [],
-    archivedIds: archived ?? workspaces?.value?.global?.archivedSessionIds ?? [],
+    archivedIds: archives?.archived_session_ids ?? [],
   })
-  return context.partial || (!archived && !workspaces) ? { links, partial: true } : { links }
+  return context.partial || !archives ? { links, partial: true } : { links }
 }
 
 function nonempty(...values) {

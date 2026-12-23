@@ -85,7 +85,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
 
   return {
     async mount(source, DateClass = Date, timers = {}) {
-      vm.runInNewContext(source, {
+      const fetch = vm.runInNewContext(source + "\nfetch", {
         Date: DateClass,
         window: {
           addEventListener() {},
@@ -153,6 +153,13 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
           },
         },
         uiWorkspace: { openSession: async id => { opened.push(id) } },
+        kodeTransport: {
+          current: 'local',
+          path: url => url,
+          subscribe: () => () => {},
+          fetch,
+          select: async (_, { sessionId }) => { opened.push(sessionId) },
+        },
         remote: { $host: { isLoopback: true } },
         workspaces: {},
         slots: {

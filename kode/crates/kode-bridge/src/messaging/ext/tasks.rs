@@ -757,21 +757,22 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
 /// Rewrite old dispatch edges in storage once their local runtime identity is known.
 fn migrate_local_dispatch_links(hub: &Hub, snapshots: &[Value]) {
     const MIGRATION: &str = "local_dispatch_links_version";
-    if hub.ext.store.state(MIGRATION).ok().flatten().as_ref() == Some(&json!(1)) {
+    if hub.ext.store.state(MIGRATION).ok().flatten().as_ref() == Some(&json!(2)) {
         return;
     }
-    let node = hub.node_id();
-    let prefix = format!("{node}:");
-    let is_legacy = |key: &str, row: &Value| {
-        row["child_node_id"] == node && row["kind"] == "subtask" && row["child_id"].is_null()
-            && key.strip_prefix(&prefix).is_some_and(|suffix| suffix.parse::<u64>().is_ok())
+    let legacy_id = |key: &str, row: &Value| {
+        let node = row["child_node_id"].as_str()?;
+        let (key_node, id) = key.rsplit_once(':')?;
+        if !hub.is_local_node(Some(node)) || !hub.is_local_node(Some(key_node))
+            || row["kind"] != "subtask" || !row["child_id"].is_null()
+        {
+            return None;
+        }
+        id.parse::<u64>().ok()
     };
     session_tree::edit_links(&hub.store, |links| {
         let legacy: Vec<_> = links.iter().filter_map(|(key, row)| {
-            if !is_legacy(key, row) {
-                return None;
-            }
-            let id = key.strip_prefix(&prefix)?.parse::<u64>().ok()?;
+            let id = legacy_id(key, row)?;
             Some((key.clone(), id, row.clone()))
         }).collect();
         if legacy.is_empty() {
@@ -812,9 +813,9 @@ fn migrate_local_dispatch_links(hub: &Hub, snapshots: &[Value]) {
         changed
     });
     if hub.store.document(session_tree::DOCUMENT).ok().is_some_and(|doc| {
-        !doc["value"]["links"].as_object().into_iter().flatten().any(|(key, row)| is_legacy(key, row))
+        !doc["value"]["links"].as_object().into_iter().flatten().any(|(key, row)| legacy_id(key, row).is_some())
     }) {
-        if let Err(error) = hub.ext.store.set_state(MIGRATION, &json!(1)) {
+        if let Err(error) = hub.ext.store.set_state(MIGRATION, &json!(2)) {
             tracing::warn!(%error, "could not save dispatch migration version");
         }
     }
@@ -838,7 +839,7 @@ pub(super) fn check(hub: &Hub, now: u64) {
         crate::messaging::bot_prompt::build_session_aliases(&index, snapshots)
     });
     for mut task in tasks.into_iter().filter(|t| t.kind == BotTaskKind::Task.as_str()) {
-        if task.payload["session_node_id"] == hub.node_id() {
+        if task.payload["session_node_id"].as_str().is_some_and(|node| hub.is_local_node(Some(node))) {
             let public_id = task.session_uuid.as_deref().and_then(|key| key.parse::<u64>().ok());
             let identity = public_id.zip(snapshots.as_ref()).and_then(|(id, snapshots)| {
                 snapshots.iter().find(|snapshot| snapshot["local_id"] == id).map(|snapshot| (id, &snapshot["dto"]))

@@ -12,14 +12,7 @@ use std::{
 /// Apply the shared workspace archive index without deleting runtime records.
 /// GUI adapters also use this against older running backends during upgrades.
 pub fn filter_visible_runtime_sessions(result: &mut Value, workspaces: &Value) {
-    let archived: HashSet<_> = workspaces
-        .pointer("/value/global/archivedSessionIds")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
+    let archived = super::session_lifecycle::archive_projection(&workspaces["value"], &Value::Null);
     filter_archived(result, &archived);
 }
 
@@ -586,15 +579,6 @@ fn expand_keys(seeds: &[String], alias_graph: &HashMap<String, std::collections:
         }
     }
     session_keys
-}
-
-/// Every alias of every snapshot, in snapshot order.
-pub(crate) fn snapshot_session_keys(snapshots: &[Value], index_doc: &Value) -> Vec<Vec<String>> {
-    let alias_graph = crate::messaging::bot_prompt::build_session_aliases(index_doc, snapshots);
-    snapshots
-        .iter()
-        .map(|snapshot| expand_keys(&seed_session_keys(&snapshot["dto"], snapshot.get("local_id").and_then(Value::as_u64)), &alias_graph))
-        .collect()
 }
 
 fn path_within(child: &str, parent: &Path) -> bool {

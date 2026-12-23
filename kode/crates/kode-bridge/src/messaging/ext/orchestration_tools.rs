@@ -297,6 +297,61 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn remote_creation_and_handoff_keep_the_callers_child_edges_without_tasks() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "remote-create-test".into());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap();
+        let app = axum::Router::new().route("/api/v1/sessions", axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            let handoff = body["idempotency_key"].as_str().is_some_and(|key| key.starts_with("handoff:"));
+            axum::Json(json!({"id": if handoff { 43 } else { 42 }, "runtime": "gui"}))
+        }));
+        let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let hub = Hub::open_with_agent_home(crate::messaging::Config {
+            node_id: "creation-source".into(),
+            database: root.path().join("messages.sqlite"),
+            peers: vec![crate::messaging::Peer {
+                node_id: "creation-target".into(), url: Some(format!("http://{port}")),
+                link_token: "fixture-only".repeat(3), ssh: None,
+            }],
+        }, &ctx, root.path().join("agent-home")).unwrap();
+        let caller = super::super::session_tools::CallerCtx {
+            session_id: "source-session".into(), runtime: "dsh".into(), runtime_id: Some(7),
+            cwd: None, backend_key: Some("codex".into()), permission_mode: None,
+        };
+        let arguments = json!({
+            "node_id": "creation-target", "title": "Remote fixture",
+            "task": "Check child ownership", "cwd": root.path(), "idempotency_key": "remote-create",
+        });
+        let create = || super::super::session_tools::exec_sessions_create(&hub, &ctx, &caller, None, &arguments, None);
+        let result = create().await.unwrap_or_else(|error| panic!("create failed: {} {}", error.0, error.1));
+        assert_eq!(result["session"]["id"], 42);
+        let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        let edge = &tree["value"]["links"]["creation-target:42"];
+        assert_eq!(edge["parent"], "source-session");
+        assert_eq!(edge["parent_id"], 7);
+        assert_eq!(edge["child_node_id"], "creation-target");
+        assert_eq!(edge["kind"], "helper");
+        assert_eq!(create().await.unwrap_or_else(|error| panic!("retry failed: {} {}", error.0, error.1)), result);
+        assert_eq!(hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap(), tree);
+        let request = serde_json::from_value(json!({
+            "source_session_id": "source-session", "source_runtime": "dsh",
+            "target_runtime": "gui", "profile_id": "builtin-codex",
+            "request_id": "remote-handoff", "brief": "Continue the fixture work",
+            "source_cwd": root.path(), "target_cwd": root.path(),
+            "target_node_id": "creation-target", "target_backend": "codex",
+        })).unwrap();
+        let result = handoff::execute(hub.clone(), request).await.unwrap();
+        assert_eq!(result["sessionId"], "43");
+        let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        let edge = &tree["value"]["links"]["creation-target:43"];
+        assert_eq!(edge["parent"], "source-session");
+        assert_eq!(edge["child_node_id"], "creation-target");
+        assert_eq!(edge["kind"], "helper");
+        worker.abort();
+    }
+
+    #[tokio::test]
     async fn local_dispatch_persists_and_projects_adopted_children() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
@@ -397,9 +452,10 @@ mod tests {
         worker.await.unwrap();
         assert_eq!(create["target"]["session_id"], "mobile-create");
 
-        let bad_key = format!("{node}:{legacy}");
+        hub.ext.store.set_state("local_dispatch_links_version", &json!(1)).unwrap();
+        let bad_key = format!("{canonical}:{legacy}");
         crate::messaging::session_tree::link(&hub.store, crate::messaging::session_tree::Link {
-            child: &bad_key, child_id: None, child_node_id: Some(node),
+            child: &bad_key, child_id: None, child_node_id: Some(&canonical),
             parent: "session-main", parent_id: None, kind: "subtask", title: "Legacy dispatch",
             agent: None, model: None,
         });
@@ -461,14 +517,16 @@ mod tests {
             "runtime": "dsh", "boot_id": "test-boot",
             "sessions": [{"session_id": "mobile-late", "dto": {"runtime_session_id": "mobile-late"}, "events": []}],
         })).unwrap();
-        ctx.runtimes.publish(&ctx, publication).unwrap();
+        let published = ctx.runtimes.publish(&ctx, publication).unwrap();
+        let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        assert_eq!(tree["value"]["links"]["mobile-late"]["child_id"], published["sessions"][0]["id"]);
         tasks::check(&hub, crate::now_ms());
         let filled = hub.ext.store.task(&waiting.id).unwrap().unwrap().session_id.unwrap();
         let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
         assert_eq!(tree["value"]["links"]["mobile-late"]["child_id"], filled);
         assert!(tree["value"]["links"]["mobile-late"]["child_node_id"].is_null());
         assert_eq!(bots::roster(&hub).unwrap().1.adopted["mobile-late"], "kit");
-        assert_eq!(hub.ext.store.state("local_dispatch_links_version").unwrap(), Some(json!(1)));
+        assert_eq!(hub.ext.store.state("local_dispatch_links_version").unwrap(), Some(json!(2)));
 
         let roster_before = hub.store.document("bots").unwrap();
         let error = crate::messaging::session_tree::register_child_session(&hub, crate::messaging::session_tree::Link {
@@ -564,6 +622,7 @@ pub(super) fn bind_remote_task(
             runtime: args["runtime"].as_str().unwrap_or("gui").to_owned(),
             session_id: sid,
             node_id: Some(node_id.to_owned()),
+            relation_registered: true,
             ..Default::default()
         }),
         payload: Some(json!({
@@ -820,22 +879,7 @@ async fn exec_handoff(
         "trace_id": trace_id,
     });
     let parsed: handoff::Request = serde_json::from_value(request).map_err(|e| bad(e.to_string()))?;
-    let result = handoff::execute(hub.clone(), parsed).await?;
-    if let Some(owner) = bot.filter(|_| hub.is_local_node(Some(target_node))) {
-        if let Some(session) = result["sessionId"].as_str().filter(|_| result["existingConversation"] != true) {
-            super::super::session_tree::register_child_session(hub, super::super::session_tree::Link {
-                child: session,
-                child_id: result["id"].as_u64(),
-                child_node_id: None,
-                parent: &caller.session_id,
-                parent_id: caller.runtime_id,
-                kind: if args["task_id"].is_string() { "subtask" } else { "helper" },
-                title: args["brief"].as_str().unwrap_or("Handoff"),
-                agent: None,
-                model: None,
-            }, Some(&owner.id))?;
-        }
-    }
+    let result = handoff::execute_with_owner(hub.clone(), parsed, bot.map(|owner| owner.id.as_str())).await?;
     if let Some(task_id) = args["task_id"].as_str().filter(|s| !s.is_empty()) {
         let patch = json!({
             "trace_id": trace_id,

@@ -298,15 +298,13 @@
     const toast = document.createElement('div')
     toast.className = 'kode-navigation-error'
     toast.setAttribute('role', 'alert')
-    toast.textContent = kodeT('会话已归档或不在当前主机目录中')
+    toast.textContent = kodeT('无法打开此会话链接。')
     document.body.append(toast)
     setTimeout(() => toast.remove(), 5000)
   }
   async function openPeerSession(sessionId, { onError = showPeerNavigationError } = {}) {
     try {
-      const workspace = avatarContext?.get?.('uiWorkspace')
-      if (!workspace?.openSession) throw new Error('Session navigation unavailable')
-      await workspace.openSession(sessionId)
+      await switchHost(transport?.current ?? 'local', { sessionId, resume: true })
     } catch (error) {
       onError(error)
     }

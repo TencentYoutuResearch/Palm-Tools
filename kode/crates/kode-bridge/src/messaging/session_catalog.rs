@@ -72,7 +72,7 @@ pub(super) fn local_all(hub: &Hub) -> Result<Vec<Value>> {
     let directory: HashMap<_, _> = hub.store.sessions()?.into_iter()
         .filter(|info| !info.title.is_empty())
         .map(|info| (info.address.session_id, info.title)).collect();
-    let mut archived = ArchiveLookup::new(&workspaces);
+    let mut archived = ArchiveLookup::from_projection(&workspaces, &hub.store.document(super::session_lifecycle::DOCUMENT)?);
     let retired: HashSet<String> = hub.ctx.upgrade().map(|ctx| ctx.runtimes.shared_identities())
         .unwrap_or_default().iter()
         .filter(|snapshot| snapshot["dto"]["runtime"] == "dsh" && snapshot["dto"]["status"] == "exited")
@@ -121,16 +121,19 @@ pub(super) fn native_archive_id(backend: &str, session: &str) -> String {
 
 const NATIVE_ARCHIVE_PREFIX: &str = "session-kode-";
 
-pub(super) struct ArchiveLookup<'a> {
-    ids: HashSet<&'a str>,
+pub(super) struct ArchiveLookup {
+    ids: HashSet<String>,
     has_native_aliases: bool,
     native_matches: HashMap<(String, String), bool>,
 }
 
-impl<'a> ArchiveLookup<'a> {
-    pub(super) fn new(workspaces: &'a Value) -> Self {
-        let ids: HashSet<_> = workspaces.pointer("/value/global/archivedSessionIds")
-            .and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+impl ArchiveLookup {
+    pub(super) fn new(workspaces: &Value) -> Self {
+        Self::from_projection(workspaces, &Value::Null)
+    }
+
+    pub(super) fn from_projection(workspaces: &Value, lifecycle: &Value) -> Self {
+        let ids = super::session_lifecycle::archive_projection(&workspaces["value"], &lifecycle["value"]);
         let has_native_aliases = ids.iter().any(|id| id.starts_with(NATIVE_ARCHIVE_PREFIX) && id.len() == NATIVE_ARCHIVE_PREFIX.len() + 32);
         Self { ids, has_native_aliases, native_matches: HashMap::new() }
     }

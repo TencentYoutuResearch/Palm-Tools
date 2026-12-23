@@ -214,6 +214,38 @@ pub(super) fn set_child_identity(
     Ok(())
 }
 
+/// Resolve provisional edges from runtime publication independently of task kind.
+pub(crate) fn publish_child_identities(
+    hub: &super::Hub,
+    identities: &[(u64, String, Vec<String>)],
+) -> anyhow::Result<()> {
+    let tree = hub.store.document(DOCUMENT)?;
+    let Some(links) = tree["value"]["links"].as_object() else { return Ok(()) };
+    let mut keys = std::collections::HashMap::new();
+    let mut public = std::collections::HashMap::new();
+    for (id, canonical, aliases) in identities {
+        public.insert(*id, (*id, canonical));
+        for key in aliases {
+            keys.entry(key.as_str()).or_insert((*id, canonical));
+        }
+    }
+    let ctx = hub.ctx.upgrade();
+    for (child, row) in links {
+        if !row["child_node_id"].is_null() {
+            continue;
+        }
+        let id = row["child_id"].as_u64();
+        let Some(&(id, canonical)) = id.and_then(|id| public.get(&id)).or_else(|| keys.get(child.as_str())) else {
+            continue;
+        };
+        if child != canonical || row["child_id"].as_u64() != Some(id) {
+            let dto = ctx.as_ref().and_then(|ctx| ctx.runtimes.snapshot(id));
+            set_child_identity(hub, child, canonical, id, dto.as_ref())?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn edit_links(
     store: &Store,
     mut edit: impl FnMut(&mut serde_json::Map<String, Value>) -> bool,

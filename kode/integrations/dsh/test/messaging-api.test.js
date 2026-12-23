@@ -58,6 +58,10 @@ function directoryFixture(options) {
   const client = {
     async call(path, body) {
       calls.push(path)
+      if (path.endsWith('/workspaces')) {
+        assert.deepEqual(body, { action: 'archive-projection' })
+        return { archived_session_ids: [] }
+      }
       assert.equal(body, undefined)
       if (path === '/api/v1/messaging/sessions') return { sessions: rows.map(row => ({ ...row, token: 'private' })) }
       if (path.endsWith('/runtime/sessions?live_only=1')) {
@@ -78,7 +82,6 @@ function directoryFixture(options) {
         'kode:runtime:gui:4': { kind: 'helper', parent: 'main' },
         watch: { kind: 'watch', parent: 'main', agent: 'Watcher', agent_type: 'cursor', agent_id: 'watcher', model: 'grok' },
       } } }
-      if (path.endsWith('/workspaces')) return {}
       assert.fail(path)
     },
   }
@@ -229,7 +232,7 @@ test('messaging-api passes partnerAvatarId only for bot_kind === main, letting a
           },
         }
       }
-      if (path.endsWith('/workspaces')) return {}
+      if (path.endsWith('/workspaces')) return { archived_session_ids: [] }
       assert.fail(path)
     },
   }

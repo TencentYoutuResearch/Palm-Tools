@@ -13,14 +13,30 @@ export default class KodeWorkspaceRegistry extends WorkspaceRegistry {
     return this.catalogRefresh
   }
 
+  async unarchiveSession(sessionId) {
+    const backend = this.ctx.get(backendKey)
+    await this.enqueueOperation(async () => {
+      if (this.archivedSessionIds.includes(sessionId)) {
+        await this.ctx.parallel('workspace/session-unarchiving', { sessionId })
+      }
+      const result = await backend.client.call('/api/v1/messaging/workbench/workspaces', { action: 'restore-session', session_id: sessionId })
+      await this.readCatalog()
+      if (result.restored) backend.changed?.()
+    })
+  }
+
   async syncCatalog() {
+    return this.enqueueOperation(() => this.readCatalog())
+  }
+
+  async readCatalog() {
     const backend = this.ctx.get(backendKey)
     const unit = backend?.units.values().next().value
     if (!unit) return
     // The upstream WorkspaceRegistry has no reload hook. Use its operation
     // queue and domain handles so the workspace feed observes the same events
     // as it does for native workspace changes.
-    await this.enqueueOperation(() => unit.refresh(async catalog => {
+    await unit.refresh(async catalog => {
       if (catalog.global.pendingMutation) return
       const state = workspaceDomainState.parse(catalog.global)
       const table = this.requireTable()
@@ -45,7 +61,7 @@ export default class KodeWorkspaceRegistry extends WorkspaceRegistry {
         }
       }
       for (const id of removed) await table.delete(id)
-    }))
+    })
   }
 
   async [Service.init]() {
