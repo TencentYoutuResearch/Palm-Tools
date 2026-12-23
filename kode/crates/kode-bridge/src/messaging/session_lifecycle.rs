@@ -347,8 +347,6 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
     let mut chosen: HashMap<String, String> = HashMap::new();
     if policy.enabled && policy.validate().is_ok() {
         duplicate_aliases(sessions, &mut actions, &mut counts, &mut chosen);
-        let by_id: HashMap<&str, &Session> =
-            sessions.iter().map(|s| (s.id.as_str(), s)).collect();
         let mut archived: HashSet<String> = sessions
             .iter()
             .filter(|s| s.state == State::Archived)
@@ -361,16 +359,10 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
                 if s.bot_main || s.state == State::Archived || s.state == State::Purged || archived.contains(&s.id) {
                     continue;
                 }
-                let parent_done = s
-                    .parent_id
-                    .as_deref()
-                    .is_some_and(|p| archived.contains(p) || by_id.get(p).is_some_and(|parent| {
-                        parent.task_status.as_deref().is_some_and(|t| matches!(t, "done" | "cancelled"))
-                    }));
-                let task_done = s.task_status.as_deref().is_some_and(|t| matches!(t, "done" | "cancelled"));
-                let reactivated_active = s.state == State::Active && s.reactivated_at
-                    .is_some_and(|at| s.task_closed_at.is_none_or(|closed| at >= closed));
-                if reactivated_active || (!parent_done && !task_done) {
+                // Task closure completes work. Only an archived parent starts an archive cascade.
+                let parent_archived = s.parent_id.as_deref().is_some_and(|id| archived.contains(id));
+                let reactivated_active = s.state == State::Active && s.reactivated_at.is_some();
+                if !parent_archived || reactivated_active {
                     continue;
                 }
                 if !safe_to_close(s) {
@@ -378,7 +370,7 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
                     continue;
                 }
                 archived.insert(s.id.clone());
-                push(&mut actions, &mut counts, action(ActionKind::Archive, "cascade", &s.id, "parent archived or task done/cancelled"));
+                push(&mut actions, &mut counts, action(ActionKind::Archive, "cascade", &s.id, "parent archived"));
                 if let Some(w) = s.worktree.as_ref().filter(|w| w.merged()) {
                     let mut item = action(ActionKind::CleanupWorktree, "worktree", &s.id, "merged or settled worktree");
                     item.alias_of = Some(w.path.clone());
@@ -421,7 +413,7 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
             if s.bot_main || archived.contains(&s.id) || s.protected() || s.alias_of.is_some() {
                 continue;
             }
-            if now.saturating_sub(s.updated_at) < policy.archive_retention_ms() {
+            if now.saturating_sub(s.updated_at.max(s.state_changed_at)) < policy.archive_retention_ms() {
                 continue;
             }
             let open_child = sessions.iter().any(|child| {
@@ -682,6 +674,7 @@ pub fn sessions_from_directory<'a>(
             let online = dto["owner_alive"] == true && dto["status"] != "exited";
             let fallback = if dto["status"] == "exited" { State::Done } else { State::Active };
             let (state, state_changed_at) = effective_state(stored, is_archived, fallback);
+            let updated_at = dto["updated_at"].as_u64().unwrap_or(now);
             Some(Session {
                 id: principal.clone(),
                 title: dto["title"].as_str().unwrap_or_default().into(),
@@ -693,9 +686,9 @@ pub fn sessions_from_directory<'a>(
                     .unwrap_or_default().into(),
                 online: online && !matches!(state, State::Archived | State::Purged),
                 busy: runtime_busy(dto),
-                updated_at: dto["updated_at"].as_u64().unwrap_or(now),
+                updated_at,
                 state,
-                state_changed_at: state_changed_at.unwrap_or(now),
+                state_changed_at: state_changed_at.unwrap_or(if state == State::Done { updated_at } else { now }),
                 reactivated_at: stored.and_then(|row| row.reactivated_at),
                 parent_id: link.and_then(|l| l["parent"].as_str()).map(str::to_owned),
                 child_kind: link.and_then(|l| l["kind"].as_str()).map(str::to_owned),
@@ -893,7 +886,7 @@ mod tests {
     }
 
     #[test]
-    fn parent_archive_and_finished_task_cascade_with_worktree_rule() {
+    fn only_parent_archive_cascades_with_worktree_cleanup() {
         let mut parent = session("parent");
         parent.task_status = Some("done".into());
         let mut child = session("child");
@@ -901,16 +894,12 @@ mod tests {
         child.worktree = Some(Worktree { path: "/tmp/merged".into(), state: WorktreeState::Merged, ..Default::default() });
         let mut grandchild = session("grandchild");
         grandchild.parent_id = Some("child".into());
+        assert!(!has_work(&plan(&[parent.clone(), child.clone(), grandchild.clone()], &policy(), 1_000, Mode::Apply)));
+        parent.state = State::Archived;
         let planned = plan(&[parent, child, grandchild], &policy(), 1_000, Mode::Apply);
         let archived: Vec<_> = planned.actions.iter().filter(|a| a.kind == ActionKind::Archive).collect();
-        assert_eq!(archived.len(), 3, "task completion archives the session and cascades to nested children");
+        assert_eq!(archived.len(), 2, "parent archive cascades to nested children");
         assert!(planned.actions.iter().any(|a| a.kind == ActionKind::CleanupWorktree));
-        let mut archived_parent = session("parent");
-        archived_parent.state = State::Archived;
-        let mut child2 = session("child2");
-        child2.parent_id = Some("parent".into());
-        let planned2 = plan(&[archived_parent, child2], &policy(), 1_000, Mode::Apply);
-        assert!(planned2.actions.iter().any(|a| a.kind == ActionKind::Archive && a.category == "cascade"));
     }
 
     #[test]
@@ -1308,7 +1297,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn completion_reply_marks_the_child_done_and_drives_the_existing_chain() {
+    async fn reused_child_completion_releases_on_turn_wake_without_retiring() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
         let hub = super::super::Hub::open(super::super::Config {
@@ -1318,10 +1307,12 @@ mod tests {
             session_id: id.into(), title: id.into(), runtime: "dsh".into(), owner_token: None,
         });
         register("parent").unwrap();
-        register("child").unwrap();
+        let child_token = register("child").unwrap().owner_token;
         let tree = hub.store.document("session-tree").unwrap();
         hub.store.save_document("session-tree", tree["revision"].as_u64().unwrap(),
             json!({"version":1,"links":{"child":{"parent":"parent","kind":"helper","title":"调研","created":1}}})).unwrap();
+        save_test_task(&hub, "previous-assignment", "done", crate::now_ms().saturating_sub(1_000));
+        assert!(mark_done(&hub, &["child".into()]).unwrap());
         let address = |id: &str| super::super::model::Address { node_id: hub.node_id().into(), session_id: id.into() };
         let assignment = hub.send("parent", super::super::model::SendRequest {
             source: None, target: address("child"), content: "请调研".into(), title: None,
@@ -1329,26 +1320,78 @@ mod tests {
         }).unwrap();
         assert_eq!(hub.claim("child").unwrap().len(), 1);
         hub.settle("child", &assignment.id, super::super::model::Status::Accepted, None).unwrap();
-        let content = "Status: COMPLETE\nThe change was merged.";
-        let _reply = hub.send("child", super::super::model::SendRequest {
-            source: None, target: address("parent"), content: content.into(), title: None,
-            idempotency_key: "reply-1".into(), in_reply_to: Some(assignment.id.clone()), interrupt: false, ttl_seconds: 86400,
-        }).unwrap();
-        assert!(!mark_done_on_completion(&hub, "child", "状态：受阻\n需要决定", Some(&assignment.id)).unwrap(), "only completion marks done");
-        assert!(!mark_done_on_completion(&hub, "unknown", content, Some(&assignment.id)).unwrap(), "a non-child reply is not a completion signal");
-        assert!(mark_done_on_completion(&hub, "child", content, Some(&assignment.id)).unwrap());
-        assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "done");
-        // Idempotent: a retry does not bump the revision or change the state.
-        let revision = hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap();
-        assert!(!mark_done_on_completion(&hub, "child", content, Some(&assignment.id)).unwrap());
-        assert_eq!(hub.store.document(DOCUMENT).unwrap()["revision"].as_u64().unwrap(), revision);
-        let result = settle(&hub).unwrap().unwrap();
-        assert!(result["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "release_process" && a["session_id"] == "child"), "{result}");
-        assert!(result["effects"].as_array().unwrap().iter().any(|e| e["kind"] == "release_process"), "{result}");
+        let wake_at = state_document(&hub.store.document(DOCUMENT).unwrap()["value"])["child"].reactivated_at;
+        assert!(wake_at.is_some(), "assignment reactivates the child");
+        let publish = |status, key| ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"fixture","sessions":[
+                {"session_id":"child","dto":{"status":status},"events":[
+                    {"key":key,"kind":"session.status","payload":{"status":status}}
+                ]}
+            ]
+        })).unwrap()).unwrap();
+        hub.ext.store.set_state("runtime_cursor", &json!(ctx.runtimes.latest_event())).unwrap();
+        publish("busy", "busy");
+        let content = "\u{72b6}\u{6001}\u{ff1a}\u{5b8c}\u{6210}\nThe change was merged.";
+        assert!(!mark_done_on_completion(&hub, "child", "Status: blocked", Some(&assignment.id)).unwrap());
+        assert!(!mark_done_on_completion(&hub, "unknown", content, Some(&assignment.id)).unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/v1/messaging/messages", listener.local_addr().unwrap());
+        let router = super::super::api::router(hub.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let reply = json!({
+            "target": address("parent"), "content": content, "idempotency_key": "reply-1",
+            "in_reply_to": assignment.id, "interrupt": false, "ttl_seconds": 86400
+        });
+        let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build().unwrap();
+        let send = || client.post(&url).bearer_auth(&child_token).json(&reply).send();
+        send().await.unwrap().error_for_status().unwrap();
+        let document = hub.store.document(DOCUMENT).unwrap();
+        let states = state_document(&document["value"]);
+        assert_eq!(states["child"].state, State::Done);
+        assert_eq!(states["child"].reactivated_at, wake_at);
+        send().await.unwrap().error_for_status().unwrap();
+        assert_eq!(hub.store.document(DOCUMENT).unwrap(), document);
+        server.abort();
+        let replies = hub.claim("parent").unwrap();
+        assert_eq!(replies.len(), 1);
+        hub.settle("parent", &replies[0].id, super::super::model::Status::Accepted, None).unwrap();
+        let workspace = super::super::workspaces::ensure(&hub).unwrap();
+        let mut wake = hub.store.lifecycle_wake.subscribe();
+        super::super::ext::spawn_projector(hub.clone());
+        let published = publish("idle", "idle");
+        tokio::time::timeout(std::time::Duration::from_secs(5), wake.changed())
+            .await.expect("terminal turn wakes maintenance").unwrap();
+        let id = published["sessions"][0]["id"].as_u64().unwrap();
+        assert_eq!(hub.ext.store.last_session_lifecycle(id).unwrap().unwrap().0, "session.turn_completed");
+        let result = maintain(&hub).unwrap().unwrap();
+        assert_eq!(result["actions"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(result["actions"][0]["category"], "done_release", "{result}");
+        assert_eq!(result["effects"][0]["kind"], "release_process", "{result}");
+        assert_eq!(hub.store.document("workspaces").unwrap(), workspace);
+        drop(hub.reconcile_archive_visibility().unwrap());
+        assert!(ctx.runtimes.events_after(0, 500).unwrap().iter().all(|event| {
+            event.session_id != id || event.r#type != "session.exited"
+        }));
+    }
+
+    #[test]
+    fn reused_child_archives_at_the_completion_retention_boundary() {
+        let mut child = session("child");
+        child.state = State::Done;
+        child.online = false;
+        child.task_status = Some("done".into());
+        child.task_closed_at = Some(child.updated_at);
+        child.reactivated_at = Some(child.updated_at + DAY_MS);
+        child.state_changed_at = child.updated_at + 2 * DAY_MS;
+        let deadline = child.state_changed_at + 30 * DAY_MS;
+        assert!(!has_work(&plan(&[child.clone()], &policy(), deadline - 1, Mode::Apply)));
+        let planned = plan(&[child], &policy(), deadline, Mode::Apply);
+        assert_eq!(planned.actions.len(), 1);
+        assert_eq!(planned.actions[0].category, "stale_archive");
     }
 
     #[tokio::test]
-    async fn finished_board_task_archives_its_child_immediately() {
+    async fn finished_board_task_releases_its_child_without_archiving() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
         let hub = super::super::Hub::open(super::super::Config {
@@ -1373,14 +1416,13 @@ mod tests {
         assert_eq!(tree["value"]["links"]["child"]["kind"], "subtask");
         assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "done", "the bound session is done at once");
         let result = settle(&hub).unwrap().unwrap();
-        assert!(result["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "archive" && a["session_id"] == "child" && a["category"] == "cascade"), "{result}");
-        assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "archived");
-        assert!(hub.store.document("workspaces").unwrap()["value"]["global"]["archivedSessionIds"]
-            .as_array().unwrap().iter().any(|v| v == "child"), "the archive list follows the same cascade");
+        assert_eq!(result["counts"], json!({"done_release":1}), "{result}");
+        assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "done");
+        assert!(archive_ids(&hub.store.document("workspaces").unwrap()["value"]).is_empty());
     }
 
     #[tokio::test]
-    async fn reactivate_clears_archived_session_ids_and_exempts_active_done_task_until_idle_or_completed() {
+    async fn reactivate_clears_archived_session_ids_and_preserves_wake_on_completion() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
         let hub = super::super::Hub::open(super::super::Config {
@@ -1421,6 +1463,8 @@ mod tests {
         assert_eq!(snapshot.states["child-alias"].state, State::Active);
         let mut child = snapshot.sessions.into_iter().find(|row| row.id == "child").unwrap();
         assert_eq!(child.state, State::Active);
+        let child_wake = child.reactivated_at;
+        assert!(child_wake.is_some());
         assert_eq!(child.task_status.as_deref(), Some("done"));
         child.online = true;
         for offset in [0, MAINTENANCE_INTERVAL.as_millis() as u64, 300_000] {
@@ -1432,8 +1476,8 @@ mod tests {
         assert!(mark_done(&hub, &["child".into(), "child-alias".into()]).unwrap());
         assert!(maintain(&hub).unwrap().is_some());
         let states = state_document(&hub.store.document(DOCUMENT).unwrap()["value"]);
-        assert_eq!(states["child"].state, State::Archived);
-        assert_eq!(states["child"].reactivated_at, None);
+        assert_eq!(states["child"].state, State::Done);
+        assert_eq!(states["child"].reactivated_at, child_wake);
     }
 
     fn save_test_task(hub: &super::super::Hub, id: &str, status: &str, updated: u64) {
@@ -2003,6 +2047,7 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
             let task = [tasks.get(&native_id), tasks.get(&id)]
                 .into_iter().flatten().min_by_key(|(_, closed)| closed.is_some());
             let bot_main = is_bot_main(&id, &native_id, dto);
+            let updated_at = info.updated_at.max(dto["updated_at"].as_u64().unwrap_or(0));
             Session {
                 id: id.clone(),
                 title: info.title,
@@ -2012,9 +2057,9 @@ fn read_inventory(hub: &super::Hub, now: u64, inventory: Inventory<'_>) -> Resul
                 native_id: native_id.clone(),
                 online: info.online && !matches!(state, State::Archived | State::Purged),
                 busy: busy_for(&id, protection_dto, protection_projection),
-                updated_at: info.updated_at.max(dto["updated_at"].as_u64().unwrap_or(0)),
+                updated_at,
                 state,
-                state_changed_at: state_changed_at.unwrap_or(now),
+                state_changed_at: state_changed_at.unwrap_or(if state == State::Done { updated_at } else { now }),
                 reactivated_at: stored.and_then(|row| row.reactivated_at),
                 parent_id: link.and_then(|l| l["parent"].as_str()).map(str::to_owned),
                 child_kind: link.and_then(|l| l["kind"].as_str()).map(str::to_owned),
@@ -2248,10 +2293,6 @@ pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
     }
     let _archive_write = ARCHIVE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
     let ids = expand_ids(hub, &[session_id.to_owned()]);
-    let closed = super::ext::tasks::view(hub, None)?.iter().any(|task| {
-        matches!(task.status.as_str(), "done" | "cancelled")
-            && task.session_uuid.as_ref().is_some_and(|id| ids.contains(id))
-    });
     let now = crate::now_ms();
     for _ in 0..4 {
         let document = hub.store.document(DOCUMENT)?;
@@ -2274,7 +2315,7 @@ pub fn reactivate(hub: &super::Hub, session_id: &str) -> Result<bool> {
             }
         }
         let unarchive = value != workspace["value"];
-        let wake = unarchive || closed || ids.iter().any(|id| {
+        let wake = unarchive || ids.iter().any(|id| {
             states.get(id).is_some_and(|row| matches!(row.state, State::Done | State::Archived))
         });
         if !wake {
@@ -2322,7 +2363,7 @@ fn mark_done_inner(hub: &super::Hub, ids: &[String], from_parent_archive: bool) 
             }
             let Ok(state) = transition(from, State::Done) else { continue };
             if state == from { continue; }
-            states.insert(id.clone(), StateRow { reactivated_at: None,
+            states.insert(id.clone(), StateRow { reactivated_at: prior.and_then(|r| r.reactivated_at),
                 state, state_changed_at: now, alias_of: prior.and_then(|r| r.alias_of.clone()),
             });
         }
