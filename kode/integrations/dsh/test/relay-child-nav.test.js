@@ -1000,7 +1000,7 @@ test('opening an unavailable peer reports the navigation error', async () => {
   assert.deepEqual(errors, [failure])
 })
 
-test('opening an archived peer restores it before navigation', async () => {
+test('peer navigation does not mutate archived membership', async () => {
   const calls = []
   const scope = {
     workspaceDirectoryStore: { getSnapshot: () => ({
@@ -1011,8 +1011,5 @@ test('opening an archived peer restores it before navigation', async () => {
   }
   vm.runInNewContext(between('  function showPeerNavigationError(', '  function RelayToggle('), scope)
   await scope.openPeerSession('historical-peer', { onError: assert.fail })
-  assert.deepEqual(structuredClone(calls), [
-    { action: 'host-operation', id: 'local', operation: 'unarchive-session', args: { sessionId: 'historical-peer' } },
-    'historical-peer',
-  ])
+  assert.deepEqual(calls, ['historical-peer'])
 })

@@ -87,3 +87,41 @@ jobs:
       - name: Check DSH translations
         working-directory: kode/integrations/dsh
         run: npm run i18n:check
+
+  session-contracts:
+    name: Session relation contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Detect session implementation changes
+        id: changes
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- kode/crates/kode-bridge/src/messaging/ kode/integrations/dsh/; then
+            echo "session=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v6
+        if: steps.changes.outputs.session == 'true'
+        with:
+          node-version: '24'
+      - name: Test DSH session consumers
+        if: steps.changes.outputs.session == 'true'
+        working-directory: kode/integrations/dsh
+        run: node --test test/child-session-visibility-contract.test.js test/bot-partner-contract.test.js test/sidebar-bots-hierarchy.test.js
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.changes.outputs.session == 'true'
+        with:
+          toolchain: '1.89'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.changes.outputs.session == 'true'
+        with:
+          workspaces: kode
+      - name: Test Bridge session relations and lifecycle
+        if: steps.changes.outputs.session == 'true'
+        working-directory: kode
+        run: |
+          cargo test --locked -p kode-bridge --lib messaging::session_ -- --test-threads=1
+          cargo test --locked -p kode-bridge --lib messaging::ext::orchestration_tools::tests::local_dispatch -- --test-threads=1
+          cargo test --locked -p kode-bridge --lib messaging::ext::tests::watches_and_helpers_reach_the_bot -- --test-threads=1

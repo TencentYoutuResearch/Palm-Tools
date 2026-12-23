@@ -2206,9 +2206,9 @@ fn finished_owners(hub: &Hub) -> HashSet<String> {
     let mut active = Vec::new();
     if let Ok(document) = hub.store.document(super::session_lifecycle::DOCUMENT) {
         for (id, row) in super::session_lifecycle::state_document(&document["value"]) {
-            if matches!(row.state, super::session_lifecycle::State::Done | super::session_lifecycle::State::Archived | super::session_lifecycle::State::Purged) {
+            if matches!(row.state(), super::session_lifecycle::State::Done | super::session_lifecycle::State::Archived | super::session_lifecycle::State::Purged) {
                 finished.insert(id);
-            } else if row.state == super::session_lifecycle::State::Active {
+            } else if row.state() == super::session_lifecycle::State::Active {
                 active.push(id);
             }
         }

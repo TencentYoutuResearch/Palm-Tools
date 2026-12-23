@@ -224,15 +224,6 @@ fn route_fingerprint(request: &Request) -> Option<Value> {
         .then_some(value)
 }
 
-fn is_local_node(node: Option<&str>, local: &str) -> bool {
-    node.is_none_or(|node| {
-        node.is_empty()
-            || matches!(node, "local" | "self")
-            || node == local
-            || node.trim().is_empty()
-    })
-}
-
 fn validate_route(request: &Request) -> Result<()> {
     for (label, value) in [
         ("source_node_id", request.source_node_id.as_deref()),
@@ -599,8 +590,8 @@ pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
     // Only an authenticated desktop Host with a prepared brief can supply the
     // source directory when a different Host holds the publication lease.
     validate_route(&request)?;
-    let cross_node = !is_local_node(request.target_node_id.as_deref(), hub.node_id());
-    let remote_source = !is_local_node(request.source_node_id.as_deref(), hub.node_id());
+    let cross_node = !hub.is_local_node(request.target_node_id.as_deref());
+    let remote_source = !hub.is_local_node(request.source_node_id.as_deref());
     if !cross_node && request.source_cwd.as_ref().is_some_and(|cwd| {
         request.source_runtime != "dsh"
             || request.brief.is_none()
@@ -985,11 +976,6 @@ mod tests {
             && old.task_id.is_none()
             && old.trace_id.is_none());
         assert!(route_fingerprint(&old).is_none(), "legacy fingerprint is unchanged");
-        assert!(is_local_node(None, "node-1"));
-        assert!(is_local_node(Some("local"), "node-1"));
-        assert!(is_local_node(Some("self"), "node-1"));
-        assert!(is_local_node(Some("node-1"), "node-1"));
-        assert!(!is_local_node(Some("node-2"), "node-1"));
         validate_route(&old).unwrap();
 
         let next = request(json!({

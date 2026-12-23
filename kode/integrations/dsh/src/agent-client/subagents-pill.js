@@ -54,7 +54,8 @@
       const activity = Math.max(entry.started_at ?? 0, entry.last_active_at ?? 0)
       if (floor && activity) return activity >= floor
       if (turnSeq && entry.seq) return entry.seq >= turnSeq
-      return !floor
+      // Persisted child links remain visible when activity is unavailable.
+      return entry.childSessionId != null || !floor
     })
   }
   /** Children of `session` among `sessions` (DTOs with `parent_session_id`). */

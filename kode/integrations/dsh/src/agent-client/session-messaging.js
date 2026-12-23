@@ -306,11 +306,6 @@
     try {
       const workspace = avatarContext?.get?.('uiWorkspace')
       if (!workspace?.openSession) throw new Error('Session navigation unavailable')
-      const { current, hosts } = workspaceDirectoryStore.getSnapshot()
-      const host = hosts.find(row => row.id === current)
-      if (host?.archivedSessionIds?.includes(sessionId)) {
-        await projectCall({ action: 'host-operation', id: current, operation: 'unarchive-session', args: { sessionId } })
-      }
       await workspace.openSession(sessionId)
     } catch (error) {
       onError(error)

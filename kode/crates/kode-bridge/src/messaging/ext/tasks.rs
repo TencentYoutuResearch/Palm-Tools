@@ -58,17 +58,20 @@ pub(crate) struct SessionRef {
     pub(super) node_id: Option<String>,
     #[serde(skip)]
     pub(super) created: Option<Value>,
+    /// The creating tool already registered the child under its caller.
+    #[serde(skip)]
+    pub(super) relation_registered: bool,
 }
 
-fn remote_node<'a>(local: &str, node: Option<&'a str>) -> Option<&'a str> {
-    node.filter(|node| !node.is_empty() && !matches!(*node, "local" | "self") && *node != local)
+fn remote_node<'a>(hub: &Hub, node: Option<&'a str>) -> Option<&'a str> {
+    node.filter(|node| !hub.is_local_node(Some(node)))
 }
 
 impl SessionRef {
     pub(super) fn dispatched(hub: &Hub, outcome: &Value) -> Option<Self> {
         let created = &outcome["session"];
         let node = outcome["node_id"].as_str();
-        let local = remote_node(hub.node_id(), node).is_none();
+        let local = remote_node(hub, node).is_none();
         let session_id = if local {
             created["runtime_session_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
         } else {
@@ -81,27 +84,23 @@ impl SessionRef {
             session_id,
             node_id: node.map(str::to_owned),
             created: local.then(|| created.clone()),
+            relation_registered: false,
         })
     }
 }
 
-fn link_task_session(hub: &Hub, task: &TaskRecord, session: &SessionRef, remote: Option<&str>) {
-    let Some(bot) = bots::roster(hub).ok().and_then(|(_, roster)| {
-        roster.bots.into_iter().find(|bot| bot.id == task.bot)
-    }) else { return };
+fn link_task_session(hub: &Hub, task: &TaskRecord, session: &SessionRef, remote: Option<&str>) -> Result<()> {
+    let (_, roster) = bots::roster(hub)?;
+    let Some(bot) = roster.bots.into_iter().find(|bot| bot.id == task.bot) else { return Ok(()) };
     let execution = session.created.as_ref().unwrap_or(&Value::Null);
-    if session.created.is_some() {
-        if let Err(error) = bots::change(hub, bots::Change::Adopt {
-            session: session.session_id.clone(),
-            id: Some(bot.id),
-        }) {
-            tracing::warn!(%error, task_id = %task.id, "could not adopt dispatched session");
+    let Some(main) = bot.main_session else {
+        if remote.is_none() && session.created.is_some() {
+            bots::change(hub, bots::Change::Adopt { session: session.session_id.clone(), id: Some(bot.id) })?;
         }
-    }
-    let Some(main) = bot.main_session else { return };
-    let child = remote.map_or_else(|| session.session_id.clone(), |node| format!("{node}:{}", session.session_id));
-    session_tree::link(&hub.store, session_tree::Link {
-        child: &child,
+        return Ok(());
+    };
+    session_tree::register_child_session(hub, session_tree::Link {
+        child: &session.session_id,
         child_id: task.session_id,
         child_node_id: remote,
         parent: &main.session_id,
@@ -111,7 +110,8 @@ fn link_task_session(hub: &Hub, task: &TaskRecord, session: &SessionRef, remote:
         agent: execution["agent"].as_str().filter(|agent| !agent.is_empty())
             .or_else(|| execution["backend_key"].as_str()),
         model: execution["model"].as_str(),
-    });
+    }, Some(&bot.id))?;
+    Ok(())
 }
 
 #[derive(Deserialize, Default)]
@@ -443,7 +443,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         if !crate::messaging::model::valid_id(&session.runtime) || session.session_id.is_empty() || session.session_id.len() > 160 {
             return Err(bad("要关联的会话无效"));
         }
-        let remote = remote_node(hub.node_id(), session.node_id.as_deref());
+        let remote = remote_node(hub, session.node_id.as_deref());
         task.session_id = if remote.is_some() {
             None
         } else if let Some(id) = session.created.as_ref().and_then(|dto| dto["id"].as_u64()) {
@@ -472,7 +472,9 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             payload.remove("session_node_id");
             payload.remove("remote_cursor_seq");
         }
-        link_task_session(hub, &task, &session, remote);
+        if !session.relation_registered {
+            link_task_session(hub, &task, &session, remote)?;
+        }
         task.session_uuid = Some(session.session_id);
         task.last_activity = now;
         if task.status == BotTaskStatus::Planned.as_str() && input.status.is_none() {
@@ -754,11 +756,19 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
 
 /// Rewrite old dispatch edges in storage once their local runtime identity is known.
 fn migrate_local_dispatch_links(hub: &Hub, snapshots: &[Value]) {
+    const MIGRATION: &str = "local_dispatch_links_version";
+    if hub.ext.store.state(MIGRATION).ok().flatten().as_ref() == Some(&json!(1)) {
+        return;
+    }
     let node = hub.node_id();
     let prefix = format!("{node}:");
+    let is_legacy = |key: &str, row: &Value| {
+        row["child_node_id"] == node && row["kind"] == "subtask" && row["child_id"].is_null()
+            && key.strip_prefix(&prefix).is_some_and(|suffix| suffix.parse::<u64>().is_ok())
+    };
     session_tree::edit_links(&hub.store, |links| {
         let legacy: Vec<_> = links.iter().filter_map(|(key, row)| {
-            if row["child_node_id"] != node || row["kind"] != "subtask" || !row["child_id"].is_null() {
+            if !is_legacy(key, row) {
                 return None;
             }
             let id = key.strip_prefix(&prefix)?.parse::<u64>().ok()?;
@@ -801,6 +811,13 @@ fn migrate_local_dispatch_links(hub: &Hub, snapshots: &[Value]) {
         }
         changed
     });
+    if hub.store.document(session_tree::DOCUMENT).ok().is_some_and(|doc| {
+        !doc["value"]["links"].as_object().into_iter().flatten().any(|(key, row)| is_legacy(key, row))
+    }) {
+        if let Err(error) = hub.ext.store.set_state(MIGRATION, &json!(1)) {
+            tracing::warn!(%error, "could not save dispatch migration version");
+        }
+    }
 }
 
 /// Raise tasks that ran past their due time or whose conversation went quiet.
@@ -838,30 +855,32 @@ pub(super) fn check(hub: &Hub, now: u64) {
                 }
             }
         }
-        if task.session_id.is_none() && remote_node(hub.node_id(), task.payload["session_node_id"].as_str()).is_none() {
-            let found = task
-                .session_uuid
-                .as_deref()
+        let provisional_id = task.session_uuid.as_deref().and_then(|key| {
+            key.strip_prefix("kode:runtime:gui:").unwrap_or(key).parse::<u64>().ok()
+        });
+        if (task.session_id.is_none() || provisional_id.is_some())
+            && remote_node(hub, task.payload["session_node_id"].as_str()).is_none()
+        {
+            let found = task.session_uuid.as_deref()
                 .zip(task.payload["session_runtime"].as_str())
                 .zip(ctx.as_ref())
                 .zip(aliases.as_ref())
-                .and_then(|(((native, runtime), ctx), aliases)| {
-                    let expanded = crate::messaging::bot_prompt::expand_session_key(native, aliases);
-                    let id = native.parse::<u64>().ok().filter(|id| ctx.runtimes.contains(*id))
-                        .or_else(|| ctx.runtimes.resolve_any(runtime, native, &expanded))?;
-                    Some((id, ctx.runtimes.snapshot(id)))
+                .and_then(|(((key, runtime), ctx), aliases)| {
+                    let expanded = crate::messaging::bot_prompt::expand_session_key(key, aliases);
+                    let id = task.session_id.or(provisional_id).filter(|id| ctx.runtimes.contains(*id))
+                        .or_else(|| ctx.runtimes.resolve_any(runtime, key, &expanded))?;
+                    let dto = ctx.runtimes.snapshot(id)?;
+                    let canonical = dto["runtime_session_id"].as_str().filter(|key| valid_id(key))?.to_owned();
+                    (task.session_id != Some(id) || key != canonical).then_some((id, key, canonical, dto))
                 });
-            if let Some((id, dto)) = found {
+            if let Some((id, key, canonical, dto)) = found {
+                if let Err(error) = session_tree::set_child_identity(hub, key, &canonical, id, Some(&dto)) {
+                    tracing::warn!(%error, task_id = %task.id, "could not resolve delayed child session identity");
+                    continue;
+                }
                 task.session_id = Some(id);
                 task.last_activity = now;
-                if let Some(key) = task.session_uuid.as_deref() {
-                    let canonical = dto.as_ref().and_then(|dto| dto["runtime_session_id"].as_str())
-                        .filter(|key| valid_id(key)).unwrap_or(key);
-                    if !session_tree::set_child_identity(&hub.store, key, canonical, id) {
-                        continue;
-                    }
-                    task.session_uuid = Some(canonical.to_owned());
-                }
+                task.session_uuid = Some(canonical);
                 let _ = store.save_task(&task);
             }
         }
@@ -1003,7 +1022,7 @@ pub(in crate::messaging) fn remote_digest_source(hub: &Hub, task: &str) -> Optio
         return None;
     }
     let node = task.payload["session_node_id"].as_str()?;
-    if node.is_empty() || matches!(node, "local" | "self") || node == hub.node_id() {
+    if hub.is_local_node(Some(node)) {
         return None;
     }
     Some((node.to_owned(), task.session_uuid?))

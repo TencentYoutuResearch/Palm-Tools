@@ -1190,15 +1190,21 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     let assignment = spawned["message_id"].as_str().unwrap().to_owned();
     // The helper is remembered as a child of the conversation that created it,
     // and every session list projects that link onto the child's DTO.
+    let helper_id: u64 = helper.rsplit(':').next().unwrap().parse().unwrap();
+    let runtime = s.ctx.runtimes.snapshot(helper_id).unwrap();
+    let canonical = runtime["runtime_session_id"].as_str().unwrap();
     let tree = s.hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
-    assert_eq!(tree["value"]["links"][&helper]["parent"], main_principal.as_str(), "{tree}");
-    assert_eq!(tree["value"]["links"][&helper]["kind"], "helper");
-    assert_eq!(tree["value"]["links"][&helper]["title"], "调研-构建");
-    assert_eq!(tree["value"]["links"][&helper]["agent"], "claude");
-    assert_eq!(tree["value"]["links"][&helper]["model"], "fixture-model");
+    let edge = &tree["value"]["links"][canonical];
+    assert_eq!(edge["parent"], main_principal.as_str(), "{tree}");
+    assert_eq!(edge["kind"], "helper");
+    assert_eq!(edge["title"], "调研-构建");
+    assert_eq!(edge["agent"], "claude");
+    assert_eq!(edge["model"], "fixture-model");
+    assert_eq!(edge["child_id"], helper_id);
+    assert!(edge["child_node_id"].is_null());
+    assert_eq!(super::super::bots::roster(&s.hub).unwrap().1.adopted[canonical], kit_id);
     let mut snapshots = s.ctx.runtimes.snapshots();
     crate::messaging::project_ctx_sessions(&s.ctx, &mut snapshots);
-    let helper_id: u64 = helper.rsplit(':').next().unwrap().parse().unwrap();
     let child = snapshots.iter().find(|row| row["local_id"] == helper_id).expect("helper session listed");
     assert_eq!(child["dto"]["parent_session_id"], main, "{child}");
     assert_eq!(child["dto"]["child_kind"], "helper");
