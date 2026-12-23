@@ -2,11 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { Readable } from 'node:stream'
+import { readFileSync } from 'node:fs'
 import { registerIntegrationApi } from '../src/integration-api.js'
 import { sessionNamingPolicy } from '../src/session-create.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
+const statusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 const between = (from, to) => { const start = source.indexOf(from); assert.ok(start >= 0, from); return source.slice(start, source.indexOf(to, start)) }
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() })
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
@@ -55,7 +57,7 @@ test('the partner sidebar renders as a peer section, remembers its disclosure st
     useWatches: () => ({ data: { unseen: { b1: 5 } } }),
     emptyAvatarStatuses: new Map(), avatarContext: {}, botsCall: async () => ({ bots: [] }), publishBots: () => {},
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } }
-  vm.runInNewContext(between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle('), scope)
+  vm.runInNewContext(`${statusSource}\n${between('  const BOTS_COLLAPSED_KEY', '  function botBannerStyle(')}`, scope)
   const openSession = id => opened.push(id)
   const render = (extra = {}) => scope.BotsSidebarSection({ wide: true, openSession, ...extra })
   const expandedTree = render()
@@ -120,22 +122,23 @@ function botNestScope(overrides = {}) {
     pendingBadges: {}, PendingBadge: 'pending', ...overrides,
   }
   vm.runInNewContext([
+    statusSource,
     between('  const BOTS_COLLAPSED_KEY', '  function BotsSidebarSection('),
     between('  function useCurrentSessionId()', '  function BotModelPicker('),
   ].join('\n'), scope)
   return scope
 }
 
-test('partner sidebar rows hide sub-sessions and badge only unread partner notifications', () => {
+test('partner sidebar rows hide sub-sessions and badge only explicit unread counts', () => {
   const opened = [], updates = []
   const scope = botNestScope({ botsCall: async input => { updates.push(input) } })
   const bot = { id: 'b1', name: 'Kit', main_session_id: 'main', sessions: [{ id: 'main' }, { id: 'w1', kind: 'watch', title: '企业微信' }, { id: 'sub', kind: 'subtask', title: '子任务' }] }
   const statuses = new Map([['sub', { completionUnread: true }], ['w1', { completionUnread: true, running: true }]])
-  const render = row => scope.BotsNest({ data: { bots: [row] }, watches: { unseen: { b1: 4 } }, statuses, openSession: id => opened.push(id) })
+  const render = row => scope.BotsNest({ data: { bots: [row] }, watches: { unseen: { b1: 1 } }, statuses, openSession: id => opened.push(id) })
   const quiet = render(bot)
   assert.doesNotMatch(source, /SidebarChildSessions|kode-sidebar-child-sessions/)
   assert.equal(nodes(quiet).some(node => node.props?.className?.includes?.('kode-bot-session')), false)
-  assert.equal(nodes(quiet).some(node => node.props?.className === 'kode-bot-badge'), false, 'watch activity and completed child sessions stay quiet')
+  assert.equal(text(nodes(quiet).find(node => node.props?.className === 'kode-bot-badge')), '1', 'the watch feed unread count matches the directory card and board')
   const unread = nodes(render({ ...bot, notification_unread: 3 }))
   assert.equal(text(unread.find(node => node.props?.className === 'kode-bot-badge')), '3')
   unread.find(node => node.type === 'button' && node.props['aria-label'] === 'Kit').props.onClick()
@@ -715,7 +718,9 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   ]
   // CommunicationRows: To/From -> clickable [16px peer avatar + peer.name] link for local peers; plain non-clickable text when non-jumpable
   const opened = []
-  scope.avatarContext = new Map([['uiWorkspace', { openSession: id => opened.push(id) }]])
+  scope.workspaceDirectoryStore = { getSnapshot: scope.useWorkspaceDirectory }
+  scope.transport = { current: 'local' }
+  scope.switchHost = (_, { sessionId }) => opened.push(sessionId)
   const captured = scope.CommunicationRows({ sessionId: 'here', sessions: { list: { subscribe() {}, getSnapshot: () => local } }, messages }).props
   const [partnerRow, ruleRow, plainRow] = messages.map(captured.rowProps)
 
@@ -837,6 +842,7 @@ test('relay peer avatar and compact kanban bot avatars omit the status dot while
     },
   }
   vm.runInNewContext([
+    statusSource,
     between('  function AgentAvatar(', '  async function stageAvatarPrompt('),
     between('  /** Unread bot notifications', '  function BotsSidebarSection('),
     between('  function botProfile(', '  /** The session currently shown'),

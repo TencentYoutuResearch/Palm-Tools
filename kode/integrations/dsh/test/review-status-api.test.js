@@ -67,7 +67,10 @@ test('mounts an authorized Gongfeng server with the unchanged Codex home and fin
   const packageKey = 'plugins/palm-device-toolkit'
   const release = `release/${packageKey}`
   put(`${release}/.codex-plugin/plugin.json`, JSON.stringify({ name: 'palm-device-toolkit', version: '1.0.0' }))
-  put(`${release}/.mcp.json`, JSON.stringify({ mcpServers: { gongfeng: { url: 'https://example.org/mcp' } } }))
+  put(`${release}/.mcp.json`, JSON.stringify({ mcpServers: {
+    gongfeng: { url: 'https://example.org/mcp' },
+    tapd_taihu: { url: 'https://example.org/tapd' },
+  } }))
   const hub = new ExtensionHub({
     async call(path) {
       if (path.endsWith('/bots')) return { bots: [{ id: 'revoked' }, { id: 'allowed' }] }
@@ -75,11 +78,13 @@ test('mounts an authorized Gongfeng server with the unchanged Codex home and fin
         id: 'palm-device-toolkit', targets: ['codex'],
         installScope: { mode: 'selected', botIds: ['revoked'] },
         packageScopes: { [packageKey]: { mode: 'selected', botIds: ['deleted', 'missing', 'allowed'] } },
-        packages: [{ key: packageKey, mcp: [{ name: 'gongfeng' }] }],
+        packages: [{ key: packageKey, mcp: [{ name: 'gongfeng' }, { name: 'tapd_taihu' }] }],
         stagedPlugins: { codex: [{ name: 'palm-device-toolkit', packageKey, path: join(home, release) }] },
       }] }
     },
   })
+  assert.deepEqual(await Array.fromAsync(hub.reviewCodexServers({ server: 'tapd_taihu' })),
+    [{ tapd_taihu: { url: 'https://example.org/tapd', http_headers: {} } }])
   const allowed = join(home, '.codex')
   const codexBin = join(home, '.local/bin')
   const verifyEnv = `

@@ -777,12 +777,16 @@ mod tests {
                 "action": "upsert", "bot": {
                     "name": "Worker", "backend_key": "codex",
                     "main_session": {"runtime": "dsh", "session_id": "bot-main"},
-                    "workspaces": [linked], "default_cwd": default
+                    "workspaces": [linked]
                 }
             }))
             .unwrap(),
         )
         .unwrap();
+        // Saves can no longer set a project `default_cwd`; seed it as old data.
+        let mut bots_doc = hub.store.document("bots").unwrap();
+        bots_doc["value"]["bots"][0]["default_cwd"] = json!(default);
+        hub.store.save_document("bots", bots_doc["revision"].as_u64().unwrap(), bots_doc["value"].take()).unwrap();
         hub.store
             .save_document(
                 "workspaces",

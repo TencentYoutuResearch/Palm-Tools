@@ -442,21 +442,25 @@ async fn save_workbench_document(State(hub): State<Arc<Hub>>, h: HeaderMap, Path
     if key == super::delegation_roles::KEY {
         let _guard = hub.gate.lock();
         super::agent_authority::require_local_owner(&hub)?;
-        super::delegation_roles::validate(&update.value)?;
-        return Ok(Json(hub.store.save_document(&key, update.expected_revision, update.value)?));
+        let roles = super::delegation_roles::validate(&update.value)?;
+        let (_, roster) = super::bots::roster(&hub)?;
+        let previous = super::delegation_roles::all(&hub.store.document(&key)?)?;
+        super::delegation_roles::validate_bot_references(&roles, &roster, None, Some(&previous))?;
+        let normalized = json!({"version": 1, "roles": roles});
+        return Ok(Json(hub.store.save_document(&key, update.expected_revision, normalized)?));
     }
-    // Tab moves and pin changes also save this document. Only newly archived
-    // parents need a lifecycle pass (and potentially a live Git recheck).
     if key == "workspaces" {
         let worker = hub.clone();
-        let (saved, archive_added) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let (saved, added) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             super::workspaces::validate(&update.value)?;
-            let prior = worker.reconcile_archive_visibility()?.ids.clone();
-            let added = update.value["global"]["archivedSessionIds"].as_array().into_iter().flatten()
-                .filter_map(serde_json::Value::as_str).any(|id| !prior.contains(id));
-            Ok((worker.store.save_document(&key, update.expected_revision, update.value)?, added))
+            let old = worker.store.document("workspaces")?;
+            let before = super::session_lifecycle::archive_ids(&old["value"]);
+            let added = super::session_lifecycle::archive_ids(&update.value)
+                .iter().any(|id| !before.contains(id));
+            let saved = super::session_lifecycle::save_workspace_archive(&worker, update.expected_revision, update.value)?;
+            Ok((saved, added))
         }).await.map_err(anyhow::Error::from)??;
-        if archive_added {
+        if added {
             super::session_lifecycle::settle_after_completion(&hub).await;
         }
         return Ok(Json(saved));
@@ -1170,6 +1174,7 @@ struct Cursor {
     /// Seconds to hold the request open when nothing is newer than `after`.
     #[serde(default)]
     wait: u64,
+    wait_ms: Option<u64>,
 }
 async fn events(
     State(hub): State<Arc<Hub>>,
@@ -1180,7 +1185,8 @@ async fn events(
         Principal::Admin => None,
         Principal::Session(s) => Some(s),
     };
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(q.wait.min(30));
+    let wait_ms = q.wait_ms.unwrap_or_else(|| q.wait.min(30) * 1000).min(30_000);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
     loop {
         // Subscribe before reading so a commit in between still wakes us.
         let mut changed = hub.store.changed.subscribe();
@@ -1220,8 +1226,6 @@ fn enforce_archive_visibility(input: &mut crate::runtime::Publication, archived:
         if archived.contains(session.session_id.as_str())
             || session.dto["session_uuid"].as_str().is_some_and(|id| archived.contains(id))
         {
-            session.archived = true;
-            session.dto["status"] = json!("exited");
             session.events.clear();
         }
     }
@@ -1232,7 +1236,7 @@ mod archive_visibility_tests {
     use super::*;
 
     #[test]
-    fn old_hosts_cannot_republish_archived_sessions_or_history() {
+    fn archived_publications_preserve_process_state_and_suppress_history() {
         let mut input: crate::runtime::Publication = serde_json::from_value(json!({
             "runtime":"dsh","boot_id":"boot","sessions":[
                 {"session_id":"archived","dto":{"status":"idle"},"events":[{"key":"late","kind":"session.status","payload":{"status":"idle"}}]},
@@ -1241,10 +1245,9 @@ mod archive_visibility_tests {
             ]
         })).unwrap();
         enforce_archive_visibility(&mut input, &["archived".to_owned()].into());
-        assert_eq!(input.sessions[0].dto["status"], "exited");
+        assert_eq!(input.sessions[0].dto["status"], "idle");
         assert!(input.sessions[0].events.is_empty());
-        assert!(input.sessions[0].archived && input.sessions[1].archived && !input.sessions[2].archived);
-        assert_eq!(input.sessions[1].dto["status"], "exited");
+        assert_eq!(input.sessions[1].dto["status"], "busy");
         assert_eq!(input.sessions[2].dto["status"], "idle");
         enforce_archive_visibility(&mut input, &Default::default());
         assert_eq!(input.sessions[2].dto["status"], "idle");
@@ -1348,7 +1351,7 @@ async fn runtime_sessions(
                         let matched = row["runtime"] == "dsh"
                             && ["runtime_session_id", "native_thread_id", "session_uuid"].iter()
                                 .any(|field| row[*field].as_str() == Some(key));
-                        if matched && row["runtime_session_id"].as_str().is_some_and(|id| archives.contains(id)) {
+                        if matched && (row["archived"] == true || row["runtime_session_id"].as_str().is_some_and(|id| archives.contains(id))) {
                             row["status"] = json!("exited");
                         }
                         matched

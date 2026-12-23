@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 const SECRET: &str = "test-peer-secret-at-least-32-bytes";
 #[tokio::test]
-async fn archive_document_changes_retire_projections_without_host_publication() {
+async fn archive_document_changes_hide_sessions_without_retiring_the_runtime() {
     let server = server("archive-test", vec![]).await;
     let ctx = &server._ctx;
     let publication = serde_json::from_value(json!({
@@ -25,7 +25,11 @@ async fn archive_document_changes_retire_projections_without_host_publication() 
     let ids = server.hub.reconcile_archive_visibility().unwrap().ids.clone();
     assert!(!Arc::ptr_eq(&initial, &ids));
     assert!(ids.contains("removed"));
-    assert_eq!(ctx.runtimes.snapshots()[0]["dto"]["status"], "exited");
+    let mut snapshots = ctx.runtimes.snapshots();
+    assert_eq!(snapshots[0]["dto"]["status"], "idle");
+    super::project_ctx_sessions(ctx, &mut snapshots);
+    assert_eq!(snapshots[0]["dto"]["archived"], true);
+    assert!(crate::cloud_sync::session_snapshots(ctx).is_empty());
     assert_eq!(ctx.runtimes.history(id, 0, 10).unwrap().len(), 1);
     let mut events = ctx.bus.subscribe();
     assert!(Arc::ptr_eq(&ids, &server.hub.reconcile_archive_visibility().unwrap().ids));
@@ -86,6 +90,12 @@ fn fixture_agent_config(kinds: &[&str]) -> kode_core::config::Config {
     config
 }
 async fn server_with_config(node: &str, peers: Vec<Peer>, config: kode_core::config::Config) -> Server {
+    let server = unstarted_server(node, peers, config).await;
+    server.hub.start();
+    server
+}
+
+async fn unstarted_server(node: &str, peers: Vec<Peer>, config: kode_core::config::Config) -> Server {
     let root = tempfile::tempdir().unwrap();
     let ctx = crate::build_test_ctx(config, "admin-test".into());
     let hub = Hub::open_with_agent_home(
@@ -102,7 +112,6 @@ async fn server_with_config(node: &str, peers: Vec<Peer>, config: kode_core::con
     let url = format!("http://{}", listener.local_addr().unwrap());
     let router = hub.router();
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    hub.start();
     Server {
         hub,
         url,
@@ -216,17 +225,55 @@ async fn archived_legacy_gui_tabs_need_no_adapter_and_are_restorable_without_los
     s.hub.store.save_document("session-index",index["revision"].as_u64().unwrap(),json!({"version":1,"gui":{"tabs":[tab],"endpoints":[]},"native_sessions":[native]})).unwrap();
     let document=super::workspaces::ensure(&s.hub).unwrap();
     let mut workspaces=document["value"].clone();workspaces["global"]["archivedSessionIds"]=json!([native_id]);
-    let archived=s.hub.store.save_document("workspaces",document["revision"].as_u64().unwrap(),workspaces.clone()).unwrap();
+    let archived=super::session_lifecycle::save_workspace_archive(&s.hub,document["revision"].as_u64().unwrap(),workspaces.clone()).unwrap();
     let client=reqwest::Client::new();
     let catalog:Value=client.get(format!("{}/api/v1/messaging/workbench/catalog",s.url)).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert!(catalog["tabs"].as_array().unwrap().is_empty());
+    assert_eq!(s.hub.store.document("workspaces").unwrap()["revision"],archived["revision"],"read-side catalog must not advance the workspaces revision");
     workspaces["global"]["archivedSessionIds"]=json!([]);
-    s.hub.store.save_document("workspaces",archived["revision"].as_u64().unwrap(),workspaces).unwrap();
+    super::session_lifecycle::save_workspace_archive(&s.hub,archived["revision"].as_u64().unwrap(),workspaces).unwrap();
     let restored:Value=client.get(format!("{}/api/v1/messaging/workbench/catalog",s.url)).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(restored["tabs"][0]["title"],"Saved metadata title");
     assert_eq!(restored["tabs"][0]["session_id"],"old-native-thread");
     assert_eq!(restored["tabs"][0]["transport_kind"],"acp");
     assert_eq!(s.hub.store.document("session-index").unwrap()["value"]["gui"]["tabs"].as_array().unwrap().len(),1);
+}
+
+/// Archive transitions own the workspaces revision through the paired
+/// workspace/lifecycle write. Reads and the observation pass must not advance
+/// it, or a legacy workspace-only write can silently resurrect archive states.
+#[tokio::test]
+async fn paired_archive_writes_keep_reads_from_advancing_the_workspace_revision() {
+    let s = server("paired-archive", vec![]).await;
+    let hub = &s.hub;
+    let document = super::workspaces::ensure(hub).unwrap();
+    let mut value = document["value"].clone();
+    value["global"]["archivedSessionIds"] = json!(["session-paired"]);
+    let archived = super::session_lifecycle::save_workspace_archive(hub, document["revision"].as_u64().unwrap(), value.clone()).unwrap();
+    let lifecycle = hub.store.document("session-lifecycle").unwrap();
+    assert_eq!(lifecycle["value"]["sessions"]["session-paired"]["visibility"], "archived");
+    let revision = archived["revision"].clone();
+    assert!(hub.reconcile_archive_visibility().unwrap().ids.contains("session-paired"));
+
+    let client = reqwest::Client::new();
+    for path in [
+        "/api/v1/messaging/workbench/catalog",
+        "/api/v1/messaging/runtime/sessions?projection=desktop",
+        "/api/v1/messaging/workbench/documents/workspaces",
+        "/api/v1/messaging/workbench/documents/session-lifecycle",
+        "/api/v1/messaging/session-lifecycle",
+    ] {
+        client.get(format!("{}{path}", s.url)).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap();
+    }
+    super::session_lifecycle::maintain(hub).unwrap();
+    assert_eq!(hub.store.document("workspaces").unwrap()["revision"], revision, "reads and maintenance must not rewrite a consistent workspace/lifecycle pair");
+    assert_eq!(hub.store.document("session-lifecycle").unwrap(), lifecycle);
+
+    value["global"]["archivedSessionIds"] = json!([]);
+    let restored = super::session_lifecycle::save_workspace_archive(hub, revision.as_u64().unwrap(), value).unwrap();
+    assert_eq!(restored["revision"], json!(revision.as_u64().unwrap() + 1));
+    assert_eq!(hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["session-paired"]["visibility"], "visible");
+    assert!(!hub.reconcile_archive_visibility().unwrap().ids.contains("session-paired"));
 }
 
 /// Registration happens inside `runtime_publish`; the restart regression must
@@ -260,7 +307,8 @@ async fn gui_restart_reuses_runtime_principal_without_duplicate_registration() {
 /// default apply archives without ever purging a record.
 #[tokio::test]
 async fn lifecycle_dry_run_is_read_only_and_apply_archives_without_purge() {
-    let s = server("lifecycle-api", vec![]).await;
+    // Keep background maintenance from applying the preview between HTTP requests.
+    let s = unstarted_server("lifecycle-api", vec![], Default::default()).await;
     let client = reqwest::Client::new();
     let url = format!("{}/api/v1/messaging/session-lifecycle", s.url);
     let publish = |id: &str| serde_json::from_value::<crate::runtime::Publication>(json!({
@@ -305,14 +353,19 @@ async fn lifecycle_dry_run_is_read_only_and_apply_archives_without_purge() {
 /// Explicit purge is the only path that removes a record past its retention.
 #[tokio::test]
 async fn lifecycle_purge_requires_an_explicit_flag() {
-    let s = server("lifecycle-purge", vec![]).await;
+    let s = unstarted_server("lifecycle-purge", vec![], Default::default()).await;
     let client = reqwest::Client::new();
     let url = format!("{}/api/v1/messaging/session-lifecycle", s.url);
-    let doc = s.hub.store.document("session-lifecycle").unwrap();
-    s.hub.store.save_document("session-lifecycle", doc["revision"].as_u64().unwrap(), json!({
-        "version": 1,
-        "sessions": {"session-old": {"state": "archived", "state_changed_at": 1}}
-    })).unwrap();
+    let workspace = workspaces::ensure(&s.hub).unwrap();
+    let mut value = workspace["value"].clone();
+    value["global"]["archivedSessionIds"] = json!(["session-old"]);
+    s.hub.store.save_documents([
+        ("workspaces", workspace["revision"].as_u64().unwrap(), value),
+        ("session-lifecycle", 0, json!({
+            "version": 1,
+            "sessions": {"session-old": {"state": "archived", "state_changed_at": 1}}
+        })),
+    ]).unwrap();
     s.hub.store.register(super::model::RegisterRequest {
         session_id: "session-old".into(), title: "Old".into(), runtime: "dsh".into(), owner_token: None,
     }).unwrap();
@@ -381,7 +434,7 @@ async fn runtime_directory_applies_archive_without_losing_history_or_identity() 
     let document = super::workspaces::ensure(&s.hub).unwrap();
     let mut value = document["value"].clone();
     value["global"]["archivedSessionIds"] = json!(["session-archive-example"]);
-    let saved = s.hub.store.save_document("workspaces", document["revision"].as_u64().unwrap(), value.clone()).unwrap();
+    let saved = super::session_lifecycle::save_workspace_archive(&s.hub, document["revision"].as_u64().unwrap(), value.clone()).unwrap();
     let archived: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert!(archived["sessions"].as_array().unwrap().is_empty());
     let recovery: Value = client.get(format!("{url}?projection=desktop&recovery_id=session-archive-example"))
@@ -394,8 +447,9 @@ async fn runtime_directory_applies_archive_without_losing_history_or_identity() 
     assert!(different["sessions"].as_array().unwrap().is_empty());
 
     assert_eq!(s._ctx.runtimes.history(id, 0, 100).unwrap().len(), 1);
+    assert_eq!(s.hub.store.document("workspaces").unwrap()["revision"], saved["revision"], "read-side directory requests must not advance the workspaces revision");
     value["global"]["archivedSessionIds"] = json!([]);
-    s.hub.store.save_document("workspaces", saved["revision"].as_u64().unwrap(), value).unwrap();
+    super::session_lifecycle::save_workspace_archive(&s.hub, saved["revision"].as_u64().unwrap(), value).unwrap();
     let restored: Value = client.get(&url).bearer_auth("admin-test").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(restored["sessions"][0]["id"], id);
 }
@@ -2181,6 +2235,11 @@ async fn backend_handoff_case(source_runtime: &str, target_runtime: &str, brief:
     assert!(response.status().is_success(), "{}", response.text().await.unwrap());
     let result: Value = response.json().await.unwrap();
     assert_eq!(result["sessionId"], "target");
+    let edges = s.hub.store.document(super::session_tree::DOCUMENT).unwrap();
+    let edge = &edges["value"]["links"]["target"];
+    assert_eq!(edge["parent"], input["source_session_id"]);
+    assert_eq!(edge["child_id"], result["id"]);
+    assert_eq!(edge["kind"], "helper");
     let repeated: Value = client.post(&url).bearer_auth("admin-test").json(&input).send().await.unwrap().json().await.unwrap();
     assert_eq!(result, repeated);
     assert!(ctx.runtimes.claim(target_runtime, &boot).unwrap()["commands"].as_array().unwrap().is_empty());
@@ -2258,6 +2317,53 @@ async fn native_title_requires_admin_and_valid_native_identity() {
 }
 
 #[tokio::test]
+async fn idle_hub_does_not_rerun_session_maintenance_or_archive_reconciliation() {
+    use std::{sync::atomic::Ordering, time::Duration};
+
+    let s = unstarted_server("idle-maintenance", vec![], Default::default()).await;
+    // Workspace initialization writes a revision and legitimately wakes
+    // maintenance. Seed it before the background workers subscribe.
+    s.hub.store.save_document("workspaces", 0, json!({
+        "version": 2,
+        "tables": {"workspaces": {}},
+        "global": {"initialized": true, "workspaceIds": [], "archivedSessionIds": [], "pinnedSessionIds": []}
+    })).unwrap();
+    s.hub.start();
+    // Both workers have an initial pass. Start the idle measurement once
+    // the archive revision and the startup lifecycle cursor are applied.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let archive_ready = s.hub.archives.lock().revisions.is_some();
+            let lifecycle_ready = s.hub.ext.store.state("lifecycle_workspace_cursor").unwrap().is_some();
+            if archive_ready && lifecycle_ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("initial lifecycle maintenance and archive reconciliation");
+    let initial_maintenance = s.hub.maintenance_calls.load(Ordering::Relaxed);
+    let initial_reconcile = s.hub.archive_reconcile_calls.load(Ordering::Relaxed);
+    // Keep Tokio from advancing automatically to the long maintenance
+    // backstop when the fixture has no runnable tasks between steps.
+    let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
+    let clock = tokio::task::spawn_blocking(move || hold_clock.recv());
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    for _ in 0..40 {
+        tokio::time::advance(Duration::from_millis(250)).await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+    tokio::time::resume();
+    drop(release_clock);
+    clock.await.unwrap().unwrap_err();
+    // Let any queued blocking work finish before reading the counters.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(s.hub.maintenance_calls.load(Ordering::Relaxed) - initial_maintenance, 0);
+    assert_eq!(s.hub.archive_reconcile_calls.load(Ordering::Relaxed) - initial_reconcile, 0);
+}
+
+#[tokio::test]
 async fn event_wait_is_held_open_until_a_message_arrives() {
     let s = server("local", vec![]).await;
     let alice = register(&s, "alice").await;
@@ -2267,8 +2373,14 @@ async fn event_wait_is_held_open_until_a_message_arrives() {
     let empty: Value = client.get(format!("{}/api/v1/messaging/events?after=0&wait=1", s.url)).bearer_auth(&bob.owner_token).send().await.unwrap().json().await.unwrap();
     assert!(empty["events"].as_array().unwrap().is_empty());
     assert!(started.elapsed() >= std::time::Duration::from_millis(900), "an empty wait is held for its duration");
+    let started = std::time::Instant::now();
+    let empty: Value = client.get(format!("{}/api/v1/messaging/events?after=0&wait=30&wait_ms=250", s.url))
+        .bearer_auth(&bob.owner_token).timeout(std::time::Duration::from_secs(5))
+        .send().await.unwrap().json().await.unwrap();
+    assert!(empty["events"].as_array().unwrap().is_empty());
+    assert!(started.elapsed() >= std::time::Duration::from_millis(250));
     let waiting = {
-        let (url, token) = (format!("{}/api/v1/messaging/events?after=0&wait=20", s.url), bob.owner_token.clone());
+        let (url, token) = (format!("{}/api/v1/messaging/events?after=0&wait_ms=20000", s.url), bob.owner_token.clone());
         tokio::spawn(async move { reqwest::Client::new().get(url).bearer_auth(token).send().await.unwrap().json::<Value>().await.unwrap() })
     };
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -2685,6 +2797,41 @@ async fn completion_reply_over_http_marks_the_child_done() {
     let response = send(&s, "admin-test", &reply).await;
     assert!(response.status().is_success(), "{:?}", response.text().await.unwrap_or_default());
     assert_eq!(s.hub.store.document("session-lifecycle").unwrap()["value"]["sessions"]["child"]["state"], "done");
+}
+
+#[tokio::test]
+async fn session_lifecycle_wakes_on_workspace_archive_commit() {
+    let s = server("archive-subscription", vec![]).await;
+    let hub = &s.hub;
+    let workspace = super::workspaces::ensure(hub).unwrap();
+    let revision = workspace["revision"].as_u64().unwrap();
+    let mut wake = hub.store.lifecycle_wake.subscribe();
+
+    // Wait for the startup pass so the assertions exercise the subscription.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while hub.ext.store.state("lifecycle_workspace_cursor").unwrap().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+
+    hub.store.save_document("session-tree", 0, json!({
+        "version": 1,
+        "links": {"child": {"parent": "parent", "kind": "helper"}}
+    })).unwrap();
+    let mut value = workspace["value"].clone();
+    value["global"]["archivedSessionIds"] = json!(["parent"]);
+    super::session_lifecycle::save_workspace_archive(hub, revision, value).unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let stored = hub.store.document("session-lifecycle").unwrap();
+            if stored["value"]["sessions"]["child"]["state"] == "done" {
+                assert_eq!(stored["value"]["sessions"]["parent"]["state"], "archived");
+                break;
+            }
+            wake.changed().await.unwrap();
+        }
+    }).await.expect("workspace revision wakes the lifecycle worker");
 }
 
 /// dsh's archive-session writes the workspaces document directly; its hook

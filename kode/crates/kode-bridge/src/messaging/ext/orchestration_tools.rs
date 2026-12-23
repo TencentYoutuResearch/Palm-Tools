@@ -279,7 +279,7 @@ pub(super) fn resolve_remote_cwd(value: &Value, wanted: &str) -> Option<String> 
 /// Bridge session ids are numeric on local/direct hosts and opaque strings on
 /// cloud workers; normalize both without inventing a new wire shape.
 pub(super) fn session_id_from_created(value: &Value) -> Option<String> {
-    for key in ["id", "session_id", "sessionId", "session_uuid"] {
+    for key in ["id", "session_id", "sessionId", "session_uuid", "uuid"] {
         if let Some(id) = value[key].as_str() {
             if !id.is_empty() {
                 return Some(id.to_owned());
@@ -295,6 +295,250 @@ pub(super) fn session_id_from_created(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn remote_creation_and_handoff_keep_the_callers_child_edges_without_tasks() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "remote-create-test".into());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap();
+        let app = axum::Router::new().route("/api/v1/sessions", axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            let handoff = body["idempotency_key"].as_str().is_some_and(|key| key.starts_with("handoff:"));
+            axum::Json(json!({"id": if handoff { 43 } else { 42 }, "runtime": "gui"}))
+        }));
+        let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let hub = Hub::open_with_agent_home(crate::messaging::Config {
+            node_id: "creation-source".into(),
+            database: root.path().join("messages.sqlite"),
+            peers: vec![crate::messaging::Peer {
+                node_id: "creation-target".into(), url: Some(format!("http://{port}")),
+                link_token: "fixture-only".repeat(3), ssh: None,
+            }],
+        }, &ctx, root.path().join("agent-home")).unwrap();
+        let caller = super::super::session_tools::CallerCtx {
+            session_id: "source-session".into(), runtime: "dsh".into(), runtime_id: Some(7),
+            cwd: None, backend_key: Some("codex".into()), permission_mode: None,
+        };
+        let arguments = json!({
+            "node_id": "creation-target", "title": "Remote fixture",
+            "task": "Check child ownership", "cwd": root.path(), "idempotency_key": "remote-create",
+        });
+        let create = || super::super::session_tools::exec_sessions_create(&hub, &ctx, &caller, None, &arguments, None);
+        let result = create().await.unwrap_or_else(|error| panic!("create failed: {} {}", error.0, error.1));
+        assert_eq!(result["session"]["id"], 42);
+        let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        let edge = &tree["value"]["links"]["creation-target:42"];
+        assert_eq!(edge["parent"], "source-session");
+        assert_eq!(edge["parent_id"], 7);
+        assert_eq!(edge["child_node_id"], "creation-target");
+        assert_eq!(edge["kind"], "helper");
+        assert_eq!(create().await.unwrap_or_else(|error| panic!("retry failed: {} {}", error.0, error.1)), result);
+        assert_eq!(hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap(), tree);
+        let request = serde_json::from_value(json!({
+            "source_session_id": "source-session", "source_runtime": "dsh",
+            "target_runtime": "gui", "profile_id": "builtin-codex",
+            "request_id": "remote-handoff", "brief": "Continue the fixture work",
+            "source_cwd": root.path(), "target_cwd": root.path(),
+            "target_node_id": "creation-target", "target_backend": "codex",
+        })).unwrap();
+        let result = handoff::execute(hub.clone(), request).await.unwrap();
+        assert_eq!(result["sessionId"], "43");
+        let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        let edge = &tree["value"]["links"]["creation-target:43"];
+        assert_eq!(edge["parent"], "source-session");
+        assert_eq!(edge["child_node_id"], "creation-target");
+        assert_eq!(edge["kind"], "helper");
+        worker.abort();
+    }
+
+    #[tokio::test]
+    async fn local_dispatch_persists_and_projects_adopted_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let node = "local-00000000000000000000000000000001";
+        let hub = Hub::open_with_agent_home(
+            crate::messaging::Config {
+                node_id: node.into(), database: dir.path().join("workbench.sqlite"), peers: vec![],
+            },
+            &ctx,
+            dir.path().join("agent-home"),
+        ).unwrap();
+        let cloud = crate::cloud_sync::CloudSyncManager::isolated_for_test(
+            ctx.clone(), dir.path().join("cloud.json"),
+        );
+        let canonical = cloud.installation_id();
+        for local in [None, Some(""), Some("local"), Some("self"), Some(node), Some(canonical.as_str())] {
+            assert!(hub.is_local_node(local));
+        }
+        assert!(!hub.is_local_node(Some("node-other")));
+        hub.store.save_document("bots", 0, json!({"bots": [{
+            "id": "kit", "name": "Kit", "backend_key": "codex",
+            "main_session": {"session_id": "session-main", "runtime": "dsh"},
+        }]})).unwrap();
+
+        let sessions = ["session-main", "mobile-new", "mobile-legacy", "mobile-create"].map(|key| json!({
+            "session_id": key,
+            "dto": {"runtime_session_id": key, "backend_key": "codex", "model": "test-model"},
+            "events": [],
+        }));
+        let publication = serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "test-boot", "sessions": sessions,
+        })).unwrap();
+        ctx.runtimes.publish(&ctx, publication).unwrap();
+        let mut snapshots = ctx.runtimes.shared_identities().as_ref().clone();
+        let find = |key: &str| snapshots.iter().find(|row| row["dto"]["runtime_session_id"] == key)
+            .unwrap()["local_id"].as_u64().unwrap();
+        let main = find("session-main");
+        let new = find("mobile-new");
+        let legacy = find("mobile-legacy");
+        let created = find("mobile-create");
+        let dto = json!({
+            "id": new, "runtime": "dsh", "runtime_session_id": "mobile-new",
+            "agent": "Codex", "model": "test-model",
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        *ctx.listen_addr.lock() = Some(listener.local_addr().unwrap());
+        let app = axum::Router::new().route("/api/v1/sessions", axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let dto = if body["title"] == "Pending runtime" {
+                json!({"runtime_session_id": "mobile-late", "runtime": "dsh"})
+            } else {
+                dto.clone()
+            };
+            async move { axum::Json(dto) }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let bot = bots::roster(&hub).unwrap().1.bots.remove(0);
+        let result = exec_dispatch_task(&hub, Some(&bot), &json!({
+            "preferred_node": node, "title": "Dispatch test", "queue_if_offline": false,
+        })).await.unwrap_or_else(|error| panic!("dispatch failed: {} {}", error.0, error.1));
+        assert_eq!(result["state"], "dispatched");
+        assert_eq!(result["node_id"], node);
+        let task = hub.ext.store.task(result["task_id"].as_str().unwrap()).unwrap().unwrap();
+        assert_eq!(task.session_id, Some(new));
+        assert_eq!(task.session_uuid.as_deref(), Some("mobile-new"));
+        assert_eq!(task.payload["session_runtime"], "dsh");
+        assert!(task.payload.get("session_node_id").is_none());
+
+        for key in ["session-main", "mobile-create"] {
+            hub.store.register(crate::messaging::model::RegisterRequest {
+                session_id: key.into(), runtime: "dsh".into(),
+                title: key.into(), owner_token: None,
+            }).unwrap();
+        }
+        let create_task = tasks::upsert(&hub, tasks::Input {
+            bot: Some(bot.id.clone()), title: Some("Create fixture".into()), ..Default::default()
+        }).unwrap_or_else(|error| panic!("task setup failed: {} {}", error.0, error.1));
+        let worker = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                let batch = ctx.runtimes.claim_wait("dsh", "test-boot", std::time::Duration::from_secs(5)).await.unwrap();
+                let command = &batch["commands"][0];
+                assert_eq!(command["kind"], "create_session");
+                ctx.runtimes.settle("dsh", "test-boot", command["id"].as_str().unwrap(), json!({
+                    "value": {"id": created, "runtime_session_id": "mobile-create", "runtime": "dsh", "agent": "Codex", "model": "test-model"}
+                })).unwrap();
+            })
+        };
+        let caller = super::super::session_tools::CallerCtx {
+            session_id: "session-main".into(), runtime: "dsh".into(),
+            runtime_id: Some(main), cwd: None, backend_key: Some("codex".into()),
+            permission_mode: None,
+        };
+        let create = super::super::session_tools::exec_sessions_create(&hub, &ctx, &caller, Some(&bot), &json!({
+            "title": "Create fixture", "task": "Check relation equivalence", "cwd": dir.path(),
+            "runtime": "dsh", "task_id": create_task.id, "idempotency_key": "create-contract",
+            "node_id": canonical,
+        }), None).await.unwrap_or_else(|error| panic!("create failed: {} {}", error.0, error.1));
+        worker.await.unwrap();
+        assert_eq!(create["target"]["session_id"], "mobile-create");
+
+        hub.ext.store.set_state("local_dispatch_links_version", &json!(1)).unwrap();
+        let bad_key = format!("{canonical}:{legacy}");
+        crate::messaging::session_tree::link(&hub.store, crate::messaging::session_tree::Link {
+            child: &bad_key, child_id: None, child_node_id: Some(&canonical),
+            parent: "session-main", parent_id: None, kind: "subtask", title: "Legacy dispatch",
+            agent: None, model: None,
+        });
+        let before = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        let legacy_created = before["value"]["links"][&bad_key]["created"].clone();
+        tasks::check(&hub, crate::now_ms());
+        let migrated = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        let links = &migrated["value"]["links"];
+        assert!(links.get(&bad_key).is_none());
+        assert_eq!(links["mobile-new"]["agent"], "Codex");
+        assert_eq!(links["mobile-new"]["model"], "test-model");
+        assert_eq!(links["mobile-legacy"]["created"], legacy_created);
+        for (key, id) in [("mobile-new", new), ("mobile-legacy", legacy), ("mobile-create", created)] {
+            assert_eq!(links[key]["child_id"], id);
+            assert!(links[key].get("child_node_id").is_none());
+            assert_eq!(bots::roster(&hub).unwrap().1.adopted[key], "kit");
+        }
+        tasks::check(&hub, crate::now_ms());
+        assert_eq!(hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap(), migrated);
+
+        crate::messaging::project_ctx_sessions(&ctx, &mut snapshots);
+        for id in [new, legacy, created] {
+            let dto = &snapshots.iter().find(|row| row["local_id"] == id).unwrap()["dto"];
+            assert_eq!(dto["parent_session_id"], main);
+            assert_eq!(dto["child_kind"], "subtask");
+            assert_eq!(dto["bot_id"], "kit");
+            assert_eq!(dto["bot_kind"], "adopted");
+        }
+
+        use crate::messaging::session_lifecycle;
+
+        let assignment = create["message_id"].as_str().unwrap();
+        for message in hub.claim("mobile-create").unwrap() {
+            hub.settle("mobile-create", &message.id, crate::messaging::model::Status::Accepted, None).unwrap();
+        }
+        assert!(session_lifecycle::mark_done_on_completion(&hub, "mobile-create", "Status: complete", Some(assignment)).unwrap());
+        let completed = tasks::upsert(&hub, tasks::Input {
+            id: Some(task.id.clone()), status: Some("done".into()), ..Default::default()
+        }).unwrap_or_else(|error| panic!("completion failed: {} {}", error.0, error.1));
+        assert_eq!(completed.status, "done");
+        let states = hub.store.document(session_lifecycle::DOCUMENT).unwrap();
+        for child in ["mobile-create", "mobile-new"] {
+            let state = &states["value"]["sessions"][child];
+            assert_eq!(state["execution"], "done");
+            assert_eq!(state["visibility"], "visible");
+            assert!(session_lifecycle::reactivate(&hub, child).unwrap());
+            let reread = hub.store.document(session_lifecycle::DOCUMENT).unwrap();
+            assert_eq!(reread["value"]["sessions"][child]["execution"], "active");
+            assert_eq!(reread["value"]["sessions"][child]["visibility"], "visible");
+        }
+
+        let waiting = exec_dispatch_task(&hub, Some(&bot), &json!({
+            "preferred_node": node, "title": "Pending runtime", "queue_if_offline": false,
+        })).await.unwrap_or_else(|error| panic!("delayed dispatch failed: {} {}", error.0, error.1));
+        server.abort();
+        let waiting = hub.ext.store.task(waiting["task_id"].as_str().unwrap()).unwrap().unwrap();
+        assert!(waiting.session_id.is_none());
+        let publication = serde_json::from_value(json!({
+            "runtime": "dsh", "boot_id": "test-boot",
+            "sessions": [{"session_id": "mobile-late", "dto": {"runtime_session_id": "mobile-late"}, "events": []}],
+        })).unwrap();
+        let published = ctx.runtimes.publish(&ctx, publication).unwrap();
+        let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        assert_eq!(tree["value"]["links"]["mobile-late"]["child_id"], published["sessions"][0]["id"]);
+        tasks::check(&hub, crate::now_ms());
+        let filled = hub.ext.store.task(&waiting.id).unwrap().unwrap().session_id.unwrap();
+        let tree = hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap();
+        assert_eq!(tree["value"]["links"]["mobile-late"]["child_id"], filled);
+        assert!(tree["value"]["links"]["mobile-late"]["child_node_id"].is_null());
+        assert_eq!(bots::roster(&hub).unwrap().1.adopted["mobile-late"], "kit");
+        assert_eq!(hub.ext.store.state("local_dispatch_links_version").unwrap(), Some(json!(2)));
+
+        let roster_before = hub.store.document("bots").unwrap();
+        let error = crate::messaging::session_tree::register_child_session(&hub, crate::messaging::session_tree::Link {
+            child: "unowned-child", child_id: None, child_node_id: Some(node),
+            parent: "session-main", parent_id: Some(main), kind: "subtask",
+            title: "Invalid owner", agent: None, model: None,
+        }, Some("missing-bot")).unwrap_err();
+        assert!(error.to_string().contains("unknown bot"));
+        assert_eq!(hub.store.document(crate::messaging::session_tree::DOCUMENT).unwrap(), tree);
+        assert_eq!(hub.store.document("bots").unwrap(), roster_before);
+
+    }
 
     #[test]
     fn workspace_resolution_handles_legacy_and_wrapped_shapes() {
@@ -378,6 +622,8 @@ pub(super) fn bind_remote_task(
             runtime: args["runtime"].as_str().unwrap_or("gui").to_owned(),
             session_id: sid,
             node_id: Some(node_id.to_owned()),
+            relation_registered: true,
+            ..Default::default()
         }),
         payload: Some(json!({
             "session_node_id": node_id,
@@ -469,10 +715,7 @@ pub(super) async fn call(
             }
             let op = required(args, "op")?;
             if op == "mode" {
-                let local = matches!(node, "local" | "self") || node == hub.node_id()
-                    || crate::node_directory::list_public_nodes(bridge_ctx, h).await.first().is_some_and(|info|
-                        info.is_local && (info.display_name == node || info.node_id == node
-                            || info.profile.canonical_node_id.as_deref() == Some(node)));
+                let local = hub.is_local_node(Some(node)) || node == crate::cloud_sync::host_name();
                 if local {
                     let raw = serde_json::from_str::<String>(body).unwrap_or_else(|_| body.to_owned());
                     let keys = super::session_tools::session_keys(hub, sid);
@@ -541,9 +784,10 @@ async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Valu
     .map_err(gateway)?;
     let state = outcome["state"].as_str().unwrap_or("queued");
     let bot_id = bot.map(|b| b.id.clone()).unwrap_or_default();
-    let mut payload = json!({
+    let payload = json!({
         "dispatch": {
             "state": state,
+            "node_id": outcome["node_id"],
             "constraints": constraints,
             "request": request,
             "decision": outcome["decision"],
@@ -553,22 +797,7 @@ async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Valu
         "trace_id": trace_id,
     });
     let session = if state == TaskDispatchState::Dispatched.as_str() || state == "immediate" {
-        let created = &outcome["session"];
-        let sid = session_id_from_created(created);
-        if let Some(sid) = sid {
-            payload["session_node_id"] = json!(outcome["node_id"]);
-            Some(tasks::SessionRef {
-                runtime: outcome["transport"]
-                    .as_str()
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or("gui")
-                    .to_owned(),
-                session_id: sid,
-                node_id: outcome["node_id"].as_str().map(str::to_owned),
-            })
-        } else {
-            None
-        }
+        tasks::SessionRef::dispatched(hub, &outcome)
     } else {
         None
     };
@@ -650,7 +879,7 @@ async fn exec_handoff(
         "trace_id": trace_id,
     });
     let parsed: handoff::Request = serde_json::from_value(request).map_err(|e| bad(e.to_string()))?;
-    let result = handoff::execute(hub.clone(), parsed).await?;
+    let result = handoff::execute_with_owner(hub.clone(), parsed, bot.map(|owner| owner.id.as_str())).await?;
     if let Some(task_id) = args["task_id"].as_str().filter(|s| !s.is_empty()) {
         let patch = json!({
             "trace_id": trace_id,

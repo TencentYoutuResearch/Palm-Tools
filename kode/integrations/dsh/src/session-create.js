@@ -53,8 +53,30 @@ function validateAgentTitle(title) {
 const required = (value, name, max = 4096) => { if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw new Error(`Invalid ${name}`); return value.trim() }
 export function roleCatalogSummary(roles) {
   const entries = []
-  for (const { id, name, description, agent, model, reasoningEffort, fast, modelConfig } of roles) {
-    const entry = { id, name, description: description.slice(0, 160), agent, model, reasoningEffort, fast, modelConfig }
+  for (const role of roles) {
+    const targetKind = role.target_kind ?? role.targetKind ?? 'agent'
+    const entry = targetKind === 'bot'
+      ? {
+          id: role.id,
+          name: role.name,
+          description: (role.description ?? '').slice(0, 160),
+          target_kind: 'bot',
+          bot_id: role.bot_id ?? role.botId,
+          ...(role.bot_name ? { bot_name: role.bot_name } : {}),
+          bot_session_mode: role.bot_session_mode ?? role.botSessionMode ?? 'child',
+          ...(role.bot_status ? { bot_status: role.bot_status } : {}),
+        }
+      : {
+          id: role.id,
+          name: role.name,
+          description: (role.description ?? '').slice(0, 160),
+          target_kind: 'agent',
+          agent: role.agent,
+          model: role.model,
+          reasoningEffort: role.reasoningEffort,
+          fast: role.fast,
+          modelConfig: role.modelConfig,
+        }
     if (JSON.stringify([...entries, entry]).length > 2048) break
     entries.push(entry)
   }
@@ -62,10 +84,26 @@ export function roleCatalogSummary(roles) {
 }
 
 export function requestedRoleId(input) {
+  if (input.role_id !== undefined && input.bot_id !== undefined) throw new Error('role_id cannot be combined with bot_id.')
   if (input.reasoning_effort !== undefined && input.model === undefined && input.role_id === undefined) throw new Error('reasoning_effort requires an explicit model')
   if (input.role_id === undefined) return
   if (['agent', 'model', 'reasoning_effort', 'fast', 'model_config', 'modelConfig'].some(key => input[key] !== undefined)) throw new Error('Use role_id alone or specify agent, model and reasoning_effort explicitly.')
   return required(input.role_id, 'role_id', 160)
+}
+
+export function requestedBotTarget(input) {
+  if (input.bot_session_mode !== undefined && !['child', 'main'].includes(input.bot_session_mode)) {
+    throw new Error("bot_session_mode must be 'child' or 'main'.")
+  }
+  if (input.bot_id === undefined) return undefined
+  if (input.role_id !== undefined) throw new Error('role_id cannot be combined with bot_id.')
+  if (['agent', 'model', 'reasoning_effort', 'fast', 'model_config', 'modelConfig'].some(key => input[key] !== undefined)) {
+    throw new Error('Use bot_id alone without agent, model or model options.')
+  }
+  return {
+    botId: required(input.bot_id, 'bot_id', 160),
+    botSessionMode: input.bot_session_mode ?? 'child',
+  }
 }
 
 // A forwarded role is a snapshot of the originating Host's configuration.
@@ -80,7 +118,7 @@ function roleRoute(role, roleId) {
 
 export function installSessionCreator(ctx, backend, nodeId) {
   const document = new BackendDocument(backend, 'session-index')
-  const catalogForRoles = async (rawRoles, { defaultEnabled = false } = {}) => {
+  const catalogForRoles = async (rawRoles, { defaultEnabled = false, bots = null, ownerBotId = null } = {}) => {
     const runtime = ctx.get('kodeAgents')
     if (!runtime || !Array.isArray(rawRoles)) return []
     const normalized = defaultEnabled
@@ -89,7 +127,18 @@ export function installSessionCreator(ctx, backend, nodeId) {
     if (!normalized.some(role => role?.enabled)) return []
     await runtime.profiles.reload?.()
     const profiles = runtime.appearance?.profilesView() ?? runtime.profiles.list()
-    return catalogDelegationRoles(normalized, profiles.filter(profile => runtime.hasRuntime(profile.type)))
+    let resolvedBots = bots
+    const needsBotLookup = resolvedBots === null && normalized.some(role =>
+      role?.enabled && (role.targetKind === 'bot' || role.target_kind === 'bot') && role.bot_status === undefined)
+    if (needsBotLookup) {
+      resolvedBots = await backend.call('/api/v1/messaging/workbench/bots')
+        .then(roster => Array.isArray(roster?.bots) ? roster.bots : [])
+        .catch(() => null)
+    }
+    return catalogDelegationRoles(normalized, profiles.filter(profile => runtime.hasRuntime(profile.type)), {
+      bots: resolvedBots,
+      ownerBotId,
+    })
   }
   const readCallerCatalog = async callerId => {
     if (!callerId) return undefined
@@ -100,10 +149,16 @@ export function installSessionCreator(ctx, backend, nodeId) {
     return undefined
   }
   const catalog = async (options = {}) => {
-    if (Array.isArray(options?.roles)) return catalogForRoles(options.roles, { defaultEnabled: true })
+    if (Array.isArray(options?.roles)) return catalogForRoles(options.roles, { defaultEnabled: true, bots: options.bots ?? null, ownerBotId: options.ownerBotId ?? null })
     const callerCatalog = options?.callerCatalog ?? (options?.callerId ? await readCallerCatalog(options.callerId) : undefined)
     if (callerCatalog?.delegationEnabled === false) return []
-    if (Array.isArray(callerCatalog?.delegationRoles)) return catalogForRoles(callerCatalog.delegationRoles, { defaultEnabled: true })
+    if (Array.isArray(callerCatalog?.delegationRoles)) {
+      return catalogForRoles(callerCatalog.delegationRoles, {
+        defaultEnabled: true,
+        bots: null,
+        ownerBotId: callerCatalog.botId ?? null,
+      })
+    }
     const runtime = ctx.get('kodeAgents')
     if (!runtime) return []
     let roles

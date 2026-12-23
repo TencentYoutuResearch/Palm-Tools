@@ -730,7 +730,8 @@ fn run_text(spec: &Spec, events: &[(String, Value)], dropped: usize, last: Optio
 }
 
 /// Where the run works: the policy's choice, else where the event happened
-/// (when that folder exists here), else the bot's own folder.
+/// (when that folder exists here), else a legacy `default_cwd`, else the
+/// bot's own folder (`Bot::task_workspace`).
 fn workspace_for(spec: &Spec, events: &[(String, Value)], bot: &crate::messaging::bots::Bot, root: &Path) -> anyhow::Result<PathBuf> {
     if let Some(path) = &spec.policy.workspace {
         return Ok(path.into());
@@ -738,7 +739,7 @@ fn workspace_for(spec: &Spec, events: &[(String, Value)], bot: &crate::messaging
     let near = events.last().and_then(|(_, p)| p["workspace"].as_str().or(p["cwd"].as_str())).map(PathBuf::from).filter(|p| p.is_dir());
     match near {
         Some(path) => Ok(path),
-        None => bot.ensure_workspace(root),
+        None => bot.ensure_task_workspace(root),
     }
 }
 
@@ -815,10 +816,11 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
                 // it locks the #182 heal loop and shows a phantom parent in dsh.
                 if !same_main_line(hub, main, session, uuid.as_deref()) {
                     let child = uuid.clone().unwrap_or_else(|| format!("kode:runtime:gui:{session}"));
-                    crate::messaging::session_tree::link(
-                        &hub.store,
+                    crate::messaging::session_tree::register_child_session(
+                        hub,
                         crate::messaging::session_tree::Link { child: &child, child_id: Some(session), child_node_id: None, parent: &main.session_id, parent_id: None, kind: "watch", title: &spec.name, agent: None, model: None },
-                    );
+                        Some(&bot.id),
+                    )?;
                 }
             }
             store.run_started(&run_id, session, uuid.as_deref())?;
@@ -858,6 +860,12 @@ fn reusable(hub: &Hub, watch: &str, workspace: &Path) -> Option<(u64, Option<Str
     }
     let ctx = hub.ctx.upgrade()?;
     let dto = ctx.runtimes.snapshot(id).filter(|dto| dto["status"] != "exited")?;
+    let archived = hub.reconcile_archive_visibility().ok()?;
+    if ["runtime_session_id", "session_uuid"].iter()
+        .any(|key| dto[*key].as_str().is_some_and(|key| archived.ids.contains(key)))
+    {
+        return None;
+    }
     if !dto["runtime"].as_str().is_some_and(|runtime| ctx.runtimes.available(runtime)) {
         return None;
     }
@@ -890,7 +898,8 @@ async fn launch(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot, workspace: &P
     let root = crate::messaging::bots::roster(hub)
         .map(|(_, r)| r.root())
         .unwrap_or_else(|_| crate::messaging::bots::default_root());
-    let _ = crate::messaging::bot_prompt::repair_bot_skill_links(&bot.home(&root), &bot.skills);
+    crate::messaging::bot_prompt::repair_bot_skill_links(&bot.home(&root), &bot.skills);
+    crate::messaging::bot_prompt::refresh_bot_rule_files(hub, bot, &root);
     let persona = crate::messaging::bot_prompt::effective_prompt(hub, bot);
     let payload = json!({"backend_key":bot.backend_key,"cwd":cwd,"model":bot.model,"permission_mode":permission,"system_prompt":persona,"title":title});
     let dto = request_patiently(&ctx, "gui", "create_session", payload, &rid).await?;
@@ -1088,8 +1097,9 @@ pub(in crate::messaging) fn apply_change(hub: &Hub, change: Change) -> Result<Va
         }
         Change::Seen { bot } => {
             crate::messaging::bots::require_explicit_id(&bot)?;
-            store.mark_runs_seen(&bot)?;
-            hub.ext.watches.changed(hub);
+            if store.mark_runs_seen(&bot)? {
+                hub.ext.watches.changed(hub);
+            }
             return Ok(view(hub, None)?);
         }
     }

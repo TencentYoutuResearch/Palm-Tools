@@ -241,7 +241,7 @@
         trigger && h('p', { className: 'kode-secondary kode-run-trigger' }, trigger),
         run.summary && h('p', { className: 'kode-run-summary' }, run.summary),
         run.error && h(Failure, { text: run.error })),
-      run.session_uuid && h(Button, { className: 'kode-run-open', onClick: () => void ui()?.openSession(run.session_uuid) }, '打开会话'))
+      run.session_uuid && h(Button, { className: 'kode-run-open', onClick: () => void openPeerSession(run.session_uuid) }, '打开会话'))
   }
   function BotWatches({ bot, workspaces, ui, routines = [], onOpenConnectors }) {
     const { data, error: loadError } = useWatches()

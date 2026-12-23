@@ -196,6 +196,7 @@ pub(crate) fn live_unified_snapshots(ctx: &Ctx) -> Vec<Value> {
 
     snapshots.extend(deduped_runtime);
     messaging::project_ctx_sessions(ctx, &mut snapshots);
+    snapshots.retain(|snapshot| snapshot["dto"]["archived"] != true);
     snapshots
 }
 
@@ -566,9 +567,53 @@ pub(crate) async fn create_runtime_session(
     Ok(snapshots[0]["dto"].take())
 }
 
+#[derive(Deserialize)]
+pub(crate) struct CreateSessionRouteReq {
+    #[serde(flatten)]
+    hosted: HostedRequest<CreateSessionReq>,
+    #[serde(default)]
+    bot_id: Option<String>,
+    #[serde(default)]
+    bot_session_mode: Option<String>,
+    #[serde(default)]
+    role_id: Option<String>,
+    #[serde(default)]
+    caller_session_id: Option<String>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
+    #[serde(default)]
+    delegation_chain: Option<Vec<String>>,
+    #[serde(default)]
+    task_id: Option<String>,
+}
+
+fn map_ext_error(err: messaging::ext::Error) -> ApiError {
+    match err.0 {
+        StatusCode::UNAUTHORIZED => ApiError::Unauthorized,
+        StatusCode::FORBIDDEN => ApiError::Forbidden(err.1),
+        StatusCode::NOT_FOUND => ApiError::NotFound(err.1),
+        StatusCode::CONFLICT => ApiError::Conflict(err.1),
+        StatusCode::TOO_MANY_REQUESTS => ApiError::TooManyRequests(err.1),
+        StatusCode::BAD_GATEWAY => ApiError::BadGateway(err.1),
+        StatusCode::SERVICE_UNAVAILABLE => ApiError::ServiceUnavailable(err.1),
+        StatusCode::INTERNAL_SERVER_ERROR => ApiError::Internal(err.1),
+        _ => ApiError::BadRequest(err.1),
+    }
+}
+
 pub(crate) async fn create_session_route(
     Extension(ctx): Extension<Arc<Ctx>>,
-    Json(HostedRequest { request: mut req, options }): Json<HostedRequest<CreateSessionReq>>,
+    headers: axum::http::HeaderMap,
+    Json(CreateSessionRouteReq {
+        hosted: HostedRequest { request: mut req, options },
+        bot_id,
+        bot_session_mode,
+        role_id,
+        caller_session_id,
+        idempotency_key,
+        delegation_chain,
+        task_id,
+    }): Json<CreateSessionRouteReq>,
 ) -> Result<Json<Value>, ApiError> {
     let authority = ctx.agent_authority().map_err(|error| ApiError::Internal(error.to_string()))?;
     if req.agent_authority_node_id.as_ref().is_some_and(|expected| authority.as_ref() != Some(expected)) {
@@ -581,6 +626,57 @@ pub(crate) async fn create_session_route(
     {
         req.headless = true;
     }
+
+    let req_role_id = role_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let req_bot_id = bot_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let req_bot_mode = bot_session_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+
+    if req_role_id.is_some() || req_bot_id.is_some() || req_bot_mode.is_some() {
+        let hub = ctx
+            .node_hub
+            .lock()
+            .upgrade()
+            .ok_or_else(|| ApiError::ServiceUnavailable("messaging hub is unavailable".into()))?;
+        let header_caller = headers
+            .get("x-kode-session-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let header_idem = headers
+            .get("idempotency-key")
+            .or_else(|| headers.get("x-idempotency-key"))
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let result = messaging::ext::session_tools::create_delegated_session_from_http(
+            &hub,
+            &ctx,
+            messaging::ext::session_tools::HttpDelegationInput {
+                caller_session_id: caller_session_id.or(header_caller),
+                bot_id: req_bot_id,
+                bot_session_mode: req_bot_mode,
+                role_id: req_role_id,
+                title: req.title,
+                prompt: req.prompt,
+                cwd: req.cwd,
+                permission_mode: req.permission_mode,
+                runtime: req.runtime,
+                headless: req.headless,
+                idempotency_key: idempotency_key.or(header_idem),
+                delegation_chain,
+                task_id,
+                backend_key: (!req.backend_key.trim().is_empty()).then_some(req.backend_key),
+                model: req.model,
+                reasoning_effort: req.reasoning_effort,
+            },
+        )
+        .await
+        .map_err(map_ext_error)?;
+        return Ok(Json(result));
+    }
+
     let target_runtime = if authority.is_some() && req.transport.as_deref() == Some("pty") {
         // SSH terminals need this process to own the PTY and its byte stream.
         None
@@ -591,7 +687,7 @@ pub(crate) async fn create_session_route(
         req.headless,
     )? };
 
-    if let Some(runtime) = target_runtime {
+    let result_dto = if let Some(runtime) = target_runtime {
         let cwd = req
             .cwd
             .as_deref()
@@ -606,7 +702,7 @@ pub(crate) async fn create_session_route(
                 cwd.display()
             )));
         }
-        let dto = create_runtime_session(
+        create_runtime_session(
             &ctx,
             runtime,
             &req.backend_key,
@@ -620,19 +716,20 @@ pub(crate) async fn create_session_route(
             req.prompt.as_deref(),
             req.system_prompt.as_deref(),
         )
-        .await?;
-        return Ok(Json(dto));
-    }
+        .await?
+    } else {
+        options.check_runtime(false)?;
+        let Json(mut local_dto) = create_session(Extension(ctx.clone()), Json(req)).await?;
+        let mut value =
+            serde_json::to_value(&local_dto).map_err(|e| ApiError::Internal(e.to_string()))?;
+        value["runtime"] = json!("headless");
+        let mut snapshots = [json!({ "local_id": local_dto.id, "dto": value })];
+        messaging::project_ctx_sessions(&ctx, &mut snapshots);
+        let _ = &mut local_dto;
+        snapshots[0]["dto"].take()
+    };
 
-    options.check_runtime(false)?;
-    let Json(mut local_dto) = create_session(Extension(ctx.clone()), Json(req)).await?;
-    let mut value =
-        serde_json::to_value(&local_dto).map_err(|e| ApiError::Internal(e.to_string()))?;
-    value["runtime"] = json!("headless");
-    let mut snapshots = [json!({ "local_id": local_dto.id, "dto": value })];
-    messaging::project_ctx_sessions(&ctx, &mut snapshots);
-    let _ = &mut local_dto;
-    Ok(Json(snapshots[0]["dto"].take()))
+    Ok(Json(result_dto))
 }
 
 pub(crate) async fn get_session_route(

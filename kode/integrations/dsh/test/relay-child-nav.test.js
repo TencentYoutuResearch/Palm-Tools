@@ -7,6 +7,8 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { build } from 'esbuild'
+import { openSessionTarget } from '../packages/transport/navigation.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
@@ -82,7 +84,9 @@ test('profile card CommunicationRows + SessionPanelRow: split chevron is indepen
     AgentAvatar: 'AgentAvatar', BotAvatar: 'BotAvatar', Tooltip: 'Tooltip',
     IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconChevronDownOutlineRegular: 'chevron',
     DisclosurePanelRows: 'DisclosurePanelRows', PanelMarkdown: 'PanelMarkdown', cardKey: id => id,
-    avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
+    transport: { current: 'local' },
+    switchHost: (_, { sessionId }) => opened.push(sessionId),
   }
   vm.runInNewContext([
     between('  const deliveryStatusLabels =', '\n') + '\n',
@@ -171,7 +175,9 @@ test('inline RelayToggle / RelayCard / MessagingTool: non-button header, Style A
     MarkdownText: 'MarkdownText', markdownLabels: {}, PanelMarkdown: 'PanelMarkdown', RelayEchoVisibility: 'RelayEchoVisibility',
     IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconChevronDownOutlineRegular: 'chevron',
     textContent: v => typeof v === 'string' ? v : '',
-    avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
+    transport: { current: 'local' },
+    switchHost: (_, { sessionId }) => opened.push(sessionId),
   }
   vm.runInNewContext([
     between('  const deliveryStatusLabels =', '\n') + '\n',
@@ -339,6 +345,7 @@ test('Scheme A child navigation & identity: HeaderChildParentLineage on left, no
     useAvatarLibrary: () => ({ loaded: true, avatars }),
     catalogBlank: () => false,
     cardKey: id => id,
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
     avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),
   }
   vm.runInNewContext([
@@ -984,14 +991,83 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
   }
 })
 
-test('opening an unavailable peer reports the error without unarchiving it', async () => {
+test('opening an unavailable peer reports the navigation error', async () => {
   const opened = [], errors = []
   const failure = new Error('archived')
   const scope = {
-    avatarContext: new Map([['uiWorkspace', { openSession: async id => { opened.push(id); throw failure } }]]),
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
+    transport: { current: 'local' },
+    switchHost: async (_, { sessionId }) => { opened.push(sessionId); throw failure },
   }
   vm.runInNewContext(between('  function showPeerNavigationError(', '  function RelayToggle('), scope)
   await scope.openPeerSession('historical-peer', { onError: error => errors.push(error) })
   assert.deepEqual(opened, ['historical-peer'])
   assert.deepEqual(errors, [failure])
+})
+
+test('a relay peer resumes an archived alias into the native workspace view', async () => {
+  // Compile the installed DSH view. Substitute its Cordis and persistence
+  // infrastructure so the native archive reconciliation runs in Node.
+  const artifact = await build({
+    entryPoints: [new URL('../node_modules/@deepseek-ai/dsh-client-ui-workspace/src/client/navigation.ts', import.meta.url).pathname],
+    bundle: true, platform: 'node', format: 'cjs', write: false,
+    plugins: [{ name: 'navigation-fixture', setup(plugin) {
+      plugin.onResolve({ filter: /^@deepseek-ai\/(cordis|dsh-client-store)$/ }, ({ path }) => ({ path, namespace: 'fixture' }))
+      plugin.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `
+        export class Service { constructor(ctx) { this.ctx = ctx } }
+        export function defineStore(definition) { return definition }
+        export function createSnapshotStore(initial) {
+          let value = initial
+          return { getSnapshot: () => value, set: next => { value = next } }
+        }
+      ` }))
+    } }],
+  })
+  const module = { exports: {} }
+  vm.runInNewContext(artifact.outputFiles[0].text, { module, AbortController })
+  const { UiWorkspaceService } = module.exports
+  const original = 'historical-peer', alias = 'native-peer'
+  const archived = new Set([original]), references = new Set(), listeners = []
+  const workspaces = {
+    list: {
+      getSnapshot: () => ({ archivedSessionIds: [...archived], phase: 'loading' }),
+      subscribe: fn => { listeners.push(fn); return () => {} },
+    },
+    async unarchiveSession(id) { archived.delete(id); listeners.forEach(fn => fn()) },
+  }
+  const sessions = {
+    list: { getSnapshot: () => ({ byId: { [original]: { id: original } } }), subscribe: () => () => {} },
+    refresh: async () => {},
+    subagentAddress: () => undefined,
+    retain(id) {
+      assert.equal(id, original)
+      references.add(id)
+      return { sessionId: id, release: () => references.delete(id) }
+    },
+  }
+  const idle = { getSnapshot: () => ({}), subscribe: () => () => {} }
+  const layout = { beginNavigation() {}, selectPanel() {} }
+  const uiWorkspace = new UiWorkspaceService({
+    layout, uiSession: { sessionStatus: idle }, effect: start => start(),
+  }, {}, workspaces, sessions, {}, assert.fail, idle)
+  uiWorkspace.openSession(original)
+  listeners.forEach(fn => fn())
+  assert.equal(references.size, 0, 'DSH clears a selected session while it is archived')
+
+  const services = { workspaces, sessions, layout, uiWorkspace }
+  const scope = {
+    transport: { current: 'local' },
+    switchHost(host, target) {
+      assert.equal(host, 'local')
+      return openSessionTarget({ get: key => services[key] }, target, new AbortController().signal, async url => {
+        assert.equal(url, '/api/kode/native-sessions?summary=native-peer&resolve_alias=1')
+        return { ok: true, json: async () => ({ alias, sessionId: original, summary: { sessionId: original } }) }
+      })
+    },
+  }
+  vm.runInNewContext(between('  function showPeerNavigationError(', '  function RelayToggle('), scope)
+  await scope.openPeerSession(alias, { onError: assert.fail })
+  listeners.forEach(fn => fn())
+  assert.deepEqual([...references], [original])
+  assert.equal(archived.size, 0)
 })

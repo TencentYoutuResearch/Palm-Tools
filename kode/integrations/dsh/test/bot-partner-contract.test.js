@@ -2,14 +2,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { readFile } from 'node:fs/promises'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
+const statusSource = await readFile(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
 
 function partnerScope(extra = {}) {
   const scope = { kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key, h, ...extra }
-  vm.runInNewContext(`${source.slice(source.indexOf('  /** Latest activity across the bot'), source.indexOf('  /** Everything waiting for you across bots'))}
+  vm.runInNewContext(`${statusSource}
+${source.slice(source.indexOf('  /** Latest activity across the bot'), source.indexOf('  /** Everything waiting for you across bots'))}
 ${source.slice(source.indexOf('  /** Unread bot notifications'), source.indexOf('  /** The bot\'s sessions waiting on you'))}
 Object.assign(globalThis, { botLastActiveAt, botShortTime, botLastSnippet, botNotificationUnread, markBotNotificationsRead })`, scope)
   return scope
@@ -169,7 +172,44 @@ test('3A: opening or switching to a partner marks its notifications read', async
   scope.markBotNotificationsRead({ id: 'b2', notification_unread: 0 })
   assert.equal(calls.length, 1, 'nothing unread means nothing to clear')
   assert.match(source, /const openBot = bot => \{ clearHoverTimers\(\); setHovered\(null\); markBotNotificationsRead\(bot, host\)/)
-  assert.match(source, /useEffect\(\(\) => \{ if \(currentBot\) markBotNotificationsRead\(currentBot, host\) \}, \[currentBot\?\.id, currentBot\?\.notification_unread, host\]\)/)
+  assert.match(source, /const currentUnread = currentBot \? partnerStatus\(currentBot, watches, statuses, catalogById\)\.unreadCount : 0/)
+  assert.match(source, /useEffect\(\(\) => \{ if \(currentBot\) markBotNotificationsRead\(currentBot, host\) \}, \[currentBot\?\.id, currentUnread, host\]\)/)
+})
+
+test('3A: the mark-read gate uses the same unreadCount as the badge, locally only', () => {
+  const calls = []
+  const scope = partnerScope({
+    botsCall: async (body, host) => { calls.push({ ...body, host }); return { bots: [] } },
+    publishBots: () => {},
+    watchesSnapshot: { data: { unseen: { b1: 51 } }, error: '' },
+  })
+  const badge = bot => scope.partnerStatus(bot, scope.watchesSnapshot.data).unreadCount
+  const bot = { id: 'b1', notification_unread: 2 }
+  assert.equal(badge(bot), 51, 'unseen watch runs alone raise the badge')
+
+  // One request for one unread value, even when the roster push and the board
+  // push arrive separately and only one half of the badge has dropped.
+  scope.markBotNotificationsRead(bot, 'local')
+  scope.markBotNotificationsRead(bot, 'local')
+  scope.markBotNotificationsRead({ ...bot, notification_unread: 0 }, 'local')
+  assert.deepEqual(calls, [{ action: 'mark_notifications_read', id: 'b1', host: 'local' }], 'no retry storm on a partial push')
+
+  // A remote roster never reads the local board's unseen counts.
+  scope.markBotNotificationsRead({ id: 'b1', notification_unread: 0 }, 'ssh/peer')
+  assert.equal(calls.length, 1, 'remote does not clear local unseen runs')
+  scope.markBotNotificationsRead({ id: 'b1', notification_unread: 4 }, 'ssh/peer')
+  assert.deepEqual(calls[1], { action: 'mark_notifications_read', id: 'b1', host: 'ssh/peer' }, 'a remote host still clears its own notifications')
+
+  // Once the board confirms zero, the guard is released; a genuinely new unread
+  // value on the local host is cleared again.
+  scope.watchesSnapshot.data = { unseen: {} }
+  scope.markBotNotificationsRead({ ...bot, notification_unread: 0 }, 'local')
+  assert.equal(calls.length, 2, 'a cleared badge never calls the service')
+  scope.markBotNotificationsRead({ ...bot, notification_unread: 3 }, 'local')
+  assert.equal(calls.length, 3)
+  assert.equal(calls[2].host, 'local')
+  assert.match(source, /const watches = targetHost === 'local' && typeof watchesSnapshot === 'object' \? watchesSnapshot\?\.data : undefined/)
+  assert.match(source, /const unread = partnerStatus\(bot, watches\)\.unreadCount/)
 })
 
 test('4A: ordinary workspace sessions keep their own completion badge while partner child completionUnread stays idle and only main completionUnread turns done', () => {
@@ -185,6 +225,7 @@ test('4A: ordinary workspace sessions keep their own completion badge while part
     },
   }
   vm.runInNewContext([
+    statusSource,
     source.slice(source.indexOf('  /** Unread bot notifications'), source.indexOf('  function BotsSidebarSection(')),
     source.slice(source.indexOf('  function useBotAvatarStatus('), source.indexOf('  function BotAvatar(')),
     'Object.assign(globalThis, { botVisualState, useBotAvatarStatus, botNotificationUnread })',
@@ -340,6 +381,7 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
   }
   vm.runInNewContext([
+    statusSource,
     source.slice(source.indexOf('  const BOTS_COLLAPSED_KEY'), source.indexOf('  function botBannerStyle(')),
     source.slice(source.indexOf('  function useCurrentSessionId()'), source.indexOf('  function BotModelPicker(')),
     'Object.assign(globalThis, { BotsSidebarSection, BotsNest, toggleBotsSidebarStyle })',
@@ -614,6 +656,7 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
   const sessionSettingsViewCode = source.slice(source.indexOf('  function BotSessionSettingsView('), source.indexOf('  // Where bots without a chosen workspace'))
 
   vm.runInNewContext([
+    statusSource,
     botsStoreCode,
     'function useBots() { return useSyncExternalStore(botsStore.subscribe, botsStore.getSnapshot) }',
     openBotStartCode,

@@ -189,12 +189,21 @@ impl Client {
         }
         match name {
             "kode_sessions_list"=>{
+                let catalog = self.call("session-tools/catalog", None).await.ok();
+                if args["view"].as_str() == Some("catalog") {
+                    let catalog = catalog.ok_or_else(|| anyhow::anyhow!("Session catalog unavailable"))?;
+                    let mut result = json!({});
+                    for key in ["hosts","workspaces","agentConfigurations","bots","delegationRoles","delegationRolesError","delegationTrigger","sessionNaming","delegationEnabled","delegationAutoScope","delegationAutoTrigger","botId","memoryConfig","taskBoard"] {
+                        if !catalog[key].is_null() { result[key] = catalog[key].clone(); }
+                    }
+                    return Ok(result);
+                }
                 let mut result=self.call("sessions",None).await?;
                 if let Some(query)=args["query"].as_str().map(|q|q.trim().to_lowercase()).filter(|q|!q.is_empty()){
                     if let Some(rows)=result["sessions"].as_array_mut(){rows.retain(|row|format!("{} {}",row["title"].as_str().unwrap_or_default(),row["address"]).to_lowercase().contains(&query));}
                 }
-                if let Ok(catalog)=self.call("session-tools/catalog",None).await {
-                    for key in ["workspaces","agentConfigurations","sessionNaming","delegationRoles","delegationRolesError","delegationTrigger","delegationEnabled","delegationAutoScope","delegationAutoTrigger","botId","memoryConfig","taskBoard"] {
+                if let Some(catalog) = catalog {
+                    for key in ["workspaces","agentConfigurations","bots","sessionNaming","delegationRoles","delegationRolesError","delegationTrigger","delegationEnabled","delegationAutoScope","delegationAutoTrigger","botId","memoryConfig","taskBoard"] {
                         if !catalog[key].is_null() { result[key]=catalog[key].clone(); }
                     }
                 }
@@ -229,10 +238,21 @@ impl Client {
                 pages::message(self.call(&format!("messages/{id}"),None).await?,offset)
             },
             "kode_sessions_read"|"kode_sessions_wait"=>{
-                let after=args["after"].as_u64().unwrap_or(0);let duration=if name.ends_with("wait"){args["timeout_seconds"].as_u64().unwrap_or(15).clamp(1,30)}else{0};
-                let until=tokio::time::Instant::now()+Duration::from_secs(duration);
-                // The backend holds the request open until an event arrives.
-                loop{let wait=until.saturating_duration_since(tokio::time::Instant::now()).as_secs();let result=self.call(&format!("events?after={after}&wait={wait}"),None).await?;if result["events"].as_array().is_some_and(|rows|!rows.is_empty()) || tokio::time::Instant::now()>=until{return pages::events(result,after)};tokio::time::sleep(Duration::from_millis(250)).await;}
+                let after = args["after"].as_u64().unwrap_or(0);
+                let wait = if name == "kode_sessions_wait" {
+                    args["timeout_seconds"].as_u64().unwrap_or(15).clamp(1, 30)
+                } else {
+                    0
+                };
+                let wait_ms = wait * 1000;
+                let result = self
+                    .call(&format!("events?after={after}&wait={wait}&wait_ms={wait_ms}"), None)
+                    .await?;
+                let mut page = pages::events(result, after)?;
+                if wait > 0 && page["events"].as_array().is_some_and(Vec::is_empty) {
+                    page["timed_out"] = json!(true);
+                }
+                Ok(page)
             },
             _=>bail!("Unknown session tool"),
         }
@@ -260,7 +280,7 @@ fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
         });
     }
     let mut tools = vec![
-    definition("kode_sessions_list","Find local and SSH conversations by name, plus workspaces, enabled agents, delegationRoles, and the current delegationTrigger and sessionNaming rules for kode_sessions_create. Inspect matches before sending; never guess addresses.",json!({"query":{"type":"string"}}),&[]),
+    definition("kode_sessions_list","Find local and SSH conversations by name, plus workspaces, enabled agents, available bots, delegationRoles, and the current delegationTrigger and sessionNaming rules for kode_sessions_create. Pass view='catalog' to read catalog metadata without fetching sessions. Inspect matches before sending; never guess addresses.",json!({"query":{"type":"string"},"view":{"type":"string","enum":["full","catalog"]}}),&[]),
     definition("kode_sessions_send",&send_description,send_properties,&["node_id","session_id","content","idempotency_key"]),
     definition("kode_sessions_archive","Archive an idle conversation and keep its history. Use only when the user asks. Use its exact address from kode_sessions_list. Cannot archive yourself or stop active work.",json!({"node_id":{"type":"string"},"session_id":{"type":"string"}}),&["node_id","session_id"]),
     definition("kode_sessions_message_read","Read authenticated full-message pages. Offset counts Unicode code points; follow next until null. A preview is not proof of consumption.",json!({"message_id":{"type":"string"},"offset":{"type":"integer","minimum":0}}),&["message_id"]),
@@ -472,6 +492,40 @@ pub(crate) async fn reserve_gui_session_with_policy(
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn idle_session_wait_sends_one_http_request() {
+        use axum::{extract::{Query, State}, routing::get, Json, Router};
+        use std::{collections::HashMap, sync::{Arc, atomic::{AtomicUsize, Ordering}}};
+
+        async fn events(
+            State(requests): State<Arc<AtomicUsize>>,
+            Query(query): Query<HashMap<String, u64>>,
+        ) -> Json<Value> {
+            requests.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(query["wait_ms"], 2_000);
+            tokio::time::sleep(Duration::from_millis(query["wait_ms"])).await;
+            Json(json!({"events": [], "cursor": 7, "latest_seq": 7}))
+        }
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let router = Router::new().route("/api/v1/messaging/events", get(events))
+            .with_state(requests.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut client = Client {
+            http: reqwest::Client::new(),
+            origin,
+            token: "fixture".into(),
+            catalog: Some((std::time::Instant::now(), vec![json!({"name": "kode_sessions_wait"})])),
+        };
+        let result = client.execute("kode_sessions_wait", json!({"after": 7, "timeout_seconds": 2})).await.unwrap();
+        assert!(result["events"].as_array().unwrap().is_empty());
+        assert_eq!(result["timed_out"], true);
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        server.abort();
+    }
 
     #[tokio::test]
     async fn catalog_expires_after_thirty_seconds_and_list_invalidates() {

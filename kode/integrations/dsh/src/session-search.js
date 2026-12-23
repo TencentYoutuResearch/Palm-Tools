@@ -48,13 +48,14 @@ export function filterSessionDirectory(directory, args) {
 export function compactSessionCatalog(catalog) {
   const fits = value => Buffer.byteLength(JSON.stringify(value)) < 10_000
   if (fits(catalog)) return catalog
-  const { hosts = [], workspaces = [], agentConfigurations = [], delegationRoles = [], ...policy } = catalog
+  const { hosts = [], workspaces = [], agentConfigurations = [], delegationRoles = [], bots, ...policy } = catalog
   const compact = {
     ...policy,
     hosts: [],
     workspaces: [],
     agentConfigurations: [],
     delegationRoles: [],
+    ...(Array.isArray(bots) ? { bots: [] } : {}),
     catalogTruncated: true,
   }
   for (const key of ['delegationTrigger', 'sessionNaming']) {
@@ -72,6 +73,9 @@ export function compactSessionCatalog(catalog) {
     if (append(compact.hosts, entry)) workspaceLists.push([entry.workspaces, rows])
   }
   for (const role of delegationRoles) append(compact.delegationRoles, role)
+  if (Array.isArray(bots)) {
+    for (const bot of bots) append(compact.bots, bot)
+  }
   for (const agent of agentConfigurations) append(compact.agentConfigurations, agent)
   for (const [target, rows] of workspaceLists) {
     for (const workspace of rows) append(target, workspace)

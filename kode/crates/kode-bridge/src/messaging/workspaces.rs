@@ -13,11 +13,20 @@ pub enum Command {
     SessionCatalog { offset: usize },
     SessionImage { message_id: String, id: String, offset: u64 },
     ArchiveSession { source_session: String, session_id: String, completion: Option<super::session_archive::Completion> },
+    RestoreSession { session_id: String },
+    ArchiveProjection,
+    ResolveSessionAliases { session_id: String },
     List,
     Create { path: String, title: Option<String> },
     Rename { id: String, title: String },
     Delete { id: String },
 }
+impl Command {
+    pub(super) fn local_only(&self) -> bool {
+        matches!(self, Self::RestoreSession { .. } | Self::ArchiveProjection | Self::ResolveSessionAliases { .. })
+    }
+}
+
 fn stamp() -> String { chrono::DateTime::<chrono::Utc>::from_timestamp_millis(super::model::now() as i64).unwrap().to_rfc3339() }
 fn initial() -> Value { json!({"version":2,"tables":{"workspaces":{}},"global":{"initialized":true,"workspaceIds":[],"archivedSessionIds":[],"pinnedSessionIds":[]}}) }
 fn state_path() -> Option<std::path::PathBuf> { std::env::var_os("KODE_GUI_STATE_PATH").map(Into::into).or_else(|| dirs::config_dir().map(|path| path.join("kode/state.json"))) }
@@ -156,12 +165,28 @@ pub(super) fn read_catalog(hub: &Hub) -> Result<Vec<Value>> {
 
 pub(super) fn local(hub: &Hub, command: Command) -> Result<Value> {
     if let Command::SessionCatalog { offset } = command { return super::session_catalog::local(hub,offset) }
+    if let Command::RestoreSession { session_id } = command {
+        anyhow::ensure!(super::model::valid_id(&session_id), "invalid session identity");
+        let restored = super::session_lifecycle::restore_session(hub, &session_id, true)?;
+        return Ok(json!({"restored": restored}));
+    }
+    if let Command::ArchiveProjection = command {
+        let archives = hub.reconcile_archive_visibility()?;
+        let mut ids: Vec<_> = archives.ids.iter().collect();
+        ids.sort_unstable();
+        return Ok(json!({"archived_session_ids": ids}));
+    }
+    if let Command::ResolveSessionAliases { session_id } = command {
+        anyhow::ensure!(super::model::valid_id(&session_id), "invalid session identity");
+        let aliases = super::session_lifecycle::expand_ids(hub, &[session_id]);
+        return Ok(json!({"aliases": aliases}));
+    }
     let root = matches!(command, Command::List).then(|| configured_worktree_root(hub));
     let _gate=hub.gate.lock();
     let stored=ensure(hub)?; let mut value=stored["value"].clone();
     simplify_paths(&mut value);
     let id=match command {
-        Command::SessionCatalog { .. } => unreachable!(),
+        Command::SessionCatalog { .. } | Command::RestoreSession { .. } | Command::ArchiveProjection | Command::ResolveSessionAliases { .. } => unreachable!(),
         Command::AgentConfiguration | Command::DelegationConfiguration { .. } => bail!("Agent configuration requires an authenticated execution node"),
         Command::SessionImage { .. } => bail!("session images require an authenticated peer"),
         Command::ArchiveSession { .. } => bail!("session archive requires an authenticated execution controller"),

@@ -29,7 +29,7 @@
         ...(tone ? { tone } : {}), ...(tone_note ? { tone_note } : {}),
         backend_key: backend?.backend_key ?? '', model: text(raw.model, 160),
         permission_ceiling: BOT_CEILINGS.some(row => row.value === raw.permission_ceiling) ? raw.permission_ceiling : 'default',
-        default_cwd: typeof raw.default_cwd === 'string' && raw.default_cwd.startsWith('/') ? raw.default_cwd : null,
+        default_cwd: null,
         avatar: typeof raw.avatar === 'string' && /^gallery\/[^/\\\x00]+$/.test(raw.avatar) && !raw.avatar.includes('..') ? raw.avatar : null,
         banner, template: text(raw.template, 64), ...(raw.outbound === 'draft' ? { outbound: 'draft' } : {}),
       },
@@ -180,7 +180,7 @@
         routines?.length > 0 && h('section', null, h('h4', null, '日常节奏'), h('ul', { className: 'kode-bot-routine-list' }, ...routines.map(routine => h('li', { key: routine.id }, h('strong', null, routine.name), h('span', { className: 'kode-secondary' }, ` ${cronLabel(routine.cron)}${routine.wecom_chat_id ? kodeT(' · 同步到企微 {name}', { name: routine.wecom_chat_id }) : ''}`))))),
         children))
   }
-  function BotProfilePopover({ bot, data, anchor, busy, floatingStyle = null, onMouseEnter, onMouseLeave, onMessage, onConnectors, onBoard, onEdit, onClose, onWatches }) {
+  function BotProfilePopover({ bot, data, anchor, statuses, catalogById, busy, floatingStyle = null, onMouseEnter, onMouseLeave, onMessage, onConnectors, onBoard, onEdit, onClose, onWatches }) {
     const library = useAvatarLibrary(Boolean(bot.avatar)), ref = React.useRef(null)
     useEffect(() => {
       const away = event => { if (ref.current && !ref.current.contains(event.target) && !event.target.closest?.('.kode-bot-rail-item, .kode-bot-line')) onClose() }
@@ -192,7 +192,7 @@
     const watches = watchData?.watches.filter(row => row.bot === bot.id && row.enabled).length ?? 0
     const open = watchData?.tasks?.filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed).length ?? 0
     const conns = (bot.connectors ?? []).filter(row => row.enabled !== false).length
-    const waiting = inboxItems(watchData).filter(item => item.bot === bot.id).length, fresh = watchData?.unseen?.[bot.id] ?? 0
+    const { attentionCount: waiting, unseenCount: fresh } = partnerStatus(bot, watchData, statuses, catalogById)
     return h('div', {
       ref,
       className: `kode-bot-popover${floatingStyle ? ' is-floating' : ''}`,
@@ -229,7 +229,6 @@
     const [model, setModel] = useState(null)
     const [ceiling, setCeiling] = useState(() => initialTemplate?.permission_ceiling ?? 'default')
     const [banner, setBanner] = useState(() => initialTemplate?.banner ?? 'preset:blurple')
-    const [workspace, setWorkspace] = useState('')
     const [workspaces, setWorkspaces] = useState([])
     const [selectedConnectors, setSelectedConnectors] = useState([])
     const [selectedApps, setSelectedApps] = useState([])
@@ -258,7 +257,7 @@
       const directConnectors = selectedConnectors.map(type => ({
         type,
         name: connectorMeta(type).name,
-        config: type === 'github' && workspace ? { workspace, watch_commits: true } : {},
+        config: type === 'github' && workspaces[0] ? { workspace: workspaces[0], watch_commits: true } : {},
       }))
       const appConnectors = selectedApps.map(appId => {
         const app = mcpCatalog.find(row => row.id === appId)
@@ -275,7 +274,7 @@
           backend_key: backendKey,
           model,
           permission_ceiling: ceiling,
-          default_cwd: workspace || null,
+          default_cwd: null,
           workspaces,
           avatar: null,
           banner,
@@ -308,13 +307,7 @@
         h(SelectField, { label: '运行 Agent', value: backendKey, options: data.agents.map(row => ({ value: row.backend_key, label: row.name })), disabled: busy, onChange: value => { setBackendKey(value); setModel(null) } }),
         h(SelectField, { label: '权限上限', value: ceiling, options: BOT_CEILINGS, disabled: busy, onChange: setCeiling })),
       h(BotModelPicker, { profileId: data.agents.find(agent => agent.backend_key === backendKey)?.profile_id, model, disabled: busy, onChange: value => setModel(value || null) }),
-      data.workspaces?.length > 0 && h(SelectField, {
-        label: '默认工作区',
-        value: workspace,
-        options: [{ value: '', label: '伙伴自己的空间（推荐，自动隔离记忆与技能）' }, ...data.workspaces.map(row => ({ value: row.path, label: row.title }))],
-        disabled: busy,
-        onChange: setWorkspace,
-      }),
+      h('p', { className: 'kode-config-note kode-bot-home-create-note' }, '主对话统一落在伙伴专属空间，自动加载人设 AGENTS.md、CLAUDE.md(@AGENTS.md) 与伙伴技能；下方关联项目用于记忆召回、关注/连接器与派发子会话目标。'),
       h(BotWorkspacePicker, { catalog: data.workspaces, value: workspaces, disabled: busy, slots, renderFactorySlot, onChange: setWorkspaces }),
       h('div', { className: 'kode-field' },
         h('span', null, '横幅风格'),
@@ -365,12 +358,10 @@
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !name.trim() || !backendKey }, busy ? '创建中…' : '创建并让它打招呼')))
   }
   /** Directory card for one partner in the unified 940px 我的伙伴 grid. */
-  function BotDirectoryCard({ bot, agents, watchData, hubData = null, selected, busy, settingsBusy = busy, onMessage, onSettings, onBoard }) {
-    const waiting = inboxItems(watchData).filter(item => item.bot === bot.id).length
-    const unread = Math.max(
-      typeof botNotificationUnread === 'function' ? botNotificationUnread(bot, watchData) : 0,
-      watchData?.unseen?.[bot.id] ?? 0,
-    )
+  function BotDirectoryCard({ bot, agents, watchData, statuses, catalogById, hubData = null, selected, busy, settingsBusy = busy, onMessage, onSettings, onBoard }) {
+    const status = partnerStatus(bot, watchData, statuses, catalogById)
+    const waiting = status.attentionCount
+    const unread = status.unreadCount
     const openTasks = (watchData?.tasks ?? []).filter(task => task.bot === bot.id && task.kind === 'task' && !task.closed && task.status !== 'cancelled').length
     const activeConns = (bot.connectors ?? []).filter(row => row.enabled !== false).length
     const pluginSummary = typeof botEffectivePlugins === 'function' ? botEffectivePlugins(hubData, bot.id) : { exclusive: [], global: [], all: [] }
@@ -509,10 +500,11 @@
       })
       if (greeted?.sessionId) { if (!partnerSettingsPending(target.id)) { seedBotPageHint(target, greeted.sessionId); await openSession(greeted.sessionId) } return }
       selectTab('roster')
-      setStarting({ bot: target, message: '', workspace: target.workspace ?? '', key: `bot-${target.id}-${Date.now()}` })
+      setStarting({ bot: target, message: '', workspace: target.home ?? (data?.root ? `${data.root}/${target.id}` : target.workspace ?? ''), key: `bot-${target.id}-${Date.now()}` })
     }
     const start = () => task('start', async () => {
-      const result = await botsCall({ action: 'start', id: starting.bot.id, message: starting.message, workspace: starting.workspace, idempotency_key: starting.key })
+      const targetHome = starting.bot.home ?? (data?.root ? `${data.root}/${starting.bot.id}` : starting.workspace)
+      const result = await botsCall({ action: 'start', id: starting.bot.id, message: starting.message, workspace: targetHome || undefined, idempotency_key: starting.key })
       const targetBot = starting.bot
       setStarting(null); setFallbackSettings(null)
       if (result?.sessionId && typeof bindBotMainSession === 'function') bindBotMainSession(targetBot.id, result.sessionId)
@@ -552,7 +544,7 @@
           if (!wanted) return
           selectTab('roster'); setSelected(wanted.id); setQuickCreate(false); setQuickTemplate(null)
           if (request.error) setError(request.error)
-          setStarting({ bot: wanted, message: '', workspace: wanted.workspace ?? '', key: `bot-${wanted.id}-${Date.now()}` })
+          setStarting({ bot: wanted, message: '', workspace: wanted.home ?? (data?.root ? `${data.root}/${wanted.id}` : wanted.workspace ?? ''), key: `bot-${wanted.id}-${Date.now()}` })
           setFallbackSettings({ botId: wanted.id, tab: normalizeBotSettingsTab(request.tab), seq: Date.now() })
         } else {
           setFallbackSettings(null)
@@ -598,6 +590,8 @@
         h(Button, { size: 'sm', variant: 'primary', disabled: Boolean(busy) || !data.agents.length, onClick: () => void build(null) }, busy === 'builder' ? '正在打开…' : '对话定制'),
         h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy) || !data.agents.length, onClick: () => openQuickForm(null) }, '快速创建'),
         data.templates?.length > 0 && h(Button, { size: 'sm', variant: 'ghost', onClick: () => selectTab('create') }, '查看推荐模板')))
+    const startingHome = starting ? (starting.bot.home ?? (data.root ? `${data.root}/${starting.bot.id}` : starting.workspace ?? '')) : ''
+    const shortStartPath = path => (typeof path === 'string' ? path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~') : '')
     const rosterBody = h(React.Fragment, null,
       fallbackBot && h('div', { className: 'kode-settings-group' },
         h(SettingsTitle, { icon: IconSettingsOutlineRegular }, '伙伴设置'),
@@ -618,9 +612,13 @@
         h(SettingsTitle, { icon: IconPlusOutlineRegular }, kodeT('对 {name} 说', { name: starting.bot.name })),
         h('div', { className: 'kode-settings-card kode-settings-card-padded' },
           h('form', { className: 'kode-agent-editor kode-bot-start', onSubmit: event => { event.preventDefault(); void start() } },
-            h(SelectField, { label: '工作区', value: starting.workspace, options: [{ value: starting.bot.workspace, label: starting.bot.default_cwd ? data.workspaces.find(row => row.path === starting.bot.workspace)?.title ?? starting.bot.workspace : kodeT('伙伴自己的空间（{name}）', { name: starting.bot.workspace }) }, ...data.workspaces.filter(row => row.path !== starting.bot.workspace).map(row => ({ value: row.path, label: row.title }))], disabled: Boolean(busy), onChange: value => setStarting({ ...starting, workspace: value }) }),
+            h('div', { className: 'kode-field kode-bot-start-home' },
+              h('span', null, '伙伴专属空间'),
+              h('div', { className: 'kode-bot-start-home-box' },
+                h(SettingsTag, { tone: 'kind', title: startingHome || undefined }, startingHome ? shortStartPath(startingHome) : '伙伴专属空间'),
+                h('p', { className: 'kode-config-note' }, '主对话默认在此专属空间启动，自动加载人设 AGENTS.md、CLAUDE.md(@AGENTS.md) 与伙伴技能；具体项目开发会派发子会话进入关联项目。'))),
             h('label', { className: 'kode-field' }, h('span', null, kodeT('对 {name} 说', { name: starting.bot.name })), h('textarea', { rows: 3, required: true, autoFocus: true, value: starting.message, disabled: Boolean(busy), onChange: event => setStarting({ ...starting, message: event.target.value }) })),
-            h('div', { className: 'kode-settings-footer' }, h(Button, { type: 'button', variant: 'outline', disabled: Boolean(busy), onClick: () => setStarting(null) }, '取消'), h(Button, { type: 'submit', variant: 'primary', disabled: Boolean(busy) || !starting.message.trim() || !starting.workspace }, '发送'))))),
+            h('div', { className: 'kode-settings-footer' }, h(Button, { type: 'button', variant: 'outline', disabled: Boolean(busy), onClick: () => setStarting(null) }, '取消'), h(Button, { type: 'submit', variant: 'primary', disabled: Boolean(busy) || !starting.message.trim() }, '发送'))))),
       h('div', { className: 'kode-settings-group' },
         h(SettingsTitle, {
           icon: IconUsersOutlineRegular,
@@ -633,6 +631,8 @@
             bot: item,
             agents: data.agents,
             watchData: watchState.data,
+            statuses,
+            catalogById,
             hubData: hubSnap?.data ?? null,
             selected: selected === item.id,
             busy: Boolean(busy), settingsBusy: Boolean(busy && busy !== 'greet'),
@@ -663,12 +663,12 @@
             h('div', { className: 'kode-bot-create-card-head' },
               h('span', { className: 'kode-settings-brand-avatar', 'aria-hidden': true }, h(IconPlusOutlineRegular, { size: 18 })),
               h('strong', null, '表单快速创建')),
-            h('p', { className: 'kode-config-note' }, '直接配置名字、定位、语气风格、Agent、权限、工作区与常用连接器，保存后立即打招呼。'),
+            h('p', { className: 'kode-config-note' }, '直接配置名字、定位、语气风格、Agent、权限、关联项目与常用连接器，保存后立即打招呼。'),
             h('div', { className: 'kode-bot-actions' },
               h(Button, { size: 'sm', variant: 'outline', disabled: Boolean(busy) || !data.agents.length, onClick: () => { if (quickCreate && !quickTemplate) { setQuickCreate(false) } else { openQuickForm(null) } } }, quickCreate && !quickTemplate ? '收起表单' : '打开表单'))))),
       h(BotTemplates, { templates: data.templates, routines: data.routines ?? [], busy: Boolean(busy) || !data.agents.length, onConfigure: template => openQuickForm(template), onBuild: template => void build(template), onUse: template => void use(template) }))
     const summaries = partnerBoardSummaries(data.bots, watchState.data, statuses, catalogById)
-    const boardCount = summaries.reduce((total, row) => total + row.attentionCount + row.inProgress + row.waiting, 0)
+    const boardCount = summaries.reduce((total, row) => total + row.attentionCount + row.inProgressCount + row.waitingCount, 0)
     const boardBody = data.bots.length
       ? h(BotsKanbanBoard, { data, ui, variant: 'global', host: 'local', summaries,
           onOpenBotChat: item => void message(item).catch(showPeerNavigationError),

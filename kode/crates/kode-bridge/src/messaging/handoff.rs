@@ -224,15 +224,6 @@ fn route_fingerprint(request: &Request) -> Option<Value> {
         .then_some(value)
 }
 
-fn is_local_node(node: Option<&str>, local: &str) -> bool {
-    node.is_none_or(|node| {
-        node.is_empty()
-            || matches!(node, "local" | "self")
-            || node == local
-            || node.trim().is_empty()
-    })
-}
-
 fn validate_route(request: &Request) -> Result<()> {
     for (label, value) in [
         ("source_node_id", request.source_node_id.as_deref()),
@@ -576,6 +567,10 @@ pub async fn retry(hub: Arc<Hub>, request: Retry) -> Result<Value> {
 }
 
 pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
+    execute_with_owner(hub, request, None).await
+}
+
+pub(super) async fn execute_with_owner(hub: Arc<Hub>, request: Request, owner: Option<&str>) -> Result<Value> {
     if !super::model::valid_id(&request.request_id)
         || request.request_id.len() > 128
         || !matches!(request.source_runtime.as_str(), "gui" | "dsh")
@@ -599,8 +594,8 @@ pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
     // Only an authenticated desktop Host with a prepared brief can supply the
     // source directory when a different Host holds the publication lease.
     validate_route(&request)?;
-    let cross_node = !is_local_node(request.target_node_id.as_deref(), hub.node_id());
-    let remote_source = !is_local_node(request.source_node_id.as_deref(), hub.node_id());
+    let cross_node = !hub.is_local_node(request.target_node_id.as_deref());
+    let remote_source = !hub.is_local_node(request.source_node_id.as_deref());
     if !cross_node && request.source_cwd.as_ref().is_some_and(|cwd| {
         request.source_runtime != "dsh"
             || request.brief.is_none()
@@ -862,6 +857,21 @@ pub async fn execute(hub: Arc<Hub>, request: Request) -> Result<Value> {
         if let Some(result) = document[&request.request_id].get("result") {
             return Ok(result.clone());
         }
+        if response["existingConversation"] != true {
+            let child = response["sessionId"].as_str().context("handoff target identity missing")?;
+            let node = response["node_id"].as_str();
+            super::session_tree::register_child_session(&hub, super::session_tree::Link {
+                child,
+                child_id: hub.is_local_node(node).then(|| response["id"].as_u64()).flatten(),
+                child_node_id: node,
+                parent: &request.source_session_id,
+                parent_id: record["source_id"].as_u64(),
+                kind: if request.task_id.is_some() { "subtask" } else { "helper" },
+                title: request.brief.as_deref().unwrap_or("Handoff"),
+                agent: None,
+                model: None,
+            }, owner)?;
+        }
         document[&request.request_id]["result"] = response.clone();
         document[&request.request_id]
             .as_object_mut()
@@ -890,11 +900,8 @@ async fn dispatch(hub: &Hub, request_id: &str, record: &Value) -> Result<Value> 
     let input_id = format!("handoff:{request_id}:input");
     let recovered = target["recovered"] == true;
     if recovered {
-        let workspaces = hub.store.document("workspaces")?;
-        if workspaces["value"]["global"]["archivedSessionIds"]
-            .as_array()
-            .is_some_and(|ids| ids.contains(&target["runtime_session_id"]))
-        {
+        let archives = hub.reconcile_archive_visibility()?;
+        if target["runtime_session_id"].as_str().is_some_and(|id| archives.ids.contains(id)) {
             bail!("The recovered DSH session is archived");
         }
     }
@@ -985,11 +992,6 @@ mod tests {
             && old.task_id.is_none()
             && old.trace_id.is_none());
         assert!(route_fingerprint(&old).is_none(), "legacy fingerprint is unchanged");
-        assert!(is_local_node(None, "node-1"));
-        assert!(is_local_node(Some("local"), "node-1"));
-        assert!(is_local_node(Some("self"), "node-1"));
-        assert!(is_local_node(Some("node-1"), "node-1"));
-        assert!(!is_local_node(Some("node-2"), "node-1"));
         validate_route(&old).unwrap();
 
         let next = request(json!({

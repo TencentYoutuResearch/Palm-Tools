@@ -95,3 +95,21 @@ function capture(args, env = { GITHUB_ACTIONS: 'true' }) {
   }
   return lines.join('\n');
 }
+
+test('fix and refactor require impact declarations and a replacement invariant when removing a guard', () => {
+  const body = '## Local validation\nbase_sha: bcca13b7\ncommand: node --test\n1 passed, 0 failed, 0 skipped'
+  for (const title of ['fix: preserve links', 'refactor(bridge)!: centralize links']) {
+    assert.equal(evaluateBody(body, title).ok, false)
+    const impact = body + '\n- Write source: Bridge\n- Read source: session tree\n- Consumers: DSH, GUI and relay'
+    assert.equal(evaluateBody(impact + '\n- Fallback or guard removed: no', title).ok, true)
+    const removal = impact + '\n- Fallback or guard removed: yes'
+    assert.deepEqual(evaluateBody(removal, title).missing, ['replacement invariant'])
+    assert.equal(evaluateBody(removal + '\n- Replacement invariant: links persist before publication', title).ok, true)
+  }
+})
+
+test('separate count fields cannot borrow a previous line’s number', () => {
+  const body = '## Local validation\nbase_sha: bcca13b7\ncommands: node --test\npassed: 94\nfailed: 0\nskipped: 1'
+  const { passed, failed, skipped } = evaluateBody(body).fields
+  assert.deepEqual({ passed, failed, skipped }, { passed: 94, failed: 0, skipped: 1 })
+})

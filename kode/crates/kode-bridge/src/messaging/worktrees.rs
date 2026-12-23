@@ -2204,21 +2204,15 @@ pub fn cleanup(hub: &Hub, input: CleanupInput) -> Result<Value> {
 fn finished_owners(hub: &Hub) -> HashSet<String> {
     let mut finished = HashSet::new();
     let mut active = Vec::new();
-    if let Ok(document) = hub.store.document(super::session_lifecycle::DOCUMENT) {
-        for (id, row) in super::session_lifecycle::state_document(&document["value"]) {
-            if matches!(row.state, super::session_lifecycle::State::Done | super::session_lifecycle::State::Archived | super::session_lifecycle::State::Purged) {
-                finished.insert(id);
-            } else if row.state == super::session_lifecycle::State::Active {
-                active.push(id);
-            }
+    let lifecycle = hub.store.document(super::session_lifecycle::DOCUMENT).unwrap_or_default();
+    let workspaces = hub.store.document("workspaces").unwrap_or_default();
+    finished.extend(super::session_lifecycle::archive_projection(&workspaces["value"], &lifecycle["value"]));
+    for (id, row) in super::session_lifecycle::state_document(&lifecycle["value"]) {
+        match row.state() {
+            super::session_lifecycle::State::Done => { finished.insert(id); }
+            super::session_lifecycle::State::Active => active.push(id),
+            _ => {}
         }
-    }
-    if let Ok(document) = hub.store.document("workspaces") {
-        let mut archived: Vec<String> = document["value"]["global"]["archivedSessionIds"]
-            .as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-        archived.extend(document["value"]["tables"]["workspaces"].as_object().into_iter().flatten()
-            .flat_map(|(_, table)| table["archivedSessionIds"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned))));
-        finished.extend(archived);
     }
     let active: HashSet<_> = super::session_lifecycle::expand_ids(hub, &active).into_iter().collect();
     for task in super::ext::tasks::view(hub, None).unwrap_or_default() {

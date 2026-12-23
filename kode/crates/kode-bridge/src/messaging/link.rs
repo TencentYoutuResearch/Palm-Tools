@@ -226,6 +226,7 @@ async fn incoming(
                 super::workspaces::Command::ArchiveSession { source_session, session_id, completion } if delivery.session_archive => {
                     super::session_archive::from_peer(hub, peer, source_session, session_id, completion).await
                 }
+                command if command.local_only() => Err(anyhow::anyhow!("session identity and archive state require the local execution controller")),
                 command => super::workspaces::execute(hub.clone(), command).await,
             };
             Ok(Some(match result {

@@ -58,7 +58,7 @@ async function execute(name, args, signal) {
   if (name === 'kode_sessions_list') {
     if (args.view === 'catalog') {
       const catalog = await client.call(prefix + 'session-tools/catalog', undefined, signal)
-      const keys = ['hosts', 'workspaces', 'agentConfigurations', 'delegationRoles', 'delegationTrigger', 'sessionNaming',
+      const keys = ['hosts', 'workspaces', 'agentConfigurations', 'bots', 'delegationRoles', 'delegationTrigger', 'sessionNaming',
         'delegationEnabled', 'delegationAutoScope', 'delegationAutoTrigger']
       return compactSessionCatalog(Object.fromEntries(keys.filter(key => catalog[key] !== undefined).map(key => [key, catalog[key]])))
     }
@@ -77,14 +77,11 @@ async function execute(name, args, signal) {
   }, signal)
   if (name === 'kode_sessions_message_read') return messagePage(await client.call(`${prefix}messages/${encodeURIComponent(args.message_id)}`, undefined, signal), args.offset ?? 0)
   if (name === 'kode_sessions_read' || name === 'kode_sessions_wait') {
-    const until = Date.now() + (name.endsWith('wait') ? Math.min(30, Math.max(1, args.timeout_seconds ?? 15)) * 1000 : 0)
-    do {
-      signal.throwIfAborted()
-      const result = await client.call(`${prefix}events?after=${Math.max(0, args.after ?? 0)}`, undefined, signal)
-      if (result.events.length || Date.now() >= until) return eventPage(result, args.after ?? 0)
-      await new Promise(resolve => setTimeout(resolve, 250))
-    } while (Date.now() < until)
-    return { events: [], cursor: args.after ?? 0, timed_out: true }
+    const wait = name === 'kode_sessions_wait' ? Math.min(30, Math.max(1, args.timeout_seconds ?? 15)) : 0
+    const after = Math.max(0, args.after ?? 0)
+    const result = await client.call(`${prefix}events?after=${after}&wait=${wait}&wait_ms=${wait * 1000}`, undefined, signal)
+    const page = eventPage(result, after)
+    return wait && !result.events.length ? { ...page, timed_out: true } : page
   }
   throw new Error('unknown tool')
 }

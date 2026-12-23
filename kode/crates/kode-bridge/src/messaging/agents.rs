@@ -372,7 +372,7 @@ fn catalog_document(hub: &Hub, value: &Value) -> Result<Catalog> {
 
 /// Resolve an exact active profile ID. desktop_ids retains old IDs after
 /// deletion, so the mapping by itself cannot establish a current identity.
-pub(super) fn desktop_profile_key(value: &Value, id: &str) -> Result<String> {
+pub(crate) fn desktop_profile_key(value: &Value, id: &str) -> Result<String> {
     let catalog = catalog_value(value)?;
     let persisted = value["profiles"].as_array().into_iter().flatten().any(|p| p["id"] == id);
     let key = if persisted {

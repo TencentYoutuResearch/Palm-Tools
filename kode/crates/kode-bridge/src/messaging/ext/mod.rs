@@ -17,7 +17,7 @@ mod scheduler;
 mod remote_watch;
 mod policy;
 mod orchestration_tools;
-pub(super) mod session_tools;
+pub(crate) mod session_tools;
 pub(crate) mod tasks;
 mod watch_spec;
 pub(crate) mod watches;
@@ -395,7 +395,7 @@ async fn list(
             let snapshots = if q.live_only == Some(1) { ctx.runtimes.directory(None, true) } else { ctx.runtimes.snapshots() };
             let mut result = json!({});
             result["sessions"] = Value::Array(snapshots.into_iter().map(|mut s|s["dto"].take()).collect());
-            super::filter_visible_runtime_sessions(&mut result, &hub.store.document("workspaces")?);
+            super::session_visibility::filter_archived(&mut result, &hub.reconcile_archive_visibility()?.ids);
             let Value::Array(rows) = result["sessions"].take() else { return Ok(Json(json!({"sessions":[]}))); };
             let mut sessions = vec![];
             for dto in rows {
@@ -517,7 +517,7 @@ fn launch(hub: &Hub, caller: &Caller, req: &CreateRequest) -> Result<Launch> {
         .map_err(|e| Error(StatusCode::FORBIDDEN, e.to_string()))?;
     let cwd = match req.cwd.clone() {
         Some(cwd) => cwd,
-        None => bot.ensure_workspace(&root)?.to_string_lossy().into_owned(),
+        None => super::bot_prompt::prepare_bot_home(hub, &bot, &root)?.to_string_lossy().into_owned(),
     };
     let label = format!("bot:{}", bot.id);
     if !labels.contains(&label) {
@@ -940,6 +940,7 @@ pub(super) fn spawn_projector(hub: Arc<Hub>) {
             let Some(ctx) = hub.ctx.upgrade() else { return };
             match project(gateway, &ctx, &mut machine, &mut cursor) {
                 Ok(completed) if !completed.is_empty() => {
+                    hub.store.lifecycle_wake.send_replace(());
                     let hub = hub.clone();
                     tokio::spawn(async move {
                         for (id, cursor) in completed {

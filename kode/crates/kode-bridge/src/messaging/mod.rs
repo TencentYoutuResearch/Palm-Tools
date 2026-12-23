@@ -10,7 +10,7 @@ mod extensions;
 pub mod ext;
 pub mod bots;
 pub mod bot_prompt;
-mod agent_authority;
+pub(crate) mod agent_authority;
 mod agent_updates;
 mod extension_auth;
 mod extension_antigravity;
@@ -21,7 +21,7 @@ mod integrations;
 mod memory_routing;
 pub(crate) use integrations::{settings as integration_settings, Settings as IntegrationSettings};
 pub mod agents;
-mod delegation_roles;
+pub(crate) mod delegation_roles;
 mod codebuddy_registry;
 mod link;
 mod peers;
@@ -56,6 +56,8 @@ use anyhow::{bail, Result};
 use model::*;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -103,6 +105,10 @@ pub struct Hub {
     native: Mutex<HashMap<String, crate::SessionId>>,
     native_bindings: Mutex<NativeBindings>,
     archives: Mutex<ArchiveCache>,
+    #[cfg(test)]
+    maintenance_calls: AtomicU64,
+    #[cfg(test)]
+    archive_reconcile_calls: AtomicU64,
     worktree_cache: worktrees::Cache,
     archiving: Mutex<std::collections::HashSet<Address>>,
     workspace_pending: Mutex<HashMap<String, (String, workspaces::Command, tokio::sync::oneshot::Sender<std::result::Result<serde_json::Value, String>>)>>,
@@ -114,7 +120,7 @@ pub struct Hub {
 
 #[derive(Default)]
 struct ArchiveCache {
-    revision: Option<u64>,
+    revisions: Option<(u64, u64)>,
     ids: Arc<HashSet<String>>,
 }
 
@@ -198,6 +204,10 @@ impl Hub {
             native: Mutex::new(HashMap::new()),
             native_bindings: Default::default(),
             archives: Default::default(),
+            #[cfg(test)]
+            maintenance_calls: AtomicU64::new(0),
+            #[cfg(test)]
+            archive_reconcile_calls: AtomicU64::new(0),
             worktree_cache: Default::default(),
             archiving: Mutex::new(std::collections::HashSet::new()),
             workspace_pending: Mutex::new(HashMap::new()),
@@ -252,9 +262,6 @@ impl Hub {
                 let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) else {
                     break;
                 };
-                if let Err(e) = hub.reconcile_archive_visibility() {
-                    tracing::warn!(error=%e,"archive visibility reconciliation failed");
-                }
                 delay = match hub.tick().await {
                     Ok(false) => std::time::Duration::from_secs(15),
                     Ok(true) => std::time::Duration::from_millis(250),
@@ -280,25 +287,77 @@ impl Hub {
             }
         });
         let weak = Arc::downgrade(self);
+        let mut revisions = self.store.workspace_revision.subscribe();
+        let mut stop = self.ext.stop_signal();
+        tokio::spawn(async move {
+            loop {
+                revisions.borrow_and_update();
+                let Some(hub) = weak.upgrade() else { break };
+                let result = tokio::task::spawn_blocking(move || {
+                    hub.reconcile_archive_visibility().map(drop)
+                }).await;
+                let retry = match result {
+                    Ok(Ok(())) => false,
+                    error => {
+                        tracing::warn!(?error, "archive visibility reconciliation failed");
+                        true
+                    }
+                };
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    result = revisions.changed() => if result.is_err() { break },
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)), if retry => {}
+                }
+            }
+        });
+        let weak = Arc::downgrade(self);
+        let mut wake = self.store.lifecycle_wake.subscribe();
+        let mut stop = self.ext.stop_signal();
         tokio::spawn(async move {
             // Archive and release idle sessions in the background, as the
             // lifecycle settings allow (disabled settings plan no work).
-            tokio::time::sleep(session_lifecycle::MAINTENANCE_DELAY).await;
+            tokio::select! {
+                _ = stop.changed() => return,
+                _ = tokio::time::sleep(session_lifecycle::MAINTENANCE_DELAY) => {}
+                _ = wake.changed() => {}
+            }
+            let mut backstop = session_lifecycle::MAINTENANCE_INTERVAL;
             while let Some(hub) = weak.upgrade().filter(|hub| !hub.stopped.load(Ordering::Relaxed)) {
+                wake.borrow_and_update();
                 let pass = hub.clone();
-                match tokio::task::spawn_blocking(move || session_lifecycle::maintain(&pass)).await {
+                let failed = match tokio::task::spawn_blocking(move || session_lifecycle::maintain(&pass)).await {
                     Ok(Ok(Some(result))) => {
                         if let Some(ctx) = hub.ctx.upgrade() {
                             let effects = result["effects"].as_array().cloned().unwrap_or_default();
                             session_lifecycle::release_processes(&ctx, &effects).await;
                         }
+                        false
                     }
-                    Ok(Ok(None)) => {}
-                    Ok(Err(e)) => tracing::warn!(error=%e,"session lifecycle maintenance failed"),
-                    Err(e) => tracing::warn!(error=%e,"session lifecycle maintenance panicked"),
-                }
+                    Ok(Ok(None)) => false,
+                    Ok(Err(e)) => {
+                        tracing::warn!(error=%e, "session lifecycle maintenance failed");
+                        true
+                    }
+                    Err(e) => {
+                        tracing::warn!(error=%e, "session lifecycle maintenance panicked");
+                        true
+                    }
+                };
                 drop(hub);
-                tokio::time::sleep(session_lifecycle::MAINTENANCE_INTERVAL).await;
+                let delay = if failed { std::time::Duration::from_secs(1) } else { backstop };
+                tokio::select! {
+                    _ = stop.changed() => break,
+                    _ = tokio::time::sleep(delay) => {
+                        if !failed {
+                            backstop = (backstop * 2).min(std::time::Duration::from_secs(1800));
+                        }
+                    }
+                    result = wake.changed() => {
+                        if result.is_err() { break }
+                        backstop = session_lifecycle::MAINTENANCE_INTERVAL;
+                        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    }
+                }
             }
         });
         let weak = Arc::downgrade(self);
@@ -354,26 +413,29 @@ impl Hub {
     pub(crate) fn cloud_routes(&self) -> Vec<relay_link::CloudPeer> {
         self.relay.routes(self)
     }
-    // Hold through publication so a concurrent retirement cannot be undone
-    // by a stale Host publishing against the previous revision.
+    // Hold through publication so archive membership and event visibility
+    // are evaluated against the same revision.
     fn reconcile_archive_visibility(&self) -> Result<parking_lot::MutexGuard<'_, ArchiveCache>> {
+        #[cfg(test)]
+        self.archive_reconcile_calls.fetch_add(1, Ordering::Relaxed);
         let mut cache = self.archives.lock();
-        let revision = self.store.document_revision("workspaces")?;
-        if cache.revision == Some(revision) {
+        let revisions = (
+            self.store.document_revision("workspaces")?,
+            self.store.document_revision(session_lifecycle::DOCUMENT)?,
+        );
+        if cache.revisions == Some(revisions) {
             return Ok(cache);
         }
-        let document = self.store.shared_document("workspaces")?;
-        let current = document["revision"].as_u64().unwrap_or_default();
-        let ids: HashSet<String> = document["value"]["global"]["archivedSessionIds"]
-            .as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned).collect();
+        let workspace = self.store.shared_document("workspaces")?;
+        let lifecycle = self.store.shared_document(session_lifecycle::DOCUMENT)?;
+        let ids = session_lifecycle::archive_projection(&workspace["value"], &lifecycle["value"]);
         if *cache.ids != ids {
-            if let Some(ctx) = self.ctx.upgrade() {
-                let archived = ids.iter().map(String::as_str).collect();
-                ctx.runtimes.retire_archived(&ctx, &archived)?;
-            }
             cache.ids = Arc::new(ids);
         }
-        cache.revision = Some(current);
+        cache.revisions = Some((
+            workspace["revision"].as_u64().unwrap_or_default(),
+            lifecycle["revision"].as_u64().unwrap_or_default(),
+        ));
         Ok(cache)
     }
 
@@ -412,6 +474,15 @@ impl Hub {
     pub fn node_id(&self) -> &str {
         &self.config.node_id
     }
+    pub fn is_local_node(&self, node: Option<&str>) -> bool {
+        node.map(str::trim).is_none_or(|node| {
+            matches!(node, "" | "local" | "self")
+                || node == self.node_id()
+                || self.ctx.upgrade().is_some_and(|ctx| {
+                    crate::cloud_sync::CloudSyncManager::matches_installation(&ctx, node)
+                })
+        })
+    }
     pub(crate) fn agent_authority(&self) -> Result<Option<String>> {
         agent_authority::node(self)
     }
@@ -422,7 +493,8 @@ impl Hub {
         api::router(self.clone()).merge(ext::router(self.clone()))
     }
     async fn workspace(self: &Arc<Self>, node: &str, command: workspaces::Command) -> Result<serde_json::Value> {
-        if node == self.node_id() || node.is_empty() { return workspaces::execute(self.clone(), command).await }
+        if self.is_local_node(Some(node)) { return workspaces::execute(self.clone(), command).await }
+        anyhow::ensure!(!command.local_only(), "session identity and archive state require the local execution controller");
         if !self.routable(node) { bail!("unknown workspace execution node") }
         let timeout = std::time::Duration::from_secs(match command {
             workspaces::Command::AgentConfiguration | workspaces::Command::DelegationConfiguration { .. } => 5,

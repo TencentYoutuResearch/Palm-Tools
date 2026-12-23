@@ -58,6 +58,10 @@ function directoryFixture(options) {
   const client = {
     async call(path, body) {
       calls.push(path)
+      if (path.endsWith('/workspaces')) {
+        assert.deepEqual(body, { action: 'archive-projection' })
+        return { archived_session_ids: [] }
+      }
       assert.equal(body, undefined)
       if (path === '/api/v1/messaging/sessions') return { sessions: rows.map(row => ({ ...row, token: 'private' })) }
       if (path.endsWith('/runtime/sessions?live_only=1')) {
@@ -78,7 +82,6 @@ function directoryFixture(options) {
         'kode:runtime:gui:4': { kind: 'helper', parent: 'main' },
         watch: { kind: 'watch', parent: 'main', agent: 'Watcher', agent_type: 'cursor', agent_id: 'watcher', model: 'grok' },
       } } }
-      if (path.endsWith('/workspaces')) return {}
       assert.fail(path)
     },
   }
@@ -229,7 +232,7 @@ test('messaging-api passes partnerAvatarId only for bot_kind === main, letting a
           },
         }
       }
-      if (path.endsWith('/workspaces')) return {}
+      if (path.endsWith('/workspaces')) return { archived_session_ids: [] }
       assert.fail(path)
     },
   }
@@ -273,4 +276,30 @@ test('name backfill reads persisted titles without resuming or touching unowned 
     { sessionId: 'foreign', projections: { values: { title: 'Other project' } } },
   ] }) }, { call: async (path, body) => { calls.push({ path, body }) } }, new Set(['owned']))
   assert.deepEqual(calls, [{ path: '/api/v1/messaging/sessions/owned/title', body: { title: 'Code review' } }])
+})
+
+test('persisted local dispatch links resolve activity and navigation after migration', async () => {
+  const { read, client } = directoryFixture()
+  const call = client.call.bind(client)
+  const child = 'mobile-dispatched'
+  client.call = async (path, body) => {
+    if (path.endsWith('/session-tree')) {
+      return { value: { links: {
+        [child]: { parent: 'session-main', child_id: 42, kind: 'subtask', title: 'Dispatched', created: 900 },
+      } } }
+    }
+    if (path.endsWith('/runtime/sessions?live_only=1')) {
+      return { sessions: [{
+        id: 42, runtime: 'dsh', runtime_session_id: child, status: 'idle',
+        child_started_at: 1000, child_last_active_at: 3500,
+      }] }
+    }
+    return call(path, body)
+  }
+  const { links: [link] } = await read('session-tree')
+  assert.equal(link.child, child)
+  assert.equal(link.parent, 'session-main')
+  assert.equal(link.child_node_id, undefined)
+  assert.equal(link.started_at, 1000)
+  assert.equal(link.last_active_at, 3500)
 })

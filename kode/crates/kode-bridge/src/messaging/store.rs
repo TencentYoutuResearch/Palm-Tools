@@ -29,6 +29,8 @@ struct NativeLease {
 mod documents;
 pub struct Store {
     documents: Mutex<HashMap<String,std::sync::Arc<serde_json::Value>>>,
+    pub(super) workspace_revision: tokio::sync::watch::Sender<u64>,
+    pub(super) lifecycle_wake: tokio::sync::watch::Sender<()>,
     pub(super) dispatch: std::sync::Arc<tokio::sync::Notify>,
     pub(super) db: Mutex<Connection>,
     pub node_id: String,
@@ -41,6 +43,10 @@ pub struct Store {
     pub(super) changed: tokio::sync::watch::Sender<u64>,
 }
 impl Store {
+    pub(crate) fn subscribe_workspace_revision(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.workspace_revision.subscribe()
+    }
+
     pub(super) fn document_revision(&self, key: &str) -> Result<u64> {
         let db = self.db.lock();
         if let Some(doc) = self.documents.lock().get(key) {
@@ -137,6 +143,8 @@ impl Store {
             node_id: node_id.into(),
             _lock: lock,
             native_leases: Mutex::new(HashMap::new()),
+            workspace_revision: tokio::sync::watch::channel(0).0,
+            lifecycle_wake: tokio::sync::watch::channel(()).0,
             changed: tokio::sync::watch::channel(0).0,
         };
         for mut m in store.open_messages()? {
@@ -526,7 +534,11 @@ impl Store {
     }
     /// Read-only wakeup probe; unlike claim this never renews ownership or consumes work.
     pub fn pending_count(&self, session: &str) -> Result<u64> {
-        Ok(self.db.lock().query_row(
+        self.pending_count_locked(&self.db.lock(), session)
+    }
+
+    fn pending_count_locked(&self, db: &Connection, session: &str) -> Result<u64> {
+        Ok(db.query_row(
             "SELECT COUNT(*) FROM messages m WHERE target_node=?1 AND target_session=?2 AND (
                 (json_extract(m.body,'$.status')='received' AND json_extract(m.body,'$.expires_at')>?3)
                 OR EXISTS (SELECT 1 FROM runtime_deliveries d WHERE d.message_id=m.id AND d.session=?2 AND d.phase<2

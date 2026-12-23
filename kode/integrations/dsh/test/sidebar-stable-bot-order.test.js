@@ -3,10 +3,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
+import { readFileSync } from 'node:fs'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { botsView } from '../src/bots-api.js'
 
 const source = await readAgentClientSource()
+const statusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() })
 const kodeT = (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key
 const between = (from, to) => { const start = source.indexOf(from); assert.ok(start >= 0, from); return source.slice(start, source.indexOf(to, start)) }
@@ -32,6 +34,7 @@ function sidebarScope(initialBots = []) {
     setTimeout, clearTimeout,
   }
   vm.runInNewContext([
+    statusSource,
     between('  const BOTS_COLLAPSED_KEY', '  function BotsSidebarSection('),
     between('  function BotsSidebarSection(', '  function botBannerStyle('),
     between('  function useCurrentSessionId()', '  function BotModelPicker('),

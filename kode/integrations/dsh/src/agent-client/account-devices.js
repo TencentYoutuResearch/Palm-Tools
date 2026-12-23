@@ -311,7 +311,7 @@
     return Array.from(trimmed)[0].toUpperCase()
   }
 
-  function AccountUpdateButton({ expanded = false }) {
+  function AccountUpdateButton({ expanded = false, collapsed = false }) {
     const [state, setState] = useState(null)
     useEffect(() => {
       const host = window.kodeHost
@@ -340,6 +340,12 @@
     const { update, phase, currentVersion, downloaded, contentLength, error, beta, checked, unavailable, pendingVersion } = state
     const ready = phase === 'installed'
     const busy = !ready && phase !== 'idle'
+    const updateState = error ? 'error' : ready ? 'ready' : busy ? 'busy' : update ? 'available' : 'idle'
+    // The 36px rail is a vertical footer stack: an idle check button would
+    // permanently occupy a second row for no action. The menu still offers a
+    // manual check, so only actionable states render the control.
+    const actionable = Boolean(update || ready || busy || error)
+    if (collapsed && !actionable) return null
     const progress = phase === 'downloading' && contentLength > 0
       ? Math.min(100, Math.round(downloaded / contentLength * 100))
       : null
@@ -362,20 +368,63 @@
     const request = action => void window.kodeHost?.request?.(action)?.catch?.(() => {})
     const action = ready ? 'app-update-restart' : update ? 'app-update-install' : 'app-update-check'
     const title = [label, currentVersion && `Kode ${currentVersion}`, detail].filter(Boolean).join(' · ')
-    if (expanded) return h('div', { className: 'kode-account-row' },
-      h('div', null, `Kode ${currentVersion}`),
-      h('div', { role: error ? 'alert' : 'status' }, detail || (busy ? label : '')),
-      h('button', { type: 'button', disabled: busy || ready, onClick: () => request('app-update-check') }, checkLabel),
-      (update || ready) && h('button', { type: 'button', disabled: busy, onClick: () => request(action) }, label),
-      h('label', null,
-        h('input', { type: 'checkbox', checked: !!beta, disabled: busy || ready,
-          onChange: event => request(event.currentTarget.checked ? 'app-update-beta-on' : 'app-update-beta-off') }),
-        kodeT('接收 Beta 更新'),
-      ),
-    )
+    const icon = busy ? IconLoadingOutlineRegular : ready ? IconCheckCircleOutlineRegular
+      : error || unavailable ? IconWarningOutlineRegular : update ? IconDownloadOutlineRegular : IconRefreshOutlineRegular
+    if (expanded) {
+      const manual = update?.manual
+      const unsigned = update?.manualReason === 'unsigned-installation'
+      const status = busy || ready ? label : error ? kodeT('更新失败')
+        : detail && (unavailable || pendingVersion) ? detail
+        : update ? kodeT('发现新版本 {version}', { version: update.version })
+        : checked ? detail : checkLabel
+      const hint = ready ? kodeT('重启会中断当前会话，请先保存工作。')
+        : manual ? unsigned
+          ? kodeT('此构建未签名。请在浏览器下载安装包并手动更新。')
+          : kodeT('此版本没有自动更新源。请在浏览器下载安装包并手动更新。')
+        : null
+      const capability = manual && (unsigned ? kodeT('未签名构建') : kodeT('无自动更新源'))
+      return h('section', { className: 'kode-settings-group kode-update-panel', 'data-update-state': updateState },
+        h(SettingsTitle, { icon: IconDownloadOutlineRegular, note: kodeT('启动时及每 4 小时自动检查更新。') }, kodeT('软件更新')),
+        h('div', { className: 'kode-settings-card' },
+          h('div', { className: 'kode-integration-row kode-update-row' },
+            h('span', { className: 'kode-account-row-main', 'aria-live': 'polite' },
+              h(icon, { size: 18, className: 'kode-update-icon', 'aria-hidden': true }),
+              h('span', { className: 'kode-account-row-copy' },
+                h('span', { className: 'kode-update-title' },
+                  h('strong', null, status),
+                  currentVersion && h(SettingsTag, { tone: 'version' }, `v${currentVersion}`),
+                  capability && h(SettingsTag, { className: 'kode-settings-tag kode-update-capability' }, capability)),
+                hint && h('span', { className: 'kode-config-note' }, hint))),
+            h('span', { className: 'kode-account-actions' },
+              h(Button, { size: 'sm', variant: update || ready ? 'ghost' : 'outline',
+                disabled: busy || ready || unavailable, onClick: () => request('app-update-check') }, checkLabel),
+              (update || ready) && h(Button, { size: 'sm', variant: ready ? 'primary' : 'outline',
+                disabled: busy, onClick: () => request(action) },
+                ready ? kodeT('重启 Kode') : manual
+                  ? kodeT('在浏览器下载 Kode {version}', { version: update.version })
+                  : kodeT('升级 Kode 至 {version}', { version: update.version }),
+                manual && !ready && h('span', { 'aria-hidden': true }, '↗')))),
+          phase === 'downloading' && h('div', { className: 'kode-deployment-progress kode-update-progress-track',
+            role: 'progressbar', 'aria-label': kodeT('正在下载更新…'), 'aria-valuenow': progress ?? undefined,
+            'data-indeterminate': progress === null },
+            h('span', { className: 'kode-update-progress-bar',
+              style: progress === null ? undefined : { transform: `scaleX(${progress / 100})` } })),
+          error && h('p', { className: 'kode-account-error', role: 'alert' }, detail),
+          update?.releaseNotes && h('details', { className: 'kode-update-notes' },
+            h('summary', null, kodeT('版本说明')), h('div', null, update.releaseNotes)),
+          h('label', { className: 'kode-integration-row kode-update-channel' },
+            h('span', { className: 'kode-account-row-copy' },
+              h('strong', null, kodeT('试用 Beta 版本')),
+              h('span', { className: 'kode-config-note' }, kodeT('提前获取新功能和修复。'))),
+            h('input', { type: 'checkbox', role: 'switch', checked: !!beta, disabled: busy || ready,
+              'aria-label': kodeT('试用 Beta 版本'),
+              onChange: event => request(event.currentTarget.checked ? 'app-update-beta-on' : 'app-update-beta-off') }))))
+    }
     return h('button', {
       type: 'button',
       className: 'kode-account-update',
+      'data-update-state': updateState,
+      'data-indeterminate': phase === 'downloading' && progress === null,
       disabled: busy,
       'aria-label': title,
       title,
@@ -403,6 +452,12 @@
       { id: 'settings', label: '设置', icon: h(IconSettingsOutlineRegular, { size: 14 }) },
       { id: 'kode-account', label: 'Kode 账号管理', icon: h(IconUsersOutlineRegular, { size: 14 }) },
     ]
+    // The collapsed rail can hide the idle check button, so keep the manual
+    // check reachable from the menu when the host can service it.
+    if (window.kodeHost?.request) {
+      items.push({ id: 'check-updates', label: kodeT('检查更新'), icon: h(IconRefreshOutlineRegular, { size: 14 }) })
+    }
+    const accountLabel = signedIn ? kodeT('Kode 账号：{name}', { name: displayName }) : kodeT('登录 Kode 账号')
 
     return h('div', { className: 'kode-account-launcher', 'data-collapsed': !wide },
       // Keep native launcher invisibly mounted so DSH native login/signout modals & effects remain alive.
@@ -420,13 +475,15 @@
             if (props.openSettings) props.openSettings('general')
             else openSettings(slots, 'general')
           } else if (id === 'kode-account') openSettings(slots, 'kode-account')
+          else if (id === 'check-updates') void window.kodeHost?.request?.('app-update-check')?.catch?.(() => {})
         },
         anchor: h('button', {
           type: 'button',
           className: 'kode-account-trigger',
           'data-collapsed': !wide,
           'data-signed-in': signedIn,
-          'aria-label': signedIn ? kodeT('Kode 账号：{name}', { name: displayName }) : '登录 Kode 账号',
+          'aria-label': accountLabel,
+          title: wide ? undefined : accountLabel,
           'aria-haspopup': 'menu',
           'aria-expanded': menuOpen,
           onClick: () => setMenuOpen(v => !v),
@@ -445,7 +502,7 @@
           ),
         ),
       }),
-      h(AccountUpdateButton),
+      h(AccountUpdateButton, { collapsed: !wide }),
     )
   }
 

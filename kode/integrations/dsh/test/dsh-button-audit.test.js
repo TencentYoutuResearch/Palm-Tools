@@ -12,6 +12,7 @@ import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
 const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const statusSource = readFileSync(new URL('../src/agent-client/bot-status.js', import.meta.url), 'utf8')
 const agentClientDir = fileURLToPath(new URL('../src/agent-client/', import.meta.url))
 
 const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) })
@@ -428,7 +429,7 @@ test('PendingBadge renders a semantic <button> when interactive and BotsNest nev
     createPortal: child => child,
   }
   const nestSlice = source.slice(source.indexOf('  function BotsNest('), source.indexOf('  function BotModelPicker('))
-  vm.runInNewContext(`${nestSlice}\nglobalThis.BotsNest = BotsNest`, nestScope)
+  vm.runInNewContext(`${statusSource}\n${nestSlice}\nglobalThis.BotsNest = BotsNest`, nestScope)
 
   const bots = [{ id: 'b1', name: 'Alpha', main_session_id: 'm1', sessions: [{ id: 'm1' }, { id: 'pending-sess' }], last_active_at: 100 }]
   const expandPending = node => {

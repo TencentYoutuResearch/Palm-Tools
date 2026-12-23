@@ -282,6 +282,11 @@ impl CloudSyncManager {
         manager
     }
 
+    #[cfg(test)]
+    pub(crate) fn isolated_for_test(ctx: Arc<crate::Ctx>, config_path: PathBuf) -> Self {
+        Self::with_config_path(ctx, config_path)
+    }
+
     fn with_config_path(ctx: Arc<crate::Ctx>, config_path: PathBuf) -> Self {
         let mut shared = ctx.cloud_sync.lock();
         if let Some(inner) = shared.upgrade() {
@@ -972,6 +977,11 @@ impl CloudSyncManager {
         let backend = self.account_backend().ok_or("sign in to a Kode account first")?;
         let session = self.fresh_session(&backend.id).await?;
         Ok((backend.server_url, session.access_token))
+    }
+
+    pub(crate) fn matches_installation(ctx: &crate::Ctx, node: &str) -> bool {
+        let manager = ctx.cloud_sync.lock().upgrade();
+        manager.is_some_and(|inner| inner.config.lock().installation_id == node)
     }
 
     pub(crate) fn installation_id(&self) -> String {
@@ -1712,6 +1722,8 @@ impl CloudSyncManager {
         // drain retained history into the same socket that carries commands.
         let mut tracker = kode_protocol::StreamTracker::new(self.inner.ctx.bus.latest_seq());
         let mut events = self.inner.ctx.bus.subscribe();
+        let mut workspace_revision = self.inner.ctx.runtimes.workbench_store.lock().upgrade()
+            .map(|store| store.subscribe_workspace_revision());
         let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -1899,6 +1911,18 @@ impl CloudSyncManager {
                         } else {
                             self.send_metadata_hello(&mut socket).await?;
                         }
+                    }
+                }
+                changed = async {
+                    match workspace_revision.as_mut() {
+                        Some(revision) => revision.changed().await,
+                        None => std::future::pending().await,
+                    }
+                }, if sync_enabled => {
+                    if changed.is_ok() {
+                        snapshotted_session_ids = self.send_snapshot(&mut socket).await?;
+                    } else {
+                        workspace_revision = None;
                     }
                 }
                 _ = heartbeat.tick() => {
@@ -2212,6 +2236,7 @@ pub fn session_snapshots(ctx: &crate::Ctx) -> Vec<Value> {
     );
     let mut snapshots = dedupe_session_snapshots(snapshots);
     project_mobile_workspaces(ctx, &mut snapshots);
+    snapshots.retain(|row| row["dto"]["archived"] != true);
     if let Some(hub) = ctx.node_hub.lock().upgrade() {
         hub.annotate_messaging_sessions(&mut snapshots);
     }

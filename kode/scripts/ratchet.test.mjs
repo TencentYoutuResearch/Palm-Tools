@@ -40,4 +40,5 @@ test('strict mode gates production bug fixes without touched evidence', t => {
   assert.equal(evaluate([entry], { ...options, strict: true, paths: [production, evidence] }).ok, true);
   assert.equal(evaluate([entry], { ...options, strict: true, paths: [production, 'kode/test/deleted.test.mjs'] }).ok, false);
   assert.equal(evaluate([entry], { ...options, strict: true, titles: ['feat: add worker'] }).ok, true);
+  assert.equal(evaluate([entry], { ...options, strict: true, titles: ['refactor(worker)!: consolidate'] }).ok, false);
 });

@@ -3,6 +3,16 @@ import { homedir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 import { isolationSpecFor } from './agent-session-isolation.js'
 import { permitted, policyFor } from './native-extensions.js'
+import {
+  REDACTED_VALUE,
+  detectSensitiveHeaders,
+  isReservedMcpServerName,
+  redactInlineSecrets,
+  redactMcpHeaders,
+  redactMcpServer,
+  redactMcpUrl,
+  resolveConnectorServerName,
+} from './bot-capabilities.js'
 
 const component = value => typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/.test(value)
 const threadKey = value => typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(value) && !value.includes('..')
@@ -14,6 +24,71 @@ const isRealDir = path => {
 const isRealFile = path => {
   const stat = lstat(path)
   return Boolean(stat && !stat.isSymbolicLink() && stat.isFile())
+}
+
+const SECRET_FIELD_RE = /^(?:env|headers|http_headers|secret|secrets|token|tokens|password|passwd|pwd|api[-_]?key|apikey|auth|authorization|proxy[-_]?authorization|credential|credentials|cookie|cookies|set-cookie|private[-_]?key|access[-_]?token|refresh[-_]?token|oauth|oauth[-_]?token|bearer|session[-_]?id|client[-_]?secret)$/i
+
+function sanitizeMetadataValue(value, depth = 0) {
+  if (depth > 4) return undefined
+  if (value == null) return value
+  if (typeof value === 'string') return redactInlineSecrets(value)
+  if (typeof value === 'number' || typeof value === 'boolean') return value
+  if (Array.isArray(value)) {
+    return value
+      .map(item => sanitizeMetadataValue(item, depth + 1))
+      .filter(item => item !== undefined)
+  }
+  if (typeof value === 'object') {
+    const clean = {}
+    for (const [key, entry] of Object.entries(value)) {
+      if (SECRET_FIELD_RE.test(key)) continue
+      const sanitized = sanitizeMetadataValue(entry, depth + 1)
+      if (sanitized !== undefined) clean[key] = sanitized
+    }
+    return clean
+  }
+  return undefined
+}
+
+function sanitizeMetadataList(entries) {
+  if (!Array.isArray(entries)) return []
+  return entries
+    .filter(item => item != null)
+    .map(item => sanitizeMetadataValue(item))
+    .filter(item => item !== undefined)
+}
+
+function sanitizePackageMcpEntries(entries) {
+  if (!Array.isArray(entries)) return []
+  const result = []
+  for (const row of entries) {
+    if (!row || typeof row !== 'object') continue
+    if (isReservedMcpServerName(row.name)) continue
+    const clean = {}
+    for (const [key, value] of Object.entries(row)) {
+      if (key === 'headers' || key === 'http_headers') {
+        clean.headers = redactMcpHeaders(value)
+        const sensitiveHeaders = detectSensitiveHeaders(value)
+        if (sensitiveHeaders.length) clean.sensitiveHeaders = sensitiveHeaders
+        continue
+      }
+      if (key === 'env') {
+        clean.env = redactMcpHeaders(value)
+        const sensitiveEnv = detectSensitiveHeaders(value)
+        if (sensitiveEnv.length) clean.sensitiveEnv = sensitiveEnv
+        continue
+      }
+      if (key === 'url' || key === 'serverUrl' || key === 'httpUrl') {
+        clean[key] = redactMcpUrl(value)
+        continue
+      }
+      if (SECRET_FIELD_RE.test(key)) continue
+      const sanitized = sanitizeMetadataValue(value)
+      if (sanitized !== undefined) clean[key] = sanitized
+    }
+    result.push(clean)
+  }
+  return result
 }
 
 function executableStem(profile) {
@@ -130,6 +205,8 @@ export function withLegacyBotRuntime(profile, context, threadId, home = homedir(
 
 export function botPluginView(hub, bot, profile) {
   const target = hub?.profileTargets?.[profile?.id] ?? profile?.type
+  const botId = typeof bot?.id === 'string' && bot.id.trim() ? bot.id.trim() : undefined
+  const permitContext = botId ? { botId, ...(bot?.child ? { child: true } : {}) } : undefined
   const plugins = []
   for (const source of hub?.sources ?? []) {
     if (!source.release) continue
@@ -138,18 +215,187 @@ export function botPluginView(hub, bot, profile) {
     for (const pkg of packages) {
       const key = pkg.key ?? pkg.path
       const installScope = policyFor(source, key)
-      if (!permitted(source, { ...pkg, key }, { botId: bot.id })) continue
+      if (!permitted(source, { ...pkg, key }, permitContext)) continue
+      const safePkg = Object.fromEntries(Object.entries(pkg).filter(([field]) => !SECRET_FIELD_RE.test(field)))
+      const skills = sanitizeMetadataList(pkg.skills)
+      const mcp = sanitizePackageMcpEntries(pkg.mcp)
+      const commands = sanitizeMetadataList(pkg.commands)
+      const agents = sanitizeMetadataList(pkg.agents)
+      const rules = sanitizeMetadataList(pkg.rules)
+      const hooks = sanitizeMetadataList(pkg.hooks)
       if (installScope.mode === 'selected') {
-        if (!pkg.skills?.length && !pkg.mcp?.length) continue
-        plugins.push({ ...pkg, hooks: [], commands: [], agents: [], rules: [], sourceId: source.id, packageKey: key, installScope, target })
+        if (!skills.length && !mcp.length && !commands.length && !agents.length && !rules.length && !hooks.length) continue
+        plugins.push({ ...safePkg, skills, mcp, commands, agents, rules, hooks, sourceId: source.id, packageKey: key, installScope, target })
       } else if (nativeTarget) {
-        plugins.push({ ...pkg, sourceId: source.id, packageKey: key, installScope, target })
+        plugins.push({ ...safePkg, skills, mcp, commands, agents, rules, hooks, sourceId: source.id, packageKey: key, installScope, target })
       }
     }
   }
   const counts = Object.fromEntries(['skills', 'mcp', 'hooks', 'commands', 'agents', 'rules'].map(key =>
     [key, plugins.reduce((n, row) => n + (row[key]?.length ?? 0), 0)]))
   counts.plugins = plugins.length
-  counts.skills += bot.skills?.length ?? 0
+  counts.skills += bot?.skills?.length ?? 0
   return { effectivePlugins: plugins, capabilityCounts: counts }
+}
+
+function iterableServers(input) {
+  if (!input) return []
+  if (input instanceof Map) {
+    return [...input.entries()].map(([name, row]) => (row && typeof row === 'object' ? { ...row, name: row.name ?? name } : null)).filter(Boolean)
+  }
+  if (Array.isArray(input)) return input.filter(row => row && typeof row === 'object')
+  if (typeof input === 'object') {
+    return Object.entries(input)
+      .filter(([, row]) => row && typeof row === 'object')
+      .map(([name, row]) => ({ ...row, name: row.name ?? name }))
+  }
+  return []
+}
+
+function normalizeManifestConnector(entry, botId) {
+  if (!entry || typeof entry !== 'object' || entry.enabled === false) return null
+  const isRecord = Boolean(entry.config && typeof entry.config === 'object')
+  if (isRecord && entry.type && entry.type !== 'mcp') return null
+  const owner = typeof (entry.bot_id ?? entry.botId) === 'string' ? (entry.bot_id ?? entry.botId).trim() : ''
+  if (owner && botId && owner !== botId) return null
+  if (owner && !botId) return null
+  const cfg = isRecord ? entry.config : entry
+  const resolved = resolveConnectorServerName(entry)
+  if (resolved.blocked) return null
+  const { name } = resolved
+  const url = cfg.url ?? cfg.serverUrl ?? cfg.httpUrl ?? entry.url ?? entry.serverUrl ?? entry.httpUrl
+  if (typeof url === 'string' && url.trim()) {
+    const rawType = cfg.transport ?? (cfg.type !== 'mcp' ? cfg.type : undefined) ?? entry.transport ?? (entry.type !== 'mcp' ? entry.type : undefined)
+    const headers = cfg.headers ?? cfg.http_headers ?? entry.headers ?? entry.http_headers ?? {}
+    return { ...redactMcpServer({ name, type: rawType === 'sse' ? 'sse' : 'http', url: url.trim(), headers }), source: 'connector' }
+  }
+  if (typeof (cfg.command ?? entry.command) === 'string' && (cfg.command ?? entry.command).trim()) {
+    return {
+      ...redactMcpServer({
+        name,
+        command: (cfg.command ?? entry.command).trim(),
+        args: Array.isArray(cfg.args ?? entry.args) ? (cfg.args ?? entry.args).map(String) : [],
+        env: cfg.env ?? entry.env ?? {},
+        cwd: cfg.cwd ?? entry.cwd,
+      }),
+      source: 'connector',
+    }
+  }
+  return null
+}
+
+/**
+ * Pure formatter for a redacted readable MCP/Plugin capability manifest.
+ */
+export function formatBotCapabilityManifest(manifest) {
+  const lines = []
+  const plugins = manifest?.plugins ?? []
+  const servers = manifest?.mcpServers ?? []
+  lines.push(`Plugins (${plugins.length}):`)
+  if (!plugins.length) {
+    lines.push('- (none)')
+  } else {
+    for (const plugin of plugins) {
+      const parts = ['skills', 'commands', 'agents', 'rules', 'hooks', 'mcp']
+        .filter(key => plugin[key]?.length)
+        .map(key => `${key}(${plugin[key].length})`)
+      const label = [plugin.sourceId, plugin.name ?? plugin.packageKey].filter(Boolean).join(' / ')
+      lines.push(`- ${label} [${plugin.scope ?? 'all'}]${parts.length ? `: ${parts.join(', ')}` : ''}`)
+    }
+  }
+  lines.push(`MCP Servers (${servers.length}):`)
+  if (!servers.length) {
+    lines.push('- (none)')
+  } else {
+    for (const server of servers) {
+      const headerEntries = Object.entries(server.headers ?? {})
+      const headerText = headerEntries.length
+        ? ` (headers: ${headerEntries.map(([k, v]) => `${k}=${v}`).join(', ')})`
+        : ''
+      const location = server.url ?? server.command ?? ''
+      const sourceTag = server.source ? ` [${server.source}]` : ''
+      lines.push(`- ${server.name} [${server.type ?? 'http'}]${sourceTag}${location ? ` ${location}` : ''}${headerText}`)
+    }
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Pure function producing a redacted, human-readable MCP/Plugin manifest for a bot.
+ * Never touches the filesystem and never mutates input objects.
+ */
+export function botCapabilityManifest(hub, bot, profile, options = {}) {
+  const target = hub?.profileTargets?.[profile?.id] ?? profile?.type ?? null
+  const botId = typeof bot?.id === 'string' && bot.id.trim() ? bot.id.trim() : null
+  const { effectivePlugins, capabilityCounts } = botPluginView(hub, bot, profile)
+
+  const plugins = effectivePlugins.map(pkg => ({
+    sourceId: pkg.sourceId,
+    packageKey: pkg.packageKey,
+    name: pkg.name ?? pkg.packageKey ?? pkg.sourceId,
+    scope: pkg.installScope?.mode ?? 'all',
+    skills: pkg.skills ?? [],
+    commands: pkg.commands ?? [],
+    agents: pkg.agents ?? [],
+    rules: pkg.rules ?? [],
+    hooks: pkg.hooks ?? [],
+    mcp: pkg.mcp ?? [],
+  }))
+
+  const mcpServers = []
+  const seenServers = new Set()
+  const addServer = entry => {
+    if (!entry || typeof entry.name !== 'string' || !entry.name.trim()) return
+    if (isReservedMcpServerName(entry.name) || seenServers.has(entry.name)) return
+    seenServers.add(entry.name)
+    mcpServers.push(entry)
+  }
+
+  for (const row of iterableServers(options?.servers)) {
+    if (isReservedMcpServerName(row.name)) continue
+    addServer({
+      ...redactMcpServer(row),
+      ...(row.source ? { source: row.source } : { source: 'plugin' }),
+      ...(row.sourceId ? { sourceId: row.sourceId } : {}),
+      ...(row.packageKey ? { packageKey: row.packageKey } : {}),
+    })
+  }
+
+  for (const pkg of effectivePlugins) {
+    for (const row of pkg.mcp ?? []) {
+      if (!row?.name || isReservedMcpServerName(row.name)) continue
+      const normalized = row.url
+        ? redactMcpServer({ name: row.name, type: row.type === 'sse' ? 'sse' : 'http', url: row.url, headers: row.headers ?? {} })
+        : {
+            name: row.name,
+            type: row.type ?? 'stdio',
+            ...(row.command ? { command: row.command } : {}),
+            ...(row.headers ? { headers: redactMcpHeaders(row.headers) } : {}),
+            ...(row.sensitiveHeaders?.length ? { sensitiveHeaders: [...row.sensitiveHeaders] } : {}),
+          }
+      addServer({ ...normalized, source: 'plugin', sourceId: pkg.sourceId, packageKey: pkg.packageKey })
+    }
+  }
+
+  for (const row of iterableServers(options?.connectorMcpServers)) {
+    const normalized = normalizeManifestConnector(row, botId)
+    if (normalized) addServer(normalized)
+  }
+
+  const counts = {
+    ...capabilityCounts,
+    mcp: mcpServers.length,
+  }
+
+  const manifest = {
+    botId,
+    target,
+    plugins,
+    mcpServers,
+    counts,
+  }
+  return {
+    ...manifest,
+    summary: formatBotCapabilityManifest(manifest),
+  }
 }

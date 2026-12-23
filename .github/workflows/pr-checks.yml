@@ -2,6 +2,7 @@ name: PR checks
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -31,9 +32,12 @@ jobs:
 
       - name: Check PR local validation block
         # Reads the event payload locally; no API call and no extra runner.
-        # Soft only: missing fields are annotated and recorded in the summary,
-        # so an urgent merge is never blocked. Use --strict locally to gate.
         run: node kode/scripts/check-pr-local-validation.mjs --event "$GITHUB_EVENT_PATH"
+
+      - name: Enforce invariant ratchet
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: node kode/scripts/ratchet.mjs --strict --base HEAD^1 --title "$PR_TITLE"
 
       - name: Check changed files
         shell: bash
@@ -72,7 +76,7 @@ jobs:
           fi
 
       - name: Test PR check scripts
-        run: node --test kode/scripts/check-pr-local-validation.test.mjs kode/scripts/check-bare-cjk.test.mjs
+        run: node --test kode/scripts/check-pr-local-validation.test.mjs kode/scripts/check-bare-cjk.test.mjs kode/scripts/ratchet.test.mjs kode/scripts/verify.test.mjs
 
       - name: Check Cargo lockfile
         working-directory: kode
@@ -87,3 +91,96 @@ jobs:
       - name: Check DSH translations
         working-directory: kode/integrations/dsh
         run: npm run i18n:check
+
+  session-contracts:
+    name: Session relation contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Detect session implementation changes
+        id: changes
+        run: |
+          changed() { ! git diff --quiet --no-renames HEAD^1 HEAD -- "$@"; }
+          select_check() {
+            local name=$1
+            shift
+            if changed "$@"; then echo "$name=true" >> "$GITHUB_OUTPUT"; fi
+          }
+          select_check session .github/workflows/pr-checks.yml kode/Cargo.toml kode/Cargo.lock \
+            kode/crates/kode-bridge/src/messaging/ kode/crates/kode-bridge/src/{cloud_sync,hosted_sessions,runtime,session_mcp}.rs \
+            kode/apps/gui/src-tauri/src/model_monitor.rs kode/integrations/dsh/
+          select_check gui kode/apps/gui/src-tauri/src/model_monitor.rs
+          select_check dsh .github/workflows/pr-checks.yml kode/integrations/dsh/ kode/crates/kode-bridge/src/
+          select_check guard .github/workflows/pr-checks.yml kode/integrations/dsh/ kode/crates/
+          select_check timers .github/workflows/pr-checks.yml kode/crates/ kode/integrations/dsh/ kode/apps/gui/ kode/apps/shell-electron/
+      - uses: actions/setup-node@v6
+        if: steps.changes.outputs.dsh == 'true' || steps.changes.outputs.timers == 'true' || steps.changes.outputs.guard == 'true'
+        with:
+          node-version: '24'
+      - name: Test DSH session consumers
+        if: steps.changes.outputs.dsh == 'true'
+        working-directory: kode/integrations/dsh
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --include=optional --no-audit --no-fund
+          tests=(child-session-visibility-contract bot-partner-contract sidebar-bots-hierarchy)
+          add_tests() {
+            local names=$1
+            shift
+            if ! git diff --quiet --no-renames HEAD^1 HEAD -- "$@"; then
+              read -ra selected <<< "$names"
+              tests+=("${selected[@]}")
+            fi
+          }
+          common=(package.json package-lock.json ':(top).github/workflows/pr-checks.yml')
+          add_tests 'relay-child-nav navigation subagents-pill' "${common[@]}" \
+            src/ packages/ test/{relay-child-nav,navigation,subagents-pill}.test.js test/headless-chrome.js \
+            ../../crates/kode-bridge/src/
+          add_tests 'partner-unread-read-write' "${common[@]}" \
+            src/ packages/ test/partner-unread-read-write.test.js ../../crates/kode-bridge/src/messaging/
+          add_tests 'desktop-host mcp' "${common[@]}" \
+            src/ packages/ test/{desktop-host,mcp}.test.js ../../crates/kode-bridge/src/
+          for i in "${!tests[@]}"; do tests[$i]="test/${tests[$i]}.test.js"; done
+          node --test "${tests[@]}"
+      - name: Check single-source baselines
+        if: steps.changes.outputs.guard == 'true'
+        env:
+          KODE_GUARD_BASE: HEAD^1
+        run: node --test kode/integrations/dsh/test/single-source-guard.test.js
+      - name: Check subsecond timer baseline
+        if: steps.changes.outputs.timers == 'true'
+        run: node --test kode/integrations/dsh/test/subsecond-timers.test.js
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.changes.outputs.session == 'true'
+        with:
+          toolchain: '1.89'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.changes.outputs.session == 'true'
+        with:
+          workspaces: kode
+      - name: Compile Bridge production targets
+        if: steps.changes.outputs.session == 'true'
+        working-directory: kode
+        run: cargo check --locked -p kode-bridge --lib --bins
+      - name: Install Linux GUI build dependencies
+        if: steps.changes.outputs.gui == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - name: Compile GUI on Linux
+        if: steps.changes.outputs.gui == 'true'
+        working-directory: kode
+        env:
+          # Compile-only check: the release job supplies the actual sidecars.
+          TAURI_CONFIG: '{"bundle":{"externalBin":null}}'
+        run: cargo check --locked -p kode-gui
+      - name: Test Bridge session relations and lifecycle
+        if: steps.changes.outputs.session == 'true'
+        working-directory: kode
+        run: |
+          cargo test --locked -p kode-bridge --lib messaging::session_ -- --test-threads=1
+          cargo test --locked -p kode-bridge --lib messaging::ext::orchestration_tools::tests::local_dispatch -- --test-threads=1
+          cargo test --locked -p kode-bridge --lib messaging::ext::tests::watches_and_helpers_reach_the_bot -- --test-threads=1

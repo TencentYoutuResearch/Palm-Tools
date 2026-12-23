@@ -202,7 +202,10 @@ export function registerAgentApi(ctx, service) {
     const disposeDirectory = ctx.on?.('kode/directory-changed', revision => {
       res.write(`event: directory_changed\ndata: ${JSON.stringify({ revision })}\n\n`)
     })
-    const heartbeat = setInterval(() => res.write(': keep-alive\n\n'), 15000)
+    // Transport liveness only. Directory snapshots are driven by invalidation.
+    const heartbeat = setInterval(() => {
+      if (!res.write('event: heartbeat\ndata: {}\n\n')) res.end()
+    }, 15000)
     res.on('close', () => { streams.delete(res); clearInterval(heartbeat); dispose?.(); disposeDirectory?.() })
     publish()
     res.write(`event: directory_changed\ndata: ${JSON.stringify({ revision: 0 })}\n\n`)

@@ -385,15 +385,28 @@ export class RuntimeBridge {
   }
   service(name) { return this.ctx.get?.(name) ?? this.ctx[name] }
   get ownsRuntime() { return !this.stop.signal.aborted && Date.now() < (this.runtimeLeaseUntil ?? 0) }
+  updateRuntimeLease(until) {
+    const wasOwner = this.ownsRuntime
+    this.runtimeLeaseUntil = until
+    clearTimeout(this.runtimeLeaseExpiry)
+    if (this.ownsRuntime) {
+      this.runtimeLeaseExpiry = setTimeout(() => {
+        this.runtimeLeaseUntil = 0
+        this.ctx.emit?.('kode/runtimes-changed')
+      }, until - Date.now())
+      this.runtimeLeaseExpiry.unref()
+    }
+    if (wasOwner !== this.ownsRuntime) this.ctx.emit?.('kode/runtimes-changed')
+  }
   async call(name, body) {
     const started = Date.now()
     try {
       const result = await this.backend.call(PREFIX + name, body, this.stop.signal)
       // Both operations renew the backend's 15-second lease.
-      if (name === 'publish' || name === 'claim') this.runtimeLeaseUntil = started + 15000
+      if (name === 'publish' || name === 'claim') this.updateRuntimeLease(started + 15000)
       return result
     } catch (error) {
-      if (name === 'publish' || (name === 'claim' && /runtime ownership changed/.test(error.message))) this.runtimeLeaseUntil = 0
+      if (name === 'publish' || (name === 'claim' && /runtime ownership changed/.test(error.message))) this.updateRuntimeLease(0)
       throw error
     }
   }
@@ -1307,7 +1320,7 @@ export class RuntimeBridge {
       if (fast !== undefined && selectedModel?.fastCapability?.transport !== 'model-variant') appendFastPreference(agent.session, route, fast, selectedModel?.fastCapability?.tier)
       const modelConfig = selection ? selection.modelConfig : preference?.modelConfig
       if (modelConfig) appendModelConfigPreference(agent.session, route, modelConfig)
-      await runtime.profiles.bind(agent.id, profile.id, profile); runtime.recordBinding(agent, profile)
+      await runtime.profiles.bind(agent.id, profile.id, profile); runtime.recordBinding(agent, profile, payload.bot_runtime)
       if (typeof payload.title === 'string' && payload.title.trim()) {
         await controller.rename?.({ sessionId: agent.id, title: payload.title.trim().slice(0, 120) }).catch(() => {})
       }
@@ -1832,6 +1845,7 @@ export class RuntimeBridge {
     clearTimeout(this.streamTimer)
     this.streams.clear()
     clearInterval(this.heartbeat)
+    this.updateRuntimeLease(0)
     this.stop.abort()
     this.wakePublish()
     this.startupDirectory = null

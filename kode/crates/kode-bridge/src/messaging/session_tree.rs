@@ -40,59 +40,228 @@ pub(crate) struct Link<'a> {
 /// bump the document revision. Keep execution hints when a task relinks the child.
 /// A helper link never replaces a more specific one (subtask, watch) to the
 /// same parent.
+#[cfg(test)]
 pub(crate) fn link(store: &Store, link: Link) {
-    if link.child.is_empty() || link.parent.is_empty() || link.child == link.parent || !KINDS.contains(&link.kind) {
-        return;
-    }
     for _ in 0..4 {
         let Ok(document) = store.document(DOCUMENT) else { return };
-        let revision = document["revision"].as_u64().unwrap_or(0);
-        let mut value = document["value"].clone();
-        if !value["links"].is_object() {
-            value = json!({"version": 1, "links": {}});
-        }
-        let links = value["links"].as_object_mut().expect("links is an object");
-        let title = link.title.chars().take(200).collect::<String>();
-        let prior = links.get(link.child);
-        if let Some(prior) = prior {
-            if link.kind == "helper" && prior["kind"] != "helper" && prior["parent"] == link.parent {
-                return;
-            }
-        }
-        let same_relation = prior.is_some_and(|p| p["parent"] == link.parent && p["kind"] == link.kind
-            && p["title"] == title && p["child_node_id"].as_str() == link.child_node_id);
-        let created = prior.filter(|_| same_relation).and_then(|p| p["created"].as_u64()).unwrap_or_else(crate::now_ms);
-        let mut row = json!({"parent": link.parent, "kind": link.kind, "title": title, "created": created});
-        if let Some(node) = link.child_node_id {
-            row["child_node_id"] = json!(node);
-        }
-        if let Some(id) = link.child_id.or_else(|| prior.and_then(|p| p["child_id"].as_u64())) {
-            row["child_id"] = json!(id);
-        }
-        if let Some(id) = link.parent_id.or_else(|| prior.filter(|p| p["parent"] == link.parent).and_then(|p| p["parent_id"].as_u64())) {
-            row["parent_id"] = json!(id);
-        }
-        for (key, input, max) in [("agent", link.agent, 200), ("model", link.model, 256)] {
-            if let Some(value) = input.map(str::trim).filter(|s| !s.is_empty()).or_else(|| prior.and_then(|p| p[key].as_str())) {
-                row[key] = json!(value.chars().take(max).collect::<String>());
-            }
-        }
-        if prior == Some(&row) {
-            return;
-        }
-        links.insert(link.child.to_owned(), row);
-        if links.len() > MAX_LINKS {
-            let mut by_age: Vec<(String, u64)> = links.iter().map(|(k, v)| (k.clone(), v["created"].as_u64().unwrap_or(0))).collect();
-            by_age.sort_by_key(|(_, created)| *created);
-            for (key, _) in by_age.into_iter().take(links.len() - MAX_LINKS) {
-                links.remove(&key);
-            }
-        }
-        match store.save_document(DOCUMENT, revision, value) {
+        let Some(value) = linked_value(document["value"].clone(), &link) else { return };
+        match store.save_document(DOCUMENT, document["revision"].as_u64().unwrap_or(0), value) {
             Ok(_) => return,
             Err(error) => tracing::debug!(%error, "session-tree link retry"),
         }
     }
+}
+
+fn linked_value(mut value: Value, link: &Link<'_>) -> Option<Value> {
+    if link.child.is_empty() || link.parent.is_empty() || link.child == link.parent || !KINDS.contains(&link.kind) {
+        return None;
+    }
+    if !value["links"].is_object() {
+        value = json!({"version": 1, "links": {}});
+    }
+    let links = value["links"].as_object_mut().expect("links is an object");
+    let title = link.title.chars().take(200).collect::<String>();
+    let prior = links.get(link.child);
+    if let Some(prior) = prior {
+        if link.kind == "helper" && prior["kind"] != "helper" && prior["parent"] == link.parent {
+            return None;
+        }
+    }
+    let same_relation = prior.is_some_and(|p| p["parent"] == link.parent && p["kind"] == link.kind
+        && p["title"] == title && p["child_node_id"].as_str() == link.child_node_id);
+    let created = prior.filter(|_| same_relation).and_then(|p| p["created"].as_u64()).unwrap_or_else(crate::now_ms);
+    let mut row = json!({"parent": link.parent, "kind": link.kind, "title": title, "created": created});
+    if let Some(node) = link.child_node_id {
+        row["child_node_id"] = json!(node);
+    }
+    if let Some(id) = link.child_id.or_else(|| prior.and_then(|p| p["child_id"].as_u64())) {
+        row["child_id"] = json!(id);
+    }
+    if let Some(id) = link.parent_id.or_else(|| prior.filter(|p| p["parent"] == link.parent).and_then(|p| p["parent_id"].as_u64())) {
+        row["parent_id"] = json!(id);
+    }
+    for (key, input, max) in [("agent", link.agent, 200), ("model", link.model, 256)] {
+        if let Some(value) = input.map(str::trim).filter(|s| !s.is_empty()).or_else(|| prior.and_then(|p| p[key].as_str())) {
+            row[key] = json!(value.chars().take(max).collect::<String>());
+        }
+    }
+    if prior == Some(&row) {
+        return None;
+    }
+    links.insert(link.child.to_owned(), row);
+    if links.len() > MAX_LINKS {
+        let mut by_age: Vec<(String, u64)> = links.iter().map(|(k, v)| (k.clone(), v["created"].as_u64().unwrap_or(0))).collect();
+        by_age.sort_by_key(|(_, created)| *created);
+        for (key, _) in by_age.into_iter().take(links.len() - MAX_LINKS) {
+            links.remove(&key);
+        }
+    }
+    Some(value)
+}
+
+pub(super) fn register_child_session(
+    hub: &super::Hub,
+    link: Link<'_>,
+    bot_id: Option<&str>,
+) -> anyhow::Result<String> {
+    let remote = link.child_node_id.filter(|node| !hub.is_local_node(Some(node)));
+    let legacy_local_id = if remote.is_none() {
+        link.child.split_once(':').and_then(|(node, id)| {
+            hub.is_local_node(Some(node)).then(|| id.parse::<u64>().ok()).flatten()
+        })
+    } else {
+        None
+    };
+
+    let dto = if remote.is_none() {
+        hub.ctx.upgrade().and_then(|ctx| {
+            let id = link.child_id.or(legacy_local_id).or_else(|| {
+                if let Some(id) = link.child.parse::<u64>().ok().filter(|id| ctx.runtimes.contains(*id)) {
+                    return Some(id);
+                }
+                let aliases = super::ext::session_tools::session_keys(hub, link.child);
+                ctx.runtimes.resolve_any("dsh", link.child, &aliases)
+            })?;
+            ctx.runtimes.snapshot(id)
+        })
+    } else {
+        None
+    };
+    let dto = dto.as_ref().unwrap_or(&Value::Null);
+    let runtime_key = dto["runtime_session_id"].as_str().filter(|key| super::model::valid_id(key));
+    anyhow::ensure!(legacy_local_id.is_none() || runtime_key.is_some(), "local child public id has no published runtime identity");
+    let child = match remote {
+        Some(node) => format!("{node}:{}", link.child),
+        None => runtime_key.unwrap_or(link.child).to_owned(),
+    };
+    anyhow::ensure!(
+        super::model::valid_id(link.child) && super::model::valid_id(link.parent) && KINDS.contains(&link.kind),
+        "invalid child relationship"
+    );
+    let mut link = Link { child: &child, child_node_id: remote, ..link };
+    if remote.is_none() {
+        link.child_id = link.child_id.or_else(|| dto["id"].as_u64());
+        link.agent = link.agent.or_else(|| dto["agent"].as_str()).or_else(|| dto["backend_key"].as_str());
+        link.model = link.model.or_else(|| dto["model"].as_str());
+        anyhow::ensure!(!hub.ctx.upgrade().is_some_and(|ctx| {
+            super::ext::session_tools::is_partner_main(hub, &ctx, &child, link.child_id)
+        }), "a partner main conversation cannot be linked as a child");
+    }
+    anyhow::ensure!(link.child != link.parent, "a conversation cannot be its own child");
+    let _gate = hub.gate.lock();
+    let tree = hub.store.document(DOCUMENT)?;
+    let mut edits = Vec::new();
+    if let Some(value) = linked_value(tree["value"].clone(), &link) {
+        edits.push((DOCUMENT, tree["revision"].as_u64().unwrap_or(0), value));
+    }
+    if let Some(id) = bot_id.filter(|_| remote.is_none()) {
+        let (revision, mut roster) = super::bots::roster(hub)?;
+        if roster.adopted.get(&child).is_none_or(|owner| owner != id) {
+            super::bots::apply(&mut roster, super::bots::Change::Adopt {
+                session: child.clone(), id: Some(id.to_owned()),
+            }, crate::now_ms())?;
+            edits.push((super::bots::DOCUMENT, revision, serde_json::to_value(roster)?));
+        }
+    }
+    if !edits.is_empty() {
+        hub.store.save_documents(edits)?;
+    }
+    Ok(child)
+}
+
+/// Complete an edge whose runtime published after the task was linked.
+pub(super) fn set_child_identity(
+    hub: &super::Hub,
+    child: &str,
+    canonical: &str,
+    id: u64,
+    dto: Option<&Value>,
+) -> anyhow::Result<()> {
+    let _gate = hub.gate.lock();
+    let mut tree = hub.store.document(DOCUMENT)?;
+    let mut edits = Vec::new();
+    if let Some(links) = tree["value"]["links"].as_object_mut() {
+        if let Some(mut row) = links.get(child).filter(|row| row["child_node_id"].is_null()).cloned() {
+            row["child_id"] = json!(id);
+            if let Some(dto) = dto {
+                if let Some(agent) = dto["agent"].as_str().filter(|agent| !agent.is_empty()).or_else(|| dto["backend_key"].as_str()) {
+                    row["agent"] = json!(agent);
+                }
+                if let Some(model) = dto["model"].as_str() {
+                    row["model"] = json!(model);
+                }
+            }
+            links.remove(child);
+            let edge = links.entry(canonical.to_owned()).or_insert(row);
+            edge["child_id"] = json!(id);
+            edits.push((DOCUMENT, tree["revision"].as_u64().unwrap_or(0), tree["value"].take()));
+        }
+    }
+    if child != canonical {
+        let (revision, mut roster) = super::bots::roster(hub)?;
+        if let Some(owner) = roster.adopted.remove(child) {
+            if !roster.adopted.contains_key(canonical) {
+                super::bots::apply(&mut roster, super::bots::Change::Adopt {
+                    session: canonical.to_owned(), id: Some(owner),
+                }, crate::now_ms())?;
+            }
+            edits.push((super::bots::DOCUMENT, revision, serde_json::to_value(roster)?));
+        }
+    }
+    if !edits.is_empty() {
+        hub.store.save_documents(edits)?;
+    }
+    Ok(())
+}
+
+/// Resolve provisional edges from runtime publication independently of task kind.
+pub(crate) fn publish_child_identities(
+    hub: &super::Hub,
+    identities: &[(u64, String, Vec<String>)],
+) -> anyhow::Result<()> {
+    let tree = hub.store.document(DOCUMENT)?;
+    let Some(links) = tree["value"]["links"].as_object() else { return Ok(()) };
+    let mut keys = std::collections::HashMap::new();
+    let mut public = std::collections::HashMap::new();
+    for (id, canonical, aliases) in identities {
+        public.insert(*id, (*id, canonical));
+        for key in aliases {
+            keys.entry(key.as_str()).or_insert((*id, canonical));
+        }
+    }
+    let ctx = hub.ctx.upgrade();
+    for (child, row) in links {
+        if !row["child_node_id"].is_null() {
+            continue;
+        }
+        let id = row["child_id"].as_u64();
+        let Some(&(id, canonical)) = id.and_then(|id| public.get(&id)).or_else(|| keys.get(child.as_str())) else {
+            continue;
+        };
+        if child != canonical || row["child_id"].as_u64() != Some(id) {
+            let dto = ctx.as_ref().and_then(|ctx| ctx.runtimes.snapshot(id));
+            set_child_identity(hub, child, canonical, id, dto.as_ref())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn edit_links(
+    store: &Store,
+    mut edit: impl FnMut(&mut serde_json::Map<String, Value>) -> bool,
+) -> bool {
+    for _ in 0..4 {
+        let Ok(mut document) = store.document(DOCUMENT) else { return false };
+        let Some(links) = document["value"]["links"].as_object_mut() else { return true };
+        if !edit(links) {
+            return true;
+        }
+        let revision = document["revision"].as_u64().unwrap_or(0);
+        if store.save_document(DOCUMENT, revision, document["value"].take()).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 /// Forget child links by key. Idempotent and revision-checked like [`link`];
@@ -518,7 +687,7 @@ pub(super) fn active_role_children(
         let id = &session.address.session_id;
         if Some(id.as_str()) == exclude
             || !local_parent(links, id).is_some_and(|parent| parents.iter().any(|key| key == parent))
-            || states.get(id).is_some_and(|row| matches!(row.state, State::Done | State::Archived | State::Purged))
+            || states.get(id).is_some_and(|row| matches!(row.state(), State::Done | State::Archived | State::Purged))
         {
             continue;
         }

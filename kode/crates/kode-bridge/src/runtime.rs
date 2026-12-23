@@ -224,9 +224,6 @@ pub struct Publication {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Projection {
-    /// Set only by the bridge archive gate, never by a publishing host.
-    #[serde(skip)]
-    pub(crate) archived: bool,
     /// Stable native identity. A GUI tab uses its backend + CLI thread uuid so
     /// restoring the tab in a new process reuses the same public session id.
     pub session_id: String,
@@ -545,38 +542,6 @@ impl Registry {
         .ok()
         .flatten()
         .is_some_and(|seen| crate::now_ms().saturating_sub(self.effective_seen(runtime, seen)) < 15000)
-    }
-
-    pub fn retire_archived(&self, ctx: &Ctx, archived: &std::collections::HashSet<&str>) -> Result<()> {
-        if archived.is_empty() { return Ok(()); }
-        let mut emitted = Vec::new();
-        let mut updates = Vec::new();
-        {
-            let mut guard = self.db.lock();
-            let db = guard.as_mut().context("runtime store unavailable")?;
-            let tx = db.transaction()?;
-            let rows = {
-                let mut stmt = tx.prepare("SELECT id,native_id,dto FROM runtime_sessions WHERE runtime!='_reserved' AND json_extract(dto,'$.status') IS NOT 'exited'")?;
-                let rows = stmt.query_map([], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
-                rows.collect::<std::result::Result<Vec<_>, _>>()?
-            };
-            for (id, native_id, encoded) in rows {
-                let mut dto: Value = serde_json::from_str(&encoded)?;
-                if archived.contains(native_id.as_str())
-                    || dto["session_uuid"].as_str().is_some_and(|id| archived.contains(id))
-                {
-                    dto["status"] = json!("exited");
-                    tx.execute("UPDATE runtime_sessions SET dto=?2 WHERE id=?1", params![id, serde_json::to_string(&dto)?])?;
-                    emitted.push(EventEnvelope::new(id, "session.exited", json!({"reason":"lifecycle"})));
-                    updates.push(emitted.len());
-                    emitted.push(EventEnvelope::new(id, "session.updated", dto));
-                }
-            }
-            tx.commit()?;
-            self.patch_sessions(&emitted, &updates);
-        }
-        for event in emitted { ctx.bus.emit(event); }
-        Ok(())
     }
 
     pub fn contains(&self, id: u64) -> bool {
@@ -931,6 +896,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
         let mut emitted = vec![];
         let mut mapped = vec![];
         let mut updates = Vec::new();
+        let mut identities = Vec::new();
         {
             let mut guard = self.db.lock();
             let db = guard.as_mut().context("runtime store unavailable")?;
@@ -1078,9 +1044,11 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         "UPDATE runtime_sessions SET dto=?2 WHERE id=?1",
                         params![id, encoded],
                     )?;
-                    if session.archived {
-                        emitted.push(EventEnvelope::new(id, "session.exited", json!({"reason":"lifecycle"})));
-                    }
+                    let mut aliases = candidates;
+                    aliases.extend(prior.as_ref().map(|(_, old, _)| old.clone()));
+                    aliases.push(format!("kode:runtime:gui:{id}"));
+                    aliases.push(id.to_string());
+                    identities.push((id, session.session_id.clone(), aliases));
                     updates.push(emitted.len());
                     emitted.push(EventEnvelope::new(
                         id,
@@ -1168,6 +1136,14 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
             tx.commit()?;
             self.host_seen.lock().insert(input.runtime, now);
             self.patch_sessions(&emitted, &updates);
+        }
+        if !identities.is_empty() {
+            let hub = ctx.node_hub.lock().upgrade();
+            if let Some(hub) = hub {
+                if let Err(error) = crate::messaging::session_tree::publish_child_identities(&hub, &identities) {
+                    tracing::warn!(%error, "could not publish child session identities");
+                }
+            }
         }
         for event in emitted {
             ctx.bus.emit(event);
@@ -2030,27 +2006,6 @@ mod tests {
         assert_dsh(); // cold selective SQL read
         assert_eq!(ctx.runtimes.snapshots().len(), 2);
         assert_dsh(); // populated full cache
-    }
-
-    #[tokio::test]
-    async fn archived_existing_projections_retire_once_without_deleting_history() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = crate::build_test_ctx(Default::default(), "test".into());
-        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
-        let result = ctx.runtimes.publish(&ctx, publication("boot")).unwrap();
-        let id = result["sessions"][0]["id"].as_u64().unwrap();
-        let mut bus = ctx.bus.subscribe();
-        let archived = std::collections::HashSet::from(["session-1"]);
-        ctx.runtimes.retire_archived(&ctx, &archived).unwrap();
-        let event = bus.try_recv().unwrap();
-        assert_eq!(event.r#type, "session.exited");
-        assert_eq!(event.payload["reason"], "lifecycle");
-        let event = bus.try_recv().unwrap();
-        assert_eq!(event.r#type, "session.updated");
-        assert_eq!(event.payload["status"], "exited");
-        assert_eq!(ctx.runtimes.history(id, 0, 10).unwrap().len(), 1);
-        ctx.runtimes.retire_archived(&ctx, &archived).unwrap();
-        assert!(bus.try_recv().is_err());
     }
 
     #[tokio::test]

@@ -178,6 +178,9 @@ impl Store {
         &self,
         documents: impl IntoIterator<Item = (&'a str, u64, Value)>,
     ) -> Result<Vec<Value>> {
+        let documents: Vec<_> = documents.into_iter().collect();
+        let lifecycle_write = documents.iter().any(|(key, _, _)| *key == super::super::session_lifecycle::DOCUMENT);
+        let workspace_write = documents.iter().any(|(key, _, _)| *key == "workspaces");
         let mut db = self.db.lock();
         let tx = db.transaction()?;
         let mut saved: Vec<(&str, Value)> = Vec::new();
@@ -192,6 +195,30 @@ impl Store {
                 .unwrap_or(0);
             if current != expected {
                 bail!("configuration changed; reload before saving")
+            }
+            if lifecycle_write && key == "workspaces" {
+                use super::super::session_lifecycle::archive_ids;
+                let previous = self.read_locked(&tx, key)?;
+                let previous = archive_ids(&previous["value"]);
+                for id in archive_ids(&value).difference(&previous) {
+                    anyhow::ensure!(
+                        self.pending_count_locked(&tx, id)? == 0,
+                        "The target session has queued input"
+                    );
+                }
+            }
+            if key == super::super::session_lifecycle::DOCUMENT && workspace_write {
+                use super::super::session_lifecycle::{state_document, State};
+                let previous = self.read_locked(&tx, key)?;
+                let previous = state_document(&previous["value"]);
+                for (id, row) in state_document(&value) {
+                    if row.state() == State::Archived && !previous.get(&id).is_some_and(|row| row.state() == State::Archived) {
+                        anyhow::ensure!(
+                            self.pending_count_locked(&tx, &id)? == 0,
+                            "The target session has queued input"
+                        );
+                    }
+                }
             }
             let previous = if paths(key).is_empty() {
                 None
@@ -214,8 +241,12 @@ impl Store {
         for (key, doc) in &saved {
             self.cache_document(key, Arc::new(doc.clone()));
         }
-        if saved.iter().any(|(key, _)| *key == "workspaces") {
+        if let Some((_, doc)) = saved.iter().rev().find(|(key, _)| *key == "workspaces") {
+            self.workspace_revision.send_replace(doc["revision"].as_u64().unwrap_or_default());
             self.dispatch.notify_one();
+        }
+        if saved.iter().any(|(key, _)| matches!(*key, "workspaces" | "session-lifecycle")) {
+            self.lifecycle_wake.send_replace(());
         }
         Ok(saved.into_iter().map(|(_, doc)| doc).collect())
     }

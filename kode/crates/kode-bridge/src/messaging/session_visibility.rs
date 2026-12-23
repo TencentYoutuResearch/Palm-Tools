@@ -12,24 +12,15 @@ use std::{
 /// Apply the shared workspace archive index without deleting runtime records.
 /// GUI adapters also use this against older running backends during upgrades.
 pub fn filter_visible_runtime_sessions(result: &mut Value, workspaces: &Value) {
-    let archived: HashSet<_> = workspaces
-        .pointer("/value/global/archivedSessionIds")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
+    let archived = super::session_lifecycle::archive_projection(&workspaces["value"], &Value::Null);
     filter_archived(result, &archived);
 }
 
 pub(super) fn filter_archived(result: &mut Value, archived: &HashSet<String>) {
     if let Some(rows) = result["sessions"].as_array_mut() {
         rows.retain(|row| {
-            row["runtime"] != "dsh"
-                || !row["runtime_session_id"]
-                    .as_str()
-                    .is_some_and(|id| archived.contains(id))
+            row["archived"] != true && (row["runtime"] != "dsh"
+                || !row["runtime_session_id"].as_str().is_some_and(|id| archived.contains(id)))
         });
     }
 }
@@ -590,15 +581,6 @@ fn expand_keys(seeds: &[String], alias_graph: &HashMap<String, std::collections:
     session_keys
 }
 
-/// Every alias of every snapshot, in snapshot order.
-pub(crate) fn snapshot_session_keys(snapshots: &[Value], index_doc: &Value) -> Vec<Vec<String>> {
-    let alias_graph = crate::messaging::bot_prompt::build_session_aliases(index_doc, snapshots);
-    snapshots
-        .iter()
-        .map(|snapshot| expand_keys(&seed_session_keys(&snapshot["dto"], snapshot.get("local_id").and_then(Value::as_u64)), &alias_graph))
-        .collect()
-}
-
 fn path_within(child: &str, parent: &Path) -> bool {
     let child_path = Path::new(child);
     child_path == parent || child_path.starts_with(parent)
@@ -934,17 +916,7 @@ impl Projection {
                 return cached.clone();
             }
         }
-        let mut archived = HashSet::new();
-        archived.extend(workspaces.pointer("/value/global/archivedSessionIds").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)));
-        archived.extend(workspaces.pointer("/value/tables/workspaces").and_then(Value::as_object).into_iter().flatten()
-            .flat_map(|(_, table)| table["archivedSessionIds"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned))));
-        {
-            for (id, row) in super::session_lifecycle::state_document(&document["value"]) {
-                if matches!(row.state, super::session_lifecycle::State::Archived | super::session_lifecycle::State::Purged) {
-                    archived.insert(id);
-                }
-            }
-        }
+        let archived = super::session_lifecycle::archive_projection(&workspaces["value"], &document["value"]);
         let built = Arc::new(Self {
             projects: project_index(workspaces, index),
             profiles: agents["value"]["profiles"].as_array().into_iter().flatten().enumerate()
@@ -1053,6 +1025,13 @@ pub(crate) fn project_ctx_sessions(ctx: &crate::Ctx, snapshots: &mut [Value]) {
             &main_aliases,
             &graph,
         );
+        for (snapshot, aliases) in snapshots.iter_mut().zip(&keys) {
+            let archived = snapshot["local_id"].as_u64().is_some_and(|id| projection.archived.contains(&id.to_string()))
+                || aliases.iter().any(|key| projection.archived.contains(key));
+            if archived {
+                snapshot["dto"]["archived"] = json!(true);
+            }
+        }
         let tree = store.shared_document(super::session_tree::DOCUMENT).unwrap_or_else(|_| Arc::new(Value::Null));
         crate::session_subagents::project_ctx(ctx, snapshots);
         // Only linked children and their parents need the runtime log read;

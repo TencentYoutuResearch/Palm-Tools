@@ -1,10 +1,23 @@
 /** Thin adapter to Kode's authoritative backend. */
-import { usesNativePluginArgs, withNativePlugins } from './native-extensions.js'
+import { resolveAllowedPluginIds, usesNativePluginArgs, withNativePlugins } from './native-extensions.js'
 import { botCapabilities, codexPluginServers } from './bot-capabilities.js'
 import { withLegacyBotRuntime } from './bot-runtime-overlay.js'
 export const HUB_PATH = '/api/v1/messaging/workbench/agent-hub'
 const BOTS = '/api/v1/messaging/workbench/bots'
 const TREE = '/api/v1/messaging/workbench/documents/session-tree'
+
+function sanitizeBotContext(context) {
+  if (!context || typeof context !== 'object') return undefined
+  const botId = typeof context.botId === 'string' ? context.botId.trim() : ''
+  if (!botId) return undefined
+  const sanitized = { ...context, botId }
+  if (Object.hasOwn(context, 'child')) sanitized.child = Boolean(context.child)
+  const allowedSet = resolveAllowedPluginIds(context)
+  if (allowedSet !== null) {
+    sanitized.allowedPluginIds = [...allowedSet]
+  }
+  return sanitized
+}
 
 function contextOf(roster, botId, child) {
   const bot = roster.bots?.find(row => row.id === botId)
@@ -47,25 +60,31 @@ export class ExtensionHub {
     const [roster, tree] = await Promise.all([this.backend.call(BOTS), this.backend.call(TREE)])
     return sessionOverlayContext(roster, tree?.value?.links ?? {}, agent, alias)
   }
-  async nativeProfile(profile, context, snapshot, threadId) {
-    if (!context && !usesNativePluginArgs(profile)) return profile
+  async nativeProfile(profile, context, snapshot, threadId, options) {
+    const safeContext = sanitizeBotContext(context)
+    if (!safeContext && !usesNativePluginArgs(profile)) return profile
     const hub = snapshot ?? await this.read()
-    const native = withNativePlugins(profile, hub.sources, hub.profileTargets, hub.targets, context)
-    const scoped = threadId ? withLegacyBotRuntime(native, context, threadId) : native
-    return context ? { ...scoped, botContext: context, botCapabilities: botCapabilities(hub, context) } : scoped
+    const native = withNativePlugins(profile, hub?.sources ?? [], hub?.profileTargets, hub?.targets, safeContext, options)
+    const scoped = threadId ? withLegacyBotRuntime(native, safeContext, threadId) : native
+    if (!safeContext) return scoped
+    const capabilities = botCapabilities(hub, safeContext, options)
+    if (native.nativePluginWarnings?.length) {
+      capabilities.warnings = [...capabilities.warnings, ...native.nativePluginWarnings]
+    }
+    return { ...scoped, botContext: safeContext, botCapabilities: capabilities }
   }
-  async *reviewCodexServers({ signal } = {}) {
+  async *reviewCodexServers({ signal, server = 'gongfeng' } = {}) {
     const hub = await this.read(signal)
     const roster = await this.backend.call(BOTS, undefined, signal)
     const seen = new Set()
     for (const bot of roster.bots ?? []) {
       signal?.throwIfAborted()
       const capabilities = botCapabilities(hub, contextOf(roster, bot.id, false))
-      const gongfeng = codexPluginServers({ botCapabilities: capabilities }).gongfeng
-      const key = JSON.stringify(gongfeng)
-      if (gongfeng && !seen.has(key)) {
+      const config = codexPluginServers({ botCapabilities: capabilities })[server]
+      const key = JSON.stringify(config)
+      if (config && !seen.has(key)) {
         seen.add(key)
-        yield { gongfeng }
+        yield { [server]: config }
       }
     }
   }

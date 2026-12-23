@@ -105,21 +105,32 @@ async function enrichDirectory(ctx, client, nodeId, sessions) {
 export function registerSessionTreeApi(ctx, client, { freshMs = 500, ...options } = {}) {
   // Only share owner HTTP projections within this mount. Partner callers
   // supply their own directory generation and must see its fresh projection.
-  let cached, pending
+  let cached, pending, generation = 0
+  const disposeDirectory = ctx.on?.('kode/directory-changed', () => {
+    generation++
+    cached = undefined
+  })
   function refresh() {
-    return pending ??= sessionTreeSnapshot(ctx, client, undefined, options).then(snapshot => {
-      if (!snapshot.partial) cached = { snapshot, at: Date.now() }
-      return snapshot
-    }).finally(() => { pending = null })
+    return pending ??= (async () => {
+      for (;;) {
+        const started = generation
+        const snapshot = await sessionTreeSnapshot(ctx, client, undefined, options)
+        if (started !== generation) continue
+        if (!snapshot.partial) cached = { snapshot, at: Date.now() }
+        return snapshot
+      }
+    })().finally(() => { pending = undefined })
   }
-  return ctx.webServer.register({ kind: 'exact', path: '/api/kode/session-tree', handler: async (req, res, peer) => {
+  const disposeRoute = ctx.webServer.register({ kind: 'exact', path: '/api/kode/session-tree', handler: async (req, res, peer) => {
     const json = (status, value) => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.setHeader('cache-control', 'no-store'); res.end(JSON.stringify(value)) }
     const admitted = admitHostRequest(ctx, req, peer)
     if ('rejection' in admitted) return json(admitted.rejection, { error: 'authentication required' })
     if (admitted.peer.principal.kind !== 'owner') return json(403, { error: 'Host owner required' })
     if (req.method !== 'GET') return json(405, { error: 'GET required' })
     try {
-      if (!cached) return json(200, await refresh())
+      if (!cached || new URL(req.url ?? '/', 'http://localhost').searchParams.has('refresh')) {
+        return json(200, await refresh())
+      }
       if (Date.now() - cached.at < freshMs) return json(200, cached.snapshot)
       if (!pending) {
         const updated = await desktopHostDeadline(refresh(), 50, () => new Error('Slow tree refresh')).catch(() => null)
@@ -128,6 +139,7 @@ export function registerSessionTreeApi(ctx, client, { freshMs = 500, ...options 
       json(200, { ...cached.snapshot, stale: true, partial: true })
     } catch { json(502, { error: '暂时无法读取子会话' }) }
   } })
+  return () => { disposeDirectory?.(); disposeRoute() }
 }
 
 const isChildLink = row => typeof row?.parent === 'string' && ['helper', 'subtask', 'watch'].includes(row.kind)
@@ -163,17 +175,16 @@ export async function resolveSessionRoute(ctx, sourceSessionId, readLinks) {
 async function sessionTreeSnapshot(ctx, client, directoryRead, options) {
   const document = await boundedRead(signal => client.call('/api/v1/messaging/workbench/documents/session-tree', undefined, signal), options.documentTimeoutMs)
   if (!Object.values(document?.value?.links ?? {}).some(isChildLink)) return { links: [] }
-  const archived = ctx.get?.('workspaceRegistry')?.archivedSessionIds
-  const [context, workspaces] = await Promise.all([
+  const [context, archives] = await Promise.all([
     readContext(ctx, client, directoryRead, { ...options, source: options.source ?? 'messaging:session-tree' }),
-    // The runtime snapshot omits archived children; the archive index still has their aliases.
-    archived ? null : boundedRead(signal => client.call('/api/v1/messaging/workbench/documents/workspaces', undefined, signal), options.contextTimeoutMs ?? 750).catch(() => null),
+    boundedRead(signal => client.call('/api/v1/messaging/workbench/workspaces', { action: 'archive-projection' }, signal),
+      options.contextTimeoutMs ?? 750).catch(() => null),
   ])
   const links = sessionTreeLinks(document.value, {
     ...context, runtimeSessions: context.runtimeSessions ?? [],
-    archivedIds: archived ?? workspaces?.value?.global?.archivedSessionIds ?? [],
+    archivedIds: archives?.archived_session_ids ?? [],
   })
-  return context.partial || (!archived && !workspaces) ? { links, partial: true } : { links }
+  return context.partial || !archives ? { links, partial: true } : { links }
 }
 
 function nonempty(...values) {
