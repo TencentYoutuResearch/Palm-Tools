@@ -874,7 +874,11 @@ mod tests {
         let start = super::super::workspaces::ensure(&hub).unwrap();
         let mut value = start["value"].clone();
         value["global"]["archivedSessionIds"] = json!(["child"]);
-        value["tables"]["workspaces"]["legacy"] = json!({"archivedSessionIds": [principal]});
+        value["global"]["workspaceIds"].as_array_mut().unwrap().push(json!("legacy"));
+        value["tables"]["workspaces"]["legacy"] = json!({
+            "path": dir.path(), "title": "Legacy fixture", "sessionIds": ["child"],
+            "archivedSessionIds": [principal],
+        });
         let archived = save_workspace_archive(&hub, start["revision"].as_u64().unwrap(), value).unwrap();
         let document = hub.store.document(DOCUMENT).unwrap();
         for id in ["child", "native-child", principal.as_str()] {
