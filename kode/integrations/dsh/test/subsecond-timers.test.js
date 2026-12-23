@@ -26,17 +26,26 @@ function candidates(source, rust) {
     const lines = source.split('\n')
     if (lines.slice(Math.max(0, line - 2), line).some(text => allowance.test(text))) continue
 
+    const inBlock = pattern => [...preceding.matchAll(pattern)].some(block => {
+      if (rust) {
+        const body = preceding.slice(block.index + block[0].length)
+        return body.split('{').length >= body.split('}').length
+      }
+      let depth = 1
+      for (const brace of preceding.slice(block.index + block[0].length).matchAll(/[{}]/g)) {
+        depth += brace[0] === '{' ? 1 : -1
+        if (depth === 0) return false
+      }
+      return true
+    })
     if (rust) {
-      const depth = text => [...text].reduce((n, char) => n + (char === '{' ? 1 : char === '}' ? -1 : 0), 0)
-      const inBlock = pattern => [...preceding.matchAll(pattern)].some(block =>
-        depth(preceding.slice(block.index + block[0].lastIndexOf('{'))) > 0)
       if (inBlock(/#\[cfg\(test\)\][^{}]*\{/g)) continue
       if (kind === 'sleep' && (!inBlock(/\b(?:loop|while)\b[^{}]*\{/g) || inBlock(/\btokio::select!\s*\{/g))) continue
     } else if (kind === 'setTimeout') {
-      // A named callback scheduled from its own body is a recursive timer.
-      const callback = callbackOrDelay.trim().match(/^(?:\(\)\s*=>\s*(?:void\s+)?(\w+)\(|(\w+)$)/)
+      // Scheduling a callback from outside its body does not make it periodic.
+      const callback = callbackOrDelay.trim().match(/^(?:\(\)\s*=>\s*(?:\{\s*)?(?:void\s+)?(\w+)\(|(\w+)$)/)
       const name = callback?.[1] ?? callback?.[2]
-      if (!name || !new RegExp(`(?:function\\s+${name}\\b|\\b${name}\\s*=)[^{}]*\\{`).test(preceding)) continue
+      if (!name || !inBlock(new RegExp(`(?:function\\s+${name}\\b|\\b${name}\\s*=)[^{}]*\\{`, 'g'))) continue
     }
     matches.push({ key: match[0].replace(/\s+/g, ' '), line })
   }
