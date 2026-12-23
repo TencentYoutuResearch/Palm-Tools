@@ -102,7 +102,7 @@ jobs:
   session-contracts:
     name: Session relation contracts
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
@@ -120,38 +120,27 @@ jobs:
             kode/crates/kode-bridge/src/messaging/ kode/crates/kode-bridge/src/{cloud_sync,hosted_sessions,runtime,session_mcp}.rs \
             kode/apps/gui/src-tauri/src/model_monitor.rs kode/integrations/dsh/
           select_check gui kode/apps/gui/src-tauri/src/model_monitor.rs
+          # A package that changed runs its whole suite. The hand-picked test
+          # files this replaces let #280, #301 and #303 reach main with red tests.
           select_check dsh .github/workflows/pr-checks.yml kode/integrations/dsh/ kode/crates/kode-bridge/src/
+          select_check bridge .github/workflows/pr-checks.yml kode/Cargo.toml kode/Cargo.lock kode/crates/kode-bridge/ kode/integrations/dsh/
           select_check guard .github/workflows/pr-checks.yml kode/integrations/dsh/ kode/crates/
           select_check timers .github/workflows/pr-checks.yml kode/crates/ kode/integrations/dsh/ kode/apps/gui/ kode/apps/shell-electron/
       - uses: actions/setup-node@v6
         if: steps.changes.outputs.dsh == 'true' || steps.changes.outputs.timers == 'true' || steps.changes.outputs.guard == 'true'
         with:
           node-version: '24'
-      - name: Test DSH session consumers
+      - name: Test the DSH integration without a browser
         if: steps.changes.outputs.dsh == 'true'
         working-directory: kode/integrations/dsh
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --include=optional --no-audit --no-fund
-          tests=(child-session-visibility-contract bot-partner-contract sidebar-bots-hierarchy)
-          add_tests() {
-            local names=$1
-            shift
-            if ! git diff --quiet --no-renames HEAD^1 HEAD -- "$@"; then
-              read -ra selected <<< "$names"
-              tests+=("${selected[@]}")
-            fi
-          }
-          common=(package.json package-lock.json ':(top).github/workflows/pr-checks.yml')
-          add_tests 'relay-child-nav navigation subagents-pill' "${common[@]}" \
-            src/ packages/ test/{relay-child-nav,navigation,subagents-pill}.test.js test/headless-chrome.js \
-            ../../crates/kode-bridge/src/
-          add_tests 'partner-unread-read-write' "${common[@]}" \
-            src/ packages/ test/partner-unread-read-write.test.js ../../crates/kode-bridge/src/messaging/
-          add_tests 'desktop-host mcp' "${common[@]}" \
-            src/ packages/ test/{desktop-host,mcp}.test.js ../../crates/kode-bridge/src/
-          for i in "${!tests[@]}"; do tests[$i]="test/${tests[$i]}.test.js"; done
-          node --test "${tests[@]}"
+          # Every test file except those that drive headless Chrome.
+          tests=()
+          while IFS= read -r file; do tests+=("$file"); done < <(grep -L "headless-chrome" test/*.test.js)
+          echo "Running ${#tests[@]} of $(find test -name '*.test.js' | wc -l | tr -d ' ') DSH test files"
+          node --test --test-concurrency=2 "${tests[@]}"
       - name: Check single-source baselines
         if: steps.changes.outputs.guard == 'true'
         env:
@@ -161,11 +150,11 @@ jobs:
         if: steps.changes.outputs.timers == 'true'
         run: node --test kode/integrations/dsh/test/subsecond-timers.test.js
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.changes.outputs.session == 'true'
+        if: steps.changes.outputs.session == 'true' || steps.changes.outputs.bridge == 'true'
         with:
           toolchain: '1.89'
       - uses: Swatinem/rust-cache@v2
-        if: steps.changes.outputs.session == 'true'
+        if: steps.changes.outputs.session == 'true' || steps.changes.outputs.bridge == 'true'
         with:
           workspaces: kode
       - name: Compile Bridge production targets
@@ -184,10 +173,7 @@ jobs:
           # Compile-only check: the release job supplies the actual sidecars.
           TAURI_CONFIG: '{"bundle":{"externalBin":null}}'
         run: cargo check --locked -p kode-gui
-      - name: Test Bridge session relations and lifecycle
-        if: steps.changes.outputs.session == 'true'
+      - name: Test the Bridge library
+        if: steps.changes.outputs.bridge == 'true'
         working-directory: kode
-        run: |
-          cargo test --locked -p kode-bridge --lib messaging::session_ -- --test-threads=1
-          cargo test --locked -p kode-bridge --lib messaging::ext::orchestration_tools::tests::local_dispatch -- --test-threads=1
-          cargo test --locked -p kode-bridge --lib messaging::ext::tests::watches_and_helpers_reach_the_bot -- --test-threads=1
+        run: cargo test --locked -p kode-bridge --lib -- --test-threads=1
