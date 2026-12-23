@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+export const fixOrRefactor = title => /^(?:fix|refactor)(?:\([^\n)]+\))?!?:/i.test(title.trim());
+
 const ledger = 'kode/testing/invariants.json';
 
 function repoPath(path) {
@@ -54,9 +56,9 @@ export function evaluate(invariants, { directory = root, paths = [], titles = []
     const touched = paths.filter(path => applies_to.some(glob => matchesGlob(path, glob)) || verified_by.includes(path));
     if (touched.length) matched.push({ id, paths: touched });
   }
-  if (titles.some(title => /\b(?:bug|fix)(?:es|ed|ing)?\b/i.test(title))
+  if (titles.some(fixOrRefactor)
     && paths.some(production) && !paths.some(path => evidence(path) && presentFile(directory, path))) {
-    warnings.push('Bug/fix changes production code without updating a test, contract, or the invariant ledger.');
+    warnings.push('Fix/refactor changes production code without updating a test, contract, or the invariant ledger.');
   }
   return { ok: !errors.length && (!strict || !warnings.length), total: ids.size, matched, errors, warnings };
 }
@@ -67,7 +69,7 @@ function main() {
   } });
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
   const commit = base === undefined ? null : git('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).trim();
-  const paths = commit ? git('diff', '--name-only', '--no-renames', '-z', `${commit}...HEAD`, '--').split('\0').filter(Boolean) : [];
+  const paths = commit ? git('diff', '--name-only', '--no-renames', '-z', `${commit}..HEAD`, '--').split('\0').filter(Boolean) : [];
   const titles = commit ? git('log', '--format=%s', `${commit}..HEAD`, '--').trim().split('\n') : [];
   if (title) titles.push(title);
   const result = evaluate(JSON.parse(readFileSync(resolve(root, ledger), 'utf8')), { paths, titles, strict });

@@ -230,5 +230,77 @@
     "verified_by": [
       "kode/crates/kode-bridge/src/messaging/integrations.rs"
     ]
+  },
+  {
+    "id": "child-session-entrypoint-equivalence",
+    "title": "Direct child creation and local task dispatch persist the same canonical child relationship",
+    "source_pr": 297,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/ext/{session_tools,tasks,orchestration_tools}.rs",
+      "kode/crates/kode-bridge/src/messaging/session_tree.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/ext/orchestration_tools.rs",
+      "kode/crates/kode-bridge/src/messaging/ext/tests.rs"
+    ]
+  },
+  {
+    "id": "completed-child-visible-and-resumable",
+    "title": "Completed children stay visible and resume with their original identity",
+    "source_pr": 301,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/session_visibility.rs",
+      "kode/crates/kode-bridge/src/messaging/session_archive.rs",
+      "kode/integrations/dsh/packages/transport/navigation.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/child-session-visibility-contract.test.js",
+      "kode/integrations/dsh/test/relay-child-nav.test.js",
+      "kode/integrations/dsh/test/navigation.test.js"
+    ]
+  },
+  {
+    "id": "child-session-consumer-consistency",
+    "title": "Relay navigation, the Subagents pill and the sidebar consume the canonical child relationship",
+    "source_pr": 297,
+    "severity": "high",
+    "applies_to": [
+      "kode/integrations/dsh/src/agent-client/**",
+      "kode/crates/kode-bridge/src/messaging/session_tree.rs"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/relay-child-nav.test.js",
+      "kode/integrations/dsh/test/subagents-pill.test.js",
+      "kode/integrations/dsh/test/sidebar-bots-hierarchy.test.js"
+    ]
+  },
+  {
+    "id": "session-write-invalidates-read-source",
+    "title": "Session changes invalidate dependent reads and clearing partner unread also clears unseen watch runs",
+    "source_pr": 293,
+    "severity": "high",
+    "applies_to": [
+      "kode/integrations/dsh/src/**",
+      "kode/crates/kode-bridge/src/messaging/session_lifecycle.rs"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/partner-unread-read-write.test.js",
+      "kode/crates/kode-bridge/src/messaging/tests.rs"
+    ]
+  },
+  {
+    "id": "guard-removal-replacement-invariant",
+    "title": "A fix or refactor removing a fallback or guard must declare its replacement invariant",
+    "source_pr": 285,
+    "severity": "high",
+    "applies_to": [
+      "kode/scripts/check-pr-local-validation.mjs",
+      ".github/workflows/pr-checks.yml"
+    ],
+    "verified_by": [
+      "kode/scripts/check-pr-local-validation.test.mjs"
+    ]
   }
 ]
