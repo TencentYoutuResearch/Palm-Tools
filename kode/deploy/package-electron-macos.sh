@@ -21,39 +21,9 @@ bash apps/shell-electron/build.sh --package
 APP="$ROOT/target/electron-app/Kode-darwin-$ELECTRON_ARCH/Kode.app"
 RES="$APP/Contents/Resources"
 test -s "$RES/resources/kode-remote-memory-bridge-linux-musl.tar.gz"
-# Notarization unpacks nested archives. A Mach-O inside the vendored plugin
-# cannot be Developer ID signed in place, so reject it before submitting.
-node deploy/vendor-macho.mjs "$RES/resources/extensions/kode-new-ui/vendor/kode-dsh.tgz"
-# Require the actual target architecture, including every Electron helper and
-# all Rust/Bun sidecars. screen-layout is a deliberately universal helper.
-verify_arch() {
-  local binary="$1" actual
-  actual="$(lipo -archs "$binary")"
-  if [[ "$actual" != "$EXPECTED_MACHO" ]]; then
-    echo "Unexpected architecture for $binary: $actual" >&2
-    exit 1
-  fi
-  codesign --verify --strict "$binary"
-}
-verify_arch "$APP/Contents/MacOS/Kode"
-for binary in kode kode-memory kode-memory-mcp specops mac-notifications.node; do verify_arch "$RES/bin/$binary"; done
-case " $(lipo -archs "$RES/bin/screen-layout") " in
-  *" $EXPECTED_MACHO "*) ;;
-  *) echo 'screen-layout is missing the target architecture' >&2; exit 1 ;;
-esac
-codesign --verify --strict "$RES/bin/screen-layout"
-helper_count=0
-while IFS= read -r -d '' helper; do
-  verify_arch "$helper"
-  helper_count=$((helper_count + 1))
-done < <(find "$APP/Contents/Frameworks" -type f -path '*/MacOS/Kode Helper*' -print0)
-test "$helper_count" -ge 3
-codesign --verify --deep --strict --verbose=2 "$APP"
-if [[ -n "${KODE_ELECTRON_SIGN_IDENTITY:-}" ]]; then
-  for binary in "$APP" "$RES/bin/kode" "$RES/bin/kode-memory" "$RES/bin/kode-memory-mcp" "$RES/bin/specops" "$RES/bin/screen-layout" "$RES/bin/mac-notifications.node"; do
-    codesign -dv --verbose=4 "$binary" 2>&1 | grep 'Authority=Developer ID Application:'
-  done
-fi
+SIGNING=adhoc
+if [[ -n "${KODE_ELECTRON_SIGN_IDENTITY:-}" ]]; then SIGNING=developer-id; fi
+node deploy/verify-macos-bundle.mjs "$APP" "$EXPECTED_MACHO" "$SIGNING"
 # zip retains a complete signed .app and resource forks; DMG provides the
 # standard drag-to-Applications installation experience.
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/$NAME.app.zip"
