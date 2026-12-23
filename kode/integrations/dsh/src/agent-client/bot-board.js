@@ -71,6 +71,8 @@
     const [content, setContent] = useState(item.task?.payload?.content ?? '')
     const [confirmDelete, setConfirmDelete] = useState(false)
     const { task, run } = item
+    const decisionSummary = typeof task?.payload?.decision_summary === 'string' ? task.payload.decision_summary.trim() : ''
+    const decisionSupport = typeof task?.payload?.decision_support === 'string' ? task.payload.decision_support.trim() : ''
     // A plan keeps `kind: plan` after it is approved, so approval controls must follow its status, not its kind.
     const planPending = task?.kind === 'plan' && task.status === 'needs_user'
     const open = id => onOpenSession ? onOpenSession(id) : ui()?.openSession(id)
@@ -112,13 +114,23 @@
     }
 
     if (item.kind === 'plan') {
+      const overview = decisionSummary || task.detail
+      const overviewClass = decisionSummary
+        ? 'kode-secondary kode-kanban-desc is-explicit'
+        : 'kode-secondary kode-kanban-desc'
+      const steps = (task.payload?.steps ?? []).filter(step => !decisionSupport || String(step?.title ?? '').trim() !== decisionSupport)
+      const background = decisionSummary ? String(task.detail ?? '').trim() : ''
       return h('li', { className: 'kode-kanban-card is-plan' },
         header,
         h('span', { className: 'kode-kanban-pill is-amber' }, '计划待批准'),
         h('strong', { className: 'kode-kanban-title' }, task.title),
-        task.detail && h('p', { className: 'kode-secondary kode-kanban-desc' }, task.detail),
-        task.payload?.steps?.length > 0 && h('ol', { className: 'kode-kanban-steps' },
-          ...task.payload.steps.slice(0, 5).map((step, index) => h('li', { key: index }, step.title))),
+        overview && h('p', { className: overviewClass }, overview),
+        decisionSupport && h('p', { className: 'kode-secondary kode-kanban-support' }, decisionSupport),
+        background && h('details', { className: 'kode-kanban-background' },
+          h('summary', null, '背景信息'),
+          h('div', { className: 'kode-kanban-background-body' }, background)),
+        steps.length > 0 && h('ol', { className: 'kode-kanban-steps' },
+          ...steps.slice(0, 5).map((step, index) => h('li', { key: index }, step.title))),
         !readOnly && h('input', { className: 'kode-inbox-note', placeholder: '补充意见（可选）', value: note, disabled: busy, onChange: event => setNote(event.target.value) }),
         !readOnly && h('div', { className: 'kode-kanban-actions' },
           h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void onAct({ action: 'task_approve', id: task.id, note }) }, '批准'),
@@ -150,12 +162,17 @@
     }
 
     // Standard task card
+    const overview = decisionSummary || task.reason || task.detail
+    const overviewClass = decisionSummary
+      ? 'kode-secondary kode-kanban-desc is-explicit'
+      : 'kode-secondary kode-kanban-desc'
     return h('li', { className: 'kode-kanban-card', 'data-status': task.status },
       header,
       task.status === 'waiting' && h('span', { className: 'kode-kanban-pill is-slate' }, '等待中'),
       task.status === 'planned' && h('span', { className: 'kode-kanban-pill is-slate' }, '计划中'),
       h('strong', { className: 'kode-kanban-title' }, task.title),
-      (task.reason || task.detail) && h('p', { className: 'kode-secondary kode-kanban-desc' }, task.reason || task.detail),
+      overview && h('p', { className: overviewClass }, overview),
+      decisionSupport && h('p', { className: 'kode-secondary kode-kanban-support' }, decisionSupport),
       task.due && h('span', { className: `kode-agent-tag${task.due < Date.now() && !task.closed ? ' is-late' : ''}` }, kodeT('截止 {time}', { time: shortTime(task.due) })),
       h('div', { className: 'kode-kanban-card-foot' },
         !readOnly && h(SelectField, { label: '状态', showLabel: false, value: task.status, options: TASK_STATUS_OPTIONS, disabled: busy, onChange: value => void onAct({ action: 'task_upsert', task: { id: task.id, status: value } }) }),
@@ -215,7 +232,7 @@
         if (activeBotId && task.bot !== activeBotId) continue
         if (task.status === 'cancelled') continue
         const botName = botsById.get(task.bot)?.name ?? ''
-        const text = `${task.title ?? ''} ${task.reason ?? ''} ${task.detail ?? ''} ${botName}`.toLowerCase()
+        const text = `${task.title ?? ''} ${task.reason ?? ''} ${task.detail ?? ''} ${task.payload?.decision_summary ?? ''} ${task.payload?.decision_support ?? ''} ${botName}`.toLowerCase()
         if (needle && !text.includes(needle)) continue
         if (task.session_uuid) seenSessions.add(task.session_uuid)
         const item = {

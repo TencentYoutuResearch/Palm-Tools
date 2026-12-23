@@ -4535,6 +4535,81 @@ test('an approved plan is done-column history without approval controls, and pen
   assert.deepEqual(keys('in_progress'), ['task:task-running'])
 })
 
+test('pending plan cards keep generic detail priority and honor explicit decision payload', () => {
+  const h = (tag, props, ...children) => ({ tag, props, children })
+  const flat = (node, out = []) => {
+    if (node && typeof node === 'object' && 'tag' in node) { out.push(node); for (const child of node.children ?? []) flat(child, out) }
+    return out
+  }
+  const startCard = source.indexOf('  function KanbanCard(')
+  const nextFunction = source.indexOf('  function BotsKanbanBoard(', startCard)
+  const KanbanCard = vm.runInNewContext(source.slice(startCard, nextFunction) + '\nKanbanCard', {
+    h, useState: value => [value, () => {}], kodeT: value => value, shortTime: () => '', Button: 'button',
+    WorkspaceAccessDetails: 'WorkspaceAccessDetails', botsSnapshot: { data: { workspaces: [] } },
+  })
+  const render = task => KanbanCard({
+    item: { kind: 'plan', time: 20, task },
+    bot: { id: 'b1', name: 'Alpha' },
+    showBot: false,
+    busy: false,
+    onAct: async () => {},
+  })
+
+  const generic = render({
+    id: 'plan-generic',
+    bot: 'b1',
+    kind: 'plan',
+    status: 'needs_user',
+    title: 'Generic plan',
+    detail: 'Generic detail',
+    reason: 'Generic reason',
+    payload: { steps: [{ title: 'Generic step' }] },
+  })
+  assert.deepEqual(
+    flat(generic).filter(node => node.tag === 'p').map(node => node.children[0]),
+    ['Generic detail'],
+  )
+  assert.doesNotMatch(
+    flat(generic).find(node => node.tag === 'p' && node.children[0] === 'Generic detail').props.className,
+    /is-explicit/,
+  )
+  assert.equal(flat(generic).some(node => node.tag === 'details'), false)
+  assert.equal(flat(generic).some(node => node.tag === 'ol'), true)
+
+  const summary = '问题：Plugin question\n回复：Plugin answer'
+  const support = '同意后发送至「企微测试群」'
+  const explicit = render({
+    id: 'plan-explicit',
+    bot: 'b1',
+    kind: 'plan',
+    status: 'needs_user',
+    title: '企微回复草稿',
+    detail: 'Plugin background',
+    reason: summary,
+    payload: {
+      decision_summary: summary,
+      decision_support: support,
+      steps: [{ title: support, detail: 'Internal action' }],
+    },
+  })
+  assert.deepEqual(
+    flat(explicit).filter(node => node.tag === 'p').map(node => node.children[0]),
+    [summary, support],
+  )
+  assert.match(
+    flat(explicit).find(node => node.tag === 'p' && node.children[0] === summary).props.className,
+    /is-explicit/,
+  )
+  const background = flat(explicit).find(node => node.tag === 'details')
+  assert.ok(background)
+  assert.equal(flat(background).some(node => node.tag === 'summary' && node.children[0] === '背景信息'), true)
+  assert.equal(flat(background).some(node => node.children[0] === 'Plugin background'), true)
+  assert.equal(flat(explicit).some(node => node.tag === 'ol'), false)
+  const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+  assert.match(styles, /\.kode-kanban-desc\.is-explicit\{[^}]*line-clamp:8/)
+  assert.match(styles, /\.kode-kanban-background-body\{[^}]*white-space:pre-wrap/)
+})
+
 test('associated workspace picker adds folders and manual paths without duplicates or overflow', async () => {
   const start = source.indexOf('  function BotWorkspacePicker(')
   const end = source.indexOf('  function WorkspaceAccessDetails(', start)
