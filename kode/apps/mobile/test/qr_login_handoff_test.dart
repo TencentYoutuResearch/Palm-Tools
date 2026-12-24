@@ -251,23 +251,20 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(child: MaterialApp.router(routerConfig: router)),
     );
+    // The form for a link or code by hand opens on request; a sign-in link
+    // is one whole code, so it needs nothing else.
+    await tester.tap(find.byKey(const ValueKey('pair-manual-toggle')));
+    await tester.pumpAndSettle();
     await tester.enterText(
       find.byType(TextField).first,
       qr('https://relay.example.com'),
     );
-    await tester.scrollUntilVisible(
-      find.text('Pair device'),
-      120,
-      scrollable: find
-          .descendant(
-            of: find.byType(ListView),
-            matching: find.byType(Scrollable),
-          )
-          .first,
+    await tester.pump();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('pair-connect-button')),
     );
-    await tester.ensureVisible(find.text('Pair device'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Pair device'));
+    await tester.tap(find.byKey(const ValueKey('pair-connect-button')));
     await tester.pumpAndSettle();
     expect(find.text('Sign in for CLI host'), findsOneWidget);
   });
@@ -296,23 +293,18 @@ void main() {
         child: MaterialApp.router(routerConfig: router),
       ),
     );
+    await tester.tap(find.byKey(const ValueKey('pair-manual-toggle')));
+    await tester.pumpAndSettle();
     await tester.enterText(
       find.byType(TextField).first,
       qr('https://relay.example.com'),
     );
-    await tester.scrollUntilVisible(
-      find.text('Pair device'),
-      120,
-      scrollable: find
-          .descendant(
-            of: find.byType(ListView),
-            matching: find.byType(Scrollable),
-          )
-          .first,
+    await tester.pump();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('pair-connect-button')),
     );
-    await tester.ensureVisible(find.text('Pair device'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Pair device'));
+    await tester.tap(find.byKey(const ValueKey('pair-connect-button')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('Approve sign-in for "CLI host"?'), findsOneWidget);

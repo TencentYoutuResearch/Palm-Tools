@@ -286,4 +286,110 @@ class AppStrings {
   String connectDeviceFailed(String name, String error) =>
       _zh ? '无法连接到 $name。$error' : 'Could not connect to $name. $error';
   String get addDeviceWithQr => _zh ? '扫码添加设备' : 'Add device with QR code';
+
+  // Pairing: the screen a phone without a desktop lands on
+  String get connectTitle => _zh ? '连接 Kode' : 'Connect to Kode';
+  String get connectSubtitle => _zh
+      ? '扫码或粘贴桌面端显示的配对链接，把这台手机连接到你的 Kode 桌面端。'
+      : 'Scan, or paste the pairing link your desktop shows, to connect this phone to it.';
+  String get scanCardTitle => _zh ? '扫码连接桌面端' : 'Scan to connect your desktop';
+  String get scanCardHint => _zh
+      ? '在桌面端打开命令面板（⌘P）→「显示配对二维码」，然后在这里扫码。二维码 2 分钟内有效，只能使用一次。'
+      : 'On the desktop, open Command Palette (⌘P) → "Show Pairing QR…", then scan the code here. It expires after two minutes and can be used once.';
+  String get scanQrCode => _zh ? '扫描二维码' : 'Scan QR code';
+  String get scanFromPhotos => _zh ? '从相册识别' : 'Scan from photos';
+  String get readingPhoto => _zh ? '正在识别…' : 'Reading photo…';
+  String get pasteLink => _zh ? '粘贴链接' : 'Paste link';
+  String get eitherOr => _zh ? '或' : 'or';
+  String get signInForDesktops =>
+      _zh ? '使用 Kode 账号登录' : 'Sign in with a Kode account';
+  String get signInForDesktopsHint => _zh
+      ? '登录后，同一账号的桌面端会自动出现在设备列表里，无需逐个扫码。'
+      : 'Once signed in, the desktops of your account appear in Devices on their own.';
+  String get manualEntryTitle => _zh ? '手动输入配对码' : 'Enter a pairing code';
+  String get manualEntryHint => _zh
+      ? '不方便扫码时，输入桌面端显示的服务器地址、配对 ID 和一次性密钥。'
+      : 'When scanning is not an option, enter the server address, pairing ID and one-time secret the desktop shows.';
+  String get serverUrlField =>
+      _zh ? '服务器地址或 Kode 链接' : 'Server URL or Kode link';
+  String get pairingIdField => _zh ? '配对 ID' : 'Pairing ID';
+  String get secretField => _zh ? '一次性密钥' : 'One-time secret';
+  String get showSecret => _zh ? '显示密钥' : 'Show secret';
+  String get hideSecret => _zh ? '隐藏密钥' : 'Hide secret';
+  String get connectDevice => _zh ? '连接设备' : 'Connect device';
+  String get linkFilledIn => _zh
+      ? '已填入配对链接里的信息，确认无误后点「连接设备」。'
+      : 'The details of your link are filled in. Check them, then tap "Connect device".';
+  String get pairingNote => _zh
+      ? '此配对可读取已同步的会话并发送消息；桌面端仍是唯一执行方，离线消息不会排队。'
+      : 'This binding can read synced sessions and send messages to them. The desktop remains the only executor, and offline messages are not queued.';
+
+  // Pairing: the camera
+  String get alignQrCode =>
+      _zh ? '将 Kode 二维码对准取景框' : 'Align the Kode QR code inside the frame';
+  String get enterManually => _zh ? '手动输入' : 'Enter manually';
+  String get fromPhotos => _zh ? '从相册识别' : 'From photos';
+  String get closeScanner => _zh ? '关闭扫码' : 'Close scanner';
+
+  // Pairing: what went wrong, said where the person was looking
+  String get pairErrorNoQr =>
+      _zh ? '所选图片里没有二维码。' : 'No QR code found in the selected photo.';
+  String get pairErrorNotKode =>
+      _zh ? '请扫描 Kode 配对二维码或登录二维码。' : 'Scan a Kode pairing or sign-in QR code.';
+  String get pairErrorPhotoRead => _zh
+      ? '无法从这张图片识别二维码，请换一张试试。'
+      : 'Could not read a QR code from that photo. Try another image.';
+  String get pairErrorNoLink => _zh
+      ? '剪贴板里没有 Kode 配对链接，请先在桌面端复制配对链接。'
+      : 'No Kode pairing link on the clipboard. Copy one from the desktop first.';
+  String get pairErrorIncomplete => _zh
+      ? '请粘贴配对链接，或填写服务器地址、配对 ID 和一次性密钥。'
+      : 'Paste a pairing link, or enter the server URL, pairing ID, and one-time secret.';
+  String get pairErrorExpired => _zh
+      ? '这个配对码已过期。请在桌面端生成新的配对码后重试。'
+      : 'This pairing code has expired. Create a new code on the desktop and scan again.';
+  String get pairErrorClaimed => _zh
+      ? '这个配对码已被使用。请在桌面端生成新的配对码后重试。'
+      : 'This pairing code has already been used. Create a new code on the desktop.';
+  String get pairErrorSecret => _zh
+      ? '一次性密钥无效。请扫描桌面端最新显示的配对码。'
+      : 'The one-time secret is invalid. Scan the latest code shown on the desktop.';
+  String pairErrorRejected(int status, String detail) => _zh
+      ? '配对请求被拒绝（$status）。\n$detail'
+      : 'Pairing was rejected ($status).\n$detail';
+  String get pairErrorTimeout => _zh
+      ? '连接同步服务器超时。请检查服务器地址和 TLS 配置。'
+      : 'The sync server timed out. Check its public URL and TLS configuration.';
+  String get pairErrorUnreachable => _zh
+      ? '无法连接同步服务器。请确认它的 HTTPS 地址可公网访问，且服务正在运行。'
+      : 'Cannot reach the sync server. Check that its HTTPS URL is public and the deployment is running.';
+  String pairErrorFailed(String error) => _zh
+      ? '无法与同步服务器完成配对。\n$error'
+      : 'Could not pair with the sync server.\n$error';
+
+  // Pairing: approving a desktop's sign-in with this phone's account
+  String approveSignInQuestion(String name) =>
+      _zh ? '批准「$name」登录？' : 'Approve sign-in for "$name"?';
+  String get approveSignIn => _zh ? '批准登录' : 'Approve sign-in';
+  String get accountSessionChanged => _zh
+      ? '账号会话已变化，请重新登录后再扫码。'
+      : 'Your account session changed. Sign in and scan again.';
+  String get cliSignInFailed => _zh
+      ? '无法完成命令行登录。请检查中继服务和主机。'
+      : 'Could not complete CLI sign-in. Check the relay and host.';
+  String get signInApprovedChooseHost => _zh
+      ? '已批准登录。桌面端出现在设备列表后，请选择要使用的那一台。'
+      : 'Sign-in approved. Select your host when it appears in Devices.';
+  String get computerSigningIn =>
+      _zh ? '你的电脑正在登录。' : 'Your computer is signing in.';
+  String get palmNeedsNewerIos => _zh
+      ? '掌纹扫码需要 iOS 16.4 或更高版本。'
+      : 'Palm scanning needs iOS 16.4 or later on this phone.';
+  String get accountRelayUnreachable => _zh
+      ? '无法连接账号中继服务，请检查网络。'
+      : 'Cannot reach the account relay. Check your network.';
+  String signOutNotice(String time, String answer) => _zh
+      ? 'Kode 已于 $time 将这台手机退出登录，原因是账号会话已结束${answer.isEmpty ? '' : '（$answer）'}。重新登录后即可再次查看你的桌面端。'
+      : 'Kode signed this phone out at $time because the account session ended'
+            '${answer.isEmpty ? '' : ' ($answer)'}. Sign in to see your desktops again.';
 }
