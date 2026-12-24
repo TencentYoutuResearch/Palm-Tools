@@ -29,8 +29,10 @@ const controller = new AbortController()
     // Raised by the backend, so they show even while the panel is closed.
     if (event.kind === 'session.turn_completed') {
       finished += 1
+      // A turn an application restart cut off ends without a conclusion.
+      const interrupted = event.payload.outcome === 'interrupted'
       await kode.badge('sample', finished).catch(error => log('badge failed:', error.message))
-      await kode.notify({ title: 'Turn finished', body: event.payload.final_message?.text ?? '', panel: 'sample' }).catch(error => log('notify failed:', error.message))
+      await kode.notify({ title: interrupted ? 'Turn interrupted' : 'Turn finished', body: interrupted ? `reason: ${event.payload.reason}` : event.payload.final_message?.text ?? '', panel: 'sample' }).catch(error => log('notify failed:', error.message))
     }
   }
 })().catch(error => { if (!controller.signal.aborted) { log('event stream ended:', error.message); process.exit(1) } })

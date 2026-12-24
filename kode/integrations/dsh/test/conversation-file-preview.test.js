@@ -265,7 +265,7 @@ function buildPreviewActionTrees() {
       path: '/workspace/src/components',
       sessionId: 's-1',
       host: 'local',
-      trail: ['/workspace', '/workspace/very-long-directory-segment-that-wraps-cleanly-inside-preview-trail'],
+      trail: ['/workspace', `/workspace/${'long-directory-segment-'.repeat(8)}end`],
     },
   })
   return { fileTree, dirTree }
