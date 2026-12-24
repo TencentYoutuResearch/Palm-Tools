@@ -1,11 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createServer, request as httpRequest } from 'node:http'
+import { Agent, createServer, globalAgent, request as httpRequest } from 'node:http'
+import { connect as netConnect } from 'node:net'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ProjectHosts, validateHost } from '../src/project-hosts.js'
+import { ProjectHosts, validateHost, warnTransport } from '../src/project-hosts.js'
 import { searchSessions } from '../src/session-search.js'
 import { NATIVE_SESSIONS_PATH, registerNativeSessionDirectory } from '../src/native-session-directory.js'
 
@@ -284,4 +286,409 @@ test('an unpaired SSH portal allows history and existing prompts but rejects new
   owner = 'desktop'
   const paired = await connect()
   assert.deepEqual(await (await paired('/api/session/prompt', prompt('blank'))).json(), { ok: true })
+})
+
+test('WS upgrade uses portal private agent, cleans up pre-101 client disconnects and portal close, and evicts zombie portals on connection error', { timeout: 5000 }, async t => {
+  const warnings = [], invalidations = [], closedTunnels = []
+  let holdUpgrade = false
+  const heldUpgrades = []
+  const liveTargets = new Set()
+
+  const manager = new ProjectHosts({
+    logger: { warn: (_msg, details) => warnings.push(details) },
+    emit: event => invalidations.push(event),
+  }, {}, async (_command, host) => {
+    const upstreamSockets = new Set()
+    const upstream = createServer((req, res) => {
+      const path = new URL(req.url, 'http://localhost').pathname
+      if (path === '/') { res.writeHead(303, { 'set-cookie': 'upstream=ws-owner' }); res.end(); return }
+      res.end('{}')
+    })
+    upstream.on('connection', socket => {
+      upstreamSockets.add(socket)
+      socket.once('close', () => upstreamSockets.delete(socket))
+    })
+    upstream.on('upgrade', (req, socket) => {
+      socket.on('error', () => {})
+      if (holdUpgrade) {
+        socket.once('end', () => socket.destroy())
+        socket.resume()
+        heldUpgrades.push(socket)
+        upstream.emit('held-upgrade', socket)
+        return
+      }
+      liveTargets.add(socket)
+      socket.once('close', () => liveTargets.delete(socket))
+      const accept = createHash('sha1')
+        .update((req.headers['sec-websocket-key'] ?? '') + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+        .digest('base64')
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+      socket.pipe(socket)
+    })
+    upstream.listen(0, '127.0.0.1')
+    await once(upstream, 'listening')
+    return {
+      upstream,
+      url: `http://127.0.0.1:${upstream.address().port}`,
+      close: async () => {
+        closedTunnels.push(host.id)
+        const closing = new Promise(resolve => upstream.close(() => resolve()))
+        upstream.closeAllConnections()
+        for (const s of [...upstreamSockets]) s.destroy()
+        await closing
+      },
+    }
+  })
+  t.after(() => manager.close())
+  manager.hosts = [{ id: 'ws-host', name: 'WS Host', host: 'ws.example', token: 'secret' }]
+
+  const gateway = createServer((req, res) => manager.connect('ws-host').then(portal => portal.forward(req, res)))
+  gateway.on('upgrade', (req, socket, head) => {
+    manager.connect('ws-host').then(portal => portal.upgrade(req, socket, head)).catch(() => socket.destroy())
+  })
+  gateway.listen(0, '127.0.0.1')
+  await once(gateway, 'listening')
+  t.after(() => { gateway.closeAllConnections(); gateway.close() })
+
+  const gatewayPort = gateway.address().port
+  const portal1 = await manager.connect('ws-host')
+  manager.directoryCache.set('ws-host', { status: 'online' })
+
+  // 1. Verify forward() and upgrade() share the portal's private non-keepAlive Agent (never globalAgent).
+  const recordedAgents = []
+  const origAddRequest = Agent.prototype.addRequest
+  Agent.prototype.addRequest = function addRequestSpy(...args) {
+    recordedAgents.push({ agent: this, path: args[0]?.path })
+    return origAddRequest.apply(this, args)
+  }
+  t.after(() => { Agent.prototype.addRequest = origAddRequest })
+
+  const httpRes = await fetch(`http://127.0.0.1:${gatewayPort}/api/ping`)
+  assert.equal(httpRes.status, 200)
+
+  const wsUrl = `ws://127.0.0.1:${gatewayPort}/api/remote.mux?token=ws-query-secret`
+  const ws = new WebSocket(wsUrl)
+  await once(ws, 'open')
+
+  const forwardEntry = recordedAgents.find(entry => entry.path === '/api/ping')
+  const upgradeEntry = recordedAgents.find(entry => entry.path?.startsWith('/api/remote.mux'))
+  assert.ok(forwardEntry && upgradeEntry, 'both HTTP forward and WS upgrade must use an http.Agent')
+  assert.notEqual(upgradeEntry.agent, globalAgent, 'WS upgrade must not use globalAgent')
+  assert.equal(upgradeEntry.agent, forwardEntry.agent, 'WS upgrade must reuse the portal private agent')
+  assert.equal(upgradeEntry.agent.keepAlive, false)
+
+  // 2. Client disconnecting BEFORE 101 destroys the upstream upgrade socket without evicting the portal.
+  holdUpgrade = true
+  heldUpgrades.length = 0
+  const rawClient = netConnect(gatewayPort, '127.0.0.1', () => {
+    rawClient.write(
+      'GET /api/remote.mux HTTP/1.1\r\n' +
+      `Host: 127.0.0.1:${gatewayPort}\r\n` +
+      'Upgrade: websocket\r\n' +
+      'Connection: Upgrade\r\n' +
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+      'Sec-WebSocket-Version: 13\r\n\r\n',
+    )
+  })
+  rawClient.on('error', () => {})
+  while (!heldUpgrades.length) await new Promise(resolve => setTimeout(resolve, 5))
+  const heldUpstreamSocket = heldUpgrades[0]
+  const upstreamClosed = once(heldUpstreamSocket, 'close')
+  rawClient.destroy()
+  await upstreamClosed
+  assert.equal(await manager.connect('ws-host'), portal1, 'client pre-101 disconnect must not evict healthy portal')
+  assert.equal(warnings.length, 0)
+
+  // 3. Pending upgrade request and established 101 target socket are destroyed when portal closes,
+  // and connection errors during WS upgrade immediately evict zombie portal.
+  heldUpgrades.length = 0
+  const pendingClient = netConnect(gatewayPort, '127.0.0.1', () => {
+    pendingClient.write(
+      'GET /api/pending-ws HTTP/1.1\r\n' +
+      `Host: 127.0.0.1:${gatewayPort}\r\n` +
+      'Upgrade: websocket\r\n' +
+      'Connection: Upgrade\r\n' +
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n' +
+      'Sec-WebSocket-Version: 13\r\n\r\n',
+    )
+  })
+  pendingClient.on('error', () => {})
+  while (!heldUpgrades.length) await new Promise(resolve => setTimeout(resolve, 5))
+  const pendingUpstreamSocket = heldUpgrades[0]
+  assert.equal(liveTargets.size, 1, 'established ws target socket is active')
+
+  holdUpgrade = false
+  const liveTargetClosed = once([...liveTargets][0], 'close')
+  const pendingUpstreamClosed = once(pendingUpstreamSocket, 'close')
+  ws.close()
+  await portal1.close()
+  await Promise.all([liveTargetClosed, pendingUpstreamClosed])
+  pendingClient.destroy()
+
+  // Reconnect a fresh portal2 whose upstream dies without notifying manager, then verify WS upgrade ECONNREFUSED evicts it immediately.
+  let portal2Upstream
+  const manager2 = new ProjectHosts({
+    logger: { warn: (_msg, details) => warnings.push(details) },
+    emit: event => invalidations.push(event),
+  }, {}, async (_command, host) => {
+    const upstream = createServer((req, res) => {
+      const path = new URL(req.url, 'http://localhost').pathname
+      if (path === '/') { res.writeHead(303, { 'set-cookie': 'upstream=ws2' }); res.end(); return }
+      res.end('{}')
+    })
+    upstream.listen(0, '127.0.0.1')
+    await once(upstream, 'listening')
+    portal2Upstream = upstream
+    return {
+      url: `http://127.0.0.1:${upstream.address().port}`,
+      close: async () => {
+        closedTunnels.push(`m2:${host.id}`)
+        upstream.closeAllConnections()
+        upstream.close()
+      },
+    }
+  })
+  t.after(() => manager2.close())
+  manager2.hosts = [{ id: 'zombie', name: 'Zombie', host: 'zombie.example', token: 'secret' }]
+
+  const wsGateway2 = createServer()
+  wsGateway2.on('upgrade', (req, socket, head) => {
+    manager2.connect('zombie').then(p => p.upgrade(req, socket, head)).catch(() => socket.destroy())
+  })
+  wsGateway2.listen(0, '127.0.0.1')
+  await once(wsGateway2, 'listening')
+  t.after(() => { wsGateway2.closeAllConnections(); wsGateway2.close() })
+
+  const zombiePortal = await manager2.connect('zombie')
+  manager2.directoryCache.set('zombie', { status: 'online' })
+  const closingPortal2Upstream = new Promise(resolve => portal2Upstream.close(() => resolve()))
+  portal2Upstream.closeAllConnections()
+  await closingPortal2Upstream
+
+  warnings.length = 0
+  invalidations.length = 0
+  const failingWs = new WebSocket(`ws://127.0.0.1:${wsGateway2.address().port}/api/remote.mux?token=secret-ws-tok`)
+  await once(failingWs, 'error')
+  while (manager2.closingPortals.size > 0) await new Promise(resolve => setTimeout(resolve, 5))
+
+  assert.equal(manager2.portals.has('zombie'), false, 'zombie portal must be evicted immediately on WS upgrade ECONNREFUSED')
+  assert.equal(manager2.directoryCache.get('zombie')?.status, 'offline')
+  assert.ok(closedTunnels.includes('m2:zombie'))
+  assert.ok(invalidations.includes('kode/directory-invalidated'))
+  const wsWarn = warnings.find(w => w?.hostId === 'zombie')
+  assert.equal(wsWarn?.pathname, '/api/remote.mux')
+  assert.equal(wsWarn?.code, 'ECONNREFUSED')
+  assert.doesNotMatch(JSON.stringify(wsWarn), /secret-ws-tok/)
+
+  const recoveredPortal = await manager2.connect('zombie')
+  assert.notEqual(recoveredPortal, zombiePortal)
+})
+
+test('concurrent portal failures close old portal once without closing new portal, and disconnect/close await closingPortals', { timeout: 5000 }, async t => {
+  const closeCounts = new Map()
+  const closeGates = new Map()
+  let generation = 0
+
+  const manager = new ProjectHosts({}, {}, async () => {
+    const gen = ++generation
+    const gate = Promise.withResolvers()
+    closeGates.set(gen, gate)
+    closeCounts.set(gen, 0)
+
+    const upstream = createServer((req, res) => {
+      const path = new URL(req.url, 'http://localhost').pathname
+      if (path === '/') { res.writeHead(303, { 'set-cookie': `upstream=g${gen}` }); res.end(); return }
+      if (path === '/api/fail') { req.socket.destroy(); return }
+      res.end(JSON.stringify({ gen }))
+    })
+    upstream.listen(0, '127.0.0.1')
+    await once(upstream, 'listening')
+    return {
+      url: `http://127.0.0.1:${upstream.address().port}`,
+      close: async () => {
+        closeCounts.set(gen, (closeCounts.get(gen) ?? 0) + 1)
+        await gate.promise
+        upstream.closeAllConnections()
+        await new Promise(resolve => upstream.close(() => resolve()))
+      },
+    }
+  })
+  t.after(async () => {
+    for (const gate of closeGates.values()) gate.resolve()
+    await manager.close()
+  })
+  manager.hosts = [{ id: 'build', name: 'Build', host: 'build.example', token: 'tok' }]
+
+  const portal1 = await manager.connect('build')
+  const gateway = createServer((req, res) => portal1.forward(req, res))
+  gateway.listen(0, '127.0.0.1')
+  await once(gateway, 'listening')
+  t.after(() => { gateway.closeAllConnections(); gateway.close() })
+  const origin = `http://127.0.0.1:${gateway.address().port}`
+
+  // Fire 3 concurrent failing requests against portal1; after eviction starts, connect portal2 while portal1 is still closing.
+  const [r1, r2] = await Promise.all([
+    fetch(`${origin}/api/fail`),
+    fetch(`${origin}/api/fail`),
+  ])
+  assert.equal(r1.status, 502)
+  assert.equal(r2.status, 502)
+  await r1.text()
+  await r2.text()
+
+  assert.equal(manager.closingPortals.has('build'), true, 'evicted portal1 must be tracked in closingPortals while tunnel.close() is pending')
+
+  const portal2 = await manager.connect('build')
+  assert.notEqual(portal2, portal1)
+  assert.equal(manager.portals.get('build'), portal2)
+
+  // Another late failure on stale portal1 must neither re-close portal1 nor evict/close portal2.
+  const r3 = await fetch(`${origin}/api/fail`)
+  assert.equal(r3.status, 502)
+  await r3.text()
+  assert.equal(closeCounts.get(1), 1, 'portal1 tunnel.close() must only be invoked once across concurrent failures')
+  assert.equal(closeCounts.get(2), 0, 'new portal2 must not be closed by stale portal1 failures')
+  assert.equal(manager.portals.get('build'), portal2)
+
+  // disconnect('build') must wait for BOTH portal2.close() AND portal1's still-pending closingPortals entry.
+  let disconnectFinished = false
+  const disconnecting = manager.disconnect('build').then(() => { disconnectFinished = true })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(disconnectFinished, false, 'disconnect() must wait for pending closingPortals')
+
+  closeGates.get(2).resolve()
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(disconnectFinished, false, 'disconnect() must still wait for evicted portal1 in closingPortals')
+
+  closeGates.get(1).resolve()
+  await disconnecting
+  assert.equal(disconnectFinished, true)
+  assert.equal(manager.closingPortals.size, 0)
+
+  // Also verify manager.close() awaits closingPortals when no active entry remains in this.portals.
+  const portal3 = await manager.connect('build')
+  const gateway3 = createServer((req, res) => portal3.forward(req, res))
+  gateway3.listen(0, '127.0.0.1')
+  await once(gateway3, 'listening')
+  t.after(() => { gateway3.closeAllConnections(); gateway3.close() })
+
+  const r4 = await fetch(`http://127.0.0.1:${gateway3.address().port}/api/fail`)
+  await r4.text()
+  assert.equal(manager.portals.has('build'), false)
+  assert.equal(manager.closingPortals.has('build'), true)
+
+  let managerClosed = false
+  const closingManager = manager.close().then(() => { managerClosed = true })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(managerClosed, false, 'manager.close() must await closingPortals')
+  closeGates.get(3).resolve()
+  await closingManager
+  assert.equal(managerClosed, true)
+  assert.equal(manager.closingPortals.size, 0)
+})
+
+test('warnTransport redacts Authorization, Bearer, Cookie, camelCase apiKey/tokens, ssh://user:pass@, bare user:pass@, and CRLF', () => {
+  const logged = []
+  const logger = { warn: (msg, meta) => logged.push({ msg, meta }) }
+  const err = Object.assign(
+    new Error([
+      'proxy error to ssh://alice:hunter2@host.example:22 and user:proxyPass@proxy.example:8080',
+      'Authorization: Token tok_secret_111',
+      'Proxy-Authorization: Digest username=bob, realm=r, response=deadbeef999',
+      'bearer raw_bearer_222',
+      'Cookie: sid=cookie_secret_333; theme=dark',
+      'apiKey=ak_secret_444 {"accessToken":"at_secret_555","clientSecret":"cs_secret_666"}',
+    ].join('\r\n')),
+    { code: 'ECONNREFUSED\r\ninjected' },
+  )
+
+  warnTransport(
+    logger,
+    'host-1?token=host_secret_777',
+    '/api/session/prompt?apiKey=query_secret_888#frag',
+    err,
+  )
+
+  assert.equal(logged.length, 1)
+  assert.equal(logged[0].msg, 'Kode SSH transport failed')
+  assert.equal(logged[0].meta.pathname, '/api/session/prompt')
+  assert.equal(logged[0].meta.code, 'ECONNREFUSED injected')
+
+  const serialized = JSON.stringify(logged[0].meta)
+  assert.ok(!/\\r|\\n/.test(logged[0].meta.message))
+  for (const secret of [
+    'hunter2',
+    'proxyPass',
+    'tok_secret_111',
+    'deadbeef999',
+    'raw_bearer_222',
+    'cookie_secret_333',
+    'ak_secret_444',
+    'at_secret_555',
+    'cs_secret_666',
+    'host_secret_777',
+    'query_secret_888',
+  ]) {
+    assert.ok(!serialized.includes(secret), `warnTransport leaked secret: ${secret}`)
+  }
+  assert.ok(logged[0].meta.message.includes('ssh://alice:[REDACTED]@host.example:22'))
+  assert.ok(logged[0].meta.message.includes('user:[REDACTED]@proxy.example:8080'))
+})
+
+test('directory() re-marks host dirty and emits invalidation on portal identity mismatch so UI recovers from offline', async () => {
+  const registry = { list: () => [], archivedSessionIds: [], pinnedSessionIds: [] }
+  const sessionController = { list: async () => ({ items: [] }) }
+  const events = []
+  const ctx = {
+    get: key => key === 'workspaceRegistry' ? registry : key === 'sessionController' ? sessionController : undefined,
+    sessionController,
+    emit: name => events.push(name),
+  }
+
+  for (const outcome of ['reject', 'resolve-stale']) {
+    events.length = 0
+    const manager = new ProjectHosts(ctx, {})
+    manager.hosts = [{ id: 'build', name: 'Build', host: 'build.example', token: 't' }]
+
+    const portal1Dir = Promise.withResolvers()
+    const portal1 = {
+      directory: () => portal1Dir.promise,
+      close: async () => {},
+    }
+    const portal2 = {
+      directory: async () => ({
+        workspaces: [{ id: 'ws-live', name: 'Live', path: '/srv/live', sessionIds: [] }],
+        sessions: [],
+        archivedSessionIds: [],
+        pinnedSessionIds: [],
+      }),
+      close: async () => {},
+    }
+
+    manager.portals.set('build', portal1)
+    await manager.directory()
+    assert.equal(manager.directoryJobs.has('build'), true)
+
+    // Simulate portal1 eviction (setting cache offline) followed by reconnect to portal2 while portal1.directory() is still running.
+    manager.directoryCache.set('build', { checkedAt: Date.now(), status: 'offline', error: 'SSH disconnected' })
+    manager.portals.set('build', portal2)
+
+    const inFlightJob = manager.directoryJobs.get('build')
+    if (outcome === 'reject') portal1Dir.reject(new Error('stale tunnel closed'))
+    else portal1Dir.resolve({ workspaces: [{ id: 'ws-stale', name: 'Stale', path: '/srv/stale', sessionIds: [] }], sessions: [] })
+
+    await inFlightJob
+    assert.equal(manager.dirtyDirectories.has('build'), true, `${outcome}: mismatched job must re-add host to dirtyDirectories when new portal exists`)
+    assert.ok(events.includes('kode/directory-invalidated'))
+
+    // Next directory() read (triggered by invalidation) must refresh via portal2 and transition status to 'online'.
+    await manager.directory()
+    await manager.directoryJobs.get('build')
+    const snapshot = await manager.directory()
+    assert.equal(snapshot.hosts[1].status, 'online', `${outcome}: host must recover to online instead of staying offline`)
+    assert.equal(snapshot.hosts[1].workspaces[0]?.id, 'ws-live')
+
+    manager.portals.clear()
+    await manager.close()
+  }
 })

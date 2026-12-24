@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { installConnection } from '@deepseek-ai/dsh-client-connection/client'
 import {
+  BAD_GATEWAY_BODY_TIMEOUT_MS,
   BAD_GATEWAY_ERROR_CODE,
+  MAX_BAD_GATEWAY_BODY_BYTES,
   extractBadGatewayReason,
   fetchWithBadGateway,
   formatTransportHost,
@@ -411,4 +413,247 @@ test('compatible end-to-end with real DSH installConnection rpc.call and transpo
   const okResult = await connection.rpc.call('/api', 'session/prompt', { args: {} })
   assert.deepEqual(okResult, { ok: true, value: { accepted: true } })
   assert.equal(warnings.length, 2)
+})
+
+test('sanitizeDiagnosticText handles 64KB adversarial ReDoS inputs in linear time (< 200ms)', () => {
+  const payloads = [
+    'a-'.repeat(32000) + '=x',
+    'a_'.repeat(32000) + '=x',
+    'a-'.repeat(32000) + ':x',
+    '"' + 'a-'.repeat(32000) + '":x',
+    ' a:b'.repeat(16000),
+  ]
+
+  const start = performance.now()
+  for (const payload of payloads) {
+    const out = sanitizeDiagnosticText(payload)
+    assert.equal(out.length, payload.trim().length)
+  }
+  const elapsedMs = performance.now() - start
+  assert.ok(elapsedMs < 200, `expected 5x 64KB payloads to finish under 200ms, took ${elapsedMs.toFixed(2)}ms`)
+})
+
+test('sanitizeDiagnosticText covers Authorization schemes, Digest, camelCase secrets, arbitrary URI schemes, and bare proxy userinfo', () => {
+  const cases = [
+    [
+      'Authorization: Token mysecrettoken\r\nProxy-Authorization: CustomScheme proxysecret999\r\nX-Upstream: gateway-a',
+      ['mysecrettoken', 'proxysecret999'],
+      ['Authorization: [REDACTED]', 'Proxy-Authorization: [REDACTED]', 'X-Upstream: gateway-a'],
+    ],
+    [
+      'Authorization: Digest username=alice, realm=x, nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", response=deadbeef',
+      ['alice', 'dcd98b7102dd2f0e8b11d0f600bfb0c093', 'deadbeef'],
+      ['Authorization: [REDACTED]'],
+    ],
+    [
+      'WWW-Auth failed: Digest username=bob, realm=internal, response=feedface1234',
+      ['bob', 'feedface1234'],
+      ['Digest [REDACTED]'],
+    ],
+    [
+      'accessToken=secret789&refreshToken=ref_456&apiKey=ak_111&clientSecret=cs_222&idToken=idt_333&keep=ok',
+      ['secret789', 'ref_456', 'ak_111', 'cs_222', 'idt_333'],
+      [
+        'accessToken=[REDACTED]',
+        'refreshToken=[REDACTED]',
+        'apiKey=[REDACTED]',
+        'clientSecret=[REDACTED]',
+        'idToken=[REDACTED]',
+        'keep=ok',
+      ],
+    ],
+    [
+      JSON.stringify({
+        accessToken: 'abc123',
+        refreshToken: 'refJson456',
+        apiKey: 'apiJson789',
+        clientSecret: 'secJson000',
+        idToken: 'idJson999',
+        sessionId: 'sess-keep',
+        author: 'alice-author',
+      }),
+      ['abc123', 'refJson456', 'apiJson789', 'secJson000', 'idJson999'],
+      ['"accessToken":[REDACTED]', '"sessionId":"sess-keep"', '"author":"alice-author"'],
+    ],
+    [
+      'dial failed: ssh://alice:hunter2@host:22 and socks5h://bob:s3cr3t!@10.0.0.2:1080 via user:pass@proxy.example:8080 (HTTPS_PROXY=admin:p@ss_w0rd@127.0.0.1:3128)',
+      ['hunter2', 's3cr3t!', 'pass@proxy', 'p@ss_w0rd'],
+      [
+        'ssh://alice:[REDACTED]@host:22',
+        'socks5h://bob:[REDACTED]@10.0.0.2:1080',
+        'user:[REDACTED]@proxy.example:8080',
+        'HTTPS_PROXY=admin:[REDACTED]@127.0.0.1:3128',
+      ],
+    ],
+  ]
+
+  for (const [input, secrets, expectedSubstrings] of cases) {
+    const sanitized = sanitizeDiagnosticText(input)
+    assert.ok(!/[\r\n]/.test(sanitized), 'newlines/CRLF must be normalized')
+    for (const secret of secrets) {
+      assert.ok(!sanitized.includes(secret), `secret leaked: ${secret} in "${sanitized}"`)
+    }
+    for (const expected of expectedSubstrings) {
+      assert.ok(sanitized.includes(expected), `expected "${expected}" in "${sanitized}"`)
+    }
+  }
+})
+
+test('fetchWithBadGateway streams at most 16 KiB with reader.cancel() and falls back on stalled or errored chunked 502 bodies', async () => {
+  assert.equal(MAX_BAD_GATEWAY_BODY_BYTES, 16 * 1024)
+  assert.equal(BAD_GATEWAY_BODY_TIMEOUT_MS, 1500)
+
+  // 1. Oversized / infinite chunked stream: stops after 16 KiB and cancels reader.
+  let pulledChunks = 0
+  let cancelledOversized = false
+  const chunkBytes = new TextEncoder().encode('upstream gateway overloaded: ' + 'x'.repeat(4096))
+  const makeInfinite502 = () => ({
+    status: 502,
+    ok: false,
+    headers: new Headers({ 'content-type': 'text/plain; charset=utf-8' }),
+    clone() {
+      const stream = new ReadableStream({
+        pull(controller) {
+          pulledChunks += 1
+          controller.enqueue(chunkBytes)
+        },
+        cancel() {
+          cancelledOversized = true
+        },
+      })
+      return { body: stream }
+    },
+  })
+
+  const truncatedResp = await fetchWithBadGateway(
+    'api/session/prompt',
+    rpcInit('session/prompt', 'rpc-oversized'),
+    {
+      host: 'wechat-server',
+      warn: () => {},
+      send: async () => makeInfinite502(),
+    },
+  )
+  const truncatedBody = await truncatedResp.json()
+  assert.equal(cancelledOversized, true)
+  assert.ok(pulledChunks <= 5, `expected reader to stop pulling after ~16 KiB, pulled ${pulledChunks} chunks`)
+  assert.ok(truncatedBody.result.error.message.startsWith('[ssh:wechat-server] upstream gateway overloaded:'))
+
+  // 2. Fallback path without getReader() also enforces the 16 KiB bound before sanitization.
+  const tailSecret = 'accessToken=should_not_even_be_scanned_past_16k'
+  const fallbackLarge = {
+    status: 502,
+    ok: false,
+    headers: new Headers({ 'content-type': 'text/plain' }),
+    clone() {
+      return {
+        text: async () => 'proxy error prefix ' + 'z'.repeat(MAX_BAD_GATEWAY_BODY_BYTES + 1024) + ' ' + tailSecret,
+      }
+    },
+  }
+  const cappedFallback = await (await fetchWithBadGateway(
+    'api/session/prompt',
+    rpcInit('session/prompt', 'rpc-no-reader-cap'),
+    {
+      host: 'local',
+      warn: () => {},
+      send: async () => fallbackLarge,
+    },
+  )).json()
+  assert.ok(cappedFallback.result.error.message.startsWith('[local] proxy error prefix '))
+  assert.ok(!cappedFallback.result.error.message.includes('should_not_even_be_scanned_past_16k'))
+
+  // 3. Stalled chunked 502 stream times out, cancels reader, and silently falls back to HTTP 502 Bad Gateway.
+  let cancelledStalled = false
+  const hanging502 = {
+    status: 502,
+    ok: false,
+    headers: new Headers({ 'content-type': 'text/plain' }),
+    clone() {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('partial chunk before hang'))
+        },
+        pull() {
+          return new Promise(() => {})
+        },
+        cancel() {
+          cancelledStalled = true
+        },
+      })
+      return { body: stream }
+    },
+  }
+  const timedOutBody = await (await fetchWithBadGateway(
+    'api/session/prompt',
+    rpcInit('session/prompt', 'rpc-timeout'),
+    {
+      host: 'wechat-server',
+      bodyTimeoutMs: 60,
+      warn: () => {},
+      send: async () => hanging502,
+    },
+  )).json()
+  assert.equal(cancelledStalled, true)
+  assert.equal(timedOutBody.result.error.message, '[ssh:wechat-server] HTTP 502 Bad Gateway')
+
+  // 4. Mid-stream read error also falls back to HTTP 502 Bad Gateway.
+  const erroredStream502 = {
+    status: 502,
+    ok: false,
+    headers: new Headers({ 'content-type': 'text/plain' }),
+    clone() {
+      return {
+        body: new ReadableStream({
+          pull() {
+            throw new Error('reset mid-body')
+          },
+        }),
+      }
+    },
+  }
+  const erroredBody = await (await fetchWithBadGateway(
+    'api/session/prompt',
+    rpcInit('session/prompt', 'rpc-stream-error'),
+    {
+      host: 'local',
+      warn: () => {},
+      send: async () => erroredStream502,
+    },
+  )).json()
+  assert.equal(erroredBody.result.error.message, '[local] HTTP 502 Bad Gateway')
+
+  // 5. Caller AbortSignal during getReader().read() cancels stream and rethrows caller abort reason.
+  let cancelledAbortedReader = false
+  const abortController = new AbortController()
+  const abortReason = new Error('aborted while streaming 502')
+  const readerAbortPending = fetchWithBadGateway(
+    'api/session/prompt',
+    rpcInit('session/prompt', 'rpc-reader-abort', { args: {} }, { signal: abortController.signal }),
+    {
+      host: 'wechat-server',
+      bodyTimeoutMs: 5000,
+      warn: () => {},
+      send: async () => ({
+        status: 502,
+        ok: false,
+        headers: new Headers({ 'content-type': 'text/plain' }),
+        clone() {
+          return {
+            body: new ReadableStream({
+              pull() {
+                queueMicrotask(() => abortController.abort(abortReason))
+                return new Promise(() => {})
+              },
+              cancel() {
+                cancelledAbortedReader = true
+              },
+            }),
+          }
+        },
+      }),
+    },
+  )
+  await assert.rejects(readerAbortPending, err => err === abortReason)
+  assert.equal(cancelledAbortedReader, true)
 })

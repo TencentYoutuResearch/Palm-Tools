@@ -319,3 +319,58 @@ test('invalid state is replaced and concurrent forwards share one listener', asy
   await once(raw, 'connect')
   raw.destroy()
 })
+
+test('repeated BAD_GATEWAY upstream warnings are throttled per 5s window and reset after a successful connect', async t => {
+  const file = await stateDir(t)
+  let currentNow = 10_000
+  const warnings = []
+
+  // Allocate an ephemeral port, close it immediately, and forward to it while closed.
+  const probe = createTcpServer()
+  probe.listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const targetPort = probe.address().port
+  await new Promise(resolve => probe.close(() => resolve()))
+
+  const origin = new StableOrigin({
+    file,
+    now: () => currentNow,
+    warn: (...args) => warnings.push(args),
+  })
+  t.after(() => origin.close())
+
+  const url = await origin.forward(`http://127.0.0.1:${targetPort}/?token=secret`)
+
+  // Within the 5s window, multiple failed requests all receive 502, but warn() fires only once.
+  assert.equal((await get(url.href)).status, 502)
+  currentNow += 1000
+  assert.equal((await get(url.href)).status, 502)
+  currentNow += 3999
+  assert.equal((await get(url.href)).status, 502)
+  assert.equal(warnings.length, 1)
+  assert.deepEqual(warnings[0].slice(0, 4), ['DSH stable origin upstream failed:', '127.0.0.1', targetPort, 'ECONNREFUSED'])
+
+  // Once 5s elapses, the next failure warns again (and subsequent ones in the new window are throttled).
+  currentNow += 1
+  assert.equal((await get(url.href)).status, 502)
+  assert.equal(warnings.length, 2)
+  currentNow += 500
+  assert.equal((await get(url.href)).status, 502)
+  assert.equal(warnings.length, 2)
+
+  // Now bring up a backend on the exact same host:port so upstream emits 'connect' and resets the throttle state.
+  const recovered = createHttpServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('ok')
+  })
+  recovered.listen(targetPort, '127.0.0.1')
+  await once(recovered, 'listening')
+  assert.equal((await get(url.href)).body, 'ok')
+
+  // Stop the backend immediately (still only +100ms, well within 5s of warnings[1]) and verify the reset makes it warn immediately.
+  recovered.closeAllConnections?.()
+  await new Promise(resolve => recovered.close(() => resolve()))
+  currentNow += 100
+  assert.equal((await get(url.href)).status, 502)
+  assert.equal(warnings.length, 3, 'successful upstream connect must reset BAD_GATEWAY warning throttle')
+})

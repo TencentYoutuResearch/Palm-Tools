@@ -1,31 +1,17 @@
+import { sanitizeDiagnosticText } from './redact.js'
+
 const MAX_REASON_LENGTH = 240
 const DEFAULT_BAD_GATEWAY_REASON = 'HTTP 502 Bad Gateway'
 
 export const BAD_GATEWAY_ERROR_CODE = 'gateway/bad-gateway'
+export const MAX_BAD_GATEWAY_BODY_BYTES = 16 * 1024
+export const BAD_GATEWAY_BODY_TIMEOUT_MS = 1500
+export { sanitizeDiagnosticText }
 
 export function formatTransportHost(host) {
   if (typeof host !== 'string' || !host.trim() || host === 'local') return 'local'
   const normalized = host.trim()
   return normalized.startsWith('ssh:') ? normalized : `ssh:${normalized}`
-}
-
-export function sanitizeDiagnosticText(value) {
-  if (typeof value !== 'string') return ''
-  return value
-    .replace(/\b((?:set-)?cookie\s*:\s*)([^\r\n]+)/gi, '$1[REDACTED]')
-    .replace(/\b(authorization\s*[:=]\s*)(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"'&<>]+)/gi, '$1[REDACTED]')
-    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
-    .replace(/(https?:\/\/)([^/\s@:]+):([^/\s@]+)@/gi, '$1$2:[REDACTED]@')
-    .replace(
-      /\b((?:[a-z0-9_-]*[_-])?(?:token|api[_-]?key|secret|password|passwd|cookie|auth|credential|sig|signature)\s*=\s*)(?:"[^"]*"|'[^']*'|[^&#\s,;}"'<>]+)/gi,
-      '$1[REDACTED]',
-    )
-    .replace(
-      /((?:"(?:[a-z0-9_-]*[_-])?(?:token|api[_-]?key|secret|password|passwd|cookie|credential)"|\b(?:[a-z0-9_-]*[_-])?(?:token|api[_-]?key|secret|password|passwd|cookie|credential))\s*:\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"'<>]+)/gi,
-      '$1[REDACTED]',
-    )
-    .replace(/\s+/g, ' ')
-    .trim()
 }
 
 function truncateReason(text, maxLength = MAX_REASON_LENGTH) {
@@ -93,7 +79,28 @@ function parseRpcRequest(input, init, pathname = pathnameOf(input)) {
   return { rpcId: envelope.rpcId, method: envelope.method, pathname }
 }
 
-async function readResponseText(response, signal) {
+function toUint8Array(chunk) {
+  if (chunk instanceof Uint8Array) return chunk
+  if (ArrayBuffer.isView(chunk)) return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+  if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk)
+  if (typeof chunk === 'string') return new TextEncoder().encode(chunk)
+  return null
+}
+
+function capUtf8Text(text, maxBytes) {
+  if (typeof text !== 'string' || !text) return ''
+  const sliced = text.length > maxBytes ? text.slice(0, maxBytes) : text
+  const encoded = new TextEncoder().encode(sliced)
+  if (encoded.byteLength <= maxBytes) return sliced
+  const decoded = new TextDecoder('utf-8', { fatal: false }).decode(encoded.subarray(0, maxBytes))
+  return decoded.endsWith('\uFFFD') ? decoded.slice(0, -1) : decoded
+}
+
+async function readResponseText(
+  response,
+  signal,
+  { maxBytes = MAX_BAD_GATEWAY_BODY_BYTES, timeoutMs = BAD_GATEWAY_BODY_TIMEOUT_MS } = {},
+) {
   if (signal?.aborted) signal.throwIfAborted()
   let clone
   try {
@@ -101,26 +108,96 @@ async function readResponseText(response, signal) {
   } catch {
     return ''
   }
-  if (!clone || typeof clone.text !== 'function') return ''
+  if (!clone) return ''
 
-  let onAbort
-  try {
-    const read = Promise.resolve().then(() => clone.text())
-    if (!signal) return await read
-    read.catch(() => {})
-    const aborted = new Promise((_, reject) => {
+  const hasReader = typeof clone.body?.getReader === 'function'
+  if (!hasReader && typeof clone.text !== 'function') return ''
+
+  const TIMEOUT_SENTINEL = Symbol('bad-gateway-body-timeout')
+  let reader = null
+  let timer = null
+  let onAbort = null
+  let timedOut = false
+
+  const cancelStream = () => {
+    try {
+      if (reader) void reader.cancel().catch(() => {})
+      else void clone.body?.cancel?.().catch(() => {})
+    } catch {
+      // Ignore stream cancellation errors when cleaning up 502 diagnostic reads.
+    }
+  }
+
+  const guards = []
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    guards.push(new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        reject(TIMEOUT_SENTINEL)
+        cancelStream()
+      }, timeoutMs)
+    }))
+  }
+  if (signal) {
+    guards.push(new Promise((_, reject) => {
       onAbort = () => {
-        void clone.body?.cancel?.().catch(() => {})
         reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+        cancelStream()
       }
       signal.addEventListener('abort', onAbort, { once: true })
       if (signal.aborted) onAbort()
-    })
-    return await Promise.race([read, aborted])
+    }))
+  }
+
+  const raceWithGuards = promise => {
+    if (!guards.length) return promise
+    promise.catch(() => {})
+    return Promise.race([...guards, promise])
+  }
+
+  try {
+    if (hasReader) {
+      reader = clone.body.getReader()
+      const decoder = new TextDecoder('utf-8', { fatal: false })
+      let totalBytes = 0
+      let text = ''
+      let truncated = false
+      while (totalBytes < maxBytes) {
+        const { done, value } = await raceWithGuards(reader.read())
+        if (signal?.aborted) signal.throwIfAborted()
+        if (timedOut) return ''
+        if (done) break
+        const bytes = toUint8Array(value)
+        if (!bytes || bytes.byteLength === 0) continue
+        const remaining = maxBytes - totalBytes
+        if (bytes.byteLength >= remaining) {
+          truncated = bytes.byteLength > remaining
+          text += decoder.decode(bytes.subarray(0, remaining), { stream: true })
+          totalBytes += remaining
+          cancelStream()
+          break
+        }
+        text += decoder.decode(bytes, { stream: true })
+        totalBytes += bytes.byteLength
+      }
+      if (signal?.aborted) signal.throwIfAborted()
+      if (timedOut) return ''
+      const tail = decoder.decode()
+      text += tail
+      if (truncated && text.endsWith('\uFFFD')) text = text.slice(0, -1)
+      return text
+    }
+
+    const fullText = await raceWithGuards(Promise.resolve().then(() => clone.text()))
+    if (signal?.aborted) signal.throwIfAborted()
+    if (timedOut) return ''
+    return capUtf8Text(fullText, maxBytes)
   } catch (error) {
-    if (signal?.aborted) throw error
+    cancelStream()
+    if (signal?.aborted) throw (signal.reason ?? error)
     return ''
   } finally {
+    if (timer !== null) clearTimeout(timer)
     if (onAbort) signal.removeEventListener('abort', onAbort)
   }
 }
@@ -129,7 +206,17 @@ async function readResponseText(response, signal) {
  * Preserve target host identity and proxy error detail when an HTTP 502 reaches
  * the browser DSH RPC caller, while keeping non-RPC and non-502 responses untouched.
  */
-export async function fetchWithBadGateway(input, init, { host = 'local', send, warn } = {}) {
+export async function fetchWithBadGateway(
+  input,
+  init,
+  {
+    host = 'local',
+    send,
+    warn,
+    maxBodyBytes = MAX_BAD_GATEWAY_BODY_BYTES,
+    bodyTimeoutMs = BAD_GATEWAY_BODY_TIMEOUT_MS,
+  } = {},
+) {
   const response = await send(input, init, host)
   if (!response || response.status !== 502) return response
 
@@ -143,7 +230,10 @@ export async function fetchWithBadGateway(input, init, { host = 'local', send, w
     return response
   }
 
-  const rawText = await readResponseText(response, init?.signal)
+  const rawText = await readResponseText(response, init?.signal, {
+    maxBytes: maxBodyBytes,
+    timeoutMs: bodyTimeoutMs,
+  })
   const contentType = typeof response.headers?.get === 'function' ? response.headers.get('content-type') : ''
   const reason = extractBadGatewayReason(rawText, contentType) || DEFAULT_BAD_GATEWAY_REASON
   const message = `[${hostLabel}] ${reason}`
