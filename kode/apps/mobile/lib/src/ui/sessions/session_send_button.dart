@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../l10n/app_strings.dart';
-import 'queue_icons.dart';
+import '../dsh_vector_icon.dart';
 
 /// What the composer's primary button does with the current draft.
 enum SessionCommitKind {

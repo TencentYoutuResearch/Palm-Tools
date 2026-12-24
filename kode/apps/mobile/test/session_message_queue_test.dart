@@ -8,7 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/state/providers.dart';
-import 'package:kode_mobile/src/ui/sessions/queue_icons.dart';
+import 'package:kode_mobile/src/ui/dsh_vector_icon.dart';
 import 'package:kode_mobile/src/ui/sessions/session_detail_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/session_send_button.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
