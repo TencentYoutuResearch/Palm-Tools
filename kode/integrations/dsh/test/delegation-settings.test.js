@@ -941,4 +941,3 @@ test('the settings page asks the Host to re-check after a save so a repaired rou
   assert.match(roles, /void audit\.reload\(\)\s*\n\s*return true/)
   assert.match(fragment('bot-profile'), /audit: audit\.issues,\s*\n\s*profiles,/)
 })
-
