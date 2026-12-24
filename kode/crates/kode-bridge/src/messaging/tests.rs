@@ -7,6 +7,58 @@ use super::*;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 const SECRET: &str = "test-peer-secret-at-least-32-bytes";
+
+#[tokio::test]
+async fn memory_locale_http_contract() {
+    const FIXTURE: &str = "KODE_TEST_MEMORY_LOCALE_HTTP_ROOT";
+    let Some(root) = std::env::var_os(FIXTURE) else {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "messaging::tests::memory_locale_http_contract"])
+            .env(FIXTURE, root.path())
+            .env("KODE_WORKBENCH_CONNECTION", root.path().join("connection.json"))
+            .env("KODE_GUI_STATE_PATH", root.path().join("state.json"))
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    std::fs::write(root.join("state.json"), r#"{"locale":"en"}"#).unwrap();
+    let server = unstarted_server("locale-test", vec![], Default::default()).await;
+    let base = format!("{}/api/v1/messaging/memory", server.url);
+    let client = reqwest::Client::new();
+    let post = |body: Value| client.post(format!("{base}/locale"))
+        .bearer_auth("admin-test").json(&body).send();
+    let get = || client.get(format!("{base}/auto-digest")).bearer_auth("admin-test").send();
+    let before: Value = get().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(before["effective_content_locale"], "en");
+    assert_eq!(before.get("kode_locale"), Some(&Value::Null));
+    for body in [json!({}), json!(["en"]), json!({"locale":1}), json!({"locale":"en_US"}), json!({"locale":null,"extra":true})] {
+        assert_eq!(post(body).await.unwrap().status(), 400);
+    }
+    let response: Value = post(json!({"locale":"zh-CN"})).await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(response, json!({"kode_locale":"zh-CN","effective_content_locale":"zh-CN"}));
+    let file = root.join("memory-runtime.json");
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    post(json!({"locale":"zh-CN"})).await.unwrap().error_for_status().unwrap();
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), modified);
+    let mut settings: Value = get().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(settings["kode_locale"], "zh-CN");
+    assert_eq!(settings["effective_content_locale"], "zh-CN");
+    settings["content_language"] = json!("ja");
+    let saved: Value = client.post(format!("{base}/auto-digest")).bearer_auth("admin-test")
+        .json(&settings).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(saved["effective_content_locale"], "ja");
+    assert_eq!(saved["kode_locale"], "zh-CN");
+    let doc: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert!(doc["auto_digest"].get("kode_locale").is_none());
+    assert!(doc["auto_digest"].get("effective_content_locale").is_none());
+    let cleared: Value = post(json!({"locale":null})).await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(cleared, json!({"kode_locale":null,"effective_content_locale":"ja"}));
+}
+
 #[tokio::test]
 async fn archive_document_changes_hide_sessions_without_retiring_the_runtime() {
     let server = server("archive-test", vec![]).await;

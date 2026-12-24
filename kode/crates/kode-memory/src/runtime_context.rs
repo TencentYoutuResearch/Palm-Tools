@@ -403,13 +403,46 @@ pub struct AutoDigest {
 
 fn default_true() -> bool { true }
 
-fn valid_locale(value: &str) -> bool {
+pub fn valid_locale(value: &str) -> bool {
     let mut parts = value.split('-');
     let language = parts.next().unwrap_or_default();
     (2..=3).contains(&language.len())
         && language.bytes().all(|byte| byte.is_ascii_lowercase())
         && value.len() <= 35
         && parts.all(|part| (2..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+}
+
+pub fn kode_locale() -> Option<String> {
+    runtime_settings()["kode_locale"].as_str().filter(|value| valid_locale(value)).map(str::to_owned)
+}
+
+pub fn save_kode_locale(locale: Option<&str>) -> anyhow::Result<()> {
+    anyhow::ensure!(locale.is_none_or(valid_locale), "Invalid Kode locale");
+    update_runtime_settings(|doc| {
+        let value = serde_json::json!(locale);
+        if doc["kode_locale"] == value {
+            return Ok(false);
+        }
+        doc["kode_locale"] = value;
+        Ok(true)
+    })
+}
+
+fn update_runtime_settings(
+    update: impl FnOnce(&mut serde_json::Value) -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
+    let root = runtime_dir().ok_or_else(|| anyhow::anyhow!("Missing runtime directory"))?;
+    std::fs::create_dir_all(&root)?;
+    let _guard = lock_runtime(&root)?;
+    let file = root.join("memory-runtime.json");
+    let mut doc = if file.try_exists()? {
+        serde_json::from_slice(&std::fs::read(&file)?)?
+    } else { serde_json::json!({}) };
+    anyhow::ensure!(doc.is_object(), "Invalid runtime settings");
+    if update(&mut doc)? {
+        crate::store::atomic_write(&file.with_extension("digest.tmp"), &file, &serde_json::to_string_pretty(&doc)?)?;
+    }
+    Ok(())
 }
 
 impl Default for AutoDigest {
@@ -429,20 +462,19 @@ impl AutoDigest {
     }
 
     pub fn content_locale(&self) -> Option<String> {
-        if self.content_language.is_some() {
-            return self.resolve_content_locale(None);
-        }
-        let path = std::env::var_os("KODE_GUI_STATE_PATH")
-            .map(std::path::PathBuf::from)
-            .or_else(|| dirs::config_dir().map(|dir| dir.join("kode/state.json")));
-        let state = path.map(|path| read_settings(&path)).unwrap_or_default();
-        let locale = state["locale"].as_str().filter(|locale| valid_locale(locale))
-            .map(str::to_owned).or_else(sys_locale::get_locale);
-        self.resolve_content_locale(locale.as_deref())
+        self.resolve_content_locale(kode_locale, legacy_locale, sys_locale::get_locale)
     }
 
-    fn resolve_content_locale(&self, system: Option<&str>) -> Option<String> {
-        self.content_language.as_deref().or(system).filter(|value| valid_locale(value)).map(str::to_owned)
+    fn resolve_content_locale(
+        &self,
+        synced: impl FnOnce() -> Option<String>,
+        legacy: impl FnOnce() -> Option<String>,
+        system: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        self.content_language.as_deref().filter(|value| valid_locale(value)).map(str::to_owned)
+            .or_else(synced)
+            .or_else(legacy)
+            .or_else(|| system().filter(|value| valid_locale(value)))
     }
 
     fn valid(&self) -> bool {
@@ -468,23 +500,25 @@ impl AutoDigest {
 
     pub fn save(&self) -> anyhow::Result<()> {
         anyhow::ensure!(self.valid(), "Invalid auto digest settings");
-        let root = runtime_dir().ok_or_else(|| anyhow::anyhow!("Missing runtime directory"))?;
-        std::fs::create_dir_all(&root)?;
-        let _guard = lock_runtime(&root)?;
-        let file = root.join("memory-runtime.json");
-        let mut doc = if file.try_exists()? {
-            serde_json::from_slice(&std::fs::read(&file)?)?
-        } else { serde_json::json!({}) };
-        anyhow::ensure!(doc.is_object(), "Invalid runtime settings");
         let mut config = self.clone();
         for value in config.bot_overrides.values_mut() {
             if let DigestOverride::Backends(backends) = value {
                 *value = DigestOverride::Enabled(!backends.is_empty());
             }
         }
-        doc["auto_digest"] = serde_json::to_value(config)?;
-        crate::store::atomic_write(&file.with_extension("digest.tmp"), &file, &serde_json::to_string_pretty(&doc)?)
+        update_runtime_settings(|doc| {
+            doc["auto_digest"] = serde_json::to_value(config)?;
+            Ok(true)
+        })
     }
+}
+
+fn legacy_locale() -> Option<String> {
+    let path = std::env::var_os("KODE_GUI_STATE_PATH")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::config_dir().map(|dir| dir.join("kode/state.json")));
+    let state = path.map(|path| read_settings(&path)).unwrap_or_default();
+    state["locale"].as_str().filter(|locale| valid_locale(locale)).map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -492,15 +526,55 @@ mod auto_digest_tests {
     use super::*;
 
     #[test]
+    fn synced_locale_persists_and_updates_mcp_tools() {
+        const FIXTURE: &str = "KODE_TEST_MEMORY_LOCALE_ROOT";
+        let Some(root) = std::env::var_os(FIXTURE) else {
+            let root = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "runtime_context::auto_digest_tests::synced_locale_persists_and_updates_mcp_tools"])
+                .env(FIXTURE, root.path())
+                .env("KODE_WORKBENCH_CONNECTION", root.path().join("connection.json"))
+                .env("KODE_GUI_STATE_PATH", root.path().join("state.json"))
+                .output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            return;
+        };
+        for locale in ["zh", "zh-CN", "zh-Hans", "en", "ja", "pt-BR"] {
+            assert!(valid_locale(locale), "{locale}");
+        }
+        assert!(save_kode_locale(Some("en_US")).is_err());
+        let root = std::path::PathBuf::from(root);
+        std::fs::write(root.join("state.json"), r#"{"locale":"ja"}"#).unwrap();
+        let config = AutoDigest { enabled: true, ..Default::default() };
+        config.save().unwrap();
+        assert_eq!(config.content_locale().as_deref(), Some("ja"));
+        for locale in ["en", "zh-CN"] {
+            save_kode_locale(Some(locale)).unwrap();
+            assert_eq!(kode_locale().as_deref(), Some(locale));
+            assert!(AutoDigest::load().enabled);
+            let tool = crate::mcp_server::localized_tool_specs().into_iter()
+                .find(|tool| tool["name"] == "memory_propose").unwrap();
+            assert!(tool["inputSchema"]["properties"]["body"]["description"]
+                .as_str().unwrap().contains(&format!("locale {locale}.")));
+        }
+        save_kode_locale(None).unwrap();
+        assert_eq!(kode_locale(), None);
+        assert_eq!(config.content_locale().as_deref(), Some("ja"));
+    }
+
+    #[test]
     fn content_language_follows_current_locale_and_migrates_missing_field() {
         let mut old = serde_json::to_value(AutoDigest::default()).unwrap();
         old.as_object_mut().unwrap().remove("content_language");
         let mut config = AutoDigest::from_runtime_value(old);
-        assert_eq!(config.resolve_content_locale(Some("zh-CN")).as_deref(), Some("zh-CN"));
-        assert_eq!(config.resolve_content_locale(Some("en")).as_deref(), Some("en"));
+        let synced = || Some("zh-CN".into());
+        let legacy = || Some("en".into());
+        let system = || Some("pt-BR".into());
+        assert_eq!(config.resolve_content_locale(|| None, || None, system).as_deref(), Some("pt-BR"));
+        assert_eq!(config.resolve_content_locale(|| None, legacy, system).as_deref(), Some("en"));
+        assert_eq!(config.resolve_content_locale(synced, legacy, system).as_deref(), Some("zh-CN"));
         config.content_language = Some("ja".into());
-        assert_eq!(config.resolve_content_locale(Some("en")).as_deref(), Some("ja"));
-        assert_eq!(config.resolve_content_locale(Some("zh-CN")).as_deref(), Some("ja"));
+        assert_eq!(config.resolve_content_locale(synced, legacy, system).as_deref(), Some("ja"));
     }
 
     #[test]

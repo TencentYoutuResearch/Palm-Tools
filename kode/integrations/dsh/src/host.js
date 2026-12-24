@@ -446,7 +446,8 @@ export async function apply(ctx, config = {}) {
     const { registerNodesApi } = await import('./nodes-api.js')
     webCtx.effect(() => registerNodesApi(webCtx, admin), 'kode.nodes-api')
     const { registerMemoryApi } = await import('./memory-api.js')
-    webCtx.effect(() => registerMemoryApi(webCtx, admin), 'kode.memory-api')
+    const localMemoryBackend = ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(runtimeConfig.url).hostname)
+    webCtx.effect(() => registerMemoryApi(webCtx, admin, { localBackend: localMemoryBackend }), 'kode.memory-api')
     webCtx.inject(['sessionProjections'], scope => scope.effect(() => scope.webServer.register({
       kind:'exact', path:'/api/kode/review-dismiss', handler:dismissHandler({
         sessions:scope.sessions, stateOf:session => scope.sessionProjections.stateOf(session, 'kodeSessionPanel'),
