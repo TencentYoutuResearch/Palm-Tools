@@ -116,7 +116,8 @@ test('federated catalog does not re-add placeholders hidden by the host director
 test('aggregate preserves host identity with duplicate session IDs and isolates offline hosts',async()=>{
   const manager=new ProjectHosts(context(false),{})
   manager.hosts=[{id:'remote',name:'Build'},{id:'offline',name:'Offline'}]
-  manager.connect=async id=>{ if(id==='offline')throw new Error('down');return {directory:async()=>({sessions:[{id:'codex',title:'Remote review'}],workspaces:[]})} }
+  manager.portals.set('remote',{directory:async()=>({sessions:[{id:'codex',title:'Remote review'}],workspaces:[]})})
+  manager.connect=async id=>{ if(id==='offline')throw new Error('down');return manager.portals.get(id) }
   const first=await manager.directory('remote')
   assert.equal(first.hosts[1].status,'connecting')
   await Promise.all(manager.directoryJobs.values())
