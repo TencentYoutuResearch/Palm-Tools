@@ -142,4 +142,62 @@ class AppStrings {
   String agentStatusSemantics(String agent, String? label) => label == null
       ? (_zh ? '$agent 智能体' : '$agent agent')
       : (_zh ? '$agent 智能体，$label' : '$agent agent, $label');
+
+  // Session composer: what the primary button does with the current draft.
+  String get sendMessage => _zh ? '发送消息' : 'Send message';
+  String get queueMessage => _zh ? '排队发送' : 'Queue message';
+  String get steerMessage => _zh ? '直接插入当前轮' : 'Insert into current turn';
+  String get longPressToSteerHint =>
+      _zh ? '长按直接插入当前轮' : 'Long press to insert into current turn';
+  String get longPressToQueueHint =>
+      _zh ? '长按改为排队发送' : 'Long press to queue instead';
+  String get saveQueuedMessage => _zh ? '保存排队消息' : 'Save queued message';
+  String get stopAgent => _zh ? '停止生成' : 'Stop agent';
+  String get stoppingAgent => _zh ? '正在停止' : 'Stopping agent';
+  String get waitingForAttachments =>
+      _zh ? '等待附件上传完成' : 'Waiting for attachments to upload';
+
+  // Queue dock above the composer
+  String queuedCount(int count) => _zh ? '$count 条排队消息' : '$count queued';
+  String queuedWaitCompact(String wait) => _zh ? '已等待 $wait' : 'waited $wait';
+  String get steerAllQueued => _zh ? '全部插入' : 'Insert all';
+  String get editQueuedMessage => _zh ? '编辑排队消息' : 'Edit queued message';
+  String get removeQueuedMessage => _zh ? '撤回排队消息' : 'Remove queued message';
+  String get editingQueuedBanner => _zh ? '正在编辑排队消息' : 'Editing queued message';
+  String get cancelEditing => _zh ? '取消编辑' : 'Cancel editing';
+  String get backfillToComposer => _zh ? '回填' : 'Restore';
+
+  // Queue stalls and failed queue actions
+  String queueStalledRetrying(int attempts, String error) => _zh
+      ? '队列暂时无法启动，桌面端正在重试（已 $attempts 次）：$error'
+      : "The queue can't start yet. The desktop is retrying ($attempts attempts): $error";
+  String queueStalledStopped(String error) => _zh
+      ? '队列已停止重试：$error。修复原因或发送新消息后会继续处理。'
+      : 'The desktop stopped retrying the queue: $error. Fix the cause or send a new message to continue.';
+  String get steerFallbackQueued =>
+      _zh ? '当前无法直接插入，已加入待发送队列' : "Couldn't insert now — added to queue.";
+  String get steerUnsupported => _zh
+      ? '当前会话不支持直接插入，消息保留在队列中'
+      : "This session doesn't support steering — kept in queue.";
+  String get queueItemAlreadySent =>
+      _zh ? '这条消息已开始处理' : 'This message is already being processed.';
+  String get queueEditAlreadySent => _zh
+      ? '消息已开始处理，修改内容已保留在输入框'
+      : 'Message already sent — your edits remain in the composer.';
+  String get queueActionUnsupportedByDesktop => _zh
+      ? '当前桌面端或中继版本较旧，暂不支持操作待发送队列'
+      : 'Update Kode desktop or relay to manage queued messages.';
+  String queueActionFailed(String error) =>
+      _zh ? '队列操作失败：$error' : 'Queue action failed: $error';
+
+  // Devices preferences: Send action while the Agent is running
+  String get preferencesSection => _zh ? '偏好设置' : 'Preferences';
+  String get busySendSettingTitle =>
+      _zh ? '运行中默认发送动作' : 'Send action while running';
+  String get busySendSettingSubtitle => _zh
+      ? '智能体运行中点击发送的默认行为；已排队消息仍可随时单条直接插入'
+      : 'Default Send button action while running. Queued messages can still be inserted anytime.';
+  String get busySendFollowDesktop => _zh ? '跟随桌面端' : 'Follow desktop';
+  String get busySendQueue => _zh ? '排队发送' : 'Queue';
+  String get busySendSteer => _zh ? '直接插入' : 'Insert now';
 }

@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../api/account_client.dart';
 import '../../api/api_client.dart';
+import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
@@ -46,6 +47,119 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   }
 
   String? get _activeKey => ref.read(endpointProvider)?.storageKey;
+
+  /// The phone's default Send action while the Agent runs. Following the
+  /// desktop is the default and is stored as no value at all.
+  Widget _busySendPreference(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    // PopupMenuButton reports a null value as a dismissed menu, so "follow
+    // the desktop" travels under a sentinel.
+    const follow = '_follow';
+    final preference = ref.watch(busySendPreferenceProvider).valueOrNull;
+    String labelFor(String value) => switch (value) {
+      'queue' => s.busySendQueue,
+      'steer' => s.busySendSteer,
+      _ => s.busySendFollowDesktop,
+    };
+    final label = labelFor(preference ?? follow);
+    final picker = PopupMenuButton<String>(
+      tooltip: s.busySendSettingTitle,
+      initialValue: preference ?? follow,
+      onSelected: (value) => ref
+          .read(busySendPreferenceProvider.notifier)
+          .setMode(value == follow ? null : value),
+      itemBuilder: (_) => [
+        for (final value in const [follow, 'queue', 'steer'])
+          PopupMenuItem(
+            value: value,
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 24,
+                  child: value == (preference ?? follow)
+                      ? Icon(
+                          Icons.check_rounded,
+                          size: 18,
+                          color: colors.primary,
+                        )
+                      : null,
+                ),
+                Expanded(
+                  child: Text(
+                    labelFor(value),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: colors.onSurface),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+      icon: _SettingPicker(label),
+    );
+    final text = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          s.busySendSettingTitle,
+          style: TextStyle(
+            color: colors.onSurface,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          s.busySendSettingSubtitle,
+          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+        ),
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          s.preferencesSection,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 8),
+        GlassSurface(
+          key: const ValueKey('devices-busy-send-preference'),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+            // The picker sits beside the text while both fit. Large text or a
+            // narrow screen moves it below instead of squeezing either.
+            child: LayoutBuilder(
+              builder: (context, constraints) =>
+                  _SettingPicker.widthOf(context, label) + 12 + 120 <=
+                      constraints.maxWidth
+                  ? Row(
+                      children: [
+                        Expanded(child: text),
+                        const SizedBox(width: 12),
+                        picker,
+                      ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        text,
+                        const SizedBox(height: 10),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: constraints.maxWidth,
+                          ),
+                          child: picker,
+                        ),
+                      ],
+                    ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   Future<void> _remove(Endpoint endpoint) async {
     if (_busyKey != null) return;
@@ -146,23 +260,6 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                   ],
                 ),
               ),
-            ListTile(
-              title: const Text('运行中默认发送方式'),
-              trailing: DropdownButton<String>(
-                value:
-                    ref.watch(busySendPreferenceProvider).valueOrNull ??
-                    'queue',
-                items: const [
-                  DropdownMenuItem(value: 'queue', child: Text('排队发送')),
-                  DropdownMenuItem(value: 'steer', child: Text('直接插入')),
-                ],
-                onChanged: (mode) {
-                  if (mode != null) {
-                    ref.read(busySendPreferenceProvider.notifier).setMode(mode);
-                  }
-                },
-              ),
-            ),
             Expanded(
               child: RefreshIndicator(
                 onRefresh: () async {
@@ -178,7 +275,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                 child: ListView.separated(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.all(12),
-                  itemCount: endpoints.length + (signedIn ? 1 : 0) + 1,
+                  itemCount: endpoints.length + (signedIn ? 1 : 0) + 2,
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (context, index) {
                     if (signedIn && index == 0) {
@@ -189,7 +286,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                         onboard: ref.read(accountOnboardingProvider),
                       );
                     }
-                    if (index == (signedIn ? 1 : 0)) {
+                    final firstEndpoint = signedIn ? 2 : 1;
+                    if (index == firstEndpoint - 1) {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -207,7 +305,11 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                         ],
                       );
                     }
-                    final endpoint = endpoints[index - (signedIn ? 1 : 0) - 1];
+                    // Preferences close the list, right after the paired devices.
+                    if (index == firstEndpoint + endpoints.length) {
+                      return _busySendPreference(context);
+                    }
+                    final endpoint = endpoints[index - firstEndpoint];
                     final active = endpoint.storageKey == activeKey;
                     final busy = endpoint.storageKey == _busyKey;
                     final uri = Uri.tryParse(endpoint.baseUrl);
@@ -306,6 +408,76 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                   label: const Text('Sign in with a Kode account'),
                 ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The pill that shows a setting's current value and opens its choices.
+class _SettingPicker extends StatelessWidget {
+  const _SettingPicker(this.label);
+
+  final String label;
+
+  static const _padding = EdgeInsets.fromLTRB(12, 6, 8, 6);
+  static const _labelGap = 4.0;
+  static const _chevronSize = 18.0;
+
+  /// The pill's width for [label] at the current text scale, so a row can
+  /// tell whether its text still fits beside it.
+  static double widthOf(BuildContext context, String label) {
+    final painter = TextPainter(
+      text: TextSpan(text: label, style: _labelStyle(context)),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final width =
+        painter.width + _padding.horizontal + _labelGap + _chevronSize;
+    painter.dispose();
+    return width;
+  }
+
+  static TextStyle _labelStyle(BuildContext context) =>
+      DefaultTextStyle.of(context).style.merge(
+        TextStyle(
+          color: Theme.of(context).colorScheme.onSurface,
+          fontWeight: FontWeight.w600,
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: _padding,
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.outline),
+      ),
+      // Sized to its label, yet able to give the label up with an ellipsis
+      // when the screen leaves it no other choice.
+      child: IntrinsicWidth(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _labelStyle(context),
+              ),
+            ),
+            const SizedBox(width: _labelGap),
+            Icon(
+              Icons.expand_more_rounded,
+              size: _chevronSize,
+              color: colors.onSurfaceVariant,
+            ),
           ],
         ),
       ),

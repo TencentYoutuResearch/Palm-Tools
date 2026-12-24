@@ -1,13 +1,18 @@
 import 'dart:async';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/state/providers.dart';
+import 'package:kode_mobile/src/ui/sessions/queue_icons.dart';
 import 'package:kode_mobile/src/ui/sessions/session_detail_screen.dart';
+import 'package:kode_mobile/src/ui/sessions/session_send_button.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeApiClient extends ApiClient {
   final sent = <String>[];
@@ -18,10 +23,18 @@ class _FakeApiClient extends ApiClient {
   final historyCalls = <({int? before, int? limit})>[];
   Future<InputDispatchReceipt> Function()? onSend;
   Future<void> Function(int, String, String)? onEditQueue;
+  Future<void> Function(int, String)? onSteerQueue;
+  final steered = <String>[];
 
   @override
   Future<void> editQueuedMessage(int id, String itemId, String text) async {
     await onEditQueue?.call(id, itemId, text);
+  }
+
+  @override
+  Future<void> steerQueuedMessage(int id, String itemId) async {
+    steered.add(itemId);
+    await onSteerQueue?.call(id, itemId);
   }
 
   _FakeApiClient()
@@ -153,60 +166,165 @@ Future<void> _pumpFrames(WidgetTester tester, [int count = 24]) async {
   }
 }
 
+final _sendButton = find.byType(SessionSendButton);
+
+Finder _glyph(DshGlyph glyph) => find.byWidgetPredicate(
+  (widget) => widget is DshVectorIcon && widget.glyph == glyph,
+);
+
+Finder _composerGlyph(DshGlyph glyph) =>
+    find.descendant(of: _sendButton, matching: _glyph(glyph));
+
+Finder _dockGlyph(DshGlyph glyph) => find.descendant(
+  of: find.byKey(const ValueKey('session-queue-dock')),
+  matching: _glyph(glyph),
+);
+
+/// A queue row action by its name: `edit`, `remove` or `steer`.
+Finder _queueAction(String action, String itemId) =>
+    find.byKey(ValueKey('session-queue-$action-$itemId'));
+
+Tristate _enabledState(WidgetTester tester, Finder finder) =>
+    tester.getSemantics(finder).flagsCollection.isEnabled;
+
+Map<String, dynamic> _queued(String id, [String? preview]) => {
+  'id': id,
+  'text': preview ?? id,
+  'text_preview': preview ?? id,
+};
+
+/// Session 7 as a `session.updated` event would publish it.
+Envelope _sessionUpdated(Map<String, dynamic> session) => Envelope(
+  protocolVersion: 'v1',
+  schemaVersion: 1,
+  sessionId: 7,
+  ts: DateTime.now().millisecondsSinceEpoch,
+  type: 'session.updated',
+  payload: {
+    'id': 7,
+    'backend_key': 'codex',
+    'title': 'Active task',
+    ...session,
+  },
+);
+
+/// Shows session 7 with the desktop's [session] fields on an empty history.
+Future<ProviderContainer> _pumpSession(
+  WidgetTester tester,
+  _FakeApiClient api, {
+  Map<String, dynamic> session = const {},
+  Stream<Envelope> events = const Stream<Envelope>.empty(),
+  Locale locale = const Locale('en'),
+  ThemeData? theme,
+  double textScale = 1,
+  bool disableAnimations = false,
+}) async {
+  api.sessions = [
+    SessionDto.fromJson({
+      'id': 7,
+      'backend_key': 'codex',
+      'title': 'Active task',
+      'model': 'gpt-test',
+      ...session,
+    }),
+  ];
+  final container = ProviderContainer(
+    overrides: [
+      apiClientProvider.overrideWithValue(api),
+      eventStreamProvider.overrideWith((ref) => events),
+    ],
+  );
+  addTearDown(container.dispose);
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      // A reused scope would keep the session state of the previous tree.
+      key: UniqueKey(),
+      container: container,
+      child: MaterialApp(
+        theme: theme ?? KillLaTheme.light(),
+        locale: locale,
+        supportedLocales: const [Locale('en'), Locale('zh')],
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(textScale),
+            disableAnimations: disableAnimations,
+          ),
+          child: child!,
+        ),
+        home: const SessionDetailScreen(sessionId: 7),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return container;
+}
+
+Future<void> _type(WidgetTester tester, String text) async {
+  await tester.enterText(
+    find.byKey(const ValueKey('session-composer-input')),
+    text,
+  );
+  await tester.pump();
+}
+
 void main() {
   testWidgets(
     'queue editing preserves the draft after the runtime consumes the item',
     (tester) async {
+      var edits = 0;
       final api = _FakeApiClient()
-        ..sessions = [
-          SessionDto.fromJson({
-            'id': 7,
-            'backend_key': 'antigravity',
-            'runtime_backend_key': 'dsh:builtin-antigravity',
-            'status': 'busy',
-            'queued_inputs': [
-              {
-                'id': 'pending-id',
-                'text': 'original text',
-                'text_preview': 'original text',
-              },
-            ],
-          }),
-        ]
         ..onEditQueue = (id, item, text) async {
+          edits++;
           expect((id, item, text), (7, 'pending-id', 'unsaved change'));
           throw ApiException(409, 'already_consumed', '');
         };
       final events = StreamController<Envelope>();
       addTearDown(events.close);
-      final container = ProviderContainer(
-        overrides: [
-          apiClientProvider.overrideWithValue(api),
-          eventStreamProvider.overrideWith((ref) => events.stream),
-        ],
+      await _pumpSession(
+        tester,
+        api,
+        events: events.stream,
+        session: {
+          'backend_key': 'antigravity',
+          'runtime_backend_key': 'dsh:builtin-antigravity',
+          'status': 'busy',
+          'queued_inputs': [_queued('pending-id', 'original text')],
+        },
       );
-      addTearDown(container.dispose);
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: const MaterialApp(home: SessionDetailScreen(sessionId: 7)),
-        ),
-      );
+
+      // One queued message is the dock itself: nothing stands between it and
+      // its actions.
+      expect(find.byKey(const ValueKey('session-queue-dock')), findsOneWidget);
+      expect(find.byKey(const ValueKey('session-queue-header')), findsNothing);
+      expect(find.text('original text'), findsOneWidget);
+      await tester.tap(_queueAction('edit', 'pending-id'));
       await tester.pumpAndSettle();
-      expect(find.text('待发送队列 (1)'), findsOneWidget);
-      await tester.tap(find.text('修改'));
+      expect(find.text('Editing queued message'), findsOneWidget);
+      await _type(tester, 'unsaved change');
+      // The primary button now saves the queued message instead of sending.
+      expect(_composerGlyph(DshGlyph.checkOutline), findsOneWidget);
+      await tester.tap(_sendButton);
       await tester.pumpAndSettle();
-      expect(find.text('正在编辑队列消息 · 取消'), findsOneWidget);
-      await tester.enterText(
-        find.byKey(const ValueKey('session-composer-input')),
-        'unsaved change',
-      );
-      await tester.pump();
-      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
-      await tester.pumpAndSettle();
-      expect(find.text('正在编辑队列消息 · 取消'), findsNothing);
+      expect(find.text('Editing queued message'), findsNothing);
       expect(find.text('unsaved change'), findsOneWidget);
-      expect(find.text('消息已被消费，输入内容已保留。'), findsOneWidget);
+      expect(
+        find.text('Message already sent — your edits remain in the composer.'),
+        findsOneWidget,
+      );
+
+      // Cancelling an edit leaves the queued message as it was.
+      await tester.tap(_queueAction('edit', 'pending-id'));
+      await tester.pumpAndSettle();
+      expect(find.text('Editing queued message'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('session-queue-edit-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.text('Editing queued message'), findsNothing);
+      expect(edits, 1);
     },
   );
 
@@ -423,7 +541,7 @@ void main() {
       'continue without a pending prompt',
     );
     await tester.pump();
-    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.tap(_sendButton);
     await tester.pump();
 
     expect(api.sent, ['continue without a pending prompt\n']);
@@ -518,7 +636,7 @@ void main() {
       'blocked message',
     );
     await tester.pump();
-    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.tap(_sendButton);
     await tester.pump();
 
     expect(api.sent, isEmpty);
@@ -784,7 +902,7 @@ void main() {
 
     await tester.enterText(find.byType(TextField), 'keep this visible');
     await tester.pump();
-    await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await tester.tap(_sendButton);
     await tester.pump();
     expect(find.text('keep this visible'), findsOneWidget);
     expect(
@@ -892,13 +1010,21 @@ void main() {
           container: container,
           child: MaterialApp(
             theme: KillLaTheme.light(),
+            locale: const Locale('zh'),
+            supportedLocales: const [Locale('en'), Locale('zh')],
+            localizationsDelegates: const [
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
             home: const SessionDetailScreen(sessionId: 7),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      // The input is accepted but has not reached the Agent; the panel says so.
-      expect(find.text('待发送队列 (1) · 已等待 15m'), findsOneWidget);
+      // The input is accepted but has not reached the Agent; its row says so.
+      expect(find.text('waiting text'), findsOneWidget);
+      expect(find.text(' · 已等待 15m'), findsOneWidget);
       expect(find.textContaining('队列已停止重试'), findsNothing);
 
       // The desktop reports why it stopped with this input still queued.
@@ -943,7 +1069,7 @@ void main() {
       events.add(updated(dto({'status': 'idle', 'queued_inputs': <Object>[]})));
       await tester.pumpAndSettle();
       expect(find.textContaining('队列暂时无法启动'), findsNothing);
-      expect(find.textContaining('待发送队列'), findsNothing);
+      expect(find.byKey(const ValueKey('session-queue-dock')), findsNothing);
     },
   );
 
@@ -1074,7 +1200,7 @@ void main() {
 
     Future<void> sendRepeatedMessage() async {
       await tester.enterText(find.byType(TextField), 'same message');
-      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await tester.tap(_sendButton);
       await tester.pump();
       events.add(_userMessageEvent('same message'));
       await tester.pump();
@@ -1191,93 +1317,13 @@ void main() {
     expect(container.read(sessionDraftProvider)[7], 'send this draft');
 
     final sendButton = tester.widget<FilledButton>(
-      find.ancestor(
-        of: find.byIcon(Icons.arrow_upward_rounded),
-        matching: find.byType(FilledButton),
-      ),
+      find.descendant(of: _sendButton, matching: find.byType(FilledButton)),
     );
     sendButton.onPressed!();
     await tester.pump();
 
     expect(container.read(sessionDraftProvider).containsKey(7), isFalse);
     expect(api.sent, ['send this draft\n']);
-  });
-
-  testWidgets('busy composer can override the desktop steer default', (
-    tester,
-  ) async {
-    final api = _FakeApiClient()
-      ..sessions = [
-        SessionDto(
-          id: 7,
-          backendKey: 'codex',
-          title: 'Active task',
-          model: 'gpt-test',
-          status: 'busy',
-          tokens: TokensDto(),
-          steeringAvailable: true,
-          busySendMode: 'steer',
-        ),
-      ];
-    final events = StreamController<Envelope>();
-    addTearDown(events.close);
-    final container = ProviderContainer(
-      overrides: [
-        apiClientProvider.overrideWithValue(api),
-        eventStreamProvider.overrideWith((ref) => events.stream),
-      ],
-    );
-    addTearDown(container.dispose);
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp(
-          theme: KillLaTheme.light(),
-          home: const SessionDetailScreen(sessionId: 7),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byKey(const ValueKey('session-composer-input')));
-    await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('session-busy-send-menu')),
-      findsOneWidget,
-    );
-    expect(find.byIcon(Icons.bolt_rounded), findsOneWidget);
-
-    Future<void> send(String text) async {
-      await tester.enterText(
-        find.byKey(const ValueKey('session-composer-input')),
-        text,
-      );
-      await tester.pump();
-      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
-      await tester.pump();
-    }
-
-    await send('follow desktop');
-    expect(api.sentModes, [null]);
-
-    await tester.tap(find.byKey(const ValueKey('session-composer-input')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('session-busy-send-menu')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Queue'));
-    await tester.pumpAndSettle();
-    await send('queue this one');
-    expect(api.sentModes.last, 'queue');
-
-    await tester.tap(find.byKey(const ValueKey('session-composer-input')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('session-busy-send-menu')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Steer'));
-    await tester.pumpAndSettle();
-    await send('steer this one');
-    expect(api.sentModes.last, 'steer');
   });
 
   testWidgets('focused busy composer exposes permissions, audio, and stop', (
@@ -1558,4 +1604,504 @@ void main() {
       expect(api.historyCalls.last.limit, 1000);
     },
   );
+  testWidgets('following the desktop leaves the busy-send choice to it', (
+    tester,
+  ) async {
+    final api = _FakeApiClient();
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    SharedPreferences.setMockInitialValues({});
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: {
+        'status': 'busy',
+        'steering_available': true,
+        'busy_send_mode': 'steer',
+      },
+    );
+
+    // The desktop publishes "insert now", so the button says so, while the
+    // submission carries no mode: the desktop's live setting decides.
+    await _type(tester, 'follow desktop');
+    expect(_composerGlyph(DshGlyph.steerSend), findsOneWidget);
+    await tester.tap(_sendButton);
+    await tester.pump();
+    expect(api.sentModes, [null]);
+
+    // A long press sends this one message the other way.
+    await _type(tester, 'queue this one instead');
+    await tester.longPress(_sendButton);
+    await tester.pump();
+    expect(api.sentModes.last, 'queue');
+
+    // It was a one-off: the next tap follows the desktop again.
+    await _type(tester, 'follow again');
+    await tester.tap(_sendButton);
+    await tester.pump();
+    expect(api.sentModes, [null, 'queue', null]);
+  });
+
+  testWidgets("the phone's own choice overrides the desktop default", (
+    tester,
+  ) async {
+    final api = _FakeApiClient();
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    SharedPreferences.setMockInitialValues({'busy_send_mode': 'queue'});
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: {
+        'status': 'busy',
+        'steering_available': true,
+        'busy_send_mode': 'steer',
+      },
+    );
+    await _type(tester, 'queue it');
+    expect(_composerGlyph(DshGlyph.sendUpOutline), findsOneWidget);
+    await tester.tap(_sendButton);
+    await tester.pump();
+    expect(api.sentModes, ['queue']);
+    await _type(tester, 'insert it');
+    await tester.longPress(_sendButton);
+    await tester.pump();
+    expect(api.sentModes.last, 'steer');
+
+    // The other way round, on a desktop that queues.
+    SharedPreferences.setMockInitialValues({'busy_send_mode': 'steer'});
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: {'status': 'busy', 'steering_available': true},
+    );
+    await _type(tester, 'insert it');
+    expect(_composerGlyph(DshGlyph.steerSend), findsOneWidget);
+    await tester.tap(_sendButton);
+    await tester.pump();
+    expect(api.sentModes.last, 'steer');
+    await _type(tester, 'queue it');
+    await tester.longPress(_sendButton);
+    await tester.pump();
+    expect(api.sentModes.last, 'queue');
+  });
+
+  testWidgets('a session that cannot steer never asks for it', (tester) async {
+    // Even a desktop that answers "queued" is then no fallback to report.
+    final api = _FakeApiClient()
+      ..onSend = () async => const InputDispatchReceipt(
+        commandId: 'cmd-queued',
+        status: 'executed',
+        delivery: 'queued',
+      );
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    SharedPreferences.setMockInitialValues({'busy_send_mode': 'steer'});
+    final container = await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: {'status': 'busy', 'steering_available': false},
+    );
+    await _type(tester, 'not here');
+    expect(_composerGlyph(DshGlyph.sendUpOutline), findsOneWidget);
+    await tester.tap(_sendButton);
+    await tester.pumpAndSettle();
+    expect(api.sentModes, [null]);
+    expect(container.read(steerFallbackProvider(7)), 0);
+    expect(find.text("Couldn't insert now — added to queue."), findsNothing);
+
+    // There is no complementary long press to take either.
+    await _type(tester, 'still not here');
+    await tester.longPress(_sendButton);
+    await tester.pump();
+    expect(api.sent, hasLength(1));
+  });
+
+  testWidgets('a steer the desktop has to queue is reported', (tester) async {
+    final api = _FakeApiClient()
+      ..onSend = () async => const InputDispatchReceipt(
+        commandId: 'cmd-steer',
+        status: 'executed',
+        delivery: 'queued',
+      );
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    SharedPreferences.setMockInitialValues({'busy_send_mode': 'steer'});
+    final container = await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: {'status': 'busy', 'steering_available': true},
+    );
+    await _type(tester, 'cut in');
+    await tester.tap(_sendButton);
+    await tester.pumpAndSettle();
+    expect(api.sentModes, ['steer']);
+    expect(container.read(steerFallbackProvider(7)), 1);
+    expect(find.text("Couldn't insert now — added to queue."), findsOneWidget);
+  });
+
+  testWidgets('one queued message shows its actions without a header', (
+    tester,
+  ) async {
+    final api = _FakeApiClient();
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    final queued = [_queued('server-1', 'waiting text')];
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: {
+        'status': 'busy',
+        'steering_available': true,
+        'queued_inputs': queued,
+      },
+    );
+    expect(find.byKey(const ValueKey('session-queue-dock')), findsOneWidget);
+    expect(find.byKey(const ValueKey('session-queue-header')), findsNothing);
+    expect(find.text('waiting text'), findsOneWidget);
+    for (final action in const ['edit', 'remove', 'steer']) {
+      expect(
+        tester.getSize(_queueAction(action, 'server-1')),
+        const Size(36, 36),
+      );
+    }
+    await tester.tap(_queueAction('steer', 'server-1'));
+    await tester.pumpAndSettle();
+    expect(api.steered, ['server-1']);
+
+    // The turn ends: "insert now" stays exactly where it was, only disabled,
+    // so a thumb that reaches for it cannot land on "remove" instead.
+    final target = tester.getTopRight(_queueAction('steer', 'server-1'));
+    events.add(
+      _sessionUpdated({
+        'status': 'idle',
+        'steering_available': true,
+        'queued_inputs': queued,
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getTopRight(_queueAction('steer', 'server-1')), target);
+    expect(
+      _enabledState(tester, _queueAction('steer', 'server-1')),
+      Tristate.isFalse,
+    );
+    expect(
+      _enabledState(tester, _queueAction('remove', 'server-1')),
+      Tristate.isTrue,
+    );
+    await tester.tap(_queueAction('steer', 'server-1'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(api.steered, ['server-1']);
+  });
+
+  testWidgets('several queued messages collapse behind a count header', (
+    tester,
+  ) async {
+    final api = _FakeApiClient();
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    final queued = [
+      _queued('server-1', 'first'),
+      _queued('server-2', 'second'),
+    ];
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: {
+        'status': 'busy',
+        'steering_available': true,
+        'queued_inputs': queued,
+      },
+    );
+    expect(find.text('2 queued'), findsOneWidget);
+    expect(find.text('Insert all'), findsOneWidget);
+    expect(find.text('first'), findsNothing);
+    expect(_dockGlyph(DshGlyph.chevronUp), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('session-queue-header')));
+    await tester.pumpAndSettle();
+    expect(find.text('first'), findsOneWidget);
+    expect(find.text('second'), findsOneWidget);
+    expect(_dockGlyph(DshGlyph.chevronDown), findsOneWidget);
+    // The header carries the queue glyph for the whole list.
+    expect(_dockGlyph(DshGlyph.queueOutline), findsOneWidget);
+
+    // Nothing can be inserted where steering is unavailable.
+    events.add(
+      _sessionUpdated({
+        'status': 'busy',
+        'steering_available': false,
+        'queued_inputs': queued,
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Insert all'), findsNothing);
+    expect(find.text('2 queued'), findsOneWidget);
+  });
+
+  testWidgets(
+    'insert all skips what the Agent already took and stops at a real failure',
+    (tester) async {
+      final api = _FakeApiClient()
+        ..onSteerQueue = (id, item) async {
+          if (item == 'server-1') {
+            throw ApiException(409, 'already_consumed', '');
+          }
+          if (item == 'server-3') throw ApiException(404, 'not_found', '');
+        };
+      final events = StreamController<Envelope>.broadcast();
+      addTearDown(events.close);
+      await _pumpSession(
+        tester,
+        api,
+        events: events.stream,
+        session: {
+          'status': 'busy',
+          'steering_available': true,
+          'queued_inputs': [
+            _queued('server-1'),
+            _queued('server-2'),
+            _queued('server-3'),
+            _queued('server-4'),
+          ],
+        },
+      );
+      await tester.tap(find.text('Insert all'));
+      await tester.pumpAndSettle();
+      expect(api.steered, ['server-1', 'server-2', 'server-3']);
+      expect(
+        find.text('Update Kode desktop or relay to manage queued messages.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('This message is already being processed.'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets('a refused insert keeps the message queued and says why', (
+    tester,
+  ) async {
+    final api = _FakeApiClient()
+      ..onSteerQueue = (id, item) async =>
+          throw ApiException(409, 'steer_unsupported', '');
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: {
+        'status': 'busy',
+        'steering_available': true,
+        'queued_inputs': [_queued('server-1', 'waiting text')],
+      },
+    );
+    await tester.tap(_queueAction('steer', 'server-1'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text("This session doesn't support steering — kept in queue."),
+      findsOneWidget,
+    );
+    expect(find.text('waiting text'), findsOneWidget);
+  });
+
+  testWidgets('queue failures read in the device language', (tester) async {
+    final api = _FakeApiClient()
+      ..onSteerQueue = (id, item) async =>
+          throw ApiException(404, 'not_found', '');
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      locale: const Locale('zh'),
+      session: {
+        'status': 'busy',
+        'steering_available': true,
+        'queued_inputs': [_queued('server-1', '等待中的消息')],
+      },
+    );
+    // A single row needs no count header.
+    expect(find.text('1 条排队消息'), findsNothing);
+    await tester.tap(_queueAction('steer', 'server-1'));
+    await tester.pumpAndSettle();
+    expect(find.text('当前桌面端或中继版本较旧，暂不支持操作待发送队列'), findsOneWidget);
+
+    // A row the Agent already took answers for itself.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    api.onSteerQueue = (id, item) async =>
+        throw ApiException(409, 'already_consumed', '');
+    await tester.tap(_queueAction('steer', 'server-1'));
+    await tester.pumpAndSettle();
+    expect(find.text('这条消息已开始处理'), findsOneWidget);
+  });
+
+  testWidgets('the composer stays one line without a busy-send switch', (
+    tester,
+  ) async {
+    final api = _FakeApiClient();
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    final heights = <double>[];
+    for (final session in const [
+      {'status': 'idle'},
+      {'status': 'busy'},
+      {'status': 'busy', 'steering_available': true, 'busy_send_mode': 'steer'},
+    ]) {
+      await _pumpSession(tester, api, events: events.stream, session: session);
+      expect(
+        find.byKey(const ValueKey('session-busy-send-menu')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('session-composer-single-line')),
+        findsOneWidget,
+      );
+      heights.add(
+        tester
+            .getSize(find.byKey(const ValueKey('session-floating-composer')))
+            .height,
+      );
+    }
+    expect(heights, [heights.first, heights.first, heights.first]);
+
+    // A queue that appears under a focused composer keeps the input mounted.
+    await tester.tap(find.byKey(const ValueKey('session-composer-input')));
+    await tester.pumpAndSettle();
+    final input = find.byKey(const ValueKey('session-composer-input'));
+    final focus = tester.widget<TextField>(input).focusNode;
+    final controller = tester.widget<TextField>(input).controller;
+    events.add(
+      _sessionUpdated({
+        'status': 'busy',
+        'steering_available': true,
+        'queued_inputs': [_queued('server-1', 'new arrival')],
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('session-queue-dock')), findsOneWidget);
+    final field = tester.widget<TextField>(input);
+    expect(field.focusNode, same(focus));
+    expect(field.controller, same(controller));
+    expect(field.focusNode!.hasFocus, isTrue);
+  });
+
+  testWidgets('the dock and composer fit a narrow screen with large text', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = _FakeApiClient();
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    // A DSH session keeps messages the desktop has not acknowledged in the
+    // dock; elsewhere they are shown in the transcript instead.
+    final session = {
+      'status': 'busy',
+      'runtime_backend_key': 'dsh:builtin-codex',
+      'steering_available': true,
+      'queued_inputs': [
+        _queued('server-1', 'a longer preview that has to give way'),
+        _queued('server-2', 'second'),
+      ],
+    };
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: session,
+      textScale: 1.6,
+    );
+    expect(tester.takeException(), isNull);
+    await _type(
+      tester,
+      'A draft long enough to wrap onto several lines on a narrow screen.',
+    );
+    expect(tester.takeException(), isNull);
+    // The count is the header's toggle; "insert all" sits on its own line.
+    expect(
+      tester.getBottomLeft(find.text('2 queued')).dy,
+      lessThan(tester.getTopLeft(find.text('Insert all')).dy),
+    );
+    await tester.tap(find.text('2 queued'));
+    await tester.pumpAndSettle();
+    expect(find.text('second'), findsOneWidget);
+    expect(api.steered, isEmpty);
+    expect(tester.takeException(), isNull);
+
+    // A message that failed on its way to the desktop offers its repairs in
+    // the dock, which opens the list for it.
+    events.add(_sessionUpdated({...session, 'status': 'idle'}));
+    await tester.pumpAndSettle();
+    api.onSend = () async => throw StateError('offline');
+    await _type(tester, 'this one fails');
+    await tester.tap(_sendButton);
+    await tester.pumpAndSettle();
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('Restore'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reduced motion removes the composer resize animation', (
+    tester,
+  ) async {
+    final api = _FakeApiClient();
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      disableAnimations: true,
+    );
+    final sizes = tester.widgetList<AnimatedSize>(
+      find.descendant(
+        of: find.byKey(const ValueKey('session-floating-composer')),
+        matching: find.byType(AnimatedSize),
+      ),
+    );
+    expect(sizes, isNotEmpty);
+    for (final size in sizes) {
+      // AnimatedSize cannot take a zero duration; this settles next frame.
+      expect(size.duration, const Duration(microseconds: 1));
+    }
+  });
+
+  testWidgets('permission menu rows follow the active theme', (tester) async {
+    final api = _FakeApiClient();
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    for (final theme in [KillLaTheme.light(), KillLaTheme.dark()]) {
+      await _pumpSession(
+        tester,
+        api,
+        events: events.stream,
+        theme: theme,
+        session: {'status': 'idle'},
+      );
+      await tester.tap(find.byKey(const ValueKey('session-composer-input')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('session-permission-menu')));
+      await tester.pumpAndSettle();
+      expect(find.byType(PopupMenuItem<String>), findsNWidgets(4));
+      expect(
+        tester.widget<Text>(find.text('Default')).style?.color,
+        theme.colorScheme.onSurface,
+      );
+      await tester.tapAt(const Offset(8, 8));
+      await tester.pumpAndSettle();
+    }
+  });
 }
