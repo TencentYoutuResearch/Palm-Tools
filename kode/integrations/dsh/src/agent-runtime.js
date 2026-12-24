@@ -234,6 +234,19 @@ export class AgentRuntimeAdapter {
       if (key === provider || key.startsWith(`${provider}:`)) { this.diskCatalog.delete(key); changed = true }
     }
     if (changed) this.persistDiskCatalog()
+    this.catalogsChanged(provider)
+  }
+  /** Called after a catalog is dropped or replaced by a fresh probe. Saved
+   *  model routes are re-checked against it; see delegation-route-audit.js. */
+  catalogsChanged(provider) { try { this.onCatalogsChanged?.(provider) } catch (error) { this.ctx.logger?.warn?.('Kode model catalog change listener failed: %s', error.message) } }
+  /** What one Agent advertises right now, skipping every cache. A model or
+   *  reasoning effort being saved for later use must be checked against this,
+   *  not against a catalog that may be a day old on disk. */
+  async freshModels(provider, profileOverride, modelHint) {
+    const profile = profileOverride ?? this.profile(provider)
+    this.stop.signal.throwIfAborted()
+    const entry = this.probeCatalog(this.catalogKey(provider, profile, await this.extensionRevision?.() ?? 0, modelHint), provider, profile, process.cwd(), modelHint)
+    return (await entry.models).models
   }
   /** The advertised model list does not depend on the model hint; the hint
    *  only selects which reasoning efforts ACP reports. Treat every key with
@@ -427,7 +440,7 @@ export class AgentRuntimeAdapter {
         if (this.stop.signal.aborted || this.catalogs.get(key) !== seedEntry) return
         const fresh = this.probeCatalog(key, provider, profile, cwd, modelHint)
         await fresh.models
-        if (!this.stop.signal.aborted && this.catalogs.get(key) === seedEntry) this.catalogs.set(key, fresh)
+        if (!this.stop.signal.aborted && this.catalogs.get(key) === seedEntry) { this.catalogs.set(key, fresh); this.catalogsChanged(provider) }
         await fresh.probe?.catch(() => {})
       }, this.stop.signal).catch(() => {}).finally(() => { this.refreshingCatalogs.delete(key) })
     }
@@ -512,6 +525,7 @@ export class AgentRuntimeAdapter {
         if (warm?.length) return
         await this.capabilities(provider, undefined, process.cwd(), undefined, false, false)
         this.ctx.emit?.('llm/models-updated')
+        this.catalogsChanged(provider)
       }, this.stop.signal).catch(() => {}).finally(() => { this.deferredCatalogs.delete(provider) })
     }, delayMs)
     timer.unref?.()
@@ -1409,6 +1423,8 @@ export async function installAgentRuntime(ctx, config) {
       }
     },
   }
+  // A dropped or refreshed catalog can leave a saved delegation route unadvertised.
+  adapter.onCatalogsChanged = () => ctx.get?.('kodeDelegationRouteAudit')?.schedule?.()
   adapter.refreshScopedCommands = () => Promise.allSettled(
     [...service.commandOwners.values()].map(owner => owner.refreshPartnerSkills?.()))
   adapter.onCommands = (agent, commands) => service.commandOwners.get(agent.id)?.update?.(commands)

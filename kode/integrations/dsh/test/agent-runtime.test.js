@@ -560,3 +560,37 @@ for (const scenario of ['original home', 'missing rollout', 'wrong thread', 'ext
     }
   })
 }
+
+test('freshModels reads what the CLI advertises now, and a dropped or refreshed catalog announces the change', async () => {
+  const profile = { id: 'route-fixture', name: 'Fixture', type: 'claude' }, provider = profileRoute(profile.id)
+  const adapter = new AgentRuntimeAdapter({ logger: { warn() {} } }, { list: () => [profile], bindings: {} }, { modelCatalogRefreshDelayMs: 0 })
+  let probes = 0, advertised = [{ id: 'model-a', reasoningEfforts: [{ id: 'high' }] }]
+  adapter.probeCatalog = () => { probes++; return { models: Promise.resolve({ models: structuredClone(advertised) }), probe: Promise.resolve() } }
+  const changed = []
+  adapter.onCatalogsChanged = name => changed.push(name)
+  const root = await mkdtemp(join(tmpdir(), 'kode-route-catalog-'))
+  try {
+    // A warm entry says "high"; the CLI has moved on since it was cached.
+    const key = adapter.catalogFamily(adapter.catalogKey(provider, profile, 0, 'model-a'))
+    adapter.catalogs.set(key, { readyModels: [{ id: 'model-a', reasoningEfforts: [{ id: 'high' }] }] })
+    advertised = [{ id: 'model-a', reasoningEfforts: [{ id: 'medium' }] }]
+    assert.deepEqual(await adapter.freshModels(provider, profile, 'model-a'), advertised, 'the cache is not consulted')
+    assert.equal(probes, 1)
+    // A failed probe is the caller's error to report, not an empty catalog.
+    adapter.probeCatalog = () => { throw new Error('spawn claude ENOENT') }
+    await assert.rejects(adapter.freshModels(provider, profile, 'model-a'), /spawn claude ENOENT/)
+
+    // Dropping a catalog and replacing a disk entry with a fresh probe both re-check saved routes.
+    adapter.invalidateModels(provider)
+    assert.deepEqual(changed, [provider])
+    adapter.probeCatalog = () => ({ models: Promise.resolve({ models: advertised }), probe: Promise.resolve() })
+    adapter.modelCatalogCacheFile = join(root, 'catalog.json')
+    adapter.diskCatalog.set(key, { models: [{ id: 'model-a' }], savedAt: Date.now() })
+    await adapter.capabilities(provider, profile, process.cwd(), 'model-a', false, false)
+    for (let i = 0; i < 100 && changed.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.deepEqual(changed, [provider, provider])
+    // A listener that throws cannot break the catalog path it observes.
+    adapter.onCatalogsChanged = () => { throw new Error('listener failed') }
+    assert.doesNotThrow(() => adapter.catalogsChanged(provider))
+  } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }
+})

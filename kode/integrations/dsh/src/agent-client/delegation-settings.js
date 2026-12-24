@@ -139,7 +139,24 @@
     }
     return { ...base, avatar: null }
   }
-  function delegationRoleDiagnostics(role, { profiles = [], profilesLoaded = true, bots = [], botsLoaded = true, currentBotId = null } = {}) {
+  /** The Host's own verdict on saved routes. It stands even when this
+   *  editor's model scan is unavailable or still loading. */
+  function useDelegationRouteAudit() {
+    const [state, setState] = useState({ issues: [], error: '' })
+    const reload = async () => {
+      try {
+        const res = await fetchHost('/api/kode/delegation-roles/audit', { method: 'POST', credentials: 'same-origin', cache: 'no-store' }, 'local')
+        const result = await parseHostJson(res)
+        if (!res.ok) throw new Error(result?.error || kodeT('请求失败，请重试。'))
+        setState({ issues: Array.isArray(result?.issues) ? result.issues : [], error: '' })
+      } catch (error) {
+        setState(prev => ({ ...prev, error: (error && error.message) || String(error) }))
+      }
+    }
+    useEffect(() => { void reload() }, [])
+    return { issues: state.issues, error: state.error, reload }
+  }
+  function delegationRoleDiagnostics(role, { profiles = [], profilesLoaded = true, bots = [], botsLoaded = true, currentBotId = null, audit = [] } = {}) {
     const targetKind = delegationTargetKind(role)
     const isBot = targetKind === 'bot'
     if (isBot) {
@@ -168,6 +185,7 @@
       }
     }
     const profileMissing = Boolean(profilesLoaded) && !(profiles || []).some(profile => profile.id === role.profileId)
+    const auditIssue = (audit || []).find(issue => issue && issue.role_id === role.id && (issue.bot_id ?? null) === (currentBotId ?? null)) || null
     const normalized = normalizeDelegationSelection(role)
     // Reuse a completed editor scan; opening the tab must not start every CLI.
     const scanned = normalized.model && (directory(undefined, 'local', true, role.profileId, normalized.model).getSnapshot().data
@@ -193,7 +211,8 @@
       botHealth: 'online',
       profileMissing,
       modelMissing,
-      hasIssue: profileMissing || modelMissing,
+      auditIssue,
+      hasIssue: profileMissing || modelMissing || Boolean(auditIssue),
       normalized,
       model,
       configEntries,
@@ -1298,7 +1317,8 @@
         ? h('span', { className: 'kode-delegation-avatar kode-delegation-avatar--inline', 'aria-hidden': true },
           h(AgentAvatar, { profile: avatarProfile, host: 'local', size: 24 }))
         : null
-      titleBadge = h(SettingsTag, { tone: 'kind' }, '模型直跑')
+      titleBadge = diag.auditIssue ? h(SettingsTag, { tone: 'error' }, kodeT('异常待修复')) : h(SettingsTag, { tone: 'kind' }, '模型直跑')
+      if (diag.auditIssue) descriptionText = diag.auditIssue.message
       versionTags = [
         h(SettingsTag, { key: 'cli' }, cliName(role.profileId)),
         diag.normalized.model ? h(SettingsTag, { key: 'model', tone: 'version' }, diag.normalized.model) : null,
@@ -1311,6 +1331,7 @@
         }),
         role.readOnly === true ? h(SettingsTag, { key: 'ro' }, '只读') : null,
         (diag.profileMissing || diag.modelMissing) ? h(SettingsTag, { key: 'warn', tone: 'warning' }, '需修复') : null,
+        diag.auditIssue ? h(SettingsTag, { key: 'audit', tone: 'error' }, kodeT('需修复')) : null,
       ].filter(Boolean)
     }
 
@@ -1353,7 +1374,7 @@
     })
     return { counts, visible }
   }
-  function DelegationRolesEditorList({ roles = [], profiles = [], profilesLoaded = true, bots: propBots, botsLoaded: propBotsLoaded, currentBotId = null, busy = false, emptyText = '暂无委派职责', onChange }) {
+  function DelegationRolesEditorList({ roles = [], profiles = [], profilesLoaded = true, bots: propBots, botsLoaded: propBotsLoaded, currentBotId = null, audit = [], busy = false, emptyText = '暂无委派职责', onChange }) {
     const avatarRules = typeof useAvatarRules === 'function' ? useAvatarRules('local') : null
     const avatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(avatarRules?.rules?.length)) : null
     const botsData = typeof useBotsData === 'function' ? useBotsData() : null
@@ -1362,7 +1383,7 @@
     const [editing, setEditing] = useState(null)
     const [draft, setDraft] = useState(null)
     const [filter, setFilter] = useState('all')
-    const { counts, visible } = filterDelegationRoles(roles, filter, { profiles, profilesLoaded, bots, botsLoaded, currentBotId })
+    const { counts, visible } = filterDelegationRoles(roles, filter, { profiles, profilesLoaded, bots, botsLoaded, currentBotId, audit })
     const upsert = (role) => {
       const has = roles.some(r => r.id === role.id)
       const next = has ? roles.map(r => r.id === role.id ? { ...role, enabled: r.enabled } : r) : [...roles, role]
@@ -1422,6 +1443,7 @@
     const botsData = typeof useBotsData === 'function' ? useBotsData() : null
     const bots = Array.isArray(botsData?.bots) ? botsData.bots : []
     const botsLoaded = Boolean(botsData)
+    const audit = useDelegationRouteAudit()
     const profiles = (snap.data && snap.data.profiles) || []
     const [st, setSt] = useState({ roles: [], loading: true, error: '', stale: false, busy: false })
     const [editing, setEditing] = useState(null)
@@ -1483,6 +1505,8 @@
         }
         if (!res.ok) throw new Error(result?.error || '保存职责失败，请重试。')
         apply(result)
+        // A repaired route must lose its mark; the Host re-checks what is saved now.
+        void audit.reload()
         return true
       } catch (e) {
         if (ticket.signal.aborted) return false
@@ -1508,7 +1532,7 @@
 
     const { roles, loading, error, stale, busy } = st
     const blocked = busy || stale || rev.current === null
-    const { counts, visible } = filterDelegationRoles(roles, filter, { profiles, profilesLoaded: Boolean(snap.data), bots, botsLoaded, currentBotId: null })
+    const { counts, visible } = filterDelegationRoles(roles, filter, { profiles, profilesLoaded: Boolean(snap.data), bots, botsLoaded, currentBotId: null, audit: audit.issues })
 
     const row = ({ role, diag }) => renderDelegationRoleRow({
       role,
@@ -1518,6 +1542,7 @@
       botsLoaded,
       currentBotId: null,
       diag,
+      audit: audit.issues,
       editingRole: editing === role.id,
       blocked,
       avatarRules,
@@ -1534,8 +1559,8 @@
         h(SettingsTitle, { icon: IconHubOutlineRegular, note: '为每类职责指定 Agent / 模型直跑，或直接委派给已配置的伙伴。' }, '委派触发与职责'),
         h(DelegationTriggerSettings, { slots, embedded: true }),
         loading ? h(SkeletonRows, { label: '正在读取职责', rows: 2 }) : h(React.Fragment, null,
-          (error || stale || snap.error) && h(React.Fragment, null,
-            h(Failure, { text: stale ? '职责配置已更新，请重新加载后编辑。' : error || snap.error }),
+          (error || stale || snap.error || audit.error) && h(React.Fragment, null,
+            h(Failure, { text: stale ? '职责配置已更新，请重新加载后编辑。' : error || snap.error || audit.error }),
             h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => { void reg.load(true); void load() } }, '重新加载')),
           rev.current !== null && roles.length > 0 && h('div', { className: 'kode-del-list-toolbar' },
             h(DelegationRoleFilterBar, { filter, counts, onChange: setFilter })),
