@@ -1817,11 +1817,30 @@ final busySendPreferenceProvider =
 class BusySendPreference extends AsyncNotifier<String?> {
   static const _key = 'busy_send_mode';
 
+  /// Set once this phone has dropped the busy-send choice that a build before
+  /// #332 stored, so that a choice made since is kept.
+  static const _legacyChoiceDroppedKey = 'busy_send_mode_legacy_choice_dropped';
+
   @override
   Future<String?> build() async {
     final preferences = await SharedPreferences.getInstance();
+    await _dropLegacyChoice(preferences);
     final raw = preferences.getString(_key);
     return raw == 'steer' || raw == 'queue' ? raw : null;
+  }
+
+  /// Builds before #332 offered only queue and insert now, and stored the one
+  /// the person picked. #332 made a stored value an override of the desktop's
+  /// own setting, so such a pick would keep the phone from following the
+  /// desktop for good. The first launch of a build that knows the third choice
+  /// drops it. A choice made after that is kept.
+  ///
+  /// The marker is written whether or not a value was stored: a phone that
+  /// made its first choice before the marker existed would lose it next time.
+  static Future<void> _dropLegacyChoice(SharedPreferences preferences) async {
+    if (preferences.getBool(_legacyChoiceDroppedKey) ?? false) return;
+    await preferences.remove(_key);
+    await preferences.setBool(_legacyChoiceDroppedKey, true);
   }
 
   Future<void> setMode(String? mode) async {

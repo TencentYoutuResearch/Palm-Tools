@@ -2,6 +2,8 @@ name: kode_mobile
 description: "kode mobile companion app — 实时观察 / 操作桌面 GUI 上跑的 codebuddy / claude session"
 publish_to: 'none'
 
+# The version name is 0.1.0. The build number is not the +1 here: every build
+# takes its own number from tool/build_number.sh.
 version: 0.1.0+1
 
 environment:

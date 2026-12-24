@@ -296,6 +296,7 @@
 				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
 				A9355EA5F58D6FF02384B66C /* [CP] Embed Pods Frameworks */,
 				10F3F085953080F5D73DD601 /* [CP] Copy Pods Resources */,
+				076E76ADEC4319EC5D94F8BA /* Build Number */,
 			);
 			buildRules = (
 			);
@@ -317,6 +318,7 @@
 				1277C85BF6533CE74E3C2C70 /* Sources */,
 				49C10BEA9A92DD77F6ACB2CE /* Frameworks */,
 				157599F2C1B7DD40F4723503 /* Resources */,
+				9AA9E2FC01F602D153240124 /* Build Number */,
 			);
 			buildRules = (
 			);
@@ -400,6 +402,23 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		076E76ADEC4319EC5D94F8BA /* Build Number */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}",
+				"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Watch/KodeWatch.app/Info.plist",
+			);
+			name = "Build Number";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\n# Kode: the app and the Watch app inside it carry one number per build, instead of the +1 in pubspec.yaml. The Watch target stamped its own copy first; see tool/build_number.sh.\nwatch_plist=\"$TARGET_BUILD_DIR/$WRAPPER_NAME/Watch/KodeWatch.app/Info.plist\"\nif [ -f \"$watch_plist\" ]; then\n  build_number=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \"$watch_plist\")\"\nelse\n  build_number=\"$(sh \"$SRCROOT/../tool/build_number.sh\")\"\nfi\n/usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $build_number\" \"$TARGET_BUILD_DIR/$INFOPLIST_PATH\"\n";
+		};
 		08D7C5458CE36D62D49C64C9 /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -469,6 +488,22 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" build";
+		};
+		9AA9E2FC01F602D153240124 /* Build Number */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}",
+			);
+			name = "Build Number";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\n# Kode: every build carries its own number instead of the +1 in pubspec.yaml; see tool/build_number.sh. It runs before this target is signed; Runner takes the same number for its own Info.plist.\nbuild_number=\"$(sh \"$SRCROOT/../tool/build_number.sh\")\"\n/usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $build_number\" \"$TARGET_BUILD_DIR/$INFOPLIST_PATH\"\n";
 		};
 		A9355EA5F58D6FF02384B66C /* [CP] Embed Pods Frameworks */ = {
 			isa = PBXShellScriptBuildPhase;

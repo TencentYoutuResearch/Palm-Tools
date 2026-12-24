@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
@@ -19,6 +21,7 @@ Future<void> _show(
   ThemeData? theme,
   Size size = const Size(800, 1200),
   double textScale = 1,
+  Locale locale = const Locale('en'),
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -39,6 +42,13 @@ Future<void> _show(
       ],
       child: MaterialApp(
         theme: theme ?? KillLaTheme.light(),
+        locale: locale,
+        supportedLocales: const [Locale('en'), Locale('zh')],
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
             context,
@@ -51,6 +61,33 @@ Future<void> _show(
   );
   await tester.pumpAndSettle();
 }
+
+/// Makes `kode/app` answer `appVersion` with the version of the installed
+/// package, as the native app reads it back from that package.
+void _answerAppVersion(String version, String build) {
+  const channel = MethodChannel('kode/app');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    if (call.method != 'appVersion') return null;
+    return {'version': version, 'build': build};
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+}
+
+/// The app's own format of a build time, in the phone's time zone.
+String _clock(DateTime time) {
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${time.year}-${two(time.month)}-${two(time.day)} '
+      '${two(time.hour)}:${two(time.minute)}';
+}
+
+/// A busy-send choice made on a build that has already dropped the value an
+/// older build stored, as `SharedPreferences` holds it.
+Map<String, Object> _chosen(String mode) => {
+  'busy_send_mode': mode,
+  'busy_send_mode_legacy_choice_dropped': true,
+};
 
 /// The preference card's own menu; device rows have menus of their own.
 Finder get _preferenceMenu => find.descendant(
@@ -128,13 +165,133 @@ void main() {
   testWidgets('a stored choice is restored and an unknown one is ignored', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({'busy_send_mode': 'queue'});
+    SharedPreferences.setMockInitialValues(_chosen('queue'));
     await _show(tester);
     expect(find.text('Queue'), findsOneWidget);
 
-    SharedPreferences.setMockInitialValues({'busy_send_mode': 'bogus'});
+    SharedPreferences.setMockInitialValues({..._chosen('bogus')});
     await _show(tester);
     expect(find.text('Follow desktop'), findsOneWidget);
+  });
+
+  testWidgets('a choice stored by an older build follows the desktop', (
+    tester,
+  ) async {
+    // A build before #332 stored the pick without the marker of today.
+    SharedPreferences.setMockInitialValues({'busy_send_mode': 'queue'});
+    await _show(tester);
+    expect(find.text('Follow desktop'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('devices-busy-send-preference')),
+      findsOneWidget,
+    );
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.containsKey('busy_send_mode'), isFalse);
+    expect(
+      preferences.getBool('busy_send_mode_legacy_choice_dropped'),
+      isTrue,
+    );
+
+    // It is dropped once: a choice made since is still the phone's own.
+    await tester.tap(_preferenceMenu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Insert now'));
+    await tester.pumpAndSettle();
+    expect(preferences.getString('busy_send_mode'), 'steer');
+
+    SharedPreferences.setMockInitialValues({..._chosen('steer')});
+    await _show(tester);
+    expect(find.text('Insert now'), findsOneWidget);
+  });
+
+  testWidgets('a new phone is marked without a stored choice', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await _show(tester);
+    expect(find.text('Follow desktop'), findsOneWidget);
+    final preferences = await SharedPreferences.getInstance();
+    // Without the marker the first choice would be dropped on the next start.
+    expect(preferences.containsKey('busy_send_mode'), isFalse);
+    expect(
+      preferences.getBool('busy_send_mode_legacy_choice_dropped'),
+      isTrue,
+    );
+  });
+
+  testWidgets('the preferences name the version of the installed package', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    _answerAppVersion('0.1.0', '1798114457');
+    await _show(tester);
+    expect(find.text('Version'), findsOneWidget);
+    expect(find.text('0.1.0 (build 1798114457)'), findsOneWidget);
+    final built = DateTime.fromMillisecondsSinceEpoch(1798114457 * 1000);
+    expect(find.text('Built ${_clock(built)}'), findsOneWidget);
+
+    // A screen reader gets the version as one stop of its own and hears it
+    // as a sentence instead of the punctuated line.
+    final semantics = tester.ensureSemantics();
+    final node = tester.getSemantics(find.text('Version'));
+    expect(node.label, contains('Version 0.1.0, build 1798114457'));
+    expect(node.label, isNot(contains('0.1.0 (build 1798114457)')));
+    expect(node.label, isNot(contains('Send action while running')));
+    semantics.dispose();
+  });
+
+  testWidgets('the version follows the package it was read from', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    // A number pinned by hand names no moment, so none is shown.
+    _answerAppVersion('0.1.0', '42');
+    await _show(tester);
+    expect(find.text('0.1.0 (build 42)'), findsOneWidget);
+    expect(find.textContaining('Built'), findsNothing);
+  });
+
+  testWidgets('the version stays away where no native app answers', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await _show(tester);
+    expect(find.text('Preferences'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('devices-app-version')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('the version reads in the device language', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    _answerAppVersion('0.1.0', '1798114457');
+    await _show(tester, locale: const Locale('zh'));
+    expect(find.text('版本'), findsOneWidget);
+    expect(find.text('0.1.0（构建 1798114457）'), findsOneWidget);
+    final built = DateTime.fromMillisecondsSinceEpoch(1798114457 * 1000);
+    expect(find.text('构建于 ${_clock(built)}'), findsOneWidget);
+  });
+
+  testWidgets('the version fits a narrow screen with large text', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    _answerAppVersion('0.1.0', '1798114457');
+    for (final theme in [KillLaTheme.light(), KillLaTheme.dark()]) {
+      await _show(
+        tester,
+        theme: theme,
+        size: const Size(320, 640),
+        textScale: 1.6,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('devices-app-version')),
+        200,
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('0.1.0 (build 1798114457)'), findsOneWidget);
+      expect(find.textContaining('Built '), findsOneWidget);
+    }
   });
 
   testWidgets('the preference menu keeps the theme text color', (tester) async {

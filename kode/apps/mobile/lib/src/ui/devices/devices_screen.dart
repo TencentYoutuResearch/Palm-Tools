@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../api/account_client.dart';
 import '../../api/api_client.dart';
 import '../../l10n/app_strings.dart';
+import '../../platform/app_version.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
@@ -49,7 +50,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   String? get _activeKey => ref.read(endpointProvider)?.storageKey;
 
   /// The phone's default Send action while the Agent runs. Following the
-  /// desktop is the default and is stored as no value at all.
+  /// desktop is the default and is stored as no value at all. The Preferences
+  /// section it opens closes with the version of the installed package.
   Widget _busySendPreference(BuildContext context) {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
@@ -157,8 +159,70 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
             ),
           ),
         ),
+        const SizedBox(height: 8),
+        _appVersion(context),
       ],
     );
+  }
+
+  /// The version of the installed package. Two packages of the same version
+  /// name differ by their build number, so a phone can say which one it has.
+  Widget _appVersion(BuildContext context) {
+    final version = ref.watch(appVersionProvider).valueOrNull;
+    if (version == null) return const SizedBox.shrink();
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final builtAt = version.builtAt;
+    return GlassSurface(
+      key: const ValueKey('devices-app-version'),
+      // One stop for a screen reader, apart from the settings above it.
+      child: Semantics(
+        container: true,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          // Each line wraps on its own, so large text on a narrow screen
+          // moves the build time under the version instead of clipping it.
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                s.appVersionTitle,
+                style: TextStyle(
+                  color: colors.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Semantics(
+                label: s.appVersionSemantics(version.name, version.build),
+                excludeSemantics: true,
+                child: Text(
+                  s.appVersionLabel(version.name, version.build),
+                  style: TextStyle(color: colors.onSurface),
+                ),
+              ),
+              if (builtAt != null) ...[
+                const SizedBox(height: 2),
+                Text(
+                  s.appBuiltAt(_clockTime(builtAt)),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// `2026-12-24 20:14`, in the phone's own time zone.
+  static String _clockTime(DateTime time) {
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${time.year}-${two(time.month)}-${two(time.day)} '
+        '${two(time.hour)}:${two(time.minute)}';
   }
 
   Future<void> _remove(Endpoint endpoint) async {

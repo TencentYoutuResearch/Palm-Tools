@@ -57,6 +57,13 @@ import UIKit
       UIApplication.shared.open(url, options: [:]) { success in
         result(success)
       }
+    case "appVersion":
+      // What this package carries, as the build stamped it into Info.plist.
+      let info = Bundle.main.infoDictionary ?? [:]
+      result([
+        "version": info["CFBundleShortVersionString"] as? String ?? "",
+        "build": info["CFBundleVersion"] as? String ?? "",
+      ])
     default:
       result(FlutterMethodNotImplemented)
     }

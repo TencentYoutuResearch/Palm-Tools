@@ -193,6 +193,13 @@ Map<String, dynamic> _queued(String id, [String? preview]) => {
   'text_preview': preview ?? id,
 };
 
+/// A busy-send choice made on a build that has already dropped the value an
+/// older build stored, as `SharedPreferences` holds it.
+Map<String, Object> _chosen(String mode) => {
+  'busy_send_mode': mode,
+  'busy_send_mode_legacy_choice_dropped': true,
+};
+
 /// Session 7 as a `session.updated` event would publish it.
 Envelope _sessionUpdated(Map<String, dynamic> session) => Envelope(
   protocolVersion: 'v1',
@@ -1649,7 +1656,7 @@ void main() {
     final api = _FakeApiClient();
     final events = StreamController<Envelope>.broadcast();
     addTearDown(events.close);
-    SharedPreferences.setMockInitialValues({'busy_send_mode': 'queue'});
+    SharedPreferences.setMockInitialValues(_chosen('queue'));
     await _pumpSession(
       tester,
       api,
@@ -1671,7 +1678,7 @@ void main() {
     expect(api.sentModes.last, 'steer');
 
     // The other way round, on a desktop that queues.
-    SharedPreferences.setMockInitialValues({'busy_send_mode': 'steer'});
+    SharedPreferences.setMockInitialValues(_chosen('steer'));
     await _pumpSession(
       tester,
       api,
@@ -1689,6 +1696,68 @@ void main() {
     expect(api.sentModes.last, 'queue');
   });
 
+  testWidgets('a choice stored by an older build follows the desktop again', (
+    tester,
+  ) async {
+    final api = _FakeApiClient()
+      ..onSend = () async => const InputDispatchReceipt(
+        commandId: 'cmd-queued',
+        status: 'executed',
+        delivery: 'queued',
+      );
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    // A build before #332 stored the pick without the marker of today.
+    SharedPreferences.setMockInitialValues({'busy_send_mode': 'steer'});
+    final container = await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: {
+        'status': 'busy',
+        'steering_available': true,
+        'busy_send_mode': 'queue',
+      },
+    );
+
+    // The desktop publishes "queue": the button follows it rather than the
+    // stored "steer", and the submission leaves the choice to the desktop.
+    await _type(tester, 'follow again');
+    expect(_composerGlyph(DshGlyph.sendUpOutline), findsOneWidget);
+    await tester.tap(_sendButton);
+    await tester.pumpAndSettle();
+    expect(api.sentModes, [null]);
+    // The desktop queued it, which is no fallback from "insert now".
+    expect(container.read(steerFallbackProvider(7)), 0);
+    expect(find.text("Couldn't insert now — added to queue."), findsNothing);
+
+    // It happened once: the stored pick is gone and the marker is set.
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.containsKey('busy_send_mode'), isFalse);
+    expect(
+      preferences.getBool('busy_send_mode_legacy_choice_dropped'),
+      isTrue,
+    );
+
+    // A choice made now is this phone's own and outlasts the next start.
+    await container.read(busySendPreferenceProvider.notifier).setMode('steer');
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: {
+        'status': 'busy',
+        'steering_available': true,
+        'busy_send_mode': 'queue',
+      },
+    );
+    await _type(tester, 'my own choice');
+    expect(_composerGlyph(DshGlyph.steerSend), findsOneWidget);
+    await tester.tap(_sendButton);
+    await tester.pump();
+    expect(api.sentModes.last, 'steer');
+  });
+
   testWidgets('a session that cannot steer never asks for it', (tester) async {
     // Even a desktop that answers "queued" is then no fallback to report.
     final api = _FakeApiClient()
@@ -1699,7 +1768,7 @@ void main() {
       );
     final events = StreamController<Envelope>.broadcast();
     addTearDown(events.close);
-    SharedPreferences.setMockInitialValues({'busy_send_mode': 'steer'});
+    SharedPreferences.setMockInitialValues(_chosen('steer'));
     final container = await _pumpSession(
       tester,
       api,
@@ -1730,7 +1799,7 @@ void main() {
       );
     final events = StreamController<Envelope>.broadcast();
     addTearDown(events.close);
-    SharedPreferences.setMockInitialValues({'busy_send_mode': 'steer'});
+    SharedPreferences.setMockInitialValues(_chosen('steer'));
     final container = await _pumpSession(
       tester,
       api,
@@ -1843,6 +1912,115 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Insert all'), findsNothing);
     expect(find.text('2 queued'), findsOneWidget);
+  });
+
+  testWidgets('a session that cannot steer says so above its queue', (
+    tester,
+  ) async {
+    final api = _FakeApiClient();
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    final queued = [_queued('server-1', 'waiting text')];
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      session: {
+        'status': 'busy',
+        'steering_available': false,
+        'queued_inputs': queued,
+      },
+    );
+    expect(find.text("This session doesn't support steering"), findsOneWidget);
+
+    // "Insert now" keeps its place and stays dimmed, so a thumb that reaches
+    // for it still cannot land on "remove".
+    final target = tester.getTopRight(_queueAction('steer', 'server-1'));
+    expect(
+      _enabledState(tester, _queueAction('steer', 'server-1')),
+      Tristate.isFalse,
+    );
+    await tester.tap(_queueAction('steer', 'server-1'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(api.steered, isEmpty);
+
+    // Several messages say it under their count as well.
+    events.add(
+      _sessionUpdated({
+        'status': 'busy',
+        'steering_available': false,
+        'queued_inputs': [_queued('server-1', 'first'), _queued('server-2')],
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('2 queued'), findsOneWidget);
+    expect(find.text("This session doesn't support steering"), findsOneWidget);
+
+    // Steering becomes available: the notice leaves and the same target
+    // turns on.
+    events.add(
+      _sessionUpdated({
+        'status': 'busy',
+        'steering_available': true,
+        'queued_inputs': queued,
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text("This session doesn't support steering"), findsNothing);
+    expect(tester.getTopRight(_queueAction('steer', 'server-1')), target);
+    expect(
+      _enabledState(tester, _queueAction('steer', 'server-1')),
+      Tristate.isTrue,
+    );
+  });
+
+  testWidgets('the steering notice reads in the device language', (
+    tester,
+  ) async {
+    final api = _FakeApiClient();
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      locale: const Locale('zh'),
+      session: {
+        'status': 'idle',
+        'steering_available': false,
+        'queued_inputs': [_queued('server-1', '等待中的消息')],
+      },
+    );
+    expect(find.text('此会话不支持直接插入'), findsOneWidget);
+  });
+
+  testWidgets('undelivered drafts on the phone name no steering limit', (
+    tester,
+  ) async {
+    final api = _FakeApiClient()
+      ..onSend = () async => throw StateError('offline');
+    final events = StreamController<Envelope>.broadcast();
+    addTearDown(events.close);
+    await _pumpSession(
+      tester,
+      api,
+      events: events.stream,
+      // A DSH session keeps a message the desktop has not acknowledged in the
+      // dock; elsewhere it is shown in the transcript.
+      session: {
+        'status': 'busy',
+        'runtime_backend_key': 'dsh:builtin-codex',
+        'steering_available': false,
+      },
+    );
+    // A draft that never left the phone offers repairs, not "insert now",
+    // so there is no dimmed action to explain.
+    await _type(tester, 'this one fails');
+    await tester.tap(_sendButton);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('session-queue-dock')), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text("This session doesn't support steering"), findsNothing);
   });
 
   testWidgets(
