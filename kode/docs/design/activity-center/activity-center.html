@@ -47,6 +47,10 @@
     }
     button, input, textarea { font: inherit; }
     button { color: inherit; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible, [tabindex="0"]:focus-visible {
+      outline: 2px solid rgba(159, 232, 112, 0.72);
+      outline-offset: 2px;
+    }
     [hidden] { display: none !important; }
 
     .demo {
@@ -619,6 +623,11 @@
     .card.plan { border-left: 2px solid rgba(230, 180, 80, 0.72); }
     .card.access { border-left: 2px solid rgba(143, 211, 255, 0.62); }
     .card.draft { border-left: 2px solid rgba(230, 180, 80, 0.52); }
+    .card.wecom {
+      cursor: pointer;
+      border-left: 2px solid rgba(230, 180, 80, 0.78);
+    }
+    .card.wecom:hover { border-color: #4a534c; border-left-color: var(--warning); }
     .card.run { border-left: 2px solid rgba(230, 180, 80, 0.52); }
     .card.question { border-left: 2px solid rgba(189, 168, 255, 0.62); }
     .card.is-busy { opacity: 0.66; pointer-events: none; }
@@ -823,9 +832,38 @@
       color: var(--secondary);
     }
     .btn.ghost:hover { color: var(--text); background: rgba(255, 255, 255, 0.045); }
+    .btn:disabled {
+      opacity: 0.48;
+      cursor: default;
+      pointer-events: none;
+    }
     .btn svg { width: 13px; height: 13px; }
     .action-spacer { flex: 1; }
     .action-meta { color: var(--tertiary); font-size: 10.5px; }
+    .wecom-hit {
+      margin-top: 8px;
+      padding: 7px 9px;
+      border: 1px solid rgba(230, 180, 80, 0.18);
+      border-radius: 6px;
+      background: rgba(230, 180, 80, 0.055);
+    }
+    .wecom-hit-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+      color: var(--tertiary);
+      font-size: 10.5px;
+    }
+    .wecom-hit .card-desc { margin-top: 0; color: var(--text); }
+    .wecom-preview {
+      margin: 6px 0 0;
+      color: var(--secondary);
+      font-size: 11.5px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
 
     .notice-list { display: flex; flex-direction: column; gap: 8px; }
     .notice {
@@ -1019,7 +1057,9 @@
       position: absolute;
       right: 18px;
       bottom: 18px;
-      z-index: 20;
+      grid-column: 1 / -1;
+      grid-row: 1 / -1;
+      z-index: 50;
       display: flex;
       flex-direction: column;
       align-items: flex-end;
@@ -1043,6 +1083,275 @@
     .toast svg { width: 14px; height: 14px; flex: none; color: var(--accent); }
     .toast.warn svg { color: var(--warning); }
     @keyframes toast-in { from { opacity: 0; transform: translateY(4px); } }
+
+    .detail-layer {
+      position: absolute;
+      inset: 0;
+      grid-column: 1 / -1;
+      grid-row: 1 / -1;
+      z-index: 30;
+      display: flex;
+      justify-content: flex-end;
+    }
+    .detail-backdrop {
+      position: absolute;
+      inset: 0;
+      border: 0;
+      padding: 0;
+      background: rgba(2, 4, 3, 0.68);
+      backdrop-filter: blur(1.5px);
+      cursor: default;
+    }
+    .detail-drawer {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      width: min(640px, calc(100% - 72px));
+      height: 100%;
+      min-height: 0;
+      border-left: 1px solid #303731;
+      background: #101312;
+      box-shadow: -26px 0 70px rgba(0, 0, 0, 0.52);
+      animation: drawer-in 170ms ease-out;
+    }
+    @keyframes drawer-in { from { opacity: 0; transform: translateX(18px); } }
+    .detail-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      flex: none;
+      padding: 14px 20px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .detail-head-main { min-width: 0; flex: 1; }
+    .detail-eyebrow {
+      margin-bottom: 5px;
+      color: var(--tertiary);
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    .detail-title-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .detail-title-row h2 {
+      margin: 0;
+      color: var(--text);
+      font-size: 17px;
+      font-weight: 680;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+    .detail-meta {
+      margin: 5px 0 0;
+      color: var(--tertiary);
+      font-size: 11px;
+      line-height: 1.45;
+    }
+    .detail-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+    .detail-scroll {
+      min-height: 0;
+      flex: 1;
+      overflow: auto;
+      padding: 12px 20px 18px;
+      scrollbar-width: thin;
+      scrollbar-color: #343a35 transparent;
+    }
+    .detail-banner {
+      padding: 7px 10px;
+      border: 1px solid rgba(230, 180, 80, 0.25);
+      border-radius: 7px;
+      background: var(--warning-bg);
+      color: #f1d8a4;
+      font-size: 11.5px;
+      line-height: 1.5;
+    }
+    .detail-banner[data-tone="danger"] {
+      border-color: rgba(255, 107, 107, 0.28);
+      background: var(--danger-bg);
+      color: #ffc1c1;
+    }
+    .detail-banner[data-tone="success"] {
+      border-color: rgba(159, 232, 112, 0.26);
+      background: var(--success-bg);
+      color: #c9f5b2;
+    }
+    .detail-banner[data-tone="info"] {
+      border-color: rgba(143, 211, 255, 0.25);
+      background: var(--info-bg);
+      color: #c9eaff;
+    }
+    .detail-banner strong { display: block; margin-bottom: 2px; color: currentColor; }
+    .detail-section {
+      padding: 11px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .detail-section:last-child { border-bottom: 0; }
+    .detail-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+      margin-bottom: 9px;
+    }
+    .detail-section-head h3 {
+      margin: 0;
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 650;
+    }
+    .detail-count {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--tertiary);
+      font-size: 10.5px;
+    }
+    .message-list, .timeline-stack { display: grid; gap: 6px; }
+    .message-item {
+      padding: 7px 9px;
+      border: 1px solid rgba(255, 255, 255, 0.065);
+      border-radius: 6px;
+      background: #151816;
+    }
+    .message-item.primary {
+      border-color: rgba(230, 180, 80, 0.28);
+      background: rgba(230, 180, 80, 0.055);
+    }
+    .message-head {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      color: var(--tertiary);
+      font-size: 10.5px;
+    }
+    .message-head .who { font-size: 10.5px; }
+    .message-head .message-time { margin-left: auto; font: 10px/16px var(--mono); }
+    .message-item p {
+      margin: 5px 0 0;
+      color: var(--secondary);
+      font-size: 11.5px;
+      line-height: 1.52;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .message-item.primary p { color: var(--text); }
+    .core-more, .context-more {
+      margin-top: 6px;
+      color: var(--secondary);
+      font-size: 11px;
+    }
+    .core-more summary, .context-more summary {
+      cursor: pointer;
+      color: var(--tertiary);
+      font-size: 10.5px;
+      user-select: none;
+    }
+    .core-more summary:hover, .context-more summary:hover { color: var(--text); }
+    .core-more[open] summary, .context-more[open] summary { margin-bottom: 6px; }
+    .core-more .message-list, .context-more .timeline-stack { margin-top: 6px; }
+    .attachment-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 7px;
+      padding: 5px 7px;
+      border: 1px dashed rgba(255, 255, 255, 0.11);
+      border-radius: 5px;
+      color: var(--secondary);
+      font-size: 10.5px;
+    }
+    .attachment-row svg { width: 12px; height: 12px; flex: none; color: var(--tertiary); }
+    .timeline-label {
+      margin: 9px 0 5px;
+      color: var(--tertiary);
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    .timeline-label:first-child { margin-top: 0; }
+    .detail-footnote {
+      margin: 7px 0 0;
+      padding: 5px 8px;
+      border-left: 2px solid #3e4740;
+      background: #131614;
+      color: var(--tertiary);
+      font-size: 10.5px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .detail-textarea {
+      display: block;
+      width: 100%;
+      min-height: 96px;
+      padding: 10px 11px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--input);
+      color: var(--text);
+      font-size: 12px;
+      line-height: 1.55;
+      resize: vertical;
+      outline: none;
+    }
+    .detail-textarea:focus {
+      border-color: rgba(159, 232, 112, 0.6);
+      box-shadow: 0 0 0 2px rgba(159, 232, 112, 0.12);
+    }
+    .detail-textarea:disabled {
+      color: var(--secondary);
+      background: #111412;
+      resize: none;
+    }
+    .draft-foot-row {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 5px 12px;
+      margin-top: 7px;
+      color: var(--tertiary);
+      font-size: 10.5px;
+      line-height: 1.45;
+    }
+    .detail-error {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border: 1px solid rgba(255, 107, 107, 0.28);
+      border-radius: 6px;
+      background: var(--danger-bg);
+      color: #ffc1c1;
+      font-size: 11.5px;
+    }
+    .detail-foot {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: none;
+      padding: 11px 20px 14px;
+      border-top: 1px solid var(--border);
+      background: #0c0f0e;
+    }
+    .detail-foot-note {
+      color: var(--tertiary);
+      font-size: 10.5px;
+      line-height: 1.45;
+    }
+    .detail-foot-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .btn.is-spinning svg { animation: spin 700ms linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
 
     .state-note {
       display: flex;
@@ -1090,6 +1399,12 @@
       .path-arrow { transform: rotate(90deg); }
       .details-grid { grid-template-columns: 1fr; gap: 2px; }
       .details-grid dd { margin-bottom: 6px; }
+      .detail-drawer { width: 100%; border-left: 0; }
+      .detail-head { padding: 13px 12px 11px; flex-wrap: wrap; }
+      .detail-head-actions { width: 100%; justify-content: flex-end; }
+      .detail-title-row h2 { font-size: 16px; }
+      .detail-scroll { padding: 12px 12px 18px; }
+      .detail-foot { padding: 10px 12px 12px; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
@@ -1124,7 +1439,17 @@
           <button type="button" data-badge="overflow" aria-pressed="false">99+</button>
         </div>
       </div>
-      <span class="demo-hint">点击“批准并开始 / 发送 / 标为已读”观察角标下降</span>
+      <div class="control-group">
+        <span class="control-label">企微详情</span>
+        <div class="control-seg" id="wecomStateControls">
+          <button type="button" data-wecom-state="pending" aria-pressed="false">待确认</button>
+          <button type="button" data-wecom-state="sending" aria-pressed="false">发送中</button>
+          <button type="button" data-wecom-state="needs-review" aria-pressed="false">结果待确认</button>
+          <button type="button" data-wecom-state="expired" aria-pressed="false">已失效</button>
+          <button type="button" data-wecom-state="accepted" aria-pressed="false">已接受</button>
+        </div>
+      </div>
+      <span class="demo-hint">点击企微草稿卡查看上下文详情与状态；发送/忽略后观察角标下降</span>
     </div>
 
     <main class="window" id="appWindow" data-state="normal" data-badge-preview="auto" data-tab="attention">
@@ -1236,7 +1561,7 @@
                   <span class="summary-strong" id="attentionSummaryStrong">5 项待处理</span>
                   <span class="summary-pill"><i></i>计划 1</span>
                   <span class="summary-pill info"><i></i>权限 1</span>
-                  <span class="summary-pill"><i></i>草稿 1</span>
+                  <span class="summary-pill"><i></i>企微 1</span>
                   <span class="summary-pill neutral"><i></i>关注 1</span>
                   <span class="summary-pill violet"><i></i>问答 1</span>
                   <span class="summary-sort">按最近更新</span>
@@ -1297,23 +1622,25 @@
                     </div>
                   </li>
 
-                  <li class="card draft" data-kind="draft" data-entity-key="task:task-draft-release" data-title="发给研发群的发版提醒">
+                  <li class="card wecom" tabindex="0" data-kind="wecom-reply" data-entity-key="task:task-wecom-reply-01" data-title="回复企微群「palm-device 研发群」" data-action="open-wecom-detail">
                     <div class="card-head">
                       <span class="who"><span class="avatar kit small" aria-hidden="true">K</span><strong>Kit</strong></span>
-                      <span class="pill amber">消息草稿</span>
+                      <span class="pill amber">企微自动回复待确认</span>
                       <span class="pill neutral">企业微信 · palm-device 研发群</span>
                       <span class="card-time">12 分钟前</span>
                     </div>
-                    <h2 class="card-title">发给研发群的发版提醒</h2>
-                    <textarea class="draft-area" aria-label="发送到企业微信的消息草稿">大家好，Kode 0.2.3 测试版已完成桌面主路径回归。请大家今天 18:00 前确认升级通道与活动提醒表现，有问题直接在本群反馈。</textarea>
+                    <h2 class="card-title">回复「palm-device 研发群」的 @消息</h2>
+                    <div class="wecom-hit">
+                      <div class="wecom-hit-head"><span>主核心命中</span><span>张敏 · 12 分钟前</span></div>
+                      <p class="card-desc">“0.2.3 今天 18:00 前能给一下桌面回归结论吗？测试同学在等确认。”</p>
+                    </div>
+                    <div class="decision-label">拟回复草稿</div>
+                    <p class="wecom-preview">收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动中心与共享记忆验证通过……</p>
                     <div class="card-actions">
-                      <button type="button" class="btn primary" data-action="send-draft">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg>
-                        发送
-                      </button>
-                      <button type="button" class="btn" data-action="reject-task">不发</button>
+                      <button type="button" class="btn primary" data-action="open-wecom-detail">查看详情并确认</button>
+                      <button type="button" class="btn" data-action="open-group">打开群聊</button>
                       <span class="action-spacer"></span>
-                      <span class="action-meta">发送前可修改正文</span>
+                      <span class="action-meta">本批另有 2 条核心命中 · 发送前请在详情确认</span>
                     </div>
                   </li>
 
@@ -1498,8 +1825,168 @@
             </section>
           </div>
         </div>
-        <div class="toast-host" id="toastHost" aria-live="polite" aria-atomic="true"></div>
       </section>
+
+      <div class="detail-layer" id="wecomDetailLayer" hidden>
+          <button type="button" class="detail-backdrop" id="wecomDetailBackdrop" aria-label="关闭详情" tabindex="-1"></button>
+          <aside class="detail-drawer" role="dialog" aria-modal="true" aria-labelledby="wecomDetailTitle" aria-describedby="wecomStatusBanner">
+            <header class="detail-head">
+              <div class="detail-head-main">
+                <div class="detail-eyebrow">企业微信 · 自动回复审批</div>
+                <div class="detail-title-row">
+                  <h2 id="wecomDetailTitle">palm-device 研发群</h2>
+                  <span class="pill amber" id="wecomDetailStatus">待确认</span>
+                </div>
+                <p class="detail-meta" id="wecomDetailMeta">Kit 生成回复草稿 · 12 分钟前更新 · 目标群已绑定</p>
+              </div>
+              <div class="detail-head-actions">
+                <button type="button" class="btn" data-action="wecom-open-group">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>
+                  打开群聊
+                </button>
+                <button type="button" class="icon-btn" data-action="close-detail" aria-label="关闭详情" title="关闭详情">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12"/><path d="m18 6-12 12"/></svg>
+                </button>
+              </div>
+            </header>
+
+            <div class="detail-scroll" id="wecomDetailScroll">
+              <div class="detail-banner" id="wecomStatusBanner" data-tone="warning">
+                <strong>确认后发送到群聊</strong>
+                发送前将由企微插件再次校验目标群、任务有效性、本人是否已回复与限频规则。
+              </div>
+
+              <section class="detail-section" aria-labelledby="wecomCoreHeading">
+                <div class="detail-section-head">
+                  <h3 id="wecomCoreHeading">核心命中</h3>
+                  <span class="detail-count">本批 3 条 · 最后一条为主问题</span>
+                </div>
+                <div class="message-list">
+                  <article class="message-item primary">
+                    <div class="message-head">
+                      <span class="who"><span class="avatar small" aria-hidden="true">张</span><strong>张敏</strong></span>
+                      <span>主问题</span>
+                      <span class="message-time">12 分钟前</span>
+                    </div>
+                    <p>“0.2.3 今天 18:00 前能给一下桌面回归结论吗？测试同学在等确认。”</p>
+                    <div class="attachment-row">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.82-2.83l8.49-8.48"/></svg>
+                      <span>回归清单.xlsx · 26 KB</span>
+                    </div>
+                  </article>
+                </div>
+                <details class="core-more">
+                  <summary>查看本批另外 2 条核心命中</summary>
+                  <div class="message-list">
+                    <article class="message-item">
+                      <div class="message-head">
+                        <span class="who"><span class="avatar small" aria-hidden="true">张</span><strong>张敏</strong></span>
+                        <span class="message-time">14 分钟前</span>
+                      </div>
+                      <p>“活动中心和共享记忆的桌面入口也要一起确认，移动端角标是否同口径同步？”</p>
+                    </article>
+                    <article class="message-item">
+                      <div class="message-head">
+                        <span class="who"><span class="avatar small" aria-hidden="true">李</span><strong>李然</strong></span>
+                        <span class="message-time">13 分钟前</span>
+                      </div>
+                      <p>“如果 Android 不在本轮范围，请在回复里明确，避免测试同学继续等安装包。”</p>
+                    </article>
+                  </div>
+                </details>
+              </section>
+
+              <section class="detail-section" aria-labelledby="wecomContextHeading">
+                <div class="detail-section-head">
+                  <h3 id="wecomContextHeading">群聊上下文</h3>
+                  <span class="detail-count">来自企微插件本机消息缓存</span>
+                </div>
+                <div class="timeline-stack">
+                  <div class="timeline-label">上文</div>
+                  <article class="message-item">
+                    <div class="message-head">
+                      <span class="who"><span class="avatar small" aria-hidden="true">王</span><strong>王凯</strong></span>
+                      <span class="message-time">22 分钟前</span>
+                    </div>
+                    <p>“0.2.3 测试包已经上传到升级通道，macOS 与 Windows x64 都可用。”</p>
+                  </article>
+                  <div class="timeline-label">后续</div>
+                  <article class="message-item">
+                    <div class="message-head">
+                      <span class="who"><span class="avatar small" aria-hidden="true">李</span><strong>李然</strong></span>
+                      <span class="message-time">10 分钟前</span>
+                    </div>
+                    <p>“Android 这边还没排进本轮，如果确认不在范围麻烦写清楚。”</p>
+                  </article>
+                </div>
+                <details class="context-more">
+                  <summary>展开本批已保留的全部上下文（共 6 条）</summary>
+                  <div class="timeline-stack">
+                    <article class="message-item">
+                      <div class="message-head">
+                        <span class="who"><span class="avatar small" aria-hidden="true">张</span><strong>张敏</strong></span>
+                        <span class="message-time">20 分钟前</span>
+                      </div>
+                      <p>“收到，主路径回归结果出来后同步一下，活动中心和共享记忆重点看。”</p>
+                    </article>
+                    <article class="message-item">
+                      <div class="message-head">
+                        <span class="who"><span class="avatar small" aria-hidden="true">王</span><strong>王凯</strong></span>
+                        <span class="message-time">8 分钟前</span>
+                      </div>
+                      <p>“测试同学 18:00 前需要拿到结论，才能决定今晚是否继续提测。”</p>
+                    </article>
+                    <article class="message-item">
+                      <div class="message-head">
+                        <span class="who"><span class="avatar small" aria-hidden="true">周</span><strong>周宁</strong></span>
+                        <span class="message-time">28 分钟前</span>
+                      </div>
+                      <p>“回归清单我补了一列活动中心角标，按 0 隐藏、99+ 和无障碍标签逐项确认。”</p>
+                    </article>
+                    <article class="message-item">
+                      <div class="message-head">
+                        <span class="who"><span class="avatar small" aria-hidden="true">张</span><strong>张敏</strong></span>
+                        <span class="message-time">6 分钟前</span>
+                      </div>
+                      <p>“@gavinxqguo 方便的话现在就回一下，我先按桌面通过准备提测记录。”</p>
+                    </article>
+                  </div>
+                </details>
+                <p class="detail-footnote">上下文来自企微插件本机缓存，最多保留 50 条 / 8000 字符；更早 2 条消息及 1 个过期附件未保留。</p>
+              </section>
+
+              <section class="detail-section" aria-labelledby="wecomDraftHeading">
+                <div class="detail-section-head">
+                  <h3 id="wecomDraftHeading">回复草稿</h3>
+                  <div class="detail-count">
+                    <span class="pill neutral">Markdown</span>
+                    <span id="wecomCharCount">0 / 4096</span>
+                  </div>
+                </div>
+                <textarea class="detail-textarea" id="wecomDraftText" maxlength="4096" aria-label="编辑企微回复草稿">收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动中心与共享记忆验证通过；Android 不在本轮范围。我 17:30 前把完整结论同步到群里。</textarea>
+                <div class="draft-foot-row">
+                  <span id="wecomSaveState">草稿已保存</span>
+                  <span>发送时会按当前账号规则添加前缀，并再次校验本人未回复、任务有效性与限频规则。</span>
+                </div>
+                <div class="detail-error" id="wecomError" role="alert" hidden></div>
+              </section>
+            </div>
+
+            <footer class="detail-foot">
+              <div class="detail-foot-note" id="wecomFootNote">发送成功仅表示企微 API 已接受，不代表已送达或已读。</div>
+              <div class="detail-foot-actions">
+                <button type="button" class="btn" data-action="wecom-ignore" id="wecomIgnoreBtn">忽略 / 暂不处理</button>
+                <span class="action-spacer"></span>
+                <button type="button" class="btn primary" data-action="wecom-send" id="wecomSendBtn">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg>
+                  <span>发送到群</span>
+                </button>
+              </div>
+            </footer>
+          </aside>
+      </div>
+
+      <div class="toast-host" id="toastHost" aria-live="polite" aria-atomic="true"></div>
     </main>
   </div>
 
@@ -1525,14 +2012,72 @@
       const tabNotifications = document.getElementById('tabNotifications')
       const toastHost = document.getElementById('toastHost')
       const topbarContext = document.getElementById('topbarContext')
+      const wecomStateControls = document.getElementById('wecomStateControls')
+      const wecomDetailLayer = document.getElementById('wecomDetailLayer')
+      const wecomDetailScroll = document.getElementById('wecomDetailScroll')
+      const wecomDetailStatus = document.getElementById('wecomDetailStatus')
+      const wecomDetailMeta = document.getElementById('wecomDetailMeta')
+      const wecomStatusBanner = document.getElementById('wecomStatusBanner')
+      const wecomDraftText = document.getElementById('wecomDraftText')
+      const wecomCharCount = document.getElementById('wecomCharCount')
+      const wecomSaveState = document.getElementById('wecomSaveState')
+      const wecomError = document.getElementById('wecomError')
+      const wecomFootNote = document.getElementById('wecomFootNote')
+      const wecomSendBtn = document.getElementById('wecomSendBtn')
+      const wecomIgnoreBtn = document.getElementById('wecomIgnoreBtn')
 
       const iconCheck = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>'
       const iconInfo = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>'
+      const WECOM_STATE_COPY = {
+        pending: {
+          label: '待确认', pill: 'pill amber', tone: 'warning',
+          title: '确认后发送到群聊',
+          body: '发送前将由企微插件再次校验目标群、任务有效性、本人是否已回复与限频规则。',
+          meta: 'Kit 生成回复草稿 · 12 分钟前更新 · 目标群已绑定',
+          editable: true, canSend: true, canIgnore: true, sendLabel: '发送到群',
+          footNote: '发送成功仅表示企微 API 已接受，不代表已送达或已读。',
+        },
+        sending: {
+          label: '发送中', pill: 'pill blue', tone: 'info',
+          title: '正在发送到群聊',
+          body: '已锁定本次操作，完成前不会重复发送；可以关闭详情，列表会继续显示发送中。',
+          meta: '发送请求处理中 · 目标群 palm-device 研发群',
+          editable: false, canSend: false, canIgnore: false, sendLabel: '发送中…',
+          footNote: '正在等待企微 API 结果，请不要重复操作。',
+        },
+        'needs-review': {
+          label: '结果待确认', pill: 'pill red', tone: 'danger',
+          title: '发送结果待确认',
+          body: '插件已发起一次发送尝试，但结果未知。为避免重复外发，禁止自动重试；请到群聊核实后处理。',
+          meta: '发送尝试已落盘 · 需要人工确认 · 不会自动重试',
+          editable: false, canSend: false, canIgnore: true, sendLabel: '禁止重试',
+          footNote: '未知结果既不能谎报成功，也不能作为失败自动重发。',
+        },
+        expired: {
+          label: '已失效', pill: 'pill neutral', tone: 'danger',
+          title: '草稿已失效',
+          body: '本人已回复，或任务/目标群已失效，不能再发送。打开群聊不会改变此状态。',
+          meta: '原任务状态已变更 · 发送已禁用',
+          editable: false, canSend: false, canIgnore: true, sendLabel: '已失效',
+          footNote: '原任务同步取消后，本条会从「需要你处理」移除并更新角标。',
+        },
+        accepted: {
+          label: '已接受', pill: 'pill green', tone: 'success',
+          title: '已提交发送（API 已接受）',
+          body: '企微接口已接受发送请求，这不代表已送达或已读。',
+          meta: '等待原任务状态同步并更新活动快照',
+          editable: false, canSend: false, canIgnore: false, sendLabel: '已提交',
+          footNote: 'API 已接受不等于送达或已读；宿主确认后移除卡片并减角标。',
+        },
+      }
 
       let pageState = 'normal'
       let badgePreview = 'auto'
       let currentTab = 'attention'
       let toastTimer
+      let wecomDetailState = 'pending'
+      let wecomDetailOpener = null
+      let wecomSendTimer = null
 
       const activeAttention = () => [...document.querySelectorAll('#attentionList .card')].filter(card => !card.classList.contains('is-resolved')).length
       const unreadNotifications = () => [...document.querySelectorAll('#notificationList .notice')].filter(item => item.dataset.unread === 'true').length
@@ -1547,6 +2092,83 @@
         toast.querySelector('span').textContent = text
         toastHost.append(toast)
         toastTimer = setTimeout(() => toast.remove(), 2600)
+      }
+
+      function updateWecomCharCount() {
+        wecomCharCount.textContent = wecomDraftText.value.length + ' / 4096'
+      }
+
+      function showWecomError(message) {
+        wecomError.textContent = message || ''
+        wecomError.hidden = !message
+      }
+
+      function setWecomDetailState(next) {
+        const state = WECOM_STATE_COPY[next] ? next : 'pending'
+        const copy = WECOM_STATE_COPY[state]
+        wecomDetailState = state
+        clearTimeout(wecomSendTimer)
+        wecomDetailStatus.className = copy.pill
+        wecomDetailStatus.textContent = copy.label
+        wecomDetailMeta.textContent = copy.meta
+        wecomStatusBanner.dataset.tone = copy.tone
+        wecomStatusBanner.replaceChildren()
+        const title = document.createElement('strong')
+        title.textContent = copy.title
+        const body = document.createElement('span')
+        body.textContent = copy.body
+        wecomStatusBanner.append(title, body)
+        wecomDraftText.disabled = !copy.editable
+        wecomSendBtn.disabled = !copy.canSend
+        wecomSendBtn.classList.toggle('is-spinning', state === 'sending')
+        wecomSendBtn.querySelector('span').textContent = copy.sendLabel
+        wecomIgnoreBtn.disabled = !copy.canIgnore
+        wecomIgnoreBtn.hidden = state === 'accepted'
+        wecomFootNote.textContent = copy.footNote
+        wecomSaveState.textContent = state === 'pending' ? '草稿已保存' : state === 'sending' ? '发送中…' : '只读'
+        showWecomError('')
+        for (const button of wecomStateControls.querySelectorAll('button')) {
+          button.setAttribute('aria-pressed', String(button.dataset.wecomState === state))
+        }
+        updateWecomCharCount()
+      }
+
+      function openWecomDetail(state = 'pending', opener = null) {
+        wecomDetailOpener = opener || document.activeElement
+        wecomDetailLayer.hidden = false
+        setWecomDetailState(state)
+        wecomDetailScroll.scrollTop = 0
+        requestAnimationFrame(() => {
+          const closeButton = wecomDetailLayer.querySelector('[data-action="close-detail"]')
+          closeButton?.focus()
+        })
+      }
+
+      function closeWecomDetail() {
+        if (wecomDetailLayer.hidden) return
+        wecomDetailLayer.hidden = true
+        if (wecomDetailOpener && document.contains(wecomDetailOpener)) {
+          wecomDetailOpener.focus()
+        }
+      }
+
+      function submitWecomSend() {
+        if (wecomDetailState !== 'pending') return
+        const text = wecomDraftText.value.trim()
+        if (!text) {
+          showWecomError('草稿内容不能为空')
+          wecomDraftText.focus()
+          return
+        }
+        const card = document.querySelector('#attentionList .card.wecom')
+        setWecomDetailState('sending')
+        wecomSendTimer = setTimeout(() => {
+          setWecomDetailState('accepted')
+          wecomSendTimer = setTimeout(() => {
+            closeWecomDetail()
+            if (card) resolveCard(card, '企微回复已提交（API 已接受），角标已更新')
+          }, 650)
+        }, 620)
       }
 
       function renderCounts() {
@@ -1684,13 +2306,40 @@
           return
         }
 
+        const wecomStateButton = event.target.closest('#wecomStateControls button')
+        if (wecomStateButton) {
+          const state = wecomStateButton.dataset.wecomState
+          if (wecomDetailLayer.hidden) {
+            openWecomDetail(state, document.querySelector('#attentionList .card.wecom'))
+          } else {
+            setWecomDetailState(state)
+          }
+          return
+        }
+
         const actionButton = event.target.closest('[data-action]')
         if (!actionButton) return
         const action = actionButton.dataset.action
         const card = actionButton.closest('.card')
         const notice = actionButton.closest('.notice')
 
-        if (action === 'approve-task') {
+        if (action === 'open-wecom-detail') {
+          openWecomDetail('pending', card || document.activeElement)
+        } else if (action === 'close-detail') {
+          closeWecomDetail()
+        } else if (action === 'wecom-open-group' || action === 'open-group') {
+          showToast('已打开目标群聊；原审批项仍需确认、忽略或等待状态同步', 'warn')
+        } else if (action === 'wecom-send') {
+          submitWecomSend()
+        } else if (action === 'wecom-ignore') {
+          const target = document.querySelector('#attentionList .card.wecom')
+          if (wecomDetailState === 'pending') {
+            closeWecomDetail()
+            if (target) resolveCard(target, '已忽略草稿，未向企微群发送，角标已更新')
+          } else {
+            showToast('已按当前状态记录，不会向群聊发送消息', 'warn')
+          }
+        } else if (action === 'approve-task') {
           resolveCard(card, '已批准，计划已进入执行，角标已更新')
         } else if (action === 'reject-task') {
           resolveCard(card, '已不同意，任务已按原流程退回')
@@ -1723,6 +2372,48 @@
         }
       })
 
+      wecomDraftText.addEventListener('input', () => {
+        updateWecomCharCount()
+        if (wecomDetailState === 'pending') {
+          wecomSaveState.textContent = '未保存'
+          showWecomError('')
+        }
+      })
+
+      wecomDraftText.addEventListener('blur', () => {
+        if (wecomDetailState !== 'pending') return
+        wecomSaveState.textContent = '保存中…'
+        setTimeout(() => {
+          if (wecomDetailState === 'pending') wecomSaveState.textContent = '草稿已保存'
+        }, 280)
+      })
+
+      document.addEventListener('keydown', event => {
+        if ((event.key === 'Enter' || event.key === ' ') && event.target.matches?.('.card.wecom')) {
+          event.preventDefault()
+          openWecomDetail('pending', event.target)
+          return
+        }
+        if (event.key === 'Escape' && !wecomDetailLayer.hidden) {
+          closeWecomDetail()
+          return
+        }
+        if (event.key !== 'Tab' || wecomDetailLayer.hidden) return
+        const focusable = [...wecomDetailLayer.querySelectorAll(
+          'button:not([disabled]):not([hidden]), textarea:not([disabled]), summary, [tabindex="0"]'
+        )].filter(element => !element.hidden)
+        if (!focusable.length) return
+        const first = focusable[0]
+        const last = focusable[focusable.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      })
+
       // `全部标为已读` is a standalone button and uses the same delegated path.
       markAllRead.addEventListener('click', event => {
         event.stopPropagation()
@@ -1735,6 +2426,19 @@
       setTab('attention')
       setPageState('normal')
       setBadgePreview('auto')
+      setWecomDetailState('pending')
+      const previewParams = new URLSearchParams(window.location.search)
+      if (previewParams.get('wecomDetail') === '1') {
+        const previewState = previewParams.get('wecomState') || 'pending'
+        const card = document.querySelector('#attentionList .card.wecom')
+        const scroller = document.querySelector('.content-scroll')
+        if (card && scroller) {
+          const cardRect = card.getBoundingClientRect()
+          const scrollRect = scroller.getBoundingClientRect()
+          scroller.scrollTop += cardRect.top - scrollRect.top - 120
+        }
+        openWecomDetail(previewState, card)
+      }
     })()
   </script>
 </body>

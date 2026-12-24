@@ -47,7 +47,7 @@
 
     .demo {
       width: 100%;
-      max-width: 1180px;
+      max-width: 1360px;
       margin: 0 auto;
       padding: 22px 20px 44px;
     }
@@ -85,7 +85,7 @@
       flex-wrap: wrap;
       align-items: flex-start;
       justify-content: center;
-      gap: 36px;
+      gap: 28px;
     }
     .phone-wrap { width: 390px; max-width: 100%; }
     .phone-caption {
@@ -105,7 +105,7 @@
       overflow: hidden;
       width: 390px;
       max-width: 100%;
-      height: 824px;
+      height: 924px;
       border: 1px solid var(--border-strong);
       border-radius: 34px;
       background:
@@ -317,6 +317,7 @@
       background: var(--warning);
     }
     .card.access::before { background: var(--busy); }
+    .card.wecom::before { background: var(--warning); }
     .card-head {
       display: flex;
       align-items: center;
@@ -377,6 +378,25 @@
       line-height: 1.52;
       overflow-wrap: anywhere;
     }
+    .wecom-summary {
+      display: grid;
+      gap: 4px;
+      margin-top: 7px;
+      padding: 7px 8px;
+      border: 1px solid rgba(232, 184, 109, .18);
+      border-radius: 10px;
+      background: rgba(232, 184, 109, .055);
+      color: var(--secondary);
+      font-size: 10.8px;
+      line-height: 1.44;
+    }
+    .wecom-summary b { color: var(--text); font-weight: 600; }
+    .wecom-summary span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .wecom-summary .reply-preview { color: var(--secondary); }
     .steps {
       display: flex;
       flex-direction: column;
@@ -449,7 +469,184 @@
       color: var(--secondary);
       padding-inline: 5px;
     }
+    .btn.small { min-height: 31px; padding-inline: 10px; font-size: 11.5px; }
+    .btn:disabled { opacity: .46; }
     .action-spacer { flex: 1; }
+
+    .back-btn {
+      width: 32px;
+      height: 32px;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: rgba(32, 40, 46, .74);
+      color: var(--text);
+    }
+    .detail-appbar-copy { min-width: 0; flex: 1; }
+    .detail-appbar-copy h2 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 680;
+      line-height: 22px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .detail-appbar-copy p {
+      margin: 1px 0 0;
+      color: var(--muted);
+      font-size: 10.5px;
+    }
+    .detail-body {
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 9px 12px 10px;
+    }
+    .detail-status-box {
+      flex: none;
+      padding: 8px 10px;
+      border: 1px solid rgba(232, 184, 109, .24);
+      border-radius: 10px;
+      background: var(--warning-bg);
+      color: #f1d8a4;
+      font-size: 10.8px;
+      line-height: 1.45;
+    }
+    .detail-status-box strong { display: block; margin-bottom: 1px; color: #f6dfb5; }
+    .detail-block {
+      flex: none;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, .07);
+    }
+    .detail-block-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .detail-block-head h3 {
+      margin: 0;
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--text);
+    }
+    .detail-block-head span { color: var(--muted); font-size: 10px; }
+    .msg-card {
+      padding: 8px 9px;
+      border: 1px solid rgba(232, 184, 109, .25);
+      border-radius: 10px;
+      background: rgba(232, 184, 109, .055);
+    }
+    .msg-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 10px;
+    }
+    .msg-head .who { font-size: 10.5px; }
+    .msg-head .msg-time { margin-left: auto; font: 9.8px/15px var(--mono); }
+    .msg-card p {
+      margin: 4px 0 0;
+      color: var(--text);
+      font-size: 11.3px;
+      line-height: 1.46;
+    }
+    .msg-attachment {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin-top: 5px;
+      padding: 3px 6px;
+      border: 1px dashed rgba(255, 255, 255, .12);
+      border-radius: 6px;
+      color: var(--secondary);
+      font-size: 9.8px;
+    }
+    .ctx-stack { display: grid; gap: 4px; }
+    .ctx-row {
+      display: grid;
+      grid-template-columns: 42px minmax(0, 1fr);
+      gap: 6px;
+      color: var(--secondary);
+      font-size: 10.6px;
+      line-height: 1.42;
+    }
+    .ctx-row b { color: var(--muted); font-weight: 600; }
+    .core-extra {
+      margin-top: 6px;
+      padding: 7px 8px;
+      border: 1px solid rgba(255, 255, 255, .07);
+      border-radius: 9px;
+      background: rgba(11, 15, 19, .38);
+    }
+    .core-extra-title {
+      margin-bottom: 4px;
+      color: var(--muted);
+      font-size: 9.8px;
+      font-weight: 600;
+    }
+    .ctx-more { margin-top: 4px; color: var(--accent); font-size: 10px; font-weight: 600; }
+    .detail-footnote {
+      margin: 5px 0 0;
+      padding-left: 7px;
+      border-left: 2px solid #3f4741;
+      color: var(--muted);
+      font-size: 9.8px;
+      line-height: 1.42;
+    }
+    .detail-textarea {
+      display: block;
+      width: 100%;
+      min-height: 80px;
+      max-height: 104px;
+      padding: 8px 9px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--input);
+      color: var(--text);
+      font-size: 11.3px;
+      line-height: 1.48;
+      resize: none;
+      outline: none;
+    }
+    .detail-textarea:focus {
+      border-color: rgba(159, 232, 112, .58);
+      box-shadow: 0 0 0 2px rgba(159, 232, 112, .12);
+    }
+    .detail-draft-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 5px;
+      color: var(--muted);
+      font-size: 9.8px;
+    }
+    .detail-footer {
+      flex: none;
+      padding: 8px 12px 10px;
+      border-top: 1px solid var(--border);
+      background: rgba(12, 16, 20, .94);
+    }
+    .detail-footer-note {
+      margin-bottom: 7px;
+      color: var(--muted);
+      font-size: 9.8px;
+      line-height: 1.4;
+    }
+    .detail-footer-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
 
     .notice {
       position: relative;
@@ -625,7 +822,7 @@
             <button type="button" role="tab" aria-selected="false">通知/动态 <span class="tab-count">3</span></button>
           </div>
           <div class="phone-scroll">
-            <div class="list-meta"><span><strong>5 项待处理</strong> · 按最近更新</span><span>计划 1 · 权限 1 · 草稿 1</span></div>
+            <div class="list-meta"><span><strong>5 项待处理</strong> · 按最近更新</span><span>计划 1 · 权限 1 · 企微 1</span></div>
 
             <article class="card plan">
               <div class="card-head">
@@ -663,6 +860,23 @@
               <div class="actions">
                 <button type="button" class="btn primary">批准添加</button>
                 <button type="button" class="btn">不同意</button>
+              </div>
+            </article>
+
+            <article class="card wecom">
+              <div class="card-head">
+                <span class="who"><span class="avatar accent">K</span>Kit</span>
+                <span class="pill amber">企微回复待确认</span>
+                <span class="time">12 分钟前</span>
+              </div>
+              <h3 class="card-title">回复「palm-device 研发群」的 @消息</h3>
+              <div class="wecom-summary">
+                <span><b>张敏：</b>0.2.3 今天 18:00 前能给一下桌面回归结论吗？</span>
+                <span class="reply-preview"><b>草稿：</b>收到，已完成 macOS 与 Windows x64 主路径回归……</span>
+              </div>
+              <div class="actions">
+                <button type="button" class="btn primary small">查看详情并确认</button>
+                <button type="button" class="btn ghost">打开群聊</button>
               </div>
             </article>
           </div>
@@ -769,11 +983,95 @@
           <div class="home-bar" aria-hidden="true"></div>
         </div>
       </section>
+
+      <section class="phone-wrap" aria-label="移动端企微回复草稿全屏详情">
+        <div class="phone-caption"><strong>企微回复草稿 · 全屏详情</strong><span>列表只查看摘要，外发只在详情</span></div>
+        <div class="phone">
+          <div class="statusbar">
+            <span>9:41</span>
+            <span class="status-icons"><i></i><i></i><i></i><span class="status-bar-shape"></span></span>
+          </div>
+          <header class="appbar">
+            <button type="button" class="back-btn" aria-label="返回活动中心">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+            <div class="detail-appbar-copy">
+              <h2>回复草稿 <span class="pill amber">待确认</span></h2>
+              <p>palm-device 研发群 · Kit</p>
+            </div>
+            <button type="button" class="btn small">打开群聊</button>
+          </header>
+          <div class="detail-body">
+            <div class="detail-status-box">
+              <strong>确认后发送到群聊</strong>
+              发送前再次校验目标群、任务有效性、本人是否已回复与限频规则。
+            </div>
+            <section class="detail-block">
+              <div class="detail-block-head">
+                <h3>核心命中</h3>
+                <span>本批 3 条 · 最后一条为主问题</span>
+              </div>
+              <div class="msg-card">
+                <div class="msg-head">
+                  <span class="who"><span class="avatar">张</span>张敏</span>
+                  <span>12 分钟前</span>
+                  <span class="msg-time">主问题</span>
+                </div>
+                <p>“0.2.3 今天 18:00 前能给一下桌面回归结论吗？测试同学在等确认。”</p>
+                <span class="msg-attachment">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.82-2.83l8.49-8.48"/></svg>
+                  回归清单.xlsx · 26 KB
+                </span>
+              </div>
+              <div class="core-extra">
+                <div class="core-extra-title">本批另有 2 条核心命中</div>
+                <div class="ctx-stack">
+                  <div class="ctx-row"><b>张敏</b><span>活动中心和共享记忆的桌面入口也要一起确认。</span></div>
+                  <div class="ctx-row"><b>李然</b><span>Android 不在本轮范围的话，请在回复里明确。</span></div>
+                </div>
+              </div>
+            </section>
+            <section class="detail-block">
+              <div class="detail-block-head">
+                <h3>群聊上下文</h3>
+                <span>可展开全部</span>
+              </div>
+              <div class="ctx-stack">
+                <div class="ctx-row"><b>上文</b><span>王凯：测试包已上传，macOS 与 Windows x64 都可用。</span></div>
+                <div class="ctx-row"><b>主问题</b><span>张敏：18:00 前给一下桌面回归结论，测试同学在等。</span></div>
+                <div class="ctx-row"><b>后续</b><span>李然：Android 不在本轮范围的话，请在回复里写清楚。</span></div>
+              </div>
+              <div class="ctx-more">展开本批已保留的 6 条上下文</div>
+              <p class="detail-footnote">更早的 2 条消息及 1 个过期附件元数据超出插件保留范围，未显示。</p>
+            </section>
+            <section class="detail-block">
+              <div class="detail-block-head">
+                <h3>回复草稿</h3>
+                <span>Markdown · 88 / 4096</span>
+              </div>
+              <textarea class="detail-textarea" maxlength="4096" aria-label="移动端编辑企微回复草稿">收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动中心与共享记忆验证通过；Android 不在本轮范围。我 17:30 前把完整结论同步到群里。</textarea>
+              <div class="detail-draft-meta"><span>草稿已保存</span><span>发送时按账号规则添加前缀</span></div>
+            </section>
+          </div>
+          <footer class="detail-footer">
+            <div class="detail-footer-note">发送成功仅表示 API 已接受，不代表已送达或已读；结果未知时不会自动重试。</div>
+            <div class="detail-footer-actions">
+              <button type="button" class="btn">忽略 / 暂不处理</button>
+              <span class="action-spacer"></span>
+              <button type="button" class="btn primary">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg>
+                发送到群
+              </button>
+            </div>
+          </footer>
+          <div class="home-bar" aria-hidden="true"></div>
+        </div>
+      </section>
     </main>
 
     <section class="notes" aria-label="移动端对齐说明">
       <div class="note"><strong>同一份摘要</strong>首页与活动页角标来自宿主 <code>ActivitySnapshot.summary.badgeCount</code>，不在手机端另算一套未读；共享记忆保持独立。</div>
-      <div class="note"><strong>同一套交互</strong>沿用 BotTasksScreen 的任务卡与详情；通知层复用桌面 Task Center 同步通知卡、深链和标读。视觉用移动端 glass 主题，层级和文案对齐。</div>
+      <div class="note"><strong>同一套交互</strong>沿用 BotTasksScreen 的任务卡与详情；企微回复草稿使用专用全屏详情，列表不直接外发；通知层复用 Task Center 同步通知卡、深链和标读。</div>
       <div class="note"><strong>未读数同步</strong>桌面或手机标读/ack/审批后，宿主递增 revision 并广播 <code>activity.updated</code>；另一端按 revision 刷新，离线重连后对账。</div>
     </section>
   </div>

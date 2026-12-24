@@ -9,6 +9,10 @@
 - [x] 整理桌面/窄视口交互稿 `docs/design/activity-center/activity-center.html`
       （activity-centerhtml）与截图；提供移动端对齐设计稿
       `activity-center-mobile-app.html` / `.png`。
+- [x] 完成企微消息自动回复审批 UI 与详情设计评估：确认必须提供点击详情，补齐完整核心
+      命中、前后上下文、附件/截断提示、可编辑草稿、发送/忽略/打开群聊以及
+      `sending / sent / expired / needs-review` 状态；同步桌面抽屉、移动端全屏详情
+      设计稿与截图。
 - [x] 运行正式 SpecOps 校验（scan/analyze）并记录结果：`analyze` 通过、
       `cross_artifact_gaps=[]`，`scan` 通过。
 - [ ] 用户确认设计稿、命名、角标颜色、伙伴行旧未读与移动端落地节奏后再开始产品代码。
@@ -35,6 +39,20 @@
 - [ ] 打开来源会话不清除待处理项；只有原对象状态/pending interaction 被现有运行
       流程清除后才从「需要你处理」移除并减少角标。
 - [ ] 操作失败保留条目、补充意见/草稿与原计数，显示内联重试；不提前伪造角标下降。
+- [ ] 识别 `dsh-wecom-chat` 同步的草稿任务并投影为 `wecom_reply_draft`，沿用原
+      `bot_tasks` entity/状态，不创建第二套草稿或审批状态机。
+- [ ] 实现企微回复草稿专用列表卡：展示群名、主核心消息摘要、拟回复预览、其他核心命中
+      数与状态，只提供「查看详情并确认 / 打开群聊」，不提供列表直接外发或通用计划审批。
+- [ ] 实现桌面详情抽屉与移动端全屏详情：通过企微插件 owner-only 服务读取结构化群上下文，
+      展示主核心消息、其他核心命中、有界上文/后续、附件元数据、省略/截断提示和完整
+      可编辑草稿；先渲染列表摘要并在后台加载详情，失败显示可重试错误且禁止误发。
+- [ ] 详情编辑/发送/忽略复用插件 `edit-draft` / `send-draft` / `ignore-draft` 和既有群聊
+      入口，保留目标群、本人未回复、账号前缀、限频与发送尝试落盘校验。
+- [ ] 正确映射 `pending / sending / sent / ignored / expired / needs-review`：逐条 busy、
+      防重复发送、`sent` 只写“API 已接受”、`needs-review` 禁发且不自动重试、`expired`
+      禁发；失败保留正文与原角标，成功后等宿主 revision 再移除并减角标。
+- [ ] 详情抽屉实现焦点进入/返回、`Escape`/遮罩关闭；移动端全屏详情支持返回与滚动保持；
+      固定底部动作栏在窄窗口/键盘弹出时不遮挡正文或输入区；打开群聊不清除待处理项。
 
 ## 3. 通知账本与「通知/动态」
 
@@ -105,6 +123,9 @@
 - [ ] 为 `activity_notifications` 迁移、幂等写入、过期/撤回、`TaskCenterSyncNotice`/
       `TaskCenterNoticeAck`、旧 API 兼容与并发标读补 Rust 测试。
 - [ ] 为 `ActivityNotice` 通用契约、未知 kind、扩展投递、失效深链与系统通知门控补测试。
+- [ ] 为企微回复草稿专用卡、详情上下文/截断、编辑保存、发送中防重、API 接受文案、失败
+      保留正文、`expired`/`needs-review` 禁发与角标更新，以及详情加载失败补定向测试；
+      在桌面抽屉与移动端全屏详情验证上下文展开、键盘/窄视口和状态切换。
 - [ ] 为桌面 ↔ 移动端未读数同步、revision 去重、离线重试、并发标读与旧端回退补
       Relay / Sync Server / Flutter 测试。
 - [ ] 运行 `cargo test -- --test-threads=1`、`pnpm check`、DSH 定向测试与 Flutter 测试；
