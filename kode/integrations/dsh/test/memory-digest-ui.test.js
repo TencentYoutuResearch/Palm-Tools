@@ -109,14 +109,30 @@ test('the copy of the split sections, and the account device heading, reads in e
 })
 
 /** Renders the shared memory card with the real DigestSettings, in the state a test selects. */
-function memorySettingsHarness({ settings, digest, activeLocale, stateOverrides = {}, onPost } = {}) {
+function memorySettingsHarness({ settings, digest, activeLocale, syncState, stateOverrides = {}, onGetDigest, onPost } = {}) {
   const states = new Map()
   const requests = []
+  const localeListeners = new Set()
+  const syncListeners = new Set()
+  let currentLocale = activeLocale
+  let localeRevision = 0
+  let currentSync = syncState ? {
+    revision: 0,
+    desired: '',
+    synced: '',
+    inFlight: false,
+    unsupported: false,
+    kode_locale: null,
+    effective_content_locale: null,
+    ...syncState,
+  } : null
   let cursor = 0
   const scope = {
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     React: { Fragment: 'fragment' }, kodeT,
-    Button: 'Button', useSyncExternalStore: (_subscribe, get) => get(), useRef: value => ({ current: value }),
+    Button: 'Button',
+    useSyncExternalStore: (subscribe, get) => { subscribe(() => {}); return get() },
+    useRef: value => ({ current: value }),
     useEffect: effect => effect(), setInterval: () => 0, clearInterval() {}, document: { hidden: false, addEventListener() {}, removeEventListener() {} },
     useState: initial => {
       const index = cursor++
@@ -131,10 +147,25 @@ function memorySettingsHarness({ settings, digest, activeLocale, stateOverrides 
         const reply = onPost ? await onPost(body, host) : { ...digest, ...body.config }
         return { ok: true, status: 200, json: async () => reply }
       }
-      return { ok: true, status: 200, json: async () => String(url).includes('view=auto-digest') ? digest : {} }
+      if (String(url).includes('view=auto-digest')) {
+        const reply = onGetDigest ? await onGetDigest(host, requests.length) : digest
+        return { ok: true, status: 200, json: async () => reply }
+      }
+      return { ok: true, status: 200, json: async () => ({}) }
     },
     parseHostJson: res => res.json(),
-    ...(activeLocale === undefined ? {} : { kodeLocaleRuntime: { getSnapshot: () => ({ active: activeLocale }) } }),
+    ...(activeLocale === undefined ? {} : {
+      kodeLocaleRuntime: {
+        subscribe: fn => { localeListeners.add(fn); return () => localeListeners.delete(fn) },
+        getSnapshot: () => ({ active: currentLocale, revision: localeRevision }),
+      },
+    }),
+    ...(currentSync === null ? {} : {
+      kodeLocaleSyncStore: {
+        subscribe: fn => { syncListeners.add(fn); return () => syncListeners.delete(fn) },
+        getSnapshot: () => currentSync,
+      },
+    }),
     useMemorySummary: () => ({ data: { stats: { pending: 2 } } }), openMemoryPage() {},
     IconChevronDownOutlineRegular: 'chevron', IconSkillOutlineRegular: 'skill', IconClockOutlineRegular: 'clock', IconBranchOutlineRegular: 'branch', IconLinkOutlineRegular: 'link',
     navIcon: (size, ...paths) => ({ type: 'svg', props: { width: size, height: size }, children: paths }), sidebarIconSize: 16,
@@ -157,6 +188,23 @@ function memorySettingsHarness({ settings, digest, activeLocale, stateOverrides 
   }
   return {
     requests,
+    setLocale(next) {
+      currentLocale = next
+      localeRevision++
+      for (const fn of localeListeners) fn()
+    },
+    publishSync(patch, bumpRevision = false) {
+      currentSync = {
+        ...currentSync,
+        ...patch,
+        ...(bumpRevision ? { revision: (currentSync?.revision ?? 0) + 1 } : {}),
+      }
+      for (const fn of syncListeners) fn()
+    },
+    renderDigestOnce(props = {}) {
+      cursor = 0
+      return expand(scope.parts.DigestSettings({ host: 'local', ...props }))
+    },
     // The first render reads the digest config; the second renders it.
     async render(props = {}) {
       cursor = 0
@@ -310,6 +358,103 @@ test('digest language option displays resolved Kode locale with safe fallbacks a
   assert.equal(JSON.parse(posts[0].init.body).config.content_language, 'ja')
   assert.equal(JSON.parse(posts[1].init.body).config.enabled, false)
   assert.equal(JSON.parse(posts[2].init.body).config.content_language, null)
+})
+
+test('digest follow language updates immediately on locale switch and prevents stale pre-POST GET bounce-back', async () => {
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+  const deferred = () => {
+    let resolve
+    const promise = new Promise(res => { resolve = res })
+    return { promise, resolve }
+  }
+  const followLabel = tree => {
+    const select = findAll(tree, node => node.type === 'select').at(-1)
+    return select.children.find(option => option.props?.value === '')?.children?.join('')
+  }
+
+  // 1. Mounted component: switch zh-CN -> en where GET resolves BEFORE POST completes,
+  // then switch en -> ja where slow GET #2 resolves AFTER POST + GET #3.
+  const getQueue = [
+    Promise.resolve({ ...DIGEST_ON, content_language: null, kode_locale: 'zh-CN', effective_content_locale: 'zh-CN' }),
+  ]
+  const earlyStaleGet = deferred()
+  const postSyncedEnGet = deferred()
+  const slowStaleEnGet = deferred()
+  const postSyncedJaGet = deferred()
+  getQueue.push(earlyStaleGet.promise, postSyncedEnGet.promise, slowStaleEnGet.promise, postSyncedJaGet.promise)
+
+  const h = memorySettingsHarness({
+    activeLocale: 'zh-CN',
+    syncState: {
+      revision: 1,
+      desired: 'zh-CN',
+      synced: 'zh-CN',
+      inFlight: false,
+      kode_locale: 'zh-CN',
+      effective_content_locale: 'zh-CN',
+    },
+    onGetDigest: () => getQueue.shift(),
+  })
+
+  assert.equal(followLabel(await h.renderDigest()), '跟随 Kode 语言（当前：中文（中国））')
+  assert.equal(h.requests.length, 1)
+
+  // User switches Kode UI locale to English; local POST /api/kode/memory is still in flight.
+  h.publishSync({ desired: 'en', synced: 'zh-CN', inFlight: true })
+  h.setLocale('en')
+  assert.equal(followLabel(h.renderDigestOnce()), '跟随 Kode 语言（当前：English）', 'immediately reflects new activeLocale while POST is in flight')
+  assert.equal(h.requests.length, 2, 'activeLocale change triggered GET ?view=auto-digest')
+
+  // Race A: GET #2 resolves BEFORE POST finishes, returning stale zh-CN from disk.
+  earlyStaleGet.resolve({ ...DIGEST_ON, content_language: null, kode_locale: 'zh-CN', effective_content_locale: 'zh-CN' })
+  await flush()
+  assert.equal(followLabel(h.renderDigestOnce()), '跟随 Kode 语言（当前：English）', 'must not bounce back to stale zh-CN when early GET finishes before POST')
+
+  // Now POST completes and publishes revision 2 with en.
+  h.publishSync({ desired: 'en', synced: 'en', inFlight: false, kode_locale: 'en', effective_content_locale: 'en' }, true)
+  assert.equal(followLabel(h.renderDigestOnce()), '跟随 Kode 语言（当前：English）')
+  assert.equal(h.requests.length, 3, 'sync revision bump triggered authoritative GET refresh')
+  postSyncedEnGet.resolve({ ...DIGEST_ON, content_language: null, kode_locale: 'en', effective_content_locale: 'en' })
+  await flush()
+  assert.equal(followLabel(h.renderDigestOnce()), '跟随 Kode 语言（当前：English）')
+
+  // Race B: Switch en -> ja; GET #4 (stale en) hangs until AFTER POST + GET #5 (ja) settle.
+  h.publishSync({ desired: 'ja', synced: 'en', inFlight: true })
+  h.setLocale('ja')
+  assert.equal(followLabel(h.renderDigestOnce()), '跟随 Kode 语言（当前：日本語）')
+  assert.equal(h.requests.length, 4)
+
+  h.publishSync({ desired: 'ja', synced: 'ja', inFlight: false, kode_locale: 'ja', effective_content_locale: 'ja' }, true)
+  assert.equal(followLabel(h.renderDigestOnce()), '跟随 Kode 语言（当前：日本語）')
+  assert.equal(h.requests.length, 5)
+
+  postSyncedJaGet.resolve({ ...DIGEST_ON, content_language: null, kode_locale: 'ja', effective_content_locale: 'ja' })
+  await flush()
+  slowStaleEnGet.resolve({ ...DIGEST_ON, content_language: null, kode_locale: 'en', effective_content_locale: 'en' })
+  await flush()
+  assert.equal(followLabel(h.renderDigestOnce()), '跟随 Kode 语言（当前：日本語）', 'sequence guard discards out-of-order stale GET response')
+
+  // 2. Opening the page immediately after switching locale (POST still in flight on mount).
+  const mountGets = [
+    Promise.resolve({ ...DIGEST_ON, content_language: null, kode_locale: 'zh-CN', effective_content_locale: 'zh-CN' }),
+    Promise.resolve({ ...DIGEST_ON, content_language: null, kode_locale: 'ja', effective_content_locale: 'ja' }),
+  ]
+  const freshlyOpened = memorySettingsHarness({
+    activeLocale: 'ja',
+    syncState: {
+      revision: 1,
+      desired: 'ja',
+      synced: 'zh-CN',
+      inFlight: true,
+      kode_locale: 'zh-CN',
+      effective_content_locale: 'zh-CN',
+    },
+    onGetDigest: () => mountGets.shift(),
+  })
+  assert.equal(followLabel(await freshlyOpened.renderDigest()), '跟随 Kode 语言（当前：日本語）', 'newly opened page does not show stale zh-CN while ja POST is in flight')
+  freshlyOpened.publishSync({ desired: 'ja', synced: 'ja', inFlight: false, kode_locale: 'ja', effective_content_locale: 'ja' }, true)
+  assert.equal(followLabel(await freshlyOpened.renderDigest()), '跟随 Kode 语言（当前：日本語）')
+  assert.equal(freshlyOpened.requests.length, 2)
 })
 
 test('the shared memory card CSS keeps the digest block flat and leaves the popover frame alone', () => {

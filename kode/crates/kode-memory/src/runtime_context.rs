@@ -403,23 +403,49 @@ pub struct AutoDigest {
 
 fn default_true() -> bool { true }
 
+pub fn normalize_locale(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('\u{feff}').replace('_', "-");
+    if trimmed.is_empty() || trimmed.len() > 35 {
+        return None;
+    }
+    let mut parts = trimmed.split('-');
+    let language = parts.next()?.to_ascii_lowercase();
+    if !(2..=3).contains(&language.len()) || !language.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        return None;
+    }
+    let mut normalized = vec![language];
+    for part in parts {
+        if !(2..=8).contains(&part.len()) || !part.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        if part.len() == 4 && part.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            let mut chars = part.chars();
+            let first = chars.next()?.to_ascii_uppercase();
+            normalized.push(format!("{first}{}", chars.as_str().to_ascii_lowercase()));
+        } else if part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            normalized.push(part.to_ascii_uppercase());
+        } else {
+            normalized.push(part.to_ascii_lowercase());
+        }
+    }
+    Some(normalized.join("-"))
+}
+
 pub fn valid_locale(value: &str) -> bool {
-    let mut parts = value.split('-');
-    let language = parts.next().unwrap_or_default();
-    (2..=3).contains(&language.len())
-        && language.bytes().all(|byte| byte.is_ascii_lowercase())
-        && value.len() <= 35
-        && parts.all(|part| (2..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    normalize_locale(value).is_some()
 }
 
 pub fn kode_locale() -> Option<String> {
-    runtime_settings()["kode_locale"].as_str().filter(|value| valid_locale(value)).map(str::to_owned)
+    runtime_settings()["kode_locale"].as_str().and_then(normalize_locale)
 }
 
 pub fn save_kode_locale(locale: Option<&str>) -> anyhow::Result<()> {
-    anyhow::ensure!(locale.is_none_or(valid_locale), "Invalid Kode locale");
+    let normalized = match locale {
+        Some(raw) => Some(normalize_locale(raw).ok_or_else(|| anyhow::anyhow!("Invalid Kode locale"))?),
+        None => None,
+    };
     update_runtime_settings(|doc| {
-        let value = serde_json::json!(locale);
+        let value = serde_json::json!(normalized);
         if doc["kode_locale"] == value {
             return Ok(false);
         }
@@ -471,10 +497,10 @@ impl AutoDigest {
         legacy: impl FnOnce() -> Option<String>,
         system: impl FnOnce() -> Option<String>,
     ) -> Option<String> {
-        self.content_language.as_deref().filter(|value| valid_locale(value)).map(str::to_owned)
+        self.content_language.as_deref().and_then(normalize_locale)
             .or_else(synced)
             .or_else(legacy)
-            .or_else(|| system().filter(|value| valid_locale(value)))
+            .or_else(|| system().and_then(|value| normalize_locale(&value)))
     }
 
     fn valid(&self) -> bool {
@@ -501,6 +527,7 @@ impl AutoDigest {
     pub fn save(&self) -> anyhow::Result<()> {
         anyhow::ensure!(self.valid(), "Invalid auto digest settings");
         let mut config = self.clone();
+        config.content_language = config.content_language.as_deref().and_then(normalize_locale);
         for value in config.bot_overrides.values_mut() {
             if let DigestOverride::Backends(backends) = value {
                 *value = DigestOverride::Enabled(!backends.is_empty());
@@ -518,7 +545,7 @@ fn legacy_locale() -> Option<String> {
         .map(std::path::PathBuf::from)
         .or_else(|| dirs::config_dir().map(|dir| dir.join("kode/state.json")));
     let state = path.map(|path| read_settings(&path)).unwrap_or_default();
-    state["locale"].as_str().filter(|locale| valid_locale(locale)).map(str::to_owned)
+    state["locale"].as_str().and_then(normalize_locale)
 }
 
 #[cfg(test)]
@@ -539,15 +566,21 @@ mod auto_digest_tests {
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
             return;
         };
-        for locale in ["zh", "zh-CN", "zh-Hans", "en", "ja", "pt-BR"] {
+        for locale in ["zh", "zh-CN", "zh-Hans", "en", "ja", "pt-BR", "ZH-CN", "zh_cn", "zh-hans"] {
             assert!(valid_locale(locale), "{locale}");
         }
-        assert!(save_kode_locale(Some("en_US")).is_err());
+        assert!(save_kode_locale(Some("bad/locale")).is_err());
         let root = std::path::PathBuf::from(root);
         std::fs::write(root.join("state.json"), r#"{"locale":"ja"}"#).unwrap();
         let config = AutoDigest { enabled: true, ..Default::default() };
         config.save().unwrap();
         assert_eq!(config.content_locale().as_deref(), Some("ja"));
+        save_kode_locale(Some("zh_cn")).unwrap();
+        assert_eq!(kode_locale().as_deref(), Some("zh-CN"));
+        let runtime_file = root.join("memory-runtime.json");
+        let modified = std::fs::metadata(&runtime_file).unwrap().modified().unwrap();
+        save_kode_locale(Some("  ZH-CN  ")).unwrap();
+        assert_eq!(std::fs::metadata(&runtime_file).unwrap().modified().unwrap(), modified);
         for locale in ["en", "zh-CN"] {
             save_kode_locale(Some(locale)).unwrap();
             assert_eq!(kode_locale().as_deref(), Some(locale));
@@ -560,6 +593,43 @@ mod auto_digest_tests {
         save_kode_locale(None).unwrap();
         assert_eq!(kode_locale(), None);
         assert_eq!(config.content_locale().as_deref(), Some("ja"));
+    }
+
+    #[test]
+    fn normalize_locale_matches_frontend_bcp47_rules() {
+        for (input, expected) in [
+            ("ZH-CN", "zh-CN"),
+            ("zh_cn", "zh-CN"),
+            ("zh-hans", "zh-Hans"),
+            ("pt-br", "pt-BR"),
+            ("zh-Hans-CN", "zh-Hans-CN"),
+            ("es-419", "es-419"),
+            ("  zh_HANS_cn  ", "zh-Hans-CN"),
+            ("EN_us_POSIX", "en-US-posix"),
+        ] {
+            assert_eq!(normalize_locale(input).as_deref(), Some(expected), "input={input:?}");
+            assert!(valid_locale(input), "valid_locale({input:?})");
+        }
+        let too_long = format!("en-{}", "a".repeat(33));
+        for invalid in [
+            "",
+            "   ",
+            "e",
+            "engl",
+            "12",
+            "zh-c",
+            "zh-123456789",
+            "zh--CN",
+            "-zh",
+            "zh-CN-",
+            "zh/CN",
+            "zh-CN;drop",
+            "zh-汉",
+            too_long.as_str(),
+        ] {
+            assert_eq!(normalize_locale(invalid), None, "invalid={invalid:?}");
+            assert!(!valid_locale(invalid), "valid_locale({invalid:?})");
+        }
     }
 
     #[test]

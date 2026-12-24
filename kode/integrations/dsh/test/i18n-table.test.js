@@ -111,6 +111,7 @@ test('active locale normalizes to valid BCP-47, syncs to local memory API with d
     assert.equal(normalizeKodeLocale(input), expected, `normalizeKodeLocale(${JSON.stringify(input)})`)
   }
 
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
   const locale = localeRuntime(kodeDictionaries)
   locale.setActive('zh-CN')
   const disposers = []
@@ -123,16 +124,19 @@ test('active locale normalizes to valid BCP-47, syncs to local memory API with d
   assert.equal(calls[0].init.credentials, 'same-origin')
   assert.equal(calls[0].init.headers['content-type'], 'application/json')
   assert.deepEqual(JSON.parse(calls[0].init.body), { action: 'locale', locale: 'zh-CN' })
+  await flush()
 
   // Dedupe: same normalized locale or non-active revision bump sends no duplicate request.
   locale.setActive('zh_cn')
   locale.setActive('ZH-CN')
   locale.register('kode', 'zh', kodeDictionaries.zh)
+  await flush()
   assert.equal(calls.length, 1)
 
   // Invalid active values are ignored without crashing.
   locale.setActive('')
   locale.setActive('invalid/locale')
+  await flush()
   assert.equal(calls.length, 1)
 
   // Switching zh-CN -> en -> zh-CN syncs each change accurately.
@@ -140,26 +144,35 @@ test('active locale normalizes to valid BCP-47, syncs to local memory API with d
   assert.equal(calls.length, 2)
   assert.deepEqual(JSON.parse(calls[1].init.body), { action: 'locale', locale: 'en' })
   assert.equal(kodeT('复制'), table.messages['复制'].en)
+  await flush()
 
   locale.setActive('zh-CN')
   assert.equal(calls.length, 3)
   assert.deepEqual(JSON.parse(calls[2].init.body), { action: 'locale', locale: 'zh-CN' })
+  await flush()
 
-  // Old backend 400, rejected promise, and synchronous throw are all swallowed silently.
-  mode = 'old-backend'
-  assert.doesNotThrow(() => locale.setActive('ja'))
+  // Rejected promise, synchronous throw, and old backend 400 are all swallowed silently,
+  // and deterministic old-backend 400 stops further retries for the session.
   mode = 'reject'
   assert.doesNotThrow(() => locale.setActive('fr'))
+  await flush()
   mode = 'sync-throw'
   assert.doesNotThrow(() => locale.setActive('de'))
-  await new Promise(resolve => setTimeout(resolve, 0))
+  await flush()
+  mode = 'old-backend'
+  assert.doesNotThrow(() => locale.setActive('ja'))
+  await flush()
   assert.equal(calls.length, 6)
-  assert.equal(kodeT('复制'), table.messages['复制'].de, 'language switching is never blocked by sync failure')
+  locale.setActive('ru')
+  await flush()
+  assert.equal(calls.length, 6, 'old backend 400 disables further retries for this session')
+  assert.equal(kodeT('复制'), table.messages['复制'].ru, 'language switching is never blocked by sync failure')
 
   // Cleanup unsubscribes listener; further locale changes send no requests.
   for (const dispose of disposers) dispose()
   mode = 'ok'
   locale.setActive('es')
+  await flush()
   assert.equal(calls.length, 6)
 })
 

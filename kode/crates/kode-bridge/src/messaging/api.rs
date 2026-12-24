@@ -2098,7 +2098,7 @@ async fn pending_cancellations(
     Ok(Json(json!({"cancellations":records,"next":next})))
 }
 
-use kode_memory::runtime_context::{AutoDigest, kode_locale, save_kode_locale, valid_locale};
+use kode_memory::runtime_context::{AutoDigest, kode_locale, normalize_locale, save_kode_locale};
 
 fn digest_config_view() -> serde_json::Value {
     let config = AutoDigest::load();
@@ -2135,7 +2135,9 @@ async fn save_memory_locale(
     let Json(input) = input.map_err(|error| Error(StatusCode::BAD_REQUEST, error.body_text()))?;
     let locale = match input.as_object().filter(|fields| fields.len() == 1).and_then(|fields| fields.get("locale")) {
         Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(locale)) if valid_locale(locale) => Some(locale.clone()),
+        Some(serde_json::Value::String(locale)) => Some(
+            normalize_locale(locale).ok_or_else(|| Error(StatusCode::BAD_REQUEST, "Invalid Kode locale".into()))?,
+        ),
         _ => return Err(Error(StatusCode::BAD_REQUEST, "Invalid Kode locale".into())),
     };
     Ok(Json(tokio::task::spawn_blocking(move || -> anyhow::Result<_> {

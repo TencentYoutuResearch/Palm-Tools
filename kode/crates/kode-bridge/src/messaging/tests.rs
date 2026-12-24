@@ -33,15 +33,23 @@ async fn memory_locale_http_contract() {
     let before: Value = get().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(before["effective_content_locale"], "en");
     assert_eq!(before.get("kode_locale"), Some(&Value::Null));
-    for body in [json!({}), json!(["en"]), json!({"locale":1}), json!({"locale":"en_US"}), json!({"locale":null,"extra":true})] {
+    for body in [
+        json!({}),
+        json!(["en"]),
+        json!({"locale":1}),
+        json!({"locale":""}),
+        json!({"locale":"zh--CN"}),
+        json!({"locale":"bad/locale"}),
+        json!({"locale":null,"extra":true}),
+    ] {
         assert_eq!(post(body).await.unwrap().status(), 400);
     }
-    let response: Value = post(json!({"locale":"zh-CN"})).await.unwrap()
+    let response: Value = post(json!({"locale":"zh_cn"})).await.unwrap()
         .error_for_status().unwrap().json().await.unwrap();
     assert_eq!(response, json!({"kode_locale":"zh-CN","effective_content_locale":"zh-CN"}));
     let file = root.join("memory-runtime.json");
     let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
-    post(json!({"locale":"zh-CN"})).await.unwrap().error_for_status().unwrap();
+    post(json!({"locale":"ZH-CN"})).await.unwrap().error_for_status().unwrap();
     assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), modified);
     let mut settings: Value = get().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(settings["kode_locale"], "zh-CN");

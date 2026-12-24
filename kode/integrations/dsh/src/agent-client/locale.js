@@ -42,6 +42,41 @@
     }
     return normalized.join('-')
   }
+  let kodeLocaleSyncState = {
+    revision: 0,
+    desired: '',
+    synced: '',
+    inFlight: false,
+    unsupported: false,
+    kode_locale: null,
+    effective_content_locale: null,
+  }
+  const kodeLocaleSyncListeners = new Set()
+  const kodeLocaleSyncStore = {
+    subscribe(fn) {
+      kodeLocaleSyncListeners.add(fn)
+      return () => kodeLocaleSyncListeners.delete(fn)
+    },
+    getSnapshot: () => kodeLocaleSyncState,
+  }
+  function publishKodeLocaleSync(patch, bumpRevision = false) {
+    const next = {
+      ...kodeLocaleSyncState,
+      ...patch,
+      ...(bumpRevision ? { revision: kodeLocaleSyncState.revision + 1 } : {}),
+    }
+    if (
+      !bumpRevision &&
+      next.desired === kodeLocaleSyncState.desired &&
+      next.synced === kodeLocaleSyncState.synced &&
+      next.inFlight === kodeLocaleSyncState.inFlight &&
+      next.unsupported === kodeLocaleSyncState.unsupported &&
+      next.kode_locale === kodeLocaleSyncState.kode_locale &&
+      next.effective_content_locale === kodeLocaleSyncState.effective_content_locale
+    ) return
+    kodeLocaleSyncState = next
+    for (const listener of kodeLocaleSyncListeners) listener()
+  }
   function installKodeLocale(ctx) {
     const locale = ctx.locale
     if (!locale || !kodeDictionaries) return
@@ -51,29 +86,97 @@
     kodeTranslate = locale.bind(KODE_LOCALE_NS)
     kodeLocaleRuntime = locale
     ctx.effect(() => {
-      let lastSynced = ''
+      let desired = ''
+      let synced = ''
+      let inFlight = false
+      let unsupported = false
       let disposed = false
-      const sync = () => {
-        if (disposed || typeof fetch !== 'function') return
-        const next = normalizeKodeLocale(locale.getSnapshot?.()?.active)
-        if (!next || next === lastSynced) return
-        lastSynced = next
+      publishKodeLocaleSync({ desired: '', synced: '', inFlight: false, unsupported: false })
+      const flush = () => {
+        if (disposed || unsupported || inFlight || !desired || desired === synced || typeof fetch !== 'function') return
+        const sent = desired
+        inFlight = true
+        publishKodeLocaleSync({ desired, synced, inFlight: true, unsupported })
         // Always post directly to the local host's `/api/kode/memory` — never
         // route through a remote SSH host's `/api/kode/transport/<host>`.
+        let pending
         try {
-          Promise.resolve(fetch('/api/kode/memory', {
+          pending = Promise.resolve(fetch('/api/kode/memory', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'locale', locale: next }),
-          })).catch(() => {})
-        } catch {}
+            body: JSON.stringify({ action: 'locale', locale: sent }),
+          }))
+        } catch {
+          pending = Promise.reject(new Error('fetch failed'))
+        }
+        void pending.then(async response => {
+          let payload = null
+          if (response && typeof response.json === 'function') {
+            try { payload = await response.json() } catch {}
+          }
+          if (disposed) return
+          if (response?.ok) {
+            synced = sent
+            inFlight = false
+            const hasFields = Boolean(payload && typeof payload === 'object' && ('kode_locale' in payload || 'effective_content_locale' in payload))
+            const kode_locale = hasFields ? (payload.kode_locale ?? null) : sent
+            const effective_content_locale = hasFields ? (payload.effective_content_locale ?? null) : sent
+            publishKodeLocaleSync({
+              desired,
+              synced,
+              inFlight: false,
+              unsupported,
+              kode_locale,
+              effective_content_locale,
+            }, true)
+            if (desired && desired !== synced) flush()
+            return
+          }
+          const status = response?.status
+          if (status === 400 || status === 404 || status === 405 || payload?.code === 'KODE_SERVICE_UPDATE_REQUIRED') {
+            unsupported = true
+          }
+          inFlight = false
+          publishKodeLocaleSync({ desired, synced, inFlight: false, unsupported })
+          if (!unsupported && desired && desired !== synced && desired !== sent) flush()
+        }, () => {
+          if (disposed) return
+          inFlight = false
+          publishKodeLocaleSync({ desired, synced, inFlight: false, unsupported })
+          if (!unsupported && desired && desired !== synced && desired !== sent) flush()
+        })
+      }
+      const sync = () => {
+        if (disposed || unsupported) return
+        const next = normalizeKodeLocale(locale.getSnapshot?.()?.active)
+        if (next) desired = next
+        publishKodeLocaleSync({ desired, synced, inFlight, unsupported })
+        flush()
+      }
+      const onVisibilityChange = () => {
+        if (globalThis.document?.hidden || globalThis.document?.visibilityState === 'hidden') return
+        sync()
       }
       const unsubscribe = typeof locale.subscribe === 'function' ? locale.subscribe(sync) : undefined
+      if (typeof globalThis.window?.addEventListener === 'function') {
+        globalThis.window.addEventListener('online', sync)
+        globalThis.window.addEventListener('visibilitychange', onVisibilityChange)
+      }
+      if (typeof globalThis.document?.addEventListener === 'function') {
+        globalThis.document.addEventListener('visibilitychange', onVisibilityChange)
+      }
       sync()
       return () => {
         disposed = true
         unsubscribe?.()
+        if (typeof globalThis.window?.removeEventListener === 'function') {
+          globalThis.window.removeEventListener('online', sync)
+          globalThis.window.removeEventListener('visibilitychange', onVisibilityChange)
+        }
+        if (typeof globalThis.document?.removeEventListener === 'function') {
+          globalThis.document.removeEventListener('visibilitychange', onVisibilityChange)
+        }
       }
     }, 'kode: sync active locale to local memory')
   }
