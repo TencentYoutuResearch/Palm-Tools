@@ -648,6 +648,257 @@
       gap: 8px;
     }
 
+    /* Reuse of upstream/main BotTasksScreen _TaskCard and BotTaskDetailScreen. */
+    .k-task-card {
+      margin-bottom: 8px;
+      padding: 10px 12px;
+      border: .7px solid rgba(255, 255, 255, .10);
+      border-radius: 22px;
+      background: linear-gradient(135deg, rgba(32, 40, 46, .88), rgba(32, 40, 46, .68));
+      box-shadow: 0 4px 18px rgba(0, 0, 0, .18);
+    }
+    .k-task-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .k-task-head .avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      font-size: 10px;
+    }
+    .k-who {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 700;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .k-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 7px;
+      border: 1px solid rgba(224, 108, 117, .45);
+      border-radius: 10px;
+      background: rgba(224, 108, 117, .18);
+      color: var(--danger);
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .k-status b { font-size: 12px; line-height: 1; }
+    .k-chevron { color: var(--muted); font-size: 17px; line-height: 1; }
+    .k-task-title {
+      margin: 7px 0 0;
+      color: var(--text);
+      font-size: 15.5px;
+      font-weight: 700;
+      line-height: 1.25;
+      overflow-wrap: anywhere;
+    }
+    .k-decision {
+      margin-top: 8px;
+      padding: 10px 12px;
+      border: 1px solid rgba(159, 232, 112, .38);
+      border-radius: 12px;
+      background: rgba(159, 232, 112, .09);
+    }
+    .k-decision.large {
+      padding: 14px;
+      border-radius: 14px;
+    }
+    .k-decision-head {
+      margin: 0;
+      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 600;
+      line-height: 1.4;
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+    }
+    .k-decision.large .k-decision-head { font-size: 15px; }
+    .k-decision-support {
+      margin: 5px 0 0;
+      color: var(--secondary);
+      font-size: 12.5px;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    .k-decision.large .k-decision-support { margin-top: 8px; font-size: 13px; }
+    .k-desktop-hint {
+      margin: 8px 0 0;
+      color: var(--secondary);
+      font-size: 12px;
+      line-height: 1.35;
+    }
+    .k-safety-note {
+      margin: 8px 0 0;
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    .k-task-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .k-btn {
+      min-height: 36px;
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 0 12px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 650;
+    }
+    .k-btn.reject {
+      border: 1px solid rgba(224, 108, 117, .45);
+      background: transparent;
+      color: var(--danger);
+    }
+    .k-btn.approve {
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+    .phone.list-phone { height: 980px; }
+    .phone.detail-phone { height: 1110px; }
+    .k-detail-bar {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 64px;
+      padding: 8px 16px;
+    }
+    .k-back {
+      width: 44px;
+      height: 44px;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: .7px solid rgba(255, 255, 255, .10);
+      border-radius: 28px;
+      background: linear-gradient(135deg, rgba(32, 40, 46, .72), rgba(32, 40, 46, .48));
+      color: var(--text);
+      font-size: 19px;
+    }
+    .k-detail-bar h2 {
+      margin: 0;
+      color: var(--text);
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1.2;
+    }
+    .k-detail-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 2px 16px 12px;
+    }
+    .k-glass-card {
+      flex: none;
+      padding: 16px;
+      border: .7px solid rgba(255, 255, 255, .10);
+      border-radius: 22px;
+      background: linear-gradient(135deg, rgba(32, 40, 46, .88), rgba(32, 40, 46, .68));
+      box-shadow: 0 4px 18px rgba(0, 0, 0, .16);
+    }
+    .k-detail-title {
+      margin: 10px 0 0;
+      color: var(--text);
+      font-size: 19px;
+      font-weight: 800;
+      line-height: 1.25;
+      overflow-wrap: anywhere;
+    }
+    .k-section-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 10px;
+      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 700;
+    }
+    .k-section-head svg { width: 15px; height: 15px; flex: none; color: var(--muted); }
+    .k-section-spacer { flex: 1; }
+    .k-section-link {
+      border: 0;
+      padding: 2px 4px;
+      background: none;
+      color: var(--accent);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .k-draft-text {
+      margin: 0;
+      color: var(--text);
+      font-size: 13.5px;
+      line-height: 1.5;
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+    }
+    .k-draft-note {
+      margin: 8px 0 0;
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    .k-bg-text {
+      display: -webkit-box;
+      margin: 0;
+      overflow: hidden;
+      color: var(--secondary);
+      font-size: 12.5px;
+      line-height: 1.45;
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 10;
+    }
+    .k-bg-text.expanded {
+      display: block;
+      -webkit-line-clamp: unset;
+      overflow: visible;
+    }
+    .k-suggest-field {
+      width: 100%;
+      min-height: 64px;
+      padding: 9px 10px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--input);
+      color: var(--text);
+      font-size: 12px;
+      line-height: 1.4;
+      resize: none;
+      outline: none;
+    }
+    .k-suggest-field::placeholder { color: var(--muted); }
+    .k-detail-actionbar {
+      flex: none;
+      display: flex;
+      gap: 10px;
+      padding: 8px 16px 12px;
+      border-top: 1px solid rgba(255, 255, 255, .06);
+      background: rgba(12, 16, 20, .94);
+    }
+    .k-detail-actionbar .k-btn { min-height: 44px; }
+
     .notice {
       position: relative;
       display: grid;
@@ -799,7 +1050,7 @@
     <main class="phones">
       <section class="phone-wrap" aria-label="移动端需要你处理">
         <div class="phone-caption"><strong>需要你处理</strong><span>复用现有 BotTask 卡片与动作</span></div>
-        <div class="phone">
+        <div class="phone list-phone">
           <div class="statusbar">
             <span>9:41</span>
             <span class="status-icons"><i></i><i></i><i></i><span class="status-bar-shape"></span></span>
@@ -824,59 +1075,64 @@
           <div class="phone-scroll">
             <div class="list-meta"><span><strong>5 项待处理</strong> · 按最近更新</span><span>计划 1 · 权限 1 · 企微 1</span></div>
 
-            <article class="card plan">
-              <div class="card-head">
-                <span class="who"><span class="avatar accent">K</span>Kit</span>
-                <span class="pill amber">计划待批准</span>
-                <span class="time">2 分钟前</span>
+            <article class="k-task-card">
+              <div class="k-task-head">
+                <span class="avatar accent">K</span>
+                <span class="k-who">Kit</span>
+                <span class="k-status"><b>!</b>待你处理</span>
+                <span class="k-chevron">›</span>
               </div>
-              <h3 class="card-title">发布 Kode 0.2.3 测试版本</h3>
-              <p class="card-desc">完成 App/PDM 回归后提交提测包；本轮先发布 macOS 与 Windows x64，Android 单独排期。</p>
-              <ul class="steps">
-                <li><span class="step-n">1</span><span>冻结版本范围 · 核对 0.2.3 变更与验收清单</span></li>
-                <li><span class="step-n">2</span><span>完成主路径回归 · 桌面会话、活动中心、共享记忆与任务板</span></li>
-                <li><span class="step-n">3</span><span>生成签名包并提交提测记录</span></li>
-              </ul>
-              <input class="note-input" type="text" placeholder="补充意见（可选），例如：先跳过 Beta 包" aria-label="计划补充意见">
-              <div class="actions">
-                <button type="button" class="btn primary">
+              <h3 class="k-task-title">发布 Kode 0.2.3 测试版本</h3>
+              <div class="k-decision">
+                <p class="k-decision-head">完成 App/PDM 回归后提交提测包；本轮先发布 macOS 与 Windows x64，Android 单独排期。</p>
+                <p class="k-decision-support">冻结版本范围 · 完成主路径回归 · 生成签名包</p>
+              </div>
+              <div class="k-task-actions">
+                <button type="button" class="k-btn reject">拒绝</button>
+                <button type="button" class="k-btn approve">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>
-                  批准并开始
+                  同意
                 </button>
-                <button type="button" class="btn">不同意</button>
-                <span class="action-spacer"></span>
-                <button type="button" class="btn ghost">打开来源会话</button>
               </div>
             </article>
 
-            <article class="card access">
-              <div class="card-head">
-                <span class="who"><span class="avatar">K</span>Kit</span>
-                <span class="pill blue">工作区权限</span>
-                <span class="time">6 分钟前</span>
+            <article class="k-task-card">
+              <div class="k-task-head">
+                <span class="avatar accent">K</span>
+                <span class="k-who">Kit</span>
+                <span class="k-status"><b>!</b>待你处理</span>
+                <span class="k-chevron">›</span>
               </div>
-              <h3 class="card-title">申请添加支付 SDK 工作区</h3>
-              <p class="card-desc">动作：添加并登记到 Kit<br>理由：验证桌面端支付 SDK 的跨平台构建，需要生成本地验证产物。</p>
-              <div class="actions">
-                <button type="button" class="btn primary">批准添加</button>
-                <button type="button" class="btn">不同意</button>
+              <h3 class="k-task-title">申请添加支付 SDK 工作区</h3>
+              <div class="k-decision">
+                <p class="k-decision-head">验证桌面端支付 SDK 的跨平台构建，需要生成本地验证产物。</p>
+                <p class="k-decision-support">添加并登记到 Kit</p>
+              </div>
+              <div class="k-task-actions">
+                <button type="button" class="k-btn reject">拒绝</button>
+                <button type="button" class="k-btn approve">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>
+                  同意
+                </button>
               </div>
             </article>
 
-            <article class="card wecom">
-              <div class="card-head">
-                <span class="who"><span class="avatar accent">K</span>Kit</span>
-                <span class="pill amber">企微回复待确认</span>
-                <span class="time">12 分钟前</span>
+            <article class="k-task-card wecom">
+              <div class="k-task-head">
+                <span class="avatar accent">K</span>
+                <span class="k-who">Kit</span>
+                <span class="k-status"><b>!</b>待你处理</span>
+                <span class="k-chevron">›</span>
               </div>
-              <h3 class="card-title">回复「palm-device 研发群」的 @消息</h3>
-              <div class="wecom-summary">
-                <span><b>张敏：</b>0.2.3 今天 18:00 前能给一下桌面回归结论吗？</span>
-                <span class="reply-preview"><b>草稿：</b>收到，已完成 macOS 与 Windows x64 主路径回归……</span>
+              <h3 class="k-task-title">企微回复草稿</h3>
+              <div class="k-decision">
+                <p class="k-decision-head">问题：0.2.3 今天 18:00 前能给一下桌面回归结论吗？测试同学在等确认。
+回复：收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归……</p>
+                <p class="k-decision-support">同意后发送至「palm-device 研发群」</p>
               </div>
-              <div class="actions">
-                <button type="button" class="btn primary small">查看详情并确认</button>
-                <button type="button" class="btn ghost">打开群聊</button>
+              <p class="k-desktop-hint">这条消息草稿请在 Kode 桌面端确认并发送。</p>
+              <div class="k-task-actions">
+                <button type="button" class="k-btn reject">拒绝</button>
               </div>
             </article>
           </div>
@@ -984,85 +1240,78 @@
         </div>
       </section>
 
-      <section class="phone-wrap" aria-label="移动端企微回复草稿全屏详情">
-        <div class="phone-caption"><strong>企微回复草稿 · 全屏详情</strong><span>列表只查看摘要，外发只在详情</span></div>
-        <div class="phone">
+      <section class="phone-wrap" aria-label="移动端企微回复草稿任务详情">
+        <div class="phone-caption"><strong>企微回复草稿 · 任务详情</strong><span>BotTaskDetailScreen · 只读／拒绝</span></div>
+        <div class="phone detail-phone">
           <div class="statusbar">
             <span>9:41</span>
             <span class="status-icons"><i></i><i></i><i></i><span class="status-bar-shape"></span></span>
           </div>
-          <header class="appbar">
-            <button type="button" class="back-btn" aria-label="返回活动中心">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+          <header class="k-detail-bar">
+            <button type="button" class="k-back" aria-label="返回活动中心">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
             </button>
-            <div class="detail-appbar-copy">
-              <h2>回复草稿 <span class="pill amber">待确认</span></h2>
-              <p>palm-device 研发群 · Kit</p>
-            </div>
-            <button type="button" class="btn small">打开群聊</button>
+            <h2>任务详情</h2>
           </header>
-          <div class="detail-body">
-            <div class="detail-status-box">
-              <strong>确认后发送到群聊</strong>
-              发送前再次校验目标群、任务有效性、本人是否已回复与限频规则。
-            </div>
-            <section class="detail-block">
-              <div class="detail-block-head">
-                <h3>核心命中</h3>
-                <span>本批 3 条 · 最后一条为主问题</span>
+          <div class="k-detail-scroll">
+            <article class="k-glass-card">
+              <div class="k-task-head">
+                <span class="avatar accent">K</span>
+                <span class="k-who">Kit</span>
+                <span class="k-status"><b>!</b>待你处理</span>
               </div>
-              <div class="msg-card">
-                <div class="msg-head">
-                  <span class="who"><span class="avatar">张</span>张敏</span>
-                  <span>12 分钟前</span>
-                  <span class="msg-time">主问题</span>
-                </div>
-                <p>“0.2.3 今天 18:00 前能给一下桌面回归结论吗？测试同学在等确认。”</p>
-                <span class="msg-attachment">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.82-2.83l8.49-8.48"/></svg>
-                  回归清单.xlsx · 26 KB
-                </span>
+              <h3 class="k-detail-title">企微回复草稿</h3>
+              <div class="k-decision large">
+                <p class="k-decision-head">问题：0.2.3 今天 18:00 前能给一下桌面回归结论吗？测试同学在等确认。
+回复：收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动中心与共享记忆验证通过；Android 不在本轮范围。</p>
+                <p class="k-decision-support">同意后发送至「palm-device 研发群」</p>
               </div>
-              <div class="core-extra">
-                <div class="core-extra-title">本批另有 2 条核心命中</div>
-                <div class="ctx-stack">
-                  <div class="ctx-row"><b>张敏</b><span>活动中心和共享记忆的桌面入口也要一起确认。</span></div>
-                  <div class="ctx-row"><b>李然</b><span>Android 不在本轮范围的话，请在回复里明确。</span></div>
-                </div>
+              <p class="k-desktop-hint">这条消息草稿请在 Kode 桌面端确认并发送。</p>
+              <p class="k-safety-note">桌面端会在发送前再次校验目标群、本人是否已回复与限频规则；API 接受不代表已送达或已读。</p>
+            </article>
+
+            <article class="k-glass-card">
+              <div class="k-section-head">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg>
+                <span>待发送消息</span>
               </div>
-            </section>
-            <section class="detail-block">
-              <div class="detail-block-head">
-                <h3>群聊上下文</h3>
-                <span>可展开全部</span>
+              <p class="k-draft-text">收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动中心与共享记忆验证通过；Android 不在本轮范围。我 17:30 前把完整结论同步到群里。</p>
+              <p class="k-draft-note">只读预览；如需修改，请在下方建议中说明，或到 Kode 桌面端确认并编辑。</p>
+            </article>
+
+            <article class="k-glass-card">
+              <div class="k-section-head">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                <span>背景信息</span>
+                <span class="k-section-spacer"></span>
+                <button type="button" class="k-section-link" id="bgToggle">展开全部</button>
               </div>
-              <div class="ctx-stack">
-                <div class="ctx-row"><b>上文</b><span>王凯：测试包已上传，macOS 与 Windows x64 都可用。</span></div>
-                <div class="ctx-row"><b>主问题</b><span>张敏：18:00 前给一下桌面回归结论，测试同学在等。</span></div>
-                <div class="ctx-row"><b>后续</b><span>李然：Android 不在本轮范围的话，请在回复里写清楚。</span></div>
-              </div>
-              <div class="ctx-more">展开本批已保留的 6 条上下文</div>
-              <p class="detail-footnote">更早的 2 条消息及 1 个过期附件元数据超出插件保留范围，未显示。</p>
-            </section>
-            <section class="detail-block">
-              <div class="detail-block-head">
-                <h3>回复草稿</h3>
-                <span>Markdown · 88 / 4096</span>
-              </div>
-              <textarea class="detail-textarea" maxlength="4096" aria-label="移动端编辑企微回复草稿">收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动中心与共享记忆验证通过；Android 不在本轮范围。我 17:30 前把完整结论同步到群里。</textarea>
-              <div class="detail-draft-meta"><span>草稿已保存</span><span>发送时按账号规则添加前缀</span></div>
-            </section>
+              <p class="k-bg-text" id="bgText">完整问题：
+0.2.3 今天 18:00 前能给一下桌面回归结论吗？测试同学在等确认。
+本批另有 2 条核心命中，回复应一并覆盖。
+核心命中 2：活动中心和共享记忆的桌面入口也要一起确认，移动端角标是否同口径同步？
+核心命中 3：如果 Android 不在本轮范围，请在回复里明确，避免测试同学继续等安装包。
+上文：
+王凯：0.2.3 测试包已经上传到升级通道，macOS 与 Windows x64 都可用。
+张敏：收到，主路径回归结果出来后同步一下，活动中心和共享记忆重点看。
+后续（共 3 条，展示前 2 条）：
+李然：Android 这边还没排进本轮，如果确认不在范围麻烦写清楚。
+王凯：测试同学 18:00 前需要拿到结论，才能决定今晚是否继续提测。
+周宁：回归清单我补了一列活动中心角标，按 0 隐藏、99+ 和无障碍标签逐项确认。
+张敏：@gavinxqguo 方便的话现在就回一下，我先按桌面通过准备提测记录。
+更早的 2 条消息及 1 个已过期附件元数据未被本批保留。</p>
+            </article>
+
+            <article class="k-glass-card">
+              <div class="k-section-head"><span>建议</span></div>
+              <textarea class="k-suggest-field" placeholder="补充或修正建议（可选）" aria-label="补充或修正建议"></textarea>
+            </article>
           </div>
-          <footer class="detail-footer">
-            <div class="detail-footer-note">发送成功仅表示 API 已接受，不代表已送达或已读；结果未知时不会自动重试。</div>
-            <div class="detail-footer-actions">
-              <button type="button" class="btn">忽略 / 暂不处理</button>
-              <span class="action-spacer"></span>
-              <button type="button" class="btn primary">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg>
-                发送到群
-              </button>
-            </div>
+          <footer class="k-detail-actionbar">
+            <button type="button" class="k-btn reject">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12"/><path d="m18 6-12 12"/></svg>
+              拒绝
+            </button>
           </footer>
           <div class="home-bar" aria-hidden="true"></div>
         </div>
@@ -1071,9 +1320,20 @@
 
     <section class="notes" aria-label="移动端对齐说明">
       <div class="note"><strong>同一份摘要</strong>首页与活动页角标来自宿主 <code>ActivitySnapshot.summary.badgeCount</code>，不在手机端另算一套未读；共享记忆保持独立。</div>
-      <div class="note"><strong>同一套交互</strong>沿用 BotTasksScreen 的任务卡与详情；企微回复草稿使用专用全屏详情，列表不直接外发；通知层复用 Task Center 同步通知卡、深链和标读。</div>
+      <div class="note"><strong>复用原仓组件</strong>卡片沿用 <code>BotTasksScreen._TaskCard</code>，详情沿用 <code>BotTaskDetailScreen</code>（决策块、10 行背景折叠、建议、底部动作栏）；企微外发草稿移动端只读并仅拒绝，发送引导回桌面。</div>
       <div class="note"><strong>未读数同步</strong>桌面或手机标读/ack/审批后，宿主递增 revision 并广播 <code>activity.updated</code>；另一端按 revision 刷新，离线重连后对账。</div>
     </section>
   </div>
+  <script>
+    (() => {
+      const toggle = document.getElementById('bgToggle')
+      const body = document.getElementById('bgText')
+      if (!toggle || !body) return
+      toggle.addEventListener('click', () => {
+        const expanded = body.classList.toggle('expanded')
+        toggle.textContent = expanded ? '收起' : '展开全部'
+      })
+    })()
+  </script>
 </body>
 </html>

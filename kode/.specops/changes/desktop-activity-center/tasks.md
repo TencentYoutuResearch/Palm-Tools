@@ -4,15 +4,18 @@
 
 - [x] 只读检查现有桌面活动/伙伴任务、会话 pending、通知偏好、Task Center 契约与
       Mobile `BotTasksScreen` / `botTasksPendingCountProvider` / `bot.board.updated` 基线。
+- [x] 只读核对 `upstream/main` `ffaeddb5` 的 `BotTasksScreen` / `BotTaskDetailScreen`、
+      `BotTask.canApproveOnMobile`、`bots-api.sendDraft` 与 `bot-tools.draftOutbound`；
+      确认移动端复用既有卡片/详情与 `outbound` 桌面发送边界。
 - [x] 完成 `desktop-activity-center` 的 proposal、design、normative spec 与 tasks，
       定义价值/使用场景、命名边界、可扩展投递、操作流畅性与移动端未读同步。
 - [x] 整理桌面/窄视口交互稿 `docs/design/activity-center/activity-center.html`
       （activity-centerhtml）与截图；提供移动端对齐设计稿
       `activity-center-mobile-app.html` / `.png`。
-- [x] 完成企微消息自动回复审批 UI 与详情设计评估：确认必须提供点击详情，补齐完整核心
-      命中、前后上下文、附件/截断提示、可编辑草稿、发送/忽略/打开群聊以及
-      `sending / sent / expired / needs-review` 状态；同步桌面抽屉、移动端全屏详情
-      设计稿与截图。
+- [x] 完成企微消息自动回复审批 UI 与详情设计评估：桌面保留完整上下文、可编辑草稿、
+      发送/忽略与 `sending / sent / expired / needs-review` 专用详情；移动端直接复用
+      `BotTasksScreen` / `BotTaskDetailScreen`，只读上下文并仅拒绝，发送引导桌面；同步
+      更新桌面抽屉、移动端卡片/详情设计稿与截图。
 - [x] 运行正式 SpecOps 校验（scan/analyze）并记录结果：`analyze` 通过、
       `cross_artifact_gaps=[]`，`scan` 通过。
 - [ ] 用户确认设计稿、命名、角标颜色、伙伴行旧未读与移动端落地节奏后再开始产品代码。
@@ -41,18 +44,25 @@
 - [ ] 操作失败保留条目、补充意见/草稿与原计数，显示内联重试；不提前伪造角标下降。
 - [ ] 识别 `dsh-wecom-chat` 同步的草稿任务并投影为 `wecom_reply_draft`，沿用原
       `bot_tasks` entity/状态，不创建第二套草稿或审批状态机。
-- [ ] 实现企微回复草稿专用列表卡：展示群名、主核心消息摘要、拟回复预览、其他核心命中
-      数与状态，只提供「查看详情并确认 / 打开群聊」，不提供列表直接外发或通用计划审批。
-- [ ] 实现桌面详情抽屉与移动端全屏详情：通过企微插件 owner-only 服务读取结构化群上下文，
-      展示主核心消息、其他核心命中、有界上文/后续、附件元数据、省略/截断提示和完整
-      可编辑草稿；先渲染列表摘要并在后台加载详情，失败显示可重试错误且禁止误发。
-- [ ] 详情编辑/发送/忽略复用插件 `edit-draft` / `send-draft` / `ignore-draft` 和既有群聊
-      入口，保留目标群、本人未回复、账号前缀、限频与发送尝试落盘校验。
-- [ ] 正确映射 `pending / sending / sent / ignored / expired / needs-review`：逐条 busy、
-      防重复发送、`sent` 只写“API 已接受”、`needs-review` 禁发且不自动重试、`expired`
-      禁发；失败保留正文与原角标，成功后等宿主 revision 再移除并减角标。
-- [ ] 详情抽屉实现焦点进入/返回、`Escape`/遮罩关闭；移动端全屏详情支持返回与滚动保持；
-      固定底部动作栏在窄窗口/键盘弹出时不遮挡正文或输入区；打开群聊不清除待处理项。
+- [ ] 桌面企微回复草稿列表卡只展示群名、决定摘要/草稿预览、核心命中数与状态，不直接
+      外发；点击进入桌面专用详情抽屉，展示完整上下文、可编辑草稿、补充意见与确认发送/
+      忽略动作。
+- [ ] 桌面确认发送复用原 owner：`dsh-wecom-chat` 自动回复走 `edit-draft` / `send-draft` /
+      `ignore-draft`，`kind=outbound` 企微草稿走 `bots-api.sendDraft` / `outbox_send`；
+      保留目标群、本人未回复、账号前缀、限频与发送尝试落盘校验。
+- [ ] 移动端活动页直接复用 `BotTasksScreen` 的 `_TaskCard`（`GlassSurface`、状态 badge、
+      `_DecisionPanel`）与 `BotTaskDetailScreen`（`_BackgroundSection` 10 行折叠展开、
+      `建议`、底部动作栏）；展示只读草稿/完整上下文，只保留「拒绝」，显示
+      `outboundDesktopOnlyHint` 并引导回桌面，不新增编辑或发送界面。
+- [ ] 在共享能力规则中让 `wecom_reply_draft` 与通用 `outbound` 一致：移动端
+      `canApproveOnMobile=false`（识别 `payload.wecom_chat` 或同步为 `outbound`），保留
+      普通 plan 的移动端同意/拒绝行为；`needs-review`/`expired` 禁用发送且不自动重试。
+- [ ] 正确映射 `pending / sending / sent / ignored / expired / needs-review`：桌面逐条
+      busy、防重复发送、`sent` 只写“API 已接受”、失败保留正文与原角标；移动端只读展示
+      状态并仅拒绝；成功后等原 owner 同步与宿主 revision 再移除并减角标。
+- [ ] 桌面详情抽屉实现焦点进入/返回、`Escape`/遮罩关闭；移动端复用
+      `BotTaskDetailScreen` 的返回导航与滚动保持；固定底部动作栏在窄窗口/键盘弹出时不
+      遮挡正文或输入区；打开来源不清除待处理项。
 
 ## 3. 通知账本与「通知/动态」
 
@@ -123,9 +133,13 @@
 - [ ] 为 `activity_notifications` 迁移、幂等写入、过期/撤回、`TaskCenterSyncNotice`/
       `TaskCenterNoticeAck`、旧 API 兼容与并发标读补 Rust 测试。
 - [ ] 为 `ActivityNotice` 通用契约、未知 kind、扩展投递、失效深链与系统通知门控补测试。
-- [ ] 为企微回复草稿专用卡、详情上下文/截断、编辑保存、发送中防重、API 接受文案、失败
-      保留正文、`expired`/`needs-review` 禁发与角标更新，以及详情加载失败补定向测试；
-      在桌面抽屉与移动端全屏详情验证上下文展开、键盘/窄视口和状态切换。
+- [ ] 为桌面企微回复草稿专用卡、详情上下文/截断、编辑保存、发送中防重、API 接受文案、
+      失败保留正文、`expired`/`needs-review` 禁发与角标更新补定向测试；在桌面抽屉验证
+      焦点/键盘/窄视口和状态切换。
+- [ ] 为移动端复用 `BotTasksScreen` / `BotTaskDetailScreen` 的 `_TaskCard`、
+      `outboundDesktopOnlyHint`、10 行背景折叠展开、建议输入、仅拒绝动作与不出现编辑/
+      发送按钮补 Flutter/视觉回归测试；验证 `wecom_reply_draft` 共享能力门控不回归普通
+      plan 与 `outbound`。
 - [ ] 为桌面 ↔ 移动端未读数同步、revision 去重、离线重试、并发标读与旧端回退补
       Relay / Sync Server / Flutter 测试。
 - [ ] 运行 `cargo test -- --test-threads=1`、`pnpm check`、DSH 定向测试与 Flutter 测试；

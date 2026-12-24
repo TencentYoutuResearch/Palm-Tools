@@ -69,38 +69,54 @@ paths:
 
 ### 企微自动回复审批与详情
 
-- 活动中心 SHALL 将 `dsh-wecom-chat` 已同步到 `bot_tasks.status=needs_user` 的企微回复
-  草稿识别为 `wecom_reply_draft`，并沿用原 `entityKey=task:<taskId>`、来源去重键与
-  `bot_tasks` 状态；MUST NOT 创建第二套草稿或审批状态机。
-- 列表卡 SHALL 只展示来源群、主核心命中的摘要、拟回复预览、其他核心命中数与当前状态，
-  并提供「查看详情并确认 / 打开群聊」；MUST NOT 在列表直接提供外发按钮或通用计划
-  「批准并开始」动作。
-- 点击企微回复草稿 SHALL 打开专用详情：桌面使用可关闭抽屉，移动端使用全屏详情；详情
-  SHALL 展示目标群、状态与时间、主核心消息完整正文、同批其他核心命中、插件返回的有界
-  上文/后续上下文、附件元数据、上下文省略或截断说明，以及完整可编辑草稿和字符合法上限。
-- 详情上下文 SHALL 由宿主向 `dsh-wecom-chat` owner-only 服务读取结构化事实；MUST NOT
-  仅解析 `bot_tasks.detail` 的截断文本作为完整上下文，也 MUST NOT 编造未保留消息。
-  超出插件 50 条 / 8000 字符上限、附件未保留或来源不可用时，SHALL 明确说明缺失范围。
-- 详情加载 SHALL 先以列表摘要保持标题/群名/关闭入口稳定，再后台加载完整上下文；加载
-  失败 SHALL 显示可重试错误，保留原待处理项与角标，并禁止在无法确认任务/群有效性时发送。
-- 编辑、发送、忽略与打开群聊 SHALL 分别复用 `dsh-wecom-chat` 的 owner-only
-  `edit-draft`、`send-draft`、`ignore-draft` 与既有群聊入口；活动中心 MUST NOT 绕过目标群
-  校验、本人未回复校验、账号前缀、限频或发送尝试落盘保护。
-- 企微状态 SHALL 映射原插件语义：
-  - `pending` 可编辑、发送或忽略，并提示发送前会再次校验；
-  - `sending` 锁定该条的发送与忽略，禁止重复发送；
-  - `sent` 只表示下游 API 已接受，MUST NOT 宣称已送达或已读；
-  - `ignored` 不发送；
-  - `expired` 因本人已回复或任务/目标群失效而禁止发送；
-  - `needs-review` 表示发送结果未知，MUST 禁用发送且 MUST NOT 自动重试。
-- 发送成功后 SHALL 等待原任务/草稿状态同步，再由宿主重算并发布新 revision；客户端 MUST
-  NOT 在 API 未确认时提前移除条目或减少角标。失败 SHALL 保留编辑正文、条目与原角标，
-  显示内联错误并可重试。
-- 打开来源群聊 MUST NOT 清除待处理项或减少角标；只有发送成功、忽略或失效状态由原
-  owner 同步后才移除并更新角标。
+- 活动中心 SHALL 将企微外发草稿识别为 `bot_tasks` 的展示变体（不新增任务状态或草稿
+  账本），至少覆盖 `kind=outbound` 的企微草稿，以及 `dsh-wecom-chat` 同步的
+  `payload.decision_summary` / `payload.decision_support` / `payload.wecom_chat` 自动回复
+  草稿；其 `entityKey`、来源去重键和原任务状态 SHALL 保持不变。
+- 桌面活动中心 SHALL 提供企微回复草稿专用列表摘要与详情抽屉：列表展示来源群、决定摘要/
+  草稿预览与状态，不直接外发；详情展示完整 `decision_summary` / `decision_support`、完整
+  草稿正文、插件返回的主核心问题、其他核心命中、有界上下文、附件/截断说明、补充意见或
+  可编辑草稿，以及现有拒绝与确认发送动作。
+- 桌面确认发送 SHALL 复用原 owner：
+  - `dsh-wecom-chat` 自动回复草稿使用既有 owner-only `edit-draft` / `send-draft` /
+    `ignore-draft`；
+  - `kind=outbound` 且 `payload.channel=wecom` 的草稿使用既有桌面 `bots-api.sendDraft`
+    (`outbox_send`)。
+  活动中心 MUST NOT 绕过目标群、本人未回复、账号前缀、限频或发送尝试落盘保护，也
+  MUST NOT 另建第二套审批状态机。
+- 上下文 MUST 来自原 owner 或现有 `task.detail` 字段，MUST NOT 编造未保留消息；插件
+  50 条 / 8000 字符上限、附件未保留或来源不可用时 SHALL 明确显示省略/截断或不可用说明。
+  桌面详情加载失败 SHALL 保留条目/角标、显示可重试错误，且禁止在无法确认任务与目标群
+  有效性时发送。
+- 移动端 MUST 复用 `upstream/main` 的 `BotTasksScreen` / `BotTaskDetailScreen` 组件与交互：
+  `GlassSurface` 卡片、`BotAvatar` / `BotIdentityLabel`、`_StatusBadge`、
+  `_DecisionPanel`、`_BackgroundSection`（默认 10 行折叠、可展开全部）、`建议` 输入与
+  `_DetailActionBar`；MUST NOT 新增另一套移动端草稿详情或编辑发送界面。
+- 移动端对企微外发草稿 SHALL 保持桌面发送边界：展示完整上下文与只读草稿，显示
+  `outboundDesktopOnlyHint`（“这条消息草稿请在 Kode 桌面端确认并发送。”），底部只提供
+  「拒绝 / 暂不处理」，MUST NOT 提供移动端编辑、`send-draft` 或 `outbox_send` 发送动作。
+  对当前以 `kind=plan` 同步的 `dsh-wecom-chat` 自动回复草稿，活动中心在实施阶段 SHALL
+  通过共享能力规则（如 `canApproveOnMobile` 同时排除 `payload.wecom_chat`）或将任务同步为
+  `outbound` 来对齐该边界；若产品选择保留现有 plan 同意路径，则仍复用
+  `BotTaskDetailScreen` 的「同意 / 拒绝」与背景折叠，不提供移动端编辑或直接发送。
+- 通用 `kind=outbound` 草稿 MUST 保持 `canApproveOnMobile=false` 及
+  `outboundDesktopOnlyHint`，移动端只可拒绝；不得因活动中心接入而回归该边界。
+- 企微外发状态 SHALL 复用原 owner 语义，不新增状态值：
+  - `pending`：桌面可编辑/确认发送/忽略；移动端只读上下文和草稿、仅拒绝；列表保持待处理。
+  - `sending`：桌面锁定发送与忽略并显示 busy，禁止重复发送；移动端只读且不提供发送。
+  - `sent`：只表示下游 API 已接受，MUST NOT 宣称已送达或已读；待原任务同步完成和宿主
+    revision 后移除并更新角标。
+  - `ignored`：不发送；原任务取消后移除并更新角标。
+  - `expired`：因本人已回复或任务/目标群失效而禁止发送；桌面禁用编辑/发送，移动端只读，
+    随原任务取消移除。
+  - `needs-review`：表示发送结果未知，MUST 禁用发送/MUST NOT 自动重试；桌面详情和移动端
+    详情 SHALL 显示风险说明并保持待处理计数，直到原 owner 人工确认或关闭任务。
+- 任何客户端 MUST NOT 在 API 未确认或原任务未同步前提前移除条目或减少角标；桌面失败
+  SHALL 保留当前草稿正文、条目与原角标并显示内联错误；移动端失败 SHALL 保留条目和计数。
+  打开来源群聊 MUST NOT 清除待处理项或减少角标。
 - 桌面详情抽屉 SHALL 使用对话框语义并管理焦点/`Escape`/遮罩关闭与返回原卡片；移动端
-  全屏详情 SHALL 支持返回并保留列表滚动位置。详情内部滚动，底部动作栏固定且不得遮挡
-  上下文、输入区或状态提示；窄窗口与键盘弹出时不得溢出。
+  SHALL 复用 `BotTaskDetailScreen` 的返回导航、滚动位置保持与固定底部动作栏；窄窗口和
+  键盘弹出时上下文、草稿、按钮与状态提示均不得溢出或互相遮挡。
 
 ### 通知/动态与持久化账本
 
@@ -195,6 +211,8 @@ paths:
 - 待处理项始终是对现有事实的只读投影；活动中心不拥有任务、关注运行或会话交互状态。
 - 企微回复草稿由 `dsh-wecom-chat` 持有草稿与发送状态；活动中心只投影和编排，不复制
   状态机，不把普通计划审批语义套到外部群发送上。
+- 移动端始终复用 `BotTasksScreen` / `BotTaskDetailScreen` 的既有组件与能力边界；企微
+  外发草稿在移动端不提供编辑或直接发送，桌面才是唯一确认发送入口。
 - 企微 `sent` 仅表示下游 API 已接受，不表示已送达或已读；`needs-review` 的结果未知，
   不能被自动重试或谎报为失败/成功。
 - 活动中心是唯一全局角标 owner；Task Center 只有中性批次新标记；共享记忆独立。
@@ -281,55 +299,69 @@ paths:
 - **THEN** 计划卡保留、补充意见保留、角标不变
 - **AND** 行内展示可重试错误
 
-### Scenario: 企微回复草稿点击进入完整上下文详情
+### Scenario: 企微回复草稿桌面可操作、移动端只读拒绝
 
-- **GIVEN** 活动中心有一条 `dsh-wecom-chat` 同步的企微回复草稿，包含主核心消息、同批
-  其他核心命中、前后上下文、附件和超出插件保留范围的省略提示
-- **WHEN** 用户查看「需要你处理」
-- **THEN** 列表卡只显示群名、摘要预览、核心命中数量和「查看详情并确认 / 打开群聊」
-- **AND** 列表不显示直接发送或「批准并开始」
-- **WHEN** 用户点击列表卡或「查看详情并确认」
-- **THEN** 桌面打开右侧详情抽屉、移动端打开全屏详情
-- **AND** 详情完整展示主核心消息、其他核心命中入口、前后上下文、附件元数据与明确的
-  省略/截断说明，且不得用截断的 `bot_tasks.detail` 冒充完整上下文
-- **AND** 草稿区显示完整可编辑正文、格式和字符上限
+- **GIVEN** 活动中心有一条企微回复草稿，带有 `decision_summary`、`decision_support`、
+  完整草稿内容、`task.detail` 背景上下文和可用的 owner 服务
+- **WHEN** 用户在桌面活动中心查看「需要你处理」
+- **THEN** 列表展示决定摘要、草稿预览、来源群与状态，不直接发送
+- **WHEN** 用户打开桌面详情
+- **THEN** 详情展示完整上下文、草稿编辑区、补充意见与确认发送/忽略动作
+- **AND** 确认发送复用对应 owner（`dsh-wecom-chat` 的 `send-draft` 或 `outbound` 的
+  `bots-api.sendDraft`），不创建第二套审批状态机
+- **WHEN** 同一事项在移动端活动中心展示
+- **THEN** 列表复用 `BotTasksScreen` 的 `_TaskCard`，详情复用
+  `BotTaskDetailScreen` 的 `_DecisionPanel` / `_BackgroundSection` / `建议` / 底部动作栏
+- **AND** 移动端只读展示完整上下文与草稿，显示“请在 Kode 桌面端确认并发送”，底部只
+  提供「拒绝」，不显示编辑、同意或发送到群
 
-### Scenario: 企微回复发送中防重复与 API 接受语义
+### Scenario: 桌面企微发送中防重复与 API 接受语义
 
-- **GIVEN** 企微回复草稿处于 `pending`，活动角标包含该待处理项
-- **WHEN** 用户在详情中修改正文并点击「发送到群」
-- **THEN** 只调用一次 owner-only `send-draft`，该条进入 `sending` busy 状态
+- **GIVEN** 桌面详情中有一条 `pending` 企微回复草稿，且活动角标包含该待处理项
+- **WHEN** 用户编辑正文并点击确认发送
+- **THEN** 只调用一次对应 owner 发送动作，该条进入 `sending` busy 状态
 - **AND** 发送与忽略按钮被锁定，重复点击不产生第二次请求
-- **WHEN** 插件返回 `accepted=true`
+- **WHEN** owner 返回 API 已接受
 - **THEN** UI 只显示“已提交发送（API 已接受）”，不得宣称已送达或已读
 - **WHEN** 原任务同步为完成且宿主发布新 revision
-- **THEN** 该卡片从「需要你处理」移除，桌面与移动端角标只下降一次
+- **THEN** 该卡片从桌面与移动端「需要你处理」移除，两端角标只下降一次
 
-### Scenario: 企微发送失败保留正文与状态
+### Scenario: 桌面企微发送失败保留正文与状态
 
-- **GIVEN** 用户在企微详情中编辑了回复正文并点击「发送到群」
-- **WHEN** `send-draft` 返回错误或网络中断
-- **THEN** 条目保留在「需要你处理」，角标不变
+- **GIVEN** 用户在桌面企微详情中编辑回复正文并点击确认发送
+- **WHEN** owner 发送动作返回错误或网络中断
+- **THEN** 条目保留在「需要你处理」，桌面和移动端角标不变
 - **AND** 当前编辑正文不丢失，详情内显示可重试的内联错误
-- **AND** 未收到 API 接受确认前不得伪造 `sent` 状态
+- **AND** 未收到 API 接受确认前不得伪造 `sent` 状态；移动端仍不能直接发送
 
 ### Scenario: 企微草稿失效与发送结果待确认
 
-- **GIVEN** 用户打开了一条 `pending` 企微回复草稿详情
-- **WHEN** 用户已在来源群回复，插件随后将草稿同步为 `expired`
-- **THEN** 详情说明“本人已回复或任务已失效，不能再发送”，禁用编辑与发送
-- **AND** 原任务同步取消后卡片移除、角标下降；打开群聊本身不触发移除
+- **GIVEN** 用户打开一条 `pending` 企微回复草稿
+- **WHEN** 本人已在来源群回复，插件随后将草稿同步为 `expired`
+- **THEN** 桌面详情说明“本人已回复或任务已失效，不能再发送”，禁用编辑与发送
+- **AND** 移动端详情保持只读，仍不提供发送；原任务取消后卡片移除、角标下降
 - **GIVEN** 插件已发起一次发送尝试但结果未知并同步为 `needs-review`
-- **THEN** 详情明确说明“发送结果待确认，禁止自动重试”，禁用发送
+- **THEN** 桌面详情与移动端详情明确说明“发送结果待确认，禁止自动重试”，禁用发送
 - **AND** 该条保持待处理与角标计数，直到原 owner 人工确认或关闭任务
+
+### Scenario: 移动端 outbound 草稿保持桌面发送边界
+
+- **GIVEN** 一条 `kind=outbound` 企微草稿或按共享规则归为桌面发送的企微外发草稿
+- **WHEN** 用户在移动端查看列表或详情
+- **THEN** 显示 `outboundDesktopOnlyHint`，底部只显示「拒绝」
+- **AND** 不显示编辑或发送按钮；桌面端仍可查看完整上下文、编辑并确认发送
+- **WHEN** 为 `dsh-wecom-chat` 自动回复草稿补充共享 `canApproveOnMobile` 规则或同步为
+  `outbound`
+- **THEN** 移动端与通用 `outbound` 草稿保持同一桌面发送边界，不回归现有行为
 
 ### Scenario: 企微详情上下文缺失或来源不可用
 
-- **GIVEN** 企微插件本机缓存未保留更早消息，或详情读取接口暂时不可用
+- **GIVEN** 企微插件本机缓存未保留更早消息，或桌面详情加载接口暂时不可用
 - **WHEN** 用户打开企微回复草稿详情
-- **THEN** 对已省略消息显示明确数量/截断说明，对接口失败显示可重试错误
-- **AND** 不补造上下文，不在无法确认任务与目标群有效性时允许发送
-- **AND** 保留原待处理项与角标，不把详情失败误报为已处理
+- **THEN** 对已省略消息显示明确数量/截断说明，桌面加载失败显示可重试错误
+- **AND** 不补造上下文，不在无法确认任务与目标群有效性时允许桌面发送
+- **AND** 保留原待处理项与角标，不把详情失败误报为已处理；移动端仍复用 `task.detail`
+  展示现有背景，不新增第二套上下文接口
 
 ### Scenario: 旧宿主/旧移动端降级
 
