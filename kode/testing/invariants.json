@@ -302,5 +302,23 @@
     "verified_by": [
       "kode/scripts/check-pr-local-validation.test.mjs"
     ]
+  },
+  {
+    "id": "delegation-role-routes-validated",
+    "title": "A delegation role route is refused on save unless its Agent advertises it now, and a saved route that stops being advertised is reported, never downgraded",
+    "source_pr": 327,
+    "severity": "high",
+    "applies_to": [
+      "kode/integrations/dsh/src/delegation-roles.js",
+      "kode/integrations/dsh/src/delegation-route-audit.js",
+      "kode/integrations/dsh/src/bots-api.js",
+      "kode/integrations/dsh/src/session-create.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/delegation-roles-api.test.js",
+      "kode/integrations/dsh/test/delegation-route-audit.test.js",
+      "kode/integrations/dsh/test/bots-api.test.js",
+      "kode/integrations/dsh/test/session-create.test.js"
+    ]
   }
 ]
