@@ -556,6 +556,86 @@ void main() {
       expect(find.text('Background'), findsOneWidget);
       expect(find.text('Plugin background'), findsOneWidget);
       expect(find.text('Internal action'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('bot-task-detail-approve-plugin-plan')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'WeCom auto-reply drafts stay desktop-send-only on mobile',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final summary = '问题：Plugin question\n回复：Plugin answer';
+      final support = '同意后发送至「企微测试群」';
+      const desktopSupport = '桌面端确认后发送至「企微测试群」';
+      final api = _BoardApi(
+        tasks: [
+          _task(
+            id: 'wecom-plan',
+            title: '企微回复草稿',
+            status: 'needs_user',
+            kind: 'plan',
+            detail: 'Plugin background',
+            reason: summary,
+            payload: {
+              'decision_summary': summary,
+              'decision_support': support,
+              'steps': [
+                {'title': support, 'detail': 'Internal action'},
+              ],
+              'wecom_chat': {
+                'draftId': 'draft-1',
+                'chatName': '企微测试群',
+                'content': 'Plugin answer',
+              },
+            },
+          ),
+        ],
+        roster: _roster,
+      );
+      await _pumpBoard(tester, api);
+
+      expect(find.text('企微回复草稿'), findsOneWidget);
+      expect(find.text(desktopSupport), findsOneWidget);
+      expect(find.text(support), findsNothing);
+      expect(
+        find.text('Send this draft from the Kode desktop app.'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('bot-task-approve-wecom-plan')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('bot-task-reject-wecom-plan')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('企微回复草稿'));
+      await tester.pumpAndSettle();
+      expect(find.text('Task details'), findsOneWidget);
+      expect(find.text(desktopSupport), findsOneWidget);
+      expect(
+        find.text('Send this draft from the Kode desktop app.'),
+        findsOneWidget,
+      );
+      expect(find.text('Background'), findsOneWidget);
+      expect(find.text('Plugin background'), findsOneWidget);
+      expect(find.text('待发送消息'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('bot-task-detail-approve-wecom-plan')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('bot-task-detail-reject-wecom-plan')),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     },
   );

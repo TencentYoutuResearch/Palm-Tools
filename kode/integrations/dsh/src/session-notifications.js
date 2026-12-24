@@ -45,7 +45,7 @@ export function registerNotificationSettings(ctx, { platform = process.platform,
     } catch { return send(503, { error: '无法打开系统设置，请手动打开“系统设置 → 通知”。' }) }
   } })
 }
-export function registerSessionNotifications(ctx, { waitMs = 250, backend = null, browserAgent = null, boardWatch = false, boardThrottleMs = 250 } = {}) {
+export function registerSessionNotifications(ctx, { waitMs = 250, backend = null, browserAgent = null, boardWatch = false, boardThrottleMs = 250, deliverActivity = null, isActivityViewing = null } = {}) {
   const streams = new Set(), pending = new Map(), recent = [], timers = new Set(), finished = new WeakMap()
   const stop = new AbortController(), seenBotNotices = new Set()
   let unreadByBot = null
@@ -184,7 +184,31 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
       const event = finished.get(agent); finished.delete(agent)
       if (!event || !registered(agent) || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return
       const fields = await sessionFields(agent)
-      if (registered(agent)) publish(notice('completed', fields, agent, `${agent.id}:${event.seq}`))
+      if (!registered(agent)) return
+      const published = notice('completed', fields, agent, `${agent.id}:${event.seq}`)
+      publish(published)
+      const target = fields.targetSessionId ?? fields.rootSessionId ?? fields.sessionId ?? agent.id
+      const viewed = Boolean(isActivityViewing?.(agent.id) || isActivityViewing?.(target))
+      if (deliverActivity && !viewed) {
+        void deliverActivity({
+          schemaVersion: 1,
+          kind: 'session_completed',
+          source: { type: 'session', id: target, label: '会话' },
+          subjectKey: `session:${target}`,
+          dedupeKey: `session-completed:${agent.id}:${event.seq}`,
+          title: published.title,
+          body: '本轮已完成',
+          severity: 'info',
+          createdAt: Date.now(),
+          deepLink: {
+            type: 'session',
+            entry: 'session',
+            sessionId: fields.sessionId ?? agent.id,
+            targetSessionId: target,
+          },
+          systemNotification: { eligible: true, reason: 'session-completed' },
+        }).catch(error => ctx.logger?.debug?.('Kode activity completion notice unavailable: %s', error.message))
+      }
     }),
     ctx.on('kode/runtimes-changed', () => {
       if (!closed) broadcast({ kind: 'runtimes-changed' })
@@ -195,7 +219,7 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
       if (!closed && Number.isSafeInteger(revision)) broadcastNamed('directory_changed', { revision })
     }),
   ]
-  for (const [event, kind] of [['user-questions/request', 'question'], ['approval/request', 'approval']]) {
+  for (const [event, kind] of [['user-questions/request', 'question'], ['approval/request', 'approval'], ['plan-review/request', 'plan-review']]) {
     disposers.push(ctx.on(event, async (request, next) => {
       if (!registered(request.agent) || request.signal?.aborted) return next()
       const agent = request.agent, key = randomUUID()
@@ -240,10 +264,15 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
       if (!streams.size) { boardLoop?.abort(); boardLoop = undefined }
     })
   } })
-  return () => {
+  const dispose = () => {
     closed = true; stop.abort(); route(); stopWake?.(); boardLoop?.abort(); clearTimeout(boardTimer); for (const dispose of disposers) dispose()
     for (const timer of timers) clearTimeout(timer)
     for (const res of streams) res.end()
     pending.clear(); recent.length = 0
   }
+  // Activity Center reads the same pending interaction set the session rail shows.
+  dispose.activityPending = () => [...pending.values()].map(item => item.data)
+  // Activity ledger mutations share the existing board-change SSE to refresh open windows.
+  dispose.activityChanged = () => { if (!closed) broadcastNamed('watches_changed', { revision: boardRevision ?? Date.now() }) }
+  return dispose
 }

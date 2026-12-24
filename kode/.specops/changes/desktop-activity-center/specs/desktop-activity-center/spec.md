@@ -4,7 +4,7 @@ id: desktop/activity-center
 kind: spec
 document_class: normative
 spec_type: capability
-title: 桌面端与移动端统一活动中心
+title: 桌面端与移动端统一活动提醒
 status: draft
 verifies:
   - rust
@@ -23,20 +23,20 @@ paths:
   - docs/design/activity-center
 ---
 
-# 桌面端与移动端统一活动中心
+# 桌面端与移动端统一活动提醒
 
 ## Requirements
 
 ### 入口、命名与边界
 
-- 桌面侧栏 SHALL 在「共享记忆」附近提供一个统一的「活动」入口，页面标题与可访问名
-  SHALL 为「活动中心」；不得跳转伙伴设置单伙伴页。
-- 活动中心 SHALL 是本机桌面唯一拥有“待处理 + 未读通知”全局聚合角标的入口。
+- 桌面侧栏 SHALL 在「共享记忆」附近提供一个统一的「活动提醒」入口，页面标题与可访问名
+  SHALL 为「活动提醒」；不得跳转伙伴设置单伙伴页。
+- 活动提醒 SHALL 是本机桌面唯一拥有“待处理 + 未读通知”全局聚合角标的入口。
 - Task Center 入口 MUST NOT 显示未读红点，Task Center 页面 MUST NOT 维护未读数或
   提供「待我处理 / 待审批」页签；其页面内只允许中性「本轮新增 N」与行内「新」标记。
 - 「共享记忆」SHALL 保持独立入口、独立审批队列和独立角标；记忆待审 MUST NOT 进入
-  活动中心列表或角标。
-- 活动中心 SHALL 只聚合当前本机桌面 host（以及绑定到该 host 的同一桌面移动端），
+  活动提醒列表或角标。
+- 活动提醒 SHALL 只聚合当前本机桌面 host（以及绑定到该 host 的同一桌面移动端），
   不合并其他 host 的数据。
 
 ### 角标与去重
@@ -69,11 +69,11 @@ paths:
 
 ### 企微自动回复审批与详情
 
-- 活动中心 SHALL 将企微外发草稿识别为 `bot_tasks` 的展示变体（不新增任务状态或草稿
+- 活动提醒 SHALL 将企微外发草稿识别为 `bot_tasks` 的展示变体（不新增任务状态或草稿
   账本），至少覆盖 `kind=outbound` 的企微草稿，以及 `dsh-wecom-chat` 同步的
   `payload.decision_summary` / `payload.decision_support` / `payload.wecom_chat` 自动回复
   草稿；其 `entityKey`、来源去重键和原任务状态 SHALL 保持不变。
-- 桌面活动中心 SHALL 提供企微回复草稿专用列表摘要与详情抽屉：列表展示来源群、决定摘要/
+- 桌面活动提醒 SHALL 提供企微回复草稿专用列表摘要与详情抽屉：列表展示来源群、决定摘要/
   草稿预览与状态，不直接外发；详情展示完整 `decision_summary` / `decision_support`、完整
   草稿正文、插件返回的主核心问题、其他核心命中、有界上下文、附件/截断说明、补充意见或
   可编辑草稿，以及现有拒绝与确认发送动作。
@@ -82,7 +82,7 @@ paths:
     `ignore-draft`；
   - `kind=outbound` 且 `payload.channel=wecom` 的草稿使用既有桌面 `bots-api.sendDraft`
     (`outbox_send`)。
-  活动中心 MUST NOT 绕过目标群、本人未回复、账号前缀、限频或发送尝试落盘保护，也
+  活动提醒 MUST NOT 绕过目标群、本人未回复、账号前缀、限频或发送尝试落盘保护，也
   MUST NOT 另建第二套审批状态机。
 - 上下文 MUST 来自原 owner 或现有 `task.detail` 字段，MUST NOT 编造未保留消息；插件
   50 条 / 8000 字符上限、附件未保留或来源不可用时 SHALL 明确显示省略/截断或不可用说明。
@@ -101,12 +101,12 @@ paths:
   「拒绝 / 暂不处理」，MUST NOT 提供移动端编辑、`send-draft` 或 `outbox_send` 发送动作。
   桌面限定草稿的 `decision_support` 文案 MUST NOT 暗示移动端可直接同意；移动端 SHALL
   呈现为“桌面端确认后发送至『群名』”等等价说明，底层 `decision_support` 语义不变。
-  对当前以 `kind=plan` 同步的 `dsh-wecom-chat` 自动回复草稿，活动中心在实施阶段 SHALL
+  对当前以 `kind=plan` 同步的 `dsh-wecom-chat` 自动回复草稿，活动提醒在实施阶段 SHALL
   通过共享能力规则（如 `canApproveOnMobile` 同时排除 `payload.wecom_chat`）或将任务同步为
   `outbound` 来对齐该边界；若产品选择保留现有 plan 同意路径，则仍复用
   `BotTaskDetailScreen` 的「同意 / 拒绝」与背景折叠，不提供移动端编辑或直接发送。
 - 通用 `kind=outbound` 草稿 MUST 保持 `canApproveOnMobile=false` 及
-  `outboundDesktopOnlyHint`，移动端只可拒绝；不得因活动中心接入而回归该边界。
+  `outboundDesktopOnlyHint`，移动端只可拒绝；不得因活动提醒接入而回归该边界。
 - 企微外发状态 SHALL 复用原 owner 语义，不新增状态值：
   - `pending`：桌面可编辑/确认发送/忽略；移动端只读上下文和草稿、仅拒绝；列表保持待处理。
   - `sending`：桌面锁定发送与忽略并显示 busy，禁止重复发送；移动端只读且不提供发送。
@@ -141,7 +141,7 @@ paths:
 
 ### 可扩展性与可投递性
 
-- 活动中心 SHALL 接受标准化 `ActivityNotice` v1 信封；生产者 MUST 提供稳定的
+- 活动提醒 SHALL 接受标准化 `ActivityNotice` v1 信封；生产者 MUST 提供稳定的
   `schemaVersion`、`kind`、`source`、`subjectKey`、`dedupeKey`、`title`、`createdAt`
   与 typed `deepLink`。
 - 宿主 SHALL 负责通知去重、有界存储、已读状态、角标、事件发布与系统通知门控；
@@ -156,29 +156,29 @@ paths:
 
 ### Task Center 交接
 
-- Task Center SHALL 通过 `TaskCenterSyncNotice` 向活动中心投递新增同步批次；首次全量
+- Task Center SHALL 通过 `TaskCenterSyncNotice` 向活动提醒投递新增同步批次；首次全量
   基线 MUST NOT 产生通知。
 - `TaskCenterSyncNotice` SHALL 按 `noticeId` 和 `dedupeKey` 幂等；同一同步窗口、同一
   来源与项目的新增 SHALL 合并为一条通知。
-- 活动中心 SHALL 展示批次 `count` 与最多 5 条 `highlights`，但整批只占一个未读计数。
+- 活动提醒 SHALL 展示批次 `count` 与最多 5 条 `highlights`，但整批只占一个未读计数。
 - 只有 `systemNotification.eligible=true` 才有资格请求系统通知；一个批次 MUST NOT
   产生多条系统通知，并且必须遵守免打扰与用户偏好。
 - 打开同步通知 SHALL 深链到 Task Center「本轮新增」的 `batchId`、来源和项目筛选，
   并高亮 `highlightTaskKeys`。
-- 活动中心 MUST NOT 在打开时立即标读；Task Center 加载对应列表后发送
-  `TaskCenterNoticeAck`，活动中心 SHALL 在首次有效回执后标读并减少角标。
+- 活动提醒 MUST NOT 在打开时立即标读；Task Center 加载对应列表后发送
+  `TaskCenterNoticeAck`，活动提醒 SHALL 在首次有效回执后标读并减少角标。
 - `TaskCenterNoticeAck` SHALL 按 `(noticeId, ackId)` 幂等；手动先标读后仍保留深链，
   迟到回执 MUST NOT 再次减少角标。
-- Task Center MUST NOT 读取或写入活动中心未读状态；活动中心 MUST NOT 修改外部任务
+- Task Center MUST NOT 读取或写入活动提醒未读状态；活动提醒 MUST NOT 修改外部任务
   业务状态。
 
 ### 移动端对齐与未读数同步
 
 - 桌面与移动端 SHALL 消费同一宿主 `ActivitySnapshot` 的 `revision`、`summary`、
-  `attentionItems` 与 `notifications`；移动端 MUST NOT 为活动中心维护独立的全局未读账本。
-- 启用活动能力后，移动端首页/活动入口的角标 SHALL 使用 `summary.badgeCount`，其数值
+  `attentionItems` 与 `notifications`；移动端 MUST NOT 为活动提醒维护独立的全局未读账本。
+- 启用活动能力后，移动端首页/活动提醒入口的角标 SHALL 使用 `summary.badgeCount`，其数值
   与桌面角标一致；共享记忆角标保持独立。
-- 移动端活动页 SHALL 与桌面使用同一信息架构与文案：入口「活动」、页面「活动中心」、
+- 移动端活动提醒页 SHALL 与桌面使用同一信息架构与文案：入口「活动提醒」、页面「活动提醒」、
   两层「需要你处理 / 通知/动态」、同样的未读点/打开来源/标读/深链和 0 隐藏、99+ 规则；
   视觉可沿用移动端 glass 主题，但状态与操作语义 MUST 一致。
 - 宿主 SHALL 通过既有 relay / sync-server 绑定通道提供活动快照及 read/ack 能力，并
@@ -190,7 +190,7 @@ paths:
   成功后重算 summary 并发布事件，客户端 MUST NOT 自行扣减 actionCount。
 - 离线移动端 SHALL 可缓存最近快照并保留幂等 read/ack 重试；重连后 SHALL 重新拉取快照
   对账，不得以本地缓存永久覆盖宿主已读状态。
-- 宿主 SHALL 通过 capability 声明活动中心支持；旧版移动端或旧宿主 MUST 保留原
+- 宿主 SHALL 通过 capability 声明活动提醒支持；旧版移动端或旧宿主 MUST 保留原
   `bot_tasks`/`bot.board.updated` 行为，不显示伪造的统一角标或双计。
 - 手机系统推送（APNs/FCM）不在本规范 v1 范围；移动端 SHALL 至少通过应用内角标/
   事件与桌面保持未读数同步。
@@ -214,14 +214,14 @@ paths:
 
 ## Invariants
 
-- 待处理项始终是对现有事实的只读投影；活动中心不拥有任务、关注运行或会话交互状态。
-- 企微回复草稿由 `dsh-wecom-chat` 持有草稿与发送状态；活动中心只投影和编排，不复制
+- 待处理项始终是对现有事实的只读投影；活动提醒不拥有任务、关注运行或会话交互状态。
+- 企微回复草稿由 `dsh-wecom-chat` 持有草稿与发送状态；活动提醒只投影和编排，不复制
   状态机，不把普通计划审批语义套到外部群发送上。
 - 移动端始终复用 `BotTasksScreen` / `BotTaskDetailScreen` 的既有组件与能力边界；企微
   外发草稿在移动端不提供编辑或直接发送，桌面才是唯一确认发送入口。
 - 企微 `sent` 仅表示下游 API 已接受，不表示已送达或已读；`needs-review` 的结果未知，
   不能被自动重试或谎报为失败/成功。
-- 活动中心是唯一全局角标 owner；Task Center 只有中性批次新标记；共享记忆独立。
+- 活动提醒是唯一全局角标 owner；Task Center 只有中性批次新标记；共享记忆独立。
 - 宿主是跨端活动摘要、revision 与已读状态的唯一事实源；客户端不能各自宣告未读数。
 - 所有修改动作、标读与 ack 必须幂等，并以宿主确认/revision 作为 UI 状态变化依据。
 - 角标数字、未读通知与待处理项集合必须可相互解释，不能靠客户端本地减数猜测。
@@ -233,13 +233,13 @@ paths:
 
 - **GIVEN** 伙伴任务 `needs_user`、同一 `session_uuid` 的关注运行和由该任务派生的
   一条提醒同时存在
-- **WHEN** 活动中心计算角标
+- **WHEN** 活动提醒计算角标
 - **THEN** 该底层事项只计一次
 - **AND** 提醒不重复出现在「通知/动态」
 
 ### Scenario: 计划批准后角标下降
 
-- **GIVEN** 活动中心有 1 项待批准计划和 2 条未读通知
+- **GIVEN** 活动提醒有 1 项待批准计划和 2 条未读通知
 - **WHEN** 用户在计划卡点击「批准并开始」
 - **THEN** UI 通过现有 `taskAct` 写入原任务
 - **AND** 后端确认计划进入完成状态后，计划卡从「需要你处理」移除
@@ -247,10 +247,10 @@ paths:
 
 ### Scenario: 共享记忆保持独立
 
-- **GIVEN** 共享记忆有 2 条待审记忆，活动中心有 1 项待处理与 1 条未读通知
+- **GIVEN** 共享记忆有 2 条待审记忆，活动提醒有 1 项待处理与 1 条未读通知
 - **WHEN** 用户查看侧栏
 - **THEN** 「共享记忆」显示其独立角标 2
-- **AND** 「活动」显示 2，且活动中心列表不出现记忆待审
+- **AND** 「活动提醒」显示 2，且活动提醒列表不出现记忆待审
 
 ### Scenario: 通知逐条标读
 
@@ -264,14 +264,14 @@ paths:
 
 - **GIVEN** 一条会话 `question` 正在等待回答
 - **WHEN** 用户点击「去回答」打开来源会话
-- **THEN** 活动中心不立即移除该待处理项
+- **THEN** 活动提醒不立即移除该待处理项
 - **AND** 只有现有会话交互完成后，该条目与角标才下降
 
 ### Scenario: Task Center 合并同步通知与回执
 
 - **GIVEN** Task Center 完成首次基线后的后续增量同步，同一来源和项目新增 3 个事项，
   其中 1 个 @我
-- **WHEN** 活动中心接收 `TaskCenterSyncNotice`
+- **WHEN** 活动提醒接收 `TaskCenterSyncNotice`
 - **THEN** 宿主只新增一条未读通知且 `badgeCount` 增加 1
 - **AND** 详情展示新增 3 个事项与最多 5 条高优先级摘要
 - **AND** 只有高优先级策略允许时请求一次系统通知
@@ -290,10 +290,10 @@ paths:
 
 ### Scenario: 桌面与移动端未读数同步
 
-- **GIVEN** 桌面与同一绑定桌面的移动端都显示活动角标 5（3 项待处理 + 2 条未读通知）
+- **GIVEN** 桌面与同一绑定桌面的移动端都显示活动提醒角标 5（3 项待处理 + 2 条未读通知）
 - **WHEN** 用户在移动端标读其中 1 条通知
 - **THEN** 宿主写入 `readAt` 并发布 `activity.updated { revision, summary }`
-- **AND** 桌面活动入口与页面收到 revision 后刷新为角标 4、未读 1
+- **AND** 桌面活动提醒入口与页面收到 revision 后刷新为角标 4、未读 1
 - **AND** 移动端自身角标也由宿主确认后变为 4
 - **WHEN** 两设备并发 ack/标读同一通知
 - **THEN** 宿主幂等处理，最终两端角标一致且不会重复减数
@@ -307,15 +307,15 @@ paths:
 
 ### Scenario: 企微回复草稿桌面可操作、移动端只读拒绝
 
-- **GIVEN** 活动中心有一条企微回复草稿，带有 `decision_summary`、`decision_support`、
+- **GIVEN** 活动提醒有一条企微回复草稿，带有 `decision_summary`、`decision_support`、
   完整草稿内容、`task.detail` 背景上下文和可用的 owner 服务
-- **WHEN** 用户在桌面活动中心查看「需要你处理」
+- **WHEN** 用户在桌面活动提醒查看「需要你处理」
 - **THEN** 列表展示决定摘要、草稿预览、来源群与状态，不直接发送
 - **WHEN** 用户打开桌面详情
 - **THEN** 详情展示完整上下文、草稿编辑区、补充意见与确认发送/忽略动作
 - **AND** 确认发送复用对应 owner（`dsh-wecom-chat` 的 `send-draft` 或 `outbound` 的
   `bots-api.sendDraft`），不创建第二套审批状态机
-- **WHEN** 同一事项在移动端活动中心展示
+- **WHEN** 同一事项在移动端活动提醒展示
 - **THEN** 列表复用 `BotTasksScreen` 的 `_TaskCard`，详情复用
   `BotTaskDetailScreen` 的 `_DecisionPanel` / `_BackgroundSection` / `建议` / 底部动作栏
 - **AND** 移动端只读展示完整上下文与草稿，显示“请在 Kode 桌面端确认并发送”，底部只
@@ -325,7 +325,7 @@ paths:
 
 ### Scenario: 桌面企微发送中防重复与 API 接受语义
 
-- **GIVEN** 桌面详情中有一条 `pending` 企微回复草稿，且活动角标包含该待处理项
+- **GIVEN** 桌面详情中有一条 `pending` 企微回复草稿，且活动提醒角标包含该待处理项
 - **WHEN** 用户编辑正文并点击确认发送
 - **THEN** 只调用一次对应 owner 发送动作，该条进入 `sending` busy 状态
 - **AND** 发送与忽略按钮被锁定，重复点击不产生第二次请求
@@ -376,4 +376,4 @@ paths:
 - **GIVEN** 当前宿主或移动端没有 activity capability
 - **WHEN** 桌面侧栏和移动端首页渲染
 - **THEN** 现有伙伴通知与 `bot.board.updated`/`bot_tasks` 行为保持可用
-- **AND** 不显示半可用的活动中心入口或伪造的统一角标
+- **AND** 不显示半可用的活动提醒入口或伪造的统一角标

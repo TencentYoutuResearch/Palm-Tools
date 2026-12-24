@@ -8,11 +8,11 @@ import { installSessionNotifications } from '../packages/transport/notifications
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const nextTick = () => new Promise(resolve => setImmediate(resolve))
-function host(backend) {
+function host(backend, options = {}) {
   const ctx = new Context(), registry = new AgentRegistry(ctx), routes = [], detach = []
   ctx.provide('webServer', { register: route => { routes.push(route); return () => routes.splice(routes.indexOf(route), 1) } })
   ctx.provide('connection', { admit: req => req.owner ? { peer: { principal: { kind: 'owner' } } } : { rejection: 403 } })
-  const unregister = registerSessionNotifications(ctx, { waitMs: 5, backend })
+  const unregister = registerSessionNotifications(ctx, { waitMs: 5, backend, ...options })
   const add = (id, parentSession) => {
     const agent = { id, status: 'running', session: { id, header: { title: 'Fixture conversation', parentSession } }, inbox: { nextTurn: [], nextStep: [] } }
     detach.push(registry.enter(agent))
@@ -138,6 +138,26 @@ test('completion preserves the source and resolves both single-level and nested 
     assertRoute(first, 'B', 'A', 'A')
     assertRoute(second, 'C', 'B', 'A')
     assert.deepEqual(stream.rows().map(row => row.key), ['B:1', 'C:1'])
+  } finally { await h.dispose() }
+})
+test('background session completions feed activity reminders while the session currently viewed stays quiet', async () => {
+  const delivered = []
+  const h = host(undefined, {
+    deliverActivity: async notice => { delivered.push(notice) },
+    isActivityViewing: sessionId => sessionId === 'viewed',
+  })
+  try {
+    const viewed = h.add('viewed')
+    h.event('completed', 1, viewed); h.idle(viewed)
+    const background = h.add('background')
+    h.event('completed', 2, background); h.idle(background)
+    await nextTick()
+    assert.equal(delivered.length, 1)
+    assert.equal(delivered[0].kind, 'session_completed')
+    assert.equal(delivered[0].subjectKey, 'session:background')
+    assert.equal(delivered[0].dedupeKey, 'session-completed:background:2')
+    assert.deepEqual(delivered[0].deepLink, { type: 'session', entry: 'session', sessionId: 'background', targetSessionId: 'background' })
+    assert.equal(delivered[0].message, undefined)
   } finally { await h.dispose() }
 })
 test('tree-only helper and subtask edges resolve aliases and combine with a header parent', async () => {

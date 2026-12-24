@@ -594,7 +594,12 @@ String _decisionHeadline(BotTask task, {bool detail = false}) {
 
 String _decisionSupport(BotTask task, {bool detail = false}) {
   final explicit = _payloadText(task, 'decision_support');
-  if (explicit.isNotEmpty) return explicit;
+  if (explicit.isNotEmpty) {
+    if (!task.canApproveOnMobile && explicit.startsWith('同意后')) {
+      return '桌面端确认后${explicit.substring(3)}';
+    }
+    return explicit;
+  }
   if (!detail) return '';
   final headline = _decisionHeadline(task, detail: true);
   final reason = task.reason.trim();
@@ -1324,10 +1329,14 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
         task.status == BotTaskStatus.needsUser &&
         detail.isNotEmpty &&
         decisionHeadline == detail;
+    final rawSupport = _payloadText(task, 'decision_support');
     final visibleSteps = decisionSupport.isEmpty
         ? task.steps
         : task.steps
-              .where((step) => step.title.trim() != decisionSupport)
+              .where((step) {
+                final title = step.title.trim();
+                return title != decisionSupport && title != rawSupport;
+              })
               .toList(growable: false);
     return GlassScaffold(
       appBar: GlassAppBar(
