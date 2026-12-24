@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { interruptedTurnClosers } from '@deepseek-ai/dsh-session'
-import { interruptedByRestart, RestartResume } from '../src/restart-resume.js'
+import { interruptedByRestart, lastTurnInterruption, RestartResume } from '../src/restart-resume.js'
 const start = { seq: 1, type: 'turn/start' }
 const end = reason => ({ seq: 3, type: 'turn/end', data: { reason } })
 test('only unfinished and disposal-aborted turns qualify; stop, completion and errors do not', () => {
@@ -271,4 +271,57 @@ test('cold observeSession synthetic interrupted closers do not erase crash inten
   assert.deepEqual(queued, ['journalled', 'discovered'])
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { journalled: true, discovered: true })
   assert.equal(disposed.length, 3)
+})
+
+test('only the last turn reports how a restart left it, so an earlier cut that a later turn mended stays quiet', () => {
+  const marker = { seq: 3, type: 'plugin:kode/restart-interrupted', data: { startSeq: 1 } }
+  const closed = { ...end({ kind: 'interrupted' }), seq: 2 }
+  assert.equal(lastTurnInterruption([]), undefined)
+  assert.equal(lastTurnInterruption([start]), undefined, 'an open turn has no idle to mark')
+  assert.equal(lastTurnInterruption([start, end({ kind: 'completed' })]), undefined)
+  assert.equal(lastTurnInterruption([start, closed]), undefined, 'a persisted manual stop is an ordinary turn')
+  assert.equal(lastTurnInterruption([start, { seq: 2, type: 'plugin:kode/manual-stop' }, end({ kind: 'interrupted' })]), undefined)
+  assert.deepEqual(lastTurnInterruption([start, closed, marker]), { restart_interrupted: 'restart' })
+  assert.deepEqual(lastTurnInterruption([start, end({ kind: 'aborted', reason: { kind: 'disposed' } })]), { restart_interrupted: 'restart' })
+  // A cold read closes the open turn itself, after the persisted events.
+  assert.deepEqual(lastTurnInterruption([start, closed], 1), { restart_interrupted: 'restart' })
+  assert.equal(lastTurnInterruption([start, { seq: 2, type: 'plugin:kode/manual-stop' }, { ...closed, seq: 3 }], 2), undefined, 'a manual stop stays one when the cold read closes the turn')
+  assert.equal(lastTurnInterruption([start, closed, marker, { ...start, seq: 4 }, { ...end({ kind: 'completed' }), seq: 5 }]), undefined)
+  assert.deepEqual(lastTurnInterruption([start, { ...end({ kind: 'completed' }), seq: 2 }, { ...start, seq: 3 }, { ...closed, seq: 4 }, { ...marker, seq: 5, data: { startSeq: 3 } }]), { restart_interrupted: 'restart' })
+})
+
+test('a continuation that failed before its first step is reported as such, with its reason', () => {
+  const reminder = '应用重启导致上一轮任务中断。请根据已有会话上下文检查当前执行结果，继续完成尚未完成的任务；已完成的操作不要重复执行。'
+  const input = { seq: 2, type: 'user/message', data: { source: { kind: 'system' }, content: [{ type: 'text', text: reminder }] } }
+  const failure = end({ kind: 'error', error: { code: 'NATIVE_AGENT', message: 'Agent RPC thread/resume: no rollout found for thread id 7' } })
+  assert.deepEqual(lastTurnInterruption([start, input, failure]), { restart_interrupted: 'resume_failed', error: 'Agent RPC thread/resume: no rollout found for thread id 7' })
+  const routed = end({ kind: 'error', error: { message: 'Kode 原生 Agent 执行器尚未就绪' } })
+  assert.deepEqual(lastTurnInterruption([start, routed]), { restart_interrupted: 'resume_failed', error: 'Kode 原生 Agent 执行器尚未就绪' })
+  assert.equal(lastTurnInterruption([start, end({ kind: 'error', error: { code: 'NATIVE_AGENT', message: 'network failed' } })]), undefined, 'an ordinary error is not a restart')
+})
+
+test('a session Kode could not continue is reported to Kode once per boot, and a failed report only warns', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-report-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'restart.json'), calls = [], warnings = []
+  await writeFile(file, JSON.stringify({ stuck: true, broken: true }))
+  const backend = { call: async (path, body) => {
+    if (path.endsWith('/resume-failed')) { calls.push(body); if (body.session_id === 'broken') throw new Error('bridge offline') }
+    return { auto_resume_interrupted: true }
+  } }
+  const ctx = { agents: { get: () => undefined }, sessionController: { inspect: async () => ({ events: [start] }), resolveAgent: async id => ({ error: { message: `cannot open ${id}` } }) },
+    logger: { warn: (...args) => warnings.push(args.map(String).join(' ')) } }
+  const service = new RestartResume(ctx, backend, file)
+  await service.load()
+  await service.recover(new AbortController().signal)
+  assert.deepEqual(calls, [
+    { runtime: 'dsh', session_id: 'stuck', error: 'cannot open stuck', boot: service.bootTime },
+    { runtime: 'dsh', session_id: 'broken', error: 'cannot open broken', boot: service.bootTime },
+  ])
+  assert.deepEqual(warnings, [
+    'Kode could not continue interrupted session %s: %s stuck cannot open stuck',
+    'Kode could not continue interrupted session %s: %s broken cannot open broken',
+    'Kode could not report the unfinished resume of session %s: %s broken bridge offline',
+  ])
+  assert.deepEqual(service.records, { stuck: true, broken: true }, 'a failed continuation is retried at the next boot')
 })

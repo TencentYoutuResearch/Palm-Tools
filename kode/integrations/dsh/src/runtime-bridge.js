@@ -26,6 +26,7 @@ import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { symbols } from '@deepseek-ai/cordis'
 import { installRuntimeInteractions, questionSchema, questionAnswer } from './runtime-interactions.js'
 import { sessionSubagents, subagentToolMeta } from './native-subagents.js'
+import { lastTurnInterruption } from './restart-resume.js'
 import { previewFromHistory } from './session-message-preview.js'
 
 const rolePermissionModes = { plan: 'read-only', default: 'workspace-write', acceptEdits: 'workspace-write', bypassPermissions: 'danger-full-access' }
@@ -64,6 +65,9 @@ const RETIRED_CONTINUED_MS = 10 * 60 * 1000
 /** How long a creation may wait for a cold model catalog before going ahead
  *  with the requested model and letting the probe finish in the background. */
 const CREATE_MODEL_WAIT_MS = 1500
+/** A stalled queue is offered one more start at this interval. Each attempt is
+ *  logged and the driver never renews its own retry budget for it. */
+const STALLED_REWAKE_MS = 5 * 60_000
 const TRUNCATED_SUFFIX = '\n...[truncated for sync]'
 const textOf = content => (content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n')
 
@@ -156,7 +160,7 @@ function publicationChunk(entry, events, start, finish) {
   }
 }
 
-export function projectSessionEvent(event, messageId) {
+export function projectSessionEvent(event, messageId, interruption) {
   const key = `log:${event.seq}`, data = event.data ?? {}
   if (event.type === 'user/message' || event.type === 'assistant/message') {
     const message = event.type === 'user/message' ? data : data.message
@@ -171,7 +175,7 @@ export function projectSessionEvent(event, messageId) {
     return [{ key, kind: 'tool_use', payload: { id: data.callId, name: data.name, input: data.arguments, status: 'running', ...(subagent ? { subagent } : {}) } }]
   }
   if (event.type === 'tool/result') return [{ key, kind: 'tool_use', payload: { id: data.message?.toolCallId ?? data.message?.source?.callId, output: textOf(data.message?.content ?? data.content), content: (data.message?.content ?? data.content ?? []).filter(part => part.type === 'image' || part.type === 'input_image'), status: data.message?.isError || data.isError ? 'error' : 'ok' } }]
-  if (event.type === 'turn/start' || event.type === 'turn/end') return [{ key, kind: 'session.status', payload: { status: event.type === 'turn/start' ? 'busy' : 'idle' } }]
+  if (event.type === 'turn/start' || event.type === 'turn/end') return [{ key, kind: 'session.status', payload: { status: event.type === 'turn/start' ? 'busy' : 'idle', ...(event.type === 'turn/end' ? interruption : undefined) } }]
   if (event.type === 'plugin:kode/shared-interaction') return data.state === 'open'
     ? [{ key, kind: data.kind, payload: data.payload }]
     : [{ key, kind: 'interaction.resolved', payload: { request_id: data.id } }, { key: `${key}:clear`, kind: 'session.attention_cleared', payload: {} }]
@@ -227,10 +231,12 @@ export class RuntimeBridge {
     this.publishWake = null; this.commandTask = null; this.publishTask = null; this.policyCheckPending = null
     this.coldRetries = new Map()
     this.startupDirectory = null
+    this.stalledWakeAt = new Map()
   }
   clearSessionState(sessionId) {
     for (const [id, stream] of this.streams) if (stream.sessionId === sessionId) this.streams.delete(id)
     this.extra.delete(sessionId)
+    this.stalledWakeAt.delete(sessionId)
     this.coldQueue.delete(sessionId)
     this.coldRetries.delete(sessionId)
     this.oversizedNegative.delete(sessionId)
@@ -460,6 +466,31 @@ export class RuntimeBridge {
         created_at: row.createdAt ?? row.timestamp ?? timestamps.get(row.id) ?? null }
     })
   }
+  /** Why a native driver stopped with input still waiting. Published beside
+   *  `queued_inputs` so a client can tell a stalled queue from a busy Agent. */
+  queueStalled(agent) {
+    if (!agent?.stalled) return undefined
+    const { since, attempts, error, retryAt } = agent.stalled
+    return { since, attempts, retry_at: retryAt ?? null, error: String(error ?? '').slice(0, 300) }
+  }
+  /** `parked` is a latch: an idle Agent with waiting input is never left alone.
+   *  One that merely lost its wake is started, and a stalled queue gets one
+   *  slow, logged attempt at a time. */
+  reconcileQueues(now = Date.now()) {
+    const agents = this.service('agents')
+    if (typeof agents?.values !== 'function') return
+    for (const agent of agents.values()) {
+      if (!agent?.isKodeNativeAgent || agent.status !== 'idle' || !agent.hasPendingWork()) continue
+      try {
+        if (!agent.parked) { agent.wake(); continue }
+        // A retry the driver already scheduled is not stalled yet.
+        if (agent.stalled?.retryAt || (this.stalledWakeAt.get(agent.id) ?? 0) > now) continue
+        this.stalledWakeAt.set(agent.id, now + STALLED_REWAKE_MS)
+        this.ctx.logger?.warn?.('Kode runtime: retrying the stalled queue of %s', agent.id)
+        agent.resumeStalled()
+      } catch (error) { this.ctx.logger?.warn?.('Kode runtime: could not resume the queue of %s: %s', agent.id, error.message) }
+    }
+  }
   projection(row, agent, observedTitle) {
     const state = agent?.ctx?.sessionProjections?.stateOf(agent.session, 'modelSelection') ?? row.projections?.values?.modelSelection
     const selection = state?.pending ?? state?.next ?? agent?.session.requestHeader?.()?.config ?? state?.lastUsed ?? {}
@@ -468,9 +499,11 @@ export class RuntimeBridge {
     const running = agent ? agent.status === 'running' : Boolean(row.running)
     const title = sessionTitle(row.projections?.values?.title) ?? observedTitle ?? sessionTitle(row.title)
       ?? sessionTitle(this.known?.get(row.sessionId)?.title) ?? '未命名会话'
-    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title, model: selection.model ?? profile?.defaultModel ?? '', reasoning_effort: selection.reasoningEffort ?? profile?.defaultReasoningEffort ?? null, status: running ? 'busy' : 'idle', steering_available: this.steeringAvailable(agent, row.sessionId), busy_send_mode: this.busySendMode(), queued_inputs: this.queuedInputs(agent), cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, updated_at: row.updatedAt ?? row.updated_at, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
+    const stalled = agent?.parked ? this.queueStalled(agent) : undefined
+    return { runtime_backend_key: profile ? `dsh:${profile.id}` : undefined, ...permissionSnapshot(this.service('permissionPresets'), agent?.session, row), native_thread_id: binding?.threadId, backend_key: binding?.backendKey ?? this.service('kodeAgents').profiles.sharedState?.desktop_ids?.[profile?.id] ?? profile?.name ?? 'dsh', title, model: selection.model ?? profile?.defaultModel ?? '', reasoning_effort: selection.reasoningEffort ?? profile?.defaultReasoningEffort ?? null, status: running ? 'busy' : 'idle', steering_available: this.steeringAvailable(agent, row.sessionId), busy_send_mode: this.busySendMode(), queued_inputs: this.queuedInputs(agent), ...(stalled ? { queue_stalled: stalled } : {}), cwd: row.cwd ?? agent?.session.header.cwd, session_uuid: row.sessionId, updated_at: row.updatedAt ?? row.updated_at, tokens: { total: 0, input: 0, output: 0, cached: 0 } }
   }
   publish(options = {}) {
+    try { this.reconcileQueues() } catch (error) { this.ctx.logger?.warn?.('Kode runtime queue reconciliation: %s', error.message) }
     if (this.publishActive) {
       // An explicit session operation may arrive while background work is
       // queued. Merge its priority into the next pass instead of losing it.
@@ -835,6 +868,8 @@ export class RuntimeBridge {
       const segments = canIncrement ? prev.segments : new Map()
       const interactions = canIncrement ? prev.interactions : new Set()
       const recovered = canIncrement ? prev.recovered : new Set()
+      // The idle that closes a turn a restart cut off says so, so Kode ends the turn for the session's parent.
+      const interruption = scanEvents.some(event => event.seq > cursor && event.type === 'turn/end') ? lastTurnInterruption(allEvents, observed.persistedEventCount) : undefined
       const projected = scanEvents.flatMap(event => {
         let messageId
         if (event.type === 'assistant/message') {
@@ -845,7 +880,7 @@ export class RuntimeBridge {
           if (event.data.state === 'open') { interactions.add(event.data.id); recovered.delete(event.data.id) }
           else { interactions.delete(event.data.id); recovered.delete(event.data.id) }
         }
-        return event.seq > cursor ? projectSessionEvent(event, messageId).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
+        return event.seq > cursor ? projectSessionEvent(event, messageId, interruption).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
       })
       const attachments = this.service('attachments')
       if (attachments) for (const event of projected) {

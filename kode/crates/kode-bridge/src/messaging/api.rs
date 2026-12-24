@@ -136,6 +136,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/runtime/claim", post(runtime_claim))
         .route("/api/v1/messaging/runtime/release", post(runtime_release))
         .route("/api/v1/messaging/runtime/settle", post(runtime_settle))
+        .route("/api/v1/messaging/runtime/resume-failed", post(runtime_resume_failed))
         .route("/api/v1/messaging/runtime/command", post(runtime_command))
         .route("/api/v1/messaging/runtime/request", post(runtime_request))
         .route("/api/v1/messaging/runtime/sessions", get(runtime_sessions))
@@ -1283,6 +1284,16 @@ struct RuntimeSettlement { runtime:String, boot_id:String, id:String, result:ser
 async fn runtime_settle(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<RuntimeSettlement>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?; let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
     ctx.runtimes.settle(&input.runtime,&input.boot_id,&input.id,input.result)?; Ok(Json(json!({"ok":true})))
+}
+/// A Host could not continue a session that a restart had interrupted.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeResumeFailure { runtime:String, session_id:String, error:String, boot:u64 }
+async fn runtime_resume_failed(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<RuntimeResumeFailure>) -> Result<Json<serde_json::Value>> {
+    admin(&hub,&h)?; let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
+    let Some(id) = ctx.runtimes.find(&input.runtime,&input.session_id) else { return Err(Error(StatusCode::NOT_FOUND,"unknown session".into())) };
+    super::ext::relay::resume_failed(&hub, id, &input.error, input.boot)?;
+    Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

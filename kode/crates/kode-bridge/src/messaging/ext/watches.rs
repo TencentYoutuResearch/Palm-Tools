@@ -161,6 +161,7 @@ pub fn spawn(hub: Arc<Hub>) {
             if state.checked.map_or(true, |at| at.elapsed() >= TASK_CHECK) {
                 state.checked = Some(Instant::now());
                 super::tasks::check(&hub, crate::now_ms());
+                super::relay::check(&hub, crate::now_ms());
                 super::attention::release_held(&hub);
                 // Declarative dispatch claims queued/DAG-blocked work; the
                 // remote watcher folds incremental `after_seq` history into
@@ -339,7 +340,13 @@ fn observe(hub: &Hub, state: &mut Dispatcher, event: &super::store::Event) {
         payload.clone()
     } else {
         super::tasks::observe(hub, session, topic, payload, event.seq);
-        super::relay::observe_helper(hub, session, topic, payload);
+        super::relay::observe_helper(hub, session, topic, payload, event.seq);
+        // A turn a restart cut off has no result to act on. The task board
+        // and the helper relay have reported it; a watch waits for the
+        // continued turn instead of running on the interruption.
+        if topic == "session.turn_completed" && payload["outcome"] == "interrupted" {
+            return;
+        }
         if let Ok(Some(run)) = gateway.store.run_by_session(session) {
             // A main conversation hosts runs between ordinary turns; once its
             // run is done it is watched like any other conversation.

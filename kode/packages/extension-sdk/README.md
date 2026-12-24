@@ -29,3 +29,10 @@ Events: `session.created`, `session.input_result`, `session.turn_started`,
 `session.turn_completed` (with `final_message`), `session.awaiting`,
 `session.awaiting_cleared`, `session.exited`. `events()` resumes from the last
 cursor after a disconnect.
+
+`session.turn_completed` carries an `outcome`: `idle` for a turn that ended
+with its `final_message`; `exited` when the session left first; `interrupted`
+when an application restart cut the turn off. An interrupted turn has no
+`final_message`, and its `reason` is `restart` (Kode continues the session
+after the restart when that setting is on) or `resume_failed` (that
+continuation did not run; `error` says why).
