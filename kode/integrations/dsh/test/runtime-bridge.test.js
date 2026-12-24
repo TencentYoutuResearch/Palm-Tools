@@ -11,6 +11,7 @@ import { isolatedHub } from './support/isolated-hub.js'
 import { registerAgentHubApi } from '../src/agent-hub-api.js'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { format } from 'node:util'
 import { tmpdir } from 'node:os'
 
 test('lists model efforts and projects an effort-only switch before the next turn', async () => {
@@ -137,6 +138,79 @@ test('runtime queue projection and operations leave relay work untouched', async
   await command('queue_remove', 'pending')
   await assert.rejects(command('queue_edit', 'pending', 'late'), /already_consumed/)
   assert.deepEqual(nextTurn.map(row => row.id), ['relay'])
+})
+
+test('runtime publishes a stalled queue and reconciles waiting input at a bounded rate', async () => {
+  const queued = { id: 'pending', content: [{ type: 'text', text: 'waiting' }], source: { kind: 'user' } }
+  const events = [{ type: 'agent/inbox/spliced', data: { inserted: [queued] } }]
+  const agent = (extra = {}) => ({
+    id: 'test', isKodeNativeAgent: true, status: 'idle', wakes: 0, nudges: 0,
+    session: { snapshotEvents: () => events, header: { cwd: '/tmp' } }, ctx: {},
+    inbox: { nextTurn: [queued], nextStep: [] }, hasPendingWork: () => true,
+    wake() { this.wakes++ }, resumeStalled() { this.nudges++; return true },
+    ...extra,
+  })
+  const row = { sessionId: 'test', projections: { values: {} } }
+  const services = { kodeAgents: { profiles: { binding: () => undefined } } }
+  const warnings = [], warn = (...args) => warnings.push(format(...args))
+  const bridge = new RuntimeBridge({ get: key => services[key], logger: { warn } }, {})
+  // A running or healthy idle Agent never reports a stall.
+  assert.equal('queue_stalled' in bridge.projection(row, agent()), false)
+  assert.equal('queue_stalled' in bridge.projection(row, agent({ status: 'running' })), false)
+  const since = Date.now() - 1000
+  const stalled = { since, attempts: 6, error: 'EIO: Agent registry write failed' }
+  assert.deepEqual(
+    bridge.projection(row, agent({ parked: true, stalled })).queue_stalled,
+    { since, attempts: 6, retry_at: null, error: 'EIO: Agent registry write failed' },
+  )
+  // While the driver is still backing off, the publication says so.
+  assert.equal(bridge.projection(row, agent({ parked: true, stalled: { ...stalled, retryAt: since + 5000 } })).queue_stalled.retry_at, since + 5000)
+  assert.deepEqual(bridge.projection(row, agent({ parked: true, stalled })).queued_inputs.map(item => item.id), ['pending'])
+
+  // An idle Agent that merely lost its wake is started right away.
+  const lost = agent()
+  services.agents = { values: () => [lost] }
+  bridge.reconcileQueues(1000)
+  assert.equal(lost.wakes, 1)
+  assert.equal(lost.nudges, 0)
+  // A retry the driver already scheduled is left to it.
+  const retrying = agent({ parked: true, stalled: { ...stalled, retryAt: 5000 } })
+  services.agents = { values: () => [retrying] }
+  bridge.reconcileQueues(1000)
+  assert.equal(retrying.nudges, 0)
+  // An exhausted stall gets one logged attempt per interval, not a loop.
+  const exhausted = agent({ parked: true, stalled })
+  const later = agent({ id: 'later', parked: true, stalled })
+  services.agents = { values: () => [exhausted, later] }
+  bridge.reconcileQueues(1000)
+  assert.deepEqual([exhausted.nudges, later.nudges], [1, 1])
+  assert.match(warnings.at(-1), /retrying the stalled queue of later/)
+  bridge.reconcileQueues(1000 + 60_000)
+  assert.deepEqual([exhausted.nudges, later.nudges], [1, 1])
+  bridge.reconcileQueues(1000 + 5 * 60_000 + 1)
+  assert.deepEqual([exhausted.nudges, later.nudges], [2, 2])
+  // Foreign Agents, busy Agents and empty queues are none of the bridge's business.
+  const foreign = agent({ isKodeNativeAgent: false, wakes: 0 })
+  const busy = agent({ status: 'running', wakes: 0 })
+  const empty = agent({ hasPendingWork: () => false, wakes: 0 })
+  services.agents = { values: () => [foreign, busy, empty] }
+  bridge.reconcileQueues(9000)
+  assert.deepEqual([foreign.wakes, busy.wakes, empty.wakes], [0, 0, 0])
+  // One Agent that cannot be woken does not stop the others.
+  const broken = agent({ id: 'broken', wake() { throw new Error('scope disposed') } })
+  const healthy = agent({ id: 'healthy' })
+  services.agents = { values: () => [broken, healthy] }
+  bridge.reconcileQueues(9000)
+  assert.equal(healthy.wakes, 1)
+  assert.match(warnings.at(-1), /could not resume the queue of broken: scope disposed/)
+  // Every publication pass runs the reconciliation.
+  let passes = 0
+  const publish = new RuntimeBridge({ get: key => services[key], logger: { warn } }, {})
+  publish.reconcileQueues = () => { passes++ }
+  publish.publishSnapshot = async () => {}
+  await publish.publish({})
+  await publish.publish({})
+  assert.equal(passes, 2)
 })
 
 test('runtime exposes Fast capabilities and sends Fast-only or combined changes through conversation selection', async () => {

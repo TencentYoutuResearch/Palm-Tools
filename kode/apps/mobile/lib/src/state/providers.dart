@@ -868,6 +868,7 @@ Object _sessionFields(SessionDto s) => (
           Object.hash(item.id, item.text, item.hasAttachments, item.createdAt),
     ),
   ),
+  s.queueStalled,
   s.botId,
   s.botName,
   s.botTagline,

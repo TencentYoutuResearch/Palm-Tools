@@ -791,7 +791,7 @@ void main() {
       container.read(sessionMessageQueueProvider)[7]!.single.status,
       SessionMessageQueueStatus.submitting,
     );
-    expect(find.text('Sent'), findsOneWidget);
+    expect(find.text('Sending'), findsOneWidget);
 
     receipt.complete(
       const InputDispatchReceipt(
@@ -800,7 +800,9 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text('Sent'), findsOneWidget);
+    // Accepted by the desktop but not yet written: queued, not sent.
+    expect(find.text('Queued'), findsOneWidget);
+    expect(find.text('Sent'), findsNothing);
 
     // Leaving/reopening before the canonical message arrives must retain SENT.
     // First remain on this exact route through receipts and status redraws.
@@ -843,6 +845,206 @@ void main() {
     );
     expect(find.text('keep this visible'), findsOneWidget);
     expect(find.text('Processed'), findsOneWidget);
+  });
+
+  testWidgets(
+    'the queue panel shows a long wait and the desktop stall report',
+    (tester) async {
+      final api = _FakeApiClient();
+      final events = StreamController<Envelope>();
+      addTearDown(events.close);
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(api),
+          eventStreamProvider.overrideWith((ref) => events.stream),
+        ],
+      );
+      addTearDown(container.dispose);
+      final queuedAt = DateTime.now().millisecondsSinceEpoch - 15 * 60 * 1000;
+      Map<String, dynamic> dto(Map<String, dynamic> extra) => {
+        'id': 7,
+        'backend_key': 'codex',
+        'runtime_backend_key': 'dsh:builtin-codex',
+        'title': 'Queued runtime session',
+        'status': 'busy',
+        'queued_inputs': [
+          {
+            'id': 'server-1',
+            'text': 'waiting text',
+            'text_preview': 'waiting text',
+            'created_at': queuedAt,
+          },
+        ],
+        ...extra,
+      };
+      api.sessions = [SessionDto.fromJson(dto({}))];
+      Envelope updated(Map<String, dynamic> body) => Envelope(
+        protocolVersion: 'v1',
+        schemaVersion: 1,
+        sessionId: 7,
+        ts: DateTime.now().millisecondsSinceEpoch,
+        type: 'session.updated',
+        payload: body,
+      );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: KillLaTheme.light(),
+            home: const SessionDetailScreen(sessionId: 7),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // The input is accepted but has not reached the Agent; the panel says so.
+      expect(find.text('待发送队列 (1) · 已等待 15m'), findsOneWidget);
+      expect(find.textContaining('队列已停止重试'), findsNothing);
+
+      // The desktop reports why it stopped with this input still queued.
+      events.add(
+        updated(
+          dto({
+            'queue_stalled': {
+              'since': queuedAt,
+              'attempts': 6,
+              'retry_at': null,
+              'error': 'EIO: Agent registry write failed',
+            },
+          }),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('队列已停止重试：EIO: Agent registry write failed。修复原因或发送新消息后会继续处理。'),
+        findsOneWidget,
+      );
+
+      // A recovering desktop is still retrying, which is a different notice.
+      events.add(
+        updated(
+          dto({
+            'queue_stalled': {
+              'attempts': 2,
+              'retry_at': DateTime.now().millisecondsSinceEpoch + 5000,
+              'error': 'EIO: Agent registry write failed',
+            },
+          }),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('队列暂时无法启动，桌面端正在重试（已 2 次）：EIO: Agent registry write failed'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('队列已停止重试'), findsNothing);
+
+      // The queue resumes: the notice and the wait disappear with the queue.
+      events.add(updated(dto({'status': 'idle', 'queued_inputs': <Object>[]})));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('队列暂时无法启动'), findsNothing);
+      expect(find.textContaining('待发送队列'), findsNothing);
+    },
+  );
+
+  test('delivery labels separate queued from sent and surface a long wait', () {
+    const soon = Duration(seconds: 30);
+    const late = Duration(minutes: 5);
+    final stalled = QueueStalled.fromJson({
+      'attempts': 6,
+      'retry_at': null,
+      'error': 'EIO',
+    });
+    final retrying = QueueStalled.fromJson({'attempts': 2, 'retry_at': 99});
+
+    expect(deliveryLabel(null, waiting: soon), isNull);
+    expect(
+      deliveryLabel(SessionMessageQueueStatus.submitting, waiting: soon)!.label,
+      'Sending',
+    );
+    expect(
+      deliveryLabel(SessionMessageQueueStatus.queued, waiting: soon)!.label,
+      'Queued',
+    );
+    expect(
+      deliveryLabel(SessionMessageQueueStatus.sent, waiting: soon)!.label,
+      'Sent',
+    );
+    expect(
+      deliveryLabel(SessionMessageQueueStatus.processed, waiting: late)!.label,
+      'Processed',
+    );
+    expect(
+      deliveryLabel(SessionMessageQueueStatus.failed, waiting: soon)!.label,
+      'Not sent',
+    );
+
+    // Just under the limit stays quiet; from the limit on, the wait is shown.
+    expect(
+      deliveryLabel(
+        SessionMessageQueueStatus.queued,
+        waiting: queuedNoticeAfter - const Duration(seconds: 1),
+      )!.label,
+      'Queued',
+    );
+    expect(
+      deliveryLabel(SessionMessageQueueStatus.queued, waiting: late)!.label,
+      'Queued 5m',
+    );
+    expect(
+      deliveryLabel(SessionMessageQueueStatus.sent, waiting: late)!.label,
+      'Sent 5m',
+    );
+
+    // The desktop's own stall report is shown as such, and only for queued input.
+    expect(
+      deliveryLabel(
+        SessionMessageQueueStatus.queued,
+        waiting: soon,
+        stalled: stalled,
+      )!.label,
+      'Queued · stalled',
+    );
+    expect(
+      deliveryLabel(
+        SessionMessageQueueStatus.queued,
+        waiting: soon,
+        stalled: stalled,
+      )!.alert,
+      isTrue,
+    );
+    expect(
+      deliveryLabel(
+        SessionMessageQueueStatus.queued,
+        waiting: soon,
+        stalled: retrying,
+      )!.label,
+      'Queued · retrying',
+    );
+    expect(
+      deliveryLabel(
+        SessionMessageQueueStatus.queued,
+        waiting: soon,
+        stalled: retrying,
+      )!.alert,
+      isFalse,
+    );
+    expect(
+      deliveryLabel(
+        SessionMessageQueueStatus.sent,
+        waiting: soon,
+        stalled: stalled,
+      )!.label,
+      'Sent',
+    );
+    expect(
+      deliveryLabel(
+        SessionMessageQueueStatus.queued,
+        waiting: late,
+        stalled: stalled,
+      )!.alert,
+      isTrue,
+    );
   });
 
   testWidgets('repeated user text keeps both message bubbles after sync', (
