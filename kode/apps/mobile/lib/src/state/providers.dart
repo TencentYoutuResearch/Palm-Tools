@@ -1810,21 +1810,28 @@ final sessionMessageQueueProvider =
     >(SessionMessageQueueNotifier.new);
 
 final busySendPreferenceProvider =
-    AsyncNotifierProvider<BusySendPreference, String>(BusySendPreference.new);
+    AsyncNotifierProvider<BusySendPreference, String?>(BusySendPreference.new);
 
-class BusySendPreference extends AsyncNotifier<String> {
+/// The phone's default Send action while the Agent runs. `null` follows the
+/// desktop's `busy_send_mode`, which stays authoritative on every submission.
+class BusySendPreference extends AsyncNotifier<String?> {
   static const _key = 'busy_send_mode';
 
   @override
-  Future<String> build() async {
+  Future<String?> build() async {
     final preferences = await SharedPreferences.getInstance();
-    return preferences.getString(_key) == 'steer' ? 'steer' : 'queue';
+    final raw = preferences.getString(_key);
+    return raw == 'steer' || raw == 'queue' ? raw : null;
   }
 
-  Future<void> setMode(String mode) async {
+  Future<void> setMode(String? mode) async {
     state = AsyncData(mode);
     final preferences = await SharedPreferences.getInstance();
-    await preferences.setString(_key, mode);
+    if (mode == null) {
+      await preferences.remove(_key);
+    } else {
+      await preferences.setString(_key, mode);
+    }
   }
 }
 
