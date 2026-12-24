@@ -1548,6 +1548,25 @@ async fn sessions_and_profiles_are_tenant_scoped() {
     assert_eq!(next["profile"]["name"], "marx");
 }
 
+#[tokio::test]
+async fn a_replayed_refresh_token_is_refused_by_name_and_ends_the_session() {
+    let (h, fake) = session_relay().await;
+    let phone = palm_session(&h.base, &fake, "phone-install-0001", "Phone").await;
+    let first = phone["refresh_token"].as_str().unwrap();
+    let (status, next) = refresh(&h.base, first).await;
+    assert_eq!(status, 200);
+    let newest = next["refresh_token"].as_str().unwrap();
+    assert_eq!(refresh(&h.base, newest).await.0, 200);
+    // Two generations back is a replay, whatever the timing.
+    let (status, body) = refresh(&h.base, first).await;
+    assert_eq!(status, 401);
+    assert_eq!(body["error"], "refresh_replayed");
+    // The session is gone, so its newest token is refused like any other.
+    let (status, body) = refresh(&h.base, newest).await;
+    assert_eq!(status, 401);
+    assert_eq!(body["error"], "unauthorized");
+}
+
 async fn post_as_device_with(base: &str, path: &str, device: &str, body: Value) -> (u16, Value) {
     let response = reqwest::Client::new()
         .post(format!("{base}{path}"))
