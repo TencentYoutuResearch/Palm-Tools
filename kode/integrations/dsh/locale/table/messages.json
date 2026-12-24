@@ -26057,6 +26057,15 @@
       "de": "Delegation fehlgeschlagen: ",
       "ru": "Ошибка делегирования: ",
       "pt": "Falha no envio: "
+    },
+    "暂未在当前会话中找到该通信消息": {
+      "en": "This relay message could not be located in the current session",
+      "ja": "現在のセッションでこの通信メッセージが見つかりませんでした",
+      "es": "No se pudo localizar este mensaje de comunicación en la sesión actual",
+      "fr": "Ce message de communication est introuvable dans la session en cours",
+      "de": "Diese Kommunikationsnachricht konnte in der aktuellen Sitzung nicht gefunden werden",
+      "ru": "Не удалось найти это сообщение связи в текущей сессии",
+      "pt": "Não foi possível localizar esta mensagem de comunicação na sessão atual"
     }
   }
 }

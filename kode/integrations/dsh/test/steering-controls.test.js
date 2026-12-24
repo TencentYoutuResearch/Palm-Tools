@@ -223,7 +223,8 @@ test('session communication cards omit the withdraw button while preserving hist
     fetchHost: path => { calls.push(path); throw new Error(`unexpected fetchHost(${path})`) },
     textContent: content => typeof content === 'string' ? content : content?.[0]?.text ?? '',
     cardKey: id => id,
-    DisclosurePanelRows: 'DisclosurePanelRows',
+    PanelList: 'PanelList',
+    SessionPanelRow: 'SessionPanelRow',
     PanelMarkdown: 'PanelMarkdown',
     Failure: 'Failure',
     SessionImages: 'SessionImages',
@@ -297,13 +298,14 @@ test('session communication cards omit the withdraw button while preserving hist
   }))
   assert.match(JSON.stringify(waitingCard), /等待对方回复，已入队/)
 
-  const panelRows = scope.CommunicationRows({ sessionId: 'sender', sessions, messages: relays }).props
-  const renderedDetails = relays.map(row => ({ props: panelRows.rowProps(row), detail: expand(panelRows.content(row)) }))
-  assert.equal(renderedDetails.some(entry => /撤回/.test(JSON.stringify(entry))), false)
-  assert.match(renderedDetails[0].props.hint, /等待对方回复，已入队/)
-  assert.match(renderedDetails[1].props.hint, /已收到回复/)
-  assert.match(JSON.stringify(renderedDetails[2].detail), /投递结果待确认，对方可能已收到/)
-  assert.match(JSON.stringify(renderedDetails[3].detail), /未送达：已拒绝/)
+  const panelTree = scope.CommunicationRows({ sessionId: 'sender', sessions, messages: relays })
+  const panelList = panelTree.children.find(child => child?.type === 'PanelList')
+  const renderedRows = relays.map(row => panelList.props.renderRow(row).props)
+  assert.equal(renderedRows.some(entry => /撤回/.test(JSON.stringify(entry))), false)
+  assert.match(renderedRows[0].hint, /等待对方回复，已入队/)
+  assert.match(renderedRows[1].hint, /已收到回复/)
+  assert.match(renderedRows[2].hint, /投递结果待确认，对方可能已收到/)
+  assert.match(renderedRows[3].hint, /未送达：已拒绝/)
 
   const incoming = expand(scope.RelayCard({
     relay: { id: 'r-in', address: 'local/peer', replyTo: 'm-ans', title: '评审结论', content: '通过' },

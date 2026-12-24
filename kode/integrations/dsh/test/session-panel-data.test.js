@@ -45,7 +45,28 @@ test('inbound and outbound Kode messages keep their real peer and transport stat
   )
   assert.deepEqual(state.relays, [
     { id: 'incoming', nodeId: source.node_id, sessionId: source.session_id, direction: 'received', reply: true, replyTo: 'earlier', title: 'Review details', content: 'A requested review' },
-    { id: 'outgoing', nodeId: source.node_id, sessionId: source.session_id, direction: 'sent', reply: true, replyTo: 'incoming', title: 'Review complete', status: 'queued', content: 'Reviewed' },
+    { id: 'outgoing', nodeId: source.node_id, sessionId: source.session_id, direction: 'sent', reply: true, replyTo: 'incoming', title: 'Review complete', status: 'queued', callId: 'direct-call', content: 'Reviewed' },
+  ])
+})
+
+test('relays record durable session eventSeq and tool callId for in-session jump navigation', () => {
+  const local = { node_id: 'local.example', session_id: 'me' }
+  const peer = { node_id: 'peer.example', session_id: 'reviewer' }
+  const inbound = relayInput({ id: 'in-1', source: peer, target: local, content: 'Please check', title: 'Inbound' }, 'input-1')
+  const outbound = { id: 'out-1', source: local, target: peer, content: 'Created task', title: 'Task' }
+  const reply = { id: 'reply-1', source: peer, target: local, content: 'All good', title: 'Done', in_reply_to: 'out-1' }
+  const state = project(
+    { seq: 12, type: 'user/message', data: inbound },
+    { seq: 18, type: 'tool/call', data: { callId: 'call-create', name: 'kode_sessions_create' } },
+    { seq: 19, type: 'tool/result', data: { message: { source: { callId: 'call-create' }, content: text(JSON.stringify({ assignment: outbound })) } } },
+    { seq: 25, type: 'tool/call', data: { callId: 'call-wait', name: 'kode_native_mcpToolCall', arguments: JSON.stringify({ tool: 'kode_sessions_wait' }) } },
+    { seq: 26, type: 'tool/result', data: { message: { source: { callId: 'call-wait' }, content: text(JSON.stringify({ result: { structuredContent: { events: [{ message: reply }] } } })) } } },
+  )
+  assert.equal(sessionPanelProjection.stateVersion, 7)
+  assert.deepEqual(state.relays.map(({ id, eventSeq, callId }) => ({ id, eventSeq, callId })), [
+    { id: 'in-1', eventSeq: 12, callId: undefined },
+    { id: 'out-1', eventSeq: 18, callId: 'call-create' },
+    { id: 'reply-1', eventSeq: 25, callId: 'call-wait' },
   ])
 })
 

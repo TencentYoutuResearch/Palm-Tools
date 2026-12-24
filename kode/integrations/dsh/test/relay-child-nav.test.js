@@ -60,9 +60,27 @@ function extractCss(rawStylesJs) {
   return rawStylesJs.slice(bodyStart, bodyEnd)
 }
 
-test('profile card CommunicationRows + SessionPanelRow: split chevron is independent button with no nesting and no blue underline CSS', () => {
+test('profile card CommunicationRows + SessionPanelRow: jump-to-message row keeps independent peer button with no nesting, no inline detail, and no blue underline CSS', async () => {
   const opened = []
-  let toggled = 0
+  let dismissed = 0
+  const scrolled = []
+  const attrs = new Map()
+  const targetEl = {
+    isConnected: true,
+    offsetWidth: 100,
+    parentElement: null,
+    hasAttribute: name => attrs.has(name),
+    setAttribute: (name, val) => attrs.set(name, val),
+    removeAttribute: name => attrs.delete(name),
+    closest: () => null,
+    scrollIntoView: opts => scrolled.push(opts),
+  }
+  const fakeDoc = {
+    querySelector: sel => sel.includes('data-conversation-session="s-self"') ? {
+      querySelectorAll: inner => inner.includes('data-kode-relay-id="m1"') ? [targetEl] : [],
+      querySelector: inner => inner.includes('data-kode-relay-id="m1"') ? targetEl : null,
+    } : (sel === '[data-conversation-session]' ? {} : null),
+  }
   const directory = {
     nodeId: 'local',
     sessions: [
@@ -72,18 +90,24 @@ test('profile card CommunicationRows + SessionPanelRow: split chevron is indepen
     error: '',
   }
   const local = { byId: { 's-self': { title: '当前会话' }, 's-peer': { title: 'DeepSeek 协助' } } }
+  let noticeState = null
   const scope = {
     h, kodeT, React: { Fragment: 'fragment' },
-    useSyncExternalStore: (_sub, get) => get(), useEffect() {}, useState: v => [v, () => {}], refreshNames() {},
+    document: fakeDoc,
+    setTimeout, clearTimeout, queueMicrotask,
+    useSyncExternalStore: (_sub, get) => get(), useEffect() {},
+    useState: v => [noticeState ?? v, next => { noticeState = typeof next === 'function' ? next(noticeState) : next }],
+    useRef: v => ({ current: v }),
+    refreshNames() {},
     namesStore: { subscribe() {}, getSnapshot: () => directory },
     useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
     useBotsData: () => ({ bots: [], agents: [] }),
     botOfSession: () => undefined,
     useAvatarRules: () => ({ rules: [], loaded: true }),
     useAvatarLibrary: () => ({ avatars: [], loaded: true }),
-    AgentAvatar: 'AgentAvatar', BotAvatar: 'BotAvatar', Tooltip: 'Tooltip',
-    IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconChevronDownOutlineRegular: 'chevron',
-    DisclosurePanelRows: 'DisclosurePanelRows', PanelMarkdown: 'PanelMarkdown', cardKey: id => id,
+    AgentAvatar: 'AgentAvatar', BotAvatar: 'BotAvatar', Tooltip: 'Tooltip', Toast: 'Toast',
+    IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconChevronDownOutlineRegular: 'chevron', IconInfoOutlineRegular: 'info',
+    PanelList: 'PanelList', PanelMarkdown: 'PanelMarkdown', cardKey: id => id,
     workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
     transport: { current: 'local' },
     switchHost: (_, { sessionId }) => opened.push(sessionId),
@@ -97,54 +121,221 @@ test('profile card CommunicationRows + SessionPanelRow: split chevron is indepen
     between('  function relayKind(', '  function KodeCommunication('),
   ].join('\n'), scope)
 
+  const expand = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? node.map(expand) : typeof node.type === 'function' ? expand(node.type(node.props)) : { ...node, children: expand(node.children) }
   const messages = [
     { id: 'm1', direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '派发任务', content: 'details' },
     { id: 'm2', direction: 'received', nodeId: 'remote-node', sessionId: 's-remote', title: '远端消息', content: 'remote' },
   ]
-  const captured = scope.CommunicationRows({
+  const tree = scope.CommunicationRows({
     sessionId: 's-self',
     sessions: { list: { subscribe() {}, getSnapshot: () => local } },
     messages,
-  }).props
+    dismissOverlay: () => { dismissed += 1 },
+  })
+  assert.equal(collectNodes(tree, n => n.props?.className === 'kode-panel-detail').length, 0, 'CommunicationRows never renders inline .kode-panel-detail')
+  const panelList = collectNodes(tree, n => n.type === 'PanelList')[0]
+  assert.ok(panelList, 'CommunicationRows renders through PanelList, not DisclosurePanelRows')
 
-  const localRowProps = captured.rowProps(messages[0])
-  const remoteRowProps = captured.rowProps(messages[1])
-  assert.equal(localRowProps.detailInteractive, true)
-  assert.equal(remoteRowProps.detailInteractive, false)
+  const localRowEl = panelList.props.renderRow(messages[0])
+  const remoteRowEl = panelList.props.renderRow(messages[1])
+  assert.equal(localRowEl.props.detailInteractive, true)
+  assert.equal(localRowEl.props.expanded, undefined, 'jump row omits disclosure expanded state')
+  assert.equal(remoteRowEl.props.detailInteractive, false)
+  assert.equal(remoteRowEl.props.expanded, undefined)
+
+  // Trailing glyph is RelayLocateIcon (not IconChevronDownOutlineRegular)
+  const trailingIcon = expand(localRowEl.props.trailing)
+  assert.equal(trailingIcon.type, 'svg')
+  assert.equal(trailingIcon.props['data-relay-jump-icon'], '')
+  assert.equal(collectNodes(trailingIcon, n => n.type === 'chevron').length, 0)
 
   // Local peer renders split row with independent .kode-panel-split-chevron button inside [data-row-part=trailing][data-split-chevron]
-  const splitRow = scope.SessionPanelRow({ ...localRowProps, compact: true, expanded: false, onClick: () => { toggled += 1 } })
+  const splitRow = expand(localRowEl)
   assert.equal(hasNestedButtons(splitRow), false, 'split SessionPanelRow must never nest buttons')
 
   const trailingWrap = collectNodes(splitRow, n => n.props?.['data-row-part'] === 'trailing')[0]
   assert.ok(trailingWrap)
   assert.equal(trailingWrap.props['data-split-chevron'], '')
-  const chevronBtn = collectNodes(trailingWrap, n => n.type === 'button' && n.props?.className === 'kode-panel-split-chevron')[0]
-  assert.ok(chevronBtn, 'split row upgrades trailing chevron to independent high-priority button')
-  assert.equal(chevronBtn.props['aria-expanded'], false)
+  const jumpActionBtn = collectNodes(trailingWrap, n => n.type === 'button' && n.props?.className === 'kode-panel-split-chevron')[0]
+  assert.ok(jumpActionBtn, 'split row upgrades trailing locate glyph to independent high-priority button')
+  assert.equal(jumpActionBtn.props['aria-expanded'], undefined)
 
-  // Clicking trailing chevron stops propagation and toggles expansion without jumping to peer
-  let chevronStopped = false
-  chevronBtn.props.onClick({ stopPropagation() { chevronStopped = true } })
-  assert.equal(chevronStopped, true)
-  assert.equal(toggled, 1)
+  // Clicking trailing jump button stops propagation, scrolls target relay into view, highlights it, and does NOT jump to peer
+  let actionStopped = false
+  jumpActionBtn.props.onClick({ stopPropagation() { actionStopped = true } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(actionStopped, true)
+  assert.equal(scrolled.length, 1)
+  assert.deepEqual({ ...scrolled[0] }, { behavior: 'smooth', block: 'center' })
+  assert.equal(attrs.has('data-kode-relay-highlight'), true)
+  assert.equal(dismissed, 1)
   assert.deepEqual(opened, [])
 
-  // Clicking peer link stops propagation and opens peer without toggling
+  // Clicking missing target (m2) fails gracefully with gentle Toast notice and does not throw or render .kode-panel-detail
+  const remoteRow = expand(remoteRowEl)
+  assert.equal(hasNestedButtons(remoteRow), false)
+  const remoteBtn = collectNodes(remoteRow, n => n.type === 'button' && n.props?.['data-row-part'] === 'body')[0]
+  remoteBtn.props.onClick({})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(noticeState?.text, '暂未在当前会话中找到该通信消息')
+  const withNotice = scope.CommunicationRows({
+    sessionId: 's-self',
+    sessions: { list: { subscribe() {}, getSnapshot: () => local } },
+    messages,
+  })
+  const toastNode = collectNodes(withNotice, n => n.type === 'Toast')[0]
+  assert.ok(toastNode, 'missing target renders gentle Toast notice')
+  assert.equal(toastNode.props.text, '暂未在当前会话中找到该通信消息')
+  assert.equal(collectNodes(withNotice, n => n.props?.className === 'kode-panel-detail').length, 0)
+
+  // Clicking peer link stops propagation and opens peer without triggering in-session jump
   const peerBtn = collectNodes(splitRow, n => n.type === 'button' && n.props?.className === 'kode-relay-peer-link')[0]
   assert.ok(peerBtn)
   assert.equal(collectNodes(peerBtn, n => n.props?.className === 'kode-relay-peer-ext').length, 0, 'profile card peer link adds no extra width icon')
   let peerStopped = false
   peerBtn.props.onClick({ stopPropagation() { peerStopped = true } })
   assert.equal(peerStopped, true)
-  assert.equal(toggled, 1)
+  assert.equal(scrolled.length, 1)
   assert.deepEqual(opened, ['s-peer'])
 
-  // Styles: no #3d6ff5 blue color and no underline on .kode-relay-peer-link:hover
+  // Styles: no #3d6ff5 blue color and no underline on .kode-relay-peer-link:hover, plus reduced-motion highlight CSS
   const peerLinkCss = stylesSource.slice(stylesSource.indexOf('.kode-relay-peer-link{'), stylesSource.indexOf('.kode-panel-detail{'))
   assert.doesNotMatch(peerLinkCss, /#3d6ff5/i, '.kode-relay-peer-link hover must not use #3d6ff5 blue')
   assert.doesNotMatch(peerLinkCss, /text-decoration:\s*underline/i, '.kode-relay-peer-link hover must not use underline')
   assert.match(stylesSource, /\[data-kode-panel-row\]>\[data-row-part=trailing\]\[data-split-chevron\]\{[^}]*z-index:3;[^}]*opacity:0;pointer-events:none/)
+  assert.match(stylesSource, /\[data-kode-relay-highlight\]\{[^}]*animation:kode-relay-jump-flash/)
+  assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\[data-kode-relay-highlight\]\{animation:none;/)
+
+  // Verify jumpToRelayMessage across collapsed beforematch unfold, loadThrough/loadOlder history loading, reduced motion, and safe fallback
+  const makeEl = (parent = null, initialAttrs = {}) => {
+    const map = new Map(Object.entries(initialAttrs))
+    const listeners = new Map()
+    const elScrolled = []
+    const el = {
+      isConnected: true,
+      offsetWidth: 42,
+      parentElement: parent,
+      scrolled: elScrolled,
+      hasAttribute: k => map.has(k),
+      setAttribute: (k, v) => map.set(k, v),
+      removeAttribute: k => map.delete(k),
+      addEventListener: (t, fn) => listeners.set(t, fn),
+      dispatchEvent: ev => { listeners.get(ev.type)?.(ev); return true },
+      closest: sel => {
+        if (sel !== '[hidden]') return null
+        let cur = el
+        while (cur) { if (cur.hasAttribute('hidden')) return cur; cur = cur.parentElement }
+        return null
+      },
+      scrollIntoView: opts => elScrolled.push({ ...opts }),
+    }
+    return el
+  }
+
+  // 1. Collapsed turn-process + step-process ancestors unfold via beforematch outermost-first before scrolling
+  const revealOrder = []
+  const outerHidden = makeEl(null, { hidden: 'until-found' })
+  outerHidden.addEventListener('beforematch', () => { revealOrder.push('outer'); outerHidden.removeAttribute('hidden') })
+  const innerHidden = makeEl(outerHidden, { hidden: 'until-found' })
+  innerHidden.addEventListener('beforematch', () => { revealOrder.push('inner'); innerHidden.removeAttribute('hidden') })
+  const collapsedTarget = makeEl(innerHidden)
+  const doc1 = {
+    querySelector: sel => sel.includes('data-conversation-session="s1"') ? {
+      querySelectorAll: inner => inner.includes('data-kode-relay-id="r-collapsed"') ? [collapsedTarget] : [],
+    } : (sel === '[data-conversation-session]' ? {} : null),
+  }
+  let located = 0
+  const ok1 = await scope.jumpToRelayMessage({
+    row: { id: 'r-collapsed' },
+    sessionId: 's1',
+    doc: doc1,
+    onLocated: () => { located += 1 },
+    onUnavailable: assert.fail,
+  })
+  assert.equal(ok1, true)
+  assert.deepEqual(revealOrder, ['outer', 'inner'])
+  assert.equal(located, 1)
+  assert.deepEqual(collapsedTarget.scrolled, [{ behavior: 'smooth', block: 'center' }])
+  assert.equal(collapsedTarget.hasAttribute('data-kode-relay-highlight'), true)
+
+  // 2. Unloaded history with eventSeq calls session.loadThrough(eventSeq)
+  let loadedSeq = null
+  const olderEl = makeEl()
+  const doc2 = {
+    querySelector: sel => sel.includes('data-conversation-session="s2"') ? {
+      querySelectorAll: inner => loadedSeq !== null && inner.includes('data-kode-relay-id="r-old"') ? [olderEl] : [],
+    } : (sel === '[data-conversation-session]' ? {} : null),
+  }
+  const sessions2 = {
+    binding: id => id === 's2' ? {
+      session: {
+        getSnapshot: () => ({ openState: 'open', hasMore: loadedSeq === null, baseSeq: loadedSeq === null ? 50 : 10 }),
+        loadThrough: async seq => { loadedSeq = seq },
+      },
+    } : undefined,
+  }
+  const ok2 = await scope.jumpToRelayMessage({
+    row: { id: 'r-old', eventSeq: 12 },
+    sessionId: 's2',
+    sessions: sessions2,
+    doc: doc2,
+    onUnavailable: assert.fail,
+  })
+  assert.equal(ok2, true)
+  assert.equal(loadedSeq, 12)
+  assert.equal(olderEl.scrolled.length, 1)
+
+  // 3. Legacy projection without eventSeq pages via loadOlder and falls back to [data-chat-call-id]
+  let olderPages = 0
+  const callEl = makeEl()
+  const doc3 = {
+    querySelector: sel => sel.includes('data-conversation-session="s3"') ? {
+      querySelectorAll: inner => olderPages >= 2 && inner.includes('data-chat-call-id="call-mcp-1"') ? [callEl] : [],
+    } : (sel === '[data-conversation-session]' ? {} : null),
+  }
+  const sessions3 = {
+    binding: () => ({
+      session: {
+        getSnapshot: () => ({ openState: 'open', hasMore: olderPages < 4, baseSeq: 100 - olderPages * 20 }),
+        loadOlder: async () => { olderPages += 1 },
+      },
+    }),
+  }
+  const ok3 = await scope.jumpToRelayMessage({
+    row: { id: 'r-mcp', callId: 'call-mcp-1' },
+    sessionId: 's3',
+    sessions: sessions3,
+    doc: doc3,
+    onUnavailable: assert.fail,
+  })
+  assert.equal(ok3, true)
+  assert.equal(olderPages, 2)
+  assert.equal(callEl.scrolled.length, 1)
+
+  // 4. Reduced motion switches scrollIntoView behavior to 'auto' and missing target triggers onUnavailable safely
+  const origMatchMedia = scope.matchMedia
+  try {
+    scope.matchMedia = q => ({ matches: q.includes('prefers-reduced-motion: reduce') })
+    const reducedEl = makeEl()
+    const doc4 = { querySelector: () => null, querySelectorAll: inner => inner.includes('data-kode-relay-id="r-rm"') ? [reducedEl] : [] }
+    const ok4 = await scope.jumpToRelayMessage({ row: { id: 'r-rm' }, sessionId: 's4', doc: doc4, onUnavailable: assert.fail })
+    assert.equal(ok4, true)
+    assert.deepEqual(reducedEl.scrolled, [{ behavior: 'auto', block: 'center' }])
+  } finally {
+    scope.matchMedia = origMatchMedia
+  }
+
+  let unavailableCalls = 0
+  const docMiss = { querySelector: () => null, querySelectorAll: () => [] }
+  const okMiss = await scope.jumpToRelayMessage({
+    row: { id: 'r-pruned' },
+    sessionId: 's-miss',
+    sessions: { binding: () => ({ session: { getSnapshot: () => ({ openState: 'open', hasMore: false }), loadOlder: assert.fail } }) },
+    doc: docMiss,
+    onUnavailable: () => { unavailableCalls += 1 },
+  })
+  assert.equal(okMiss, false)
+  assert.equal(unavailableCalls, 1)
 })
 
 test('inline RelayToggle / RelayCard / MessagingTool: non-button header, Style A peer link for local peers, plain text for unreachable remote peers, zero nested buttons', () => {
@@ -202,6 +393,7 @@ test('inline RelayToggle / RelayCard / MessagingTool: non-button header, Style A
     sessionId: 's-self',
   }))
   assert.equal(hasNestedButtons(localCard), false, 'RelayCard must have zero nested buttons')
+  assert.equal(localCard.props['data-kode-relay-id'], 'r1', 'RelayCard exposes data-kode-relay-id')
   const toggleHeader = collectNodes(localCard, n => n.props?.className === 'kode-relay-toggle')[0]
   assert.equal(toggleHeader.type, 'div')
   const peerBtn = collectNodes(localCard, n => n.type === 'button' && n.props?.className === 'kode-relay-peer-link is-inline')[0]
@@ -255,6 +447,7 @@ test('inline RelayToggle / RelayCard / MessagingTool: non-button header, Style A
     sessionId: 's-self',
   }))
   assert.equal(hasNestedButtons(sendLocal), false, 'MessagingTool must have zero nested buttons')
+  assert.equal(sendLocal.props['data-kode-relay-id'], 'm1', 'MessagingTool send card exposes data-kode-relay-id')
   const sendPeerBtn = collectNodes(sendLocal, n => n.type === 'button' && n.props?.className === 'kode-relay-peer-link is-inline')[0]
   assert.ok(sendPeerBtn)
   sendPeerBtn.props.onClick({ stopPropagation() {} })
@@ -695,7 +888,7 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
       <span data-row-part="body" class="kode-panel-split-body" id="comm-body">
         <span data-row-part="icon">✈</span>
         <span data-row-part="lines" id="comm-lines">
-          <button type="button" class="kode-panel-split-toggle" id="comm-toggle" aria-expanded="false">
+          <button type="button" class="kode-panel-split-toggle" id="comm-toggle">
             <span data-row-part="content">Fix-Wallpaper</span>
           </button>
           <span data-row-part="detail">
@@ -710,15 +903,15 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
         </span>
       </span>
       <span data-row-part="trailing" data-split-chevron="" id="comm-trailing">
-        <button type="button" class="kode-panel-split-chevron" id="comm-chevron" aria-expanded="false">
-          <svg width="14" height="14" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" stroke="currentColor" fill="none"/></svg>
+        <button type="button" class="kode-panel-split-chevron" id="comm-chevron">
+          <svg width="14" height="14" viewBox="0 0 16 16" data-relay-jump-icon=""><circle cx="8" cy="8" r="4" stroke="currentColor" fill="none"/><path d="M8 1.75v2M8 12.25v2M1.75 8h2M12.25 8h2" stroke="currentColor" fill="none"/></svg>
         </button>
       </span>
     </div>
   </div>
 
   <div class="chat-col">
-    <section class="kode-relay" id="inline-card">
+    <section class="kode-relay" id="inline-card" data-kode-relay-id="m1">
       <div class="kode-relay-toggle" id="inline-toggle">
         <span class="kode-relay-icon">✉</span>
         <span class="kode-relay-title" id="inline-title">汇报：Feat-Relay Child Nav</span>
@@ -762,19 +955,19 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
   </div>
 
   <script>
-    window.__log = { panelToggle: 0, panelJump: 0, inlineToggle: 0, inlineJump: 0, parentBack: 0, parentCtxMenu: 0 };
-    const setPanelExpanded = next => {
-      document.getElementById('comm-toggle').setAttribute('aria-expanded', String(next));
-      document.getElementById('comm-chevron').setAttribute('aria-expanded', String(next));
+    window.__log = { panelLocate: 0, panelJump: 0, inlineToggle: 0, inlineJump: 0, parentBack: 0, parentCtxMenu: 0 };
+    const locatePanelRow = () => {
+      window.__log.panelLocate += 1;
+      const target = document.querySelector('[data-kode-relay-id="m1"]');
+      if (target) {
+        target.removeAttribute('data-kode-relay-highlight');
+        void target.offsetWidth;
+        target.setAttribute('data-kode-relay-highlight', '');
+      }
     };
-    const togglePanel = () => {
-      window.__log.panelToggle += 1;
-      const cur = document.getElementById('comm-chevron').getAttribute('aria-expanded') === 'true';
-      setPanelExpanded(!cur);
-    };
-    document.getElementById('comm-body').addEventListener('click', e => { if (!e.target.closest('button,a')) togglePanel(); });
-    document.getElementById('comm-toggle').addEventListener('click', togglePanel);
-    document.getElementById('comm-chevron').addEventListener('click', e => { e.stopPropagation(); togglePanel(); });
+    document.getElementById('comm-body').addEventListener('click', e => { if (!e.target.closest('button,a')) locatePanelRow(); });
+    document.getElementById('comm-toggle').addEventListener('click', locatePanelRow);
+    document.getElementById('comm-chevron').addEventListener('click', e => { e.stopPropagation(); locatePanelRow(); });
     document.getElementById('panel-peer-link').addEventListener('click', e => { e.stopPropagation(); window.__log.panelJump += 1; });
 
     const toggleInline = () => {
@@ -894,8 +1087,32 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
     await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: peerMidX, y: peerMidY, button: 'left', clickCount: 1 })
 
     const afterPanelClicks = await evalJs('window.__log')
-    assert.equal(afterPanelClicks.panelToggle, 1, 'clicking right chevron expands row')
-    assert.equal(afterPanelClicks.panelJump, 1, 'clicking middle of peer link jumps to peer without triggering toggle')
+    assert.equal(afterPanelClicks.panelLocate, 1, 'clicking right locate button jumps to in-session relay card')
+    assert.equal(afterPanelClicks.panelJump, 1, 'clicking middle of peer link jumps to peer without triggering locate')
+
+    // 4b. Verify [data-kode-relay-highlight] applies restrained flash animation in normal mode and static outline under prefers-reduced-motion: reduce
+    const normalHighlight = await evalJs(`(() => {
+      const card = document.getElementById('inline-card');
+      const s = getComputedStyle(card);
+      return {
+        attr: card.hasAttribute('data-kode-relay-highlight'),
+        animationName: s.animationName,
+        animationDuration: s.animationDuration,
+      };
+    })()`)
+    assert.equal(normalHighlight.attr, true)
+    assert.equal(normalHighlight.animationName, 'kode-relay-jump-flash')
+    assert.equal(normalHighlight.animationDuration, '1.6s')
+
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+    const reducedHighlight = await evalJs(`(() => {
+      const card = document.getElementById('inline-card');
+      const s = getComputedStyle(card);
+      return { animationName: s.animationName, outlineStyle: s.outlineStyle };
+    })()`)
+    assert.equal(reducedHighlight.animationName, 'none', 'prefers-reduced-motion disables jump flash animation')
+    assert.equal(reducedHighlight.outlineStyle, 'solid', 'prefers-reduced-motion keeps a quiet static outline')
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
 
     // 5. Inline RelayCard: hover Style A peer link -> no blue underline, ↗ becomes visible; click jumps without toggling; click title & chevron toggles
     const inlineCoords = await evalJs(`(() => {
