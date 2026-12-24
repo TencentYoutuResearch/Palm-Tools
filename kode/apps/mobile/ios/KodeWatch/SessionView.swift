@@ -94,25 +94,33 @@ struct SessionView: View {
 
   private static let bottomID = "bottom"
 
-  /// SwiftUI has no dictation API on watchOS. WatchKit's text input
-  /// controller with no suggestions and plain mode skips the suggestion list;
-  /// watches with a keyboard still open on the keyboard first.
   private func dictate() {
-    guard let controller = WKApplication.shared().visibleInterfaceController else {
+    guard presentDictation({ text in
+      guard !text.isEmpty else { return }
+      dictationError = nil
+      store.send(sessionID: sessionID, text: text)
+    }) else {
       dictationError = "Dictation is unavailable here."
       return
     }
-    controller.presentTextInputController(withSuggestions: nil, allowedInputMode: .plain) {
-      results in
-      let text = (results ?? []).compactMap { $0 as? String }.joined(separator: " ")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !text.isEmpty else { return }
-      DispatchQueue.main.async {
-        dictationError = nil
-        store.send(sessionID: sessionID, text: text)
-      }
-    }
   }
+}
+
+/// SwiftUI has no dictation API on watchOS. WatchKit's text input
+/// controller with no suggestions and plain mode skips the suggestion list;
+/// watches with a keyboard still open on the keyboard first. The completion
+/// runs on the main queue with the spoken text, empty when nothing was said.
+/// Returns false when there is no interface to present it on.
+@MainActor
+func presentDictation(_ completion: @escaping (String) -> Void) -> Bool {
+  guard let controller = WKApplication.shared().visibleInterfaceController else { return false }
+  controller.presentTextInputController(withSuggestions: nil, allowedInputMode: .plain) {
+    results in
+    let text = (results ?? []).compactMap { $0 as? String }.joined(separator: " ")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    DispatchQueue.main.async { completion(text) }
+  }
+  return true
 }
 
 /// Delivery label under a user bubble, mirroring the phone composer.

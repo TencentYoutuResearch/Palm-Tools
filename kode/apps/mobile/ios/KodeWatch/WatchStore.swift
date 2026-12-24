@@ -47,10 +47,19 @@ final class WatchStore: ObservableObject {
   @Published private(set) var rows: [SessionRow] = []
   @Published private(set) var phase: WatchPhase = .unpaired
   @Published private(set) var outbound: [OutboundMessage] = []
-  /// Rows grouped by working directory, in sticky activity order.
+  /// Rows grouped by working directory, in sticky activity order. A
+  /// partner's conversations are listed under the partner instead.
   @Published private(set) var folders: [FolderGroup] = []
+  /// Every partner of the desktop, in sticky activity order.
+  @Published private(set) var partners: [Partner] = []
+  /// The partner task board, decisions first.
+  @Published private(set) var partnerTasks: [PartnerTask] = []
+  private var roster: [PartnerIdentity] = []
+  /// Polls since the roster was last read; starts due.
+  private var rosterPolls = WatchStore.rosterEveryPolls
   private var sessionOrder = StickyOrder()
   private var folderOrder = StickyOrder()
+  private var partnerOrder = StickyOrder()
   /// Transcript lines that are watch sends confirmed by the CLI.
   @Published private(set) var processedLineIDs = Set<String>()
   @Published var selectedKey: String? {
@@ -62,6 +71,9 @@ final class WatchStore: ObservableObject {
 
   private static let selectedKeyDefault = "selected_binding"
   private static let pollInterval: UInt64 = 4_000_000_000
+  /// The task board is read on every poll; the roster, which rarely changes,
+  /// every this many polls.
+  private static let rosterEveryPolls = 10
   private let link = PhoneLink()
   private var api: KodeAPI?
   private var pollTask: Task<Void, Never>?
@@ -88,6 +100,13 @@ final class WatchStore: ObservableObject {
 
   func row(_ id: Int) -> SessionRow? { rows.first { $0.id == id } }
 
+  func partner(_ id: String) -> Partner? { partners.first { $0.id == id } }
+
+  func partnerTask(_ id: String) -> PartnerTask? { partnerTasks.first { $0.id == id } }
+
+  /// Partner tasks waiting on the user, for the entry pinned on top.
+  var decisions: [PartnerTask] { partnerTasks.filter(\.needsUser) }
+
   func setForeground(_ foreground: Bool) {
     pollTask?.cancel()
     pollTask = nil
@@ -109,6 +128,12 @@ final class WatchStore: ObservableObject {
     if rows.isEmpty, phase != .ready { phase = .loading }
     do {
       let sessions = try await api.sessions()
+      let readsRoster = rosterPolls >= Self.rosterEveryPolls
+      rosterPolls = readsRoster ? 0 : rosterPolls + 1
+      async let boardRequest = Self.partnerBoard(
+        api,
+        readRoster: readsRoster,
+        keeping: (roster: roster, tasks: partnerTasks))
       let loaded = await withTaskGroup(of: SessionRow.self) { group in
         for session in sessions {
           group.addTask {
@@ -126,10 +151,17 @@ final class WatchStore: ObservableObject {
         for await row in group { rows.append(row) }
         return rows
       }
+      let board = try await boardRequest
       // Ignore results for a desktop the user switched away from meanwhile.
       guard api === self.api else { return }
+      let owners = partnerOwners(loaded)
       rows = loaded
-      folders = arrange(loaded)
+      folders = arrange(loaded.filter { owners[$0.id] == nil })
+      roster = board.roster
+      partnerTasks = PartnerTask.urgentFirst(board.tasks)
+      partners = arrangePartners(
+        roster: board.roster, rows: loaded, owners: owners, tasks: board.tasks,
+        order: &partnerOrder, now: Date())
       phase = .ready
       reconcileOutbound()
       buzzForNewPrompts()
@@ -139,6 +171,22 @@ final class WatchStore: ObservableObject {
     } catch {
       phase = .failed(error.localizedDescription)
     }
+  }
+
+  /// The partner board is read alongside the sessions and never keeps the
+  /// session list from updating: a desktop without the workbench endpoints,
+  /// or a relay whose desktop is away, leaves the previous board in place.
+  /// Only a rejected token is passed on. Each value is assigned once the
+  /// refresh knows it still belongs to the selected desktop.
+  private static func partnerBoard(
+    _ api: KodeAPI,
+    readRoster: Bool,
+    keeping previous: (roster: [PartnerIdentity], tasks: [PartnerTask])
+  ) async throws -> (roster: [PartnerIdentity], tasks: [PartnerTask]) {
+    let tasks = try await keepingPrevious { try await api.partnerTasks() } ?? previous.tasks
+    guard readRoster else { return (previous.roster, tasks) }
+    let roster = try await keepingPrevious { try await api.partnerRoster() } ?? previous.roster
+    return (roster, tasks)
   }
 
   func answer(sessionID: Int, questions: [PendingQuestion], choices: [String: Int]) async throws {
@@ -162,6 +210,19 @@ final class WatchStore: ObservableObject {
 
   func respondToPlan(sessionID: Int, planID: String, accept: Bool) async throws {
     try await api?.planResponse(sessionID, planID: planID, accept: accept)
+    await refresh()
+  }
+
+  /// Approves or turns down a partner's plan, or turns down its drafted
+  /// message, exactly as the phone's task board does.
+  func review(taskID: String, approve: Bool, note: String?) async throws {
+    try await api?.reviewPartnerTask(taskID, approve: approve, note: note)
+    await refresh()
+  }
+
+  /// Moves a plain partner task to its next status.
+  func advance(taskID: String, to status: String) async throws {
+    try await api?.advancePartnerTask(taskID, to: status)
     await refresh()
   }
 
@@ -237,11 +298,20 @@ final class WatchStore: ObservableObject {
     guard let binding else {
       api = nil
       rows = []
+      roster = []
+      partnerTasks = []
+      partners = []
       phase = .unpaired
       return
     }
     // Token rotations reuse the desktop; only a different desktop resets.
-    if api?.binding.storageKey != binding.storageKey { rows = [] }
+    if api?.binding.storageKey != binding.storageKey {
+      rows = []
+      roster = []
+      partnerTasks = []
+      partners = []
+      rosterPolls = Self.rosterEveryPolls
+    }
     if api?.binding != binding {
       api = KodeAPI(binding: binding)
       phase = rows.isEmpty ? .loading : phase
@@ -254,12 +324,12 @@ final class WatchStore: ObservableObject {
     link.requestCredentials()
   }
 
+  /// Buzzes once per prompt or partner task that starts waiting on the user.
   private func buzzForNewPrompts() {
-    let current = Set(rows.compactMap(\.pendingKey))
-    if !current.subtracting(notifiedPending).isEmpty {
+    let current = attentionKeys(rows: rows, tasks: partnerTasks)
+    if noteAttention(current, seen: &notifiedPending) {
       WKInterfaceDevice.current().play(.notification)
     }
-    notifiedPending = current
   }
 
   private func arrange(_ rows: [SessionRow]) -> [FolderGroup] {
@@ -295,7 +365,7 @@ final class WatchStore: ObservableObject {
 }
 
 extension SessionRow {
-  fileprivate var pendingKey: String? { pending.map { "\(id)/\($0.key)" } }
+  var pendingKey: String? { pending.map { "\(id)/\($0.key)" } }
 }
 
 enum WKHaptics {
