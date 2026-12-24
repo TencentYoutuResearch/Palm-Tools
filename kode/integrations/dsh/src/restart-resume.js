@@ -46,6 +46,27 @@ export function interruptedByRestart(events) {
   if (reason?.kind === 'aborted' && reason.reason?.kind === 'disposed') return true
   return reason?.kind === 'interrupted' && events.some(event => event.type === 'plugin:kode/restart-interrupted' && event.data?.startSeq === start.seq)
 }
+
+/** How a Host restart left the log's last turn, for the runtime bridge to
+ *  mark the idle that closes it; undefined when it ended any other way. Only
+ *  the last turn is reported: a later turn means the cut was already mended. */
+export function lastTurnInterruption(events, persistedCount = events.length) {
+  const start = events.findLast(event => event.type === 'turn/start')
+  const endIndex = events.findLastIndex(event => event.type === 'turn/end'), end = events[endIndex]
+  if (!start || !end || end.seq < start.seq) return undefined
+  const reason = end.data?.reason
+  if (isNativeRoutingFailure(reason) || failedResume(events, start, end)) {
+    const error = reason?.error?.message
+    return { restart_interrupted: 'resume_failed', ...(error ? { error: String(error).slice(0, 300) } : {}) }
+  }
+  // A cold read closes an open turn itself, after the persisted events: that
+  // turn was still running when the Host stopped. A persisted manual stop is
+  // left to the ordinary turn events.
+  const stopped = events.some(event => event.seq > start.seq && event.type === 'plugin:kode/manual-stop')
+  const cold = endIndex >= persistedCount && reason?.kind === 'interrupted'
+  if (cold ? !stopped : interruptedByRestart(events)) return { restart_interrupted: 'restart' }
+  return undefined
+}
 export class RestartResume {
   constructor(ctx, backend, file) {
     this.ctx = ctx; this.backend = backend; this.file = file
@@ -70,6 +91,14 @@ export class RestartResume {
   async saveDiscovery() {
     try { await writeState(this.discoveryFile, JSON.stringify(this.discovery)) }
     catch { this.ctx.logger?.warn('Kode restart discovery state could not be saved; discovery may retry at next startup.') }
+  }
+  /** One report per session per Host boot; Kode deduplicates on the boot. */
+  async reportUncontinued(id, error, signal) {
+    try {
+      await this.backend.call('/api/v1/messaging/runtime/resume-failed', { runtime: 'dsh', session_id: id, error: String(error).slice(0, 300), boot: this.bootTime }, signal)
+    } catch (reportError) {
+      if (!signal.aborted) this.ctx.logger.warn('Kode could not report the unfinished resume of session %s: %s', id, reportError.message)
+    }
   }
   persist() {
     const data = JSON.stringify(this.records)
@@ -127,6 +156,8 @@ export class RestartResume {
       } catch (error) {
         if (signal.aborted) throw error
         this.ctx.logger.warn('Kode could not continue interrupted session %s: %s', id, error.message)
+        // Nothing in the session's log records the attempt, so its parent is told through Kode.
+        await this.reportUncontinued(id, error.message, signal)
       }
       return true
     }

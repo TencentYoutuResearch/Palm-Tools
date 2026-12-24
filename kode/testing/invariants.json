@@ -302,5 +302,23 @@
     "verified_by": [
       "kode/scripts/check-pr-local-validation.test.mjs"
     ]
+  },
+  {
+    "id": "delegated-session-reports-to-parent",
+    "title": "A delegated session reports to its parent when a restart cuts its turn off, when Kode cannot continue it or when it ends without a conclusion, is raised when silent or stalled, and a new Host boot settles claimed commands",
+    "source_pr": 329,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-bridge/src/messaging/ext/{projector,relay,watches}.rs",
+      "kode/crates/kode-bridge/src/runtime.rs",
+      "kode/integrations/dsh/src/{restart-resume,runtime-bridge}.js"
+    ],
+    "verified_by": [
+      "kode/crates/kode-bridge/src/messaging/ext/tests.rs",
+      "kode/crates/kode-bridge/src/messaging/ext/projector.rs",
+      "kode/crates/kode-bridge/src/runtime.rs",
+      "kode/integrations/dsh/test/restart-resume.test.js",
+      "kode/integrations/dsh/test/runtime-bridge.test.js"
+    ]
   }
 ]

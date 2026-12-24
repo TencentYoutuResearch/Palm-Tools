@@ -1264,6 +1264,245 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
     assert_eq!(from_helper, 2, "one automatic conclusion and the helper's own reply");
 }
 
+/// A bot's main conversation, published through the runtime API like a
+/// restarted Host would, that helpers can be dispatched from.
+struct Lead {
+    work: tempfile::TempDir,
+    credential: String,
+    principal: String,
+}
+
+async fn lead(s: &Server) -> Lead {
+    let http = reqwest::Client::new();
+    let work = tempfile::tempdir().unwrap();
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude","permission_ceiling":"default"}), work.path()).await;
+    let published: Value = http.post(format!("{}/api/v1/messaging/runtime/publish", s.url)).bearer_auth(ADMIN)
+        .json(&json!({"runtime":"gui","boot_id":BOOT,"sessions":[{"session_id":"gui:main","dto":{"title":"Kit","backend_key":"claude","status":"idle","cwd":work.path()},"events":[]}]}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let main = published["sessions"][0]["id"].as_u64().unwrap();
+    bots(&s, json!({"action":"set_main_session","id":kit["saved_id"],"session":{"runtime":"gui","session_id":"gui:main"}})).await;
+    let credential: Value = http.post(format!("{}/api/v1/messaging/native/{main}/credential", s.url)).bearer_auth(ADMIN).send().await.unwrap().json().await.unwrap();
+    Lead { work, credential: credential["token"].as_str().unwrap().to_owned(), principal: format!("kode:runtime:gui:{main}") }
+}
+
+/// A helper the lead dispatched with `kode_sessions_create`.
+struct Helper {
+    key: String,
+    id: u64,
+    native: String,
+    assignment: String,
+}
+
+async fn dispatch(s: &Server, lead: &Lead, key: &str) -> Helper {
+    let response = reqwest::Client::new().post(format!("{}/api/v1/messaging/session-tools/call", s.url)).bearer_auth(&lead.credential)
+        .json(&json!({"name":"kode_sessions_create","arguments":{"title":"调研-构建","task":"Find why CI is slow","idempotency_key":key,"cwd":lead.work.path(),"runtime":"tui","model":"fixture-model"}}))
+        .send().await.unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert!(status.is_success(), "dispatch {key}: {body}");
+    let spawned: Value = serde_json::from_str(&body).unwrap();
+    let key = spawned["target"]["session_id"].as_str().unwrap().to_owned();
+    let id = key.rsplit(':').next().unwrap().parse().unwrap();
+    let native = s.ctx.runtimes.snapshot(id).unwrap()["runtime_session_id"].as_str().unwrap().to_owned();
+    Helper { key, id, native, assignment: spawned["message_id"].as_str().unwrap().to_owned() }
+}
+
+/// A helper's turn: busy, an assistant line when `text` is some, then idle.
+fn turn(key: &str, text: Option<&str>) -> Vec<Value> {
+    let mut events = vec![json!({"key":format!("{key}a"),"kind":"session.status","payload":{"status":"busy"}})];
+    if let Some(text) = text {
+        events.push(json!({"key":format!("{key}b"),"kind":"message","payload":{"id":format!("{key}b"),"role":"assistant","text":text}}));
+    }
+    events.push(json!({"key":format!("{key}c"),"kind":"session.status","payload":{"status":"idle"}}));
+    events
+}
+
+async fn wait_lifecycle(s: &Server, id: u64, kind: &str) {
+    for _ in 0..200 {
+        if s.hub.ext.store.last_lifecycle_event(id).unwrap().is_some_and(|event| event.kind == kind) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no {kind} for session {id}");
+}
+
+fn reports(s: &Server, helper: &Helper) -> Vec<crate::messaging::model::Message> {
+    s.hub.store.messages().unwrap().into_iter().filter(|m| m.source.session_id == helper.key).collect()
+}
+
+#[tokio::test]
+async fn a_helper_a_restart_cut_off_is_reported_to_its_parent_and_still_concludes_later() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let lead = lead(&s).await;
+    let cut = dispatch(&s, &lead, "restart-cut").await;
+    // Kode restarted: its turn state is gone and the Host republishes only
+    // the idle that closes the turn, marked with what cut it off.
+    publish_as(&s.ctx, &cut.native, "claude", "idle", json!([
+        {"key":"log:8","kind":"session.status","payload":{"status":"idle","restart_interrupted":"restart"}}
+    ]));
+    let blocked = messages_to(&s, &lead.principal, "the blocked receipt", |m| m.source.session_id == cut.key).await;
+    assert_eq!(blocked.in_reply_to.as_deref(), Some(cut.assignment.as_str()), "the receipt answers the assignment");
+    assert_eq!(blocked.title.as_deref(), Some("子会话受阻 · 调研-构建"));
+    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】应用重启打断了执行它的会话「Fixture」的这一轮，它还没有结论。\n应用启动后 Kode 会让它续跑，完成后会再回报；如果它一直没有回报，请重新派发或自行接手。");
+    // The continued turn concludes and is relayed as before, as a second reply to the same assignment.
+    publish_as(&s.ctx, &cut.native, "claude", "idle", json!(turn("r2", Some("Resumed after the restart."))));
+    let conclusion = messages_to(&s, &lead.principal, "the conclusion", |m| m.source.session_id == cut.key && m.content == "Resumed after the restart.").await;
+    assert_eq!(conclusion.in_reply_to.as_deref(), Some(cut.assignment.as_str()));
+    assert_eq!(conclusion.title.as_deref(), Some("回复：调研-构建"));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(reports(&s, &cut).len(), 2, "{:?}", reports(&s, &cut));
+
+    // A continuation that could not run says why.
+    let failed = dispatch(&s, &lead, "restart-failed").await;
+    publish_as(&s.ctx, &failed.native, "claude", "idle", json!([
+        {"key":"log:9","kind":"session.status","payload":{"status":"idle","restart_interrupted":"resume_failed","error":"no rollout found for thread id 7"}}
+    ]));
+    let blocked = messages_to(&s, &lead.principal, "the failed continuation", |m| m.source.session_id == failed.key).await;
+    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：no rollout found for thread id 7\n下次应用启动时 Kode 会再试一次；也可以用 kode_sessions_send 让它继续，或重新派发、自行接手。");
+
+    // With automatic continuation off, the receipt does not promise one.
+    crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change { auto_resume_interrupted: Some(false), ..Default::default() }).unwrap();
+    let manual = dispatch(&s, &lead, "restart-manual").await;
+    publish_as(&s.ctx, &manual.native, "claude", "idle", json!([
+        {"key":"log:10","kind":"session.status","payload":{"status":"idle","restart_interrupted":"restart"}}
+    ]));
+    let blocked = messages_to(&s, &lead.principal, "the receipt without continuation", |m| m.source.session_id == manual.key).await;
+    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】应用重启打断了执行它的会话「Fixture」的这一轮，它还没有结论。\n自动续跑已关闭，可以用 kode_sessions_send 让它继续；如果它一直没有回报，请重新派发或自行接手。");
+}
+
+#[tokio::test]
+async fn a_helper_turn_that_ends_without_a_conclusion_is_reported_as_blocked() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let lead = lead(&s).await;
+    let helper = dispatch(&s, &lead, "silent-1").await;
+    publish_as(&s.ctx, &helper.native, "claude", "idle", json!(turn("s1", None)));
+    let blocked = messages_to(&s, &lead.principal, "the blocked receipt", |m| m.source.session_id == helper.key).await;
+    assert_eq!(blocked.in_reply_to.as_deref(), Some(helper.assignment.as_str()));
+    assert_eq!(blocked.title.as_deref(), Some("子会话受阻 · 调研-构建"));
+    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】执行它的会话「Fixture」结束了这一轮，但没有留下文字结论。\n请用 kode_sessions_send 问它结果，或重新派发。");
+    // A turn that does conclude is relayed unchanged.
+    publish_as(&s.ctx, &helper.native, "claude", "idle", json!(turn("s2", Some("CI waits on a cold cache."))));
+    let conclusion = messages_to(&s, &lead.principal, "the conclusion", |m| m.source.session_id == helper.key && m.content == "CI waits on a cold cache.").await;
+    assert_eq!(conclusion.title.as_deref(), Some("回复：调研-构建"));
+    inputs_containing(&recorded, "CI waits on a cold cache.").await;
+}
+
+#[tokio::test]
+async fn a_continuation_the_host_could_not_run_is_reported_once_per_host_boot() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let lead = lead(&s).await;
+    let helper = dispatch(&s, &lead, "resume-1").await;
+    let url = format!("{}/api/v1/messaging/runtime/resume-failed", s.url);
+    let report = |session: &str, boot: u64| reqwest::Client::new().post(&url).bearer_auth(ADMIN)
+        .json(&json!({"runtime":"gui","session_id":session,"error":"cannot open the session","boot":boot}));
+    assert_eq!(reqwest::Client::new().post(&url).json(&json!({"runtime":"gui","session_id":helper.native,"error":"e","boot":1})).send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(report("gui:unknown", 1).send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
+    report(&helper.native, 7).send().await.unwrap().error_for_status().unwrap();
+    let receipt = messages_to(&s, &lead.principal, "the unfinished continuation", |m| m.source.session_id == helper.key).await;
+    assert_eq!(receipt.in_reply_to.as_deref(), Some(helper.assignment.as_str()));
+    assert_eq!(receipt.content, "【子会话受阻 · 调研-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：cannot open the session\n下次应用启动时 Kode 会再试一次；也可以用 kode_sessions_send 让它继续，或重新派发、自行接手。");
+    assert_eq!(s.hub.ext.store.last_lifecycle_event(helper.id).unwrap().unwrap().kind, "session.resume_failed", "the attempt is part of the session's event log");
+    // The same boot reporting again is the same attempt; a later boot is a new one.
+    report(&helper.native, 7).send().await.unwrap().error_for_status().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(reports(&s, &helper).len(), 1);
+    report(&helper.native, 8).send().await.unwrap().error_for_status().unwrap();
+    messages_to(&s, &lead.principal, "the second boot's attempt", |m| m.source.session_id == helper.key && reports(&s, &helper).len() == 2).await;
+}
+
+#[tokio::test]
+async fn a_helper_that_stopped_without_reporting_is_raised_once_and_a_stalled_one_per_window() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let lead = lead(&s).await;
+    let minute = 60_000u64;
+    let orphan = 10 * minute;
+    let stall = 2 * 3_600_000u64;
+    // Dispatched, but its turn never began.
+    let never = dispatch(&s, &lead, "scan-never").await;
+    // Its turn ended while Kode was down: the log holds the start and nothing since.
+    let silent = dispatch(&s, &lead, "scan-silent").await;
+    publish_as(&s.ctx, &silent.native, "claude", "idle", json!([{"key":"q1","kind":"session.status","payload":{"status":"busy"}}]));
+    wait_lifecycle(&s, silent.id, "session.turn_started").await;
+    // Running, but without an event for as long as a stalled board task.
+    let stalled = dispatch(&s, &lead, "scan-stalled").await;
+    publish_as(&s.ctx, &stalled.native, "claude", "busy", json!([{"key":"q2","kind":"session.status","payload":{"status":"busy"}}]));
+    wait_lifecycle(&s, stalled.id, "session.turn_started").await;
+    // Waiting on a question its parent has not seen.
+    let waiting = dispatch(&s, &lead, "scan-waiting").await;
+    publish_as(&s.ctx, &waiting.native, "claude", "idle", json!([
+        {"key":"q3","kind":"session.status","payload":{"status":"busy"}},
+        {"key":"q4","kind":"ask_user_question","payload":{"question":"Which cache should I clear?"}},
+    ]));
+    wait_lifecycle(&s, waiting.id, "session.awaiting").await;
+
+    let now = crate::now_ms();
+    let check = |at: u64| super::relay::check_with(&s.hub, at, orphan, 24 * 3_600_000, stall);
+    check(now + orphan - minute);
+    assert!(reports(&s, &never).is_empty() && reports(&s, &silent).is_empty() && reports(&s, &waiting).is_empty(), "nothing is raised before the quiet window has passed");
+    check(now + orphan + minute);
+    for helper in [&never, &silent] {
+        let raised = messages_to(&s, &lead.principal, "the helper that stopped without reporting", |m| m.source.session_id == helper.key).await;
+        assert!(raised.content.contains("分钟没有运行，也没有就这项委派作出回报"), "{}", raised.content);
+    }
+    let asked = messages_to(&s, &lead.principal, "the helper waiting on an answer", |m| m.source.session_id == waiting.key).await;
+    assert!(asked.content.contains("在等人处理") && asked.content.contains("Which cache should I clear?"), "{}", asked.content);
+    assert!(reports(&s, &stalled).is_empty(), "a running helper is given the stall window");
+    for helper in [&never, &silent, &waiting] {
+        assert!(reports(&s, helper)[0].in_reply_to.as_deref() == Some(helper.assignment.as_str()));
+    }
+    // The same quiet stretch is not raised twice.
+    check(now + 3 * orphan);
+    assert!(reports(&s, &never).len() == 1 && reports(&s, &silent).len() == 1 && reports(&s, &waiting).len() == 1);
+
+    check(now + stall);
+    let stuck = messages_to(&s, &lead.principal, "the stalled helper", |m| m.source.session_id == stalled.key).await;
+    assert_eq!(stuck.content, "【子会话卡住 · 调研-构建】执行它的会话「Fixture」正在运行，但已经 2 小时没有动静。\n请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话请告诉用户。");
+    check(now + stall + orphan);
+    assert_eq!(reports(&s, &stalled).len(), 1);
+    check(now + 2 * stall);
+    assert_eq!(reports(&s, &stalled).len(), 2, "a helper that stays quiet is raised once per stall window");
+
+    // A helper that concludes after all reports its conclusion and is raised no more.
+    publish_as(&s.ctx, &silent.native, "claude", "idle", json!(turn("q9", Some("Found it late."))));
+    messages_to(&s, &lead.principal, "the late conclusion", |m| m.source.session_id == silent.key && m.content == "Found it late.").await;
+    check(now + 9 * orphan);
+    assert_eq!(reports(&s, &silent).len(), 2, "{:?}", reports(&s, &silent));
+}
+
+#[tokio::test]
+async fn a_helper_of_an_offline_host_is_raised_as_stopped_and_old_silence_is_not_news() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let lead = lead(&s).await;
+    let minute = 60_000u64;
+    // Its last status was busy, but nothing is left to run it.
+    let offline = dispatch(&s, &lead, "scan-offline").await;
+    publish_as(&s.ctx, &offline.native, "claude", "busy", json!([{"key":"q5","kind":"session.status","payload":{"status":"busy"}}]));
+    wait_lifecycle(&s, offline.id, "session.turn_started").await;
+    // Dispatched days ago and silent ever since: its parent has moved on.
+    let forgotten = dispatch(&s, &lead, "scan-forgotten").await;
+    let key = format!("helper:{}", forgotten.key);
+    let mut record = s.hub.ext.store.state(&key).unwrap().unwrap();
+    record["created"] = json!(crate::now_ms() - 30 * 3_600_000);
+    s.hub.ext.store.set_state(&key, &record).unwrap();
+    s.ctx.runtimes.release("gui", BOOT).unwrap();
+
+    super::relay::check_with(&s.hub, crate::now_ms() + 11 * minute, 10 * minute, 24 * 3_600_000, 2 * 3_600_000);
+    let raised = messages_to(&s, &lead.principal, "the helper of an offline Host", |m| m.source.session_id == offline.key).await;
+    assert!(raised.content.contains("分钟没有运行，也没有就这项委派作出回报"), "{}", raised.content);
+    assert!(reports(&s, &forgotten).is_empty(), "{:?}", reports(&s, &forgotten));
+}
+
 fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));

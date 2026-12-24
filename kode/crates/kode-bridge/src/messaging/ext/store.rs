@@ -809,6 +809,17 @@ impl Store {
         row.map(|(kind, payload)| Ok((kind, serde_json::from_str(&payload)?))).transpose()
     }
 
+    /// The newest lifecycle event of a session, with its cursor and time.
+    pub fn last_lifecycle_event(&self, session: u64) -> Result<Option<Event>> {
+        let row: Option<(u64, String, String, u64)> = self.db.lock().query_row(
+            "SELECT seq,kind,payload,ts FROM ext_events WHERE session_id=?1
+             AND kind IN ('session.turn_started','session.turn_completed','session.awaiting','session.awaiting_cleared','session.resume_failed','session.exited')
+             ORDER BY seq DESC LIMIT 1",
+            [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).optional()?;
+        row.map(|(seq, kind, payload, ts)| Ok(Event { seq, session_id: session, kind, payload: serde_json::from_str(&payload)?, ts })).transpose()
+    }
+
     /// Conversations whose latest lifecycle event is a question still open:
     /// (session, summary, since when).
     pub fn waiting_sessions(&self, since: u64) -> Result<Vec<(u64, String, u64)>> {
