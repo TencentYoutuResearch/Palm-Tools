@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kode_mobile/src/ui/sessions/queue_icons.dart';
+import 'package:kode_mobile/src/ui/dsh_vector_icon.dart';
 import 'package:kode_mobile/src/ui/sessions/session_send_button.dart';
 
 Finder _glyph(DshGlyph glyph) => find.byWidgetPredicate(

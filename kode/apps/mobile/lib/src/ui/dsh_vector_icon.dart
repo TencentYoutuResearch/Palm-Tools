@@ -1,5 +1,6 @@
-/// Queue and composer glyphs drawn from the desktop's `16×16` outline
-/// artwork, so the phone and DSH read as one icon set.
+/// Glyphs drawn from the desktop's `16×16` outline artwork, so the phone and
+/// DSH read as one icon set: the composer and queue, and the devices, pairing
+/// and settings screens.
 ///
 /// Each glyph is stroked SVG path data on a `16×16` box. The painter scales
 /// the geometry with [DshVectorIcon.size] but keeps the stroke at its given
@@ -19,6 +20,18 @@ enum DshGlyph {
   closeOutline,
   chevronUp,
   chevronDown,
+  chevronRight,
+
+  /// The desktop's account computer: a screen on a stand.
+  desktopOutline,
+  userOutline,
+  infoOutline,
+
+  /// Three dots of a row's action menu.
+  ellipsisOutline,
+
+  /// A pairing code inside the corners of a scanner's frame.
+  qrScanOutline,
 }
 
 /// A stroked glyph whose line weight does not change with its render size.
@@ -125,6 +138,37 @@ const _glyphPaths = <DshGlyph, List<String>>{
   DshGlyph.closeOutline: ['M3.5 3.5L12.5 12.5', 'M12.5 3.5L3.5 12.5'],
   DshGlyph.chevronUp: ['M4.5 9.75L8 6.25L11.5 9.75'],
   DshGlyph.chevronDown: ['M4.5 6.25L8 9.75L11.5 6.25'],
+  DshGlyph.chevronRight: ['M6.25 4.5L9.75 8L6.25 11.5'],
+  DshGlyph.desktopOutline: [
+    'M2.75 2.5H13.25A1 1 0 0 1 14.25 3.5V10A1 1 0 0 1 13.25 11H2.75'
+        'A1 1 0 0 1 1.75 10V3.5A1 1 0 0 1 2.75 2.5Z',
+    'M5.5 13.5H10.5',
+    'M8 11V13.5',
+  ],
+  DshGlyph.userOutline: [
+    'M5.25 4.5A2.75 2.75 0 1 0 10.75 4.5A2.75 2.75 0 1 0 5.25 4.5Z',
+    'M1.5 14C1.5 10.75 4.75 9.5 8 9.5C11.25 9.5 14.5 10.75 14.5 14',
+  ],
+  DshGlyph.infoOutline: [
+    'M1.5 8A6.5 6.5 0 1 0 14.5 8A6.5 6.5 0 1 0 1.5 8Z',
+    'M8 7V11',
+    'M8 4.5V5.5',
+  ],
+  DshGlyph.ellipsisOutline: [
+    'M2 8A1 1 0 1 0 4 8A1 1 0 1 0 2 8Z',
+    'M7 8A1 1 0 1 0 9 8A1 1 0 1 0 7 8Z',
+    'M12 8A1 1 0 1 0 14 8A1 1 0 1 0 12 8Z',
+  ],
+  DshGlyph.qrScanOutline: [
+    'M2.5 5.5V3.5C2.5 2.94772 2.94772 2.5 3.5 2.5H5.5',
+    'M10.5 2.5H12.5C13.0523 2.5 13.5 2.94772 13.5 3.5V5.5',
+    'M13.5 10.5V12.5C13.5 13.0523 13.0523 13.5 12.5 13.5H10.5',
+    'M5.5 13.5H3.5C2.94772 13.5 2.5 13.0523 2.5 12.5V10.5',
+    'M5.5 5.5H7.5V7.5H5.5Z',
+    'M10.5 5.5V7.5',
+    'M5.5 10.5H7.5',
+    'M8.5 8.5H10.5V10.5H8.5Z',
+  ],
 };
 
 final _paths = <DshGlyph, Path>{};

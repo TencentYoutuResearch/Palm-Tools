@@ -8,9 +8,13 @@ import '../../l10n/app_strings.dart';
 import '../../platform/app_version.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
+import '../dsh_vector_icon.dart';
 import '../glass.dart';
 import '../palm/palm_capture_screen.dart';
 
+/// Settings and the desktops this phone can use, read top to bottom: the
+/// account with the desktops it lists, the desktops added with a QR code,
+/// then the preferences. One action sits under all of them: add a desktop.
 class DevicesScreen extends ConsumerStatefulWidget {
   const DevicesScreen({super.key});
 
@@ -38,9 +42,11 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
       if (mounted) context.go('/sessions');
     } catch (error) {
       if (mounted) {
-        setState(
-          () => _error = 'Could not connect to ${endpoint.deviceName}. $error',
-        );
+        setState(() {
+          _error = AppStrings.of(
+            context,
+          ).connectDeviceFailed(endpoint.deviceName, '$error');
+        });
       }
     } finally {
       if (mounted) setState(() => _busyKey = null);
@@ -227,17 +233,16 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
 
   Future<void> _remove(Endpoint endpoint) async {
     if (_busyKey != null) return;
+    final s = AppStrings.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text('Remove ${endpoint.deviceName}?'),
-        content: const Text(
-          'This removes the saved binding from this phone. You can add the device again with a new QR code.',
-        ),
+        title: Text(s.removeDeviceQuestion(endpoint.deviceName)),
+        content: Text(s.removeDeviceBody),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
+            child: Text(s.cancel),
           ),
           FilledButton.tonal(
             onPressed: () => Navigator.pop(dialogContext, true),
@@ -249,7 +254,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                 dialogContext,
               ).colorScheme.onErrorContainer,
             ),
-            child: const Text('Remove device'),
+            child: Text(s.removeDevice),
           ),
         ],
       ),
@@ -283,6 +288,193 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     }
   }
 
+  /// A phone without an account signs in from the first card of the list,
+  /// where the desktops of that account will then appear.
+  Widget _accountBanner(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    return GlassSurface(
+      key: const ValueKey('devices-account-banner'),
+      child: InkWell(
+        onTap: _busyKey == null ? () => context.push('/login') : null,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+          child: Row(
+            children: [
+              DshVectorIcon(DshGlyph.userOutline, color: colors.primary),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.signInWithAccount,
+                      style: TextStyle(
+                        color: colors.onSurface,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      s.signInWithAccountHint,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              DshVectorIcon(
+                DshGlyph.chevronRight,
+                color: colors.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Nothing was added with a QR code yet. A signed-in phone already lists
+  /// its desktops above, so only a phone with nothing at all reads the steps.
+  Widget _emptyPaired(BuildContext context, {required bool signedIn}) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final hint = TextStyle(fontSize: 12, color: colors.onSurfaceVariant);
+    if (signedIn) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+        child: Text(s.noPairedDevicesCompact, style: hint),
+      );
+    }
+    return GlassSurface(
+      key: const ValueKey('devices-paired-empty'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: DshVectorIcon(
+                DshGlyph.infoOutline,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    s.noPairedDevices,
+                    style: TextStyle(
+                      color: colors.onSurface,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(s.noPairedDevicesHint, style: hint),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// One desktop added with a QR code. A long name gives way; the "Current"
+  /// pill does not, since which desktop the phone uses is what the row is for.
+  Widget _pairedDevice(
+    BuildContext context,
+    Endpoint endpoint, {
+    required bool active,
+    required bool busy,
+  }) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final uri = Uri.tryParse(endpoint.baseUrl);
+    final host = uri?.host.isNotEmpty == true ? uri!.host : endpoint.baseUrl;
+    return GlassSurface(
+      key: ValueKey('devices-paired-${endpoint.storageKey}'),
+      child: InkWell(
+        onTap: active || _busyKey != null ? null : () => _activate(endpoint),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+          child: Row(
+            children: [
+              _DesktopGlyph(active: active),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            endpoint.deviceName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (active) ...[
+                          const SizedBox(width: 6),
+                          const _CurrentPill(),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      host,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (busy)
+                const Padding(
+                  padding: EdgeInsets.all(14),
+                  child: SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              else
+                PopupMenuButton<String>(
+                  tooltip: s.deviceActions,
+                  icon: DshVectorIcon(
+                    DshGlyph.ellipsisOutline,
+                    size: 20,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  onSelected: (action) {
+                    if (action == 'switch') {
+                      _activate(endpoint);
+                    } else if (action == 'remove') {
+                      _remove(endpoint);
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    if (!active) _menuItem(s.switchToDevice, 'switch'),
+                    _menuItem(s.removeDevice, 'remove'),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // Account desktops are listed by the account section, not as bindings.
@@ -292,10 +484,11 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
         .toList(growable: false);
     final activeKey = ref.watch(endpointProvider)?.storageKey;
     final signedIn = ref.watch(accountProvider) != null;
+    final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
 
     return GlassScaffold(
-      appBar: GlassAppBar(title: const Text('Devices')),
+      appBar: GlassAppBar(title: Text(s.devicesScreenTitle)),
       body: SafeArea(
         child: Column(
           children: [
@@ -317,7 +510,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                       ),
                     ),
                     IconButton(
-                      tooltip: "Dismiss error",
+                      tooltip: s.dismissError,
                       onPressed: () => setState(() => _error = null),
                       icon: const Icon(Icons.close),
                     ),
@@ -336,143 +529,137 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                         collection.endpoints;
                   }
                 },
-                child: ListView.separated(
+                child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.all(12),
-                  itemCount: endpoints.length + (signedIn ? 1 : 0) + 2,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    if (signedIn && index == 0) {
-                      return _AccountDesktops(
+                  children: [
+                    if (signedIn)
+                      _AccountDesktops(
                         key: _accountKey,
                         busy: _busyKey != null,
                         onActivate: _activate,
                         onboard: ref.read(accountOnboardingProvider),
-                      );
-                    }
-                    final firstEndpoint = signedIn ? 2 : 1;
-                    if (index == firstEndpoint - 1) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Paired devices',
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          if (endpoints.isEmpty)
-                            const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 16),
-                              child: Text(
-                                '1. Open Show Pairing QR on your desktop.\n2. Scan the code with this phone.',
-                              ),
-                            ),
-                        ],
-                      );
-                    }
+                      )
+                    else
+                      _accountBanner(context),
+                    const SizedBox(height: 20),
+                    Text(
+                      s.pairedDevicesSection,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    if (endpoints.isEmpty)
+                      _emptyPaired(context, signedIn: signedIn)
+                    else
+                      for (final endpoint in endpoints) ...[
+                        _pairedDevice(
+                          context,
+                          endpoint,
+                          active: endpoint.storageKey == activeKey,
+                          busy: endpoint.storageKey == _busyKey,
+                        ),
+                        if (endpoint != endpoints.last)
+                          const SizedBox(height: 8),
+                      ],
+                    const SizedBox(height: 20),
                     // Preferences close the list, right after the paired devices.
-                    if (index == firstEndpoint + endpoints.length) {
-                      return _busySendPreference(context);
-                    }
-                    final endpoint = endpoints[index - firstEndpoint];
-                    final active = endpoint.storageKey == activeKey;
-                    final busy = endpoint.storageKey == _busyKey;
-                    final uri = Uri.tryParse(endpoint.baseUrl);
-                    return GlassSurface(
-                      child: ListTile(
-                        minVerticalPadding: 12,
-                        leading: CircleAvatar(
-                          backgroundColor: active
-                              ? colors.primary.withValues(alpha: .12)
-                              : colors.onSurface.withValues(alpha: .04),
-                          child: Icon(
-                            Icons.computer_rounded,
-                            color: active
-                                ? colors.primary
-                                : colors.onSurfaceVariant,
-                          ),
-                        ),
-                        title: Text(
-                          endpoint.deviceName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(
-                          '${uri?.host.isNotEmpty == true ? uri!.host : endpoint.baseUrl}${active ? ' · Current' : ''}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: busy
-                            ? const SizedBox.square(
-                                dimension: 22,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : PopupMenuButton<String>(
-                                tooltip: 'Device actions',
-                                onSelected: (action) {
-                                  if (action == 'switch') {
-                                    _activate(endpoint);
-                                  } else if (action == 'remove') {
-                                    _remove(endpoint);
-                                  }
-                                },
-                                itemBuilder: (_) => [
-                                  if (!active)
-                                    const PopupMenuItem(
-                                      value: 'switch',
-                                      child: Text('Switch to device'),
-                                    ),
-                                  const PopupMenuItem(
-                                    value: 'remove',
-                                    child: Text('Remove device'),
-                                  ),
-                                ],
-                              ),
-                        selected: active,
-                        selectedTileColor: colors.primaryContainer.withValues(
-                          alpha: 0.22,
-                        ),
-                        onTap: active || _busyKey != null
-                            ? null
-                            : () => _activate(endpoint),
-                      ),
-                    );
-                  },
+                    _busySendPreference(context),
+                  ],
                 ),
               ),
             ),
+            // The one action under everything: add a desktop.
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
               child: GlassSurface(
-                radius: 28,
+                radius: 24,
                 blur: true,
                 floating: true,
-                child: SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: FilledButton.icon(
-                    onPressed: _busyKey == null
-                        ? () => context.push('/pair?add=1&scan=1')
-                        : null,
-                    icon: const Icon(Icons.qr_code_scanner_rounded),
-                    label: const Text('Add device with QR code'),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      key: const ValueKey('devices-add-device'),
+                      onPressed: _busyKey == null
+                          ? () => context.push('/pair?add=1&scan=1')
+                          : null,
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(48),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                      ),
+                      icon: const DshVectorIcon(
+                        DshGlyph.qrScanOutline,
+                        size: 20,
+                      ),
+                      label: Text(s.addDeviceWithQr),
+                    ),
                   ),
                 ),
               ),
             ),
-            if (!signedIn)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: TextButton.icon(
-                  onPressed: _busyKey == null
-                      ? () => context.push('/login')
-                      : null,
-                  icon: const Icon(Icons.account_circle_outlined),
-                  label: const Text('Sign in with a Kode account'),
-                ),
-              ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The tile before a desktop's name: the desktop glyph on a round surface,
+/// in the accent while this phone uses that desktop.
+class _DesktopGlyph extends StatelessWidget {
+  const _DesktopGlyph({required this.active});
+
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: active
+            ? colors.primary.withValues(alpha: .12)
+            : colors.onSurface.withValues(alpha: .05),
+      ),
+      child: Center(
+        child: DshVectorIcon(
+          DshGlyph.desktopOutline,
+          size: 18,
+          color: active ? colors.primary : colors.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+/// Says which desktop this phone uses now. Sized by its own text, so a long
+/// name or address beside it can only give way, never crowd it out.
+class _CurrentPill extends StatelessWidget {
+  const _CurrentPill();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      key: const ValueKey('devices-current-pill'),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: colors.primary.withValues(alpha: .14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        AppStrings.of(context).currentDevice,
+        maxLines: 1,
+        style: TextStyle(
+          fontSize: 11,
+          height: 1.3,
+          fontWeight: FontWeight.w600,
+          color: colors.primary,
         ),
       ),
     );
@@ -627,30 +814,31 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
     }
   }
 
-  Future<void> _enrolPalm() => _palmAction(() async {
-    final palm = _palm;
-    final client = ref.read(accountClientProvider);
-    final session = await ref.read(accountProvider.notifier).ensureFresh();
-    if (palm == null || session == null) return null;
-    final token = await client.palmEnrollToken(session);
-    if (!mounted) return null;
-    final result = await capturePalm(
-      context,
-      palm.captureUri(
-        mode: 'registration',
-        token: token,
-        userId: session.userId,
-      ),
-      enrol: true,
-    );
-    if (result == null || result.code == 10002) return null;
-    if (result.code != 0) return result.friendly;
-    final enrolled = await client.palmEnrolled(session);
-    if (mounted) setState(() => _palmEnrolled = enrolled);
-    return enrolled
-        ? 'Palm enrolled. You can now sign in with your palm.'
-        : 'The palm was not saved. Try again.';
-  });
+  Future<void> _enrolPalm() {
+    final s = AppStrings.of(context);
+    return _palmAction(() async {
+      final palm = _palm;
+      final client = ref.read(accountClientProvider);
+      final session = await ref.read(accountProvider.notifier).ensureFresh();
+      if (palm == null || session == null) return null;
+      final token = await client.palmEnrollToken(session);
+      if (!mounted) return null;
+      final result = await capturePalm(
+        context,
+        palm.captureUri(
+          mode: 'registration',
+          token: token,
+          userId: session.userId,
+        ),
+        enrol: true,
+      );
+      if (result == null || result.code == 10002) return null;
+      if (result.code != 0) return result.friendly;
+      final enrolled = await client.palmEnrolled(session);
+      if (mounted) setState(() => _palmEnrolled = enrolled);
+      return enrolled ? s.palmEnrolledMessage : s.palmNotSaved;
+    });
+  }
 
   Future<void> _rename() => _palmAction(() async {
     final session = ref.read(accountProvider);
@@ -675,22 +863,20 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
       }
     }
     if (!mounted || _palm == null || _palmEnrolled) return;
+    final s = AppStrings.of(context);
     final enrol = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Sign in with your palm next time?'),
-        content: const Text(
-          'Enrol your palm once on this phone. Then sign in here, or on '
-          'your computer, with just a palm scan.',
-        ),
+        title: Text(s.palmNextTimeTitle),
+        content: Text(s.palmNextTimeBody),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Not now'),
+            child: Text(s.notNow),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Enrol palm'),
+            child: Text(s.enrolPalm),
           ),
         ],
       ),
@@ -698,38 +884,38 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
     if (enrol == true) await _enrolPalm();
   }
 
-  Future<void> _forgetPalm() => _palmAction(() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete your palm?'),
-        content: Text(
-          ref.read(accountProvider)?.email.isEmpty ?? true
-              ? 'This account has no email. Once your palm is deleted '
-                    'nobody can sign in to it again, on any device.'
-              : 'Your palm features are deleted from Tencent Palm and you '
-                    'can no longer sign in with your palm until you enrol '
-                    'again. Email sign-in keeps working.',
+  Future<void> _forgetPalm() {
+    final s = AppStrings.of(context);
+    return _palmAction(() async {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(s.deletePalmTitle),
+          content: Text(
+            ref.read(accountProvider)?.email.isEmpty ?? true
+                ? s.deletePalmNoEmailBody
+                : s.deletePalmWithEmailBody,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(s.cancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(s.delete),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return null;
-    final session = await ref.read(accountProvider.notifier).ensureFresh();
-    if (session == null) return null;
-    await ref.read(accountClientProvider).forgetPalm(session);
-    if (mounted) setState(() => _palmEnrolled = false);
-    return 'Palm deleted.';
-  });
+      );
+      if (confirmed != true) return null;
+      final session = await ref.read(accountProvider.notifier).ensureFresh();
+      if (session == null) return null;
+      await ref.read(accountClientProvider).forgetPalm(session);
+      if (mounted) setState(() => _palmEnrolled = false);
+      return s.palmDeleted;
+    });
+  }
 
   Future<void> refresh() async {
     _reload();
@@ -767,20 +953,35 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
   Widget build(BuildContext context) {
     final session = ref.watch(accountProvider);
     final activeKey = ref.watch(endpointProvider)?.storageKey;
+    final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     if (session == null) return const SizedBox.shrink();
     return GlassSurface(
+      key: const ValueKey('devices-account-desktops'),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ListTile(
-              title: const Text('Account desktops'),
-              trailing: IconButton(
-                tooltip: 'Refresh desktops',
-                onPressed: _reload,
-                icon: const Icon(Icons.refresh),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 8, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      s.accountSectionTitle,
+                      style: TextStyle(
+                        color: colors.onSurface,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: s.refreshDesktops,
+                    onPressed: _reload,
+                    icon: const Icon(Icons.refresh, size: 20),
+                  ),
+                ],
               ),
             ),
             ListTile(
@@ -803,14 +1004,14 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
               subtitle: Text(
                 [
                   switch (session.method) {
-                    LoginMethod.palm => 'Kode account · palm',
-                    LoginMethod.email => 'Kode account · email',
+                    LoginMethod.palm => s.accountPalmMethod,
+                    LoginMethod.email => s.accountEmailMethod,
                   },
-                  if (_palm != null && _palmEnrolled) 'palm enrolled',
+                  if (_palm != null && _palmEnrolled) s.palmEnrolled,
                 ].join(' · '),
               ),
               trailing: PopupMenuButton<String>(
-                tooltip: 'Account actions',
+                tooltip: s.accountActions,
                 enabled: !_palmBusy,
                 onSelected: (action) {
                   if (action == 'refresh') _reload();
@@ -820,25 +1021,13 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
                   if (action == 'sign_out') _signOut();
                 },
                 itemBuilder: (_) => [
-                  const PopupMenuItem(
-                    value: 'refresh',
-                    child: Text('Refresh desktops'),
-                  ),
-                  const PopupMenuItem(value: 'rename', child: Text('Rename')),
+                  _menuItem(s.refreshDesktops, 'refresh'),
+                  _menuItem(s.rename, 'rename'),
                   if (_palm != null)
                     _palmEnrolled
-                        ? const PopupMenuItem(
-                            value: 'palm_forget',
-                            child: Text('Delete palm'),
-                          )
-                        : const PopupMenuItem(
-                            value: 'palm_enrol',
-                            child: Text('Enrol palm'),
-                          ),
-                  const PopupMenuItem(
-                    value: 'sign_out',
-                    child: Text('Sign out'),
-                  ),
+                        ? _menuItem(s.deletePalm, 'palm_forget')
+                        : _menuItem(s.enrolPalm, 'palm_enrol'),
+                  _menuItem(s.signOut, 'sign_out'),
                 ],
               ),
             ),
@@ -858,10 +1047,10 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
                 }
                 if (snapshot.hasError) {
                   return ListTile(
-                    title: const Text('Could not load desktops'),
+                    title: Text(s.loadDesktopsFailed),
                     subtitle: Text('${snapshot.error}'),
                     trailing: IconButton(
-                      tooltip: 'Retry',
+                      tooltip: s.retry,
                       icon: const Icon(Icons.refresh_rounded),
                       onPressed: _reload,
                     ),
@@ -869,45 +1058,30 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
                 }
                 final devices = snapshot.data ?? const [];
                 if (devices.isEmpty) {
-                  return const ListTile(
-                    title: Text('No desktops yet'),
-                    subtitle: Text(
-                      'Sign in to this account in Kode on your computer.',
-                    ),
+                  return ListTile(
+                    title: Text(s.noDesktops),
+                    subtitle: Text(s.noDesktopsHint),
                   );
                 }
                 return Column(
                   children: [
                     for (final device in devices)
                       ListTile(
-                        leading: Icon(
-                          Icons.computer_rounded,
-                          color: device.online
-                              ? colors.primary
-                              : colors.onSurfaceVariant,
+                        leading: _DesktopGlyph(
+                          active:
+                              session.endpointFor(device).storageKey ==
+                              activeKey,
                         ),
                         title: Text(
                           device.name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        subtitle: Text(
-                          [
-                            device.online ? 'Online' : 'Offline',
-                            if (session.endpointFor(device).storageKey ==
-                                activeKey)
-                              'Current',
-                          ].join(' · '),
-                        ),
-                        trailing: Icon(
-                          session.endpointFor(device).storageKey == activeKey
-                              ? Icons.check_circle_rounded
-                              : Icons.circle,
-                          size: 14,
-                          color: device.online
-                              ? colors.primary
-                              : colors.onSurfaceVariant,
-                        ),
+                        subtitle: Text(device.online ? s.online : s.offline),
+                        trailing:
+                            session.endpointFor(device).storageKey == activeKey
+                            ? const _CurrentPill()
+                            : _StatusDot(online: device.online),
                         enabled: device.online && !widget.busy,
                         onTap: () => _open(session, device),
                       ),
@@ -922,6 +1096,40 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
   }
 }
 
+/// One row of the account or a device's menu. The label takes the rest of
+/// the row, so large text gives way inside it instead of running past the
+/// menu.
+PopupMenuItem<String> _menuItem(String label, String value) => PopupMenuItem(
+  value: value,
+  child: Row(
+    children: [
+      Expanded(
+        child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+    ],
+  ),
+);
+
+/// Whether an account desktop is online, for one that is not in use.
+class _StatusDot extends StatelessWidget {
+  const _StatusDot({required this.online});
+
+  final bool online;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Icon(
+        Icons.circle,
+        size: 10,
+        color: online ? colors.primary : colors.onSurfaceVariant,
+      ),
+    );
+  }
+}
+
 /// Asks for the account's display name; null when cancelled.
 Future<String?> askAccountName(
   BuildContext context, {
@@ -931,27 +1139,30 @@ Future<String?> askAccountName(
   final controller = TextEditingController(text: initial);
   final name = await showDialog<String>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: Text(first ? 'What should Kode call you?' : 'Rename account'),
-      content: TextField(
-        controller: controller,
-        autofocus: true,
-        maxLength: 32,
-        textInputAction: TextInputAction.done,
-        decoration: const InputDecoration(labelText: 'Name'),
-        onSubmitted: (value) => Navigator.pop(context, value),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(first ? 'Skip' : 'Cancel'),
+    builder: (context) {
+      final s = AppStrings.of(context);
+      return AlertDialog(
+        title: Text(first ? s.accountNameFirstTitle : s.renameAccount),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 32,
+          textInputAction: TextInputAction.done,
+          decoration: InputDecoration(labelText: s.nameLabel),
+          onSubmitted: (value) => Navigator.pop(context, value),
         ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, controller.text),
-          child: const Text('Save'),
-        ),
-      ],
-    ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(first ? s.skip : s.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text),
+            child: Text(s.save),
+          ),
+        ],
+      );
+    },
   );
   controller.dispose();
   final trimmed = name?.trim() ?? '';

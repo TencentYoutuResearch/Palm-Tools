@@ -13,6 +13,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 /// 颜色常量 —— 与 GUI/colors.html 完全一致(单源同步)
 ///
@@ -249,6 +250,12 @@ class KillLaTheme {
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         foregroundColor: textPrimary,
+        // A transparent bar tells AppBar nothing about the page behind it, and
+        // AppBar then picks white status-bar icons, which vanish on the light
+        // theme. The icons follow the theme instead.
+        systemOverlayStyle: scheme.brightness == Brightness.dark
+            ? SystemUiOverlayStyle.light
+            : SystemUiOverlayStyle.dark,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,

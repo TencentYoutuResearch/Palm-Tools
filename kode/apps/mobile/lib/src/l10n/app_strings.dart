@@ -210,4 +210,80 @@ class AppStrings {
   String appVersionSemantics(String name, String build) =>
       _zh ? '版本 $name，构建 $build' : 'Version $name, build $build';
   String appBuiltAt(String time) => _zh ? '构建于 $time' : 'Built $time';
+
+  // Devices & settings
+  String get devicesScreenTitle => _zh ? '设置与设备' : 'Devices & Settings';
+  String get accountSectionTitle =>
+      _zh ? '账号与云端桌面' : 'Account & cloud desktops';
+  String get refreshDesktops => _zh ? '刷新桌面端' : 'Refresh desktops';
+  String get accountActions => _zh ? '账号操作' : 'Account actions';
+  String get accountPalmMethod => _zh ? 'Kode 账号 · 掌纹' : 'Kode account · palm';
+  String get accountEmailMethod =>
+      _zh ? 'Kode 账号 · 邮箱' : 'Kode account · email';
+  String get palmEnrolled => _zh ? '已录入掌纹' : 'palm enrolled';
+  String get loadDesktopsFailed => _zh ? '无法加载桌面端' : 'Could not load desktops';
+  String get noDesktops => _zh ? '还没有桌面端' : 'No desktops yet';
+  String get noDesktopsHint => _zh
+      ? '请先在电脑上用这个账号登录 Kode。'
+      : 'Sign in to this account in Kode on your computer.';
+  String get online => _zh ? '在线' : 'Online';
+  String get offline => _zh ? '离线' : 'Offline';
+  String get currentDevice => _zh ? '当前' : 'Current';
+  String get rename => _zh ? '重命名' : 'Rename';
+  String get deletePalm => _zh ? '删除掌纹' : 'Delete palm';
+  String get enrolPalm => _zh ? '录入掌纹' : 'Enrol palm';
+  String get signOut => _zh ? '退出登录' : 'Sign out';
+  String get palmEnrolledMessage => _zh
+      ? '掌纹已录入，下次可以用掌纹登录。'
+      : 'Palm enrolled. You can now sign in with your palm.';
+  String get palmNotSaved =>
+      _zh ? '掌纹没有保存成功，请重试。' : 'The palm was not saved. Try again.';
+  String get palmNextTimeTitle =>
+      _zh ? '下次用掌纹登录？' : 'Sign in with your palm next time?';
+  String get palmNextTimeBody => _zh
+      ? '在这台手机上录入一次掌纹，之后在这里或电脑上扫一下掌纹即可登录。'
+      : 'Enrol your palm once on this phone. Then sign in here, or on your computer, with just a palm scan.';
+  String get notNow => _zh ? '暂时不用' : 'Not now';
+  String get deletePalmTitle => _zh ? '删除掌纹？' : 'Delete your palm?';
+  String get deletePalmNoEmailBody => _zh
+      ? '这个账号没有绑定邮箱。掌纹删除后，任何设备都无法再登录这个账号。'
+      : 'This account has no email. Once your palm is deleted nobody can sign in to it again, on any device.';
+  String get deletePalmWithEmailBody => _zh
+      ? '你的掌纹信息会从腾讯掌纹识别中删除，在重新录入前无法再用掌纹登录。邮箱登录不受影响。'
+      : 'Your palm features are deleted from Tencent Palm and you can no longer sign in with your palm until you enrol again. Email sign-in keeps working.';
+  String get palmDeleted => _zh ? '掌纹已删除。' : 'Palm deleted.';
+  String get accountNameFirstTitle =>
+      _zh ? 'Kode 该怎么称呼你？' : 'What should Kode call you?';
+  String get renameAccount => _zh ? '重命名账号' : 'Rename account';
+  String get nameLabel => _zh ? '名字' : 'Name';
+  String get skip => _zh ? '跳过' : 'Skip';
+  String get save => _zh ? '保存' : 'Save';
+
+  // Devices: the sign-in card of a phone without an account
+  String get signInWithAccount =>
+      _zh ? '登录 Kode 账号' : 'Sign in with a Kode account';
+  String get signInWithAccountHint => _zh
+      ? '登录后无需扫码，同一账号的桌面端会自动出现在这里。'
+      : 'No QR code needed: the desktops of your account appear here once you sign in.';
+
+  // Devices: the list of desktops added with a pairing QR code
+  String get pairedDevicesSection => _zh ? '已配对设备' : 'Paired devices';
+  String get noPairedDevices => _zh ? '还没有已配对的设备' : 'No paired devices yet';
+  String get noPairedDevicesHint => _zh
+      ? '在桌面端打开「显示配对二维码」，再用下方按钮扫码添加。'
+      : 'Open "Show Pairing QR…" on your desktop, then scan it with the button below.';
+  String get noPairedDevicesCompact =>
+      _zh ? '还没有通过二维码添加的设备。' : 'No devices added with a QR code yet.';
+  String get deviceActions => _zh ? '设备操作' : 'Device actions';
+  String get switchToDevice => _zh ? '切换到此设备' : 'Switch to device';
+  String get removeDevice => _zh ? '移除设备' : 'Remove device';
+  String removeDeviceQuestion(String name) =>
+      _zh ? '移除「$name」？' : 'Remove $name?';
+  String get removeDeviceBody => _zh
+      ? '这会从这台手机上删除已保存的绑定。之后可以用新的二维码重新添加这台设备。'
+      : 'This removes the saved binding from this phone. You can add the device again with a new QR code.';
+  String get dismissError => _zh ? '关闭错误提示' : 'Dismiss error';
+  String connectDeviceFailed(String name, String error) =>
+      _zh ? '无法连接到 $name。$error' : 'Could not connect to $name. $error';
+  String get addDeviceWithQr => _zh ? '扫码添加设备' : 'Add device with QR code';
 }

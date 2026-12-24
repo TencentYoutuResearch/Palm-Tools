@@ -44,7 +44,7 @@ import 'session_appearance.dart';
 import 'composer_attachments.dart';
 import 'message_link.dart';
 import 'message_markdown.dart';
-import 'queue_icons.dart';
+import '../dsh_vector_icon.dart';
 import 'speech_dictation.dart';
 import 'speech_locale.dart';
 import 'session_send_button.dart';
