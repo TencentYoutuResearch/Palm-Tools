@@ -26,6 +26,7 @@ import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { symbols } from '@deepseek-ai/cordis'
 import { installRuntimeInteractions, questionSchema, questionAnswer } from './runtime-interactions.js'
 import { sessionSubagents, subagentToolMeta } from './native-subagents.js'
+import { lastTurnInterruption } from './restart-resume.js'
 import { previewFromHistory } from './session-message-preview.js'
 
 const rolePermissionModes = { plan: 'read-only', default: 'workspace-write', acceptEdits: 'workspace-write', bypassPermissions: 'danger-full-access' }
@@ -159,7 +160,7 @@ function publicationChunk(entry, events, start, finish) {
   }
 }
 
-export function projectSessionEvent(event, messageId) {
+export function projectSessionEvent(event, messageId, interruption) {
   const key = `log:${event.seq}`, data = event.data ?? {}
   if (event.type === 'user/message' || event.type === 'assistant/message') {
     const message = event.type === 'user/message' ? data : data.message
@@ -174,7 +175,7 @@ export function projectSessionEvent(event, messageId) {
     return [{ key, kind: 'tool_use', payload: { id: data.callId, name: data.name, input: data.arguments, status: 'running', ...(subagent ? { subagent } : {}) } }]
   }
   if (event.type === 'tool/result') return [{ key, kind: 'tool_use', payload: { id: data.message?.toolCallId ?? data.message?.source?.callId, output: textOf(data.message?.content ?? data.content), content: (data.message?.content ?? data.content ?? []).filter(part => part.type === 'image' || part.type === 'input_image'), status: data.message?.isError || data.isError ? 'error' : 'ok' } }]
-  if (event.type === 'turn/start' || event.type === 'turn/end') return [{ key, kind: 'session.status', payload: { status: event.type === 'turn/start' ? 'busy' : 'idle' } }]
+  if (event.type === 'turn/start' || event.type === 'turn/end') return [{ key, kind: 'session.status', payload: { status: event.type === 'turn/start' ? 'busy' : 'idle', ...(event.type === 'turn/end' ? interruption : undefined) } }]
   if (event.type === 'plugin:kode/shared-interaction') return data.state === 'open'
     ? [{ key, kind: data.kind, payload: data.payload }]
     : [{ key, kind: 'interaction.resolved', payload: { request_id: data.id } }, { key: `${key}:clear`, kind: 'session.attention_cleared', payload: {} }]
@@ -867,6 +868,8 @@ export class RuntimeBridge {
       const segments = canIncrement ? prev.segments : new Map()
       const interactions = canIncrement ? prev.interactions : new Set()
       const recovered = canIncrement ? prev.recovered : new Set()
+      // The idle that closes a turn a restart cut off says so, so Kode ends the turn for the session's parent.
+      const interruption = scanEvents.some(event => event.seq > cursor && event.type === 'turn/end') ? lastTurnInterruption(allEvents, observed.persistedEventCount) : undefined
       const projected = scanEvents.flatMap(event => {
         let messageId
         if (event.type === 'assistant/message') {
@@ -877,7 +880,7 @@ export class RuntimeBridge {
           if (event.data.state === 'open') { interactions.add(event.data.id); recovered.delete(event.data.id) }
           else { interactions.delete(event.data.id); recovered.delete(event.data.id) }
         }
-        return event.seq > cursor ? projectSessionEvent(event, messageId).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
+        return event.seq > cursor ? projectSessionEvent(event, messageId, interruption).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
       })
       const attachments = this.service('attachments')
       if (attachments) for (const event of projected) {

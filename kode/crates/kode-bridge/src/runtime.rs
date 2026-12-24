@@ -132,6 +132,8 @@ impl std::fmt::Display for ResolveTargetError {
 /// Longest a host may hold one claim open.
 pub const MAX_CLAIM_WAIT: Duration = Duration::from_secs(25);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Receipt of a command that changed Host with its outcome unknown.
+const CLAIMED_UNCONFIRMED: &str = "Runtime restarted before it reported a receipt; operation outcome unconfirmed";
 const MAX_QUEUED: usize = 256;
 const CLAIM_BATCH: usize = 16;
 
@@ -909,6 +911,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 )
                 .optional()?;
             let now = crate::now_ms();
+            let mut unconfirmed = 0usize;
             let flush = previous.as_ref().is_none_or(|(boot, seen)| {
                 boot != &input.boot_id || *seen == 0 || now.saturating_sub(*seen) >= HOST_FLUSH_MS
             });
@@ -920,6 +923,8 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                         bail!("Another Host already owns this runtime; stop it before reconnecting")
                     }
                     tx.execute("UPDATE runtime_commands SET status='done',result=?2 WHERE runtime=?1 AND status='queued'",params![input.runtime,json!({"error":"Runtime disconnected before dispatch; operation was not replayed"}).to_string()])?;
+                    // A command the previous Host had taken never gets its receipt. Its outcome is unknown - the operation may have run - so it is settled as unconfirmed instead of being left claimed for good.
+                    unconfirmed = tx.execute("UPDATE runtime_commands SET status='done',result=?2 WHERE runtime=?1 AND status='claimed'",params![input.runtime,json!({"error":CLAIMED_UNCONFIRMED}).to_string()])?;
                 }
             }
             if flush {
@@ -1134,6 +1139,9 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 mapped.push(json!({"session_id":session.session_id,"id":id}));
             }
             tx.commit()?;
+            if unconfirmed > 0 {
+                self.settled.notify_waiters();
+            }
             self.host_seen.lock().insert(input.runtime, now);
             self.patch_sessions(&emitted, &updates);
         }
@@ -1681,10 +1689,13 @@ fn recover_dsh_creation(
     let value = &receipt["value"];
     if let Some(error) = receipt["error"].as_str() {
         // Older Hosts could settle with a 413 from a full publish after the
-        // target was configured and flushed. Earlier creation errors still fail.
+        // target was configured and flushed, and a Host that restarted after
+        // publishing the target settles as unconfirmed. Earlier creation
+        // errors still fail.
         if error != "Kode backend returned invalid JSON (HTTP 413, /api/v1/messaging/runtime/publish)"
             && error != "Backend did not allocate the created session routing identity"
             && error != "Partial session already has activity; inspect it before retrying creation"
+            && error != CLAIMED_UNCONFIRMED
         {
             return Ok(None);
         }
@@ -2659,6 +2670,44 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_new_host_boot_settles_what_the_previous_host_left_claimed() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes
+            .open(&root.path().join("runtime.sqlite"))
+            .unwrap();
+        let id = ctx.runtimes.publish(&ctx, publication("old")).unwrap()["sessions"][0]["id"]
+            .as_u64()
+            .unwrap();
+        let requester = ctx.clone();
+        let pending = tokio::spawn(async move {
+            requester
+                .runtimes
+                .command(id, "input", json!({"text":"typed before the restart"}), "claimed-input")
+                .await
+        });
+        let claimed = ctx.runtimes.claim_wait("dsh", "old", Duration::from_secs(5)).await.unwrap();
+        assert_eq!(claimed["commands"][0]["id"], "claimed-input");
+        ctx.runtimes.release("dsh", "old").unwrap();
+        ctx.runtimes.publish(&ctx, publication("new")).unwrap();
+
+        // The requester is released at once with the unknown outcome, not
+        // after its own timeout, and nothing is left for the new Host to claim.
+        let error = pending.await.unwrap().unwrap_err().to_string();
+        assert!(error.contains(CLAIMED_UNCONFIRMED), "{error}");
+        assert!(ctx.runtimes.claim("dsh", "new").unwrap()["commands"].as_array().unwrap().is_empty());
+        // The same identity reads that receipt: an input may already have run, so it is never replayed.
+        let retry = ctx
+            .runtimes
+            .command(id, "input", json!({"text":"typed before the restart"}), "claimed-input")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(retry.contains(CLAIMED_UNCONFIRMED), "{retry}");
+        assert!(ctx.runtimes.claim("dsh", "new").unwrap()["commands"].as_array().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -10,7 +10,7 @@ mod fswatch;
 mod ui;
 pub(super) mod attention;
 mod progress;
-mod relay;
+pub(super) mod relay;
 mod role_eval;
 mod schedule;
 mod scheduler;

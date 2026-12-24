@@ -2,6 +2,7 @@ import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -1158,9 +1159,13 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
     if (hasRealVideo) assert.ok(report.afterTakeover.readyState >= 2, `real H.264 MP4 reached readyState=${report.afterTakeover.readyState}`)
   } finally {
     try { ws?.close() } catch {}
-    try { chrome.kill('SIGKILL') } catch {}
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      const exited = once(chrome, 'exit')
+      chrome.kill('SIGTERM')
+      await exited
+    }
     await new Promise(resolve => server.close(resolve))
-    await rm(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
