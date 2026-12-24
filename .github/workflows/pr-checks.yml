@@ -181,3 +181,7 @@ jobs:
         if: steps.changes.outputs.bridge == 'true'
         working-directory: kode
         run: cargo test --locked -p kode-bridge --lib -- --test-threads=1
+      - name: Test the CLI and DSH HTTP contract
+        if: steps.changes.outputs.bridge == 'true'
+        working-directory: kode
+        run: cargo test --locked -p kode-cli --test cli_dsh_coexistence -- --test-threads=1
