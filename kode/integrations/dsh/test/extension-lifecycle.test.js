@@ -355,7 +355,7 @@ for (const handoff of [false, true]) test(handoff
   assert.match(progress, /直接使用已安装的版本/)
   assert.doesNotMatch(progress, /正在安装|正在替换/)
   const launch = JSON.parse(await readFile(join(data, 'served.json'), 'utf8'))
-  const expectedHeapMb = Math.min(2048, Math.max(1024, Math.floor((await import('node:os')).totalmem() / (16 * 1024 * 1024))))
+  const expectedHeapMb = Math.min(6144, Math.max(2048, Math.floor((await import('node:os')).totalmem() / (8 * 1024 * 1024))))
   assert.equal(launch.home, join(home, '.dsh'))
   assert.ok(launch.execArgv.includes(`--max-old-space-size=${expectedHeapMb}`), `expected default ${expectedHeapMb} MiB old-space cap, got ${JSON.stringify(launch.execArgv)}`)
   assert.deepEqual(launch.args.slice(0, 2), ['--profile', 'kode'])

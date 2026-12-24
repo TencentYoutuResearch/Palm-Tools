@@ -736,6 +736,28 @@ test('oversized zstd log hits size+mtime negative cache without reopening file a
   assert.equal(observedCalls, 1)
 })
 
+test('priority inspect enforces a log budget so opening a huge session cannot OOM the Host', async () => {
+  let observedCalls = 0
+  const query = {
+    observeSession: async () => {
+      observedCalls++
+      return { inheritedEventCount: 0, events: [{ type: 'user/message' }], [Symbol.dispose]() {} }
+    },
+  }
+  let sizeBytes = 33 * 1024 * 1024
+  const persistence = { stat: async () => ({ sizeBytes, mtimeMs: 1_700_000_000_000 }) }
+  const inspect = sessionInspector({}, query, persistence)
+
+  const skipped = await inspect('huge', undefined, { priority: true })
+  assert.equal(skipped, null, 'a priority read over the budget must not decode the log')
+  assert.equal(observedCalls, 0)
+
+  sizeBytes = 1024
+  const loaded = await inspect('small', undefined, { priority: true })
+  assert.ok(loaded)
+  assert.equal(observedCalls, 1)
+})
+
 test('readSessionListSnapshot enforces strict revision fencing so stale in-flight results never overwrite newer snapshots', async () => {
   let resolveRev0
   let callIndex = 0

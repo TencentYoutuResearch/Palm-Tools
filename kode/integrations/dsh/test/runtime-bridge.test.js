@@ -1773,7 +1773,7 @@ test('background replay defers logs whose combined zstd frames exceed the decode
   assert.ok(records.get('small').cold_stamp)
 
   await bridge.publish({ coldLimit: 0, priorityIds: ['large'] })
-  assert.deepEqual(stats, ['large', 'small'])
+  assert.deepEqual(stats, ['large', 'small', 'large'])
   assert.deepEqual(reads, ['small', 'large'])
   assert.ok(records.get('large').cold_stamp)
 })
