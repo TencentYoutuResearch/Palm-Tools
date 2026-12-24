@@ -5416,3 +5416,242 @@ test('ImportSessionModal CSS overrides base Modal width and prevents cell overla
   assert.match(styles, /@container\(max-width:560px\)\{\.kode-import-thead,\.kode-import-row,\.kode-import-skel-row\{grid-template-columns:minmax\(0,1\.5fr\) minmax\(0,1fr\) 84px[^}]*\}\.kode-import-col-id,\.kode-import-col-time\{display:none\}/)
   assert.match(styles, /@media\(max-width:720px\)\{\.kode-import-thead,\.kode-import-row,\.kode-import-skel-row\{grid-template-columns:minmax\(0,1\.5fr\) minmax\(0,1fr\) 84px[^}]*\}\.kode-import-col-id,\.kode-import-col-time\{display:none\}/)
 })
+
+test('active locale sync always writes to local /api/kode/memory even when an SSH remote host is active', async () => {
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const localFetchCalls = []
+  const transportFetchCalls = []
+  const listeners = new Set()
+  let active = 'zh-CN', revision = 0
+  const locale = {
+    register: () => () => {},
+    bind: () => key => key,
+    getSnapshot: () => ({ active, revision }),
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    setActive(next) { active = next; revision++; for (const fn of listeners) fn() },
+  }
+  const kodeTransport = {
+    current: 'ssh-prod',
+    path: (url, host = 'ssh-prod') => host === 'local' ? url : `/api/kode/transport/${host}${url}`,
+    subscribe: () => () => {},
+    fetch: (url, init, host) => {
+      transportFetchCalls.push({ url, init, host })
+      return Promise.resolve({ ok: true, json: async () => ({}) })
+    },
+  }
+  const c = client(undefined, {}, { locale, kodeTransport }, {
+    fetch: (url, init) => {
+      localFetchCalls.push({ url, init })
+      return Promise.resolve({ ok: true, json: async () => ({}) })
+    },
+  })
+
+  const memoryLocaleCalls = () => localFetchCalls.filter(call => call.url === '/api/kode/memory' && call.init?.method === 'POST')
+  assert.equal(memoryLocaleCalls().length, 1)
+  assert.equal(memoryLocaleCalls()[0].init.credentials, 'same-origin')
+  assert.deepEqual(JSON.parse(memoryLocaleCalls()[0].init.body), { action: 'locale', locale: 'zh-CN' })
+  await flush()
+
+  locale.setActive('ja')
+  await flush()
+  locale.setActive('en')
+  await flush()
+  assert.deepEqual(memoryLocaleCalls().map(call => JSON.parse(call.init.body)), [
+    { action: 'locale', locale: 'zh-CN' },
+    { action: 'locale', locale: 'ja' },
+    { action: 'locale', locale: 'en' },
+  ])
+  assert.ok(localFetchCalls.every(call => !String(call.url).includes('/api/kode/transport/')), 'never posts to remote transport path')
+  assert.ok(transportFetchCalls.every(call => call.url !== '/api/kode/memory'), 'never routes locale sync through kodeTransport.fetch')
+
+  for (const dispose of c.disposers) dispose()
+  locale.setActive('fr')
+  await flush()
+  assert.equal(memoryLocaleCalls().length, 3, 'unsubscribed after plugin disposal')
+})
+
+test('active locale sync serializes concurrent switches, retries transient failures, and stops on unsupported old backends', async () => {
+  const flush = async () => {
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  const deferred = () => {
+    let resolve, reject
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+    return { promise, resolve, reject }
+  }
+
+  // 1. Out-of-order controllable Promises: B resolves before A, yet requests are serialized
+  // (A completes first, intermediate locales coalesce, and B is sent only after A settles).
+  {
+    const sentLocales = []
+    const persistedOnServer = []
+    const requestA = deferred()
+    const requestB = deferred()
+    const listeners = new Set()
+    let active = 'zh-CN', revision = 0
+    const locale = {
+      register: () => () => {},
+      bind: () => key => key,
+      getSnapshot: () => ({ active, revision }),
+      subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+      setActive(next) { active = next; revision++; for (const fn of listeners) fn() },
+    }
+    client(undefined, {}, { locale }, {
+      fetch: (url, init) => {
+        if (url !== '/api/kode/memory' || init?.method !== 'POST') {
+          return Promise.resolve({ ok: true, json: async () => ({}) })
+        }
+        const body = JSON.parse(init.body)
+        sentLocales.push(body.locale)
+        const pending = body.locale === 'zh-CN' ? requestA.promise : requestB.promise
+        return pending.then(res => {
+          if (res.ok) persistedOnServer.push(body.locale)
+          return res
+        })
+      },
+    })
+
+    assert.deepEqual(sentLocales, ['zh-CN'], 'initial request A is in flight')
+    locale.setActive('ja')
+    locale.setActive('en')
+    assert.deepEqual(sentLocales, ['zh-CN'], 'while A is in flight, ja and en are coalesced and not sent yet')
+
+    // Pre-resolve B before A resolves: must not write B before A or allow A to overwrite B.
+    requestB.resolve({ ok: true, status: 200, json: async () => ({ kode_locale: 'en', effective_content_locale: 'en' }) })
+    await flush()
+    assert.deepEqual(sentLocales, ['zh-CN'], 'B still waits until A finishes')
+    assert.deepEqual(persistedOnServer, [])
+
+    requestA.resolve({ ok: true, status: 200, json: async () => ({ kode_locale: 'zh-CN', effective_content_locale: 'zh-CN' }) })
+    await flush()
+    assert.deepEqual(sentLocales, ['zh-CN', 'en'], 'only latest desired locale B is sent after A completes')
+    assert.deepEqual(persistedOnServer, ['zh-CN', 'en'], 'server ends on B, never overwritten by stale A')
+  }
+
+  // 2. Transient failures (500 and network reject) do not mark synced, do not loop, and retry on wake/snapshot change.
+  {
+    const windowListeners = new Map()
+    const doc = { hidden: false, visibilityState: 'visible', createElement: () => ({ remove() {} }), head: { append() {} } }
+    const sentLocales = []
+    const outcomes = [
+      () => Promise.resolve({ ok: false, status: 500, json: async () => ({ error: 'server busy' }) }),
+      () => Promise.reject(new Error('network offline')),
+      () => Promise.resolve({ ok: true, status: 200, json: async () => ({ kode_locale: 'fr', effective_content_locale: 'fr' }) }),
+      () => Promise.resolve({ ok: false, status: 503, json: async () => ({ error: 'gateway timeout' }) }),
+      () => Promise.resolve({ ok: true, status: 200, json: async () => ({ kode_locale: 'de', effective_content_locale: 'de' }) }),
+    ]
+    const listeners = new Set()
+    let active = 'fr', revision = 0
+    const locale = {
+      register: () => () => {},
+      bind: () => key => key,
+      getSnapshot: () => ({ active, revision }),
+      subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+      setActive(next) { active = next; revision++; for (const fn of listeners) fn() },
+    }
+    const c = client(undefined, {
+      addEventListener(event, fn) {
+        if (!windowListeners.has(event)) windowListeners.set(event, new Set())
+        windowListeners.get(event).add(fn)
+      },
+      removeEventListener(event, fn) {
+        windowListeners.get(event)?.delete(fn)
+      },
+    }, { locale }, {
+      document: doc,
+      fetch: (url, init) => {
+        if (url !== '/api/kode/memory' || init?.method !== 'POST') {
+          return Promise.resolve({ ok: true, json: async () => ({}) })
+        }
+        sentLocales.push(JSON.parse(init.body).locale)
+        const next = outcomes.shift()
+        return next ? next() : Promise.resolve({ ok: true, status: 200, json: async () => ({}) })
+      },
+    })
+
+    await flush()
+    assert.deepEqual(sentLocales, ['fr'], '500 failure stops without tight-looping')
+
+    // Hidden visibilitychange must not retry.
+    doc.hidden = true
+    doc.visibilityState = 'hidden'
+    for (const fn of windowListeners.get('visibilitychange') ?? []) fn()
+    await flush()
+    assert.deepEqual(sentLocales, ['fr'])
+
+    // Visible visibilitychange retries -> hits network reject -> remains retryable.
+    doc.hidden = false
+    doc.visibilityState = 'visible'
+    for (const fn of windowListeners.get('visibilitychange') ?? []) fn()
+    await flush()
+    assert.deepEqual(sentLocales, ['fr', 'fr'], 'retried once on visible and survived network reject')
+
+    // Window online event retries -> succeeds (200 OK) -> marks synced.
+    for (const fn of windowListeners.get('online') ?? []) fn()
+    await flush()
+    assert.deepEqual(sentLocales, ['fr', 'fr', 'fr'])
+
+    // Subsequent online / same-locale snapshot notification does not re-post once synced.
+    for (const fn of windowListeners.get('online') ?? []) fn()
+    locale.setActive('fr')
+    await flush()
+    assert.deepEqual(sentLocales, ['fr', 'fr', 'fr'])
+
+    // Switching to 'de' hits 503 once, then retries and succeeds on next snapshot change.
+    locale.setActive('de')
+    await flush()
+    assert.deepEqual(sentLocales, ['fr', 'fr', 'fr', 'de'])
+    locale.setActive('de')
+    await flush()
+    assert.deepEqual(sentLocales, ['fr', 'fr', 'fr', 'de', 'de'])
+
+    for (const dispose of c.disposers) dispose()
+    assert.equal(windowListeners.get('online')?.size ?? 0, 0, 'online listener cleaned up on dispose')
+    assert.equal(windowListeners.get('visibilitychange')?.size ?? 0, 0, 'visibilitychange listener cleaned up on dispose')
+  }
+
+  // 3. Old backend returning 404 (or 503 KODE_SERVICE_UPDATE_REQUIRED) disables further retries for the session.
+  for (const [status, body] of [
+    [404, { error: 'Not Found' }],
+    [503, { code: 'KODE_SERVICE_UPDATE_REQUIRED', error: 'update required' }],
+  ]) {
+    const windowListeners = new Map()
+    const sentLocales = []
+    const listeners = new Set()
+    let active = 'zh-CN', revision = 0
+    const locale = {
+      register: () => () => {},
+      bind: () => key => key,
+      getSnapshot: () => ({ active, revision }),
+      subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+      setActive(next) { active = next; revision++; for (const fn of listeners) fn() },
+    }
+    const c = client(undefined, {
+      addEventListener(event, fn) {
+        if (!windowListeners.has(event)) windowListeners.set(event, new Set())
+        windowListeners.get(event).add(fn)
+      },
+      removeEventListener(event, fn) {
+        windowListeners.get(event)?.delete(fn)
+      },
+    }, { locale }, {
+      fetch: (url, init) => {
+        if (url !== '/api/kode/memory' || init?.method !== 'POST') {
+          return Promise.resolve({ ok: true, json: async () => ({}) })
+        }
+        sentLocales.push(JSON.parse(init.body).locale)
+        return Promise.resolve({ ok: false, status, json: async () => body })
+      },
+    })
+
+    await flush()
+    assert.deepEqual(sentLocales, ['zh-CN'])
+    locale.setActive('en')
+    for (const fn of windowListeners.get('online') ?? []) fn()
+    for (const fn of windowListeners.get('visibilitychange') ?? []) fn()
+    await flush()
+    assert.deepEqual(sentLocales, ['zh-CN'], `status ${status} stops retrying without looping`)
+    for (const dispose of c.disposers) dispose()
+  }
+})

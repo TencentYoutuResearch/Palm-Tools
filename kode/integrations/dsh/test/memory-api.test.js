@@ -2,12 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { registerMemoryApi } from '../src/memory-api.js'
 
-function fixture(call) {
+function fixture(call, localBackend = true) {
   let handler, owner = true
   registerMemoryApi({
     webServer: { register(route) { handler = route.handler; return () => {} } },
     connection: { admit: () => ({ peer: { principal: { kind: owner ? 'owner' : 'session' } } }) },
-  }, { call })
+  }, { call }, { localBackend })
   return {
     setOwner(value) { owner = value },
     async request({ method = 'GET', query = '', body = null } = {}) {
@@ -48,6 +48,27 @@ test('memory api is owner-only and validates ids and actions before contacting b
   assert.equal((await api.request({ method: 'POST', body: { action: 'deprecate', id: 'bad/id', reason: 'x' } })).status, 400)
   assert.equal((await api.request({ method: 'POST', body: { action: 'unknown' } })).status, 400)
   assert.equal(calls.length, 0)
+})
+
+test('owner locale sync validates its payload and preserves the digest locale view', async () => {
+  const calls = []
+  const view = { enabled: true, kode_locale: 'zh-CN', effective_content_locale: 'ja' }
+  const api = fixture(async (path, body) => { calls.push({ path, body }); return view })
+  const post = body => api.request({ method: 'POST', body: { action: 'locale', ...body } })
+  api.setOwner(false)
+  assert.equal((await post({ locale: 'zh-CN' })).status, 403)
+  api.setOwner(true)
+  for (const body of [{}, { locale: 1 }, { locale: null, extra: true }]) {
+    assert.equal((await post(body)).status, 400)
+  }
+  assert.deepEqual(calls, [])
+  for (const locale of ['zh-CN', null]) {
+    assert.equal((await post({ locale })).status, 200)
+    assert.deepEqual(calls.pop(), { path: '/api/v1/messaging/memory/locale', body: { locale } })
+  }
+  assert.deepEqual((await api.request({ query: '?view=auto-digest' })).body, view)
+  const remote = fixture(() => assert.fail('Remote locale sync was forwarded'), false)
+  assert.equal((await remote.request({ method: 'POST', body: { action: 'locale', locale: 'en' } })).status, 403)
 })
 
 test('owner graph opt-in passes filters and keeps the backend edge set in both views', async () => {

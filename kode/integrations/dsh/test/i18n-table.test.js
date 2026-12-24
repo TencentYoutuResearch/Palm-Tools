@@ -31,14 +31,14 @@ function localeRuntime(dicts) {
 }
 
 /** Run the include file plus the h wrapper in a sandbox with a fake React. */
-function clientLocale() {
+function clientLocale(globals = {}) {
   const start = source.indexOf('  const KODE_LOCALE_NS')
   const after = source.indexOf('  const React = require')
   const end = source.indexOf('\n', source.indexOf('\n', after) + 1)
   assert.ok(start >= 0 && after > start)
   const react = { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) }
-  const scope = { React: react, require: () => react, useSyncExternalStore: (_subscribe, get) => get() }
-  vm.runInNewContext(source.slice(start, end) + '\nglobalThis.__kode = { installKodeLocale, h, kodeT, useKodeLocale, kodeDictionaries }', scope)
+  const scope = { React: react, require: () => react, useSyncExternalStore: (_subscribe, get) => get(), ...globals }
+  vm.runInNewContext(source.slice(start, end) + '\nglobalThis.__kode = { installKodeLocale, normalizeKodeLocale, h, kodeT, useKodeLocale, kodeDictionaries }', scope)
   return scope.__kode
 }
 
@@ -87,6 +87,93 @@ test('the build injects dictionaries and the Client registers them through ctx.l
   assert.equal(locale.registered.zh['取消'], '取消')
   assert.ok(effects.length >= 2, 'each language is registered as an owned effect')
   assert.equal(locale.bind('kode')('取消'), '取消')
+})
+
+test('active locale normalizes to valid BCP-47, syncs to local memory API with dedupe, tolerates failures, and unsubscribes on dispose', async () => {
+  const calls = []
+  let mode = 'ok'
+  const mockFetch = (url, init) => {
+    calls.push({ url, init })
+    if (mode === 'sync-throw') throw new Error('offline sync')
+    if (mode === 'reject') return Promise.reject(new Error('network down'))
+    if (mode === 'old-backend') return Promise.resolve({ ok: false, status: 400, json: async () => ({ code: 'KODE_MEMORY_UNKNOWN_ACTION' }) })
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) })
+  }
+  const { installKodeLocale, normalizeKodeLocale, kodeT, kodeDictionaries } = clientLocale({ fetch: mockFetch })
+
+  // Normalization aligns with backend valid_locale rules.
+  for (const [input, expected] of [
+    ['zh', 'zh'], ['zh-CN', 'zh-CN'], ['zh_cn', 'zh-CN'], ['ZH-hans-cn', 'zh-Hans-CN'],
+    ['en', 'en'], ['en_us', 'en-US'], ['ja', 'ja'], ['pt-br', 'pt-BR'], ['es-419', 'es-419'],
+    ['', ''], ['   ', ''], [null, ''], [undefined, ''], ['x', ''], ['english', ''],
+    ['zh--CN', ''], ['en-u-ca-gregory', ''], ['zh/CN', ''], ['a'.repeat(40), ''],
+  ]) {
+    assert.equal(normalizeKodeLocale(input), expected, `normalizeKodeLocale(${JSON.stringify(input)})`)
+  }
+
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+  const locale = localeRuntime(kodeDictionaries)
+  locale.setActive('zh-CN')
+  const disposers = []
+  installKodeLocale({ locale, effect: callback => { const dispose = callback(); if (typeof dispose === 'function') disposers.push(dispose) } })
+
+  // Initial sync posts directly to local /api/kode/memory.
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, '/api/kode/memory')
+  assert.equal(calls[0].init.method, 'POST')
+  assert.equal(calls[0].init.credentials, 'same-origin')
+  assert.equal(calls[0].init.headers['content-type'], 'application/json')
+  assert.deepEqual(JSON.parse(calls[0].init.body), { action: 'locale', locale: 'zh-CN' })
+  await flush()
+
+  // Dedupe: same normalized locale or non-active revision bump sends no duplicate request.
+  locale.setActive('zh_cn')
+  locale.setActive('ZH-CN')
+  locale.register('kode', 'zh', kodeDictionaries.zh)
+  await flush()
+  assert.equal(calls.length, 1)
+
+  // Invalid active values are ignored without crashing.
+  locale.setActive('')
+  locale.setActive('invalid/locale')
+  await flush()
+  assert.equal(calls.length, 1)
+
+  // Switching zh-CN -> en -> zh-CN syncs each change accurately.
+  locale.setActive('en')
+  assert.equal(calls.length, 2)
+  assert.deepEqual(JSON.parse(calls[1].init.body), { action: 'locale', locale: 'en' })
+  assert.equal(kodeT('复制'), table.messages['复制'].en)
+  await flush()
+
+  locale.setActive('zh-CN')
+  assert.equal(calls.length, 3)
+  assert.deepEqual(JSON.parse(calls[2].init.body), { action: 'locale', locale: 'zh-CN' })
+  await flush()
+
+  // Rejected promise, synchronous throw, and old backend 400 are all swallowed silently,
+  // and deterministic old-backend 400 stops further retries for the session.
+  mode = 'reject'
+  assert.doesNotThrow(() => locale.setActive('fr'))
+  await flush()
+  mode = 'sync-throw'
+  assert.doesNotThrow(() => locale.setActive('de'))
+  await flush()
+  mode = 'old-backend'
+  assert.doesNotThrow(() => locale.setActive('ja'))
+  await flush()
+  assert.equal(calls.length, 6)
+  locale.setActive('ru')
+  await flush()
+  assert.equal(calls.length, 6, 'old backend 400 disables further retries for this session')
+  assert.equal(kodeT('复制'), table.messages['复制'].ru, 'language switching is never blocked by sync failure')
+
+  // Cleanup unsubscribes listener; further locale changes send no requests.
+  for (const dispose of disposers) dispose()
+  mode = 'ok'
+  locale.setActive('es')
+  await flush()
+  assert.equal(calls.length, 6)
 })
 
 test('rendered display copy follows the active locale while protocol values stay verbatim', () => {

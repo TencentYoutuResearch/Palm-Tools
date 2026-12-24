@@ -100,6 +100,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/worktrees/cleanup", post(worktrees_cleanup))
         .route("/api/v1/messaging/worktrees/migrate-workspaces", post(worktrees_migrate_workspaces))
         .route("/api/v1/messaging/memory/auto-digest", get(digest_config).post(save_digest))
+        .route("/api/v1/messaging/memory/locale", post(save_memory_locale))
         .route("/api/v1/messaging/memory/auto-digest/run", post(run_digest))
         .route("/api/v1/messaging/memory/git", get(memory_git_status).post(memory_git_configure))
         .route("/api/v1/messaging/memory/git/sync", post(memory_git_sync))
@@ -2097,17 +2098,55 @@ async fn pending_cancellations(
     Ok(Json(json!({"cancellations":records,"next":next})))
 }
 
-use kode_memory::runtime_context::AutoDigest;
+use kode_memory::runtime_context::{AutoDigest, kode_locale, normalize_locale, save_kode_locale};
 
-async fn digest_config(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<AutoDigest>> {
-    admin(&hub, &h)?;
-    Ok(Json(AutoDigest::load()))
+fn digest_config_view() -> serde_json::Value {
+    let config = AutoDigest::load();
+    let mut view = json!(config);
+    view["effective_content_locale"] = json!(config.content_locale());
+    view["kode_locale"] = json!(kode_locale());
+    view
 }
 
-async fn save_digest(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<AutoDigest>) -> Result<Json<AutoDigest>> {
+async fn digest_config(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
+    Ok(Json(digest_config_view()))
+}
+
+async fn save_digest(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(mut input): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    if let Some(fields) = input.as_object_mut() {
+        fields.remove("effective_content_locale");
+        fields.remove("kode_locale");
+    }
+    let input: AutoDigest = serde_json::from_value(input)
+        .map_err(|error| Error(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
     tokio::task::spawn_blocking(move || input.save()).await.map_err(anyhow::Error::from)??;
-    Ok(Json(AutoDigest::load()))
+    Ok(Json(digest_config_view()))
+}
+
+async fn save_memory_locale(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    input: std::result::Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    super::agent_authority::require_local_owner(&hub)?;
+    let Json(input) = input.map_err(|error| Error(StatusCode::BAD_REQUEST, error.body_text()))?;
+    let locale = match input.as_object().filter(|fields| fields.len() == 1).and_then(|fields| fields.get("locale")) {
+        Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(locale)) => Some(
+            normalize_locale(locale).ok_or_else(|| Error(StatusCode::BAD_REQUEST, "Invalid Kode locale".into()))?,
+        ),
+        _ => return Err(Error(StatusCode::BAD_REQUEST, "Invalid Kode locale".into())),
+    };
+    Ok(Json(tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        save_kode_locale(locale.as_deref())?;
+        Ok(json!({
+            "kode_locale": kode_locale(),
+            "effective_content_locale": AutoDigest::load().content_locale(),
+        }))
+    }).await.map_err(anyhow::Error::from)??))
 }
 
 async fn run_digest(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<super::integrations::digest::Request>) -> Result<Json<serde_json::Value>> {
