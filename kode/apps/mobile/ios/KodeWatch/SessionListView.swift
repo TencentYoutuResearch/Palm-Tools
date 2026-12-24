@@ -13,6 +13,13 @@ struct SessionListView: View {
         )
       } else {
         List {
+          if !store.decisions.isEmpty {
+            NavigationLink {
+              DecisionsView()
+            } label: {
+              DecisionsEntryView(count: store.decisions.count)
+            }
+          }
           if store.bindings?.bindings.count ?? 0 > 1 {
             NavigationLink {
               DesktopPickerView()
@@ -22,6 +29,33 @@ struct SessionListView: View {
             }
           }
           statusSection
+          if !store.partners.isEmpty {
+            Section {
+              ForEach(store.partners) { partner in
+                // Nothing to see but the conversation: open it right away.
+                if let session = partner.directSession {
+                  NavigationLink(value: session.id) {
+                    PartnerRowView(partner: partner)
+                  }
+                } else {
+                  NavigationLink(value: PartnerRoute(id: partner.id)) {
+                    PartnerRowView(partner: partner)
+                  }
+                }
+              }
+            } header: {
+              HStack(spacing: 4) {
+                Text("Partners")
+                Spacer(minLength: 2)
+                if store.partners.contains(where: { $0.activity == .awaiting }) {
+                  Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                }
+                Text("\(store.partners.count)").foregroundStyle(.secondary)
+              }
+              .font(.footnote.weight(.semibold))
+              .textCase(nil)
+            }
+          }
           ForEach(store.folders) { group in
             Section {
               ForEach(group.rows) { row in
@@ -40,6 +74,12 @@ struct SessionListView: View {
     .navigationTitle("Kode")
     .navigationDestination(for: Int.self) { id in
       SessionView(sessionID: id)
+    }
+    .navigationDestination(for: PartnerRoute.self) { route in
+      PartnerView(partnerID: route.id)
+    }
+    .navigationDestination(for: PartnerTaskRoute.self) { route in
+      PartnerTaskView(taskID: route.id)
     }
   }
 
@@ -64,7 +104,9 @@ struct SessionListView: View {
   }
 }
 
-private struct SessionRowView: View {
+/// A conversation as it reads in a list. Shared by the working-directory
+/// groups and a partner's detail screen.
+struct SessionRowView: View {
   let row: SessionRow
 
   var body: some View {
