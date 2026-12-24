@@ -16,11 +16,74 @@ struct SessionSummary: Identifiable {
   let title: String
   let status: String
   let cwd: String?
+  /// The partner the bridge files this conversation under, when it belongs
+  /// to one; `bot_id` and friends on the wire, `SessionDto` in Dart.
+  let botID: String?
+  let botName: String?
+  let botTagline: String?
+  /// `main` for a partner's own conversation; `subtask`, `adopted`,
+  /// `helper` or `watch` for the ones linked to it.
+  let botKind: String?
+  let parentSessionID: Int?
+  /// A link to an archived child conversation is no longer a child.
+  let childArchived: Bool
+  /// An agent the conversation runs in-process is still working.
+  let hasActiveSubagent: Bool
 
   var displayTitle: String {
     if !title.isEmpty { return title }
     if let cwd, let last = cwd.split(separator: "/").last { return String(last) }
     return backendKey
+  }
+
+  /// Working on the wire. The watch only sees `starting`, `idle`, `busy` and
+  /// `exited`; the rest are the synonyms the phone normalizes.
+  var isRunning: Bool {
+    ["starting", "busy", "running", "working", "in_progress"].contains(status)
+  }
+
+  /// Rows of `GET /api/v1/sessions`. Exited sessions are history. The
+  /// partner fields are optional, so a conversation from an older desktop
+  /// simply has none of them.
+  static func parse(_ raw: [[String: Any]]?) -> [SessionSummary] {
+    (raw ?? []).compactMap { json in
+      guard let id = (json["id"] as? NSNumber)?.intValue else { return nil }
+      let status = json["status"] as? String ?? "starting"
+      guard status != "exited" else { return nil }
+      return SessionSummary(
+        id: id,
+        backendKey: json["backend_key"] as? String ?? "?",
+        title: json["title"] as? String ?? "",
+        status: status,
+        cwd: json["cwd"] as? String,
+        botID: identifier(json["bot_id"]),
+        botName: json["bot_name"] as? String,
+        botTagline: json["bot_tagline"] as? String,
+        botKind: json["bot_kind"] as? String,
+        parentSessionID: (json["parent_session_id"] as? NSNumber)?.intValue,
+        childArchived: json["child_archived"] as? Bool ?? false,
+        hasActiveSubagent: hasActiveSubagent(json["subagents"]))
+    }
+  }
+
+  /// An id only counts when it has content (`botId.isNotEmpty` in Dart).
+  private static func identifier(_ value: Any?) -> String? {
+    guard let text = (value as? String)?.trimmingCharacters(in: .whitespaces), !text.isEmpty else {
+      return nil
+    }
+    return text
+  }
+
+  /// `SubagentDto.active` in lib/src/protocol/subagents.dart: `working` or
+  /// `waiting`, and a status the watch does not know counts as working.
+  private static func hasActiveSubagent(_ raw: Any?) -> Bool {
+    (raw as? [[String: Any]] ?? []).contains { subagent in
+      guard let id = subagent["id"] as? String, !id.isEmpty else { return false }
+      if let status = subagent["status"] as? String, ["completed", "failed"].contains(status) {
+        return false
+      }
+      return true
+    }
   }
 }
 
@@ -49,19 +112,36 @@ actor KodeAPI {
 
   func sessions() async throws -> [SessionSummary] {
     let body = try await send("GET", "/api/v1/sessions") as? [String: Any]
-    let list = body?["sessions"] as? [[String: Any]] ?? []
-    return list.compactMap { json in
-      guard let id = (json["id"] as? NSNumber)?.intValue else { return nil }
-      let status = json["status"] as? String ?? "starting"
-      guard status != "exited" else { return nil }
-      return SessionSummary(
-        id: id,
-        backendKey: json["backend_key"] as? String ?? "?",
-        title: json["title"] as? String ?? "",
-        status: status,
-        cwd: json["cwd"] as? String
-      )
-    }
+    return SessionSummary.parse(body?["sessions"] as? [[String: Any]])
+  }
+
+  /// The partner roster, `GET /api/v1/messaging/workbench/bots`, as the
+  /// phone's `getBotRoster` reads it. Over an account relay only the display
+  /// fields travel.
+  func partnerRoster() async throws -> [PartnerIdentity] {
+    let body = try await send("GET", "/api/v1/messaging/workbench/bots") as? [String: Any]
+    return PartnerIdentity.parse(body?["bots"])
+  }
+
+  /// The partner task board, `GET /api/v1/messaging/workbench/watches`.
+  func partnerTasks() async throws -> [PartnerTask] {
+    let body = try await send("GET", "/api/v1/messaging/workbench/watches") as? [String: Any]
+    return PartnerTask.parse(body?["tasks"])
+  }
+
+  /// Approves or turns down a plan, or turns down a drafted message: the
+  /// same `Change::Approve` / `Change::Reject` as the phone's `changeBotTask`.
+  func reviewPartnerTask(_ id: String, approve: Bool, note: String?) async throws {
+    var change: [String: Any] = ["action": approve ? "approve" : "reject", "id": id]
+    if let note, !note.isEmpty { change["note"] = note }
+    _ = try await send("POST", "/api/v1/messaging/workbench/bot-tasks", json: change)
+  }
+
+  /// Moves a plain task to its next status (`Change::Upsert`).
+  func advancePartnerTask(_ id: String, to status: String) async throws {
+    _ = try await send(
+      "POST", "/api/v1/messaging/workbench/bot-tasks",
+      json: ["action": "upsert", "task": ["id": id, "status": status]])
   }
 
   /// `from = 0` returns the newest window of the semantic timeline.

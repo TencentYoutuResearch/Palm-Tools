@@ -63,6 +63,21 @@ node deploy/verify-ios-ipa.mjs --export-options apps/mobile/ios/ExportOptions-ad
   --project apps/mobile/ios/Runner.xcodeproj/project.pbxproj
 ```
 
+## Apple Watch
+
+手表应用是 `ios/KodeWatch/` 下的独立 target(`KodeWatch`),随 iOS App 一起进 IPA。手机只通过 WatchConnectivity 把服务器绑定和登录态下发给手表(`lib/src/platform/watch_link.dart` → `Runner/WatchBridge.swift`);会话、伙伴名册和伙伴任务板由手表直接请求桌面或中继的 REST 接口,和手机读的是同一份数据。
+
+- 会话按工作目录分组;属于某个伙伴的会话归入 `Partners` 区块,按等待处理、运行中、空闲排序。
+- 有伙伴任务等待处理时,列表顶部出现入口,可在手表上同意或拒绝计划。对外发送的消息草稿只能在桌面端发送,手表上只能拒绝。
+- 桌面版本较旧、没有伙伴接口时,手表只显示会话,不报错。
+
+手表逻辑的单元测试在 `ios/KodeWatchTests/`,CI 不跑,改动后本地执行。工程引用了 Flutter 生成的 Swift 包,新的检出要先 `flutter pub get`:
+
+```bash
+xcodebuild test -project apps/mobile/ios/Runner.xcodeproj -scheme KodeWatch \
+  -destination 'platform=watchOS Simulator,name=Apple Watch Series 11 (42mm)'
+```
+
 ## 手机创建 session
 
 在 session 列表右上角点 **+ / New session**，选择桌面已启用的 backend、模型和工作目录。
