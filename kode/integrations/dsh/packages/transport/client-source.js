@@ -4,6 +4,7 @@ import { waitForSessionService } from './readiness.js'
 import { createModelCatalogReader } from './model-catalog.js'
 import { fetchWithLocalAppearance } from './preferences.js'
 import { fetchWithWorkspaceSessionCreation } from './session-creation.js'
+import { fetchWithBadGateway } from './bad-gateway.js'
 import { showConnectionProgress } from './connection-progress.js'
 import { installInterfacePreferences } from './interface.js'
 import { installSessionNotifications } from './notifications.js'
@@ -90,9 +91,11 @@ export async function apply(ctx) {
     ...carrier,
     fetch: (input, init) => {
       const host = current
+      const sendHost = (target, options, targetHost = host) =>
+        fetchWithBadGateway(target, options, { host: targetHost, send: fetchHost })
       return readModelCatalog(input, init, `${host}:${revision}`, (path, request) =>
         fetchWithWorkspaceSessionCreation(path, request, (target, options) =>
-          fetchWithLocalAppearance(target, options, { current: host, send: fetchHost })))
+          fetchWithLocalAppearance(target, options, { current: host, send: sendHost })))
     },
     createWebSocket: input => {
       const base = carrier?.streamBaseUrl ?? window.location.href

@@ -29,6 +29,7 @@ const WELL_KNOWN = new Set([20000, 22000, 24800, 25565, 27015, 27017, 27018, 270
 const TARGET_HOSTS = new Map([['127.0.0.1', '127.0.0.1'], ['localhost', '127.0.0.1'], ['[::1]', '::1']])
 const LISTEN_HOST = '127.0.0.1'
 const FILE_VERSION = 1
+const BAD_GATEWAY_WARN_WINDOW_MS = 5000
 const busy = error => error?.code === 'EADDRINUSE' || error?.code === 'EACCES'
 
 function plainResponse(status, reason, text) {
@@ -58,14 +59,24 @@ export function isLoopbackAddress(address) {
 const validPort = value => Number.isInteger(value) && value >= 1024 && value <= 65535
 
 export class StableOrigin {
-  constructor({ file, range = STABLE_PORT_RANGE, retryMs = 5000, retryIntervalMs = 250, random = randomInt, warn = console.warn } = {}) {
+  constructor({
+    file,
+    range = STABLE_PORT_RANGE,
+    retryMs = 5000,
+    retryIntervalMs = 250,
+    warnWindowMs = BAD_GATEWAY_WARN_WINDOW_MS,
+    now = Date.now,
+    random = randomInt,
+    warn = console.warn,
+  } = {}) {
     if (!file) throw new Error('DSH stable origin requires a state file')
-    Object.assign(this, { file, range, retryMs, retryIntervalMs, random, warn })
+    Object.assign(this, { file, range, retryMs, retryIntervalMs, warnWindowMs, now, random, warn })
     this.server = null
     this.port = undefined
     this.target = null
     this.pairs = new Set()
     this.sockets = new Set()
+    this.badGatewayWarnings = new Map()
     this.queue = Promise.resolve()
     this.closed = false
   }
@@ -165,6 +176,10 @@ export class StableOrigin {
   #retarget(target) {
     if (this.target?.host === target.host && this.target?.port === target.port) return
     this.target = target
+    const prefix = `${target.host}:${target.port}:`
+    for (const key of this.badGatewayWarnings.keys()) {
+      if (!key.startsWith(prefix)) this.badGatewayWarnings.delete(key)
+    }
     // Keep-alive and streaming connections still point at the previous backend.
     for (const pair of [...this.pairs]) if (pair.target !== target) this.#drop(pair)
   }
@@ -189,14 +204,25 @@ export class StableOrigin {
     let connected = false
     upstream.once('connect', () => {
       connected = true
+      const prefix = `${target.host}:${target.port}:`
+      for (const key of this.badGatewayWarnings.keys()) {
+        if (key.startsWith(prefix)) this.badGatewayWarnings.delete(key)
+      }
       upstream.setNoDelay(true)
     })
-    upstream.on('error', () => {
+    upstream.on('error', error => {
       if (connected || client.destroyed) { client.destroy(); return }
       // Nothing reached the backend: answer as a gateway would, for both plain
       // requests and WebSocket handshakes.
       client.unpipe(upstream)
       client.resume()
+      const warnKey = `${target.host}:${target.port}:${error?.code ?? 'unknown'}`
+      const timestamp = this.now()
+      const lastWarnAt = this.badGatewayWarnings.get(warnKey)
+      if (lastWarnAt === undefined || timestamp - lastWarnAt >= this.warnWindowMs) {
+        this.badGatewayWarnings.set(warnKey, timestamp)
+        this.warn('DSH stable origin upstream failed:', target.host, target.port, error?.code, error?.message)
+      }
       client.end(BAD_GATEWAY)
     })
     client.once('close', () => {
@@ -220,6 +246,7 @@ export class StableOrigin {
     this.target = null
     for (const pair of [...this.pairs]) this.#drop(pair)
     for (const socket of [...this.sockets]) socket.destroy()
+    this.badGatewayWarnings.clear()
     if (!server) return Promise.resolve()
     return new Promise(resolve => server.close(() => resolve()))
   }
