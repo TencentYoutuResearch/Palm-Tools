@@ -6065,6 +6065,52 @@ const idleIslandActivity = { state: 'idle', label: '全局：所有会话空闲'
 // Trailing room below the HUD so its rounded corners and shadow are never clipped.
 const hudGutter = 8
 
+// This file is inlined into the Chat bundle, whose `h` is plain
+// React.createElement, so its copy never sees the Client's kodeTextProps
+// wrapper in src/agent-client.js. The workbench bindings pass the same `kode`
+// locale here: exact Chinese sources in display props/children are dictionary
+// keys, while composite copy goes through kodeT with {name} placeholders.
+const interpolateIsland = (template, params) => params
+  ? template.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match)
+  : template
+let islandTranslate = interpolateIsland
+const kodeT = (key, params) => islandTranslate(key, params)
+const KODE_TEXT_PROPS = new Set(['title', 'aria-label', 'ariaLabel', 'placeholder', 'label', 'alt',
+  'closeLabel', 'description', 'submenuBackLabel', 'text', 'empty', 'emptyText', 'emptyMessage',
+  'note', 'hint', 'summary', 'detail', 'tagline', 'subtitle', 'helpText', 'disabledReason',
+  'clearLabel', 'searchLabel', 'selectedLabel', 'backLabel'])
+const KODE_DATA_FIELDS = new Set([...KODE_TEXT_PROPS, 'children'])
+function islandTextData(value, depth = 0) {
+  if (typeof value === 'string') return islandTranslate(value)
+  if (depth > 2 || !value || typeof value !== 'object' || value.$$typeof || value.nodeType) return value
+  let result
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const translated = islandTextData(value[i], depth + 1)
+      if (translated !== value[i]) (result ??= value.slice())[i] = translated
+    }
+  } else {
+    for (const [key, entry] of Object.entries(value)) {
+      if (!KODE_DATA_FIELDS.has(key)) continue
+      const translated = islandTextData(entry, depth + 1)
+      if (translated !== entry) (result ??= { ...value })[key] = translated
+    }
+  }
+  return result ?? value
+}
+function islandTextProps(props, hasChildren) {
+  if (!props || typeof props !== 'object') return props
+  let result
+  for (const [key, value] of Object.entries(props)) {
+    if (!KODE_TEXT_PROPS.has(key) && !(key === 'children' && !hasChildren)) continue
+    const translated = islandTextData(value)
+    if (translated !== value) (result ??= { ...props })[key] = translated
+  }
+  return result ?? props
+}
+const islandH = createElement => (type, props, ...children) => createElement(type,
+  islandTextProps(props, children.length > 0), ...children.map(child => islandTextData(child)))
+
 // The native window has square corners; CSS owns only the two bottom corners.
 // Paint through the camera clearance, so the real cutout and wings form one bar.
 // The notch button never becomes the 3-column grid itself: WebKit degrades a
@@ -6297,7 +6343,9 @@ function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, r
       period: 'month',
       timeline,
       max,
-      meta: `本月 ${timeline.length} 天（已过 ${elapsedDays} 天 · 活跃 ${activeDays} 天） · 峰值 ${usageNumber(max)}`,
+      meta: kodeT('本月 {days} 天（已过 {elapsed} 天 · 活跃 {active} 天） · 峰值 {peak}', {
+        days: timeline.length, elapsed: elapsedDays, active: activeDays, peak: usageNumber(max),
+      }),
     }
   }
 
@@ -6322,8 +6370,8 @@ function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, r
       const { timeline, max } = buildFromDailyTimeline(dailySnapshot.timeline, startDate, endDate)
       const activeDays = timeline.filter(item => item.total > 0).length
       const meta = range
-        ? `共 ${timeline.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
-        : `近 ${Math.ceil(timeline.length / 7)} 周 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+        ? kodeT('共 {days} 天 · 活跃 {active} 天 · 峰值 {peak}', { days: timeline.length, active: activeDays, peak: usageNumber(max) })
+        : kodeT('近 {weeks} 周 · 活跃 {active} 天 · 峰值 {peak}', { weeks: Math.ceil(timeline.length / 7), active: activeDays, peak: usageNumber(max) })
       return { period: 'all', timeline, max, meta }
     }
 
@@ -6351,8 +6399,8 @@ function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, r
     const max = Math.max(1, ...items.map(item => item.total))
     const activeDays = items.filter(item => item.total > 0).length
     const meta = range
-      ? `共 ${items.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
-      : `近 ${Math.ceil(items.length / 7)} 周 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+      ? kodeT('共 {days} 天 · 活跃 {active} 天 · 峰值 {peak}', { days: items.length, active: activeDays, peak: usageNumber(max) })
+      : kodeT('近 {weeks} 周 · 活跃 {active} 天 · 峰值 {peak}', { weeks: Math.ceil(items.length / 7), active: activeDays, peak: usageNumber(max) })
     return { period: 'all', timeline: items, max, meta }
   }
 
@@ -6365,7 +6413,7 @@ function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, r
     period: 'custom',
     timeline,
     max,
-    meta: `共 ${timeline.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`,
+    meta: kodeT('共 {days} 天 · 活跃 {active} 天 · 峰值 {peak}', { days: timeline.length, active: activeDays, peak: usageNumber(max) }),
   }
 }
 
@@ -6460,7 +6508,7 @@ function quotaGroups(windows = [], backend = '', name = '') {
   for (const window of windows) {
     const groupName = (window.group || window.label?.match(/^(.+) · Weekly$/i)?.[1] || '').trim()
     const key = [backend.toLowerCase(), name.toLowerCase()].includes(groupName.toLowerCase()) ? '' : groupName
-    if (!groups.has(key)) groups.set(key, { key, label: quotaGroupNames[key.toLowerCase()] ?? (key || '通用'), other: [] })
+    if (!groups.has(key)) groups.set(key, { key, label: quotaGroupNames[key.toLowerCase()] ?? (key || kodeT('通用')), other: [] })
     const group = groups.get(key)
     const period = window.window_minutes === 300 ? 'short' : window.window_minutes === 10080 ? 'week' : null
     if (period && !group[period]) group[period] = window
@@ -6482,9 +6530,9 @@ function quotaRingStroke(remaining) {
 function formatQuotaReset(window, now = new Date()) {
   const date = new Date(window?.resets_at_ms)
   const hasReset = window?.resets_at_ms > 0 && Number.isFinite(date.getTime())
-  const resetTime = !hasReset ? '—' : date <= now ? '待刷新' : date.toDateString() === now.toDateString()
+  const resetTime = !hasReset ? '—' : date <= now ? kodeT('待刷新') : date.toDateString() === now.toDateString()
     ? islandClock.format(date) : (date.getMonth() + 1) + '/' + date.getDate() + ' ' + islandClock.format(date)
-  const resetHint = hasReset ? '重置时间 ' + date.toLocaleString('zh-CN', { hour12: false }) : '暂无重置时间'
+  const resetHint = hasReset ? kodeT('重置时间 {time}', { time: date.toLocaleString('zh-CN', { hour12: false }) }) : kodeT('暂无重置时间')
   return { date, hasReset, resetTime, resetHint }
 }
 
@@ -6512,10 +6560,10 @@ function accountWindowEntries(account) {
   for (const group of account.groups ?? []) {
     const prefix = isAgy ? `AGY · ${group.label}` : group.key ? group.label : ''
     if (group.short) entries.push({ key: `${group.key}:short`, shortLabel: isAgy ? `${group.label} 5h` : '5h', title: [prefix, '5h'].filter(Boolean).join(' · '), window: group.short })
-    if (group.week) entries.push({ key: `${group.key}:week`, shortLabel: isAgy ? `${group.label} 周` : '周', title: [prefix, '周'].filter(Boolean).join(' · '), window: group.week })
+    if (group.week) entries.push({ key: `${group.key}:week`, shortLabel: isAgy ? kodeT('{label} 周', { label: group.label }) : kodeT('周'), title: [prefix, kodeT('周')].filter(Boolean).join(' · '), window: group.week })
     group.other.forEach((window, index) => {
       const isMonthly = window.window_minutes === 43200 && (!window.label || window.label === 'Monthly')
-      const periodName = isMonthly ? '月度' : (window.label || window.id || '订阅额度')
+      const periodName = isMonthly ? kodeT('月度') : (window.label || window.id || kodeT('订阅额度'))
       entries.push({ key: `${group.key}:other:${index}`, shortLabel: periodName, title: [prefix, periodName].filter(Boolean).join(' · '), window })
     })
   }
@@ -6538,28 +6586,31 @@ function accountDotTone(account) {
 
 function quotaMissingMessage(backend) {
   const name = usageBackendNames[backend] ?? backend
-  return `${name}：本机额度接口未返回额度；请确认本机 CLI 已登录且当前账号支持额度查询。`
+  return kodeT('{name}：本机额度接口未返回额度；请确认本机 CLI 已登录且当前账号支持额度查询。', { name })
 }
 
 function formatAccountMeta(account) {
   const { credits, status, method } = account
-  const balance = credits?.unlimited ? '不限额' : credits?.balance != null ? '余额 ' + credits.balance : ''
-  const creditUsage = credits?.used != null && credits?.limit != null ? '积分 ' + credits.used + ' / ' + credits.limit : ''
-  return [account.plan, balance, creditUsage, quotaStatusNames[status] ?? (method === 'rollout_cache' ? '缓存' : '')].filter(Boolean).join(' · ')
+  const balance = credits?.unlimited ? kodeT('不限额') : credits?.balance != null ? kodeT('余额 {balance}', { balance: credits.balance }) : ''
+  const creditUsage = credits?.used != null && credits?.limit != null ? kodeT('积分 {used} / {limit}', { used: credits.used, limit: credits.limit }) : ''
+  return [account.plan, balance, creditUsage,
+    quotaStatusNames[status] ? kodeT(quotaStatusNames[status]) : (method === 'rollout_cache' ? kodeT('缓存') : '')].filter(Boolean).join(' · ')
 }
 
 function formatAccountHud(account, now = new Date()) {
-  if (account.unauth) return `${account.name} · 未读取到额度\n${quotaMissingMessage(account.backend)}`
+  if (account.unauth) return [kodeT('{name} · 未读取到额度', { name: account.name }), quotaMissingMessage(account.backend)].join('\n')
   const head = [account.name, formatAccountMeta(account)].filter(Boolean).join(' · ')
   const entries = accountWindowEntries(account)
   if (!entries.length) {
-    const note = account.message ? (quotaStatusNotes[account.message] ?? account.message) : quotaMissingMessage(account.backend)
+    const note = account.message ? kodeT(quotaStatusNotes[account.message] ?? account.message) : quotaMissingMessage(account.backend)
     return `${head}\n${note}`
   }
   const lines = entries.map(({ title, window }) => {
     const rem = Math.round(Math.max(0, Math.min(100, window.remaining_percent)))
     const { hasReset, resetTime } = formatQuotaReset(window, now)
-    return `${title}：剩 ${rem}%${hasReset ? `（${resetTime} 重置）` : ''}`
+    return kodeT('{title}：剩 {rem}%{reset}', {
+      title, rem, reset: hasReset ? kodeT('（{time} 重置）', { time: resetTime }) : '',
+    })
   })
   return [head, ...lines].join('\n')
 }
@@ -6665,8 +6716,8 @@ function renderC2QuotaHalo(h, item, snapshot, active = false, now = new Date(), 
   const custom = resolveQuotaRingSpec(item.backend, entries, preferences)
   const summaryEntries = custom ? [custom.outer, ...(custom.inner ? [custom.inner] : [])] : entries
   const ariaSummary = item.unauth
-    ? `${item.name} 暂无订阅额度`
-    : summaryEntries.map(e => `${e.title}剩余 ${Math.round(Math.max(0, Math.min(100, e.window.remaining_percent)))}%`).join('，')
+    ? kodeT('{name} 暂无订阅额度', { name: item.name })
+    : summaryEntries.map(e => kodeT('{title}剩余 {rem}%', { title: e.title, rem: Math.round(Math.max(0, Math.min(100, e.window.remaining_percent))) })).join('，')
   const hasDoubleRing = !item.unauth && (custom
     ? Boolean(custom.inner)
     : (((item.backend === 'antigravity' || item.backend === 'agy') && item.groups.some(g => [g.short, g.week, ...g.other].filter(Boolean).length > 1)) || entries.length >= 2))
@@ -6691,21 +6742,25 @@ function renderPaceMeter(h, entry, now) {
   const percent = Math.round(remaining) + '%'
   const tone = quotaTone(remaining)
   const { date, hasReset, resetTime, resetHint } = formatQuotaReset(window, now)
-  const counts = window.used != null && window.limit != null ? ' · 已用 ' + window.used.toLocaleString() + ' / ' + window.limit.toLocaleString() : ''
+  const counts = window.used != null && window.limit != null ? kodeT(' · 已用 {used} / {limit}', { used: window.used.toLocaleString(), limit: window.limit.toLocaleString() }) : ''
   const hasPace = hasReset && date > now && window.window_minutes > 0
   const pacePct = hasPace ? Math.max(0, Math.min(100, Math.round((window.resets_at_ms - now.getTime()) / (window.window_minutes * 60000) * 100))) : null
-  const hud = `${title} · 剩 ${percent}${counts}\n${resetHint}${pacePct !== null ? `\n周期剩余时间基准：${pacePct}%` : ''}`
-  const meterTitle = (window.label || title) + ' · ' + percent + ' 剩余' + counts
+  const hud = [
+    kodeT('{title} · 剩 {percent}', { title, percent }) + counts,
+    resetHint,
+    pacePct !== null ? kodeT('周期剩余时间基准：{pace}%', { pace: pacePct }) : '',
+  ].filter(Boolean).join('\n')
+  const meterTitle = (window.label || title) + kodeT(' · {percent} 剩余', { percent }) + counts
   return h('div', { key, className: 'kode-pace-meter', 'data-level': tone, 'data-kode-hud': hud, title: meterTitle },
     h('div', { className: 'kode-pace-head' },
       h('span', { className: 'kode-pace-label' }, title),
       h('span', { className: 'kode-pace-meta' },
-        h('strong', { className: 'kode-pace-value' }, '剩 ' + percent),
+        h('strong', { className: 'kode-pace-value' }, kodeT('剩 {percent}', { percent })),
         h('span', { className: 'kode-pace-reset', title: resetHint }, resetTime))),
     h('span', { className: 'kode-pace-track', role: 'meter', 'aria-label': title, 'aria-valuemin': 0, 'aria-valuemax': 100,
-      'aria-valuenow': remaining, 'aria-valuetext': percent + ' 剩余' + counts, title: meterTitle },
+      'aria-valuenow': remaining, 'aria-valuetext': kodeT('{percent} 剩余{counts}', { percent, counts }), title: meterTitle },
       h('i', { className: 'kode-pace-fill', style: { width: remaining + '%' } }),
-      pacePct !== null && h('i', { className: 'kode-pace-tick', style: { left: pacePct + '%' }, title: '周期剩余时间 ' + pacePct + '%', 'aria-hidden': true })))
+      pacePct !== null && h('i', { className: 'kode-pace-tick', style: { left: pacePct + '%' }, title: kodeT('周期剩余时间 {pace}%', { pace: pacePct }), 'aria-hidden': true })))
 }
 
 const islandIconPaths = {
@@ -6786,17 +6841,20 @@ function renderQuotaTabsStrip(h, accounts, allAccounts, { snapshot, now, validTa
     accounts.length === 0 && allAccounts.length > 0 && h('span', { className: 'kode-quota-note' }, '已隐藏全部订阅额度项'),
     accounts.length > 1 && h('button', { key: 'all', type: 'button', role: 'tab', className: 'kode-n1-tab kode-n1-tab-all',
       'aria-selected': validTab === 'all', 'aria-label': '全部并排',
-      'data-kode-hud': updatedText ? `全部并排\n${updatedText}` : '全部并排\n同时对比查看全部本机订阅额度',
+      'data-kode-hud': [kodeT('全部并排'), updatedText || kodeT('同时对比查看全部本机订阅额度')].join('\n'),
       title: updatedText || '并排查看全部本机订阅',
       onClick: () => setQuotaTab('all') }, renderIslandIcon(h, 'grid'), '全部并排'),
     canManage && h('button', {
       key: 'manage', type: 'button', className: 'kode-n1-manage-btn',
       'aria-expanded': cliPickerOpen, 'aria-haspopup': 'dialog',
-      'aria-label': hiddenCount > 0 ? `显示项（已隐藏 ${hiddenCount} 项）` : '显示项',
-      'data-kode-hud': hiddenCount > 0 ? `显示项设置（已隐藏 ${hiddenCount} 项）\n选择在刘海和此处显示的本机订阅 CLI` : '显示项设置\n选择在刘海和此处显示的本机订阅 CLI',
-      title: hiddenCount > 0 ? `选择在刘海和此处显示的本机订阅 CLI（已隐藏 ${hiddenCount} 项）` : '选择在刘海和此处显示的本机订阅 CLI',
+      'aria-label': hiddenCount > 0 ? kodeT('显示项（已隐藏 {count} 项）', { count: hiddenCount }) : '显示项',
+      'data-kode-hud': [
+        hiddenCount > 0 ? kodeT('显示项设置（已隐藏 {count} 项）', { count: hiddenCount }) : kodeT('显示项设置'),
+        kodeT('选择在刘海和此处显示的本机订阅 CLI'),
+      ].join('\n'),
+      title: hiddenCount > 0 ? kodeT('选择在刘海和此处显示的本机订阅 CLI（已隐藏 {count} 项）', { count: hiddenCount }) : '选择在刘海和此处显示的本机订阅 CLI',
       onClick: () => { setCliPickerOpen(value => !value) },
-    }, renderIslandIcon(h, 'gear'), hiddenCount > 0 ? `显示项·${hiddenCount}` : '显示项'))
+    }, renderIslandIcon(h, 'gear'), hiddenCount > 0 ? kodeT('显示项·{count}', { count: hiddenCount }) : '显示项'))
 }
 
 function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], quotaTab = null, setQuotaTab = () => {}, loading = false, onRetry = null, resolveAvatar = null, preferences = defaultIslandAppearance, onUpdatePreferences = null, cliPickerOpen = false, setCliPickerOpen = () => {}, options = {}) {
@@ -6814,7 +6872,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
   const detectedKeys = allAccounts.map(account => canonicalQuotaKey(account.backend))
   const hiddenCount = allAccounts.length - accounts.length
   const now = new Date()
-  const updatedText = snapshot?.fetched_at_ms > 0 ? islandClock.format(snapshot.fetched_at_ms) + ' 更新' : ''
+  const updatedText = snapshot?.fetched_at_ms > 0 ? kodeT('{time} 更新', { time: islandClock.format(snapshot.fetched_at_ms) }) : ''
   const validTab = (quotaTab === 'all' && accounts.length > 1) || accounts.some(a => a.backend === quotaTab)
     ? quotaTab : accounts[0]?.backend ?? null
   const chosen = accounts.find(account => account.backend === validTab) ?? null
@@ -6895,17 +6953,17 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
             className: 'kode-n1-ring-edit-btn',
             'aria-expanded': ringEditorOpen,
             'aria-haspopup': 'dialog',
-            'aria-label': `编辑 ${chosen.name} 圆环显示`,
-            title: `从 ${chosen.name} 的 ${chosenEntries.length} 项额度中选择 1~2 项上圆环`,
+            'aria-label': kodeT('编辑 {name} 圆环显示', { name: chosen.name }),
+            title: kodeT('从 {name} 的 {count} 项额度中选择 1~2 项上圆环', { name: chosen.name, count: chosenEntries.length }),
             onClick: () => { setRingEditorOpen(value => !value); if (!ringEditorOpen) setCliPickerOpen(false) },
           }, renderIslandIcon(h, 'pencil'), ringEditorOpen ? '收起编辑' : '编辑圆环'),
           h('button', { type: 'button', className: 'kode-n1-filter-btn', 'aria-pressed': selectedBackend === chosen.backend,
-            onClick: () => selectBackend(chosen.backend), title: '筛选 ' + chosen.name + ' 的 token 用量' },
+            onClick: () => selectBackend(chosen.backend), title: kodeT('筛选 {name} 的 token 用量', { name: chosen.name }) },
             renderIslandIcon(h, 'funnel'),
-            selectedBackend === chosen.backend ? '已筛 ' + chosen.name : '筛选用量'))),
-      ringEditorOpen && canEditRings && h('div', { className: 'kode-n1-ring-popover', role: 'dialog', 'aria-label': `${chosen.name} 双圈解剖` },
+            selectedBackend === chosen.backend ? kodeT('已筛 {name}', { name: chosen.name }) : '筛选用量'))),
+      ringEditorOpen && canEditRings && h('div', { className: 'kode-n1-ring-popover', role: 'dialog', 'aria-label': kodeT('{name} 双圈解剖', { name: chosen.name }) },
         h('div', { className: 'kode-n1-ring-pop-head' },
-          h('strong', null, `${chosen.name} 双圈解剖（${chosenEntries.length} 选 1~2）`),
+          h('strong', null, kodeT('{name} 双圈解剖（{count} 选 1~2）', { name: chosen.name, count: chosenEntries.length })),
           h('button', { type: 'button', className: 'kode-n1-cli-done', onClick: () => setRingEditorOpen(false) }, renderIslandIcon(h, 'check'), '完成')),
         h('div', { className: 'kode-n1-ring-anatomy' },
           h('div', { className: 'kode-n1-ring-zoom' },
@@ -6913,7 +6971,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
             renderBackendAvatar(h, chosen.backend, snapshot, chosenDoubleRing ? 28 : 34, null, resolveAvatar)),
           h('div', { className: 'kode-n1-ring-fields' },
             h('div', { className: 'kode-n1-ring-locked' },
-              h('span', null, `中心图标 · ${chosen.name}`),
+              h('span', null, kodeT('中心图标 · {name}', { name: chosen.name })),
               h('small', null, '已锁定不可改')),
             h('label', { className: 'kode-n1-ring-field' },
               h('span', { className: 'kode-n1-ring-tag', 'data-ring': 'outer' }, '外圈'),
@@ -6922,7 +6980,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
                 value: selectedOuterKey,
                 onChange: event => onUpdatePreferences(buildQuotaRingPatch(preferences, chosen.backend, 'outer', event.target.value, chosenEntries)),
               }, ...chosenEntries.map(entry => h('option', { key: entry.key, value: entry.key },
-                `${entry.title}（剩 ${Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent)))}%）`)))),
+                kodeT('{title}（剩 {rem}%）', { title: entry.title, rem: Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent))) }))))),
             h('label', { className: 'kode-n1-ring-field' },
               h('span', { className: 'kode-n1-ring-tag', 'data-ring': 'inner' }, '内圈'),
               h('select', {
@@ -6932,7 +6990,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
               },
               h('option', { value: 'none' }, '（留空 · 仅显示单圈）'),
               ...chosenEntries.map(entry => h('option', { key: entry.key, value: entry.key },
-                `${entry.title}（剩 ${Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent)))}%）`))))))),
+                kodeT('{title}（剩 {rem}%）', { title: entry.title, rem: Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent))) })))))))),
       (() => {
         const entries = accountWindowEntries(chosen)
         return h(
@@ -6950,14 +7008,23 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
 function renderDshUsageSummary(h, totals, exact) {
   const hasCost = Number.isFinite(totals.cost_usd) && totals.cost_usd > 0
   const costText = hasCost ? formatUsageCost(totals.cost_usd) : null
-  const hud = `精确 Token 统计（本机 + SSH）\n总计：${exact(totals.total_tokens)}（${exact(totals.requests)} 次请求）${hasCost ? ` · 预估费用 ${formatUsageCostExact(totals.cost_usd)}` : ''}\n输入 ${exact(totals.input_tokens)} · 输出 ${exact(totals.output_tokens)} · 缓存 ${exact(totals.cached_tokens)}`
+  const hud = [
+    kodeT('精确 Token 统计（本机 + SSH）'),
+    kodeT('总计：{total}（{requests} 次请求）{cost}', {
+      total: exact(totals.total_tokens), requests: exact(totals.requests),
+      cost: hasCost ? kodeT(' · 预估费用 {cost}', { cost: formatUsageCostExact(totals.cost_usd) }) : '',
+    }),
+    kodeT('输入 {input} · 输出 {output} · 缓存 {cached}', {
+      input: exact(totals.input_tokens), output: exact(totals.output_tokens), cached: exact(totals.cached_tokens),
+    }),
+  ].join('\n')
   return h('dl', { className: 'kode-token-totals', 'data-kode-hud': hud },
     ...[['总计', 'total_tokens'], ['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens']].map(([label, key]) =>
       h('div', { key, 'data-metric': key },
-        h('dt', null, key === 'total_tokens' ? label + ' · ' + exact(totals.requests) + ' 次请求' : label),
+        h('dt', null, key === 'total_tokens' ? kodeT('{label} · {count} 次请求', { label: kodeT(label), count: exact(totals.requests) }) : label),
         h('dd', { title: key === 'total_tokens' && hasCost ? `${exact(totals[key])} · ${formatUsageCostExact(totals.cost_usd)}` : exact(totals[key]) },
           usageNumber(totals[key]),
-          key === 'total_tokens' && costText && h('span', { className: 'kode-token-cost-pill', title: '预估 API 折算费用 ' + formatUsageCostExact(totals.cost_usd) }, costText)))))
+          key === 'total_tokens' && costText && h('span', { className: 'kode-token-cost-pill', title: kodeT('预估 API 折算费用 {cost}', { cost: formatUsageCostExact(totals.cost_usd) }) }, costText)))))
 }
 
 function isAllGroupsSelected(groups, selected) {
@@ -6971,8 +7038,8 @@ function renderDshTopFilters(h, groups, total, dimension, selected, selectDimens
   const label = usageDimensions[dimension]
   const hasGroups = groups.length > 0
   const allSelected = isAllGroupsSelected(groups, selected)
-  const actionLabel = allSelected ? '全不选' : '全选'
-  const actionHint = allSelected ? '取消全选当前维度下的全部筛选项' : '全选当前维度下的全部筛选项'
+  const actionLabel = kodeT(allSelected ? '全不选' : '全选')
+  const actionHint = kodeT(allSelected ? '取消全选当前维度下的全部筛选项' : '全选当前维度下的全部筛选项')
   return h('div', { className: 'kode-dsh-filter-head' },
     h('div', { className: 'kode-token-dimensions' },
       h('div', { className: 'kode-token-dim-group', role: 'group', 'aria-label': '统计维度' },
@@ -6992,10 +7059,15 @@ function renderDshTopFilters(h, groups, total, dimension, selected, selectDimens
           else selectDimension(dimension)
         },
       }, renderIslandIcon(h, 'checkAll'), actionLabel)),
-    groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': '选择' + label + '，支持多选' },
+    groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': kodeT('选择{dimension}，支持多选', { dimension: kodeT(label) }) },
       ...groups.map(group => {
         const share = total ? Math.round(group.total_tokens / total * 100) + '%' : '0%'
-        const hud = `${group.label} · 占比 ${share}\n总计 ${exact(group.total_tokens)} · 输入 ${exact(group.input_tokens)} · 输出 ${exact(group.output_tokens)} · 缓存 ${exact(group.cached_tokens)}`
+        const hud = [
+          kodeT('{label} · 占比 {share}', { label: group.label, share }),
+          kodeT('总计 {total} · 输入 {input} · 输出 {output} · 缓存 {cached}', {
+            total: exact(group.total_tokens), input: exact(group.input_tokens), output: exact(group.output_tokens), cached: exact(group.cached_tokens),
+          }),
+        ].join('\n')
         return h('button', { key: group.key, type: 'button', 'aria-pressed': selected === null || selected.includes(group.key),
           onClick: () => toggle(group.key), title: group.label + ' · ' + exact(group.total_tokens) + ' tokens', 'data-kode-hud': hud },
           dimension === 'backend'
@@ -7015,7 +7087,7 @@ function renderUsageTable(h, rows, total, dimension, selected, exact, hasGroups 
       h('th', { scope: 'row', title: row.label }, row.label, h('small', null, total ? Math.round(row.total_tokens / total * 100) + '%' : '0%')),
       ...columns.map(([, key]) => h('td', { key, title: key === 'cost_usd' ? formatUsageCostExact(row[key]) : exact(row[key]) },
         key === 'cost_usd' ? formatUsageCost(row[key]) : usageNumber(row[key]))))))))
-    : h('p', { className: 'kode-token-empty' }, hasGroups && selected?.length === 0 ? '请选择要统计的' + label + '。' : '这个时间段暂无 CLI 用量记录。')
+    : h('p', { className: 'kode-token-empty' }, hasGroups && selected?.length === 0 ? kodeT('请选择要统计的{dimension}。', { dimension: kodeT(label) }) : '这个时间段暂无 CLI 用量记录。')
 }
 
 function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, unit, startLabel, endLabel, chartTime, rangeStart, rangeEnd, exact, headerExtra = null) {
@@ -7023,9 +7095,9 @@ function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, un
   const paths = usageAreaPaths(view)
   return h('section', { className: 'kode-token-stack' },
     h('div', { className: 'kode-island-section-head' },
-      h('span', { className: 'kode-token-chart-meta', title: rangeLabel }, '峰值 ', usageNumber(view.max), ' · 按', unit),
+      h('span', { className: 'kode-token-chart-meta', title: rangeLabel }, kodeT('峰值 {peak} · 按{unit}', { peak: usageNumber(view.max), unit })),
       headerExtra),
-    h('svg', { viewBox: '0 0 560 112', preserveAspectRatio: 'none', role: 'img', 'aria-label': `${rangeLabel}，按${dimensionLabel}堆积面积折线用量` },
+    h('svg', { viewBox: '0 0 560 112', preserveAspectRatio: 'none', role: 'img', 'aria-label': kodeT('{range}，按{dimension}堆积面积折线用量', { range: rangeLabel, dimension: dimensionLabel }) },
       h('defs', null, ...paths.map((layer, idx) => h('linearGradient', { key: layer.key, id: `${panelId}-grad-${idx}`, x1: '0', y1: '0', x2: '0', y2: '1' },
         h('stop', { offset: '0%', stopColor: layer.color, stopOpacity: '0.52' }),
         h('stop', { offset: '100%', stopColor: layer.color, stopOpacity: '0.09' })))),
@@ -7035,7 +7107,10 @@ function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, un
         h('path', { key: `${layer.key}:line`, d: layer.line, fill: 'none', stroke: layer.color, strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', vectorEffect: 'non-scaling-stroke' }),
       ]),
       ...timeline.map((bucket, index) => {
-        const hud = `${bucket.key} · 合计 ${exact(bucket.total)} tokens\n${bucket.layers.filter(l => l.value > 0).map(layer => `${layer.label}：${exact(layer.value)}`).join('\n')}`
+        const hud = [
+          kodeT('{key} · 合计 {total} tokens', { key: bucket.key, total: exact(bucket.total) }),
+          ...bucket.layers.filter(l => l.value > 0).map(layer => `${layer.label}：${exact(layer.value)}`),
+        ].join('\n')
         return h('rect', { key: bucket.key, x: Math.max(0, (index - .5) * 560 / Math.max(1, timeline.length - 1)), y: 0, width: timeline.length === 1 ? 560 : (index === 0 || index === timeline.length - 1 ? 280 : 560) / (timeline.length - 1), height: 112, tabIndex: 0, 'aria-label': `${bucket.key}，${exact(bucket.total)} tokens`, 'data-kode-hud': hud, fill: 'transparent' }, h('title', null, hud))
       })),
     h('div', { className: 'kode-token-chart-labels' }, h('span', { title: startLabel }, chartTime(rangeStart)), h('span', { title: endLabel }, chartTime(rangeEnd))),
@@ -7056,9 +7131,13 @@ const quotaClientCache = { value: null, at: 0, promise: null }
 const usageClientCache = new Map()
 const usageClientInflight = new Map()
 
-function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop } = {}) {
+function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop, locale } = {}) {
+  islandTranslate = typeof locale?.t === 'function' ? locale.t : interpolateIsland
+  // Dictionary registration and language switches bump the locale revision;
+  // the native popup is a separate React tree and must refresh with them.
+  react.useSyncExternalStore(locale?.subscribe ?? (() => () => {}), locale?.revision ?? (() => 0))
   const resolveAvatar = desktop?.resolveAvatar ?? null
-  const h = react.createElement
+  const h = islandH(react.createElement)
   const storedPreferences = react.useSyncExternalStore(appearance?.subscribe ?? (() => () => {}), appearance?.getSnapshot ?? (() => defaultIslandAppearance))
   const [localPrefOverride, setLocalPrefOverride] = react.useState(null)
   const preferences = localPrefOverride ? { ...storedPreferences, ...localPrefOverride } : storedPreferences
@@ -7236,7 +7315,7 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
     const popup = window.open('about:blank', 'kode-token-island', 'popup,width=250,height=28')
     if (!popup) return
     try {
-      popup.document.title = 'Kode 用量'
+      popup.document.title = kodeT('Kode 用量')
       setNativeWindow(popup)
     } catch { popup.close(); return }
     return () => popup.close()
@@ -7258,7 +7337,7 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
     return () => observer.disconnect()
   }, [cameraDocument, nativeWindow])
   const bucketPeriod = usagePeriod(period, range?.since, range?.until)
-  const tokenPeriodLabel = { today: '今日', month: '本月', all: '全部', custom: '所选范围' }[followRange ? period : tokenPeriod]
+  const tokenPeriodLabel = kodeT({ today: '今日', month: '本月', all: '全部', custom: '所选范围' }[followRange ? period : tokenPeriod])
   const meter = result?.tokenPeriod === tokenPeriod && (!followRange || (result.period === period && result.range === range)) ? result.meter : null
   const snapshot = result?.period === period && result?.range === range ? result.snapshot : null
   const allHaloItems = buildQuotaHaloItems(quota, snapshot?.rows ?? meter?.rows ?? [])
@@ -7469,8 +7548,8 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
   const rangeEnd = range?.until ?? snapshot?.until_ms ?? Date.now()
   const rangeStart = range?.since ?? usageDefaultStart(snapshot, bucketPeriod, rangeEnd)
   const view = usageView(snapshot, bucketPeriod, dimension, selected, new Date(rangeEnd), rangeStart), { totals, rows, timeline } = view
-  const dimensionLabel = usageDimensions[dimension]
-  const unit = bucketPeriod === 'today' ? '小时' : bucketPeriod === 'month' ? '天' : '月'
+  const dimensionLabel = kodeT(usageDimensions[dimension])
+  const unit = kodeT(bucketPeriod === 'today' ? '小时' : bucketPeriod === 'month' ? '天' : '月')
   const formatTime = value => new Date(value).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
   const startLabel = formatTime(rangeStart), endLabel = formatTime(rangeEnd)
   const chartTime = value => {
@@ -7479,7 +7558,7 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
     if (bucketPeriod === 'all') return date.getFullYear() + '/' + (date.getMonth() + 1)
     return (date.getMonth() + 1) + '/' + date.getDate()
   }
-  const rangeLabel = `${startLabel} — ${endLabel} · 按${unit}`
+  const rangeLabel = kodeT('{start} — {end} · 按{unit}', { start: startLabel, end: endLabel, unit })
   const startInput = rangeInputs.start ?? usageDateTime(rangeStart), endInput = rangeInputs.end ?? usageDateTime(rangeEnd)
   const startValue = new Date(startInput).getTime(), endValue = new Date(endInput).getTime()
   const rangeValid = Number.isFinite(startValue) && Number.isFinite(endValue) && startValue >= 0 && startValue <= endValue && endValue <= Date.now()
@@ -7507,7 +7586,7 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
     setSelected(quotaBackend === backend ? null : [backend])
   }
   const compact = compactQuota(quota, preferences)
-  const compactQuotaLabel = compact ? `；本机订阅最低剩余 ${Math.round(Math.max(0, Math.min(100, compact.window.remaining_percent)))}%` : ''
+  const compactQuotaLabel = compact ? kodeT('；本机订阅最低剩余 {rem}%', { rem: Math.round(Math.max(0, Math.min(100, compact.window.remaining_percent))) }) : ''
   const now = new Date()
   const activeHaloBackend = open ? (quotaTab && quotaTab !== 'all' ? quotaTab : quotaBackend) : quotaBackend
   const dualVisualSupported = period === 'month' || period === 'all' || period === 'custom'
@@ -7541,11 +7620,11 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
     h('button', { type: 'button', 'aria-pressed': activeVisualMode === 'dots', onClick: () => setVisualMode('dots') }, '点阵'),
     h('button', { type: 'button', 'aria-pressed': activeVisualMode === 'area', onClick: () => setVisualMode('area') }, '累积图'))
   const infoHudText = [
-    '统计与额度说明',
-    '· 本机订阅：余量越用越少（>35% 绿，16%–35% 黄，≤15% 红）',
-    '· Token 用量：聚合本机与 SSH 设备 CLI 历史记录',
-    '· 每 30 秒自动刷新，不等同于当前对话上下文窗口占用',
-    ...(snapshot?.warnings ?? []).map(w => '· 提示：' + w),
+    kodeT('统计与额度说明'),
+    kodeT('· 本机订阅：余量越用越少（>35% 绿，16%–35% 黄，≤15% 红）'),
+    kodeT('· Token 用量：聚合本机与 SSH 设备 CLI 历史记录'),
+    kodeT('· 每 30 秒自动刷新，不等同于当前对话上下文窗口占用'),
+    ...(snapshot?.warnings ?? []).map(w => kodeT('· 提示：{warning}', { warning: w })),
   ].join('\n')
   const updateHud = event => {
     clearLeaveTimer()
@@ -7602,13 +7681,19 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
     : (meter?.rows ?? []).reduce((sum, row) => sum + (Number.isFinite(row.cost_usd) ? row.cost_usd : 0), 0)
   const meterCostText = formatUsageCost(meterCost)
   const tokenNotchHud = tokenMetric === 'cost'
-    ? `${tokenPeriodLabel}预估 API 折算费用（本机 + SSH）\n费用：${formatUsageCostExact(meterCost)}（共 ${exact(meter?.totals?.total_tokens)} tokens）`
-    : `${tokenPeriodLabel} Token 汇总（本机 + SSH）\n总计 ${exact(meter?.totals?.total_tokens)} tokens${meterCost > 0 ? ` · 预估费用 ${formatUsageCostExact(meterCost)}` : ''}`
+    ? [
+      kodeT('{period}预估 API 折算费用（本机 + SSH）', { period: tokenPeriodLabel }),
+      kodeT('费用：{cost}（共 {total} tokens）', { cost: formatUsageCostExact(meterCost), total: exact(meter?.totals?.total_tokens) }),
+    ].join('\n')
+    : [
+      kodeT('{period} Token 汇总（本机 + SSH）', { period: tokenPeriodLabel }),
+      kodeT('总计 {total} tokens{cost}', { total: exact(meter?.totals?.total_tokens), cost: meterCost > 0 ? kodeT(' · 预估费用 {cost}', { cost: formatUsageCostExact(meterCost) }) : '' }),
+    ].join('\n')
   const tokenReadout = tokenMetric === 'none' ? null
     : tokenMetric === 'cost'
       ? h('span', { className: 'kode-island-token-stack', 'data-metric': 'cost', 'data-kode-hud': tokenNotchHud },
         h('strong', { className: 'kode-island-cost-value' }, meterCostText),
-        h('span', { className: 'kode-island-period-label' }, `${tokenPeriodLabel}费用`))
+        h('span', { className: 'kode-island-period-label' }, kodeT('{period}费用', { period: tokenPeriodLabel })))
       : tokenMetric === 'tokens_cost'
         ? h('span', { className: 'kode-island-token-stack', 'data-metric': 'tokens_cost', 'data-kode-hud': tokenNotchHud },
           h('strong', null, usageNumber(meter?.totals?.total_tokens)),
@@ -7624,7 +7709,7 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
   const quotaAccountsVisible = quotaAccountsAll.filter(account => isQuotaBackendVisible(account.backend, preferences))
   const validHoistedTab = (quotaTab === 'all' && quotaAccountsVisible.length > 1) || quotaAccountsVisible.some(a => a.backend === quotaTab)
     ? quotaTab : quotaAccountsVisible[0]?.backend ?? null
-  const updatedTextTop = quota?.fetched_at_ms > 0 ? islandClock.format(quota.fetched_at_ms) + ' 更新' : ''
+  const updatedTextTop = quota?.fetched_at_ms > 0 ? kodeT('{time} 更新', { time: islandClock.format(quota.fetched_at_ms) }) : ''
   const hiddenCountTop = quotaAccountsAll.length - quotaAccountsVisible.length
   const canManageTop = quotaAccountsAll.length > 0
 
@@ -7745,6 +7830,7 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
   }, [open, present, hoistedTabs, hasCamera, collapsedWidth])
 
   const notchState = ['ongoing', 'running', 'delegating', 'awaiting', 'done'].includes(status?.state) ? status.state : 'idle'
+  const statusLabel = kodeT(status?.label)
   const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', 'data-hoisted': hoistedTabs && open ? 'true' : undefined, ref: root,
     onPointerEnter: onRailPointerEnter,
     onPointerOver: updateHud,
@@ -7757,8 +7843,14 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
     h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'data-state': notchState, 'aria-expanded': open, 'aria-controls': panelId,
       onPointerEnter: onRailPointerEnter,
       onClick: onNotchClick,
-      title: `${status.label} · 本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
-      'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}${meterCost > 0 ? `，预估费用：${meterCostText}` : ''}${compactQuotaLabel}` },
+      title: kodeT('{status} · 本机和 SSH 设备的{period} CLI 用量{warning}', {
+        status: statusLabel, period: tokenPeriodLabel,
+        warning: meter?.warnings?.length ? kodeT('（部分统计不可用）') : '',
+      }),
+      'aria-label': kodeT('{status}；{period} Token 用量：{total}{cost}{quota}', {
+        status: statusLabel, period: tokenPeriodLabel, total: usageNumber(meter?.totals?.total_tokens),
+        cost: meterCost > 0 ? kodeT('，预估费用：{cost}', { cost: meterCostText }) : '', quota: compactQuotaLabel,
+      }) },
       h('span', { className: 'kode-notch-aura-wash', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-notch-aura-rim', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-token-notch-grid' },
@@ -7769,7 +7861,7 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
         h('span', { className: 'kode-island-usage' },
           ...rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar, preferences)),
           tokenReadout))),
-    present && hoistedTabs && h('div', { className: 'kode-n1-top-strip', 'data-open': open, 'data-state': notchState, 'aria-label': status.label, title: status.label },
+    present && hoistedTabs && h('div', { className: 'kode-n1-top-strip', 'data-open': open, 'data-state': notchState, 'aria-label': statusLabel, title: statusLabel },
       h('span', { className: 'kode-notch-aura-wash', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-notch-aura-rim', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-n1-top-left' },
@@ -7800,16 +7892,16 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
             disabled: loading,
             'data-loading': loading ? 'true' : undefined,
             'aria-label': loading ? '正在刷新数据' : '刷新数据',
-            'data-kode-hud': '刷新数据\n立即拉取最新订阅额度与 Token 用量',
-            title: '刷新数据',
+            'data-kode-hud': [kodeT('刷新数据'), kodeT('立即拉取最新订阅额度与 Token 用量')].join('\n'),
+            title: kodeT('刷新数据'),
             onClick: () => setRefresh(value => value + 1),
           }, renderIslandIcon(h, 'refresh', 13)),
           h('button', {
             type: 'button',
             className: 'kode-token-close',
             'aria-label': '收起 token 统计',
-            'data-kode-hud': '收起面板 (Esc)',
-            title: '收起面板 (Esc)',
+            'data-kode-hud': kodeT('收起面板 (Esc)'),
+            title: kodeT('收起面板 (Esc)'),
             onClick: () => { closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS }); trigger.current?.focus?.() },
           }, renderIslandIcon(h, 'close', 13)))),
       h('div', { id: panelId + '-range', className: 'kode-token-start', role: 'group', 'aria-label': '统计时间范围', hidden: !(showRange || period === 'custom') },
@@ -7834,11 +7926,11 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
               period: dotView.period, timeline: dotView.timeline, viewMax: dotView.max, exact, chartTime, inline: true, renderIcon: renderIslandIcon }))
           : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示历史点阵。')),
         h('details', { className: 'kode-token-disclosure kode-token-table-drawer' },
-          h('summary', null, '用量明细表', h('small', null, `${dimensionLabel} · ${rows.length} 项`)),
+          h('summary', null, '用量明细表', h('small', null, kodeT('{dimension} · {count} 项', { dimension: dimensionLabel, count: rows.length }))),
           renderUsageTable(h, rows, totals.total_tokens, dimension, selected, exact, view.groups.length > 0),
           h(IslandRawDetails, { react, snapshot, dimension, selected, backendNames: usageBackendNames, format: usageNumber, renderIcon: renderIslandIcon })),
         snapshot.warnings?.length > 0 && h('details', { className: 'kode-token-disclosure' },
-          h('summary', null, '统计状态', h('small', null, snapshot.warnings.length + ' 条提示')),
+          h('summary', null, '统计状态', h('small', null, kodeT('{count} 条提示', { count: snapshot.warnings.length }))),
           ...snapshot.warnings.map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning))))),
     hudState && h('div', { ref: hudNode, className: 'kode-island-hud', role: 'tooltip', style: { left: hudState.left + 'px', top: hudState.top + 'px' } },
       ...hudState.text.split('\n').map((line, index) => h('div', { key: index, className: index === 0 ? 'kode-island-hud-title' : 'kode-island-hud-line' }, line))))
@@ -7848,6 +7940,16 @@ function renderUsageIsland(react, react_dom, icons, { activity, appearance, desk
 const usageIslandStyle = ".kode-token-rail{--island-green:#88e5b2;--island-cyan:#78cef2;--island-text:#f5f5f7;--island-muted:#a4a8b0;--island-line:#292d32;--nb-bg:rgba(255,255,255,.035);--nb-bg-solid:#141922;--nb-bg-hover:rgba(255,255,255,.085);--nb-bg-pressed:rgba(255,255,255,.11);--nb-border:rgba(255,255,255,.095);--nb-border-hover:rgba(255,255,255,.19);--nb-text:#a5adbb;--nb-text-hover:#f5f5f7;--nb-seg-track:#0e1218;--nb-seg-track-border:#252b35;--nb-seg-active-bg:#232934;--nb-seg-active-border:rgba(255,255,255,.1);--nb-seg-active-shadow:0 1px 3px rgba(0,0,0,.38);--nb-seg-active-text:#f5f7fa;--nb-accent:#7ce4ab;--nb-accent-bg:rgba(124,228,171,.13);--nb-accent-bg-hover:rgba(124,228,171,.19);--nb-accent-border:rgba(124,228,171,.42);--nb-accent-solid-bg:#255940;--nb-accent-solid-text:#ecfdf5;--nb-danger-text:#ffa8a2;--nb-danger-bg:rgba(255,107,99,.11);--nb-danger-border:rgba(255,107,99,.34);--nb-r-tab:999px;--nb-r-btn:7px;--nb-r-seg-track:8px;--nb-r-seg-item:6px;--nb-r-icon:7px;--nb-surface-panel:#090b0e;--nb-surface-strip:#050608;--nb-surface-card:#0e1218;--nb-surface-summary:#111419;--nb-surface-visual:#0d1117;--nb-surface-popover:#10151d;--nb-surface-input:#151a22;--nb-surface-group:#161b21;--nb-line-soft:#1d222b;--nb-dim:#6f7787;--nb-track:#222832;--nb-ring-track:#272f3a;--nb-ring-inner:#bdabff;--nb-avatar-bg:#171d26;--nb-monogram:#dce3ee;--nb-shadow:0 12px 36px #0006;--nb-popover-shadow:0 10px 26px rgba(0,0,0,.42);position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:220;display:flex;justify-content:center;pointer-events:none;width:min(400px,calc(100vw - 24px));height:0;color-scheme:dark;-webkit-app-region:no-drag}\n:is(html[data-theme=light],body[data-theme=light],body.light,[data-island-theme=light]) .kode-token-rail,.kode-token-rail[data-theme=light]{color-scheme:light;--island-green:#149658;--island-cyan:#0b84b8;--island-text:#131924;--island-muted:#5a6578;--island-line:#dde3ec;--nb-bg:rgba(15,23,42,.032);--nb-bg-solid:#ffffff;--nb-bg-hover:rgba(15,23,42,.072);--nb-bg-pressed:rgba(15,23,42,.105);--nb-border:rgba(15,23,42,.11);--nb-border-hover:rgba(15,23,42,.22);--nb-text:#4c5769;--nb-text-hover:#111827;--nb-seg-track:#edf1f7;--nb-seg-track-border:#dce2ec;--nb-seg-active-bg:#ffffff;--nb-seg-active-border:rgba(15,23,42,.08);--nb-seg-active-shadow:0 1px 3px rgba(15,23,42,.1);--nb-seg-active-text:#111827;--nb-accent:#11824d;--nb-accent-bg:rgba(20,150,88,.11);--nb-accent-bg-hover:rgba(20,150,88,.17);--nb-accent-border:rgba(20,150,88,.38);--nb-accent-solid-bg:#15804d;--nb-accent-solid-text:#ffffff;--nb-danger-text:#c81e1e;--nb-danger-bg:rgba(220,38,38,.08);--nb-danger-border:rgba(220,38,38,.28);--nb-surface-panel:#fbfcfe;--nb-surface-strip:#f1f4f9;--nb-surface-card:#f4f7fb;--nb-surface-summary:#ffffff;--nb-surface-visual:#f8fafd;--nb-surface-popover:#ffffff;--nb-surface-input:#ffffff;--nb-surface-group:#eef2f7;--nb-line-soft:#e7ecf3;--nb-dim:#8691a4;--nb-track:#e1e7f0;--nb-ring-track:#dbe2ec;--nb-ring-inner:#6d4de6;--nb-avatar-bg:#eef2f8;--nb-monogram:#475569;--nb-shadow:0 14px 36px rgba(15,23,42,.13);--nb-popover-shadow:0 8px 24px rgba(15,23,42,.1)}\n.kode-island-icon{display:block;width:12px;height:12px;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}\n.kode-island-icon-13{width:13px;height:13px}\n.kode-island-icon-10{width:10px;height:10px}\n@keyframes kode-island-spin{to{transform:rotate(360deg)}}\n.kode-token-notch{position:relative;z-index:3;display:flex;align-items:center;justify-content:center;gap:6px;width:max-content;max-width:calc(100vw - 20px);height:34px;padding:0 13px;border:0;border-radius:0 0 16px 16px;background:#050608;color:var(--island-text);font:inherit;font-size:11px;cursor:pointer;pointer-events:auto;box-shadow:0 3px 8px #0002;font-variant-numeric:tabular-nums;isolation:isolate;overflow:hidden;transition:height 180ms cubic-bezier(.2,.78,.22,1),background 120ms;-webkit-appearance:none;appearance:none;margin:0}\n.kode-token-notch-grid{position:relative;z-index:4;display:flex;align-items:center;justify-content:center;width:100%;height:100%;gap:inherit}\n.kode-island-camera-gap{display:none}\n.kode-island-host{display:flex;align-items:center;gap:6px;white-space:nowrap;color:#d7dbe2;font-weight:500}\n.kode-notch-aura-wash,.kode-notch-aura-rim{position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity 220ms ease}\n.kode-notch-aura-wash{z-index:1}\n.kode-notch-aura-rim{z-index:6;box-sizing:border-box}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=idle]>.kode-notch-aura-wash,:is(.kode-token-notch,.kode-n1-top-strip)[data-state=idle]>.kode-notch-aura-rim{opacity:0;animation:none}\n:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=ongoing],[data-state=running],[data-state=delegating],[data-state=awaiting],[data-state=done])>.kode-notch-aura-rim{opacity:1;padding:0 1.75px 1.75px 1.75px;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude}\n:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=ongoing],[data-state=running],[data-state=delegating],[data-state=awaiting],[data-state=done])>.kode-notch-aura-wash{opacity:1}\n:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=ongoing],[data-state=running])>.kode-notch-aura-rim{background-image:linear-gradient(90deg,rgba(85,150,255,.22) 0%,rgba(85,150,255,.45) 30%,#8bc0ff 46%,#e6f2ff 52%,#5596ff 60%,rgba(85,150,255,.22) 82%,rgba(85,150,255,.22) 100%);background-size:260px 100%;background-repeat:repeat-x;animation:kode-notch-aura-stream 2.1s linear infinite}\n:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=ongoing],[data-state=running])>.kode-notch-aura-wash{background-image:linear-gradient(to top,rgba(85,150,255,.16) 0%,rgba(85,150,255,.04) 48%,transparent 100%),linear-gradient(90deg,transparent 0%,rgba(120,206,242,.14) 50%,transparent 100%);background-size:100% 100%,260px 100%;background-repeat:no-repeat,repeat-x;animation:kode-notch-aura-stream-wash 2.1s linear infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=delegating]>.kode-notch-aura-rim{background-image:linear-gradient(90deg,rgba(167,139,250,.24) 0%,rgba(167,139,250,.46) 30%,#c4b5fd 46%,#f5f3ff 52%,#a78bfa 60%,rgba(124,58,237,.32) 82%,rgba(167,139,250,.24) 100%);background-size:260px 100%;background-repeat:repeat-x;animation:kode-notch-aura-stream 2.1s linear infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=delegating]>.kode-notch-aura-wash{background-image:linear-gradient(to top,rgba(167,139,250,.17) 0%,rgba(124,58,237,.05) 48%,transparent 100%),linear-gradient(90deg,transparent 0%,rgba(196,181,253,.15) 50%,transparent 100%);background-size:100% 100%,260px 100%;background-repeat:no-repeat,repeat-x;animation:kode-notch-aura-stream-wash 2.1s linear infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=awaiting]>.kode-notch-aura-rim{background:linear-gradient(180deg,rgba(247,173,49,.52) 0%,#f7ad31 55%,#fde68a 100%);animation:kode-notch-aura-awaiting-beacon 2.2s cubic-bezier(.4,0,.2,1) infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=awaiting]>.kode-notch-aura-wash{background:radial-gradient(85% 95% at 50% 105%,rgba(247,173,49,.28) 0%,rgba(247,173,49,.06) 55%,transparent 100%);animation:kode-notch-aura-awaiting-wash 2.2s cubic-bezier(.4,0,.2,1) infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=done]>.kode-notch-aura-rim{background:linear-gradient(180deg,rgba(78,209,126,.38) 0%,#4ed17e 60%,#a7f3d0 100%);animation:kode-notch-aura-done-breathe 3.8s ease-in-out infinite}\n:is(.kode-token-notch,.kode-n1-top-strip)[data-state=done]>.kode-notch-aura-wash{background:linear-gradient(to top,rgba(78,209,126,.17) 0%,rgba(78,209,126,.03) 52%,transparent 100%);animation:kode-notch-aura-done-wash 3.8s ease-in-out infinite}\n@keyframes kode-notch-aura-stream{from{background-position:0 0}to{background-position:260px 0}}\n@keyframes kode-notch-aura-stream-wash{from{background-position:0 0,0 0}to{background-position:0 0,260px 0}}\n@keyframes kode-notch-aura-awaiting-beacon{0%,100%{opacity:.34}14%{opacity:1}27%{opacity:.42}41%{opacity:.94}64%{opacity:.34}}\n@keyframes kode-notch-aura-awaiting-wash{0%,100%{opacity:.25}14%{opacity:.95}27%{opacity:.36}41%{opacity:.85}64%{opacity:.25}}\n@keyframes kode-notch-aura-done-breathe{0%,100%{opacity:.34}50%{opacity:.9}}\n@keyframes kode-notch-aura-done-wash{0%,100%{opacity:.22}50%{opacity:.72}}\n.kode-island-usage{display:flex;align-items:baseline;gap:6px;min-width:0;white-space:nowrap}\nhtml:not([data-kode-menu-camera=true]) .kode-island-usage:empty{display:none}\n.kode-island-usage strong{color:var(--island-green);font-size:13px;font-weight:650}\n.kode-island-usage>span{color:var(--island-muted);font-size:9px}\n.kode-token-notch>svg{color:var(--island-muted);flex-shrink:0}\n.kode-token-notch:hover{height:38px;background:#111418}\n.kode-token-notch:focus-visible,.kode-token-panel button:focus-visible,.kode-n1-top-strip button:focus-visible{outline:2px solid var(--island-cyan);outline-offset:2px}\n.kode-token-panel{box-sizing:border-box;position:absolute;top:0;left:50%;translate:-50% 0;width:min(400px,100%);max-height:calc(100dvh - 24px);overflow:auto;padding:38px 14px 10px;border:1px solid var(--island-line);border-top:0;border-radius:0 0 22px 22px;background:var(--nb-surface-panel);color:var(--island-text);box-shadow:var(--nb-shadow);pointer-events:auto;font-size:12px;line-height:1.4;scrollbar-width:thin;scrollbar-color:#41464e transparent;transform-origin:50% 0;animation:kode-island-unfold 340ms cubic-bezier(.2,.78,.22,1) both;font-variant-numeric:tabular-nums}\n.kode-token-panel[data-open=false]{pointer-events:none;animation:kode-island-fold 280ms cubic-bezier(.45,0,.75,.2) both}\n.kode-token-panel::selection{background:#285248;color:#fff}\n.kode-token-panel header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--island-line)}\n.kode-token-panel header>strong{font-size:13px;font-weight:650}\n.kode-token-actions{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto}\n.kode-island-icon-btn,.kode-token-info-btn,.kode-token-refresh,.kode-token-close{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:1px solid var(--nb-border);border-radius:var(--nb-r-icon);background:var(--nb-bg);color:var(--nb-text);font:inherit;line-height:1;flex:0 0 auto;cursor:pointer;transition:background 120ms,border-color 120ms,color 120ms}\n.kode-island-icon-btn:hover,.kode-token-info-btn:hover,.kode-token-refresh:hover,.kode-token-close:hover{color:var(--nb-text-hover);background:var(--nb-bg-hover);border-color:var(--nb-border-hover)}\n.kode-token-info-btn{cursor:help}\n.kode-token-refresh:disabled{opacity:.55;cursor:wait}\n.kode-token-refresh[data-loading=true] .kode-island-icon{animation:kode-island-spin 650ms linear infinite}\n.kode-token-toolbar{display:flex;justify-content:space-between;align-items:center;gap:6px;margin:7px 0 10px}\n.kode-token-periods,.kode-token-dim-group{box-sizing:border-box;display:inline-flex;align-items:center;gap:2px;height:26px;padding:1px;border:1px solid var(--nb-seg-track-border);border-radius:var(--nb-r-seg-track);background:var(--nb-seg-track)}\n.kode-token-periods button,.kode-token-dim-group button,.kode-token-range-toggle{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 10px;border:1px solid transparent;border-radius:var(--nb-r-seg-item);background:transparent;color:var(--nb-text);font:inherit;font-size:11px;font-weight:550;line-height:1;white-space:nowrap;cursor:pointer;transition:background 120ms,color 120ms,border-color 120ms,box-shadow 120ms}\n.kode-token-periods button:hover,.kode-token-dim-group button:hover,.kode-token-range-toggle:hover{color:var(--nb-text-hover)}\n.kode-token-periods button[aria-pressed=true],.kode-token-dim-group button[aria-pressed=true]{color:var(--nb-seg-active-text);background:var(--nb-seg-active-bg);border-color:var(--nb-seg-active-border);box-shadow:var(--nb-seg-active-shadow)}\n.kode-token-range-toggle[data-custom=true],.kode-token-range-toggle[aria-expanded=true]{color:var(--nb-accent)}\n.kode-island-section-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 5px}\n.kode-island-section-head h3{margin:0;color:var(--island-text);font-weight:600;font-size:11px}\n.kode-island-section-head>span,.kode-token-chart-meta{color:var(--island-muted);font-size:10px}\n.kode-token-summary,.kode-quota,.kode-token-stack{padding:8px 0;border-bottom:1px solid var(--island-line)}\n.kode-token-summary{padding-top:0}\n.kode-token-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:0}\n.kode-token-totals>div{min-width:0;padding-inline:8px;border-inline-start:1px solid var(--island-line)}\n.kode-token-totals>div:nth-child(-n+2){border:0;padding-inline-start:0}\n.kode-token-totals dt{color:var(--island-muted);font-size:10px}\n.kode-token-totals dd{margin:1px 0 0;font-size:13px;font-weight:600;white-space:nowrap}\n.kode-token-totals .kode-token-total{grid-column:1/-1;display:flex;align-items:baseline;justify-content:space-between;flex-direction:row-reverse;gap:6px;margin-bottom:6px;padding:0}\n.kode-token-total>dd{margin:0;color:var(--island-text);font-size:25px;font-weight:650;letter-spacing:-.025em;line-height:1.15}\n.kode-token-total>dt{white-space:nowrap}\n.kode-token-totals [data-metric] dt::before{content:\"\";display:inline-block;width:6px;height:6px;margin-inline-end:5px;border-radius:1px;background:var(--metric-color)}\n.kode-token-totals [data-metric=input_tokens]{--metric-color:var(--island-cyan)}\n.kode-token-totals [data-metric=output_tokens]{--metric-color:var(--island-green)}\n.kode-token-totals [data-metric=cached_tokens]{--metric-color:#bdabff}\n.kode-token-trend svg{display:block;width:100%;height:60px;overflow:visible}\n.kode-token-axis{stroke:var(--island-line);fill:none}\n.kode-token-trend polygon{fill:#78cef215}\n.kode-token-trend polyline{stroke:var(--island-cyan);stroke-width:1.5;fill:none;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}\n.kode-token-trend>div{display:flex;justify-content:space-between;margin-top:5px;font-size:9px;color:var(--island-muted)}\n.kode-token-days{display:grid;grid-template-rows:repeat(7,7px);grid-auto-flow:column;grid-auto-columns:7px;justify-content:space-between;gap:2.5px}\n.kode-token-days span{width:7px;height:7px;border-radius:0;background:#20272b}\n.kode-token-days [data-level=\"1\"]{background:#254a3b}\n.kode-token-days [data-level=\"2\"]{background:#3e7c5c}\n.kode-token-days [data-level=\"3\"]{background:#62b885}\n.kode-token-days [data-level=\"4\"]{background:var(--island-green)}\n.kode-token-table-scroll{overflow-x:auto;max-height:260px;scrollbar-width:thin}\n.kode-token-panel table{width:100%;border-collapse:collapse;text-align:right;font-size:11px;line-height:1.35;color:var(--island-text);font-variant-numeric:tabular-nums}\n.kode-token-panel th,.kode-token-panel td{padding:5px 3px;border-bottom:1px solid var(--island-line);white-space:nowrap;font-weight:400}\n.kode-token-panel th:first-child{text-align:left;max-width:225px;overflow:hidden;text-overflow:ellipsis}\n.kode-token-panel tbody th:first-child{color:var(--island-text)}\n.kode-token-panel thead{position:sticky;top:0;background:var(--nb-surface-panel);color:var(--island-muted);font-size:10px}\n.kode-token-panel th small{display:block;margin-top:1px;color:var(--island-muted);font-size:10px}\n.kode-token-panel tbody td{color:var(--island-text)}\n.kode-token-panel tbody td:last-child{color:var(--island-green);font-weight:550}\n.kode-token-model-note{font-size:10px;color:var(--island-muted);margin:10px 0 0}\n.kode-token-panel footer{padding-top:8px;font-size:10px;line-height:1.6;color:var(--island-muted)}\n.kode-token-empty{padding:3px 0;color:var(--island-muted)}\n.kode-token-error{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 8px;color:var(--nb-danger-text);line-height:1.5}\n.kode-token-error button,.kode-token-retry-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:24px;padding:0 8px;border:1px solid var(--nb-danger-border);border-radius:var(--nb-r-btn);background:var(--nb-danger-bg);color:var(--nb-danger-text);font:inherit;font-size:11px;font-weight:560;line-height:1;text-decoration:none;white-space:nowrap;cursor:pointer;transition:filter 120ms,background 120ms,border-color 120ms}\n.kode-token-error button:hover,.kode-token-retry-btn:hover{filter:brightness(1.12)}\n@keyframes kode-island-unfold{from{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}\n70%{opacity:1;transform:scale(1.008,1.012)}\nto{opacity:1;transform:scale(1)}\n}\n@keyframes kode-island-fold{from{opacity:1;transform:scale(1)}\nto{opacity:0;transform:scale(.44,.06);border-radius:0 0 16px 16px}\n}\n@media(prefers-reduced-motion:reduce){.kode-token-panel,.kode-token-panel[data-open=false]{animation:none}\n.kode-token-notch{transition:none}\n}\n@media(max-width:480px){.kode-token-notch{height:32px}\n.kode-token-panel{padding-inline:12px}\n.kode-token-days{justify-content:start;gap:3px}\n.kode-token-panel th:first-child{max-width:130px}\n}\n\n.kode-token-dimensions{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:0 0 6px}\n.kode-token-dimensions .kode-token-select-all{box-sizing:border-box;margin-left:auto;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:24px;padding:0 8px;border:1px solid var(--nb-border);border-radius:var(--nb-r-btn);background:var(--nb-bg);color:var(--nb-text);font:inherit;font-size:11px;font-weight:540;line-height:1;white-space:nowrap;cursor:pointer;transition:background 120ms,border-color 120ms,color 120ms,opacity 120ms}\n.kode-token-dimensions .kode-token-select-all:hover:not(:disabled){color:var(--nb-text-hover);background:var(--nb-bg-hover);border-color:var(--nb-border-hover)}\n.kode-token-dimensions .kode-token-select-all[data-all=true]{color:var(--nb-accent);background:var(--nb-accent-bg);border-color:var(--nb-accent-border)}\n.kode-token-dimensions .kode-token-select-all[data-all=true]:hover:not(:disabled){background:var(--nb-accent-bg-hover)}\n.kode-token-dimensions .kode-token-select-all:disabled{opacity:.45;cursor:not-allowed}\n.kode-token-filters{display:flex;flex-wrap:wrap;gap:5px;max-height:104px;overflow:auto;margin-bottom:5px;padding:1px}\n.kode-token-filters button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:5px;max-width:100%;height:26px;padding:0 9px;border:1px solid var(--nb-border);border-radius:var(--nb-r-btn);background:var(--nb-bg);color:var(--nb-text);font:inherit;font-size:11.5px;font-weight:520;line-height:1;opacity:.56;cursor:pointer;transition:background 120ms,border-color 120ms,color 120ms,opacity 120ms}\n.kode-token-filters button:hover{opacity:1;color:var(--nb-text-hover);background:var(--nb-bg-hover);border-color:var(--nb-border-hover)}\n.kode-token-filters button[aria-pressed=true]{opacity:1;color:var(--nb-text-hover);background:var(--nb-bg-solid);border-color:var(--nb-border-hover)}\n.kode-token-filters button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-token-filters>button>i{width:7px;height:7px;border-radius:2px;flex-shrink:0}\n.kode-token-filters strong{font-size:10.5px;font-weight:550;color:var(--island-muted)}\n.kode-token-stack svg{display:block;width:100%;height:82px;overflow:hidden}\n.kode-token-start{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:5px;margin:0 0 8px}\n.kode-token-start[hidden]{display:none}\n.kode-token-start label{min-width:0;display:grid;gap:3px;font-size:10px;color:var(--island-muted)}\n.kode-token-start input{box-sizing:border-box;width:100%;min-width:0;min-height:26px;border:1px solid var(--island-line);border-radius:6px;background:var(--nb-surface-input);color:var(--island-text);font:inherit;font-size:11px;padding:3px 7px}\n.kode-token-start .kode-token-error{grid-column:1/-1}\n.kode-token-start input:focus-visible{outline:2px solid var(--island-cyan);outline-offset:2px}\n.kode-token-chart-labels{display:flex;justify-content:space-between;color:var(--island-muted);font-size:10px}\n.kode-token-chart-legend{display:flex;gap:8px;list-style:none;margin:4px 0 0;padding:0;color:var(--island-muted);font-size:10px}\n.kode-token-chart-legend li{display:flex;align-items:center;gap:4px;min-width:0}\n.kode-token-chart-legend li>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-token-chart-legend i{width:6px;height:6px;border-radius:1px;flex:none}\n.kode-quota-note,.kode-quota-missing{color:var(--island-muted);font-size:10px}\n.kode-quota p{margin:4px 0}\n\n.kode-token-disclosure{border-bottom:1px solid var(--island-line);padding:0 0 2px;font-size:11px}\n.kode-token-disclosure[open]{padding-bottom:7px}\n.kode-token-disclosure summary{padding:5px 0 4px;cursor:pointer;font-weight:550}\n.kode-token-disclosure summary::marker{color:var(--island-muted)}\n.kode-token-disclosure summary>small{float:inline-end;color:var(--island-muted);font-size:10px;font-weight:400}\n.kode-token-disclosure summary:focus-visible{outline:2px solid var(--island-cyan)}\n.kode-token-history-charts{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:end}\n.kode-token-history-charts h3{margin:0 0 8px;color:var(--island-muted);font-size:11px;font-weight:500}\n.kode-token-group-mode{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:24px;padding:0 8px;margin:0 0 6px;border:1px solid var(--nb-border);border-radius:var(--nb-r-btn);background:var(--nb-bg);color:var(--nb-text);font:inherit;font-size:11px;font-weight:540;line-height:1;white-space:nowrap;cursor:pointer;transition:background 120ms,border-color 120ms,color 120ms}\n.kode-token-group-mode:hover{color:var(--nb-text-hover);background:var(--nb-bg-hover);border-color:var(--nb-border-hover)}\n.kode-token-group-mode[aria-pressed=true]{color:var(--nb-accent);background:var(--nb-accent-bg);border-color:var(--nb-accent-border)}\n.kode-token-detail-group{background:var(--nb-surface-group)}\n.kode-token-disclosure>small{display:block;color:var(--island-muted);margin-top:6px}\n@media(max-width:280px){.kode-token-panel{padding-inline:8px}.kode-token-periods button,.kode-token-range-toggle{padding-inline:5px}}\n\n/* DSH Custom CLI Avatar + Unified Circular Status Dot + External C2 Concentric Halo */\n.kode-cli-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:var(--kode-av-size,16px);height:var(--kode-av-size,16px);border-radius:50%;corner-shape:round;flex-shrink:0;overflow:visible}\n.kode-cli-avatar-art{width:100%;height:100%;border-radius:50%;corner-shape:round;overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--nb-avatar-bg);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.16)}\n:is(html[data-theme=light],body[data-theme=light],body.light,[data-island-theme=light]) .kode-cli-avatar-art,.kode-token-rail[data-theme=light] .kode-cli-avatar-art{box-shadow:inset 0 0 0 .5px rgba(15,23,42,.14)}\n.kode-cli-avatar-art img{width:80%;height:80%;object-fit:contain;display:block}\n.kode-cli-avatar-mask{width:76%;height:76%;display:block;background:var(--kode-av-tint,#dce3ee);mask-repeat:no-repeat;mask-position:center;mask-size:contain;-webkit-mask-repeat:no-repeat;-webkit-mask-position:center;-webkit-mask-size:contain}\n.kode-cli-avatar[data-custom=true] .kode-cli-avatar-art img{width:100%;height:100%;object-fit:cover}\n.kode-cli-avatar-monogram{font-size:8px;font-weight:700;color:var(--nb-monogram,#dce3ee);letter-spacing:-.02em;line-height:1}\n.kode-cli-dot{position:absolute;right:-2px;bottom:-2px;width:6.5px;height:6.5px;border-radius:50%;corner-shape:round;background:#5fe3b1;box-shadow:0 0 0 1.5px var(--kode-dot-seam,#10141b);z-index:2;pointer-events:none}\n.kode-cli-dot[data-level=warning]{background:#f4c152}\n.kode-cli-dot[data-level=critical]{background:#ff5f57}\n.kode-cli-dot[data-level=muted]{background:#6a7280}\n\n.kode-island-quota-halos{display:inline-flex;align-items:center;gap:5px}\n.kode-c2-halo{position:relative;display:inline-flex;align-items:center;justify-content:center;width:23px;height:23px;border-radius:50%;corner-shape:round;flex-shrink:0;transition:transform 130ms,box-shadow 130ms}\n.kode-c2-halo:hover{transform:scale(1.08)}\n.kode-c2-halo[data-selected=true]{box-shadow:0 0 0 1.5px #5fe3b1a6}\n.kode-c2-svg{display:block;overflow:visible}\n.kode-c2-halo>.kode-cli-avatar{position:absolute;inset:0;margin:auto}\n\n/* Stacked Token Readout: strong total on top, micro period label directly below */\n.kode-island-token-stack{display:inline-flex;flex-direction:column;align-items:flex-end;justify-content:center;line-height:1;gap:1.5px;flex-shrink:0}\n.kode-island-token-stack strong{color:var(--island-green);font-size:11.5px;font-weight:700;letter-spacing:-.02em}\n.kode-island-token-stack strong.kode-island-cost-value{color:var(--island-cyan)}\n.kode-island-token-stack .kode-island-period-label{color:var(--island-muted);font-size:8px;font-weight:500;letter-spacing:.02em;line-height:1;white-space:nowrap}\n.kode-island-cost-accent{color:var(--island-cyan);font-weight:600}\n.kode-token-cost-pill{display:inline-flex;align-items:center;margin-left:6px;padding:1px 6px;border-radius:999px;background:#78cef224;color:var(--island-cyan);font-size:11px;font-weight:600;vertical-align:middle}\n\n/* DSH's high-density panel: C2 symmetrical notch + N1 avatar quota tabs + large 4-dim summary + top filters + smooth dual chart + pull-down table */\n.kode-token-rail[data-dsh=true]{width:min(640px,calc(100vw - 16px))}\n.kode-token-rail[data-dsh=true] .kode-token-notch{min-width:0;width:max-content;max-width:calc(100vw - 20px);gap:6px;padding:0 11px}\n.kode-token-rail[data-dsh=true] .kode-island-host{gap:5px}\n.kode-token-rail[data-dsh=true] .kode-island-usage{align-items:center;gap:5px}\n.kode-token-rail[data-dsh=true] .kode-token-panel{left:0;translate:none;width:100%;max-height:calc(100dvh - 20px);padding:44px 10px 14px;font-size:12.5px;line-height:1.35}\n.kode-token-rail[data-dsh=true] .kode-token-panel[data-hoisted=true]{padding-top:40px}\nhtml:not([data-kode-menu-camera=true]) .kode-token-rail[data-hoisted=true] .kode-token-notch[aria-expanded=true]{opacity:0;pointer-events:none;transition:opacity 140ms}\n.kode-n1-top-strip{box-sizing:border-box;position:absolute;top:0;left:0;right:0;z-index:4;display:flex;align-items:center;justify-content:space-between;gap:8px;height:34px;margin:0 auto;padding:0 10px;border:1px solid var(--island-line);border-top:0;border-radius:0 0 14px 14px;background:var(--nb-surface-strip);box-shadow:0 4px 14px #0004;pointer-events:auto;isolation:isolate;overflow:hidden;transition:opacity 200ms cubic-bezier(.2,.78,.22,1)}\n.kode-n1-top-strip[data-open=false]{opacity:0;pointer-events:none}\n.kode-n1-top-left{position:relative;z-index:4;display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;overflow:hidden}\n.kode-n1-top-strip .kode-n1-tabs{display:flex;align-items:center;flex-wrap:nowrap;gap:5px;padding-bottom:0;margin-bottom:0;border-bottom:0;min-width:0;width:100%;overflow-x:auto;scrollbar-width:none}\n.kode-n1-top-strip .kode-n1-tabs::-webkit-scrollbar{display:none}\n.kode-n1-top-strip .kode-n1-tab{height:26px;padding:0 8px 0 1px;border-radius:var(--nb-r-tab);gap:5px;flex:0 0 auto}\n.kode-n1-top-strip .kode-c2-halo{width:23px;height:23px;min-width:23px;min-height:23px;flex:0 0 23px}\n.kode-n1-top-strip .kode-n1-tab.kode-n1-tab-all{padding:0 9px;gap:4px;border-radius:var(--nb-r-tab);justify-content:center;text-align:center;flex:0 0 auto}\n.kode-n1-top-strip .kode-n1-manage-btn{flex:0 0 auto}\n.kode-n1-top-readout{position:relative;z-index:4;display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;border:0;background:transparent;color:var(--island-text);padding:2px 5px;border-radius:var(--nb-r-btn);cursor:pointer;font:inherit;transition:background 120ms}\n.kode-n1-top-readout:hover{background:var(--nb-bg-hover)}\n.kode-token-rail[data-dsh=true] .kode-token-toolbar{margin:0 0 8px;gap:6px}\n.kode-token-rail[data-dsh=true] .kode-token-periods{gap:2px;margin:0;padding:1px;border-radius:var(--nb-r-seg-track)}\n.kode-token-rail[data-dsh=true] .kode-token-periods button{padding:0 10px;font-size:11px;border-radius:var(--nb-r-seg-item)}\n.kode-token-rail[data-dsh=true] .kode-token-periods button[aria-pressed=true]{box-shadow:var(--nb-seg-active-shadow)}\n\n/* Internal N1: Custom Avatar Tabs + Depleting Linear Pacing Progress Bars (Zero Rings Inside!) */\n.kode-token-rail[data-dsh=true] .kode-quota-n1{padding:8px 10px;margin:0 0 10px;border:1px solid var(--island-line);border-radius:11px;background:var(--nb-surface-card)}\n.kode-n1-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding-bottom:7px;margin-bottom:7px;border-bottom:1px solid var(--nb-line-soft)}\n.kode-n1-tab{--kode-dot-seam:var(--nb-bg-solid);box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:26px;padding:0 8px 0 4px;border:1px solid transparent;border-radius:var(--nb-r-tab);background:var(--nb-bg);color:var(--nb-text);font:inherit;font-size:11.5px;font-weight:560;line-height:1;white-space:nowrap;cursor:pointer;transition:background 120ms,border-color 120ms,color 120ms}\n.kode-n1-tab:hover{color:var(--nb-text-hover);background:var(--nb-bg-hover);border-color:var(--nb-border)}\n.kode-n1-tab[aria-selected=true]{--kode-dot-seam:var(--nb-surface-strip);color:var(--nb-accent);background:var(--nb-accent-bg);border-color:var(--nb-accent-border)}\n.kode-n1-tab[data-filtered=true]{box-shadow:0 0 0 1px var(--nb-accent-border)}\n.kode-n1-tab.kode-n1-tab-all{margin-left:auto;justify-content:center;gap:4px;height:26px;padding:0 9px;border:1px solid var(--nb-border);border-radius:var(--nb-r-tab);background:var(--nb-bg);color:var(--nb-text);font-size:11px;font-weight:550;line-height:1;white-space:nowrap;text-align:center}\n.kode-n1-tab.kode-n1-tab-all:hover{color:var(--nb-text-hover);background:var(--nb-bg-hover);border-color:var(--nb-border-hover)}\n.kode-n1-tab.kode-n1-tab-all[aria-selected=true]{color:var(--nb-accent);background:var(--nb-accent-bg);border-color:var(--nb-accent-border)}\n.kode-n1-manage-btn{box-sizing:border-box;margin-left:auto;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:26px;padding:0 8px;border:1px solid var(--nb-border);border-radius:var(--nb-r-btn);background:var(--nb-bg);color:var(--nb-text);font:inherit;font-size:11px;font-weight:550;line-height:1;white-space:nowrap;cursor:pointer;transition:background 120ms,border-color 120ms,color 120ms}\n.kode-n1-tab-all+.kode-n1-manage-btn{margin-left:2px}\n.kode-n1-manage-btn:hover{color:var(--nb-text-hover);border-color:var(--nb-border-hover);background:var(--nb-bg-hover)}\n.kode-n1-manage-btn[aria-expanded=true]{color:var(--nb-accent);background:var(--nb-accent-bg);border-color:var(--nb-accent-border)}\n.kode-n1-cli-popover{display:flex;flex-direction:column;gap:6px;margin-bottom:8px;padding:9px 10px;border:1px solid var(--island-line);border-radius:10px;background:var(--nb-surface-popover);box-shadow:var(--nb-popover-shadow)}\n.kode-n1-cli-modes{display:grid;gap:4px;padding-bottom:6px;border-bottom:1px solid var(--nb-line-soft)}\n.kode-n1-cli-radio{display:flex;align-items:flex-start;gap:8px;width:100%;padding:5px 7px;border:0;border-radius:var(--nb-r-btn);background:transparent;color:var(--island-text);font:inherit;text-align:left;cursor:pointer;transition:background 120ms}\n.kode-n1-cli-radio:hover{background:var(--nb-bg-hover)}\n.kode-n1-cli-radio[aria-checked=true]{background:var(--nb-accent-bg)}\n.kode-n1-cli-radio strong{display:block;font-size:11.5px;font-weight:600}\n.kode-n1-cli-radio small{display:block;font-size:10px;color:var(--island-muted)}\n.kode-n1-cli-radio-dot{width:13px;height:13px;margin-top:2px;border-radius:50%;corner-shape:round;border:1.5px solid var(--nb-dim);flex:none}\n.kode-n1-cli-radio[aria-checked=true] .kode-n1-cli-radio-dot{border-color:var(--nb-accent);box-shadow:inset 0 0 0 3px var(--nb-accent)}\n.kode-n1-cli-list{display:grid;gap:2px;max-height:190px;overflow-y:auto}\n.kode-n1-cli-option{--kode-dot-seam:var(--nb-surface-popover);display:flex;align-items:center;gap:7px;width:100%;padding:5px 7px;border:0;border-radius:var(--nb-r-btn);background:transparent;color:var(--island-text);font:inherit;font-size:11.5px;text-align:left;cursor:pointer;transition:background 120ms,opacity 120ms}\n.kode-n1-cli-option:hover{background:var(--nb-bg-hover)}\n.kode-n1-cli-option[aria-checked=false]{opacity:.58}\n.kode-n1-cli-check{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:4px;border:1.5px solid var(--nb-dim);font-size:10px;font-weight:700;color:var(--nb-accent-solid-text);flex:none}\n.kode-n1-cli-option[aria-checked=true] .kode-n1-cli-check{background:var(--nb-accent-solid-bg);border-color:var(--nb-accent);color:var(--nb-accent-solid-text)}\n.kode-n1-cli-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}\n.kode-n1-cli-status{flex:none;font-size:10px;color:var(--island-muted)}\n.kode-n1-cli-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:var(--nb-r-btn);background:var(--nb-bg);font-size:11px}\n.kode-n1-cli-foot label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--island-text)}\n.kode-n1-cli-foot input[type=checkbox]{width:13px;height:13px;margin:0;accent-color:var(--nb-accent)}\n.kode-n1-cli-done{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:24px;padding:0 9px;border:1px solid var(--nb-accent-border);border-radius:var(--nb-r-btn);background:var(--nb-accent-bg);color:var(--nb-accent);font:inherit;font-size:11px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background 120ms,border-color 120ms}\n.kode-n1-cli-done:hover{background:var(--nb-accent-bg-hover);text-decoration:none}\n.kode-n1-detail-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;font-size:10.5px;color:var(--island-muted)}\n.kode-n1-account-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-detail-actions{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto}\n.kode-n1-ring-edit-btn,.kode-n1-filter-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:24px;padding:0 8px;border:1px solid var(--nb-border);border-radius:var(--nb-r-btn);background:var(--nb-bg);color:var(--nb-text);font:inherit;font-size:11px;font-weight:540;line-height:1;white-space:nowrap;cursor:pointer;transition:background 120ms,border-color 120ms,color 120ms}\n.kode-n1-ring-edit-btn:hover,.kode-n1-filter-btn:hover{color:var(--nb-text-hover);background:var(--nb-bg-hover);border-color:var(--nb-border-hover)}\n.kode-n1-ring-edit-btn[aria-expanded=true],.kode-n1-filter-btn[aria-pressed=true]{color:var(--nb-accent);background:var(--nb-accent-bg);border-color:var(--nb-accent-border)}\n.kode-n1-ring-popover{margin-bottom:8px;padding:9px 10px;border:1px solid var(--island-line);border-radius:10px;background:var(--nb-surface-popover);box-shadow:var(--nb-popover-shadow);animation:kode-n1-pop 140ms cubic-bezier(.22,1,.36,1) both}\n@keyframes kode-n1-pop{from{opacity:0;transform:translateY(-4px) scale(.985)}to{opacity:1;transform:none}}\n.kode-n1-ring-pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;margin-bottom:8px;border-bottom:1px solid var(--nb-line-soft)}\n.kode-n1-ring-pop-head strong{font-size:11.5px;color:var(--island-text)}\n.kode-n1-ring-anatomy{display:grid;grid-template-columns:74px minmax(0,1fr);gap:10px;align-items:center}\n.kode-n1-ring-zoom{position:relative;display:grid;place-items:center;width:68px;height:68px;margin:0 auto}\n.kode-n1-ring-zoom .kode-cli-avatar{position:absolute}\n.kode-n1-ring-fields{display:grid;gap:6px;min-width:0}\n.kode-n1-ring-locked{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border:1px dashed var(--island-line);border-radius:6px;background:var(--nb-bg);font-size:11px;color:var(--island-muted)}\n.kode-n1-ring-locked small{font-size:10px;color:var(--nb-dim)}\n.kode-n1-ring-field{display:grid;grid-template-columns:42px minmax(0,1fr);align-items:center;gap:6px}\n.kode-n1-ring-tag{display:inline-flex;align-items:center;justify-content:center;padding:2px 5px;border-radius:5px;font-size:10px;font-weight:650}\n.kode-n1-ring-tag[data-ring=outer]{background:#78cef224;color:var(--island-cyan)}\n.kode-n1-ring-tag[data-ring=inner]{background:rgba(189,171,255,.16);color:var(--nb-ring-inner,#bdabff)}\n.kode-n1-ring-field select{box-sizing:border-box;width:100%;min-width:0;height:24px;padding:0 7px;border:1px solid var(--island-line);border-radius:6px;background:var(--nb-surface-input);color:var(--island-text);font:inherit;font-size:11px}\n.kode-n1-meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:7px 12px}\n.kode-pace-meter{--pace-color:#5fe3b1;display:grid;gap:3.5px;min-width:0}\n:is(html[data-theme=light],body[data-theme=light],body.light,[data-island-theme=light]) .kode-pace-meter,.kode-token-rail[data-theme=light] .kode-pace-meter{--pace-color:#149658}\n.kode-pace-meter[data-level=warning]{--pace-color:#f4c152}\n.kode-pace-meter[data-level=critical]{--pace-color:#ff5f57}\n.kode-pace-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;font-size:11px}\n.kode-pace-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--island-text);font-weight:550}\n.kode-pace-meta{display:inline-flex;align-items:baseline;gap:5px;flex-shrink:0}\n.kode-pace-value{color:var(--pace-color);font-size:11px;font-weight:700}\n.kode-pace-reset{color:var(--island-muted);font-size:10px}\n.kode-pace-track{position:relative;display:block;width:100%;height:5px;border-radius:999px;background:var(--nb-track);overflow:visible}\n.kode-pace-fill{display:block;height:100%;border-radius:999px;background:var(--pace-color);transition:width 180ms}\n.kode-pace-tick{position:absolute;top:-2px;bottom:-2px;width:1.5px;border-radius:1px;background:#ffffffd9;box-shadow:0 0 2px #000c;pointer-events:none}\n:is(html[data-theme=light],body[data-theme=light],body.light,[data-island-theme=light]) .kode-pace-tick,.kode-token-rail[data-theme=light] .kode-pace-tick{background:#1e293b;box-shadow:0 0 2px rgba(255,255,255,.9)}\n.kode-n1-all-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,168px),1fr));gap:6px}\n.kode-n1-mini-card{--kode-dot-seam:var(--nb-surface-summary);display:grid;gap:4px;padding:7px 8px;border:1px solid var(--island-line);border-radius:8px;background:var(--nb-surface-summary);color:var(--island-text);font:inherit;text-align:left;cursor:pointer;transition:background 120ms,border-color 120ms}\n.kode-n1-mini-card:hover{border-color:var(--nb-border-hover);background:var(--nb-bg-hover)}\n.kode-n1-mini-head{display:flex;align-items:center;gap:5px;min-width:0;font-size:11px}\n.kode-n1-mini-head strong{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-mini-head small{margin-left:auto;color:var(--island-muted);font-size:9.5px;white-space:nowrap}\n.kode-n1-mini-row{--pace-color:#5fe3b1;display:grid;grid-template-columns:minmax(32px,auto) minmax(0,1fr) auto;align-items:center;gap:5px;font-size:10px;color:var(--island-muted)}\n:is(html[data-theme=light],body[data-theme=light],body.light,[data-island-theme=light]) .kode-n1-mini-row,.kode-token-rail[data-theme=light] .kode-n1-mini-row{--pace-color:#149658}\n.kode-n1-mini-row[data-level=warning]{--pace-color:#f4c152}\n.kode-n1-mini-row[data-level=critical]{--pace-color:#ff5f57}\n.kode-n1-mini-row>span:first-child{max-width:64px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.kode-n1-mini-track{display:block;height:3.5px;border-radius:999px;background:var(--nb-track);overflow:hidden}\n.kode-n1-mini-track>i{display:block;height:100%;border-radius:inherit;background:var(--pace-color)}\n.kode-n1-mini-row>b{color:var(--pace-color);font-weight:650}\n\n/* Preserve Original Large 4-Dimension Token Summary Card */\n.kode-token-rail[data-dsh=true] .kode-token-totals{grid-template-columns:1.3fr repeat(3,minmax(0,1fr));margin:0 0 10px;border:1px solid var(--island-line);border-radius:11px;background:var(--nb-surface-summary);overflow:hidden}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div{padding:11px 13px;border:0;border-right:1px solid var(--island-line);min-width:0}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:last-child{border-right:0}\n.kode-token-rail[data-dsh=true] .kode-token-totals dt{font-size:11px;color:var(--island-muted)}\n.kode-token-rail[data-dsh=true] .kode-token-totals dt::before{display:none}\n.kode-token-rail[data-dsh=true] .kode-token-totals dd{margin:6px 0 0;font-size:17px;font-weight:550;white-space:nowrap}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child{display:block;margin:0;padding:11px 13px;border-right:1px solid var(--island-line)}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child dd{margin:6px 0 0;color:var(--island-green);font-size:22px;font-weight:650;letter-spacing:-.03em}\n.kode-token-rail[data-dsh=true] .kode-token-totals>div:first-child dt{white-space:normal}\n\n/* Top-Placed DSH Filter Hierarchy: Agent / Model / Device -> Specific Chips */\n.kode-dsh-filter-head{margin:0 0 8px}\n.kode-token-rail[data-dsh=true] .kode-token-dimensions{gap:6px;margin:0 0 6px}\n.kode-token-rail[data-dsh=true] .kode-token-filters{gap:5px;max-height:94px;margin-bottom:0;padding:1px}\n\n/* Dual Visual Container: Smooth Rounded Stacked Area & Full-Width Dot Matrix */\n.kode-token-vis-switch{box-sizing:border-box;display:inline-flex;align-items:center;gap:2px;height:24px;padding:1px;border:1px solid var(--nb-seg-track-border);border-radius:var(--nb-r-seg-track);background:var(--nb-seg-track)}\n.kode-token-vis-switch button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 8px;border:1px solid transparent;border-radius:var(--nb-r-seg-item);background:transparent;color:var(--nb-text);font:inherit;font-size:10.5px;font-weight:540;line-height:1;white-space:nowrap;cursor:pointer;transition:background 120ms,color 120ms,border-color 120ms,box-shadow 120ms}\n.kode-token-vis-switch button:hover{color:var(--nb-text-hover)}\n.kode-token-vis-switch button[aria-pressed=true]{color:var(--nb-seg-active-text);background:var(--nb-seg-active-bg);border-color:var(--nb-seg-active-border);box-shadow:var(--nb-seg-active-shadow)}\n.kode-token-rail[data-dsh=true] .kode-token-visuals{margin:0 0 8px;padding:8px 6px;border:1px solid var(--island-line);border-radius:10px;background:var(--nb-surface-visual)}\n.kode-token-rail[data-dsh=true] .kode-token-stack{padding:0;border-bottom:0}\n.kode-token-rail[data-dsh=true] .kode-token-stack svg{height:98px}\n.kode-token-rail[data-dsh=true] .kode-token-start{display:flex;align-items:flex-end;flex-wrap:wrap;gap:6px;margin:0 0 10px}\n.kode-token-rail[data-dsh=true] .kode-token-start[hidden]{display:none}\n.kode-token-rail[data-dsh=true] .kode-token-start label{flex:1;min-width:0;gap:3px;font-size:10.5px}\n.kode-token-rail[data-dsh=true] .kode-token-start input{min-height:28px;border-radius:6px;font-size:11.5px;padding:3px 7px}\n.kode-token-rail[data-dsh=true] .kode-token-start .kode-token-error{width:100%}\n\n/* GitHub-Style Calendar Contribution Heatmap: Horizontal Month/Week Columns × Vertical 7-Day Weekdays */\n.kode-token-period-chart{width:fit-content;min-width:min(160px,100%);max-width:100%;margin:0 auto}\n.kode-token-rail[data-dsh=true] .kode-token-period-chart{width:100%;margin:0}\n.kode-token-period-days{display:grid;grid-template-rows:repeat(7,10px);grid-auto-flow:column;grid-auto-columns:10px;justify-content:center;gap:5px;align-items:center;overflow-x:auto;padding:6px 1px;scrollbar-width:thin}\n.kode-token-period-days[data-period=all]{grid-template-rows:repeat(3,10px)}\n.kode-token-period-days>span:not(.kode-heatmap-cell){display:block;justify-self:center;width:10px;height:10px;border-radius:2px;corner-shape:round;background:var(--dot-bg,#161c24)}\n.kode-month-dots{display:flex;flex-direction:column;gap:6px;width:100%}\n.kode-token-rail[data-dsh=true] .kode-month-dots .kode-token-period-days{display:grid;grid-template-rows:none;grid-auto-flow:row;grid-template-columns:repeat(auto-fill,minmax(13px,1fr));gap:4px;justify-content:stretch;overflow:visible;padding:4px 1px 2px}\n.kode-token-rail[data-dsh=true] .kode-month-dots[data-single-row=true] .kode-token-period-days{grid-template-columns:repeat(var(--month-days,31),minmax(0,1fr));gap:4px}\n.kode-heatmap{display:flex;flex-direction:column;gap:5px;width:100%}\n.kode-heatmap-scroll{width:100%;overflow-x:auto;overflow-y:hidden;padding:2px 0 3px;scrollbar-width:thin}\n.kode-token-period-days.kode-heatmap-matrix,.kode-token-rail[data-dsh=true] .kode-token-period-days.kode-heatmap-matrix{--dot-size:8px;--dot-gap:3px;--dow-width:20px;display:grid;grid-auto-flow:row;grid-template-columns:var(--dow-width) repeat(var(--heatmap-cols,53),var(--dot-size));grid-template-rows:14px repeat(7,var(--dot-size));column-gap:var(--dot-gap);row-gap:var(--dot-gap);justify-content:start;align-items:center;width:max-content;min-width:0;max-height:none;overflow:visible;padding:0}\n.kode-heatmap[data-density=medium] .kode-heatmap-matrix,.kode-token-rail[data-dsh=true] .kode-heatmap[data-density=medium] .kode-heatmap-matrix{--dot-size:10px;--dot-gap:3px;--dow-width:24px}\n.kode-heatmap-corner{grid-column:1;grid-row:1;display:block}\n.kode-heatmap-month{font-size:9.5px;line-height:1;font-weight:500;color:var(--island-muted);white-space:nowrap;justify-self:start;align-self:start;user-select:none;pointer-events:none}\n.kode-heatmap-dow{position:sticky;left:0;z-index:1;padding-right:2px;background:var(--nb-surface-visual);font-size:9.5px;line-height:1;color:var(--island-muted);white-space:nowrap;justify-self:start;align-self:center;user-select:none;pointer-events:none}\n.kode-heatmap-pad{display:block;width:var(--dot-size);height:var(--dot-size);visibility:hidden;pointer-events:none}\n.kode-heatmap-cell,.kode-heatmap-matrix>.kode-heatmap-cell{box-sizing:border-box;display:block;width:var(--dot-size,8px);height:var(--dot-size,8px);aspect-ratio:auto;border-radius:2px;corner-shape:round;background:var(--dot-bg,#161c24);box-shadow:inset 0 0 0 .5px #ffffff12;transition:transform 90ms,box-shadow 90ms}\n.kode-month-dots .kode-heatmap-cell{width:100%;height:auto;aspect-ratio:1;border-radius:2.5px;corner-shape:round}\n.kode-heatmap-cell:hover{transform:scale(1.18);z-index:2;box-shadow:0 0 0 1px #ffffffcc}\n.kode-heatmap-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:1px;color:var(--island-muted);font-size:9.5px}\n.kode-heatmap-footer .kode-token-chart-labels{gap:8px;font-size:9.5px}\n.kode-heatmap-footer .kode-token-chart-labels span+span::before{content:\"— \";color:#5c6472}\n.kode-heatmap-legend{display:inline-flex;align-items:center;gap:3px;margin-left:auto;color:var(--island-muted);font-size:9.5px;user-select:none}\n.kode-heatmap-legend>span{margin-inline:2px}\n.kode-heatmap-legend i{box-sizing:border-box;display:inline-block;width:9px;height:9px;border-radius:2px;corner-shape:round;background:var(--dot-bg,#161c24);box-shadow:inset 0 0 0 .5px #ffffff12}\n.kode-heatmap-legend-future{display:inline-flex;align-items:center;gap:3.5px;margin-right:5px!important}\n.kode-token-period-days [data-future=true],.kode-token-period-days [data-level=empty],.kode-heatmap-cell[data-future=true],.kode-heatmap-cell[data-level=empty],.kode-heatmap-legend [data-future=true]{--dot-bg:transparent;background:transparent;border:1px dashed #323e50;box-shadow:none;outline:none}\n.kode-token-period-days [data-level=\"1\"],.kode-heatmap-cell[data-level=\"1\"],.kode-heatmap-legend [data-level=\"1\"]{--dot-bg:#1b5a42;background:#1b5a42}\n.kode-token-period-days [data-level=\"2\"],.kode-heatmap-cell[data-level=\"2\"],.kode-heatmap-legend [data-level=\"2\"]{--dot-bg:#288760;background:#288760}\n.kode-token-period-days [data-level=\"3\"],.kode-heatmap-cell[data-level=\"3\"],.kode-heatmap-legend [data-level=\"3\"]{--dot-bg:#46bc86;background:#46bc86}\n.kode-token-period-days [data-level=\"4\"],.kode-heatmap-cell[data-level=\"4\"],.kode-heatmap-legend [data-level=\"4\"]{--dot-bg:var(--island-green);background:var(--island-green)}\n.kode-token-period-history>small{display:block;color:var(--island-muted);margin-top:6px}\n\n/* Bottom Pull-Down Breakdown Table Drawer */\n.kode-token-rail[data-dsh=true] th,.kode-token-rail[data-dsh=true] td{padding:6px 5px}\n.kode-token-rail[data-dsh=true] th small{margin-top:2px}\n.kode-token-rail[data-dsh=true] .kode-token-disclosure{border-top:1px solid var(--island-line);border-bottom:0;margin:4px 0 0;padding:0;font-size:11.5px}\n.kode-token-rail[data-dsh=true] .kode-token-disclosure summary{padding:7px 2px}\n.kode-token-rail[data-dsh=true] .kode-token-table-drawer>.kode-token-disclosure{margin-top:6px}\n.kode-token-rail[data-dsh=true] .kode-token-empty{padding:8px 0}\n\n/* Floating Hover HUD Tooltip */\n.kode-island-hud{position:absolute;z-index:260;width:244px;max-width:calc(100% - 16px);padding:8px 10px;border:1px solid #353e4c;border-radius:9px;background:#0d1118f2;backdrop-filter:blur(10px);color:var(--island-text);box-shadow:0 10px 28px #0009;font-size:11px;line-height:1.45;pointer-events:none;font-variant-numeric:tabular-nums}\n.kode-island-hud-title{font-weight:650;color:#fff;margin-bottom:2px}\n.kode-island-hud-line{color:#b8c0cc}\n\n@media(max-width:520px){\n  .kode-token-rail[data-dsh=true] .kode-month-dots[data-single-row=true] .kode-token-period-days{grid-template-columns:repeat(16,minmax(0,1fr))}\n}\n@media(max-width:480px){\n  .kode-token-rail[data-dsh=true] .kode-token-panel{padding:42px 12px 12px}\n  .kode-token-rail[data-dsh=true] .kode-token-totals{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .kode-token-rail[data-dsh=true] .kode-token-totals>div:nth-child(2){border-right:0}\n  .kode-token-rail[data-dsh=true] .kode-token-totals>div:nth-child(-n+2){border-bottom:1px solid var(--island-line)}\n  .kode-n1-meters{grid-template-columns:minmax(0,1fr)}\n}\n@media(prefers-reduced-motion:reduce){.kode-n1-ring-popover,.kode-n1-top-strip{animation:none;transition:none}.kode-token-refresh[data-loading=true] .kode-island-icon{animation:none}.kode-notch-aura-rim,.kode-notch-aura-wash{animation:none !important;transition:none}:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=ongoing],[data-state=running])>.kode-notch-aura-rim{opacity:.92;background:linear-gradient(90deg,rgba(85,150,255,.65),#8bc0ff,rgba(85,150,255,.65))}:is(.kode-token-notch,.kode-n1-top-strip)[data-state=delegating]>.kode-notch-aura-rim{opacity:.92;background:linear-gradient(90deg,rgba(167,139,250,.65),#c4b5fd,rgba(167,139,250,.65))}:is(.kode-token-notch,.kode-n1-top-strip)[data-state=awaiting]>.kode-notch-aura-rim{opacity:.95}:is(.kode-token-notch,.kode-n1-top-strip)[data-state=done]>.kode-notch-aura-rim{opacity:.78}:is(.kode-token-notch,.kode-n1-top-strip):is([data-state=awaiting],[data-state=done])>.kode-notch-aura-wash{opacity:.65}}\n"
 /** Chat host bindings for the shared usage island and legacy header jobs. */
 const KodeTokenIsland = (...args) => renderUsageIsland(react, react_dom, _deepseek_ai_dsh_client_ui_primitives, ...args)
+
+/** The island is inlined beside plain React.createElement, so bind the `kode`
+ * dictionaries the Client registers (src/agent-client/locale.js) at this seat.
+ * bind() is stable and resolves the active language at call time; the revision
+ * subscription also picks up dictionaries registered after this activation. */
+function kodeIslandLocale(ctx) {
+  const locale = ctx?.locale
+  if (!locale || typeof locale.bind !== 'function' || typeof locale.subscribe !== 'function') return null
+  return { t: locale.bind('kode'), subscribe: locale.subscribe.bind(locale), revision: () => locale.getSnapshot?.().revision ?? 0 }
+}
 
 function placeWorkbenchJobs(ctx) {
   const actions = 'conversation.session.header.actions'
@@ -7893,11 +7995,12 @@ function placeWorkbenchJobs(ctx) {
 }
 function installWorkbenchUi(ctx) {
   placeWorkbenchJobs(ctx)
+  const islandLocale = kodeIslandLocale(ctx)
   // Tauri has a separate monitor window. Electron leaves this component in
   // DSH, which can host it in a native popup when the platform supports one.
   const embedded = typeof document !== 'undefined' && document.documentElement?.hasAttribute('data-kode-embed')
   if (!embedded || globalThis.kodeDesktop) {
-    ctx.inject(['kodeActivity', 'kodeInterface'], scope => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'kode-token-island', order: 10, inject: () => ({ activity: scope.get('kodeActivity'), appearance: scope.get('kodeInterface') }) }, KodeTokenIsland)))
+    ctx.inject(['kodeActivity', 'kodeInterface'], scope => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'kode-token-island', order: 10, inject: () => ({ activity: scope.get('kodeActivity'), appearance: scope.get('kodeInterface'), locale: islandLocale }) }, KodeTokenIsland)))
   }
   ctx.effect(() => {
     const style = document.createElement('style')

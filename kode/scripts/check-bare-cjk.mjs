@@ -22,11 +22,23 @@ const CJK = /[㐀-䶿一-鿿豈-﫿]/u;
 const SOURCE_FILE = /\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)$/i;
 const TEST_PATH = /(?:^|\/)(?:test|tests|__tests__|__mocks__|fixtures|e2e|spec)(?:\/|$)|[._-](?:test|spec)\.[cm]?[jt]sx?$/i;
 const GENERATED_PATH = /(?:^|\/)(?:node_modules|dist|build|vendor|coverage|target|locales?|i18n)(?:\/|$)|\.min\.[cm]?js$/i;
+// Checked-in Client bundles are generated from the sources above; scanning
+// both would double-report every literal and hide new findings in the noise.
+const GENERATED_BUNDLE = /^kode\/integrations\/dsh\/packages\/[^/]+\/client\.js$/;
+// The coverage-report generator holds Chinese markdown prose, not runtime UI
+// copy; its dictionary is validated by `npm run i18n:check` instead.
+const DOC_GENERATOR = /^kode\/integrations\/dsh\/scripts\/i18n-table\.js$/;
 const KODET_BEFORE = /\bkodeT\s*\(\s*$/;
+// Client sources render display copy through the locale-wrapped h (agent-client)
+// or islandH (inlined Chat sources), so exact Chinese dictionary keys are
+// already localized. Any other Chinese literal there is still bare copy.
+const CLIENT_COPY_PATH = /^kode\/integrations\/dsh\/(?:src\/agent-client(?:\/|\.js)|packages\/chat\/usage-island\.js)/;
+const TABLE_PATH = 'kode/integrations/dsh/locale/table/messages.json';
 const SUPPRESSION = /\/\/[ \t]*i18n-allow-(?:next-line|line)[ \t]*:[ \t]*\S/;
 const QUOTES = new Set(["'", '"', '`']);
 
-export const isScannable = path => SOURCE_FILE.test(path) && !TEST_PATH.test(path) && !GENERATED_PATH.test(path);
+export const isScannable = path => SOURCE_FILE.test(path) && !TEST_PATH.test(path) && !GENERATED_PATH.test(path)
+  && !GENERATED_BUNDLE.test(path) && !DOC_GENERATOR.test(path);
 
 /** Replace comments (and regex literals) with spaces, preserving offsets/newlines. */
 export function maskComments(source) {
@@ -104,8 +116,18 @@ export function readAllowlist(path = ALLOWLIST_PATH) {
   return json.literals;
 }
 
-/** Findings for one source file, after kodeT(), inline and allowlist exemptions. */
-export function findBareCjk(source, { file = '', allowlist = [] } = {}) {
+/** Exact Chinese source strings of the `kode` Client locale namespace. */
+export function dictionaryKeys(root) {
+  try {
+    const table = JSON.parse(readFileSync(resolve(root, TABLE_PATH), 'utf8'));
+    return new Set(Object.keys(table.messages ?? {}));
+  } catch {
+    return new Set(); // A fixture root without the dictionary has no known keys.
+  }
+}
+
+/** Findings for one source file, after kodeT(), inline, key and allowlist exemptions. */
+export function findBareCjk(source, { file = '', allowlist = [], dictionary = new Set() } = {}) {
   const masked = maskComments(source);
   const lines = source.split('\n');
   const allowed = new Set(allowlist
@@ -115,6 +137,7 @@ export function findBareCjk(source, { file = '', allowlist = [] } = {}) {
   for (const token of stringLiterals(masked)) {
     if (!CJK.test(token.text)) continue;
     if (KODET_BEFORE.test(masked.slice(Math.max(0, token.start - 200), token.start))) continue;
+    if (CLIENT_COPY_PATH.test(file) && dictionary.has(token.text)) continue;
     if (allowed.has(token.text)) continue;
     const line = masked.slice(0, token.start).split('\n').length;
     if (SUPPRESSION.test(lines[line - 2] ?? '') || SUPPRESSION.test(lines[line - 1] ?? '')) continue;
@@ -123,7 +146,7 @@ export function findBareCjk(source, { file = '', allowlist = [] } = {}) {
   return findings;
 }
 
-export function evaluate(files, { root = process.cwd(), allowlist = readAllowlist() } = {}) {
+export function evaluate(files, { root = process.cwd(), allowlist = readAllowlist(), dictionary = dictionaryKeys(root) } = {}) {
   const candidates = [...new Set(files)].filter(isScannable).sort();
   const findings = [];
   const scanned = [];
@@ -131,7 +154,7 @@ export function evaluate(files, { root = process.cwd(), allowlist = readAllowlis
     const path = resolve(root, file);
     if (!existsSync(path)) continue;
     scanned.push(file);
-    findings.push(...findBareCjk(readFileSync(path, 'utf8'), { file, allowlist }));
+    findings.push(...findBareCjk(readFileSync(path, 'utf8'), { file, allowlist, dictionary }));
   }
   return { scanned, findings };
 }

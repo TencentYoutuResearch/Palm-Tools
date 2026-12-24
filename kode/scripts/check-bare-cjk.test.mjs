@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { evaluate, findBareCjk, isScannable, main, maskComments, readAllowlist, stringLiterals } from './check-bare-cjk.mjs';
+import { dictionaryKeys, evaluate, findBareCjk, isScannable, main, maskComments, readAllowlist, stringLiterals } from './check-bare-cjk.mjs';
 
 const file = 'kode/integrations/dsh/src/agent-client/example.js';
 const source = `// 注释里的中文不算
@@ -47,15 +47,37 @@ test('excludes test, fixture and generated files and honors the checked-in allow
     assert.equal(isScannable(path), true, path);
   }
   for (const path of ['kode/test/a.test.js', 'kode/scripts/a.test.mjs', 'kode/__tests__/a.js',
-    'kode/dist/bundle.js', 'kode/apps/gui/src/lib/locales/messages.ts', 'README.md', 'kode/a.min.js']) {
+    'kode/dist/bundle.js', 'kode/apps/gui/src/lib/locales/messages.ts', 'README.md', 'kode/a.min.js',
+    'kode/integrations/dsh/packages/chat/client.js', 'kode/integrations/dsh/packages/browser/client.js',
+    'kode/integrations/dsh/scripts/i18n-table.js']) {
     assert.equal(isScannable(path), false, path);
   }
+  assert.equal(isScannable('kode/integrations/dsh/packages/chat/usage-island.js'), true,
+    'the generated bundle is excluded but its inlined source is still scanned');
   const allowlist = readAllowlist();
   assert.ok(allowlist.every(entry => entry.text && entry.reason && entry.files?.length));
   assert.equal(findBareCjk("const name = '混元'", {
     file: 'kode/apps/shell-electron/package.mjs', allowlist,
   }).length, 0);
   assert.equal(findBareCjk("const name = '混元'", { file, allowlist }).length, 1);
+});
+
+test('Client locale dictionary keys are exempt only in locale-wrapped sources', t => {
+  const island = 'kode/integrations/dsh/packages/chat/usage-island.js';
+  const client = 'kode/integrations/dsh/src/agent-client/settings-page.js';
+  const dictionary = new Set(['统计与额度说明']);
+  const text = "const label = '统计与额度说明'\nconst bare = '未收录的新文案'\n";
+  assert.deepEqual(findBareCjk(text, { file: island, dictionary }).map(f => f.text), ['未收录的新文案']);
+  assert.deepEqual(findBareCjk(text, { file: client, dictionary }).map(f => f.text), ['未收录的新文案']);
+  assert.deepEqual(findBareCjk(text, { file: 'kode/apps/gui/src/App.ts', dictionary }).map(f => f.text),
+    ['统计与额度说明', '未收录的新文案'], 'a dictionary key is still bare copy outside the Client surfaces');
+  const root = mkdtempSync(join(tmpdir(), 'kode-bare-cjk-dict-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'kode/integrations/dsh/locale/table'), { recursive: true });
+  writeFileSync(join(root, 'kode/integrations/dsh/locale/table/messages.json'),
+    JSON.stringify({ messages: { '统计与额度说明': { en: 'Usage and quota notes' } } }));
+  assert.deepEqual([...dictionaryKeys(root)], ['统计与额度说明']);
+  assert.deepEqual([...dictionaryKeys(join(root, 'missing'))], []);
 });
 
 test('evaluate() reads changed paths from a fixture root and main() records findings', t => {

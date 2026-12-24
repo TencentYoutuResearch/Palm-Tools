@@ -17,6 +17,11 @@ const tablePath = new URL('../locale/table/messages.json', import.meta.url)
 const docPath = new URL('../locale/table/TABLE.md', import.meta.url)
 const coveragePath = new URL('../locale/table/COVERAGE.md', import.meta.url)
 const clientFiles = ['src/agent-client.js', ...readdirSync(new URL('../src/agent-client/', import.meta.url)).map(name => `src/agent-client/${name}`)]
+// Sources inlined into the Chat bundle by scripts/read-workbench-ui.js. Their
+// `h` is not the Client's locale wrapper, so their copy is checked here too:
+// exact Chinese sources are dictionary keys and composite copy uses kodeT.
+const inlineClientFiles = ['packages/chat/usage-island.js']
+const copyFiles = [...clientFiles, ...inlineClientFiles]
 const LOCALE_ID = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/u
 const PLACEHOLDER = /\{(\w+)\}/g
 const BASELINE = ['en']
@@ -86,7 +91,7 @@ const STRING = /'([^'\\\n]*[一-鿿][^'\\\n]*)'|"([^"\\\n]*[一-鿿][^"\\\n]*)"|
 /** Chinese string literals still present in the Client source, with their file and line. */
 export async function scanChinese() {
   const found = []
-  for (const file of clientFiles) {
+  for (const file of copyFiles) {
     const source = stripComments(await readFile(new URL(`../${file}`, import.meta.url), 'utf8'))
     for (const match of source.matchAll(STRING)) {
       const text = match.slice(1).find(value => value !== undefined)
@@ -348,11 +353,24 @@ if (import.meta.main) {
     for (const row of data.missingAssets) problems.push(`assets/bot-templates.json ${row.field}: "${row.text}" has no dictionary row`)
     for (const row of data.missingDeploy) problems.push(`${row.file}: deploy copy "${row.text}" has no dictionary row`)
     // Every explicit kodeT key must have a row, otherwise it silently falls
-    // back to the Chinese source string instead of translating.
-    for (const file of clientFiles) {
+    // back to the Chinese source string instead of translating. Chat sources
+    // are inlined outside the Client factory, so they are checked as well.
+    for (const file of copyFiles) {
       const source = await readFile(new URL(`../${file}`, import.meta.url), 'utf8')
       for (const match of source.matchAll(/\bkodeT\('([^']+)'/g)) {
         if (!(match[1] in table.messages)) problems.push(`${file}: kodeT("${match[1]}") has no dictionary row`)
+      }
+    }
+    // The island's display copy is translated through exact dictionary keys
+    // (islandH) or kodeT templates. A new bare Chinese literal in these files
+    // would ship as untranslated copy in every non-Chinese UI.
+    const languages = table.$languages.filter(language => language !== table.$source)
+    for (const entry of entries) {
+      if (!inlineClientFiles.includes(entry.file) || !isUiCopy(entry.text)) continue
+      const row = table.messages[entry.text]
+      if (!row) { problems.push(`${entry.file}:${entry.line}: "${entry.text}" has no dictionary row`); continue }
+      for (const language of languages) {
+        if (!row[language]) problems.push(`${entry.file}:${entry.line}: "${entry.text}" has no ${language} translation`)
       }
     }
     if (problems.length) { for (const problem of problems) console.error(`i18n: ${problem}`); process.exitCode = 1 }
