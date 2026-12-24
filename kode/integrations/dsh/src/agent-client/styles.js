@@ -1115,10 +1115,31 @@ p.kode-dg-receipt-text{margin-top:3px}
 .kode-kanban-pill.is-filter-btn[aria-pressed=true]{box-shadow:0 0 0 1.5px currentColor}
 .kode-kanban-pill.is-filter-btn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
 .kode-kanban-pill.is-filter-btn:disabled{cursor:default;opacity:.6}
-/* Lightweight section action: the same 22px hit area as the native row remove button. */
+/* Lightweight section action: the same 22px hit area as the native row remove button.
+   Native SessionPanel draws [data-session-panel-grip] at position:absolute;right:2px and hides
+   section.actions on .head:hover for read-only counts. For headers with an interactive
+   .kode-section-icon-button (e.g. kode-bot-board), place the button and drag handle side-by-side
+   in one flex action group and reveal both together on hover / focus-within. */
 .kode-section-icon-button{display:inline-grid;place-items:center;flex:none;width:22px;height:22px;margin-left:auto;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;transition:background 120ms ease,color 120ms ease}
 .kode-section-icon-button:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
 .kode-section-icon-button:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
+[data-session-panel] [data-session-panel-section]>:first-child:has(.kode-section-icon-button){gap:2px}
+[data-session-panel] [data-session-panel-section]>:first-child:has(.kode-section-icon-button)>h2{margin-right:6px}
+[data-session-panel] [data-session-panel-section]>:first-child:has(.kode-section-icon-button)>:has(.kode-section-icon-button){flex:0 0 auto;margin-left:auto;overflow:visible}
+[data-session-panel] [data-session-panel-section]:not([data-dragging])>:first-child:has(.kode-section-icon-button)>:has(.kode-section-icon-button){visibility:visible}
+[data-session-panel] [data-session-panel-section]>:first-child:has(.kode-section-icon-button)>[data-session-panel-grip]{position:static;top:auto;right:auto;flex:none;margin:0 -4px 0 0;transition:opacity 120ms ease}
+[data-session-panel] [data-session-panel-section][data-dragging]>:first-child:has(.kode-section-icon-button)>[data-session-panel-grip]{opacity:1}
+@media(hover:hover){
+  [data-session-panel] [data-session-panel-section]>:first-child:has(.kode-section-icon-button)>:has(.kode-section-icon-button){opacity:0;pointer-events:none;transition:opacity 120ms ease}
+  [data-session-panel] [data-session-panel-section]:not([data-dragging])>:first-child:has(.kode-section-icon-button):is(:hover,:focus-within,:has([aria-expanded=true],[data-state=open]))>:has(.kode-section-icon-button){opacity:1;pointer-events:auto}
+  [data-session-panel] [data-session-panel-section]:not([data-dragging])>:first-child:has(.kode-section-icon-button):is(:hover,:focus-within,:has([aria-expanded=true],[data-state=open]))>[data-session-panel-grip]{opacity:var(--section-grip-opacity,1)}
+}
+@media(hover:none){
+  [data-session-panel] [data-session-panel-section]>:first-child:has(.kode-section-icon-button)>[data-session-panel-grip]{display:none}
+}
+@media(prefers-reduced-motion:reduce){
+  [data-session-panel] [data-session-panel-section]>:first-child:has(.kode-section-icon-button)>:is(:has(.kode-section-icon-button),[data-session-panel-grip]),.kode-section-icon-button{transition:none}
+}
 .kode-session-bot-item-act{display:inline-flex;align-items:center;white-space:nowrap;border:0;background:color-mix(in srgb,#3d6ff5 16%,transparent);color:#3d6ff5;border-radius:5px;padding:1px 6px;font-size:11px;font-weight:600;line-height:16px;cursor:pointer;flex:none}
 .kode-session-bot-item-act:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}
 .kode-session-bot-empty{margin:0;padding:0 6px;font-size:12px}

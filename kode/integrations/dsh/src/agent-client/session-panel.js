@@ -1061,6 +1061,7 @@
     if (!hasBoard) return null
     return h('button', {
       type: 'button', className: 'kode-section-icon-button', title: '打开完整看板', 'aria-label': '打开完整看板',
+      draggable: false, onDragStart: event => { event.preventDefault(); event.stopPropagation() },
       onClick: () => { dismissOverlay?.(); void openBotSettings(bot, 'automation') },
     }, h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.85, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
       h('rect', { x: 3.5, y: 4, width: 17, height: 16, rx: 2.5 }), h('line', { x1: 9.2, y1: 4, x2: 9.2, y2: 20 }), h('line', { x1: 14.8, y1: 4, x2: 14.8, y2: 20 })))
@@ -1083,6 +1084,7 @@
     if (!connectors.length) return null
     return h('button', {
       type: 'button', className: 'kode-section-icon-button', title: '管理连接器', 'aria-label': '管理连接器',
+      draggable: false, onDragStart: event => { event.preventDefault(); event.stopPropagation() },
       onClick: () => { dismissOverlay?.(); void openBotSettings(bot, 'connectors') },
     }, h(IconSettingsOutlineRegular, { size: 14, 'aria-hidden': true }))
   }
