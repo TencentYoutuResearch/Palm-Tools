@@ -30,6 +30,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/api_client.dart';
 import '../../l10n/app_strings.dart';
+import '../../platform/app_version.dart';
 import '../../protocol/attachments.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
@@ -125,8 +126,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   String? _editingQueueItem;
   List<AttachmentReference> _editingQueueAttachments = const [];
   final Set<String> _pendingQueueActions = {};
-
-  static const _appChannel = MethodChannel('kode/app');
 
   /// 输入框
   final _inputCtrl = TextEditingController();
@@ -1195,6 +1194,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     List<QueuedInput> items,
     List<QueuedSessionMessage> local, {
     required bool canSteerNow,
+    required bool steeringAvailable,
     required QueueStalled? stalled,
   }) {
     final total = items.length + local.length;
@@ -1220,6 +1220,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         : stalled.retrying
         ? s.queueStalledRetrying(stalled.attempts ?? 0, stalled.error)
         : s.queueStalledStopped(stalled.error);
+    // The desktop says this Agent cannot take a message mid-turn. Each row's
+    // "insert now" keeps its place and stays dimmed; without a word the dimmed
+    // icon reads as a control that is not there yet.
+    final cantSteer = items.isNotEmpty && !steeringAvailable;
     final now = DateTime.now().millisecondsSinceEpoch;
     final longestWait = _longestWait(items, now);
     String waitMark(Duration wait) => wait < queuedNoticeAfter
@@ -1235,30 +1239,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           mainAxisSize: MainAxisSize.min,
           children: [
             if (stallNotice != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      stalled!.retrying
-                          ? Icons.hourglass_top_rounded
-                          : Icons.error_outline_rounded,
-                      size: 16,
-                      color: stalled.retrying ? null : colors.error,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        stallNotice,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: stalled.retrying ? null : colors.error,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+              _dockNotice(
+                stalled!.retrying
+                    ? Icons.hourglass_top_rounded
+                    : Icons.error_outline_rounded,
+                stallNotice,
+                color: stalled.retrying ? null : colors.error,
               ),
             if (total > 1)
               _WaitingTicker(
@@ -1341,6 +1327,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                   ),
                 ),
               ),
+            if (cantSteer)
+              _dockNotice(
+                Icons.info_outline_rounded,
+                s.steerUnsupportedHint,
+                color: colors.onSurfaceVariant,
+              ),
             if (expanded)
               ConstrainedBox(
                 constraints: BoxConstraints(
@@ -1363,6 +1355,24 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// A condition of the queue as one line above its rows: an icon and a small
+  /// caption. Without a [color] both take the theme's own.
+  Widget _dockNotice(IconData icon, String text, {Color? color}) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(text, style: TextStyle(fontSize: 12, color: color)),
+          ),
+        ],
       ),
     );
   }
@@ -1611,7 +1621,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
 
   Future<void> _openSpeechSettings() async {
     try {
-      await _appChannel.invokeMethod<bool>('openSettings');
+      await appChannel.invokeMethod<bool>('openSettings');
     } on MissingPluginException {
       // Non-iOS platforms may not register kode/app openSettings.
     }
@@ -2090,6 +2100,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                 summary?.queuedInputs ?? const [],
                 localQueue,
                 canSteerNow: canSteerNow,
+                steeringAvailable: summary?.steeringAvailable == true,
                 stalled: summary?.queueStalled,
               ),
             ],

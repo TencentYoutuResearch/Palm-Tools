@@ -179,6 +179,8 @@ class AppStrings {
   String get steerUnsupported => _zh
       ? '当前会话不支持直接插入，消息保留在队列中'
       : "This session doesn't support steering — kept in queue.";
+  String get steerUnsupportedHint =>
+      _zh ? '此会话不支持直接插入' : "This session doesn't support steering";
   String get queueItemAlreadySent =>
       _zh ? '这条消息已开始处理' : 'This message is already being processed.';
   String get queueEditAlreadySent => _zh
@@ -200,4 +202,12 @@ class AppStrings {
   String get busySendFollowDesktop => _zh ? '跟随桌面端' : 'Follow desktop';
   String get busySendQueue => _zh ? '排队发送' : 'Queue';
   String get busySendSteer => _zh ? '直接插入' : 'Insert now';
+
+  // Devices preferences: the version of the installed package
+  String get appVersionTitle => _zh ? '版本' : 'Version';
+  String appVersionLabel(String name, String build) =>
+      _zh ? '$name（构建 $build）' : '$name (build $build)';
+  String appVersionSemantics(String name, String build) =>
+      _zh ? '版本 $name，构建 $build' : 'Version $name, build $build';
+  String appBuiltAt(String time) => _zh ? '构建于 $time' : 'Built $time';
 }

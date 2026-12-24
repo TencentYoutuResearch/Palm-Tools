@@ -63,6 +63,29 @@ node deploy/verify-ios-ipa.mjs --export-options apps/mobile/ios/ExportOptions-ad
   --project apps/mobile/ios/Runner.xcodeproj/project.pbxproj
 ```
 
+## 构建号
+
+每次出包都带一个只属于这次构建的构建号。Android 的 `versionCode` 与 iOS 的 `CFBundleVersion`（主应用与手表应用一致）取打包那一刻的 Unix 时间（秒），由 `tool/build_number.sh` 给出，连续两次出包的构建号必然不同。`version: 0.1.0+1` 只提供版本名 `0.1.0`，其中的 `+1` 不会进入安装包。
+
+查看包内的构建号：
+
+```bash
+# Android：versionCode
+"$ANDROID_HOME"/build-tools/*/aapt dump badging build/app/outputs/flutter-apk/app-release.apk | grep -o "versionCode='[^']*'"
+# iOS 归档：CFBundleVersion
+plutil -extract CFBundleVersion raw build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app/Info.plist
+```
+
+两个平台各自在打包时取号，同一次发布的 iOS 包与 Android 包会相差两次打包之间的秒数。需要两个包的构建号一致时，出包前固定一次：
+
+```bash
+export KODE_MOBILE_BUILD_NUMBER="$(sh tool/build_number.sh)"
+flutter build ipa --release --no-codesign --dart-define-from-file=relay.env
+flutter build apk --release
+```
+
+手机上的 **Devices → Preferences** 末尾会显示已安装包的版本、构建号，以及构建号所对应的构建时间；没有原生通道的平台（如 macOS 运行）不显示这一项。
+
 ## Apple Watch
 
 手表应用是 `ios/KodeWatch/` 下的独立 target(`KodeWatch`),随 iOS App 一起进 IPA。手机只通过 WatchConnectivity 把服务器绑定和登录态下发给手表(`lib/src/platform/watch_link.dart` → `Runner/WatchBridge.swift`);会话、伙伴名册和伙伴任务板由手表直接请求桌面或中继的 REST 接口,和手机读的是同一份数据。
