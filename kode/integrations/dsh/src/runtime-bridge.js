@@ -155,7 +155,15 @@ function publicationChunk(entry, events, start, finish) {
   const dto = finish ? entry.dto : entry.baseDto
   return {
     session_id: entry.row.sessionId,
-    dto: entry.replayId ? { ...dto, dsh_history_replay: { id: entry.replayId, start, finish } } : dto,
+    dto: entry.replayId ? {
+      ...dto,
+      dsh_history_replay: {
+        id: entry.replayId,
+        start,
+        finish,
+        ...(entry.replayTailStart !== undefined ? { tail_start: entry.replayTailStart } : {}),
+      },
+    } : dto,
     events,
   }
 }
@@ -180,6 +188,11 @@ export function projectSessionEvent(event, messageId, interruption) {
     ? [{ key, kind: data.kind, payload: data.payload }]
     : [{ key, kind: 'interaction.resolved', payload: { request_id: data.id } }, { key: `${key}:clear`, kind: 'session.attention_cleared', payload: {} }]
   return []
+}
+
+function tailEventFingerprint(event) {
+  if (!event) return null
+  return createHash('sha256').update(JSON.stringify(event)).digest('hex').slice(0, 24)
 }
 
 // Explicit API creations are navigable before their first turn, including after restart.
@@ -224,6 +237,7 @@ export class RuntimeBridge {
     this.knownDtoJson = new ByteBudgetLruCache({ maxBytes: dtoJsonCacheMaxBytes })
     this.historyCache = new ByteBudgetLruCache({ maxBytes: historyCacheMaxBytes })
     this.liveState = new Map(); this.continued = new Map(); this.answeredContinued = new Set(); this.coldStamps = new Map(); this.setupOnlyStamps = new Map()
+    this.coldTailState = new Map()
     this.retiredContinued = new Map()
     this.longPoll = true; this.publishActive = null; this.publishQueued = null; this.initialPublishDone = false; this.coldRound = new Set(); this.warmColdNextAt = Date.now() + WARM_HISTORY_IDLE_MS; this.oldColdNextAt = Date.now() + COLD_HISTORY_IDLE_MS; this.dirty = true; this.dirtyIds = new Set(); this.fullPublishNeeded = true; this.lastPublishAt = 0; this.lastFullPublishAt = 0
     this.lastDirectoryItems = null; this.lastDirectoryOwner = null; this.lastDirectoryRevision = -1; this.lastArchivedKey = null; this.hasDeferredCold = false
@@ -242,6 +256,7 @@ export class RuntimeBridge {
     this.oversizedNegative.delete(sessionId)
     this.historyCache.delete(sessionId)
     this.liveState.delete(sessionId)
+    this.coldTailState.delete(sessionId)
     this.knownDtoJson.delete(sessionId)
   }
   pruneRetiredContinued(now = Date.now()) {
@@ -848,8 +863,15 @@ export class RuntimeBridge {
       if (!agent && !isPublishedDraft(row.sessionId) && needsEmptySessionCheck(row) && setupOnlySession(observed)) {
         return { setupOnly: true }
       }
-      const allEvents = observed.events
+      const allEvents = observed.events ?? []
+      const coldTail = Boolean(!agent && observed.tail)
       const prev = agent ? this.liveState.get(row.sessionId) : undefined
+      const prevTail = coldTail ? this.coldTailState.get(row.sessionId) : null
+      const tailResume = Boolean(
+        prevTail
+        && Number.isSafeInteger(prevTail.lastSeq)
+        && allEvents.some(event => event.seq === prevTail.lastSeq && tailEventFingerprint(event) === prevTail.lastFingerprint)
+      )
       const canIncrement = Boolean(
         prev
         && allEvents.length >= prev.count
@@ -857,10 +879,12 @@ export class RuntimeBridge {
       )
       // Rewritten logs can reuse sequence numbers. Replay changed cold logs and
       // live snapshots that no longer extend the previous snapshot.
-      const cursor = canIncrement ? prev.lastEvent?.seq ?? -1 : -1
+      const cursor = canIncrement ? prev.lastEvent?.seq ?? -1 : tailResume ? prevTail.lastSeq : -1
       const scanEvents = canIncrement ? allEvents.slice(prev.count) : allEvents
-      const activity = scanEvents.reduce(foldSessionActivity, canIncrement ? prev.activity : emptySessionActivity())
-      const observedTitle = lastSessionTitle(scanEvents)
+      const publishEvents = tailResume ? allEvents.filter(event => event.seq > cursor) : scanEvents
+      const contextEvents = tailResume ? allEvents : scanEvents
+      const activity = contextEvents.reduce(foldSessionActivity, canIncrement ? prev.activity : emptySessionActivity())
+      const observedTitle = lastSessionTitle(contextEvents)
       let lastSeq = null
       for (let i = scanEvents.length - 1; i >= 0; i--) {
         if (scanEvents[i].seq > cursor) { lastSeq = scanEvents[i].seq; break }
@@ -868,17 +892,28 @@ export class RuntimeBridge {
       const segments = canIncrement ? prev.segments : new Map()
       const interactions = canIncrement ? prev.interactions : new Set()
       const recovered = canIncrement ? prev.recovered : new Set()
+      const interactionEvents = canIncrement ? scanEvents : contextEvents
+      for (const event of interactionEvents) {
+        if (event.type !== 'plugin:kode/shared-interaction') continue
+        if (event.data.state === 'open') { interactions.add(event.data.id); recovered.delete(event.data.id) }
+        else { interactions.delete(event.data.id); recovered.delete(event.data.id) }
+      }
+      const messageIds = new Map()
+      if (!agent) {
+        for (const event of allEvents) {
+          if (event.type !== 'assistant/message') continue
+          const group = `${event.data.turn}:${event.data.step}`, index = segments.get(group) ?? 0
+          messageIds.set(event.seq, `dsh:${row.sessionId}:${group}:${index}`)
+          segments.set(group, index + 1)
+        }
+      }
       // The idle that closes a turn a restart cut off says so, so Kode ends the turn for the session's parent.
-      const interruption = scanEvents.some(event => event.seq > cursor && event.type === 'turn/end') ? lastTurnInterruption(allEvents, observed.persistedEventCount) : undefined
-      const projected = scanEvents.flatMap(event => {
-        let messageId
-        if (event.type === 'assistant/message') {
+      const interruption = publishEvents.some(event => event.seq > cursor && event.type === 'turn/end') ? lastTurnInterruption(allEvents, observed.persistedEventCount) : undefined
+      const projected = publishEvents.flatMap(event => {
+        let messageId = messageIds.get(event.seq)
+        if (agent && event.type === 'assistant/message') {
           const group = `${event.data.turn}:${event.data.step}`, index = segments.get(group) ?? 0
           messageId = `dsh:${row.sessionId}:${group}:${index}`; segments.set(group, index + 1)
-        }
-        if (event.type === 'plugin:kode/shared-interaction') {
-          if (event.data.state === 'open') { interactions.add(event.data.id); recovered.delete(event.data.id) }
-          else { interactions.delete(event.data.id); recovered.delete(event.data.id) }
         }
         return event.seq > cursor ? projectSessionEvent(event, messageId, interruption).filter(event => event.kind !== 'session.attention_cleared' || interactions.size === 0) : []
       })
@@ -923,8 +958,23 @@ export class RuntimeBridge {
         && subagents.every(sub => sub.status !== 'running')
       )
       const preview = row.projections?.values?.kodeMessagePreview
+      let replayId
+      let replayTailStart
+      if (coldTail) {
+        if (!tailResume || publishEvents.length > 0) {
+          replayId = randomUUID()
+          replayTailStart = tailResume
+            ? publishEvents[0]?.seq ?? observed.tailStartSeq
+            : observed.tailStartSeq ?? allEvents[0]?.seq ?? Math.max(0, observed.persistedEventCount ?? 0)
+        }
+      } else if (!canIncrement) {
+        replayId = randomUUID()
+      }
+      const coldTailState = agent ? undefined : coldTail
+        ? { lastSeq: lastSeq ?? Math.max(-1, (observed.persistedEventCount ?? 1) - 1), lastFingerprint: tailEventFingerprint(allEvents.at(-1)) }
+        : null
       return { setupOnly: false, projected, subagents, activity, effectiveCursor, settledCold, nextLiveState, observedTitle,
-        replayId: canIncrement ? undefined : randomUUID(),
+        replayId, replayTailStart, coldTailState,
         preview: preview === undefined ? (agent ? null : previewFromHistory(allEvents)) : preview,
       }
     }
@@ -1009,6 +1059,8 @@ export class RuntimeBridge {
         this.coldQueue.delete(id)
       }
       if (entry.liveState) this.liveState.set(id, entry.liveState)
+      if (entry.coldTailState === null) this.coldTailState.delete(id)
+      else if (entry.coldTailState) this.coldTailState.set(id, entry.coldTailState)
       if (entry.stamp && entry.dto.preview !== undefined) {
         this.historyCache.set(id, { stampHash: entry.stamp, title: entry.dto.title, preview: entry.dto.preview, updatedAt: entry.row.updatedAt ?? 0 })
       }
@@ -1030,7 +1082,7 @@ export class RuntimeBridge {
       if (agent) prepared = prepareObserved(item, { events: agent.session.snapshotEvents() })
       else if (!previewOnly) {
         try {
-          const observed = await inspect(row.sessionId, this.stop.signal, { priority })
+          const observed = await inspect(row.sessionId, this.stop.signal, { priority, tail: true })
           if (observed) {
             this.coldRetries.delete(row.sessionId)
             this.oversizedNegative.delete(row.sessionId)
@@ -1102,7 +1154,7 @@ export class RuntimeBridge {
         continue
       }
       this.setupOnlyStamps.delete(row.sessionId)
-      const { projected, subagents, activity, effectiveCursor, settledCold, nextLiveState, replayId } = prepared
+      const { projected, subagents, activity, effectiveCursor, settledCold, nextLiveState, replayId, replayTailStart, coldTailState } = prepared
       const questions = agent ? this.service('userQuestions')?.continued?.(agent) ?? [] : (row.projections?.values?.userQuestions?.questions?.active ?? []).filter(question => question.state === 'continued')
       this.restoreContinued(row.sessionId)
       const activeContinued = new Set()
@@ -1151,7 +1203,7 @@ export class RuntimeBridge {
       }
       const dtoJson = JSON.stringify(dto)
       const dtoBytes = Buffer.byteLength(dtoJson, 'utf8')
-      const entry = { row, baseDto, dto, dtoJson, dtoBytes, publication, stamp, oversized, extra, replayId, liveState: nextLiveState }
+      const entry = { row, baseDto, dto, dtoJson, dtoBytes, publication, stamp, oversized, extra, replayId, replayTailStart, coldTailState, liveState: nextLiveState }
       if (initial) {
         stagedLive.push(entry)
       } else if (!replayId && publication.length === 1 && streamSizes.get(publication[0]) <= PUBLISH_EVENT_MAX_BYTES) {

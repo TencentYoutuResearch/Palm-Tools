@@ -1,6 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { appendFile, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { constants, zstdCompressSync } from 'node:zlib'
 import { classifyEmptySessions, setupOnlySession, sessionInspector } from '../src/empty-session.js'
+import { SESSION_TAIL_MAX_BYTES } from '../src/session-tail.js'
 
 test('cold classification shares the last real title and asynchronously seeds only missing durable checkpoints', async () => {
   const events = ['First', '  Latest ', ' ', '未命名会话'].map((title, seq) => ({ seq, type: 'session/title', data: { title } }))
@@ -99,6 +104,61 @@ test('sidebar shows an oversized metadata miss without opening its persisted log
  assert.deepEqual(sidebar.hiddenSessionIds, [])
  assert.equal(stats, 1)
  assert.equal(inspections, 0)
+})
+
+test('runtime tail inspection streams oversized zstd history without changing the sidebar miss contract', async t => {
+ const root = await mkdtemp(join(tmpdir(), 'kode-session-inspector-tail-'))
+ t.after(() => rm(root, { recursive: true, force: true }))
+ const path = join(root, 'session.v4.jsonl.zstd')
+ const id = 'oversized-tail'
+ const header = { id, isSeeded: false }
+ const event = (seq, text = `message ${seq}`) => ({
+  type: 'user/message', seq, time: 100 + seq,
+  data: { id: `m-${seq}`, source: { kind: 'user' }, content: [{ type: 'text', text }] },
+ })
+ const frame = value => zstdCompressSync(Buffer.from(`${JSON.stringify(value)}\n`), {
+  params: { [constants.ZSTD_c_checksumFlag]: 1 },
+ })
+ const events = Array.from({ length: 12 }, (_, seq) => event(seq, `message ${seq} ${'x'.repeat(1024 * 1024)}`))
+ await writeFile(path, Buffer.concat([frame({ type: 'session', version: 4, id, createdAt: 1, isSeeded: false, delegationDepth: 0 }), ...events.map(frame)]))
+ let info = await stat(path)
+ let fullReads = 0
+ const query = {
+  observeSession: async () => {
+   fullReads++
+   throw new Error('tail inspection must not call the full-log observer')
+  },
+ }
+ const persistence = {
+  stat: async () => ({
+   header, sizeBytes: info.size, mtimeMs: info.mtimeMs,
+   location: { kind: 'jsonl', path },
+  }),
+ }
+ const inspect = sessionInspector({}, query, persistence)
+
+ const automatic = await inspect(id)
+ assert.equal(automatic, null)
+ assert.equal(fullReads, 0)
+
+ const tail = await inspect(id, undefined, { tail: true })
+ assert.ok(tail)
+ assert.equal(tail.events.at(-1).seq, 11)
+ assert.ok(tail.events[0].seq > 0)
+ assert.equal(tail.tailStartSeq, tail.events[0].seq)
+ assert.equal(tail.persistedEventCount, 12)
+ assert.ok(tail.tail.retainedBytes <= SESSION_TAIL_MAX_BYTES)
+ assert.equal(fullReads, 0)
+
+ const appended = frame(event(12, 'new tail event'))
+ await appendFile(path, appended)
+ info = await stat(path)
+ const next = await inspect(id, undefined, { tail: true })
+ assert.equal(next.tail.mode, 'incremental')
+ assert.equal(next.events.at(-1).seq, 12)
+ assert.equal(next.events.at(-1).data.content[0].text, 'new tail event')
+ assert.equal(next.persistedEventCount, 13)
+ assert.equal(fullReads, 0)
 })
 
 test('host directory hides setup-only sessions with default model selections on a cold metadata miss', async () => {

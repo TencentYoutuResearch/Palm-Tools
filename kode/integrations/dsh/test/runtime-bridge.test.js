@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm, stat as fsStat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { zstdCompressSync } from 'node:zlib'
+import { constants, zstdCompressSync } from 'node:zlib'
 import { RuntimeBridge, projectSessionEvent, permissionSnapshot } from '../src/runtime-bridge.js'
 import { BackendClient } from '../src/backend-client.js'
 import { BackendAgentProfiles } from '../src/backend-state.js'
@@ -1495,7 +1495,93 @@ test('oversized cold sessions are byte-chunked and oversized single events are t
   assert.deepEqual(seenKeys, ['log:0', 'log:1', 'log:2'])
 })
 
-test('an interrupted history publish leaves no cold checkpoint and a fresh bridge completes it', async () => {
+test('oversized cold histories replay a bounded tail and publish later appends incrementally', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-runtime-tail-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, 'session.v4.jsonl.zstd')
+  const sessionId = 'oversized-cold'
+  const header = { id: sessionId, isSeeded: false }
+  const event = (seq, text = `message ${seq}`) => ({
+    type: 'user/message', seq, time: 1000 + seq,
+    data: { id: `m-${seq}`, source: { kind: 'user' }, content: [{ type: 'text', text }] },
+  })
+  const frame = value => zstdCompressSync(Buffer.from(`${JSON.stringify(value)}\n`), {
+    params: { [constants.ZSTD_c_checksumFlag]: 1 },
+  })
+  await writeFile(path, Buffer.concat([
+    frame({ type: 'session', version: 4, id: sessionId, createdAt: 1, isSeeded: false, delegationDepth: 0 }),
+    ...Array.from({ length: 12 }, (_, seq) => frame(event(seq, `message ${seq} ${'x'.repeat(1024 * 1024)}`))),
+  ]))
+  let fileInfo = await fsStat(path)
+  let row = { sessionId, title: 'Oversized', blank: false, running: false, updatedAt: 100, cwd: '/tmp/oversized' }
+  let fullReads = 0
+  const publications = []
+  const services = {
+    sessionController: { list: async () => ({ items: [row] }) },
+    sessionPersistence: {
+      stat: async () => ({
+        header, sizeBytes: fileInfo.size, mtimeMs: fileInfo.mtimeMs,
+        location: { kind: 'jsonl', path },
+      }),
+    },
+    sessionQuery: {
+      observeSession: async () => {
+        fullReads++
+        throw new Error('full history read must not run for an oversized log')
+      },
+    },
+    agents: { get: () => undefined },
+    workspaceRegistry: { archivedSessionIds: [] },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const backend = {
+    call: async (request, body) => {
+      if (request.includes('/sessions')) return { sessions: [] }
+      if (request.endsWith('/publish')) {
+        publications.push(...body.sessions)
+        return { sessions: (body.sessions ?? []).map((session, index) => ({ session_id: session.session_id, id: 900 + index })) }
+      }
+      return {}
+    },
+  }
+  const bridge = new RuntimeBridge({ get: key => services[key], logger: { warn() {} } }, backend)
+  await bridge.publish()
+
+  const firstChunks = publications.filter(entry => entry.session_id === sessionId)
+  const first = firstChunks[0]
+  const lastFirst = firstChunks.at(-1)
+  const firstEvents = firstChunks.flatMap(entry => entry.events)
+  assert.ok(first)
+  assert.equal(fullReads, 0)
+  assert.ok(firstChunks.length > 1, 'tail replay must span multiple publish chunks')
+  const replayChunks = firstChunks.map(entry => entry.dto.dsh_history_replay)
+  assert.ok(replayChunks.every(meta => meta.id === replayChunks[0].id), 'one replay id across all chunks')
+  assert.ok(replayChunks.every(meta => meta.tail_start === replayChunks[0].tail_start), 'one tail_start across all chunks')
+  assert.deepEqual(replayChunks.map(meta => meta.start), replayChunks.map((_, index) => index === 0))
+  assert.deepEqual(replayChunks.map(meta => meta.finish), replayChunks.map((_, index) => index === replayChunks.length - 1))
+  assert.equal(firstEvents.at(-1).key, 'log:11')
+  assert.ok(Number(firstEvents[0].key.split(':')[1]) > 0, 'only the bounded tail is replayed')
+  assert.equal(first.dto.dsh_history_replay.start, true)
+  assert.equal(lastFirst.dto.dsh_history_replay.finish, true)
+  assert.equal(first.dto.dsh_history_replay.tail_start, Number(firstEvents[0].key.split(':')[1]))
+  assert.equal(lastFirst.dto.cold_cursor, 11)
+
+  publications.length = 0
+  await appendFile(path, frame(event(12, 'new tail message')))
+  fileInfo = await fsStat(path)
+  row = { ...row, updatedAt: 101 }
+  await bridge.publish()
+
+  const next = publications.find(entry => entry.session_id === sessionId)
+  assert.ok(next)
+  assert.equal(fullReads, 0)
+  assert.deepEqual(next.events.map(entry => entry.key), ['log:12'])
+  assert.equal(next.events[0].payload.text, 'new tail message')
+  assert.equal(next.dto.dsh_history_replay.tail_start, 12)
+  assert.equal(next.dto.cold_cursor, 12)
+})
+
+test('an interrupted full or tail history publish leaves no cold checkpoint and a fresh bridge completes it', async () => {
   const sessionId = 'interrupted'
   const eventCount = 129
   const events = Array.from({ length: eventCount }, (_, seq) => ({
@@ -1503,14 +1589,18 @@ test('an interrupted history publish leaves no cold checkpoint and a fresh bridg
     type: 'user/message',
     data: { id: `u-${seq}`, content: [{ type: 'text', text: 'hello' }] },
   }))
-  for (const directoryFirst of [false, true]) {
+  for (const directoryFirst of [false, true]) for (const tailReplay of [false, true]) {
     let reads = 0
     const services = {
       sessionController: {
         list: async () => ({ items: [{ sessionId, blank: false, updatedAt: Date.now(), title: 'Interrupted', cwd: '/tmp/p' }] }),
         inspect: async () => {
           reads++
-          return { events }
+          return {
+            inheritedEventCount: 0,
+            events,
+            ...(tailReplay ? { tail: { mode: 'tail', retainedEvents: events.length }, tailStartSeq: 0 } : {}),
+          }
         },
       },
       kodeAgents: { profiles: { binding: () => undefined } },
@@ -1554,6 +1644,7 @@ test('an interrupted history publish leaves no cold checkpoint and a fresh bridg
     assert.equal(replayChunks[0].id, replayChunks[1].id)
     assert.equal(replayChunks[2].id, replayChunks[3].id)
     assert.notEqual(replayChunks[0].id, replayChunks[2].id)
+    assert.ok(replayChunks.every(meta => meta.tail_start === (tailReplay ? 0 : undefined)))
   }
 })
 
@@ -1727,22 +1818,33 @@ test('stale unopened history stays index-only while recent and explicitly reques
   await bridge.publish({ coldLimit: 2 }); assert.deepEqual(reads, ['recent', 'old', 'warm', 'older'])
 })
 
-test('background replay defers logs whose combined zstd frames exceed the decoded budget', async t => {
+test('background replay tails oversized zstd logs without reading their full history', async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-history-budget-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const path = join(root, 'session.v4.jsonl.zstd')
-  const frame = zstdCompressSync(Buffer.from(JSON.stringify({ text: 'a'.repeat(6 * 1024 * 1024) }) + '\n'))
-  const compressed = Buffer.concat([frame, frame])
+  const header = { type: 'session', version: 4, id: 'large', createdAt: 1, isSeeded: false, delegationDepth: 0 }
+  const event = (seq, text) => ({
+    type: 'user/message', seq, time: 100 + seq,
+    data: { id: `large-${seq}`, source: { kind: 'user' }, content: [{ type: 'text', text }] },
+  })
+  const frame = value => zstdCompressSync(Buffer.from(`${JSON.stringify(value)}\n`))
+  const compressed = Buffer.concat([
+    frame(header),
+    frame(event(0, 'a'.repeat(6 * 1024 * 1024))),
+    frame(event(1, 'b'.repeat(6 * 1024 * 1024))),
+  ])
   assert.ok(compressed.length < 1024 * 1024)
   await writeFile(path, compressed)
 
   const rows = ['large', 'small'].map((sessionId, index) => ({ sessionId, title: sessionId, cwd: root, blank: false, updatedAt: Date.now() - index }))
-  const reads = [], stats = [], records = new Map()
+  const reads = [], stats = [], published = [], records = new Map()
   const services = {
     sessionController: { list: async () => ({ items: rows }) },
     sessionPersistence: { stat: async id => {
       stats.push(id)
-      return id === 'large' ? { location: { kind: 'jsonl', path }, sizeBytes: compressed.length } : { sizeBytes: 123 }
+      return id === 'large'
+        ? { header: { id, isSeeded: false }, location: { kind: 'jsonl', path }, sizeBytes: compressed.length }
+        : { sizeBytes: 123 }
     } },
     sessionQuery: { observeSession: async id => {
       reads.push(id)
@@ -1753,6 +1855,7 @@ test('background replay defers logs whose combined zstd frames exceed the decode
   const bridge = new RuntimeBridge({ get: key => services[key] }, { call: async (route, body) => {
     if (route.includes('/sessions')) return { sessions: [...records.values()] }
     if (!route.endsWith('/publish')) return {}
+    published.push(...body.sessions)
     return { sessions: body.sessions.map(row => {
       const id = records.get(row.session_id)?.id ?? records.size + 1
       records.set(row.session_id, { ...row.dto, id, runtime: 'dsh', runtime_session_id: row.session_id })
@@ -1764,18 +1867,16 @@ test('background replay defers logs whose combined zstd frames exceed the decode
   assert.deepEqual(stats, [])
   await bridge.publish({ coldLimit: 1 })
   assert.deepEqual(reads, [])
-  assert.equal(records.get('large').cold_stamp, undefined)
-  assert.equal(records.get('large').cold_cursor, undefined)
+  assert.deepEqual(stats, ['large'])
+  assert.equal(records.get('large').cold_cursor, 1)
+  assert.ok(records.get('large').cold_stamp)
+  assert.equal(published.at(-1).events.at(-1).key, 'log:1')
+  assert.ok(published.at(-1).dto.dsh_history_replay.tail_start > 0)
   await bridge.publish({ coldLimit: 1 })
   await bridge.publish({ coldLimit: 1 })
   assert.deepEqual(stats, ['large', 'small'])
   assert.deepEqual(reads, ['small'])
   assert.ok(records.get('small').cold_stamp)
-
-  await bridge.publish({ coldLimit: 0, priorityIds: ['large'] })
-  assert.deepEqual(stats, ['large', 'small', 'large'])
-  assert.deepEqual(reads, ['small', 'large'])
-  assert.ok(records.get('large').cold_stamp)
 })
 
 test('runtime input unarchives an archived session before prompt and republishes busy while keeping other archived sessions hidden', async () => {
