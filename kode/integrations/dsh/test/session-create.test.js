@@ -373,6 +373,17 @@ test('delegation rejects missing models, unsupported efforts and conflicting exp
   assert.equal(h.createdIds.length, 0)
 })
 
+test('a saved role that can no longer start is named in the error instead of being downgraded', async () => {
+  const h = fixture(), source = readOnlySource(), input = { title: 'Bug-Trace', task: 'inspect', idempotency_key: 'stale-role' }
+  const role = { id: 'quick-fix', name: '修复', description: '常规修复', profileId: 'worker', model: 'real-model', reasoningEffort: 'high', enabled: true }
+  h.roles.push(role)
+  // The model no longer publishes "high"; an explicit effort must never fall back to the default.
+  h.services.kodeAgents.adapter.listModels = async () => [{ id: 'real-model', reasoningEfforts: [{ id: 'medium' }], defaultReasoningEffort: 'medium' }]
+  await assert.rejects(h.create({ ...input, role_id: role.id }, source), /Delegation role "quick-fix" cannot start on this Host: 此模型未公布该推理强度，请重新选择。 Its model or reasoning effort is no longer advertised/)
+  assert.equal(h.createdIds.length, 0)
+  assert.equal(h.starts(), 0)
+})
+
 test('local and SSH Cursor delegation pin overrides while inheriting legacy bracketed effort', async () => {
   const origin = fixture(), remote = fixture()
   const role = { id: 'review', name: 'Review', description: 'Check', profileId: 'worker', enabled: true,

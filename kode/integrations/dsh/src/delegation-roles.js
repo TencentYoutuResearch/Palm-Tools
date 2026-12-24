@@ -3,6 +3,7 @@ import { profileRoute } from './agent-profiles.js'
 import { resolveDefaultSelection } from './model-alias.js'
 import { normalizeModelConfig } from './model-config.js'
 import { admitHostRequest } from './host-admission.js'
+import { BackendDocument } from './backend-state.js'
 
 const documentPath = '/api/v1/messaging/workbench/documents/delegation-roles'
 const botsPath = '/api/v1/messaging/workbench/bots'
@@ -158,9 +159,50 @@ export function normalizeRoles(rows, { ownerBotId = null } = {}) {
   })
 }
 
+/** Whether a role still names the Agent, model and options it was saved with. */
+const sameRoute = (role, old) => Boolean(old) && old.profileId === role.profileId && old.model === role.model
+  && old.reasoningEffort === role.reasoningEffort && old.fast === role.fast && isDeepStrictEqual(old.modelConfig, role.modelConfig)
+
+/** Check one saved Agent route against what its Agent advertises right now.
+ *  Every path that saves a route for later use goes through here, so a role
+ *  can never be pinned to a model or reasoning effort the Agent does not
+ *  publish. Dispatch keeps rejecting such a route; it never falls back. */
+export async function assertRoleRoute(runtime, role, { fresh = true } = {}) {
+  const profile = runtime.profiles.list().find(item => item.id === role.profileId)
+  if (!profile || !runtime.hasRuntime(profile.type)) throw failure(400, '该 Agent 配置已不可用，请重新选择。')
+  if (!role.model) return
+  let models
+  if (fresh) {
+    try { models = await runtime.adapter.freshModels(profileRoute(profile.id), profile, role.model) }
+    catch (error) {
+      throw failure(503, `暂时无法读取「${profile.name}」当前公布的模型目录，未保存所选模型，请稍后重试。${error.message ? `（${error.message}）` : ''}`)
+    }
+  } else models = await runtime.adapter.listModels(profileRoute(profile.id), profile, role.model, true)
+  try { resolveDefaultSelection(models, role, profile.defaultModel, { cursor: profile.type === 'cursor', exact: true }) }
+  catch (error) { throw failure(400, error.message) }
+}
+
+/** Only an added or changed route is checked on save, so one stale role never
+ *  blocks editing another. Roles that went stale afterwards are reported by
+ *  the Host audit instead (see delegation-route-audit.js). */
+export async function assertChangedRoleRoutes(runtime, roles, previous = []) {
+  const before = new Map(previous.map(role => [role.id, role]))
+  let runtimeChecked = false
+  for (const role of roles) {
+    // Keeping a role disabled, or one that was already enabled, is not a new
+    // commitment to its route; enabling or editing it is.
+    const old = before.get(role.id)
+    if ((role.targetKind ?? 'agent') === 'bot' || (old && (!role.enabled || old.enabled) && sameRoute(role, old))) continue
+    if (!runtimeChecked) {
+      if (!runtime) throw failure(503, 'Agent 服务暂不可用，请稍后重试。')
+      runtimeChecked = true
+    }
+    await assertRoleRoute(runtime, role)
+  }
+}
+
 async function validateSelections(ctx, backend, roles, previous) {
   const before = new Map(previous.map(role => [role.id, role]))
-  const scans = new Map()
   let botsPromise
   const loadBots = () => {
     botsPromise ??= backend.call(botsPath).then(roster => Array.isArray(roster?.bots) ? roster.bots : [])
@@ -175,57 +217,115 @@ async function validateSelections(ctx, backend, roles, previous) {
       if (!bots.some(bot => bot.id === role.botId)) {
         throw failure(400, `目标伙伴「${role.botId}」已删除或不可用（ERR_BOT_UNAVAILABLE）。`)
       }
-      continue
     }
-    if (old && (!role.enabled || old.enabled) && old.profileId === role.profileId && old.model === role.model
-      && old.reasoningEffort === role.reasoningEffort && old.fast === role.fast && isDeepStrictEqual(old.modelConfig, role.modelConfig)) continue
-    const runtime = ctx.get('kodeAgents')
-    if (!runtime) throw failure(503, 'Agent 服务暂不可用，请稍后重试。')
-    const profile = runtime.profiles.list().find(item => item.id === role.profileId)
-    if (!profile || !runtime.hasRuntime(profile.type)) throw failure(400, '该 Agent 配置已不可用，请重新选择。')
-    if (!role.model) continue
-    const key = JSON.stringify([profile.id, role.model])
-    if (!scans.has(key)) scans.set(key, await runtime.adapter.listModels(profileRoute(profile.id), profile, role.model))
-    const models = scans.get(key)
-    try { resolveDefaultSelection(models, role, profile.defaultModel, { cursor: profile.type === 'cursor', exact: true }) }
-    catch (error) { throw failure(400, error.message) }
   }
+  await assertChangedRoleRoutes(ctx.get('kodeAgents'), roles, previous)
+}
+
+/** Everything on this Host that names an Agent route a later dispatch will
+ *  reuse: the owner's roles, each partner's own roles, and the routes pinned
+ *  for forwarded or unsubmitted creations. */
+async function pinnedRoutes(backend) {
+  const routes = [], unreadable = []
+  const take = (source, role, extra = {}) => {
+    if (role?.profileId && (source === 'pinned' || role.enabled !== false)) routes.push({ source, role, ...extra })
+  }
+  try { for (const role of (await readDelegationRoles(backend)).roles) take('global', role) }
+  catch (error) { unreadable.push({ source: 'global', reason: error.message }) }
+  try {
+    const roster = await backend.call(botsPath)
+    for (const bot of Array.isArray(roster?.bots) ? roster.bots : []) {
+      if (bot?.delegation?.enabled === false) continue
+      for (const role of bot.delegation.roles ?? []) take('bot', role, { botId: bot.id, botName: bot.name })
+    }
+  } catch (error) { unreadable.push({ source: 'bot', reason: error.message }) }
+  try {
+    const index = await new BackendDocument(backend, 'session-index').read()
+    for (const [key, entry] of Object.entries(index?.forwardedRoleRoutes ?? {})) take('pinned', entry?.role, { key })
+    for (const [key, entry] of Object.entries(index?.creations ?? {})) if (entry?.stage === 'prepared') take('pinned', entry.role, { key })
+  } catch (error) { unreadable.push({ source: 'pinned', reason: error.message }) }
+  return { routes, unreadable }
+}
+
+/** Re-check every saved or pinned route against its Agent's current catalog.
+ *  Nothing is modified: each route that can no longer start is reported with
+ *  the reason, so the settings page can mark it and its partner can be told.
+ *  Identical routes are checked once. */
+export async function auditDelegationRoutes(ctx, backend) {
+  const { routes, unreadable } = await pinnedRoutes(backend)
+  const runtime = ctx.get('kodeAgents'), checks = new Map(), issues = []
+  // Without the Agent runtime nothing can be confirmed; the audit runs again
+  // once a catalog arrives rather than reporting every route as broken.
+  if (!runtime) return { checkedAt: Date.now(), routes: 0, issues: unreadable.map(({ source, reason }) => ({ source, problem: 'source_unreadable', message: reason })) }
+  for (const { source, role, botId, botName, key } of routes) {
+    const route = JSON.stringify([role.profileId, role.model ?? '', role.reasoningEffort ?? '', role.fast ?? '', role.modelConfig ?? null])
+    if (!checks.has(route)) checks.set(route, assertRoleRoute(runtime, role, { fresh: false }).then(() => null, error => error))
+    const error = await checks.get(route)
+    if (!error) continue
+    const message = error.message, profile = runtime.profiles.list().find(item => item.id === role.profileId)
+    const problem = !profile || !runtime.hasRuntime(profile.type) ? 'agent_unavailable'
+      : /未公布该推理强度/.test(message) ? 'effort_unpublished'
+      : /未公布该模型|no longer advertised/.test(message) ? 'model_unknown'
+      : error.status === 400 ? 'option_unavailable' : 'catalog_unavailable'
+    issues.push({
+      source, role_id: role.id, role_name: role.name ?? null, profile_id: role.profileId,
+      agent: profile?.name ?? role.profileId, model: role.model ?? '', reasoning_effort: role.reasoningEffort ?? null,
+      problem, message,
+      ...(botId ? { bot_id: botId } : {}), ...(botName ? { bot_name: botName } : {}), ...(key ? { key } : {}),
+    })
+  }
+  for (const { source, reason } of unreadable) issues.push({ source, problem: 'source_unreadable', message: reason })
+  return { checkedAt: Date.now(), routes: checks.size, issues }
 }
 
 export function registerDelegationRolesApi(ctx, backend) {
-  return ctx.webServer.register({ kind: 'exact', path: '/api/kode/delegation-roles', handler: async (req, res, peer) => {
-    const send = (status, value) => {
-      res.statusCode = status
-      res.setHeader('content-type', 'application/json')
-      res.setHeader('cache-control', 'no-store')
-      res.end(JSON.stringify(value))
-    }
+  const send = (res, status, value) => {
+    res.statusCode = status
+    res.setHeader('content-type', 'application/json')
+    res.setHeader('cache-control', 'no-store')
+    res.end(JSON.stringify(value))
+  }
+  const roles = ctx.webServer.register({ kind: 'exact', path: '/api/kode/delegation-roles', handler: async (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer)
-    if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(403, { error: 'Host owner required' })
+    if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(res, 403, { error: 'Host owner required' })
     try {
-      if (req.method === 'GET') return send(200, await readDelegationRoles(backend))
-      if (req.method !== 'POST') return send(405, { error: 'GET or POST required' })
-      if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(415, { error: 'JSON body required' })
+      if (req.method === 'GET') return send(res, 200, await readDelegationRoles(backend))
+      if (req.method !== 'POST') return send(res, 405, { error: 'GET or POST required' })
+      if (!(req.headers['content-type'] ?? '').startsWith('application/json')) return send(res, 415, { error: 'JSON body required' })
       const chunks = []
       let size = 0
       for await (const chunk of req) {
         size += Buffer.byteLength(chunk)
-        if (size > 512 * 1024) return send(413, { error: '职责配置过大。' })
+        if (size > 512 * 1024) return send(res, 413, { error: '职责配置过大。' })
         chunks.push(Buffer.from(chunk))
       }
       let input
-      try { input = JSON.parse(Buffer.concat(chunks)) } catch { return send(400, { error: '请求内容不是有效的 JSON。' }) }
-      if (!Number.isSafeInteger(input?.expectedRevision) || input.expectedRevision < 0) return send(400, { error: '缺少有效的配置版本。' })
+      try { input = JSON.parse(Buffer.concat(chunks)) } catch { return send(res, 400, { error: '请求内容不是有效的 JSON。' }) }
+      if (!Number.isSafeInteger(input?.expectedRevision) || input.expectedRevision < 0) return send(res, 400, { error: '缺少有效的配置版本。' })
       const roles = normalizeRoles(input.roles)
       const current = await readDelegationRoles(backend)
       if (current.revision !== input.expectedRevision) throw failure(409, '职责配置已更新，请重新加载后保存。')
       await validateSelections(ctx, backend, roles, current.roles)
       const saved = await backend.call(documentPath, { expected_revision: current.revision, value: { version: 1, roles } })
-      return send(200, fromDocument(saved))
+      return send(res, 200, fromDocument(saved))
     } catch (error) {
-      if (error.status === 409 || /configuration changed/.test(error.message)) return send(409, { error: '职责配置已更新，请重新加载后保存。' })
-      if (error.status === 404 || /unknown workbench document/.test(error.message)) return send(503, { error: '请更新 Kode 服务以使用委派职责。' })
-      return send(error.status >= 400 && error.status <= 599 ? error.status : 502, { error: error.message })
+      if (error.status === 409 || /configuration changed/.test(error.message)) return send(res, 409, { error: '职责配置已更新，请重新加载后保存。' })
+      if (error.status === 404 || /unknown workbench document/.test(error.message)) return send(res, 503, { error: '请更新 Kode 服务以使用委派职责。' })
+      return send(res, error.status >= 400 && error.status <= 599 ? error.status : 502, { error: error.message })
     }
   } })
+  // The latest route audit, read by the settings page to mark roles that can
+  // no longer start. GET returns the last pass; POST runs one now, which the
+  // page does after saving a role so a repaired route loses its mark.
+  const audit = ctx.webServer.register({ kind: 'exact', path: '/api/kode/delegation-roles/audit', handler: async (req, res, peer) => {
+    const admitted = admitHostRequest(ctx, req, peer)
+    if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(res, 403, { error: 'Host owner required' })
+    if (req.method !== 'GET' && req.method !== 'POST') return send(res, 405, { error: 'GET or POST required' })
+    const service = ctx.get('kodeDelegationRouteAudit')
+    try {
+      const result = req.method === 'POST' ? await service?.run() : service?.last
+      return send(res, 200, result ?? { checkedAt: null, routes: 0, issues: [] })
+    } catch (error) { return send(res, 502, { error: error.message }) }
+  } })
+  return () => { roles(); audit() }
 }

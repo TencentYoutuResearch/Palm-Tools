@@ -289,7 +289,16 @@ export function installSessionCreator(ctx, backend, nodeId) {
         requestedModel ?? record.model, record.role?.reasoningEffort ?? effortRequest, record.role)
       const modelHint = preference?.model ?? record.model ?? profile.defaultModel
       const models = (await runtime.adapter.listModels(provider, profile, modelHint)).filter(row => row.id !== 'default' || row.fastCapability || row.modelConfigOptions?.length)
-      const selection = resolveDefaultSelection(models, preference, record.model ?? profile.defaultModel, { cursor: profile.type === 'cursor', exact: Boolean(record.role?.model) }), model = selection.model
+      let selection
+      try {
+        selection = resolveDefaultSelection(models, preference, record.model ?? profile.defaultModel, { cursor: profile.type === 'cursor', exact: Boolean(record.role?.model) })
+      } catch (error) {
+        // The role is a saved route. Name it, so the caller fixes the role
+        // instead of retrying the same assignment or guessing a fallback.
+        if (!record.role) throw error
+        throw new Error(`Delegation role "${record.role.id}" cannot start on this Host: ${error.message} Its model or reasoning effort is no longer advertised; correct the role in the delegation settings before assigning it again.`)
+      }
+      const model = selection.model
       const selectedModel = models.find(row => row.id === model), route = { provider, model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) }
       await update(state => { state.creations[key].model = model; state.creations[key].selection = selection })
       let launchWorkspace = workspace

@@ -1535,3 +1535,35 @@ test('sync_main switching Agent across rule-file support boundaries recomputes r
   assert.doesNotMatch(prompted[1].content[0].text, /重新读取 AGENTS\.md/)
   assert.match(prompted[1].content[0].text, /v1 cross-agent persona/)
 })
+
+test('saving a partner refuses a role route its Agent does not advertise, before anything is written', async () => {
+  const profile = runtime.profiles.list()[0]
+  const saved = { id: 'review', name: 'Review', description: 'Check changes', profileId: profile.id, model: 'model-a', reasoningEffort: 'high', enabled: true }
+  let bot = { id: 'b1', name: 'Kit', backend_key: 'claude', delegation: { roles: [saved] } }
+  const upserts = [], probes = []
+  const services = { kodeAgents: { ...runtime, adapter: {
+    freshModels: async (...args) => { probes.push(args); return [{ id: 'model-a', reasoningEfforts: [{ id: 'high' }] }] },
+  } } }
+  const request = botsRequest(services, { call: async (_path, body) => {
+    if (body?.action === 'upsert') { upserts.push(body); bot = { ...body.bot }; return { saved_id: bot.id } }
+    return { bots: [bot], workspaces: {}, effective_prompts: {} }
+  } })
+  // An effort this model never published is refused with the Agent's own reason.
+  const refused = await request({ action: 'upsert', bot: { ...bot, delegation: { roles: [{ ...saved, reasoningEffort: 'xhigh' }] } } })
+  assert.equal(refused.statusCode, 400)
+  assert.match(refused.body.error, /未公布该推理强度/)
+  assert.equal(upserts.length, 0)
+  assert.deepEqual(probes, [[`kode-agent-${profile.id}`, profile, 'model-a']])
+  // An Agent whose catalog cannot be read right now is not a reason to pin an unverified route.
+  services.kodeAgents.adapter.freshModels = async () => { throw new Error('spawn claude ENOENT') }
+  const unreadable = await request({ action: 'upsert', bot: { ...bot, delegation: { roles: [{ ...saved, reasoningEffort: 'medium' }] } } })
+  assert.equal(unreadable.statusCode, 400)
+  assert.match(unreadable.body.error, /暂时无法读取「Claude Code」当前公布的模型目录/)
+  assert.equal(upserts.length, 0)
+  // Editing the partner without touching its roles neither probes nor blocks the save.
+  probes.length = 0
+  services.kodeAgents.adapter.freshModels = async () => { probes.push('probe'); return [] }
+  await request({ action: 'upsert', bot: { ...bot, name: 'Renamed' } })
+  assert.equal(upserts.length, 1, 'the save reaches the Kode service')
+  assert.deepEqual(probes, [])
+})

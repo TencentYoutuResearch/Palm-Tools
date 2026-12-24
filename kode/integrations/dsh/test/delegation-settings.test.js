@@ -893,3 +893,52 @@ test('floating popovers support full keyboard navigation, auto-focus search, ARI
   nodes(tree).find(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
   assert.equal(writes[0].botId, 'bot_qa')
 })
+
+test('roles the Host audit found unusable are marked with its reason, for the owner and for their own partner only', () => {
+  const h = buildBotUiHarness({ bots: [] })
+  const roles = [
+    { id: 'r-ok', name: '架构实现', description: '重构', profileId: 'builtin-codex', model: 'gpt-5.3-codex', enabled: true },
+    { id: 'r-stale', name: '常规修复', description: '修复问题', profileId: 'builtin-codex', model: 'gpt-5.3-codex', reasoningEffort: 'high', enabled: true },
+  ]
+  // The editor's own scan still advertises "high"; only the Host knows the CLI stopped doing so.
+  const message = '此模型未公布该推理强度，请重新选择。'
+  const audit = [
+    { source: 'global', role_id: 'r-stale', problem: 'effort_unpublished', message },
+    { source: 'bot', role_id: 'r-stale', bot_id: 'bot_other', problem: 'effort_unpublished', message },
+  ]
+  const rowItems = t => nodes(t).filter(n => n.type === 'li' && n.props?.className === 'kode-agent-row')
+  const issueChip = t => {
+    const el = nodes(t).find(n => n.type === h.scope.DelegationRoleFilterBar)
+    return nodes(el.type(el.props)).find(n => n.type === 'button' && n.props['data-filter'] === 'issue')
+  }
+
+  // No audit: nothing is marked beyond what the editor can see itself.
+  let tree = h.render(h.scope.DelegationRolesEditorList, { roles, profiles: h.profiles, onChange: () => {} })
+  assert.equal(rowItems(tree).some(li => textOf(li).includes('异常待修复')), false)
+
+  // The owner's list marks the role the Host reported for the owner.
+  tree = h.render(h.scope.DelegationRolesEditorList, { roles, profiles: h.profiles, audit, onChange: () => {} })
+  const marked = rowItems(tree).find(li => li.props.key === 'r-stale')
+  assert.ok(textOf(marked).includes('异常待修复'))
+  assert.ok(textOf(marked).includes('需修复'))
+  assert.ok(textOf(marked).includes(message), 'the row shows why the route cannot start')
+  assert.equal(textOf(rowItems(tree).find(li => li.props.key === 'r-ok')).includes('异常待修复'), false)
+  assert.equal(issueChip(tree).props.children[1].props.children, '1')
+  issueChip(tree).props.onClick()
+  tree = h.render(h.scope.DelegationRolesEditorList, { roles, profiles: h.profiles, audit, onChange: () => {} })
+  assert.deepEqual(rowItems(tree).map(li => li.props.key), ['r-stale'])
+
+  // A partner's editor only marks findings about that partner.
+  const partnerProps = { roles, profiles: h.profiles, audit: audit.slice(1), onChange: () => {} }
+  tree = h.render(h.scope.DelegationRolesEditorList, { ...partnerProps, currentBotId: 'bot_mine' })
+  assert.equal(textOf(rowItems(tree).find(li => li.props.key === 'r-stale')).includes('异常待修复'), false)
+  tree = h.render(h.scope.DelegationRolesEditorList, { ...partnerProps, currentBotId: 'bot_other' })
+  assert.ok(textOf(rowItems(tree).find(li => li.props.key === 'r-stale')).includes(message))
+})
+
+test('the settings page asks the Host to re-check after a save so a repaired route loses its mark', () => {
+  assert.match(roles, /fetchHost\('\/api\/kode\/delegation-roles\/audit', \{ method: 'POST'/)
+  assert.match(roles, /void audit\.reload\(\)\s*\n\s*return true/)
+  assert.match(fragment('bot-profile'), /audit: audit\.issues,\s*\n\s*profiles,/)
+})
+
