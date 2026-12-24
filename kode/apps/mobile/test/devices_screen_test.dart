@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kode_mobile/src/api/account_client.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/devices/devices_screen.dart';
+import 'package:kode_mobile/src/ui/dsh_vector_icon.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -16,29 +19,71 @@ Endpoint _endpoint(String id, String name, String serverUrl) => Endpoint(
   deviceName: name,
 );
 
+/// A signed-in account whose relay lists two desktops.
+class _Account extends AccountNotifier {
+  @override
+  AccountSession build() => AccountSession(
+    serverUrl: 'https://relay.example.com',
+    issuer: 'https://relay.example.com',
+    email: 'user@example.com',
+    name: 'Ada',
+    userId: 'user',
+    accessToken: 'account-token',
+    refreshToken: 'refresh-token',
+    relaySession: true,
+    expiresAt: DateTime.now()
+        .add(const Duration(hours: 1))
+        .millisecondsSinceEpoch,
+  );
+
+  @override
+  Future<AccountSession?> ensureFresh() async => state;
+}
+
+class _Relay extends AccountClient {
+  @override
+  Future<List<AccountDevice>> devices(AccountSession session) async => const [
+    AccountDevice(deviceId: 'existing', name: 'Existing host', online: true),
+    AccountDevice(deviceId: 'spare', name: 'Spare host', online: false),
+  ];
+}
+
+const _pill = ValueKey('devices-current-pill');
+
+final _desktopGlyphs = find.byWidgetPredicate(
+  (widget) =>
+      widget is DshVectorIcon && widget.glyph == DshGlyph.desktopOutline,
+);
+
+/// What a screen reader or a long name can take away from a line of text:
+/// whether it was cut with an ellipsis.
+bool _isCut(WidgetTester tester, Finder text) =>
+    tester.renderObject<RenderParagraph>(text).didExceedMaxLines;
+
 Future<void> _show(
   WidgetTester tester, {
   ThemeData? theme,
   Size size = const Size(800, 1200),
   double textScale = 1,
   Locale locale = const Locale('en'),
+  List<Endpoint> paired = const [],
+  Endpoint? active,
+  AccountNotifier Function()? account,
+  AccountClient? relay,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  final office = _endpoint(
-    'office',
-    'Office Mac',
-    'https://office.example.com',
-  );
   await tester.pumpWidget(
     // A reused scope would keep the preference it loaded for the last tree.
     ProviderScope(
       key: UniqueKey(),
       overrides: [
-        endpointProvider.overrideWith((ref) => office),
-        savedEndpointsProvider.overrideWith((ref) => [office]),
+        endpointProvider.overrideWith((ref) => active),
+        savedEndpointsProvider.overrideWith((ref) => paired),
+        if (account != null) accountProvider.overrideWith(account),
+        if (relay != null) accountClientProvider.overrideWithValue(relay),
       ],
       child: MaterialApp(
         theme: theme ?? KillLaTheme.light(),
@@ -95,6 +140,22 @@ Finder get _preferenceMenu => find.descendant(
   matching: find.byType(PopupMenuButton<String>),
 );
 
+/// One paired device's card.
+Finder _deviceCard(Endpoint endpoint) =>
+    find.byKey(ValueKey('devices-paired-${endpoint.storageKey}'));
+
+/// The action menu of one paired device.
+Finder _deviceMenu(Endpoint endpoint) => find.descendant(
+  of: _deviceCard(endpoint),
+  matching: find.byType(PopupMenuButton<String>),
+);
+
+/// Scrolls the list until [finder] is part of the tree, then into view.
+Future<void> _scrollTo(WidgetTester tester, Finder finder) async {
+  await tester.scrollUntilVisible(finder, 200, maxScrolls: 40);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('device ledger identifies the active desktop in text', (
     tester,
@@ -107,26 +168,293 @@ void main() {
     );
     final home = _endpoint('home', 'Home Mac', 'https://home.example.com');
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          endpointProvider.overrideWith((ref) => office),
-          savedEndpointsProvider.overrideWith((ref) => [office, home]),
-        ],
-        child: MaterialApp(
-          theme: KillLaTheme.light(),
-          home: const DevicesScreen(),
-        ),
-      ),
-    );
+    await _show(tester, paired: [office, home], active: office);
 
     expect(find.byType(RefreshIndicator), findsOneWidget);
+    expect(find.text('Devices & Settings'), findsOneWidget);
     expect(find.text('Paired devices'), findsOneWidget);
     expect(find.text('Office Mac'), findsOneWidget);
     expect(find.text('Home Mac'), findsOneWidget);
-    expect(find.text('office.example.com · Current'), findsOneWidget);
+    // The address is the address. Which desktop is in use is said apart from
+    // it, so a long address can no longer cut the word off.
+    expect(find.text('office.example.com'), findsOneWidget);
+    expect(find.text('home.example.com'), findsOneWidget);
+    expect(find.text('office.example.com · Current'), findsNothing);
+    expect(find.byKey(_pill), findsOneWidget);
+    expect(find.text('Current'), findsOneWidget);
+    expect(_desktopGlyphs, findsNWidgets(2));
     expect(find.text('Add device with QR code'), findsOneWidget);
-    expect(find.byIcon(Icons.computer_rounded), findsNWidgets(2));
+    expect(find.byIcon(Icons.computer_rounded), findsNothing);
+  });
+
+  testWidgets('the page reads in the device language', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final office = _endpoint(
+      'office',
+      'Office Mac',
+      'https://office.example.com',
+    );
+    await _show(
+      tester,
+      locale: const Locale('zh'),
+      paired: [office],
+      active: office,
+    );
+    expect(find.text('设置与设备'), findsOneWidget);
+    expect(find.text('已配对设备'), findsOneWidget);
+    expect(find.text('当前'), findsOneWidget);
+    expect(find.text('偏好设置'), findsOneWidget);
+    expect(find.text('扫码添加设备'), findsOneWidget);
+    expect(find.text('登录 Kode 账号'), findsOneWidget);
+    expect(find.text('还没有已配对的设备'), findsNothing);
+
+    // Nothing to pair yet is said in Chinese as well.
+    await _show(tester, locale: const Locale('zh'));
+    expect(find.text('登录 Kode 账号'), findsOneWidget);
+    expect(find.text('还没有已配对的设备'), findsOneWidget);
+    expect(find.textContaining('显示配对二维码'), findsOneWidget);
+  });
+
+  testWidgets('no English of the old page is left on a Chinese phone', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final office = _endpoint(
+      'office',
+      'Office Mac',
+      'https://office.example.com',
+    );
+    await _show(
+      tester,
+      locale: const Locale('zh'),
+      paired: [office],
+      active: office,
+    );
+    // Everything the page used to say in English only, whatever the phone's
+    // language was.
+    final shown = tester
+        .widgetList<Text>(find.byType(Text))
+        .map((text) => text.data);
+    for (final english in [
+      'Devices',
+      'Paired devices',
+      'Add device with QR code',
+      'Current',
+      'Sign in with a Kode account',
+      'No paired devices yet',
+    ]) {
+      expect(shown, isNot(contains(english)));
+    }
+  });
+
+  testWidgets('a phone without an account is asked to sign in from the list', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await _show(tester);
+    final banner = find.byKey(const ValueKey('devices-account-banner'));
+    expect(banner, findsOneWidget);
+    expect(
+      find.descendant(
+        of: banner,
+        matching: find.text('Sign in with a Kode account'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: banner,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is DshVectorIcon && widget.glyph == DshGlyph.userOutline,
+        ),
+      ),
+      findsOneWidget,
+    );
+    // The sign-in is a row of the list now, not a second control under the
+    // one action at the bottom.
+    expect(
+      find.descendant(of: banner, matching: find.byType(TextButton)),
+      findsNothing,
+    );
+    expect(find.byType(FilledButton), findsOneWidget);
+    expect(find.byKey(const ValueKey('devices-paired-empty')), findsOneWidget);
+    expect(find.text('No paired devices yet'), findsOneWidget);
+  });
+
+  testWidgets('a signed-in phone lists its account desktops instead', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final session = _Account().build();
+    final current = session.endpointFor(
+      const AccountDevice(
+        deviceId: 'existing',
+        name: 'Existing host',
+        online: true,
+      ),
+    );
+    await _show(
+      tester,
+      account: _Account.new,
+      relay: _Relay(),
+      active: current,
+    );
+
+    expect(find.byKey(const ValueKey('devices-account-banner')), findsNothing);
+    expect(find.text('Account & cloud desktops'), findsOneWidget);
+    expect(find.text('Ada'), findsOneWidget);
+    expect(find.text('Kode account · email'), findsOneWidget);
+    expect(find.text('Existing host'), findsOneWidget);
+    expect(find.text('Online'), findsOneWidget);
+    expect(find.text('Spare host'), findsOneWidget);
+    expect(find.text('Offline'), findsOneWidget);
+    // Only the desktop in use carries the word, beside its name.
+    expect(find.byKey(_pill), findsOneWidget);
+    expect(find.text('Online · Current'), findsNothing);
+    // A signed-in phone has its desktops above; it is not walked through
+    // pairing a first one.
+    expect(find.byKey(const ValueKey('devices-paired-empty')), findsNothing);
+    expect(find.text('No devices added with a QR code yet.'), findsOneWidget);
+    expect(find.textContaining('Show Pairing QR'), findsNothing);
+  });
+
+  testWidgets('a long name or address never crowds out the Current pill', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    const name =
+        'A desktop with a name that goes on for longer than any row can show';
+    final endpoint = _endpoint(
+      'long',
+      name,
+      'https://a-subdomain-that-keeps-going.and-keeps-going.example.internal',
+    );
+    for (final textScale in [1.0, 1.6]) {
+      await _show(
+        tester,
+        size: const Size(320, 640),
+        textScale: textScale,
+        paired: [endpoint],
+        active: endpoint,
+      );
+      expect(tester.takeException(), isNull);
+      // Large text pushes the row under the fold of a small screen.
+      await _scrollTo(tester, _deviceCard(endpoint));
+      final pill = find.byKey(_pill);
+      final pillText = find.descendant(
+        of: pill,
+        matching: find.text('Current'),
+      );
+      expect(_isCut(tester, pillText), isFalse);
+      // The pill is as wide as its own text and padding, not a leftover of
+      // the row.
+      expect(
+        tester.getSize(pill).width,
+        moreOrLessEquals(tester.getSize(pillText).width + 12, epsilon: .01),
+      );
+      // The name is what gives way.
+      expect(_isCut(tester, find.text(name)), isTrue);
+    }
+  });
+
+  testWidgets('the page fits a narrow screen with large text', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final office = _endpoint(
+      'office',
+      'Office Mac with a fairly long name',
+      'https://office.example.com',
+    );
+    final home = _endpoint('home', 'Home Mac', 'https://home.example.com');
+    _answerAppVersion('0.1.0', '1798114457');
+    for (final theme in [KillLaTheme.light(), KillLaTheme.dark()]) {
+      // Paired devices, signed out.
+      await _show(
+        tester,
+        theme: theme,
+        size: const Size(320, 640),
+        textScale: 1.6,
+        paired: [office, home],
+        active: office,
+      );
+      expect(tester.takeException(), isNull);
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey('devices-app-version')),
+      );
+      expect(tester.takeException(), isNull);
+
+      // Account desktops, signed in.
+      await _show(
+        tester,
+        theme: theme,
+        size: const Size(320, 640),
+        textScale: 1.6,
+        account: _Account.new,
+        relay: _Relay(),
+      );
+      expect(tester.takeException(), isNull);
+      expect(_desktopGlyphs, findsNWidgets(2));
+    }
+  });
+
+  testWidgets('the status bar follows the theme, not the transparent bar', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    // Dark icons on the light theme, light icons on the dark one.
+    for (final (theme, icons) in [
+      (KillLaTheme.light(), Brightness.dark),
+      (KillLaTheme.dark(), Brightness.light),
+    ]) {
+      await _show(tester, theme: theme);
+      final overlayStyles = tester
+          .widgetList<AnnotatedRegion<SystemUiOverlayStyle>>(
+            find.byWidgetPredicate(
+              (widget) => widget is AnnotatedRegion<SystemUiOverlayStyle>,
+            ),
+          );
+      // A transparent AppBar would otherwise ask for white icons, which the
+      // light theme's background cannot show.
+      expect(overlayStyles, isNotEmpty);
+      for (final region in overlayStyles) {
+        expect(region.value.statusBarIconBrightness, icons);
+      }
+    }
+  });
+
+  testWidgets('removing a desktop asks first, in the device language', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final home = _endpoint('home', 'Home Mac', 'https://home.example.com');
+    await _show(tester, paired: [home]);
+    await tester.tap(_deviceMenu(home));
+    await tester.pumpAndSettle();
+    // The desktop in use has no "switch" entry, the others do.
+    expect(find.text('Switch to device'), findsOneWidget);
+    await tester.tap(find.text('Remove device'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove Home Mac?'), findsOneWidget);
+    expect(
+      find.textContaining('You can add the device again with a new QR code.'),
+      findsOneWidget,
+    );
+    expect(find.text('Cancel'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    await _show(tester, locale: const Locale('zh'), paired: [home]);
+    await tester.tap(_deviceMenu(home));
+    await tester.pumpAndSettle();
+    expect(find.text('切换到此设备'), findsOneWidget);
+    await tester.tap(find.text('移除设备'));
+    await tester.pumpAndSettle();
+    expect(find.text('移除「Home Mac」？'), findsOneWidget);
+    expect(find.textContaining('重新添加这台设备'), findsOneWidget);
+    expect(find.text('取消'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('Send action follows the desktop until the phone chooses one', (
@@ -187,10 +515,7 @@ void main() {
     );
     final preferences = await SharedPreferences.getInstance();
     expect(preferences.containsKey('busy_send_mode'), isFalse);
-    expect(
-      preferences.getBool('busy_send_mode_legacy_choice_dropped'),
-      isTrue,
-    );
+    expect(preferences.getBool('busy_send_mode_legacy_choice_dropped'), isTrue);
 
     // It is dropped once: a choice made since is still the phone's own.
     await tester.tap(_preferenceMenu);
@@ -211,10 +536,7 @@ void main() {
     final preferences = await SharedPreferences.getInstance();
     // Without the marker the first choice would be dropped on the next start.
     expect(preferences.containsKey('busy_send_mode'), isFalse);
-    expect(
-      preferences.getBool('busy_send_mode_legacy_choice_dropped'),
-      isTrue,
-    );
+    expect(preferences.getBool('busy_send_mode_legacy_choice_dropped'), isTrue);
   });
 
   testWidgets('the preferences name the version of the installed package', (
@@ -255,10 +577,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await _show(tester);
     expect(find.text('Preferences'), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('devices-app-version')),
-      findsNothing,
-    );
+    expect(find.byKey(const ValueKey('devices-app-version')), findsNothing);
   });
 
   testWidgets('the version reads in the device language', (tester) async {
@@ -326,8 +645,7 @@ void main() {
       expect(tester.takeException(), isNull);
 
       // The picker drops below its text, and still opens once scrolled to.
-      await tester.ensureVisible(_preferenceMenu);
-      await tester.pumpAndSettle();
+      await _scrollTo(tester, _preferenceMenu);
       await tester.tap(_preferenceMenu);
       await tester.pumpAndSettle();
       expect(find.byType(PopupMenuItem<String>), findsNWidgets(3));
