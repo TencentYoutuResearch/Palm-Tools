@@ -28,6 +28,10 @@ export const boundaryProjection = {
   },
 }
 const inboxSchema = z.object({ 'next-turn': z.array(z.any()), 'next-step': z.array(z.any()) })
+/** Backoff before a parked queue with waiting input is attempted again. The
+ *  budget is spent once per stall and only progress renews it. */
+export const PARK_RETRY_DELAYS_MS = [1_000, 5_000, 15_000, 60_000, 300_000]
+const PARK_RETRY_BUSY_MS = 1_000
 export const inboxProjection = {
   key: 'kodeInbox', stateVersion: 1, stateSchema: inboxSchema,
   init: () => ({ 'next-turn': [], 'next-step': [] }),
@@ -75,6 +79,7 @@ export class NativeAgentDriver {
     this.id = id; this.options = options; this.session = session; this.runtime = runtime
     this.scope = createScope(ctx, this); this.ctx = this.scope.ctx; this.events = agentEvents(ctx, this)
     this.activeInputs = new Set(); this.inbox = new Inbox(this); this.status = 'idle'; this.activity = Promise.resolve(); this.ready = false; this.disposed = false; this.revision = 0
+    this.progress = 0; this.parkedAtProgress = 0; this.parkRetries = 0; this.parkTimer = undefined
     // DSH 0.2.2 validates image admission and model changes through this API.
     // Read the live projection so a pending selection wins over the last turn.
     this.model = {
@@ -199,11 +204,73 @@ export class NativeAgentDriver {
     this.activity = operation.catch(() => {})
     try { return await operation } finally { this.maintenance = false; this.wake() }
   }
+  hasPendingWork() { return Boolean(this.inbox.nextTurn.length || this.inbox.nextStep.length || this.runtime.adapter.hasContinuation?.(this.id)) }
   start() { this.ready = true; this.wake() }
   wake() {
-    if (!this.ready || this.disposed || this.parked || this.maintenance || this.status === 'running' || !(this.inbox.nextTurn.length || this.inbox.nextStep.length || this.runtime.adapter.hasContinuation?.(this.id))) return
+    if (!this.ready || this.disposed || this.parked || this.maintenance || this.status === 'running' || !this.hasPendingWork()) return
     this.setStatus('running'); this.abort = new AbortController()
-    this.activity = this.ctx.agents.withInitiator(this, () => this.drive(this.abort.signal)).catch(error => { this.parked = true; this.lastError = error; this.ctx.logger?.warn('Kode Agent could not start: %s', error.stack ?? error.message); this.events.emit('agent/error', { turn: this.turn, step: 1, error }) }).finally(() => { this.setStatus('idle'); this.wake() })
+    this.activity = this.ctx.agents.withInitiator(this, () => this.drive(this.abort.signal))
+      .then(() => { this.parkRetries = 0; this.stalled = undefined; this.stalledReported = false }, error => this.park(error))
+      .finally(() => { this.setStatus('idle'); this.wake() })
+  }
+  /** A failed start parks the queue rather than spinning on it. Recovery stays
+   *  bounded and visible: waiting input is retried with backoff, and a queue
+   *  that keeps failing is recorded as stalled instead of hanging silently. */
+  park(error) {
+    this.parked = true; this.lastError = error
+    this.ctx.logger?.warn('Kode Agent could not start: %s', error.stack ?? error.message)
+    if (this.disposed || !this.hasPendingWork()) { this.events.emit('agent/error', { turn: this.turn, step: 1, error }); return }
+    // Only a completed turn earns a new retry budget. Flushing may keep failing
+    // while each turn still consumes one queued input.
+    if (this.parkedAtProgress !== this.progress) { this.parkRetries = 0; this.stalled = undefined; this.stalledReported = false; this.parkedAtProgress = this.progress }
+    const delays = this.runtime.parkRetryDelays ?? PARK_RETRY_DELAYS_MS
+    const attempts = this.parkRetries += 1
+    this.stalled = { since: this.stalled?.since ?? Date.now(), attempts, error: String(error?.message ?? error).slice(0, 500) }
+    // The first failure and the final stall are reported; retries in between
+    // are logged, so a broken start does not repeat one error for every attempt.
+    if (attempts === 1) this.events.emit('agent/error', { turn: this.turn, step: 1, error })
+    if (attempts > delays.length) return this.reportStalled()
+    // A new message can un-park the queue while an older timer is still
+    // pending; that timer must not fire as an extra retry of this stall.
+    clearTimeout(this.parkTimer)
+    const delay = delays[attempts - 1]
+    this.stalled.retryAt = Date.now() + delay
+    this.ctx.logger?.warn('Kode Agent queue parked; attempt %d of %d resumes in %dms', attempts, delays.length + 1, delay)
+    const resume = () => {
+      this.parkTimer = undefined
+      if (this.disposed || !this.parked || !this.hasPendingWork()) return
+      // Maintenance owns the idle state until it ends; ask again shortly.
+      if (this.status !== 'idle' || this.maintenance) { this.parkTimer = setTimeout(resume, PARK_RETRY_BUSY_MS); this.parkTimer.unref?.(); return }
+      delete this.stalled.retryAt
+      this.parked = false
+      try { this.wake() }
+      catch (retryError) { this.ctx.logger?.warn('Kode Agent queue could not resume: %s', retryError.stack ?? retryError.message) }
+    }
+    this.parkTimer = setTimeout(resume, delay)
+    this.parkTimer.unref?.()
+  }
+  /** The retry budget is spent. Queued input stays queued and every later
+   *  attempt is logged; the stall itself is recorded and reported once. */
+  reportStalled() {
+    const { attempts, since, error } = this.stalled
+    const queued = [...this.inbox.nextStep, ...this.inbox.nextTurn].map(row => row.id)
+    this.ctx.logger?.warn('Kode Agent queue stalled after %d attempts with %d inputs waiting: %s', attempts, queued.length, error)
+    if (this.stalledReported) return
+    this.stalledReported = true
+    try {
+      appendPluginRecord(this.session, 'plugin:kode/queue-stalled', { attempts, since, error, queued: queued.slice(0, 32) })
+      void Promise.resolve(this.ctx.sessions?.flush?.(this.session)).catch(() => {})
+      const hint = queued.length ? `${queued.length} 条排队输入已保留` : '待处理的工作已保留'
+      this.events.emit('agent/error', { turn: this.turn, step: 1, error: new Error(`会话队列已停滞：连续 ${attempts} 次无法启动（${error}）。${hint}，修复原因或发送新消息后会继续处理。`) })
+    } catch (recordError) { this.ctx.logger?.warn('Kode Agent could not report its stalled queue: %s', recordError.message) }
+  }
+  /** One more attempt for a parked queue. It never restores the retry budget,
+   *  so a periodic caller cannot turn an exhausted stall into a retry loop. */
+  resumeStalled() {
+    if (this.disposed || !this.parked || this.maintenance || this.status !== 'idle' || !this.hasPendingWork()) return false
+    this.parked = false
+    try { this.wake(); return true }
+    catch (error) { this.ctx.logger?.warn('Kode Agent could not resume its stalled queue: %s', error.stack ?? error.message); return false }
   }
   async drive(signal) {
     let binding = this.runtime.profiles?.binding(this.id)
@@ -304,9 +371,10 @@ export class NativeAgentDriver {
         for (const event of pendingResults()) this.session.append('tool/result', event.data, { surfaceOp: 'append' })
         if (opened) this.session.append('step/end', { turn, step })
         this.session.append('turn/end', { turn, reason })
+        this.progress++
         await this.ctx.sessions.flush(this.session)
       }
     }
   }
-  async close() { this.disposed = true; this.cancel({ kind: 'disposed' }, { keepInbox: true }); await this.whenIdle(); await this.runtime.adapter.closeSession(this.id); await this.scope.dispose() }
+  async close() { this.disposed = true; clearTimeout(this.parkTimer); this.cancel({ kind: 'disposed' }, { keepInbox: true }); await this.whenIdle(); await this.runtime.adapter.closeSession(this.id); await this.scope.dispose() }
 }

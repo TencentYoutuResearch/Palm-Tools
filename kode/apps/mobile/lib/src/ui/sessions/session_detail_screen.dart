@@ -1142,20 +1142,76 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   Widget _serverQueue(
     List<QueuedInput> items,
     List<QueuedSessionMessage> local,
-    String mode,
-  ) {
+    String mode, {
+    QueueStalled? stalled,
+  }) {
     if (items.isEmpty && local.isEmpty) return const SizedBox.shrink();
     final notifier = ref.read(sessionMessageQueueProvider.notifier);
+    final colors = Theme.of(context).colorScheme;
+    // The desktop reports why it stopped with input queued. While it is still
+    // retrying the queue may recover by itself; afterwards it needs a repair.
+    final stall = stalled;
+    final stallNotice = stall == null
+        ? null
+        : stall.retrying
+        ? '队列暂时无法启动，桌面端正在重试（已 ${stall.attempts ?? 0} 次）：${stall.error}'
+        : '队列已停止重试：${stall.error}。修复原因或发送新消息后会继续处理。';
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (stall != null && stallNotice != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  stall.retrying
+                      ? Icons.hourglass_top_rounded
+                      : Icons.error_outline_rounded,
+                  size: 16,
+                  color: stall.retrying ? null : colors.error,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    stallNotice,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: stall.retrying ? null : colors.error,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Row(
           children: [
             Expanded(
               child: TextButton(
                 onPressed: () =>
                     setState(() => _queueExpanded = !_queueExpanded),
-                child: Text('待发送队列 (${items.length + local.length})'),
+                // A queued row can wait a long time behind a busy Agent; say
+                // so once its wait outgrows the notice period.
+                child: _WaitingTicker(
+                  active: items.any(
+                    (item) =>
+                        _queuedFor(
+                          item,
+                          DateTime.now().millisecondsSinceEpoch,
+                        ) >=
+                        queuedNoticeAfter -
+                            const Duration(milliseconds: _tickMs),
+                  ),
+                  builder: (context, now) => Text(
+                    [
+                      '待发送队列 (${items.length + local.length})',
+                      for (final item in items)
+                        if (_queuedFor(item, now) >= queuedNoticeAfter)
+                          '已等待 ${_compactWait(_queuedFor(item, now))}',
+                    ].join(' · '),
+                  ),
+                ),
               ),
             ),
             TextButton(
@@ -1824,6 +1880,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                 summary?.queuedInputs ?? const [],
                 localQueue,
                 busySendMode,
+                stalled: summary?.queueStalled,
               ),
             ],
           ),
@@ -1942,6 +1999,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                             backendKey: backendKey,
                             outboundMessages: queuedMessages,
                             relay: relay,
+                            queueStalled: summary?.queueStalled,
                           ),
                         );
                       },
@@ -1962,6 +2020,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     required String backendKey,
     required List<QueuedSessionMessage> outboundMessages,
     required _RelayContext relay,
+    QueueStalled? queueStalled,
   }) {
     switch (entry) {
       case ItemEntry():
@@ -1971,6 +2030,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           outboundMessages: outboundMessages,
           relay: relay,
           turnDurationMs: entry.turnDurationMs,
+          queueStalled: queueStalled,
         );
       case ToolGroupEntry():
         return ToolGroupRow(
@@ -2177,6 +2237,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     required String backendKey,
     required List<QueuedSessionMessage> outboundMessages,
     required _RelayContext relay,
+    QueueStalled? queueStalled,
   }) {
     switch (item.type) {
       case 'message':
@@ -2224,6 +2285,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           turnDurationMs: turnDurationMs,
           timestamp: (item.payload['timestamp_ms'] as num?)?.toInt(),
           deliveryStatus: outbound?.status,
+          queueStalled: queueStalled,
           onRetry: outbound?.status == SessionMessageQueueStatus.failed
               ? () => ref
                     .read(sessionMessageQueueProvider.notifier)
@@ -2913,6 +2975,65 @@ class _ScrollToBottomButton extends StatelessWidget {
   }
 }
 
+/// How long the desktop may hold an accepted message before its label shows
+/// the wait. A busy Agent can legitimately keep input queued for longer.
+const queuedNoticeAfter = Duration(minutes: 2);
+
+String _compactWait(Duration wait) {
+  final minutes = wait.inMinutes;
+  return minutes < 60 ? '${minutes}m' : '${minutes ~/ 60}h ${minutes % 60}m';
+}
+
+/// Label under an outbound user bubble. `queued` and `sent` are different
+/// states: a queued message has not reached the Agent yet, a sent one has.
+/// [waiting] is how long the desktop has held the message without the
+/// transcript showing it; [stalled] is the desktop's own report of a queue it
+/// could not start.
+({IconData icon, String label, bool alert})? deliveryLabel(
+  SessionMessageQueueStatus? status, {
+  required Duration waiting,
+  QueueStalled? stalled,
+}) {
+  final overdue = waiting < queuedNoticeAfter
+      ? ''
+      : ' ${_compactWait(waiting)}';
+  final stalledQueue =
+      stalled != null && status == SessionMessageQueueStatus.queued;
+  return switch (status) {
+    null => null,
+    SessionMessageQueueStatus.submitting => (
+      icon: Icons.schedule_rounded,
+      label: 'Sending$overdue',
+      alert: false,
+    ),
+    SessionMessageQueueStatus.queued when stalledQueue && !stalled.retrying => (
+      icon: Icons.error_outline_rounded,
+      label: 'Queued · stalled$overdue',
+      alert: true,
+    ),
+    SessionMessageQueueStatus.queued => (
+      icon: Icons.schedule_rounded,
+      label: stalledQueue ? 'Queued · retrying$overdue' : 'Queued$overdue',
+      alert: false,
+    ),
+    SessionMessageQueueStatus.sent => (
+      icon: Icons.done_rounded,
+      label: 'Sent$overdue',
+      alert: false,
+    ),
+    SessionMessageQueueStatus.processed => (
+      icon: Icons.done_all_rounded,
+      label: 'Processed',
+      alert: false,
+    ),
+    SessionMessageQueueStatus.failed => (
+      icon: Icons.error_outline_rounded,
+      label: 'Not sent',
+      alert: true,
+    ),
+  };
+}
+
 /// dsh-style message rows: the user's text in a soft right-aligned bubble,
 /// the agent's reply as full-width markdown with a quiet tail (time, turn
 /// duration, copy). No avatars or role labels.
@@ -2927,6 +3048,7 @@ class _MessageBubble extends StatelessWidget {
   final int? timestamp;
   final int? turnDurationMs;
   final SessionMessageQueueStatus? deliveryStatus;
+  final QueueStalled? queueStalled;
   final VoidCallback? onRetry;
   final VoidCallback? onDiscard;
 
@@ -2941,6 +3063,7 @@ class _MessageBubble extends StatelessWidget {
     required this.timestamp,
     this.turnDurationMs,
     this.deliveryStatus,
+    this.queueStalled,
     this.onRetry,
     this.onDiscard,
   });
@@ -3069,20 +3192,6 @@ class _MessageBubble extends StatelessWidget {
     final failed = deliveryStatus == SessionMessageQueueStatus.failed;
     final maxWidth = MediaQuery.sizeOf(context).width * 0.82;
     final muted = TextStyle(color: colors.onSurfaceVariant, fontSize: 11);
-    final delivery = switch (deliveryStatus) {
-      SessionMessageQueueStatus.submitting ||
-      SessionMessageQueueStatus.queued ||
-      SessionMessageQueueStatus.sent => (Icons.done_rounded, 'Sent'),
-      SessionMessageQueueStatus.processed => (
-        Icons.done_all_rounded,
-        'Processed',
-      ),
-      SessionMessageQueueStatus.failed => (
-        Icons.error_outline_rounded,
-        'Not sent',
-      ),
-      null => null,
-    };
     final time = _time(context);
     return Padding(
       padding: const EdgeInsets.only(top: 14, bottom: 6),
@@ -3146,30 +3255,13 @@ class _MessageBubble extends StatelessWidget {
                 ),
               ),
             ),
-          if (delivery != null || time.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4, right: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (time.isNotEmpty) Text(time, style: muted),
-                  if (delivery != null) ...[
-                    if (time.isNotEmpty) const SizedBox(width: 6),
-                    Icon(
-                      delivery.$1,
-                      size: 12,
-                      color: failed ? colors.error : colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 3),
-                    Text(
-                      delivery.$2,
-                      style: failed
-                          ? muted.copyWith(color: colors.error)
-                          : muted,
-                    ),
-                  ],
-                ],
-              ),
+          if (deliveryStatus != null || time.isNotEmpty)
+            _DeliveryStatus(
+              time: time,
+              timestamp: timestamp,
+              status: deliveryStatus,
+              stalled: queueStalled,
+              muted: muted,
             ),
           if (failed && onRetry != null && onDiscard != null)
             Row(
@@ -3196,6 +3288,167 @@ class _MessageBubble extends StatelessWidget {
                 ),
               ],
             ),
+        ],
+      ),
+    );
+  }
+}
+
+const _tickMs = 15000;
+
+Duration _queuedFor(QueuedInput item, int now) =>
+    item.createdAt is num && (item.createdAt as num) > 0
+    ? Duration(milliseconds: now - (item.createdAt as num).toInt())
+    : Duration.zero;
+
+/// Re-reads the clock while [active], so a wait that outgrows its notice
+/// period is shown without a new event from the desktop.
+class _WaitingTicker extends StatefulWidget {
+  final bool active;
+  final Widget Function(BuildContext context, int now) builder;
+
+  const _WaitingTicker({required this.active, required this.builder});
+
+  @override
+  State<_WaitingTicker> createState() => _WaitingTickerState();
+}
+
+class _WaitingTickerState extends State<_WaitingTicker> {
+  Timer? _clock;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncClock();
+  }
+
+  @override
+  void didUpdateWidget(_WaitingTicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) _syncClock();
+  }
+
+  @override
+  void dispose() {
+    _clock?.cancel();
+    super.dispose();
+  }
+
+  void _syncClock() {
+    if (widget.active == (_clock != null)) return;
+    if (widget.active) {
+      _clock = Timer.periodic(const Duration(milliseconds: _tickMs), (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      _clock?.cancel();
+      _clock = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(context, DateTime.now().millisecondsSinceEpoch);
+}
+
+/// The time and delivery line under a user bubble. While a message is still
+/// waiting it re-reads the clock, so a long wait surfaces without a new event.
+class _DeliveryStatus extends StatefulWidget {
+  final String time;
+  final int? timestamp;
+  final SessionMessageQueueStatus? status;
+  final QueueStalled? stalled;
+  final TextStyle muted;
+
+  const _DeliveryStatus({
+    required this.time,
+    required this.timestamp,
+    required this.status,
+    required this.stalled,
+    required this.muted,
+  });
+
+  @override
+  State<_DeliveryStatus> createState() => _DeliveryStatusState();
+}
+
+class _DeliveryStatusState extends State<_DeliveryStatus> {
+  static const _tick = Duration(seconds: 15);
+  Timer? _clock;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncClock();
+  }
+
+  @override
+  void didUpdateWidget(_DeliveryStatus oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.status != widget.status) _syncClock();
+  }
+
+  @override
+  void dispose() {
+    _clock?.cancel();
+    super.dispose();
+  }
+
+  void _syncClock() {
+    final waiting = switch (widget.status) {
+      SessionMessageQueueStatus.submitting ||
+      SessionMessageQueueStatus.queued ||
+      SessionMessageQueueStatus.sent => true,
+      _ => false,
+    };
+    if (waiting == (_clock != null)) return;
+    if (waiting) {
+      _clock = Timer.periodic(_tick, (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      _clock?.cancel();
+      _clock = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final delivery = deliveryLabel(
+      widget.status,
+      waiting: widget.timestamp == null || widget.timestamp! <= 0
+          ? Duration.zero
+          : DateTime.now().difference(
+              DateTime.fromMillisecondsSinceEpoch(widget.timestamp!),
+            ),
+      stalled: widget.stalled,
+    );
+    final failed = widget.status == SessionMessageQueueStatus.failed;
+    if (delivery == null && widget.time.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, right: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (widget.time.isNotEmpty) Text(widget.time, style: widget.muted),
+          if (delivery != null) ...[
+            if (widget.time.isNotEmpty) const SizedBox(width: 6),
+            Icon(
+              delivery.icon,
+              size: 12,
+              color: failed || delivery.alert
+                  ? colors.error
+                  : colors.onSurfaceVariant,
+            ),
+            const SizedBox(width: 3),
+            Text(
+              delivery.label,
+              style: failed || delivery.alert
+                  ? widget.muted.copyWith(color: colors.error)
+                  : widget.muted,
+            ),
+          ],
         ],
       ),
     );

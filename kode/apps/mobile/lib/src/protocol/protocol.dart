@@ -342,6 +342,44 @@ class QueuedInput {
       );
 }
 
+/// Why the desktop stopped with input still queued (`queue_stalled`). The
+/// desktop retries on its own while [retryAt] is set; afterwards the queue
+/// waits for a repair or a new message.
+class QueueStalled {
+  final int? since;
+  final int? attempts;
+  final int? retryAt;
+  final String error;
+
+  const QueueStalled.fromFields({
+    this.since,
+    this.attempts,
+    this.retryAt,
+    this.error = '',
+  });
+
+  factory QueueStalled.fromJson(Map<String, dynamic> json) =>
+      QueueStalled.fromFields(
+        since: (json['since'] as num?)?.toInt(),
+        attempts: (json['attempts'] as num?)?.toInt(),
+        retryAt: (json['retry_at'] as num?)?.toInt(),
+        error: json['error'] as String? ?? '',
+      );
+
+  bool get retrying => retryAt != null;
+
+  @override
+  bool operator ==(Object other) =>
+      other is QueueStalled &&
+      other.since == since &&
+      other.attempts == attempts &&
+      other.retryAt == retryAt &&
+      other.error == error;
+
+  @override
+  int get hashCode => Object.hash(since, attempts, retryAt, error);
+}
+
 class SessionDto {
   final String? reasoningEffort;
   final int id;
@@ -364,6 +402,9 @@ class SessionDto {
   /// Desktop default for sending while busy: `queue` or `steer`.
   final String busySendMode;
   final List<QueuedInput> queuedInputs;
+
+  /// Set when the desktop stopped with the queue above still waiting.
+  final QueueStalled? queueStalled;
   final String? botId;
   final String? botName;
   final String? botTagline;
@@ -411,6 +452,7 @@ class SessionDto {
     this.steeringAvailable = false,
     this.busySendMode = 'queue',
     this.queuedInputs = const [],
+    this.queueStalled,
     this.botId,
     this.botName,
     this.botTagline,
@@ -457,6 +499,11 @@ class SessionDto {
         .where((item) => item['id'] is String)
         .map(QueuedInput.fromJson)
         .toList(growable: false),
+    queueStalled: j['queue_stalled'] is Map
+        ? QueueStalled.fromJson(
+            Map<String, dynamic>.from(j['queue_stalled'] as Map),
+          )
+        : null,
     botId: j['bot_id'] as String?,
     botName: j['bot_name'] as String?,
     botTagline: j['bot_tagline'] as String?,
@@ -491,6 +538,7 @@ class SessionDto {
     bool? steeringAvailable,
     String? busySendMode,
     List<QueuedInput>? queuedInputs,
+    QueueStalled? queueStalled,
   }) => SessionDto(
     id: id,
     backendKey: backendKey,
@@ -511,6 +559,7 @@ class SessionDto {
     steeringAvailable: steeringAvailable ?? this.steeringAvailable,
     busySendMode: busySendMode ?? this.busySendMode,
     queuedInputs: queuedInputs ?? this.queuedInputs,
+    queueStalled: queueStalled ?? this.queueStalled,
     botId: botId,
     botName: botName,
     botTagline: botTagline,
