@@ -274,7 +274,12 @@
     async function save(patch) {
       setBusy(true)
       setError('')
-      try { setConfig(await memoryCall('', { action: 'auto-digest', config: { ...config, ...patch } }, host)) }
+      const merged = { ...config, ...patch }
+      const payload = {}
+      for (const field of ['enabled', 'on_child_report', 'backends', 'bot_overrides', 'max_daily_proposals', 'idle_minutes', 'content_language']) {
+        if (merged[field] !== undefined) payload[field] = merged[field]
+      }
+      try { setConfig(await memoryCall('', { action: 'auto-digest', config: payload }, host)) }
       catch (failure) { setError(memoryErrorText(failure)) }
       finally { setBusy(false) }
     }
@@ -326,6 +331,23 @@
       ...[...new Set([...values, config[field]])].sort((a, b) => a - b).map(value =>
         h('button', { key: value, type: 'button', disabled: optionsInactive, 'aria-pressed': config[field] === value,
           onClick: () => save({ [field]: value }) }, value + unit)))
+    const activeLocale = typeof kodeLocaleRuntime === 'undefined' ? undefined : (kodeLocaleRuntime?.getSnapshot?.()?.active || undefined)
+    const formatLocaleName = tag => {
+      if (typeof tag !== 'string' || !tag.trim()) return ''
+      try {
+        const label = new Intl.DisplayNames([tag], { type: 'language' }).of(tag)
+        return typeof label === 'string' && label.trim() ? label : ''
+      } catch {
+        return ''
+      }
+    }
+    const followCandidates = config?.content_language
+      ? [config.kode_locale, activeLocale]
+      : [config?.effective_content_locale, config?.kode_locale, activeLocale]
+    const followLanguageName = followCandidates.map(formatLocaleName).find(Boolean) || ''
+    const followOptionLabel = followLanguageName
+      ? kodeT('跟随 Kode 语言（当前：{language}）', { language: followLanguageName })
+      : kodeT('跟随 Kode 语言')
     const idleLabel = kodeT('对话空闲自动总结')
     const limitLabel = kodeT('滚动 24 小时配额')
     const triggerLabel = kodeT('触发时机')
@@ -362,9 +384,9 @@
         h('span', { className: 'kode-digest-row-copy' }, kodeT('记忆内容语言')),
         h('select', { className: 'kode-digest-select', value: config.content_language ?? '', disabled: inactive,
           onChange: event => save({ content_language: event.target.value || null }) },
-        h('option', { value: '' }, kodeT('跟随系统')),
+        h('option', { value: '' }, followOptionLabel),
         ...[...new Set(['en', 'zh-CN', 'ja', 'es', 'fr', 'de', 'ru', 'pt-BR', ...(config.content_language ? [config.content_language] : [])])]
-          .map(locale => h('option', { value: locale }, new Intl.DisplayNames([locale], { type: 'language' }).of(locale))))),
+          .map(locale => h('option', { key: locale, value: locale }, formatLocaleName(locale) || locale)))),
     ]
     if (variant === 'inline') return h(React.Fragment, null,
       h('div', { className: 'kode-digest-inline', 'data-inactive': memoryDisabled || undefined }, ...content),

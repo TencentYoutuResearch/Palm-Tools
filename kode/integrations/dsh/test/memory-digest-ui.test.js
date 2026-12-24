@@ -109,8 +109,9 @@ test('the copy of the split sections, and the account device heading, reads in e
 })
 
 /** Renders the shared memory card with the real DigestSettings, in the state a test selects. */
-function memorySettingsHarness({ settings, digest, stateOverrides = {} } = {}) {
+function memorySettingsHarness({ settings, digest, activeLocale, stateOverrides = {}, onPost } = {}) {
   const states = new Map()
+  const requests = []
   let cursor = 0
   const scope = {
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
@@ -123,8 +124,17 @@ function memorySettingsHarness({ settings, digest, stateOverrides = {} } = {}) {
       return [states.get(index), next => states.set(index, typeof next === 'function' ? next(states.get(index)) : next)]
     },
     useIntegrationSettings: () => ({ data: settings ? { settings } : null, busy: false, error: '', update() {}, recoveryNeeded: false }),
-    fetchHost: async url => ({ ok: true, status: 200, json: async () => String(url).includes('view=auto-digest') ? digest : {} }),
+    fetchHost: async (url, init, host) => {
+      requests.push({ url, init, host })
+      if (init?.method === 'POST') {
+        const body = JSON.parse(init.body)
+        const reply = onPost ? await onPost(body, host) : { ...digest, ...body.config }
+        return { ok: true, status: 200, json: async () => reply }
+      }
+      return { ok: true, status: 200, json: async () => String(url).includes('view=auto-digest') ? digest : {} }
+    },
     parseHostJson: res => res.json(),
+    ...(activeLocale === undefined ? {} : { kodeLocaleRuntime: { getSnapshot: () => ({ active: activeLocale }) } }),
     useMemorySummary: () => ({ data: { stats: { pending: 2 } } }), openMemoryPage() {},
     IconChevronDownOutlineRegular: 'chevron', IconSkillOutlineRegular: 'skill', IconClockOutlineRegular: 'clock', IconBranchOutlineRegular: 'branch', IconLinkOutlineRegular: 'link',
     navIcon: (size, ...paths) => ({ type: 'svg', props: { width: size, height: size }, children: paths }), sidebarIconSize: 16,
@@ -146,6 +156,7 @@ function memorySettingsHarness({ settings, digest, stateOverrides = {} } = {}) {
     return { ...node, children: Array.isArray(node.children) ? node.children.map(expand) : node.children }
   }
   return {
+    requests,
     // The first render reads the digest config; the second renders it.
     async render(props = {}) {
       cursor = 0
@@ -153,6 +164,13 @@ function memorySettingsHarness({ settings, digest, stateOverrides = {} } = {}) {
       await new Promise(resolve => setTimeout(resolve, 0))
       cursor = 0
       return expand(scope.parts.SharedMemorySettingsBody({ host: 'local', ...props }))
+    },
+    async renderDigest(props = {}) {
+      cursor = 0
+      expand(scope.parts.DigestSettings({ host: 'local', ...props }))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      cursor = 0
+      return expand(scope.parts.DigestSettings({ host: 'local', ...props }))
     },
     async popover() {
       cursor = 0
@@ -207,6 +225,92 @@ function baseRuntimeCss() {
 const DIGEST_ON = { enabled: true, on_child_report: true, idle_minutes: 10, max_daily_proposals: 4, bot_overrides: {} }
 const DIGEST_OFF = { ...DIGEST_ON, enabled: false }
 const MEMORY_ON = { memory_enabled: true, messaging_enabled: true }
+
+test('digest language option displays resolved Kode locale with safe fallbacks and save() strips read-only fields', async () => {
+  const languageSelect = tree => findAll(tree, node => node.type === 'select').at(-1)
+  const optionLabel = (select, value) => select.children.find(option => option.props?.value === value)?.children?.join('')
+
+  // 1. Default follow option displays effective_content_locale including non-hardcoded tags like zh / zh-Hans.
+  for (const [locale, expected] of [
+    ['zh', '跟随 Kode 语言（当前：中文）'],
+    ['zh-Hans', '跟随 Kode 语言（当前：简体中文）'],
+    ['en', '跟随 Kode 语言（当前：English）'],
+  ]) {
+    const h = memorySettingsHarness({ digest: { ...DIGEST_ON, content_language: null, effective_content_locale: locale, kode_locale: locale } })
+    const select = languageSelect(await h.renderDigest())
+    assert.equal(select.props.value, '')
+    assert.equal(optionLabel(select, ''), expected)
+  }
+
+  // 2. Fallback chain: effective_content_locale -> kode_locale -> activeLocale -> plain label.
+  const fromKodeLocale = languageSelect(await memorySettingsHarness({ digest: { ...DIGEST_ON, content_language: null, kode_locale: 'ja' } }).renderDigest())
+  assert.equal(optionLabel(fromKodeLocale, ''), '跟随 Kode 语言（当前：日本語）')
+
+  const fromActiveLocale = languageSelect(await memorySettingsHarness({ digest: { ...DIGEST_ON, content_language: null }, activeLocale: 'fr' }).renderDigest())
+  assert.equal(optionLabel(fromActiveLocale, ''), '跟随 Kode 语言（当前：français）')
+
+  const noLocale = languageSelect(await memorySettingsHarness({ digest: { ...DIGEST_ON, content_language: null } }).renderDigest())
+  assert.equal(optionLabel(noLocale, ''), '跟随 Kode 语言')
+
+  // Invalid locale strings never throw in Intl.DisplayNames and fall back gracefully.
+  const malformedFollow = languageSelect(await memorySettingsHarness({
+    digest: { ...DIGEST_ON, content_language: null, effective_content_locale: 'invalid!!!', kode_locale: 'bad/tag' },
+    activeLocale: '123',
+  }).renderDigest())
+  assert.equal(optionLabel(malformedFollow, ''), '跟随 Kode 语言')
+
+  // 3. Explicit content_language override keeps selected option and still shows Kode's language on the follow option.
+  const overridden = languageSelect(await memorySettingsHarness({
+    digest: { ...DIGEST_ON, content_language: 'zh-Hans', effective_content_locale: 'zh-Hans', kode_locale: 'ja' },
+    activeLocale: 'en',
+  }).renderDigest())
+  assert.equal(overridden.props.value, 'zh-Hans')
+  assert.equal(optionLabel(overridden, 'zh-Hans'), '简体中文')
+  assert.equal(optionLabel(overridden, ''), '跟随 Kode 语言（当前：日本語）')
+
+  // Invalid explicit content_language falls back to raw value without throwing.
+  const malformedExplicit = languageSelect(await memorySettingsHarness({
+    digest: { ...DIGEST_ON, content_language: 'bad!!!', effective_content_locale: 'bad!!!', kode_locale: 'zh' },
+  }).renderDigest())
+  assert.equal(malformedExplicit.props.value, 'bad!!!')
+  assert.equal(optionLabel(malformedExplicit, 'bad!!!'), 'bad!!!')
+  assert.equal(optionLabel(malformedExplicit, ''), '跟随 Kode 语言（当前：中文）')
+
+  // 4. save() sends ONLY the writable whitelist fields and strips read-only effective_content_locale / kode_locale / unknown keys.
+  const allowedFields = new Set(['enabled', 'on_child_report', 'backends', 'bot_overrides', 'max_daily_proposals', 'idle_minutes', 'content_language'])
+  const saveHarness = memorySettingsHarness({
+    digest: {
+      ...DIGEST_ON,
+      content_language: null,
+      effective_content_locale: 'zh',
+      kode_locale: 'zh',
+      extra_readonly: 'must-not-be-sent',
+    },
+  })
+  const tree = await saveHarness.renderDigest({ host: 'ssh-dev' })
+  const select = languageSelect(tree)
+  await select.props.onChange({ target: { value: 'ja' } })
+  const masterSwitch = findAll(tree, node => node.type === 'button' && node.props?.role === 'switch')[0]
+  await masterSwitch.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await select.props.onChange({ target: { value: '' } })
+
+  const posts = saveHarness.requests.filter(req => req.init?.method === 'POST')
+  assert.equal(posts.length, 3)
+  for (const post of posts) {
+    assert.equal(post.host, 'ssh-dev')
+    const body = JSON.parse(post.init.body)
+    assert.equal(body.action, 'auto-digest')
+    assert.ok(!('effective_content_locale' in body.config), 'effective_content_locale must be stripped')
+    assert.ok(!('kode_locale' in body.config), 'kode_locale must be stripped')
+    assert.ok(!('extra_readonly' in body.config), 'unknown read-only fields must be stripped')
+    for (const key of Object.keys(body.config)) {
+      assert.ok(allowedFields.has(key), `unexpected field ${key}`)
+    }
+  }
+  assert.equal(JSON.parse(posts[0].init.body).config.content_language, 'ja')
+  assert.equal(JSON.parse(posts[1].init.body).config.enabled, false)
+  assert.equal(JSON.parse(posts[2].init.body).config.content_language, null)
+})
 
 test('the shared memory card CSS keeps the digest block flat and leaves the popover frame alone', () => {
   const css = runtimeCss()

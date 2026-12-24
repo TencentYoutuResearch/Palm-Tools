@@ -5416,3 +5416,51 @@ test('ImportSessionModal CSS overrides base Modal width and prevents cell overla
   assert.match(styles, /@container\(max-width:560px\)\{\.kode-import-thead,\.kode-import-row,\.kode-import-skel-row\{grid-template-columns:minmax\(0,1\.5fr\) minmax\(0,1fr\) 84px[^}]*\}\.kode-import-col-id,\.kode-import-col-time\{display:none\}/)
   assert.match(styles, /@media\(max-width:720px\)\{\.kode-import-thead,\.kode-import-row,\.kode-import-skel-row\{grid-template-columns:minmax\(0,1\.5fr\) minmax\(0,1fr\) 84px[^}]*\}\.kode-import-col-id,\.kode-import-col-time\{display:none\}/)
 })
+
+test('active locale sync always writes to local /api/kode/memory even when an SSH remote host is active', () => {
+  const localFetchCalls = []
+  const transportFetchCalls = []
+  const listeners = new Set()
+  let active = 'zh-CN', revision = 0
+  const locale = {
+    register: () => () => {},
+    bind: () => key => key,
+    getSnapshot: () => ({ active, revision }),
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    setActive(next) { active = next; revision++; for (const fn of listeners) fn() },
+  }
+  const kodeTransport = {
+    current: 'ssh-prod',
+    path: (url, host = 'ssh-prod') => host === 'local' ? url : `/api/kode/transport/${host}${url}`,
+    subscribe: () => () => {},
+    fetch: (url, init, host) => {
+      transportFetchCalls.push({ url, init, host })
+      return Promise.resolve({ ok: true, json: async () => ({}) })
+    },
+  }
+  const c = client(undefined, {}, { locale, kodeTransport }, {
+    fetch: (url, init) => {
+      localFetchCalls.push({ url, init })
+      return Promise.resolve({ ok: true, json: async () => ({}) })
+    },
+  })
+
+  const memoryLocaleCalls = () => localFetchCalls.filter(call => call.url === '/api/kode/memory' && call.init?.method === 'POST')
+  assert.equal(memoryLocaleCalls().length, 1)
+  assert.equal(memoryLocaleCalls()[0].init.credentials, 'same-origin')
+  assert.deepEqual(JSON.parse(memoryLocaleCalls()[0].init.body), { action: 'locale', locale: 'zh-CN' })
+
+  locale.setActive('ja')
+  locale.setActive('en')
+  assert.deepEqual(memoryLocaleCalls().map(call => JSON.parse(call.init.body)), [
+    { action: 'locale', locale: 'zh-CN' },
+    { action: 'locale', locale: 'ja' },
+    { action: 'locale', locale: 'en' },
+  ])
+  assert.ok(localFetchCalls.every(call => !String(call.url).includes('/api/kode/transport/')), 'never posts to remote transport path')
+  assert.ok(transportFetchCalls.every(call => call.url !== '/api/kode/memory'), 'never routes locale sync through kodeTransport.fetch')
+
+  for (const dispose of c.disposers) dispose()
+  locale.setActive('fr')
+  assert.equal(memoryLocaleCalls().length, 3, 'unsubscribed after plugin disposal')
+})

@@ -22,6 +22,26 @@
     : template
   let kodeTranslate = (key, params) => interpolate(key, params), kodeLocaleRuntime
   const kodeT = (key, params) => kodeTranslate(key, params)
+  // Normalize DSH's active locale to canonical BCP-47 accepted by the backend
+  // `valid_locale` rule (2–3 lowercase language letters + optional 2–8 char
+  // alphanumeric subtags, <= 35 chars). Returns '' for unusable values.
+  function normalizeKodeLocale(raw) {
+    if (typeof raw !== 'string') return ''
+    const trimmed = raw.trim().replace(/_/g, '-')
+    if (!trimmed || trimmed.length > 35) return ''
+    const parts = trimmed.split('-')
+    const language = parts[0].toLowerCase()
+    if (!/^[a-z]{2,3}$/.test(language)) return ''
+    const normalized = [language]
+    for (let i = 1; i < parts.length; i++) {
+      const part = parts[i]
+      if (!/^[A-Za-z0-9]{2,8}$/.test(part)) return ''
+      if (/^[A-Za-z]{4}$/.test(part)) normalized.push(part[0].toUpperCase() + part.slice(1).toLowerCase())
+      else if (/^[A-Za-z]{2}$/.test(part)) normalized.push(part.toUpperCase())
+      else normalized.push(part.toLowerCase())
+    }
+    return normalized.join('-')
+  }
   function installKodeLocale(ctx) {
     const locale = ctx.locale
     if (!locale || !kodeDictionaries) return
@@ -30,6 +50,32 @@
     }
     kodeTranslate = locale.bind(KODE_LOCALE_NS)
     kodeLocaleRuntime = locale
+    ctx.effect(() => {
+      let lastSynced = ''
+      let disposed = false
+      const sync = () => {
+        if (disposed || typeof fetch !== 'function') return
+        const next = normalizeKodeLocale(locale.getSnapshot?.()?.active)
+        if (!next || next === lastSynced) return
+        lastSynced = next
+        // Always post directly to the local host's `/api/kode/memory` — never
+        // route through a remote SSH host's `/api/kode/transport/<host>`.
+        try {
+          Promise.resolve(fetch('/api/kode/memory', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'locale', locale: next }),
+          })).catch(() => {})
+        } catch {}
+      }
+      const unsubscribe = typeof locale.subscribe === 'function' ? locale.subscribe(sync) : undefined
+      sync()
+      return () => {
+        disposed = true
+        unsubscribe?.()
+      }
+    }, 'kode: sync active locale to local memory')
   }
   // Slot outlets already re-render on locale revisions (the renderer's
   // useLocaleRevision). Portals and other React trees opt into the same refresh.

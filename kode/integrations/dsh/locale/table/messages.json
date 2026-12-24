@@ -23139,6 +23139,24 @@
       "pt": "Acompanhar o fundo do avatar",
       "ru": "Совпадать с фоном аватара"
     },
+    "跟随 Kode 语言": {
+      "en": "Follow Kode language",
+      "ja": "Kode の言語に合わせる",
+      "es": "Seguir el idioma de Kode",
+      "fr": "Suivre la langue de Kode",
+      "de": "Kode-Sprache verwenden",
+      "ru": "Следовать языку Kode",
+      "pt": "Seguir o idioma do Kode"
+    },
+    "跟随 Kode 语言（当前：{language}）": {
+      "en": "Follow Kode language (current: {language})",
+      "ja": "Kode の言語に合わせる（現在：{language}）",
+      "es": "Seguir el idioma de Kode (actual: {language})",
+      "fr": "Suivre la langue de Kode (actuelle : {language})",
+      "de": "Kode-Sprache verwenden (aktuell: {language})",
+      "ru": "Следовать языку Kode (текущий: {language})",
+      "pt": "Seguir o idioma do Kode (atual: {language})"
+    },
     "跟随系统": {
       "en": "Follow system",
       "ja": "システム設定に従う",
