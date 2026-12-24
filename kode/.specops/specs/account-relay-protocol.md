@@ -252,9 +252,11 @@ with `sessions: true` in `/api/v1/healthz`; it needs
   sid.salt.generation)`, 30 days sliding. The database stores no token,
   only the generation. `POST /api/v1/auth/token {refresh_token}` bumps the
   generation (compare-and-set) and returns a new pair plus the profile. The
-  previous generation within 60 s returns the current token again, so two
-  processes refreshing together both succeed; an older generation is a
-  replay and revokes the session.
+  previous generation returns the current pair again for five minutes, so
+  two processes refreshing together both succeed and a client whose
+  rotation response was lost catches up on a later attempt. After that, as
+  for any older generation, the token is a replay: the relay logs the
+  device name, revokes the session and answers `401 refresh_replayed`.
 - **Exchange.** `POST /api/v1/auth/session {provider_token, method?,
   email?}` turns a valid CloudBase access token into a relay session for the
   calling device: email sign-in uses it right after CloudBase sign-in, and
@@ -274,8 +276,14 @@ with `sessions: true` in `/api/v1/healthz`; it needs
   end with the process (local runs only).
 
 Clients serialize refreshes (desktop: in-process and file locks across the
-GUI and its workbench service; phone: one in-flight refresh), and a failed
-exchange never fails a sign-in; it is retried after five minutes.
+GUI and its workbench service; phone: one in-flight refresh) and use a new
+pair before storing it. A failed exchange never fails a sign-in; it is
+retried after five minutes. Only a refresh answered with 401 ends a
+client's session (for the provider's own tokens, `invalid_grant` as well).
+Any other answer or a lost response keeps it and is retried with a growing
+delay, 30 s doubling to 15 minutes on the phone. The phone records each
+sign-out with its time, status and error code, and shows the reason for one
+nobody asked for on the pairing screen.
 
 ## Sign-in methods
 

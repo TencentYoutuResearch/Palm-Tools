@@ -13,7 +13,8 @@
 //!   a leaked table cannot mint tokens. Each refresh bumps the generation.
 //! - A refresh with the previous generation inside [`REUSE_GRACE`] returns
 //!   the current token again, so two processes refreshing together both
-//!   succeed. Any older token is a replay: the session is revoked.
+//!   succeed and a client whose rotation response was lost recovers. Any
+//!   older token is a replay: the session is revoked.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -42,7 +43,13 @@ pub const ISSUER: &str = "kode-relay";
 const REFRESH_PREFIX: &str = "kr1";
 const ACCESS_TTL: Duration = Duration::from_secs(3600);
 const REFRESH_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
-const REUSE_GRACE: Duration = Duration::from_secs(60);
+/// How long after a rotation its spent refresh token still returns the
+/// current pair. Processes refreshing together retry within seconds. A phone
+/// whose rotation response never arrived still holds the spent token and
+/// presents it again on its next attempt, which comes after its 15 s
+/// timeout and a backoff that starts at 30 s; the window spans several such
+/// attempts. A phone away for longer is still treated as a replay.
+const REUSE_GRACE: Duration = Duration::from_secs(5 * 60);
 /// How long a verified session's state is trusted before it is re-read.
 const STATE_TTL: Duration = Duration::from_secs(60);
 /// Replays are recognised this many generations back; older garbage is
@@ -222,8 +229,9 @@ impl Sessions {
                 .chain((row.generation > 0).then_some(row.generation - 1))
                 .any(|generation| self.matches(&row, generation, mac));
             if replayed {
-                tracing::warn!(user = %row.user_id, session = %session_id, "refresh token replayed; session revoked");
+                tracing::warn!(user = %row.user_id, session = %session_id, device = %row.device_name, "refresh token replayed; session revoked");
                 self.revoke(session_id).await?;
+                return Err(ApiError::RefreshReplayed);
             }
             return Err(ApiError::Unauthorized);
         }
@@ -953,6 +961,89 @@ mod tests {
         assert!(sessions.refresh(&next.refresh_token).await.is_err(), "replay revokes the session");
         sessions.states.lock().clear();
         assert!(matches!(sessions.verify(&next.access_token).await, Some(Err(_))));
+    }
+
+    /// Moves the session's last rotation [by] into the past.
+    fn backdate(store: &MemoryStore, session_id: &str, by: Duration) {
+        store.rows.lock().get_mut(session_id).unwrap().rotated_at -= by.as_millis() as i64;
+    }
+
+    #[tokio::test]
+    async fn a_spent_token_inside_the_grace_window_returns_the_current_pair() {
+        let store = Arc::new(MemoryStore::default());
+        let sessions = Sessions::new(&[7u8; 32], store.clone()).unwrap();
+        let first = sessions.start("alice", "phone-1", "iPhone", "palm").await.unwrap();
+        // The relay rotated, but the response never reached the phone, which
+        // still holds the spent token when it tries again just before the
+        // window closes.
+        let current = sessions.refresh(&first.refresh_token).await.unwrap();
+        let id = first.session.session_id.as_str();
+        backdate(&store, id, REUSE_GRACE - Duration::from_secs(1));
+        let again = sessions.refresh(&first.refresh_token).await.unwrap();
+        assert_eq!(again.refresh_token, current.refresh_token, "the phone catches up");
+        assert!(store.rows.lock()[id].revoked_at.is_none(), "not a replay");
+        let next = sessions.refresh(&again.refresh_token).await.unwrap();
+        assert_ne!(next.refresh_token, current.refresh_token, "the session goes on");
+    }
+
+    #[tokio::test]
+    async fn a_spent_token_past_the_grace_window_is_a_replay() {
+        let store = Arc::new(MemoryStore::default());
+        let sessions = Sessions::new(&[7u8; 32], store.clone()).unwrap();
+        let first = sessions.start("alice", "phone-1", "iPhone", "palm").await.unwrap();
+        let current = sessions.refresh(&first.refresh_token).await.unwrap();
+        let id = first.session.session_id.as_str();
+        backdate(&store, id, REUSE_GRACE + Duration::from_secs(1));
+        assert!(matches!(
+            sessions.refresh(&first.refresh_token).await,
+            Err(ApiError::RefreshReplayed)
+        ));
+        assert!(store.rows.lock()[id].revoked_at.is_some());
+        // The pair issued by the lost rotation ended with the session.
+        assert!(matches!(
+            sessions.refresh(&current.refresh_token).await,
+            Err(ApiError::Unauthorized)
+        ));
+    }
+
+    /// Collects what `tracing` formats while a future runs.
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl<'a> tracing_subscriber::fmt::writer::MakeWriter<'a> for Log {
+        type Writer = LogWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            LogWriter(self.0.clone())
+        }
+    }
+
+    struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replay_logs_the_device_whose_session_was_revoked() {
+        use tracing::instrument::WithSubscriber;
+
+        let sessions = sessions();
+        let first = sessions.start("alice", "phone-1", "黑钛机", "palm").await.unwrap();
+        let next = sessions.refresh(&first.refresh_token).await.unwrap();
+        sessions.refresh(&next.refresh_token).await.unwrap();
+        let log = Log::default();
+        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(log.clone()).finish();
+        let _ = sessions.refresh(&first.refresh_token).with_subscriber(subscriber).await;
+        let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("refresh token replayed") && text.contains("黑钛机"), "{text}");
     }
 
     #[tokio::test]

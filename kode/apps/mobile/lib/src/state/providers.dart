@@ -2,6 +2,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -10,6 +12,7 @@ import '../api/api_client.dart';
 import '../protocol/bot_tasks.dart';
 import '../protocol/bot_roster.dart';
 import '../protocol/protocol.dart';
+import '../storage/account_signout_log.dart';
 import '../storage/account_storage.dart';
 import '../storage/device_name.dart';
 import '../storage/install_id.dart';
@@ -45,10 +48,20 @@ final appForegroundProvider = StateProvider<bool>((ref) => true);
 /// Set by sign-in so the devices screen offers a name and palm enrolment once.
 final accountOnboardingProvider = StateProvider<bool>((ref) => false);
 
+/// How long the account waits before refreshing again after a failed
+/// attempt. Tests shorten it.
+final accountRetryDelayProvider = Provider<Duration Function(int failures)>(
+  (ref) => accountRetryDelay,
+);
+
 /// The signed-in Kode account, shared by every account-relay desktop.
 ///
 /// The access token is refreshed shortly before it expires and swapped into
 /// relay endpoints in place, so screens keep working across rotations.
+///
+/// Only the refresh being refused with HTTP 401 ends the session. Any other
+/// failure, an unreachable relay or a lost response, keeps it and is retried
+/// after a growing delay.
 class AccountNotifier extends Notifier<AccountSession?> {
   Timer? _refreshTimer;
 
@@ -62,6 +75,20 @@ class AccountNotifier extends Notifier<AccountSession?> {
   /// After a failed exchange, no new attempt before this time.
   DateTime _upgradeRetryAt = DateTime.fromMillisecondsSinceEpoch(0);
 
+  /// Refresh attempts in a row that failed without the token being refused,
+  /// and when the next one may run. Callers are handed the current session
+  /// until then.
+  int _failures = 0;
+  DateTime? _retryAt;
+
+  /// The current session when the secure storage could not take it. It is
+  /// in use already; only the next launch depends on the stored copy.
+  AccountSession? _unsaved;
+
+  /// Raised by every sign-out, so a refresh still in flight then cannot
+  /// bring the session back.
+  int _signOuts = 0;
+
   bool _wantsUpgrade(AccountSession session) =>
       !session.relaySession &&
       !_sessionsUnsupported &&
@@ -70,6 +97,11 @@ class AccountNotifier extends Notifier<AccountSession?> {
   @override
   AccountSession? build() {
     ref.onDispose(() => _refreshTimer?.cancel());
+    // The phone was locked, or not unlocked yet after a restart, the last
+    // time the session was written.
+    ref.listen(appForegroundProvider, (_, foreground) {
+      if (foreground) unawaited(_persistPending());
+    });
     return null;
   }
 
@@ -80,9 +112,11 @@ class AccountNotifier extends Notifier<AccountSession?> {
     return ensureFresh();
   }
 
+  /// Makes [session] the account of this phone. It is in use from here on;
+  /// the stored copy only matters to the next launch.
   Future<void> signIn(AccountSession session) async {
-    await ref.read(accountStorageProvider).save(session);
     _apply(session);
+    await _persist(session);
   }
 
   Future<void> setName(String name) async {
@@ -93,14 +127,30 @@ class AccountNotifier extends Notifier<AccountSession?> {
   }
 
   /// Forgets the account and every account desktop saved on this phone.
-  Future<void> signOut() async {
+  /// [reason] stays on the phone so the sign-out can be explained later;
+  /// [refusal] is the answer that ended the session.
+  Future<void> signOut({
+    AccountSignOutReason reason = AccountSignOutReason.user,
+    ApiException? refusal,
+  }) async {
     _refreshTimer?.cancel();
+    _retryAt = null;
+    _failures = 0;
+    _unsaved = null;
+    _signOuts++;
     final session = state;
     if (session != null) {
       unawaited(ref.read(accountClientProvider).signOut(session));
     }
     state = null;
-    await ref.read(accountStorageProvider).clear();
+    try {
+      await ref.read(accountStorageProvider).clear();
+    } catch (error) {
+      // A stored session left behind is refused on the next launch, which
+      // signs it out again.
+      debugPrint('[account] stored session was not cleared: $error');
+    }
+    if (session != null) await _recordSignOut(reason, refusal);
     final storage = ref.read(endpointStorageProvider);
     var collection = await storage.loadCollection();
     for (final endpoint in collection.endpoints.where((e) => e.isRelay)) {
@@ -115,8 +165,13 @@ class AccountNotifier extends Notifier<AccountSession?> {
   Future<AccountSession?> ensureFresh() {
     final session = state;
     if (session == null) return Future.value(null);
+    unawaited(_persistPending());
     if (!session.needsRefresh(DateTime.now()) && !_wantsUpgrade(session)) {
       _schedule(session);
+      return Future.value(session);
+    }
+    // The last refresh failed and is still waiting out its delay.
+    if (_retryAt case final retryAt? when DateTime.now().isBefore(retryAt)) {
       return Future.value(session);
     }
     return _inflight ??= _refresh(session).whenComplete(() => _inflight = null);
@@ -124,6 +179,7 @@ class AccountNotifier extends Notifier<AccountSession?> {
 
   Future<AccountSession?> _refresh(AccountSession session) async {
     final client = ref.read(accountClientProvider);
+    final signOuts = _signOuts;
     try {
       var next = session.needsRefresh(DateTime.now())
           ? await client.refresh(session)
@@ -138,30 +194,90 @@ class AccountNotifier extends Notifier<AccountSession?> {
           } else {
             next = upgraded;
           }
-        } catch (_) {
+        } catch (error) {
           // The CloudBase session still works; try again later.
+          debugPrint('[account] relay session exchange failed: $error');
           _upgradeRetryAt = DateTime.now().add(const Duration(minutes: 5));
         }
       }
+      // Signed out while the request was away.
+      if (signOuts != _signOuts) return null;
       if (identical(next, session)) {
         _schedule(session);
         return session;
       }
-      await ref.read(accountStorageProvider).save(next);
+      // The relay has already spent the refresh token in [session]. The new
+      // pair is in use from here on, so the spent one is never presented
+      // again; only then is the new pair stored for the next launch.
       _apply(next);
+      await _persist(next);
       return next;
     } on ApiException catch (error) {
-      // The provider rejected the refresh token: the session is over.
-      if (error.status >= 400 && error.status < 500) {
-        await signOut();
+      // The refresh itself refused the token: the session is over.
+      if (error.status == 401) {
+        await signOut(
+          reason: AccountSignOutReason.refreshRejected,
+          refusal: error,
+        );
         return null;
       }
-    } catch (_) {}
+      return signOuts == _signOuts ? _retryLater(session, error) : null;
+    } catch (error) {
+      return signOuts == _signOuts ? _retryLater(session, error) : null;
+    }
+  }
+
+  /// Keeps [session] and tries again after a growing delay. A refusal is
+  /// handled before this; what is left says nothing about the session.
+  AccountSession _retryLater(AccountSession session, Object error) {
+    final delay = ref.read(accountRetryDelayProvider)(++_failures);
+    _retryAt = DateTime.now().add(delay);
+    debugPrint(
+      '[account] refresh attempt $_failures failed, retrying in '
+      '${delay.inSeconds}s: ${_describeFailure(error)}',
+    );
     _refreshTimer?.cancel();
-    _refreshTimer = Timer(const Duration(seconds: 30), () {
+    _refreshTimer = Timer(delay, () {
       unawaited(ensureFresh());
     });
     return session;
+  }
+
+  /// Stores [session] for the next launch. A failure is logged and retried
+  /// when the storage is writable again: the session is in use either way.
+  Future<void> _persist(AccountSession session) async {
+    try {
+      await ref.read(accountStorageProvider).save(session);
+      if (identical(_unsaved, session)) _unsaved = null;
+    } catch (error) {
+      _unsaved = session;
+      debugPrint('[account] session was not stored, retrying later: $error');
+    }
+  }
+
+  Future<void> _persistPending() async {
+    final pending = _unsaved;
+    if (pending != null) await _persist(pending);
+  }
+
+  Future<void> _recordSignOut(
+    AccountSignOutReason reason,
+    ApiException? refusal,
+  ) async {
+    final signOut = AccountSignOut(
+      at: DateTime.now(),
+      reason: reason,
+      status: refusal?.status,
+      code: refusal?.error,
+      deviceName: await DeviceName.load(),
+    );
+    debugPrint('[account] $signOut');
+    try {
+      await ref.read(accountSignOutLogProvider).record(signOut);
+    } catch (error) {
+      debugPrint('[account] sign-out was not recorded: $error');
+    }
+    ref.invalidate(lastAccountSignOutProvider);
   }
 
   void _apply(AccountSession session) {
@@ -181,7 +297,10 @@ class AccountNotifier extends Notifier<AccountSession?> {
     ];
   }
 
+  /// Schedules the next refresh of a session whose last attempt stands.
   void _schedule(AccountSession session) {
+    _failures = 0;
+    _retryAt = null;
     _refreshTimer?.cancel();
     final due = DateTime.fromMillisecondsSinceEpoch(
       session.expiresAt,
@@ -191,6 +310,13 @@ class AccountNotifier extends Notifier<AccountSession?> {
     });
   }
 }
+
+/// A failure for the log, without whatever the request carried.
+String _describeFailure(Object error) => switch (error) {
+  ApiException() => 'HTTP ${error.status} ${error.error}: ${error.detail}',
+  DioException() => '${error.type.name}: ${error.message}',
+  _ => '$error',
+};
 
 final accountProvider = NotifierProvider<AccountNotifier, AccountSession?>(
   AccountNotifier.new,

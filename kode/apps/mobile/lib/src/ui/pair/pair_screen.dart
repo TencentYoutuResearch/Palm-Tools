@@ -11,6 +11,7 @@ import '../../api/account_client.dart';
 import '../../api/api_client.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
+import '../../storage/account_signout_log.dart';
 import '../theme.dart';
 import '../glass.dart';
 import '../palm/palm_capture_screen.dart';
@@ -188,6 +189,24 @@ class _PairScreenState extends ConsumerState<PairScreen> {
     }
   }
 
+  Widget _buildSignOutNotice(ColorScheme colors, AccountSignOut signOut) {
+    final localizations = MaterialLocalizations.of(context);
+    final at = localizations.formatTimeOfDay(
+      TimeOfDay.fromDateTime(signOut.at),
+    );
+    final answer = [
+      if (signOut.status != null) 'HTTP ${signOut.status}',
+      ?signOut.code,
+    ].join(', ');
+    return Text(
+      'Kode signed this phone out at $at because the account session ended'
+      '${answer.isEmpty ? '' : ' ($answer)'}. Sign in to see your desktops '
+      'again.',
+      key: const ValueKey('account-sign-out-notice'),
+      style: TextStyle(color: colors.onSurfaceVariant),
+    );
+  }
+
   bool _handleQr(String raw) {
     final login = QrLoginHandoff.tryParseUri(raw);
     final palm = PalmHandoff.tryParse(raw);
@@ -357,6 +376,8 @@ class _PairScreenState extends ConsumerState<PairScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    // A sign-out nobody asked for lands here; say what ended the session.
+    final signOut = ref.watch(lastAccountSignOutProvider).valueOrNull;
     return GlassScaffold(
       appBar: GlassAppBar(title: const Text('Pair with kode')),
       body: SafeArea(
@@ -370,6 +391,10 @@ class _PairScreenState extends ConsumerState<PairScreen> {
               icon: const Icon(Icons.account_circle_outlined),
               label: const Text('Sign in with a Kode account instead'),
             ),
+            if (signOut?.reason == AccountSignOutReason.refreshRejected) ...[
+              const SizedBox(height: 8),
+              _buildSignOutNotice(colors, signOut!),
+            ],
             const SizedBox(height: 8),
             TextButton.icon(
               onPressed: _claiming
