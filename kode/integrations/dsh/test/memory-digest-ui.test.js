@@ -108,15 +108,55 @@ test('the copy of the split sections, and the account device heading, reads in e
   assert.equal(account.match(/(?<!kodeT\()'关联设备'/g), null, 'no bare Linked device heading remains')
 })
 
+class MockLocaleRuntime {
+  constructor(activeLocale) {
+    this.listeners = new Set()
+    this.active = activeLocale
+    this.revision = 0
+  }
+  subscribe(fn) {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+  getSnapshot() {
+    return { active: this.active, revision: this.revision }
+  }
+  setLocale(next) {
+    this.active = next
+    this.revision++
+    for (const fn of this.listeners) fn()
+  }
+}
+
+class MockLocaleSyncStore {
+  constructor(initial) {
+    this.listeners = new Set()
+    this.snapshot = initial
+  }
+  subscribe(fn) {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+  getSnapshot() {
+    return this.snapshot
+  }
+  publish(patch, bumpRevision = false) {
+    this.snapshot = {
+      ...this.snapshot,
+      ...patch,
+      ...(bumpRevision ? { revision: (this.snapshot?.revision ?? 0) + 1 } : {}),
+    }
+    for (const fn of this.listeners) fn()
+  }
+}
+
 /** Renders the shared memory card with the real DigestSettings, in the state a test selects. */
-function memorySettingsHarness({ settings, digest, activeLocale, syncState, stateOverrides = {}, onGetDigest, onPost } = {}) {
+function memorySettingsHarness({ settings, digest, activeLocale, syncState, stateOverrides = {}, onGetDigest, onPost, keepSubscribed = false } = {}) {
   const states = new Map()
   const requests = []
-  const localeListeners = new Set()
-  const syncListeners = new Set()
-  let currentLocale = activeLocale
-  let localeRevision = 0
-  let currentSync = syncState ? {
+  const storeSubscriptions = []
+  const localeRuntime = activeLocale === undefined ? undefined : new MockLocaleRuntime(activeLocale)
+  const localeSyncStore = syncState ? new MockLocaleSyncStore({
     revision: 0,
     desired: '',
     synced: '',
@@ -125,13 +165,28 @@ function memorySettingsHarness({ settings, digest, activeLocale, syncState, stat
     kode_locale: null,
     effective_content_locale: null,
     ...syncState,
-  } : null
+  }) : null
   let cursor = 0
   const scope = {
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     React: { Fragment: 'fragment' }, kodeT,
     Button: 'Button',
-    useSyncExternalStore: (subscribe, get) => { subscribe(() => {}); return get() },
+    BotSegmentedChoice: 'BotSegmentedChoice',
+    BOT_MEMORY_MODES: [{ value: null }, { value: true }, { value: false }],
+    useSyncExternalStore: (subscribe, get, getServer) => {
+      let notified = 0
+      const unsubscribe = subscribe(() => { notified++ })
+      storeSubscriptions.push({
+        subscribe,
+        get,
+        getServer,
+        unsubscribe,
+        get notified() { return notified },
+      })
+      if (!keepSubscribed && typeof unsubscribe === 'function') unsubscribe()
+      if (typeof getServer === 'function') getServer()
+      return get()
+    },
     useRef: value => ({ current: value }),
     useEffect: effect => effect(), setInterval: () => 0, clearInterval() {}, document: { hidden: false, addEventListener() {}, removeEventListener() {} },
     useState: initial => {
@@ -154,18 +209,8 @@ function memorySettingsHarness({ settings, digest, activeLocale, syncState, stat
       return { ok: true, status: 200, json: async () => ({}) }
     },
     parseHostJson: res => res.json(),
-    ...(activeLocale === undefined ? {} : {
-      kodeLocaleRuntime: {
-        subscribe: fn => { localeListeners.add(fn); return () => localeListeners.delete(fn) },
-        getSnapshot: () => ({ active: currentLocale, revision: localeRevision }),
-      },
-    }),
-    ...(currentSync === null ? {} : {
-      kodeLocaleSyncStore: {
-        subscribe: fn => { syncListeners.add(fn); return () => syncListeners.delete(fn) },
-        getSnapshot: () => currentSync,
-      },
-    }),
+    ...(localeRuntime === undefined ? {} : { kodeLocaleRuntime: localeRuntime }),
+    ...(localeSyncStore === null ? {} : { kodeLocaleSyncStore: localeSyncStore }),
     useMemorySummary: () => ({ data: { stats: { pending: 2 } } }), openMemoryPage() {},
     IconChevronDownOutlineRegular: 'chevron', IconSkillOutlineRegular: 'skill', IconClockOutlineRegular: 'clock', IconBranchOutlineRegular: 'branch', IconLinkOutlineRegular: 'link',
     navIcon: (size, ...paths) => ({ type: 'svg', props: { width: size, height: size }, children: paths }), sidebarIconSize: 16,
@@ -188,18 +233,14 @@ function memorySettingsHarness({ settings, digest, activeLocale, syncState, stat
   }
   return {
     requests,
+    storeSubscriptions,
+    localeRuntime,
+    localeSyncStore,
     setLocale(next) {
-      currentLocale = next
-      localeRevision++
-      for (const fn of localeListeners) fn()
+      localeRuntime?.setLocale(next)
     },
     publishSync(patch, bumpRevision = false) {
-      currentSync = {
-        ...currentSync,
-        ...patch,
-        ...(bumpRevision ? { revision: (currentSync?.revision ?? 0) + 1 } : {}),
-      }
-      for (const fn of syncListeners) fn()
+      localeSyncStore?.publish(patch, bumpRevision)
     },
     renderDigestOnce(props = {}) {
       cursor = 0
@@ -273,6 +314,77 @@ function baseRuntimeCss() {
 const DIGEST_ON = { enabled: true, on_child_report: true, idle_minutes: 10, max_daily_proposals: 4, bot_overrides: {} }
 const DIGEST_OFF = { ...DIGEST_ON, enabled: false }
 const MEMORY_ON = { memory_enabled: true, messaging_enabled: true }
+
+test('DigestSettings preserves prototype method `this` on class-based locale stores and keeps stable store callbacks across surfaces', async () => {
+  const syncState = {
+    revision: 1,
+    desired: 'zh',
+    synced: 'zh',
+    inFlight: false,
+    kode_locale: 'zh',
+    effective_content_locale: 'zh',
+  }
+
+  // Exercise all three affected entry points (Settings panel, Memory page popover, Partner Memory tab)
+  // against class prototype `.subscribe` / `.getSnapshot` implementations that access `this.listeners`.
+  const h = memorySettingsHarness({
+    settings: MEMORY_ON,
+    digest: { ...DIGEST_ON, content_language: null, kode_locale: 'zh', effective_content_locale: 'zh' },
+    activeLocale: 'zh',
+    syncState,
+    keepSubscribed: true,
+  })
+
+  await h.render()
+  assert.equal(h.storeSubscriptions.length, 4, 'two renders x two readStore calls')
+  assert.equal(h.localeRuntime.listeners.size, 2)
+  assert.equal(h.localeSyncStore.listeners.size, 2)
+
+  // Stable module-level wrapper references prevent useSyncExternalStore from tearing down and resubscribing every render.
+  const [firstRuntimeSub, firstSyncSub, secondRuntimeSub, secondSyncSub] = h.storeSubscriptions
+  assert.equal(firstRuntimeSub.subscribe, secondRuntimeSub.subscribe)
+  assert.equal(firstRuntimeSub.get, secondRuntimeSub.get)
+  assert.equal(firstRuntimeSub.getServer, secondRuntimeSub.getServer)
+  assert.equal(firstSyncSub.subscribe, secondSyncSub.subscribe)
+  assert.equal(firstSyncSub.get, secondSyncSub.get)
+  assert.equal(firstSyncSub.getServer, secondSyncSub.getServer)
+
+  // Notifications reach registered listeners and unsubscribing cleans up `this.listeners`.
+  h.setLocale('en')
+  h.publishSync({ desired: 'en', synced: 'en', kode_locale: 'en', effective_content_locale: 'en' }, true)
+  assert.equal(firstRuntimeSub.notified, 1)
+  assert.equal(firstSyncSub.notified, 1)
+  for (const sub of h.storeSubscriptions) sub.unsubscribe()
+  assert.equal(h.localeRuntime.listeners.size, 0)
+  assert.equal(h.localeSyncStore.listeners.size, 0)
+
+  // Shared memory page digest popover and partner profile memory row render without losing `this`.
+  const popoverHarness = memorySettingsHarness({
+    settings: MEMORY_ON,
+    digest: DIGEST_ON,
+    activeLocale: 'en',
+    syncState,
+    stateOverrides: { 3: true },
+  })
+  const popoverTree = await popoverHarness.popover()
+  assert.equal(findAll(popoverTree, node => node.props?.id === 'kode-digest-popover').length, 1)
+
+  const partnerHarness = memorySettingsHarness({
+    digest: DIGEST_ON,
+    activeLocale: 'en',
+    syncState,
+  })
+  const partnerRow = await partnerHarness.renderDigest({ botId: 'partner-1' })
+  assert.match(partnerRow.props.className, /kode-bot-memory-row/)
+
+  // Class-based kodeLocaleSyncStore alone (without kodeLocaleRuntime) also preserves `this`.
+  const syncOnlyHarness = memorySettingsHarness({
+    digest: DIGEST_ON,
+    syncState,
+  })
+  await syncOnlyHarness.renderDigest()
+  assert.equal(syncOnlyHarness.localeSyncStore.listeners.size, 0)
+})
 
 test('digest language option displays resolved Kode locale with safe fallbacks and save() strips read-only fields', async () => {
   const languageSelect = tree => findAll(tree, node => node.type === 'select').at(-1)
