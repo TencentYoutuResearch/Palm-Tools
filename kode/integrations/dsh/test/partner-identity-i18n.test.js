@@ -44,7 +44,7 @@ test('child-session pills and identity labels are localized through the copy tab
 
 test('English action labels wrap instead of squeezing the partner name', () => {
   assert.match(styles, /\.kode-environment-identity\{[^}]*flex-wrap:wrap/, 'the identity row wraps its actions')
-  assert.match(styles, /\.kode-identity-lines\{[^}]*flex:1 1 160px/, 'the name/type column keeps a readable basis')
+  assert.match(styles, /\.kode-identity-lines\{[^}]*flex:1 1 76px/, 'compact CJK actions stay inline at 280-320px while wider English actions wrap')
   assert.match(styles, /\.kode-identity-actions\{[^}]*margin-inline-start:auto/, 'wrapped actions stay right aligned')
   assert.match(styles, /\.kode-identity-name>strong\{[^}]*text-overflow:ellipsis/, 'a long name still ellipsizes as a last resort')
   assert.match(styles, /\.kode-identity-type\{[^}]*text-overflow:ellipsis/, 'a long Agent type still ellipsizes as a last resort')
