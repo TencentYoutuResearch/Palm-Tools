@@ -9,10 +9,11 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../api/account_client.dart';
 import '../../api/api_client.dart';
+import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
 import '../../storage/account_signout_log.dart';
-import '../theme.dart';
+import '../dsh_vector_icon.dart';
 import '../glass.dart';
 import '../palm/palm_capture_screen.dart';
 
@@ -23,6 +24,17 @@ typedef QrPhotoPicker = Future<XFile?> Function();
 /// Returns the text of every valid QR code found in [image].
 typedef QrPhotoReader = Future<List<String>> Function(XFile image);
 
+/// Exchanges a pairing code for a desktop's endpoint; injectable so widget
+/// tests never contact a sync server.
+typedef PairingClaimer = Future<Endpoint> Function(PairingInvite invite);
+
+/// The card an action belongs to, so its busy ring and its problem message
+/// appear where the person was looking.
+enum _Card { scan, account, manual }
+
+/// Connects this phone to one desktop. The screen opens on a single choice,
+/// scanning; signing in and entering a code by hand are below it, and the
+/// code form stays closed until it is asked for.
 class PairScreen extends ConsumerStatefulWidget {
   const PairScreen({
     super.key,
@@ -30,28 +42,35 @@ class PairScreen extends ConsumerStatefulWidget {
     this.pendingLogin,
     @visibleForTesting this.pickQrPhoto,
     @visibleForTesting this.readQrPhoto,
+    @visibleForTesting this.claimPairing,
   });
 
   final bool openScanner;
   final QrLoginHandoff? pendingLogin;
   final QrPhotoPicker? pickQrPhoto;
   final QrPhotoReader? readQrPhoto;
+  final PairingClaimer? claimPairing;
 
   @override
   ConsumerState<PairScreen> createState() => _PairScreenState();
 }
 
 class _PairScreenState extends ConsumerState<PairScreen> {
-  static const _noQrError = 'No QR code found in the selected photo.';
-  static const _notKodeQrError = 'Scan a Kode pairing or sign-in QR code.';
-  static const _photoReadError =
-      'Could not read a QR code from that photo. Try another image.';
-
   bool _scanning = false;
   bool _claiming = false;
   bool _pickingPhoto = false;
+  bool _manualExpanded = false;
   bool _showSecret = false;
+
+  /// The server field holds a complete link that filled the other two fields.
+  bool _linkFilledIn = false;
+
+  /// Null while nothing is wrong; [_problemCard] says which card it belongs to.
   String? _error;
+  _Card _problemCard = _Card.scan;
+
+  /// The card whose action is running, and so shows the busy ring.
+  _Card _claimingCard = _Card.scan;
 
   final _serverCtrl = TextEditingController();
   final _pairingIdCtrl = TextEditingController();
@@ -71,8 +90,14 @@ class _PairScreenState extends ConsumerState<PairScreen> {
     }
   }
 
+  void _fail(String message, _Card card) => setState(() {
+    _error = message;
+    _problemCard = card;
+  });
+
   Future<void> _approveQrLogin(QrLoginHandoff handoff) async {
     if (_claiming) return;
+    final s = AppStrings.of(context);
     final account = ref.read(accountProvider);
     if (account == null ||
         AccountClient.normalizeServerUrl(account.serverUrl) !=
@@ -82,6 +107,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
     }
     setState(() {
       _claiming = true;
+      _claimingCard = _Card.account;
       _scanning = false;
       _error = null;
     });
@@ -97,7 +123,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Approve sign-in for "${handoff.deviceName ?? 'Kode CLI'}"?',
+                  s.approveSignInQuestion(handoff.deviceName ?? 'Kode CLI'),
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 8),
@@ -107,11 +133,11 @@ class _PairScreenState extends ConsumerState<PairScreen> {
                   children: [
                     TextButton(
                       onPressed: () => Navigator.pop(context),
-                      child: const Text('Cancel'),
+                      child: Text(s.cancel),
                     ),
                     FilledButton(
                       onPressed: () => Navigator.pop(context, true),
-                      child: const Text('Approve sign-in'),
+                      child: Text(s.approveSignIn),
                     ),
                   ],
                 ),
@@ -125,9 +151,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
       final session = await notifier.ensureFresh();
       if (!mounted) return;
       if (session == null || session.userId != account.userId) {
-        throw const FormatException(
-          'Your account session changed. Sign in and scan again.',
-        );
+        throw FormatException(s.accountSessionChanged);
       }
       final client = ref.read(accountClientProvider);
       final before = {
@@ -166,30 +190,22 @@ class _PairScreenState extends ConsumerState<PairScreen> {
         return;
       }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Sign-in approved. Select your host when it appears in Devices.',
-            ),
-          ),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(s.signInApprovedChooseHost)));
         context.go('/devices');
       }
     } on ApiException catch (error) {
-      if (mounted) setState(() => _error = error.detail);
+      if (mounted) _fail(error.detail, _Card.account);
     } catch (_) {
-      if (mounted) {
-        setState(
-          () => _error =
-              'Could not complete CLI sign-in. Check the relay and host.',
-        );
-      }
+      if (mounted) _fail(s.cliSignInFailed, _Card.account);
     } finally {
       if (mounted) setState(() => _claiming = false);
     }
   }
 
   Widget _buildSignOutNotice(ColorScheme colors, AccountSignOut signOut) {
+    final s = AppStrings.of(context);
     final localizations = MaterialLocalizations.of(context);
     final at = localizations.formatTimeOfDay(
       TimeOfDay.fromDateTime(signOut.at),
@@ -199,9 +215,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
       ?signOut.code,
     ].join(', ');
     return Text(
-      'Kode signed this phone out at $at because the account session ended'
-      '${answer.isEmpty ? '' : ' ($answer)'}. Sign in to see your desktops '
-      'again.',
+      s.signOutNotice(at, answer),
       key: const ValueKey('account-sign-out-notice'),
       style: TextStyle(color: colors.onSurfaceVariant),
     );
@@ -212,13 +226,16 @@ class _PairScreenState extends ConsumerState<PairScreen> {
     final palm = PalmHandoff.tryParse(raw);
     final pair = PairingInvite.tryParseUri(raw);
     if (login == null && palm == null && pair == null) return false;
-    setState(() => _scanning = false);
+    setState(() {
+      _scanning = false;
+      _error = null;
+    });
     if (login != null) {
       _approveQrLogin(login);
     } else if (palm != null) {
       _approvePalmHandoff(palm);
     } else {
-      _claim(pair!);
+      _claim(pair!, from: _Card.scan);
     }
     return true;
   }
@@ -241,13 +258,45 @@ class _PairScreenState extends ConsumerState<PairScreen> {
       for (final text in texts) {
         if (_handleQr(text)) return;
       }
-      setState(() => _error = texts.isEmpty ? _noQrError : _notKodeQrError);
+      final s = AppStrings.of(context);
+      _fail(texts.isEmpty ? s.pairErrorNoQr : s.pairErrorNotKode, _Card.scan);
     } catch (_) {
-      if (mounted) setState(() => _error = _photoReadError);
+      if (mounted) _fail(AppStrings.of(context).pairErrorPhotoRead, _Card.scan);
     } finally {
       if (mounted) setState(() => _pickingPhoto = false);
     }
   }
+
+  /// Fill the form from a pairing link on the clipboard. The person still
+  /// sends it: the form opens with the three fields ready to be checked.
+  Future<void> _pasteLink() async {
+    if (_claiming || _pickingPhoto) return;
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final s = AppStrings.of(context);
+    final invite = PairingInvite.tryParseUri(data?.text?.trim() ?? '');
+    if (invite == null) {
+      // Nothing to connect to yet is a nudge, not a problem with anything.
+      setState(() => _error = null);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(s.pairErrorNoLink)));
+      return;
+    }
+    setState(() {
+      _serverCtrl.text = invite.serverUrl;
+      _pairingIdCtrl.text = invite.pairingId;
+      _secretCtrl.text = invite.secret;
+      _manualExpanded = true;
+      _linkFilledIn = true;
+      _error = null;
+    });
+  }
+
+  void _toggleManual() => setState(() {
+    _manualExpanded = !_manualExpanded;
+    _error = null;
+  });
 
   // Downscale to JPEG: the ZXing reader only decodes standard image formats
   // (not HEIC), and it resizes to 768px anyway before reading the QR code.
@@ -284,18 +333,22 @@ class _PairScreenState extends ConsumerState<PairScreen> {
     super.dispose();
   }
 
-  Future<void> _claim(PairingInvite invite) async {
+  Future<void> _claim(PairingInvite invite, {required _Card from}) async {
     if (_claiming) return;
     setState(() {
       _claiming = true;
+      _claimingCard = from;
       _scanning = false;
       _error = null;
       _serverCtrl.text = invite.serverUrl;
       _pairingIdCtrl.text = invite.pairingId;
       _secretCtrl.text = invite.secret;
     });
+    final s = AppStrings.of(context);
     try {
-      final endpoint = await ApiClient.claimPairing(invite);
+      final endpoint = await (widget.claimPairing ?? ApiClient.claimPairing)(
+        invite,
+      );
       final client = ApiClient(endpoint);
       if (!await client.healthz()) {
         throw const FormatException('sync server health check failed');
@@ -314,23 +367,37 @@ class _PairScreenState extends ConsumerState<PairScreen> {
       ref.read(endpointProvider.notifier).state = endpoint;
       if (mounted) context.go('/sessions');
     } on ApiException catch (error) {
-      if (mounted) {
-        setState(() => _error = _friendlyApiError(error));
-      }
+      if (mounted) _fail(_friendlyApiError(error, s), from);
     } on DioException catch (error) {
-      if (mounted) {
-        setState(() => _error = _friendlyNetworkError(error));
-      }
+      debugPrint('[pair] claim failed: $error');
+      if (mounted) _fail(_friendlyNetworkError(error, s), from);
     } catch (error) {
-      if (mounted) {
-        setState(() => _error = 'Could not pair with the sync server.\n$error');
-      }
+      debugPrint('[pair] claim failed: $error');
+      if (mounted) _fail(s.pairErrorFailed('$error'), from);
     } finally {
       if (mounted) setState(() => _claiming = false);
     }
   }
 
+  /// The server field can hold a complete Kode link of any kind, which needs
+  /// nothing else; otherwise the three fields all have to be filled.
+  bool get _manualReady {
+    final server = _serverCtrl.text.trim();
+    final parsed = Uri.tryParse(server);
+    final fields =
+        parsed != null &&
+        (parsed.scheme == 'http' || parsed.scheme == 'https') &&
+        parsed.host.isNotEmpty &&
+        _pairingIdCtrl.text.trim().isNotEmpty &&
+        _secretCtrl.text.trim().isNotEmpty;
+    return fields ||
+        PairingInvite.tryParseUri(server) != null ||
+        QrLoginHandoff.tryParseUri(server) != null ||
+        PalmHandoff.tryParse(server) != null;
+  }
+
   Future<void> _claimManual() async {
+    if (_claiming) return;
     if (_handleQr(_serverCtrl.text.trim())) return;
     final serverUrl = _serverCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
     final pairingId = _pairingIdCtrl.text.trim();
@@ -341,247 +408,443 @@ class _PairScreenState extends ConsumerState<PairScreen> {
         parsed.host.isEmpty ||
         pairingId.isEmpty ||
         secret.isEmpty) {
-      setState(() {
-        _error =
-            'Paste a pairing link, or enter the server URL, pairing ID, and one-time secret.';
-      });
+      // Connect stays off until the fields are complete, so this is only for
+      // a submit that got past it.
+      _fail(AppStrings.of(context).pairErrorIncomplete, _Card.manual);
       return;
     }
     await _claim(
       PairingInvite(serverUrl: serverUrl, pairingId: pairingId, secret: secret),
+      from: _Card.manual,
     );
   }
 
-  String _friendlyApiError(ApiException error) {
+  String _friendlyApiError(ApiException error, AppStrings s) {
     if (error.status == 409 && error.detail.contains('expired')) {
-      return 'This pairing code has expired. Create a new code on the desktop and scan again.';
+      return s.pairErrorExpired;
     }
     if (error.status == 409 && error.detail.contains('claimed')) {
-      return 'This pairing code has already been used. Create a new code on the desktop.';
+      return s.pairErrorClaimed;
     }
-    if (error.status == 401) {
-      return 'The one-time secret is invalid. Scan the latest code shown on the desktop.';
-    }
-    return 'Pairing was rejected (${error.status}).\n${error.detail}';
+    if (error.status == 401) return s.pairErrorSecret;
+    return s.pairErrorRejected(error.status, error.detail);
   }
 
-  String _friendlyNetworkError(DioException error) {
+  String _friendlyNetworkError(DioException error, AppStrings s) {
     if (error.type == DioExceptionType.connectionTimeout ||
         error.type == DioExceptionType.receiveTimeout) {
-      return 'The sync server timed out. Check its public URL and TLS configuration.';
+      return s.pairErrorTimeout;
     }
-    return 'Cannot reach the sync server. Check that its HTTPS URL is public and the deployment is running.';
+    return s.pairErrorUnreachable;
   }
 
   @override
   Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
+    final signedIn = ref.watch(accountProvider) != null;
     // A sign-out nobody asked for lands here; say what ended the session.
     final signOut = ref.watch(lastAccountSignOutProvider).valueOrNull;
+    // A sign-in problem goes under the sign-in card. Without that card, since
+    // the phone is signed in, it goes under the scan that started the sign-in.
+    final accountProblem = _problemCard == _Card.account;
+    final besideScan =
+        _error != null &&
+        !_scanning &&
+        (_problemCard == _Card.scan || (accountProblem && signedIn));
     return GlassScaffold(
-      appBar: GlassAppBar(title: const Text('Pair with kode')),
+      appBar: GlassAppBar(title: Text(s.connectTitle)),
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           children: [
-            if (_scanning) _buildScanner() else _buildScanCard(colors),
-            const SizedBox(height: 8),
-            TextButton.icon(
-              onPressed: _claiming ? null : () => context.push('/login'),
-              icon: const Icon(Icons.account_circle_outlined),
-              label: const Text('Sign in with a Kode account instead'),
+            Text(
+              s.connectSubtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: colors.onSurfaceVariant),
             ),
             if (signOut?.reason == AccountSignOutReason.refreshRejected) ...[
               const SizedBox(height: 8),
               _buildSignOutNotice(colors, signOut!),
             ],
-            const SizedBox(height: 8),
-            TextButton.icon(
-              onPressed: _claiming
-                  ? null
-                  : () async {
-                      final data = await Clipboard.getData(
-                        Clipboard.kTextPlain,
-                      );
-                      if (!mounted) return;
-                      final invite = PairingInvite.tryParseUri(
-                        data?.text?.trim() ?? '',
-                      );
-                      setState(() {
-                        if (invite == null) {
-                          _error = 'Copy a Kode pairing link first.';
-                          return;
-                        }
-                        _serverCtrl.text = invite.serverUrl;
-                        _pairingIdCtrl.text = invite.pairingId;
-                        _secretCtrl.text = invite.secret;
-                        _error = null;
-                      });
-                    },
-              icon: const Icon(Icons.content_paste),
-              label: const Text('Paste link'),
-            ),
-            const SizedBox(height: 20),
-            Text(
-              'Paste a Kode link or enter a pairing code',
-              style: TextStyle(
-                color: colors.primary,
-                fontWeight: FontWeight.w700,
-                fontSize: 16,
-              ),
-            ),
-            const SizedBox(height: 8),
-            GlassSurface(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                children: [
-                  _input(
-                    label: 'Server URL or Kode link',
-                    controller: _serverCtrl,
-                    hint: 'https://sync.example.com',
-                    keyboardType: TextInputType.url,
-                    onChanged: (value) {
-                      final invite = PairingInvite.tryParseUri(value.trim());
-                      if (invite == null) return;
-                      setState(() {
-                        _serverCtrl.text = invite.serverUrl;
-                        _pairingIdCtrl.text = invite.pairingId;
-                        _secretCtrl.text = invite.secret;
-                        _error = null;
-                      });
-                    },
-                  ),
-                  _input(
-                    label: 'Pairing ID',
-                    controller: _pairingIdCtrl,
-                    hint: 'pair_…',
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: TextField(
-                      controller: _secretCtrl,
-                      obscureText: !_showSecret,
-                      enableSuggestions: false,
-                      autocorrect: false,
-                      decoration: InputDecoration(
-                        labelText: 'One-time secret',
-                        hintText: 'kp_…',
-                        border: const OutlineInputBorder(),
-                        isDense: true,
-                        suffixIcon: IconButton(
-                          tooltip: _showSecret ? 'Hide secret' : 'Show secret',
-                          onPressed: () =>
-                              setState(() => _showSecret = !_showSecret),
-                          icon: Icon(
-                            _showSecret
-                                ? Icons.visibility_off
-                                : Icons.visibility,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (_error != null && !_scanning) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: KillLaColors.danger.withValues(alpha: 0.12),
-                  border: const Border(
-                    left: BorderSide(color: KillLaColors.danger, width: 4),
-                  ),
-                ),
-                child: Text(
-                  _error!,
-                  style: const TextStyle(
-                    color: KillLaColors.danger,
-                    fontWeight: FontWeight.w700,
-                    height: 1.4,
-                  ),
-                ),
-              ),
+            const SizedBox(height: 12),
+            if (_scanning) _buildScanner() else _buildScanCard(context),
+            if (besideScan) ...[
+              const SizedBox(height: 8),
+              _buildProblem(context),
             ],
-            const SizedBox(height: 14),
-            FilledButton.icon(
-              onPressed: _claiming ? null : _claimManual,
-              icon: _claiming
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Color(0xFF07100B),
-                      ),
-                    )
-                  : const Icon(Icons.link, size: 18),
-              label: Text(_claiming ? 'Pairing…' : 'Pair device'),
-            ),
-            _buildPermissionCard(colors),
+            const SizedBox(height: 12),
+            if (!signedIn) ...[
+              _buildAccountCard(context),
+              if (_error != null && accountProblem && !_scanning) ...[
+                const SizedBox(height: 8),
+                _buildProblem(context),
+              ],
+              _buildEitherOr(context),
+            ],
+            _buildManualCard(context),
+            if (_error != null && _problemCard == _Card.manual) ...[
+              const SizedBox(height: 8),
+              _buildProblem(context),
+            ],
+            const SizedBox(height: 16),
+            _buildPairingNote(context),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildScanCard(ColorScheme colors) {
+  Widget _buildScanCard(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final busy = _claiming || _pickingPhoto;
     return GlassSurface(
+      key: const ValueKey('pair-scan-card'),
+      prominent: true,
+      radius: 24,
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Scan a Kode QR code',
+            s.scanCardTitle,
             style: TextStyle(
-              color: colors.primary,
+              color: colors.onSurface,
               fontSize: 16,
               fontWeight: FontWeight.w700,
             ),
           ),
           const SizedBox(height: 6),
           Text(
-            'On the desktop, open Command Palette (⌘P) → “Show Pairing QR…”. The code expires after two minutes and can be used once.',
+            s.scanCardHint,
             style: TextStyle(color: colors.onSurfaceVariant, height: 1.45),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
+          // The one filled button of the screen.
           FilledButton.icon(
-            onPressed: (_claiming || _pickingPhoto)
+            key: const ValueKey('pair-scan-button'),
+            onPressed: busy
                 ? null
-                : () => setState(() => _scanning = true),
-            icon: const Icon(Icons.qr_code_scanner),
-            label: const Text('Open camera'),
-          ),
-          const SizedBox(height: 6),
-          OutlinedButton.icon(
-            onPressed: (_claiming || _pickingPhoto) ? null : _scanQrPhoto,
-            icon: const Icon(Icons.photo_library_outlined),
-            label: Text(
-              _pickingPhoto ? 'Reading photo…' : 'Choose from photos',
+                : () => setState(() {
+                    _scanning = true;
+                    _error = null;
+                  }),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(48),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(24),
+              ),
             ),
+            icon: _claiming && _claimingCard == _Card.scan
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const DshVectorIcon(DshGlyph.qrScanOutline, size: 20),
+            label: Text(s.scanQrCode),
+          ),
+          const SizedBox(height: 8),
+          // Quiet alternatives to the camera, one under the other when large
+          // text leaves no room beside.
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 4,
+            children: [
+              TextButton.icon(
+                key: const ValueKey('pair-photo-action'),
+                onPressed: busy ? null : _scanQrPhoto,
+                icon: const Icon(Icons.photo_library_outlined, size: 18),
+                label: Text(_pickingPhoto ? s.readingPhoto : s.scanFromPhotos),
+              ),
+              TextButton.icon(
+                key: const ValueKey('pair-paste-action'),
+                onPressed: busy ? null : _pasteLink,
+                icon: const Icon(Icons.content_paste, size: 18),
+                label: Text(s.pasteLink),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _buildPermissionCard(ColorScheme colors) {
+  Widget _buildAccountCard(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    return GlassSurface(
+      key: const ValueKey('pair-account-card'),
+      child: InkWell(
+        onTap: _claiming ? null : () => context.push('/login'),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+          child: Row(
+            children: [
+              DshVectorIcon(DshGlyph.userOutline, color: colors.primary),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.signInForDesktops,
+                      style: TextStyle(
+                        color: colors.onSurface,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      s.signInForDesktopsHint,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              DshVectorIcon(
+                DshGlyph.chevronRight,
+                color: colors.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEitherOr(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final line = Expanded(
+      child: Divider(color: colors.outline.withValues(alpha: .5)),
+    );
     return Padding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.symmetric(vertical: 12),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.lock_outline, size: 20, color: colors.onSurfaceVariant),
-          const SizedBox(width: 10),
-          Expanded(
+          line,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
             child: Text(
-              'This binding can read synced sessions and send messages to them. The desktop remains the only executor, and offline messages are not queued.',
-              style: TextStyle(color: colors.onSurfaceVariant, height: 1.45),
+              AppStrings.of(context).eitherOr,
+              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
             ),
+          ),
+          line,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildManualCard(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    return GlassSurface(
+      key: const ValueKey('pair-manual-card'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: const ValueKey('pair-manual-toggle'),
+            onTap: _claiming ? null : _toggleManual,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+              child: Row(
+                children: [
+                  DshVectorIcon(
+                    DshGlyph.editOutline,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.manualEntryTitle,
+                          style: TextStyle(
+                            color: colors.onSurface,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (!_manualExpanded) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            s.manualEntryHint,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  DshVectorIcon(
+                    _manualExpanded ? DshGlyph.chevronUp : DshGlyph.chevronDown,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          // Opens in one motion; with animations off it is simply there.
+          AnimatedSize(
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? const Duration(microseconds: 1)
+                : const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: _manualExpanded
+                ? _buildManualForm(context)
+                : const SizedBox(width: double.infinity),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildManualForm(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final ready = _manualReady && !_claiming;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _input(
+            label: s.serverUrlField,
+            controller: _serverCtrl,
+            hint: 'https://sync.example.com',
+            keyboardType: TextInputType.url,
+            onChanged: _serverChanged,
+          ),
+          _input(
+            label: s.pairingIdField,
+            controller: _pairingIdCtrl,
+            hint: 'pair_…',
+            onChanged: (_) => _edited(),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: TextField(
+              controller: _secretCtrl,
+              obscureText: !_showSecret,
+              enableSuggestions: false,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: s.secretField,
+                hintText: 'kp_…',
+                border: const OutlineInputBorder(),
+                isDense: true,
+                suffixIcon: IconButton(
+                  tooltip: _showSecret ? s.hideSecret : s.showSecret,
+                  onPressed: () => setState(() => _showSecret = !_showSecret),
+                  icon: Icon(
+                    _showSecret ? Icons.visibility_off : Icons.visibility,
+                  ),
+                ),
+              ),
+              onChanged: (_) => _edited(),
+            ),
+          ),
+          if (_linkFilledIn) ...[
+            const SizedBox(height: 4),
+            Text(
+              s.linkFilledIn,
+              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+            ),
+          ],
+          const SizedBox(height: 8),
+          // Tonal: the filled button of the screen stays the scanner's. The
+          // colors are named here because the app's FilledButton theme would
+          // otherwise paint every tonal button in the accent as well.
+          FilledButton.tonal(
+            key: const ValueKey('pair-connect-button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: colors.secondaryContainer,
+              foregroundColor: colors.onSecondaryContainer,
+            ),
+            onPressed: ready ? _claimManual : null,
+            child: _claiming && _claimingCard == _Card.manual
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(s.connectDevice),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// A problem, right under the card whose action raised it.
+  Widget _buildProblem(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      key: const ValueKey('pair-problem'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+      decoration: BoxDecoration(
+        color: colors.errorContainer,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: DshVectorIcon(
+              DshGlyph.warningOutline,
+              color: colors.onErrorContainer,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _error!,
+              style: TextStyle(color: colors.onErrorContainer, height: 1.4),
+            ),
+          ),
+          IconButton(
+            tooltip: s.dismissError,
+            onPressed: () => setState(() => _error = null),
+            icon: const Icon(Icons.close, size: 18),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// What the binding will be able to do, in one quiet line.
+  Widget _buildPairingNote(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final note = TextStyle(
+      fontSize: 12,
+      color: colors.onSurfaceVariant,
+      height: 1.45,
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: DshVectorIcon(
+            DshGlyph.infoOutline,
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(child: Text(AppStrings.of(context).pairingNote, style: note)),
+      ],
     );
   }
 
@@ -589,15 +852,17 @@ class _PairScreenState extends ConsumerState<PairScreen> {
   /// and the waiting desktop signs in to the matched account.
   Future<void> _approvePalmHandoff(PalmHandoff handoff) async {
     if (_claiming) return;
+    final s = AppStrings.of(context);
     setState(() {
       _claiming = true;
+      _claimingCard = _Card.scan;
       _error = null;
     });
     String? error;
     var approved = false;
     try {
       if (!await palmCaptureSupported()) {
-        error = 'Palm scanning needs iOS 16.4 or later on this phone.';
+        error = s.palmNeedsNewerIos;
         return;
       }
       final client = ref.read(accountClientProvider);
@@ -619,7 +884,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
     } on ApiException catch (e) {
       error = e.detail;
     } on DioException catch (_) {
-      error = 'Cannot reach the account relay. Check your network.';
+      error = s.accountRelayUnreachable;
     } catch (e) {
       error = '$e';
     } finally {
@@ -627,17 +892,19 @@ class _PairScreenState extends ConsumerState<PairScreen> {
         setState(() {
           _claiming = false;
           _error = error;
+          _problemCard = _Card.scan;
         });
         if (approved) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Your computer is signing in.')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(s.computerSigningIn)));
         }
       }
     }
   }
 
   Widget _buildScanner() {
+    final s = AppStrings.of(context);
     return SizedBox(
       height: 400,
       child: ClipRRect(
@@ -649,9 +916,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
                 if (!_scanning || _claiming) return;
                 final raw = result.text;
                 if (raw == null || raw.isEmpty) return;
-                if (!_handleQr(raw)) {
-                  setState(() => _error = _notKodeQrError);
-                }
+                if (!_handleQr(raw)) _fail(s.pairErrorNotKode, _Card.scan);
               },
             ),
             Positioned(
@@ -662,16 +927,20 @@ class _PairScreenState extends ConsumerState<PairScreen> {
                 padding: const EdgeInsets.all(8),
                 child: Column(
                   children: [
-                    Text(
-                      _error ?? 'Align the Kode QR code inside the frame',
-                      textAlign: TextAlign.center,
-                    ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    Text(_error ?? s.alignQrCode, textAlign: TextAlign.center),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 4,
                       children: [
                         TextButton(
-                          onPressed: () => setState(() => _scanning = false),
-                          child: const Text('Enter manually'),
+                          // Handing over to the keyboard closes the camera
+                          // and opens the form in one step.
+                          onPressed: () => setState(() {
+                            _scanning = false;
+                            _manualExpanded = true;
+                            _error = null;
+                          }),
+                          child: Text(s.enterManually),
                         ),
                         TextButton.icon(
                           onPressed: (_claiming || _pickingPhoto)
@@ -682,7 +951,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
                             size: 18,
                           ),
                           label: Text(
-                            _pickingPhoto ? 'Reading photo…' : 'From photos',
+                            _pickingPhoto ? s.readingPhoto : s.fromPhotos,
                           ),
                         ),
                       ],
@@ -695,7 +964,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
               top: 8,
               right: 8,
               child: IconButton.filledTonal(
-                tooltip: 'Close scanner',
+                tooltip: s.closeScanner,
                 onPressed: () => setState(() => _scanning = false),
                 icon: const Icon(Icons.close),
               ),
@@ -704,6 +973,26 @@ class _PairScreenState extends ConsumerState<PairScreen> {
         ),
       ),
     );
+  }
+
+  /// Editing a field is the start of fixing what the message was about.
+  void _edited() => setState(() => _error = null);
+
+  /// A complete pairing link in the server field fills the other two fields.
+  /// It does not send anything: the person still taps Connect.
+  void _serverChanged(String value) {
+    final invite = PairingInvite.tryParseUri(value.trim());
+    setState(() {
+      _error = null;
+      if (invite == null) {
+        _linkFilledIn = false;
+        return;
+      }
+      _serverCtrl.text = invite.serverUrl;
+      _pairingIdCtrl.text = invite.pairingId;
+      _secretCtrl.text = invite.secret;
+      _linkFilledIn = true;
+    });
   }
 
   Widget _input({

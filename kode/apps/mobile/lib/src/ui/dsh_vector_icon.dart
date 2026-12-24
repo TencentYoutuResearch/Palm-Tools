@@ -32,6 +32,9 @@ enum DshGlyph {
 
   /// A pairing code inside the corners of a scanner's frame.
   qrScanOutline,
+
+  /// The desktop's `warning-outline`: a ring with an exclamation mark.
+  warningOutline,
 }
 
 /// A stroked glyph whose line weight does not change with its render size.
@@ -168,6 +171,12 @@ const _glyphPaths = <DshGlyph, List<String>>{
     'M10.5 5.5V7.5',
     'M5.5 10.5H7.5',
     'M8.5 8.5H10.5V10.5H8.5Z',
+  ],
+  DshGlyph.warningOutline: [
+    'M8 14.5C11.5899 14.5 14.5 11.5899 14.5 8C14.5 4.41015 11.5899 1.5 8 1.5'
+        'C4.41015 1.5 1.5 4.41015 1.5 8C1.5 11.5899 4.41015 14.5 8 14.5Z',
+    'M8 4.29199V9.79199',
+    'M8 10.708V11.708',
   ],
 };
 
