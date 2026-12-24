@@ -264,21 +264,80 @@
     const [config, setConfig] = useState(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
+    const [open, setOpen] = useState(false)
+    const readStore = typeof useSyncExternalStore === 'function' ? useSyncExternalStore : (_subscribe, get) => get()
+    readStore(subscribeKodeLocaleRuntime, getKodeLocaleRuntimeSnapshot, getKodeLocaleRuntimeSnapshot)
+    const syncSnapshot = readStore(subscribeKodeLocaleSync, getKodeLocaleSyncSnapshot, getKodeLocaleSyncSnapshot)
+    const rawActiveLocale = typeof kodeLocaleRuntime === 'undefined' ? undefined : (kodeLocaleRuntime?.getSnapshot?.()?.active || undefined)
+    const activeLocale = typeof normalizeKodeLocale === 'function' && rawActiveLocale
+      ? (normalizeKodeLocale(rawActiveLocale) || rawActiveLocale)
+      : rawActiveLocale
+    const [tracker] = useState({
+      seq: 0,
+      host,
+      lastSeenLocale: activeLocale,
+      switchedLocale: '',
+      lastEffectKey: undefined,
+    })
+    if (tracker.host !== host) {
+      tracker.host = host
+      tracker.lastSeenLocale = activeLocale
+      tracker.switchedLocale = ''
+      tracker.lastEffectKey = undefined
+    }
+    if (host === 'local') {
+      if (activeLocale !== tracker.lastSeenLocale) {
+        tracker.lastSeenLocale = activeLocale
+        tracker.switchedLocale = activeLocale || ''
+      }
+      if (tracker.switchedLocale && config?.kode_locale === tracker.switchedLocale) {
+        tracker.switchedLocale = ''
+      }
+    }
+    const localSyncRevision = host === 'local' ? (syncSnapshot?.revision ?? 0) : 0
+    const localLocaleKey = host === 'local' ? (activeLocale ?? '') : ''
     useEffect(() => {
+      const effectKey = `${host}|${localLocaleKey}|${localSyncRevision}`
+      if (tracker.lastEffectKey === effectKey) return
+      tracker.lastEffectKey = effectKey
+      const seq = ++tracker.seq
+      const targetHost = host
       let alive = true
-      memoryCall('?view=auto-digest', null, host).then(value => {
-        if (alive && typeof value.enabled === 'boolean') setConfig(value)
-      }, failure => { if (alive) setError(memoryErrorText(failure)) })
-      return () => { alive = false }
-    }, [host])
+      if (targetHost === 'local' && syncSnapshot && syncSnapshot.revision > 0 && syncSnapshot.synced === syncSnapshot.desired) {
+        setConfig(prev => prev ? {
+          ...prev,
+          kode_locale: syncSnapshot.kode_locale,
+          effective_content_locale: prev.content_language || syncSnapshot.effective_content_locale,
+        } : prev)
+      }
+      memoryCall('?view=auto-digest', null, targetHost).then(value => {
+        if (alive && tracker.host === targetHost && tracker.seq === seq && typeof value.enabled === 'boolean') {
+          setConfig(value)
+        }
+      }, failure => {
+        if (alive && tracker.host === targetHost && tracker.seq === seq) setError(memoryErrorText(failure))
+      })
+      return () => {
+        alive = false
+        if (tracker.lastEffectKey === effectKey) tracker.lastEffectKey = undefined
+      }
+    }, [host, localLocaleKey, localSyncRevision])
     async function save(patch) {
+      const seq = ++tracker.seq
       setBusy(true)
       setError('')
-      try { setConfig(await memoryCall('', { action: 'auto-digest', config: { ...config, ...patch } }, host)) }
-      catch (failure) { setError(memoryErrorText(failure)) }
-      finally { setBusy(false) }
+      const merged = { ...config, ...patch }
+      const payload = {}
+      for (const field of ['enabled', 'on_child_report', 'backends', 'bot_overrides', 'max_daily_proposals', 'idle_minutes', 'content_language']) {
+        if (merged[field] !== undefined) payload[field] = merged[field]
+      }
+      try {
+        const next = await memoryCall('', { action: 'auto-digest', config: payload }, host)
+        if (tracker.host === host && tracker.seq === seq) setConfig(next)
+      }
+      catch (failure) { if (tracker.host === host) setError(memoryErrorText(failure)) }
+      finally { if (tracker.host === host) setBusy(false) }
     }
-    const [open, setOpen] = useState(false)
     const anchor = useRef(null)
     const trigger = useRef(null)
     useEffect(() => {
@@ -326,6 +385,34 @@
       ...[...new Set([...values, config[field]])].sort((a, b) => a - b).map(value =>
         h('button', { key: value, type: 'button', disabled: optionsInactive, 'aria-pressed': config[field] === value,
           onClick: () => save({ [field]: value }) }, value + unit)))
+    const formatLocaleName = tag => {
+      if (typeof tag !== 'string' || !tag.trim()) return ''
+      try {
+        const label = new Intl.DisplayNames([tag], { type: 'language' }).of(tag)
+        return typeof label === 'string' && label.trim() ? label : ''
+      } catch {
+        return ''
+      }
+    }
+    const localPendingLocale = host === 'local'
+      ? (!syncSnapshot?.unsupported && syncSnapshot?.desired && syncSnapshot.desired !== syncSnapshot.synced
+          ? syncSnapshot.desired
+          : (tracker.switchedLocale || ''))
+      : ''
+    const localSyncedAhead = host === 'local'
+      && Boolean(syncSnapshot?.desired && syncSnapshot.synced === syncSnapshot.desired && syncSnapshot.kode_locale && config?.kode_locale !== syncSnapshot.kode_locale)
+    const resolvedKodeLocale = localPendingLocale
+      || (localSyncedAhead ? syncSnapshot.kode_locale : config?.kode_locale)
+    const resolvedEffectiveLocale = config?.content_language
+      || localPendingLocale
+      || (localSyncedAhead ? (syncSnapshot.effective_content_locale || syncSnapshot.kode_locale) : config?.effective_content_locale)
+    const followCandidates = config?.content_language
+      ? [resolvedKodeLocale, activeLocale]
+      : [resolvedEffectiveLocale, resolvedKodeLocale, activeLocale]
+    const followLanguageName = followCandidates.map(formatLocaleName).find(Boolean) || ''
+    const followOptionLabel = followLanguageName
+      ? kodeT('跟随 Kode 语言（当前：{language}）', { language: followLanguageName })
+      : kodeT('跟随 Kode 语言')
     const idleLabel = kodeT('对话空闲自动总结')
     const limitLabel = kodeT('滚动 24 小时配额')
     const triggerLabel = kodeT('触发时机')
@@ -362,9 +449,9 @@
         h('span', { className: 'kode-digest-row-copy' }, kodeT('记忆内容语言')),
         h('select', { className: 'kode-digest-select', value: config.content_language ?? '', disabled: inactive,
           onChange: event => save({ content_language: event.target.value || null }) },
-        h('option', { value: '' }, kodeT('跟随系统')),
+        h('option', { value: '' }, followOptionLabel),
         ...[...new Set(['en', 'zh-CN', 'ja', 'es', 'fr', 'de', 'ru', 'pt-BR', ...(config.content_language ? [config.content_language] : [])])]
-          .map(locale => h('option', { value: locale }, new Intl.DisplayNames([locale], { type: 'language' }).of(locale))))),
+          .map(locale => h('option', { key: locale, value: locale }, formatLocaleName(locale) || locale)))),
     ]
     if (variant === 'inline') return h(React.Fragment, null,
       h('div', { className: 'kode-digest-inline', 'data-inactive': memoryDisabled || undefined }, ...content),
@@ -377,6 +464,24 @@
         h(IconChevronDownOutlineRegular, { size: 12, 'aria-hidden': true })),
       open && h('div', { id: 'kode-digest-popover', className: 'kode-scope-popover kode-digest-popover', role: 'region', 'aria-label': title }, ...content))
   }
+  // Module-level wrappers preserve method `this` on DSH's class-based LocaleRuntime
+  // and keep stable identities across renders so useSyncExternalStore does not churn.
+  const subscribeKodeLocaleRuntime = fn =>
+    typeof kodeLocaleRuntime !== 'undefined' && typeof kodeLocaleRuntime?.subscribe === 'function'
+      ? kodeLocaleRuntime.subscribe(fn)
+      : () => {}
+  const getKodeLocaleRuntimeSnapshot = () =>
+    typeof kodeLocaleRuntime === 'undefined'
+      ? 0
+      : (kodeLocaleRuntime?.getSnapshot?.()?.revision ?? kodeLocaleRuntime?.getSnapshot?.()?.active ?? 0)
+  const subscribeKodeLocaleSync = fn =>
+    typeof kodeLocaleSyncStore !== 'undefined' && typeof kodeLocaleSyncStore?.subscribe === 'function'
+      ? kodeLocaleSyncStore.subscribe(fn)
+      : () => {}
+  const getKodeLocaleSyncSnapshot = () =>
+    typeof kodeLocaleSyncStore !== 'undefined' && typeof kodeLocaleSyncStore?.getSnapshot === 'function'
+      ? kodeLocaleSyncStore.getSnapshot()
+      : null
 
   function KodeMemoryPage({ slots, openSession }) {
     const { data: hostsData, loaded: hostsLoaded } = useProjectHosts()

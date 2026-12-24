@@ -6,7 +6,7 @@ const GIT_PATH = '/api/v1/messaging/memory/git'
 const MAX_BODY_BYTES = 32 * 1024
 
 /** Host-owner proxy for reviewing pending Kode memory proposals and browsing approved facts. */
-export function registerMemoryApi(ctx, backend) {
+export function registerMemoryApi(ctx, backend, { localBackend = false } = {}) {
   return ctx.webServer.register({ kind: 'exact', path: '/api/kode/memory', handler: async (req, res, peer) => {
     const send = (status, value) => {
       res.statusCode = status
@@ -56,9 +56,18 @@ export function registerMemoryApi(ctx, backend) {
       let input
       try { input = JSON.parse(body || '{}') } catch { return fail(400, 'KODE_MEMORY_BAD_JSON', 'Invalid JSON payload') }
       if (!input || typeof input !== 'object') return fail(400, 'KODE_MEMORY_BAD_JSON', 'Invalid JSON payload')
+      if (input.action === 'locale') {
+        if (!localBackend) return send(403, { error: 'Local Kode backend required' })
+        const { locale } = input
+        if ((locale !== null && typeof locale !== 'string')
+          || Object.keys(input).some(k => k !== 'action' && k !== 'locale')) {
+          return send(400, { error: 'Invalid Kode locale' })
+        }
+        return send(200, await backend.call('/api/v1/messaging/memory/locale', { locale }))
+      }
       if (input.action === 'auto-digest') {
         const config = input.config
-        const fields = ['enabled', 'on_child_report', 'backends', 'bot_overrides', 'max_daily_proposals', 'idle_minutes', 'content_language']
+        const fields = ['enabled', 'on_child_report', 'backends', 'bot_overrides', 'max_daily_proposals', 'idle_minutes', 'content_language', 'effective_content_locale', 'kode_locale']
         if (!config || Object.keys(input).some(k => !['action', 'config'].includes(k))
           || Object.keys(config).some(k => !fields.includes(k)) || typeof config.enabled !== 'boolean'
           || ('on_child_report' in config && typeof config.on_child_report !== 'boolean')
@@ -71,7 +80,8 @@ export function registerMemoryApi(ctx, backend) {
           || !Number.isInteger(config.idle_minutes) || config.idle_minutes < 1 || config.idle_minutes > 1440) {
           return send(400, { error: 'Invalid auto digest configuration' })
         }
-        return send(200, await backend.call(DIGEST_PATH, config))
+        const { effective_content_locale, kode_locale, ...settings } = config
+        return send(200, await backend.call(DIGEST_PATH, settings))
       }
       if (input.action === 'git-configure') {
         const { remote, branch, auto_sync, auto_push, sync_pending } = input

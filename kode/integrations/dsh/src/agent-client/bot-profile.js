@@ -1937,6 +1937,8 @@
     const bots = Array.isArray(botsData?.bots) ? botsData.bots : []
     const integration = typeof useIntegrationSettings === 'function' ? useIntegrationSettings('local') : { data: null }
     const [globalState, setGlobalState] = useState({ roles: null, triggerPrompt: null, defaultTriggerPrompt: null, autoScope: null, loading: true, error: '' })
+    // Marks this partner's saved roles that the Host found cannot start.
+    const audit = typeof useDelegationRouteAudit === 'function' ? useDelegationRouteAudit() : { issues: [], error: '' }
     const [syncing, setSyncing] = useState(false)
     const [syncNotice, setSyncNotice] = useState('')
     const [syncError, setSyncError] = useState('')
@@ -2075,6 +2077,7 @@
           ? h(SkeletonRows, { label: '正在读取全局委派职责', rows: 2 })
           : typeof DelegationRolesEditorList === 'function' && h(DelegationRolesEditorList, {
             roles: effectiveRoles,
+            audit: audit.issues,
             profiles,
             profilesLoaded: Boolean(snap?.data),
             bots,

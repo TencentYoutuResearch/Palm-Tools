@@ -9,6 +9,7 @@ import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/sessions/session_detail_screen.dart';
+import 'package:kode_mobile/src/ui/sessions/session_send_button.dart';
 import 'package:kode_mobile/src/ui/sessions/speech_dictation.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
 
@@ -540,7 +541,7 @@ void main() {
         await tester.pump();
 
         // Tapping Send stops dictation and dispatches the combined transcript.
-        await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+        await tester.tap(find.byType(SessionSendButton));
         await tester.pumpAndSettle();
         expect(api.sent.map((entry) => entry.trimRight()).toList(), [
           '先合入最新的分支：fix mobile voice input',

@@ -55,11 +55,14 @@ impl Projector {
                         session.turn = Some(turn);
                     }
                 }
-                "idle" => {
-                    if let Some(turn) = session.turn.take() {
-                        session.pending = Some((now + self.grace, turn));
+                "idle" => match event.payload["restart_interrupted"].as_str().filter(|reason| !reason.is_empty()) {
+                    Some(_) => out.push(interrupted(id, session, event.ts, &event.payload)),
+                    None => {
+                        if let Some(turn) = session.turn.take() {
+                            session.pending = Some((now + self.grace, turn));
+                        }
                     }
-                }
+                },
                 "exited" => out.extend(self.exit(id)),
                 _ => {}
             },
@@ -136,6 +139,24 @@ impl Projector {
             .filter_map(|s| s.pending.as_ref().map(|(at, _)| *at))
             .min()
     }
+}
+
+/// A turn the Host reports as cut off ends without a conclusion. The report
+/// arrives on the idle that closes it, which is also the first this process
+/// may have seen of the turn: its state machine is rebuilt empty on every
+/// start, while the Host re-reads its durable log. The turn is then named
+/// after that idle, so a replay of the same event derives the same turn.
+fn interrupted(id: u64, session: &mut Session, ts: u64, payload: &Value) -> Derived {
+    let turn = session
+        .turn
+        .take()
+        .or_else(|| session.pending.take().map(|(_, turn)| turn))
+        .unwrap_or_else(|| format!("{id}:{ts}"));
+    let mut out = json!({"turn_id":turn,"outcome":"interrupted","reason":payload["restart_interrupted"]});
+    if let Some(error) = payload["error"].as_str().filter(|error| !error.is_empty()) {
+        out["error"] = json!(error);
+    }
+    (id, "session.turn_completed", out)
 }
 
 fn summary(payload: &Value) -> String {
@@ -225,6 +246,53 @@ mod tests {
         );
         assert_eq!(exited[0].2["outcome"], "exited");
         assert!(p.exit(1).is_empty());
+    }
+
+    fn interrupted_idle(id: u64, ts: u64, reason: &str) -> EventEnvelope {
+        let mut event = EventEnvelope::new(id, "session.status", json!({"status":"idle","restart_interrupted":reason}));
+        event.ts = ts;
+        event
+    }
+
+    #[test]
+    fn a_restart_interrupted_idle_ends_a_turn_this_process_never_saw() {
+        // After a restart the state machine is empty and the Host only
+        // republishes the log: the turn's start is before the saved cursor.
+        let mut p = Projector::new(Duration::from_millis(100));
+        let now = Instant::now();
+        let event = interrupted_idle(7, 41, "restart");
+        let ended = p.feed(&event, now);
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].1, "session.turn_completed");
+        assert_eq!(ended[0].2, json!({"turn_id":"7:41","outcome":"interrupted","reason":"restart"}));
+        assert!(p.due(now).is_empty(), "an interrupted turn never waits for the grace window");
+        // The same runtime event fed again (a crash before the cursor was
+        // saved) derives the same turn, so a receipt keyed by turn cannot repeat.
+        assert_eq!(p.feed(&event, now)[0].2["turn_id"], "7:41");
+        // A resumed turn is a new turn and completes normally.
+        let resumed = p.feed(&status(7, 50, "busy"), now);
+        assert_eq!(resumed[0].1, "session.turn_started");
+        assert_ne!(resumed[0].2["turn_id"], "7:41");
+    }
+
+    #[test]
+    fn a_restart_interrupted_idle_closes_the_known_turn_with_its_reason() {
+        let mut p = Projector::new(Duration::from_millis(100));
+        let now = Instant::now();
+        let started = p.feed(&status(3, 1, "busy"), now);
+        let mut event = interrupted_idle(3, 2, "resume_failed");
+        event.payload["error"] = json!("no rollout found");
+        let ended = p.feed(&event, now);
+        assert_eq!(ended[0].2["turn_id"], started[0].2["turn_id"]);
+        assert_eq!(ended[0].2["outcome"], "interrupted");
+        assert_eq!(ended[0].2["reason"], "resume_failed");
+        assert_eq!(ended[0].2["error"], "no rollout found");
+        assert!(p.next_deadline().is_none());
+
+        // A turn already waiting out its grace window is the one the report closes.
+        p.feed(&status(4, 1, "busy"), now);
+        assert!(p.feed(&status(4, 2, "idle"), now).is_empty());
+        assert_eq!(p.feed(&interrupted_idle(4, 3, "restart"), now)[0].2["turn_id"], "4:1");
     }
 
     #[test]

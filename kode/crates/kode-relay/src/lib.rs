@@ -489,6 +489,8 @@ pub(crate) enum ApiError {
     BadGateway(String),
     /// A sign-in proof (e.g. a palm scan) that does not prove an account.
     SignInRejected(String),
+    /// A refresh token that was already spent; the session is revoked.
+    RefreshReplayed,
     Unavailable,
 }
 
@@ -510,6 +512,11 @@ impl IntoResponse for ApiError {
             ),
             Self::BadGateway(v) => (StatusCode::BAD_GATEWAY, "upstream", v),
             Self::SignInRejected(v) => (StatusCode::UNAUTHORIZED, "sign_in_rejected", v),
+            Self::RefreshReplayed => (
+                StatusCode::UNAUTHORIZED,
+                "refresh_replayed",
+                "refresh token already used; session revoked".into(),
+            ),
             Self::Unavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "identity_unavailable",

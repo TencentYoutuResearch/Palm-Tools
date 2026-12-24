@@ -23,6 +23,7 @@ import { runWeComTool } from './wecom-bridge.js'
 import { readSessionTree, sessionExecution } from './messaging-api.js'
 import { BOT_CONFIG_SYNC_SOURCE, recordBotMainPrompt } from './bot-main-prompt.js'
 import { BackendDocument } from './backend-state.js'
+import { assertChangedRoleRoutes } from './delegation-roles.js'
 import { importSavedSession } from './workbench-import.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
 import { DEFAULT_WORKTREE_ROOT, expandWorktreeRoot } from './worktree-api.js'
@@ -1070,6 +1071,10 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
   const saveBot = async input => {
     const incoming = storedBot(input.bot)
     const current = incoming.id ? (await backend.call(BOTS)).bots.find(row => row.id === incoming.id) : null
+    // The Kode service can only check the shape of a partner's roles. What an
+    // Agent currently advertises is known here, so an added or changed route
+    // is refused before anything is saved.
+    await assertChangedRoleRoutes(ctx.get('kodeAgents'), incoming.delegation?.roles ?? [], current?.delegation?.roles ?? [])
     const saved = await backend.call(BOTS, { action: 'upsert', bot: incoming })
     const id = saved.saved_id ?? incoming.id
     if (!id) throw new Error('伙伴已保存，但 Kode 服务未返回编号，请更新 Kode 后再修改它的配置。')

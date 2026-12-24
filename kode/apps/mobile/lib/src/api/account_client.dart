@@ -26,6 +26,20 @@ const defaultRelayUrl = String.fromEnvironment('KODE_RELAY_URL');
 /// is about to reject.
 const accountRefreshMargin = Duration(minutes: 5);
 
+/// How long to wait before refreshing again after [failures] attempts in a
+/// row failed without the refresh token being refused: 30 seconds, doubling
+/// up to 15 minutes. The relay answers a spent token with the current pair
+/// for five minutes after rotating it (`REUSE_GRACE`), so a phone whose
+/// rotation response was lost gets several tries before it counts as a
+/// replay.
+Duration accountRetryDelay(int failures) {
+  var seconds = 30;
+  for (var attempt = 1; attempt < failures && seconds < 900; attempt++) {
+    seconds = seconds * 2 > 900 ? 900 : seconds * 2;
+  }
+  return Duration(seconds: seconds);
+}
+
 /// How an account session was obtained. The relay's `login_methods` decides
 /// which ones are offered; unknown ids are ignored.
 enum LoginMethod {
@@ -779,8 +793,10 @@ class AccountClient {
           body: {'refresh_token': session.refreshToken},
         );
       } on ApiException catch (error) {
+        // Only a refused token is answered with 401, and its code says why
+        // the session is over.
         if (error.status == 401) {
-          throw ApiException(401, 'expired', 'Account session expired.');
+          throw ApiException(401, error.error, 'Account session expired.');
         }
         rethrow;
       }
@@ -796,10 +812,20 @@ class AccountClient {
         picture: next.picture.isEmpty ? session.picture : null,
       );
     }
-    final body = await _post(session.issuer, '/auth/v1/token', {
-      'grant_type': 'refresh_token',
-      'refresh_token': session.refreshToken,
-    });
+    final Map<String, dynamic> body;
+    try {
+      body = await _post(session.issuer, '/auth/v1/token', {
+        'grant_type': 'refresh_token',
+        'refresh_token': session.refreshToken,
+      });
+    } on ApiException catch (error) {
+      // `invalid_grant` is how an OIDC provider says a refresh token is
+      // spent, expired or revoked; it answers 400 where the relay says 401.
+      if (error.status == 400 && error.error == 'invalid_grant') {
+        throw ApiException(401, error.error, 'Account session expired.');
+      }
+      rethrow;
+    }
     final access = body['access_token'] as String?;
     if (access == null) {
       throw ApiException(401, 'expired', 'Account session expired.');

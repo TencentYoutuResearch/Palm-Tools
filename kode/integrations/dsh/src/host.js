@@ -446,7 +446,8 @@ export async function apply(ctx, config = {}) {
     const { registerNodesApi } = await import('./nodes-api.js')
     webCtx.effect(() => registerNodesApi(webCtx, admin), 'kode.nodes-api')
     const { registerMemoryApi } = await import('./memory-api.js')
-    webCtx.effect(() => registerMemoryApi(webCtx, admin), 'kode.memory-api')
+    const localMemoryBackend = ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(runtimeConfig.url).hostname)
+    webCtx.effect(() => registerMemoryApi(webCtx, admin, { localBackend: localMemoryBackend }), 'kode.memory-api')
     webCtx.inject(['sessionProjections'], scope => scope.effect(() => scope.webServer.register({
       kind:'exact', path:'/api/kode/review-dismiss', handler:dismissHandler({
         sessions:scope.sessions, stateOf:session => scope.sessionProjections.stateOf(session, 'kodeSessionPanel'),
@@ -501,6 +502,13 @@ export async function apply(ctx, config = {}) {
     if (!scope.get?.('sessionController') || !scope.get?.('kodeAgents')) return
     const { installRuntimeBridge } = await import('./runtime-bridge.js')
     installRuntimeBridge(scope, admin)
+  })
+  // Saved delegation routes are re-checked against the model catalogs when
+  // the Host starts and whenever a catalog changes.
+  if (runtimeConfig.agentRuntime !== false && ctx.inject) ctx.inject(['sessionController', 'kodeAgents'], async scope => {
+    if (!scope.get?.('sessionController') || !scope.get?.('kodeAgents')) return
+    const { installDelegationRouteAudit } = await import('./delegation-route-audit.js')
+    scope.effect(() => installDelegationRouteAudit(scope, admin), 'kode.delegation-route-audit')
   })
   const getRoles = async options => (await ctx.get?.('kodeSessionCreator')?.catalog?.(options)) ?? []
   const readSessionCatalog = async (sessionId, signal) => {

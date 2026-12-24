@@ -23,6 +23,35 @@ void main() {
     expect(SessionDto.fromJson({'id': 2}).queuedInputs, isEmpty);
   });
 
+  test('a stalled queue decodes and survives a status-only update', () {
+    final session = SessionDto.fromJson({
+      'id': 3,
+      'queued_inputs': [
+        {'id': 'pending', 'text': 'Full text'},
+      ],
+      'queue_stalled': {
+        'since': 1700000000000,
+        'attempts': 6,
+        'retry_at': null,
+        'error': 'EIO: Agent registry write failed',
+      },
+    });
+    final stalled = session.copyWith(status: 'idle').queueStalled!;
+    expect(stalled.since, 1700000000000);
+    expect(stalled.attempts, 6);
+    expect(stalled.retryAt, isNull);
+    expect(stalled.retrying, isFalse);
+    expect(stalled.error, 'EIO: Agent registry write failed');
+    expect(
+      SessionDto.fromJson({
+        'id': 4,
+        'queue_stalled': {'attempts': 2, 'retry_at': 5},
+      }).queueStalled!.retrying,
+      isTrue,
+    );
+    expect(SessionDto.fromJson({'id': 5}).queueStalled, isNull);
+  });
+
   test('runtime permission options survive snapshot updates', () {
     final session = SessionDto.fromJson({
       'id': 8,

@@ -141,8 +141,8 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5
 .kode-session-identity{display:grid;min-width:0;padding:4px 0 8px;border-bottom:.5px solid var(--dsw-alias-border-l2);margin-bottom:2px}
 .kode-environment-identity{display:flex;align-items:center;flex-wrap:wrap;gap:10px;min-width:0;padding:0 6px;container-type:inline-size}
 .kode-identity-avatar{display:inline-flex;flex:none}
-/* Keep a readable name/type column: wide English action labels wrap instead of squeezing it. */
-.kode-identity-lines{display:grid;flex:1 1 160px;min-width:0}
+/* Keep compact CJK [设置][交接] pills inline from 280px panels up (252px inner row: 32 + 10 + 76 + 10 + 122 = 250px), while wider localized labels such as English [Settings][Handoff] (~167px) still wrap below ~323px instead of squeezing the name/type column. */
+.kode-identity-lines{display:grid;flex:1 1 76px;min-width:0}
 .kode-identity-name{display:flex;align-items:center;gap:2px;min-width:0}
 .kode-identity-name>strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;line-height:20px}
 .kode-identity-edit{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;border-radius:5px;color:var(--dsw-alias-label-tertiary);cursor:pointer}

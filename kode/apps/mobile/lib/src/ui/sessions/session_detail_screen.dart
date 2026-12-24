@@ -14,6 +14,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math';
 
 import 'acp_form_card.dart';
 import 'session_model_sheet.dart';
@@ -42,6 +43,7 @@ import 'session_appearance.dart';
 import 'composer_attachments.dart';
 import 'message_link.dart';
 import 'message_markdown.dart';
+import 'queue_icons.dart';
 import 'speech_dictation.dart';
 import 'speech_locale.dart';
 import 'session_send_button.dart';
@@ -117,9 +119,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   bool _interrupting = false;
   bool _composerMenuOpen = false;
 
-  /// One-screen override for busy-send behavior; null follows the desktop.
-  String? _busySendOverride;
-  bool _queueExpanded = true;
+  /// Whether the queue dock lists its rows. One row always shows; a list
+  /// starts collapsed so it never covers the turn above the composer.
+  bool _queueExpanded = false;
   String? _editingQueueItem;
   List<AttachmentReference> _editingQueueAttachments = const [];
   final Set<String> _pendingQueueActions = {};
@@ -991,7 +993,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     }
   }
 
-  Future<void> _send() async {
+  /// Submits the draft. [complementary] is the long-press gesture: it sends
+  /// this one message the other way, between queue and steer.
+  Future<void> _send({bool complementary = false}) async {
     if (_editingQueueItem case final itemId?) {
       final text = _inputCtrl.text.trim();
       final message = composeAttachmentMessage(
@@ -1035,7 +1039,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         .enqueue(
           sessionId: widget.sessionId,
           text: text,
-          mode: _explicitBusySendMode(),
+          mode: _busySendMode(complementary: complementary),
         );
     if (outbound == null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -1065,24 +1069,44 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     _dismissKeyboard();
   }
 
-  String? _explicitBusySendMode() {
+  /// The `mode` sent with a submission. A session that cannot steer now never
+  /// asks for `steer`, so the desktop has no reason to fall back to the queue.
+  /// Otherwise the phone's own choice wins, a long press takes the opposite of
+  /// the effective mode, and following the desktop sends `null` so its live
+  /// `busy_send_mode` decides.
+  String? _busySendMode({required bool complementary}) {
     final summary = ref
         .read(sessionsProvider)
         .valueOrNull
         ?.where((session) => session.id == widget.sessionId)
         .firstOrNull;
-    if ((_liveStatus ?? summary?.status) != 'busy') return null;
-    return _busySendOverride ??
-        ref.read(busySendPreferenceProvider).valueOrNull;
+    // The same "working" the composer shows, so the wire never disagrees with
+    // the button that sent it.
+    final activity = ref
+        .read(sessionActivityIndexProvider)
+        .of(widget.sessionId, liveStatus: _liveStatus);
+    if (activity != SessionActivity.busy ||
+        summary?.steeringAvailable != true) {
+      return null;
+    }
+    final mobilePref = ref.read(busySendPreferenceProvider).valueOrNull;
+    if (!complementary && mobilePref == null) return null;
+    final preferred =
+        mobilePref ?? (summary?.busySendMode == 'steer' ? 'steer' : 'queue');
+    return complementary
+        ? (preferred == 'queue' ? 'steer' : 'queue')
+        : preferred;
   }
 
-  Future<void> _runQueueAction(
+  Future<_QueueOutcome> _runQueueAction(
     String itemId,
     String action, {
     String? text,
+    bool walking = false,
   }) async {
-    if (!_pendingQueueActions.add(itemId)) return;
+    if (!_pendingQueueActions.add(itemId)) return _QueueOutcome.applied;
     setState(() {});
+    var outcome = _QueueOutcome.applied;
     try {
       final queue = ref.read(sessionMessageQueueProvider.notifier);
       switch (action) {
@@ -1102,12 +1126,15 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           await queue.removePending(widget.sessionId, itemId);
       }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted) return _QueueOutcome.failed;
+      final s = AppStrings.of(context);
       final consumed =
           error is ApiException &&
           (error.error == 'already_consumed' ||
               error.detail.contains('already_consumed'));
-      if (consumed && _editingQueueItem == itemId) {
+      final editing = action == 'edit' && _editingQueueItem == itemId;
+      outcome = consumed ? _QueueOutcome.consumed : _QueueOutcome.failed;
+      if (consumed && editing) {
         _editingQueueItem = null;
         _inputCtrl.text = composeAttachmentMessage(
           _inputCtrl.text,
@@ -1115,161 +1142,398 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         );
         _editingQueueAttachments = const [];
       }
-      final message = consumed
-          ? '消息已被消费，输入内容已保留。'
-          : error is ApiException &&
-                (error.status == 404 ||
-                    error.status == 405 ||
-                    error.error == 'queue_unsupported' ||
-                    error.detail.contains(
-                      'Unsupported dsh session operation: queue_',
-                    ))
-          ? '当前桌面版本不支持修改待发送队列。'
-          : error is ApiException &&
-                (error.error == 'steer_unsupported' ||
-                    error.detail.contains('steer_unsupported'))
-          ? '当前会话不支持直发。'
-          : '队列操作失败：$error';
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      // A walk skips what the Agent already took and reports its first real
+      // failure once; a single tap answers for the row it was aimed at.
+      final String? message = switch ((consumed, walking)) {
+        (true, true) => null,
+        (true, false) =>
+          editing ? s.queueEditAlreadySent : s.queueItemAlreadySent,
+        (false, _) => _queueFailureMessage(s, error),
+      };
+      if (message != null) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
+      }
     } finally {
       _pendingQueueActions.remove(itemId);
       if (mounted) setState(() {});
     }
+    return outcome;
   }
 
+  String _queueFailureMessage(AppStrings s, Object error) {
+    if (error is! ApiException) return s.queueActionFailed('$error');
+    if (error.status == 404 ||
+        error.status == 405 ||
+        error.error == 'queue_unsupported' ||
+        error.detail.contains('Unsupported dsh session operation: queue_')) {
+      return s.queueActionUnsupportedByDesktop;
+    }
+    if (error.error == 'steer_unsupported' ||
+        error.detail.contains('steer_unsupported')) {
+      return s.steerUnsupported;
+    }
+    return s.queueActionFailed('$error');
+  }
+
+  /// Inserts every message the desktop holds. One the Agent already took is
+  /// skipped; the first real failure ends the walk after a single notice.
+  Future<void> _steerAll(List<QueuedInput> items) async {
+    for (final item in items) {
+      if (!mounted) break;
+      if (await _runQueueAction(item.id, 'steer', walking: true) ==
+          _QueueOutcome.failed) {
+        break;
+      }
+    }
+  }
+
+  /// The queue dock above the composer. One message is the dock itself; more
+  /// collapse behind a count header, as they do on the desktop.
   Widget _serverQueue(
     List<QueuedInput> items,
-    List<QueuedSessionMessage> local,
-    String mode,
-  ) {
-    if (items.isEmpty && local.isEmpty) return const SizedBox.shrink();
-    final notifier = ref.read(sessionMessageQueueProvider.notifier);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
+    List<QueuedSessionMessage> local, {
+    required bool canSteerNow,
+    required QueueStalled? stalled,
+  }) {
+    final total = items.length + local.length;
+    // An emptied dock starts collapsed again the next time it fills.
+    if (total == 0) {
+      _queueExpanded = false;
+      return const SizedBox.shrink();
+    }
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    // Editing a row or a row that needs repair keeps the list in view.
+    final expanded =
+        total == 1 ||
+        _queueExpanded ||
+        _editingQueueItem != null ||
+        local.any(
+          (message) => message.status == SessionMessageQueueStatus.failed,
+        );
+    // The desktop reports why it stopped with input queued. While it is still
+    // retrying the queue may recover by itself; afterwards it needs a repair.
+    final stallNotice = stalled == null
+        ? null
+        : stalled.retrying
+        ? s.queueStalledRetrying(stalled.attempts ?? 0, stalled.error)
+        : s.queueStalledStopped(stalled.error);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final longestWait = _longestWait(items, now);
+    String waitMark(Duration wait) => wait < queuedNoticeAfter
+        ? ''
+        : ' · ${s.queuedWaitCompact(_compactWait(wait))}';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: GlassSurface(
+        key: const ValueKey('session-queue-dock'),
+        radius: 20,
+        floating: true,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Expanded(
-              child: TextButton(
-                onPressed: () =>
-                    setState(() => _queueExpanded = !_queueExpanded),
-                child: Text('待发送队列 (${items.length + local.length})'),
+            if (stallNotice != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      stalled!.retrying
+                          ? Icons.hourglass_top_rounded
+                          : Icons.error_outline_rounded,
+                      size: 16,
+                      color: stalled.retrying ? null : colors.error,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        stallNotice,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: stalled.retrying ? null : colors.error,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            TextButton(
-              onPressed: items.isEmpty || _pendingQueueActions.isNotEmpty
-                  ? null
-                  : () async {
-                      for (final item in items) {
-                        if (!mounted) break;
-                        await _runQueueAction(item.id, 'steer');
-                      }
-                    },
-              child: const Text('全部直发'),
-            ),
-            TextButton(
-              onPressed: () => setState(
-                () => _busySendOverride = mode == 'queue' ? 'steer' : 'queue',
+            if (total > 1)
+              _WaitingTicker(
+                active:
+                    longestWait >=
+                    queuedNoticeAfter - const Duration(milliseconds: _tickMs),
+                builder: (context, now) => Semantics(
+                  button: true,
+                  expanded: expanded,
+                  child: InkWell(
+                    key: const ValueKey('session-queue-header'),
+                    onTap: () => setState(() => _queueExpanded = !expanded),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 40),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 2, 6, 2),
+                        // One line while it fits. Large text or a narrow
+                        // screen moves "insert all" under the count rather
+                        // than squeezing the count out of the header.
+                        child: OverflowBar(
+                          alignment: MainAxisAlignment.spaceBetween,
+                          overflowAlignment: OverflowBarAlignment.end,
+                          spacing: 8,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                DshVectorIcon(
+                                  DshGlyph.queueOutline,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  '${s.queuedCount(total)}${waitMark(_longestWait(items, now))}',
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (canSteerNow && items.isNotEmpty)
+                                  TextButton(
+                                    key: const ValueKey(
+                                      'session-queue-steer-all',
+                                    ),
+                                    onPressed: _pendingQueueActions.isNotEmpty
+                                        ? null
+                                        : () => _steerAll(items),
+                                    style: TextButton.styleFrom(
+                                      minimumSize: const Size(0, 36),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    child: Text(s.steerAllQueued),
+                                  ),
+                                const SizedBox(width: 2),
+                                DshVectorIcon(
+                                  expanded
+                                      ? DshGlyph.chevronDown
+                                      : DshGlyph.chevronUp,
+                                  size: 14,
+                                  strokeWidth: 1.35,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 8),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ),
-              child: Text(mode == 'queue' ? '默认: 排队' : '默认: 直发'),
-            ),
+            if (expanded)
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: min(168, MediaQuery.sizeOf(context).height * .24),
+                ),
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  children: [
+                    for (final item in items)
+                      _serverQueueRow(
+                        item,
+                        canSteerNow: canSteerNow,
+                        showLead: total == 1,
+                      ),
+                    for (final message in local)
+                      _localQueueRow(message, showLead: total == 1),
+                  ],
+                ),
+              ),
           ],
         ),
-        if (_queueExpanded)
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 136),
-            child: ListView(
-              shrinkWrap: true,
-              padding: EdgeInsets.zero,
-              children: [
-                for (final message in local)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          message.text,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (message.status ==
-                          SessionMessageQueueStatus.submitting)
-                        const SizedBox.square(
-                          dimension: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      else ...[
-                        TextButton(
-                          onPressed: () =>
-                              notifier.retry(widget.sessionId, message.id),
-                          child: const Text('重试'),
-                        ),
-                        TextButton(
-                          onPressed: () {
-                            _inputCtrl.text = message.text;
-                            _inputFocus.requestFocus();
-                            _discardOutbound('m-local-${message.id}', message);
-                          },
-                          child: const Text('回填'),
-                        ),
-                        TextButton(
-                          onPressed: () => _discardOutbound(
-                            'm-local-${message.id}',
-                            message,
-                          ),
-                          child: const Text('删除'),
-                        ),
-                      ],
-                    ],
+      ),
+    );
+  }
+
+  static Duration _longestWait(List<QueuedInput> items, int now) => items
+      .map((item) => _queuedFor(item, now))
+      .fold(Duration.zero, (longest, wait) => wait > longest ? wait : longest);
+
+  Widget _serverQueueRow(
+    QueuedInput item, {
+    required bool canSteerNow,
+    required bool showLead,
+  }) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final pending = _pendingQueueActions.contains(item.id);
+    return _WaitingTicker(
+      active:
+          _queuedFor(item, DateTime.now().millisecondsSinceEpoch) >=
+          queuedNoticeAfter - const Duration(milliseconds: _tickMs),
+      builder: (context, now) {
+        final wait = _queuedFor(item, now);
+        return _QueueRow(
+          lead: showLead
+              ? DshVectorIcon(
+                  DshGlyph.queueOutline,
+                  color: colors.onSurfaceVariant,
+                )
+              : null,
+          preview: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  item.textPreview,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (wait >= queuedNoticeAfter)
+                Text(
+                  ' · ${s.queuedWaitCompact(_compactWait(wait))}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onSurfaceVariant,
                   ),
-                for (final item in items)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          item.textPreview,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (item.hasAttachments)
-                        const Icon(Icons.attach_file, size: 16),
-                      TextButton(
-                        onPressed: _pendingQueueActions.contains(item.id)
-                            ? null
-                            : () {
-                                final content = splitAttachmentMessage(
-                                  item.text,
-                                );
-                                setState(() {
-                                  _editingQueueItem = item.id;
-                                  _editingQueueAttachments =
-                                      content.attachments;
-                                });
-                                _inputCtrl.text = content.text;
-                                _inputFocus.requestFocus();
-                              },
-                        child: const Text('修改'),
-                      ),
-                      TextButton(
-                        onPressed: _pendingQueueActions.contains(item.id)
-                            ? null
-                            : () => _runQueueAction(item.id, 'steer'),
-                        child: const Text('直发'),
-                      ),
-                      TextButton(
-                        onPressed: _pendingQueueActions.contains(item.id)
-                            ? null
-                            : () => _runQueueAction(item.id, 'remove'),
-                        child: const Text('撤回'),
-                      ),
-                    ],
-                  ),
-              ],
-            ),
+                ),
+            ],
           ),
+          attachment: item.hasAttachments
+              ? Icon(
+                  Icons.attach_file,
+                  size: 14,
+                  color: colors.onSurfaceVariant,
+                )
+              : null,
+          actions: [
+            _GlyphButton(
+              key: ValueKey('session-queue-edit-${item.id}'),
+              glyph: DshGlyph.editOutline,
+              tooltip: s.editQueuedMessage,
+              onPressed: pending
+                  ? null
+                  : () {
+                      final content = splitAttachmentMessage(item.text);
+                      setState(() {
+                        _editingQueueItem = item.id;
+                        _editingQueueAttachments = content.attachments;
+                      });
+                      _inputCtrl.text = content.text;
+                      _inputFocus.requestFocus();
+                    },
+            ),
+            _GlyphButton(
+              key: ValueKey('session-queue-remove-${item.id}'),
+              glyph: DshGlyph.trashOutline,
+              tooltip: s.removeQueuedMessage,
+              onPressed: pending
+                  ? null
+                  : () => _runQueueAction(item.id, 'remove'),
+            ),
+            // The rightmost target never leaves: a turn that just ended must
+            // not slide "remove" under a thumb that meant "insert now".
+            _GlyphButton(
+              key: ValueKey('session-queue-steer-${item.id}'),
+              glyph: DshGlyph.sendUpOutline,
+              strokeWidth: 1.35,
+              tooltip: s.steerMessage,
+              color: colors.primary,
+              onPressed: pending || !canSteerNow
+                  ? null
+                  : () => _runQueueAction(item.id, 'steer'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _localQueueRow(
+    QueuedSessionMessage message, {
+    required bool showLead,
+  }) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final lead = showLead
+        ? DshVectorIcon(DshGlyph.queueOutline, color: colors.onSurfaceVariant)
+        : null;
+    final preview = Text(
+      message.text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+    // The desktop owns this message only once its queue row arrives.
+    if (message.status == SessionMessageQueueStatus.submitting) {
+      return _QueueRow(
+        lead: lead,
+        preview: preview,
+        actions: const [
+          SizedBox.square(
+            dimension: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ],
+      );
+    }
+    Widget action(String label, VoidCallback onPressed) => TextButton(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(0, 36),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: Text(label),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _QueueRow(
+          lead: Icon(
+            Icons.error_outline_rounded,
+            size: 16,
+            color: colors.error,
+          ),
+          preview: preview,
+        ),
+        // Repairs wrap under the preview; in its row they would squeeze the
+        // message out on a narrow screen with large text.
+        Padding(
+          padding: const EdgeInsets.only(left: 26, right: 5, bottom: 2),
+          child: Wrap(
+            spacing: 4,
+            children: [
+              action(
+                s.retry,
+                () => ref
+                    .read(sessionMessageQueueProvider.notifier)
+                    .retry(widget.sessionId, message.id),
+              ),
+              action(s.backfillToComposer, () {
+                _inputCtrl.text = message.text;
+                _inputFocus.requestFocus();
+                _discardOutbound('m-local-${message.id}', message);
+              }),
+              action(
+                s.delete,
+                () => _discardOutbound('m-local-${message.id}', message),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -1574,9 +1838,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   @override
   Widget build(BuildContext context) {
     ref.listen(steerFallbackProvider(widget.sessionId), (_, _) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('当前无法直接插入，消息已加入队列。')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppStrings.of(context).steerFallbackQueued)),
+      );
     });
     final metaModel = _meta['model'] as String? ?? '';
     final metaTitle = _meta['title'] as String? ?? '';
@@ -1616,10 +1880,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         (index) => index.of(widget.sessionId, liveStatus: _liveStatus),
       ),
     );
-    final busySendMode =
-        _busySendOverride ??
-        ref.watch(busySendPreferenceProvider).valueOrNull ??
-        (summary?.busySendMode == 'steer' ? 'steer' : 'queue');
+    // The phone's choice shapes the composer first; without one the desktop's
+    // published default does, and its live setting rules each submission.
+    final mobilePref = ref.watch(busySendPreferenceProvider).valueOrNull;
     final queuedMessages = ref.watch(
       sessionMessageQueueProvider.select(
         (queues) => queues[widget.sessionId] ?? const [],
@@ -1636,6 +1899,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final running = activity == SessionActivity.busy;
+    // Only the desktop knows whether the running Agent can take a message
+    // mid-turn; every "insert now" target waits for it to say so.
+    final canSteerNow = running && (summary?.steeringAvailable ?? false);
     if (_cachedRevision != _transcriptRevision || _cachedRunning != running) {
       _cachedRevision = _transcriptRevision;
       _cachedRunning = running;
@@ -1823,7 +2089,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               _serverQueue(
                 summary?.queuedInputs ?? const [],
                 localQueue,
-                busySendMode,
+                canSteerNow: canSteerNow,
+                stalled: summary?.queueStalled,
               ),
             ],
           ),
@@ -1837,11 +2104,9 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               backendIdentity(backendKey).label,
               permissionModes: summary?.permissionModes,
               permissionMode: summary?.permissionMode,
-              working: activity == SessionActivity.busy,
-              busySendMode: busySendMode,
-              onBusySendModeChanged: (mode) {
-                setState(() => _busySendOverride = mode);
-              },
+              working: running,
+              canSteerNow: canSteerNow,
+              steerByDefault: (mobilePref ?? summary?.busySendMode) == 'steer',
               model: modelLabel,
               // Unread completion is a `done` presentation state, not a
               // stopped session: model switching stays available.
@@ -1942,6 +2207,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                             backendKey: backendKey,
                             outboundMessages: queuedMessages,
                             relay: relay,
+                            queueStalled: summary?.queueStalled,
                           ),
                         );
                       },
@@ -1962,6 +2228,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     required String backendKey,
     required List<QueuedSessionMessage> outboundMessages,
     required _RelayContext relay,
+    QueueStalled? queueStalled,
   }) {
     switch (entry) {
       case ItemEntry():
@@ -1971,6 +2238,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           outboundMessages: outboundMessages,
           relay: relay,
           turnDurationMs: entry.turnDurationMs,
+          queueStalled: queueStalled,
         );
       case ToolGroupEntry():
         return ToolGroupRow(
@@ -2177,6 +2445,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     required String backendKey,
     required List<QueuedSessionMessage> outboundMessages,
     required _RelayContext relay,
+    QueueStalled? queueStalled,
   }) {
     switch (item.type) {
       case 'message':
@@ -2224,6 +2493,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           turnDurationMs: turnDurationMs,
           timestamp: (item.payload['timestamp_ms'] as num?)?.toInt(),
           deliveryStatus: outbound?.status,
+          queueStalled: queueStalled,
           onRetry: outbound?.status == SessionMessageQueueStatus.failed
               ? () => ref
                     .read(sessionMessageQueueProvider.notifier)
@@ -2297,8 +2567,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   Widget _buildInput(
     String backendLabel, {
     required bool working,
-    required String busySendMode,
-    required ValueChanged<String> onBusySendModeChanged,
+    required bool canSteerNow,
+    required bool steerByDefault,
     required String model,
     List<Map<String, dynamic>>? permissionModes,
     String? permissionMode,
@@ -2307,11 +2577,26 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     return ListenableBuilder(
       listenable: Listenable.merge([_inputCtrl, _attachments, _dictation]),
       builder: (context, _) {
+        final s = AppStrings.of(context);
+        final colors = Theme.of(context).colorScheme;
         final value = _inputCtrl.value;
         final expanded = _inputFocus.hasFocus;
+        // Saving an edit replaces the commit. A draft otherwise follows what
+        // this session can do right now.
+        final commitKind = _editingQueueItem != null
+            ? SessionCommitKind.saveEdit
+            : !canSteerNow
+            ? SessionCommitKind.send
+            : steerByDefault
+            ? SessionCommitKind.steer
+            : SessionCommitKind.queue;
         return TextFieldTapRegion(
           child: AnimatedSize(
-            duration: const Duration(milliseconds: 160),
+            // A zero duration would finish inside AnimatedSize's own layout;
+            // one microsecond settles on the next frame instead.
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? const Duration(microseconds: 1)
+                : const Duration(milliseconds: 160),
             curve: Curves.easeOutCubic,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
@@ -2334,29 +2619,41 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                     ),
                   ),
                   if (_editingQueueItem != null)
-                    TextButton(
-                      onPressed:
-                          _pendingQueueActions.contains(_editingQueueItem)
-                          ? null
-                          : () => setState(() => _editingQueueItem = null),
-                      child: const Text('正在编辑队列消息 · 取消'),
-                    ),
-                  Row(
-                    children: [
-                      _BusySendChip(
-                        mode: busySendMode,
-                        onPick: onBusySendModeChanged,
-                        onOpened: _openComposerMenu,
-                        onCanceled: _closeComposerMenu,
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Row(
+                        key: const ValueKey('session-queue-edit-banner'),
+                        children: [
+                          DshVectorIcon(
+                            DshGlyph.editOutline,
+                            color: colors.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              s.editingQueuedBanner,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          _GlyphButton(
+                            key: const ValueKey('session-queue-edit-cancel'),
+                            glyph: DshGlyph.closeOutline,
+                            tooltip: s.cancelEditing,
+                            strokeWidth: 1.35,
+                            iconSize: 14,
+                            boxSize: 32,
+                            onPressed:
+                                _pendingQueueActions.contains(_editingQueueItem)
+                                ? null
+                                : () =>
+                                      setState(() => _editingQueueItem = null),
+                          ),
+                        ],
                       ),
-                      if (working)
-                        Text(
-                          busySendMode == 'steer'
-                              ? '运行中 · 将直接插入'
-                              : '运行中 · 将加入队列',
-                        ),
-                    ],
-                  ),
+                    ),
                   if (_editingQueueItem != null &&
                       _editingQueueAttachments.isNotEmpty)
                     Wrap(
@@ -2413,7 +2710,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                       if (!expanded) ...[
                         _voiceButton(),
                         const SizedBox(width: 7),
-                        _composerCommitButton(working, value.text),
+                        _composerCommitButton(
+                          working,
+                          value.text,
+                          commitKind,
+                          canSteerNow,
+                        ),
                       ],
                     ],
                   ),
@@ -2486,7 +2788,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                                 ),
                                 _voiceButton(),
                                 const SizedBox(width: 7),
-                                _composerCommitButton(working, value.text),
+                                _composerCommitButton(
+                                  working,
+                                  value.text,
+                                  commitKind,
+                                  canSteerNow,
+                                ),
                               ],
                             ),
                           )
@@ -2503,10 +2810,25 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     );
   }
 
-  Widget _composerCommitButton(bool working, String text) => SessionSendButton(
+  Widget _composerCommitButton(
+    bool working,
+    String text,
+    SessionCommitKind commitKind,
+    bool canSteerNow,
+  ) => SessionSendButton(
     circular: true,
     working: working,
     stopping: _interrupting,
+    modelBusy: _modelBusy,
+    commitKind: commitKind,
+    // The long press is this submission's opposite; it never becomes the
+    // session's default.
+    onComplementarySend: canSteerNow && commitKind != SessionCommitKind.saveEdit
+        ? () {
+            unawaited(HapticFeedback.mediumImpact());
+            unawaited(_send(complementary: true));
+          }
+        : null,
     text: text,
     hasAttachments: !_attachments.isEmpty,
     attachmentsPending: _attachments.uploading,
@@ -2576,6 +2898,108 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _inputFocus.requestFocus();
     });
+  }
+}
+
+/// What a finished queue action means for a walk over the queue.
+enum _QueueOutcome { applied, consumed, failed }
+
+/// One message in the queue dock: an optional lead, a one-line preview and the
+/// row's fixed-width actions on the right.
+class _QueueRow extends StatelessWidget {
+  const _QueueRow({
+    required this.preview,
+    this.actions = const [],
+    this.lead,
+    this.attachment,
+  });
+
+  final Widget? lead;
+  final Widget preview;
+  final Widget? attachment;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 36),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 2, 5, 2),
+        child: Row(
+          children: [
+            ?lead,
+            if (lead != null) const SizedBox(width: 10),
+            Expanded(child: preview),
+            ?attachment,
+            const SizedBox(width: 4),
+            ...actions,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A square icon action whose size does not depend on whether it is enabled.
+/// A disabled action keeps its place and dims, so the targets around it never
+/// slide under a thumb between frames.
+class _GlyphButton extends StatelessWidget {
+  const _GlyphButton({
+    super.key,
+    required this.glyph,
+    required this.tooltip,
+    required this.onPressed,
+    this.color,
+    this.strokeWidth = 1.25,
+    this.iconSize = 16,
+    this.boxSize = 36,
+  });
+
+  final DshGlyph glyph;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  /// Line color while enabled; a disabled action uses the muted text color.
+  final Color? color;
+  final double strokeWidth;
+  final double iconSize;
+  final double boxSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final enabled = onPressed != null;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: tooltip,
+      onTap: onPressed,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: tooltip,
+        child: SizedBox(
+          width: boxSize,
+          height: boxSize,
+          child: Opacity(
+            opacity: enabled ? 1 : .38,
+            child: InkResponse(
+              onTap: onPressed,
+              radius: boxSize / 2,
+              child: Center(
+                child: DshVectorIcon(
+                  glyph,
+                  size: iconSize,
+                  strokeWidth: strokeWidth,
+                  color: enabled
+                      ? (color ?? colors.onSurfaceVariant)
+                      : colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -2913,6 +3337,65 @@ class _ScrollToBottomButton extends StatelessWidget {
   }
 }
 
+/// How long the desktop may hold an accepted message before its label shows
+/// the wait. A busy Agent can legitimately keep input queued for longer.
+const queuedNoticeAfter = Duration(minutes: 2);
+
+String _compactWait(Duration wait) {
+  final minutes = wait.inMinutes;
+  return minutes < 60 ? '${minutes}m' : '${minutes ~/ 60}h ${minutes % 60}m';
+}
+
+/// Label under an outbound user bubble. `queued` and `sent` are different
+/// states: a queued message has not reached the Agent yet, a sent one has.
+/// [waiting] is how long the desktop has held the message without the
+/// transcript showing it; [stalled] is the desktop's own report of a queue it
+/// could not start.
+({IconData icon, String label, bool alert})? deliveryLabel(
+  SessionMessageQueueStatus? status, {
+  required Duration waiting,
+  QueueStalled? stalled,
+}) {
+  final overdue = waiting < queuedNoticeAfter
+      ? ''
+      : ' ${_compactWait(waiting)}';
+  final stalledQueue =
+      stalled != null && status == SessionMessageQueueStatus.queued;
+  return switch (status) {
+    null => null,
+    SessionMessageQueueStatus.submitting => (
+      icon: Icons.schedule_rounded,
+      label: 'Sending$overdue',
+      alert: false,
+    ),
+    SessionMessageQueueStatus.queued when stalledQueue && !stalled.retrying => (
+      icon: Icons.error_outline_rounded,
+      label: 'Queued · stalled$overdue',
+      alert: true,
+    ),
+    SessionMessageQueueStatus.queued => (
+      icon: Icons.schedule_rounded,
+      label: stalledQueue ? 'Queued · retrying$overdue' : 'Queued$overdue',
+      alert: false,
+    ),
+    SessionMessageQueueStatus.sent => (
+      icon: Icons.done_rounded,
+      label: 'Sent$overdue',
+      alert: false,
+    ),
+    SessionMessageQueueStatus.processed => (
+      icon: Icons.done_all_rounded,
+      label: 'Processed',
+      alert: false,
+    ),
+    SessionMessageQueueStatus.failed => (
+      icon: Icons.error_outline_rounded,
+      label: 'Not sent',
+      alert: true,
+    ),
+  };
+}
+
 /// dsh-style message rows: the user's text in a soft right-aligned bubble,
 /// the agent's reply as full-width markdown with a quiet tail (time, turn
 /// duration, copy). No avatars or role labels.
@@ -2927,6 +3410,7 @@ class _MessageBubble extends StatelessWidget {
   final int? timestamp;
   final int? turnDurationMs;
   final SessionMessageQueueStatus? deliveryStatus;
+  final QueueStalled? queueStalled;
   final VoidCallback? onRetry;
   final VoidCallback? onDiscard;
 
@@ -2941,6 +3425,7 @@ class _MessageBubble extends StatelessWidget {
     required this.timestamp,
     this.turnDurationMs,
     this.deliveryStatus,
+    this.queueStalled,
     this.onRetry,
     this.onDiscard,
   });
@@ -3069,20 +3554,6 @@ class _MessageBubble extends StatelessWidget {
     final failed = deliveryStatus == SessionMessageQueueStatus.failed;
     final maxWidth = MediaQuery.sizeOf(context).width * 0.82;
     final muted = TextStyle(color: colors.onSurfaceVariant, fontSize: 11);
-    final delivery = switch (deliveryStatus) {
-      SessionMessageQueueStatus.submitting ||
-      SessionMessageQueueStatus.queued ||
-      SessionMessageQueueStatus.sent => (Icons.done_rounded, 'Sent'),
-      SessionMessageQueueStatus.processed => (
-        Icons.done_all_rounded,
-        'Processed',
-      ),
-      SessionMessageQueueStatus.failed => (
-        Icons.error_outline_rounded,
-        'Not sent',
-      ),
-      null => null,
-    };
     final time = _time(context);
     return Padding(
       padding: const EdgeInsets.only(top: 14, bottom: 6),
@@ -3146,30 +3617,13 @@ class _MessageBubble extends StatelessWidget {
                 ),
               ),
             ),
-          if (delivery != null || time.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4, right: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (time.isNotEmpty) Text(time, style: muted),
-                  if (delivery != null) ...[
-                    if (time.isNotEmpty) const SizedBox(width: 6),
-                    Icon(
-                      delivery.$1,
-                      size: 12,
-                      color: failed ? colors.error : colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 3),
-                    Text(
-                      delivery.$2,
-                      style: failed
-                          ? muted.copyWith(color: colors.error)
-                          : muted,
-                    ),
-                  ],
-                ],
-              ),
+          if (deliveryStatus != null || time.isNotEmpty)
+            _DeliveryStatus(
+              time: time,
+              timestamp: timestamp,
+              status: deliveryStatus,
+              stalled: queueStalled,
+              muted: muted,
             ),
           if (failed && onRetry != null && onDiscard != null)
             Row(
@@ -3196,6 +3650,167 @@ class _MessageBubble extends StatelessWidget {
                 ),
               ],
             ),
+        ],
+      ),
+    );
+  }
+}
+
+const _tickMs = 15000;
+
+Duration _queuedFor(QueuedInput item, int now) =>
+    item.createdAt is num && (item.createdAt as num) > 0
+    ? Duration(milliseconds: now - (item.createdAt as num).toInt())
+    : Duration.zero;
+
+/// Re-reads the clock while [active], so a wait that outgrows its notice
+/// period is shown without a new event from the desktop.
+class _WaitingTicker extends StatefulWidget {
+  final bool active;
+  final Widget Function(BuildContext context, int now) builder;
+
+  const _WaitingTicker({required this.active, required this.builder});
+
+  @override
+  State<_WaitingTicker> createState() => _WaitingTickerState();
+}
+
+class _WaitingTickerState extends State<_WaitingTicker> {
+  Timer? _clock;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncClock();
+  }
+
+  @override
+  void didUpdateWidget(_WaitingTicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) _syncClock();
+  }
+
+  @override
+  void dispose() {
+    _clock?.cancel();
+    super.dispose();
+  }
+
+  void _syncClock() {
+    if (widget.active == (_clock != null)) return;
+    if (widget.active) {
+      _clock = Timer.periodic(const Duration(milliseconds: _tickMs), (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      _clock?.cancel();
+      _clock = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(context, DateTime.now().millisecondsSinceEpoch);
+}
+
+/// The time and delivery line under a user bubble. While a message is still
+/// waiting it re-reads the clock, so a long wait surfaces without a new event.
+class _DeliveryStatus extends StatefulWidget {
+  final String time;
+  final int? timestamp;
+  final SessionMessageQueueStatus? status;
+  final QueueStalled? stalled;
+  final TextStyle muted;
+
+  const _DeliveryStatus({
+    required this.time,
+    required this.timestamp,
+    required this.status,
+    required this.stalled,
+    required this.muted,
+  });
+
+  @override
+  State<_DeliveryStatus> createState() => _DeliveryStatusState();
+}
+
+class _DeliveryStatusState extends State<_DeliveryStatus> {
+  static const _tick = Duration(seconds: 15);
+  Timer? _clock;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncClock();
+  }
+
+  @override
+  void didUpdateWidget(_DeliveryStatus oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.status != widget.status) _syncClock();
+  }
+
+  @override
+  void dispose() {
+    _clock?.cancel();
+    super.dispose();
+  }
+
+  void _syncClock() {
+    final waiting = switch (widget.status) {
+      SessionMessageQueueStatus.submitting ||
+      SessionMessageQueueStatus.queued ||
+      SessionMessageQueueStatus.sent => true,
+      _ => false,
+    };
+    if (waiting == (_clock != null)) return;
+    if (waiting) {
+      _clock = Timer.periodic(_tick, (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      _clock?.cancel();
+      _clock = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final delivery = deliveryLabel(
+      widget.status,
+      waiting: widget.timestamp == null || widget.timestamp! <= 0
+          ? Duration.zero
+          : DateTime.now().difference(
+              DateTime.fromMillisecondsSinceEpoch(widget.timestamp!),
+            ),
+      stalled: widget.stalled,
+    );
+    final failed = widget.status == SessionMessageQueueStatus.failed;
+    if (delivery == null && widget.time.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, right: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (widget.time.isNotEmpty) Text(widget.time, style: widget.muted),
+          if (delivery != null) ...[
+            if (widget.time.isNotEmpty) const SizedBox(width: 6),
+            Icon(
+              delivery.icon,
+              size: 12,
+              color: failed || delivery.alert
+                  ? colors.error
+                  : colors.onSurfaceVariant,
+            ),
+            const SizedBox(width: 3),
+            Text(
+              delivery.label,
+              style: failed || delivery.alert
+                  ? widget.muted.copyWith(color: colors.error)
+                  : widget.muted,
+            ),
+          ],
         ],
       ),
     );
@@ -3625,89 +4240,6 @@ class _PlanCardState extends ConsumerState<_PlanCard> {
   }
 }
 
-/// Composer busy-send control. Only shown while the Agent is running and
-/// supports steering; selecting Queue/Steer overrides the desktop default for
-/// messages sent from this screen.
-class _BusySendChip extends StatelessWidget {
-  static const _menuItemHeight = 48.0;
-  static const _menuVerticalPadding = 4.0;
-  static const _menuGap = 8.0;
-  static const _menuHeight = 2 * _menuItemHeight + 2 * _menuVerticalPadding;
-
-  final String mode;
-  final ValueChanged<String> onPick;
-  final VoidCallback onOpened;
-  final VoidCallback onCanceled;
-
-  const _BusySendChip({
-    required this.mode,
-    required this.onPick,
-    required this.onOpened,
-    required this.onCanceled,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final steer = mode == 'steer';
-    return PopupMenuButton<String>(
-      tooltip: 'Busy send: ${steer ? 'Steer' : 'Queue'}',
-      initialValue: mode,
-      position: PopupMenuPosition.under,
-      offset: Offset(0, -(_menuHeight + 40 + _menuGap)),
-      constraints: const BoxConstraints.tightFor(width: 224),
-      menuPadding: const EdgeInsets.symmetric(vertical: _menuVerticalPadding),
-      elevation: 16,
-      shadowColor: Colors.black.withValues(
-        alpha: Theme.of(context).brightness == Brightness.dark ? .58 : .32,
-      ),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      borderRadius: BorderRadius.circular(8),
-      requestFocus: false,
-      onOpened: onOpened,
-      onCanceled: onCanceled,
-      onSelected: onPick,
-      itemBuilder: (_) => const [
-        PopupMenuItem(
-          value: 'queue',
-          height: _menuItemHeight,
-          child: _ModeMenuItem(
-            icon: Icons.low_priority_rounded,
-            label: 'Queue',
-            sub: 'Send after the current turn',
-          ),
-        ),
-        PopupMenuItem(
-          value: 'steer',
-          height: _menuItemHeight,
-          child: _ModeMenuItem(
-            icon: Icons.bolt_rounded,
-            label: 'Steer',
-            sub: 'Redirect the running turn now',
-          ),
-        ),
-      ],
-      child: Container(
-        key: const ValueKey('session-busy-send-menu'),
-        width: 40,
-        height: 40,
-        margin: EdgeInsets.zero,
-        decoration: BoxDecoration(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(9),
-        ),
-        child: Center(
-          child: Icon(
-            steer ? Icons.bolt_rounded : Icons.low_priority_rounded,
-            size: 20,
-            color: steer ? colors.primary : colors.onSurfaceVariant,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 /// Composer permission-mode control. The collapsed trigger stays icon-only;
 /// the opened menu carries the icon, label, and explanation.
 class _ModeChip extends StatelessWidget {
@@ -3878,9 +4410,12 @@ class _ModeMenuItem extends StatelessWidget {
   });
   @override
   Widget build(BuildContext context) {
+    // Menu rows follow the active theme: the palette's dark text colors are
+    // invisible on the light menu surface.
+    final colors = Theme.of(context).colorScheme;
     return Row(
       children: [
-        Icon(icon, size: 19, color: KillLaColors.textMuted),
+        Icon(icon, size: 19, color: colors.onSurfaceVariant),
         const SizedBox(width: 10),
         Expanded(
           child: Column(
@@ -3891,19 +4426,16 @@ class _ModeMenuItem extends StatelessWidget {
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontWeight: FontWeight.w700,
-                  color: KillLaColors.textPrimary,
+                  color: colors.onSurface,
                 ),
               ),
               Text(
                 sub,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 11,
-                  color: KillLaColors.textMuted,
-                ),
+                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
               ),
             ],
           ),
