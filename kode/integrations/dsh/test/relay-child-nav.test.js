@@ -593,6 +593,8 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
   const userDataDir = await mkdtemp(join(tmpdir(), 'kode-dsh-relay-chrome-'))
   const chrome = spawn(CHROME_PATH, [
     ...headlessArgs,
+    // Linux headless Chrome has no physical pointing device. Exercise desktop hover CSS.
+    '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
     '--no-sandbox',
     '--disable-gpu',
     '--remote-debugging-port=0',
@@ -821,6 +823,8 @@ test('headless Chrome: profile card chevron outranks peer link on click, hover h
       }
       return value
     }
+
+    assert.equal(await evalJs("matchMedia('(hover: hover)').matches"), true, 'browser emulates a hover-capable desktop pointer')
 
     // 1. Before hover: trailing chevron is hidden (opacity: 0, pointer-events: none) and zero nested buttons exist anywhere
     const beforeHover = await evalJs(`(() => {
