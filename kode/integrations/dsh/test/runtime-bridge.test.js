@@ -1124,6 +1124,50 @@ test('cold replay repairs v2 and placeholder stamps, preserves real names and re
   assert.deepEqual(reads, ['unknown'], 'repaired checkpoints survive restart')
 })
 
+test('the idle closing a turn a restart cut off is marked for Kode; a manual stop and a finished turn are not', async () => {
+  const reminder = '应用重启导致上一轮任务中断。请根据已有会话上下文检查当前执行结果，继续完成尚未完成的任务；已完成的操作不要重复执行。'
+  const start = { seq: 0, type: 'turn/start', data: { turn: 1 } }
+  const interrupted = { seq: 2, type: 'turn/end', data: { turn: 1, reason: { kind: 'interrupted' } } }
+  const logs = {
+    // The Host stopped while the turn ran; a cold read closes it after the persisted events.
+    cut: [start, { seq: 1, type: 'tool/call', data: { callId: 'c1', name: 'exec_command', arguments: '{}' } }, interrupted],
+    manual: [start, { seq: 1, type: 'turn/end', data: { turn: 1, reason: { kind: 'interrupted' } } }],
+    failed: [start, { seq: 1, type: 'user/message', data: { source: { kind: 'system' }, content: [{ type: 'text', text: reminder }] } },
+      { seq: 2, type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { code: 'NATIVE_AGENT', message: 'Agent RPC thread/resume: no rollout found for thread id 7' } } } }],
+    mended: [start, interrupted, { seq: 3, type: 'plugin:kode/restart-interrupted', data: { startSeq: 0 } }, { ...start, seq: 4, data: { turn: 2 } }, { seq: 5, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } }],
+  }
+  const persisted = { cut: 2, manual: 2, failed: 3, mended: 6 }
+  const rows = Object.keys(logs).map(sessionId => ({ sessionId, blank: false, updatedAt: 10, projections: { values: { sessionListMetadata: {}, title: sessionId } } }))
+  const records = new Map(), publications = []
+  const ctx = {
+    sessionController: {
+      list: async () => ({ items: rows }),
+      inspect: async id => ({ events: logs[id], persistedEventCount: persisted[id] }),
+    },
+    kodeAgents: { profiles: { binding: () => undefined } },
+  }
+  const backend = { call: async (path, body) => {
+    if (path.includes('/sessions')) return { sessions: [...records.values()] }
+    if (!path.endsWith('/publish')) return {}
+    publications.push(body)
+    return { sessions: body.sessions.map(({ session_id, dto }) => {
+      const id = records.get(session_id)?.id ?? records.size + 1
+      records.set(session_id, { ...dto, id, runtime: 'dsh', runtime_session_id: session_id })
+      return { session_id, id }
+    }) }
+  } }
+  await new RuntimeBridge(ctx, backend).publish()
+  const idles = Object.fromEntries(rows.map(({ sessionId }) => [sessionId, publications.flatMap(body => body.sessions)
+    .filter(row => row.session_id === sessionId).flatMap(row => row.events)
+    .filter(event => event.kind === 'session.status' && event.payload.status === 'idle').map(event => event.payload)]))
+  assert.deepEqual(idles, {
+    cut: [{ status: 'idle', restart_interrupted: 'restart' }],
+    manual: [{ status: 'idle' }],
+    failed: [{ status: 'idle', restart_interrupted: 'resume_failed', error: 'Agent RPC thread/resume: no rollout found for thread id 7' }],
+    mended: [{ status: 'idle' }, { status: 'idle' }],
+  })
+})
+
 test('checkpointed sessions fill missing previews without replaying history', async () => {
   const preview = { text: 'last reply', role: 'assistant', ts: 2 }
   const rows = [
