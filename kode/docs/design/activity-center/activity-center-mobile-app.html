@@ -1,0 +1,781 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kode 移动端活动中心 · 对齐设计稿</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --page: #070908;
+      --bg: #101419;
+      --surface: #20282e;
+      --surface-hi: #2b353c;
+      --input: #0b0f13;
+      --border: #303831;
+      --border-strong: #465047;
+      --text: #f0f3ee;
+      --secondary: #b6bdb5;
+      --muted: #858e85;
+      --accent: #9fe870;
+      --accent-ink: #07100b;
+      --warning: #e8b86d;
+      --warning-bg: rgba(232, 184, 109, .13);
+      --danger: #e06c75;
+      --danger-bg: rgba(224, 108, 117, .14);
+      --busy: #7fb4e8;
+      --busy-bg: rgba(127, 180, 232, .14);
+      --violet: #a78bfa;
+      --violet-bg: rgba(167, 139, 250, .14);
+      --font: "Avenir Next", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      min-width: 320px;
+      background: var(--page);
+      color: var(--text);
+      font: 13px/1.45 var(--font);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input { font: inherit; }
+    button { color: inherit; cursor: pointer; }
+    svg { display: block; }
+
+    .demo {
+      width: 100%;
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 22px 20px 44px;
+    }
+    .demo-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 18px;
+      margin-bottom: 18px;
+    }
+    .demo-head h1 {
+      margin: 0 0 4px;
+      font-size: 17px;
+      font-weight: 650;
+      letter-spacing: 0;
+    }
+    .demo-head p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 12px;
+      max-width: 720px;
+    }
+    .demo-meta {
+      flex: none;
+      padding: 4px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--muted);
+      font: 11px/16px var(--mono);
+      white-space: nowrap;
+    }
+
+    .phones {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 36px;
+    }
+    .phone-wrap { width: 390px; max-width: 100%; }
+    .phone-caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 0 4px 9px;
+      color: var(--secondary);
+      font-size: 11.5px;
+    }
+    .phone-caption strong { color: var(--text); font-weight: 600; }
+    .phone-caption span { color: var(--muted); }
+
+    .phone {
+      position: relative;
+      overflow: hidden;
+      width: 390px;
+      max-width: 100%;
+      height: 824px;
+      border: 1px solid var(--border-strong);
+      border-radius: 34px;
+      background:
+        radial-gradient(110% 60% at 50% -8%, rgba(159, 232, 112, .10), transparent 58%),
+        var(--bg);
+      box-shadow: 0 30px 90px rgba(0, 0, 0, .56), 0 0 0 6px rgba(255, 255, 255, .025);
+      display: flex;
+      flex-direction: column;
+    }
+    .statusbar {
+      flex: none;
+      height: 42px;
+      padding: 11px 20px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 650;
+      letter-spacing: .01em;
+    }
+    .status-icons {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--secondary);
+    }
+    .status-icons i {
+      display: block;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .status-bar-shape {
+      width: 22px;
+      height: 10px;
+      border: 1.4px solid currentColor;
+      border-radius: 3px;
+      position: relative;
+    }
+    .status-bar-shape::after {
+      content: "";
+      position: absolute;
+      inset: 1.4px 3px 1.4px 1.4px;
+      border-radius: 1px;
+      background: currentColor;
+    }
+
+    .appbar {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 16px 10px;
+    }
+    .appbar-icon {
+      width: 34px;
+      height: 34px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: rgba(232, 184, 109, .12);
+      color: var(--warning);
+    }
+    .appbar-copy { min-width: 0; }
+    .appbar-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      line-height: 24px;
+    }
+    .appbar-sub {
+      margin: 1px 0 0;
+      color: var(--secondary);
+      font-size: 11.5px;
+    }
+    .appbar-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 20px;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--danger);
+      color: var(--accent-ink);
+      font-size: 11px;
+      font-weight: 750;
+      line-height: 20px;
+    }
+    .sync-chip {
+      margin-left: auto;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border: 1px solid rgba(159, 232, 112, .28);
+      border-radius: 999px;
+      background: rgba(159, 232, 112, .08);
+      color: var(--accent);
+      font-size: 10.5px;
+      white-space: nowrap;
+    }
+
+    .segmented {
+      flex: none;
+      display: flex;
+      gap: 4px;
+      margin: 0 16px;
+      padding: 3px;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      background: rgba(32, 40, 46, .62);
+    }
+    .segmented button {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 34px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--secondary);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .segmented button[aria-selected="true"] {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, .28);
+    }
+    .tab-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 17px;
+      height: 17px;
+      padding: 0 5px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      background: rgba(255, 255, 255, .07);
+      color: var(--secondary);
+    }
+    .segmented button[aria-selected="true"]:first-child .tab-count {
+      background: var(--warning-bg);
+      color: var(--warning);
+    }
+    .segmented button[aria-selected="true"]:last-child .tab-count {
+      background: var(--danger-bg);
+      color: var(--danger);
+    }
+
+    .phone-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      padding: 12px 12px 16px;
+    }
+    .list-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin: 0 2px 8px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .list-meta strong { color: var(--secondary); font-weight: 600; }
+    .list-meta button {
+      border: 0;
+      padding: 0;
+      background: none;
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .card, .notice {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: linear-gradient(180deg, rgba(43, 53, 60, .72), rgba(32, 40, 46, .92));
+      box-shadow: 0 8px 28px rgba(0, 0, 0, .18);
+      margin-bottom: 9px;
+      overflow: hidden;
+    }
+    .card {
+      position: relative;
+      padding: 13px 13px 12px 15px;
+    }
+    .card::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 13px;
+      bottom: 13px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--warning);
+    }
+    .card.access::before { background: var(--busy); }
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--secondary);
+    }
+    .who {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text);
+      font-weight: 600;
+    }
+    .avatar {
+      width: 21px;
+      height: 21px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, #647067, #2f3832);
+      color: #f5f7f3;
+      font-size: 10px;
+      font-weight: 700;
+      flex: none;
+    }
+    .avatar.accent { background: linear-gradient(135deg, #7f9b5e, #41562f); }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .pill.amber { background: var(--warning-bg); color: var(--warning); }
+    .pill.blue { background: var(--busy-bg); color: var(--busy); }
+    .pill.green { background: rgba(159, 232, 112, .12); color: var(--accent); }
+    .pill.neutral { background: rgba(255, 255, 255, .06); color: var(--secondary); }
+    .pill.violet { background: var(--violet-bg); color: var(--violet); }
+    .time { margin-left: auto; color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+    .card-title {
+      margin: 8px 0 4px;
+      font-size: 14px;
+      line-height: 1.36;
+      font-weight: 650;
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+    .card-desc {
+      margin: 0;
+      color: var(--secondary);
+      font-size: 12px;
+      line-height: 1.52;
+      overflow-wrap: anywhere;
+    }
+    .steps {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin: 10px 0 0;
+      padding: 0;
+      list-style: none;
+      color: var(--secondary);
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    .steps li { display: flex; gap: 7px; align-items: flex-start; }
+    .step-n {
+      flex: none;
+      width: 17px;
+      height: 17px;
+      margin-top: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      border: 1px solid rgba(159, 232, 112, .34);
+      background: rgba(159, 232, 112, .08);
+      color: var(--accent);
+      font: 10px/1 var(--mono);
+    }
+    .note-input {
+      width: 100%;
+      height: 36px;
+      margin-top: 11px;
+      padding: 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--input);
+      color: var(--text);
+      font-size: 12px;
+      outline: none;
+    }
+    .note-input::placeholder { color: var(--muted); }
+    .actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .btn {
+      min-height: 35px;
+      padding: 0 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      background: rgba(32, 40, 46, .78);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 650;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .btn.primary {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+    .btn.ghost {
+      min-height: 30px;
+      border-color: transparent;
+      background: transparent;
+      color: var(--secondary);
+      padding-inline: 5px;
+    }
+    .action-spacer { flex: 1; }
+
+    .notice {
+      position: relative;
+      display: grid;
+      grid-template-columns: 8px minmax(0, 1fr);
+      gap: 10px;
+      padding: 13px 13px 12px 12px;
+    }
+    .unread-dot {
+      width: 7px;
+      height: 7px;
+      margin-top: 7px;
+      border-radius: 50%;
+      background: var(--danger);
+      box-shadow: 0 0 0 3px rgba(224, 108, 117, .13);
+    }
+    .notice-main { min-width: 0; }
+    .notice-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      color: var(--muted);
+      font-size: 10.5px;
+    }
+    .notice-source { color: var(--secondary); font-weight: 600; }
+    .notice-title {
+      margin: 7px 0 4px;
+      font-size: 14px;
+      line-height: 1.38;
+      font-weight: 650;
+      overflow-wrap: anywhere;
+    }
+    .notice-body {
+      margin: 0;
+      color: var(--secondary);
+      font-size: 11.5px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .highlights {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin: 8px 0 0;
+      padding: 8px 9px;
+      border: 1px solid rgba(255, 255, 255, .06);
+      border-radius: 10px;
+      background: rgba(11, 15, 19, .54);
+      color: var(--secondary);
+      font-size: 11px;
+      line-height: 1.45;
+    }
+    .highlights span { display: flex; gap: 6px; }
+    .sync-foot {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 10px;
+    }
+    .sync-count { color: var(--muted); font-size: 10.5px; }
+    .notice-side {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 10.5px;
+    }
+    .mark-read {
+      border: 0;
+      padding: 0;
+      background: none;
+      color: var(--secondary);
+      font-size: 10.5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .mark-read svg { width: 12px; height: 12px; }
+    .notice[data-unread="false"] .unread-dot { visibility: hidden; }
+    .notice[data-unread="false"] .notice-title { color: var(--secondary); }
+
+    .bottom-sync {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 34px;
+      margin: 0 16px 14px;
+      border: 1px solid rgba(159, 232, 112, .22);
+      border-radius: 12px;
+      background: rgba(159, 232, 112, .06);
+      color: var(--secondary);
+      font-size: 10.5px;
+    }
+    .bottom-sync b { color: var(--accent); font-weight: 650; }
+    .home-bar {
+      flex: none;
+      width: 124px;
+      height: 4px;
+      margin: 0 auto 8px;
+      border-radius: 999px;
+      background: rgba(240, 243, 238, .34);
+    }
+
+    .notes {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 22px;
+    }
+    .note {
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #0a0c0b;
+      color: var(--secondary);
+      font-size: 11.5px;
+      line-height: 1.55;
+    }
+    .note strong {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--text);
+      font-size: 12px;
+    }
+    @media (max-width: 860px) {
+      .demo-head { flex-direction: column; align-items: flex-start; }
+      .notes { grid-template-columns: 1fr; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="demo">
+    <header class="demo-head">
+      <div>
+        <h1>Kode 移动端活动中心 · 对齐设计稿</h1>
+        <p>与桌面活动中心共享同一宿主摘要与全局已读状态：同样叫「活动 / 活动中心」，同样分「需要你处理」和「通知/动态」，桌面处理或标读后，手机角标与列表同步下降。</p>
+      </div>
+      <span class="demo-meta">SPEC desktop-activity-center · MOBILE ALIGNMENT</span>
+    </header>
+
+    <main class="phones">
+      <section class="phone-wrap" aria-label="移动端需要你处理">
+        <div class="phone-caption"><strong>需要你处理</strong><span>复用现有 BotTask 卡片与动作</span></div>
+        <div class="phone">
+          <div class="statusbar">
+            <span>9:41</span>
+            <span class="status-icons"><i></i><i></i><i></i><span class="status-bar-shape"></span></span>
+          </div>
+          <header class="appbar">
+            <span class="appbar-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg>
+            </span>
+            <div class="appbar-copy">
+              <h2 class="appbar-title">活动中心 <span class="appbar-badge" aria-label="5 项待处理，3 条未读通知">8</span></h2>
+              <p class="appbar-sub">5 项待处理 · 3 条未读</p>
+            </div>
+            <span class="sync-chip">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9"/><path d="m17 4 3 3-3 3"/><path d="M4 17h9"/><path d="m7 20-3-3 3-3"/></svg>
+              已同步
+            </span>
+          </header>
+          <div class="segmented" role="tablist" aria-label="活动分层">
+            <button type="button" role="tab" aria-selected="true">需要你处理 <span class="tab-count">5</span></button>
+            <button type="button" role="tab" aria-selected="false">通知/动态 <span class="tab-count">3</span></button>
+          </div>
+          <div class="phone-scroll">
+            <div class="list-meta"><span><strong>5 项待处理</strong> · 按最近更新</span><span>计划 1 · 权限 1 · 草稿 1</span></div>
+
+            <article class="card plan">
+              <div class="card-head">
+                <span class="who"><span class="avatar accent">K</span>Kit</span>
+                <span class="pill amber">计划待批准</span>
+                <span class="time">2 分钟前</span>
+              </div>
+              <h3 class="card-title">发布 Kode 0.2.3 测试版本</h3>
+              <p class="card-desc">完成 App/PDM 回归后提交提测包；本轮先发布 macOS 与 Windows x64，Android 单独排期。</p>
+              <ul class="steps">
+                <li><span class="step-n">1</span><span>冻结版本范围 · 核对 0.2.3 变更与验收清单</span></li>
+                <li><span class="step-n">2</span><span>完成主路径回归 · 桌面会话、活动中心、共享记忆与任务板</span></li>
+                <li><span class="step-n">3</span><span>生成签名包并提交提测记录</span></li>
+              </ul>
+              <input class="note-input" type="text" placeholder="补充意见（可选），例如：先跳过 Beta 包" aria-label="计划补充意见">
+              <div class="actions">
+                <button type="button" class="btn primary">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>
+                  批准并开始
+                </button>
+                <button type="button" class="btn">不同意</button>
+                <span class="action-spacer"></span>
+                <button type="button" class="btn ghost">打开来源会话</button>
+              </div>
+            </article>
+
+            <article class="card access">
+              <div class="card-head">
+                <span class="who"><span class="avatar">K</span>Kit</span>
+                <span class="pill blue">工作区权限</span>
+                <span class="time">6 分钟前</span>
+              </div>
+              <h3 class="card-title">申请添加支付 SDK 工作区</h3>
+              <p class="card-desc">动作：添加并登记到 Kit<br>理由：验证桌面端支付 SDK 的跨平台构建，需要生成本地验证产物。</p>
+              <div class="actions">
+                <button type="button" class="btn primary">批准添加</button>
+                <button type="button" class="btn">不同意</button>
+              </div>
+            </article>
+          </div>
+          <div class="bottom-sync"><b>已与桌面同步</b> · 角标 8（5 项待处理 + 3 条未读）</div>
+          <div class="home-bar" aria-hidden="true"></div>
+        </div>
+      </section>
+
+      <section class="phone-wrap" aria-label="移动端通知与动态">
+        <div class="phone-caption"><strong>通知 / 动态</strong><span>同一账本 · 同一条目在桌面同步下降</span></div>
+        <div class="phone">
+          <div class="statusbar">
+            <span>9:41</span>
+            <span class="status-icons"><i></i><i></i><i></i><span class="status-bar-shape"></span></span>
+          </div>
+          <header class="appbar">
+            <span class="appbar-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg>
+            </span>
+            <div class="appbar-copy">
+              <h2 class="appbar-title">活动中心 <span class="appbar-badge" aria-label="5 项待处理，3 条未读通知">8</span></h2>
+              <p class="appbar-sub">5 项待处理 · 3 条未读</p>
+            </div>
+            <span class="sync-chip">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9"/><path d="m17 4 3 3-3 3"/><path d="M4 17h9"/><path d="m7 20-3-3 3-3"/></svg>
+              已同步
+            </span>
+          </header>
+          <div class="segmented" role="tablist" aria-label="活动分层">
+            <button type="button" role="tab" aria-selected="false">需要你处理 <span class="tab-count">5</span></button>
+            <button type="button" role="tab" aria-selected="true">通知/动态 <span class="tab-count">3</span></button>
+          </div>
+          <div class="phone-scroll">
+            <div class="list-meta"><span><strong>3 条未读</strong> · 未读优先</span><button type="button">全部标为已读</button></div>
+
+            <article class="notice" data-unread="true">
+              <span class="unread-dot" aria-label="未读"></span>
+              <div class="notice-main">
+                <div class="notice-meta">
+                  <span class="pill amber">同步通知</span>
+                  <span class="notice-source">TAPD · 支付平台</span>
+                  <span>批次合并</span>
+                  <span class="time">刚刚</span>
+                </div>
+                <h3 class="notice-title">新增 3 个任务，其中 1 个 @你</h3>
+                <div class="highlights">
+                  <span>@你 · 修复 Windows TCodex 回复同步 · bug:167826924</span>
+                  <span>新指派 · 设备离线后升级任务无法恢复 · bug:167826925</span>
+                </div>
+                <div class="sync-foot">
+                  <button type="button" class="btn primary">
+                    查看本轮新增
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+                  </button>
+                  <span class="sync-count">本轮新增 3 项</span>
+                </div>
+                <div class="notice-side">
+                  <span>高优先级 · 系统通知已去重</span>
+                  <button type="button" class="mark-read">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                    标为已读
+                  </button>
+                </div>
+              </div>
+            </article>
+
+            <article class="notice" data-unread="true">
+              <span class="unread-dot" aria-label="未读"></span>
+              <div class="notice-main">
+                <div class="notice-meta">
+                  <span class="pill green">本轮已完成</span>
+                  <span class="notice-source">修复 Windows TCodex 回复同步</span>
+                  <span>Codex</span>
+                  <span class="time">8 分钟前</span>
+                </div>
+                <h3 class="notice-title">TCodex 回复已同步到 Mobile</h3>
+                <p class="notice-body">Worker 已持久化 assistant 回复，mobile 用户气泡进入 PROCESSED，断线重连后历史一致。</p>
+                <div class="sync-foot">
+                  <button type="button" class="btn">打开会话</button>
+                  <button type="button" class="btn ghost">标为已读</button>
+                </div>
+              </div>
+            </article>
+
+            <article class="notice" data-unread="true">
+              <span class="unread-dot" aria-label="未读"></span>
+              <div class="notice-main">
+                <div class="notice-meta">
+                  <span class="pill neutral">关注报告</span>
+                  <span class="notice-source">Rex · 晨间 CI 巡检</span>
+                  <span>完成</span>
+                  <span class="time">18 分钟前</span>
+                </div>
+                <h3 class="notice-title">主分支构建通过</h3>
+                <p class="notice-body">3 个测试套件通过；2 个新增失败用例已归档到运行摘要，未触发发布阻断。</p>
+                <div class="sync-foot">
+                  <button type="button" class="btn">打开会话</button>
+                  <button type="button" class="btn ghost">标为已读</button>
+                </div>
+              </div>
+            </article>
+          </div>
+          <div class="bottom-sync"><b>收到桌面标读事件</b> · revision 1843 → 角标 8 → 7</div>
+          <div class="home-bar" aria-hidden="true"></div>
+        </div>
+      </section>
+    </main>
+
+    <section class="notes" aria-label="移动端对齐说明">
+      <div class="note"><strong>同一份摘要</strong>首页与活动页角标来自宿主 <code>ActivitySnapshot.summary.badgeCount</code>，不在手机端另算一套未读；共享记忆保持独立。</div>
+      <div class="note"><strong>同一套交互</strong>沿用 BotTasksScreen 的任务卡与详情；通知层复用桌面 Task Center 同步通知卡、深链和标读。视觉用移动端 glass 主题，层级和文案对齐。</div>
+      <div class="note"><strong>未读数同步</strong>桌面或手机标读/ack/审批后，宿主递增 revision 并广播 <code>activity.updated</code>；另一端按 revision 刷新，离线重连后对账。</div>
+    </section>
+  </div>
+</body>
+</html>

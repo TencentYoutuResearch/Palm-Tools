@@ -1,0 +1,563 @@
+# 设计说明
+
+## 1. 产品定位、价值与使用场景
+
+### 1.1 一句话定位
+
+**活动中心是 Kode 中“有事找你”的统一入口**：它把需要你决策的事项与只需要你阅读的
+通知收进一个稳定列表，并提供一个全局聚合角标。
+
+它与 Task Center 的关系可以概括为：
+
+- 活动中心 = **找我的事**：审批、草稿、工作区权限、关注任务、会话等待、Task Center
+  同步提醒与未来只读通知。
+- Task Center = **我找的事**：外部平台原始任务池，供用户主动筛选、查看统计、选择给
+  Agent 执行；入口不挂未读红点。
+- 共享记忆 = **团队记忆审核**：保留自己的待审批队列与角标，不被活动中心接管。
+
+### 1.2 用户价值
+
+- **一个入口回答“现在有什么在等我”**：不再逐伙伴、逐会话打开设置或看板拼接注意力。
+- **审批内容可读完再决定**：计划摘要/步骤、草稿正文、工作区权限、关注摘要、
+  会话问答上下文在列表内完整可读，而不是一行摘要。
+- **可操作但不造第二套状态机**：所有待处理动作写回原任务/会话，失败保留输入；
+  活动中心只是投影与聚合。
+- **提醒不打架**：唯一全局角标由活动中心拥有；Task Center 只用中性“本轮新增”；
+  用户不会在两个入口之间猜“哪个红点才是待办”。
+- **跨端一致**：桌面和移动端读取同一宿主活动摘要与全局已读状态；在任一设备处理
+  或标读后，另一端角标和列表同步下降。
+- **未来可投递**：关注报告、外部 @ 通知、CI 失败、扩展事件等只读消息可通过统一
+  `ActivityNotice` 契约投递，不需要各自新增侧栏入口、未读表或红色数字。
+
+### 1.3 核心使用场景
+
+1. **早晚巡检**：用户打开 Kode，侧栏「活动」显示角标 `8`（5 项待处理 + 3 条未读）。
+   进入后先处理计划审批、工作区权限、草稿发送和会话问答，再浏览 Task Center 同步提醒。
+2. **离开电脑后的新任务**：Task Center 后台轮询发现 TAPD 同一项目新增 3 个任务，
+   其中 1 个 @我；宿主合并成一条 `TaskCenterSyncNotice` 投递到活动中心，活动角标 +1；
+   高优先级策略允许时只发一次系统通知。用户点击「查看本轮新增」进入 Task Center 对应
+   批次并高亮，Task Center 加载完成后回执 `TaskCenterNoticeAck`，活动角标下降。
+3. **多伙伴并行**：伙伴 A 等待批准计划，伙伴 B 起草了外发消息，伙伴 C 申请工作区权限；
+   用户无需进入伙伴设置，在活动中心依次处理并补充意见。
+4. **桌面与手机接力**：用户在手机看到「活动」角标并批准一条计划/标读一条通知，回到
+   桌面后角标与列表已经反映同一状态；桌面处理另一条后手机端同样下降。
+5. **未来扩展投递**：CI 失败、TAPD 新 @、企业微信低风险消息或插件事件只需要向宿主
+   投递标准通知；活动中心自动展示、计数、深链与已读，不再新增顶层入口。
+
+### 1.4 成功标准
+
+- 用户不需要进入伙伴设置即可看到并处理全部跨伙伴待处理事项。
+- 任意时刻只有一个全局角标；Task Center 与共享记忆不参与活动角标计算。
+- 同一底层事项不被任务、关注运行、通知或同步提醒重复计数。
+- 桌面与移动端在正常连接、重连、离线恢复和并发标读下最终得到同一角标与已读状态。
+- 从宿主产生变更到桌面/移动端角标更新依靠事件与 revision，不靠高频全量轮询。
+
+## 2. 防误解：心智模型、命名与边界
+
+### 2.1 边界矩阵
+
+| 入口 / 表面 | 回答的问题 | 内容 | 未读 / 角标 | 是否可直接处理 |
+|---|---|---|---|---|
+| **活动 / 活动中心** | 有什么在等我处理或阅读？ | `needs_user` 任务/关注运行/会话等待 + 只读通知 | **唯一全局聚合角标**：待处理 + 未读通知，去重 | 是；复用原对象动作，通知可打开来源/标读 |
+| **任务中心 / Task Center** | 外部平台有哪些原始任务可看/可分配？ | 外部原始任务摘要、来源统计、筛选、本轮新增 | **不挂未读红点、不维护未读数**；页面内仅中性「本轮新增 N」 | 不做审批；可打开来源或交给 Agent |
+| **伙伴看板 / 伙伴设置** | 某个伙伴自己的任务进展如何？ | 单伙伴 task/plan/outbound/run、全部状态 | 伙伴局部提示；活动能力启用后不与全局角标竞争数字未读 | 是，单伙伴上下文动作 |
+| **共享记忆** | 哪些记忆提议待审核/已入库？ | memory pending / facts / audit | **独立角标**，不进入活动角标 | 是，记忆审批独立 |
+| **会话侧栏 / 输入区 pending** | 当前会话或上下文里哪一步在等我？ | 会话级 approval / plan-review / question 标记与就地控制 | 非数字上下文定位标记；可被活动中心聚合展示 | 是，打开来源会话使用原有控制 |
+| **系统通知** | 我现在需要被叫醒吗？ | 高优先级活动的 OS 通知/Toast | 不维护计数，只是投递方式 | 点击回到活动中心对应条目或来源 |
+| **企微 / 外部插件未读** | 某个连接器自身有多少未读消息？ | 来源系统自己的游标与未读 | 来源独立；只有显式投递规范通知时才进入活动中心 | 来源自身处理 |
+
+### 2.2 命名与文案规则
+
+- 侧栏入口推荐短标签 **「活动」**，页面标题与可访问名为 **「活动中心」**。
+  “活动提醒”更像通知偏好开关，不如“活动中心”能覆盖审批和操作；如果产品更偏好
+  “活动提醒”，需要同步统一页面标题、角标 aria-label 和移动端文案（见待确认项）。
+- 页面两层固定叫 **「需要你处理」**（actionable）与 **「通知/动态」**（read-only）。
+- 不使用“待我审批 / 待审批”作为活动中心总名：当前与未来内容包含草稿、任务、关注
+  运行、会话问答和只读通知，不都是审批。
+- 待处理项用“处理 / 批准 / 发送 / 去回答 / 打开会话”，不用“已读”；打开来源不等于
+  处理完成，不自动移除。
+- 只读通知用“标为已读 / 查看本轮新增 / 打开会话”，不对通知显示“批准/不同意”。
+- Task Center 内只使用中性词“本轮新增 / 新同步”，不使用未读、红点、待处理。
+- 共享记忆继续使用自己的“待审批”文案与角标，不借用活动中心。
+
+### 2.3 入口与布局
+
+- 在 DSH 侧栏 `sidebar.panellist` 注册唯一 `kode-activity` 入口，建议 order `5.4`，
+  位于「共享记忆」（`5.5`）之前；图标使用 Lucide 风格 bell。
+- `sidebar.panellist.trailing` 注册 `ActivityBadge`，只消费统一活动快照。
+- 页面通过 `main` key `kode-activity` 渲染，不跳转伙伴设置单伙伴页。
+- 若 Task Center 入口存在，与活动中心平级，但不挂未读红点；若旧 GUI `ActivityRail`
+  同时存在，不再维护第二个全局聚合数字。
+
+## 3. 角标模型与去重
+
+活动中心是唯一全局聚合角标 owner，角标由宿主统一快照给出，客户端不自行各算一套：
+
+```text
+waiting = unique(entityKey of active attention items)
+unread  = unique(subjectKey of unread notifications
+                 whose subjectKey is not absorbed by an active attention item)
+badge   = waiting + unread
+```
+
+- `0`：隐藏角标。
+- `1..99`：精确数字。
+- `>=100`：显示 `99+`，无障碍标签仍报告真实总数。
+- 仅有待处理项：琥珀 warning 语义；包含未读通知：红色 danger 语义；语义同时有
+  `aria-label` / `title` 文本，颜色不是唯一区分。
+- 无障碍标签分别说明“`N` 项待处理”和“`M` 条未读通知”。
+
+条目规范化与去重：
+
+1. 伙伴任务：`entityKey = task:<taskId>`，每项只计一次。
+2. 关注运行：`entityKey = run:<runId>`；若同一 `session_uuid` 已被非取消任务表示，
+   任务优先，关注运行不重复出现。
+3. 会话交互：`entityKey = session:<sessionId>:<interactionKind>:<requestKey>`；
+   无 requestKey 时退化为 `session:<sessionId>:<kind>`。
+4. 只读通知：按 `dedupeKey`；Task Center 一个批次整批只贡献 1 个未读，`count` 是
+   批次内外部任务数，不进入角标。
+5. 若只读通知的 `subjectKey` 与仍在等待的 attention item 相同，折叠进待处理项；
+   该事项处理后可产生一条新的完成通知。
+6. 共享记忆待审不进入以上集合；`MemoryPendingBadge` 独立维护。
+
+**即时性**：Task Center 新任务提醒不走“每秒轮询全列表”，而是宿主在增量 diff 后写入
+一条同步通知并发布 `activity.updated` 事件；桌面 DSH 通知流与移动端同步通道收到
+revision 后只做一次快照对账。首次全量基线只建基线、不提醒。
+
+## 4. 统一活动读模型与宿主契约
+
+### 4.1 单一事实源
+
+活动中心不建立第二套任务或审批表。桌面宿主（Kode bridge + DSH runtime）将现有事实
+投影成一个统一的 `ActivitySnapshot`，桌面和移动端消费同一份摘要、revision 与已读状态：
+
+```json
+{
+  "revision": 1842,
+  "summary": {
+    "badgeCount": 8,
+    "actionCount": 5,
+    "unreadNoticeCount": 3
+  },
+  "attentionItems": [],
+  "notifications": []
+}
+```
+
+- `revision` 在任一 attention 变化、通知写入、标读、ack 或来源撤回后单调递增。
+- 客户端只按 revision 应用事件；收到 `revision <= local.revision` 直接忽略。
+- 活动快照不复制 `bot_tasks` / `bot_watch_runs` / session pending 的状态，只引用原对象。
+- 共享记忆、外部任务原始池（Task Center）不作为活动快照的数据源。
+
+### 4.2 需要你处理（actionable）
+
+待处理项是投影，不新增状态：
+
+```json
+{
+  "kind": "plan | draft | workspace_access | task | watch_run | session_interaction",
+  "entityKey": "task:task-123",
+  "subjectKey": "task:task-123",
+  "title": "发布 Kode 0.2.3 测试版本",
+  "summary": "完成回归后提交版本，再由用户确认是否提测。",
+  "bot": { "id": "kit", "name": "Kit" },
+  "createdAt": 1798096400000,
+  "updatedAt": 1798096700000,
+  "source": {
+    "type": "partner_task",
+    "taskId": "task-123",
+    "taskKind": "plan"
+  },
+  "actions": ["task_approve", "task_reject", "open_session"]
+}
+```
+
+来源与动作：
+
+- 计划、工作区权限、草稿、普通任务：`bot_tasks.status=needs_user`；复用 `KanbanCard`
+  与 `taskAct`，动作原样写回伙伴任务。
+- 关注任务：`bot_watch_runs.status=needs_user` 且未被任务覆盖；复用 `KanbanCard`
+  run 分支，打开来源会话。
+- 会话交互：现有 `approval` / `plan-review` / `question` pending interaction；
+  渲染紧凑会话卡，点击打开来源会话并使用现有 `LocalApprovals` / composer，
+  不在活动中心复制权限或问答执行器。
+- 打开来源会话不清除待处理项；只有原对象状态或 pending interaction 真正清除后，
+  条目与角标才下降。
+
+### 4.3 通知/动态（read-only）
+
+只读通知有独立 `read_at`，由宿主持久化账本管理。首版在 `kode-bridge` 的 extension
+store 中新增 `activity_notifications` 表，并兼容迁移现有 `bot_notifications`：
+
+```text
+activity_notifications
+  id TEXT PRIMARY KEY
+  kind TEXT NOT NULL
+  source_key TEXT NOT NULL
+  subject_key TEXT NOT NULL
+  dedupe_key TEXT NOT NULL UNIQUE
+  title TEXT NOT NULL
+  body TEXT NOT NULL
+  severity TEXT NOT NULL
+  payload TEXT NOT NULL
+  created_at INTEGER NOT NULL
+  read_at INTEGER
+  expires_at INTEGER
+```
+
+v1 内置通知类型：
+
+| kind | 产生者 | 默认去重键 | 打开行为 |
+|---|---|---|---|
+| `session_completed` | DSH session notifications | `session:<sessionId>:turn:<turnSeq>` | 打开会话 |
+| `watch_report` | watch 完成/失败事件 | `watch:<runId>:finished` | 打开关注会话或来源任务 |
+| `task_completed` | `bot_tasks` 完成转换 | `task:<taskId>:done:<updatedAt>` | 打开任务/会话 |
+| `task_center_sync` | Task Center 批次交接 | 生产者给出的 `dedupeKey` | Task Center「本轮新增」深链 |
+| `extension` | 未来可投递来源 | 来源定义的稳定键 | 声明 typed deep link |
+
+写入、已读与保留规则：
+
+- 所有写入按 `dedupe_key` 幂等；重复投递不增加未读、不重发系统通知。
+- 产生待处理项的事件不再额外创建同 `subjectKey` 的可见通知。
+- `attention::notify` 保留旧 `bot_notifications` 兼容写入，供不支持活动能力的旧端使用；
+  新端只展示统一账本，启用活动能力后伙伴行不再显示第二套数字未读徽标。
+- 逐条标读写 `read_at`，幂等；旧 `mark_notifications_read` 仍按伙伴整批标读并落到
+  同一状态；批量“全部标为已读”只作用于只读通知，不影响待处理项。
+- 有界保留：最近 1000 条或 30 天内（以先到者为准），优先保留未读；过期或来源撤回
+  后不再计入角标，历史详情可由来源深链回查。
+
+## 5. 可扩展性与可投递性（Activity Notice Protocol）
+
+### 5.1 通用 `ActivityNotice` v1 信封
+
+活动中心接受任意内置 source 或未来扩展投递的标准化只读通知；生产者不拥有未读/角标，
+不直接操作数据库或 UI：
+
+```json
+{
+  "schemaVersion": 1,
+  "kind": "extension.ci.failure",
+  "source": {
+    "type": "extension",
+    "id": "kode.ci-watch",
+    "label": "CI Watch"
+  },
+  "subjectKey": "ci:repo:palm-device:run:42",
+  "dedupeKey": "ci:palm-device:run:42:failed",
+  "title": "主分支 CI 失败",
+  "body": "3 个失败用例，已附来源链接。",
+  "severity": "warning",
+  "createdAt": 1798096400000,
+  "expiresAt": 1798182800000,
+  "deepLink": { "type": "url", "url": "https://ci.example/run/42" },
+  "systemNotification": { "eligible": false, "reason": "" },
+  "payload": { "runId": "42" }
+}
+```
+
+协议约束：
+
+- 必填：`schemaVersion`、`kind`、`source`、`subjectKey`、`dedupeKey`、`title`、
+  `createdAt`、`deepLink`；`body` 可空，`severity` 默认 `info`。
+- `schemaVersion` 只增不破；未知 `kind` 以通用通知卡渲染（来源 + 标题 + 正文 +
+  可用的深链按钮），不崩溃、不进入待处理。
+- `dedupeKey` 必须稳定；相同 key 重放幂等，不增加未读、不发系统通知。
+- `subjectKey` 用于与待处理项折叠：同一底层事项正在等待处理时不重复显示只读通知。
+- `deepLink` 使用 typed 变体（`session` / `task-center` / `host-panel` / `url`）；
+  未知或失效类型显示“来源已不可用”，保留手动标读。
+- `systemNotification.eligible` 只是请求资格；是否真正发系统通知由宿主结合用户偏好、
+  免打扰时段、来源策略和权限决定，每个 dedupeKey 至多一次。
+- 生产方只能提供摘要与引用，不提交原始 HTML、脚本、凭据或大附件；宿主裁剪长度并
+  转义展示。来源可撤回（同一 dedupeKey 发送 `retract` 或 `expiresAt` 到期），撤回后
+  不再计数。
+- 未来扩展通过宿主声明的 `activity.deliver` 能力或内部桥接投递；不新增自己的侧栏入口
+  或未读数字。待处理/审批仍走 `bot_tasks`，外部原始任务仍走 Task Center。
+
+### 5.2 产生者边界
+
+- **内置 source**：session 完成、watch 报告、任务完成、Task Center 同步通知。
+- **未来扩展**：TAPD/企微 @、CI 结果、定时报告、团队提及等只读动态。
+- **兜底选择**：原始外部任务 -> Task Center；需要用户批准/决定 -> `bot_tasks.status=needs_user`；
+  只需阅读 -> ActivityNotice。三条路径不互相复制状态。
+
+## 6. Task Center 交接契约
+
+Task Center 不实现活动中心 UI、未读数或审批状态；它向活动中心投递同步通知并接收回执。
+首版在活动中心宿主定义并测试契约，Task Center 产品代码不在本变更实现范围。
+
+### 6.1 `TaskCenterSyncNotice`
+
+```json
+{
+  "schemaVersion": 1,
+  "noticeId": "tc_notice_01J...",
+  "providerId": "tapd",
+  "installationId": "inst_01J...",
+  "sourceName": "TAPD",
+  "project": { "key": "70139249", "label": "支付平台" },
+  "batchId": "batch_01J...",
+  "count": 3,
+  "highlights": [
+    {
+      "taskKey": "tc_01J...",
+      "externalId": "bug:167826924",
+      "title": "修复 Windows TCodex 回复同步",
+      "cause": "mention",
+      "severity": "high"
+    }
+  ],
+  "deepLink": {
+    "entry": "task-center",
+    "filter": {
+      "view": "new",
+      "batchId": "batch_01J...",
+      "source": "tapd",
+      "projectKey": "70139249"
+    },
+    "highlightTaskKeys": ["tc_01J..."]
+  },
+  "systemNotification": { "eligible": true, "reason": "mention" },
+  "dedupeKey": "tapd:inst_01J...:70139249:batch_01J...",
+  "createdAt": 1798096400000
+}
+```
+
+规则：
+
+1. 首次全量基线不发送通知；之后按 `source + externalId` 增量 diff。
+2. `noticeId` / `dedupeKey` 幂等；同批次重试不重复入库、不加角标、不重发系统通知。
+3. 同同步窗口、同来源与项目的新增合并为一条通知；`count` 是新增任务数，整条通知
+   只贡献 1 个未读；`highlights` 最多 5 条。
+4. 只读通知层展示来源、项目、批次数量、高优先级摘要和「查看本轮新增」按钮。
+5. 仅 `systemNotification.eligible=true` 可以请求系统通知（@我、直接指派、明确负责人
+   变更等），并遵守免打扰和 Provider 策略。
+
+### 6.2 打开与 `TaskCenterNoticeAck`
+
+1. 用户点击同步通知：宿主打开 Task Center，并携带 `deepLink.filter` 与
+   `highlightTaskKeys`；此时不立即标读。
+2. Task Center 加载对应「本轮新增」列表后发送：
+
+```json
+{
+  "schemaVersion": 1,
+  "ackId": "ack_01J...",
+  "noticeId": "tc_notice_01J...",
+  "batchId": "batch_01J...",
+  "viewedTaskKeys": ["tc_01J..."],
+  "viewedAt": 1798096430000
+}
+```
+
+3. 按 `(noticeId, ackId)` 幂等；首次有效回执写入 `read_at` 并让角标下降一次。
+4. 用户先手动标读时仍保留深链；迟到 ack 只确认幂等，不再减计数。
+5. Task Center 页面内始终只使用中性「本轮新增」筛选与行内「新」标记，不显示红色未读；
+   若条目已生成待处理事项，只显示“活动中心有待处理”链接，不复制审批按钮或计数。
+
+## 7. 操作流畅性、性能与错误恢复
+
+活动中心既要“打开快、操作跟手”，又要保持状态诚实：
+
+### 7.1 快照先行与事件驱动
+
+- 客户端缓存最近一份 `ActivitySnapshot`；再次打开/切换回来立即渲染缓存，再在后台
+  按 revision 对账，不闪空态。
+- 首次无缓存时显示与真实列表几何一致的骨架，并保留加载文案；不能先闪“暂无事项”。
+- 宿主通过 `activity.updated { revision }`（桌面经 `kodeNotifications` / DSH 通知流，
+  移动端经 relay/sync-server）通知变更；客户端收到事件后做短去抖（约 120ms）合并
+  连续写入，再按 revision 拉取一次快照。
+- 事件流不可用时降级到 30 秒安全刷新 + focus/重连刷新；不轮询全量外部任务列表。
+- 宿主按索引聚合 summary，活动列表只返回当前窗口/区间；通知有界保留，不把整库读入
+  客户端。
+
+### 7.2 逐条操作与失败恢复
+
+- 每个待处理项/通知有独立 `busy`，只禁用该条目；不阻塞整个页面，不弹阻塞式确认框
+  （删除等破坏性动作沿用现有内联确认）。
+- 审批、发送、拒绝、继续、完成等动作沿用 `taskAct`，等待后端确认后更新原对象并立即
+  重读活动快照；不提前伪造任务状态或角标下降。
+- 标读/ack 使用稳定幂等键；按钮立即进入 pending 视觉，但角标以宿主确认后的 revision
+  为准；失败时回滚视觉状态、保留条目/草稿/补充意见，并显示行内错误和重试。
+- 打开来源会话不改变角标；深链到 Task Center 时按钮显示“正在载入本轮新增…”，
+  Task Center 加载完成并回执后才标读；来源不可用时显示内联说明，保留手动标读。
+- 切换「需要你处理 / 通知/动态」、展开步骤、滚动位置、输入框内容在事件刷新后保持；
+  条目操作期间不重排；角标/按钮/图标使用稳定尺寸，避免布局跳动。
+
+### 7.3 可访问性与动效
+
+- 键盘可遍历 tabs、卡片操作、输入、深链；`:focus-visible` 使用现有 focus ring。
+- 未读点有 `aria-label`/文本语义；角标 `aria-label` 报告真实总数（99+ 时也报告真实值）。
+- 过渡 120–180ms；`prefers-reduced-motion` 移除动画；加载/错误状态有 `aria-busy` /
+  `role=status` / `role=alert`。
+
+## 8. 移动端对齐与未读数同步
+
+### 8.1 现有移动端基线
+
+- Mobile `BotTasksScreen` 读取 `/api/v1/messaging/workbench/watches`（tasks + revision），
+  默认筛选 `needs_user`，复用伙伴任务卡片批准/拒绝/状态动作；`bot.board.updated`
+  事件通过 relay / sync-server 转发后去抖刷新。
+- Mobile 首页 AppBar 的 bot tasks 图标使用 `botTasksPendingCountProvider`，当前只统计
+  `bot_tasks.status=needs_user` 数量；共享记忆使用独立 `memoryPendingCountProvider`。
+- 该口径与桌面活动中心不一致：没有 watch run、会话待处理、通知未读和全局已读；
+  若两端各算一套，角标会分叉。
+
+### 8.2 对齐原则与信息架构
+
+- **同一事实源**：移动端不再维护独立的“活动未读数”；首页活动入口和活动页读取同一
+  宿主 `ActivitySnapshot.summary` 与 revision。
+- **同一命名与分层**：侧栏/首页入口统一叫「活动」，页面标题「活动中心」，两层统一
+  「需要你处理」「通知/动态」，角标 0 隐藏、99+、琥珀/红色语义一致。
+- **复用现有移动端任务体验**：`BotTasksScreen` 的卡片、审批/拒绝/更新状态/详情组件继续
+  复用；完整任务板（全部状态）保留为活动页「需要你处理」的深链或伙伴内入口，不删除
+  原有状态筛选。
+- **通知对齐**：移动端活动页新增通知列表，复用与桌面相同的通知摘要字段、Task Center
+  同步通知卡、深链和标读交互；移动端视觉沿用 glass 主题与 16/22px 圆角，但信息层级、
+  按钮文案与状态规则与桌面一致。
+- **共享记忆独立**：移动端记忆入口与角标保持独立，不进入活动角标。
+- **旧端兼容**：宿主用 capability（如 `activity_center_v1`）声明新读模型；旧移动端
+  继续使用现有 bot task 计数与 `bot.board.updated`，不展示伪造的“已同步”数字。
+  新版移动端在启用 activity capability 后隐藏旧的 bot tasks 独立计数，改为活动统一角标。
+
+### 8.3 未读数同步协议
+
+**全局已读、不是每设备各自维护**（与企微全局未读口径一致）：
+
+1. 宿主 activity ledger 保存每条通知的 `read_at`，并维护单调 `revision` 与
+   `summary { badgeCount, actionCount, unreadNoticeCount }`。
+2. 桌面 DSH 客户端通过宿主 `/api/kode/activity`（或等价本地代理）读取快照/订阅
+   `activity.updated`；移动端经既有 `kode-relay` / `kode-sync-server` 隧道访问
+   `GET /api/v1/messaging/workbench/activity` 及对应 read/ack 动作。
+3. 现有 sync-server / relay 的 setup 分发需新增 additive kind：
+   `activity_snapshot`、`activity_read`、`activity_ack`（以及必要的 `activity_read_all`）；
+   全局 WS 事件白名单新增 `activity.updated { revision, summary }`，沿用
+   `bot.board.updated` / `memory.pending` 的转发与重连补偿机制。
+4. 在桌面标读/全部标读/ack 或处理待处理项后，宿主写 ledger 或原任务、递增 revision、
+   发布 `activity.updated`；移动端收到后按 revision 拉取快照，角标与列表一致下降。
+   反向在移动端标读/ack/审批后，桌面收到同一事件并收敛。
+5. 动作状态仍由原 owner 决定：伙伴任务动作通过现有 `bot-tasks` API 写回，成功后再由
+   宿主重算 summary 并发布 `activity.updated`；活动中心不自行扣减 actionCount。
+6. 并发/重放：read/ack 幂等，同一 notice 的重复 ack/标读不重复减计数；两个设备同时
+   操作时由宿主 revision 串行化，后到客户端拉取最新快照收敛。
+7. 离线与重连：移动端缓存最后快照；标读/ack 可携带客户端幂等键在重连后重试，随后
+   重新拉取快照对账；审批/发送等外部动作仍要求在线，沿用现有失败提示。
+8. 系统推送：当前移动端没有 APNs/FCM 基础设施，v1 不新增手机系统推送；移动端通过
+   应用内角标与事件获得实时感知。未来若接入推送，复用同一 `systemNotification`
+   资格、Provider 策略和静默时段。
+
+### 8.4 移动端设计稿
+
+设计稿文件：
+
+- `docs/design/activity-center/activity-center.html`、`activity-center.png`、
+  `activity-center-notifications.png`：桌面活动中心交互稿与两层截图；
+- `docs/design/activity-center/activity-center-mobile.png`：桌面窄视口（430px）响应式截图；
+- `docs/design/activity-center/activity-center-mobile-app.html` 与
+  `activity-center-mobile-app.png`：移动端 App 对齐稿，展示「活动」AppBar 角标、
+  `需要你处理 / 通知/动态` 两层、可复用任务卡与 Task Center 同步通知卡，以及桌面/手机
+  同步状态与未读数变化说明。
+
+## 9. 页面结构与交互
+
+### 9.1 顶部
+
+- 图标 + 标题「活动中心」；状态行 `5 项待处理 · 3 条未读`，不写说明性段落。
+- 两层切换：`需要你处理 · 5`、`通知/动态 · 3`；切换保留选择状态与滚动位置。
+- 通知层提供「未读优先」和「全部标为已读」；全部标读只作用于只读通知。
+
+### 9.2 需要你处理
+
+- 类型概览：计划、草稿、工作区权限、关注任务、普通任务、会话问答。
+- 按最近更新倒序；首项在宽度足够时展开完整详情。
+- 每条显示来源伙伴/会话、类型、标题、决定摘要/原因、时间、主要与次要动作。
+- 计划卡：`decision_summary`、`decision_support`、步骤、背景、补充意见、批准/不同意/
+  打开来源会话；长内容支持折叠/展开。
+- 工作区权限卡：动作、`git_url`、理由、申请/现有/变更后工作区、批准/不同意。
+- 草稿卡：接收会话、可编辑正文、发送/不发；失败保留编辑内容。
+- 关注运行卡：运行摘要、触发原因、去处理/打开会话。
+- 普通任务卡：原因/到期时间、会话入口、允许的现有状态动作。
+- 会话交互卡：审批/计划待审/待回答标签、摘要、去回答；打开来源会话中的现有控制。
+
+### 9.3 通知/动态
+
+- 每条显示未读点、来源标签、标题、摘要、时间、打开来源、标为已读。
+- Task Center 同步通知显示项目、数量、最多 5 条高优先级摘要、高优先级/系统通知去重
+  说明和「查看本轮新增」；点击打开 Task Center 并等待 ack 后下降角标。
+- 已读通知继续留在时间线但降低强调；来源不可用时保留手动标读。
+- 未读通知来源折叠规则：同 `subjectKey` 仍有待处理项时不重复展示。
+
+### 9.4 状态与响应式
+
+- 首次读取：几何稳定的骨架；不闪空态。
+- 空态：无待处理且无未读通知时显示明确文案；筛选为空与实际无数据区分。
+- 错误：显示错误和重试，保留已有快照，不把失败误报为空。
+- 视觉：沿用 Kode 深色、克制、高信任工作台风格；主内容最大宽度约 920px；
+  **重复条目使用分隔线/表面层级而非每项大卡片嵌套**，结构化卡片圆角 ≤8px；
+  无渐变球、营销标题、装饰性大指标卡。
+- 窄窗口：操作换行、文本区增高、标题/路径/步骤任意断行、不遮挡；键盘焦点可见；
+  颜色不是唯一状态表达。
+
+## 10. 兼容与迁移
+
+- 活动能力通过宿主 capability/API 检测启用；旧宿主保留现有伙伴通知徽标与通知偏好，
+  不显示半可用的活动入口或伪造角标。
+- 新宿主启用活动中心后，伙伴行不再显示第二套数字未读徽标；会话侧栏的 pending
+  非数字定位标记可以保留。共享记忆角标保持独立。
+- `activity_notifications` 迁移 `bot_notifications` 中仍有价值的历史记录；旧批量
+  `mark_notifications_read` 仍可用并更新同一状态；旧 SSE 帧保留兼容窗口。
+- `bot_tasks`、`bot_watch_runs`、session status 与 Agent permission 状态机不变。
+- 移动端通过能力协商切换统一活动摘要；未升级的移动端继续旧口径，不假装已同步。
+
+## 11. 分阶段落地与验证
+
+### 阶段 0：Spec 与设计稿（本次，待用户确认）
+
+- 完成 proposal/design/spec/tasks、桌面与移动端对齐设计稿；运行 SpecOps 校验；
+  **不改产品代码、不 push、不合并**。
+
+### 阶段 1：宿主活动核心与桌面活动中心
+
+- `activity_notifications` 表、迁移、幂等写入、标读、ack、revision、summary、SSE；
+- 统一活动读模型聚合伙伴任务/关注运行/会话交互；
+- 桌面侧栏入口、角标、两层页面、复用的 KanbanCard/会话交互卡、通知卡；
+- TaskCenterSyncNotice/ack、深链、高优先级系统通知门控；旧伙伴通知回退。
+
+### 阶段 2：移动端对齐与未读数同步
+
+- relay/sync-server 增加活动 setup 端点与 `activity.updated` 转发；
+- 移动端 `activitySummaryProvider` 替换本地 bot task 计数（capability 启用时）；
+- 移动端活动页两层列表、复用任务卡/详情、通知卡、深链和标读；
+- 离线重连、并发标读、桌面↔移动端角标一致性测试。
+
+### 阶段 3：可扩展投递与更多来源
+
+- `ActivityNotice` v1 `activity.deliver` 扩展能力与未知 kind 降级；
+- 接入 TAPD/企微 @、CI、团队提及等只读通知；
+- 后续跨 host、手机系统推送与保存视图另立 spec。
+
+### 测试/验收
+
+- 去重、角标 0/1/99/100、共享记忆隔离、待处理清除、通知标读/全部标读、失败恢复；
+- `TaskCenterSyncNotice`/`TaskCenterNoticeAck` 幂等、首次基线不提醒、深链与系统通知门控；
+- `ActivityNotice` 通用契约、未知 kind、过期/撤回、扩展投递；
+- 桌面快照缓存/SSE/焦点刷新、移动端 setup/事件/revision/离线重试/跨端一致性；
+- 窄视口、键盘、reduced motion、i18n；各端定向测试与真实桌面/手机验证。
+
+## 12. 需要用户确认的问题
+
+1. **入口命名**：推荐侧栏「活动」、页面标题「活动中心」；是否改用「活动提醒」或
+   「提醒」？
+2. **角标颜色**：推荐仅待处理时琥珀、包含未读通知时红色。是否希望始终使用琥珀
+   或始终使用红色？
+3. **现有伙伴未读数字**：推荐启用活动中心后隐藏伙伴行的数字未读徽标，仅保留会话
+   pending 上下文标记；是否接受？还是保留伙伴局部未读？
+4. **会话完成通知范围**：推荐只为后台/非当前查看会话记录 `session_completed`，
+   避免用户刚看完当前会话又出现未读；是否要求所有完成轮次都进入通知层？
+5. **v1 是否包含原生会话 pending interaction**：草稿设计纳入审批/计划待审/待回答
+   作为紧凑条目（打开来源复用原控制）；是否保留，还是 v1 只做伙伴任务 + 通知，
+   原生会话继续只在会话上下文提示？
+6. **移动端落地范围/节奏**：推荐桌面与移动端共享同一宿主活动摘要与已读状态，
+   移动端首页角标与活动页在 Stage 2 接入同一契约；是否要求 Stage 1 就同步上线
+   移动端统一角标，或在桌面先行阶段暂时保留移动端旧 bot task 计数？
+7. **首版 host 范围**：推荐只聚合当前本机桌面 host，经现有绑定同步给同一桌面的
+   移动端；查看远端/多 host 聚合后续再做。是否需要在远端 host 视图也提供活动中心？

@@ -1,0 +1,1741 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kode 活动中心 · 交互设计稿</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --page: #070908;
+      --window: #0d0f0e;
+      --sidebar: #111413;
+      --surface: #181b19;
+      --surface-2: #1d211f;
+      --input: #0a0c0b;
+      --border: #262b28;
+      --border-strong: #353c37;
+      --text: #edefeb;
+      --secondary: #a8aea7;
+      --tertiary: #7c847d;
+      --accent: #9fe870;
+      --accent-ink: #10170c;
+      --warning: #e6b450;
+      --warning-bg: rgba(230, 180, 80, 0.12);
+      --danger: #ff6b6b;
+      --danger-bg: rgba(255, 107, 107, 0.12);
+      --info: #8fd3ff;
+      --info-bg: rgba(143, 211, 255, 0.12);
+      --violet: #bda8ff;
+      --violet-bg: rgba(189, 168, 255, 0.12);
+      --success: #9fe870;
+      --success-bg: rgba(159, 232, 112, 0.11);
+      --shadow: 0 28px 80px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(255, 255, 255, 0.05);
+      --font: "Avenir Next", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      min-width: 320px;
+      background: var(--page);
+      color: var(--text);
+      font: 13px/1.45 var(--font);
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, textarea { font: inherit; }
+    button { color: inherit; }
+    [hidden] { display: none !important; }
+
+    .demo {
+      width: 100%;
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 20px 20px 48px;
+    }
+    .demo-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 12px;
+    }
+    .demo-head h1 {
+      margin: 0 0 4px;
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: 0;
+    }
+    .demo-head p {
+      margin: 0;
+      color: var(--tertiary);
+      font-size: 12px;
+    }
+    .demo-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+      padding: 4px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--tertiary);
+      font: 11px/16px var(--mono);
+      white-space: nowrap;
+    }
+    .demo-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+      margin-bottom: 14px;
+      padding: 9px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #0a0c0b;
+    }
+    .control-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .control-label {
+      color: var(--tertiary);
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .control-seg {
+      display: inline-flex;
+      padding: 2px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: #0e110f;
+    }
+    .control-seg button {
+      min-height: 26px;
+      padding: 2px 9px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--secondary);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .control-seg button:hover { color: var(--text); }
+    .control-seg button[aria-pressed="true"] {
+      background: #222724;
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
+    }
+    .demo-hint {
+      margin-left: auto;
+      color: var(--tertiary);
+      font-size: 11px;
+    }
+
+    .window {
+      position: relative;
+      display: grid;
+      grid-template-columns: 236px minmax(0, 1fr);
+      width: 100%;
+      height: min(880px, calc(100vh - 154px));
+      min-height: 680px;
+      overflow: hidden;
+      border: 1px solid #222723;
+      border-radius: 12px;
+      background: var(--window);
+      box-shadow: var(--shadow);
+      isolation: isolate;
+    }
+    .window::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image: linear-gradient(rgba(159, 232, 112, 0.012) 1px, transparent 1px), linear-gradient(90deg, rgba(159, 232, 112, 0.012) 1px, transparent 1px);
+      background-size: 40px 40px;
+      mask-image: linear-gradient(90deg, transparent 180px, #000 320px);
+      z-index: 0;
+    }
+
+    .sidebar {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      border-right: 1px solid var(--border);
+      background: var(--sidebar);
+    }
+    .traffic {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      height: 44px;
+      padding: 0 14px;
+      flex: none;
+    }
+    .traffic i {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #3d443e;
+    }
+    .traffic i:nth-child(1) { background: #ff6159; }
+    .traffic i:nth-child(2) { background: #ffbd2e; }
+    .traffic i:nth-child(3) { background: #28c840; }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 4px 14px 14px;
+      flex: none;
+    }
+    .brand-mark {
+      display: grid;
+      width: 25px;
+      height: 25px;
+      place-items: center;
+      border-radius: 7px;
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+    .brand-name {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0;
+    }
+    .brand-version {
+      margin-left: auto;
+      padding: 1px 5px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--tertiary);
+      font: 10px/16px var(--mono);
+    }
+    .side-scroll {
+      min-height: 0;
+      flex: 1;
+      overflow: auto;
+      padding: 0 8px 10px;
+      scrollbar-width: thin;
+      scrollbar-color: #343a35 transparent;
+    }
+    .side-label {
+      padding: 10px 8px 5px;
+      color: var(--tertiary);
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    .nav-item {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      min-height: 34px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--secondary);
+      font-size: 12.5px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .nav-item:hover {
+      background: rgba(255, 255, 255, 0.045);
+      color: var(--text);
+    }
+    .nav-item.active {
+      background: rgba(255, 255, 255, 0.075);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .nav-item.active::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 9px;
+      bottom: 9px;
+      width: 2px;
+      border-radius: 2px;
+      background: var(--warning);
+    }
+    .nav-icon {
+      display: inline-grid;
+      width: 18px;
+      height: 18px;
+      flex: none;
+      place-items: center;
+      color: currentColor;
+    }
+    .nav-icon svg { display: block; width: 17px; height: 17px; }
+    .nav-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 17px;
+      padding: 0 5px;
+      border-radius: 9px;
+      font: 700 10px/17px var(--font);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .badge.attention {
+      background: var(--warning);
+      color: #201707;
+    }
+    .badge.alert {
+      background: var(--danger);
+      color: #210909;
+    }
+    .badge.separate {
+      border: 1px solid rgba(143, 211, 255, 0.28);
+      background: var(--info-bg);
+      color: var(--info);
+      font-weight: 600;
+    }
+    .side-divider {
+      height: 1px;
+      margin: 9px 8px;
+      background: var(--border);
+    }
+    .workspace-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 30px;
+      padding: 0 8px;
+      border-radius: 6px;
+      color: var(--secondary);
+      font-size: 12px;
+    }
+    .workspace-row:hover { background: rgba(255, 255, 255, 0.04); color: var(--text); }
+    .workspace-dot {
+      width: 7px;
+      height: 7px;
+      flex: none;
+      border-radius: 50%;
+      background: #5f6b62;
+    }
+    .workspace-dot.live { background: var(--accent); }
+    .workspace-dot.warn { background: var(--warning); }
+    .workspace-name {
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .workspace-count {
+      color: var(--tertiary);
+      font: 10.5px/16px var(--mono);
+    }
+    .side-footer {
+      flex: none;
+      padding: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .account {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 38px;
+      padding: 0 7px;
+      border-radius: 7px;
+    }
+    .avatar {
+      display: inline-grid;
+      width: 28px;
+      height: 28px;
+      flex: none;
+      place-items: center;
+      border-radius: 50%;
+      background: #344039;
+      color: #dce7de;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .avatar.kit { background: #5a4323; color: #ffe2b3; }
+    .avatar.rex { background: #293f55; color: #cde8ff; }
+    .avatar.codex { background: #38334f; color: #e4dcff; }
+    .avatar.small { width: 22px; height: 22px; font-size: 9.5px; }
+    .account-meta { min-width: 0; flex: 1; }
+    .account-name {
+      display: block;
+      overflow: hidden;
+      color: var(--text);
+      font-size: 12px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .account-state {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--tertiary);
+      font-size: 10.5px;
+    }
+    .presence {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #636b64;
+    }
+    .presence.on { background: var(--accent); }
+
+    .main {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--window);
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 44px;
+      padding: 0 18px;
+      flex: none;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+      color: var(--tertiary);
+      font-size: 11.5px;
+    }
+    .topbar-spacer { flex: 1; }
+    .topbar-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--secondary);
+      background: rgba(255, 255, 255, 0.02);
+      font-size: 11px;
+    }
+    .topbar-pill svg { width: 13px; height: 13px; }
+    .content-scroll {
+      min-height: 0;
+      flex: 1;
+      overflow: auto;
+      scrollbar-width: thin;
+      scrollbar-color: #353b36 transparent;
+    }
+    .content {
+      width: 100%;
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 22px 26px 44px;
+    }
+    .page-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 18px;
+      margin-bottom: 14px;
+    }
+    .page-title-wrap {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      min-width: 0;
+    }
+    .page-icon {
+      display: grid;
+      width: 34px;
+      height: 34px;
+      flex: none;
+      place-items: center;
+      margin-top: 1px;
+      border: 1px solid rgba(230, 180, 80, 0.24);
+      border-radius: 8px;
+      background: var(--warning-bg);
+      color: var(--warning);
+    }
+    .page-icon svg { width: 18px; height: 18px; }
+    .page-title {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 680;
+      line-height: 1.2;
+      letter-spacing: 0;
+    }
+    .page-status {
+      margin: 5px 0 0;
+      color: var(--secondary);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    .page-status strong { color: var(--text); font-weight: 650; }
+    .page-status .dot-sep { margin: 0 5px; color: #4f5751; }
+    .page-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+    .icon-btn {
+      display: inline-grid;
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      place-items: center;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: transparent;
+      color: var(--secondary);
+      cursor: pointer;
+    }
+    .icon-btn:hover { border-color: var(--border-strong); color: var(--text); background: rgba(255, 255, 255, 0.035); }
+    .icon-btn svg { width: 15px; height: 15px; }
+    .tabs-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #0a0c0b;
+    }
+    .tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 30px;
+      padding: 3px 11px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--secondary);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .tab:hover { color: var(--text); }
+    .tab[aria-selected="true"] {
+      background: #222724;
+      color: var(--text);
+      font-weight: 650;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.26);
+    }
+    .tab-count {
+      display: inline-grid;
+      min-width: 17px;
+      height: 17px;
+      padding: 0 4px;
+      place-items: center;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--secondary);
+      font: 600 10px/17px var(--mono);
+    }
+    .tab[data-tab="attention"][aria-selected="true"] .tab-count { background: var(--warning-bg); color: var(--warning); }
+    .tab[data-tab="notifications"][aria-selected="true"] .tab-count { background: var(--danger-bg); color: var(--danger); }
+    .tab-tools { display: inline-flex; align-items: center; gap: 7px; }
+    .text-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 28px;
+      padding: 2px 7px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--secondary);
+      font-size: 11.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .text-btn:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+    .text-btn:disabled { opacity: 0.42; cursor: default; }
+    .text-btn svg { width: 13px; height: 13px; }
+
+    .summary-strip {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px 8px;
+      margin-bottom: 12px;
+      color: var(--secondary);
+      font-size: 11.5px;
+    }
+    .summary-strong { color: var(--text); font-weight: 650; }
+    .summary-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.018);
+      color: var(--secondary);
+      font-size: 11px;
+    }
+    .summary-pill i {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--warning);
+    }
+    .summary-pill.info i { background: var(--info); }
+    .summary-pill.violet i { background: var(--violet); }
+    .summary-pill.neutral i { background: #788179; }
+    .summary-sort { margin-left: auto; color: var(--tertiary); font-size: 11px; white-space: nowrap; }
+
+    .card-list {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    .card {
+      min-width: 0;
+      padding: 13px 14px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      transition: border-color 150ms ease, opacity 150ms ease, transform 150ms ease;
+    }
+    .card:hover { border-color: #343b36; }
+    .card.plan { border-left: 2px solid rgba(230, 180, 80, 0.72); }
+    .card.access { border-left: 2px solid rgba(143, 211, 255, 0.62); }
+    .card.draft { border-left: 2px solid rgba(230, 180, 80, 0.52); }
+    .card.run { border-left: 2px solid rgba(230, 180, 80, 0.52); }
+    .card.question { border-left: 2px solid rgba(189, 168, 255, 0.62); }
+    .card.is-busy { opacity: 0.66; pointer-events: none; }
+    .card.is-resolved { opacity: 0; transform: translateY(-3px); }
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      margin-bottom: 7px;
+    }
+    .who {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      color: var(--secondary);
+      font-size: 11.5px;
+    }
+    .who strong {
+      overflow: hidden;
+      color: var(--text);
+      font-weight: 600;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 1px 7px;
+      border-radius: 9px;
+      font-size: 10.5px;
+      font-weight: 650;
+      line-height: 18px;
+      white-space: nowrap;
+    }
+    .pill.amber { background: var(--warning-bg); color: var(--warning); }
+    .pill.blue { background: var(--info-bg); color: var(--info); }
+    .pill.violet { background: var(--violet-bg); color: var(--violet); }
+    .pill.green { background: var(--success-bg); color: var(--success); }
+    .pill.neutral { background: rgba(255, 255, 255, 0.055); color: var(--secondary); }
+    .pill.red { background: var(--danger-bg); color: var(--danger); }
+    .card-time {
+      margin-left: auto;
+      color: var(--tertiary);
+      font: 10.5px/16px var(--mono);
+      white-space: nowrap;
+    }
+    .card-title {
+      margin: 0;
+      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 650;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    .card-desc {
+      margin: 5px 0 0;
+      color: var(--secondary);
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .card-sub {
+      margin: 5px 0 0;
+      color: var(--tertiary);
+      font-size: 11px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .card-divider {
+      height: 1px;
+      margin: 10px 0;
+      background: rgba(255, 255, 255, 0.06);
+    }
+    .decision-label {
+      margin: 8px 0 5px;
+      color: var(--tertiary);
+      font-size: 10.5px;
+      font-weight: 650;
+    }
+    .steps {
+      display: grid;
+      gap: 5px;
+      margin: 5px 0 0;
+      padding: 0;
+      list-style: none;
+      counter-reset: step;
+    }
+    .steps li {
+      display: grid;
+      grid-template-columns: 19px minmax(0, 1fr);
+      gap: 7px;
+      align-items: start;
+      color: var(--secondary);
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    .steps li::before {
+      counter-increment: step;
+      content: counter(step);
+      display: inline-grid;
+      width: 18px;
+      height: 18px;
+      place-items: center;
+      border: 1px solid rgba(230, 180, 80, 0.25);
+      border-radius: 50%;
+      background: rgba(230, 180, 80, 0.07);
+      color: var(--warning);
+      font: 600 9.5px/16px var(--mono);
+    }
+    .steps b { color: var(--text); font-weight: 600; }
+    .details-grid {
+      display: grid;
+      grid-template-columns: 96px minmax(0, 1fr);
+      gap: 5px 10px;
+      margin: 8px 0 0;
+      font-size: 11.5px;
+    }
+    .details-grid dt { color: var(--tertiary); }
+    .details-grid dd { margin: 0; color: var(--secondary); overflow-wrap: anywhere; }
+    .details-grid code, .mono {
+      color: #c8d1c9;
+      font: 11px/1.45 var(--mono);
+      overflow-wrap: anywhere;
+    }
+    .path-change {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 7px;
+      align-items: center;
+      margin-top: 8px;
+      padding: 7px 8px;
+      border: 1px solid rgba(255, 255, 255, 0.055);
+      border-radius: 6px;
+      background: #141715;
+      color: var(--secondary);
+      font-size: 11px;
+    }
+    .path-box { min-width: 0; }
+    .path-box span { display: block; margin-bottom: 2px; color: var(--tertiary); font-size: 10px; }
+    .path-box code { display: block; overflow-wrap: anywhere; }
+    .path-arrow { color: var(--tertiary); font: 12px var(--mono); }
+    .note-input, .draft-area {
+      display: block;
+      width: 100%;
+      margin-top: 9px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--input);
+      color: var(--text);
+      outline: none;
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+    .note-input { height: 31px; padding: 0 9px; font-size: 11.5px; }
+    .draft-area { min-height: 70px; padding: 8px 9px; resize: vertical; font-size: 11.5px; line-height: 1.5; }
+    .note-input::placeholder, .draft-area::placeholder { color: #646d66; }
+    .note-input:focus, .draft-area:focus {
+      border-color: rgba(159, 232, 112, 0.6);
+      box-shadow: 0 0 0 2px rgba(159, 232, 112, 0.12);
+    }
+    .card-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-height: 29px;
+      padding: 0 9px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.055); border-color: #4a534c; }
+    .btn.primary {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+    .btn.primary:hover { background: #b4f58a; border-color: #b4f58a; }
+    .btn.warning {
+      border-color: rgba(230, 180, 80, 0.72);
+      background: rgba(230, 180, 80, 0.14);
+      color: #f1c76c;
+    }
+    .btn.warning:hover { background: rgba(230, 180, 80, 0.21); }
+    .btn.ghost {
+      border-color: transparent;
+      color: var(--secondary);
+    }
+    .btn.ghost:hover { color: var(--text); background: rgba(255, 255, 255, 0.045); }
+    .btn svg { width: 13px; height: 13px; }
+    .action-spacer { flex: 1; }
+    .action-meta { color: var(--tertiary); font-size: 10.5px; }
+
+    .notice-list { display: flex; flex-direction: column; gap: 8px; }
+    .notice {
+      position: relative;
+      display: grid;
+      grid-template-columns: 8px minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: start;
+      padding: 12px 13px 11px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+    }
+    .notice:hover { border-color: #343b36; }
+    .notice[data-unread="false"] {
+      background: #151816;
+      border-color: rgba(255, 255, 255, 0.055);
+    }
+    .notice[data-unread="false"] .notice-title,
+    .notice[data-unread="false"] .notice-body { color: var(--secondary); }
+    .notice[data-unread="false"] .unread-dot { visibility: hidden; }
+    .unread-dot {
+      width: 7px;
+      height: 7px;
+      margin-top: 5px;
+      border-radius: 50%;
+      background: var(--danger);
+      box-shadow: 0 0 0 2px rgba(255, 107, 107, 0.12);
+    }
+    .notice-main { min-width: 0; }
+    .notice-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 4px;
+      color: var(--tertiary);
+      font-size: 10.5px;
+    }
+    .notice-source { color: var(--secondary); font-weight: 600; }
+    .notice-sep { color: #49514b; }
+    .notice-title {
+      margin: 0;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 650;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    .notice-body {
+      margin: 4px 0 0;
+      color: var(--secondary);
+      font-size: 11.5px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .notice-side {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 5px;
+    }
+    .notice-time {
+      color: var(--tertiary);
+      font: 10.5px/16px var(--mono);
+      white-space: nowrap;
+    }
+    .mark-read {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 5px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--tertiary);
+      font-size: 10.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .mark-read:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
+    .mark-read:disabled { visibility: hidden; }
+    .mark-read svg { width: 12px; height: 12px; }
+    .sync-highlights {
+      display: grid;
+      gap: 4px;
+      margin: 8px 0 0;
+      padding: 7px 8px;
+      border: 1px solid rgba(255, 255, 255, 0.055);
+      border-radius: 6px;
+      background: #141715;
+    }
+    .sync-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      color: var(--secondary);
+      font-size: 11px;
+    }
+    .sync-row svg { width: 12px; height: 12px; flex: none; color: var(--warning); }
+    .sync-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sync-foot {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 9px;
+    }
+    .sync-count {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      color: var(--tertiary);
+      font: 10.5px/16px var(--mono);
+    }
+
+    .empty-state {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 360px;
+      padding: 40px 20px;
+      text-align: center;
+    }
+    .empty-icon {
+      display: grid;
+      width: 46px;
+      height: 46px;
+      place-items: center;
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #151816;
+      color: var(--secondary);
+    }
+    .empty-icon svg { width: 22px; height: 22px; }
+    .empty-title { margin: 0; font-size: 14px; font-weight: 650; }
+    .empty-desc { max-width: 390px; margin: 6px 0 0; color: var(--tertiary); font-size: 12px; line-height: 1.55; }
+    .error-box {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      margin-top: 8px;
+      padding: 12px 13px;
+      border: 1px solid rgba(255, 107, 107, 0.25);
+      border-radius: 8px;
+      background: var(--danger-bg);
+    }
+    .error-icon {
+      display: grid;
+      width: 30px;
+      height: 30px;
+      flex: none;
+      place-items: center;
+      border-radius: 8px;
+      background: rgba(255, 107, 107, 0.12);
+      color: var(--danger);
+    }
+    .error-icon svg { width: 16px; height: 16px; }
+    .error-copy { min-width: 0; flex: 1; }
+    .error-copy strong { display: block; font-size: 12.5px; }
+    .error-copy span { display: block; margin-top: 2px; color: var(--secondary); font-size: 11.5px; }
+
+    .skeleton-list { display: flex; flex-direction: column; gap: 9px; }
+    .skeleton-card {
+      padding: 13px 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+    }
+    .sk-line {
+      height: 10px;
+      border-radius: 5px;
+      background: #262b28;
+      animation: pulse 1.4s ease-in-out infinite;
+    }
+    .sk-line + .sk-line { margin-top: 8px; }
+    .sk-row { display: flex; align-items: center; gap: 8px; }
+    .sk-row + .sk-line { margin-top: 10px; }
+    .sk-dot { width: 22px; height: 22px; flex: none; border-radius: 50%; background: #262b28; animation: pulse 1.4s ease-in-out infinite; }
+    .sk-pill { width: 68px; height: 16px; border-radius: 9px; background: #262b28; animation: pulse 1.4s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: 0.48; } }
+
+    .toast-host {
+      position: absolute;
+      right: 18px;
+      bottom: 18px;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 7px;
+      pointer-events: none;
+    }
+    .toast {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      max-width: 380px;
+      padding: 8px 11px;
+      border: 1px solid #39423b;
+      border-radius: 7px;
+      background: #222724;
+      color: var(--text);
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
+      font-size: 11.5px;
+      animation: toast-in 150ms ease-out;
+    }
+    .toast svg { width: 14px; height: 14px; flex: none; color: var(--accent); }
+    .toast.warn svg { color: var(--warning); }
+    @keyframes toast-in { from { opacity: 0; transform: translateY(4px); } }
+
+    .state-note {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+      padding: 7px 9px;
+      border: 1px dashed var(--border);
+      border-radius: 7px;
+      color: var(--tertiary);
+      font-size: 11px;
+    }
+    .state-note svg { width: 13px; height: 13px; flex: none; }
+
+    @media (max-width: 980px) {
+      .window { grid-template-columns: 202px minmax(0, 1fr); }
+      .content { padding: 18px 18px 36px; }
+      .demo-hint { display: none; }
+    }
+    @media (max-width: 720px) {
+      .demo { padding: 12px 10px 32px; }
+      .demo-head { flex-direction: column; align-items: flex-start; gap: 8px; }
+      .demo-meta { align-self: flex-start; }
+      .window {
+        grid-template-columns: 64px minmax(0, 1fr);
+        height: auto;
+        min-height: 700px;
+      }
+      .brand-name, .brand-version, .nav-label, .workspace-row, .account-meta, .side-label { display: none; }
+      .brand { justify-content: center; padding-inline: 0; }
+      .nav-item { justify-content: center; padding: 0; }
+      .nav-item .badge { position: absolute; top: 2px; right: 4px; min-width: 15px; height: 15px; padding: 0 3px; font-size: 9px; line-height: 15px; }
+      .side-footer { padding: 6px; }
+      .account { justify-content: center; padding: 0; }
+      .page-head { flex-direction: column; }
+      .page-actions { width: 100%; justify-content: flex-end; }
+      .tabs-row { align-items: flex-start; flex-direction: column; }
+      .summary-sort { margin-left: 0; }
+      .content { padding: 16px 12px 30px; }
+      .card-head { flex-wrap: wrap; }
+      .card-time { margin-left: 0; }
+      .notice { grid-template-columns: 8px minmax(0, 1fr); }
+      .notice-side { grid-column: 2; flex-direction: row; align-items: center; justify-content: space-between; }
+      .path-change { grid-template-columns: 1fr; }
+      .path-arrow { transform: rotate(90deg); }
+      .details-grid { grid-template-columns: 1fr; gap: 2px; }
+      .details-grid dd { margin-bottom: 6px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="demo">
+    <header class="demo-head">
+      <div>
+        <h1>Kode 活动中心 · 交互设计稿</h1>
+        <p>真实示例数据，可直接点击审批、发送、标读、切层和状态预览。</p>
+      </div>
+      <span class="demo-meta">SPEC desktop-activity-center</span>
+    </header>
+
+    <div class="demo-controls" aria-label="原型预览控制">
+      <div class="control-group">
+        <span class="control-label">页面状态</span>
+        <div class="control-seg" id="stateControls">
+          <button type="button" data-state="normal" aria-pressed="true">正常</button>
+          <button type="button" data-state="empty" aria-pressed="false">空态</button>
+          <button type="button" data-state="loading" aria-pressed="false">加载</button>
+          <button type="button" data-state="error" aria-pressed="false">错误</button>
+        </div>
+      </div>
+      <div class="control-group">
+        <span class="control-label">角标预览</span>
+        <div class="control-seg" id="badgeControls">
+          <button type="button" data-badge="auto" aria-pressed="true">自动</button>
+          <button type="button" data-badge="zero" aria-pressed="false">0 隐藏</button>
+          <button type="button" data-badge="overflow" aria-pressed="false">99+</button>
+        </div>
+      </div>
+      <span class="demo-hint">点击“批准并开始 / 发送 / 标为已读”观察角标下降</span>
+    </div>
+
+    <main class="window" id="appWindow" data-state="normal" data-badge-preview="auto" data-tab="attention">
+      <aside class="sidebar" aria-label="Kode 侧栏">
+        <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6v12"/><path d="M19 6l-7 6 7 6"/><path d="M12 8v8"/></svg>
+          </span>
+          <span class="brand-name">kode</span>
+          <span class="brand-version">dev</span>
+        </div>
+        <div class="side-scroll">
+          <nav aria-label="主导航">
+            <button type="button" class="nav-item">
+              <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg></span>
+              <span class="nav-label">会话</span>
+            </button>
+            <button type="button" class="nav-item">
+              <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+              <span class="nav-label">伙伴</span>
+              <span class="badge separate" aria-label="2 位伙伴在线">2</span>
+            </button>
+            <button type="button" class="nav-item">
+              <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11"/><path d="M9 12h11"/><path d="M9 18h11"/><path d="m3 6 1 1 2-2"/><path d="m3 12 1 1 2-2"/><path d="m3 18 1 1 2-2"/></svg></span>
+              <span class="nav-label">任务</span>
+            </button>
+            <button type="button" class="nav-item active" aria-current="page">
+              <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg></span>
+              <span class="nav-label">活动</span>
+              <span class="badge alert" id="sidebarBadge" aria-label="5 项待处理，3 条未读通知">8</span>
+            </button>
+            <button type="button" class="nav-item">
+              <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
+              <span class="nav-label">共享记忆</span>
+              <span class="badge separate" id="memoryBadge" aria-label="2 条待审批记忆">2</span>
+            </button>
+            <button type="button" class="nav-item">
+              <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08A1.7 1.7 0 0 0 9 19.36a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.63 15 1.7 1.7 0 0 0 3.08 14H3v-4h.08A1.7 1.7 0 0 0 4.64 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.63h.01A1.7 1.7 0 0 0 10 3.08V3h4v.08A1.7 1.7 0 0 0 15 4.64a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.37 9v.01A1.7 1.7 0 0 0 20.92 10H21v4h-.08A1.7 1.7 0 0 0 19.4 15z"/><circle cx="12" cy="12" r="3"/></svg></span>
+              <span class="nav-label">插件与技能</span>
+            </button>
+          </nav>
+          <div class="side-divider"></div>
+          <div class="side-label">工作区</div>
+          <div class="workspace-row"><span class="workspace-dot live"></span><span class="workspace-name">kode</span><span class="workspace-count">2</span></div>
+          <div class="workspace-row"><span class="workspace-dot warn"></span><span class="workspace-name">palm-device</span><span class="workspace-count">3</span></div>
+          <div class="workspace-row"><span class="workspace-dot"></span><span class="workspace-name">palm-sdk</span><span class="workspace-count">1</span></div>
+        </div>
+        <div class="side-footer">
+          <div class="account">
+            <span class="avatar" aria-hidden="true">G</span>
+            <span class="account-meta">
+              <span class="account-name">gavinxqguo</span>
+              <span class="account-state"><span class="presence on"></span>本机在线</span>
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      <section class="main" aria-label="活动中心">
+        <header class="topbar">
+          <span id="topbarContext">本机 · Kode Desktop</span>
+          <span class="topbar-spacer"></span>
+          <span class="topbar-pill">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            刚刚同步
+          </span>
+        </header>
+
+        <div class="content-scroll">
+          <div class="content">
+            <div class="page-head">
+              <div class="page-title-wrap">
+                <span class="page-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg>
+                </span>
+                <div>
+                  <h1 class="page-title">活动中心</h1>
+                  <p class="page-status" id="pageStatus"><strong>5</strong> 项待处理<span class="dot-sep">·</span><strong>3</strong> 条未读</p>
+                </div>
+              </div>
+              <div class="page-actions">
+                <button type="button" class="icon-btn" id="refreshBtn" title="刷新活动" aria-label="刷新活动" data-action="refresh">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6v5h-5"/><path d="M4 18v-5h5"/><path d="M18.36 9A7 7 0 0 0 6.1 6.6L4 11"/><path d="M5.64 15A7 7 0 0 0 17.9 17.4L20 13"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="stateNormal">
+              <div class="tabs-row">
+                <div class="tabs" role="tablist" aria-label="活动分层">
+                  <button type="button" class="tab" id="tabAttention" role="tab" aria-selected="true" aria-controls="panelAttention" data-tab="attention">
+                    需要你处理 <span class="tab-count" id="attentionTabCount">5</span>
+                  </button>
+                  <button type="button" class="tab" id="tabNotifications" role="tab" aria-selected="false" aria-controls="panelNotifications" data-tab="notifications">
+                    通知/动态 <span class="tab-count" id="notificationTabCount">3</span>
+                  </button>
+                </div>
+                <div class="tab-tools">
+                  <button type="button" class="text-btn" id="markAllRead" hidden>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/><path d="M4 19h7"/></svg>
+                    全部标为已读
+                  </button>
+                </div>
+              </div>
+
+              <section id="panelAttention" role="tabpanel" aria-labelledby="tabAttention">
+                <div class="summary-strip">
+                  <span class="summary-strong" id="attentionSummaryStrong">5 项待处理</span>
+                  <span class="summary-pill"><i></i>计划 1</span>
+                  <span class="summary-pill info"><i></i>权限 1</span>
+                  <span class="summary-pill"><i></i>草稿 1</span>
+                  <span class="summary-pill neutral"><i></i>关注 1</span>
+                  <span class="summary-pill violet"><i></i>问答 1</span>
+                  <span class="summary-sort">按最近更新</span>
+                </div>
+
+                <ul class="card-list" id="attentionList">
+                  <li class="card plan" data-kind="plan" data-entity-key="task:task-plan-release" data-title="发布 Kode 0.2.3 测试版本">
+                    <div class="card-head">
+                      <span class="who"><span class="avatar kit small" aria-hidden="true">K</span><strong>Kit</strong></span>
+                      <span class="pill amber">计划待批准</span>
+                      <span class="card-time">2 分钟前</span>
+                    </div>
+                    <h2 class="card-title">发布 Kode 0.2.3 测试版本</h2>
+                    <p class="card-desc">完成 App/PDM 回归后提交提测包；本轮先发布 macOS 与 Windows x64，Android 单独排期。</p>
+                    <div class="decision-label">决定摘要</div>
+                    <ol class="steps">
+                      <li><span><b>冻结版本范围</b> · 核对 0.2.3 变更与验收清单</span></li>
+                      <li><span><b>完成主路径回归</b> · 桌面会话、活动中心、共享记忆与任务板</span></li>
+                      <li><span><b>生成签名包</b> · 校验证书、更新通道与升级清单</span></li>
+                      <li><span><b>提交提测记录</b> · 汇总验证结果与已知限制</span></li>
+                    </ol>
+                    <div class="card-divider"></div>
+                    <input class="note-input" type="text" placeholder="补充意见（可选），例如：先跳过 Beta 包" aria-label="计划补充意见">
+                    <div class="card-actions">
+                      <button type="button" class="btn primary" data-action="approve-task">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                        批准并开始
+                      </button>
+                      <button type="button" class="btn" data-action="reject-task">不同意</button>
+                      <span class="action-spacer"></span>
+                      <button type="button" class="btn ghost" data-action="open-source">打开来源会话</button>
+                    </div>
+                  </li>
+
+                  <li class="card access" data-kind="workspace" data-entity-key="task:task-workspace-payment" data-title="申请添加支付 SDK 工作区">
+                    <div class="card-head">
+                      <span class="who"><span class="avatar kit small" aria-hidden="true">K</span><strong>Kit</strong></span>
+                      <span class="pill blue">工作区权限</span>
+                      <span class="card-time">6 分钟前</span>
+                    </div>
+                    <h2 class="card-title">申请添加支付 SDK 工作区</h2>
+                    <dl class="details-grid">
+                      <dt>动作</dt><dd>添加并登记到 Kit</dd>
+                      <dt>仓库</dt><dd><code>git.woa.com/palm/payment-sdk</code></dd>
+                      <dt>理由</dt><dd>验证桌面端支付 SDK 的跨平台构建，需要生成本地验证产物。</dd>
+                    </dl>
+                    <div class="path-change" aria-label="工作区路径变更">
+                      <div class="path-box"><span>申请的工作区</span><code>/Users/guoxiaoqian/palm-device/products/payment-sdk</code></div>
+                      <span class="path-arrow" aria-hidden="true">→</span>
+                      <div class="path-box"><span>变更后</span><code>3 个关联工作区 · palm-device, kode, payment-sdk</code></div>
+                    </div>
+                    <input class="note-input" type="text" placeholder="补充意见（可选）" aria-label="工作区权限补充意见">
+                    <div class="card-actions">
+                      <button type="button" class="btn primary" data-action="approve-task">批准添加</button>
+                      <button type="button" class="btn" data-action="reject-task">不同意</button>
+                      <span class="action-spacer"></span>
+                      <span class="action-meta">现有 2 个关联工作区</span>
+                    </div>
+                  </li>
+
+                  <li class="card draft" data-kind="draft" data-entity-key="task:task-draft-release" data-title="发给研发群的发版提醒">
+                    <div class="card-head">
+                      <span class="who"><span class="avatar kit small" aria-hidden="true">K</span><strong>Kit</strong></span>
+                      <span class="pill amber">消息草稿</span>
+                      <span class="pill neutral">企业微信 · palm-device 研发群</span>
+                      <span class="card-time">12 分钟前</span>
+                    </div>
+                    <h2 class="card-title">发给研发群的发版提醒</h2>
+                    <textarea class="draft-area" aria-label="发送到企业微信的消息草稿">大家好，Kode 0.2.3 测试版已完成桌面主路径回归。请大家今天 18:00 前确认升级通道与活动提醒表现，有问题直接在本群反馈。</textarea>
+                    <div class="card-actions">
+                      <button type="button" class="btn primary" data-action="send-draft">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg>
+                        发送
+                      </button>
+                      <button type="button" class="btn" data-action="reject-task">不发</button>
+                      <span class="action-spacer"></span>
+                      <span class="action-meta">发送前可修改正文</span>
+                    </div>
+                  </li>
+
+                  <li class="card run" data-kind="run" data-entity-key="run:run-ci-morning" data-title="晨间 CI 巡检">
+                    <div class="card-head">
+                      <span class="who"><span class="avatar rex small" aria-hidden="true">R</span><strong>Rex</strong></span>
+                      <span class="pill amber">关注任务等你处理</span>
+                      <span class="card-time">18 分钟前</span>
+                    </div>
+                    <h2 class="card-title">晨间 CI 巡检</h2>
+                    <p class="card-desc">palm-device 主分支构建通过，2 个新增失败用例需要确认是否阻断发布。</p>
+                    <p class="card-sub">触发：每个工作日 09:00 · 关注会话已保留完整运行摘要</p>
+                    <div class="card-actions">
+                      <button type="button" class="btn warning" data-action="open-source">去处理</button>
+                      <button type="button" class="btn ghost" data-action="open-source">打开会话</button>
+                      <span class="action-spacer"></span>
+                      <span class="action-meta">等待你决定</span>
+                    </div>
+                  </li>
+
+                  <li class="card question" data-kind="question" data-entity-key="session:s-protocol:question:q-7" data-title="Kode 协议评审">
+                    <div class="card-head">
+                      <span class="who"><span class="avatar codex small" aria-hidden="true">C</span><strong>Codex</strong></span>
+                      <span class="pill violet">等待你回答</span>
+                      <span class="card-time">25 分钟前</span>
+                    </div>
+                    <h2 class="card-title">Kode 协议评审</h2>
+                    <p class="card-desc">“活动通知回执是否先只保存在本机 SQLite，首版不做跨设备同步？”</p>
+                    <p class="card-sub">会话：Kode 协议评审 · 1 个问题待回答</p>
+                    <div class="card-actions">
+                      <button type="button" class="btn primary" data-action="open-question">去回答</button>
+                      <span class="action-spacer"></span>
+                      <span class="action-meta">打开来源后仍需完成回答</span>
+                    </div>
+                  </li>
+                </ul>
+              </section>
+
+              <section id="panelNotifications" role="tabpanel" aria-labelledby="tabNotifications" hidden>
+                <div class="summary-strip">
+                  <span class="summary-strong" id="notificationSummaryStrong">3 条未读</span>
+                  <span class="summary-pill neutral"><i></i>只读动态</span>
+                  <span class="summary-sort">未读优先 · 最近在前</span>
+                </div>
+
+                <div class="notice-list" id="notificationList">
+                  <article class="notice" data-kind="task_center_sync" data-unread="true" data-dedupe-key="tapd:inst_01J:70139249:batch_01J">
+                    <span class="unread-dot" aria-hidden="true"></span>
+                    <div class="notice-main">
+                      <div class="notice-meta">
+                        <span class="pill amber">同步通知</span>
+                        <span class="notice-source">TAPD · 支付平台</span>
+                        <span class="notice-sep">·</span>
+                        <span>批次合并</span>
+                      </div>
+                      <h2 class="notice-title">新增 3 个任务，其中 1 个 @你</h2>
+                      <div class="sync-highlights" aria-label="高优先级摘要">
+                        <div class="sync-row">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 3-2 4-2 6h18c0-2-2-3-2-6a7 7 0 0 0-7-7z"/><path d="M10 21h4"/></svg>
+                          <span>@你 · 修复 Windows TCodex 回复同步 · bug:167826924</span>
+                        </div>
+                        <div class="sync-row">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 3-2 4-2 6h18c0-2-2-3-2-6a7 7 0 0 0-7-7z"/><path d="M10 21h4"/></svg>
+                          <span>新指派 · 设备离线后升级任务无法恢复 · bug:167826925</span>
+                        </div>
+                      </div>
+                      <div class="sync-foot">
+                        <button type="button" class="btn primary" data-action="open-sync">
+                          查看本轮新增
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+                        </button>
+                        <span class="sync-count">本轮新增 3 项</span>
+                        <span class="action-meta">高优先级 · 系统通知已去重</span>
+                      </div>
+                    </div>
+                    <div class="notice-side">
+                      <span class="notice-time">刚刚</span>
+                      <button type="button" class="mark-read" data-action="mark-read">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                        标为已读
+                      </button>
+                    </div>
+                  </article>
+
+                  <article class="notice" data-kind="session_completed" data-unread="true" data-dedupe-key="session:s-tcodex:turn:42">
+                    <span class="unread-dot" aria-hidden="true"></span>
+                    <div class="notice-main">
+                      <div class="notice-meta">
+                        <span class="pill green">本轮已完成</span>
+                        <span class="notice-source">修复 Windows TCodex 回复同步</span>
+                        <span class="notice-sep">·</span>
+                        <span>Codex</span>
+                      </div>
+                      <h2 class="notice-title">TCodex 回复已同步到 Mobile</h2>
+                      <p class="notice-body">Worker 已持久化 assistant 回复，mobile 用户气泡进入 PROCESSED，断线重连后历史一致。</p>
+                      <div class="sync-foot">
+                        <button type="button" class="btn" data-action="open-source">打开会话</button>
+                      </div>
+                    </div>
+                    <div class="notice-side">
+                      <span class="notice-time">8 分钟前</span>
+                      <button type="button" class="mark-read" data-action="mark-read">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                        标为已读
+                      </button>
+                    </div>
+                  </article>
+
+                  <article class="notice" data-kind="watch_report" data-unread="true" data-dedupe-key="watch:run-48:finished">
+                    <span class="unread-dot" aria-hidden="true"></span>
+                    <div class="notice-main">
+                      <div class="notice-meta">
+                        <span class="pill neutral">关注报告</span>
+                        <span class="notice-source">Rex · 晨间 CI 巡检</span>
+                        <span class="notice-sep">·</span>
+                        <span>完成</span>
+                      </div>
+                      <h2 class="notice-title">主分支构建通过</h2>
+                      <p class="notice-body">3 个测试套件通过；2 个新增失败用例已归档到运行摘要，未触发发布阻断。</p>
+                      <div class="sync-foot">
+                        <button type="button" class="btn" data-action="open-source">打开会话</button>
+                      </div>
+                    </div>
+                    <div class="notice-side">
+                      <span class="notice-time">18 分钟前</span>
+                      <button type="button" class="mark-read" data-action="mark-read">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+                        标为已读
+                      </button>
+                    </div>
+                  </article>
+                </div>
+              </section>
+            </div>
+
+            <section id="stateEmpty" hidden aria-live="polite">
+              <div class="empty-state">
+                <span class="empty-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+                </span>
+                <h2 class="empty-title">现在没有需要你处理的事</h2>
+                <p class="empty-desc">新的审批、草稿、工作区权限或待回答会出现在这里。</p>
+              </div>
+            </section>
+
+            <section id="stateLoading" hidden aria-busy="true" aria-live="polite">
+              <div class="state-note">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>
+                正在读取活动与未读通知
+              </div>
+              <div class="skeleton-list" aria-hidden="true">
+                <div class="skeleton-card">
+                  <div class="sk-row"><span class="sk-dot"></span><span class="sk-line" style="width:88px"></span><span class="sk-pill"></span></div>
+                  <div class="sk-line" style="width:64%"></div>
+                  <div class="sk-line" style="width:88%"></div>
+                  <div class="sk-line" style="width:72%"></div>
+                </div>
+                <div class="skeleton-card">
+                  <div class="sk-row"><span class="sk-dot"></span><span class="sk-line" style="width:70px"></span><span class="sk-pill"></span></div>
+                  <div class="sk-line" style="width:52%"></div>
+                  <div class="sk-line" style="width:76%"></div>
+                </div>
+                <div class="skeleton-card">
+                  <div class="sk-row"><span class="sk-dot"></span><span class="sk-line" style="width:78px"></span><span class="sk-pill"></span></div>
+                  <div class="sk-line" style="width:58%"></div>
+                  <div class="sk-line" style="width:82%"></div>
+                </div>
+              </div>
+            </section>
+
+            <section id="stateError" hidden aria-live="polite">
+              <div class="error-box" role="alert">
+                <span class="error-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 2.4 17a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+                </span>
+                <div class="error-copy">
+                  <strong>无法读取活动</strong>
+                  <span>后端连接暂时不可用，已保留上次快照。</span>
+                </div>
+                <button type="button" class="btn" data-action="retry">重试</button>
+              </div>
+            </section>
+          </div>
+        </div>
+        <div class="toast-host" id="toastHost" aria-live="polite" aria-atomic="true"></div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      const windowEl = document.getElementById('appWindow')
+      const stateControls = document.getElementById('stateControls')
+      const badgeControls = document.getElementById('badgeControls')
+      const sidebarBadge = document.getElementById('sidebarBadge')
+      const pageStatus = document.getElementById('pageStatus')
+      const attentionTabCount = document.getElementById('attentionTabCount')
+      const notificationTabCount = document.getElementById('notificationTabCount')
+      const attentionSummaryStrong = document.getElementById('attentionSummaryStrong')
+      const notificationSummaryStrong = document.getElementById('notificationSummaryStrong')
+      const markAllRead = document.getElementById('markAllRead')
+      const stateNormal = document.getElementById('stateNormal')
+      const stateEmpty = document.getElementById('stateEmpty')
+      const stateLoading = document.getElementById('stateLoading')
+      const stateError = document.getElementById('stateError')
+      const panelAttention = document.getElementById('panelAttention')
+      const panelNotifications = document.getElementById('panelNotifications')
+      const tabAttention = document.getElementById('tabAttention')
+      const tabNotifications = document.getElementById('tabNotifications')
+      const toastHost = document.getElementById('toastHost')
+      const topbarContext = document.getElementById('topbarContext')
+
+      const iconCheck = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>'
+      const iconInfo = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>'
+
+      let pageState = 'normal'
+      let badgePreview = 'auto'
+      let currentTab = 'attention'
+      let toastTimer
+
+      const activeAttention = () => [...document.querySelectorAll('#attentionList .card')].filter(card => !card.classList.contains('is-resolved')).length
+      const unreadNotifications = () => [...document.querySelectorAll('#notificationList .notice')].filter(item => item.dataset.unread === 'true').length
+      const notificationTotal = () => document.querySelectorAll('#notificationList .notice').length
+
+      function showToast(text, tone = 'ok') {
+        clearTimeout(toastTimer)
+        toastHost.replaceChildren()
+        const toast = document.createElement('div')
+        toast.className = 'toast' + (tone === 'warn' ? ' warn' : '')
+        toast.innerHTML = (tone === 'warn' ? iconInfo : iconCheck) + '<span></span>'
+        toast.querySelector('span').textContent = text
+        toastHost.append(toast)
+        toastTimer = setTimeout(() => toast.remove(), 2600)
+      }
+
+      function renderCounts() {
+        const attention = activeAttention()
+        const unread = unreadNotifications()
+        const totalNotifications = notificationTotal()
+        const total = attention + unread
+
+        if (pageState === 'empty') {
+          attentionTabCount.textContent = '0'
+          notificationTabCount.textContent = '0'
+          attentionSummaryStrong.textContent = '0 项待处理'
+          notificationSummaryStrong.textContent = '0 条未读'
+          pageStatus.innerHTML = '<strong>0</strong> 项待处理<span class="dot-sep">·</span><strong>0</strong> 条未读'
+        } else if (pageState === 'loading') {
+          pageStatus.innerHTML = '正在读取活动…'
+        } else if (pageState === 'error') {
+          pageStatus.innerHTML = '<strong>' + attention + '</strong> 项待处理<span class="dot-sep">·</span><strong>' + unread + '</strong> 条未读'
+        } else {
+          attentionTabCount.textContent = String(attention)
+          notificationTabCount.textContent = String(unread)
+          attentionSummaryStrong.textContent = attention + ' 项待处理'
+          notificationSummaryStrong.textContent = unread + ' 条未读'
+          pageStatus.innerHTML = '<strong>' + attention + '</strong> 项待处理<span class="dot-sep">·</span><strong>' + unread + '</strong> 条未读'
+        }
+
+        markAllRead.hidden = currentTab !== 'notifications'
+        markAllRead.disabled = unread === 0
+
+        let mode = 'hidden'
+        let label = ''
+        if (badgePreview === 'zero' || pageState === 'empty' || pageState === 'loading' || pageState === 'error') {
+          mode = 'hidden'
+        } else if (badgePreview === 'overflow') {
+          mode = 'overflow'
+          label = '102 项待处理，6 条未读通知'
+        } else if (total > 0) {
+          mode = unread > 0 ? 'alert' : 'attention'
+          label = attention + ' 项待处理，' + unread + ' 条未读通知'
+        }
+
+        if (mode === 'hidden') {
+          sidebarBadge.hidden = true
+          sidebarBadge.textContent = ''
+          sidebarBadge.removeAttribute('aria-label')
+          return
+        }
+        sidebarBadge.hidden = false
+        if (mode === 'overflow') {
+          sidebarBadge.className = 'badge alert'
+          sidebarBadge.textContent = '99+'
+        } else {
+          sidebarBadge.className = 'badge ' + mode
+          sidebarBadge.textContent = String(total)
+        }
+        sidebarBadge.setAttribute('aria-label', label)
+        sidebarBadge.title = label
+      }
+
+      function setPageState(next) {
+        pageState = next
+        windowEl.dataset.state = next
+        for (const button of stateControls.querySelectorAll('button')) {
+          button.setAttribute('aria-pressed', String(button.dataset.state === next))
+        }
+        stateNormal.hidden = next !== 'normal'
+        stateEmpty.hidden = next !== 'empty'
+        stateLoading.hidden = next !== 'loading'
+        stateError.hidden = next !== 'error'
+        topbarContext.textContent = next === 'empty' ? '本机 · 暂无新事项' : next === 'loading' ? '本机 · 正在同步' : next === 'error' ? '本机 · 连接中断' : '本机 · Kode Desktop'
+        renderCounts()
+      }
+
+      function setBadgePreview(next) {
+        badgePreview = next
+        windowEl.dataset.badgePreview = next
+        for (const button of badgeControls.querySelectorAll('button')) {
+          button.setAttribute('aria-pressed', String(button.dataset.badge === next))
+        }
+        renderCounts()
+      }
+
+      function setTab(next) {
+        currentTab = next
+        windowEl.dataset.tab = next
+        const attentionSelected = next === 'attention'
+        tabAttention.setAttribute('aria-selected', String(attentionSelected))
+        tabNotifications.setAttribute('aria-selected', String(!attentionSelected))
+        panelAttention.hidden = !attentionSelected
+        panelNotifications.hidden = attentionSelected
+        markAllRead.hidden = attentionSelected
+        markAllRead.disabled = unreadNotifications() === 0
+      }
+
+      function resolveCard(card, message) {
+        if (!card || card.classList.contains('is-busy') || card.classList.contains('is-resolved')) return
+        card.classList.add('is-busy')
+        setTimeout(() => {
+          card.classList.remove('is-busy')
+          card.classList.add('is-resolved')
+          setTimeout(() => {
+            card.hidden = true
+            renderCounts()
+          }, 170)
+          renderCounts()
+          showToast(message)
+        }, 360)
+      }
+
+      function markRead(notice, silent = false) {
+        if (!notice || notice.dataset.unread !== 'true') return
+        notice.dataset.unread = 'false'
+        const button = notice.querySelector('[data-action="mark-read"]')
+        if (button) button.disabled = true
+        renderCounts()
+        if (!silent) showToast('已标为已读，角标已更新')
+      }
+
+      document.addEventListener('click', event => {
+        const tab = event.target.closest('.tab')
+        if (tab) {
+          setTab(tab.dataset.tab)
+          return
+        }
+
+        const stateButton = event.target.closest('#stateControls button')
+        if (stateButton) {
+          setPageState(stateButton.dataset.state)
+          return
+        }
+
+        const badgeButton = event.target.closest('#badgeControls button')
+        if (badgeButton) {
+          setBadgePreview(badgeButton.dataset.badge)
+          return
+        }
+
+        const actionButton = event.target.closest('[data-action]')
+        if (!actionButton) return
+        const action = actionButton.dataset.action
+        const card = actionButton.closest('.card')
+        const notice = actionButton.closest('.notice')
+
+        if (action === 'approve-task') {
+          resolveCard(card, '已批准，计划已进入执行，角标已更新')
+        } else if (action === 'reject-task') {
+          resolveCard(card, '已不同意，任务已按原流程退回')
+        } else if (action === 'send-draft') {
+          resolveCard(card, '消息已发送，草稿已从待处理移除')
+        } else if (action === 'open-question' || action === 'open-source') {
+          if (card) {
+            showToast('已打开来源会话；原事项处理后才会从活动中心移除', 'warn')
+          } else {
+            showToast('已打开来源会话')
+          }
+        } else if (action === 'open-sync') {
+          if (actionButton.disabled) return
+          actionButton.disabled = true
+          const original = actionButton.textContent
+          actionButton.textContent = '正在载入本轮新增…'
+          setTimeout(() => {
+            actionButton.textContent = original
+            actionButton.disabled = false
+            markRead(notice, true)
+            showToast('Task Center 已载入本轮新增 3 项，回执已确认')
+          }, 520)
+        } else if (action === 'mark-read') {
+          markRead(notice)
+        } else if (action === 'refresh') {
+          showToast('活动已刷新')
+        } else if (action === 'retry') {
+          setPageState('loading')
+          setTimeout(() => setPageState('normal'), 700)
+        }
+      })
+
+      // `全部标为已读` is a standalone button and uses the same delegated path.
+      markAllRead.addEventListener('click', event => {
+        event.stopPropagation()
+        const unread = [...document.querySelectorAll('#notificationList .notice[data-unread="true"]')]
+        if (!unread.length) return
+        for (const item of unread) markRead(item, true)
+        showToast('已将 ' + unread.length + ' 条通知标为已读')
+      })
+
+      setTab('attention')
+      setPageState('normal')
+      setBadgePreview('auto')
+    })()
+  </script>
+</body>
+</html>
