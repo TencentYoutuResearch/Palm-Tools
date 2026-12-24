@@ -2338,6 +2338,152 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dsh_tail_replay_keeps_derived_events_live_and_strips_replay_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let message = |seq: u64, text: &str| json!({
+            "key": format!("log:{seq}"), "kind": "message",
+            "payload": {"id": format!("m-{seq}"), "role": "user", "text": text, "streaming": false},
+        });
+        let initial = projection("dsh", "boot", "session-1", json!({"status":"idle"}), vec![
+            message(0, "anchor"),
+        ]);
+        let id = ctx.runtimes.publish(&ctx, initial).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        let mut live = ctx.bus.subscribe();
+
+        let derived = vec![
+            message(10, "tail-10"),
+            json!({"key":"recovered:req-1","kind":"interaction.resolved","payload":{"request_id":"req-1"}}),
+            json!({"key":"continued-open:call-1","kind":"ask_user_question","payload":{"request_id":"q-1","question_id":"q-1","source":"acp_form","message":"Still running","requested_schema":{}}}),
+            message(11, "tail-11"),
+        ];
+        let publish_tail = |events: Vec<Value>| {
+            let dto = json!({
+                "status": "idle",
+                "title": "Tail Session",
+                "dsh_history_replay": {
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "start": true,
+                    "finish": true,
+                    "tail_start": 10,
+                },
+            });
+            ctx.runtimes.publish(&ctx, projection("dsh", "boot", "session-1", dto, events))
+        };
+        publish_tail(derived.clone()).unwrap();
+
+        let history = ctx.runtimes.history(id, 0, 20).unwrap();
+        let message_texts: Vec<_> = history.iter()
+            .filter(|event| event.r#type == "message")
+            .map(|event| event.payload["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(message_texts, ["anchor", "tail-10", "tail-11"]);
+        assert!(history.iter().any(|event| event.r#type == "interaction.resolved"));
+        assert!(history.iter().any(|event| event.r#type == "ask_user_question"));
+
+        let live_events: Vec<_> = std::iter::from_fn(|| live.try_recv().ok()).collect();
+        let live_messages: Vec<_> = live_events.iter()
+            .filter(|event| event.r#type == "message")
+            .map(|event| event.payload["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(live_messages, ["tail-10", "tail-11"]);
+        assert_eq!(live_events.iter().filter(|event| event.r#type == "interaction.resolved").count(), 1);
+        assert_eq!(live_events.iter().filter(|event| event.r#type == "ask_user_question").count(), 1);
+        assert!(live_events.iter().all(|event| event.payload.get("dsh_history_replay").is_none()));
+        assert!(live_events.iter().any(|event| event.r#type == "session.updated"), "title change publishes the stripped DTO");
+
+        let guard = ctx.runtimes.db.lock();
+        let db = guard.as_ref().unwrap();
+        let stored: String = db.query_row(
+            "SELECT dto FROM runtime_sessions WHERE id=?1", [id], |row| row.get(0),
+        ).unwrap();
+        let stored: Value = serde_json::from_str(&stored).unwrap();
+        assert!(stored.get("dsh_history_replay").is_none(), "replay metadata must not enter runtime_sessions DTO");
+        let staged: i64 = db.query_row(
+            "SELECT COUNT(*) FROM runtime_dsh_replay WHERE session_id=?1", [id], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(staged, 0);
+        for key in ["log:0", "log:10", "log:11", "recovered:req-1", "continued-open:call-1"] {
+            let count: i64 = db.query_row(
+                "SELECT COUNT(*) FROM runtime_events WHERE session_id=?1 AND event_key=?2",
+                params![id, key], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(count, 1, "{key} must be stored exactly once");
+        }
+        drop(guard);
+
+        publish_tail(derived).unwrap();
+        assert!(live.try_recv().is_err(), "an unchanged repeated tail must not re-broadcast non-log or log events");
+    }
+
+    #[tokio::test]
+    async fn dsh_chunked_tail_replay_tracks_window_and_restarts_with_a_new_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let message = |seq: u64, text: &str| json!({
+            "key": format!("log:{seq}"), "kind": "message",
+            "payload": {"id": format!("m-{seq}"), "role": "user", "text": text, "streaming": false},
+        });
+        let initial = projection("dsh", "boot", "session-1", json!({"status":"idle"}), vec![
+            message(0, "anchor"),
+        ]);
+        let id = ctx.runtimes.publish(&ctx, initial).unwrap()["sessions"][0]["id"].as_u64().unwrap();
+        let mut live = ctx.bus.subscribe();
+        let publish = |replay_id: String, start: bool, finish: bool, tail_start: u64, events: Vec<Value>| {
+            let dto = json!({
+                "status": "idle",
+                "dsh_history_replay": {
+                    "id": replay_id, "start": start, "finish": finish, "tail_start": tail_start,
+                },
+            });
+            ctx.runtimes.publish(&ctx, projection("dsh", "boot", "session-1", dto, events))
+        };
+
+        let abandoned = uuid::Uuid::new_v4().to_string();
+        publish(abandoned.clone(), true, false, 5, vec![message(5, "stale")]).unwrap();
+        assert_eq!(ctx.runtimes.history(id, 0, 20).unwrap().len(), 1, "a partial replay stays staged");
+
+        let restarted = uuid::Uuid::new_v4().to_string();
+        publish(restarted, true, true, 5, vec![
+            message(5, "current"), message(6, "six"),
+        ]).unwrap();
+        let after_restart = ctx.runtimes.history(id, 0, 20).unwrap();
+        assert_eq!(
+            after_restart.iter().filter(|event| event.r#type == "message")
+                .map(|event| event.payload["text"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["anchor", "current", "six"],
+        );
+        let restart_live: Vec<_> = std::iter::from_fn(|| live.try_recv().ok())
+            .filter(|event| event.r#type == "message")
+            .map(|event| event.payload["text"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(restart_live, ["current", "six"], "starting a new replay id discards the abandoned staging");
+
+        let chunked = uuid::Uuid::new_v4().to_string();
+        publish(chunked.clone(), true, false, 7, vec![message(7, "seven")]).unwrap();
+        let mismatch = publish(chunked.clone(), false, true, 8, vec![message(8, "eight")])
+            .unwrap_err().to_string();
+        assert!(mismatch.contains("tail_start changed"), "{mismatch}");
+        publish(chunked.clone(), false, true, 7, vec![message(8, "eight")]).unwrap();
+        let after_chunks = ctx.runtimes.history(id, 0, 20).unwrap();
+        assert_eq!(
+            after_chunks.iter().filter(|event| event.r#type == "message")
+                .map(|event| event.payload["text"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["anchor", "current", "six", "seven", "eight"],
+        );
+        let chunk_live: Vec<_> = std::iter::from_fn(|| live.try_recv().ok())
+            .filter(|event| event.r#type == "message")
+            .map(|event| event.payload["text"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(chunk_live, ["seven", "eight"]);
+
+        publish(chunked, false, true, 7, vec![message(8, "eight")]).unwrap();
+        assert!(live.try_recv().is_err(), "a repeated final chunk is idempotent");
+    }
+
+    #[tokio::test]
     async fn streaming_fragments_are_live_only_and_tool_output_is_bounded() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
@@ -2435,6 +2581,11 @@ mod tests {
             ("journal_size_limit", 16777216), ("temp_store", 2)] {
             assert_eq!(db.pragma_query_value(None, key, |r| r.get::<_, i64>(0)).unwrap(), expected);
         }
+        let replay_window_table: i64 = db.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='runtime_dsh_replay_window'",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(replay_window_table, 1, "old databases gain the replay-window table on open");
         for (sql, index, args) in [
             (RECENT_HISTORY_SQL, "runtime_events_session_ts", vec![1, 0, 3]),
             (INCREMENTAL_HISTORY_SQL, "runtime_events_session_ts", vec![1, 2, 3]),

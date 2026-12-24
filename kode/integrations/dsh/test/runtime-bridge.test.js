@@ -1553,6 +1553,12 @@ test('oversized cold histories replay a bounded tail and publish later appends i
   const firstEvents = firstChunks.flatMap(entry => entry.events)
   assert.ok(first)
   assert.equal(fullReads, 0)
+  assert.ok(firstChunks.length > 1, 'tail replay must span multiple publish chunks')
+  const replayChunks = firstChunks.map(entry => entry.dto.dsh_history_replay)
+  assert.ok(replayChunks.every(meta => meta.id === replayChunks[0].id), 'one replay id across all chunks')
+  assert.ok(replayChunks.every(meta => meta.tail_start === replayChunks[0].tail_start), 'one tail_start across all chunks')
+  assert.deepEqual(replayChunks.map(meta => meta.start), replayChunks.map((_, index) => index === 0))
+  assert.deepEqual(replayChunks.map(meta => meta.finish), replayChunks.map((_, index) => index === replayChunks.length - 1))
   assert.equal(firstEvents.at(-1).key, 'log:11')
   assert.ok(Number(firstEvents[0].key.split(':')[1]) > 0, 'only the bounded tail is replayed')
   assert.equal(first.dto.dsh_history_replay.start, true)
@@ -1575,7 +1581,7 @@ test('oversized cold histories replay a bounded tail and publish later appends i
   assert.equal(next.dto.cold_cursor, 12)
 })
 
-test('an interrupted history publish leaves no cold checkpoint and a fresh bridge completes it', async () => {
+test('an interrupted full or tail history publish leaves no cold checkpoint and a fresh bridge completes it', async () => {
   const sessionId = 'interrupted'
   const eventCount = 129
   const events = Array.from({ length: eventCount }, (_, seq) => ({
@@ -1583,14 +1589,18 @@ test('an interrupted history publish leaves no cold checkpoint and a fresh bridg
     type: 'user/message',
     data: { id: `u-${seq}`, content: [{ type: 'text', text: 'hello' }] },
   }))
-  for (const directoryFirst of [false, true]) {
+  for (const directoryFirst of [false, true]) for (const tailReplay of [false, true]) {
     let reads = 0
     const services = {
       sessionController: {
         list: async () => ({ items: [{ sessionId, blank: false, updatedAt: Date.now(), title: 'Interrupted', cwd: '/tmp/p' }] }),
         inspect: async () => {
           reads++
-          return { events }
+          return {
+            inheritedEventCount: 0,
+            events,
+            ...(tailReplay ? { tail: { mode: 'tail', retainedEvents: events.length }, tailStartSeq: 0 } : {}),
+          }
         },
       },
       kodeAgents: { profiles: { binding: () => undefined } },
@@ -1634,6 +1644,7 @@ test('an interrupted history publish leaves no cold checkpoint and a fresh bridg
     assert.equal(replayChunks[0].id, replayChunks[1].id)
     assert.equal(replayChunks[2].id, replayChunks[3].id)
     assert.notEqual(replayChunks[0].id, replayChunks[2].id)
+    assert.ok(replayChunks.every(meta => meta.tail_start === (tailReplay ? 0 : undefined)))
   }
 })
 
