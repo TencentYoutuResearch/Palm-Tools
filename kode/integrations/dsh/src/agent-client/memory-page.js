@@ -266,16 +266,8 @@
     const [error, setError] = useState('')
     const [open, setOpen] = useState(false)
     const readStore = typeof useSyncExternalStore === 'function' ? useSyncExternalStore : (_subscribe, get) => get()
-    readStore(
-      typeof kodeLocaleRuntime !== 'undefined' && typeof kodeLocaleRuntime?.subscribe === 'function' ? kodeLocaleRuntime.subscribe : () => () => {},
-      () => typeof kodeLocaleRuntime === 'undefined' ? 0 : (kodeLocaleRuntime?.getSnapshot?.()?.revision ?? kodeLocaleRuntime?.getSnapshot?.()?.active ?? 0),
-      () => typeof kodeLocaleRuntime === 'undefined' ? 0 : (kodeLocaleRuntime?.getSnapshot?.()?.revision ?? kodeLocaleRuntime?.getSnapshot?.()?.active ?? 0),
-    )
-    const syncSnapshot = readStore(
-      typeof kodeLocaleSyncStore === 'undefined' ? () => () => {} : kodeLocaleSyncStore.subscribe,
-      typeof kodeLocaleSyncStore === 'undefined' ? () => null : kodeLocaleSyncStore.getSnapshot,
-      typeof kodeLocaleSyncStore === 'undefined' ? () => null : kodeLocaleSyncStore.getSnapshot,
-    )
+    readStore(subscribeKodeLocaleRuntime, getKodeLocaleRuntimeSnapshot, getKodeLocaleRuntimeSnapshot)
+    const syncSnapshot = readStore(subscribeKodeLocaleSync, getKodeLocaleSyncSnapshot, getKodeLocaleSyncSnapshot)
     const rawActiveLocale = typeof kodeLocaleRuntime === 'undefined' ? undefined : (kodeLocaleRuntime?.getSnapshot?.()?.active || undefined)
     const activeLocale = typeof normalizeKodeLocale === 'function' && rawActiveLocale
       ? (normalizeKodeLocale(rawActiveLocale) || rawActiveLocale)
@@ -472,6 +464,24 @@
         h(IconChevronDownOutlineRegular, { size: 12, 'aria-hidden': true })),
       open && h('div', { id: 'kode-digest-popover', className: 'kode-scope-popover kode-digest-popover', role: 'region', 'aria-label': title }, ...content))
   }
+  // Module-level wrappers preserve method `this` on DSH's class-based LocaleRuntime
+  // and keep stable identities across renders so useSyncExternalStore does not churn.
+  const subscribeKodeLocaleRuntime = fn =>
+    typeof kodeLocaleRuntime !== 'undefined' && typeof kodeLocaleRuntime?.subscribe === 'function'
+      ? kodeLocaleRuntime.subscribe(fn)
+      : () => {}
+  const getKodeLocaleRuntimeSnapshot = () =>
+    typeof kodeLocaleRuntime === 'undefined'
+      ? 0
+      : (kodeLocaleRuntime?.getSnapshot?.()?.revision ?? kodeLocaleRuntime?.getSnapshot?.()?.active ?? 0)
+  const subscribeKodeLocaleSync = fn =>
+    typeof kodeLocaleSyncStore !== 'undefined' && typeof kodeLocaleSyncStore?.subscribe === 'function'
+      ? kodeLocaleSyncStore.subscribe(fn)
+      : () => {}
+  const getKodeLocaleSyncSnapshot = () =>
+    typeof kodeLocaleSyncStore !== 'undefined' && typeof kodeLocaleSyncStore?.getSnapshot === 'function'
+      ? kodeLocaleSyncStore.getSnapshot()
+      : null
 
   function KodeMemoryPage({ slots, openSession }) {
     const { data: hostsData, loaded: hostsLoaded } = useProjectHosts()
