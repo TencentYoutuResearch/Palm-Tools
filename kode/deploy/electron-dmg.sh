@@ -15,6 +15,25 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+create_image() {
+  local delay status
+  for delay in 2 5 0; do
+    if hdiutil create -ov -format UDRW -fs HFS+ -volname Kode -srcfolder "$scratch/staging" \
+        "$scratch/writable.dmg" 2>"$scratch/create.log"; then
+      cat "$scratch/create.log" >&2
+      return 0
+    else
+      status=$?
+    fi
+    cat "$scratch/create.log" >&2
+    if [[ "$delay" == 0 ]] || ! grep -Fq 'Resource busy' "$scratch/create.log"; then
+      return "$status"
+    fi
+    echo "DMG creation busy, retrying in ${delay}s" >&2
+    sleep "$delay"
+  done
+}
+
 attach() {
   hdiutil attach -nobrowse -noautoopen -mountpoint "$mountpoint" "$@"
   mounted=true
@@ -37,7 +56,7 @@ case "$1" in
     cp "$deploy/icon.icns" "$scratch/staging/.VolumeIcon.icns"
     mkdir "$scratch/staging/.fseventsd"
     touch "$scratch/staging/.fseventsd/no_log"
-    hdiutil create -format UDRW -fs HFS+ -volname Kode -srcfolder "$scratch/staging" "$scratch/writable.dmg"
+    create_image
     attach -readwrite -owners off "$scratch/writable.dmg"
     if setfile="$(xcrun --find SetFile 2>/dev/null || command -v SetFile)"; then
       "$setfile" -a C "$mountpoint" || true

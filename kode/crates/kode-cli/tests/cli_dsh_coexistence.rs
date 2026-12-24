@@ -461,7 +461,8 @@ async fn view_mode_creates_directly_in_dsh_and_drives_multi_turn_commands() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 204);
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.json::<Value>().await.unwrap()["accepted"], true);
 
     // 3. Turn 2 via `session_uuid` string path parameter!
     let thread_uuid = "550e8400-e29b-41d4-a716-446655440099";
@@ -472,7 +473,8 @@ async fn view_mode_creates_directly_in_dsh_and_drives_multi_turn_commands() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 204);
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.json::<Value>().await.unwrap()["accepted"], true);
 
     assert_eq!(
         *received_inputs.lock().unwrap(),
@@ -663,7 +665,7 @@ async fn tui_to_dsh_migration_transparently_forwards_old_ids_and_debounces_switc
     let client = reqwest::Client::new();
 
     // Immediately send Turn 2 using OLD `gui_public_id` WHILE migration is still in flight!
-    // Must debounce (~300ms) and succeed with 204 instead of failing with 404!
+    // Wait for the new runtime to accept input during the switch window.
     let resp = client
         .post(format!("{base_url}/api/v1/sessions/{gui_public_id}/input"))
         .bearer_auth(token)
@@ -671,7 +673,8 @@ async fn tui_to_dsh_migration_transparently_forwards_old_ids_and_debounces_switc
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 204);
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.json::<Value>().await.unwrap()["accepted"], true);
 
     // Turn 3 using GUI's raw internal PTY ID `5` (`native_runtime_id == 5`)!
     let resp = client
@@ -681,7 +684,8 @@ async fn tui_to_dsh_migration_transparently_forwards_old_ids_and_debounces_switc
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 204);
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.json::<Value>().await.unwrap()["accepted"], true);
 
     // Turn 4 from Mobile (`ctx.runtimes.command(gui_public_id, "input", ...)`).
     ctx.runtimes
