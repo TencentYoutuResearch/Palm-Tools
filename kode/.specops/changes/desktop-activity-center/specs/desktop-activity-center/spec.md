@@ -92,9 +92,15 @@ paths:
   `GlassSurface` 卡片、`BotAvatar` / `BotIdentityLabel`、`_StatusBadge`、
   `_DecisionPanel`、`_BackgroundSection`（默认 10 行折叠、可展开全部）、`建议` 输入与
   `_DetailActionBar`；MUST NOT 新增另一套移动端草稿详情或编辑发送界面。
+- 移动端自动回复草稿的 `decision_summary` 已包含问题与回复，MUST NOT 再显示独立的
+  「待发送消息」区段；完整回复与上下文由 `decision_summary` 和 `_BackgroundSection`
+  （`task.detail`）承担，避免重复内容。仅 `kind=outbound` 草稿保留原仓
+  `BotTaskDetailScreen` 的「待发送消息」区段（`payload.content`）。
 - 移动端对企微外发草稿 SHALL 保持桌面发送边界：展示完整上下文与只读草稿，显示
   `outboundDesktopOnlyHint`（“这条消息草稿请在 Kode 桌面端确认并发送。”），底部只提供
   「拒绝 / 暂不处理」，MUST NOT 提供移动端编辑、`send-draft` 或 `outbox_send` 发送动作。
+  桌面限定草稿的 `decision_support` 文案 MUST NOT 暗示移动端可直接同意；移动端 SHALL
+  呈现为“桌面端确认后发送至『群名』”等等价说明，底层 `decision_support` 语义不变。
   对当前以 `kind=plan` 同步的 `dsh-wecom-chat` 自动回复草稿，活动中心在实施阶段 SHALL
   通过共享能力规则（如 `canApproveOnMobile` 同时排除 `payload.wecom_chat`）或将任务同步为
   `outbound` 来对齐该边界；若产品选择保留现有 plan 同意路径，则仍复用
@@ -314,6 +320,8 @@ paths:
   `BotTaskDetailScreen` 的 `_DecisionPanel` / `_BackgroundSection` / `建议` / 底部动作栏
 - **AND** 移动端只读展示完整上下文与草稿，显示“请在 Kode 桌面端确认并发送”，底部只
   提供「拒绝」，不显示编辑、同意或发送到群
+- **AND** 自动回复草稿不在 `_DecisionPanel` 之外重复显示「待发送消息」区段；仅
+  `kind=outbound` 草稿保留现有「待发送消息」区段
 
 ### Scenario: 桌面企微发送中防重复与 API 接受语义
 

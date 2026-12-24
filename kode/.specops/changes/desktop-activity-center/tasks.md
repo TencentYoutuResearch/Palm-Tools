@@ -52,8 +52,11 @@
       保留目标群、本人未回复、账号前缀、限频与发送尝试落盘校验。
 - [ ] 移动端活动页直接复用 `BotTasksScreen` 的 `_TaskCard`（`GlassSurface`、状态 badge、
       `_DecisionPanel`）与 `BotTaskDetailScreen`（`_BackgroundSection` 10 行折叠展开、
-      `建议`、底部动作栏）；展示只读草稿/完整上下文，只保留「拒绝」，显示
-      `outboundDesktopOnlyHint` 并引导回桌面，不新增编辑或发送界面。
+      `建议`、底部动作栏）；展示 `decision_summary` / `decision_support` 与完整上下文，
+      自动回复草稿不重复显示「待发送消息」，仅 `outbound` 草稿保留该既有区段；只保留
+      「拒绝」，显示 `outboundDesktopOnlyHint` 并引导回桌面，不新增编辑或发送界面。
+      桌面限定草稿的 `decision_support` 文案适配为“桌面端确认后发送至『群名』”，避免
+      暗示移动端可直接同意。
 - [ ] 在共享能力规则中让 `wecom_reply_draft` 与通用 `outbound` 一致：移动端
       `canApproveOnMobile=false`（识别 `payload.wecom_chat` 或同步为 `outbound`），保留
       普通 plan 的移动端同意/拒绝行为；`needs-review`/`expired` 禁用发送且不自动重试。
@@ -138,8 +141,9 @@
       焦点/键盘/窄视口和状态切换。
 - [ ] 为移动端复用 `BotTasksScreen` / `BotTaskDetailScreen` 的 `_TaskCard`、
       `outboundDesktopOnlyHint`、10 行背景折叠展开、建议输入、仅拒绝动作与不出现编辑/
-      发送按钮补 Flutter/视觉回归测试；验证 `wecom_reply_draft` 共享能力门控不回归普通
-      plan 与 `outbound`。
+      发送按钮补 Flutter/视觉回归测试；验证自动回复草稿不显示重复的「待发送消息」、
+      `outbound` 草稿保留该区段，以及 `wecom_reply_draft` 共享能力门控不回归普通 plan
+      与 `outbound`。
 - [ ] 为桌面 ↔ 移动端未读数同步、revision 去重、离线重试、并发标读与旧端回退补
       Relay / Sync Server / Flutter 测试。
 - [ ] 运行 `cargo test -- --test-threads=1`、`pnpm check`、DSH 定向测试与 Flutter 测试；

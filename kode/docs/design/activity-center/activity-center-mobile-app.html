@@ -105,7 +105,7 @@
       overflow: hidden;
       width: 390px;
       max-width: 100%;
-      height: 924px;
+      height: 1010px;
       border: 1px solid var(--border-strong);
       border-radius: 34px;
       background:
@@ -296,7 +296,7 @@
 
     .card, .notice {
       border: 1px solid var(--border);
-      border-radius: 16px;
+      border-radius: 22px;
       background: linear-gradient(180deg, rgba(43, 53, 60, .72), rgba(32, 40, 46, .92));
       box-shadow: 0 8px 28px rgba(0, 0, 0, .18);
       margin-bottom: 9px;
@@ -770,8 +770,6 @@
       background: var(--accent);
       color: var(--accent-ink);
     }
-    .phone.list-phone { height: 980px; }
-    .phone.detail-phone { height: 1110px; }
     .k-detail-bar {
       flex: none;
       display: flex;
@@ -843,20 +841,6 @@
       color: var(--accent);
       font-size: 11.5px;
       font-weight: 600;
-    }
-    .k-draft-text {
-      margin: 0;
-      color: var(--text);
-      font-size: 13.5px;
-      line-height: 1.5;
-      white-space: pre-line;
-      overflow-wrap: anywhere;
-    }
-    .k-draft-note {
-      margin: 8px 0 0;
-      color: var(--muted);
-      font-size: 11.5px;
-      line-height: 1.45;
     }
     .k-bg-text {
       display: -webkit-box;
@@ -1128,7 +1112,7 @@
               <div class="k-decision">
                 <p class="k-decision-head">问题：0.2.3 今天 18:00 前能给一下桌面回归结论吗？测试同学在等确认。
 回复：收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归……</p>
-                <p class="k-decision-support">同意后发送至「palm-device 研发群」</p>
+                <p class="k-decision-support">桌面端确认后发送至「palm-device 研发群」</p>
               </div>
               <p class="k-desktop-hint">这条消息草稿请在 Kode 桌面端确认并发送。</p>
               <div class="k-task-actions">
@@ -1263,20 +1247,11 @@
               <h3 class="k-detail-title">企微回复草稿</h3>
               <div class="k-decision large">
                 <p class="k-decision-head">问题：0.2.3 今天 18:00 前能给一下桌面回归结论吗？测试同学在等确认。
-回复：收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动中心与共享记忆验证通过；Android 不在本轮范围。</p>
-                <p class="k-decision-support">同意后发送至「palm-device 研发群」</p>
+回复：收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动中心与共享记忆验证通过；Android 不在本轮范围。我 17:30 前把完整结论同步到群里。</p>
+                <p class="k-decision-support">桌面端确认后发送至「palm-device 研发群」</p>
               </div>
               <p class="k-desktop-hint">这条消息草稿请在 Kode 桌面端确认并发送。</p>
               <p class="k-safety-note">桌面端会在发送前再次校验目标群、本人是否已回复与限频规则；API 接受不代表已送达或已读。</p>
-            </article>
-
-            <article class="k-glass-card">
-              <div class="k-section-head">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg>
-                <span>待发送消息</span>
-              </div>
-              <p class="k-draft-text">收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动中心与共享记忆验证通过；Android 不在本轮范围。我 17:30 前把完整结论同步到群里。</p>
-              <p class="k-draft-note">只读预览；如需修改，请在下方建议中说明，或到 Kode 桌面端确认并编辑。</p>
             </article>
 
             <article class="k-glass-card">
