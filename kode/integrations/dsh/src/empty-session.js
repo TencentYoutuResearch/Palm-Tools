@@ -6,6 +6,7 @@ import { scheduler } from 'node:timers/promises'
 import { constants, createZstdDecompress } from 'node:zlib'
 import { ByteBudgetLruCache } from './byte-lru-cache.js'
 import { waitForForegroundListIdle } from './session-list-read.js'
+import { SessionTailStore } from './session-tail.js'
 import { recordPerfEvent } from './startup-trace.js'
 const MAX_AUTOMATIC_LOG_BYTES = 10 * 1024 * 1024
 // An explicitly requested session may read a larger history than the cold
@@ -193,6 +194,9 @@ export function sessionInspector(controller, query, persistence, projectionCache
       oversizedCache: new ByteBudgetLruCache({ maxBytes: OVERSIZED_CACHE_MAX_BYTES, maxEntries: 2048 }),
       priorityOversizedCache: new ByteBudgetLruCache({ maxBytes: OVERSIZED_CACHE_MAX_BYTES, maxEntries: 2048 }),
       priorityLimiter: createConcurrencyLimiter(MAX_PRIORITY_INSPECT_CONCURRENCY),
+      tails: new Map(),
+      tailReader: new SessionTailStore(),
+      oversizedProbe: new Map(),
       tail: Promise.resolve(),
     }
     inspected.set(owner, state)
@@ -200,9 +204,9 @@ export function sessionInspector(controller, query, persistence, projectionCache
   // The sidebar and runtime share one automatic read at a time. A large
   // artifact stays out of both the prepared observation and persistence LRUs,
   // and its size+mtime version is negatively cached to avoid repeated zstd probes.
-  return async (id, signal, { priority = false } = {}) => {
+  return async (id, signal, { priority = false, tail = false } = {}) => {
     signal?.throwIfAborted()
-    const jobs = priority ? state.requested : state.automatic
+    const jobs = tail ? state.tails : priority ? state.requested : state.automatic
     let job = jobs.get(id)
     if (!job) {
       const stop = new AbortController()
@@ -214,10 +218,23 @@ export function sessionInspector(controller, query, persistence, projectionCache
         stop.signal.throwIfAborted()
         const versionKey = await resolveSnapshotVersion(snapshot)
         stop.signal.throwIfAborted()
-        if (versionKey && negativeCache.get(id)?.versionKey === versionKey) {
+        if (!tail && versionKey && negativeCache.get(id)?.versionKey === versionKey) {
           return null
         }
-        if (await exceedsLogBudget(snapshot, stop.signal, limitBytes)) {
+        let overBudget = snapshot?.sizeBytes > limitBytes
+        if (!overBudget && tail) {
+          const probe = state.oversizedProbe.get(id)
+          overBudget = Boolean(probe && (
+            (versionKey && probe.versionKey === versionKey)
+            || (snapshot?.sizeBytes ?? 0) > probe.sizeBytes
+          ))
+        }
+        if (!overBudget) {
+          overBudget = await exceedsLogBudget(snapshot, stop.signal, limitBytes)
+          if (overBudget && tail) state.oversizedProbe.set(id, { sizeBytes: snapshot?.sizeBytes ?? 0, versionKey })
+        }
+        if (overBudget) {
+          if (tail) return state.tailReader.read(id, snapshot, stop.signal)
           if (versionKey) {
             negativeCache.set(id, {
               versionKey,
@@ -230,6 +247,7 @@ export function sessionInspector(controller, query, persistence, projectionCache
           return null
         }
         negativeCache.delete(id)
+        state.oversizedProbe.delete(id)
         stop.signal.throwIfAborted()
         return read(id, stop.signal)
       }
