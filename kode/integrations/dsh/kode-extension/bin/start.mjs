@@ -413,7 +413,10 @@ async function serve(dsh) {
   progress(5, '正在启动本地 DSH 服务，等待服务响应', 'Starting the local DSH service and waiting for a response')
   const [program, args] = dshCommand(dsh, ['--profile', PROFILE, '--no-open', '--host', '127.0.0.1', '--port', '0'])
   const heap = env.KODE_DSH_HEAP_MB
-  const defaultHeapMb = Math.min(2048, Math.max(1024, Math.floor(totalmem() / (16 * 1024 * 1024))))
+  // The Host keeps session directories, projections and recent transcripts in
+  // one V8 heap. The old 2 GiB cap OOMed on large histories and killed the
+  // extension backend, so every send/sync failed with HTTP 502 until restart.
+  const defaultHeapMb = Math.min(6144, Math.max(2048, Math.floor(totalmem() / (8 * 1024 * 1024))))
   args.unshift('--max-old-space-size=' + (/^[1-9]\d{1,4}$/.test(heap) && Number(heap) >= 128 ? heap : defaultHeapMb))
   // Keep legacy profiles supervised so missing pnpm can still be repaired.
   if (process.platform !== 'win32' && process.execve && env.KODE_DSH_SUPERVISED !== '1'

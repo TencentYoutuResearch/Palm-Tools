@@ -8,11 +8,16 @@ import { ByteBudgetLruCache } from './byte-lru-cache.js'
 import { waitForForegroundListIdle } from './session-list-read.js'
 import { recordPerfEvent } from './startup-trace.js'
 const MAX_AUTOMATIC_LOG_BYTES = 10 * 1024 * 1024
+// An explicitly requested session may read a larger history than the cold
+// background pass, but never an unbounded one. DSH logs grow without limit;
+// reading a multi-hundred-MB log into the Host heap kills the extension backend
+// and turns every message send/sync into HTTP 502 until Kode restarts.
+const MAX_PRIORITY_LOG_BYTES = 32 * 1024 * 1024
 export const COLD_INSPECTION_RETRY_MS = 60_000
 const MAX_PRIORITY_INSPECT_CONCURRENCY = 2
 const OVERSIZED_CACHE_MAX_BYTES = 512 * 1024
 const EMPTY_SESSION_CACHE_MAX_BYTES = 4 * 1024 * 1024
-const decodedLimitExceeded = new Error('Decoded session log exceeds the automatic inspection budget')
+const decodedLimitExceeded = new Error('Decoded session log exceeds the inspection budget')
 
 async function resolveSnapshotVersion(snapshot) {
   if (!snapshot || typeof snapshot !== 'object') return null
@@ -38,8 +43,8 @@ async function resolveSnapshotVersion(snapshot) {
   return `${path}|${sizeBytes ?? ''}|${mtimeMs ?? ''}`
 }
 
-async function exceedsAutomaticLogBudget(snapshot, signal) {
-  if (snapshot?.sizeBytes > MAX_AUTOMATIC_LOG_BYTES) return true
+async function exceedsLogBudget(snapshot, signal, limitBytes) {
+  if (snapshot?.sizeBytes > limitBytes) return true
   const location = snapshot?.location
   if (location?.kind !== 'jsonl' || !location.path.endsWith('.zstd')) return false
   try {
@@ -52,7 +57,7 @@ async function exceedsAutomaticLogBudget(snapshot, signal) {
         let bytes = 0
         for await (const chunk of chunks) {
           bytes += chunk.length
-          if (bytes > MAX_AUTOMATIC_LOG_BYTES) throw decodedLimitExceeded
+          if (bytes > limitBytes) throw decodedLimitExceeded
         }
       },
       { signal },
@@ -203,10 +208,34 @@ export function sessionInspector(controller, query, persistence, projectionCache
       job = { stop, readers: 0 }
       const current = job
       const queuedAt = performance.now()
+      const readWithinBudget = limitBytes => async () => {
+        const snapshot = await persistence?.stat?.(id, { signal: stop.signal })
+        stop.signal.throwIfAborted()
+        const versionKey = await resolveSnapshotVersion(snapshot)
+        stop.signal.throwIfAborted()
+        if (versionKey && state.oversizedCache.get(id)?.versionKey === versionKey) {
+          return null
+        }
+        if (await exceedsLogBudget(snapshot, stop.signal, limitBytes)) {
+          if (versionKey) {
+            state.oversizedCache.set(id, {
+              versionKey,
+              sizeBytes: snapshot?.sizeBytes ?? null,
+              mtimeMs: snapshot?.mtimeMs ?? snapshot?.mtime ?? snapshot?.updatedAt ?? null,
+              path: snapshot?.location?.path ?? null,
+              checkedAt: Date.now(),
+            })
+          }
+          return null
+        }
+        state.oversizedCache.delete(id)
+        stop.signal.throwIfAborted()
+        return read(id, stop.signal)
+      }
       const task = priority
         ? state.priorityLimiter(stop.signal, queueWaitMs => {
           if (queueWaitMs >= 1) recordPerfEvent('session-inspect', { priority: true, queue_wait_ms: Math.round(queueWaitMs) })
-          return read(id, stop.signal)
+          return readWithinBudget(MAX_PRIORITY_LOG_BYTES)()
         })
         : state.tail.then(async () => {
           stop.signal.throwIfAborted()
@@ -214,28 +243,7 @@ export function sessionInspector(controller, query, persistence, projectionCache
           stop.signal.throwIfAborted()
           const queueWaitMs = performance.now() - queuedAt
           if (queueWaitMs >= 1) recordPerfEvent('session-inspect', { priority: false, queue_wait_ms: Math.round(queueWaitMs) })
-          const snapshot = await persistence?.stat?.(id, { signal: stop.signal })
-          stop.signal.throwIfAborted()
-          const versionKey = await resolveSnapshotVersion(snapshot)
-          stop.signal.throwIfAborted()
-          if (versionKey && state.oversizedCache.get(id)?.versionKey === versionKey) {
-            return null
-          }
-          if (await exceedsAutomaticLogBudget(snapshot, stop.signal)) {
-            if (versionKey) {
-              state.oversizedCache.set(id, {
-                versionKey,
-                sizeBytes: snapshot?.sizeBytes ?? null,
-                mtimeMs: snapshot?.mtimeMs ?? snapshot?.mtime ?? snapshot?.updatedAt ?? null,
-                path: snapshot?.location?.path ?? null,
-                checkedAt: Date.now(),
-              })
-            }
-            return null
-          }
-          state.oversizedCache.delete(id)
-          stop.signal.throwIfAborted()
-          return read(id, stop.signal)
+          return readWithinBudget(MAX_AUTOMATIC_LOG_BYTES)()
         })
       if (!priority) state.tail = task.then(() => {}, () => {})
       job.promise = task.finally(() => {
