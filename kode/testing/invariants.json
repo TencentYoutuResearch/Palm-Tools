@@ -302,5 +302,19 @@
     "verified_by": [
       "kode/scripts/check-pr-local-validation.test.mjs"
     ]
+  },
+  {
+    "id": "parked-queue-bounded-recovery",
+    "title": "A native driver that fails with input queued retries on a bounded backoff and records a stall instead of waiting for new input",
+    "source_pr": 326,
+    "severity": "high",
+    "applies_to": [
+      "kode/integrations/dsh/src/native-agent-driver.js",
+      "kode/integrations/dsh/src/runtime-bridge.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/parked-queue.test.js",
+      "kode/integrations/dsh/test/runtime-bridge.test.js"
+    ]
   }
 ]
