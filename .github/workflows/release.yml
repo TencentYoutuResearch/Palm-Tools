@@ -6,6 +6,10 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      skip_verify:
+        description: "Skip full CI verification for this manual run"
+        type: boolean
+        default: false
       publish_cli_to_tag:
         description: "Optional existing release tag (e.g. v0.2.15) to build & upload only CLI + install.sh/install.ps1"
         required: false
@@ -16,8 +20,39 @@ permissions:
   contents: write
 
 jobs:
+  verify-plan:
+    name: Check for prior verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      skip: ${{ steps.lookup.outputs.skip }}
+    steps:
+      - id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL_SKIP: ${{ inputs.skip_verify }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$MANUAL_SKIP" == true ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
+            if gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+                -f branch=main -f event=push -f status=success -f head_sha="$GITHUB_SHA" |
+                jq -e --arg sha "$GITHUB_SHA" 'any(.workflow_runs[];
+                  .head_sha == $sha and .head_branch == "main" and .event == "push" and .conclusion == "success")' >/dev/null; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "No successful main CI run confirmed for $GITHUB_SHA. Running full verification."
+            fi
+          fi
+
   verify:
     name: Verify release source
+    needs: verify-plan
+    if: ${{ always() && !cancelled() && !(needs.verify-plan.result == 'success' && needs.verify-plan.outputs.skip == 'true') }}
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
@@ -31,7 +66,7 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, suffix: "" }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, suffix: "" }
           - { os: macos-15, target: aarch64-apple-darwin, suffix: "" }
-          - { os: macos-15, target: x86_64-apple-darwin, suffix: "" }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, suffix: "" }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, suffix: ".exe" }
     runs-on: ${{ matrix.os }}
     defaults:
@@ -130,7 +165,10 @@ jobs:
   localization-coverage:
     name: Generate localization snapshots
     runs-on: ubuntu-latest
-    needs: verify
+    needs: [verify-plan, verify]
+    if: >-
+      ${{ always() && !cancelled() &&
+          (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.verify-plan.result == 'success' && needs.verify-plan.outputs.skip == 'true')) }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -408,9 +446,17 @@ jobs:
 
   publish-release:
     name: Publish GitHub release
-    if: startsWith(github.ref, 'refs/tags/')
+    if: >-
+      ${{ always() && !cancelled() && startsWith(github.ref, 'refs/tags/') &&
+          (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.verify-plan.result == 'success' && needs.verify-plan.outputs.skip == 'true')) &&
+          needs.localization-coverage.result == 'success' &&
+          needs.remote-memory-bridge.result == 'success' &&
+          needs.macos-app.result == 'success' &&
+          needs.windows-app.result == 'success' &&
+          needs.package-headless-cli.result == 'success' }}
     runs-on: ubuntu-latest
     needs:
+      - verify-plan
       - verify
       - localization-coverage
       - remote-memory-bridge
@@ -461,9 +507,13 @@ jobs:
 
   publish-cli-backfill:
     name: Upload CLI installer & archives to existing release
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_cli_to_tag != ''
+    if: >-
+      ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' &&
+          inputs.publish_cli_to_tag != '' &&
+          (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.verify-plan.result == 'success' && needs.verify-plan.outputs.skip == 'true')) &&
+          needs.package-headless-cli.result == 'success' }}
     runs-on: ubuntu-latest
-    needs: [verify, package-headless-cli]
+    needs: [verify-plan, verify, package-headless-cli]
     steps:
       - uses: actions/download-artifact@v6
         with:
