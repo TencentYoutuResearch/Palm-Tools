@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
+import { once } from 'node:events'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -80,6 +81,82 @@ test('SSH settings edits retain private credentials, persist changes, and protec
   assert.equal((await post({ action: 'delete', id })).status, 200)
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), [])
 })
+for (const code of ['ECONNRESET', 'ECONNREFUSED']) {
+  test(`SSH portal recovers after ${code} and survives client cancellation`, { timeout: 5000 }, async t => {
+    const warnings = [], invalidations = [], opened = [], closed = []
+    const manager = new ProjectHosts({
+      logger: { warn: (_message, details) => warnings.push(details) },
+      emit: event => invalidations.push(event),
+    }, {}, async (_command, host) => {
+      const upstream = createServer((req, res) => {
+        const path = new URL(req.url, 'http://localhost').pathname
+        if (path === '/') { res.writeHead(303, { 'set-cookie': 'upstream=test' }); res.end(); return }
+        if (path === '/cancel') { upstream.emit('in-flight', req.socket); return }
+        if (path === '/api/session/prompt') { upstream.prompts++; req.socket.destroy(); return }
+        res.end('{}')
+      })
+      upstream.prompts = 0
+      upstream.listen(0, '127.0.0.1')
+      await once(upstream, 'listening')
+      opened.push(upstream)
+      return {
+        url: `http://127.0.0.1:${upstream.address().port}`,
+        close: async () => {
+          closed.push(host.id)
+          upstream.closeAllConnections()
+          upstream.close()
+        },
+      }
+    })
+    t.after(() => manager.close())
+    manager.hosts = ['build', 'other'].map(id => ({ id, name: id, host: 'test.example', token: 'test' }))
+    const gateway = createServer((req, res) => manager.connect('build').then(portal => portal.forward(req, res)))
+    gateway.listen(0, '127.0.0.1')
+    await once(gateway, 'listening')
+    t.after(() => { gateway.closeAllConnections(); gateway.close() })
+    const origin = `http://127.0.0.1:${gateway.address().port}`
+    const portal = await manager.connect('build')
+    const other = await manager.connect('other')
+    const upstream = opened[0]
+    manager.directoryCache.set('build', { status: 'online' })
+    manager.directoryCache.set('other', { status: 'online' })
+
+    const inFlight = once(upstream, 'in-flight')
+    const request = httpRequest(origin + '/cancel')
+    request.on('error', () => {})
+    request.end()
+    const [target] = await inFlight
+    const disconnected = once(target, 'close')
+    request.destroy()
+    await disconnected
+    assert.equal(await manager.connect('build'), portal)
+    assert.equal(warnings.filter(row => row?.pathname === '/cancel').length, 0)
+    assert.deepEqual(invalidations, [])
+
+    if (code === 'ECONNREFUSED') {
+      upstream.closeAllConnections()
+      await new Promise(resolve => upstream.close(resolve))
+    }
+    const response = await fetch(origin + '/api/session/prompt?token=secret-query', { method: 'POST', body: '{}' })
+    assert.equal(response.status, 502)
+    assert.equal(await response.text(), 'SSH 连接已断开，请重新连接。')
+    const warning = warnings.find(row => row?.pathname === '/api/session/prompt')
+    assert.equal(warning?.hostId, 'build')
+    assert.equal(warning?.code, code)
+    assert.equal(typeof warning?.message, 'string')
+    assert.doesNotMatch(JSON.stringify(warning), /secret-query/)
+    assert.deepEqual(closed, ['build'])
+    assert.deepEqual(invalidations, ['kode/directory-invalidated'])
+    assert.equal(manager.directoryCache.get('build').status, 'offline')
+    assert.equal(manager.directoryCache.get('other').status, 'online')
+    assert.equal(await manager.connect('other'), other)
+    assert.equal(opened.length, 2)
+    assert.equal(upstream.prompts, code === 'ECONNRESET' ? 1 : 0)
+    assert.notEqual(await manager.connect('build'), portal)
+    assert.equal(opened.length, 3)
+  })
+}
+
 test('SSH portal isolates authentication, preserves streams, rejects CSRF, and closes owned tunnel', async t => {
   const upstreamRequests = []
   let delegationReady = false

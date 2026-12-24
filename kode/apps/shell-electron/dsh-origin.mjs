@@ -191,12 +191,13 @@ export class StableOrigin {
       connected = true
       upstream.setNoDelay(true)
     })
-    upstream.on('error', () => {
+    upstream.on('error', error => {
       if (connected || client.destroyed) { client.destroy(); return }
       // Nothing reached the backend: answer as a gateway would, for both plain
       // requests and WebSocket handshakes.
       client.unpipe(upstream)
       client.resume()
+      this.warn('DSH stable origin upstream failed:', target.host, target.port, error?.code, error?.message)
       client.end(BAD_GATEWAY)
     })
     client.once('close', () => {

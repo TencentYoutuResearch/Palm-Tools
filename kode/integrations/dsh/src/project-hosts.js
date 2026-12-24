@@ -2,7 +2,7 @@ import { followDirectoryEvents } from './directory-events.js'
 import { admitHostRequest } from './host-admission.js'
 import { savedSessionTime } from './saved-session-state.js'
 /** Kode owns SSH; the remote dsh Host owns all workspace and execution services. */
-import { createServer, request as httpRequest } from 'node:http'
+import { Agent, createServer, request as httpRequest } from 'node:http'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
@@ -63,6 +63,20 @@ export async function openKodeTunnel(command, host, tunnelArgs = []) {
     return { url, close, child }
   } catch (error) { await close(); throw error }
 }
+const portalConnectionErrors = new Set(['ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN'])
+
+function warnTransport(logger, hostId, path, error) {
+  const redact = value => typeof value === 'string'
+    ? value.replace(/(token=)[^&\s"'<>]*/gi, '$1[redacted]').replace(/[\r\n]+/g, ' ')
+    : undefined
+  logger?.warn?.('Kode SSH transport failed', {
+    hostId: redact(hostId),
+    pathname: redact(path?.split(/[?#]/, 1)[0]),
+    code: redact(error?.code),
+    message: redact(error?.message),
+  })
+}
+
 export class ProjectHosts {
   constructor(ctx, config, tunnel = openKodeTunnel) {
     this.ctx = ctx; this.config = config; this.tunnel = tunnel
@@ -122,10 +136,13 @@ export class ProjectHosts {
       if (previous && !this.dirtyDirectories.has(host.id)) continue
       this.dirtyDirectories.delete(host.id)
       const job = (async () => {
+        let portal
         try {
-          const portal = await this.connect(host.id), snapshot = await portal.directory()
-          if (this.hosts.some(row => row.id === host.id)) this.directoryCache.set(host.id, { ...snapshot, checkedAt: Date.now(), status: 'online' })
+          portal = await this.connect(host.id)
+          const snapshot = await portal.directory()
+          if (this.portals.get(host.id) === portal) this.directoryCache.set(host.id, { ...snapshot, checkedAt: Date.now(), status: 'online' })
         } catch {
+          if (this.portals.get(host.id) !== portal) return
           this.directoryCache.set(host.id, { ...previous, checkedAt: Date.now(), status: 'offline', error: '连接失败，点击重试' })
         }
       })().finally(() => {
@@ -367,7 +384,7 @@ export class ProjectHosts {
     const host = this.hosts.find(row => row.id === id)
     if (!host) throw new Error('远端主机不存在。')
     const tunnel = await this.openTunnel(host)
-    let server
+    let server, agent
     try {
       const login = await fetch(`${tunnel.url}/?token=${encodeURIComponent(host.token)}`, { redirect: 'manual', signal: AbortSignal.timeout(10000) })
       const cookie = login.headers.getSetCookie().map(row => row.split(';')[0]).join('; ')
@@ -396,6 +413,7 @@ export class ProjectHosts {
         return result
       }
       const gatewaySockets = new Set()
+      agent = new Agent({ keepAlive: false })
       const forward = async (req, res, path = req.url) => {
         let buffered
         if (!ownsRemoteConfiguration()) {
@@ -433,12 +451,26 @@ export class ProjectHosts {
             }
           }
         }
-        const request = httpRequest(new URL(path, upstream), { method: req.method, headers: headers(req) }, response => {
+        if (req.aborted || res.destroyed) return
+        const url = new URL(path, upstream)
+        let cancelled = false
+        const fail = error => {
+          if (cancelled || req.aborted || res.destroyed || res.writableEnded) return
+          warnTransport(this.ctx.logger, id, url.pathname, error)
+          if (portalConnectionErrors.has(error?.code)) evict(res)
+          if (res.headersSent) { res.destroy(); return }
+          res.writeHead(502)
+          res.end('SSH 连接已断开，请重新连接。')
+        }
+        const request = httpRequest(url, { method: req.method, headers: headers(req), agent }, response => {
           const outgoing = { ...response.headers }; delete outgoing['set-cookie']
+          response.on('error', fail)
           res.writeHead(response.statusCode, outgoing); response.pipe(res); res.on('close', () => response.destroy())
         })
-        request.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end('SSH 连接已断开，请重新连接。') })
-        req.on('aborted', () => request.destroy()); res.on('close', () => request.destroy())
+        const cancel = () => { cancelled = true; request.destroy() }
+        request.on('error', fail)
+        req.once('aborted', cancel)
+        res.once('close', cancel)
         if (buffered) request.end(buffered); else req.pipe(request)
       }
       const upgrade = (req, socket, head, path = req.url) => {
@@ -492,7 +524,24 @@ export class ProjectHosts {
         const response = await fetch(`${tunnel.url}/api/kode/bots`, { headers: { cookie }, signal: AbortSignal.timeout(3000) })
         if (!response.ok) return { bots: [] }
         return response.json()
-      }, close: async () => { directoryLifetime.abort(); server.close(); for (const socket of [...sockets, ...gatewaySockets]) socket.destroy(); await tunnel.close() } }
+      }, close: async () => { directoryLifetime.abort(); agent.destroy(); server.close(); for (const socket of [...sockets, ...gatewaySockets]) socket.destroy(); await tunnel.close() } }
+      const evict = response => {
+        if (this.portals.get(id) !== portal) return
+        this.portals.delete(id)
+        const previous = this.directoryCache.get(id)
+        if (previous) this.directoryCache.set(id, { ...previous, status: 'offline' })
+        this.ctx.emit?.('kode/directory-invalidated')
+        const close = () => {
+          response?.off('finish', close)
+          response?.off('close', close)
+          void portal.close().catch(error => warnTransport(this.ctx.logger, id, undefined, error))
+        }
+        // The failing request may be on the portal server that close() destroys.
+        if (response) {
+          response.once('finish', close)
+          response.once('close', close)
+        } else close()
+      }
       if (this.closed) { await portal.close(); throw new Error('Host is stopping') }
       this.portals.set(id, portal)
       void followDirectoryEvents(async signal => {
@@ -503,18 +552,13 @@ export class ProjectHosts {
         }
         return response.body
       }, () => {
+        if (this.portals.get(id) !== portal) return
         this.dirtyDirectories.add(id)
         this.ctx.emit?.('kode/directory-invalidated')
       }, directoryLifetime.signal, this.ctx.logger)
-      tunnel.child?.once('exit', () => { if (this.portals.get(id) === portal) {
-        this.portals.delete(id)
-        const previous = this.directoryCache.get(id)
-        if (previous) this.directoryCache.set(id, { ...previous, status: 'offline' })
-        this.ctx.emit?.('kode/directory-invalidated')
-        void portal.close()
-      } })
+      tunnel.child?.once('exit', () => evict())
       return portal
-    } catch (error) { server?.close(); await tunnel.close(); throw error }
+    } catch (error) { agent?.destroy(); server?.close(); await tunnel.close(); throw error }
   }
   async disconnect(id) { await this.pending.get(id)?.catch(() => {}); const portal = this.portals.get(id); this.portals.delete(id); await portal?.close(); this.directoryCache.delete(id); this.dirtyDirectories.delete(id) }
   async close() { this.closed = true; for (const job of this.deployments.values()) if (job.status === 'running') job.controller.abort(new Error('Host is stopping')); await Promise.allSettled([...this.deployments.values()].map(job => job.promise)); await Promise.allSettled([...this.pending.values()]); await Promise.all([...this.portals.keys()].map(id => this.disconnect(id))); await this.saving }
@@ -548,13 +592,24 @@ export async function registerProjectHosts(ctx, config) {
     if (!owner(req, peer)) return json(res, 403, { error: 'Host owner required' })
     const match = /^\/api\/kode\/transport\/([^/]+)(\/api(?:\/|\?|$).*)$/.exec(req.url ?? '')
     if (!match) return json(res, 400, { error: 'Invalid Host API path' })
-    try { const portal = await manager.connect(decodeURIComponent(match[1])); await portal.forward(req, res, match[2]) } catch (error) { json(res, 502, { error: error.message }) }
+    let host = match[1]
+    try { host = decodeURIComponent(host); const portal = await manager.connect(host); await portal.forward(req, res, match[2]) }
+    catch (error) {
+      if (req.aborted || res.destroyed) return
+      warnTransport(ctx.logger, host, match[2], error)
+      json(res, 502, { error: error.message })
+    }
   } }), 'kode.transport-http')
   ctx.effect(() => ctx.webServer.registerUpgrade({ path: '/api/kode/transport-ws', handler: async (req, socket, head, peer) => {
     if (!owner(req, peer)) { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return }
     const url = new URL(req.url, 'http://localhost'), path = url.searchParams.get('path'), host = url.searchParams.get('host')
     if (!path || !/^\/api(?:\/|\?|$)/.test(path) || !host) { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); return }
-    try { const portal = await manager.connect(host); portal.upgrade(req, socket, head, path) } catch { socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n') }
+    try { const portal = await manager.connect(host); portal.upgrade(req, socket, head, path) }
+    catch (error) {
+      if (socket.destroyed) return
+      warnTransport(ctx.logger, host, path, error)
+      socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+    }
   } }), 'kode.transport-ws')
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/api/kode/terminal-font.ttf', handler: async (req, res, peer) => {
     const admitted = admitHostRequest(ctx, req, peer)

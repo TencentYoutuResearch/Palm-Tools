@@ -196,7 +196,9 @@ test('WebSocket upgrades pass through with the stable Host and Origin', async t 
 test('an unreachable backend answers 502, and retargeting recovers and drops stale connections', async t => {
   const file = await stateDir(t)
   const dead = await backend(t, 'dead')
-  const origin = new StableOrigin({ file, warn: quiet })
+  const warnings = []
+  const origin = new StableOrigin({ file, warn: (...args) => warnings.push(args) })
+  const target = new URL(dead.url)
   t.after(() => origin.close())
   const url = await origin.forward(dead.url)
   // A long-lived stream on the old backend.
@@ -214,6 +216,8 @@ test('an unreachable backend answers 502, and retargeting recovers and drops sta
   const down = await get(url.href)
   assert.equal(down.status, 502)
   assert.equal(down.headers['cache-control'], 'no-store')
+  assert.deepEqual(warnings[0].slice(1, 4), [target.hostname, Number(target.port), 'ECONNREFUSED'])
+  assert.match(warnings[0][4], /ECONNREFUSED/)
   // WebSocket handshakes get the same answer instead of hanging.
   const ws = new URL(url.href)
   ws.protocol = 'ws:'
