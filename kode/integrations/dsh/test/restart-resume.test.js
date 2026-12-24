@@ -146,7 +146,7 @@ test('large journalled turns resume while oversized background history remains p
   const service = new RestartResume(ctx, { call: async () => ({ auto_resume_interrupted: true }) }, file)
   await service.load()
   await service.recover(new AbortController().signal)
-  assert.deepEqual(checked, ['inspect:journal', 'resume:journal', 'older'])
+  assert.deepEqual(checked, ['journal', 'inspect:journal', 'resume:journal', 'older'])
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { journal: true })
   assert.deepEqual(JSON.parse(await readFile(`${file}.discovery-v1.json`, 'utf8')).pending, ['older'])
 })

@@ -191,6 +191,7 @@ export function sessionInspector(controller, query, persistence, projectionCache
       requested: new Map(),
       repaired: new Set(),
       oversizedCache: new ByteBudgetLruCache({ maxBytes: OVERSIZED_CACHE_MAX_BYTES, maxEntries: 2048 }),
+      priorityOversizedCache: new ByteBudgetLruCache({ maxBytes: OVERSIZED_CACHE_MAX_BYTES, maxEntries: 2048 }),
       priorityLimiter: createConcurrencyLimiter(MAX_PRIORITY_INSPECT_CONCURRENCY),
       tail: Promise.resolve(),
     }
@@ -208,17 +209,17 @@ export function sessionInspector(controller, query, persistence, projectionCache
       job = { stop, readers: 0 }
       const current = job
       const queuedAt = performance.now()
-      const readWithinBudget = limitBytes => async () => {
+      const readWithinBudget = (limitBytes, negativeCache) => async () => {
         const snapshot = await persistence?.stat?.(id, { signal: stop.signal })
         stop.signal.throwIfAborted()
         const versionKey = await resolveSnapshotVersion(snapshot)
         stop.signal.throwIfAborted()
-        if (versionKey && state.oversizedCache.get(id)?.versionKey === versionKey) {
+        if (versionKey && negativeCache.get(id)?.versionKey === versionKey) {
           return null
         }
         if (await exceedsLogBudget(snapshot, stop.signal, limitBytes)) {
           if (versionKey) {
-            state.oversizedCache.set(id, {
+            negativeCache.set(id, {
               versionKey,
               sizeBytes: snapshot?.sizeBytes ?? null,
               mtimeMs: snapshot?.mtimeMs ?? snapshot?.mtime ?? snapshot?.updatedAt ?? null,
@@ -228,14 +229,14 @@ export function sessionInspector(controller, query, persistence, projectionCache
           }
           return null
         }
-        state.oversizedCache.delete(id)
+        negativeCache.delete(id)
         stop.signal.throwIfAborted()
         return read(id, stop.signal)
       }
       const task = priority
         ? state.priorityLimiter(stop.signal, queueWaitMs => {
           if (queueWaitMs >= 1) recordPerfEvent('session-inspect', { priority: true, queue_wait_ms: Math.round(queueWaitMs) })
-          return readWithinBudget(MAX_PRIORITY_LOG_BYTES)()
+          return readWithinBudget(MAX_PRIORITY_LOG_BYTES, state.priorityOversizedCache)()
         })
         : state.tail.then(async () => {
           stop.signal.throwIfAborted()
@@ -243,7 +244,7 @@ export function sessionInspector(controller, query, persistence, projectionCache
           stop.signal.throwIfAborted()
           const queueWaitMs = performance.now() - queuedAt
           if (queueWaitMs >= 1) recordPerfEvent('session-inspect', { priority: false, queue_wait_ms: Math.round(queueWaitMs) })
-          return readWithinBudget(MAX_AUTOMATIC_LOG_BYTES)()
+          return readWithinBudget(MAX_AUTOMATIC_LOG_BYTES, state.oversizedCache)()
         })
       if (!priority) state.tail = task.then(() => {}, () => {})
       job.promise = task.finally(() => {
