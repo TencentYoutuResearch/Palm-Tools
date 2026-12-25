@@ -120,6 +120,9 @@ Minimum requirements:
   installed so the assertions really execute. New files under `test/*.test.js`
   are picked up by `npm test` automatically.
 
+The PR job emits an advisory notice for `styles.js` and `COVERAGE.md` changes;
+it does not gate on them.
+
 A test that drives a long-lived Chrome (DevTools over CDP) starts it with
 `launchHeadlessChrome()` from `test/headless-chrome.js` and ends with the
 `close()` it returns. Chrome's helpers outlive the browser process and keep
@@ -134,8 +137,18 @@ launcher.
 The pull request job runs the whole DSH suite, browser tests included, and
 fails when Chrome is missing instead of running with those tests skipped.
 
-The PR job emits an advisory notice for `styles.js` and `COVERAGE.md` changes;
-it does not gate on them.
+The browser tests run on macOS and on the ubuntu PR runner, which render text
+differently: the ubuntu image installs no CJK font, so Chinese glyphs are
+drawn as narrow notdef boxes (about 0.75em). Assert text geometry against the
+element's own unconstrained text width or against its container, never
+against an absolute pixel width; `test/session-panel-board-header-ui.test.js`
+measures a copy of the title laid out at `width: max-content` for this.
+Editing shortcuts follow the platform the page reports through
+`navigator.platform` (Command on Apple systems, Control elsewhere; CDP key
+modifiers Meta = 4 and Ctrl = 2). Derive the accelerator from the page as
+`test/composer-recall.test.js` does for undo;
+`test/browser-test-platform-guard.test.js` rejects an undo or redo keystroke
+that carries a literal modifier mask.
 
 # Bare Chinese literal scan
 

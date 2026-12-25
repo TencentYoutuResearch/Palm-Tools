@@ -97,6 +97,12 @@ async function withCdpPage(extraArgs, run) {
   }
 }
 
+/** The section title keeps the full width of its text (nothing squeezes or truncates it) and ends before its action button. */
+function assertTitleUnobstructed({ titleRect, titleNaturalWidth, btnRect }, label = 'section title') {
+  assert.ok(titleRect.width > 0 && Math.abs(titleRect.width - titleNaturalWidth) <= 0.5 && titleRect.right <= btnRect.left,
+    `${label} is unobstructed (width ${titleRect.width} vs text ${titleNaturalWidth}, right ${titleRect.right} <= ${btnRect.left})`)
+}
+
 function buildPanelFixtureHtml(kodeCss, upstreamCss) {
   return `<!doctype html>
 <html>
@@ -248,6 +254,17 @@ function buildPanelFixtureHtml(kodeCss, upstreamCss) {
           cy: +(r.top + r.height / 2).toFixed(2),
         }
       }
+      // Width the title text takes on one line when nothing squeezes or truncates it, measured
+      // on a copy of the title outside the flex flow. The title box must equal it whatever the
+      // glyphs weigh: the ubuntu CI image has no CJK font and draws 伙伴看板 as four narrow boxes.
+      const naturalTextWidth = el => {
+        const probe = el.cloneNode(true)
+        probe.style.cssText = 'position:absolute;visibility:hidden;width:max-content;max-width:none;overflow:visible'
+        el.parentNode.appendChild(probe)
+        const width = probe.getBoundingClientRect().width
+        probe.remove()
+        return +width.toFixed(2)
+      }
       const actionsCs = getComputedStyle(actions)
       const btnCs = getComputedStyle(btn)
       const gripCs = getComputedStyle(grip)
@@ -260,6 +277,7 @@ function buildPanelFixtureHtml(kodeCss, upstreamCss) {
         focusWithin: head.matches(':focus-within'),
         headRect: box(head),
         titleRect: box(title),
+        titleNaturalWidth: naturalTextWidth(title),
         actionsRect: box(actions),
         btnRect: btnBox,
         gripRect: gripBox,
@@ -345,8 +363,15 @@ test('headless Chrome (@media(hover:hover)): board action icon and drag grip are
     assert.equal(restBoard.actionsStyle.pointerEvents, 'none', 'hidden board action takes no stray pointer hits at rest')
     assert.equal(restBoard.gripStyle.opacity, '0', 'drag grip is hidden at rest')
     assert.equal(restBoard.gripStyle.position, 'static', 'drag grip sits in flex flow instead of overlapping via position:absolute')
-    assert.ok(restBoard.titleRect.width > 40 && restBoard.titleRect.right <= restBoard.btnRect.left,
-      `section title is unobstructed (${restBoard.titleRect.right} <= ${restBoard.btnRect.left})`)
+    assertTitleUnobstructed(restBoard)
+    // Font independence: the title invariant must hold however wide the glyphs are, so replay it
+    // with a narrow and a wide title before restoring the fixture text.
+    const boardTitle = await evaluate("document.getElementById('title-board').textContent")
+    for (const text of ['ab', 'WWWWWWWWWW']) {
+      await evaluate(`document.getElementById('title-board').textContent = ${JSON.stringify(text)}`)
+      assertTitleUnobstructed(await evaluate("window.__measure('board')"), `section title "${text}"`)
+    }
+    await evaluate(`document.getElementById('title-board').textContent = ${JSON.stringify(boardTitle)}`)
     assert.ok(restBoard.btnRect.right <= restBoard.gripRect.left,
       `at rest, board action and grip never overlap (${restBoard.btnRect.right} <= ${restBoard.gripRect.left})`)
     assert.equal(restConnectors.actionsStyle.opacity, '0', 'connectors action icon is also hidden at rest')
