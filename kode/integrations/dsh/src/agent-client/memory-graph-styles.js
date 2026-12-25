@@ -49,7 +49,9 @@
 @media(max-width:600px){.kode-digest-trigger-summary{display:none}.kode-digest-row{align-items:flex-start}.kode-digest-row-copy{flex-basis:100%}.kode-digest-popover{padding:10px}}
 /* Card parts inside the audit comparison: flat body text with inline code and diff marks. */
 .kode-audit .kode-memory-body{padding:0;border-radius:0;background:none;line-height:1.65}
-.kode-memory-card .kode-memory-body[data-clamped]{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;max-height:none;overflow:hidden}
+/* Lossless height-fade truncation: render the full safe Markdown tree first, then fold visually. */
+.kode-memory-card .kode-memory-body[data-clamped]{position:relative;max-height:152px;overflow:hidden}
+.kode-memory-card .kode-memory-body[data-clamped]::after{content:"";position:absolute;left:0;right:0;bottom:0;height:44px;pointer-events:none;background:linear-gradient(to bottom,transparent,var(--kode-mem-clamp-fade,var(--dsw-alias-settings-card-fill)) 88%)}
 .kode-audit .kode-memory-body code{padding:1px 5px;border-radius:5px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;overflow-wrap:anywhere}
 .kode-audit .kode-memory-body :is(ins,del){padding:1px 0;border-radius:3px;text-decoration:none}
 .kode-audit .kode-memory-body ins{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#22c55e) 24%,transparent)}
@@ -60,7 +62,7 @@
 .kode-memory-id:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
 .kode-memory-id:focus-visible{outline:2px solid var(--dsw-focus-ring-color,#508aff);outline-offset:-1px}
 .kode-memory-id[data-copied]{color:var(--dsw-alias-state-success-primary);cursor:default}
-.kode-memory-expand{align-self:flex-start;margin-top:-4px}
+.kode-memory-expand{align-self:flex-start;margin-top:-2px;color:var(--dsw-alias-state-business-primary,#3d6ff5);font-size:11.5px;font-weight:600}
 /* Destructive actions keep their red reading on top of the outline button's own label colour. */
 .kode-audit .kode-memory-actions .kode-delete,.kode-memory-page .kode-audit-select-bar .kode-delete{color:var(--dsw-alias-state-error-primary)}
 /* Audit: aligned toolbar, segmented filters and findings separated by spacing rather than nested boxes. */
@@ -128,6 +130,7 @@
 .kode-audit-pane[data-selected]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dsw-alias-state-error-primary,#f25a5a) 70%,transparent)}
 .kode-audit-pane[data-resolving],.kode-audit-group[data-resolving]{opacity:0;transform:translateY(-4px)}
 .kode-audit-pane-bar{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;padding-bottom:10px;margin-bottom:12px;border-bottom:1px solid var(--dsw-alias-border-l2);font-size:12px;line-height:20px;color:var(--dsw-alias-label-tertiary)}
+.kode-memory-page .kode-audit-pane>.kode-audit-pane-bar{padding:10px 14px 8px 16px;margin-bottom:0}
 .kode-audit-pane-actions{display:inline-flex;align-items:center;gap:6px;margin-inline-start:auto}
 .kode-audit-pane-label{display:inline-flex;align-items:center;gap:6px;font-weight:500;color:var(--dsw-alias-label-secondary)}
 .kode-audit-pane-label>span[data-age]{padding:0 7px;border-radius:999px;font-size:11px;line-height:18px;font-weight:400;background:var(--dsw-alias-interactive-bg-hover)}
@@ -206,8 +209,10 @@ body[data-ds-dark-theme] .kode-memory-kind-key i[data-kind=preference]{backgroun
 .kode-memory-map-caption{font-size:11px;gap:0 10px;padding:6px 14px 12px;opacity:.9}
 .kode-memory-inspector{width:clamp(290px,30%,352px);min-width:0;flex:none;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;background:var(--dsw-alias-bg-base,var(--memory-panel));border-inline-start:1px solid var(--memory-line);padding:0 16px 16px}
 .kode-memory-inspector-heading{position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--memory-line);background:var(--dsw-alias-bg-base,var(--memory-panel));font-size:13.5px}
-.kode-memory-page .kode-memory-inspector .kode-memory-card{display:flex;flex-direction:column;align-items:stretch;padding:14px 0 16px;gap:10px;background:none;border:0;border-radius:0;box-shadow:none}
+.kode-memory-page .kode-memory-inspector .kode-memory-card{display:flex;flex-direction:column;align-items:stretch;padding:10px 0 14px;gap:0;background:none;border:0;border-radius:0;box-shadow:none}
 .kode-memory-page .kode-memory-inspector .kode-memory-card::before{display:none}
+.kode-memory-page .kode-memory-inspector .kode-memory-card-head,.kode-memory-page .kode-memory-inspector .kode-memory-card-stage,.kode-memory-page .kode-memory-inspector .kode-memory-meta-strip,.kode-memory-page .kode-memory-inspector .kode-memory-detail-box,.kode-memory-page .kode-memory-inspector .kode-memory-card-footer{padding-inline:0}
+.kode-memory-page .kode-memory-inspector .kode-memory-sources{background:transparent}
 .kode-memory-inspector .kode-memory-card-head{display:flex;gap:6px;flex-wrap:wrap}
 .kode-memory-inspector .kode-memory-title{line-height:1.48;font-size:15px}
 .kode-memory-inspector .kode-memory-meta{margin:0;overflow-wrap:anywhere;line-height:1.55}

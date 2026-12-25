@@ -131,10 +131,47 @@ fn augment_path(base: OsString, home: &Path) -> OsString {
 }
 
 fn find_in_path(name: &Path, path: &OsString) -> Option<PathBuf> {
-    std::env::split_paths(path)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|candidate| executable(candidate))
+    let name = name.to_string_lossy();
+    let path_ext = std::env::var_os("PATHEXT");
+    #[cfg(windows)]
+    {
+        let has_extension = Path::new(&*name).extension().is_some();
+        for dir in std::env::split_paths(path).filter(|dir| dir.is_absolute()) {
+            if has_extension {
+                let candidate = dir.join(&*name);
+                if executable(&candidate) {
+                    return Some(candidate);
+                }
+                continue;
+            }
+            // npm also installs an extensionless Unix shell script next to
+            // `name.cmd`; Windows can only execute its PATHEXT companion.
+            let extensions = path_ext
+                .as_deref()
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
+            for ext in extensions
+                .split(';')
+                .map(str::trim)
+                .filter(|ext| !ext.is_empty())
+            {
+                let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+                let candidate = dir.join(format!("{name}.{ext}"));
+                if executable(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::split_paths(path)
+            .filter(|dir| dir.is_absolute())
+            .find_map(|dir| {
+                crate::backend_probe::which_in(&name, dir.as_os_str(), path_ext.as_deref())
+            })
+    }
 }
 
 fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
@@ -820,5 +857,28 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn find_in_path_resolves_windows_cmd_shims() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let shim = bin.join("tcodex.cmd");
+        fs::write(&shim, "@echo off\r\n").unwrap();
+        fs::write(bin.join("tcodex"), "#!/bin/sh\n").unwrap();
+        let path = std::env::join_paths([&bin]).unwrap();
+        assert_eq!(find_in_path(Path::new("tcodex"), &path), Some(shim.clone()));
+        let installation = resolve(
+            &Profile {
+                id: "tcodex".into(),
+                executable: Some("tcodex".into()),
+                env: HashMap::from([("PATH".into(), path.to_string_lossy().into())]),
+            },
+            root.path(),
+        )
+        .unwrap();
+        assert_eq!(installation.command, shim);
     }
 }

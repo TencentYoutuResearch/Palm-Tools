@@ -5,6 +5,7 @@ import { constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join, resolve, sep, extname } from 'node:path'
 import { AGENT_TYPES } from './agent-profiles.js'
+import { WINDOWS_EXECUTABLE_SUFFIXES } from './spawn-command.js'
 
 /** Unified npm `--prefix` for Host-managed CLI installs on Unix (`~/.local` -> `~/.local/bin`). */
 export function unifiedCliPrefix(home = homedir()) {
@@ -59,7 +60,7 @@ export async function findExecutable(command, path = undefined, cwd = process.cw
   const explicitPath = command.includes('/') || command.includes(sep)
   const searchPath = effectiveCliPath(path)
   const directories = explicitPath ? [''] : searchPath.split(delimiter).filter(Boolean)
-  const suffixes = process.platform === 'win32' && !extname(command) ? ['.exe', '.com'] : ['']
+  const suffixes = process.platform === 'win32' && !extname(command) ? WINDOWS_EXECUTABLE_SUFFIXES : ['']
   for (const directory of directories) {
     for (const suffix of suffixes) {
       const candidate = resolve(cwd, directory, command + suffix)

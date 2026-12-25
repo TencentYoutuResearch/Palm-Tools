@@ -57,7 +57,7 @@ async function receive(message) {
       && params?.config?.mcp_servers?.kode_sessions
       && !params.config.mcp_servers.kode_sessions.command
       && !params.config.mcp_servers.kode_sessions.url) {
-    return send({ id, error: { code: -32602, message: 'Invalid transport configuration for mcp_servers.kode_sessions: missing command or url' } })
+    return send({ id, error: { code: -32602, message: 'failed to load configuration: invalid transport\nin `mcp_servers.kode_sessions`' } })
   }
   if (method === 'thread/start' && process.env.KODE_FIXTURE_START_ERROR) {
     return send({ id, error: { code: -32600, message: process.env.KODE_FIXTURE_START_ERROR } })

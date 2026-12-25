@@ -87,7 +87,8 @@ export class AcpSession {
         node = join(this.launchRoot, 'node')
         await symlink(process.execPath, node)
       }
-      await writeFile(launcher, `#!${node}\nimport {spawn} from 'node:child_process';\nconst env={...process.env};delete env.CLAUDE_CODE_EXECUTABLE;\nconst child=spawn(${JSON.stringify(this.profile.executable)},[...${JSON.stringify(this.profile.args ?? [])},...process.argv.slice(2)],{env,stdio:'inherit',shell:false});\nfor(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>child.kill(signal));\nchild.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1));\n`, { mode: 0o700 })
+      const spawnHelper = new URL('./spawn-command.js', import.meta.url).href
+      await writeFile(launcher, `#!${node}\nimport {spawn} from 'node:child_process';\nimport {resolveSpawnInvocation} from ${JSON.stringify(spawnHelper)};\nconst env={...process.env};delete env.CLAUDE_CODE_EXECUTABLE;\nconst invocation=resolveSpawnInvocation(${JSON.stringify(this.profile.executable)},[...${JSON.stringify(this.profile.args ?? [])},...process.argv.slice(2)],{env});\nconst child=spawn(invocation.command,invocation.args,{env,stdio:'inherit',shell:false,windowsHide:invocation.batch,windowsVerbatimArguments:invocation.windowsVerbatimArguments});\nfor(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>child.kill(signal));\nchild.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1));\n`, { mode: 0o700 })
       if (process.platform !== 'win32') await chmod(launcher, 0o700)
       this.lifetime.signal.throwIfAborted()
       this.process = spawnAgent(process.execPath, [fileURLToPath(import.meta.resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))], this.cwd, { ...this.profile.env, CLAUDE_CODE_EXECUTABLE: launcher })

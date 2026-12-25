@@ -19,7 +19,7 @@ async function withDisabledDesktopMailbox(params, request) {
   catch (error) {
     // Thread configuration merges with user configuration, so supply a transport
     // only when the user has no transport configured for this server.
-    if (!error.rpcRejected || !/invalid transport.*mcp_servers\.kode_sessions/i.test(error.message)) throw error
+    if (!error.rpcRejected || !/invalid transport.*mcp_servers\.kode_sessions/is.test(error.message)) throw error
     return request({
       ...params,
       config: {
