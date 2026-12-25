@@ -31,6 +31,10 @@ const rules = [
   // breaks whenever that source is rearranged. The existing ones may only go.
   ['vm-context', isDshTest,
     /\bvm\s*\.\s*runIn(?:New)?Context\s*\(/g, match => match[0].replace(/\s+/g, '')],
+  // An inline-table startup override replaces the user's `kode_sessions` entry.
+  // With an HTTP entry Codex refuses the transport and drops the whole configuration.
+  ['mailbox-override', path => path.startsWith(`${dsh}/src/`) && !isDshTest(path),
+    /\bmcp_servers\s*\.\s*kode_sessions\s*=\s*\{/g],
 ]
 
 function inspect(path, source) {
@@ -125,6 +129,11 @@ test('guard detects prohibited paths and counts duplicate matches', () => {
   assert.equal(inspect(guard, 'vm.runInNewContext(source, scope)').length, 0, 'the guard itself is not scanned')
   const key = inspect(source, 'state.archivedSessionIds')
   assert.equal(additions({ [source]: [...key, ...key] }, { [source]: key }).length, 1)
+  const adapter = `${dsh}/src/codex-session.js`
+  const clobber = 'mcp_servers.kode_sessions={command="kode-sessions-disabled",enabled=false}'
+  assert.deepEqual(inspect(adapter, clobber), ['mailbox-override: mcp_servers.kode_sessions={command="kode-sessions-disabled",enabled=false}'])
+  assert.equal(inspect(adapter, "'-c', 'mcp_servers.kode_sessions.enabled=false'").length, 0, 'an override that leaves the user\'s transport in place is allowed')
+  assert.equal(inspect(`${dsh}/test/example.test.js`, clobber).length, 0, 'a test may model the override')
 })
 
 test('a rule extended to more files may only import matches the base commit already had', t => {

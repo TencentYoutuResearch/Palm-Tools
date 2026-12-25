@@ -295,6 +295,10 @@ test('aggregate memory MCP sessions get a filtered isolated MCP config without t
       '[mcp_servers.other]',
       'command = "third-party"',
       '',
+      '[mcp_servers.kode_sessions]',
+      'command = "node"',
+      'args = ["/Applications/Kode.app/Contents/Resources/kode/integrations/dsh/src/mcp.js"]',
+      '',
       '[projects."/tmp"]',
       'trust_level = "trusted"',
       '',
@@ -315,6 +319,9 @@ test('aggregate memory MCP sessions get a filtered isolated MCP config without t
     assert.match(filtered, /trust_level/)
     assert.doesNotMatch(filtered, /kode-memory-mcp/)
     assert.doesNotMatch(filtered, /mcp_servers\.memory/)
+    // The static desktop mailbox is refused in a managed session; an isolated home does not offer it at all.
+    assert.doesNotMatch(filtered, /mcp_servers\.kode_sessions/)
+    assert.match(await readFile(join(sourceHome, 'config.toml'), 'utf8'), /mcp_servers\.kode_sessions/)
     const cursor = JSON.parse(await readFile(join(isolatedHome, 'mcp.json'), 'utf8'))
     assert.equal(cursor.mcpServers.memory, undefined)
     assert.equal(cursor.mcpServers.other.command, 'third-party')
@@ -340,9 +347,30 @@ test('aggregate filters managed Windows launchers but preserves foreign TOML and
   const { stripManagedMemoryServer: strip } = await import('../src/agent-session-isolation.js')
   const foreign = '[mcp_servers.memory]\ncommand = "foreign"\n[mcp_servers.memory.env]\nUSER = "yes"\n'
   assert.equal(strip(foreign + '[mcp_servers.kode-shared-services]\ncommand = "/bin/shared-session-mcp"\n', 'config.toml'), foreign)
-  const servers = { memory: { command: 'C:\\bin\\kode-memory-mcp.exe' }, 'kode-shared-services': { command: 'foreign' } }
+  const servers = { memory: { command: 'C:\\bin\\kode-memory-mcp.exe' }, 'kode-shared-services': { command: 'foreign' },
+    kode_sessions: { command: 'node', args: ['/opt/kode/integrations/dsh/src/mcp.js'] } }
   assert.deepEqual(JSON.parse(strip(JSON.stringify({ servers }), '.claude.json')).servers,
     { 'kode-shared-services': { command: 'foreign' } })
+})
+
+test('the static desktop mailbox is stripped only when it is the Kode-served one', async () => {
+  const { stripManagedMemoryServer: strip } = await import('../src/agent-session-isolation.js')
+  const served = [
+    '[mcp_servers.kode_sessions]\ncommand = "node"\nargs = ["/opt/kode/integrations/dsh/src/mcp.js"]\n',
+    '[mcp_servers.kode_sessions]\ncommand = "/Applications/Kode.app/Contents/Resources/bin/kode"\nargs = ["--kode-session-mcp"]\n',
+  ]
+  const foreign = [
+    '[mcp_servers.kode_sessions]\nurl = "https://example.org/mcp"\n',
+    '[mcp_servers.kode_sessions]\ncommand = "node"\nargs = ["/opt/other-agent/src/mcp.js"]\n',
+    '[mcp_servers.kode_sessions]\ncommand = "foreign"\n',
+  ]
+  for (const text of served) {
+    assert.equal(strip(`[mcp_servers.other]\ncommand = "x"\n${text}`, 'config.toml'), '[mcp_servers.other]\ncommand = "x"\n')
+    const [command, ...args] = [...text.matchAll(/"([^"]+)"/g)].map(match => match[1])
+    const doc = { mcpServers: { kode_sessions: { command, args }, other: { command: 'x' } } }
+    assert.deepEqual(JSON.parse(strip(JSON.stringify(doc), 'mcp.json')).mcpServers, { other: { command: 'x' } })
+  }
+  for (const text of foreign) assert.equal(strip(text, 'config.toml'), text)
 })
 
 test('Antigravity migrates the shared MCP lock directory and retains user servers', async t => {

@@ -394,6 +394,8 @@ Regression coverage includes concurrent same-type configurations with identical 
 KODE_TEST_CODEX_EXECUTABLE=/absolute/path/to/codex node --test test/agent-runtime.test.js
 ```
 
+`test/codex-session-cli-contract.test.js` also runs against an installed Codex, and finds it on `PATH` when the variable above is unset. It starts no turn: with a throwaway `CODEX_HOME` it checks that a managed session disables the static `kode_sessions` mailbox in a single `thread/start`, `thread/resume` and `thread/fork` when the configuration defines that server, sends nothing for it otherwise, and keeps the rest of the user's configuration. It also compares Codex's refusal of a transport-less disabled entry with the text `fixture-codex-server.js` replays, so the fixture cannot drift from the CLI unnoticed.
+
 ACP fixtures use the official SDK on both sides and the real MCP stdio/HTTP transports. They cover scoped tool execution, permission rejection, model/mode changes, followups, native load, replay suppression, cancellation and unsupported resume. Additional opt-in checks exercise real Claude/Cursor CLI model discovery, MCP configuration, and read-only mode without sending a prompt for inference:
 
 ```bash

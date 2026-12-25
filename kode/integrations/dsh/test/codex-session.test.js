@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -263,41 +263,84 @@ test('Codex starts, resumes and forks with selected MCP alongside the Kode proxy
   const root = await mkdtemp(join(tmpdir(), 'kode-codex-partner-')), log = join(root, 'rpc.jsonl')
   t.after(() => rm(root, { recursive: true, force: true }))
   const server = { name: 'private', type: 'http', url: 'https://example.org/mcp', headers: {} }
-  const profile = { executable: process.execPath, args: [fixture], env: { KODE_FIXTURE_RPC_LOG: log, CODEX_HOME: join(root, 'original') },
+  const home = join(root, 'home')
+  await mkdir(home)
+  const profile = { executable: process.execPath, args: [fixture], env: { KODE_FIXTURE_RPC_LOG: log, CODEX_HOME: home },
     botCapabilities: { servers: new Map([[server.name, server]]), skills: new Map([['private', {}]]) } }
   const tools = [{ name: 'kode_skill_read', description: 'Read skill', parameters: { type: 'object' } }]
   const start = new CodexSession(profile, root), resumed = new CodexSession(profile, root), forked = new CodexSession(profile, root)
   try {
     const id = await start.open({}, tools)
-    assert.deepEqual(start.rpc.child.spawnargs.slice(-9), [
-      '-c', 'features.goals=true', '-c', 'mcp_servers.kode_sessions={command="kode-sessions-disabled",enabled=false}',
-      '-c', 'mcp_servers.kode_sessions.enabled=false', 'app-server', '--listen', 'stdio://',
-    ])
+    assert.deepEqual(start.rpc.child.spawnargs.slice(-5), ['-c', 'features.goals=true', 'app-server', '--listen', 'stdio://'])
     assert.equal(await resumed.open({ threadId: id, nativeToolSchema: start.nativeToolSchema }, tools), id)
     assert.ok(await forked.forkThread(id, { canUseLatest: true }, tools))
     const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
     for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
-      const { params, managedSession } = rows.find(row => row.method === method)
+      const attempts = rows.filter(row => row.method === method)
+      assert.equal(attempts.length, 1, `${method} needs one request when no config defines the mailbox`)
+      const { params, managedSession } = attempts[0]
       const { mcp_servers: scoped } = params.config
       assert.equal(managedSession, '1')
       assert.equal(scoped.private.url, server.url)
       assert.ok(scoped.kode.command)
-      assert.deepEqual(scoped.kode_sessions, { enabled: false })
+      assert.equal(scoped.kode_sessions, undefined, 'a disabled entry without a transport is not sent')
     }
   } finally { await Promise.all([start.close(), resumed.close(), forked.close()]) }
 })
 
-test('withDisabledDesktopMailbox retries thread/start, thread/resume, and thread/fork with fallback command on invalid transport error', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'kode-codex-mailbox-retry-')), log = join(root, 'rpc.jsonl')
+test('a config.toml that defines the static mailbox disables it on start, resume and fork without replacing its transport', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-codex-mailbox-')), home = join(root, 'home')
   t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(home)
+  for (const [kind, transport] of [['stdio', 'command = "/usr/bin/kode-sessions-mcp"'], ['http', 'url = "https://example.org/mcp"']]) {
+    const log = join(root, `${kind}.jsonl`)
+    await writeFile(join(home, 'config.toml'), `[mcp_servers.kode_sessions]\n${transport}\n`)
+    const profile = { executable: process.execPath, args: [fixture], env: { KODE_FIXTURE_RPC_LOG: log, CODEX_HOME: home } }
+    const start = new CodexSession(profile, root), resumed = new CodexSession(profile, root), forked = new CodexSession(profile, root)
+    try {
+      const id = await start.open({}, [])
+      assert.deepEqual(start.rpc.child.spawnargs.slice(-5), ['-c', 'mcp_servers.kode_sessions.enabled=false', 'app-server', '--listen', 'stdio://'])
+      assert.equal(await resumed.open({ threadId: id }, []), id)
+      assert.ok(await forked.forkThread(id, { canUseLatest: true }))
+      const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+      for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
+        const attempts = rows.filter(row => row.method === method)
+        assert.equal(attempts.length, 1, `${method} is accepted with a ${kind} transport on its first attempt`)
+        assert.deepEqual(attempts[0].params.config.mcp_servers, { kode_sessions: { enabled: false } })
+      }
+    } finally { await Promise.all([start.close(), resumed.close(), forked.close()]) }
+  }
+})
+
+test('a startup override for a server the config does not define never reaches the app-server', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-codex-startup-mailbox-')), home = join(root, 'home')
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(home)
+  const profile = { executable: process.execPath, args: [fixture], env: { CODEX_HOME: home } }
+  // The fixture exits like Codex does when an override names an unknown server.
+  const refused = new CodexSession({ ...profile, args: [...profile.args, '-c', 'mcp_servers.kode_sessions.enabled=false'] }, root)
+  const accepted = new CodexSession(profile, root)
+  try {
+    await assert.rejects(refused.open({}, []), /Agent process exited \(1\)/)
+    assert.match(refused.rpc.stderr, /invalid transport/)
+    assert.ok(await accepted.open({}, []))
+  } finally { await Promise.all([refused.close(), accepted.close()]) }
+})
+
+test('the transport placeholder remains a fallback for a config layer this Host cannot read', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-codex-mailbox-retry-')), log = join(root, 'rpc.jsonl'), home = join(root, 'home')
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(home)
+  await writeFile(join(home, 'config.toml'), '[mcp_servers.kode_sessions]\ncommand = "/usr/bin/kode-sessions-mcp"\n')
   const server = { name: 'private', type: 'http', url: 'https://example.org/mcp', headers: {} }
   const profile = {
     executable: process.execPath,
     args: [fixture],
     env: {
       KODE_FIXTURE_RPC_LOG: log,
+      // The server refuses the entry although config.toml defines the server.
       KODE_FIXTURE_REQUIRE_DISABLED_MAILBOX_TRANSPORT: '1',
-      CODEX_HOME: join(root, 'home'),
+      CODEX_HOME: home,
     },
     botCapabilities: { servers: new Map([[server.name, server]]), skills: new Map([['private', {}]]) },
   }
@@ -310,7 +353,7 @@ test('withDisabledDesktopMailbox retries thread/start, thread/resume, and thread
     const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
     for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
       const attempts = rows.filter(row => row.method === method)
-      assert.equal(attempts.length, 2, `${method} retries once when server rejects disabled entry without transport`)
+      assert.equal(attempts.length, 2, `${method} retries once with a transport`)
       assert.deepEqual(attempts[0].params.config.mcp_servers.kode_sessions, { enabled: false })
       assert.deepEqual(attempts[1].params.config.mcp_servers.kode_sessions, {
         enabled: false,
@@ -322,4 +365,18 @@ test('withDisabledDesktopMailbox retries thread/start, thread/resume, and thread
   } finally {
     await Promise.all([start.close(), resumed.close(), forked.close()])
   }
+})
+
+test('only a rejected mailbox transport is retried; any other configuration failure surfaces after one request', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-codex-config-error-')), log = join(root, 'rpc.jsonl'), home = join(root, 'home')
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(home)
+  await writeFile(join(home, 'config.toml'), '[mcp_servers.kode_sessions]\ncommand = "/usr/bin/kode-sessions-mcp"\n')
+  const session = new CodexSession({ executable: process.execPath, args: [fixture],
+    env: { KODE_FIXTURE_RPC_LOG: log, KODE_FIXTURE_START_ERROR: 'failed to load configuration: unknown field `x`', CODEX_HOME: home } }, root)
+  try {
+    await assert.rejects(session.open({}, []), /unknown field `x`/)
+    const rows = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+    assert.equal(rows.filter(row => row.method === 'thread/start').length, 1)
+  } finally { await session.close() }
 })

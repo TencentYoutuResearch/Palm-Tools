@@ -216,18 +216,27 @@ function filteredMarker(isolatedHome) {
   return join(isolatedHome, '.kode-aggregated-mcp')
 }
 
-/// Remove only Kode's own `memory` MCP server; foreign same-name servers and
-/// all user settings are preserved verbatim.
+/// Kode-managed servers that a managed Agent session must not start: the legacy
+/// `memory` sidecar, the shared-services bridge and the static desktop mailbox
+/// that `kode/integrations/dsh/src/mcp.js` serves to a plain CLI.
+const MANAGED_SERVER_NAMES = Object.freeze(['memory', 'kode-shared-services', 'kode_sessions'])
+
+/// Remove only Kode's own MCP servers; foreign same-name servers and all user
+/// settings are preserved verbatim.
 export function stripManagedMemoryServer(text, entry) {
   function managed(name, command, args = []) {
     if (typeof command !== 'string') return false
     const binary = command.split(/[/\\]/).pop().replace(/\.exe$/i, '').toLowerCase()
     if (name === 'memory') return binary === 'kode-memory-mcp' || (binary === 'kode' && args[0] === '--kode-memory-mcp')
+    if (name === 'kode_sessions') {
+      return ['kode', 'kode-engine', 'kode-gui'].includes(binary) && args[0] === '--kode-session-mcp'
+        || ['node', 'nodejs'].includes(binary) && args.some(arg => /[\\/]dsh[\\/]src[\\/]mcp\.js$/.test(arg))
+    }
     return binary === 'shared-session-mcp' || (['kode', 'kode-engine', 'kode-gui'].includes(binary) && args[0] === '--kode-session-mcp')
   }
   if (entry.endsWith('.toml')) {
     const sections = text.split(/(?=^[ \t]*\[)/m)
-    const server = section => section.match(/^[ \t]*\[mcp_servers\.(memory|kode-shared-services)(\.|\])/)
+    const server = section => section.match(/^[ \t]*\[mcp_servers\.(memory|kode-shared-services|kode_sessions)(\.|\])/)
     const owned = new Set()
     for (const section of sections) {
       const header = server(section)
@@ -243,7 +252,7 @@ export function stripManagedMemoryServer(text, entry) {
   let changed = false
   for (const key of ['mcpServers', 'mcp_servers', 'servers']) {
     const servers = doc?.[key]
-    for (const name of ['memory', 'kode-shared-services']) {
+    for (const name of MANAGED_SERVER_NAMES) {
       const entry = servers?.[name]
       if (!managed(name, entry?.command, entry?.args ?? [])) continue
       delete servers[name]
