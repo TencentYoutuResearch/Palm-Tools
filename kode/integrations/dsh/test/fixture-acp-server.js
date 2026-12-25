@@ -115,6 +115,8 @@ app.onRequest('session/set_mode', async ({ params }) => { await record('session/
 app.onRequest('session/set_config_option', async ({ params }) => {
   await record('session/set_config_option', params)
   if (cursorFixture && params.configId === 'model') selectCursorModel(params.value)
+  // An Agent that accepts a model and then reports running another one.
+  else if (params.configId === 'model' && process.env.KODE_ACP_FIXTURE_MODEL_FALLBACK) configOptions.find(option => option.id === 'model').currentValue = process.env.KODE_ACP_FIXTURE_MODEL_FALLBACK
   else configOptions.find(option => option.id === params.configId).currentValue = params.value
   return { configOptions }
 })
