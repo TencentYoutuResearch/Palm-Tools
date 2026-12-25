@@ -33,6 +33,7 @@ import { nativeInput } from './native-input.js'
 import { SessionAppearance } from './session-appearance.js'
 import { fastPreference, withModelVariantFast } from './model-fast.js'
 import { cursorModelVariant } from './model-alias.js'
+import { modelSwitchInput } from './model-switch.js'
 import { botSkillCommandInput, botSkillInput, delegationTriggerInput, shouldReadDelegationTrigger, shouldReadTaskBoard, stripTaskBoardInput, taskBoardInput } from './delegation-trigger.js'
 import { autoRecallEvent, memoryEvent, memoryPromptInput, memoryLanguageInstruction, requestsMemory, compactBoundary, appendMemoryReminder, missedProposal } from './memory-prompt.js'
 import { extractTaskKeywords, inferCurrentPath, maybeAutoRecall, relayTitle, rememberToolHits } from './memory-keywords.js'
@@ -959,6 +960,12 @@ export class AgentRuntimeAdapter {
         ? [] : pendingShellContext(agent.session, editState?.ranges)
       const attachments = (agent.ctx.get ? agent.ctx.get('attachments') : agent.ctx.attachments) ?? (this.ctx.get ? this.ctx.get('attachments') : this.ctx.attachments)
       const input = [...history, ...await nativeInput([...context, ...messages], { attachments, codex: profile.type === 'codex' || profile.protocol === 'codex', signal })]
+      // dsh's own loop announces a route change on `agent/pre-step`; the native
+      // driver never runs it, so the notice follows the user's input here. A
+      // slash command is the whole prompt, and a continuation sends no input
+      // the notice could follow.
+      const switchNotice = !command && !options.nativeContinuation && modelSwitchInput(options.modelSwitch, codex)
+      if (switchNotice) input.push(switchNotice)
       const effectiveMemory = resolveEffectiveMemoryConfig(settings, toolsCatalog)
       const checkMemory = !command && !options.nativeContinuation && hasMemoryTool && effectiveMemory.enabled && Boolean(binding.threadId)
       const useMemoryPrompt = checkMemory && binding.memoryPromptThreadId !== binding.threadId

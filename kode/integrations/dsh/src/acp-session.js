@@ -505,7 +505,8 @@ export class AcpSession {
         model = variant.model
       }
     }
-    await this.selectModel(model, signal)
+    const requestedModel = await this.selectModel(model, signal)
+    this.assertModelApplied(requestedModel)
     const setConfig = async (option, value) => {
       const result = await this.request('session/set_config_option', { sessionId: this.threadId, configId: option.id, value }, signal)
       if (result.configOptions) this.state.configOptions = result.configOptions
@@ -535,13 +536,14 @@ export class AcpSession {
       if (fastValue(option.currentValue) !== fast) await setConfig(option, value)
     }
   }
+  /** Apply one advertised model and return the id that was sent. */
   async selectModel(model, signal) {
     if (model && model !== 'default') {
       const option = modelOption(this.state)
       if (option) {
         // Claude's bridge resolves native aliases, including provider models and context suffixes.
         if (this.profile.type !== 'claude' && model !== option.currentValue) model = resolveAdvertisedModel(flattenOptions(option.options), model)
-        if (this.profile.type === 'cursor' && model === option.currentValue) return
+        if (this.profile.type === 'cursor' && model === option.currentValue) return model
         const result = await this.request('session/set_config_option', { sessionId: this.threadId, configId: option.id, value: model }, signal)
         if (result.configOptions) this.state.configOptions = result.configOptions
         else option.currentValue = model
@@ -551,6 +553,16 @@ export class AcpSession {
         this.state.models.currentModelId = model
       } else throw new Error('This ACP Agent does not advertise model selection')
     }
+    return model
+  }
+  /** An Agent that echoes its config options must report the route it was just
+   *  asked to run. One that accepts the switch and then reports another model
+   *  would answer with that model while the picker shows the requested one, so
+   *  the turn stops here, before any prompt is sent. */
+  assertModelApplied(requested) {
+    if (!requested || requested === 'default') return
+    const applied = modelOption(this.state)?.currentValue ?? this.state.models?.currentModelId
+    if (applied !== undefined && applied !== requested) throw new Error(`Agent reported model "${applied}" after being asked to switch to "${requested}". The turn was not sent; reselect the model or refresh the model list.`)
   }
   observeSubagent(update) {
     if (typeof update.id !== 'string' || !update.id || update.id.length > 512) return

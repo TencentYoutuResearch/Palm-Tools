@@ -92,6 +92,23 @@ test('ACP Fast uses the advertised config option and supports explicit off', asy
     assert.deepEqual(records.filter(row => row.method === 'session/set_config_option' && row.params.configId === 'fast').map(row => row.params.value), ['on', 'off'])
   } finally { await session.close(); await rm(root, { recursive: true, force: true }) }
 })
+test('a turn stops before its prompt when the Agent reports a model other than the one requested', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-acp-model-')), log = join(root, 'requests.jsonl')
+  const env = { KODE_ACP_FIXTURE_LOG: log }
+  const applied = new AcpSession({ type: 'custom', executable: process.execPath, args: [fixture], env }, root)
+  const fallback = new AcpSession({ type: 'custom', executable: process.execPath, args: [fixture], env: { ...env, KODE_ACP_FIXTURE_LOG: log + '.fallback', KODE_ACP_FIXTURE_MODEL_FALLBACK: 'fixture-fast' } }, root)
+  const records = async path => (await readFile(path, 'utf8')).trim().split('\n').map(JSON.parse)
+  try {
+    await Promise.all([applied.open({}, []), fallback.open({}, [])])
+    await collect(applied.turn([{ type: 'text', text: 'which model' }], { model: 'fixture-large', signal: AbortSignal.timeout(5000) }))
+    assert.equal(applied.state.configOptions.find(option => option.id === 'model').currentValue, 'fixture-large')
+    await assert.rejects(collect(fallback.turn([{ type: 'text', text: 'which model' }], { model: 'fixture-large', signal: AbortSignal.timeout(5000) })),
+      /reported model "fixture-fast" after being asked to switch to "fixture-large"/)
+    const rows = await records(log + '.fallback')
+    assert.deepEqual(rows.filter(row => row.method === 'session/set_config_option').map(row => [row.params.configId, row.params.value]), [['model', 'fixture-large']])
+    assert.ok(!rows.some(row => row.method === 'session/prompt'), 'no prompt may be sent on a model the Agent did not apply')
+  } finally { await Promise.all([applied.close(), fallback.close()]); await rm(root, { recursive: true, force: true }) }
+})
 for (const mode of ['extension', 'session-options', 'variants']) test(`Cursor ACP discovers models through ${mode} and applies advertised parameters`, async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-acp-cursor-')), log = join(root, 'requests.jsonl')
   const session = new AcpSession({

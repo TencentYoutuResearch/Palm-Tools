@@ -461,6 +461,34 @@ test('native model selection is session-local and does not persist or reload glo
   await h.fiber.dispose()
 })
 
+test('a native route change reaches the Agent as a switch notice, and only a route change does',async()=>{
+  const requests=[]
+  const h=await host({async *stream(request){requests.push(request);yield{type:'block-start',index:0,blockType:'text'};yield{type:'text-delta',index:0,text:'Done'};yield{type:'block-end',index:0,block:{type:'text',text:'Done'}};yield{type:'finish',reason:{kind:'stop'}}},closeSession:async()=>{}})
+  const handle=await h.ctx.agents.create(options)
+  const ask=async id=>{handle.agent.followup(message(id,'Which model are you?'));await handle.agent.whenIdle()}
+  await ask('first-request')
+  await ask('same-model')
+  handle.agent.selectModel({provider:'kode-agent-fixture',model:'another-model'})
+  await ask('switched-model')
+  // A pinned effort changes the request header, not the model that answers.
+  handle.agent.selectModel({provider:'kode-agent-fixture',model:'another-model',reasoningEffort:'high'})
+  await ask('effort-only')
+  assert.deepEqual(requests.map(request=>request.modelSwitch),[undefined,undefined,{from:'fixture',to:'another-model'},undefined])
+  await handle.dispose()
+  // The restored driver compares against the request header already on disk.
+  const restored=await h.ctx.agents.resume({resumeSessionId:options.sessionId,agentOptions:{provider:'kode-agent-fixture',model:'another-model',reasoningEffort:'high'}})
+  const askRestored=async id=>{restored.agent.followup(message(id,'And now?'));await restored.agent.whenIdle()}
+  await askRestored('restored-same-model')
+  restored.agent.selectModel({provider:'kode-agent-other',model:'other-model'})
+  await askRestored('switched-agent')
+  assert.deepEqual(requests.slice(4).map(request=>request.modelSwitch),[undefined,{from:'kode-agent-fixture/another-model',to:'kode-agent-other/other-model'}])
+  // The notice belongs to the native protocol; the dsh transcript keeps only what the user wrote.
+  const users=h.stored.get(options.sessionId).events.filter(event=>event.type==='user/message')
+  assert.deepEqual(users.map(event=>event.data.id),['first-request','same-model','switched-model','effort-only','restored-same-model','switched-agent'])
+  assert.ok(!users.some(event=>JSON.stringify(event.data).includes('model changed')))
+  await h.fiber.dispose()
+})
+
 test('! commands use the shipped workspace shell without inference and persist context for the next native prompt',async()=>{
   const root=await mkdtemp(join(tmpdir(),'kode-human-shell-')),log=join(root,'wire.jsonl')
   const h=await host({closeSession:async()=>{}})

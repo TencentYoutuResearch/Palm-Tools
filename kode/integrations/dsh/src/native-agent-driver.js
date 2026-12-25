@@ -12,6 +12,7 @@ import { humanInput } from './native-commands.js'
 import { runHumanShell } from './native-shell.js'
 import { fastPreference, fastServiceTier } from './model-fast.js'
 import { modelConfigPreference } from './model-config.js'
+import { modelSwitch } from './model-switch.js'
 import { AcpTurnCancelledError } from './acp-session.js'
 import { historyEditSurface, historyEditTarget } from './history-edit.js'
 
@@ -326,6 +327,7 @@ export class NativeAgentDriver {
         this.nativeToolStep = toolStep
         const headerTools = questionHeaderTools(tools,binding?.profile)
         const previous = this.session.requestHeader()
+        const switched = modelSwitch(previous?.config, selection)
         this.session.append('request/header', { header: { config: selection, ...(headerTools.length ? { tools: headerTools } : {}) }, reason: previous ? 'resume' : 'initial' })
         openedAt = this.session.append('step/start', { turn, step }).seq; opened = true
         for (const message of messages) this.session.append('user/message', message, historyEditSurface(this.session, message))
@@ -347,7 +349,7 @@ export class NativeAgentDriver {
           stream = new AssistantStreamAccumulator(); assembler = new BlockAssembler(); chunkCount = 0; started = false; attemptId = `kode-native:${randomUUID()}`
         }
         try {
-          for await (const chunk of this.runtime.adapter.stream({ ...selection, ...(fast === undefined ? {} : { fast }), ...(fastTier ? { fastTier } : {}), ...(modelConfig ? { modelConfig } : {}), sessionId: this.id, messages, tools, signal, nativeContinuation, prepareStep, onNativeTurnReady: () => this.scheduleSteering(), onAssistantMessageBoundary: () => commitSegment() })) {
+          for await (const chunk of this.runtime.adapter.stream({ ...selection, ...(switched ? { modelSwitch: switched } : {}), ...(fast === undefined ? {} : { fast }), ...(fastTier ? { fastTier } : {}), ...(modelConfig ? { modelConfig } : {}), sessionId: this.id, messages, tools, signal, nativeContinuation, prepareStep, onNativeTurnReady: () => this.scheduleSteering(), onAssistantMessageBoundary: () => commitSegment() })) {
             if (chunk.type === 'finish' && !started) continue
             if (!started) { prepareStep(); this.events.emit('agent/assistant-stream', { frame: { type: 'start', attemptId, revision: ++this.revision, turn, step } }); started = true }
             const time = Date.now(), index = chunkCount++
