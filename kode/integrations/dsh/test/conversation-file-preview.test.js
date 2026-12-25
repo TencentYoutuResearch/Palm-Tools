@@ -60,6 +60,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     return fetch(origin + url, { ...options, headers: { 'sec-fetch-site': 'same-origin' } })
   }
   let tab, probed, hookSlots, cursor, effects
+  const openedImages = []
   const scope = {
     h: (type, props, ...children) => ({ type, props, children }),
     ReferenceChip: 'reference-chip', UserTextRun: 'user-text',
@@ -78,6 +79,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     },
     transport: null, window: {}, previewReferenceAction: () => undefined, previewMediaTrigger: () => ({}),
     attachmentKind: path => path.endsWith('.png') ? 'image' : 'file', Failure: 'failure',
+    openKodeImageViewer: image => { openedImages.push(image) },
     fetchHost, AbortController, TextDecoder, URLSearchParams, kodeT: text => text,
     useState(initial) {
       const index = cursor++
@@ -121,8 +123,13 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     for (const effect of effects) effect()
     effects = null
     if (name.endsWith('.png')) {
-      const image = first.children.at(-1)
+      const button = first.children.at(-1)
+      assert.equal(button.type, 'button')
+      assert.equal(button.props.className, 'kode-file-media-button')
+      const image = button.children[0]
       assert.equal(image.type, 'img')
+      button.props.onClick()
+      assert.equal(openedImages.at(-1).src, image.props.src)
       const response = await fetchHost(image.props.src, {}, 'local')
       assert.equal(response.headers.get('content-type'), 'image/png')
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected)

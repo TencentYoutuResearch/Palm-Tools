@@ -450,7 +450,18 @@
         !file.node && (!file.host || file.host === 'local') && window.kodeDesktop?.revealPath &&
           h('button', { type: 'button', onClick: () => window.kodeDesktop.revealPath({ sessionId: String(file.sessionId), path: file.path }).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('显示文件位置')),
         insert && h('button', { type: 'button', onClick: () => { try { insert() } catch (error) { setError(error.message) } } }, kodeT('添加到对话')))),
-      error ? h(Failure, { text: error }) : (image || video) && !url ? h('p', { role: 'status' }, '正在读取…') : image ? h('img', { ...mediaTrigger, src: url, alt: file.path, className: 'kode-file-media', onError: failed })
+      error ? h(Failure, { text: error }) : (image || video) && !url ? h('p', { role: 'status' }, '正在读取…') : image ? h('button', {
+        ...mediaTrigger,
+        type: 'button',
+        className: 'kode-file-media-button',
+        title: kodeT('放大查看'),
+        'aria-label': kodeT('放大查看'),
+        onClick: () => openKodeImageViewer({
+          src: url,
+          alt: file.path,
+          name: file.path.split(/[\\/]/).at(-1) || kodeT('图片'),
+        }),
+      }, h('img', { src: url, alt: file.path, className: 'kode-file-media', onError: failed, draggable: false }))
       : video ? h('video', { ...mediaTrigger, src: url, controls: true, playsInline: true, preload: 'metadata', className: 'kode-file-media', onError: failed })
       : content === null ? h('p', { role: 'status' }, '正在读取…')
       : /^html?$/.test(ext) ? h('iframe', { sandbox: '', title: file.path, style: { width: '100%', height: '100%', border: 0 },
