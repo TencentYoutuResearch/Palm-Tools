@@ -16,7 +16,7 @@ const appChannel = MethodChannel('kode/app');
 class AppVersion {
   const AppVersion({required this.name, required this.build});
 
-  /// The version name, `0.1.0`.
+  /// The name of the release the package belongs to, `0.3.1-rc.2`.
   final String name;
 
   /// The number of this build, `1798114457`.

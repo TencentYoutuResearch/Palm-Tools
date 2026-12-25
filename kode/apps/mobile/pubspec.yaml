@@ -2,9 +2,11 @@ name: kode_mobile
 description: "kode mobile companion app — 实时观察 / 操作桌面 GUI 上跑的 codebuddy / claude session"
 publish_to: 'none'
 
-# The version name is 0.1.0. The build number is not the +1 here: every build
-# takes its own number from tool/build_number.sh.
-version: 0.1.0+1
+# Flutter warns at every build without this line, but no package takes either
+# part from it: tool/version_name.sh gives the version name and
+# tool/build_number.sh the build number. Zeros are what a package shows when a
+# build did not get to write its own.
+version: 0.0.0+0
 
 environment:
   sdk: ^3.12.0

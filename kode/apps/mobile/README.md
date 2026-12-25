@@ -63,16 +63,22 @@ node deploy/verify-ios-ipa.mjs --export-options apps/mobile/ios/ExportOptions-ad
   --project apps/mobile/ios/Runner.xcodeproj/project.pbxproj
 ```
 
-## 构建号
+## 版本名与构建号
 
-每次出包都带一个只属于这次构建的构建号。Android 的 `versionCode` 与 iOS 的 `CFBundleVersion`（主应用与手表应用一致）取打包那一刻的 Unix 时间（秒），由 `tool/build_number.sh` 给出，连续两次出包的构建号必然不同。`version: 0.1.0+1` 只提供版本名 `0.1.0`，其中的 `+1` 不会进入安装包。
+安装包的版本名是它所属发布的版本。Kode 的一次发布是一个 `vX.Y.Z` tag，桌面端的 Release workflow 用 `deploy/stamp-desktop-version.mjs` 把 tag 写进各个桌面安装包；手机包取同一个名字：`tool/version_name.sh` 给出打包所基于的提交所包含的最新一个发布 tag（去掉 `v`），所以 tag 打出之后的构建仍属于这次发布，直到下一个 tag。提交里没有任何发布 tag 时脚本报错、构建停止，不会给包编一个版本名。
 
-查看包内的构建号：
+Android 的 `versionName` 与 iOS 的 `CFBundleShortVersionString`（主应用与手表应用一致）都来自这个脚本，`flutter build` 的 `--build-name` 改不了它们：两个值都在它之后写进包里。`pubspec.yaml` 的 `version: 0.0.0+0` 只是 Flutter 构建时要求这一行存在，版本名与构建号都不从它取；包里如果出现 `0.0.0`，说明这次构建没有走到写入版本的那一步。`test/package_version_test.dart` 会执行脚本与 Xcode 的写入阶段，版本名或构建号改从别处读取时测试失败。
+
+每次出包还带一个只属于这次构建的构建号。Android 的 `versionCode` 与 iOS 的 `CFBundleVersion`（主应用与手表应用一致）取打包那一刻的 Unix 时间（秒），由 `tool/build_number.sh` 给出，连续两次出包的构建号必然不同。
+
+查看包内的版本名与构建号：
 
 ```bash
-# Android：versionCode
+# Android：versionName 与 versionCode
+"$ANDROID_HOME"/build-tools/*/aapt dump badging build/app/outputs/flutter-apk/app-release.apk | grep -o "versionName='[^']*'"
 "$ANDROID_HOME"/build-tools/*/aapt dump badging build/app/outputs/flutter-apk/app-release.apk | grep -o "versionCode='[^']*'"
-# iOS 归档：CFBundleVersion
+# iOS 归档：CFBundleShortVersionString 与 CFBundleVersion
+plutil -extract CFBundleShortVersionString raw build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app/Info.plist
 plutil -extract CFBundleVersion raw build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app/Info.plist
 ```
 
