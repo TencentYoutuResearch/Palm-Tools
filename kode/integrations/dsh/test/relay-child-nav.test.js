@@ -719,6 +719,323 @@ test('CommunicationRows: switching sessionId or unmounting cancels deferred load
   assert.equal(unmountMissHost.getNotice(), null, 'missing target after unmount must not update notice')
 })
 
+test('CommunicationRows: render-phase sessionId invalidation and useLayoutEffect unmount cleanup block stale loadThrough before passive useEffect runs', async () => {
+  const createDeferred = () => {
+    let resolve
+    const promise = new Promise(r => { resolve = r })
+    return { promise, resolve }
+  }
+  const makeTarget = () => {
+    const attrs = new Map()
+    const scrolled = []
+    return {
+      isConnected: true,
+      offsetWidth: 80,
+      parentElement: null,
+      scrolled,
+      hasAttribute: k => attrs.has(k),
+      setAttribute: (k, v) => attrs.set(k, v),
+      removeAttribute: k => attrs.delete(k),
+      closest: () => null,
+      scrollIntoView: opts => scrolled.push({ ...opts }),
+    }
+  }
+
+  const oldHitTarget = makeTarget()
+  const unmountHitTarget = makeTarget()
+  let oldHitLoaded = false
+  let unmountHitLoaded = false
+
+  const fakeDoc = {
+    querySelector: sel => {
+      if (sel.includes('data-conversation-session="s-race-old"')) {
+        return {
+          querySelectorAll: inner => oldHitLoaded && inner.includes('data-kode-relay-id="m-race-hit"') ? [oldHitTarget] : [],
+          querySelector: inner => oldHitLoaded && inner.includes('data-kode-relay-id="m-race-hit"') ? oldHitTarget : null,
+        }
+      }
+      if (sel.includes('data-conversation-session="s-race-miss"')) {
+        return { querySelectorAll: () => [], querySelector: () => null }
+      }
+      if (sel.includes('data-conversation-session="s-race-new"')) {
+        return { querySelectorAll: () => [], querySelector: () => null }
+      }
+      if (sel.includes('data-conversation-session="s-layout-unmount"')) {
+        return {
+          querySelectorAll: inner => unmountHitLoaded && inner.includes('data-kode-relay-id="m-layout-hit"') ? [unmountHitTarget] : [],
+          querySelector: inner => unmountHitLoaded && inner.includes('data-kode-relay-id="m-layout-hit"') ? unmountHitTarget : null,
+        }
+      }
+      return sel === '[data-conversation-session]' ? {} : null
+    },
+  }
+
+  const directory = {
+    nodeId: 'local',
+    sessions: [{ address: { node_id: 'local', session_id: 's-peer' }, title: 'DeepSeek 协助' }],
+    error: '',
+  }
+  const local = {
+    byId: {
+      's-race-old': { title: '旧会话' },
+      's-race-miss': { title: '旧会话缺失' },
+      's-race-new': { title: '新会话' },
+      's-layout-unmount': { title: '待卸载会话' },
+      's-peer': { title: 'DeepSeek 协助' },
+    },
+  }
+
+  const hooksRef = {
+    current: {
+      useState: v => [v, () => {}],
+      useRef: v => ({ current: v }),
+      useLayoutEffect() {},
+      useEffect() {},
+    },
+  }
+  const scope = createCommunicationPanelScope({
+    document: fakeDoc,
+    React: { Fragment: 'fragment', useLayoutEffect: (fn, deps) => hooksRef.current.useLayoutEffect(fn, deps) },
+    namesStore: { subscribe() {}, getSnapshot: () => directory },
+    useState: init => hooksRef.current.useState(init),
+    useRef: init => hooksRef.current.useRef(init),
+    useEffect: (fn, deps) => hooksRef.current.useEffect(fn, deps),
+  })
+
+  let onLocatedCalls = 0
+  let onUnavailableCalls = 0
+  const origJump = scope.jumpToRelayMessage
+  scope.jumpToRelayMessage = opts => origJump({
+    ...opts,
+    onLocated: (...args) => { onLocatedCalls += 1; return opts?.onLocated?.(...args) },
+    onUnavailable: (...args) => { onUnavailableCalls += 1; return opts?.onUnavailable?.(...args) },
+  })
+
+  const depsEqual = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+  const mountWithDeferredPassive = initialProps => {
+    const fiber = { states: [], refs: [], layoutEffects: [], passiveEffects: [], unmounted: false }
+    const passiveQueue = []
+    let tree = null
+    let renderPhaseSetStateCount = 0
+
+    const renderCommit = (props, { flushPassive = true } = {}) => {
+      let stateIdx = 0, refIdx = 0, layoutIdx = 0, passiveIdx = 0
+      let inRender = true
+      const pendingLayout = []
+      const pendingPassive = []
+      hooksRef.current = {
+        useState(init) {
+          const idx = stateIdx++
+          if (!(idx in fiber.states)) fiber.states[idx] = typeof init === 'function' ? init() : init
+          const setState = next => {
+            if (inRender) renderPhaseSetStateCount += 1
+            const prev = fiber.states[idx]
+            const resolved = typeof next === 'function' ? next(prev) : next
+            fiber.states[idx] = resolved
+          }
+          return [fiber.states[idx], setState]
+        },
+        useRef(init) {
+          const idx = refIdx++
+          if (!(idx in fiber.refs)) fiber.refs[idx] = { current: init }
+          return fiber.refs[idx]
+        },
+        useLayoutEffect(create, deps) {
+          const idx = layoutIdx++
+          const prev = fiber.layoutEffects[idx]
+          if (!prev || !deps || !depsEqual(prev.deps, deps)) pendingLayout.push({ idx, create, deps })
+        },
+        useEffect(create, deps) {
+          const idx = passiveIdx++
+          const prev = fiber.passiveEffects[idx]
+          if (!prev || !deps || !depsEqual(prev.deps, deps)) pendingPassive.push({ idx, create, deps })
+        },
+      }
+      tree = scope.CommunicationRows(props)
+      inRender = false
+      // Commit phase runs layout cleanups & creates synchronously; passive cleanups & creates wait until flushed.
+      for (const { idx, create, deps } of pendingLayout) {
+        fiber.layoutEffects[idx]?.cleanup?.()
+        const cleanup = create()
+        fiber.layoutEffects[idx] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+      }
+      for (const item of pendingPassive) {
+        const prevCleanup = fiber.passiveEffects[item.idx]?.cleanup
+        passiveQueue.push(() => {
+          prevCleanup?.()
+          if (fiber.unmounted) return
+          const cleanup = item.create()
+          fiber.passiveEffects[item.idx] = { deps: item.deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+        })
+      }
+      if (flushPassive) {
+        while (passiveQueue.length) passiveQueue.shift()()
+      }
+      return tree
+    }
+
+    renderCommit(initialProps, { flushPassive: true })
+    return {
+      get tree() { return tree },
+      get renderPhaseSetStateCount() { return renderPhaseSetStateCount },
+      get pendingPassiveCount() { return passiveQueue.length },
+      getNotice: () => fiber.states[0] ?? null,
+      rerender: (nextProps, opts) => renderCommit(nextProps, opts),
+      flushPassive() { while (passiveQueue.length) passiveQueue.shift()() },
+      unmountCommitOnly() {
+        if (fiber.unmounted) return
+        fiber.unmounted = true
+        // React commits layout unmount cleanups synchronously while deferring passive unmount cleanups.
+        for (const slot of fiber.layoutEffects) slot?.cleanup?.()
+        fiber.layoutEffects.length = 0
+        for (const slot of fiber.passiveEffects) {
+          if (slot?.cleanup) passiveQueue.push(() => slot.cleanup())
+        }
+        fiber.passiveEffects.length = 0
+      },
+    }
+  }
+
+  const expand = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? node.map(expand) : typeof node.type === 'function' ? expand(node.type(node.props)) : { ...node, children: expand(node.children) }
+  const clickJumpRow = (tree, row) => {
+    const panelList = collectNodes(tree, n => n.type === 'PanelList')[0]
+    assert.ok(panelList)
+    const rendered = expand(panelList.props.renderRow(row))
+    const btn = collectNodes(rendered, n => n.type === 'button' && n.props?.className === 'kode-panel-split-chevron')[0]
+      ?? collectNodes(rendered, n => n.type === 'button' && n.props?.['data-row-part'] === 'body')[0]
+    assert.ok(btn)
+    btn.props.onClick({ stopPropagation() {} })
+  }
+  const flushAsync = async () => {
+    for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve))
+  }
+
+  const deferredHit = createDeferred()
+  const deferredMiss = createDeferred()
+  const deferredLayoutUnmount = createDeferred()
+  let loadOlderCalls = 0
+  const sessions = {
+    list: { subscribe() {}, getSnapshot: () => local },
+    binding: id => {
+      if (id === 's-race-old') {
+        return {
+          session: {
+            getSnapshot: () => ({ openState: 'open', hasMore: !oldHitLoaded, baseSeq: oldHitLoaded ? 1 : 50 }),
+            loadThrough: () => deferredHit.promise,
+            loadOlder: async () => { loadOlderCalls += 1 },
+          },
+        }
+      }
+      if (id === 's-race-miss') {
+        return {
+          session: {
+            getSnapshot: () => ({ openState: 'open', hasMore: true, baseSeq: 50 }),
+            loadThrough: () => deferredMiss.promise,
+            loadOlder: async () => { loadOlderCalls += 1 },
+          },
+        }
+      }
+      if (id === 's-layout-unmount') {
+        return {
+          session: {
+            getSnapshot: () => ({ openState: 'open', hasMore: !unmountHitLoaded, baseSeq: unmountHitLoaded ? 1 : 50 }),
+            loadThrough: () => deferredLayoutUnmount.promise,
+            loadOlder: async () => { loadOlderCalls += 1 },
+          },
+        }
+      }
+      return undefined
+    },
+  }
+
+  const oldHitRow = { id: 'm-race-hit', eventSeq: 15, direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '竞态命中' }
+  const oldMissRow = { id: 'm-race-miss', eventSeq: 11, direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '竞态缺失' }
+  const newRow = { id: 'm-race-new', direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '新会话' }
+
+  // 1. sessionId changes while passive useEffect cleanup has NOT run yet (hit case)
+  let dismissed = 0
+  const host = mountWithDeferredPassive({
+    sessionId: 's-race-old',
+    sessions,
+    messages: [oldHitRow],
+    dismissOverlay: () => { dismissed += 1 },
+  })
+  clickJumpRow(host.tree, oldHitRow)
+
+  host.rerender({
+    sessionId: 's-race-new',
+    sessions,
+    messages: [newRow],
+    dismissOverlay: () => { dismissed += 1 },
+  }, { flushPassive: false })
+  assert.equal(host.renderPhaseSetStateCount, 0, 'must not call setNotice synchronously during render')
+  assert.ok(host.pendingPassiveCount > 0, 'passive cleanup/effect for sessionId switch is still pending')
+
+  // Resolve loadThrough BEFORE passive cleanup runs!
+  oldHitLoaded = true
+  deferredHit.resolve()
+  await flushAsync()
+
+  assert.equal(onLocatedCalls, 0, 'old loadThrough resolving before passive cleanup must not trigger onLocated')
+  assert.equal(onUnavailableCalls, 0)
+  assert.equal(dismissed, 0)
+  assert.equal(loadOlderCalls, 0)
+  assert.equal(host.getNotice(), null)
+  assert.equal(oldHitTarget.scrolled.length, 0, 'old target must not scroll before passive cleanup runs')
+  assert.equal(oldHitTarget.hasAttribute('data-kode-relay-highlight'), false)
+  host.flushPassive()
+
+  // 2. sessionId changes while passive useEffect cleanup has NOT run yet (miss case -> must not trigger onUnavailable or notice)
+  host.rerender({
+    sessionId: 's-race-miss',
+    sessions,
+    messages: [oldMissRow],
+    dismissOverlay: () => { dismissed += 1 },
+  }, { flushPassive: true })
+  clickJumpRow(host.tree, oldMissRow)
+
+  host.rerender({
+    sessionId: 's-race-new',
+    sessions,
+    messages: [newRow],
+    dismissOverlay: () => { dismissed += 1 },
+  }, { flushPassive: false })
+  assert.equal(host.renderPhaseSetStateCount, 0)
+  assert.ok(host.pendingPassiveCount > 0)
+
+  deferredMiss.resolve()
+  await flushAsync()
+
+  assert.equal(onUnavailableCalls, 0, 'old missing loadThrough resolving before passive cleanup must not trigger onUnavailable')
+  assert.equal(onLocatedCalls, 0)
+  assert.equal(loadOlderCalls, 0)
+  assert.equal(host.getNotice(), null, 'old missing loadThrough resolving before passive cleanup must not set notice')
+  assert.equal(collectNodes(host.tree, n => n.type === 'Toast').length, 0)
+  host.flushPassive()
+
+  // 3. Unmount runs useLayoutEffect cleanup synchronously before passive unmount cleanup flushes
+  const layoutRow = { id: 'm-layout-hit', eventSeq: 18, direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '同步卸载清理' }
+  const unmountHost = mountWithDeferredPassive({
+    sessionId: 's-layout-unmount',
+    sessions,
+    messages: [layoutRow],
+    dismissOverlay: () => { dismissed += 1 },
+  })
+  clickJumpRow(unmountHost.tree, layoutRow)
+
+  unmountHost.unmountCommitOnly()
+  unmountHitLoaded = true
+  deferredLayoutUnmount.resolve()
+  await flushAsync()
+
+  assert.equal(onLocatedCalls, 0, 'useLayoutEffect unmount cleanup cancels jump before passive cleanup runs')
+  assert.equal(onUnavailableCalls, 0)
+  assert.equal(dismissed, 0)
+  assert.equal(unmountHitTarget.scrolled.length, 0)
+  assert.equal(unmountHitTarget.hasAttribute('data-kode-relay-highlight'), false)
+  unmountHost.flushPassive()
+})
+
 test('inline RelayToggle / RelayCard / MessagingTool: non-button header, Style A peer link for local peers, plain text for unreachable remote peers, zero nested buttons', () => {
   const opened = []
   let cardOpen = false

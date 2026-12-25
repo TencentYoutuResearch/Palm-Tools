@@ -50,18 +50,25 @@
   const dispatchFinal = state => state === 'cancelled' || state === 'replied' || state === 'failed' || state === 'degraded' || state === 'error'
 
   /**
-   * Lexical 0.49.0 runs deletion and Shift+Enter commands synchronously inside
-   * `keydown` (`preventDefault()` suppresses `beforeinput`), where
+   * Lexical 0.49.0 runs deletion, Shift+Enter, and clipboard commands
+   * synchronously (`preventDefault()` suppresses `beforeinput`), where
    * `$createRangeSelectionFromDom` clones `prevSelection` instead of reading
-   * the live DOM selection (`window.event.type === "keydown"`). That deletes at
-   * the stale caret after fast click/arrow + Backspace (M7/M8) and after Blink
-   * coalesces `isSelectionChangeFromDOMUpdate` with an in-node caret move that
-   * `Wn`/`Rn` swallows permanently (M1).
+   * the live DOM selection (`window.event.type === "keydown"`). That acts at
+   * the stale caret/range after fast click/arrow + Backspace/Copy/Cut/Paste
+   * (M7/M8) and after Blink coalesces `isSelectionChangeFromDOMUpdate` with an
+   * in-node selection move that `Wn`/`Rn` swallows permanently (M1).
    */
+  const COMPOSER_CLIPBOARD_EVENTS = new Set(['copy', 'cut', 'paste'])
   function composerNeedsLiveSelection(event) {
-    if (!event || typeof event.key !== 'string') return false
+    if (!event) return false
+    if (COMPOSER_CLIPBOARD_EVENTS.has(event.type)) return true
+    if (typeof event.key !== 'string') return false
     if (event.key === 'Backspace' || event.key === 'Delete') return true
     if (event.key === 'Enter' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) return true
+    if (Boolean(event.metaKey) !== Boolean(event.ctrlKey) && !event.altKey) {
+      const key = event.key.toLowerCase()
+      if (key === 'v' || (!event.shiftKey && (key === 'c' || key === 'x'))) return true
+    }
     if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
       const key = event.key.toLowerCase()
       return key === 'h' || key === 'd' || key === 'k' || key === 'o'
@@ -106,10 +113,11 @@
     }
     if (synced()) return false
     // When `isSelectionChangeFromDOMUpdate` is still true and `Rn()` matches an
-    // interior text offset, the first `selectionchange` only clears that flag;
-    // the second runs `Ai()` to build `_pendingEditorState` from the live DOM.
+    // interior text offset, the first `selectionchange` only clears that flag
+    // (even if a stale `_pendingEditorState` is already queued); the second
+    // runs `Ai()` to build `_pendingEditorState` from the live DOM.
     doc.dispatchEvent(new EventCtor('selectionchange'))
-    if (!editor._pendingEditorState && !synced()) doc.dispatchEvent(new EventCtor('selectionchange'))
+    if (!synced()) doc.dispatchEvent(new EventCtor('selectionchange'))
     if (editor._pendingEditorState) editor.update?.(() => {}, { discrete: true })
     return true
   }
@@ -297,6 +305,27 @@
           if (span) live.current.inputActions.insertText(clean, span)
         },
       })
+      const onClipboard = event => {
+        if (event?.type === 'cut' || event?.type === 'paste') clearRightGuard()
+        const root = editor?.getRootElement?.()
+        const composing = Boolean(event?.isComposing || root?.hasAttribute?.('data-composer-composing') || editor?.isComposing?.())
+        syncComposerDomSelection(editor, event, composing)
+      }
+      let clipboardRoot = null
+      const bindClipboardRoot = next => {
+        if (clipboardRoot === next) return
+        if (typeof clipboardRoot?.removeEventListener === 'function') {
+          for (const type of COMPOSER_CLIPBOARD_EVENTS) clipboardRoot.removeEventListener(type, onClipboard, true)
+        }
+        clipboardRoot = next ?? null
+        if (typeof clipboardRoot?.addEventListener === 'function') {
+          for (const type of COMPOSER_CLIPBOARD_EVENTS) clipboardRoot.addEventListener(type, onClipboard, true)
+        }
+      }
+      const unregisterRoot = typeof editor?.registerRootListener === 'function'
+        ? editor.registerRootListener(bindClipboardRoot)
+        : (bindClipboardRoot(editor?.getRootElement?.()), undefined)
+      if (!clipboardRoot) bindClipboardRoot(editor?.getRootElement?.())
       const unregister = editor?.registerUpdateListener?.(() => queueMicrotask(() => {
         const draft = keyboard.snapshot?.draft ?? ''
         const guard = recall.state.rightGuard
@@ -311,7 +340,7 @@
         if (clean !== draft && canRewritePlainDraft()) live.current.inputActions?.setDraft(clean)
         recall.observe()
       }))
-      return () => { clearRightGuard(); unregisterGuard(); unregister?.() }
+      return () => { clearRightGuard(); unregisterGuard(); unregisterRoot?.(); bindClipboardRoot(null); unregister?.() }
     }, [recall])
     const body = h(native, { ...props, keyboard: recall?.keyboard ?? keyboard })
     if (!dispatchReceipt) return body

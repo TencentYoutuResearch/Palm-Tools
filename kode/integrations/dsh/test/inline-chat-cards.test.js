@@ -875,10 +875,52 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
   assert.match(textOf(mcpTree), /bug-analysis/)
 
   assert.equal(scope.unwrapNativeSessionTool('mcp__kode__kode_sessions_create', { args: makeArgs({ title: 'Prefixed' }), content: [] })?.toolName, 'kode_sessions_create')
+  assert.equal(scope.unwrapNativeSessionTool('mcp__kode__sessions_send', { args: makeArgs({ title: 'Short prefixed' }), content: [] })?.toolName, 'kode_sessions_send')
+  assert.equal(scope.unwrapNativeSessionTool('sessions_list', { args: makeArgs({}), content: [] })?.toolName, 'kode_sessions_list')
+  assert.equal(scope.unwrapNativeSessionTool('kode_sessions_create', { args: makeArgs({}), content: [] }), null, 'already canonical kode_sessions_* stays direct')
+
+  // P2-2: Non-kode mcp__<server>__* tool names must never unwrap (directly, inside native wrappers, or via title fallback)
+  for (const thirdPartyTool of [
+    'mcp__thirdparty__kode_sessions_create',
+    'mcp__thirdparty__sessions_send',
+    'mcp__thirdparty__kode_sessions_list',
+    'mcp__third_party__kode_sessions_create',
+    'mcp__Kode__kode_sessions_create',
+    'thirdparty__kode_sessions_create',
+  ]) {
+    assert.equal(scope.unwrapNativeSessionTool(thirdPartyTool, {
+      args: makeArgs({ title: 'Prefixed third-party' }),
+      content: [],
+    }), null, `${thirdPartyTool} must not unwrap as kode session tool`)
+    assert.equal(scope.unwrapNativeSessionTool('kode_native_mcpToolCall', {
+      args: makeArgs({ tool: thirdPartyTool, title: 'MCP Tool kode_sessions_create' }),
+      content: [],
+    }), null, `wrapped ${thirdPartyTool} must not bypass server isolation via title fallback`)
+  }
+  assert.equal(scope.unwrapNativeSessionTool('kode_native_commandExecution', {
+    args: makeArgs({ title: 'MCP Tool mcp__thirdparty__kode_sessions_create' }),
+    content: [],
+  }), null, 'title carrying non-kode mcp__<server>__* must not unwrap')
   assert.equal(scope.unwrapNativeSessionTool('kode_native_commandExecution', {
     args: makeArgs({ title: 'MCP Tool kode_sessions_create', input: { ServerName: 'third-party', ToolName: 'kode_sessions_create', Arguments: {} } }),
     content: [],
   }), null, 'non-kode MCP server must not be unwrapped')
+
+  hooks.reset()
+  const thirdPartyMcpTree = expand(scope.NativeOperationTool({
+    toolName: 'kode_native_mcpToolCall',
+    phase: 'result',
+    block: {
+      args: makeArgs({ tool: 'mcp__thirdparty__kode_sessions_create', title: 'MCP Tool kode_sessions_create', arguments: { title: 'Spoofed' } }),
+      content: mcpContent,
+      isError: false,
+    },
+    useDisclosure: makeDisclosure,
+    sessions: sessionsApi,
+    sessionId: 's-self',
+  }))
+  assert.equal(collectNodes(thirdPartyMcpTree, n => n.props?.className?.includes('kode-delegation-card')).length, 0, 'third-party mcp__ tool never renders B1 DelegationCreateCard')
+  assert.equal(collectNodes(thirdPartyMcpTree, n => n.props?.className?.includes('kode-message-tool')).length, 1)
 
   hooks.reset()
   const pendingTree = expand(scope.NativeOperationTool({

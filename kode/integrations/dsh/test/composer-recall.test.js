@@ -596,6 +596,229 @@ test('capture-phase delete/linebreak keydown syncs stale Lexical DOM selection a
   assert.deepEqual(dispatched, [])
 })
 
+test('syncComposerDomSelection dispatches second selectionchange when stale _pendingEditorState coexists with isSelectionChangeFromDOMUpdate, and syncs Cmd/Ctrl+C/X/V plus capture copy/cut/paste events', () => {
+  const docListeners = {}, dispatched = [], discreteUpdates = [], drafts = []
+  const makeTrackedRoot = doc => {
+    const map = new Map()
+    const el = {
+      isContentEditable: true,
+      ownerDocument: doc,
+      listeners: map,
+      contains: null,
+      setAttribute() {},
+      removeAttribute() {},
+      hasAttribute: () => false,
+      closest: () => el,
+      querySelector: () => null,
+      addEventListener(type, fn, capture) {
+        const key = `${type}:${Boolean(capture)}`
+        const list = map.get(key) ?? []
+        list.push(fn)
+        map.set(key, list)
+      },
+      removeEventListener(type, fn, capture) {
+        const key = `${type}:${Boolean(capture)}`
+        const list = (map.get(key) ?? []).filter(item => item !== fn)
+        if (list.length) map.set(key, list)
+        else map.delete(key)
+      },
+      dispatchCapture(event) {
+        for (const fn of [...(map.get(`${event.type}:true`) ?? [])]) fn(event)
+      },
+    }
+    return el
+  }
+
+  const scope = load()
+  scope.Event = class Event { constructor(type) { this.type = type } }
+  const textNode = { nodeType: 3, nodeValue: 'abcdef', parentElement: null }
+  const textSpan = { nodeType: 1, firstChild: textNode, closest: () => null }
+  textNode.parentElement = textSpan
+
+  const domSelection = { rangeCount: 1, anchorNode: textNode, anchorOffset: 6, focusNode: textNode, focusOffset: 6 }
+  let lexSelection = { anchor: { key: 't1', offset: 6, type: 'text' }, focus: { key: 't1', offset: 6, type: 'text' } }
+  let isFromDOMUpdate = false
+
+  const doc = {
+    activeElement: null,
+    defaultView: { Event: scope.Event, getSelection: () => domSelection },
+    addEventListener: (type, fn) => { docListeners[type] = fn },
+    removeEventListener() {},
+    dispatchEvent(event) {
+      dispatched.push(event.type)
+      if (event.type !== 'selectionchange') return true
+      // First selectionchange after DOM update clears flag and returns without touching stale _pendingEditorState.
+      if (isFromDOMUpdate) {
+        isFromDOMUpdate = false
+        const interior = off => off !== 0 && off !== textNode.nodeValue.length
+        if (interior(domSelection.anchorOffset) && interior(domSelection.focusOffset)) return true
+      }
+      editor._pendingEditorState = {
+        ...(editor._pendingEditorState ?? {}),
+        _selection: {
+          anchor: { key: 't1', offset: domSelection.anchorOffset, type: 'text' },
+          focus: { key: 't1', offset: domSelection.focusOffset, type: 'text' },
+        },
+      }
+      return true
+    },
+  }
+
+  const root = makeTrackedRoot(doc)
+  const swappedRoot = makeTrackedRoot(doc)
+  root.contains = node => node === root || node === textSpan || node === textNode
+  swappedRoot.contains = node => node === swappedRoot || node === textSpan || node === textNode
+  doc.activeElement = root
+
+  let currentRoot = root
+  let rootListener = null
+  const cleanups = []
+  const updates = []
+  const editor = {
+    _pendingEditorState: null,
+    _inputState: { compositionPhase: 'idle' },
+    getRootElement: () => currentRoot,
+    isEditable: () => true,
+    isComposing: () => false,
+    getElementByKey: key => key === 't1' ? textSpan : null,
+    getEditorState: () => ({ _selection: lexSelection }),
+    registerRootListener(fn) {
+      rootListener = fn
+      fn(currentRoot, null)
+      return () => { if (rootListener === fn) rootListener = null }
+    },
+    update(fn, options) {
+      discreteUpdates.push(Boolean(options?.discrete))
+      fn()
+      if (this._pendingEditorState) {
+        lexSelection = this._pendingEditorState._selection
+        this._pendingEditorState = null
+      }
+    },
+    registerUpdateListener: fn => { updates.push(fn); return () => {} },
+  }
+  const keyboard = {
+    snapshot: { phase: 'plain', draft: 'abcdef', occurrences: [] },
+    caretSpan: () => ({ start: 6, end: 6 }),
+    editor,
+    arbitrate: () => 'pass',
+    submit() {},
+  }
+  scope.document = doc
+  scope.useEffect = fn => { const c = fn(); if (typeof c === 'function') cleanups.push(c) }
+  scope.ComposerRecall({
+    native: 'bar',
+    keyboard,
+    sessionId: 's1',
+    inputActions: { setDraft: text => drafts.push(text) },
+    useChat: () => undefined,
+  })
+
+  // ── P2-1: Existing stale _pendingEditorState + isSelectionChangeFromDOMUpdate=true at interior offset ──
+  editor._pendingEditorState = {
+    pendingMarker: 'keep',
+    _selection: {
+      anchor: { key: 't1', offset: 5, type: 'text' },
+      focus: { key: 't1', offset: 5, type: 'text' },
+    },
+  }
+  isFromDOMUpdate = true
+  domSelection.anchorOffset = 2
+  domSelection.focusOffset = 4
+  docListeners.keydown({ key: 'Backspace', target: textSpan })
+  assert.deepEqual(dispatched, ['selectionchange', 'selectionchange'], 'must not skip second selectionchange when stale _pendingEditorState existed on entry')
+  assert.deepEqual(discreteUpdates, [true])
+  assert.deepEqual({ anchor: lexSelection.anchor.offset, focus: lexSelection.focus.offset }, { anchor: 2, focus: 4 })
+
+  // ── P3-2a: Cmd/Ctrl+C/X/V (and Cmd/Ctrl+Shift+V) sync stale DOM selection; Alt / Ctrl+Meta / Cmd+Shift+C/X / plain c/x/v do not ──
+  for (const [idx, ev] of [
+    { key: 'c', metaKey: true },
+    { key: 'x', metaKey: true },
+    { key: 'v', metaKey: true },
+    { key: 'C', ctrlKey: true },
+    { key: 'X', ctrlKey: true },
+    { key: 'V', ctrlKey: true },
+    { key: 'v', metaKey: true, shiftKey: true },
+  ].entries()) {
+    dispatched.length = 0; discreteUpdates.length = 0
+    const start = idx % 3, end = start + 2
+    domSelection.anchorOffset = start
+    domSelection.focusOffset = end
+    docListeners.keydown({ ...ev, target: root })
+    assert.deepEqual(dispatched, ['selectionchange'], `${JSON.stringify(ev)} syncs stale selection`)
+    assert.deepEqual(discreteUpdates, [true])
+    assert.deepEqual({ anchor: lexSelection.anchor.offset, focus: lexSelection.focus.offset }, { anchor: start, focus: end })
+  }
+
+  dispatched.length = 0; discreteUpdates.length = 0
+  domSelection.anchorOffset = 1; domSelection.focusOffset = 5
+  for (const ev of [
+    { key: 'c' },
+    { key: 'x' },
+    { key: 'v' },
+    { key: 'c', metaKey: true, altKey: true },
+    { key: 'x', ctrlKey: true, altKey: true },
+    { key: 'v', metaKey: true, ctrlKey: true },
+    { key: 'c', metaKey: true, shiftKey: true },
+    { key: 'x', ctrlKey: true, shiftKey: true },
+  ]) {
+    docListeners.keydown({ ...ev, target: root })
+  }
+  assert.deepEqual(dispatched, [], 'plain c/x/v, Alt combos, Ctrl+Meta, and DevTools Cmd/Ctrl+Shift+C/X must not sync')
+
+  // ── P3-2b: Capture-phase copy/cut/paste on composer root sync stale DOM selection (including right-click menu without keydown) ──
+  assert.equal(root.listeners.get('copy:true')?.length, 1)
+  assert.equal(root.listeners.get('cut:true')?.length, 1)
+  assert.equal(root.listeners.get('paste:true')?.length, 1)
+
+  for (const [idx, type] of ['copy', 'cut', 'paste'].entries()) {
+    dispatched.length = 0; discreteUpdates.length = 0
+    const start = idx + 1, end = idx + 3
+    domSelection.anchorOffset = start
+    domSelection.focusOffset = end
+    if (type === 'cut') {
+      // Combine stale _pendingEditorState + M1 on right-click cut as well
+      editor._pendingEditorState = {
+        _selection: { anchor: { key: 't1', offset: 0, type: 'text' }, focus: { key: 't1', offset: 6, type: 'text' } },
+      }
+      isFromDOMUpdate = true
+    }
+    root.dispatchCapture({ type, target: textSpan })
+    assert.deepEqual(dispatched, type === 'cut' ? ['selectionchange', 'selectionchange'] : ['selectionchange'], `capture ${type} syncs stale DOM selection`)
+    assert.deepEqual(discreteUpdates, [true])
+    assert.deepEqual({ anchor: lexSelection.anchor.offset, focus: lexSelection.focus.offset }, { anchor: start, focus: end })
+
+    // Already-synced selection (or browser clipboard event immediately after Cmd/Ctrl+C/X/V keydown): 0 synthetic events!
+    dispatched.length = 0; discreteUpdates.length = 0
+    root.dispatchCapture({ type, target: textSpan })
+    assert.deepEqual(dispatched, [], `already-synced ${type} dispatches 0 synthetic selectionchange events`)
+    assert.deepEqual(discreteUpdates, [], `already-synced ${type} runs 0 discrete updates`)
+  }
+
+  // Right-click cut immediately after ArrowRight clears rightGuard instead of reverting the cut draft
+  docListeners.keydown({ key: 'ArrowRight', target: root })
+  root.dispatchCapture({ type: 'cut', target: textSpan })
+  keyboard.snapshot = { phase: 'plain', draft: 'abef', occurrences: [] }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, [], 'capture cut disarms rightGuard so real cut edits are kept')
+
+  // Root swap moves capture listeners cleanly, and unmount removes all copy/cut/paste listeners
+  currentRoot = swappedRoot
+  doc.activeElement = swappedRoot
+  rootListener?.(swappedRoot, root)
+  assert.equal(root.listeners.size, 0, 'previous root listeners removed on root swap')
+  assert.equal(swappedRoot.listeners.get('copy:true')?.length, 1)
+  assert.equal(swappedRoot.listeners.get('cut:true')?.length, 1)
+  assert.equal(swappedRoot.listeners.get('paste:true')?.length, 1)
+
+  while (cleanups.length) cleanups.pop()()
+  assert.equal(swappedRoot.listeners.size, 0, 'all capture copy/cut/paste listeners removed on unmount')
+  dispatched.length = 0
+  domSelection.anchorOffset = 0; domSelection.focusOffset = 2
+  swappedRoot.dispatchCapture({ type: 'paste', target: swappedRoot })
+  assert.deepEqual(dispatched, [])
+})
+
 const CHROME_PATH = resolveChrome()
 function resolveOptionalPackageDir(specifier) {
   try {
@@ -876,6 +1099,22 @@ test('headless Chrome: Lexical 0.49.0 M1/M7/M8 delete-key sync and occurrences g
     await evalJs('window.__T__.editor.update(() => { window.__HARNESS__.Lexical.$getRoot().getFirstChild().getLastChild().setTextContent(" \\u001d"); }, { discrete: true })')
     await sleep(25)
     assert.deepEqual(await evalJs('({ occ: window.__T__.state().occurrences, calls: window.__T__.state().setDraftCalls })'), { occ: 1, calls: [] })
+
+    // P2-1 + P3-2 in real Lexical 0.49.0: stale _pendingEditorState + M1 Backspace, and right-click paste at stale range [1, 4].
+    await evalJs('(() => { window.boot(true); window.__T__.triggerM1("abcdef", 3); })()')
+    await sleep(40)
+    await evalJs('(() => { window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true; window.__T__.editor._pendingEditorState = window.__T__.editor.getEditorState(); })()')
+    await press('Backspace')
+    await sleep(20)
+    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, caret: window.__T__.state().caret, sc: window.__T__.state().syntheticSc })'), { draft: 'abdef', caret: { start: 2, end: 2 }, sc: 2 })
+
+    await evalJs('window.boot(true); window.__T__.shell.setDraft("abcdef")')
+    await evalJs('(() => { window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true; const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode(); window.getSelection().setBaseAndExtent(t, 1, t, 4); const dt = new DataTransfer(); dt.setData("text/plain", "XYZ"); t.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt })); })()')
+    await sleep(20)
+    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, sc: window.__T__.state().syntheticSc })'), { draft: 'aXYZef', sc: 2 })
+    await evalJs('(() => { const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode(); const dt = new DataTransfer(); dt.setData("text/plain", "!"); t.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt })); })()')
+    await sleep(20)
+    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, sc: window.__T__.state().syntheticSc })'), { draft: 'aXYZ!ef', sc: 2 })
   } finally {
     ws?.close()
     if (chrome) {

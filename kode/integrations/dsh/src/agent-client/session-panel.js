@@ -386,29 +386,42 @@
     const workspaceSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
     const [notice, setNotice] = typeof useState === 'function' ? useState(null) : [null, () => {}]
     const jumpState = typeof useRef === 'function' ? useRef({ token: 0, noticeSeq: 0 }) : { current: { token: 0, noticeSeq: 0 } }
+    const prevSessionId = typeof useRef === 'function' ? useRef(sessionId) : { current: sessionId }
+    if (!Object.is(prevSessionId.current, sessionId)) {
+      prevSessionId.current = sessionId
+      jumpState.current.token = (jumpState.current.token ?? 0) + 1
+    }
     if (typeof useEffect === 'function') {
       useEffect(() => {
         setNotice(null)
-        return () => {
-          jumpState.current.token = (jumpState.current.token ?? 0) + 1
-        }
       }, [sessionId])
     }
-    const showUnavailableNotice = () => {
+    const useCleanupEffect = typeof useLayoutEffect === 'function'
+      ? useLayoutEffect
+      : (typeof React === 'object' && typeof React?.useLayoutEffect === 'function'
+        ? React.useLayoutEffect
+        : (typeof useEffect === 'function' ? useEffect : null))
+    if (useCleanupEffect) {
+      useCleanupEffect(() => () => {
+        jumpState.current.token = (jumpState.current.token ?? 0) + 1
+      }, [])
+    }
+    const showUnavailableNotice = targetSessionId => {
       const nextId = (jumpState.current.noticeSeq ?? 0) + 1
       jumpState.current.noticeSeq = nextId
-      setNotice({ id: nextId, text: kodeT('暂未在当前会话中找到该通信消息') })
+      setNotice({ id: nextId, sessionId: targetSessionId, text: kodeT('暂未在当前会话中找到该通信消息') })
     }
     const handleJump = row => {
       const token = (jumpState.current.token ?? 0) + 1
       jumpState.current.token = token
+      const isCurrent = () => jumpState.current.token === token && Object.is(prevSessionId.current, sessionId)
       void jumpToRelayMessage({
         row,
         sessionId,
         sessions,
-        isCurrent: () => jumpState.current.token === token,
-        onLocated: () => dismissOverlay?.(),
-        onUnavailable: showUnavailableNotice,
+        isCurrent,
+        onLocated: () => { if (isCurrent()) dismissOverlay?.() },
+        onUnavailable: () => { if (isCurrent()) showUnavailableNotice(sessionId) },
       })
     }
     const rowProps = row => {
@@ -448,18 +461,19 @@
         detailTitle: `${peer.direction} ${peer.name}`, actionLabel: `${title}，${state}，${peer.direction} ${peer.name}`,
         trailing: h(RelayLocateIcon, { size: 14 }) }
     }
+    const activeNotice = notice && (!('sessionId' in notice) || Object.is(notice.sessionId, sessionId)) ? notice : null
     return h(React.Fragment, null,
       h(PanelList, { key: cardKey(sessionId), rows: messages.toReversed(), renderFactorySlot,
         renderRow: row => h(SessionPanelRow, { key: row.id, ...rowProps(row), compact: true, onClick: () => handleJump(row) }) }),
-      notice && (typeof Toast !== 'undefined'
+      activeNotice && (typeof Toast !== 'undefined'
         ? h(Toast, {
-          key: notice.id,
-          text: notice.text,
+          key: activeNotice.id,
+          text: activeNotice.text,
           icon: typeof IconInfoOutlineRegular !== 'undefined' ? h(IconInfoOutlineRegular) : undefined,
           holdMs: 3000,
-          onDone: () => setNotice(current => current?.id === notice.id ? null : current),
+          onDone: () => setNotice(current => current?.id === activeNotice.id ? null : current),
         })
-        : h('p', { className: 'kode-panel-meta kode-relay-jump-notice', role: 'status', 'aria-live': 'polite' }, notice.text)))
+        : h('p', { className: 'kode-panel-meta kode-relay-jump-notice', role: 'status', 'aria-live': 'polite' }, activeNotice.text)))
   }
   function RelayLocateIcon({ size = 14 }) {
     return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, 'data-relay-jump-icon': '' },
@@ -540,8 +554,9 @@
     })
   }
   async function jumpToRelayMessage({ row, sessionId, sessions, doc = globalThis.document, isCurrent = () => true, onLocated, onUnavailable } = {}) {
+    if (!isCurrent()) return false
     if (!row || (!row.id && !row.callId) || !doc) {
-      onUnavailable?.()
+      if (isCurrent()) onUnavailable?.()
       return false
     }
     let target = findRelayTargetElement(row, sessionId, doc)
@@ -579,7 +594,7 @@
     }
     if (!isCurrent()) return false
     if (!target) {
-      onUnavailable?.()
+      if (isCurrent()) onUnavailable?.()
       return false
     }
     const scope = sessionId ? doc.querySelector?.(`[data-conversation-session="${escapeCssAttr(sessionId)}"]`) ?? doc : doc
@@ -591,7 +606,7 @@
       }
       if (!isCurrent()) return false
       if (!target) {
-        onUnavailable?.()
+        if (isCurrent()) onUnavailable?.()
         return false
       }
       await waitRelayFrame()
@@ -1435,8 +1450,37 @@
         h('div', { className: 'kode-tool-detail' }, h(Button, { variant: 'outline', onClick: () => setDetails(true) }, '查看 Subagent'))),
       details && h(NativeSubagentDetails, { child, onClose: () => setDetails(false) }))
   }
-  const SESSION_TOOL_PATTERN = /(?:^|__)(?:kode_)?sessions_(list|create|send|read|wait)$/
+  const SESSION_TOOL_PATTERN = /^(?:kode_)?sessions_(list|create|send|read|wait)$/
+  const MCP_QUALIFIED_TOOL_PATTERN = /^mcp__([^_].*?)__(.+)$/
   const SESSION_TOOL_TITLE_PATTERN = /\b(?:kode_)?sessions_(list|create|send|read|wait)\b/
+  const isKodeServer = server => server === 'kode'
+  const parseKodeSessionToolName = value => {
+    if (typeof value !== 'string') return { server: null, action: null }
+    const trimmed = value.trim()
+    if (!trimmed) return { server: null, action: null }
+    const mcpMatch = MCP_QUALIFIED_TOOL_PATTERN.exec(trimmed)
+    if (mcpMatch) {
+      const [, server, innerTool] = mcpMatch
+      return {
+        server,
+        action: isKodeServer(server) ? (SESSION_TOOL_PATTERN.exec(innerTool)?.[1] ?? null) : null,
+      }
+    }
+    if (trimmed.startsWith('mcp__')) return { server: '', action: null }
+    return { server: null, action: SESSION_TOOL_PATTERN.exec(trimmed)?.[1] ?? null }
+  }
+  const parseKodeSessionToolTitle = title => {
+    if (typeof title !== 'string' || !title.trim()) return null
+    for (const token of title.trim().split(/\s+/)) {
+      const cleanToken = token.replace(/^[^A-Za-z0-9_]+|[^A-Za-z0-9_]+$/g, '')
+      if (cleanToken.startsWith('mcp__')) {
+        const parsed = parseKodeSessionToolName(cleanToken)
+        if (!isKodeServer(parsed.server)) return null
+        if (parsed.action) return parsed.action
+      }
+    }
+    return SESSION_TOOL_TITLE_PATTERN.exec(title)?.[1] ?? null
+  }
   const parseJsonObject = value => {
     if (value && typeof value === 'object' && !Array.isArray(value)) return value
     if (typeof value !== 'string') return null
@@ -1475,26 +1519,43 @@
       if (typeof block.args?.text === 'function') return block.args.text(key)
       return typeof block.args?.[key] === 'string' ? block.args[key] : undefined
     }
-    const directMatch = SESSION_TOOL_PATTERN.exec(toolName)
-    if (directMatch) {
-      if (toolName === `kode_sessions_${directMatch[1]}`) return null
-      return { toolName: `kode_sessions_${directMatch[1]}`, block }
+    const rawInput = parseJsonObject(readArg('input') ?? readArg('rawInput'))
+    const serverName = [
+      readText('server'),
+      readText('ServerName'),
+      rawInput?.ServerName,
+      rawInput?.server,
+    ].find(val => typeof val === 'string' && val.trim())
+    const hasNonKodeServer = typeof serverName === 'string' && !isKodeServer(serverName.trim())
+    const directParsed = parseKodeSessionToolName(toolName)
+    if (directParsed.server !== null) {
+      if (!isKodeServer(directParsed.server) || !directParsed.action || hasNonKodeServer) return null
+      return { toolName: `kode_sessions_${directParsed.action}`, block }
+    }
+    if (directParsed.action) {
+      if (hasNonKodeServer || toolName.trim() === `kode_sessions_${directParsed.action}`) return null
+      return { toolName: `kode_sessions_${directParsed.action}`, block }
     }
     if (toolName !== 'kode_native_mcpToolCall' && toolName !== 'kode_native_commandExecution') return null
-    const rawInput = parseJsonObject(readArg('input') ?? readArg('rawInput'))
+    if (hasNonKodeServer) return null
     const rawArgsField = parseJsonObject(readArg('arguments'))
-    const serverName = readText('server') ?? readText('ServerName') ?? rawInput?.ServerName ?? rawInput?.server
-    if (typeof serverName === 'string' && serverName.trim() && serverName.trim() !== 'kode') return null
-    const candidateName = [
+    const candidateValues = [
       readText('tool'),
       readText('name'),
       readText('ToolName'),
       rawInput?.ToolName,
       rawInput?.tool,
       rawInput?.name,
-    ].find(val => typeof val === 'string' && SESSION_TOOL_PATTERN.test(val))
-    const matched = (candidateName && SESSION_TOOL_PATTERN.exec(candidateName)?.[1])
-      ?? SESSION_TOOL_TITLE_PATTERN.exec(readText('title') ?? '')?.[1]
+    ].filter(val => typeof val === 'string' && val.trim())
+    let matched = null
+    for (const val of candidateValues) {
+      const parsed = parseKodeSessionToolName(val)
+      if (parsed.server !== null && !isKodeServer(parsed.server)) return null
+      if (!matched && parsed.action) matched = parsed.action
+    }
+    if (!matched && candidateValues.every(val => val.trim() === 'call_mcp_tool')) {
+      matched = parseKodeSessionToolTitle(readText('title'))
+    }
     if (!matched) return null
     const innerArgs = parseJsonObject(rawInput?.Arguments)
       ?? parseJsonObject(rawInput?.arguments)
