@@ -140,9 +140,9 @@ const truthy = value => !(value === false || value == null || value === 0 || val
 const text = value => String(value ?? '');
 const FUNCTIONS = {
   always: () => true,
-  cancelled: ({ cancelled }) => cancelled === true,
-  failure: ({ needs }) => Object.values(needs).some(job => job.result === 'failure'),
-  success: ({ needs }) => Object.values(needs).every(job => job.result === 'success'),
+  cancelled: (_args, { cancelled }) => cancelled === true,
+  failure: (_args, { needs, chain }) => Object.values(chain ?? needs).some(job => needed(job).result === 'failure'),
+  success: (_args, { needs, chain }) => Object.values(chain ?? needs).every(job => needed(job).result === 'success'),
   contains: ([search, item]) => (Array.isArray(search)
     ? search.some(value => equal(value, item))
     : text(search).toLowerCase().includes(text(item).toLowerCase())),
@@ -205,15 +205,19 @@ const list = needs => (needs === undefined ? [] : Array.isArray(needs) ? needs :
 const needed = results => (typeof results === 'string' ? { result: results } : results);
 const success = needs => Object.fromEntries(list(needs).map(id => [id, 'success']));
 
-/** Whether GitHub starts `job` when its `needs` ended with `results` (job id → result or `{ result, outputs }`). */
-export function starts(job, { results = {}, github = {}, inputs = {}, cancelled = false }) {
+/**
+ * Whether GitHub starts `job` when its `needs` ended with `results` (job id → result or `{ result, outputs }`).
+ * `chain` holds the results of every job it inherits: without a status function,
+ * GitHub's implicit success() also fails when an ancestor was skipped.
+ */
+export function starts(job, { results = {}, github = {}, inputs = {}, cancelled = false, chain } = {}) {
   const needs = Object.fromEntries(list(job.needs).map(id => [id, needed(results[id] ?? 'success')]));
-  const contexts = { needs, github, inputs, cancelled };
+  const contexts = { needs, github, inputs, cancelled, chain };
   const tree = parse((job.if ?? 'success()').trim().replace(/^\$\{\{([\s\S]*)\}\}$/, '$1'));
   const allowed = truthy(run(tree, contexts));
-  // Without a status function, a job with `needs` also requires every need to have succeeded.
-  return allowed && (job.needs === undefined || calls(tree).some(name => STATUS_FUNCTIONS.includes(name))
-    || Object.values(needs).every(entry => entry.result === 'success'));
+  // Without a status function of its own, a job with `needs` also requires every job it inherits to have succeeded.
+  return allowed && (job.needs === undefined || (job.if !== undefined && calls(tree).some(name => STATUS_FUNCTIONS.includes(name)))
+    || Object.values(chain ?? needs).every(entry => needed(entry).result === 'success'));
 }
 
 /** The matrix contexts of `job`, one per leg. An `include`-only matrix lists its legs; explicit keys combine. */
@@ -403,6 +407,114 @@ function publishingGatesRule(release) {
   return problems;
 }
 
+/**
+ * A skipped verify suppresses GitHub's implicit success() along the whole needs
+ * chain, not just for its direct needs. Run 51806858400 reused a green main run,
+ * built the Linux bundle, then silently skipped the desktop apps, the CLI
+ * package and the release because their `if` conditions never mentioned a
+ * status function. Every build job publish-release requires must spell out the
+ * reused/succeeded verify gate (or the success of the need that carries it),
+ * and must stay stopped for a red or cancelled upstream.
+ */
+function releaseBuildChainRule(release) {
+  const publisher = release.jobs['publish-release'];
+  if (!publisher) return [`${RELEASE}: publish-release is gone; the required build jobs were not checked`];
+  const problems = [];
+  const required = [...String(publisher.if ?? '').matchAll(/needs\.([A-Za-z_][A-Za-z0-9_-]*)\.result == 'success'/g)]
+    .map(match => match[1]);
+  const needsOf = id => list(release.jobs[id]?.needs);
+  for (const id of required) {
+    if (!release.jobs[id]) problems.push(`${RELEASE}: publish-release requires ${id}, which is gone`);
+    if (!list(publisher.needs).includes(id)) problems.push(`${RELEASE}: publish-release reads needs.${id}.result without waiting for ${id}`);
+  }
+  const chains = new Map();
+  const chainOf = (id, seen = new Set()) => {
+    if (chains.has(id)) return chains.get(id);
+    if (seen.has(id)) throw new Error(`${RELEASE}: the needs of ${id} form a cycle`);
+    seen.add(id);
+    const chain = new Set();
+    for (const need of needsOf(id)) {
+      chain.add(need);
+      for (const ancestor of chainOf(need, seen)) chain.add(ancestor);
+    }
+    seen.delete(id);
+    chains.set(id, [...chain]);
+    return chains.get(id);
+  };
+  const build = Object.keys(release.jobs).filter(id => required.some(root => root === id || chainOf(root).includes(id))
+    && !['verify', 'verify-plan', 'publish-release'].includes(id));
+  for (const id of build) {
+    if (!chainOf(id).includes('verify')) problems.push(`${RELEASE}: ${id} no longer inherits verify; the publishing gates were not checked`);
+    const condition = String(release.jobs[id].if ?? 'success()');
+    const tree = parse(condition.trim().replace(/^\$\{\{([\s\S]*)\}\}$/, '$1'));
+    const used = calls(tree);
+    if (!used.includes('always') || !used.includes('cancelled')) {
+      problems.push(`${RELEASE}: ${id} does not spell out always() && !cancelled(); a skipped verify in its needs chain suppresses it`);
+    }
+    for (const [, name] of condition.matchAll(/needs\.([A-Za-z_][A-Za-z0-9_-]*)\.result/g)) {
+      if (!needsOf(id).includes(name)) {
+        problems.push(`${RELEASE}: ${id} reads needs.${name}.result but only waits for ${needsOf(id).join(', ')}; GitHub reads that as null`);
+      }
+    }
+    // A direct need of verify must accept both a green verify and a legitimate skip.
+    if (needsOf(id).includes('verify') && !/needs\.verify\.result == 'skipped'/.test(condition)) {
+      problems.push(`${RELEASE}: ${id} waits for verify but does not handle its skipped result`);
+    }
+  }
+
+  // Evaluate the jobs in needs order so a bad result propagates the way it does
+  // in a run; forced results stand in for what upstream jobs actually reported.
+  const runJobs = (github, inputs, forced, cancelled = false) => {
+    const results = {};
+    const pending = Object.keys(release.jobs);
+    while (pending.length) {
+      const ready = pending.filter(id => needsOf(id).every(need => Object.hasOwn(results, need)));
+      if (!ready.length) throw new Error(`${RELEASE}: the jobs ${pending.join(', ')} wait for each other`);
+      for (const id of ready) {
+        const chain = Object.fromEntries(chainOf(id).map(ancestor => [ancestor, results[ancestor]]));
+        results[id] = forced[id] ?? (starts(release.jobs[id], { results, github, inputs, cancelled, chain }) ? 'success' : 'skipped');
+        pending.splice(pending.indexOf(id), 1);
+      }
+    }
+    return results;
+  };
+  const plan = skip => ({ 'verify-plan': { result: 'success', outputs: { skip: skip ? 'true' : '' } } });
+  const everyBuild = result => Object.fromEntries(build.map(id => [id, result]));
+  const stopped = { 'publish-release': 'skipped', 'publish-cli-backfill': 'skipped' };
+  const cases = [
+    { label: 'a reused green main run skips verify', github: TAG, inputs: {}, forced: plan(true),
+      expected: { ...everyBuild('success'), verify: 'skipped', 'publish-release': 'success', 'publish-cli-backfill': 'skipped' } },
+    { label: 'full verification succeeds', github: TAG, inputs: {}, forced: plan(false),
+      expected: { ...everyBuild('success'), verify: 'success', 'publish-release': 'success', 'publish-cli-backfill': 'skipped' } },
+    { label: 'verify fails', github: TAG, inputs: {}, forced: { ...plan(false), verify: 'failure' },
+      expected: { ...everyBuild('skipped'), ...stopped } },
+    ...build.flatMap(id => BAD_RESULTS.map(result => ({
+      label: `${id} is ${result} on a tag push`, github: TAG, inputs: {}, forced: { ...plan(false), [id]: result },
+      expected: Object.fromEntries([...build.filter(job => chainOf(job).includes(id)), ...Object.keys(stopped)]
+        .map(job => [job, 'skipped'])),
+    }))),
+    { label: 'the run is cancelled', github: TAG, inputs: {}, forced: plan(false), cancelled: true,
+      expected: { ...everyBuild('skipped'), ...stopped } },
+    { label: 'a CLI backfill is dispatched', github: BACKFILL, inputs: BACKFILL_INPUT, forced: plan(false),
+      expected: { ...everyBuild('skipped'), 'headless-cli': 'success', 'package-headless-cli': 'success',
+        'publish-cli-backfill': 'success', 'publish-release': 'skipped' } },
+    ...['verify', 'headless-cli', 'package-headless-cli'].flatMap(id => BAD_RESULTS.map(result => ({
+      label: `${id} is ${result} on a CLI backfill`, github: BACKFILL, inputs: BACKFILL_INPUT,
+      forced: { ...plan(false), [id]: result }, expected: { 'publish-cli-backfill': 'skipped' },
+    }))),
+  ];
+  for (const { label, github, inputs, forced, cancelled, expected } of cases) {
+    const results = runJobs(github, inputs, forced, cancelled);
+    for (const [id, wanted] of Object.entries(expected)) {
+      const result = needed(results[id] ?? 'missing').result;
+      if (result !== wanted) {
+        problems.push(`${RELEASE}: ${id} is ${result}, expected ${wanted}, when ${label}; a required build job must run only for a succeeded or legitimately skipped verify`);
+      }
+    }
+  }
+  return problems;
+}
+
 /** The release notice lists failures by result; listing the failures it knew missed `abandoned`. */
 function releaseNoticeListingRule(release) {
   return /\.value\.result != "success" and \.value\.result != "skipped"/.test(script(release.jobs['release-failure-notice'])) ? []
@@ -435,6 +547,7 @@ export function checkWorkflows({ ci, release, checks }) {
     ...changedPathsRule(ci, release),
     ...everyTestBinaryRule(ci),
     ...publishingGatesRule(release),
+    ...releaseBuildChainRule(release),
     ...releaseNoticeListingRule(release),
     ...['workflow-guard', 'main-ci-notice'].filter(name => !scriptTests.some(step => step.includes(`${name}.test.mjs`)))
       .map(name => `.github/workflows/pr-checks.yml: the lightweight job does not run ${name}.test.mjs`),

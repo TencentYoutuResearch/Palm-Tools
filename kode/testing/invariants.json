@@ -439,5 +439,18 @@
       "kode/scripts/workflow-guard.test.mjs",
       "kode/scripts/main-ci-notice.test.mjs"
     ]
+  },
+  {
+    "id": "release-builds-survive-skipped-verify",
+    "title": "Every build job a release must publish runs for a succeeded or legitimately skipped verify, and stays stopped when verification, an upstream job or the run fails",
+    "source_pr": 359,
+    "severity": "high",
+    "applies_to": [
+      ".github/workflows/release.yml",
+      "kode/scripts/workflow-guard.mjs"
+    ],
+    "verified_by": [
+      "kode/scripts/workflow-guard.test.mjs"
+    ]
   }
 ]
