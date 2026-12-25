@@ -1435,8 +1435,106 @@
         h('div', { className: 'kode-tool-detail' }, h(Button, { variant: 'outline', onClick: () => setDetails(true) }, '查看 Subagent'))),
       details && h(NativeSubagentDetails, { child, onClose: () => setDetails(false) }))
   }
-  function NativeOperationTool({toolName,phase,block,useDisclosure}) {
-    const {expanded:open,setExpanded:setOpen}=useDisclosure()
+  const SESSION_TOOL_PATTERN = /(?:^|__)(?:kode_)?sessions_(list|create|send|read|wait)$/
+  const SESSION_TOOL_TITLE_PATTERN = /\b(?:kode_)?sessions_(list|create|send|read|wait)\b/
+  const parseJsonObject = value => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value
+    if (typeof value !== 'string') return null
+    try {
+      const parsed = JSON.parse(value)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+    } catch { return null }
+  }
+  const argsViewFromObject = obj => {
+    const data = obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {}
+    return {
+      text: key => (Object.hasOwn(data, key) && typeof data[key] === 'string' ? data[key] : undefined),
+      value: key => (Object.hasOwn(data, key) ? data[key] : undefined),
+    }
+  }
+  const readMcpBlocksText = blocks => {
+    if (!Array.isArray(blocks)) return ''
+    return blocks
+      .filter(part => part && part.type === 'text' && typeof part.text === 'string')
+      .map(part => part.text)
+      .join('\n')
+  }
+  const serializeNativeOutput = value => {
+    if (typeof value === 'string') return value
+    if (value == null) return ''
+    try { return JSON.stringify(value) } catch { return '' }
+  }
+  function unwrapNativeSessionTool(toolName, block) {
+    if (typeof toolName !== 'string' || !block) return null
+    const readArg = key => {
+      if (typeof block.args?.value === 'function') return block.args.value(key)
+      if (typeof block.args?.text === 'function') return block.args.text(key)
+      return block.args?.[key]
+    }
+    const readText = key => {
+      if (typeof block.args?.text === 'function') return block.args.text(key)
+      return typeof block.args?.[key] === 'string' ? block.args[key] : undefined
+    }
+    const directMatch = SESSION_TOOL_PATTERN.exec(toolName)
+    if (directMatch) {
+      if (toolName === `kode_sessions_${directMatch[1]}`) return null
+      return { toolName: `kode_sessions_${directMatch[1]}`, block }
+    }
+    if (toolName !== 'kode_native_mcpToolCall' && toolName !== 'kode_native_commandExecution') return null
+    const rawInput = parseJsonObject(readArg('input') ?? readArg('rawInput'))
+    const rawArgsField = parseJsonObject(readArg('arguments'))
+    const serverName = readText('server') ?? readText('ServerName') ?? rawInput?.ServerName ?? rawInput?.server
+    if (typeof serverName === 'string' && serverName.trim() && serverName.trim() !== 'kode') return null
+    const candidateName = [
+      readText('tool'),
+      readText('name'),
+      readText('ToolName'),
+      rawInput?.ToolName,
+      rawInput?.tool,
+      rawInput?.name,
+    ].find(val => typeof val === 'string' && SESSION_TOOL_PATTERN.test(val))
+    const matched = (candidateName && SESSION_TOOL_PATTERN.exec(candidateName)?.[1])
+      ?? SESSION_TOOL_TITLE_PATTERN.exec(readText('title') ?? '')?.[1]
+    if (!matched) return null
+    const innerArgs = parseJsonObject(rawInput?.Arguments)
+      ?? parseJsonObject(rawInput?.arguments)
+      ?? rawArgsField
+      ?? (rawInput && !rawInput.ToolName && !rawInput.ServerName ? rawInput : null)
+      ?? {}
+    const rawOut = textContent(block.content)
+    const parsedOut = parseJsonObject(rawOut)
+    let innerRaw = rawOut
+    if (parsedOut) {
+      if (parsedOut.result?.structuredContent !== undefined) {
+        innerRaw = serializeNativeOutput(parsedOut.result.structuredContent)
+      } else if (Array.isArray(parsedOut.result?.content)) {
+        innerRaw = readMcpBlocksText(parsedOut.result.content)
+      } else if (parsedOut.aggregatedOutput !== undefined) {
+        innerRaw = serializeNativeOutput(parsedOut.aggregatedOutput)
+      } else if (parsedOut.rawOutput !== undefined) {
+        innerRaw = serializeNativeOutput(parsedOut.rawOutput)
+      } else if (parsedOut.address || parsedOut.message || Array.isArray(parsedOut.sessions) || Array.isArray(parsedOut.events)) {
+        innerRaw = rawOut
+      } else if (parsedOut.status && parsedOut.type) {
+        innerRaw = ''
+      }
+    }
+    const isError = Boolean(block.isError || parsedOut?.isError || parsedOut?.status === 'failed' || parsedOut?.status === 'declined')
+    return {
+      toolName: `kode_sessions_${matched}`,
+      block: {
+        ...block,
+        isError,
+        args: argsViewFromObject(innerArgs),
+        content: innerRaw ? [{ type: 'text', text: innerRaw }] : [],
+      },
+    }
+  }
+  function NativeOperationTool(props) {
+    const { toolName, phase, block, useDisclosure } = props
+    const { expanded: open, setExpanded: setOpen } = useDisclosure()
+    const unwrapped = unwrapNativeSessionTool(toolName, block)
+    if (unwrapped) return h(MessagingTool, { ...props, toolName: unwrapped.toolName, block: unwrapped.block })
     let input=block.args.value?.('input') ?? block.args.value?.('rawInput') ?? {}
     let output=textContent(block.content), result
     try{result=JSON.parse(output)}catch{}

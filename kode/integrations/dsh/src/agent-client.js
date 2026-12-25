@@ -413,7 +413,9 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       // Official renderers may already own these keys. Shadow them at a
       // separate priority so either activation order and hot reload are valid.
       yield ctx.slots.register({ name: 'tool.call.toolview', key: 'subagent_native', priority: -10 }, NativeSubagentTool)
-      for (const key of ['exec_command','apply_patch','kode_native_commandExecution','kode_native_fileChange','kode_native_operation']) yield ctx.slots.register({name:'tool.call.toolview',key,priority:-10},NativeOperationTool)
+      for (const key of ['exec_command', 'apply_patch', 'kode_native_commandExecution', 'kode_native_mcpToolCall', 'kode_native_fileChange', 'kode_native_operation']) {
+        yield ctx.slots.register({ name: 'tool.call.toolview', key, priority: -10, inject: sessionId => ({ sessions: ctx.sessions, sessionId }) }, NativeOperationTool)
+      }
     })
     ctx.effect(() => {
       const NAMES_FALLBACK_POLL_MS = 120_000

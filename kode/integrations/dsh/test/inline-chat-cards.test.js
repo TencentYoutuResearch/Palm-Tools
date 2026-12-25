@@ -489,6 +489,7 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     between('  function showPeerNavigationError(', '  function RelayToggle('),
     between('  function relayTime(', '  function HistoricalRelay('),
     between('  function relayKind(', '  function CommunicationRows('),
+    between('  const SESSION_TOOL_PATTERN =', '  function ConsoleOutput('),
     between('  function MessagingTool(', '  function SessionWorktreeStatus('),
   ].join('\n'), scope)
 
@@ -758,6 +759,134 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
   const alertBox = collectNodes(errCard, n => n.props?.role === 'alert')[0]
   assert.ok(alertBox)
   assert.match(textOf(alertBox), /ERR_BOT_UNAVAILABLE/)
+
+  // 6) Native ACP/MCP wrappers (Antigravity call_mcp_tool in commandExecution, Codex mcpToolCall, mcp__* prefix)
+  const agentClientSource = readFileSync(new URL('../src/agent-client.js', import.meta.url), 'utf8')
+  assert.match(agentClientSource, /'kode_native_commandExecution',\s*'kode_native_mcpToolCall'/, 'registers both native wrappers in tool.call.toolview')
+  assert.match(agentClientSource, /inject:\s*sessionId\s*=>\s*\(\{\s*sessions:\s*ctx\.sessions,\s*sessionId\s*\}\)\s*\},\s*NativeOperationTool/, 'injects sessions and sessionId into NativeOperationTool')
+  scope.TerminalBlock = 'TerminalBlock'
+  scope.changedFileSummary = () => ''
+  scope.IconEditOutlineRegular = 'IconEdit'
+  scope.IconApiOutlineRegular = 'IconApi'
+  scope.textContent = blocks => (Array.isArray(blocks) ? blocks.map(b => b?.text ?? '').join('') : (typeof blocks === 'string' ? blocks : ''))
+  const origBotOfSession = scope.botOfSession
+  scope.botOfSession = () => null
+  const agyResultPayload = {
+    address: { node_id: 'dsh-local-48974', session_id: 'mobile-baa0aecc9b5f71da6b59d7a25ab2b6634b67f5f1047bcdd63047a836d8f4d354' },
+    title: 'Test-Mock Partner Card',
+    cwd: '/Users/paradixchen/data/coding/app/kode',
+    agent: 'dsh:builtin-antigravity',
+    target_kind: 'bot',
+    bot_id: 'bot_7edbcdabf6004137',
+    bot_name: '小奏-Kode',
+    bot_session_mode: 'child',
+    delegation_chain: ['bot_9d4fbbdba79740a4', 'bot_7edbcdabf6004137'],
+    model: 'gemini-helium',
+    runtime: 'dsh',
+    status: 'assigned',
+    assignment: { id: 'e45dadd6-a922-4ca7-880f-1bf21167c6e9', status: 'received' },
+  }
+  const agyArgs = {
+    id: 'call_7595190617032816640',
+    type: 'commandExecution',
+    kind: 'execute',
+    title: 'MCP Tool kode_sessions_create',
+    input: {
+      ServerName: 'kode',
+      ToolName: 'kode_sessions_create',
+      Arguments: {
+        bot_id: 'bot_7edbcdabf6004137',
+        bot_session_mode: 'child',
+        cwd: '/Users/paradixchen/data/coding/app/kode',
+        permission_mode: 'plan',
+        task: '【Mock 卡片效果演示】',
+        title: 'Test-Mock Partner Card',
+      },
+    },
+    status: 'in_progress',
+    started: true,
+  }
+  const agyContent = [{
+    type: 'text',
+    text: JSON.stringify({ ...agyArgs, status: 'completed', aggregatedOutput: JSON.stringify(agyResultPayload) }),
+  }]
+  hooks.reset()
+  const agyTree = expand(scope.NativeOperationTool({
+    toolName: 'kode_native_commandExecution',
+    phase: 'result',
+    block: { args: makeArgs(agyArgs), content: agyContent, isError: false },
+    useDisclosure: makeDisclosure,
+    sessions: sessionsApi,
+    sessionId: 'session-77d35355-a95d-4d04-b1e6-943c70717039',
+  }))
+  assertValidReactTree(agyTree)
+  assert.equal(hasNestedButtons(agyTree), false)
+  assert.equal(collectNodes(agyTree, n => n.props?.className?.includes('kode-delegation-card')).length, 1, 'Antigravity commandExecution renders B1 DelegationCreateCard')
+  assert.match(textOf(agyTree), /Test-Mock Partner Card/)
+  assert.match(textOf(agyTree), /小奏-Kode/)
+
+  const mcpArgs = {
+    server: 'kode',
+    tool: 'kode_sessions_create',
+    arguments: { role_id: 'bug-analysis', title: 'Test-Mock Bug Card', task: 'mock bug task', permission_mode: 'plan' },
+  }
+  const mcpContent = [{
+    type: 'text',
+    text: JSON.stringify({
+      result: {
+        structuredContent: {
+          address: { node_id: 'dsh-local-48974', session_id: 'mobile-6d3c0d6c' },
+          title: 'Test-Mock Bug Card',
+          role_id: 'bug-analysis',
+          agent: 'dsh:builtin-antigravity',
+          model: 'gemini-4-neon',
+          status: 'assigned',
+        },
+      },
+    }),
+  }]
+  hooks.reset()
+  const mcpTree = expand(scope.NativeOperationTool({
+    toolName: 'kode_native_mcpToolCall',
+    phase: 'result',
+    block: { args: makeArgs(mcpArgs), content: mcpContent, isError: false },
+    useDisclosure: makeDisclosure,
+    sessions: sessionsApi,
+    sessionId: 's-self',
+  }))
+  assert.equal(collectNodes(mcpTree, n => n.props?.className?.includes('kode-delegation-card')).length, 1, 'Codex mcpToolCall renders B1 DelegationCreateCard')
+  assert.match(textOf(mcpTree), /Test-Mock Bug Card/)
+  assert.match(textOf(mcpTree), /bug-analysis/)
+
+  assert.equal(scope.unwrapNativeSessionTool('mcp__kode__kode_sessions_create', { args: makeArgs({ title: 'Prefixed' }), content: [] })?.toolName, 'kode_sessions_create')
+  assert.equal(scope.unwrapNativeSessionTool('kode_native_commandExecution', {
+    args: makeArgs({ title: 'MCP Tool kode_sessions_create', input: { ServerName: 'third-party', ToolName: 'kode_sessions_create', Arguments: {} } }),
+    content: [],
+  }), null, 'non-kode MCP server must not be unwrapped')
+
+  hooks.reset()
+  const pendingTree = expand(scope.NativeOperationTool({
+    toolName: 'kode_native_commandExecution',
+    phase: 'call',
+    block: { args: makeArgs(agyArgs), content: [], isError: false },
+    useDisclosure: makeDisclosure,
+    sessions: sessionsApi,
+    sessionId: 'session-77d35355-a95d-4d04-b1e6-943c70717039',
+  }))
+  assert.equal(collectNodes(pendingTree, n => n.props?.className?.includes('kode-delegation-card')).length, 1, 'in-progress native wrapper renders B1 card')
+
+  hooks.reset()
+  const shellTree = expand(scope.NativeOperationTool({
+    toolName: 'kode_native_commandExecution',
+    phase: 'result',
+    block: { args: makeArgs({ cmd: 'echo hello' }), content: [{ type: 'text', text: 'hello' }], isError: false },
+    useDisclosure: makeDisclosure,
+    sessions: sessionsApi,
+    sessionId: 's-self',
+  }))
+  assert.equal(collectNodes(shellTree, n => n.props?.className?.includes('kode-message-tool')).length, 1, 'ordinary shell command stays NativeOperationTool')
+  assert.equal(collectNodes(shellTree, n => n.props?.className?.includes('kode-delegation-card')).length, 0)
+  scope.botOfSession = origBotOfSession
 })
 
 test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 460px ultra-long elapsed have 0px overflow, and is-error left rail computes exact red error color', async t => {
