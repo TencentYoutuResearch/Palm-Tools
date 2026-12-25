@@ -586,6 +586,8 @@ fn a_second_sighting_from_another_conversation_admits_an_observation() {
     );
     assert!(metrics(root.path()).contains("\"kind\":\"promote\""));
     // The index follows the file across pools, including after a rebuild.
+    // Windows refuses to delete the index while the store holds it open.
+    drop(store);
     std::fs::remove_file(root.path().join(".kode/index.sqlite")).unwrap();
     let store = MemoryStore::open(root.path()).unwrap();
     assert_eq!(
