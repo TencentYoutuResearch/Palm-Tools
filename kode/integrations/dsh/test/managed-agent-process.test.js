@@ -34,6 +34,7 @@ test('a crashed Host leaves groups that the next Host reaps', async () => {
   try {
     const calls = []
     const reaped = await reapOrphanAgentGroups(options(file, {
+      platform: 'linux',
       isAlive: pid => pid === -4242,
       kill: (pid, signal) => calls.push([pid, signal]),
     }))
@@ -49,6 +50,7 @@ test('a group that exits on SIGTERM is not force-killed', async () => {
     let alive = true
     const calls = []
     await reapOrphanAgentGroups(options(file, {
+      platform: 'linux',
       isAlive: pid => pid === -4242 && alive,
       kill: (pid, signal) => { calls.push([pid, signal]); if (signal === 'SIGTERM') alive = false },
     }))
@@ -62,6 +64,7 @@ test('groups owned by a live Host are left alone', async () => {
   try {
     const calls = []
     const reaped = await reapOrphanAgentGroups(options(file, {
+      platform: 'linux',
       isAlive: pid => pid === -4242 || pid === process.pid,
       kill: (pid, signal) => calls.push([pid, signal]),
     }))

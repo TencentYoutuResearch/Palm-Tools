@@ -9,14 +9,15 @@ import { agentDefaults, builtinProfiles, defaultCliSearchDirs, effectiveCliPath 
 test('Host defaults resolve installed CLIs and stay separate from custom configuration CRUD', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-default-agents-'))
   try {
+    const executable = name => process.platform === 'win32' ? `${name}.cmd` : name
     for (const name of ['codex', 'claude', 'codebuddy', 'cursor-agent', 'agy']) {
-      const file = join(root, name); await writeFile(file, '#!/bin/sh\nexit 0\n'); await chmod(file, 0o700)
+      const file = join(root, executable(name)); await writeFile(file, '#!/bin/sh\nexit 0\n'); await chmod(file, 0o700)
     }
     const types = await agentDefaults(root)
-    assert.equal(types.cursor.executable, join(root, 'cursor-agent'), 'never use the Cursor GUI launcher')
-    assert.equal(types.codex.executable, join(root, 'codex'))
-    assert.equal(types.codebuddy.executable, join(root,'codebuddy'))
-    assert.equal(types.antigravity.executable, join(root, 'agy'))
+    assert.equal(types.cursor.executable, join(root, executable('cursor-agent')), 'never use the Cursor GUI launcher')
+    assert.equal(types.codex.executable, join(root, executable('codex')))
+    assert.equal(types.codebuddy.executable, join(root, executable('codebuddy')))
+    assert.equal(types.antigravity.executable, join(root, executable('agy')))
     const profiles = await new AgentProfiles(join(root, 'profiles.json')).open()
     await profiles.ensureBuiltins(builtinProfiles(types))
     assert.equal(profiles.list().filter(p => p.origin === 'builtin').length, 6)

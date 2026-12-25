@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, stat, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, stat, rm, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -288,6 +288,24 @@ test('Claude auth launcher is directly executable', { skip: process.platform ===
   assert.equal(await realpath(first.slice(2)), await realpath(process.execPath))
   assert.equal((await stat(cli)).mode & 0o777, 0o700)
   assert.equal(execFileSync(cli, ['auth', 'status', '--json'], { encoding: 'utf8' }).trim(), 'auth status --json')
+})
+
+test('Claude auth launcher runs Windows .cmd shims', { skip: process.platform !== 'win32' }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-claude-cmd '))
+  const output = join(root, 'argv.txt')
+  const shim = join(root, 'tclaude.cmd')
+  const writer = join(root, 'write-argv.mjs')
+  await writeFile(writer, `import { writeFileSync } from 'node:fs'\nwriteFileSync(process.argv[2], process.argv.slice(3).join(' '))\n`)
+  await writeFile(shim, `@echo off\r\n"${process.execPath}" "${writer}" "${output}" %*\r\n`)
+  const session = new AcpSession({ type: 'claude', executable: shim, args: [] }, root)
+  try {
+    await session.launch()
+    execFileSync(process.execPath, [join(session.launchRoot, 'cli.mjs'), 'auth', 'status', '--json'], { encoding: 'utf8' })
+    assert.equal(await readFile(output, 'utf8'), 'auth status --json')
+  } finally {
+    await session.close()
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
 })
 
 test('ACP history strips assistant-only partner skill command instructions', async () => {

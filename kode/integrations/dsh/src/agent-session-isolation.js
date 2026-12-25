@@ -152,6 +152,23 @@ export function isolationSpecFor(kindOrProfile) {
   return kind && Object.hasOwn(ISOLATION_SPECS, kind) ? ISOLATION_SPECS[kind] : null
 }
 
+function executableProfileName(profile) {
+  const raw = typeof profile?.executable === 'string'
+    ? profile.executable.trim().replace(/^["']|["']$/g, '')
+    : ''
+  return raw ? raw.split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase() : ''
+}
+
+function sourceSubdirFor(kindOrProfile, spec) {
+  // tcodex speaks Codex's app-server protocol and honors CODEX_HOME for session
+  // state, but its config, skills and plugins live in ~/.tcodex rather than ~/.codex.
+  const kind = isolationKindFor(kindOrProfile)
+  const name = executableProfileName(kindOrProfile)
+  if (kind === 'codex' && name === 'tcodex') return '.tcodex'
+  if (kind === 'claude' && name === 'tclaude') return '.tclaude'
+  return spec.defaultSourceSubdir
+}
+
 export function supportsSessionIsolation(profile) {
   return Boolean(isolationSpecFor(profile))
 }
@@ -167,16 +184,16 @@ export function hasCustomIsolationOverride(profile) {
   return false
 }
 
-export function defaultSourceHomeFor(kindOrProfile) {
+export function defaultSourceHomeFor(kindOrProfile, { home = homedir(), env = process.env } = {}) {
   const spec = isolationSpecFor(kindOrProfile)
   if (!spec) throw new Error('unsupported Agent session isolation type')
-  const sourceOverride = process.env[`KODE_${spec.kind.toUpperCase()}_SOURCE_HOME`]?.trim()
+  const sourceOverride = env[`KODE_${spec.kind.toUpperCase()}_SOURCE_HOME`]?.trim()
   if (sourceOverride) return resolve(sourceOverride)
   if (spec.mode === 'env') {
-    const configured = process.env[spec.envVar]?.trim()
+    const configured = env[spec.envVar]?.trim()
     if (configured) return resolve(configured)
   }
-  return join(homedir(), spec.defaultSourceSubdir)
+  return join(home, sourceSubdirFor(kindOrProfile, spec))
 }
 
 export function defaultIsolatedHomeFor(kindOrProfile) {
@@ -251,7 +268,7 @@ export function ensureIsolatedAgentHome(kindOrProfile, options = {}) {
   const spec = isolationSpecFor(kindOrProfile)
   if (!spec) throw new Error('unsupported Agent session isolation type')
   const isolatedHome = resolve(options.isolatedHome ?? defaultIsolatedHomeFor(spec.kind))
-  const sourceHome = resolve(options.sourceHome ?? defaultSourceHomeFor(spec.kind))
+  const sourceHome = resolve(options.sourceHome ?? defaultSourceHomeFor(kindOrProfile))
   mkdirSync(isolatedHome, { recursive: true, mode: 0o700 })
   if (sourceHome === isolatedHome) return isolatedHome
 
@@ -346,7 +363,7 @@ export function applySessionIsolation(profile, enabled, options = {}) {
   // Preserve an explicit user choice to disable session isolation; the env
   // signal still prevents the legacy sidecar from activating.
   if (!enabled || !spec || hasCustomIsolationOverride(cloned)) return cloned
-  const isolatedHome = ensureIsolatedAgentHome(spec.kind, { ...options, aggregateMemoryMcp: aggregate })
+  const isolatedHome = ensureIsolatedAgentHome(cloned, { ...options, aggregateMemoryMcp: aggregate })
   if (spec.mode === 'env') {
     cloned.env = { ...(cloned.env ?? {}), [spec.envVar]: isolatedHome }
   } else if (spec.mode === 'arg') {
@@ -361,12 +378,12 @@ export function refreshIsolatedAgentHomeIfActive(profile, options = {}) {
   if (spec.mode === 'env') {
     const expected = defaultIsolatedHomeFor(spec.kind)
     if (profile.env?.[spec.envVar] !== expected) return false
-    ensureIsolatedAgentHome(spec.kind, { isolatedHome: expected, ...options })
+    ensureIsolatedAgentHome(profile, { isolatedHome: expected, ...options })
     return true
   }
   if (spec.mode === 'arg') {
     if (profile.isolatedAppDataDir !== spec.appDataDirName) return false
-    ensureIsolatedAgentHome(spec.kind, options)
+    ensureIsolatedAgentHome(profile, options)
     return true
   }
   return false

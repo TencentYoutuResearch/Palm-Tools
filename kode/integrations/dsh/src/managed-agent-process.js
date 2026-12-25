@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { HOST_ONLY_ENV } from './agent-profiles.js'
 import { effectiveCliPath } from './agent-defaults.js'
+import { resolveSpawnInvocation, setEnvPath, terminateProcessTree } from './spawn-command.js'
 
 const registryPath = () => process.env.KODE_STATE_HOME
   ? join(process.env.KODE_STATE_HOME, 'acp-process-groups.json')
@@ -81,9 +82,14 @@ export function signalAgentProcess(child, signal, { platform = process.platform,
 }
 export function spawnAgent(command, args, cwd, extraEnv = {}) {
   const env = { ...process.env, ...extraEnv }
-  if (extraEnv?.PATH === undefined) env.PATH = effectiveCliPath()
+  if (extraEnv?.PATH === undefined) setEnvPath(env, effectiveCliPath())
   for (const name of HOST_ONLY_ENV) delete env[name]
-  const child = spawn(command, args, { cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+  const invocation = resolveSpawnInvocation(command, args, { env, cwd })
+  const child = spawn(invocation.command, invocation.args, {
+    cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+    ...(invocation.batch ? { windowsHide: true } : {}),
+  })
   if (child.pid) {
     // Best-effort: a registry write failure must never block session startup.
     try { registerGroup(child.pid, command) } catch {}
@@ -98,7 +104,8 @@ export function spawnAgent(command, args, cwd, extraEnv = {}) {
     state.closed = true
     if (!child.pid) return
     const exited = child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : once(child, 'exit').catch(() => {})
-    kill('SIGTERM')
+    if (invocation.batch) await terminateProcessTree(child)
+    else kill('SIGTERM')
     let timer
     const forced = new Promise(resolve => { timer = setTimeout(resolve, graceMs) })
     try { await Promise.race([exited, forced]) } finally {
