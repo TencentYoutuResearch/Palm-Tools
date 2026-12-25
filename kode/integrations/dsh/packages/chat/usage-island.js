@@ -154,7 +154,7 @@ function usageGroupRows(rows, dimension) {
   }
   return [...groups.values()].sort((a, b) => b.total_tokens - a.total_tokens || a.key.localeCompare(b.key))
 }
-function usageView(snapshot, period, dimension, selected, now = new Date(), startAt = null) {
+export function usageView(snapshot, period, dimension, selected, now = new Date(), startAt = null) {
   const names = new Map(dimension === 'source' ? (snapshot?.devices ?? []).map(device => [device.id, device.name]) : [])
   const groups = usageGroupRows(snapshot?.rows ?? [], dimension).map((row, index) => ({ ...row, label: names.get(row.key) ?? (dimension === "backend" ? usageBackendNames[row.key] : null) ?? row.key, color: usagePalette[index % usagePalette.length] }))
   const chosen = new Set(selected ?? groups.map(row => row.key)), rows = groups.filter(row => chosen.has(row.key))
@@ -188,7 +188,7 @@ function usageView(snapshot, period, dimension, selected, now = new Date(), star
   })
   return { groups, rows, totals, timeline, max: Math.max(1, ...timeline.map(bucket => bucket.total)) }
 }
-function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, rangeEnd, dimension, selected, rows) {
+export function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, range, rangeEnd, dimension, selected, rows) {
   const pad = n => String(n).padStart(2, '0')
   const dayKey = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
   const parseLocalDay = text => {
@@ -901,9 +901,19 @@ function renderDshUsageSummary(h, totals, exact) {
           key === 'total_tokens' && costText && h('span', { className: 'kode-token-cost-pill', title: '预估 API 折算费用 ' + formatUsageCostExact(totals.cost_usd) }, costText)))))
 }
 
-function renderDshTopFilters(h, groups, total, dimension, selected, selectDimension, toggle, exact, quotaSnapshot, resolveAvatar = null) {
+export function isAllGroupsSelected(groups, selected) {
+  if (!groups?.length) return false
+  if (selected === null) return true
+  const chosen = new Set(selected)
+  return groups.every(group => chosen.has(group.key))
+}
+
+export function renderDshTopFilters(h, groups, total, dimension, selected, selectDimension, toggle, exact, quotaSnapshot, resolveAvatar = null, onToggleAll = null) {
   const label = usageDimensions[dimension]
-  const allSelected = selected === null || (groups.length > 0 && selected.length >= groups.length)
+  const hasGroups = groups.length > 0
+  const allSelected = isAllGroupsSelected(groups, selected)
+  const actionLabel = allSelected ? '全不选' : '全选'
+  const actionHint = allSelected ? '取消全选当前维度下的全部筛选项' : '全选当前维度下的全部筛选项'
   return h('div', { className: 'kode-dsh-filter-head' },
     h('div', { className: 'kode-token-dimensions' },
       h('div', { className: 'kode-token-dim-group', role: 'group', 'aria-label': '统计维度' },
@@ -911,13 +921,18 @@ function renderDshTopFilters(h, groups, total, dimension, selected, selectDimens
       h('button', {
         type: 'button',
         className: 'kode-token-select-all',
+        disabled: !hasGroups,
         'data-all': allSelected ? 'true' : undefined,
         'aria-pressed': allSelected,
-        'aria-label': '全选',
-        'data-kode-hud': '全选当前维度下的全部筛选项',
-        title: '全选当前维度下的全部筛选项',
-        onClick: () => selectDimension(dimension),
-      }, renderIslandIcon(h, 'checkAll'), '全选')),
+        'aria-label': actionLabel,
+        'data-kode-hud': actionHint,
+        title: actionHint,
+        onClick: () => {
+          if (!hasGroups) return
+          if (typeof onToggleAll === 'function') onToggleAll()
+          else selectDimension(dimension)
+        },
+      }, renderIslandIcon(h, 'checkAll'), actionLabel)),
     groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': '选择' + label + '，支持多选' },
       ...groups.map(group => {
         const share = total ? Math.round(group.total_tokens / total * 100) + '%' : '0%'
@@ -932,7 +947,7 @@ function renderDshTopFilters(h, groups, total, dimension, selected, selectDimens
       })))
 }
 
-function renderUsageTable(h, rows, total, dimension, selected, exact) {
+export function renderUsageTable(h, rows, total, dimension, selected, exact, hasGroups = true) {
   const label = usageDimensions[dimension]
   const columns = [['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens'], ['费用', 'cost_usd'], ['请求', 'requests'], ['总计', 'total_tokens']]
   return rows.length ? h('div', { className: 'kode-token-table-scroll' }, h('table', null,
@@ -941,7 +956,7 @@ function renderUsageTable(h, rows, total, dimension, selected, exact) {
       h('th', { scope: 'row', title: row.label }, row.label, h('small', null, total ? Math.round(row.total_tokens / total * 100) + '%' : '0%')),
       ...columns.map(([, key]) => h('td', { key, title: key === 'cost_usd' ? formatUsageCostExact(row[key]) : exact(row[key]) },
         key === 'cost_usd' ? formatUsageCost(row[key]) : usageNumber(row[key]))))))))
-    : h('p', { className: 'kode-token-empty' }, selected?.length === 0 ? '请选择要统计的' + label + '。' : '这个时间段暂无 CLI 用量记录。')
+    : h('p', { className: 'kode-token-empty' }, hasGroups && selected?.length === 0 ? '请选择要统计的' + label + '。' : '这个时间段暂无 CLI 用量记录。')
 }
 
 function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, unit, startLabel, endLabel, chartTime, rangeStart, rangeEnd, exact, headerExtra = null) {
@@ -1422,6 +1437,10 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     if (next.has(key)) next.delete(key); else next.add(key)
     return [...next]
   })
+  const toggleAll = () => {
+    if (!view.groups.length) return
+    setSelected(prior => isAllGroupsSelected(view.groups, prior) ? [] : null)
+  }
   const exact = value => Number.isFinite(value) ? islandExactNumber.format(value) : '—'
   const quotaBackend = dimension === 'backend' && selected?.length === 1 ? selected[0] : undefined
   const selectQuotaBackend = backend => {
@@ -1437,7 +1456,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const setVisualMode = mode => setChartModes(prior => ({ ...prior, [period]: mode }))
   const needsAllDailyBreakdown = Boolean(
     enabled && open && activeVisualMode === 'dots' && (period === 'all' || bucketPeriod === 'all')
-    && snapshot && selected !== null && dimension !== 'backend' && (snapshot.daily?.length ?? 0) > 0,
+    && snapshot && selected !== null && selected.length > 0 && dimension !== 'backend' && (snapshot.daily?.length ?? 0) > 0,
   )
   const allDailyStartMs = (() => {
     if (!needsAllDailyBreakdown) return null
@@ -1743,7 +1762,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
         renderDshTopFilters(h, view.groups, totals.total_tokens, dimension, selected, id => {
           setDimension(id)
           setSelected(null)
-        }, toggle, exact, quota, resolveAvatar),
+        }, toggle, exact, quota, resolveAvatar, toggleAll),
         activeVisualMode === 'area' && (snapshot.timeline ? h('div', { className: 'kode-token-visuals' },
           renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, unit, startLabel, endLabel, chartTime, rangeStart, rangeEnd, exact, dualModeToggle)) : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示分维度堆积统计。')),
         activeVisualMode === 'dots' && (snapshot.timeline
@@ -1757,7 +1776,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
           : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示历史点阵。')),
         h('details', { className: 'kode-token-disclosure kode-token-table-drawer' },
           h('summary', null, '用量明细表', h('small', null, `${dimensionLabel} · ${rows.length} 项`)),
-          renderUsageTable(h, rows, totals.total_tokens, dimension, selected, exact),
+          renderUsageTable(h, rows, totals.total_tokens, dimension, selected, exact, view.groups.length > 0),
           h(IslandRawDetails, { react, snapshot, dimension, selected, backendNames: usageBackendNames, format: usageNumber, renderIcon: renderIslandIcon })),
         snapshot.warnings?.length > 0 && h('details', { className: 'kode-token-disclosure' },
           h('summary', null, '统计状态', h('small', null, snapshot.warnings.length + ' 条提示')),

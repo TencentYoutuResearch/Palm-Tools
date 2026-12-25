@@ -2,18 +2,23 @@ import { isSessionClear } from './session-clear.js'
 /** Project durable DSH messages, regardless of which Agent produced them. */
 import { z } from 'zod'
 import { readRelayEnvelope, validMessageTitle } from './message-pages.js'
+import { resolveKodeSessionTool } from './session-tool-name.js'
+
+export { resolveKodeSessionTool }
 
 const recentLimit = 24
 const reviewStatus = z.enum(['open', 'merged', 'closed', 'draft'])
 const reviewSchema = z.object({ url: z.string(), repo: z.string(), number: z.string(), kind: z.enum(['PR', 'MR']), status: reviewStatus.optional() })
+const validEventSeq = value => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const relaySchema = z.object({
   id: z.string(), nodeId: z.string(), sessionId: z.string(), content: z.string(),
   direction: z.enum(['received', 'sent']), reply: z.boolean(), status: z.string().optional(),
   deliveryStatus:z.string().optional(), receiptSeq:z.number().optional(),
+  eventSeq: z.number().int().nonnegative().optional(), callId: z.string().optional(),
   title: z.string().optional(), replyTo: z.string().optional(), answered: z.literal(true).optional(),
 })
 const viewSchema = z.object({ reviews: z.array(reviewSchema), relays: z.array(relaySchema) })
-const stateSchema = viewSchema.extend({ dismissedReviews: z.array(z.string()), nativeDismissed: z.array(z.string()), reviewStates: z.record(z.string(),reviewStatus), pendingTools: z.array(z.object({ callId: z.string(), kind: z.enum(['create', 'send', 'read', 'wait']) })) })
+const stateSchema = viewSchema.extend({ dismissedReviews: z.array(z.string()), nativeDismissed: z.array(z.string()), reviewStates: z.record(z.string(),reviewStatus), pendingTools: z.array(z.object({ callId: z.string(), kind: z.enum(['create', 'send', 'read', 'wait']), seq: z.number().int().nonnegative().optional() })) })
 const blocksText = (blocks, limit) => {
   if (!Array.isArray(blocks)) return ''
   let text = ''
@@ -71,25 +76,20 @@ function observedReviews(message) {
 
 export const reviewKey = url => url.replace(/^https?:\/\//,'').replace('/-/merge_requests/','/merge_requests/')
 
-function relayFor(message) {
+function relayFor(message, eventSeq) {
   if (message.source?.kind !== 'agent-message' || !message.source.senderSessionId?.startsWith('kode:')) return
   const relay = readRelayEnvelope(blocksText(message.content, 16384))
   if (relay && message.source.senderSessionId === `kode:${relay.nodeId}:${relay.sessionId}`) {
-    return { ...relay, content: relay.content.slice(0, 1200), direction: 'received' }
+    return { ...relay, content: relay.content.slice(0, 1200), direction: 'received', ...(validEventSeq(eventSeq) ? { eventSeq } : {}) }
   }
 }
 
 function parseJson(text) {
   try { return JSON.parse(text) } catch { return }
 }
-const sessionTool = /(?:^|__)(?:kode_)?sessions_(create|send|read|wait)$/
 function relayTool({ name, arguments: args }) {
-  const direct = sessionTool.exec(name)?.[1]
-  if (direct) return direct
-  if (name !== 'kode_native_mcpToolCall' && name !== 'kode_native_commandExecution') return
-  const native = parseJson(args)
-  return sessionTool.exec(native?.tool ?? native?.name ?? '')?.[1] ??
-    /\b(?:kode_)?sessions_(create|send|read|wait)\b/.exec(native?.title ?? '')?.[1]
+  const action = resolveKodeSessionTool(name, args)
+  return action && action !== 'list' ? action : undefined
 }
 
 function relayToolResult(result) {
@@ -99,16 +99,19 @@ function relayToolResult(result) {
     parseJson(value?.aggregatedOutput) ?? value
 }
 
-function relayFromRow(row, direction) {
+function relayFromRow(row, direction, meta) {
   const { id, content, status, in_reply_to, title } = row ?? {}
   const peer = direction === 'sent' ? row?.target : row?.source
   const nodeId = peer?.node_id, sessionId = peer?.session_id
   if (![id, nodeId, sessionId].every(value => typeof value === 'string' && value && value.length <= 256) || typeof content !== 'string') return
   const replyTo = typeof in_reply_to === 'string' && in_reply_to.length <= 160 ? in_reply_to : ''
+  const callId = typeof meta?.callId === 'string' && meta.callId && meta.callId.length <= 256 ? meta.callId : ''
   return { id, nodeId, sessionId, content: content.slice(0, 1200), direction, reply: Boolean(replyTo),
     ...(replyTo ? { replyTo } : {}),
     ...(validMessageTitle(title) ? { title } : {}),
-    ...(typeof status === 'string' ? { status: status.slice(0, 32) } : {}) }
+    ...(typeof status === 'string' ? { status: status.slice(0, 32) } : {}),
+    ...(validEventSeq(meta?.eventSeq) ? { eventSeq: meta.eventSeq } : {}),
+    ...(callId ? { callId } : {}) }
 }
 
 function isReplyTo(reply, request) {
@@ -116,10 +119,10 @@ function isReplyTo(reply, request) {
     reply.replyTo === request.id && reply.nodeId === request.nodeId && reply.sessionId === request.sessionId
 }
 
-function relayReplies(result, relays) {
+function relayReplies(result, relays, meta) {
   if (!Array.isArray(result?.events)) return []
   return result.events.flatMap(event => {
-    const reply = relayFromRow(event?.message, 'received')
+    const reply = relayFromRow(event?.message, 'received', meta)
     if (!reply?.replyTo || relays.some(row => row.id === reply.id)) return []
     // A read includes receipts for outgoing messages. Only an actual reply from
     // the original peer can change the state of an outgoing request.
@@ -136,11 +139,16 @@ function addRecent(rows, items, key) {
 function addRecentRelays(rows, items) {
   const answered = new Set(rows.filter(row => row.answered).map(row => row.id))
   const replies = [...rows, ...items].filter(row => row.replyTo)
-  const previous = new Map(rows.filter(row => row.receiptSeq !== undefined).map(row => [row.id,row]))
+  const previous = new Map(rows.map(row => [row.id, row]))
   const merged = items.map(item => {
     const old = previous.get(item.id)
-    return old && old.nodeId === item.nodeId && old.sessionId === item.sessionId
-      ? {...item,receiptSeq:old.receiptSeq,deliveryStatus:old.deliveryStatus} : item
+    if (!old || old.nodeId !== item.nodeId || old.sessionId !== item.sessionId) return item
+    return {
+      ...item,
+      ...(old.receiptSeq !== undefined ? { receiptSeq: old.receiptSeq, deliveryStatus: old.deliveryStatus } : {}),
+      ...(item.eventSeq === undefined && validEventSeq(old.eventSeq) ? { eventSeq: old.eventSeq } : {}),
+      ...(item.callId === undefined && typeof old.callId === 'string' && old.callId ? { callId: old.callId } : {}),
+    }
   })
   return addRecent(rows, merged, row => row.id).map(row =>
     answered.has(row.id) || replies.some(reply => isReplyTo(reply, row)) ? { ...row, answered: true } : row)
@@ -148,7 +156,7 @@ function addRecentRelays(rows, items) {
 
 export const sessionPanelProjection = {
   key: 'kodeSessionPanel',
-  stateVersion: 6,
+  stateVersion: 7,
   stateSchema,
   init: () => ({ dismissedReviews: [], nativeDismissed: [], reviewStates: {}, reviews: [], relays: [], pendingTools: [] }),
   apply(state, event) {
@@ -174,7 +182,7 @@ export const sessionPanelProjection = {
       const kind = relayTool(event.data)
       const callId = event.data.callId
       if (!kind || typeof callId !== 'string') return state
-      const pendingTools = addRecent(state.pendingTools, [{ callId, kind }], row => row.callId)
+      const pendingTools = addRecent(state.pendingTools, [{ callId, kind, ...(validEventSeq(event.seq) ? { seq: event.seq } : {}) }], row => row.callId)
       return { ...state, pendingTools }
     }
     if (event.type === 'tool/result') {
@@ -191,9 +199,10 @@ export const sessionPanelProjection = {
       const pendingTools = state.pendingTools.filter(row => row.callId !== callId)
       const value = relayToolResult(result)
       const outgoing = tool.kind === 'create' ? value?.assignment : tool.kind === 'send' ? value?.message ?? value : undefined
+      const meta = { eventSeq: validEventSeq(tool.seq) ? tool.seq : (validEventSeq(event.seq) ? event.seq : undefined), callId }
       const relays = tool.kind === 'create' || tool.kind === 'send'
-        ? [relayFromRow(outgoing, 'sent')].filter(Boolean)
-        : relayReplies(value, state.relays)
+        ? [relayFromRow(outgoing, 'sent', meta)].filter(Boolean)
+        : relayReplies(value, state.relays, meta)
       let recent = relays.length ? addRecentRelays(state.relays, relays) : state.relays
       if ((tool.kind === 'read' || tool.kind === 'wait') && Array.isArray(value?.events)) {
         for (const {seq,message} of value.events.filter(event => event && typeof event === 'object')) {
@@ -207,7 +216,7 @@ export const sessionPanelProjection = {
     }
     const message = event.type === 'user/message' ? event.data : event.type === 'assistant/message' ? event.data.message : undefined
     if (!message || event.surfaceOp === 'replace') return state
-    const relay = event.type === 'user/message' ? relayFor(message) : undefined
+    const relay = event.type === 'user/message' ? relayFor(message, event.seq) : undefined
     const visible = event.type === 'assistant/message' || message.source?.kind === 'user'
     const reviews = reviewsIn(relay?.content ?? (visible ? blocksText(message.content, 65536) : '')).filter(row => !state.dismissedReviews.includes(reviewKey(row.url)))
     if (!reviews.length && !relay) return state

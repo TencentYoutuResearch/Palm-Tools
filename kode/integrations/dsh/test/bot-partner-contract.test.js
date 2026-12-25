@@ -290,8 +290,20 @@ test('P2: permission, archive, skills, memory and communication jump are all pre
   assert.match(source, /function SessionPolicySection/)
   assert.match(source, /function SessionSkillsSection/)
   assert.match(source, /function SessionSharedMemorySection/)
-  assert.doesNotMatch(source, /kode-relay-jump/, 'expanded communication card no longer repeats a bottom jump button')
+  // The in-session jump owns the suffixed `kode-relay-jump-notice` / `-flash` tokens; the bare class of the retired bottom button must not return.
+  assert.doesNotMatch(source, /kode-relay-jump(?![a-z0-9-])/, 'expanded communication card no longer repeats a bottom jump button')
   assert.match(source, /className: 'kode-relay-peer-link',[\s\S]*?openPeerSession\(row\.sessionId\)/, 'direct peer jump sits on the From/To avatar+name element')
+  const communication = source.slice(source.indexOf('  function CommunicationRows('), source.indexOf('  function KodeCommunication('))
+  // Clicking a row locates that relay message inside the current session, scrolls to it and flashes it.
+  assert.match(communication, /h\(SessionPanelRow, \{ key: row\.id, \.\.\.rowProps\(row\), compact: true, onClick: \(\) => handleJump\(row\) \}\)/, 'the communication row itself is the in-session jump trigger')
+  assert.match(communication, /void jumpToRelayMessage\(\{\s*row,\s*sessionId,\s*sessions,\s*isCurrent,/, 'the jump is scoped to the open session and can be cancelled')
+  assert.match(communication, /target\.scrollIntoView\?\.\(\{ behavior: reducedMotion \? 'auto' : 'smooth', block: 'center' \}\)\s*flashRelayTarget\(target\)/, 'the located message is scrolled into view and flashed')
+  assert.match(communication, /target\.setAttribute\('data-kode-relay-highlight', ''\)/, 'the flash is the data-kode-relay-highlight attribute')
+  // The peer link stays an independent button: it stops the event, so a click never also triggers the row jump.
+  assert.match(communication, /onClick: event => \{\s*event\?\.stopPropagation\?\.\(\)\s*dismissOverlay\?\.\(\)\s*void openPeerSession\(row\.sessionId\)/, 'the peer link stops propagation before navigating to the peer session')
+  assert.match(communication, /detailInteractive: canJump,/, 'a jumpable peer makes the row a split row')
+  assert.match(source, /splitToggle \? h\('span', \{ 'data-row-part': 'body', className: 'kode-panel-split-body',\s*onClick: event => \{ if \(!event\?\.target\?\.closest\?\.\('button,a'\)\) onClick\(event\) \} \}, body\)/, 'a split row is a span that ignores clicks on its own buttons, so nothing nests inside a button element')
+  assert.match(communication, /h\('p', \{ className: 'kode-panel-meta kode-relay-jump-notice', role: 'status', 'aria-live': 'polite' \}/, 'the unavailable notice is a status paragraph, not a second jump control')
   assert.match(source, /id: 'kode-shared-memory', order: 240, label: \(\) => kodeT\('共享记忆'\)/)
 })
 

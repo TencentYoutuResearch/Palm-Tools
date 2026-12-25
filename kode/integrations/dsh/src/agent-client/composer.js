@@ -49,6 +49,95 @@
   }
   const dispatchFinal = state => state === 'cancelled' || state === 'replied' || state === 'failed' || state === 'degraded' || state === 'error'
 
+  /**
+   * Lexical 0.49.0 runs deletion, Shift+Enter, and clipboard commands
+   * synchronously (`preventDefault()` suppresses `beforeinput`), where
+   * `$createRangeSelectionFromDom` clones `prevSelection` instead of reading
+   * the live DOM selection (`window.event.type === "keydown"`). That acts at
+   * the stale caret/range after fast click/arrow + Backspace/Copy/Cut/Paste
+   * (M7/M8) and after Blink coalesces `isSelectionChangeFromDOMUpdate` with an
+   * in-node selection move that `Wn`/`Rn` swallows permanently (M1).
+   */
+  const COMPOSER_CLIPBOARD_EVENTS = new Set(['copy', 'cut', 'paste'])
+  function composerNeedsLiveSelection(event) {
+    if (!event) return false
+    if (COMPOSER_CLIPBOARD_EVENTS.has(event.type)) return true
+    if (typeof event.key !== 'string') return false
+    if (event.key === 'Backspace' || event.key === 'Delete') return true
+    if (event.key === 'Enter' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) return true
+    if (Boolean(event.metaKey) !== Boolean(event.ctrlKey) && !event.altKey) {
+      const key = event.key.toLowerCase()
+      if (key === 'v' || (!event.shiftKey && (key === 'c' || key === 'x'))) return true
+    }
+    if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      const key = event.key.toLowerCase()
+      return key === 'h' || key === 'd' || key === 'k' || key === 'o'
+    }
+    return false
+  }
+  function composerDomPointMatches(editor, point, domNode, domOffset) {
+    if (!point || !domNode) return false
+    const element = editor.getElementByKey?.(point.key)
+    if (!element) return false
+    if (point.type === 'text') {
+      const text = element.nodeType === 3 ? element : element.firstChild
+      return text
+        ? domNode === text && domOffset === point.offset
+        : domNode === element && domOffset === 0 && point.offset === 0
+    }
+    return point.type === 'element' && domNode === element && domOffset === point.offset
+  }
+  function syncComposerDomSelection(editor, event, composing) {
+    if (composing || !editor || editor._updating || !composerNeedsLiveSelection(event)) return false
+    const phase = editor._inputState?.compositionPhase
+    if (phase && phase !== 'idle') return false
+    const root = editor.getRootElement?.()
+    if (!root || !root.isContentEditable || editor.isEditable?.() === false) return false
+    const target = event.target
+    if (target !== root && !root.contains?.(target)) return false
+    const targetElement = target?.nodeType === 3 ? target.parentElement : target
+    if (targetElement && targetElement !== root && targetElement.closest?.('[contenteditable="false"]')) return false
+    const doc = root.ownerDocument
+    if (!doc || doc.activeElement !== root || typeof doc.dispatchEvent !== 'function') return false
+    const EventCtor = doc.defaultView?.Event ?? globalThis.Event
+    if (typeof EventCtor !== 'function') return false
+    const domSelection = doc.defaultView?.getSelection?.() ?? doc.getSelection?.()
+    if (!domSelection || !(domSelection.rangeCount > 0)) return false
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = domSelection
+    if (!anchorNode || !focusNode || !root.contains(anchorNode) || !root.contains(focusNode)) return false
+    const synced = () => {
+      const selection = (editor._pendingEditorState ?? editor.getEditorState?.())?._selection
+      return Boolean(selection?.anchor && selection?.focus
+        && composerDomPointMatches(editor, selection.anchor, domSelection.anchorNode, domSelection.anchorOffset)
+        && composerDomPointMatches(editor, selection.focus, domSelection.focusNode, domSelection.focusOffset))
+    }
+    if (synced()) return false
+    // Lexical 0.49.0 `Mi()` only rebuilds `_selection` from the live DOM when
+    // `_pendingEditorState` is null or `_readOnly === true`. Commit any queued
+    // writable pending state first with `skip-dom-selection` so pending edits
+    // and undo history stay intact without overwriting the browser's live DOM
+    // selection; then let `selectionchange` rebuild `_selection` cleanly.
+    if (editor._pendingEditorState && editor._pendingEditorState._readOnly === false) {
+      editor.update?.(() => {}, { discrete: true, tag: 'skip-dom-selection' })
+      if (anchorNode.isConnected !== false && focusNode.isConnected !== false
+        && root.contains(anchorNode) && root.contains(focusNode)
+        && (domSelection.anchorNode !== anchorNode || domSelection.anchorOffset !== anchorOffset
+          || domSelection.focusNode !== focusNode || domSelection.focusOffset !== focusOffset)) {
+        const clamp = (node, offset) => Math.max(0, Math.min(offset,
+          node.nodeType === 3 ? (node.nodeValue?.length ?? 0) : (node.childNodes?.length ?? 0)))
+        domSelection.setBaseAndExtent?.(anchorNode, clamp(anchorNode, anchorOffset), focusNode, clamp(focusNode, focusOffset))
+      }
+      if (synced()) return true
+    }
+    // When `isSelectionChangeFromDOMUpdate` is still true and `Rn()` matches an
+    // interior text offset, the first `selectionchange` only clears that flag;
+    // the second runs `Ai()` to build `_pendingEditorState` from the live DOM.
+    doc.dispatchEvent(new EventCtor('selectionchange'))
+    if (!synced()) doc.dispatchEvent(new EventCtor('selectionchange'))
+    if (editor._pendingEditorState) editor.update?.(() => {}, { discrete: true })
+    return true
+  }
+
   /** ↑/↓ recall over the shipped composer keymap; an open trigger menu keeps the arrows. */
   function ComposerRecall({ native, ...props }) {
     const { keyboard } = props
@@ -201,13 +290,16 @@
         recall.state.rightGuard = null
       }
       const canRewritePlainDraft = () => keyboard.snapshot?.phase === 'plain'
+        && !keyboard.snapshot?.occurrences?.length
         && !keyboard.snapshot?.references?.length && !keyboard.snapshot?.quotes?.length
+        && !editor?.getRootElement?.()?.querySelector?.('[data-composer-quote], [data-composer-chip]')
       // The shared guard filters control/PUA arrow glyphs in every text entry.
       // This editor only supplies its draft-safe insertion and recall/rightGuard state.
       const unregisterGuard = composerArrowGuard.register(() => editor?.getRootElement?.(), {
         isComposing: () => Boolean(editor?.isComposing?.()),
         keydown: (arrow, event, composing) => {
           recall.state.arrow = (arrow === 'ArrowUp' || arrow === 'ArrowDown') ? event : null
+          syncComposerDomSelection(editor, event, composing)
           // A bare right arrow only moves the caret. If Lexical's DOM
           // reconciliation (ghost hint, chip release) turns that into text,
           // the update listener restores the draft; IME and Cmd/Ctrl+Right
@@ -229,6 +321,27 @@
           if (span) live.current.inputActions.insertText(clean, span)
         },
       })
+      const onClipboard = event => {
+        if (event?.type === 'cut' || event?.type === 'paste') clearRightGuard()
+        const root = editor?.getRootElement?.()
+        const composing = Boolean(event?.isComposing || root?.hasAttribute?.('data-composer-composing') || editor?.isComposing?.())
+        syncComposerDomSelection(editor, event, composing)
+      }
+      let clipboardRoot = null
+      const bindClipboardRoot = next => {
+        if (clipboardRoot === next) return
+        if (typeof clipboardRoot?.removeEventListener === 'function') {
+          for (const type of COMPOSER_CLIPBOARD_EVENTS) clipboardRoot.removeEventListener(type, onClipboard, true)
+        }
+        clipboardRoot = next ?? null
+        if (typeof clipboardRoot?.addEventListener === 'function') {
+          for (const type of COMPOSER_CLIPBOARD_EVENTS) clipboardRoot.addEventListener(type, onClipboard, true)
+        }
+      }
+      const unregisterRoot = typeof editor?.registerRootListener === 'function'
+        ? editor.registerRootListener(bindClipboardRoot)
+        : (bindClipboardRoot(editor?.getRootElement?.()), undefined)
+      if (!clipboardRoot) bindClipboardRoot(editor?.getRootElement?.())
       const unregister = editor?.registerUpdateListener?.(() => queueMicrotask(() => {
         const draft = keyboard.snapshot?.draft ?? ''
         const guard = recall.state.rightGuard
@@ -243,7 +356,7 @@
         if (clean !== draft && canRewritePlainDraft()) live.current.inputActions?.setDraft(clean)
         recall.observe()
       }))
-      return () => { clearRightGuard(); unregisterGuard(); unregister?.() }
+      return () => { clearRightGuard(); unregisterGuard(); unregisterRoot?.(); bindClipboardRoot(null); unregister?.() }
     }, [recall])
     const body = h(native, { ...props, keyboard: recall?.keyboard ?? keyboard })
     if (!dispatchReceipt) return body
@@ -460,6 +573,9 @@
     const rows = props.useProjection('inbox')?.['next-turn'] ?? []
     const protectedRows = new Map(rows.filter(row => ['notice', 'relay'].includes(origin(row))).map(row => [row.id, row]))
     const tree = native(props)
+    const tr = typeof kodeT === 'function' ? kodeT : text => text
+    const editLabel = props.t?.('queue.edit')
+    const steerLabel = props.t?.('queue.steer')
     const actionLabels = new Set(['edit', 'remove', 'steer', 'save', 'cancelEdit']
       .map(key => props.t?.(`queue.${key}`)).filter(Boolean))
     const hasQueueClass = (el, name) => typeof el?.props?.className === 'string'
@@ -472,44 +588,100 @@
       const walk = item => Array.isArray(item) ? item.some(walk) : React.isValidElement(item) && (isQueueControls(item) || walk(item.props.children))
       return walk(el.props.children)
     }
+    const wrapsActionButton = (node, label) => {
+      if (!label || !React.isValidElement(node)) return false
+      if (node.type === 'button' && node.props['aria-label'] === label) return true
+      const child = node.props.children
+      return React.isValidElement(child) && child.type === 'button' && child.props['aria-label'] === label
+    }
+    const adaptActionNode = (node, { disableEdit, editDisabledTitle }) => {
+      if (!node || typeof node !== 'object') return node
+      if (Array.isArray(node)) return node.map(item => adaptActionNode(item, { disableEdit, editDisabledTitle }))
+      if (!React.isValidElement(node)) return node
+      if (node.type === 'button') {
+        if (disableEdit && editLabel && node.props['aria-label'] === editLabel) {
+          const disabledClass = [node.props.className, 'kode-queue-action-disabled'].filter(Boolean).join(' ')
+          return React.cloneElement(node, {
+            className: disabledClass,
+            disabled: true,
+            'aria-disabled': 'true',
+            title: editDisabledTitle,
+            onClick: undefined,
+          }, node.props.children)
+        }
+        if (!capable && steerLabel && node.props['aria-label'] === steerLabel) {
+          return React.cloneElement(node, {
+            disabled: true,
+            'aria-disabled': 'true',
+            title: tr('当前 Agent 不支持中途插话，请保留排队发送。'),
+            onClick: undefined,
+          }, node.props.children)
+        }
+        return node
+      }
+      const disableTip = (disableEdit && wrapsActionButton(node, editLabel))
+        || (!capable && wrapsActionButton(node, steerLabel))
+      return React.cloneElement(
+        node,
+        disableTip && node.props && 'label' in node.props ? { disabled: true } : {},
+        adaptActionNode(node.props.children, { disableEdit, editDisabledTitle }),
+      )
+    }
     const adaptProtectedRow = (li, row) => {
-      const summary = h(QueueSummary, { row, sessions: props.queueSessions, notice: origin(row) === 'notice' })
-      const rowClass = [li.props.className, 'kode-queue-row-readonly'].filter(Boolean).join(' ')
-      let explicitPreview = null, lastSpanPreview = null, hasStructure = false
+      const notice = origin(row) === 'notice'
+      const meta = queueRelayMeta(row, notice)
+      const leadGlyph = typeof relayIcon === 'function'
+        ? relayIcon(meta.kind, meta.badge)
+        : h('span', { className: 'kode-relay-icon', 'data-relay-kind': meta.kind, 'aria-hidden': true })
+      const summary = h(QueueSummary, { row, sessions: props.queueSessions, notice })
+      const rowClass = [li.props.className, 'kode-queue-row-relay'].filter(Boolean).join(' ')
+      const editDisabledTitle = tr(notice ? '系统提醒消息不支持编辑' : '会话通信消息不支持编辑')
+      let explicitPreview = null, lastSpanPreview = null, hasStructure = false, hasLead = false
       const scan = item => {
         if (Array.isArray(item)) { for (const child of item) scan(child); return }
         if (!React.isValidElement(item) || isQueueControls(item)) return
         if (isFragment(item)) { scan(item.props.children); return }
         hasStructure = true
+        if (hasQueueClass(item, 'lead')) { hasLead = true; return }
         if (hasQueueClass(item, 'preview')) explicitPreview = item
-        else if (item.type === 'span' && !item.props['aria-hidden'] && !hasQueueClass(item, 'lead') && !hasQueueClass(item, 'attachments') && !hasQueueClass(item, 'status')) lastSpanPreview = item
+        else if (item.type === 'span' && !item.props['aria-hidden'] && !hasQueueClass(item, 'attachments') && !hasQueueClass(item, 'status')) lastSpanPreview = item
       }
       scan(li.props.children)
       const target = explicitPreview ?? lastSpanPreview
-      if (!target && !hasStructure) return React.cloneElement(li, { className: rowClass }, summary)
-      let placed = false
+      const standaloneLead = h('span', { key: 'kode-queue-lead', className: 'kode-queue-lead', 'aria-hidden': true }, leadGlyph)
+      if (!target && !hasStructure) {
+        return React.cloneElement(li, { className: rowClass, 'data-relay-kind': meta.kind }, [standaloneLead, summary])
+      }
+      let placedPreview = false, placedLead = false
       const rewrite = item => {
-        if (Array.isArray(item)) return item.map(rewrite).filter(child => child !== null)
+        if (Array.isArray(item)) return item.map(rewrite)
         if (!React.isValidElement(item)) return item
-        if (isQueueControls(item)) return null
+        if (isQueueControls(item)) return adaptActionNode(item, { disableEdit: true, editDisabledTitle })
         if (isFragment(item)) return React.cloneElement(item, {}, rewrite(item.props.children))
+        if (hasQueueClass(item, 'lead')) {
+          placedLead = true
+          const leadClass = [item.props.className, 'kode-queue-lead'].filter(Boolean).join(' ')
+          return React.cloneElement(item, { className: leadClass, 'aria-hidden': true }, leadGlyph)
+        }
         if (item === target) {
-          placed = true
+          placedPreview = true
           const previewClass = [item.props.className, 'kode-queue-preview'].filter(Boolean).join(' ')
           return React.cloneElement(item, { className: previewClass }, summary)
         }
-        if (!target && !placed && !item.props['aria-hidden'] && !hasQueueClass(item, 'lead') && !hasQueueClass(item, 'attachments')) {
-          placed = true
+        if (!target && !placedPreview && !item.props['aria-hidden'] && !hasQueueClass(item, 'attachments')) {
+          placedPreview = true
           return h('span', { className: 'kode-queue-preview', children: summary })
         }
         return item
       }
-      const nextChildren = rewrite(li.props.children)
-      if (!placed) {
-        const list = Array.isArray(nextChildren) ? nextChildren : nextChildren != null ? [nextChildren] : []
-        return React.cloneElement(li, { className: rowClass }, [...list, h('span', { className: 'kode-queue-preview', children: summary })])
+      let nextChildren = rewrite(li.props.children)
+      const list = Array.isArray(nextChildren) ? [...nextChildren] : nextChildren != null ? [nextChildren] : []
+      if (!placedPreview) list.push(h('span', { className: 'kode-queue-preview', children: summary }))
+      if (!placedLead && !hasLead) {
+        if (list[0] === false || list[0] == null) list[0] = standaloneLead
+        else list.unshift(standaloneLead)
       }
-      return React.cloneElement(li, { className: rowClass }, nextChildren)
+      return React.cloneElement(li, { className: rowClass, 'data-relay-kind': meta.kind }, list)
     }
     const adaptQueue = node => {
       if (!node || typeof node !== 'object') return node
@@ -518,27 +690,58 @@
       const children = node.props.children
       const row = node.type === 'li' && protectedRows.get(node.key)
       if (row) return adaptProtectedRow(node, row)
-      const steering = node.props['aria-label'] === props.t('queue.steer')
-      return React.cloneElement(node, {
-        ...(!capable && steering ? { disabled: true, title: '当前 Agent 不支持中途插话，请保留排队发送。', onClick: undefined } : {}),
-      }, adaptQueue(children))
+      if (!capable && node.type === 'button' && steerLabel && node.props['aria-label'] === steerLabel) {
+        return React.cloneElement(node, {
+          disabled: true,
+          'aria-disabled': 'true',
+          title: tr('当前 Agent 不支持中途插话，请保留排队发送。'),
+          onClick: undefined,
+        }, adaptQueue(children))
+      }
+      if (!capable && wrapsActionButton(node, steerLabel) && node.props && 'label' in node.props) {
+        return React.cloneElement(node, { disabled: true }, adaptQueue(children))
+      }
+      return React.cloneElement(node, {}, adaptQueue(children))
     }
     return capable && !protectedRows.size ? tree : adaptQueue(tree)
   }
+  function queueRelayMeta(row, notice) {
+    const relay = typeof parseRelay === 'function' ? parseRelay(row) : undefined
+    const direction = row?.direction ?? row?.source?.direction
+    const isReply = Boolean(relay?.replyTo || row?.reply || row?.replyTo || row?.source?.reply || row?.source?.replyTo || row?.source?.inReplyTo)
+    if (direction === 'sent') {
+      const kind = isReply ? 'replied' : 'sent'
+      const status = row?.deliveryStatus ?? row?.status ?? row?.source?.deliveryStatus ?? row?.source?.status
+      const badge = typeof relayBadge === 'function'
+        ? relayBadge({ direction: 'sent', deliveryStatus: status, status }, kind).badge
+        : undefined
+      return { kind, badge, relay }
+    }
+    if (!notice && isReply) return { kind: 'reply', badge: 'reply', relay }
+    return { kind: 'incoming', badge: undefined, relay }
+  }
   function QueueSummary({ row, sessions, notice }) {
     const nameOf = useNames(sessions)
-    const relay = parseRelay(row)
-    const from = notice ? '关注 / 提醒' : relay ? nameOf(...relay.address.split('/')) : '会话消息'
+    const relay = typeof parseRelay === 'function' ? parseRelay(row) : undefined
+    const sent = (row?.direction ?? row?.source?.direction) === 'sent'
+    const targetAddr = row?.source?.targetSessionId?.startsWith('kode:')
+      ? row.source.targetSessionId.slice(5).replace(':', '/')
+      : row?.source?.target?.node_id && row?.source?.target?.session_id
+        ? `${row.source.target.node_id}/${row.source.target.session_id}`
+        : ''
+    const peerAddr = relay?.address || targetAddr
+    const from = notice ? '关注 / 提醒'
+      : peerAddr ? nameOf(...peerAddr.split('/'))
+      : row?.source?.peerName || (sent ? '发送消息' : '会话消息')
     // Notices have a different instruction footer from peer messages.
     const body = notice && !relay ? textContent(row.content)
       .replace(/^Kode session message [^\n]*:\n/, '').split('\n\nThis is a Kode notice')[0] : ''
     const report = relayTitlePrefix(body)
-    const raw = relay?.title || row.source.title || relay?.content || report.title || report.content || '待处理消息'
+    const raw = relay?.title || row.source?.title || relay?.content || report.title || report.content || '待处理消息'
     const summary = raw.replace(/\s+/g, ' ').trim() || '待处理消息'
     return h('span', { className: 'kode-queue-summary' },
       h('span', { className: 'kode-queue-source' }, from),
-      h('span', { className: 'kode-queue-text' }, summary.slice(0, 160)),
-      h('span', { className: 'kode-queue-readonly' }, '只读'))
+      h('span', { className: 'kode-queue-text' }, summary.slice(0, 160)))
   }
   function useDirectory(sessionId, sessions, host = transport?.current ?? 'local') {
     const id = useSyncExternalStore(sessionId ? emptyAvatarSubscribe : sessions.list.subscribe, () =>

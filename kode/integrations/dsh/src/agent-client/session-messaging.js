@@ -634,7 +634,8 @@
     const sender = nameOf(senderNode, senderSession)
     const senderAvatar = typeof nameOf?.avatar === 'function' ? nameOf.avatar(senderNode, senderSession) : null
     const kind = relay.replyTo ? 'reply' : answeredBy(relays, relay.id, senderNode, senderSession) ? 'responded' : 'incoming'
-    return h('section', { className: 'kode-relay', 'aria-label': '会话消息', 'data-open': open ? '' : undefined },
+    const relayId = typeof relay?.id === 'string' && relay.id.trim() ? relay.id.trim() : undefined
+    return h('section', { className: 'kode-relay', 'aria-label': '会话消息', 'data-kode-relay-id': relayId, 'data-open': open ? '' : undefined },
       useChat && h(RelayEchoVisibility, { node, sessionId, useChat }),
       h(RelayToggle, { peer: { direction: 'from', name: sender, avatar: senderAvatar, nodeId: senderNode, sessionId: senderSession }, title: relayTitle(relay), time: relayTime(time, '收到于'), open, onToggle: () => setOpen(!open), kind, badge: relayBadge({ direction: 'received' }, kind).badge, state: relayKinds[kind].label }),
       open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relay.content.replace(/^\[Kode image attachments: .+\]$/m, ''), className: 'kode-relay-body' }), relay.images?.length ? h(SessionImages, { images: relay.images }) : null),

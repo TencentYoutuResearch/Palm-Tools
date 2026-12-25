@@ -1,6 +1,7 @@
 import { desktopUpdateState } from '../src/desktop-update-contract.mjs'
 import { queueOrigin } from '../src/queue-steering.js'
 import { relayPattern } from '../src/relay-pattern.js'
+import { resolveKodeSessionTool } from '../src/session-tool-name.js'
 import { check, dictionaries, readTable } from './i18n-table.js'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -30,6 +31,7 @@ export async function readAgentClientSource() {
     .replace('/* @desktopUpdateState */ null', () => desktopUpdateState.toString())
     .replace('/* @queueOrigin */ null', () => queueOrigin.toString())
     .replace('/* @relayPattern */ null', () => relayPattern.toString())
+    .replace('/* @resolveKodeSessionTool */ null', () => resolveKodeSessionTool.toString())
     .replace('/* @localeTable */ null', () => JSON.stringify(dictionaries(table)))
 }
 

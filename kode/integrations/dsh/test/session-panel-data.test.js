@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { relayInput } from '../src/message-pages.js'
-import { reviewReference, sessionPanelProjection } from '../src/session-panel-data.js'
+import { resolveKodeSessionTool, reviewReference, sessionPanelProjection } from '../src/session-panel-data.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const text = value => [{ type: 'text', text: value }]
@@ -45,7 +45,98 @@ test('inbound and outbound Kode messages keep their real peer and transport stat
   )
   assert.deepEqual(state.relays, [
     { id: 'incoming', nodeId: source.node_id, sessionId: source.session_id, direction: 'received', reply: true, replyTo: 'earlier', title: 'Review details', content: 'A requested review' },
-    { id: 'outgoing', nodeId: source.node_id, sessionId: source.session_id, direction: 'sent', reply: true, replyTo: 'incoming', title: 'Review complete', status: 'queued', content: 'Reviewed' },
+    { id: 'outgoing', nodeId: source.node_id, sessionId: source.session_id, direction: 'sent', reply: true, replyTo: 'incoming', title: 'Review complete', status: 'queued', callId: 'direct-call', content: 'Reviewed' },
+  ])
+})
+
+test('resolveKodeSessionTool and sessionPanelProjection share one server-isolated parser and reject non-kode MCP tools and wrappers', async () => {
+  const clientSource = await readAgentClientSource()
+  assert.ok(clientSource.includes(resolveKodeSessionTool.toString()), 'agent-client embeds single-source resolveKodeSessionTool')
+
+  // Direct helper checks (including `list`, which unwraps in UI but does not project relay rows)
+  assert.equal(resolveKodeSessionTool('kode_sessions_list'), 'list')
+  assert.equal(resolveKodeSessionTool('mcp__kode__kode_sessions_create'), 'create')
+  assert.equal(resolveKodeSessionTool('mcp__kode__sessions_send'), 'send')
+  assert.equal(resolveKodeSessionTool('mcp__thirdparty__kode_sessions_create'), null)
+  assert.equal(resolveKodeSessionTool('mcp__thirdparty__sessions_send'), null)
+  assert.equal(resolveKodeSessionTool('mcp__thirdparty__kode_sessions_list'), null)
+  assert.equal(resolveKodeSessionTool('mcp__third_party__kode_sessions_wait'), null)
+  assert.equal(resolveKodeSessionTool('mcp__Kode__kode_sessions_read'), null)
+  assert.equal(resolveKodeSessionTool('thirdparty__kode_sessions_create'), null)
+
+  const local = { node_id: 'local.example', session_id: 'me' }
+  const peer = { node_id: 'peer.example', session_id: 'worker' }
+  const mkMsg = id => ({ id, source: local, target: peer, content: `body-${id}`, title: `Title ${id}` })
+  const callAndResult = (callId, name, args, payload) => [
+    { seq: 10, type: 'tool/call', data: { callId, name, ...(args !== undefined ? { arguments: JSON.stringify(args) } : {}) } },
+    { seq: 11, type: 'tool/result', data: { message: { source: { callId }, content: text(JSON.stringify(payload)) } } },
+  ]
+
+  const events = [
+    // Positive: Kode MCP prefixed & wrapped calls record relays
+    ...callAndResult('ok-mcp-create', 'mcp__kode__kode_sessions_create', {}, { assignment: mkMsg('m-ok-create') }),
+    ...callAndResult('ok-mcp-send', 'mcp__kode__sessions_send', {}, { message: mkMsg('m-ok-send') }),
+    ...callAndResult('ok-wrap-mcp', 'kode_native_mcpToolCall', { server: 'kode', tool: 'kode_sessions_send' }, { result: { structuredContent: { message: mkMsg('m-ok-wrap-mcp') } } }),
+    ...callAndResult('ok-wrap-cmd', 'kode_native_commandExecution', {
+      title: 'MCP Tool kode_sessions_create',
+      input: { ServerName: 'kode', ToolName: 'kode_sessions_create' },
+    }, { aggregatedOutput: JSON.stringify({ assignment: mkMsg('m-ok-wrap-cmd') }) }),
+
+    // Non-relay Kode list tool must not enter pendingTools
+    ...callAndResult('kode-list', 'mcp__kode__kode_sessions_list', {}, { sessions: [] }),
+
+    // Negative: Third-party MCP prefixed & wrapped calls must never enter pendingTools or emit relays
+    ...callAndResult('bad-1', 'mcp__thirdparty__kode_sessions_create', {}, { assignment: mkMsg('m-bad-1') }),
+    ...callAndResult('bad-2', 'mcp__thirdparty__sessions_send', {}, { message: mkMsg('m-bad-2') }),
+    ...callAndResult('bad-3', 'mcp__third_party__kode_sessions_create', {}, { assignment: mkMsg('m-bad-3') }),
+    ...callAndResult('bad-4', 'thirdparty__kode_sessions_send', {}, { message: mkMsg('m-bad-4') }),
+    ...callAndResult('bad-5', 'kode_native_mcpToolCall', {
+      server: 'thirdparty',
+      tool: 'kode_sessions_create',
+      title: 'MCP Tool kode_sessions_create',
+    }, { result: { structuredContent: { assignment: mkMsg('m-bad-5') } } }),
+    ...callAndResult('bad-6', 'kode_native_mcpToolCall', {
+      tool: 'mcp__thirdparty__kode_sessions_send',
+      title: 'MCP Tool kode_sessions_send',
+    }, { result: { structuredContent: { message: mkMsg('m-bad-6') } } }),
+    ...callAndResult('bad-7', 'kode_native_commandExecution', {
+      title: 'MCP Tool kode_sessions_create',
+      input: { ServerName: 'third-party', ToolName: 'kode_sessions_create' },
+    }, { aggregatedOutput: JSON.stringify({ assignment: mkMsg('m-bad-7') }) }),
+    ...callAndResult('bad-8', 'kode_native_commandExecution', {
+      title: 'MCP Tool mcp__thirdparty__kode_sessions_create',
+    }, { aggregatedOutput: JSON.stringify({ assignment: mkMsg('m-bad-8') }) }),
+  ]
+
+  const rawState = events.reduce(sessionPanelProjection.apply, sessionPanelProjection.init())
+  assert.deepEqual(rawState.pendingTools, [])
+  const view = sessionPanelProjection.wire.viewSchema.parse(sessionPanelProjection.wire.view(rawState))
+  assert.deepEqual(view.relays.map(row => row.id), [
+    'm-ok-create',
+    'm-ok-send',
+    'm-ok-wrap-mcp',
+    'm-ok-wrap-cmd',
+  ])
+})
+
+test('relays record durable session eventSeq and tool callId for in-session jump navigation', () => {
+  const local = { node_id: 'local.example', session_id: 'me' }
+  const peer = { node_id: 'peer.example', session_id: 'reviewer' }
+  const inbound = relayInput({ id: 'in-1', source: peer, target: local, content: 'Please check', title: 'Inbound' }, 'input-1')
+  const outbound = { id: 'out-1', source: local, target: peer, content: 'Created task', title: 'Task' }
+  const reply = { id: 'reply-1', source: peer, target: local, content: 'All good', title: 'Done', in_reply_to: 'out-1' }
+  const state = project(
+    { seq: 12, type: 'user/message', data: inbound },
+    { seq: 18, type: 'tool/call', data: { callId: 'call-create', name: 'kode_sessions_create' } },
+    { seq: 19, type: 'tool/result', data: { message: { source: { callId: 'call-create' }, content: text(JSON.stringify({ assignment: outbound })) } } },
+    { seq: 25, type: 'tool/call', data: { callId: 'call-wait', name: 'kode_native_mcpToolCall', arguments: JSON.stringify({ tool: 'kode_sessions_wait' }) } },
+    { seq: 26, type: 'tool/result', data: { message: { source: { callId: 'call-wait' }, content: text(JSON.stringify({ result: { structuredContent: { events: [{ message: reply }] } } })) } } },
+  )
+  assert.equal(sessionPanelProjection.stateVersion, 7)
+  assert.deepEqual(state.relays.map(({ id, eventSeq, callId }) => ({ id, eventSeq, callId })), [
+    { id: 'in-1', eventSeq: 12, callId: undefined },
+    { id: 'out-1', eventSeq: 18, callId: 'call-create' },
+    { id: 'reply-1', eventSeq: 25, callId: 'call-wait' },
   ])
 })
 

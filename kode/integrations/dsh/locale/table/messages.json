@@ -26345,6 +26345,33 @@
       "de": "Herkunft",
       "ru": "Источники",
       "pt": "Origem"
+    },
+    "暂未在当前会话中找到该通信消息": {
+      "en": "This relay message could not be located in the current session",
+      "ja": "現在のセッションでこの通信メッセージが見つかりませんでした",
+      "es": "No se pudo localizar este mensaje de comunicación en la sesión actual",
+      "fr": "Ce message de communication est introuvable dans la session en cours",
+      "de": "Diese Kommunikationsnachricht konnte in der aktuellen Sitzung nicht gefunden werden",
+      "ru": "Не удалось найти это сообщение связи в текущей сессии",
+      "pt": "Não foi possível localizar esta mensagem de comunicação na sessão atual"
+    },
+    "会话通信消息不支持编辑": {
+      "en": "Session relay messages cannot be edited",
+      "ja": "セッション通信メッセージは編集できません",
+      "es": "Los mensajes de comunicación entre sesiones no se pueden editar",
+      "fr": "Les messages de relais entre sessions ne peuvent pas être modifiés",
+      "de": "Sitzungs-Relay-Nachrichten können nicht bearbeitet werden",
+      "ru": "Сообщения обмена между сессиями нельзя редактировать",
+      "pt": "Mensagens de comunicação entre sessões não podem ser editadas"
+    },
+    "系统提醒消息不支持编辑": {
+      "en": "System notice messages cannot be edited",
+      "ja": "システム通知メッセージは編集できません",
+      "es": "Los mensajes de aviso del sistema no se pueden editar",
+      "fr": "Les messages d’avis système ne peuvent pas être modifiés",
+      "de": "Systemhinweise können nicht bearbeitet werden",
+      "ru": "Системные уведомления нельзя редактировать",
+      "pt": "Mensagens de aviso do sistema não podem ser editadas"
     }
   }
 }

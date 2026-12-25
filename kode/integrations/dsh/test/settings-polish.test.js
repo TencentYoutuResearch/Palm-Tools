@@ -234,9 +234,9 @@ test('collapsed communication rows name the peer without repeating direction or 
   const scope = {
     kodeT, h, React: { Fragment: 'fragment' }, ...icons,
     IconClockOutlineRegular: 'clock', IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'read', IconMailUnreadOutlineRegular: 'unread',
-    useSyncExternalStore: (subscribe, get) => get(), useEffect() {}, refreshNames() {},
+    useSyncExternalStore: (subscribe, get) => get(), useEffect() {}, useState: v => [v, () => {}], useRef: v => ({ current: v }), refreshNames() {},
     namesStore: { subscribe() {}, getSnapshot: () => directory },
-    DisclosurePanelRows: 'disclosure', PanelMarkdown: 'markdown', cardKey: id => id,
+    PanelList: 'panel-list', SessionPanelRow: 'row', cardKey: id => id,
   }
   vm.runInNewContext([
     between('  function useNames(', '  // Presentation only'),
@@ -250,8 +250,9 @@ test('collapsed communication rows name the peer without repeating direction or 
     { id: 'b', direction: 'received', nodeId: 'n3', sessionId: 'long', title: '值班交接', content: body },
     { id: 'c', direction: 'received', content: body },
   ]
-  captured = scope.CommunicationRows({ sessionId: 'here', sessions: { list: { subscribe() {}, getSnapshot: () => local } }, messages }).props
-  const [sent, incoming, legacy] = messages.map(captured.rowProps)
+  const tree = scope.CommunicationRows({ sessionId: 'here', sessions: { list: { subscribe() {}, getSnapshot: () => local } }, messages })
+  captured = nodes(tree).find(node => node.type === 'panel-list').props
+  const [sent, incoming, legacy] = messages.map(row => captured.renderRow(row).props)
   assert.equal(sent.detailTitle, '发往 Bug-SSH Workspace Resume')
   assert.equal(sent.actionLabel, '请复核登录修复，等待对方回复，发往 Bug-SSH Workspace Resume')
   assert.equal(incoming.detailTitle, '来自 GPU 训练机上的发布值班会话（SSH）')
@@ -266,20 +267,21 @@ test('collapsed communication rows name the peer without repeating direction or 
   assert.equal(incoming.detail.children[1].props.className, 'kode-relay-peer-name')
   // Old rows without an address and without a title stay generic.
   assert.equal(legacy.detailTitle, '来自 对端会话'); assert.equal(legacy.label, '会话消息')
-  for (const row of [sent, incoming, legacy]) assert.ok(!JSON.stringify(row).includes('SECRET-BODY'))
-  // The row already names the peer and direction: normal sends, receipts and replies expand straight to the body.
-  const detail = row => nodes(captured.content(row))
-  const problem = row => detail(row).find(node => node.props?.className === 'kode-panel-meta kode-relay-problem')
-  for (const row of [messages[0], { ...messages[0], status: 'accepted', deliveryStatus: 'delivering' }, { ...messages[0], status: 'queued' }, { ...messages[1], reply: true, replyTo: 'a' }, messages[1], messages[2]]) {
-    assert.equal(problem(row), undefined, JSON.stringify(row))
-    assert.ok(!/本会话|→|收到对方回复|收到消息/.test(JSON.stringify(detail(row))), 'no repeated route or direction line')
-    assert.equal(detail(row).find(node => node.type === 'markdown')?.props.text, body)
+  for (const row of [sent, incoming, legacy]) {
+    assert.ok(!JSON.stringify(row).includes('SECRET-BODY'))
+    assert.equal(row.expanded, undefined, 'jump rows are not disclosure toggles')
   }
-  // Only a failed or unconfirmed delivery adds its useful reason beside the body.
-  assert.equal(text(problem({ ...messages[0], status: 'expired' })), '未送达：已过期')
-  assert.equal(text(problem({ ...messages[0], status: 'accepted', deliveryStatus: 'rejected' })), '未送达：已拒绝')
-  assert.equal(text(problem({ ...messages[0], status: 'uncertain' })), '投递结果待确认，对方可能已收到')
-  assert.equal(problem({ ...messages[1], status: 'expired' }), undefined, 'received rows carry no delivery status')
+  assert.equal(nodes(tree).find(node => node.props?.className === 'kode-panel-detail'), undefined, 'communication rows never render inline .kode-panel-detail')
+  // Delivery problems remain surfaced via hint/actionLabel without expanding inline detail.
+  const problemCases = [
+    [{ ...messages[0], status: 'expired' }, '未送达：已过期'],
+    [{ ...messages[0], status: 'accepted', deliveryStatus: 'rejected' }, '未送达：已拒绝'],
+    [{ ...messages[0], status: 'uncertain' }, '投递结果待确认，对方可能已收到'],
+  ]
+  for (const [row, expectedHint] of problemCases) {
+    const rendered = nodes(scope.CommunicationRows({ sessionId: 'here', sessions: { list: { subscribe() {}, getSnapshot: () => local } }, messages: [row] })).find(node => node.type === 'panel-list').props.renderRow(row).props
+    assert.match(rendered.hint, new RegExp(expectedHint))
+  }
   assert.match(source, /detailTitle = detail/)
 })
 
@@ -701,7 +703,7 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
     AgentAvatar: 'AgentAvatar',
     BotAvatar: 'BotAvatar',
     relayTime: () => undefined,
-    DisclosurePanelRows: 'disclosure', PanelMarkdown: 'markdown', cardKey: id => id,
+    PanelList: 'panel-list', SessionPanelRow: 'row', cardKey: id => id,
   }
   vm.runInNewContext([
     between('  function useNames(', '  // Presentation only'),
@@ -721,8 +723,9 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   scope.workspaceDirectoryStore = { getSnapshot: scope.useWorkspaceDirectory }
   scope.transport = { current: 'local' }
   scope.switchHost = (_, { sessionId }) => opened.push(sessionId)
-  const captured = scope.CommunicationRows({ sessionId: 'here', sessions: { list: { subscribe() {}, getSnapshot: () => local } }, messages }).props
-  const [partnerRow, ruleRow, plainRow] = messages.map(captured.rowProps)
+  const commTree = scope.CommunicationRows({ sessionId: 'here', sessions: { list: { subscribe() {}, getSnapshot: () => local } }, messages })
+  const captured = nodes(commTree).find(node => node.type === 'panel-list').props
+  const [partnerRow, ruleRow, plainRow] = messages.map(row => captured.renderRow(row).props)
 
   assert.equal(partnerRow.detailInteractive, true)
   assert.equal(partnerRow.detail.children.length, 2)
@@ -752,12 +755,12 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   assert.equal(plainRow.detail.children.length, 2, 'no empty avatar placeholder when peer metadata is absent')
   assert.equal(plainRow.detail.children[1].props.className, 'kode-relay-peer-name')
 
-  // Expanded CommunicationRows content no longer renders a separate bottom jump button, and split SessionPanelRow avoids nested buttons
-  assert.equal(nodes(captured.content(messages[0])).find(n => /跳转对端会话/.test(text(n))), undefined)
+  // Split SessionPanelRow avoids nested buttons and never expands inline .kode-panel-detail
+  assert.equal(nodes(commTree).find(n => n.props?.className === 'kode-panel-detail'), undefined)
   scope.Tooltip = 'tooltip'
   vm.runInNewContext(between('  function SessionPanelRow(', '  function SessionGitLocation('), scope)
-  let rowToggled = 0
-  const splitRow = scope.SessionPanelRow({ ...partnerRow, expanded: false, onClick: () => { rowToggled++ } })
+  let rowJumped = 0
+  const splitRow = scope.SessionPanelRow({ ...partnerRow, onClick: () => { rowJumped++ } })
   const splitBody = nodes(splitRow).find(n => n.props?.className === 'kode-panel-split-body')
   assert.equal(splitBody.type, 'span')
   const toggleBtn = nodes(splitBody).find(n => n.props?.className === 'kode-panel-split-toggle')
@@ -766,9 +769,9 @@ test('communication rows and RelayToggle render compact 16px peer avatars from p
   assert.equal(nodes(toggleBtn).find(n => n.props?.className === 'kode-relay-peer-link'), undefined, 'jump button is never nested inside toggle button')
   jumpBtn.props.onClick({ stopPropagation() {} })
   assert.deepEqual(opened, ['partner-sess', 'partner-sess'])
-  assert.equal(rowToggled, 0)
+  assert.equal(rowJumped, 0)
   toggleBtn.props.onClick({})
-  assert.equal(rowToggled, 1)
+  assert.equal(rowJumped, 1)
 
   // RelayCard / RelayToggle renders 16px peer avatar left of <strong>peer.name</strong> inside clickable .kode-relay-peer-link for local peers
   const nameOf = scope.useNames({ list: { subscribe() {}, getSnapshot: () => local } })
@@ -958,7 +961,7 @@ test('adopted partner child session s-child uses its own avatarRules avatar (Dee
     Failure: 'Failure',
     textContent: v => typeof v === 'string' ? v : '',
     relayTime: () => undefined,
-    DisclosurePanelRows: 'disclosure', PanelMarkdown: 'markdown', cardKey: id => id,
+    PanelList: 'panel-list', SessionPanelRow: 'row', cardKey: id => id,
     avatarContext: new Map([['uiWorkspace', { openSession() {} }]]),
   }
   vm.runInNewContext([
@@ -988,8 +991,8 @@ test('adopted partner child session s-child uses its own avatarRules avatar (Dee
   // 2. CommunicationRows: s-main sending "To s-child" renders DeepSeek娘 AgentAvatar, not 小奏-Kode BotAvatar
   const sessionsApi = { list: { subscribe() {}, getSnapshot: () => local } }
   const sentToChild = [{ id: 'm1', direction: 'sent', nodeId: 'local', sessionId: 's-child', title: '派发任务', content: '请修复' }]
-  const mainComm = scope.CommunicationRows({ sessionId: 's-main', sessions: sessionsApi, messages: sentToChild }).props
-  const toChildRow = mainComm.rowProps(sentToChild[0])
+  const mainComm = nodes(scope.CommunicationRows({ sessionId: 's-main', sessions: sessionsApi, messages: sentToChild })).find(node => node.type === 'panel-list').props
+  const toChildRow = mainComm.renderRow(sentToChild[0]).props
   assert.equal(text(toChildRow.detail.children[0]), 'To')
   assert.equal(toChildRow.detail.children[1].children[0].children[0].type, 'AgentAvatar')
   assert.equal(toChildRow.detail.children[1].children[0].children[0].props.profile.avatar.id, 'gallery/DeepSeek娘')
@@ -997,8 +1000,8 @@ test('adopted partner child session s-child uses its own avatarRules avatar (Dee
 
   // Inbound "From s-main" inside s-child still renders 小奏-Kode BotAvatar
   const fromMain = [{ id: 'm2', direction: 'received', nodeId: 'local', sessionId: 's-main', title: '派发任务', content: '请修复' }]
-  const childComm = scope.CommunicationRows({ sessionId: 's-child', sessions: sessionsApi, messages: fromMain }).props
-  const fromMainRow = childComm.rowProps(fromMain[0])
+  const childComm = nodes(scope.CommunicationRows({ sessionId: 's-child', sessions: sessionsApi, messages: fromMain })).find(node => node.type === 'panel-list').props
+  const fromMainRow = childComm.renderRow(fromMain[0]).props
   assert.equal(text(fromMainRow.detail.children[0]), 'From')
   assert.equal(fromMainRow.detail.children[1].children[0].children[0].type, 'BotAvatar')
   assert.equal(fromMainRow.detail.children[1].children[0].children[0].props.bot.id, 'bot-kanade')
