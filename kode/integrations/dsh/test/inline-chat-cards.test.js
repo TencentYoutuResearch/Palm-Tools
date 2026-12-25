@@ -505,7 +505,7 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     between('  function showPeerNavigationError(', '  function RelayToggle('),
     between('  function relayTime(', '  function HistoricalRelay('),
     between('  function relayKind(', '  function CommunicationRows('),
-    between('  const SESSION_TOOL_PATTERN =', '  function ConsoleOutput('),
+    between('  const resolveKodeSessionTool =', '  function ConsoleOutput('),
     between('  function MessagingTool(', '  function SessionWorktreeStatus('),
   ].join('\n'), scope)
 

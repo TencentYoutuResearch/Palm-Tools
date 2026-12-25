@@ -719,7 +719,7 @@ test('CommunicationRows: switching sessionId or unmounting cancels deferred load
   assert.equal(unmountMissHost.getNotice(), null, 'missing target after unmount must not update notice')
 })
 
-test('CommunicationRows: render-phase sessionId invalidation and useLayoutEffect unmount cleanup block stale loadThrough before passive useEffect runs', async () => {
+test('CommunicationRows: useLayoutEffect cleanup invalidates jump token on committed sessionId switch and unmount while aborted speculative render leaves active jump intact', async () => {
   const createDeferred = () => {
     let resolve
     const promise = new Promise(r => { resolve = r })
@@ -741,13 +741,21 @@ test('CommunicationRows: render-phase sessionId invalidation and useLayoutEffect
     }
   }
 
+  const specKeepTarget = makeTarget()
   const oldHitTarget = makeTarget()
   const unmountHitTarget = makeTarget()
+  let specKeepLoaded = false
   let oldHitLoaded = false
   let unmountHitLoaded = false
 
   const fakeDoc = {
     querySelector: sel => {
+      if (sel.includes('data-conversation-session="s-spec-keep"')) {
+        return {
+          querySelectorAll: inner => specKeepLoaded && inner.includes('data-kode-relay-id="m-spec-hit"') ? [specKeepTarget] : [],
+          querySelector: inner => specKeepLoaded && inner.includes('data-kode-relay-id="m-spec-hit"') ? specKeepTarget : null,
+        }
+      }
       if (sel.includes('data-conversation-session="s-race-old"')) {
         return {
           querySelectorAll: inner => oldHitLoaded && inner.includes('data-kode-relay-id="m-race-hit"') ? [oldHitTarget] : [],
@@ -777,6 +785,8 @@ test('CommunicationRows: render-phase sessionId invalidation and useLayoutEffect
   }
   const local = {
     byId: {
+      's-spec-keep': { title: '并发保留会话' },
+      's-aborted-speculative': { title: '未提交的并发渲染会话' },
       's-race-old': { title: '旧会话' },
       's-race-miss': { title: '旧会话缺失' },
       's-race-new': { title: '新会话' },
@@ -818,22 +828,22 @@ test('CommunicationRows: render-phase sessionId invalidation and useLayoutEffect
     let tree = null
     let renderPhaseSetStateCount = 0
 
-    const renderCommit = (props, { flushPassive = true } = {}) => {
-      let stateIdx = 0, refIdx = 0, layoutIdx = 0, passiveIdx = 0
+    const renderPhaseOnly = props => {
+      let stateIdx = 0, refIdx = 0
       let inRender = true
       const pendingLayout = []
       const pendingPassive = []
+      let layoutIdx = 0, passiveIdx = 0
       hooksRef.current = {
         useState(init) {
           const idx = stateIdx++
-          if (!(idx in fiber.states)) fiber.states[idx] = typeof init === 'function' ? init() : init
+          const currentVal = idx in fiber.states ? fiber.states[idx] : (typeof init === 'function' ? init() : init)
           const setState = next => {
             if (inRender) renderPhaseSetStateCount += 1
             const prev = fiber.states[idx]
-            const resolved = typeof next === 'function' ? next(prev) : next
-            fiber.states[idx] = resolved
+            fiber.states[idx] = typeof next === 'function' ? next(prev) : next
           }
-          return [fiber.states[idx], setState]
+          return [currentVal, setState]
         },
         useRef(init) {
           const idx = refIdx++
@@ -851,8 +861,14 @@ test('CommunicationRows: render-phase sessionId invalidation and useLayoutEffect
           if (!prev || !deps || !depsEqual(prev.deps, deps)) pendingPassive.push({ idx, create, deps })
         },
       }
-      tree = scope.CommunicationRows(props)
+      const speculativeTree = scope.CommunicationRows(props)
       inRender = false
+      return { speculativeTree, pendingLayout, pendingPassive }
+    }
+
+    const renderCommit = (props, { flushPassive = true } = {}) => {
+      const { speculativeTree, pendingLayout, pendingPassive } = renderPhaseOnly(props)
+      tree = speculativeTree
       // Commit phase runs layout cleanups & creates synchronously; passive cleanups & creates wait until flushed.
       for (const { idx, create, deps } of pendingLayout) {
         fiber.layoutEffects[idx]?.cleanup?.()
@@ -879,7 +895,9 @@ test('CommunicationRows: render-phase sessionId invalidation and useLayoutEffect
       get tree() { return tree },
       get renderPhaseSetStateCount() { return renderPhaseSetStateCount },
       get pendingPassiveCount() { return passiveQueue.length },
+      getToken: () => fiber.refs[0]?.current?.token,
       getNotice: () => fiber.states[0] ?? null,
+      speculativeRenderAborted: nextProps => { renderPhaseOnly(nextProps) },
       rerender: (nextProps, opts) => renderCommit(nextProps, opts),
       flushPassive() { while (passiveQueue.length) passiveQueue.shift()() },
       unmountCommitOnly() {
@@ -910,6 +928,7 @@ test('CommunicationRows: render-phase sessionId invalidation and useLayoutEffect
     for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve))
   }
 
+  const deferredSpecKeep = createDeferred()
   const deferredHit = createDeferred()
   const deferredMiss = createDeferred()
   const deferredLayoutUnmount = createDeferred()
@@ -917,6 +936,15 @@ test('CommunicationRows: render-phase sessionId invalidation and useLayoutEffect
   const sessions = {
     list: { subscribe() {}, getSnapshot: () => local },
     binding: id => {
+      if (id === 's-spec-keep') {
+        return {
+          session: {
+            getSnapshot: () => ({ openState: 'open', hasMore: !specKeepLoaded, baseSeq: specKeepLoaded ? 1 : 50 }),
+            loadThrough: () => deferredSpecKeep.promise,
+            loadOlder: async () => { loadOlderCalls += 1 },
+          },
+        }
+      }
       if (id === 's-race-old') {
         return {
           session: {
@@ -948,11 +976,42 @@ test('CommunicationRows: render-phase sessionId invalidation and useLayoutEffect
     },
   }
 
+  const specKeepRow = { id: 'm-spec-hit', eventSeq: 14, direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '并发保留跳转' }
   const oldHitRow = { id: 'm-race-hit', eventSeq: 15, direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '竞态命中' }
   const oldMissRow = { id: 'm-race-miss', eventSeq: 11, direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '竞态缺失' }
   const newRow = { id: 'm-race-new', direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '新会话' }
 
-  // 1. sessionId changes while passive useEffect cleanup has NOT run yet (hit case)
+  // 0. Aborted/uncommitted speculative render with another sessionId must NOT mutate jumpState.current.token or cancel active jump
+  let specDismissed = 0
+  const specHost = mountWithDeferredPassive({
+    sessionId: 's-spec-keep',
+    sessions,
+    messages: [specKeepRow],
+    dismissOverlay: () => { specDismissed += 1 },
+  })
+  clickJumpRow(specHost.tree, specKeepRow)
+  const tokenBeforeSpeculative = specHost.getToken()
+  specHost.speculativeRenderAborted({
+    sessionId: 's-aborted-speculative',
+    sessions,
+    messages: [newRow],
+    dismissOverlay: () => { specDismissed += 1 },
+  })
+  assert.equal(specHost.getToken(), tokenBeforeSpeculative, 'uncommitted speculative render must not mutate jumpState.current.token')
+  assert.equal(specHost.renderPhaseSetStateCount, 0)
+
+  specKeepLoaded = true
+  deferredSpecKeep.resolve()
+  await flushAsync()
+  assert.equal(onLocatedCalls, 1, 'active jump completes normally after discarded speculative render')
+  assert.equal(specDismissed, 1)
+  assert.equal(specKeepTarget.scrolled.length, 1)
+  specHost.unmountCommitOnly()
+  specHost.flushPassive()
+  onLocatedCalls = 0
+  onUnavailableCalls = 0
+
+  // 1. Committed sessionId switch runs useLayoutEffect cleanup synchronously before passive useEffect runs (hit case)
   let dismissed = 0
   const host = mountWithDeferredPassive({
     sessionId: 's-race-old',

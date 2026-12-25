@@ -88,7 +88,7 @@
     return point.type === 'element' && domNode === element && domOffset === point.offset
   }
   function syncComposerDomSelection(editor, event, composing) {
-    if (composing || !editor || !composerNeedsLiveSelection(event)) return false
+    if (composing || !editor || editor._updating || !composerNeedsLiveSelection(event)) return false
     const phase = editor._inputState?.compositionPhase
     if (phase && phase !== 'idle') return false
     const root = editor.getRootElement?.()
@@ -112,10 +112,26 @@
         && composerDomPointMatches(editor, selection.focus, domSelection.focusNode, domSelection.focusOffset))
     }
     if (synced()) return false
+    // Lexical 0.49.0 `Mi()` only rebuilds `_selection` from the live DOM when
+    // `_pendingEditorState` is null or `_readOnly === true`. Commit any queued
+    // writable pending state first with `skip-dom-selection` so pending edits
+    // and undo history stay intact without overwriting the browser's live DOM
+    // selection; then let `selectionchange` rebuild `_selection` cleanly.
+    if (editor._pendingEditorState && editor._pendingEditorState._readOnly === false) {
+      editor.update?.(() => {}, { discrete: true, tag: 'skip-dom-selection' })
+      if (anchorNode.isConnected !== false && focusNode.isConnected !== false
+        && root.contains(anchorNode) && root.contains(focusNode)
+        && (domSelection.anchorNode !== anchorNode || domSelection.anchorOffset !== anchorOffset
+          || domSelection.focusNode !== focusNode || domSelection.focusOffset !== focusOffset)) {
+        const clamp = (node, offset) => Math.max(0, Math.min(offset,
+          node.nodeType === 3 ? (node.nodeValue?.length ?? 0) : (node.childNodes?.length ?? 0)))
+        domSelection.setBaseAndExtent?.(anchorNode, clamp(anchorNode, anchorOffset), focusNode, clamp(focusNode, focusOffset))
+      }
+      if (synced()) return true
+    }
     // When `isSelectionChangeFromDOMUpdate` is still true and `Rn()` matches an
-    // interior text offset, the first `selectionchange` only clears that flag
-    // (even if a stale `_pendingEditorState` is already queued); the second
-    // runs `Ai()` to build `_pendingEditorState` from the live DOM.
+    // interior text offset, the first `selectionchange` only clears that flag;
+    // the second runs `Ai()` to build `_pendingEditorState` from the live DOM.
     doc.dispatchEvent(new EventCtor('selectionchange'))
     if (!synced()) doc.dispatchEvent(new EventCtor('selectionchange'))
     if (editor._pendingEditorState) editor.update?.(() => {}, { discrete: true })

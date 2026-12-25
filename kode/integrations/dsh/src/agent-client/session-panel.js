@@ -386,11 +386,6 @@
     const workspaceSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
     const [notice, setNotice] = typeof useState === 'function' ? useState(null) : [null, () => {}]
     const jumpState = typeof useRef === 'function' ? useRef({ token: 0, noticeSeq: 0 }) : { current: { token: 0, noticeSeq: 0 } }
-    const prevSessionId = typeof useRef === 'function' ? useRef(sessionId) : { current: sessionId }
-    if (!Object.is(prevSessionId.current, sessionId)) {
-      prevSessionId.current = sessionId
-      jumpState.current.token = (jumpState.current.token ?? 0) + 1
-    }
     if (typeof useEffect === 'function') {
       useEffect(() => {
         setNotice(null)
@@ -404,7 +399,7 @@
     if (useCleanupEffect) {
       useCleanupEffect(() => () => {
         jumpState.current.token = (jumpState.current.token ?? 0) + 1
-      }, [])
+      }, [sessionId])
     }
     const showUnavailableNotice = targetSessionId => {
       const nextId = (jumpState.current.noticeSeq ?? 0) + 1
@@ -414,7 +409,7 @@
     const handleJump = row => {
       const token = (jumpState.current.token ?? 0) + 1
       jumpState.current.token = token
-      const isCurrent = () => jumpState.current.token === token && Object.is(prevSessionId.current, sessionId)
+      const isCurrent = () => jumpState.current.token === token
       void jumpToRelayMessage({
         row,
         sessionId,
@@ -1450,37 +1445,7 @@
         h('div', { className: 'kode-tool-detail' }, h(Button, { variant: 'outline', onClick: () => setDetails(true) }, '查看 Subagent'))),
       details && h(NativeSubagentDetails, { child, onClose: () => setDetails(false) }))
   }
-  const SESSION_TOOL_PATTERN = /^(?:kode_)?sessions_(list|create|send|read|wait)$/
-  const MCP_QUALIFIED_TOOL_PATTERN = /^mcp__([^_].*?)__(.+)$/
-  const SESSION_TOOL_TITLE_PATTERN = /\b(?:kode_)?sessions_(list|create|send|read|wait)\b/
-  const isKodeServer = server => server === 'kode'
-  const parseKodeSessionToolName = value => {
-    if (typeof value !== 'string') return { server: null, action: null }
-    const trimmed = value.trim()
-    if (!trimmed) return { server: null, action: null }
-    const mcpMatch = MCP_QUALIFIED_TOOL_PATTERN.exec(trimmed)
-    if (mcpMatch) {
-      const [, server, innerTool] = mcpMatch
-      return {
-        server,
-        action: isKodeServer(server) ? (SESSION_TOOL_PATTERN.exec(innerTool)?.[1] ?? null) : null,
-      }
-    }
-    if (trimmed.startsWith('mcp__')) return { server: '', action: null }
-    return { server: null, action: SESSION_TOOL_PATTERN.exec(trimmed)?.[1] ?? null }
-  }
-  const parseKodeSessionToolTitle = title => {
-    if (typeof title !== 'string' || !title.trim()) return null
-    for (const token of title.trim().split(/\s+/)) {
-      const cleanToken = token.replace(/^[^A-Za-z0-9_]+|[^A-Za-z0-9_]+$/g, '')
-      if (cleanToken.startsWith('mcp__')) {
-        const parsed = parseKodeSessionToolName(cleanToken)
-        if (!isKodeServer(parsed.server)) return null
-        if (parsed.action) return parsed.action
-      }
-    }
-    return SESSION_TOOL_TITLE_PATTERN.exec(title)?.[1] ?? null
-  }
+  const resolveKodeSessionTool = /* @resolveKodeSessionTool */ null
   const parseJsonObject = value => {
     if (value && typeof value === 'object' && !Array.isArray(value)) return value
     if (typeof value !== 'string') return null
@@ -1511,52 +1476,19 @@
   function unwrapNativeSessionTool(toolName, block) {
     if (typeof toolName !== 'string' || !block) return null
     const readArg = key => {
-      if (typeof block.args?.value === 'function') return block.args.value(key)
+      const val = typeof block.args?.value === 'function' ? block.args.value(key) : undefined
+      if (val !== undefined) return val
       if (typeof block.args?.text === 'function') return block.args.text(key)
       return block.args?.[key]
     }
-    const readText = key => {
-      if (typeof block.args?.text === 'function') return block.args.text(key)
-      return typeof block.args?.[key] === 'string' ? block.args[key] : undefined
+    const matched = resolveKodeSessionTool(toolName, readArg)
+    if (!matched) return null
+    if (toolName !== 'kode_native_mcpToolCall' && toolName !== 'kode_native_commandExecution') {
+      if (toolName.trim() === `kode_sessions_${matched}`) return null
+      return { toolName: `kode_sessions_${matched}`, block }
     }
     const rawInput = parseJsonObject(readArg('input') ?? readArg('rawInput'))
-    const serverName = [
-      readText('server'),
-      readText('ServerName'),
-      rawInput?.ServerName,
-      rawInput?.server,
-    ].find(val => typeof val === 'string' && val.trim())
-    const hasNonKodeServer = typeof serverName === 'string' && !isKodeServer(serverName.trim())
-    const directParsed = parseKodeSessionToolName(toolName)
-    if (directParsed.server !== null) {
-      if (!isKodeServer(directParsed.server) || !directParsed.action || hasNonKodeServer) return null
-      return { toolName: `kode_sessions_${directParsed.action}`, block }
-    }
-    if (directParsed.action) {
-      if (hasNonKodeServer || toolName.trim() === `kode_sessions_${directParsed.action}`) return null
-      return { toolName: `kode_sessions_${directParsed.action}`, block }
-    }
-    if (toolName !== 'kode_native_mcpToolCall' && toolName !== 'kode_native_commandExecution') return null
-    if (hasNonKodeServer) return null
     const rawArgsField = parseJsonObject(readArg('arguments'))
-    const candidateValues = [
-      readText('tool'),
-      readText('name'),
-      readText('ToolName'),
-      rawInput?.ToolName,
-      rawInput?.tool,
-      rawInput?.name,
-    ].filter(val => typeof val === 'string' && val.trim())
-    let matched = null
-    for (const val of candidateValues) {
-      const parsed = parseKodeSessionToolName(val)
-      if (parsed.server !== null && !isKodeServer(parsed.server)) return null
-      if (!matched && parsed.action) matched = parsed.action
-    }
-    if (!matched && candidateValues.every(val => val.trim() === 'call_mcp_tool')) {
-      matched = parseKodeSessionToolTitle(readText('title'))
-    }
-    if (!matched) return null
     const innerArgs = parseJsonObject(rawInput?.Arguments)
       ?? parseJsonObject(rawInput?.arguments)
       ?? rawArgsField

@@ -638,6 +638,7 @@ test('syncComposerDomSelection dispatches second selectionchange when stale _pen
   const domSelection = { rangeCount: 1, anchorNode: textNode, anchorOffset: 6, focusNode: textNode, focusOffset: 6 }
   let lexSelection = { anchor: { key: 't1', offset: 6, type: 'text' }, focus: { key: 't1', offset: 6, type: 'text' } }
   let isFromDOMUpdate = false
+  const committedMarkers = [], updateTags = []
 
   const doc = {
     activeElement: null,
@@ -653,12 +654,17 @@ test('syncComposerDomSelection dispatches second selectionchange when stale _pen
         const interior = off => off !== 0 && off !== textNode.nodeValue.length
         if (interior(domSelection.anchorOffset) && interior(domSelection.focusOffset)) return true
       }
-      editor._pendingEditorState = {
-        ...(editor._pendingEditorState ?? {}),
-        _selection: {
-          anchor: { key: 't1', offset: domSelection.anchorOffset, type: 'text' },
-          focus: { key: 't1', offset: domSelection.focusOffset, type: 'text' },
-        },
+      // Faithfully mirror Lexical 0.49.0 Mi(): selectionchange only rebuilds _selection from DOM
+      // when _pendingEditorState is null or _readOnly === true; writable (_readOnly === false) keeps its stale _selection!
+      if (editor._pendingEditorState === null || editor._pendingEditorState._readOnly === true) {
+        editor._pendingEditorState = {
+          ...(editor._pendingEditorState ?? {}),
+          _readOnly: false,
+          _selection: {
+            anchor: { key: 't1', offset: domSelection.anchorOffset, type: 'text' },
+            focus: { key: 't1', offset: domSelection.focusOffset, type: 'text' },
+          },
+        }
       }
       return true
     },
@@ -689,9 +695,15 @@ test('syncComposerDomSelection dispatches second selectionchange when stale _pen
     },
     update(fn, options) {
       discreteUpdates.push(Boolean(options?.discrete))
+      updateTags.push(options?.tag ?? null)
       fn()
       if (this._pendingEditorState) {
+        if (this._pendingEditorState.pendingMarker) committedMarkers.push(this._pendingEditorState.pendingMarker)
         lexSelection = this._pendingEditorState._selection
+        if (options?.discrete && options?.tag !== 'skip-dom-selection') {
+          domSelection.anchorOffset = lexSelection.anchor.offset
+          domSelection.focusOffset = lexSelection.focus.offset
+        }
         this._pendingEditorState = null
       }
     },
@@ -714,9 +726,10 @@ test('syncComposerDomSelection dispatches second selectionchange when stale _pen
     useChat: () => undefined,
   })
 
-  // ── P2-1: Existing stale _pendingEditorState + isSelectionChangeFromDOMUpdate=true at interior offset ──
+  // ── P2-1a: Writable _pendingEditorState (_readOnly === false) + pending edit + isSelectionChangeFromDOMUpdate=true ──
   editor._pendingEditorState = {
-    pendingMarker: 'keep',
+    _readOnly: false,
+    pendingMarker: 'writable-edit-preserved',
     _selection: {
       anchor: { key: 't1', offset: 5, type: 'text' },
       focus: { key: 't1', offset: 5, type: 'text' },
@@ -726,9 +739,28 @@ test('syncComposerDomSelection dispatches second selectionchange when stale _pen
   domSelection.anchorOffset = 2
   domSelection.focusOffset = 4
   docListeners.keydown({ key: 'Backspace', target: textSpan })
-  assert.deepEqual(dispatched, ['selectionchange', 'selectionchange'], 'must not skip second selectionchange when stale _pendingEditorState existed on entry')
-  assert.deepEqual(discreteUpdates, [true])
+  assert.deepEqual(committedMarkers, ['writable-edit-preserved'], 'pending edit in writable _pendingEditorState is committed, not discarded')
+  assert.deepEqual(updateTags, ['skip-dom-selection', null], 'writable _pendingEditorState flushes with skip-dom-selection before rebuilding DOM selection')
+  assert.deepEqual(dispatched, ['selectionchange', 'selectionchange'], 'dispatches 2 selectionchanges to clear flag and rebuild DOM selection')
+  assert.deepEqual(discreteUpdates, [true, true])
   assert.deepEqual({ anchor: lexSelection.anchor.offset, focus: lexSelection.focus.offset }, { anchor: 2, focus: 4 })
+
+  // ── P2-1b: Read-only _pendingEditorState (_readOnly === true) + isSelectionChangeFromDOMUpdate=true ──
+  dispatched.length = 0; discreteUpdates.length = 0; updateTags.length = 0
+  editor._pendingEditorState = {
+    _readOnly: true,
+    _selection: {
+      anchor: { key: 't1', offset: 5, type: 'text' },
+      focus: { key: 't1', offset: 5, type: 'text' },
+    },
+  }
+  isFromDOMUpdate = true
+  domSelection.anchorOffset = 1
+  domSelection.focusOffset = 3
+  docListeners.keydown({ key: 'Backspace', target: textSpan })
+  assert.deepEqual(dispatched, ['selectionchange', 'selectionchange'])
+  assert.deepEqual(discreteUpdates, [true])
+  assert.deepEqual({ anchor: lexSelection.anchor.offset, focus: lexSelection.focus.offset }, { anchor: 1, focus: 3 })
 
   // ── P3-2a: Cmd/Ctrl+C/X/V (and Cmd/Ctrl+Shift+V) sync stale DOM selection; Alt / Ctrl+Meta / Cmd+Shift+C/X / plain c/x/v do not ──
   for (const [idx, ev] of [
@@ -777,15 +809,16 @@ test('syncComposerDomSelection dispatches second selectionchange when stale _pen
     domSelection.anchorOffset = start
     domSelection.focusOffset = end
     if (type === 'cut') {
-      // Combine stale _pendingEditorState + M1 on right-click cut as well
+      // Combine writable stale _pendingEditorState (_readOnly === false) + M1 on right-click cut as well
       editor._pendingEditorState = {
+        _readOnly: false,
         _selection: { anchor: { key: 't1', offset: 0, type: 'text' }, focus: { key: 't1', offset: 6, type: 'text' } },
       }
       isFromDOMUpdate = true
     }
     root.dispatchCapture({ type, target: textSpan })
     assert.deepEqual(dispatched, type === 'cut' ? ['selectionchange', 'selectionchange'] : ['selectionchange'], `capture ${type} syncs stale DOM selection`)
-    assert.deepEqual(discreteUpdates, [true])
+    assert.deepEqual(discreteUpdates, type === 'cut' ? [true, true] : [true])
     assert.deepEqual({ anchor: lexSelection.anchor.offset, focus: lexSelection.focus.offset }, { anchor: start, focus: end })
 
     // Already-synced selection (or browser clipboard event immediately after Cmd/Ctrl+C/X/V keydown): 0 synthetic events!
@@ -905,6 +938,14 @@ test('headless Chrome: Lexical 0.49.0 M1/M7/M8 delete-key sync and occurrences g
       #composer{min-height:40px;padding:8px;border:1px solid #888;white-space:pre-wrap;outline:none;line-height:24px}
       [data-composer-chip],[data-composer-command],[data-composer-quote]{display:inline-block;min-width:10px;min-height:14px}
     </style></head><body><div data-input-scroll><div id="composer" contenteditable="true" role="textbox" data-composer-input></div></div>
+    <script>
+      const __realQM = window.queueMicrotask.bind(window);
+      window.__deferNextQM = 0;
+      window.queueMicrotask = fn => {
+        if (window.__deferNextQM > 0) { window.__deferNextQM--; setTimeout(fn, 100); return; }
+        __realQM(fn);
+      };
+    </script>
     <script>${bundleJs}</script>
     <script>
       var __cleanups = [];
@@ -1100,17 +1141,101 @@ test('headless Chrome: Lexical 0.49.0 M1/M7/M8 delete-key sync and occurrences g
     await sleep(25)
     assert.deepEqual(await evalJs('({ occ: window.__T__.state().occurrences, calls: window.__T__.state().setDraftCalls })'), { occ: 1, calls: [] })
 
-    // P2-1 + P3-2 in real Lexical 0.49.0: stale _pendingEditorState + M1 Backspace, and right-click paste at stale range [1, 4].
+    // P2-1 + P3-2 in real Lexical 0.49.0: writable _pendingEditorState (_readOnly === false) + M1 Backspace, pending node edit + Undo preservation, and paste at stale range [1, 4].
     await evalJs('(() => { window.boot(true); window.__T__.triggerM1("abcdef", 3); })()')
     await sleep(40)
-    await evalJs('(() => { window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true; window.__T__.editor._pendingEditorState = window.__T__.editor.getEditorState(); })()')
+    const writablePrepared = await evalJs(`(() => {
+      window.__deferNextQM = 1;
+      window.__T__.editor.update(() => {
+        window.__HARNESS__.Lexical.$getRoot().getFirstChild().getFirstChild().select(5, 5);
+      });
+      window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true;
+      return Boolean(window.__T__.editor._pendingEditorState && window.__T__.editor._pendingEditorState._readOnly === false);
+    })()`)
+    assert.equal(writablePrepared, true)
     await press('Backspace')
-    await sleep(20)
-    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, caret: window.__T__.state().caret, sc: window.__T__.state().syntheticSc })'), { draft: 'abdef', caret: { start: 2, end: 2 }, sc: 2 })
+    await sleep(25)
+    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, caret: window.__T__.state().caret, sc: window.__T__.state().syntheticSc })'), {
+      draft: 'abdef',
+      caret: { start: 2, end: 2 },
+      sc: 2,
+    })
 
+    // Writable _pendingEditorState (_readOnly === false) carrying a real pending node edit ("xy" -> "xyz") + stale selection (5, 5) + M1 Backspace + Cmd+Z Undo.
+    await evalJs(`(() => {
+      window.boot(true);
+      window.__T__.shell.setDraft("abcdef\\nxy");
+      const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode();
+      window.getSelection().setBaseAndExtent(t, 3, t, 3);
+    })()`)
+    await sleep(40)
+    const writableNodeEditPrepared = await evalJs(`(() => {
+      window.__deferNextQM = 1;
+      window.__T__.editor.update(() => {
+        const root = window.__HARNESS__.Lexical.$getRoot();
+        root.getLastChild().getFirstChild().setTextContent('xyz');
+        root.getFirstChild().getFirstChild().select(5, 5);
+      });
+      window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true;
+      return Boolean(window.__T__.editor._pendingEditorState && window.__T__.editor._pendingEditorState._readOnly === false);
+    })()`)
+    assert.equal(writableNodeEditPrepared, true)
+    await press('Backspace')
+    await sleep(25)
+    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, caret: window.__T__.state().caret })'), {
+      draft: 'abdef\nxyz',
+      caret: { start: 2, end: 2 },
+    })
+    await press('z', 4)
+    await sleep(25)
+    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, caret: window.__T__.state().caret })'), {
+      draft: 'abcdef\nxyz',
+      caret: { start: 3, end: 3 },
+    })
+
+    // Same-node pending text mutation ("abcdef" -> "abcdefg") where DOM CharacterData replacement resets browser selection unless restored.
+    await evalJs(`(() => {
+      window.boot(true);
+      window.__T__.shell.setDraft("abcdef");
+      const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode();
+      window.getSelection().setBaseAndExtent(t, 3, t, 3);
+    })()`)
+    await sleep(40)
+    const sameNodeWritable = await evalJs(`(() => {
+      window.__deferNextQM = 1;
+      window.__T__.editor.update(() => {
+        const text = window.__HARNESS__.Lexical.$getRoot().getFirstChild().getFirstChild();
+        text.setTextContent('abcdefg');
+        text.select(6, 6);
+      });
+      window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true;
+      return Boolean(window.__T__.editor._pendingEditorState && window.__T__.editor._pendingEditorState._readOnly === false);
+    })()`)
+    assert.equal(sameNodeWritable, true)
+    await press('Backspace')
+    await sleep(25)
+    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, caret: window.__T__.state().caret })'), {
+      draft: 'abdefg',
+      caret: { start: 2, end: 2 },
+    })
+
+    // Writable _pendingEditorState (_readOnly === false) + M1 synchronous ClipboardEvent('paste') at stale range [1, 4], then 0 extra synthetic events when synced.
     await evalJs('window.boot(true); window.__T__.shell.setDraft("abcdef")')
-    await evalJs('(() => { window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true; const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode(); window.getSelection().setBaseAndExtent(t, 1, t, 4); const dt = new DataTransfer(); dt.setData("text/plain", "XYZ"); t.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt })); })()')
+    const pasteWritable = await evalJs(`(() => {
+      window.__T__.editor.update(() => {
+        window.__HARNESS__.Lexical.$getRoot().getFirstChild().getFirstChild().select(5, 5);
+      });
+      const wasWritable = Boolean(window.__T__.editor._pendingEditorState && window.__T__.editor._pendingEditorState._readOnly === false);
+      window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true;
+      const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode();
+      window.getSelection().setBaseAndExtent(t, 1, t, 4);
+      const dt = new DataTransfer();
+      dt.setData("text/plain", "XYZ");
+      t.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+      return wasWritable;
+    })()`)
     await sleep(20)
+    assert.equal(pasteWritable, true)
     assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, sc: window.__T__.state().syntheticSc })'), { draft: 'aXYZef', sc: 2 })
     await evalJs('(() => { const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode(); const dt = new DataTransfer(); dt.setData("text/plain", "!"); t.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt })); })()')
     await sleep(20)

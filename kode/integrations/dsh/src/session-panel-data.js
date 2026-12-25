@@ -2,6 +2,9 @@ import { isSessionClear } from './session-clear.js'
 /** Project durable DSH messages, regardless of which Agent produced them. */
 import { z } from 'zod'
 import { readRelayEnvelope, validMessageTitle } from './message-pages.js'
+import { resolveKodeSessionTool } from './session-tool-name.js'
+
+export { resolveKodeSessionTool }
 
 const recentLimit = 24
 const reviewStatus = z.enum(['open', 'merged', 'closed', 'draft'])
@@ -84,14 +87,9 @@ function relayFor(message, eventSeq) {
 function parseJson(text) {
   try { return JSON.parse(text) } catch { return }
 }
-const sessionTool = /(?:^|__)(?:kode_)?sessions_(create|send|read|wait)$/
 function relayTool({ name, arguments: args }) {
-  const direct = sessionTool.exec(name)?.[1]
-  if (direct) return direct
-  if (name !== 'kode_native_mcpToolCall' && name !== 'kode_native_commandExecution') return
-  const native = parseJson(args)
-  return sessionTool.exec(native?.tool ?? native?.name ?? '')?.[1] ??
-    /\b(?:kode_)?sessions_(create|send|read|wait)\b/.exec(native?.title ?? '')?.[1]
+  const action = resolveKodeSessionTool(name, args)
+  return action && action !== 'list' ? action : undefined
 }
 
 function relayToolResult(result) {
