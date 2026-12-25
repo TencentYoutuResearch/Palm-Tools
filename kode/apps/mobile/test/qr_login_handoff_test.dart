@@ -41,7 +41,7 @@ class TestAccount extends AccountNotifier {
   AccountSession build() => session('https://relay.example.com');
 
   @override
-  Future<AccountSession?> ensureFresh() async => state;
+  Future<AccountSession?> ensureFresh({bool force = false}) async => state;
 }
 
 class TestRelay extends AccountClient {

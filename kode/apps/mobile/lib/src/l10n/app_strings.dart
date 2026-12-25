@@ -5,12 +5,27 @@ import '../protocol/bot_tasks.dart';
 /// Mobile copy selected from the device language.
 ///
 /// English is the default and Simplified Chinese is used for `zh` systems.
-/// Keep user-facing strings here so screens can follow the system language
-/// incrementally instead of hard-coding one language in widgets.
+/// The strings introduced by the sign-out / unlinking flows are kept in a
+/// per-language dictionary ([localized]) so a missing translation can never
+/// silently fall back to the wrong language for some of them. Copy that predates
+/// the eight-language dictionary keeps its `zh` / `en` pair: a language without
+/// a translation for one of those reads the English one.
 class AppStrings {
   const AppStrings._(this.languageCode);
 
   final String languageCode;
+
+  /// Order of every row in [localized].
+  static const languageCodes = <String>[
+    'zh',
+    'en',
+    'ja',
+    'es',
+    'fr',
+    'de',
+    'ru',
+    'pt',
+  ];
 
   static const english = AppStrings._('en');
   static const chinese = AppStrings._('zh');
@@ -19,9 +34,36 @@ class AppStrings {
       forLocale(Localizations.maybeLocaleOf(context) ?? const Locale('en'));
 
   static AppStrings forLocale(Locale locale) =>
-      locale.languageCode.toLowerCase() == 'zh' ? chinese : english;
+      AppStrings._(normalizeLanguage(locale.languageCode));
+
+  /// `pt-BR` and `zh-Hans` name a language, not a new dictionary. Anything
+  /// outside [languageCodes] reads English.
+  static String normalizeLanguage(String raw) {
+    final code = raw.toLowerCase().split(RegExp(r'[-_]')).first;
+    return languageCodes.contains(code) ? code : 'en';
+  }
 
   bool get _zh => languageCode == 'zh';
+
+  int get _index {
+    final index = languageCodes.indexOf(languageCode);
+    return index < 0 ? languageCodes.indexOf('en') : index;
+  }
+
+  /// One row of the eight-language dictionary, with its `{name}`-style
+  /// placeholders filled in. English is the answer for an unknown code.
+  String _s(String key, [Map<String, String> args = const {}]) {
+    final values = localized[key];
+    assert(
+      values != null && values.length == languageCodes.length,
+      'every localized string needs ${languageCodes.length} languages: $key',
+    );
+    var text = values![_index];
+    args.forEach((name, value) {
+      text = text.replaceAll('{$name}', value);
+    });
+    return text;
+  }
 
   // Partner task board
   String get botTasksTitle => _zh ? '伙伴任务' : 'Bot tasks';
@@ -56,7 +98,7 @@ class AppStrings {
   String get pullToRefresh =>
       _zh ? '随时下拉刷新。' : 'Pull down to refresh at any time.';
   String get loadTasksFailed => _zh ? '无法加载任务' : 'Could not load tasks';
-  String get retry => _zh ? '重试' : 'Retry';
+  String get retry => _s('retry');
   String get noBotTasks => _zh ? '暂无伙伴任务' : 'No bot tasks yet';
   String get noTasksWithStatus =>
       _zh ? '没有这个状态的任务' : 'No tasks with this status';
@@ -100,7 +142,7 @@ class AppStrings {
       _zh ? '这个任务将从任务板移除。' : 'This task will be removed from the board.';
   String removeTaskQuestion(String title) =>
       _zh ? '从任务板移除“$title”？' : 'Remove “$title” from the board?';
-  String get cancel => _zh ? '取消' : 'Cancel';
+  String get cancel => _s('cancel');
   String get delete => _zh ? '删除' : 'Delete';
 
   String get rejectedReason => _zh ? '已拒绝' : 'Rejected';
@@ -215,27 +257,25 @@ class AppStrings {
   String appBuiltAt(String time) => _zh ? '构建于 $time' : 'Built $time';
 
   // Devices & settings
-  String get devicesScreenTitle => _zh ? '设置与设备' : 'Devices & Settings';
-  String get accountSectionTitle =>
-      _zh ? '账号与云端桌面' : 'Account & cloud desktops';
-  String get refreshDesktops => _zh ? '刷新桌面端' : 'Refresh desktops';
-  String get accountActions => _zh ? '账号操作' : 'Account actions';
-  String get accountPalmMethod => _zh ? 'Kode 账号 · 掌纹' : 'Kode account · palm';
-  String get accountEmailMethod =>
-      _zh ? 'Kode 账号 · 邮箱' : 'Kode account · email';
+  String get devicesScreenTitle => _s('devicesScreenTitle');
+  String get accountSectionTitle => _s('accountSectionTitle');
+  String get refreshDesktops => _s('refreshDesktops');
+  String get accountActions => _s('accountActions');
+  String get accountPalmMethod => _s('accountPalmMethod');
+  String get accountEmailMethod => _s('accountEmailMethod');
   String get palmEnrolled => _zh ? '已录入掌纹' : 'palm enrolled';
-  String get loadDesktopsFailed => _zh ? '无法加载桌面端' : 'Could not load desktops';
-  String get noDesktops => _zh ? '还没有桌面端' : 'No desktops yet';
+  String get loadDesktopsFailed => _s('loadDesktopsFailed');
+  String get noDesktops => _s('noDesktops');
   String get noDesktopsHint => _zh
       ? '请先在电脑上用这个账号登录 Kode。'
       : 'Sign in to this account in Kode on your computer.';
-  String get online => _zh ? '在线' : 'Online';
-  String get offline => _zh ? '离线' : 'Offline';
-  String get currentDevice => _zh ? '当前' : 'Current';
+  String get online => _s('online');
+  String get offline => _s('offline');
+  String get currentDevice => _s('currentDevice');
   String get rename => _zh ? '重命名' : 'Rename';
   String get deletePalm => _zh ? '删除掌纹' : 'Delete palm';
   String get enrolPalm => _zh ? '录入掌纹' : 'Enrol palm';
-  String get signOut => _zh ? '退出登录' : 'Sign out';
+  String get signOut => _s('signOut');
   String get palmEnrolledMessage => _zh
       ? '掌纹已录入，下次可以用掌纹登录。'
       : 'Palm enrolled. You can now sign in with your palm.';
@@ -263,32 +303,29 @@ class AppStrings {
   String get save => _zh ? '保存' : 'Save';
 
   // Devices: the sign-in card of a phone without an account
-  String get signInWithAccount =>
-      _zh ? '登录 Kode 账号' : 'Sign in with a Kode account';
+  String get signInWithAccount => _s('signInWithAccount');
   String get signInWithAccountHint => _zh
       ? '登录后无需扫码，同一账号的桌面端会自动出现在这里。'
       : 'No QR code needed: the desktops of your account appear here once you sign in.';
 
   // Devices: the list of desktops added with a pairing QR code
-  String get pairedDevicesSection => _zh ? '已配对设备' : 'Paired devices';
+  String get pairedDevicesSection => _s('pairedDevicesSection');
   String get noPairedDevices => _zh ? '还没有已配对的设备' : 'No paired devices yet';
   String get noPairedDevicesHint => _zh
       ? '在桌面端打开「显示配对二维码」，再用下方按钮扫码添加。'
       : 'Open "Show Pairing QR…" on your desktop, then scan it with the button below.';
   String get noPairedDevicesCompact =>
       _zh ? '还没有通过二维码添加的设备。' : 'No devices added with a QR code yet.';
-  String get deviceActions => _zh ? '设备操作' : 'Device actions';
-  String get switchToDevice => _zh ? '切换到此设备' : 'Switch to device';
-  String get removeDevice => _zh ? '移除设备' : 'Remove device';
+  String get deviceActions => _s('deviceActions');
+  String get switchToDevice => _s('switchToDevice');
+  String get removeDevice => _s('removeDevice');
   String removeDeviceQuestion(String name) =>
-      _zh ? '移除「$name」？' : 'Remove $name?';
-  String get removeDeviceBody => _zh
-      ? '这会从这台手机上删除已保存的绑定。之后可以用新的二维码重新添加这台设备。'
-      : 'This removes the saved binding from this phone. You can add the device again with a new QR code.';
-  String get dismissError => _zh ? '关闭错误提示' : 'Dismiss error';
+      _s('removeDeviceQuestion', {'name': name});
+  String get removeDeviceBody => _s('removeDeviceBody');
+  String get dismissError => _s('dismissError');
   String connectDeviceFailed(String name, String error) =>
       _zh ? '无法连接到 $name。$error' : 'Could not connect to $name. $error';
-  String get addDeviceWithQr => _zh ? '扫码添加设备' : 'Add device with QR code';
+  String get addDeviceWithQr => _s('addDeviceWithQr');
 
   // Pairing: the screen a phone without a desktop lands on
   String get connectTitle => _zh ? '连接 Kode' : 'Connect to Kode';
@@ -406,4 +443,626 @@ class AppStrings {
       ? 'Kode 已于 $time 将这台手机退出登录，原因是账号会话已结束${answer.isEmpty ? '' : '（$answer）'}。重新登录后即可再次查看你的桌面端。'
       : 'Kode signed this phone out at $time because the account session ended'
             '${answer.isEmpty ? '' : ' ($answer)'}. Sign in to see your desktops again.';
+
+  // Sign-out and unlinking flows. Every row of [localized] has one string per
+  // [languageCodes] entry, in that order, and the placeholders of every
+  // language match the English one.
+  String signOutQuestion(String name) => _s('signOutQuestion', {'name': name});
+  String get signOutBody => _s('signOutBody');
+  String get signOutNoRecoveryBody => _s('signOutNoRecoveryBody');
+  String get signOutOfflineToast => _s('signOutOfflineToast');
+  String signedOutSwitchedToast(String name) =>
+      _s('signedOutSwitchedToast', {'name': name});
+  String signedInDevicesEntry(int count) =>
+      _s('signedInDevicesEntry', {'count': '$count'});
+  String get thisPhoneBadge => _s('thisPhoneBadge');
+  String get disconnectFromPhone => _s('disconnectFromPhone');
+  String get removeOfflineDesktop => _s('removeOfflineDesktop');
+  String removeOfflineDesktopQuestion(String name) =>
+      _s('removeOfflineDesktopQuestion', {'name': name});
+  String get removeOfflineDesktopBody => _s('removeOfflineDesktopBody');
+  String get signOutDesktopAction => _s('signOutDesktopAction');
+  String signOutDesktopQuestion(String name) =>
+      _s('signOutDesktopQuestion', {'name': name});
+  String signOutDesktopBody(String name) =>
+      _s('signOutDesktopBody', {'name': name});
+  String get signOutDesktopConfirm => _s('signOutDesktopConfirm');
+  String deviceRemovedToast(String name) => _s('deviceRemovedToast', {'name': name});
+  String disconnectedToast(String name) => _s('disconnectedToast', {'name': name});
+  String get accountSessionsTitle => _s('accountSessionsTitle');
+  String get accountSessionsHint => _s('accountSessionsHint');
+  String get loadSessionsFailed => _s('loadSessionsFailed');
+  String get noOtherSessions => _s('noOtherSessions');
+  String get methodPalm => _s('methodPalm');
+  String get methodEmail => _s('methodEmail');
+  String get currentlyOnline => _s('currentlyOnline');
+  String lastActiveAt(String time) => _s('lastActiveAt', {'time': time});
+  String signOutOtherDeviceQuestion(String name) =>
+      _s('signOutOtherDeviceQuestion', {'name': name});
+  String get signOutOtherDeviceBody => _s('signOutOtherDeviceBody');
+  String deviceSignedOutToast(String name) =>
+      _s('deviceSignedOutToast', {'name': name});
+  String get updateServerRequired => _s('updateServerRequired');
+  String get manageBindings => _s('manageBindings');
+  String get bindingsTitle => _s('bindingsTitle');
+  String get bindingsHint => _s('bindingsHint');
+  String get loadBindingsFailed => _s('loadBindingsFailed');
+  String get noOtherPhones => _s('noOtherPhones');
+  String unbindPhoneQuestion(String name) =>
+      _s('unbindPhoneQuestion', {'name': name});
+  String get unbindPhoneBody => _s('unbindPhoneBody');
+  String get unbindAction => _s('unbindAction');
+  String unpairedToast(String name) => _s('unpairedToast', {'name': name});
+  String get lastConnectionWarning => _s('lastConnectionWarning');
+  String removedOfflineToast(String name) =>
+      _s('removedOfflineToast', {'name': name});
+  String get workersTitle => _s('workersTitle');
+  String get refreshWorkers => _s('refreshWorkers');
+  String switchWorkerFailed(String error) =>
+      _s('switchWorkerFailed', {'error': error});
+  String get noWorkers => _s('noWorkers');
+  String get manageDevices => _s('manageDevices');
+  String get removeOfflineWorker => _s('removeOfflineWorker');
+  String removeOfflineWorkerQuestion(String name) =>
+      _s('removeOfflineWorkerQuestion', {'name': name});
+  String get removeOfflineWorkerBody => _s('removeOfflineWorkerBody');
+  String get removeOfflineWorkerConflict => _s('removeOfflineWorkerConflict');
+  String workerRemovedToast(String name) => _s('workerRemovedToast', {'name': name});
+  String bindingRevokedBanner(String name) =>
+      _s('bindingRevokedBanner', {'name': name});
+  String signOutReplayedNotice(String time) =>
+      _s('signOutReplayedNotice', {'time': time});
+  String signOutRevokedNotice(String time) =>
+      _s('signOutRevokedNotice', {'time': time});
+  String get closeNotice => _s('closeNotice');
+  String deviceActionsFor(String name) => _s('deviceActionsFor', {'name': name});
+  String deviceRowSemantics(String name, String kind, String status) =>
+      _s('deviceRowSemantics', {'name': name, 'kind': kind, 'status': status});
+  String get semanticsCurrent => _s('semanticsCurrent');
+  String get kindDesktop => _s('kindDesktop');
+  String get kindPhone => _s('kindPhone');
+  String get kindPaired => _s('kindPaired');
+
+  /// Eight languages per key, in [languageCodes] order. Exposed so a unit test
+  /// can prove that no key is left half-translated.
+  static const localized = <String, List<String>>{
+    // Existing copy used by the changed screens, now complete in eight languages.
+    'devicesScreenTitle': [
+      '设置与设备', 'Devices & Settings', '設定とデバイス', 'Ajustes y dispositivos',
+      'Réglages et appareils', 'Einstellungen & Geräte', 'Настройки и устройства',
+      'Configurações e dispositivos',
+    ],
+    'accountSectionTitle': [
+      '账号与云端桌面', 'Account & cloud desktops', 'アカウントとクラウドデスクトップ',
+      'Cuenta y escritorios en la nube', 'Compte et ordinateurs cloud',
+      'Konto & Cloud-Desktops', 'Аккаунт и облачные компьютеры',
+      'Conta e computadores na nuvem',
+    ],
+    'refreshDesktops': [
+      '刷新桌面端', 'Refresh desktops', 'デスクトップを更新',
+      'Actualizar escritorios', 'Actualiser les ordinateurs', 'Desktops aktualisieren',
+      'Обновить компьютеры', 'Atualizar computadores',
+    ],
+    'accountActions': [
+      '账号操作', 'Account actions', 'アカウント操作', 'Acciones de la cuenta',
+      'Actions du compte', 'Kontoaktionen', 'Действия с аккаунтом',
+      'Ações da conta',
+    ],
+    'accountPalmMethod': [
+      'Kode 账号 · 掌纹', 'Kode account · palm', 'Kode アカウント · 手のひら',
+      'Cuenta Kode · palma', 'Compte Kode · paume', 'Kode-Konto · Handfläche',
+      'Аккаунт Kode · ладонь', 'Conta Kode · palma',
+    ],
+    'accountEmailMethod': [
+      'Kode 账号 · 邮箱', 'Kode account · email', 'Kode アカウント · メール',
+      'Cuenta Kode · correo', 'Compte Kode · e-mail', 'Kode-Konto · E-Mail',
+      'Аккаунт Kode · почта', 'Conta Kode · e-mail',
+    ],
+    'loadDesktopsFailed': [
+      '无法加载桌面端', 'Could not load desktops', 'デスクトップを読み込めません',
+      'No se pudieron cargar los escritorios', 'Impossible de charger les ordinateurs',
+      'Desktops konnten nicht geladen werden', 'Не удалось загрузить компьютеры',
+      'Não foi possível carregar os computadores',
+    ],
+    'noDesktops': [
+      '还没有桌面端', 'No desktops yet', 'デスクトップはまだありません',
+      'Aún no hay escritorios', 'Aucun ordinateur pour le moment',
+      'Noch keine Desktops', 'Компьютеров пока нет',
+      'Ainda não há computadores',
+    ],
+    'online': [
+      '在线', 'Online', 'オンライン', 'En línea', 'En ligne', 'Online', 'В сети', 'Online',
+    ],
+    'offline': [
+      '离线', 'Offline', 'オフライン', 'Sin conexión', 'Hors ligne', 'Offline',
+      'Не в сети', 'Offline',
+    ],
+    'currentDevice': [
+      '当前', 'Current', '現在', 'Actual', 'Actuel', 'Aktuell', 'Текущий', 'Atual',
+    ],
+    'signOut': [
+      '退出登录', 'Sign out', 'サインアウト', 'Cerrar sesión', 'Se déconnecter',
+      'Abmelden', 'Выйти', 'Sair',
+    ],
+    'signInWithAccount': [
+      '登录 Kode 账号', 'Sign in with a Kode account', 'Kode アカウントでサインイン',
+      'Iniciar sesión con una cuenta Kode', 'Se connecter avec un compte Kode',
+      'Mit einem Kode-Konto anmelden', 'Войти в аккаунт Kode',
+      'Entrar com uma conta Kode',
+    ],
+    'pairedDevicesSection': [
+      '已配对设备', 'Paired devices', 'ペアリング済みデバイス',
+      'Dispositivos vinculados', 'Appareils jumelés', 'Gekoppelte Geräte',
+      'Привязанные устройства', 'Dispositivos pareados',
+    ],
+    'deviceActions': [
+      '设备操作', 'Device actions', 'デバイス操作', 'Acciones del dispositivo',
+      'Actions de l’appareil', 'Geräteaktionen', 'Действия с устройством',
+      'Ações do dispositivo',
+    ],
+    'switchToDevice': [
+      '切换到此设备', 'Switch to device', 'このデバイスに切り替え',
+      'Cambiar a este dispositivo', 'Passer à cet appareil', 'Zu diesem Gerät wechseln',
+      'Переключиться на это устройство', 'Alternar para este dispositivo',
+    ],
+    'removeDevice': [
+      '移除设备', 'Remove device', 'デバイスを削除', 'Quitar dispositivo',
+      'Retirer l’appareil', 'Gerät entfernen', 'Удалить устройство', 'Remover dispositivo',
+    ],
+    'removeDeviceQuestion': [
+      '移除「{name}」？', 'Remove {name}?', '「{name}」を削除しますか？',
+      '¿Quitar {name}?', 'Retirer {name} ?', '{name} entfernen?',
+      'Удалить {name}?', 'Remover {name}?',
+    ],
+    'removeDeviceBody': [
+      '这会作废此手机保存的配对凭证，不会影响电脑端或其他已配对手机。',
+      'This revokes the pairing saved on this phone. The computer and other paired phones are unaffected.',
+      'このスマートフォンに保存されたペアリングを無効にします。PC や他のペアリング済みスマートフォンには影響しません。',
+      'Esto revoca la vinculación guardada en este teléfono. El equipo y los demás teléfonos vinculados no se ven afectados.',
+      'Cela révoque le jumelage enregistré sur ce téléphone. L’ordinateur et les autres téléphones jumelés ne sont pas affectés.',
+      'Dadurch wird die auf diesem Telefon gespeicherte Kopplung widerrufen. Der Computer und andere gekoppelte Telefone bleiben unberührt.',
+      'Это отзывает привязку, сохранённую на этом телефоне. Компьютер и другие привязанные телефоны не затрагиваются.',
+      'Isso revoga o pareamento salvo neste celular. O computador e os outros celulares pareados não são afetados.',
+    ],
+    'dismissError': [
+      '关闭错误提示', 'Dismiss error', 'エラーを閉じる', 'Cerrar el error',
+      'Masquer l’erreur', 'Fehler schließen', 'Закрыть ошибку', 'Fechar erro',
+    ],
+    'addDeviceWithQr': [
+      '扫码添加设备', 'Add device with QR code', 'QR コードでデバイスを追加',
+      'Añadir dispositivo con código QR', 'Ajouter un appareil avec un code QR',
+      'Gerät per QR-Code hinzufügen', 'Добавить устройство по QR-коду',
+      'Adicionar dispositivo com QR code',
+    ],
+    'cancel': [
+      '取消', 'Cancel', 'キャンセル', 'Cancelar', 'Annuler', 'Abbrechen', 'Отмена', 'Cancelar',
+    ],
+    'retry': [
+      '重试', 'Retry', '再試行', 'Reintentar', 'Réessayer', 'Erneut versuchen',
+      'Повторить', 'Tentar novamente',
+    ],
+    // Account sign-out confirmation and weak-network answers.
+    'signOutQuestion': [
+      '退出「{name}」？', 'Sign out of {name}?', '「{name}」からサインアウトしますか？',
+      '¿Cerrar sesión en {name}?', 'Se déconnecter de {name} ?',
+      'Von {name} abmelden?', 'Выйти из аккаунта {name}?', 'Sair de {name}?',
+    ],
+    'signOutBody': [
+      '退出后，这台手机将无法查看该账号下的云端桌面；电脑上正在运行的会话与跨设备互联不会中断。已通过二维码配对的设备会保留。',
+      'This phone will stop showing the cloud desktops of this account. Running desktop sessions and cross-device links keep working. QR-paired devices stay on this phone.',
+      'このスマートフォンではアカウントのクラウドデスクトップが表示されなくなります。PC 上で実行中のセッションやデバイス間リンクは維持され、QR ペアリング済みデバイスは残ります。',
+      'Este teléfono dejará de mostrar los escritorios en la nube de esta cuenta. Las sesiones activas y los enlaces entre dispositivos seguirán funcionando. Los dispositivos vinculados por QR se conservarán.',
+      'Ce téléphone n’affichera plus les ordinateurs cloud de ce compte. Les sessions en cours et les liens inter-appareils restent actifs. Les appareils jumelés par QR sont conservés.',
+      'Dieses Telefon zeigt die Cloud-Desktops dieses Kontos nicht mehr an. Laufende Sitzungen und Geräteverbindungen bleiben aktiv. Per QR gekoppelte Geräte bleiben erhalten.',
+      'Этот телефон перестанет показывать облачные компьютеры аккаунта. Запущенные сессии и связь между устройствами продолжат работать. Привязанные по QR устройства сохранятся.',
+      'Este celular deixará de exibir os computadores na nuvem desta conta. Sessões em execução e links entre dispositivos continuarão ativos. Dispositivos pareados por QR serão mantidos.',
+    ],
+    'signOutNoRecoveryBody': [
+      '此账号未绑定邮箱且已删除掌纹，退出后将无法在任何设备上重新找回该账号。',
+      'This account has no email and no enrolled palm. Once you sign out, it cannot be recovered on any device.',
+      'このアカウントにはメールアドレスが登録されておらず、手のひらも削除されています。サインアウトすると、どのデバイスでも復元できません。',
+      'Esta cuenta no tiene correo ni palma registrada. Al cerrar sesión no podrás recuperarla en ningún dispositivo.',
+      'Ce compte n’a ni e-mail ni paume enregistrée. Après la déconnexion, vous ne pourrez le récupérer sur aucun appareil.',
+      'Dieses Konto hat weder E-Mail noch registrierte Handfläche. Nach dem Abmelden kann es auf keinem Gerät wiederhergestellt werden.',
+      'У этого аккаунта нет почты и зарегистрированной ладони. После выхода его нельзя восстановить ни на одном устройстве.',
+      'Esta conta não tem e-mail nem palma cadastrada. Depois de sair, não será possível recuperá-la em nenhum dispositivo.',
+    ],
+    'signOutOfflineToast': [
+      '已在此手机退出登录；旧云端会话将在过期后自动失效',
+      'Signed out on this phone. The old cloud session expires on its own.',
+      'このスマートフォンでサインアウトしました。以前のクラウドセッションは期限切れ後に自動的に無効になります。',
+      'Sesión cerrada en este teléfono. La sesión anterior en la nube caducará automáticamente.',
+      'Déconnecté sur ce téléphone. L’ancienne session cloud expirera d’elle-même.',
+      'Auf diesem Telefon abgemeldet. Die alte Cloud-Sitzung läuft von selbst ab.',
+      'Выполнен выход на этом телефоне. Старая облачная сессия истечёт автоматически.',
+      'Sessão encerrada neste celular. A sessão antiga na nuvem expirará automaticamente.',
+    ],
+    'signedOutSwitchedToast': [
+      '已退出账号，已切换至 {name}', 'Signed out of the account. Switched to {name}.',
+      'アカウントからサインアウトし、{name} に切り替えました。',
+      'Sesión de la cuenta cerrada. Cambiado a {name}.',
+      'Compte déconnecté. Passage à {name}.', 'Konto abgemeldet. Zu {name} gewechselt.',
+      'Выход из аккаунта выполнен. Переключено на {name}.',
+      'Saiu da conta. Alternado para {name}.',
+    ],
+    // The collapsed entry to /devices/sessions and the desktop row menus.
+    'signedInDevicesEntry': [
+      '已登录设备（{count}）', 'Signed-in devices ({count})',
+      'サインイン中のデバイス（{count}）', 'Dispositivos con sesión ({count})',
+      'Appareils connectés ({count})', 'Angemeldete Geräte ({count})',
+      'Устройства со входом ({count})', 'Dispositivos conectados ({count})',
+    ],
+    'thisPhoneBadge': [
+      '此手机', 'This phone', 'このスマートフォン', 'Este teléfono', 'Ce téléphone',
+      'Dieses Telefon', 'Этот телефон', 'Este celular',
+    ],
+    'disconnectFromPhone': [
+      '断开本机连接', 'Disconnect on this phone', 'この端末での接続を解除',
+      'Desconectar en este teléfono', 'Déconnecter sur ce téléphone',
+      'Verbindung auf diesem Telefon trennen', 'Отключить на этом телефоне',
+      'Desconectar neste celular',
+    ],
+    'removeOfflineDesktop': [
+      '从列表移除', 'Remove from list', '一覧から削除', 'Quitar de la lista',
+      'Retirer de la liste', 'Aus Liste entfernen', 'Удалить из списка',
+      'Remover da lista',
+    ],
+    'removeOfflineDesktopQuestion': [
+      '从账号移除「{name}」？', 'Remove {name} from your account?',
+      'アカウントから「{name}」を削除しますか？',
+      '¿Quitar {name} de tu cuenta?', 'Retirer {name} du compte ?',
+      '{name} aus dem Konto entfernen?', 'Удалить {name} из аккаунта?',
+      'Remover {name} da conta?',
+    ],
+    'removeOfflineDesktopBody': [
+      '这会将该离线电脑从设备列表中移除，并作废它保存的登录凭证。若它之后重新联网，需在电脑上重新登录 Kode 账号才能恢复云端同步与跨设备互联。',
+      'This removes the offline computer from your device list and invalidates its saved sign-in. If it comes back online, sign in to Kode on that computer again to restore cloud sync and cross-device links.',
+      'このオフラインの PC をデバイス一覧から削除し、保存されたサインインを無効にします。再度オンラインになった場合、クラウド同期とデバイス間リンクを復元するにはその PC で再度サインインが必要です。',
+      'Esto quita el equipo sin conexión de la lista de dispositivos e invalida su inicio de sesión guardado. Si vuelve a conectarse, inicia sesión en Kode en ese equipo para restaurar la sincronización y los enlaces entre dispositivos.',
+      'Cela retire l’ordinateur hors ligne de la liste et invalide sa connexion enregistrée. S’il se reconnecte, reconnectez-vous à Kode sur cet ordinateur pour rétablir la synchronisation cloud et les liens inter-appareils.',
+      'Dadurch wird der Offline-Computer aus der Geräteliste entfernt und seine gespeicherte Anmeldung ungültig. Kehrt er online zurück, melden Sie sich dort erneut bei Kode an, um Cloud-Sync und Geräteverbindungen wiederherzustellen.',
+      'Это удалит компьютер не в сети из списка устройств и сделает недействительным сохранённый вход. При повторном подключении войдите в Kode на этом компьютере, чтобы восстановить облачную синхронизацию и связь между устройствами.',
+      'Isso remove o computador offline da lista de dispositivos e invalida o login salvo. Se ele voltar a ficar online, entre novamente no Kode nesse computador para restaurar a sincronização na nuvem e os links entre dispositivos.',
+    ],
+    'signOutDesktopAction': [
+      '将此电脑退出账号', 'Sign out this computer', 'この PC をサインアウト',
+      'Cerrar sesión en este equipo', 'Déconnecter cet ordinateur',
+      'Diesen Computer abmelden', 'Выйти на этом компьютере',
+      'Desconectar este computador',
+    ],
+    'signOutDesktopQuestion': [
+      '将「{name}」退出账号？', 'Sign out {name}?', '「{name}」をサインアウトしますか？',
+      '¿Cerrar sesión en {name}?', 'Déconnecter {name} ?', '{name} abmelden?',
+      'Выйти на устройстве {name}?', 'Sair em {name}?',
+    ],
+    'signOutDesktopBody': [
+      '「{name}」将断开云端同步与跨设备互联，需在该电脑上重新登录 Kode 才能恢复。本地正在运行的终端会话不会被关闭。',
+      '{name} will disconnect from cloud sync and cross-device links until you sign in again on that computer. Local terminal sessions keep running.',
+      '「{name}」はクラウド同期とデバイス間リンクから切断され、再開にはその PC で再サインインが必要です。ローカルの端末セッションは終了しません。',
+      '{name} se desconectará de la sincronización y de los enlaces entre dispositivos hasta que vuelvas a iniciar sesión en ese equipo. Las sesiones locales seguirán activas.',
+      '{name} sera déconnecté de la synchronisation cloud et des liens inter-appareils jusqu’à une nouvelle connexion sur cet ordinateur. Les sessions locales continuent.',
+      '{name} wird von Cloud-Sync und Geräteverbindungen getrennt, bis Sie sich dort erneut anmelden. Lokale Terminalsitzungen laufen weiter.',
+      '{name} отключится от облачной синхронизации и межсетевых связей до повторного входа на этом компьютере. Локальные сессии продолжат работу.',
+      '{name} será desconectado da sincronização na nuvem e dos links entre dispositivos até fazer login novamente nesse computador. As sessões locais continuam ativas.',
+    ],
+    'signOutDesktopConfirm': [
+      '退出该电脑', 'Sign out computer', 'この PC をサインアウト',
+      'Cerrar sesión en el equipo', 'Déconnecter l’ordinateur', 'Computer abmelden',
+      'Выйти на компьютере', 'Desconectar computador',
+    ],
+    'deviceRemovedToast': [
+      '已从账号移除 {name}', 'Removed {name} from your account',
+      'アカウントから {name} を削除しました', 'Se quitó {name} de tu cuenta',
+      '{name} a été retiré du compte', '{name} wurde aus dem Konto entfernt',
+      '{name} удалён из аккаунта', '{name} foi removido da conta',
+    ],
+    'disconnectedToast': [
+      '已断开与 {name} 的连接', 'Disconnected from {name}',
+      '{name} との接続を解除しました', 'Desconectado de {name}',
+      'Déconnecté de {name}', 'Verbindung zu {name} getrennt',
+      'Отключено от {name}', 'Desconectado de {name}',
+    ],
+    // The /devices/sessions secondary page.
+    'accountSessionsTitle': [
+      '已登录设备', 'Signed-in devices', 'サインイン中のデバイス',
+      'Dispositivos con sesión', 'Appareils connectés', 'Angemeldete Geräte',
+      'Устройства со входом', 'Dispositivos conectados',
+    ],
+    'accountSessionsHint': [
+      '此账号登录过的手机与电脑。此手机无法在此退出。',
+      'Phones and computers signed in to this account. This phone cannot sign itself out here.',
+      'このアカウントにサインインしているスマートフォンと PC。このスマートフォン自体はここでサインアウトできません。',
+      'Teléfonos y equipos con sesión en esta cuenta. Este teléfono no puede cerrar su propia sesión aquí.',
+      'Téléphones et ordinateurs connectés à ce compte. Ce téléphone ne peut pas se déconnecter ici.',
+      'Telefone und Computer, die bei diesem Konto angemeldet sind. Dieses Telefon kann sich hier nicht selbst abmelden.',
+      'Телефоны и компьютеры, вошедшие в этот аккаунт. Этот телефон не может выйти здесь.',
+      'Celulares e computadores conectados a esta conta. Este celular não pode sair aqui.',
+    ],
+    'loadSessionsFailed': [
+      '无法加载已登录设备', 'Could not load signed-in devices',
+      'サインイン中のデバイスを読み込めません',
+      'No se pudieron cargar los dispositivos con sesión',
+      'Impossible de charger les appareils connectés',
+      'Angemeldete Geräte konnten nicht geladen werden',
+      'Не удалось загрузить устройства со входом',
+      'Não foi possível carregar os dispositivos conectados',
+    ],
+    'noOtherSessions': [
+      '没有其他已登录的设备。', 'No other devices are signed in.',
+      '他のサインイン中のデバイスはありません。',
+      'No hay otros dispositivos con sesión.', 'Aucun autre appareil connecté.',
+      'Keine anderen Geräte angemeldet.', 'Других устройств со входом нет.',
+      'Não há outros dispositivos conectados.',
+    ],
+    'methodPalm': [
+      '掌纹登录', 'Palm sign-in', '手のひらでサインイン', 'Inicio con palma',
+      'Connexion par paume', 'Anmeldung per Handfläche', 'Вход по ладони',
+      'Login por palma',
+    ],
+    'methodEmail': [
+      '邮箱登录', 'Email sign-in', 'メールでサインイン', 'Inicio con correo',
+      'Connexion par e-mail', 'Anmeldung per E-Mail', 'Вход по почте',
+      'Login por e-mail',
+    ],
+    'currentlyOnline': [
+      '当前在线', 'Online now', '現在オンライン', 'En línea ahora',
+      'En ligne maintenant', 'Jetzt online', 'Сейчас в сети', 'Online agora',
+    ],
+    'lastActiveAt': [
+      '最近活跃 {time}', 'Last active {time}', '最終利用 {time}',
+      'Última actividad {time}', 'Dernière activité {time}',
+      'Zuletzt aktiv {time}', 'Последняя активность {time}',
+      'Última atividade {time}',
+    ],
+    'signOutOtherDeviceQuestion': [
+      '将「{name}」退出登录？', 'Sign out {name}?', '「{name}」をサインアウトしますか？',
+      '¿Cerrar sesión en {name}?', 'Déconnecter {name} ?', '{name} abmelden?',
+      'Выйти на устройстве {name}?', 'Sair em {name}?',
+    ],
+    'signOutOtherDeviceBody': [
+      '退出后，该设备将无法继续访问此 Kode 账号下的桌面与会话；若是电脑，其跨设备互联也会断开，需重新登录。',
+      'That device will lose access to this Kode account’s desktops and sessions. For a computer, cross-device links also disconnect until it signs in again.',
+      'そのデバイスはこの Kode アカウントのデスクトップとセッションにアクセスできなくなります。PC の場合、デバイス間リンクも切断され、再サインインが必要です。',
+      'Ese dispositivo perderá el acceso a los escritorios y sesiones de esta cuenta Kode. Si es un equipo, también se cortarán los enlaces entre dispositivos hasta que vuelva a iniciar sesión.',
+      'Cet appareil perdra l’accès aux ordinateurs et sessions de ce compte Kode. Pour un ordinateur, les liens inter-appareils seront également coupés jusqu’à une nouvelle connexion.',
+      'Dieses Gerät verliert den Zugriff auf die Desktops und Sitzungen dieses Kode-Kontos. Bei einem Computer werden auch die Geräteverbindungen bis zur erneuten Anmeldung getrennt.',
+      'Это устройство потеряет доступ к компьютерам и сессиям этого аккаунта Kode. Для компьютера также будет разорвана связь между устройствами до повторного входа.',
+      'Esse dispositivo perderá o acesso aos computadores e sessões desta conta Kode. Em um computador, os links entre dispositivos também serão cortados até um novo login.',
+    ],
+    'deviceSignedOutToast': [
+      '已将「{name}」退出登录', 'Signed out {name}', '「{name}」をサインアウトしました',
+      'Se cerró la sesión en {name}', '{name} a été déconnecté',
+      '{name} wurde abgemeldet', 'Выполнен выход на {name}',
+      'Sessão encerrada em {name}',
+    ],
+    'updateServerRequired': [
+      '需更新服务端：当前版本不支持此操作。',
+      'Update the server to use this action.',
+      'この操作にはサーバーのアップデートが必要です。',
+      'Actualiza el servidor para usar esta acción.',
+      'Mettez à jour le serveur pour utiliser cette action.',
+      'Aktualisieren Sie den Server, um diese Aktion zu nutzen.',
+      'Обновите сервер, чтобы использовать это действие.',
+      'Atualize o servidor para usar esta ação.',
+    ],
+    // /devices/bindings: phones paired to one self-hosted host and its workers.
+    'manageBindings': [
+      '关联手机与主机管理…', 'Manage paired phones & hosts…',
+      'ペアリング済みスマートフォンとホストの管理…',
+      'Gestionar teléfonos y equipos vinculados…',
+      'Gérer les téléphones et hôtes jumelés…',
+      'Gekoppelte Telefone & Hosts verwalten…',
+      'Управление привязанными телефонами и хостами…',
+      'Gerenciar celulares e hosts pareados…',
+    ],
+    'bindingsTitle': [
+      '关联手机与主机', 'Paired phones & hosts',
+      'ペアリング済みスマートフォンとホスト',
+      'Teléfonos y equipos vinculados', 'Téléphones et hôtes jumelés',
+      'Gekoppelte Telefone & Hosts', 'Привязанные телефоны и хосты',
+      'Celulares e hosts pareados',
+    ],
+    'bindingsHint': [
+      '同一台同步服务器上的手机配对与离线主机。',
+      'Phone pairings and offline hosts on the same sync server.',
+      '同じ同期サーバー上のスマートフォンのペアリングとオフラインのホスト。',
+      'Vinculaciones de teléfonos y equipos sin conexión en el mismo servidor.',
+      'Jumelages de téléphones et hôtes hors ligne sur le même serveur.',
+      'Telefon-Kopplungen und Offline-Hosts auf demselben Server.',
+      'Привязки телефонов и хосты не в сети на одном сервере.',
+      'Pareamentos de celulares e hosts offline no mesmo servidor.',
+    ],
+    'loadBindingsFailed': [
+      '无法加载关联手机', 'Could not load paired phones',
+      'ペアリング済みスマートフォンを読み込めません',
+      'No se pudieron cargar los teléfonos vinculados',
+      'Impossible de charger les téléphones jumelés',
+      'Gekoppelte Telefone konnten nicht geladen werden',
+      'Не удалось загрузить привязанные телефоны',
+      'Não foi possível carregar os celulares pareados',
+    ],
+    'noOtherPhones': [
+      '没有其他已配对的手机。', 'No other phones are paired.',
+      '他のペアリング済みスマートフォンはありません。',
+      'No hay otros teléfonos vinculados.', 'Aucun autre téléphone jumelé.',
+      'Keine anderen Telefone gekoppelt.', 'Других привязанных телефонов нет.',
+      'Não há outros celulares pareados.',
+    ],
+    'unbindPhoneQuestion': [
+      '解除与「{name}」的配对？', 'Unpair {name}?', '「{name}」とのペアリングを解除しますか？',
+      '¿Desvincular {name}?', 'Déjumeler {name} ?', '{name} entkoppeln?',
+      'Отвязать {name}?', 'Desparear {name}?',
+    ],
+    'unbindPhoneBody': [
+      '解除后该手机将无法再连接这台主机，需重新扫码配对。',
+      'That phone can no longer reach this host until it scans a new QR code.',
+      '解除後、そのスマートフォンは新しい QR コードを読み取るまでこのホストに接続できません。',
+      'Ese teléfono ya no podrá conectarse a este equipo hasta escanear un nuevo código QR.',
+      'Ce téléphone ne pourra plus rejoindre cet hôte sans scanner un nouveau code QR.',
+      'Dieses Telefon erreicht diesen Host erst nach einem neuen QR-Code wieder.',
+      'Этот телефон не сможет подключаться к этому хосту до сканирования нового QR-кода.',
+      'Esse celular não poderá mais acessar este host até escanear um novo QR code.',
+    ],
+    'unbindAction': [
+      '解除配对', 'Unpair', 'ペアリング解除', 'Desvincular', 'Déjumeler',
+      'Entkoppeln', 'Отвязать', 'Desparear',
+    ],
+    'unpairedToast': [
+      '已解除与 {name} 的配对', 'Unpaired {name}', '{name} とのペアリングを解除しました',
+      'Se desvinculó {name}', '{name} a été déjumelé', '{name} wurde entkoppelt',
+      '{name} отвязан', '{name} foi despareado',
+    ],
+    'lastConnectionWarning': [
+      '移除后此手机将立即断开并返回扫码页；若当前不在电脑旁或不在公司内网，你将无法远程恢复连接。',
+      'Removing this disconnects the phone and returns to the pairing screen. Away from the computer or the office network you cannot reconnect remotely.',
+      '削除するとこのスマートフォンは切断され、ペアリング画面に戻ります。PC や社内ネットワークから離れている場合、リモートで再接続できません。',
+      'Al quitarlo, el teléfono se desconecta y vuelve a la pantalla de vinculación. Lejos del equipo o de la red de la oficina no podrás reconectarte en remoto.',
+      'Le retrait déconnecte le téléphone et renvoie à l’écran de jumelage. Loin de l’ordinateur ou du réseau du bureau, vous ne pourrez pas vous reconnecter à distance.',
+      'Nach dem Entfernen wird das Telefon getrennt und kehrt zur Kopplung zurück. Ohne Zugriff auf den Computer oder das Firmennetz ist keine Fernverbindung möglich.',
+      'После удаления телефон отключится и вернётся на экран привязки. Вдали от компьютера или корпоративной сети восстановить подключение удалённо не получится.',
+      'Ao remover, o celular será desconectado e voltará à tela de pareamento. Longe do computador ou da rede da empresa, não será possível reconectar remotamente.',
+    ],
+    'removedOfflineToast': [
+      '已从此手机移除 {name}；因服务器当前不可达，服务端配对记录需回内网后在电脑端清理。',
+      'Removed {name} from this phone. The server was unreachable, so its pairing record must be cleaned up on the computer from the office network.',
+      'このスマートフォンから {name} を削除しました。サーバーに到達できないため、サーバー側のペアリング記録は社内ネットワークから PC で削除してください。',
+      'Se quitó {name} de este teléfono. El servidor no estaba disponible; limpia su registro de vinculación desde el equipo en la red de la oficina.',
+      '{name} a été retiré de ce téléphone. Le serveur étant inaccessible, nettoyez son enregistrement depuis l’ordinateur sur le réseau du bureau.',
+      '{name} wurde von diesem Telefon entfernt. Der Server war nicht erreichbar; bereinigen Sie den Eintrag am Computer im Firmennetz.',
+      '{name} удалён с этого телефона. Сервер был недоступен, поэтому запись о привязке нужно удалить на компьютере в корпоративной сети.',
+      '{name} foi removido deste celular. O servidor estava inacessível; limpe o registro de pareamento no computador, na rede da empresa.',
+    ],
+    // Workers screen.
+    'workersTitle': [
+      '主机', 'Workers', 'ホスト', 'Equipos', 'Hôtes', 'Hosts', 'Хосты', 'Hosts',
+    ],
+    'refreshWorkers': [
+      '刷新主机', 'Refresh Workers', 'ホストを更新', 'Actualizar equipos',
+      'Actualiser les hôtes', 'Hosts aktualisieren', 'Обновить хосты',
+      'Atualizar hosts',
+    ],
+    'switchWorkerFailed': [
+      '无法切换主机。{error}', 'Could not switch Worker. {error}',
+      'ホストを切り替えられません。{error}', 'No se pudo cambiar de equipo. {error}',
+      'Impossible de changer d’hôte. {error}', 'Host konnte nicht gewechselt werden. {error}',
+      'Не удалось переключить хост. {error}', 'Não foi possível alternar o host. {error}',
+    ],
+    'noWorkers': [
+      '没有找到主机', 'No Workers found', 'ホストが見つかりません',
+      'No se encontraron equipos', 'Aucun hôte trouvé', 'Keine Hosts gefunden',
+      'Хосты не найдены', 'Nenhum host encontrado',
+    ],
+    'manageDevices': [
+      '管理设备', 'Manage devices', 'デバイスを管理', 'Gestionar dispositivos',
+      'Gérer les appareils', 'Geräte verwalten', 'Управление устройствами',
+      'Gerenciar dispositivos',
+    ],
+    'removeOfflineWorker': [
+      '移除离线主机…', 'Remove offline host…', 'オフラインのホストを削除…',
+      'Quitar equipo sin conexión…', 'Retirer l’hôte hors ligne…',
+      'Offline-Host entfernen…', 'Удалить хост не в сети…',
+      'Remover host offline…',
+    ],
+    'removeOfflineWorkerQuestion': [
+      '从同步服务器移除「{name}」？', 'Remove {name} from sync server?',
+      '同期サーバーから「{name}」を削除しますか？',
+      '¿Quitar {name} del servidor de sincronización?',
+      'Retirer {name} du serveur de synchronisation ?',
+      '{name} vom Sync-Server entfernen?',
+      'Удалить {name} с сервера синхронизации?',
+      'Remover {name} do servidor de sincronização?',
+    ],
+    'removeOfflineWorkerBody': [
+      '移除后，该主机的历史会话镜像及所有手机配对都将作废；该电脑再次连接前需重置云同步配置。',
+      'Its mirrored session history and every phone pairing are invalidated. The computer must reset its cloud sync configuration before connecting again.',
+      'そのホストの履歴セッションのミラーとすべてのスマートフォンのペアリングが無効になります。再接続する前に PC 側でクラウド同期の設定をリセットしてください。',
+      'Su historial de sesiones replicado y todas las vinculaciones de teléfonos quedarán invalidadas. El equipo deberá restablecer la configuración de sincronización antes de volver a conectarse.',
+      'Son historique de sessions et tous les jumelages de téléphones seront invalidés. L’ordinateur devra réinitialiser la configuration de synchronisation avant de se reconnecter.',
+      'Der gespiegelte Sitzungsverlauf und alle Telefon-Kopplungen werden ungültig. Der Computer muss die Cloud-Sync-Konfiguration zurücksetzen, bevor er sich erneut verbindet.',
+      'Зеркало истории сессий и все привязки телефонов станут недействительными. Перед повторным подключением компьютеру нужно сбросить настройки облачной синхронизации.',
+      'O histórico de sessões espelhado e todos os pareamentos de celulares serão invalidados. O computador precisa redefinir a configuração de sincronização antes de reconectar.',
+    ],
+    'removeOfflineWorkerConflict': [
+      '该主机当前在线，请先在电脑端停止云同步后再移除。',
+      'This host is online now. Stop cloud sync on the computer before removing it.',
+      'このホストは現在オンラインです。PC 側でクラウド同期を停止してから削除してください。',
+      'Este equipo está en línea. Detén la sincronización en el equipo antes de quitarlo.',
+      'Cet hôte est en ligne. Arrêtez la synchronisation sur l’ordinateur avant de le retirer.',
+      'Dieser Host ist jetzt online. Stoppen Sie die Cloud-Sync am Computer, bevor Sie ihn entfernen.',
+      'Этот хост сейчас в сети. Остановите облачную синхронизацию на компьютере перед удалением.',
+      'Este host está online agora. Pare a sincronização no computador antes de removê-lo.',
+    ],
+    'workerRemovedToast': [
+      '已移除离线主机 {name}', 'Removed offline host {name}',
+      'オフラインのホスト {name} を削除しました', 'Se quitó el equipo sin conexión {name}',
+      'Hôte hors ligne {name} retiré', 'Offline-Host {name} entfernt',
+      'Хост не в сети {name} удалён', 'Host offline {name} removido',
+    ],
+    // Kicked / failed states and the /pair notice.
+    'bindingRevokedBanner': [
+      '此手机与「{name}」的配对已被解除，请重新扫码连接。',
+      'This phone was unpaired from {name}. Scan a new QR code to reconnect.',
+      'このスマートフォンと「{name}」のペアリングが解除されました。再接続するには新しい QR コードを読み取ってください。',
+      'Se anuló la vinculación de este teléfono con {name}. Escanea un nuevo código QR para reconectar.',
+      'Le jumelage avec {name} a été révoqué. Scannez un nouveau code QR pour vous reconnecter.',
+      'Die Kopplung mit {name} wurde aufgehoben. Scannen Sie zum Verbinden einen neuen QR-Code.',
+      'Привязка к {name} отменена. Отсканируйте новый QR-код для повторного подключения.',
+      'O pareamento com {name} foi removido. Escaneie um novo QR code para reconectar.',
+    ],
+    'signOutReplayedNotice': [
+      '账号登录凭证在离线后已失效（{time} · 凭证重放保护），请重新登录。',
+      'Your sign-in expired while offline ({time} · token replay protection). Sign in again.',
+      'オフライン中に認証情報が失効しました（{time}・リプレイ保護）。再サインインしてください。',
+      'Tu sesión caducó sin conexión ({time} · protección contra repetición). Inicia sesión de nuevo.',
+      'Votre session a expiré hors ligne ({time} · protection anti-rejeu). Reconnectez-vous.',
+      'Ihre Sitzung ist offline abgelaufen ({time} · Replay-Schutz). Bitte erneut anmelden.',
+      'Сессия истекла офлайн ({time} · защита от повтора). Войдите снова.',
+      'Sua sessão expirou offline ({time} · proteção contra repetição). Faça login novamente.',
+    ],
+    'signOutRevokedNotice': [
+      '此手机的登录已在其他设备上退出或已过期（{time}），重新登录后即可查看你的桌面端。',
+      'This phone was signed out on another device, or its session expired ({time}). Sign in to see your desktops again.',
+      'このスマートフォンは他のデバイスでサインアウトされたか、セッションが期限切れです（{time}）。再サインインするとデスクトップを表示できます。',
+      'Este teléfono se cerró en otro dispositivo o su sesión caducó ({time}). Inicia sesión para ver tus escritorios.',
+      'Ce téléphone a été déconnecté depuis un autre appareil ou sa session a expiré ({time}). Reconnectez-vous pour revoir vos ordinateurs.',
+      'Dieses Telefon wurde auf einem anderen Gerät abgemeldet oder die Sitzung ist abgelaufen ({time}). Melden Sie sich erneut an.',
+      'На этом телефоне выполнен выход с другого устройства или сессия истекла ({time}). Войдите снова, чтобы увидеть компьютеры.',
+      'Este celular foi desconectado em outro dispositivo ou a sessão expirou ({time}). Entre novamente para ver os computadores.',
+    ],
+    'closeNotice': [
+      '关闭提示', 'Dismiss notice', '通知を閉じる', 'Cerrar aviso',
+      'Masquer l’avis', 'Hinweis schließen', 'Закрыть уведомление', 'Fechar aviso',
+    ],
+    // One stop per row for a screen reader.
+    'deviceActionsFor': [
+      '{name} 的操作', 'Actions for {name}', '{name} の操作',
+      'Acciones de {name}', 'Actions de {name}', 'Aktionen für {name}',
+      'Действия для {name}', 'Ações de {name}',
+    ],
+    'deviceRowSemantics': [
+      '{name}，{kind}，{status}', '{name}, {kind}, {status}',
+      '{name}、{kind}、{status}', '{name}, {kind}, {status}',
+      '{name}, {kind}, {status}', '{name}, {kind}, {status}',
+      '{name}, {kind}, {status}', '{name}, {kind}, {status}',
+    ],
+    'semanticsCurrent': [
+      '当前正在使用', 'currently in use', '現在使用中', 'en uso actual',
+      'en cours d’utilisation', 'derzeit in Verwendung', 'используется сейчас',
+      'em uso agora',
+    ],
+    'kindDesktop': [
+      '云端桌面', 'cloud desktop', 'クラウドデスクトップ', 'escritorio en la nube',
+      'ordinateur cloud', 'Cloud-Desktop', 'облачный компьютер',
+      'computador na nuvem',
+    ],
+    'kindPhone': [
+      '手机', 'phone', 'スマートフォン', 'teléfono', 'téléphone', 'Telefon',
+      'телефон', 'celular',
+    ],
+    'kindPaired': [
+      '已配对设备', 'paired device', 'ペアリング済みデバイス',
+      'dispositivo vinculado', 'appareil jumelé', 'gekoppeltes Gerät',
+      'привязанное устройство', 'dispositivo pareado',
+    ],
+  };
 }

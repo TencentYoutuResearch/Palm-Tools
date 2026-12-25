@@ -16,6 +16,7 @@ import '../../storage/account_signout_log.dart';
 import '../dsh_vector_icon.dart';
 import '../glass.dart';
 import '../palm/palm_capture_screen.dart';
+import '../theme.dart';
 
 /// Picks a photo for QR decoding; injectable so widget tests never touch the
 /// platform gallery.
@@ -61,6 +62,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
   bool _pickingPhoto = false;
   bool _manualExpanded = false;
   bool _showSecret = false;
+  bool _noticeDismissed = false;
 
   /// The server field holds a complete link that filled the other two fields.
   bool _linkFilledIn = false;
@@ -204,6 +206,9 @@ class _PairScreenState extends ConsumerState<PairScreen> {
     }
   }
 
+  /// What ended the session, said in the phone's language. Only the status
+  /// and the relay's error code are shown: no credential ever reaches this
+  /// card, the log or the watch context.
   Widget _buildSignOutNotice(ColorScheme colors, AccountSignOut signOut) {
     final s = AppStrings.of(context);
     final localizations = MaterialLocalizations.of(context);
@@ -214,12 +219,108 @@ class _PairScreenState extends ConsumerState<PairScreen> {
       if (signOut.status != null) 'HTTP ${signOut.status}',
       ?signOut.code,
     ].join(', ');
-    return Text(
-      s.signOutNotice(at, answer),
-      key: const ValueKey('account-sign-out-notice'),
-      style: TextStyle(color: colors.onSurfaceVariant),
+    final code = signOut.code ?? '';
+    final message = switch (code) {
+      'refresh_replayed' => s.signOutReplayedNotice(at),
+      'session_revoked' || 'unauthorized' || 'invalid_grant' =>
+        s.signOutRevokedNotice(at),
+      _ => s.signOutNotice(at, answer),
+    };
+    final explainCode =
+        code == 'refresh_replayed' ||
+        code == 'session_revoked' ||
+        code == 'unauthorized' ||
+        code == 'invalid_grant';
+    return Semantics(
+      liveRegion: true,
+      child: GlassSurface(
+        key: const ValueKey('account-sign-out-notice'),
+        subtle: true,
+        radius: 16,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: DshVectorIcon(
+                  DshGlyph.infoOutline,
+                  color: colors.primary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      message,
+                      style: TextStyle(color: colors.onSurface, height: 1.4),
+                    ),
+                    if (explainCode && answer.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        answer,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: s.closeNotice,
+                onPressed: () => setState(() => _noticeDismissed = true),
+                icon: const Icon(Icons.close, size: 18),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
+
+  /// A QR binding revoked remotely lands here with the same quiet card.
+  Widget _buildRevokedNotice(AppStrings s, ColorScheme colors, String name) => Semantics(
+    liveRegion: true,
+    child: GlassSurface(
+      key: const ValueKey('pair-binding-revoked-notice'),
+      subtle: true,
+      radius: 16,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: DshVectorIcon(
+                DshGlyph.infoOutline,
+                color: KillLaColors.warning,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                s.bindingRevokedBanner(name),
+                style: TextStyle(color: colors.onSurface, height: 1.4),
+              ),
+            ),
+            IconButton(
+              tooltip: s.closeNotice,
+              onPressed: () => ref
+                  .read(bindingRevokedProvider.notifier)
+                  .state = null,
+              icon: const Icon(Icons.close, size: 18),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 
   bool _handleQr(String raw) {
     final login = QrLoginHandoff.tryParseUri(raw);
@@ -499,6 +600,7 @@ class _PairScreenState extends ConsumerState<PairScreen> {
     final signedIn = ref.watch(accountProvider) != null;
     // A sign-out nobody asked for lands here; say what ended the session.
     final signOut = ref.watch(lastAccountSignOutProvider).valueOrNull;
+    final revokedName = ref.watch(bindingRevokedProvider);
     // A sign-in problem goes under the sign-in card. Without that card, since
     // the phone is signed in, it goes under the scan that started the sign-in.
     final accountProblem = _problemCard == _Card.account;
@@ -518,9 +620,14 @@ class _PairScreenState extends ConsumerState<PairScreen> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: colors.onSurfaceVariant),
             ),
-            if (signOut?.reason == AccountSignOutReason.refreshRejected) ...[
+            if (signOut?.reason == AccountSignOutReason.refreshRejected &&
+                !_noticeDismissed) ...[
               const SizedBox(height: 8),
               _buildSignOutNotice(colors, signOut!),
+            ],
+            if (revokedName != null) ...[
+              const SizedBox(height: 8),
+              _buildRevokedNotice(s, colors, revokedName),
             ],
             const SizedBox(height: 12),
             if (_scanning) _buildScanner() else _buildScanCard(context),

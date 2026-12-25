@@ -45,7 +45,7 @@ class _Account extends AccountNotifier {
   );
 
   @override
-  Future<AccountSession?> ensureFresh() async => state;
+  Future<AccountSession?> ensureFresh({bool force = false}) async => state;
 }
 
 Future<void> _pumpPairScreen(

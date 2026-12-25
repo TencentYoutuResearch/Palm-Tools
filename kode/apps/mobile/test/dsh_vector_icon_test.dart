@@ -21,6 +21,27 @@ void main() {
     }
   });
 
+  testWidgets('the sign-out and device-list glyphs use the same 16x16 paths', (
+    tester,
+  ) async {
+    // The path data is parsed on first paint; these three were added with the
+    // account sign-out / unlinking screens and must stay in the same set.
+    for (final glyph in const [
+      DshGlyph.logOutOutline,
+      DshGlyph.smartphoneOutline,
+      DshGlyph.refreshOutline,
+    ]) {
+      expect(DshGlyph.values, contains(glyph));
+      for (final size in [16.0, 18.0, 20.0]) {
+        await tester.pumpWidget(
+          MaterialApp(home: Center(child: DshVectorIcon(glyph, size: size))),
+        );
+        expect(tester.takeException(), isNull, reason: '$glyph at $size');
+        expect(tester.getSize(find.byType(DshVectorIcon)), Size.square(size));
+      }
+    }
+  });
+
   testWidgets('an unlabeled glyph is decorative for a screen reader', (
     tester,
   ) async {

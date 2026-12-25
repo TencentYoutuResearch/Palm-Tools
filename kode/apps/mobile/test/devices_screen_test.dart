@@ -5,8 +5,11 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/account_client.dart';
+import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/state/providers.dart';
+import 'package:kode_mobile/src/storage/account_signout_log.dart';
+import 'package:kode_mobile/src/storage/endpoint_storage.dart';
 import 'package:kode_mobile/src/ui/devices/devices_screen.dart';
 import 'package:kode_mobile/src/ui/dsh_vector_icon.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
@@ -37,7 +40,66 @@ class _Account extends AccountNotifier {
   );
 
   @override
-  Future<AccountSession?> ensureFresh() async => state;
+  Future<AccountSession?> ensureFresh({bool force = false}) async => state;
+}
+
+/// A signed-in account whose sign-out only changes its own state, so a widget
+/// test can prove the confirmation flow without secure-storage plugins.
+class _SignOutAccount extends _Account {
+  @override
+  Future<bool> signOut({
+    AccountSignOutReason reason = AccountSignOutReason.user,
+    ApiException? refusal,
+    bool notifyServer = true,
+  }) async {
+    state = null;
+    return true;
+  }
+}
+
+/// A palm-only sign-up whose palm was deleted: signing out loses the account.
+class _NoRecoveryAccount extends _Account {
+  @override
+  AccountSession build() => AccountSession(
+    serverUrl: 'https://relay.example.com',
+    issuer: 'https://relay.example.com',
+    email: '',
+    method: LoginMethod.palm,
+    userId: 'user',
+    accessToken: 'account-token',
+    refreshToken: 'refresh-token',
+    relaySession: true,
+    expiresAt: DateTime.now()
+        .add(const Duration(hours: 1))
+        .millisecondsSinceEpoch,
+  );
+}
+
+/// A relay that predates `DELETE /api/v1/account/devices/:id`.
+class _OldRelay extends _Relay {
+  @override
+  Future<void> removeAccountDevice(
+    AccountSession session,
+    String deviceId,
+  ) async =>
+      throw ApiException(405, 'method_not_allowed', 'not supported');
+}
+
+class _MemoryEndpoints extends EndpointStorage {
+  _MemoryEndpoints(this.collection);
+
+  EndpointCollection collection;
+
+  @override
+  Future<EndpointCollection> loadCollection() async => collection;
+
+  @override
+  Future<EndpointCollection> remove(String key) async =>
+      collection = collection.remove(key);
+
+  @override
+  Future<void> activate(String key) async =>
+      collection = collection.activate(key);
 }
 
 class _Relay extends AccountClient {
@@ -70,6 +132,7 @@ Future<void> _show(
   Endpoint? active,
   AccountNotifier Function()? account,
   AccountClient? relay,
+  EndpointStorage? endpoints,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -84,6 +147,8 @@ Future<void> _show(
         savedEndpointsProvider.overrideWith((ref) => paired),
         if (account != null) accountProvider.overrideWith(account),
         if (relay != null) accountClientProvider.overrideWithValue(relay),
+        if (endpoints != null)
+          endpointStorageProvider.overrideWithValue(endpoints),
       ],
       child: MaterialApp(
         theme: theme ?? KillLaTheme.light(),
@@ -437,8 +502,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Remove Home Mac?'), findsOneWidget);
     expect(
-      find.textContaining('You can add the device again with a new QR code.'),
+      find.textContaining('The computer and other paired phones are unaffected.'),
       findsOneWidget,
+    );
+    expect(
+      find.textContaining('Away from the computer or the office network'),
+      findsOneWidget,
+      reason: 'the only connection warns about losing remote access',
     );
     expect(find.text('Cancel'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
@@ -451,7 +521,7 @@ void main() {
     await tester.tap(find.text('移除设备'));
     await tester.pumpAndSettle();
     expect(find.text('移除「Home Mac」？'), findsOneWidget);
-    expect(find.textContaining('重新添加这台设备'), findsOneWidget);
+    expect(find.textContaining('不会影响电脑端或其他已配对手机'), findsOneWidget);
     expect(find.text('取消'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
@@ -653,5 +723,130 @@ void main() {
       await tester.tapAt(const Offset(5, 5));
       await tester.pumpAndSettle();
     }
+  });
+
+  testWidgets('signing out asks first, then keeps the QR-paired card', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final qr = _endpoint('home', 'Home Mac', 'https://sync.example.com');
+    final session = _Account().build();
+    final relayDesktop = session.endpointFor(
+      const AccountDevice(
+        deviceId: 'existing',
+        name: 'Existing host',
+        online: true,
+      ),
+    );
+    final storage = _MemoryEndpoints(
+      EndpointCollection(
+        endpoints: [relayDesktop, qr],
+        activeKey: relayDesktop.storageKey,
+      ),
+    );
+    await _show(
+      tester,
+      account: _SignOutAccount.new,
+      relay: _Relay(),
+      endpoints: storage,
+      paired: [qr],
+      active: relayDesktop,
+    );
+    // Tonal confirm buttons never add a second filled main CTA.
+    expect(find.byType(FilledButton), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Account actions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign out…'), findsOneWidget);
+    await tester.tap(find.text('Sign out…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign out of Ada?'), findsOneWidget);
+    expect(
+      find.textContaining('QR-paired devices stay on this phone'),
+      findsOneWidget,
+    );
+
+    // Cancelling keeps the account and its cloud desktops.
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('devices-account-desktops')),
+      findsOneWidget,
+    );
+    expect(find.text('Existing host'), findsOneWidget);
+
+    // Confirming clears the account but leaves the QR binding alone.
+    await tester.tap(find.byTooltip('Account actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('devices-account-desktops')),
+      findsNothing,
+    );
+    expect(find.text('Home Mac'), findsOneWidget);
+    expect(find.text('Sign in with a Kode account'), findsOneWidget);
+    expect(find.byType(FilledButton), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a palm-only account without a palm gets the strong warning', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await _show(tester, account: _NoRecoveryAccount.new, relay: _Relay());
+    await tester.tap(find.byTooltip('Account actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out…'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('cannot be recovered on any device'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('an offline desktop still has a menu and a failed removal says so', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final session = _Account().build();
+    final active = session.endpointFor(
+      const AccountDevice(
+        deviceId: 'existing',
+        name: 'Existing host',
+        online: true,
+      ),
+    );
+    await _show(
+      tester,
+      account: _Account.new,
+      relay: _OldRelay(),
+      endpoints: _MemoryEndpoints(
+        EndpointCollection(endpoints: [active], activeKey: active.storageKey),
+      ),
+      active: active,
+    );
+    expect(find.byTooltip('Actions for Spare host'), findsOneWidget);
+    await tester.tap(find.byTooltip('Actions for Spare host'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove from list'), findsOneWidget);
+    await tester.tap(find.text('Remove from list'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove Spare host from your account?'), findsOneWidget);
+    await tester.tap(find.text('Remove device'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('devices-account-inline-error')),
+      findsOneWidget,
+    );
+    expect(find.text('Update the server to use this action.'), findsOneWidget);
+    expect(find.text('Spare host'), findsOneWidget, reason: 'no local fake removal');
+    expect(find.byType(FilledButton), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
