@@ -94,6 +94,28 @@ test('only added Rust test items in present, changed kode/ files count as eviden
   assert.equal(rustTestEvidence(diff(rustInlineTests, ['#[cfg(test)] use crate::fixtures;'])).size, 0);
 });
 
+const adapter = 'kode/integrations/dsh/src/codex-session.js';
+const cliContract = 'kode/integrations/dsh/test/codex-session-cli-contract.test.js';
+const adapterUnitTest = 'kode/integrations/dsh/test/codex-session.test.js';
+
+test('a native Agent adapter change must bring its real CLI contract test, whatever the title', t => {
+  const directory = fixture(t);
+  for (const path of [adapter, cliContract, adapterUnitTest]) write(directory, path);
+  const options = { directory, paths: [adapter], titles: ['feat(dsh): adjust the Codex adapter'] };
+  const reported = evaluate([entry], options);
+  assert.equal(reported.ok, true);
+  assert.match(reported.warnings[0], /codex-session\.js changed without a real CLI contract test/);
+  const strict = { ...options, strict: true };
+  assert.equal(evaluate([entry], strict).ok, false);
+  assert.equal(evaluate([entry], { ...strict, paths: [adapter, adapterUnitTest] }).ok, false,
+    'a fixture-based unit test repeats the author\'s belief about the CLI and does not count');
+  assert.equal(evaluate([entry], { ...strict, paths: [adapter, cliContract] }).ok, true);
+  assert.equal(evaluate([entry], { ...strict, paths: [adapter, 'kode/integrations/dsh/test/other.cli-contract.test.js'] }).ok, false,
+    'a contract test missing from the checkout proves nothing');
+  assert.deepEqual(evaluate([entry], { ...strict, paths: [adapterUnitTest, 'kode/integrations/dsh/src/unrelated.js'] }).warnings, [],
+    'changes elsewhere are not held to the Codex contract');
+});
+
 /** A disposable git repo with the real CLI, so --base/--title and the diff range are covered. */
 function cliFixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'kode-ratchet-cli-'));
@@ -151,5 +173,24 @@ test('strict CLI accepts #308-shaped Rust evidence and still rejects production-
     const result = ratchet(script, title);
     assert.equal(result.status, expected, `${title}: ${result.stdout}${result.stderr}`);
     if (expected === 1) assert.match(result.stderr, /without updating a test, contract, or the invariant ledger/);
+  }
+});
+
+test('strict CLI refuses an adapter change that leaves its real CLI contract test untouched', t => {
+  const { directory, script, base, git } = cliFixture(t);
+  const scenarios = [
+    [[adapter], 1],
+    [[adapter, adapterUnitTest], 1],
+    [[adapter, cliContract], 0],
+    [[cliContract], 0],
+  ];
+  for (const [changed, expected] of scenarios) {
+    git('reset', '--hard', '-q', base);
+    for (const path of changed) write(directory, path, '// changed\n');
+    git('add', '-A');
+    git('commit', '-qm', 'change: fixture');
+    const result = ratchet(script, 'feat(dsh): adjust the Codex adapter');
+    assert.equal(result.status, expected, `${changed.join(' + ')}: ${result.stdout}${result.stderr}`);
+    if (expected === 1) assert.match(result.stderr, /without a real CLI contract test/);
   }
 });

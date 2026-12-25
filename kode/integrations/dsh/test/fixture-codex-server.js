@@ -1,25 +1,50 @@
 /** Deterministic app-server protocol fixture; never runs an external model. */
 import readline from 'node:readline'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { appendFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
+import { INVALID_MAILBOX_TRANSPORT, INVALID_MAILBOX_TRANSPORT_CODE } from './support/codex-mailbox.js'
 const send = message => process.stdout.write(JSON.stringify(message) + '\n')
 const result = (id, value) => send({ id, result: value })
 const notify = (method, params) => send({ method, params })
 let turn = 0, goal = null, archived = process.env.KODE_FIXTURE_ARCHIVED_THREAD === '1', compactActive = false
+function* overrides() {
+  for (let i = 2; i < process.argv.length; i++) {
+    const arg = process.argv[i]
+    yield arg === '-c' || arg === '--config' ? process.argv[++i] : arg.startsWith('--config=') ? arg.slice('--config='.length) : arg.startsWith('-c=') ? arg.slice('-c='.length) : null
+  }
+}
 // Match Codex app-server: thread/goal/* reads process-start config, not thread config.
 // Default to disabled so tests prove CodexSession enables goals even for user configs that disable them.
 const goalsEnabled = (() => {
   let enabled = false
-  for (let i = 2; i < process.argv.length; i++) {
-    const arg = process.argv[i]
-    const config = arg === '-c' || arg === '--config' ? process.argv[++i] : arg.startsWith('--config=') ? arg.slice('--config='.length) : arg.startsWith('-c=') ? arg.slice('-c='.length) : null
+  for (const config of overrides()) {
     if (config === 'features.goals=true') enabled = true
     else if (config === 'features.goals=false') enabled = false
   }
   return enabled
 })()
+// Match Codex's config checks, which merge thread configuration over config.toml:
+// an MCP server entry needs a transport even when it is disabled, so an entry for
+// a server that config does not define is refused.
+const mailboxConfig = () => {
+  try { return readFileSync(join(process.env.CODEX_HOME?.trim() || join(homedir(), '.codex'), 'config.toml'), 'utf8') } catch { return '' }
+}
+const mailboxOnDisk = /^[ \t]*\[mcp_servers\.kode_sessions[\].]|^[ \t]*mcp_servers\.kode_sessions[. \t=]/m
+// Overrides apply in order: an inline table with a transport defines the server
+// by itself, while any other override needs the server to exist already.
+const mailboxTransport = /=\s*\{[^}]*\b(?:command|url)\s*=/
+let mailboxDefined = mailboxOnDisk.test(mailboxConfig())
+for (const config of overrides()) {
+  if (!config?.startsWith('mcp_servers.kode_sessions')) continue
+  if (mailboxTransport.test(config)) mailboxDefined = true
+  else if (!mailboxDefined) {
+    process.stderr.write(`Error: ${INVALID_MAILBOX_TRANSPORT}`)
+    process.exit(1)
+  }
+}
 const dynamic = new Map()
 const input = readline.createInterface({ input: process.stdin })
 input.on('line', line => { void receive(JSON.parse(line)).catch(error => send({ id: null, error: { message: error.message } })) })
@@ -52,12 +77,12 @@ async function receive(message) {
       !existsSync(join(process.env.CODEX_HOME, params.threadId))) {
     return send({ id, error: { code: -32600, message: process.env.KODE_FIXTURE_RESUME_ERROR ?? `no rollout found for thread id ${params.threadId}` } })
   }
-  if ((method === 'thread/start' || method === 'thread/resume' || method === 'thread/fork')
-      && process.env.KODE_FIXTURE_REQUIRE_DISABLED_MAILBOX_TRANSPORT === '1'
-      && params?.config?.mcp_servers?.kode_sessions
-      && !params.config.mcp_servers.kode_sessions.command
-      && !params.config.mcp_servers.kode_sessions.url) {
-    return send({ id, error: { code: -32602, message: 'failed to load configuration: invalid transport\nin `mcp_servers.kode_sessions`' } })
+  // KODE_FIXTURE_REQUIRE_DISABLED_MAILBOX_TRANSPORT stands in for a config layer
+  // the Host cannot read: the entry is refused although config.toml defines the server.
+  const mailbox = params?.config?.mcp_servers?.kode_sessions
+  if (['thread/start', 'thread/resume', 'thread/fork'].includes(method) && mailbox && !mailbox.command && !mailbox.url
+      && (process.env.KODE_FIXTURE_REQUIRE_DISABLED_MAILBOX_TRANSPORT === '1' || !mailboxOnDisk.test(mailboxConfig()))) {
+    return send({ id, error: { code: INVALID_MAILBOX_TRANSPORT_CODE, message: INVALID_MAILBOX_TRANSPORT } })
   }
   if (method === 'thread/start' && process.env.KODE_FIXTURE_START_ERROR) {
     return send({ id, error: { code: -32600, message: process.env.KODE_FIXTURE_START_ERROR } })

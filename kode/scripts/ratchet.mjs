@@ -70,6 +70,24 @@ export function rustTestEvidence(diff) {
   return paths;
 }
 
+/**
+ * A native Agent adapter speaks the configuration contract of an external CLI.
+ * A hand-written fixture repeats what its author believed about that contract,
+ * so a change to one of these files has to bring the test that drives the real
+ * binary, whatever the title of the change.
+ */
+export const CLI_CONTRACT_ADAPTERS = Object.freeze([
+  'kode/integrations/dsh/src/codex-session.js',
+  'kode/integrations/dsh/src/codex-mailbox.js',
+]);
+const cliContractTest = /^kode\/integrations\/dsh\/test\/[^/]+-cli-contract\.test\.js$/;
+
+function missingCliContract(paths, directory) {
+  const changed = CLI_CONTRACT_ADAPTERS.filter(path => paths.includes(path));
+  if (!changed.length || paths.some(path => cliContractTest.test(path) && presentFile(directory, path))) return [];
+  return [`${changed.join(', ')} changed without a real CLI contract test (*-cli-contract.test.js): a fixture alone cannot show that the CLI still agrees.`];
+}
+
 export function evaluate(invariants, { directory = root, paths = [], titles = [], strict = false, diff = '' } = {}) {
   const errors = [];
   const warnings = [];
@@ -100,6 +118,8 @@ export function evaluate(invariants, { directory = root, paths = [], titles = []
     && !paths.some(path => (evidence(path) || inlineTests.has(path)) && presentFile(directory, path))) {
     warnings.push('Fix/refactor changes production code without updating a test, contract, or the invariant ledger.');
   }
+  // Unlike the evidence above, this applies to every change whatever its title.
+  warnings.push(...missingCliContract(paths, directory));
   return { ok: !errors.length && (!strict || !warnings.length), total: ids.size, matched, errors, warnings };
 }
 

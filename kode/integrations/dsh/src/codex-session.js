@@ -1,3 +1,4 @@
+import { DESKTOP_MAILBOX_SERVER, desktopMailboxState } from './codex-mailbox.js'
 import { codexPluginServers } from './bot-capabilities.js'
 /** One persistent Codex app-server connection per dsh Session and profile snapshot. */
 import { codexSubagents, isActiveSubagent, subagentStatus } from './native-subagents.js'
@@ -17,8 +18,10 @@ const disabledDesktopMailboxCommand = 'kode-sessions-disabled'
 async function withDisabledDesktopMailbox(params, request) {
   try { return await request(params) }
   catch (error) {
-    // Thread configuration merges with user configuration, so supply a transport
-    // only when the user has no transport configured for this server.
+    // Last line of defense for a config layer this Host cannot read, such as a
+    // system-level file or a project config Codex declines to load. The entry is
+    // only sent where a readable config defines the server, so this match never
+    // carries the default path.
     if (!error.rpcRejected || !/invalid transport.*mcp_servers\.kode_sessions/is.test(error.message)) throw error
     return request({
       ...params,
@@ -51,13 +54,13 @@ export class CodexSession {
   connectRpc() {
     // Codex gates thread/goal/* on its app-server startup config, so per-thread
     // config overrides alone cannot enable goal clear/pause when user config disables goals.
+    // Codex checks a server's transport even for a disabled entry, and an entry
+    // for a server the config does not define aborts the app-server at startup.
     this.rpc = new RpcProcess({
       ...this.profile,
       args: [
         ...(this.profile.args ?? []), '-c', 'features.goals=true',
-        // Replace the startup entry: Codex requires a transport even for a disabled server.
-        '-c', `mcp_servers.kode_sessions={command="${disabledDesktopMailboxCommand}",enabled=false}`,
-        '-c', 'mcp_servers.kode_sessions.enabled=false',
+        ...(desktopMailboxState(this.profile, this.cwd).startup ? ['-c', 'mcp_servers.kode_sessions.enabled=false'] : []),
       ],
       env: { ...this.profile.env, KODE_MANAGED_SESSION: '1' },
     }, this.cwd)
@@ -180,11 +183,19 @@ export class CodexSession {
       developerInstructions: sessionToolInstructions,
     }
   }
+  // Thread configuration merges with the config Codex loads, never with the -c
+  // flags, so the mailbox is disabled only where that config defines its transport.
+  scopedMcpServers(pluginServers = codexPluginServers(this.profile)) {
+    const servers = { ...pluginServers }
+    if (desktopMailboxState(this.profile, this.cwd).thread) servers[DESKTOP_MAILBOX_SERVER] = disabledDesktopMailbox
+    return Object.keys(servers).length ? servers : undefined
+  }
   async open(binding, tools, signal) {
     await this.initialize(signal)
     const params = { config: { 'features.goals': true }, cwd: this.cwd, sandbox: this.handlers.policy?.().mode ?? 'read-only', approvalPolicy: this.handlers.approvalPolicy?.() === 'never' ? 'never' : 'on-request', ...(this.profile.defaultModel ? { model: this.profile.defaultModel } : {}) }
     const pluginServers = codexPluginServers(this.profile)
-    params.config.mcp_servers = { ...pluginServers, kode_sessions: disabledDesktopMailbox }
+    const mcpServers = this.scopedMcpServers(pluginServers)
+    if (mcpServers) params.config.mcp_servers = mcpServers
     const dynamicTools = tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.parameters }))
     this.nativeToolSchema = createHash('sha256').update(JSON.stringify(dynamicTools)).digest('hex')
     if (tools.length && (this.profile.botCapabilities?.skills?.size || Object.keys(pluginServers).length || binding.threadId && binding.nativeToolSchema !== this.nativeToolSchema)) {
@@ -215,8 +226,8 @@ export class CodexSession {
       excludeTurns: true,
       ...(this.profile.defaultModel ? { model: this.profile.defaultModel } : {}),
     }
-    const pluginServers = codexPluginServers(this.profile)
-    params.config.mcp_servers = { ...pluginServers, kode_sessions: disabledDesktopMailbox }
+    const mcpServers = this.scopedMcpServers()
+    if (mcpServers) params.config.mcp_servers = mcpServers
     const callFork = async forkParams => {
       const request = () => withDisabledDesktopMailbox(forkParams, scoped => this.rpc.request('thread/fork', scoped, { signal }))
       try { return await request() }
