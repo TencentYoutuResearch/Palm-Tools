@@ -180,6 +180,49 @@ class AccountDevice {
   );
 }
 
+/// One device signed in to the account, from `GET /api/v1/account/sessions`.
+/// The relay marks the caller itself `current`; a session id is an opaque
+/// identifier and never shown, logged or put into a diagnostic record.
+class AccountSessionInfo {
+  final String sessionId;
+  final String deviceId;
+  final String deviceName;
+  final String method;
+  final int createdAt;
+  final int lastUsedAt;
+  final bool current;
+
+  /// Optional hint from newer relays; older ones only give the device name.
+  final String clientKind;
+
+  const AccountSessionInfo({
+    required this.sessionId,
+    required this.deviceId,
+    required this.deviceName,
+    required this.method,
+    required this.createdAt,
+    required this.lastUsedAt,
+    required this.current,
+    this.clientKind = '',
+  });
+
+  factory AccountSessionInfo.fromJson(Map<String, dynamic> j) =>
+      AccountSessionInfo(
+        sessionId: j['session_id'] as String,
+        deviceId: j['device_id'] as String? ?? '',
+        deviceName: j['device_name'] as String? ?? 'Kode',
+        method: j['method'] as String? ?? '',
+        createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
+        lastUsedAt: (j['last_used_at'] as num?)?.toInt() ?? 0,
+        current: j['current'] as bool? ?? false,
+        clientKind: j['client_kind'] as String? ?? '',
+      );
+
+  bool get isDesktop =>
+      clientKind == 'desktop' ||
+      (clientKind != 'mobile' && deviceId.startsWith('desk'));
+}
+
 /// The relay's palm capture settings from `login_methods`.
 class PalmConfig {
   final String serverUrl;
@@ -481,16 +524,24 @@ class AccountClient {
     }
   }
 
-  /// Ends a relay session at the relay; best effort.
-  Future<void> signOut(AccountSession session) async {
-    if (!session.relaySession) return;
+  /// Ends a relay session at the relay. Returns whether the relay answered,
+  /// so the screen can say what happens to an old cloud session when the phone
+  /// was offline. A sign-out never waits longer than [signOutTimeout]: local
+  /// credentials are cleared either way.
+  static const signOutTimeout = Duration(milliseconds: 2500);
+
+  Future<bool> signOut(AccountSession session) async {
+    if (!session.relaySession) return true;
     try {
       await _relay(
         'POST',
         '${session.serverUrl}/api/v1/auth/signout',
         token: session.accessToken,
-      );
-    } catch (_) {}
+      ).timeout(signOutTimeout);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<PalmRegistration> palmRegisterStart(String serverUrl) async {
@@ -580,11 +631,19 @@ class AccountClient {
     final data = _map(response.data);
     final status = response.statusCode ?? 0;
     if (status >= 200 && status < 300) return data;
-    throw ApiException(
+    final error = ApiException(
       status,
       data['error'] as String? ?? 'http_$status',
       data['detail'] as String? ?? 'The account relay returned $status.',
     );
+    // The refresh and sign-out endpoints are the check itself: asking the
+    // observer to refresh from their own 401 would recurse.
+    if (status == 401 &&
+        !url.contains('/auth/token') &&
+        !url.contains('/auth/signout')) {
+      ApiAuthObserver.notify(error);
+    }
+    throw error;
   }
 
   /// A relay session (`token_issuer: relay`, profile inline) or CloudBase
@@ -875,17 +934,61 @@ class AccountClient {
     final code = response.statusCode ?? 0;
     final body = _map(response.data);
     if (code < 200 || code >= 300) {
-      throw ApiException(
+      final error = ApiException(
         code,
         body['error'] as String? ?? 'http_$code',
         body['detail'] as String? ?? 'device list failed',
       );
+      if (code == 401) ApiAuthObserver.notify(error);
+      throw error;
     }
     return (body['devices'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
         .map(AccountDevice.fromJson)
         .toList(growable: false);
   }
+
+  /// All devices signed in to the same account, including other phones.
+  /// Relays predating relay sessions answer 404/405; the screen degrades to
+  /// an update hint instead of showing an empty list that looks like a fact.
+  Future<List<AccountSessionInfo>> accountSessions(
+    AccountSession session,
+  ) async {
+    final body = await _relay(
+      'GET',
+      '${session.serverUrl}/api/v1/account/sessions',
+      token: session.accessToken,
+    );
+    return (body['sessions'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(AccountSessionInfo.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<void> revokeAccountSession(
+    AccountSession session,
+    String sessionId,
+  ) =>
+      _relay(
+        'DELETE',
+        '${session.serverUrl}/api/v1/account/sessions/'
+            '${Uri.encodeComponent(sessionId)}',
+        token: session.accessToken,
+      );
+
+  /// Removes one of the account's desktops (PR-2's relay route). An online
+  /// desktop also loses its cloud sync and cross-device links; a 404/405 from
+  /// an older relay is reported as an update hint, never as a local removal.
+  Future<void> removeAccountDevice(
+    AccountSession session,
+    String deviceId,
+  ) =>
+      _relay(
+        'DELETE',
+        '${session.serverUrl}/api/v1/account/devices/'
+            '${Uri.encodeComponent(deviceId)}',
+        token: session.accessToken,
+      );
 
   /// The token's own `exp`, else `expires_in` from now.
   int _expiry(Map<String, dynamic> body, String access) =>

@@ -67,7 +67,7 @@ class _ScriptedClient extends AccountClient {
   }
 
   @override
-  Future<void> signOut(AccountSession session) async {}
+  Future<bool> signOut(AccountSession session) async => true;
 }
 
 class _FlakyStorage extends AccountStorage {

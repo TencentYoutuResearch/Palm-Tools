@@ -35,6 +35,15 @@ enum DshGlyph {
 
   /// The desktop's `warning-outline`: a ring with an exclamation mark.
   warningOutline,
+
+  /// An arrow leaving a doorway: signing out of an account or device.
+  logOutOutline,
+
+  /// A phone, paired with [desktopOutline] in signed-in device lists.
+  smartphoneOutline,
+
+  /// Two arrows in a ring: refreshing the desktops or hosts of a list.
+  refreshOutline,
 }
 
 /// A stroked glyph whose line weight does not change with its render size.
@@ -177,6 +186,22 @@ const _glyphPaths = <DshGlyph, List<String>>{
         'C4.41015 1.5 1.5 4.41015 1.5 8C1.5 11.5899 4.41015 14.5 8 14.5Z',
     'M8 4.29199V9.79199',
     'M8 10.708V11.708',
+  ],
+  DshGlyph.logOutOutline: [
+    'M6 2.5H3.5A1.5 1.5 0 0 0 2 4V12A1.5 1.5 0 0 0 3.5 13.5H6',
+    'M10.5 11.25L14 8L10.5 4.75',
+    'M13.75 8H6.25',
+  ],
+  DshGlyph.smartphoneOutline: [
+    'M5.25 1.75H10.75A1.25 1.25 0 0 1 12 3V13A1.25 1.25 0 0 1 10.75 14.25'
+        'H5.25A1.25 1.25 0 0 1 4 13V3A1.25 1.25 0 0 1 5.25 1.75Z',
+    'M7.5 12.25H8.5',
+  ],
+  DshGlyph.refreshOutline: [
+    'M2.5 8A5.5 5.5 0 0 1 12.1 4.35L13.5 5.75',
+    'M13.5 2.75V5.75H10.5',
+    'M13.5 8A5.5 5.5 0 0 1 3.9 11.65L2.5 10.25',
+    'M2.5 13.25V10.25H5.5',
   ],
 };
 

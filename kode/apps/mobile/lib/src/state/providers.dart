@@ -89,6 +89,11 @@ class AccountNotifier extends Notifier<AccountSession?> {
   /// bring the session back.
   int _signOuts = 0;
 
+  /// One check in flight for a business 401. Verifying that a token still
+  /// works can itself answer 401, so notifications arriving while it runs
+  /// are dropped instead of starting a loop of refreshes.
+  Future<void>? _authCheck;
+
   bool _wantsUpgrade(AccountSession session) =>
       !session.relaySession &&
       !_sessionsUnsupported &&
@@ -96,13 +101,32 @@ class AccountNotifier extends Notifier<AccountSession?> {
 
   @override
   AccountSession? build() {
-    ref.onDispose(() => _refreshTimer?.cancel());
+    ref.onDispose(() {
+      _refreshTimer?.cancel();
+      ApiAuthObserver.register(null);
+    });
+    ApiAuthObserver.register(handleBusinessUnauthorized);
     // The phone was locked, or not unlocked yet after a restart, the last
     // time the session was written.
     ref.listen(appForegroundProvider, (_, foreground) {
       if (foreground) unawaited(_persistPending());
     });
     return null;
+  }
+
+  /// A business request was refused. While a relay session exists, force one
+  /// refresh instead of waiting for the 55-minute timer: a successful refresh
+  /// swaps the new token into every relay endpoint, and a refused one ends
+  /// the account session in [_refresh] with `refreshRejected`.
+  Future<void> handleBusinessUnauthorized(ApiException error) async {
+    if (state == null || _authCheck != null) return;
+    final check = ensureFresh(force: true);
+    _authCheck = check;
+    try {
+      await check;
+    } finally {
+      _authCheck = null;
+    }
   }
 
   Future<AccountSession?> restore() async {
@@ -128,10 +152,12 @@ class AccountNotifier extends Notifier<AccountSession?> {
 
   /// Forgets the account and every account desktop saved on this phone.
   /// [reason] stays on the phone so the sign-out can be explained later;
-  /// [refusal] is the answer that ended the session.
-  Future<void> signOut({
+  /// [refusal] is the answer that ended the session. Returns whether the
+  /// relay confirmed the sign-out: a timeout never blocks the local cleanup.
+  Future<bool> signOut({
     AccountSignOutReason reason = AccountSignOutReason.user,
     ApiException? refusal,
+    bool notifyServer = true,
   }) async {
     _refreshTimer?.cancel();
     _retryAt = null;
@@ -139,8 +165,11 @@ class AccountNotifier extends Notifier<AccountSession?> {
     _unsaved = null;
     _signOuts++;
     final session = state;
-    if (session != null) {
-      unawaited(ref.read(accountClientProvider).signOut(session));
+    var syncedWithServer = false;
+    if (session != null && notifyServer) {
+      syncedWithServer = await ref
+          .read(accountClientProvider)
+          .signOut(session);
     }
     state = null;
     try {
@@ -160,28 +189,42 @@ class AccountNotifier extends Notifier<AccountSession?> {
     if (ref.read(endpointProvider)?.isRelay ?? false) {
       ref.read(endpointProvider.notifier).state = collection.active;
     }
+    return syncedWithServer;
   }
 
-  Future<AccountSession?> ensureFresh() {
+  /// A fresh account token. [force] answers a business 401 with one single-
+  /// flight refresh even when the expiry timer says the token is still good.
+  Future<AccountSession?> ensureFresh({bool force = false}) {
     final session = state;
     if (session == null) return Future.value(null);
     unawaited(_persistPending());
-    if (!session.needsRefresh(DateTime.now()) && !_wantsUpgrade(session)) {
+    if (!force &&
+        !session.needsRefresh(DateTime.now()) &&
+        !_wantsUpgrade(session)) {
       _schedule(session);
       return Future.value(session);
     }
     // The last refresh failed and is still waiting out its delay.
-    if (_retryAt case final retryAt? when DateTime.now().isBefore(retryAt)) {
+    final retryAt = _retryAt;
+    if (!force &&
+        retryAt != null &&
+        DateTime.now().isBefore(retryAt)) {
       return Future.value(session);
     }
-    return _inflight ??= _refresh(session).whenComplete(() => _inflight = null);
+    return _inflight ??= _refresh(
+      session,
+      force: force,
+    ).whenComplete(() => _inflight = null);
   }
 
-  Future<AccountSession?> _refresh(AccountSession session) async {
+  Future<AccountSession?> _refresh(
+    AccountSession session, {
+    required bool force,
+  }) async {
     final client = ref.read(accountClientProvider);
     final signOuts = _signOuts;
     try {
-      var next = session.needsRefresh(DateTime.now())
+      var next = force || session.needsRefresh(DateTime.now())
           ? await client.refresh(session)
           : session;
       // A CloudBase session moves to a relay session of this phone, so a
@@ -218,6 +261,7 @@ class AccountNotifier extends Notifier<AccountSession?> {
         await signOut(
           reason: AccountSignOutReason.refreshRejected,
           refusal: error,
+          notifyServer: false,
         );
         return null;
       }
@@ -349,25 +393,29 @@ Future<Endpoint> renewBinding(Endpoint endpoint) async {
   return await client.rotateToken();
 }
 
+/// One endpoint's health and session list. Shared by the cold-start probe and
+/// the sign-out flow, which looks for a QR binding to switch to afterwards.
+/// Null when the address is not one a phone may use, the server did not answer
+/// or the session list was refused.
+Future<ServerHealth?> probeEndpoint(Endpoint ep) async {
+  if (!ep.isRelay && !PairingInvite.allowsServer(ep.baseUrl)) return null;
+  try {
+    final client = ApiClient(ep);
+    final health = await client.health();
+    if (health == null) return null;
+    await client.listSessions();
+    return health;
+  } catch (e, st) {
+    // ignore: avoid_print
+    print('[probe] failed: $e\n$st');
+    return null;
+  }
+}
+
 final endpointBootstrapProvider = FutureProvider<Endpoint?>((ref) async {
   final storage = ref.read(endpointStorageProvider);
 
-  /// What the server of `ep` offers, or null when the binding cannot be used.
-  Future<ServerHealth?> probe(Endpoint ep) async {
-    // A binding that was saved with an address this phone may not connect to
-    // is left alone, like one whose server cannot be reached.
-    if (!ep.isRelay && !PairingInvite.allowsServer(ep.baseUrl)) return null;
-    try {
-      final health = await ApiClient(ep).health();
-      if (health == null) return null;
-      await ApiClient(ep).listSessions();
-      return health;
-    } catch (e, st) {
-      // ignore: avoid_print
-      print('[bootstrap] probe failed: $e\n$st');
-      return null;
-    }
-  }
+  Future<ServerHealth?> probe(Endpoint ep) => probeEndpoint(ep);
 
   final collection = await storage.loadCollection();
   // Account desktops carry the account's current token; without a session
@@ -431,10 +479,54 @@ final wsClientProvider = Provider<WSClient?>((ref) {
   // An open socket keeps an account desktop uploading; drop it in background.
   if (ep.isRelay && !ref.watch(appForegroundProvider)) return null;
   final ws = WSClient(ep);
+  // A revocation frame is a reason to check this phone's own binding once,
+  // not to reconnect forever against a server that now answers 401.
+  ws.onRevocation = (type, payload) =>
+      unawaited(verifyRevocation(ref, ep, ws, type, payload));
   ws.connect();
-  ref.onDispose(ws.dispose);
+  ref.onDispose(() {
+    ws.onRevocation = null;
+    ws.dispose();
+  });
   return ws;
 });
+
+/// The name of a QR-paired device whose binding was revoked, for the quiet
+/// banner on the screen the phone lands on. Cleared once the user dismisses it.
+final bindingRevokedProvider = StateProvider<String?>((ref) => null);
+
+/// A `binding.revoked` frame is broadcast to every phone of the device, and
+/// the phone does not know its own binding id. One list request decides whether
+/// this phone is the one that lost its binding. A `worker.removed` naming the
+/// host in use is checked the same way before the socket is given up.
+Future<void> verifyRevocation(
+  Ref ref,
+  Endpoint endpoint,
+  WSClient ws,
+  String type,
+  Map<String, dynamic> payload,
+) async {
+  if (endpoint.isRelay || ws.revoked) return;
+  final removedHost =
+      type == 'worker.removed' &&
+      (payload['worker_id'] == endpoint.deviceId ||
+          payload['worker_id'] == endpoint.activeWorkerId);
+  if (type != 'binding.revoked' && !removedHost) return;
+  try {
+    await ApiClient(endpoint).listSessions();
+    return;
+  } on ApiException catch (error) {
+    if (error.status != 401) return;
+  } catch (_) {
+    return;
+  }
+  ws.markRevoked();
+  final storage = ref.read(endpointStorageProvider);
+  final collection = await storage.remove(endpoint.storageKey);
+  ref.read(savedEndpointsProvider.notifier).state = collection.endpoints;
+  ref.read(endpointProvider.notifier).state = collection.active;
+  ref.read(bindingRevokedProvider.notifier).state = endpoint.deviceName;
+}
 
 /// 把 server 推过来的 envelope 转成 stream(给 UI 订阅)。
 final eventStreamProvider = StreamProvider<Envelope>((ref) {

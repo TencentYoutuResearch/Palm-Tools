@@ -7,12 +7,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'src/api/account_client.dart';
+import 'src/l10n/app_strings.dart';
 import 'src/platform/watch_link.dart';
 import 'src/state/providers.dart';
 import 'src/ui/login/login_screen.dart';
 import 'src/ui/bots/bot_tasks_screen.dart';
 import 'src/ui/memory/memory_screen.dart';
 import 'src/ui/pair/pair_screen.dart';
+import 'src/ui/devices/account_sessions_screen.dart';
+import 'src/ui/devices/bindings_screen.dart';
 import 'src/ui/devices/devices_screen.dart';
 import 'src/ui/devices/workers_screen.dart';
 import 'src/ui/sessions/session_workspace.dart';
@@ -38,8 +41,16 @@ final _routerProvider = Provider<GoRouter>((ref) {
         // an account desktop on /devices.
         final signedIn = ref.read(accountProvider) != null;
         if (loc == '/pair' || loc == '/login') return null;
+        // Account session and QR binding management stay reachable whatever
+        // the current endpoint is; their own screens degrade on older servers.
+        if (loc == '/devices/sessions' || loc == '/devices/bindings') {
+          return null;
+        }
         if (loc == '/devices' && signedIn) return null;
         return signedIn ? '/devices' : '/pair';
+      }
+      if (loc == '/devices/sessions' || loc == '/devices/bindings') {
+        return null;
       }
       if (loc == '/pair' && state.uri.queryParameters['add'] == '1') {
         return null;
@@ -70,6 +81,14 @@ final _routerProvider = Provider<GoRouter>((ref) {
         ),
       ),
       GoRoute(path: '/devices', builder: (_, _) => const DevicesScreen()),
+      GoRoute(
+        path: '/devices/sessions',
+        builder: (_, _) => const AccountSessionsScreen(),
+      ),
+      GoRoute(
+        path: '/devices/bindings',
+        builder: (_, _) => const BindingsScreen(),
+      ),
       GoRoute(path: '/workers', builder: (_, _) => const WorkersScreen()),
       GoRoute(path: '/memory', builder: (_, _) => const MemoryScreen()),
       GoRoute(
@@ -185,7 +204,9 @@ class _KodeAppState extends ConsumerState<KodeApp> {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      supportedLocales: const [Locale('en'), Locale('zh')],
+      supportedLocales: [
+        for (final code in AppStrings.languageCodes) Locale(code),
+      ],
       routerConfig: router,
     );
   }

@@ -40,6 +40,52 @@ class ApiException implements Exception {
   String toString() => 'ApiException($status, $error: $detail)';
 }
 
+/// What the account state does with a business `401`. A refused token used to
+/// stay invisible until the next refresh, up to 55 minutes later; one observer
+/// lets both REST clients ask for the same single-flight check. Diagnostics
+/// carry the status and error code only, never the request's credentials.
+typedef ApiAuthHandler = Future<void> Function(ApiException error);
+
+class ApiAuthObserver {
+  ApiAuthObserver._();
+
+  static ApiAuthHandler? _handler;
+
+  /// Registered by the account provider, and only replaced when the provider
+  /// container changes. Tests can register their own handler and reset it.
+  static void register(ApiAuthHandler? handler) => _handler = handler;
+
+  static void notify(ApiException error) {
+    final handler = _handler;
+    if (handler != null) unawaited(handler(error));
+  }
+}
+
+/// One phone pairing of the self-hosted sync server. Never carries a token.
+class BindingDto {
+  final String bindingId;
+  final String deviceId;
+  final String mobileName;
+  final int createdAt;
+  final bool current;
+
+  const BindingDto({
+    required this.bindingId,
+    required this.deviceId,
+    required this.mobileName,
+    required this.createdAt,
+    this.current = false,
+  });
+
+  factory BindingDto.fromJson(Map<String, dynamic> j) => BindingDto(
+    bindingId: j['binding_id'] as String,
+    deviceId: j['device_id'] as String? ?? '',
+    mobileName: j['mobile_name'] as String? ?? 'Kode Mobile',
+    createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
+    current: j['current'] as bool? ?? false,
+  );
+}
+
 class InputDispatchReceipt {
   final String? commandId;
   final String status;
@@ -182,6 +228,34 @@ class ApiClient {
 
   Future<void> revokeBinding() async {
     final resp = await _dio.delete('/api/v1/bindings/current');
+    _check(resp);
+  }
+
+  /// Phones paired with the same self-hosted device. Relays and older sync
+  /// servers answer 404/405; the screen offers a quiet update hint instead of
+  /// pretending the list is empty.
+  Future<List<BindingDto>> listBindings() async {
+    final resp = await _dio.get('/api/v1/bindings');
+    _check(resp);
+    return (resp.data['bindings'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(BindingDto.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<void> revokeOtherBinding(String bindingId) async {
+    final resp = await _dio.delete(
+      '/api/v1/bindings/${Uri.encodeComponent(bindingId)}',
+    );
+    _check(resp);
+  }
+
+  /// Removes an offline host of the sync server. A `409` means it came back
+  /// online between the list and the tap, and the screen says so inline.
+  Future<void> removeWorker(String workerId) async {
+    final resp = await _dio.delete(
+      '/api/v1/workers/${Uri.encodeComponent(workerId)}',
+    );
     _check(resp);
   }
 
@@ -1254,6 +1328,7 @@ class ApiClient {
       print(
         '[api] ${resp.requestOptions.method} ${resp.requestOptions.path} -> $err',
       );
+      if (code == 401) ApiAuthObserver.notify(err);
       throw err;
     }
   }
@@ -1305,10 +1380,25 @@ class WSClient {
   bool _connecting = false;
   Duration _backoff = const Duration(seconds: 1);
 
+  /// Set once the server confirms this binding or its host is gone. A revoked
+  /// socket never schedules another reconnect, which used to spin a 30-second
+  /// backoff loop against a server answering every retry with 401.
+  bool _revoked = false;
+
+  /// Called for `binding.revoked` and `worker.removed`. The observer checks
+  /// whether this phone's own binding still works before it gives up on it.
+  void Function(String type, Map<String, dynamic> payload)? onRevocation;
+
   WSClient(this.endpoint);
 
   Stream<Envelope> get events => _events.stream;
   Stream<WSConnState> get connState => _connState.stream;
+  bool get revoked => _revoked;
+
+  /// Whether a reconnect is queued. Exposed so a test can prove that a
+  /// revocation stops the backoff loop without waiting for a real socket.
+  @visibleForTesting
+  bool get hasReconnectTimer => _reconnectTimer?.isActive ?? false;
 
   /// 当前 seq 水位与最近一次心跳,便于 UI/测试做静默 gap 对账。
   StreamTracker get streamTracker => _tracker;
@@ -1354,6 +1444,12 @@ class WSClient {
         _lastHeartbeatAt = DateTime.now();
         _events.add(env);
         break;
+      case 'binding.revoked':
+      case 'worker.removed':
+        // Revocation is a control frame: a stale seq must not hide it.
+        _events.add(env);
+        onRevocation?.call(env.type, env.payload);
+        break;
       default:
         // seq == null 时 shouldDeliver 返回 true —— 旧服务端继续可用。
         if (!_tracker.shouldDeliver(env.seq)) return;
@@ -1362,11 +1458,12 @@ class WSClient {
   }
 
   void connect() {
+    if (_revoked) return;
     unawaited(_connect());
   }
 
   Future<void> _connect() async {
-    if (_disposed || _connecting) return;
+    if (_disposed || _revoked || _connecting) return;
     _connecting = true;
     _connState.add(WSConnState.connecting);
     try {
@@ -1428,7 +1525,7 @@ class WSClient {
   }
 
   void _scheduleReconnect() {
-    if (_disposed) return;
+    if (_disposed || _revoked) return;
     _pingTimer?.cancel();
     _sub?.cancel();
     _sub = null;
@@ -1438,6 +1535,19 @@ class WSClient {
       milliseconds: (_backoff.inMilliseconds * 2).clamp(1000, 30000),
     );
     _reconnectTimer = Timer(delay, connect);
+  }
+
+  /// Stops the backoff loop for good and drops the socket. Called once the
+  /// observer has confirmed that this phone's own binding was revoked.
+  void markRevoked() {
+    if (_revoked || _disposed) return;
+    _revoked = true;
+    _reconnectTimer?.cancel();
+    _pingTimer?.cancel();
+    _sub?.cancel();
+    _sub = null;
+    _channel?.sink.close();
+    _connState.add(WSConnState.disconnected);
   }
 
   void dispose() {
