@@ -556,6 +556,10 @@ export const ipc = {
       sessions_exited: number
       bindings_revoked: number
     }>('cloud_sync_remove_worker', { workerId }),
+  /** Phones and monitor bindings that can still reach this desktop. */
+  cloudSyncBindings: () => invoke<{ bindings: CloudBinding[] }>('cloud_sync_bindings'),
+  cloudSyncRevokeBinding: (bindingId: string) =>
+    invoke<void>('cloud_sync_revoke_binding', { bindingId }),
   cloudSyncWorkerInventory: (workerId: string) =>
     invoke<WorkerInventory>('cloud_sync_worker_inventory', { workerId }),
   cloudSyncWorkerSessions: (workerId: string) =>
@@ -1338,6 +1342,23 @@ export interface CloudDeployReq {
   remote_deploy_dir: string | null
   update_existing: boolean
   reset_existing: boolean
+  /** Host interface the public ingress binds to; null binds every interface. */
+  ingress_bind_address: string | null
+  /** Source networks allowed to reach a Docker ingress; empty allows every source. */
+  ingress_allowed_cidrs: string[]
+}
+
+/** One live binding between the sync server and this desktop. */
+export interface CloudBinding {
+  binding_id: string
+  mobile_name: string
+  scopes: string[]
+  kind: 'mobile' | 'desktop_monitor'
+  created_at: number
+  last_used_at: number | null
+  /** Null when the binding does not expire. */
+  expires_at: number | null
+  expired: boolean
 }
 
 export interface CloudDeployResult {

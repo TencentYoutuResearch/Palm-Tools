@@ -16,7 +16,7 @@ async fn setup_requests_are_scoped_and_creates_are_not_replayed() {
     for device in ["desktop", "other"] {
         let db = state.inner.db.lock();
         db.execute("INSERT INTO devices(id,installation_id,name,token_hash,created_at,last_seen_at) VALUES(?1,?1,?1,?2,1,1)", params![device, token_hash(&format!("device-{device}"))]).unwrap();
-        db.execute("INSERT INTO bindings(id,device_id,mobile_name,token_hash,scopes_json,created_at) VALUES(?1,?1,'phone',?2,?3,1)", params![device, token_hash(device), serde_json::to_string(&DEFAULT_SCOPES).unwrap()]).unwrap();
+        db.execute("INSERT INTO bindings(id,device_id,mobile_name,token_hash,scopes_json,created_at) VALUES(?1,?1,'phone',?2,?3,1)", params![device, token_hash(device), serde_json::to_string(&MONITOR_SCOPES).unwrap()]).unwrap();
     }
     let router = build_router(state.clone());
     let server = tokio::spawn(async move {

@@ -220,6 +220,7 @@ flutter test
 
 - `./run.sh app` 默认 Electron，产物位于 `target/electron-app/Kode-darwin-{arm64,x64}/Kode.app` 和 `target/electron-release/`；`./run.sh tauri-app` 保留原 Tauri 打包入口。Windows 默认 `./run-windows.ps1` 为 Electron，`-Command tauri-package` 明确选择 Tauri。
 - 自助 SSH 云同步与远端桥接部署仍复用 `deploy/resources/kode-remote-memory-bridge-linux-musl.tar.gz`（内含统一 `bin/kode`）；`./run.sh app` 和正式 Release 包含该资源。缺少资源时 GUI 仍可连接已有服务，但不能执行自动部署；快速 `electron-package` 可只打本地 App。
+- 内嵌的 Linux 包必须与当前源码一致：包内 `BUILD-INFO` 记录构建它的源码哈希（`deploy/linux-bundle-source.mjs`），`package.mjs` 打包前用同一算法重算比对，不一致就拒绝出包，避免「桌面升到新 commit、内嵌的远端/同步服务还是旧版」。`./run.sh app` 发现不一致会重新构建；`KODE_USE_PREBUILT_LINUX_BUNDLES=1` 只接受与当前源码一致的预编译包。只有确认改动影响不到 Linux 包（例如只改前端）时才用 `KODE_ALLOW_STALE_LINUX_BUNDLE=1` 显式放行，输出会带 WARNING。
 - 远端 CI 的桌面安装产物全部由 Electron 出包，Release 支持 macOS arm64/x64 与 Windows x64。Tauri 仅保留本地可切换构建和 macOS/Windows 兼容性检查。
 - macOS Release 在配置 Developer ID 和完整 notarization credentials 时签名、公证，否则明确生成 ad-hoc 本地使用包。macOS 应用内更新走 Squirrel.Mac `electron-mac-<arch>.json`；Windows NSIS 安装包走 `electron-updater` 的 `electron-win-x64.yml`，详见 [desktop-shell.md](docs/arch/desktop-shell.md) 与 [windows-installer-updates.md](docs/arch/windows-installer-updates.md)。新 Release 不发布 Tauri 的 `latest.json` 或签名更新包。
 - 显式 `./run.sh tauri-app` 优先使用 `TAURI_SIGNING_PRIVATE_KEY`，未设置时读取 `.tauri/kode-updater.key`；加密私钥还需 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。该签名路径仅用于 Tauri，不是 Electron Release 的前置条件。

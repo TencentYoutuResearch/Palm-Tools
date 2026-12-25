@@ -496,6 +496,102 @@ impl CloudSyncManager {
             .map_err(|error| format!("invalid Worker removal response: {error}"))
     }
 
+    /// Bindings that may still reach this desktop: the phones it paired and
+    /// the monitor bindings it minted. Listed with the desktop's own device
+    /// bearer, which the sync server accepts for this device alone.
+    pub async fn list_bindings(&self) -> Result<Value, String> {
+        let response = self
+            .device_binding_request(reqwest::Method::GET, "")
+            .await?
+            .send()
+            .await
+            .map_err(friendly_network_error)?;
+        let response = Self::from_server_with_bindings(response)?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        response
+            .json::<Value>()
+            .await
+            .map_err(|error| format!("invalid binding list response: {error}"))
+    }
+
+    /// Revokes one binding of this desktop. A lost phone loses access this
+    /// way without pairing every other phone again.
+    pub async fn revoke_binding(&self, binding_id: &str) -> Result<(), String> {
+        if binding_id.is_empty()
+            || binding_id.len() > 200
+            || !binding_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        {
+            return Err("invalid binding id".into());
+        }
+        let response = self
+            .device_binding_request(reqwest::Method::DELETE, binding_id)
+            .await?
+            .send()
+            .await
+            .map_err(friendly_network_error)?;
+        let response = Self::from_server_with_bindings(response)?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        Ok(())
+    }
+
+    /// A request to this desktop's bindings on the active sync server.
+    async fn device_binding_request(
+        &self,
+        method: reqwest::Method,
+        binding_id: &str,
+    ) -> Result<reqwest::RequestBuilder, String> {
+        let (server_url, device_id, device_token) = {
+            let config = self.inner.config.lock();
+            let backend = config
+                .active_backend()
+                .ok_or_else(|| "cloud sync server is not configured".to_string())?;
+            let device_id = backend
+                .device_id
+                .clone()
+                .ok_or_else(|| "Worker is not registered with the sync server".to_string())?;
+            (backend.server_url.clone(), device_id, backend.device_token.clone())
+        };
+        let device_token =
+            device_token.ok_or_else(|| "Worker is not registered with the sync server".to_string())?;
+        let device = url::form_urlencoded::byte_serialize(device_id.as_bytes()).collect::<String>();
+        let path = if binding_id.is_empty() {
+            format!("{server_url}/api/v1/devices/{device}/bindings")
+        } else {
+            format!("{server_url}/api/v1/devices/{device}/bindings/{binding_id}")
+        };
+        Ok(self.inner.client.request(method, path).bearer_auth(device_token))
+    }
+
+    /// A server from before bindings could be managed answers that no such
+    /// route exists. Say that plainly instead of showing a routing failure.
+    /// This server writes a JSON error for every request it refuses, so a
+    /// "not found" without one came from the router of an older server; with
+    /// one, the binding itself was missing and the server's message stands.
+    fn from_server_with_bindings(response: reqwest::Response) -> Result<reqwest::Response, String> {
+        let status = response.status();
+        let json_error = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("application/json"));
+        if matches!(
+            status,
+            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+        ) && !json_error
+        {
+            return Err(format!(
+                "This sync server is older than this Desktop build and does not support managing paired devices ({status}). Upgrade the server and retry."
+            ));
+        }
+        Ok(response)
+    }
+
     pub async fn worker_inventory(&self, worker_id: &str) -> Result<Value, String> {
         if !worker_id
             .bytes()
@@ -2862,6 +2958,143 @@ mod tests {
 
         let sessions = manager.worker_sessions("sibling").await.unwrap();
         assert_eq!(sessions["sessions"][0]["title"], "sibling session");
+    }
+
+    #[tokio::test]
+    async fn bindings_are_listed_and_revoked_with_the_desktop_device_bearer() {
+        use axum::{http::StatusCode, routing::get, Json, Router};
+
+        let app = Router::new()
+            .route(
+                "/api/v1/devices/:device_id/bindings",
+                get(
+                    |axum::extract::Path(device_id): axum::extract::Path<String>,
+                     headers: axum::http::HeaderMap| async move {
+                        let authorized = device_id == "self"
+                            && headers.get(axum::http::header::AUTHORIZATION)
+                                == Some(&axum::http::HeaderValue::from_static("Bearer device-token"));
+                        let status = if authorized {
+                            StatusCode::OK
+                        } else {
+                            StatusCode::UNAUTHORIZED
+                        };
+                        (
+                            status,
+                            Json(json!({"bindings": [{
+                                "binding_id": "bind_phone",
+                                "mobile_name": "Phone",
+                                "scopes": ["sessions.read"],
+                                "kind": "mobile",
+                                "created_at": 1,
+                                "last_used_at": null,
+                                "expires_at": 99,
+                                "expired": false
+                            }]})),
+                        )
+                    },
+                ),
+            )
+            .route(
+                "/api/v1/devices/:device_id/bindings/:binding_id",
+                axum::routing::delete(
+                    |axum::extract::Path((device_id, binding_id)): axum::extract::Path<(String, String)>,
+                     headers: axum::http::HeaderMap| async move {
+                        use axum::response::IntoResponse;
+                        let authorized = device_id == "self"
+                            && headers.get(axum::http::header::AUTHORIZATION)
+                                == Some(&axum::http::HeaderValue::from_static("Bearer device-token"));
+                        // As the sync server does: a JSON error for what it
+                        // refuses, with the binding named.
+                        match (authorized, binding_id.as_str()) {
+                            (true, "bind_phone") => StatusCode::NO_CONTENT.into_response(),
+                            (true, _) => (
+                                StatusCode::NOT_FOUND,
+                                Json(json!({"error": "not_found", "detail": format!("binding {binding_id}")})),
+                            )
+                                .into_response(),
+                            _ => StatusCode::UNAUTHORIZED.into_response(),
+                        }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("cloud-sync.json");
+        std::fs::write(
+            &config_path,
+            json!({
+                "installation_id": "binding-client",
+                "active_backend_id": "local",
+                "backends": [{
+                    "id": "local",
+                    "name": "Local",
+                    "server_url": base,
+                    "device_id": "self",
+                    "device_token": "device-token"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let manager = CloudSyncManager::with_config_path(
+            crate::build_test_ctx(kode_core::config::Config::default(), "bindings".into()),
+            config_path,
+        );
+
+        let listed = manager.list_bindings().await.unwrap();
+        assert_eq!(listed["bindings"][0]["binding_id"], "bind_phone");
+        assert_eq!(listed["bindings"][0]["expires_at"], 99);
+        manager.revoke_binding("bind_phone").await.unwrap();
+        // A binding the server does know about is reported in its own words.
+        assert_eq!(
+            manager.revoke_binding("bind_missing").await.unwrap_err(),
+            "cloud sync server returned 404 Not Found: binding bind_missing"
+        );
+        // The id is a path segment; it cannot carry one of its own.
+        assert_eq!(manager.revoke_binding("../workers").await.unwrap_err(), "invalid binding id");
+    }
+
+    #[tokio::test]
+    async fn binding_management_names_a_server_that_predates_it() {
+        use axum::{http::StatusCode, routing::get, Router};
+
+        let app = Router::new().route(
+            "/api/v1/workers",
+            get(|| async { StatusCode::OK }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("cloud-sync.json");
+        std::fs::write(
+            &config_path,
+            json!({
+                "installation_id": "old-server-client",
+                "active_backend_id": "local",
+                "backends": [{
+                    "id": "local",
+                    "name": "Local",
+                    "server_url": base,
+                    "device_id": "self",
+                    "device_token": "device-token"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let manager = CloudSyncManager::with_config_path(
+            crate::build_test_ctx(kode_core::config::Config::default(), "old-server".into()),
+            config_path,
+        );
+
+        let error = manager.list_bindings().await.unwrap_err();
+        assert!(error.contains("older than this Desktop build"), "{error}");
+        assert!(manager.revoke_binding("bind_phone").await.unwrap_err().contains("older than this Desktop build"));
     }
 
     #[tokio::test]

@@ -368,5 +368,62 @@
       "kode/integrations/dsh/test/codex-session-cli-contract.test.js",
       "kode/integrations/dsh/test/codex-mailbox.test.js"
     ]
+  },
+  {
+    "id": "linux-bundle-matches-packaged-sources",
+    "title": "An Electron app embeds a Linux bundle built from the sources it is packaged from: the archive records a hash of the sources of its two binaries and packaging refuses an archive that is unstamped, stale or unreadable, so a new desktop cannot deploy an outdated sync server or remote bridge",
+    "source_pr": 351,
+    "severity": "high",
+    "applies_to": [
+      "kode/deploy/linux-bundle-source.mjs",
+      "kode/deploy/build-remote-memory-bridge.sh",
+      "kode/apps/shell-electron/package.mjs",
+      "kode/run.sh"
+    ],
+    "verified_by": [
+      "kode/deploy/linux-bundle-source.test.mjs",
+      "kode/apps/shell-electron/test/linux-bundle-freshness.test.mjs"
+    ]
+  },
+  {
+    "id": "self-hosted-binding-least-privilege",
+    "title": "A phone binding on the self-hosted sync server carries exactly the scopes its pairing code requested, never workers.monitor; it expires unless rotated, is bounded per desktop and can be revoked by that desktop; a setup request that writes to the desktop needs sessions.send and an unclassified kind fails closed",
+    "source_pr": 351,
+    "severity": "critical",
+    "applies_to": [
+      "kode/crates/kode-sync-server/src/bindings.rs",
+      "kode/crates/kode-sync-server/src/mobile_setup.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-sync-server/src/bindings_tests.rs"
+    ]
+  },
+  {
+    "id": "sync-server-store-private-and-bounded",
+    "title": "The self-hosted sync server creates its database with mode 0600 in a 0700 directory and sweeps aged pairings, receipts, sessions and events, trimming the oldest events once the live database exceeds its budget",
+    "source_pr": 351,
+    "severity": "high",
+    "applies_to": [
+      "kode/crates/kode-sync-server/src/bindings.rs"
+    ],
+    "verified_by": [
+      "kode/crates/kode-sync-server/src/bindings_tests.rs"
+    ]
+  },
+  {
+    "id": "mobile-pairs-over-confirmed-https",
+    "title": "The mobile app claims a pairing code only for an HTTPS server (a debug build or an explicit build flag excepted), asks the person to confirm that server's address before a scanned code is claimed, and keeps the confirmed address whatever the reply says",
+    "source_pr": 351,
+    "severity": "high",
+    "applies_to": [
+      "kode/apps/mobile/lib/src/protocol/protocol.dart",
+      "kode/apps/mobile/lib/src/ui/pair/pair_screen.dart",
+      "kode/apps/mobile/lib/src/api/api_client.dart"
+    ],
+    "verified_by": [
+      "kode/apps/mobile/test/pairing_security_test.dart",
+      "kode/apps/mobile/test/pair_screen_test.dart",
+      "kode/apps/mobile/test/protocol_test.dart"
+    ]
   }
 ]

@@ -111,13 +111,6 @@ build_specops_dev() {
   (cd "$SPECOPS_DIR" && "${PNPM_CMD[@]}" build)
 }
 
-validate_prebuilt_linux_bundle() {
-  local resource="$1"
-  [ -s "$resource" ] || error "缺少预编译 Linux bundle: $resource"
-  tar -tzf "$resource" >/dev/null || error "无效的预编译 Linux bundle: $resource"
-  info "使用 CI 预编译 Linux bundle: $resource"
-}
-
 # Extensions shipped inside the app and installed on first start. Each is
 # built from this repository, so a commit always bundles the same extension.
 ensure_bundled_extensions() {
@@ -131,32 +124,27 @@ ensure_bundled_extensions() {
   cp -R "$ROOT_DIR/integrations/dsh/dist/kode-extension" "$target/kode-new-ui"
 }
 
+# 打进 app 的 Linux musl 包必须与当前源码一致:包内 BUILD-INFO 记录构建它的源码哈希,
+# deploy/linux-bundle-source.mjs 用同一算法重算。mtime 判断不可靠(包会被复制、缓存、
+# 重新下载,新检出的工作树也没有历史),而包是在 deploy/resources/ 里校验和构建的,
+# 与 package.mjs 实际打进 app 的路径保持一致。
+LINUX_BUNDLE="$ROOT_DIR/deploy/resources/kode-remote-memory-bridge-linux-musl.tar.gz"
+
 ensure_remote_bridge_bundle() {
-  local bridge_resource="$TAURI_DIR/resources/kode-remote-memory-bridge-linux-musl.tar.gz"
+  local freshness="$ROOT_DIR/deploy/linux-bundle-source.mjs"
+  if node "$freshness" check "$LINUX_BUNDLE"; then
+    info "远端 kode Linux musl 内置资源与当前源码一致"
+    return 0
+  fi
   if [ "${KODE_USE_PREBUILT_LINUX_BUNDLES:-0}" = "1" ]; then
-    validate_prebuilt_linux_bundle "$bridge_resource"
-    return 0
-  fi
-  local stale=0
-  if [ ! -s "$bridge_resource" ]; then
-    stale=1
-  elif find "$ROOT_DIR/crates/kode-cli" "$ROOT_DIR/crates/kode-bridge" \
-      "$ROOT_DIR/crates/kode-core" "$ROOT_DIR/crates/kode-memory" \
-      "$ROOT_DIR/crates/kode-sync-server" "$ROOT_DIR/crates/kode-relay-protocol" \
-      "$ROOT_DIR/Cargo.toml" "$ROOT_DIR/Cargo.lock" \
-      "$ROOT_DIR/deploy/build-remote-memory-bridge.sh" \
-      "$ROOT_DIR/deploy/remote-memory-bridge-builder-musl.Dockerfile" \
-      -type f -newer "$bridge_resource" -print -quit | grep -q .; then
-    stale=1
-  fi
-  if [ "$stale" -eq 0 ]; then
-    info "远端 kode Linux musl 内置资源已是最新"
-    return 0
+    error "预编译 Linux bundle 与当前源码不一致(或缺失)。请使用本提交构建的产物,或去掉 KODE_USE_PREBUILT_LINUX_BUNDLES 重新构建;确认改动不影响 Linux 包时可设 KODE_ALLOW_STALE_LINUX_BUNDLE=1"
   fi
   command -v docker >/dev/null 2>&1 \
     || error "缺少 Docker,无法构建 SSH 远端 kode musl 包；安装 Docker 后重试"
   info "构建并嵌入 x86_64 Linux kode musl 包"
   bash "$ROOT_DIR/deploy/build-remote-memory-bridge.sh" --musl
+  node "$freshness" check "$LINUX_BUNDLE" \
+    || error "刚构建的 Linux bundle 与当前源码不一致,请检查 deploy/linux-bundle-source.mjs"
 }
 
 # 全局初始化,避免 set -u 下 ${TAURI_RESOURCE_ARGS[@]} 报 unbound
@@ -314,6 +302,9 @@ case "$CMD" in
     ensure_node_modules
     validate_updater_signing_key
     ensure_remote_bridge_bundle
+    # Tauri 从自己的 resources 目录打包;放入的正是上面校验过的那一份。
+    mkdir -p "$TAURI_DIR/resources"
+    cp -f "$LINUX_BUNDLE" "$TAURI_DIR/resources/kode-remote-memory-bridge-linux-musl.tar.gz"
     ensure_bundled_extensions
     APP_PATH="$ROOT_DIR/target/release/bundle/macos/kode.app"
     DMG_DIR="$ROOT_DIR/target/release/bundle/dmg"

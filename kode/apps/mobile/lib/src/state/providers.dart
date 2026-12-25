@@ -326,19 +326,46 @@ final accountProvider = NotifierProvider<AccountNotifier, AccountSession?>(
 ///   1. 优先用 secure storage 里曾经的 endpoint;但**先 probe 一遍** —— 如果不通
 ///      (端口变了 / token 失效),不要直接拿空白带进 /sessions 屏挂掉
 ///   2. 已存不通 → 保留绑定，允许进入设备管理切换或重试
+/// What the sync server in use says it can do. Null until a server answered.
+final serverHealthProvider = StateProvider<ServerHealth?>((ref) => null);
+
+/// A binding is rotated once less than this remains of its lifetime, so a
+/// phone opened about once a week never has to pair again.
+const bindingRenewWindow = Duration(days: 7);
+
+/// Renews a binding that is close to expiring. Only a server that says it
+/// rotates tokens is asked; one that does not keeps the binding as it is.
+Future<Endpoint> renewBinding(Endpoint endpoint) async {
+  final client = ApiClient(endpoint);
+  final health = await client.health();
+  if (health == null || !health.supports(ServerCapability.bindingsRotate)) {
+    return endpoint;
+  }
+  final expiresAt = await client.bindingExpiry();
+  if (expiresAt == null) return endpoint;
+  final remaining = DateTime.fromMillisecondsSinceEpoch(expiresAt)
+      .difference(DateTime.now());
+  if (remaining > bindingRenewWindow) return endpoint;
+  return await client.rotateToken();
+}
+
 final endpointBootstrapProvider = FutureProvider<Endpoint?>((ref) async {
   final storage = ref.read(endpointStorageProvider);
 
-  Future<bool> probe(Endpoint ep) async {
+  /// What the server of `ep` offers, or null when the binding cannot be used.
+  Future<ServerHealth?> probe(Endpoint ep) async {
+    // A binding that was saved with an address this phone may not connect to
+    // is left alone, like one whose server cannot be reached.
+    if (!ep.isRelay && !PairingInvite.allowsServer(ep.baseUrl)) return null;
     try {
-      final c = ApiClient(ep);
-      if (!await c.healthz()) return false;
-      await c.listSessions();
-      return true;
+      final health = await ApiClient(ep).health();
+      if (health == null) return null;
+      await ApiClient(ep).listSessions();
+      return health;
     } catch (e, st) {
       // ignore: avoid_print
       print('[bootstrap] probe failed: $e\n$st');
-      return false;
+      return null;
     }
   }
 
@@ -366,10 +393,20 @@ final endpointBootstrapProvider = FutureProvider<Endpoint?>((ref) async {
       (endpoint) => endpoint.storageKey != preferred.storageKey,
     ),
   ];
-  final reachable = await Future.wait(candidates.map(probe));
+  final health = await Future.wait(candidates.map(probe));
   for (var index = 0; index < candidates.length; index++) {
-    if (!reachable[index]) continue;
-    final endpoint = candidates[index];
+    if (health[index] == null) continue;
+    ref.read(serverHealthProvider.notifier).state = health[index];
+    // A binding near the end of its life gets a new secret before it is
+    // relied on; one the server no longer accepts stays as it is.
+    final endpoint = await renewBinding(candidates[index]);
+    if (endpoint.token != candidates[index].token) {
+      await storage.save(endpoint);
+      ref.read(savedEndpointsProvider.notifier).state = [
+        for (final saved in ref.read(savedEndpointsProvider))
+          if (saved.storageKey == endpoint.storageKey) endpoint else saved,
+      ];
+    }
     await storage.activate(endpoint.storageKey);
     ref.read(endpointProvider.notifier).state = endpoint;
     return endpoint;

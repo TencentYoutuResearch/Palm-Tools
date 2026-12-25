@@ -116,8 +116,10 @@ class ApiClient {
       );
     }
     final responseBody = response.data as Map<String, dynamic>;
+    // The phone keeps the address it confirmed. Whatever the reply says
+    // about its own address, it cannot move the binding to another server.
     return Endpoint(
-      serverUrl: responseBody['server_url'] as String? ?? invite.serverUrl,
+      serverUrl: invite.serverUrl,
       token: responseBody['access_token'] as String,
       deviceId: responseBody['device_id'] as String,
       deviceName: responseBody['device_name'] as String? ?? 'Kode Desktop',
@@ -125,12 +127,38 @@ class ApiClient {
     );
   }
 
-  Future<bool> healthz() async {
+  /// The server's health and the features it offers. Null when it is not a
+  /// kode sync server or did not answer.
+  Future<ServerHealth?> health() async {
     final resp = await _dio.get<Map<String, dynamic>>(
       '/api/v1/healthz',
       options: Options(headers: const {}),
     );
-    return resp.statusCode == 200 && resp.data?['status'] == 'ok';
+    if (resp.statusCode != 200 || resp.data?['status'] != 'ok') return null;
+    return ServerHealth.fromJson(resp.data ?? const {});
+  }
+
+  Future<bool> healthz() async => await health() != null;
+
+  /// When this binding's access stops working, or null when it never does.
+  Future<int?> bindingExpiry() async {
+    final resp = await _dio.get<Map<String, dynamic>>(
+      '/api/v1/bindings/current',
+    );
+    _check(resp);
+    return (resp.data?['expires_at'] as num?)?.toInt();
+  }
+
+  /// Replaces this binding's secret. The server invalidates the previous one,
+  /// so the returned endpoint must replace the current one everywhere.
+  Future<Endpoint> rotateToken() async {
+    final resp = await _dio.post<Map<String, dynamic>>('/api/v1/auth/token');
+    _check(resp);
+    final token = resp.data?['access_token'] as String?;
+    if (token == null || token.isEmpty) {
+      throw ApiException(200, 'bad_response', 'no access token in reply');
+    }
+    return endpoint.copyWith(token: token);
   }
 
   Future<List<SessionDto>> listSessions() async {

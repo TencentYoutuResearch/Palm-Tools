@@ -10,4 +10,10 @@
 # and self-service Cloud Sync (`kode sync-server`) deployment.
 #
 #
+# The archive carries a BUILD-INFO file naming the hash of the sources it was
+# built from. apps/shell-electron/package.mjs recomputes that hash from the
+# tree being packaged and refuses an archive built from other sources; see
+# deploy/linux-bundle-source.mjs. Rebuild instead of copying an older archive
+# here.
+#
 # Electron and Tauri both package this directory as resources/.

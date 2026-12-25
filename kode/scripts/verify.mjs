@@ -55,6 +55,11 @@ export function planVerification(paths, tier, crateName) {
     add('lint', 'kode/apps/gui', 'pnpm', ['check'], 'rust');
     add('integration', 'kode/apps/gui', 'pnpm', ['build'], 'rust');
   }
+  // The Linux bundle's source identity and the guards around it.
+  if (changed('kode/deploy/')) {
+    add('unit', 'kode', 'node', ['--test', 'deploy/linux-bundle-source.test.mjs']);
+    add('unit', 'kode', 'bash', ['deploy/test_prebuilt_bundles.sh']);
+  }
   if (changed('kode/apps/shell-electron/')) {
     add('unit', 'kode/apps/shell-electron', 'npm', ['test'], 'rust');
     if (tier !== 'auto') add('e2e', 'kode/apps/shell-electron', 'npm', ['run', 'walkthrough'], 'rust');

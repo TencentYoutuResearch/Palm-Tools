@@ -233,6 +233,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
+      # The bundle records which sources it was built from; packaging on the
+      # other runners compares that record with their own tree.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
 
       - name: Cache musl Cargo dependencies and build artifacts
         uses: actions/cache@v6

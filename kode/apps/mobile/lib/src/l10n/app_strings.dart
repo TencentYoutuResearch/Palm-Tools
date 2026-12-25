@@ -179,6 +179,9 @@ class AppStrings {
   String get steerUnsupported => _zh
       ? '当前会话不支持直接插入，消息保留在队列中'
       : "This session doesn't support steering — kept in queue.";
+  String get steerUnsupportedServer => _zh
+      ? '这台同步服务器版本太旧，无法在运行中插入消息。请升级服务器后重试。'
+      : 'This sync server is too old to insert messages mid-turn. Update it and try again.';
   String get steerUnsupportedHint =>
       _zh ? '此会话不支持直接插入' : "This session doesn't support steering";
   String get queueItemAlreadySent =>
@@ -363,6 +366,17 @@ class AppStrings {
   String get pairErrorUnreachable => _zh
       ? '无法连接同步服务器。请确认它的 HTTPS 地址可公网访问，且服务正在运行。'
       : 'Cannot reach the sync server. Check that its HTTPS URL is public and the deployment is running.';
+  String get pairErrorInsecure => _zh
+      ? '这个配对码使用的是不安全的 http 地址。请用 https 服务器地址重新生成配对码。'
+      : 'This pairing code uses an insecure http address. Create a new code with an https server address.';
+
+  /// Asked before a scanned code is claimed. [host] is the server the code names.
+  String connectConfirmQuestion(String host) =>
+      _zh ? '连接到 $host？' : 'Connect to $host?';
+  String get connectConfirmBody => _zh
+      ? '这台手机将通过该服务器连接一台桌面端，并读取会话、发送消息。请先核对地址。'
+      : 'This phone will connect to a desktop through that server, read its sessions and send messages to them. Check the address first.';
+  String get connectConfirmAction => _zh ? '连接' : 'Connect';
   String pairErrorFailed(String error) => _zh
       ? '无法与同步服务器完成配对。\n$error'
       : 'Could not pair with the sync server.\n$error';

@@ -301,6 +301,11 @@ fi
 EOF
   chmod +x "$STAGE/install.sh"
 
+  # Record which sources went into this bundle. Packaging recomputes the hash
+  # and refuses an archive that was built from other sources, so an app can
+  # no longer ship a sync server or bridge older than itself.
+  VERSION="${VERSION:-}" node "$ROOT/deploy/linux-bundle-source.mjs" stamp > "$STAGE/BUILD-INFO"
+
   local archive="$OUT_DIR/kode-remote-memory-bridge-${TARGET_TRIPLE}.tar.gz"
   COPYFILE_DISABLE=1 tar -C "$STAGE" -czf "$archive" .
   echo "bundle ready: $archive"
