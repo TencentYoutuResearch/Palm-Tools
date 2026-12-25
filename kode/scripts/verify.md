@@ -150,6 +150,50 @@ modifiers Meta = 4 and Ctrl = 2). Derive the accelerator from the page as
 `test/browser-test-platform-guard.test.js` rejects an undo or redo keystroke
 that carries a literal modifier mask.
 
+# Workflow structure guard
+
+GitHub Actions has no test runner for a workflow file, and a condition that
+is wrong for a job result nobody has seen yet is noticed only when the notice
+it guards does not arrive. A matrix job with a leg that was never assigned a
+runner reports `abandoned` in `needs.<job>.result`, for the whole matrix even
+when another leg failed a test. The main failure notice listed `failure` and
+`cancelled`, so it stayed silent in ten runs between 51526147020 and
+51769796887; the last of them hid a failed Windows test behind `abandoned`.
+
+`kode/scripts/workflow-guard.mjs` reads ci.yml, release.yml and pr-checks.yml,
+evaluates their expressions against job results that have happened, and
+reports a problem when:
+
+- a failure notice does not wait for every other job, or stays skipped for
+  any result but `success` of a job that should trigger it;
+- the legs that run on the scarce `macos-15` runner do not share one
+  job-level concurrency group per workflow;
+- release.yml does not allow every permission a ci.yml job asks for (GitHub
+  refuses to start a reusable workflow otherwise);
+- the `changes` job narrows a matrix by anything but the macOS leg, or
+  `verify-plan` names a job that ci.yml no longer runs on that runner;
+- a `cargo test` runs without `--no-fail-fast`, which hides every test
+  binary after a failing one;
+- a job that publishes runs for any result but `success` of what it depends
+  on, or the release notice lists failures by name;
+- the lightweight PR job stops running the guard.
+
+Parsing the workflows needs Ruby (psych) or Python (PyYAML). `verify.mjs`
+plans both commands when a workflow file or one of the scripts changes, and
+the lightweight PR job runs the tests.
+
+    node kode/scripts/workflow-guard.mjs
+    node --test kode/scripts/workflow-guard.test.mjs kode/scripts/main-ci-notice.test.mjs
+
+The main notice is `kode/scripts/main-ci-notice.mjs`. It lists every job that
+did not succeed from the jobs API and names a leg cancelled before a runner
+was assigned as abandoned; when the API cannot be read it lists the `needs`
+results and says what they hide.
+
+Lint the workflow syntax and expressions with actionlint:
+
+    go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml
+
 # Bare Chinese literal scan
 
 The same PR job scans changed JS/JSX/TS files for Chinese string literals that

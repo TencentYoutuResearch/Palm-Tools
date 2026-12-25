@@ -74,6 +74,14 @@ struct Recorded {
 /// Answers `create_session` and `input` like the GUI runtime does: Claude
 /// takes a persona as its system prompt, Codex does not.
 fn host(ctx: Arc<crate::Ctx>, recorded: Arc<Mutex<Recorded>>) -> tokio::task::JoinHandle<()> {
+    host_with_prompt_settle(ctx, recorded, true)
+}
+
+fn host_with_prompt_settle(
+    ctx: Arc<crate::Ctx>,
+    recorded: Arc<Mutex<Recorded>>,
+    settle_at_prompt: bool,
+) -> tokio::task::JoinHandle<()> {
     let empty: Publication =
         serde_json::from_value(json!({"runtime":"gui","boot_id":BOOT,"sessions":[]})).unwrap();
     ctx.runtimes.publish(&ctx, empty).unwrap();
@@ -96,12 +104,14 @@ fn host(ctx: Arc<crate::Ctx>, recorded: Arc<Mutex<Recorded>>) -> tokio::task::Jo
                         if payload["system_prompt"].is_string() {
                             dto["system_prompt"] = json!(if backend == "codex" { "unsupported" } else { "applied" });
                         }
-                        let ctx = ctx.clone();
-                        // The CLI settles at its prompt a moment after spawning.
-                        tokio::spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                            publish_as(&ctx, &native, &backend, "idle", json!([]));
-                        });
+                        if settle_at_prompt {
+                            let ctx = ctx.clone();
+                            // The CLI settles at its prompt a moment after spawning.
+                            tokio::spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                                publish_as(&ctx, &native, &backend, "idle", json!([]));
+                            });
+                        }
                         dto
                     }
                     "input" => {
@@ -1421,7 +1431,9 @@ async fn a_continuation_the_host_could_not_run_is_reported_once_per_host_boot() 
 async fn a_helper_that_stopped_without_reporting_is_raised_once_and_a_stalled_one_per_window() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));
-    let _host = host(s.ctx.clone(), recorded.clone());
+    // This test publishes its own statuses. A delayed prompt update could
+    // overwrite the busy fixture before the reminder scan sees it.
+    let _host = host_with_prompt_settle(s.ctx.clone(), recorded, false);
     let lead = lead(&s).await;
     let minute = 60_000u64;
     let orphan = 10 * minute;
@@ -1444,8 +1456,14 @@ async fn a_helper_that_stopped_without_reporting_is_raised_once_and_a_stalled_on
     ]));
     wait_lifecycle(&s, waiting.id, "session.awaiting").await;
 
+    // Renew the fixture lease and hold its clock still while advancing the
+    // reminder clock. The simulated hours of silence are session activity only.
+    let host_now = crate::now_ms();
+    s.ctx.runtimes.claim("gui", BOOT).unwrap();
     let now = crate::now_ms();
-    let check = |at: u64| super::relay::check_with(&s.hub, at, orphan, 24 * 3_600_000, stall);
+    let last_active = s.ctx.runtimes.activity(&[stalled.id])[&stalled.id].last_active_at;
+    let first_stall = last_active + stall;
+    let check = |at: u64| super::relay::check_with(&s.hub, at, host_now, orphan, 24 * 3_600_000, stall);
     check(now + orphan - minute);
     assert!(reports(&s, &never).is_empty() && reports(&s, &silent).is_empty() && reports(&s, &waiting).is_empty(), "nothing is raised before the quiet window has passed");
     check(now + orphan + minute);
@@ -1463,18 +1481,20 @@ async fn a_helper_that_stopped_without_reporting_is_raised_once_and_a_stalled_on
     check(now + 3 * orphan);
     assert!(reports(&s, &never).len() == 1 && reports(&s, &silent).len() == 1 && reports(&s, &waiting).len() == 1);
 
-    check(now + stall);
+    check(first_stall - 1);
+    assert!(reports(&s, &stalled).is_empty(), "the full stall window must elapse");
+    check(first_stall);
     let stuck = messages_to(&s, &lead.principal, "the stalled helper", |m| m.source.session_id == stalled.key).await;
     assert_eq!(stuck.content, "【子会话卡住 · 调研-构建】执行它的会话「Fixture」正在运行，但已经 2 小时没有动静。\n请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话请告诉用户。");
-    check(now + stall + orphan);
+    check(first_stall + stall - 1);
     assert_eq!(reports(&s, &stalled).len(), 1);
-    check(now + 2 * stall);
+    check(first_stall + stall);
     assert_eq!(reports(&s, &stalled).len(), 2, "a helper that stays quiet is raised once per stall window");
 
     // A helper that concludes after all reports its conclusion and is raised no more.
     publish_as(&s.ctx, &silent.native, "claude", "idle", json!(turn("q9", Some("Found it late."))));
     messages_to(&s, &lead.principal, "the late conclusion", |m| m.source.session_id == silent.key && m.content == "Found it late.").await;
-    check(now + 9 * orphan);
+    check(first_stall + stall + orphan);
     assert_eq!(reports(&s, &silent).len(), 2, "{:?}", reports(&s, &silent));
 }
 
@@ -1497,7 +1517,8 @@ async fn a_helper_of_an_offline_host_is_raised_as_stopped_and_old_silence_is_not
     s.hub.ext.store.set_state(&key, &record).unwrap();
     s.ctx.runtimes.release("gui", BOOT).unwrap();
 
-    super::relay::check_with(&s.hub, crate::now_ms() + 11 * minute, 10 * minute, 24 * 3_600_000, 2 * 3_600_000);
+    let now = crate::now_ms();
+    super::relay::check_with(&s.hub, now + 11 * minute, now, 10 * minute, 24 * 3_600_000, 2 * 3_600_000);
     let raised = messages_to(&s, &lead.principal, "the helper of an offline Host", |m| m.source.session_id == offline.key).await;
     assert!(raised.content.contains("分钟没有运行，也没有就这项委派作出回报"), "{}", raised.content);
     assert!(reports(&s, &forgotten).is_empty(), "{:?}", reports(&s, &forgotten));

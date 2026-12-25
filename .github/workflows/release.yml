@@ -75,7 +75,10 @@ jobs:
     if: ${{ always() && !cancelled() && !(needs.verify-plan.result == 'success' && needs.verify-plan.outputs.skip == 'true') }}
     uses: ./.github/workflows/ci.yml
     permissions:
+      # A called workflow can only reduce these; the main-failure-notice job
+      # of ci.yml asks for both (it never runs for a release).
       contents: read
+      actions: read
 
   # The compile jobs wait for the source to be verified: a reused green main
   # run, or a green verify. Started beside verify, one release asked for four
@@ -89,6 +92,13 @@ jobs:
     if: >-
       ${{ always() && !cancelled() &&
           (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.verify-plan.result == 'success' && needs.verify-plan.outputs.skip == 'true')) }}
+    # The macOS arm64 leg shares a group with the aarch64 leg of macos-app:
+    # two requests for that pool from one release were regularly abandoned
+    # after 15 minutes (51620690943). The second only asks for its runner once
+    # the first has finished; the other legs are not held back.
+    concurrency:
+      group: ${{ matrix.os == 'macos-15' && format('release-macos-15-{0}', github.run_id) || format('{0}-{1}-{2}', github.job, matrix.target, github.run_id) }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -290,6 +300,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     needs: remote-memory-bridge
     if: ${{ inputs.publish_cli_to_tag == '' }}
+    # The aarch64 leg waits for the macOS arm64 leg of headless-cli; see the
+    # concurrency block there.
+    concurrency:
+      group: ${{ matrix.runner == 'macos-15' && format('release-macos-15-{0}', github.run_id) || format('{0}-{1}-{2}', github.job, matrix.arch, github.run_id) }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -574,8 +589,8 @@ jobs:
   # A tag push has no PR check to report a red run, so a release that stopped
   # short of publishing was silent. Whenever the publishing job did not
   # succeed (failed, cancelled, or skipped because an earlier job stopped the
-  # chain), name the jobs that failed or were cancelled and how the publishing
-  # job ended. There is no webhook/bot credential here; like the main failure
+  # chain), name the jobs that did not succeed and how the publishing job
+  # ended. There is no webhook/bot credential here; like the main failure
   # notice in ci.yml, this relies on the repository watch flow.
   release-failure-notice:
     name: Release failure notice
@@ -601,11 +616,13 @@ jobs:
           set -euo pipefail
           # A tag push publishes through publish-release; a manual CLI backfill through publish-cli-backfill.
           if [[ "$EVENT_NAME" == push ]]; then publish=publish-release; else publish=publish-cli-backfill; fi
+          # Every result but success is reported. Listing the known failures
+          # reported `abandoned` (a matrix leg that never got a runner) as none.
           broken="$(jq -r --arg publish "$publish" '
-            [to_entries | sort_by(.key)[] | select(.key != $publish and (.value.result == "failure" or .value.result == "cancelled"))
+            [to_entries | sort_by(.key)[] | select(.key != $publish and .value.result != "success" and .value.result != "skipped")
               | "\(.key) (\(.value.result))"] | join(", ")' <<< "$NEEDS")"
           outcome="$(jq -r --arg publish "$publish" '.[$publish].result' <<< "$NEEDS")"
-          message="Release for $TAG did not publish at $HEAD_SHA (run $RUN_ID). Failed or cancelled jobs: ${broken:-none}. $publish: $outcome. See $RUN_URL"
+          message="Release for $TAG did not publish at $HEAD_SHA (run $RUN_ID). Jobs that did not succeed: ${broken:-none}. $publish: $outcome. See $RUN_URL"
           echo "::error title=Release did not publish::$message"
           {
             echo "## Release did not publish"
@@ -613,7 +630,7 @@ jobs:
             echo "- Tag: \`$TAG\`"
             echo "- Commit: \`$HEAD_SHA\`"
             echo "- Run: $RUN_URL (id $RUN_ID)"
-            echo "- Failed or cancelled jobs: ${broken:-none}"
+            echo "- Jobs that did not succeed: ${broken:-none}"
             echo "- $publish: $outcome"
             echo
             echo "GitHub notifies repository watchers of the failed workflow run; the existing Kode GitHub watch flow can surface that notification in the main session. No webhook or bot credential is configured in this workflow."

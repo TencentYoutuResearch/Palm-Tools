@@ -341,10 +341,10 @@ const ORPHAN_WINDOW_MS: u64 = 24 * 3_600_000;
 /// is raised to its parent once per quiet stretch; a turn that later ends
 /// normally reports itself through `observe_helper`.
 pub(super) fn check(hub: &Hub, now: u64) {
-    check_with(hub, now, ORPHAN_MS, ORPHAN_WINDOW_MS, super::tasks::STALL_MS);
+    check_with(hub, now, now, ORPHAN_MS, ORPHAN_WINDOW_MS, super::tasks::STALL_MS);
 }
 
-pub(super) fn check_with(hub: &Hub, now: u64, orphan_ms: u64, orphan_window_ms: u64, stall_ms: u64) {
+pub(super) fn check_with(hub: &Hub, now: u64, host_now: u64, orphan_ms: u64, orphan_window_ms: u64, stall_ms: u64) {
     let Some(ctx) = hub.ctx.upgrade() else { return };
     let Ok(records) = hub.ext.store.states_with_prefix(HELPER_PREFIX) else { return };
     let (mut helpers, mut sessions) = (Vec::new(), HashMap::<String, Vec<u64>>::new());
@@ -370,7 +370,7 @@ pub(super) fn check_with(hub: &Hub, now: u64, orphan_ms: u64, orphan_window_ms: 
         // A session whose Host is offline or whose process is gone is not running, whatever its last status said.
         let live: Vec<Value> = ids
             .iter()
-            .filter_map(|id| ctx.runtimes.snapshot(*id))
+            .filter_map(|id| ctx.runtimes.snapshot_at(*id, host_now))
             .filter(|dto| dto["status"] != "exited" && dto["runtime_online"] == true && (dto["native_process_id"].is_null() || dto["owner_alive"] == true))
             .collect();
         let latest = ids.iter().filter_map(|id| hub.ext.store.last_lifecycle_event(*id).ok().flatten()).max_by_key(|event| event.seq);

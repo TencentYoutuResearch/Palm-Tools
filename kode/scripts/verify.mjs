@@ -78,6 +78,10 @@ export function planVerification(paths, tier, crateName) {
   if (paths.some(path => /^kode\/scripts\/eval-evolution.*\.mjs$/.test(path))) {
     add('unit', 'kode', 'node', ['--test', 'scripts/eval-evolution.test.mjs']);
   }
+  if (paths.some(path => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path) || /^kode\/scripts\/(?:workflow-guard|main-ci-notice)(?:\.test)?\.mjs$/.test(path))) {
+    add('lint', 'kode', 'node', ['scripts/workflow-guard.mjs']);
+    add('unit', 'kode', 'node', ['--test', 'scripts/workflow-guard.test.mjs', 'scripts/main-ci-notice.test.mjs']);
+  }
   if (paths.some(path => /^kode\/scripts\/check-(?:pr-local-validation|bare-cjk).*\.mjs$/.test(path))) {
     add('unit', 'kode', 'node', ['--test', 'scripts/check-pr-local-validation.test.mjs', 'scripts/check-bare-cjk.test.mjs']);
   }

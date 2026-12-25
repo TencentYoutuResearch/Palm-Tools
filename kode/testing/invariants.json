@@ -425,5 +425,19 @@
       "kode/apps/mobile/test/pair_screen_test.dart",
       "kode/apps/mobile/test/protocol_test.dart"
     ]
+  },
+  {
+    "id": "failure-notices-require-every-job-success",
+    "title": "A failure notice runs unless every job it waits for succeeded, whatever result GitHub reports for that job, and the macOS arm64 legs of a workflow ask for one runner at a time",
+    "source_pr": 352,
+    "severity": "high",
+    "applies_to": [
+      ".github/workflows/ci.yml",
+      ".github/workflows/release.yml"
+    ],
+    "verified_by": [
+      "kode/scripts/workflow-guard.test.mjs",
+      "kode/scripts/main-ci-notice.test.mjs"
+    ]
   }
 ]
