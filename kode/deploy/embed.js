@@ -6,6 +6,10 @@
 //     plus the `htmlAttributes` its manifest declares for this platform;
 //   CSS --kode-traffic-lights-inset: room the macOS window buttons need at
 //     the top-left, because the view covers Kode's titlebar;
+//   window dragging over the manifest's `dragRegion.selector` elements: the
+//     window drags everywhere inside them except on their controls, and a
+//     control elsewhere in the page never blocks dragging. `dragRegion.exclude`
+//     names surfaces that opt out by their whole box, wherever they are;
 //   window.kodeHost.request(action, params): ask Kode to do something.
 //     Session views: "switch-view" {to: "tui", session}, "open-session"
 //     {session, tab}, "leave", and for hosting Kode's panels "panels" (Kode
@@ -615,18 +619,31 @@
   })
 
   // Window dragging: the view covers Kode's titlebar.
+  // Electron hands the page's `-webkit-app-region` boxes to the native window, which
+  // hit-tests them by geometry in DOM order and ignores stacking and overflow
+  // clipping (dsh's `window-drag/regions.js` states the rule). A `no-drag` box
+  // subtracts from the draggable area wherever it is, visible or not, so a control
+  // scrolled underneath a drag row must not contribute one: controls are excluded
+  // only inside a drag row, and a surface that is not a row's descendant opts out
+  // with its own mark.
+  const dragControls = 'button, a, input, textarea, select, summary, [contenteditable]:not([contenteditable="false"]), [draggable="true"], [role="button"], [role="tab"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], [role="combobox"], [role="textbox"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"]'
   if (config.drag && nativeHost) {
-    const style = document.createElement("style"); style.textContent = `${config.drag.selector} { -webkit-app-region: drag; } ${config.drag.exclude ?? "[data-window-drag-controls]"},
-      [data-window-drag-controls], [data-window-drag-exclude], [data-window-drag-recall],
-      button, a, input, textarea, select, summary, [contenteditable]:not([contenteditable="false"]),
-      [role="button"], [role="tab"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"],
-      [role="menuitemradio"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"],
-      [role="slider"], [role="combobox"], [role="textbox"], [role="dialog"], [role="alertdialog"],
-      [role="menu"], [role="listbox"], [role="tooltip"] { -webkit-app-region: no-drag; }`; root.appendChild(style)
+    const dragRow = `:where(${config.drag.selector}, [data-window-drag], [data-window-drag-controls])`
+    const surfaces = [config.drag.exclude, '[data-window-drag-controls]', '[data-window-drag-exclude]', '[data-window-drag-recall]',
+      'body > :not(#root)', 'body > [data-document-portal] > *'].filter(Boolean).join(', ')
+    const style = document.createElement('style')
+    style.textContent = [
+      // Chromium inherits the property: reset it, so that only explicit owners contribute boxes.
+      ':where(html[data-kode-platform="macos"] *) { -webkit-app-region: initial; }',
+      `${config.drag.selector} { -webkit-app-region: drag; }`,
+      `${surfaces} { -webkit-app-region: no-drag; }`,
+      `${dragRow} :is(${dragControls}) { -webkit-app-region: no-drag; }`,
+    ].join('\n')
+    root.appendChild(style)
+    if (config.platform === 'macos') watchDragRows()
   }
   if (config.drag && !nativeHost) {
-    const interactive = 'button,a,input,textarea,select,summary,[role=button],[role=tab],[contenteditable]'
-    const skip = config.drag.exclude ? `${interactive},${config.drag.exclude}` : interactive
+    const skip = config.drag.exclude ? `${dragControls},${config.drag.exclude}` : dragControls
     const inRegion = target => target instanceof Element && target.closest(config.drag.selector) && !target.closest(skip)
     const invoke = command => window.__TAURI_INTERNALS__?.invoke(command).catch(() => {})
     document.addEventListener('mousedown', event => {
@@ -637,5 +654,68 @@
     document.addEventListener('dblclick', event => {
       if (inRegion(event.target)) invoke('plugin:window|internal_toggle_maximize')
     }, true)
+  }
+
+  // Electron rebuilds the window's drag rects only when a style pass changes a
+  // computed app-region value (electron#32341), so a drag row that moves, resizes,
+  // appears or leaves without one keeps its old rects. While a row's viewport box
+  // keeps changing, mark <body> for one frame at a time: the mark is `no-drag`
+  // itself, and the rows inside it still declare drag and win in document order, so
+  // its only effect is that recalculation. A frame without a change clears it, and
+  // the watch ends after a short grace period because a transition's first frame
+  // still reports the box's from-value.
+  function watchDragRows() {
+    // A manifest may name an unusable selector; its style rule is ignored the same way.
+    try { document.querySelector(config.drag.selector) } catch (error) { console.warn(error); return }
+    const mark = 'data-window-drag-recall'
+    const grace = 2
+    const rows = () => Array.from(document.querySelectorAll(config.drag.selector))
+    const box = row => {
+      const { x, y, width, height } = row.getBoundingClientRect()
+      return `${x},${y},${width},${height}`
+    }
+    const isRow = node => node instanceof Element && node.matches(config.drag.selector)
+    const containsRow = node => node instanceof Element && node.querySelector(config.drag.selector) !== null
+    const size = new ResizeObserver(arm)
+    const watched = new Set()
+    let signature, frame = 0, quiet = 0
+    function measure() {
+      frame = 0
+      document.body.removeAttribute(mark)
+      const live = rows()
+      for (const row of watched) if (!live.includes(row)) { size.unobserve(row); watched.delete(row) }
+      for (const row of live) if (!watched.has(row)) { size.observe(row); watched.add(row) }
+      const next = live.map(box).join('|')
+      const moved = next !== signature
+      signature = next
+      if (!moved && quiet === 0) return
+      quiet = moved ? grace : quiet - 1
+      if (moved) document.body.setAttribute(mark, '')
+      schedule()
+    }
+    function arm() { quiet = grace; schedule() }
+    function schedule() { if (!frame) frame = requestAnimationFrame(measure) }
+    // A row moves with a child list change in a container that holds one, or with an
+    // attribute or text change on it, inside it, or on an element holding one.
+    new MutationObserver(records => {
+      let live
+      const touchesRow = record => {
+        if (record.attributeName === mark) return false
+        if ([...record.addedNodes, ...record.removedNodes].some(node => isRow(node) || containsRow(node))) return true
+        const target = record.target instanceof Element ? record.target : record.target.parentElement
+        if (!target) return false
+        if (record.type === 'childList') return (live ??= rows()).some(row => target.contains(row))
+        return target.closest(config.drag.selector) !== null || containsRow(target)
+      }
+      if (records.some(touchesRow)) arm()
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+    // A row also slides with a transition or animation on it, inside it, or on an
+    // element holding one.
+    for (const type of ['transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationend'])
+      document.addEventListener(type, event => {
+        if (event.target instanceof Element && (event.target.closest(config.drag.selector) || containsRow(event.target))) arm()
+      }, true)
+    window.addEventListener('resize', arm)
+    arm()
   }
 })()

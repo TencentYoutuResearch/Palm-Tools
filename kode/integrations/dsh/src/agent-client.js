@@ -221,15 +221,9 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: 'kode-goal' }, () => h(React.Fragment, null, h(IconGoalOutlineRegular, { size: 16 }), 'Goal')))
     installGitChangesSidebar(ctx)
     installSessionPanel(ctx)
-    if (kodeEmbedded()) {
-      // Kode's window buttons sit over the page; keep a titlebar strip for
-      // them that also drags the window. dsh's own desktop layout
-      // (data-platform) needs its Electron bridge, so it is not used here.
-      const titlebar = document.createElement('div')
-      titlebar.setAttribute('data-kode-titlebar', '')
-      document.body.append(titlebar)
-      ctx.effect(() => () => titlebar.remove(), 'kode.embed-titlebar')
-    }
+    // Kode hosts the web layout as it is: dsh's own desktop layout (data-platform)
+    // needs its Electron bridge, so it is not used here. The window drags over the
+    // chrome rows that carry data-window-drag (deploy/embed.js).
     ctx.inject(['contextMenus', 'conversation'], scope => { if (scope.contextMenus && scope.conversation) registerMediaMenus(scope) })
     wrapSlot(ctx, 'conversation.user.text.node', entry => entry.options.key === 'folder',
       () => props => h(NativeMediaReference, { ...props, kind: 'directory' }))
