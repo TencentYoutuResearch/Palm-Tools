@@ -106,6 +106,53 @@ test('a publishing gate that lists bad results is rejected', () => {
     && problem.includes('"macos-app":"abandoned"')), problems.join('\n'));
 });
 
+// Run 51806858400 reused a green main run: verify was skipped, Linux bundles
+// were built, but the desktop apps, the CLI package and the release were
+// skipped by GitHub's chain-wide implicit success().
+test('a required build job that inherits a skipped verify is rejected', () => {
+  const broken = changed('release', workflow => {
+    workflow.jobs['macos-app'].if = "${{ inputs.publish_cli_to_tag == '' }}";
+    workflow.jobs['windows-app'].if = "${{ inputs.publish_cli_to_tag == '' }}";
+    delete workflow.jobs['package-headless-cli'].if;
+  });
+  for (const jobId of ['macos-app', 'windows-app', 'package-headless-cli', 'publish-release']) {
+    assert.ok(broken.includes(`.github/workflows/release.yml: ${jobId} is skipped, expected success, when a reused green main run skips verify; a required build job must run only for a succeeded or legitimately skipped verify`), broken.join('\n'));
+  }
+  assert.ok(broken.every(problem => !problem.includes('when full verification succeeds')), broken.join('\n'));
+  const packaging = changed('release', workflow => { delete workflow.jobs['package-headless-cli'].if; });
+  assert.ok(packaging.includes('.github/workflows/release.yml: package-headless-cli does not spell out always() && !cancelled(); a skipped verify in its needs chain suppresses it'), packaging.join('\n'));
+  const verifyGate = changed('release', workflow => {
+    workflow.jobs['remote-memory-bridge'].if = "${{ always() && !cancelled() && inputs.publish_cli_to_tag == '' && needs.verify.result == 'success' }}";
+  });
+  assert.ok(verifyGate.some(problem => problem.includes('remote-memory-bridge waits for verify but does not handle its skipped result')), verifyGate.join('\n'));
+});
+
+test('a required build job spells out its cancellation and upstream gates', () => {
+  const noCancellation = changed('release', workflow => {
+    workflow.jobs['macos-app'].if = "${{ always() && inputs.publish_cli_to_tag == '' && needs.remote-memory-bridge.result == 'success' }}";
+  });
+  assert.deepEqual(noCancellation, ['.github/workflows/release.yml: macos-app does not spell out always() && !cancelled(); a skipped verify in its needs chain suppresses it']);
+  const bareAlways = changed('release', workflow => {
+    workflow.jobs['windows-app'].if = "${{ always() && !cancelled() && inputs.publish_cli_to_tag == '' }}";
+  });
+  assert.ok(bareAlways.some(problem => problem.includes('windows-app is success, expected skipped, when remote-memory-bridge is failure on a tag push')), bareAlways.join('\n'));
+  assert.ok(bareAlways.some(problem => problem.includes('windows-app is success, expected skipped, when verify fails')), bareAlways.join('\n'));
+  const indirect = changed('release', workflow => {
+    workflow.jobs['macos-app'].if = "${{ always() && !cancelled() && inputs.publish_cli_to_tag == '' && needs.verify.result == 'success' }}";
+  });
+  assert.ok(indirect.includes('.github/workflows/release.yml: macos-app reads needs.verify.result but only waits for remote-memory-bridge; GitHub reads that as null'), indirect.join('\n'));
+  assert.ok(indirect.some(problem => problem.includes('macos-app is skipped, expected success, when full verification succeeds')), indirect.join('\n'));
+});
+
+test('a CLI backfill does not start the desktop build chain', () => {
+  for (const jobId of ['localization-coverage', 'remote-memory-bridge']) {
+    const problems = changed('release', workflow => {
+      workflow.jobs[jobId].if = workflow.jobs[jobId].if.replace(" && inputs.publish_cli_to_tag == ''", '');
+    });
+    assert.deepEqual(problems, [`.github/workflows/release.yml: ${jobId} is success, expected skipped, when a CLI backfill is dispatched; a required build job must run only for a succeeded or legitimately skipped verify`]);
+  }
+});
+
 test('the release notice lists every result but success', () => {
   const problems = changed('release', workflow => {
     const step = workflow.jobs['release-failure-notice'].steps[0];
@@ -146,6 +193,19 @@ test('a job with needs also requires success unless a status function is used', 
   assert.equal(starts(job, { results: { a: 'success' }, inputs: { go: 'yes' } }), true);
   assert.equal(starts(job, { results: { a: 'success' }, inputs: { go: 'no' } }), false);
   assert.equal(starts(always, { results: { a: 'failure' }, inputs: { go: 'yes' } }), true);
+});
+
+test('implicit success() covers skipped ancestors, and status functions read the run', () => {
+  const implicit = { needs: ['bridge'] };
+  const chain = { bridge: 'success', verify: 'skipped', 'verify-plan': 'success' };
+  assert.equal(starts(implicit, { results: { bridge: 'success' } }), true);
+  assert.equal(starts(implicit, { results: { bridge: 'success' }, chain }), false, '51806858400: package-headless-cli was skipped');
+  assert.equal(starts({ ...implicit, if: "${{ success() }}" }, { results: { bridge: 'success' }, chain }), false);
+  assert.equal(run(parse('cancelled()'), { cancelled: true }), true);
+  assert.equal(run(parse('cancelled()'), { cancelled: false }), false);
+  assert.equal(run(parse('success()'), { needs: { a: { result: 'skipped' } } }), false);
+  assert.equal(run(parse('failure()'), { needs: { a: { result: 'failure' } } }), true);
+  assert.equal(starts({ needs: ['a'], if: "${{ always() && !cancelled() }}" }, { results: { a: 'success' }, cancelled: true }), false);
 });
 
 test('matrix legs come from explicit keys or from include', () => {
