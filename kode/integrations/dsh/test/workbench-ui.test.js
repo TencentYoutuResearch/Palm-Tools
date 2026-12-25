@@ -8,6 +8,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { readWorkbenchUi } from '../scripts/read-workbench-ui.js'
+import {
+  buildDshDotView,
+  isAllGroupsSelected,
+  renderDshTopFilters,
+  renderUsageIsland,
+  renderUsageTable,
+  usageView,
+} from '../packages/chat/usage-island.js'
+import { IslandRawDetails, islandDetailGroups } from '../packages/chat/usage-island-history.js'
+import { readFileSync } from 'node:fs'
 const source = await readWorkbenchUi()
 const headerActions = 'conversation.session.header.actions'
 test('legacy jobs keep their bindings by the avatar while the native session panel keeps its own toggle', () => {
@@ -1229,5 +1239,392 @@ document.getElementById('out').textContent = JSON.stringify({
     }
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('select-all button toggles between 全选 and 全不选, guards dirty/empty states, and keeps selected=[] pipeline NaN-free', async () => {
+  const h = (type, props, ...children) => ({
+    type,
+    props: props ?? {},
+    children: children.flat(Infinity).filter(v => v !== false && v != null),
+  })
+  const find = (node, pred) => node && typeof node === 'object'
+    ? (pred(node) ? node : (node.children ?? []).map(c => find(c, pred)).find(Boolean))
+    : undefined
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (pred(node)) out.push(node)
+    for (const child of node.children ?? []) findAll(child, pred, out)
+    return out
+  }
+  const textOf = node => {
+    if (node == null || typeof node === 'boolean') return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (node.type === 'svg') return ''
+    return (node.children ?? []).map(textOf).join('')
+  }
+
+  // 1. Pure helper dirty-state & empty-list boundary checks
+  const twoGroups = [{ key: 'codex' }, { key: 'claude' }]
+  assert.equal(isAllGroupsSelected([], null), false, 'empty groups never report allSelected=true')
+  assert.equal(isAllGroupsSelected([], []), false, 'empty groups with [] report allSelected=false')
+  assert.equal(isAllGroupsSelected(twoGroups, null), true, 'selected=null with non-empty groups is allSelected')
+  assert.equal(isAllGroupsSelected(twoGroups, []), false, 'selected=[] is not allSelected')
+  assert.equal(isAllGroupsSelected(twoGroups, ['codex']), false, 'partial selection is not allSelected')
+  assert.equal(isAllGroupsSelected(twoGroups, ['codex', 'claude']), true, 'explicit all-keys selection is allSelected')
+  assert.equal(isAllGroupsSelected(twoGroups, ['codex', 'codex']), false, 'duplicate keys cannot spoof length >= groups.length')
+  assert.equal(isAllGroupsSelected(twoGroups, ['codex', 'stale-backend']), false, 'stale keys cannot spoof length >= groups.length')
+
+  // Direct renderDshTopFilters contract for dirty state & empty groups
+  const dirtyTree = renderDshTopFilters(
+    h,
+    [
+      { key: 'codex', label: 'Codex', total_tokens: 100, input_tokens: 60, output_tokens: 40, cached_tokens: 0 },
+      { key: 'claude', label: 'Claude', total_tokens: 80, input_tokens: 50, output_tokens: 30, cached_tokens: 0 },
+    ],
+    100,
+    'backend',
+    ['codex', 'stale-backend'],
+    () => {},
+    () => {},
+    String,
+    null,
+  )
+  const dirtyBtn = find(dirtyTree, n => n.props?.className === 'kode-token-select-all')
+  assert.equal(dirtyBtn.props['aria-pressed'], false)
+  assert.equal(dirtyBtn.props['data-all'], undefined)
+  assert.equal(dirtyBtn.props['aria-label'], '全选')
+  assert.equal(textOf(dirtyBtn), '全选')
+
+  // 2. selected=[] full data/rendering pipeline check (usageView, buildDshDotView, renderUsageTable, IslandRawDetails)
+  const now = new Date(2026, 11, 24, 15, 0, 0)
+  const startAt = new Date(2026, 11, 24, 0, 0, 0).getTime()
+  const sampleRows = [
+    { source: 'local', backend: 'codex', model: 'gpt-5', total_tokens: 1200, input_tokens: 800, output_tokens: 300, cached_tokens: 100, requests: 4, cost_usd: 0.42 },
+    { source: 'ssh:build', backend: 'claude', model: 'sonnet-4.5', total_tokens: 600, input_tokens: 400, output_tokens: 150, cached_tokens: 50, requests: 2, cost_usd: 0.18 },
+  ]
+  const sampleSnapshot = {
+    rows: sampleRows,
+    devices: [{ id: 'local', name: '此计算机' }, { id: 'ssh:build', name: 'Build' }],
+    timeline: [
+      { date: '2026-12-24T09:00', rows: [sampleRows[0]] },
+      { date: '2026-12-24T14:00', rows: [sampleRows[1]] },
+    ],
+    daily: [
+      { date: '2026-12-20', total_tokens: 500, by_backend: { codex: 500 } },
+      { date: '2026-12-24', total_tokens: 1800, by_backend: { codex: 1200, claude: 600 } },
+    ],
+  }
+  for (const dim of ['backend', 'model', 'source']) {
+    for (const p of ['today', 'month', 'all']) {
+      const v = usageView(sampleSnapshot, p, dim, [], now, startAt)
+      assert.equal(v.groups.length, 2, `${dim}/${p}: groups remain visible when selected=[]`)
+      assert.equal(v.rows.length, 0, `${dim}/${p}: filtered rows are empty when selected=[]`)
+      assert.equal(v.totals.total_tokens, 0)
+      assert.equal(v.totals.cost_usd, 0)
+      assert.equal(v.max, 1)
+      assert.ok(v.timeline.every(b => b.total === 0 && b.layers.length === 0))
+      assert.equal(JSON.stringify(v).includes('NaN'), false, `${dim}/${p}: usageView has no NaN`)
+    }
+    const emptyTable = renderUsageTable(h, [], 0, dim, [], String)
+    assert.equal(emptyTable.props.className, 'kode-token-empty')
+    assert.match(textOf(emptyTable), /^请选择要统计的/)
+    const noRecordTable = renderUsageTable(h, [], 0, dim, null, String)
+    assert.equal(textOf(noRecordTable), '这个时间段暂无 CLI 用量记录。')
+  }
+
+  // buildDshDotView across month / all (daily fallback & dailySnapshot) / custom when selected=[]
+  const monthDots = buildDshDotView(
+    { ...sampleSnapshot, timeline: [{ date: '2026-12-24', rows: sampleRows }] },
+    null, 'month', 'month', null, now.getTime(), 'backend', [], [],
+  )
+  assert.equal(monthDots.max, 1)
+  assert.ok(monthDots.timeline.every(item => item.total === 0))
+  assert.match(monthDots.meta, /活跃 0 天/)
+  assert.equal(JSON.stringify(monthDots).includes('NaN'), false)
+
+  const allDotsFallback = buildDshDotView(sampleSnapshot, null, 'all', 'all', null, now.getTime(), 'backend', [], [])
+  assert.equal(allDotsFallback.max, 1)
+  assert.ok(allDotsFallback.timeline.every(item => item.total === 0))
+  assert.match(allDotsFallback.meta, /活跃 0 天/)
+  assert.equal(JSON.stringify(allDotsFallback).includes('NaN'), false)
+
+  const allDotsDaily = buildDshDotView(
+    sampleSnapshot,
+    { timeline: [{ date: '2026-12-24', rows: sampleRows }] },
+    'all', 'all', null, now.getTime(), 'model', [], [],
+  )
+  assert.equal(allDotsDaily.max, 1)
+  assert.ok(allDotsDaily.timeline.every(item => item.total === 0))
+  assert.equal(JSON.stringify(allDotsDaily).includes('NaN'), false)
+
+  const customDots = buildDshDotView(
+    { ...sampleSnapshot, timeline: [{ date: '2026-12-24', rows: sampleRows }] },
+    null, 'custom', 'month', { since: startAt, until: now.getTime() }, now.getTime(), 'source', [], [],
+  )
+  assert.equal(customDots.max, 1)
+  assert.ok(customDots.timeline.every(item => item.total === 0))
+  assert.equal(JSON.stringify(customDots).includes('NaN'), false)
+
+  // IslandRawDetails & islandDetailGroups under selected=[]
+  const rawEmpty = islandDetailGroups(sampleRows, 'backend', [])
+  assert.deepEqual(rawEmpty, { rows: [], groups: [], total: 0, totalCost: 0 })
+  const rawTree = IslandRawDetails({
+    react: { createElement: h, Fragment: 'fragment', useState: () => [true, () => {}], useMemo: fn => fn() },
+    snapshot: sampleSnapshot,
+    dimension: 'backend',
+    selected: [],
+    backendNames: { codex: 'Codex', claude: 'Claude' },
+    format: String,
+  })
+  assert.match(JSON.stringify(rawTree), /当前筛选没有用量记录。/)
+  assert.equal(JSON.stringify(rawTree).includes('NaN'), false)
+
+  // 3. Full interactive renderUsageIsland lifecycle:
+  //    initial null -> click -> [] -> click -> null; partial -> click -> null; manual all -> click -> []; empty groups=[]
+  const state = [], effects = [], usageCalls = []
+  let cursor = 0
+  let currentUsagePayload = {
+    totals: { total_tokens: 1800, input_tokens: 1200, output_tokens: 450, cached_tokens: 150, requests: 6, cost_usd: 0.6 },
+    devices: sampleSnapshot.devices,
+    rows: sampleRows,
+    timeline: sampleSnapshot.timeline,
+    daily: sampleSnapshot.daily,
+  }
+  const react = {
+    Fragment: 'fragment',
+    createElement: h,
+    useState(initial) {
+      const i = cursor++
+      if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial
+      return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next }]
+    },
+    useEffect(fn, deps) {
+      const i = cursor++, prior = state[i]
+      if (!prior || !deps || deps.some((v, idx) => !Object.is(v, prior.deps?.[idx]))) {
+        effects.push(() => { prior?.cleanup?.(); state[i] = { deps, cleanup: fn() } })
+      }
+    },
+    useRef(initial) { const i = cursor++; return state[i] ??= { current: initial } },
+    useId: () => 'select-all-panel',
+    useMemo: fn => fn(),
+    useSyncExternalStore: (_sub, get) => get(),
+  }
+  const desktopControls = {
+    open: true,
+    present: true,
+    setOpen() {},
+    panelRef() {},
+    onPanelAnimationEnd() {},
+    readUsage: async (period, start, end) => {
+      usageCalls.push({ period, start, end })
+      return currentUsagePayload
+    },
+    readQuota: async () => ({
+      fetched_at_ms: now.getTime(),
+      backends: [{ backend: 'codex', source: 'local', plan: 'Pro', windows: [{ label: '5h', window_minutes: 300, remaining_percent: 75 }] }],
+    }),
+  }
+  const run = () => {
+    cursor = 0
+    const t = renderUsageIsland(react, { createPortal: c => c }, {}, { desktop: desktopControls })
+    effects.splice(0).forEach(fn => fn())
+    return t
+  }
+
+  const prevDocument = globalThis.document
+  globalThis.document = {
+    documentElement: { dataset: {} },
+    querySelector: () => null,
+    hidden: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  try {
+    let tree = run()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = run()
+
+    const selectAllBtn = () => find(tree, n => n.props?.className === 'kode-token-select-all')
+    const filterChips = () => findAll(find(tree, n => n.props?.className === 'kode-token-filters'), n => n.type === 'button')
+    const totalSummaryValue = () => textOf(find(tree, n => n.props?.className === 'kode-token-totals')?.children?.[0]?.children?.[1])
+    const quotaFilterBtn = () => find(tree, n => n.props?.className === 'kode-n1-filter-btn')
+
+    // Initial state (selected === null): allSelected=true -> displays "全不选" with aria-pressed=true, data-all="true"
+    assert.equal(selectAllBtn().props.disabled, false)
+    assert.equal(selectAllBtn().props['aria-pressed'], true)
+    assert.equal(selectAllBtn().props['data-all'], 'true')
+    assert.equal(selectAllBtn().props['aria-label'], '全不选')
+    assert.equal(selectAllBtn().props.title, '取消全选当前维度下的全部筛选项')
+    assert.equal(selectAllBtn().props['data-kode-hud'], '取消全选当前维度下的全部筛选项')
+    assert.equal(textOf(selectAllBtn()), '全不选')
+    assert.deepEqual(filterChips().map(c => c.props['aria-pressed']), [true, true])
+    assert.match(totalSummaryValue(), /^1\.8K/)
+
+    // Click 1: selected === null -> [] (全不选 state; button switches to "全选" / aria-pressed=false)
+    selectAllBtn().props.onClick()
+    tree = run()
+    assert.equal(selectAllBtn().props.disabled, false)
+    assert.equal(selectAllBtn().props['aria-pressed'], false)
+    assert.equal(selectAllBtn().props['data-all'], undefined)
+    assert.equal(selectAllBtn().props['aria-label'], '全选')
+    assert.equal(selectAllBtn().props.title, '全选当前维度下的全部筛选项')
+    assert.equal(selectAllBtn().props['data-kode-hud'], '全选当前维度下的全部筛选项')
+    assert.equal(textOf(selectAllBtn()), '全选')
+    assert.deepEqual(filterChips().map(c => c.props['aria-pressed']), [false, false])
+    assert.ok(filterChips().every(c => c.props['data-kode-hud'].includes('占比 0%')), 'chip HUD share is 0% rather than NaN%')
+    assert.equal(totalSummaryValue(), '0')
+    assert.equal(quotaFilterBtn().props['aria-pressed'], false, 'quotaBackend is undefined when selected=[]')
+    const emptyPrompt = find(tree, n => n.props?.className === 'kode-token-empty')
+    assert.equal(textOf(emptyPrompt), '请选择要统计的Agent。')
+    assert.equal(JSON.stringify(tree).includes('NaN'), false)
+
+    // Click 2: selected === [] -> null (back to 全选 state; button switches back to "全不选" / aria-pressed=true)
+    selectAllBtn().props.onClick()
+    tree = run()
+    assert.equal(selectAllBtn().props['aria-pressed'], true)
+    assert.equal(selectAllBtn().props['data-all'], 'true')
+    assert.equal(selectAllBtn().props['aria-label'], '全不选')
+    assert.equal(textOf(selectAllBtn()), '全不选')
+    assert.deepEqual(filterChips().map(c => c.props['aria-pressed']), [true, true])
+    assert.match(totalSummaryValue(), /^1\.8K/)
+
+    // Partial selection -> Click select-all -> null (全选)
+    filterChips()[0].props.onClick() // unselect codex -> only claude remains selected
+    tree = run()
+    assert.deepEqual(filterChips().map(c => c.props['aria-pressed']), [false, true])
+    assert.equal(selectAllBtn().props['aria-pressed'], false)
+    assert.equal(selectAllBtn().props['data-all'], undefined)
+    assert.equal(textOf(selectAllBtn()), '全选')
+    assert.equal(totalSummaryValue(), '600$0.18')
+
+    selectAllBtn().props.onClick() // partial -> null (all selected)
+    tree = run()
+    assert.equal(selectAllBtn().props['aria-pressed'], true)
+    assert.equal(selectAllBtn().props['data-all'], 'true')
+    assert.equal(textOf(selectAllBtn()), '全不选')
+    assert.deepEqual(filterChips().map(c => c.props['aria-pressed']), [true, true])
+    assert.match(totalSummaryValue(), /^1\.8K/)
+
+    // Manually selecting every chip from [] reaches allSelected=true, and clicking "全不选" clears back to []
+    selectAllBtn().props.onClick() // -> []
+    tree = run()
+    filterChips()[0].props.onClick() // -> ['codex']
+    tree = run()
+    assert.equal(quotaFilterBtn().props['aria-pressed'], true, 'single selected backend syncs quotaBackend')
+    assert.equal(selectAllBtn().props['aria-pressed'], false)
+    filterChips()[1].props.onClick() // -> ['codex', 'claude']
+    tree = run()
+    assert.equal(selectAllBtn().props['aria-pressed'], true)
+    assert.equal(textOf(selectAllBtn()), '全不选')
+    selectAllBtn().props.onClick() // ['codex', 'claude'] -> []
+    tree = run()
+    assert.equal(selectAllBtn().props['aria-pressed'], false)
+    assert.deepEqual(filterChips().map(c => c.props['aria-pressed']), [false, false])
+
+    // Switching to "全部" + "模型" and toggling "全不选" does not trigger a redundant month daily breakdown fetch
+    find(tree, n => n.type === 'button' && n.children?.includes('全部')).props.onClick()
+    tree = run()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = run()
+    find(tree, n => n.type === 'button' && n.children?.includes('模型')).props.onClick()
+    tree = run()
+    const callsBeforeClear = usageCalls.length
+    selectAllBtn().props.onClick() // null -> [] under period=all, dimension=model
+    tree = run()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = run()
+    assert.equal(usageCalls.length, callsBeforeClear, 'selected=[] under all+model skips redundant daily breakdown scan')
+    assert.equal(JSON.stringify(tree).includes('NaN'), false)
+
+    // Empty groups === []: button is disabled, allSelected=false, and clicking is a safe no-op
+    currentUsagePayload = { totals: { total_tokens: 0 }, devices: [], rows: [], timeline: [], daily: [] }
+    find(tree, n => n.props?.className === 'kode-token-refresh').props.onClick()
+    tree = run()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = run()
+    assert.equal(find(tree, n => n.props?.className === 'kode-token-filters'), undefined)
+    assert.equal(selectAllBtn().props.disabled, true)
+    assert.equal(selectAllBtn().props['aria-pressed'], false)
+    assert.equal(selectAllBtn().props['data-all'], undefined)
+    assert.equal(selectAllBtn().props['aria-label'], '全选')
+    assert.equal(textOf(selectAllBtn()), '全选')
+    assert.equal(textOf(find(tree, n => n.props?.className === 'kode-token-empty')), '这个时间段暂无 CLI 用量记录。')
+    selectAllBtn().props.onClick() // safe no-op even if invoked directly
+    tree = run()
+    assert.equal(textOf(find(tree, n => n.props?.className === 'kode-token-empty')), '这个时间段暂无 CLI 用量记录。')
+  } finally {
+    for (const value of state) value?.cleanup?.()
+    if (prevDocument === undefined) delete globalThis.document
+    else globalThis.document = prevDocument
+  }
+
+  // 4. Headless Chrome layout check: "全不选" & disabled state never wrap or overflow even in a narrow 280px panel
+  const chrome = resolveChrome()
+  if (chrome) {
+    const css = readFileSync(new URL('../packages/chat/usage-island.css', import.meta.url), 'utf8')
+    const dir = await mkdtemp(join(tmpdir(), 'kode-select-all-toggle-'))
+    try {
+      const htmlPath = join(dir, 'select-all.html')
+      await writeFile(htmlPath, `<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:#090b0e;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+${css}
+.wrap{width:256px;padding:8px}
+</style></head><body>
+<div class="kode-token-rail" data-dsh="true" style="position:static;transform:none;width:272px;height:auto;pointer-events:auto">
+  <div class="wrap">
+    <div class="kode-token-dimensions" id="row-active">
+      <div class="kode-token-dim-group">
+        <button type="button" aria-pressed="true">Agent</button>
+        <button type="button" aria-pressed="false">模型</button>
+        <button type="button" aria-pressed="false">设备</button>
+      </div>
+      <button type="button" id="btn-deselect" class="kode-token-select-all" data-all="true" aria-pressed="true">
+        <svg class="kode-island-icon" width="12" height="12" viewBox="0 0 16 16"><path d="M2.4 8.3l2.4 2.4 5.2-5.2"/><path d="M7.6 10.7l1.2 1.2 4.8-4.8"/></svg>全不选
+      </button>
+    </div>
+    <div class="kode-token-dimensions" id="row-disabled">
+      <div class="kode-token-dim-group">
+        <button type="button" aria-pressed="true">Agent</button>
+        <button type="button" aria-pressed="false">模型</button>
+        <button type="button" aria-pressed="false">设备</button>
+      </div>
+      <button type="button" id="btn-disabled" class="kode-token-select-all" disabled aria-pressed="false">
+        <svg class="kode-island-icon" width="12" height="12" viewBox="0 0 16 16"><path d="M2.4 8.3l2.4 2.4 5.2-5.2"/><path d="M7.6 10.7l1.2 1.2 4.8-4.8"/></svg>全选
+      </button>
+    </div>
+  </div>
+</div>
+<pre id="out"></pre>
+<script>
+const row = document.getElementById('row-active').getBoundingClientRect();
+const dim = document.querySelector('#row-active .kode-token-dim-group').getBoundingClientRect();
+const btn = document.getElementById('btn-deselect');
+const br = btn.getBoundingClientRect();
+const dis = document.getElementById('btn-disabled');
+const dcs = getComputedStyle(dis);
+document.getElementById('out').textContent = JSON.stringify({
+  btnHeight: Math.round(br.height),
+  btnWidth: Math.round(br.width),
+  scrollFits: btn.scrollWidth <= Math.ceil(br.width),
+  noOverlap: br.left >= dim.right + 4,
+  withinRow: br.right <= row.right + 0.5,
+  disabledOpacity: dcs.opacity,
+  disabledCursor: dcs.cursor,
+});
+</script></body></html>`, 'utf8')
+      const dumped = execFileSync(chrome, [...headlessArgs, '--disable-gpu', '--no-sandbox', '--dump-dom', `file://${htmlPath}`], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] })
+      const m = dumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
+      assert.ok(m, 'headless Chrome measured 全不选 layout')
+      const layout = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'))
+      assert.equal(layout.btnHeight, 24, '全不选 keeps exact 24px single-line height')
+      assert.equal(layout.scrollFits, true, '全不选 text never overflows button box')
+      assert.equal(layout.noOverlap, true, '全不选 leaves clean gap next to dimension segmented track even at 256px width')
+      assert.equal(layout.withinRow, true, '全不选 stays within .kode-token-dimensions row')
+      assert.equal(layout.disabledOpacity, '0.45', 'disabled empty-list state dims cleanly')
+      assert.equal(layout.disabledCursor, 'not-allowed', 'disabled empty-list state shows not-allowed cursor')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   }
 })
