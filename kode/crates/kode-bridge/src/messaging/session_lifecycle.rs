@@ -352,6 +352,11 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
             .filter(|s| s.state == State::Archived)
             .map(|s| s.id.clone())
             .collect();
+        let mut archived_at: HashMap<String, u64> = sessions
+            .iter()
+            .filter(|s| s.state == State::Archived)
+            .map(|s| (s.id.clone(), s.state_changed_at))
+            .collect();
         // Cascade follows the tree. Repeat until stable for nested children.
         loop {
             let mut changed = false;
@@ -360,9 +365,14 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
                     continue;
                 }
                 // Task closure completes work. Only an archived parent starts an archive cascade.
-                let parent_archived = s.parent_id.as_deref().is_some_and(|id| archived.contains(id));
-                let reactivated_active = s.state == State::Active && s.reactivated_at.is_some();
-                if !parent_archived || reactivated_active {
+                let Some(parent_archived_at) = s.parent_id.as_deref().and_then(|id| archived_at.get(id).copied()) else {
+                    continue;
+                };
+                // A child reactivated after its parent was archived is new work and stays
+                // visible; a child reactivated before the archive is covered by it.
+                let reactivated_after_archive = s.state == State::Active
+                    && s.reactivated_at.is_some_and(|at| at >= parent_archived_at);
+                if reactivated_after_archive {
                     continue;
                 }
                 if !safe_to_close(s) {
@@ -370,6 +380,7 @@ pub fn plan(sessions: &[Session], policy: &Policy, now: u64, mode: Mode) -> Plan
                     continue;
                 }
                 archived.insert(s.id.clone());
+                archived_at.insert(s.id.clone(), now);
                 push(&mut actions, &mut counts, action(ActionKind::Archive, "cascade", &s.id, "parent archived"));
                 if let Some(w) = s.worktree.as_ref().filter(|w| w.merged()) {
                     let mut item = action(ActionKind::CleanupWorktree, "worktree", &s.id, "merged or settled worktree");
@@ -1067,6 +1078,31 @@ mod tests {
     }
 
     #[test]
+    fn parent_archive_cascades_children_reactivated_before_the_archive() {
+        let mut parent = session("parent");
+        parent.state = State::Archived;
+        parent.state_changed_at = 2_000;
+        let mut before = session("before");
+        before.parent_id = Some("parent".into());
+        before.reactivated_at = Some(1_500);
+        let mut after = session("after");
+        after.parent_id = Some("parent".into());
+        after.reactivated_at = Some(2_500);
+        let mut running = session("running");
+        running.parent_id = Some("parent".into());
+        running.reactivated_at = Some(1_500);
+        running.busy = true;
+        let planned = plan(&[parent, before, after, running], &policy(), 5_000, Mode::Apply);
+        let cascaded: HashSet<_> = planned.actions.iter()
+            .filter(|item| item.kind == ActionKind::Archive && item.category == "cascade")
+            .map(|item| item.session_id.as_str())
+            .collect();
+        assert_eq!(cascaded, HashSet::from(["before"]), "{planned:?}");
+        assert!(planned.actions.iter().any(|item| item.kind == ActionKind::Remind && item.session_id == "running"), "{planned:?}");
+        assert!(!planned.actions.iter().any(|item| item.session_id == "after" && item.kind == ActionKind::Archive), "{planned:?}");
+    }
+
+    #[test]
     fn concurrency_limit_queues_through_the_existing_dispatcher() {
         let parent = "parent";
         let mut sessions = vec![session("parent")];
@@ -1759,6 +1795,45 @@ mod tests {
         assert!(note_archived(&hub).unwrap());
         assert_eq!(hub.store.document(DOCUMENT).unwrap()["value"]["sessions"]["child"]["state"], "done");
         assert!(!note_archived(&hub).unwrap(), "idempotent");
+    }
+
+    #[tokio::test]
+    async fn archiving_a_parent_marks_reactivated_child_before_archive_done_but_keeps_newer_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "reactivated-child-test".into());
+        let hub = super::super::Hub::open(super::super::Config {
+            node_id: "reactivated-child-test".into(), database: dir.path().join("backend.sqlite"), peers: vec![],
+        }, &ctx).unwrap();
+        for id in ["parent", "before", "after"] {
+            hub.store.register(super::super::model::RegisterRequest {
+                session_id: id.into(), title: id.into(), runtime: "dsh".into(), owner_token: None,
+            }).unwrap();
+        }
+        let tree = hub.store.document("session-tree").unwrap();
+        hub.store.save_document("session-tree", tree["revision"].as_u64().unwrap(), json!({
+            "version": 1,
+            "links": {
+                "before": {"parent": "parent", "kind": "helper", "created": 1},
+                "after": {"parent": "parent", "kind": "helper", "created": 2}
+            }
+        })).unwrap();
+        let now = crate::now_ms();
+        let document = hub.store.document(DOCUMENT).unwrap();
+        hub.store.save_document(DOCUMENT, document["revision"].as_u64().unwrap(), states_to_value(&BTreeMap::from([
+            ("parent".into(), StateRow { visibility: Visibility::Archived, state_changed_at: now - 1_000, ..Default::default() }),
+            ("before".into(), StateRow { execution: ExecutionState::Active, reactivated_at: Some(now - 2_000), state_changed_at: now - 2_000, ..Default::default() }),
+            ("after".into(), StateRow { execution: ExecutionState::Active, reactivated_at: Some(now), state_changed_at: now, ..Default::default() }),
+        ]))).unwrap();
+        let spaces = hub.store.document("workspaces").unwrap();
+        let mut value = spaces["value"].clone();
+        if value.is_null() { value = json!({"version": 1, "global": {}, "tables": {}}); }
+        value["global"]["archivedSessionIds"] = json!(["parent"]);
+        hub.store.save_document("workspaces", spaces["revision"].as_u64().unwrap(), value).unwrap();
+
+        assert!(note_archived(&hub).unwrap());
+        let states = state_document(&hub.store.document(DOCUMENT).unwrap()["value"]);
+        assert_eq!(states["before"].state(), State::Done, "reactivation before the parent archive is covered by the cascade");
+        assert_eq!(states["after"].state(), State::Active, "new work after the parent archive stays visible");
     }
 
     #[tokio::test]
@@ -2522,10 +2597,10 @@ pub(super) fn restore_session(hub: &super::Hub, session_id: &str, explicit: bool
 /// Write `Done` for these ids through the same revision-CAS document as
 /// `execute`. Archived/purged records are never resurrected.
 pub fn mark_done(hub: &super::Hub, ids: &[String]) -> Result<bool> {
-    mark_done_inner(hub, ids, false)
+    mark_done_inner(hub, ids)
 }
 
-fn mark_done_inner(hub: &super::Hub, ids: &[String], from_parent_archive: bool) -> Result<bool> {
+fn mark_done_inner(hub: &super::Hub, ids: &[String]) -> Result<bool> {
     let now = crate::now_ms();
     for _ in 0..4 {
         let document = hub.store.document(DOCUMENT)?;
@@ -2537,7 +2612,6 @@ fn mark_done_inner(hub: &super::Hub, ids: &[String], from_parent_archive: bool) 
             if prior.is_some_and(|row| {
                 row.visibility != Visibility::Visible
                     || row.execution == ExecutionState::Done
-                    || (from_parent_archive && row.execution == ExecutionState::Active && row.reactivated_at.is_some())
             }) {
                 continue;
             }
@@ -2613,18 +2687,53 @@ pub fn note_archived(hub: &super::Hub) -> Result<bool> {
     }
     let archived: HashSet<String> = expand_ids(hub, &archived).into_iter().collect();
     let tree = hub.store.document(super::session_tree::DOCUMENT)?;
+    let now = crate::now_ms();
+    let inventory = read_inventory(hub, now, Inventory::Tree)?;
+    let session_by_key: HashMap<&str, &Session> = inventory
+        .sessions
+        .iter()
+        .flat_map(|session| {
+            std::iter::once((session.id.as_str(), session))
+                .chain(std::iter::once((session.native_id.as_str(), session)))
+        })
+        .filter(|(key, _)| !key.is_empty())
+        .collect();
+    let archived_at = |parent: &str| {
+        inventory
+            .sessions
+            .iter()
+            .filter(|session| session.state == State::Archived)
+            .filter(|session| session.id == parent || session.native_id == parent)
+            .map(|session| session.state_changed_at)
+            .max()
+            .unwrap_or(now)
+    };
     let mut children = Vec::new();
     if let Some(links) = tree["value"]["links"].as_object() {
         for (child, row) in links {
-            if row["parent"].as_str().is_some_and(|parent| archived.contains(parent)) {
-                children.push(child.clone());
+            let Some(parent) = row["parent"].as_str().filter(|parent| archived.contains(*parent)) else {
+                continue;
+            };
+            if let Some(session) = session_by_key.get(child.as_str()) {
+                // A busy child keeps running; the archive cascade leaves it visible
+                // instead of marking an active turn done.
+                if !safe_to_close(session) {
+                    continue;
+                }
+                // New work started after the parent archive outranks the cascade.
+                if session.state == State::Active
+                    && session.reactivated_at.is_some_and(|at| at >= archived_at(parent))
+                {
+                    continue;
+                }
             }
+            children.push(child.clone());
         }
     }
     if children.is_empty() {
         return Ok(false);
     }
-    mark_done_inner(hub, &expand_ids(hub, &children), true)
+    mark_done_inner(hub, &expand_ids(hub, &children))
 }
 
 /// One synchronous pass after a completion signal: archive-driven marks, then
