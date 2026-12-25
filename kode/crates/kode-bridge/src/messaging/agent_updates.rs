@@ -131,10 +131,13 @@ fn augment_path(base: OsString, home: &Path) -> OsString {
 }
 
 fn find_in_path(name: &Path, path: &OsString) -> Option<PathBuf> {
+    let name = name.to_string_lossy();
+    let path_ext = std::env::var_os("PATHEXT");
     std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|candidate| executable(candidate))
+        .find_map(|dir| {
+            crate::backend_probe::which_in(&name, dir.as_os_str(), path_ext.as_deref())
+        })
 }
 
 fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
@@ -820,5 +823,27 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn find_in_path_resolves_windows_cmd_shims() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let shim = bin.join("tcodex.cmd");
+        fs::write(&shim, "@echo off\r\n").unwrap();
+        let path = std::env::join_paths([&bin]).unwrap();
+        assert_eq!(find_in_path(Path::new("tcodex"), &path), Some(shim.clone()));
+        let installation = resolve(
+            &Profile {
+                id: "tcodex".into(),
+                executable: Some("tcodex".into()),
+                env: HashMap::from([("PATH".into(), path.to_string_lossy().into())]),
+            },
+            root.path(),
+        )
+        .unwrap();
+        assert_eq!(installation.command, shim);
     }
 }

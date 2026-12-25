@@ -7,6 +7,7 @@ import {
   ISOLATION_SPECS,
   applySessionIsolation,
   defaultIsolatedHomeFor,
+  defaultSourceHomeFor,
   ensureIsolatedAgentHome,
   hasCustomIsolationOverride,
   supportsSessionIsolation,
@@ -59,6 +60,53 @@ test('ensureIsolatedAgentHome symlinks shared config/auth and excludes session/s
     assert.equal(await readFile(join(isoCodex, 'AGENTS.md'), 'utf8'), 'custom-local')
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('tcodex and tclaude isolation share their own CLI homes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-tcodex-iso-'))
+  const keys = ['USERPROFILE', 'HOME', 'CODEX_HOME', 'KODE_CODEX_SOURCE_HOME', 'CLAUDE_CONFIG_DIR', 'KODE_CLAUDE_SOURCE_HOME']
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]))
+  try {
+    process.env.USERPROFILE = root
+    process.env.HOME = root
+    delete process.env.CODEX_HOME
+    delete process.env.KODE_CODEX_SOURCE_HOME
+    delete process.env.CLAUDE_CONFIG_DIR
+    delete process.env.KODE_CLAUDE_SOURCE_HOME
+    await mkdir(join(root, '.tcodex', 'skills'), { recursive: true })
+    await writeFile(join(root, '.tcodex', 'config.toml'), 'model = "tcodex"\n')
+    await writeFile(join(root, '.tcodex', 'skills', 'SKILL.md'), 'tcodex skill')
+    await mkdir(join(root, '.codex'), { recursive: true })
+    await writeFile(join(root, '.codex', 'config.toml'), 'model = "codex"\n')
+    await mkdir(join(root, '.tclaude', 'skills'), { recursive: true })
+    await writeFile(join(root, '.tclaude', 'settings.json'), '{"tclaude":true}\n')
+    await writeFile(join(root, '.tclaude', 'skills', 'SKILL.md'), 'tclaude skill')
+    await mkdir(join(root, '.claude'), { recursive: true })
+    await writeFile(join(root, '.claude', 'settings.json'), '{"claude":true}\n')
+
+    const tcodex = { id: 'kode-tcodex', name: 'tcodex', type: 'codex', executable: 'C:\\tools\\tcodex.exe', args: [], env: {} }
+    const tclaude = { id: 'kode-tclaude', name: 'tclaude', type: 'claude', executable: 'C:\\tools\\tclaude.exe', args: [], env: {} }
+    assert.equal(defaultSourceHomeFor(tcodex, { home: root, env: {} }), join(root, '.tcodex'))
+    assert.equal(defaultSourceHomeFor({ ...tcodex, type: 'custom', protocol: 'codex', executable: 'tcodex.cmd' }, { home: root, env: {} }), join(root, '.tcodex'))
+    assert.equal(defaultSourceHomeFor(tclaude, { home: root, env: {} }), join(root, '.tclaude'))
+    assert.equal(defaultSourceHomeFor(tcodex, { home: root, env: { CODEX_HOME: join(root, 'custom') } }), join(root, 'custom'))
+
+    const isolated = join(root, '.kode', 'codex-home')
+    assert.equal(ensureIsolatedAgentHome(tcodex, { isolatedHome: isolated }), isolated)
+    assert.equal(await readlink(join(isolated, 'config.toml')), join(root, '.tcodex', 'config.toml'))
+    assert.equal(await readlink(join(isolated, 'skills')), join(root, '.tcodex', 'skills'))
+    assert.equal(await readFile(join(isolated, 'skills', 'SKILL.md'), 'utf8'), 'tcodex skill')
+    const isolatedClaude = join(root, '.kode', 'claude-home')
+    assert.equal(ensureIsolatedAgentHome(tclaude, { isolatedHome: isolatedClaude }), isolatedClaude)
+    assert.equal(await readlink(join(isolatedClaude, 'settings.json')), join(root, '.tclaude', 'settings.json'))
+    assert.equal(await readlink(join(isolatedClaude, 'skills')), join(root, '.tclaude', 'skills'))
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key]
+      else process.env[key] = previous[key]
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })
 

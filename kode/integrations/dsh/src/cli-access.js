@@ -1,12 +1,13 @@
 /** Host-local CLI operations. The web client supplies a profile ID, never a command. */
 import { randomUUID } from 'node:crypto'
 import { readCodeBuddyLogin, startCodeBuddyLogin } from './cli-access-codebuddy.js'
-import { basename, isAbsolute } from 'node:path'
+import { isAbsolute } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { stripVTControlCharacters } from 'node:util'
 import { mkdir } from 'node:fs/promises'
 import { findExecutable, unifiedCliPrefix } from './agent-defaults.js'
 import { spawnAgent } from './managed-agent-process.js'
+import { executableName } from './spawn-command.js'
 
 const cursor = { installer: 'https://cursor.com/install', login: ['login'], hosts: ['cursor.com', 'www.cursor.com', 'cursor.sh'] }
 const tencent = { registry: 'https://mirrors.tencent.com/npm', login: ['login'], hosts: ['copilot.tencent.com', 'tencent.sso.copilot.tencent.com', 'tencent.sso.codebuddy.cn'] }
@@ -61,7 +62,7 @@ function loginCode(value, agy) {
 // Use each CLI's own credential store. A timeout, incompatible CLI or network error
 // is unknown; only explicit provider output may mark the account as signed out.
 async function readLogin(profile, executable, launch) {
-  const name = basename(profile.executable).replace(/\.exe$/i, '')
+  const name = executableName(profile.executable)
   if (name === 'codebuddy') return readCodeBuddyLogin(profile, executable, launch)
   const isCursor = ['agent', 'cursor-agent'].includes(name)
   let args
@@ -104,7 +105,7 @@ async function readLogin(profile, executable, launch) {
 // profile fails discovery, never while browsing the catalog or on a timer.
 export async function loginBlocksSelection(error, profile) {
   if (requiresCliLogin(error, profile)) return true
-  if (!profile.executable || !recipes.has(basename(profile.executable).replace(/\.exe$/i, ''))) return false
+  if (!profile.executable || !recipes.has(executableName(profile.executable))) return false
   try {
     const executable = await findExecutable(profile.executable, profile.env?.PATH)
     return Boolean(executable && await readLogin(profile, executable, spawnAgent) === 'signed-out')
@@ -118,7 +119,7 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
     const env = profile.env ?? {}
     const executable = profile.executable
     if (!executable) throw new Error('该 Agent 不使用独立 CLI。')
-    const name = basename(executable).replace(/\.exe$/i, '')
+    const name = executableName(executable)
     const recipe = recipes.get(name)
     const resolved = await locate(executable, env.PATH)
     const automaticInstall = !isAbsolute(executable) && process.platform !== 'win32' && Boolean(recipe?.pkg || recipe?.installer)

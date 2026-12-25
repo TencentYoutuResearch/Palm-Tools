@@ -3,16 +3,21 @@ import { spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { HOST_ONLY_ENV } from './agent-profiles.js'
 import { effectiveCliPath } from './agent-defaults.js'
+import { resolveSpawnInvocation, setEnvPath, terminateProcessTree } from './spawn-command.js'
 
 export class RpcProcess extends EventEmitter {
   constructor(profile, cwd) {
     super()
     this.nextId = 1; this.pending = new Map(); this.closed = false; this.buffer = ''; this.stderr = ''
     const env = { ...process.env, ...profile.env }
-    if (profile.env?.PATH === undefined) env.PATH = effectiveCliPath()
+    if (profile.env?.PATH === undefined) setEnvPath(env, effectiveCliPath())
     for (const name of HOST_ONLY_ENV) delete env[name]
-    this.child = spawn(profile.executable, [...(profile.args ?? []), 'app-server', '--listen', 'stdio://'], {
+    const args = [...(profile.args ?? []), 'app-server', '--listen', 'stdio://']
+    this.invocation = resolveSpawnInvocation(profile.executable, args, { env, cwd })
+    this.child = spawn(this.invocation.command, this.invocation.args, {
       cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: false,
+      windowsVerbatimArguments: this.invocation.windowsVerbatimArguments,
+      ...(this.invocation.batch ? { windowsHide: true } : {}),
     })
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', chunk => {
@@ -64,13 +69,16 @@ export class RpcProcess extends EventEmitter {
     this.closed = true
     for (const pending of this.pending.values()) { pending.cleanup(); pending.reject(error) }
     this.pending.clear(); this.emit('closed', error)
-    if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill('SIGTERM')
+    if (this.child.exitCode === null && this.child.signalCode === null) {
+      if (this.invocation.batch) this.terminating ??= terminateProcessTree(this.child)
+      else this.child.kill('SIGTERM')
+    }
   }
   async close() {
     if (!this.child.pid || this.child.exitCode !== null || this.child.signalCode !== null) return
     const exited = once(this.child, 'exit').catch(() => {})
     this.fail(new Error('Agent process closed'))
     const timer = setTimeout(() => this.child.kill('SIGKILL'), 2000)
-    try { await exited } finally { clearTimeout(timer) }
+    try { await exited; await this.terminating } finally { clearTimeout(timer) }
   }
 }
