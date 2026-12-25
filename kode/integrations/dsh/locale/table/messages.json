@@ -30926,6 +30926,27 @@
     },
     "暂不处理": {
       "en": "Not now"
+    },
+    "回到原始对话": {
+      "en": "Back to original conversation"
+    },
+    "进入来源会话查看完整内容并处理；原会话完成审批后这里会自动移除。": {
+      "en": "Open the source session to view the full content and handle it; this item is removed automatically after the approval completes there."
+    },
+    "处理后自动更新活动提醒角标": {
+      "en": "The activity reminder badge updates automatically after handling"
+    },
+    "支持：": {
+      "en": "Support: "
+    },
+    "背景：": {
+      "en": "Background: "
+    },
+    "来源：": {
+      "en": "Source: "
+    },
+    "查看并处理": {
+      "en": "View and handle"
     }
   }
 }

@@ -547,7 +547,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         return scope.slots.register({ name: 'main', key: 'kode-memory' }, KodeMemoryMainPage)
       })
       scope.slots.inject('main', () => {
-        const KodeActivityMainPage = () => h('div', { className: 'kode-settings-main' }, h(ActivityPage, { slots: scope.slots, openSession: openBotSession }))
+        const KodeActivityMainPage = () => h('div', { className: 'kode-settings-main kode-activity-main' }, h(ActivityPage, { slots: scope.slots, openSession: openBotSession }))
         return scope.slots.register({ name: 'main', key: 'kode-activity' }, KodeActivityMainPage)
       })
       scope.slots.inject('main', () => {

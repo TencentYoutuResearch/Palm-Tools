@@ -364,6 +364,79 @@
           h('span', { className: 'kode-memory-tag' }, '#异步')),
         h('div', { className: 'kode-memory-actions' }, ...actionButtons)))
   }
+  function ActivityDrawer({ className = '', eyebrow, title, meta, actions, footer, onClose, children }) {
+    const drawerRef = useRef(null)
+    const closeRef = useRef(null)
+    const restoreRef = useRef(null)
+    const onCloseRef = useRef(onClose)
+    onCloseRef.current = onClose
+    useEffect(() => {
+      if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
+      restoreRef.current = document.activeElement ?? null
+      try { closeRef.current?.focus?.({ preventScroll: true }) } catch {}
+      const focusable = 'button:not([disabled]),[href],input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])'
+      const onKeyDown = event => {
+        if (event.key === 'Escape' && !event.defaultPrevented) {
+          event.preventDefault?.()
+          onCloseRef.current?.()
+          return
+        }
+        if (event.key !== 'Tab') return
+        const root = drawerRef.current
+        if (!root || typeof root.querySelectorAll !== 'function') return
+        const nodes = [...root.querySelectorAll(focusable)].filter(node => node && node.offsetParent !== null)
+        if (!nodes.length) {
+          event.preventDefault?.()
+          root.focus?.({ preventScroll: true })
+          return
+        }
+        const first = nodes[0], last = nodes[nodes.length - 1]
+        const active = document.activeElement
+        if (event.shiftKey && (active === first || active === root)) {
+          event.preventDefault?.()
+          last.focus?.()
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault?.()
+          first.focus?.()
+        }
+      }
+      document.addEventListener('keydown', onKeyDown)
+      return () => {
+        document.removeEventListener('keydown', onKeyDown)
+        const prior = restoreRef.current
+        if (prior && prior.isConnected !== false && typeof prior.focus === 'function') {
+          try { prior.focus({ preventScroll: true }) } catch {}
+        }
+      }
+    }, [])
+    return h('div', { className: 'kode-activity-drawer-layer' },
+      h('div', { className: 'kode-activity-scrim', 'aria-hidden': true, onClick: () => onCloseRef.current?.() }),
+      h('aside', {
+        ref: drawerRef,
+        className: `kode-activity-drawer${className ? ` ${className}` : ''}`,
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': title,
+        tabIndex: -1,
+      },
+        h('header', { className: 'kode-activity-drawer-head' },
+          h('div', { className: 'kode-activity-drawer-copy' },
+            eyebrow && h('div', { className: 'kode-activity-drawer-eyebrow' }, eyebrow),
+            h('h2', { className: 'kode-activity-drawer-title' }, title),
+            meta && h('p', { className: 'kode-activity-drawer-meta' }, meta)),
+          h('div', { className: 'kode-activity-drawer-actions' },
+            actions,
+            h('button', {
+              ref: closeRef,
+              type: 'button',
+              className: 'kode-activity-detail-close',
+              'aria-label': kodeT('关闭'),
+              title: kodeT('关闭'),
+              onClick: () => onCloseRef.current?.(),
+            }, h(IconCloseOutlineRegular, { size: 14 })))),
+        h('div', { className: 'kode-activity-drawer-body' }, children),
+        footer && h('footer', { className: 'kode-activity-drawer-foot' }, footer)))
+  }
   function ActivityWeComDraftDetail({ item, onClose, onChanged, openSession, initialPhase = '', draftOverride = '', onDraft }) {
     const info = activityWeComDraftData(item)
     const { task, draftId, sessionId, chatName, format } = info
@@ -482,6 +555,14 @@
       },
     }[phase]
     const saveLabel = { saved: kodeT('草稿已保存'), saving: kodeT('正在保存…'), dirty: kodeT('有未保存修改'), error: kodeT('保存失败') }[saveState]
+    const closeDraft = () => {
+      if (dirty && phase === 'pending') void saveDraft(draft)
+      onClose?.()
+    }
+    const extraSteps = info.steps.filter(step => {
+      const title = String(step?.title ?? step ?? '').trim()
+      return title && title !== info.support
+    }).slice(0, 6)
     const foot = h(React.Fragment, null,
       h('div', { className: 'kode-activity-wecom-foot-note' }, kodeT('发送成功仅表示企微 API 已接受，不代表已送达或已读。')),
       h('div', { className: 'kode-activity-wecom-foot-actions' },
@@ -489,7 +570,6 @@
           confirmIgnore ? kodeT('确认暂不处理') : kodeT('忽略 / 暂不处理')),
         confirmIgnore && h(Button, { type: 'button', size: 'sm', variant: 'ghost', disabled: Boolean(busy), onClick: () => setConfirmIgnore(false) }, kodeT('取消')),
         sessionId && h(Button, { type: 'button', size: 'sm', variant: 'ghost', disabled: Boolean(busy), onClick: () => void openGroup() }, kodeT('打开群聊')),
-        h('span', { className: 'kode-activity-wecom-foot-spacer' }),
         phase === 'pending' && h(Button, {
           type: 'button', size: 'sm', variant: 'primary',
           disabled: Boolean(busy) || !String(draft ?? '').trim(),
@@ -500,24 +580,22 @@
         phase === 'ignored' && h(Button, { type: 'button', size: 'sm', variant: 'primary', disabled: true }, kodeT('已暂不处理')),
         phase === 'needs-review' && h(Button, { type: 'button', size: 'sm', variant: 'primary', disabled: true }, kodeT('禁止重试')),
         phase === 'expired' && h(Button, { type: 'button', size: 'sm', variant: 'primary', disabled: true }, kodeT('已失效'))))
-    return h(Modal, {
-      open: true, title: kodeT('企微回复草稿'), closeLabel: kodeT('关闭'),
-      className: 'kode-activity-wecom-dialog',
-      onClose: () => { if (dirty && phase === 'pending') void saveDraft(draft); onClose?.() },
+    const headerAction = sessionId && openSession && h(Button, {
+      type: 'button', size: 'sm', variant: 'outline', disabled: Boolean(busy),
+      onClick: () => { void openSession(sessionId); closeDraft() },
+    }, kodeT('回到原始对话'))
+    return h(ActivityDrawer, {
+      eyebrow: kodeT('企业微信 · 自动回复审批'),
+      title: chatName,
+      meta: kodeT('{bot} 生成回复草稿 · {time} 更新', {
+        bot: item.bot?.name || kodeT('伙伴'),
+        time: activityHumanTime(item.updatedAt) || kodeT('刚刚'),
+      }),
+      actions: headerAction,
       footer: foot,
-    },
-      h('div', { className: 'kode-activity-wecom-body' },
-        h('header', { className: 'kode-activity-wecom-detail-head' },
-          h('div', null,
-            h('div', { className: 'kode-activity-wecom-eyebrow' }, kodeT('企业微信 · 自动回复审批')),
-            h('h2', { className: 'kode-activity-wecom-detail-title' }, chatName),
-            h('p', { className: 'kode-activity-wecom-detail-meta' },
-              kodeT('{bot} 生成回复草稿 · {time} 更新', {
-                bot: item.bot?.name || kodeT('伙伴'),
-                time: activityHumanTime(item.updatedAt) || kodeT('刚刚'),
-              }))),
-          h('span', { className: `kode-activity-pill is-${phase === 'pending' ? 'amber' : phase === 'sent' ? 'green' : phase === 'needs-review' || phase === 'expired' ? 'rose' : 'blue'}` },
-            phase === 'pending' ? kodeT('待确认') : phase === 'sent' ? kodeT('已提交') : phase === 'needs-review' ? kodeT('待确认结果') : phase === 'expired' ? kodeT('已失效') : phase === 'sending' ? kodeT('发送中') : kodeT('已忽略'))),
+      onClose: closeDraft,
+      className: 'kode-activity-wecom-drawer',
+      children: h('div', { className: 'kode-activity-wecom-body', 'data-phase': phase },
         h('div', { className: `kode-activity-wecom-banner is-${phaseCopy.tone}`, role: 'status' },
           h('strong', null, phaseCopy.title),
           h('span', null, phaseCopy.detail)),
@@ -525,8 +603,8 @@
           h('h3', null, kodeT('审批摘要')),
           info.summary && h('p', { className: 'kode-activity-wecom-summary is-detail' }, info.summary),
           info.support && h('p', { className: 'kode-activity-wecom-support' }, info.support),
-          info.steps.length > 0 && h('ol', { className: 'kode-activity-wecom-steps' },
-            ...info.steps.slice(0, 6).map((step, index) => h('li', { key: index }, step.title || step))),
+          extraSteps.length > 0 && h('ol', { className: 'kode-activity-wecom-steps' },
+            ...extraSteps.map((step, index) => h('li', { key: index }, step.title || step))),
           info.task.reason && info.task.reason.trim() !== info.summary && h('p', { className: 'kode-activity-wecom-note-text' }, info.task.reason)),
         h('section', { className: 'kode-activity-wecom-section' },
           h('h3', null, kodeT('完整上下文')),
@@ -534,11 +612,7 @@
             ? h('div', { className: 'kode-activity-wecom-context' }, info.background)
             : h('p', { className: 'kode-activity-wecom-note-text' }, kodeT('企微插件未保留更多上下文。'))),
         h('section', { className: 'kode-activity-wecom-section' },
-          h('div', { className: 'kode-activity-wecom-section-head' },
-            h('h3', null, kodeT('回复草稿')),
-            h('span', { className: 'kode-activity-wecom-draft-meta' },
-              h('span', { className: 'kode-activity-pill is-neutral' }, format === 'text' ? 'text' : 'Markdown'),
-              h('span', null, `${String(draft ?? '').length} / 4096`))),
+          h('h3', null, kodeT('回复草稿')),
           h('textarea', {
             className: 'kode-activity-wecom-textarea',
             rows: 5, maxLength: 4096, value: draft,
@@ -550,12 +624,12 @@
           }),
           h('div', { className: 'kode-activity-wecom-draft-foot' },
             h('span', { className: `kode-activity-wecom-save-state is-${saveState}`, role: 'status' }, saveLabel),
-            h('span', null, kodeT('发送前会按当前账号规则添加前缀，并再次校验本人未回复、任务有效性与限频规则。'))),
-          error && h('div', { className: 'kode-activity-wecom-error', role: 'alert' }, error)),
-        sessionId && openSession && h('button', {
-          type: 'button', className: 'kode-activity-wecom-link', disabled: !sessionId,
-          onClick: () => void openSession(sessionId),
-        }, kodeT('打开来源会话'))))
+            h('span', { className: 'kode-activity-wecom-draft-count' }, `${String(draft ?? '').length} / 4096`),
+            h('span', { className: 'kode-activity-pill is-neutral' }, format === 'text' ? 'text' : 'Markdown')),
+          h('p', { className: 'kode-activity-wecom-note-text' },
+            kodeT('发送前会按当前账号规则添加前缀，并再次校验本人未回复、任务有效性与限频规则。')),
+          error && h('div', { className: 'kode-activity-wecom-error', role: 'alert' }, error))),
+    })
   }
   function activityMemoryTone(tone) {
     return ({ amber: 'gotcha', blue: 'preference', violet: 'invariant', rose: 'dead_end', neutral: 'preference' })[tone] || 'preference'
@@ -589,26 +663,33 @@
     return h('li', {
       className: 'kode-memory-card kode-activity-session-item',
       'data-kind': tone,
+      'data-attention-type': 'session_interaction',
+      'data-interaction-kind': kind || '',
       ...activityCardClickProps(open),
     },
       h('div', { className: 'kode-memory-card-head' },
-        h('span', { className: 'kode-memory-scope' }, kodeT('会话')),
+        h('span', { className: 'kode-memory-scope' },
+          item.bot ? h(BotAvatar, { bot: item.bot, size: 16, showStatus: false }) : null,
+          h('span', null, item.bot ? kodeT('伙伴 · {name}', { name: item.bot.name }) : kodeT('来源会话'))),
         h('span', { className: 'kode-memory-kind-pill', 'data-kind': tone }, copy.label),
         h('span', { className: 'kode-memory-health-pill', 'data-health': 'needs_review' }, kodeT('阻塞当前会话')),
         h('span', { className: 'kode-memory-meta' }, activityHumanTime(item.updatedAt))),
       h('strong', { className: 'kode-memory-title' }, item.title || copy.title),
       h('div', { className: 'kode-memory-body' }, item.summary || copy.title),
+      h('p', { className: 'kode-memory-rationale' },
+        kodeT('进入来源会话查看完整内容并处理；原会话完成审批后这里会自动移除。')),
       h('div', { className: 'kode-memory-card-footer' },
         h('div', { className: 'kode-memory-tags' },
-          h('span', { className: 'kode-memory-tag' }, '#会话'),
+          h('span', { className: 'kode-memory-tag' }, `#${copy.label}`),
           h('span', { className: 'kode-memory-tag' }, '#阻塞')),
         h('div', { className: 'kode-memory-actions' },
           h(Button, {
-            type: 'button', size: 'sm', variant: 'primary', disabled: busy || !target || !openSession,
+            type: 'button', size: 'sm', variant: 'outline', className: 'kode-activity-action-blue',
+            disabled: busy || !target || !openSession,
             onClick: open,
           }, kodeT('去会话处理')))))
   }
-  function ActivityTaskDetail({ item, onClose, openSession }) {
+  function ActivityTaskDetail({ item, onClose, openSession, onAct, busy, error }) {
     const task = item.task ?? {}
     const payload = task.payload && typeof task.payload === 'object' ? task.payload : {}
     const meta = activityMetaFor(item)
@@ -619,32 +700,72 @@
     const steps = Array.isArray(payload.steps) ? payload.steps.filter(Boolean) : []
     const workspace = payload.workspace_access
     const outbound = task.kind === 'outbound' ? String(payload.content ?? item.summary ?? '').trim() : ''
-    const footer = h(React.Fragment, null,
-      h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: onClose }, kodeT('关闭')),
-      sessionId && h(Button, {
-        type: 'button', size: 'sm', variant: 'primary',
-        onClick: () => { void openSession?.(sessionId); onClose?.() },
-      }, kodeT('打开来源会话')))
-    return h(Modal, {
-      open: true, title: item.title || task.title || kodeT('待处理事项'), closeLabel: kodeT('关闭'),
-      className: 'kode-activity-task-dialog', onClose, footer,
-    },
-      h('div', { className: 'kode-activity-task-body' },
-        h('header', { className: 'kode-activity-detail-head' },
-          h('div', { className: 'kode-memory-card-head' },
-            item.bot && h('span', { className: 'kode-memory-scope' },
-              h(BotAvatar, { bot: item.bot, size: 16, showStatus: false }),
-              h('span', null, kodeT('伙伴 · {name}', { name: item.bot.name }))),
-            h('span', { className: 'kode-memory-kind-pill', 'data-kind': meta.kindTone }, meta.kind),
-            h('span', { className: 'kode-memory-health-pill', 'data-health': meta.stateTone }, meta.state),
-            h('span', { className: 'kode-memory-meta' }, activityHumanTime(item.updatedAt)))),
+    const actionButtons = []
+    if (task.status === 'needs_user' && task.id) {
+      if (workspace || task.kind === 'plan') {
+        actionButtons.push(
+          h(Button, {
+            key: 'reject', type: 'button', size: 'sm', variant: 'outline', disabled: busy || !onAct,
+            onClick: () => void onAct?.({ action: 'task_reject', id: task.id, note: '' }),
+          }, kodeT('不同意')),
+          h(Button, {
+            key: 'approve', type: 'button', size: 'sm', variant: 'primary', disabled: busy || !onAct,
+            onClick: () => void onAct?.({ action: 'task_approve', id: task.id, note: '' }),
+          }, kodeT('批准')))
+      } else if (task.kind === 'outbound') {
+        actionButtons.push(
+          h(Button, {
+            key: 'reject', type: 'button', size: 'sm', variant: 'outline', disabled: busy || !onAct,
+            onClick: () => void onAct?.({ action: 'task_reject', id: task.id, note: '' }),
+          }, kodeT('不发')),
+          h(Button, {
+            key: 'send', type: 'button', size: 'sm', variant: 'primary',
+            disabled: busy || !onAct || !outbound,
+            onClick: () => void onAct?.({ action: 'outbox_send', id: task.id, content: outbound }),
+          }, kodeT('发送')))
+      } else {
+        actionButtons.push(
+          h(Button, {
+            key: 'done', type: 'button', size: 'sm', variant: 'outline', disabled: busy || !onAct,
+            onClick: () => void onAct?.({ action: 'task_upsert', task: { id: task.id, status: 'done' } }),
+          }, kodeT('标为完成')),
+          h(Button, {
+            key: 'continue', type: 'button', size: 'sm', variant: 'primary', disabled: busy || !onAct,
+            onClick: () => void onAct?.({ action: 'task_upsert', task: { id: task.id, status: 'in_progress' } }),
+          }, kodeT('继续')))
+      }
+    }
+    const headerAction = sessionId && openSession && h(Button, {
+      type: 'button', size: 'sm', variant: 'outline', disabled: Boolean(busy),
+      onClick: () => { void openSession(sessionId); onClose?.() },
+    }, kodeT('回到原始对话'))
+    const footer = actionButtons.length > 0
+      ? h(React.Fragment, null,
+          h('span', { className: 'kode-activity-detail-foot-note' }, kodeT('处理后自动更新活动提醒角标')),
+          h('div', { className: 'kode-activity-detail-actions' }, ...actionButtons))
+      : null
+    const drawerMeta = [
+      item.bot ? kodeT('伙伴 · {name}', { name: item.bot.name }) : '',
+      meta.state,
+      activityHumanTime(item.updatedAt),
+    ].filter(Boolean).join(' · ')
+    return h(ActivityDrawer, {
+      eyebrow: meta.kind,
+      title: item.title || task.title || kodeT('待处理事项'),
+      meta: drawerMeta,
+      actions: headerAction,
+      footer,
+      onClose,
+      className: 'kode-activity-task-drawer',
+      children: h('div', { className: 'kode-activity-task-body' },
         summary && h('section', { className: 'kode-activity-detail-section' },
           h('h3', null, kodeT('摘要')),
-          h('div', { className: 'kode-activity-detail-context' }, summary)),
-        support && h('p', { className: 'kode-memory-rationale' }, support),
+          h('p', { className: 'kode-activity-detail-summary' }, summary)),
+        support && h('p', { className: 'kode-activity-detail-support' },
+          h('strong', null, kodeT('支持：')), support),
         workspace && h('section', { className: 'kode-activity-detail-section' },
           h('h3', null, kodeT('工作区权限')),
-          h('div', { className: 'kode-activity-detail-context' },
+          h('div', { className: 'kode-memory-body kode-activity-body-block kode-activity-detail-block' },
             h(WorkspaceAccessDetails, { access: workspace, catalog: botsSnapshot.data?.workspaces }))),
         steps.length > 0 && h('section', { className: 'kode-activity-detail-section' },
           h('h3', null, kodeT('步骤')),
@@ -652,10 +773,12 @@
             ...steps.slice(0, 12).map((step, index) => h('li', { key: index }, step.title || step)))),
         outbound && h('section', { className: 'kode-activity-detail-section' },
           h('h3', null, kodeT('待发送消息')),
-          h('div', { className: 'kode-activity-detail-context' }, outbound)),
+          h('div', { className: 'kode-memory-body kode-activity-body-block kode-activity-detail-block' }, outbound)),
         background && background !== summary && h('section', { className: 'kode-activity-detail-section' },
           h('h3', null, kodeT('完整上下文')),
-          h('div', { className: 'kode-activity-detail-context' }, background))))
+          h('div', { className: 'kode-activity-detail-context' }, background)),
+        error && h('div', { className: 'kode-activity-card-error', role: 'alert' }, error)),
+    })
   }
   function ActivityPage({ slots, openSession }) {
     const snapshot = useActivity()
@@ -667,7 +790,9 @@
     const data = snapshot.data
     const attention = data?.attentionItems ?? []
     const summary = data?.summary ?? { badgeCount: 0, actionCount: 0, unreadNoticeCount: 0 }
-    const detailItem = detailKey ? attention.find(item => item.entityKey === detailKey) : null
+    const detailItem = detailKey
+      ? attention.find(item => item.entityKey === detailKey && item.source?.type !== 'session_interaction')
+      : null
     const actTask = item => async body => {
       setBusy(item.entityKey); setActionError('')
       try {
@@ -754,26 +879,8 @@
             h('strong', null, kodeT('暂时没有需要你处理的事项')),
             h('p', null, kodeT('新的审批、草稿、工作区权限或待回答会出现在这里。')))
     }
-    return h(React.Fragment, null,
-      h('div', { className: 'kode-memory-page kode-activity-page' },
-        h('header', { className: 'kode-activity-head' },
-          h('div', { className: 'kode-activity-title' },
-            h('span', { className: 'kode-activity-title-icon', 'aria-hidden': true }, activityIcon(18)),
-            h('div', null,
-              h('h1', null, kodeT('活动提醒')),
-              h('p', null, data ? kodeT('{actions} 项待处理', { actions: summary.actionCount }) : kodeT('正在读取…')))),
-          h('div', { className: 'kode-activity-tools' },
-            h(Button, {
-              type: 'button', size: 'sm', variant: 'ghost', disabled: snapshot.loading,
-              'aria-label': kodeT('刷新活动提醒'),
-              onClick: () => void refreshActivity().catch(() => {}),
-            }, h(IconRefreshOutlineRegular, { size: 14 }), kodeT('刷新')))),
-        (snapshot.error || actionError) && h('div', { className: 'kode-activity-banner', role: 'alert' },
-          h(IconWarningOutlineRegular, { size: 14 }), h('span', null, actionError || snapshot.error),
-          h(Button, { type: 'button', size: 'sm', variant: 'ghost', onClick: () => void refreshActivity().catch(() => {}) }, kodeT('重试'))),
-        h('section', { className: 'kode-activity-panel', 'aria-label': kodeT('待你处理') }, body)),
-      detailItem && detailItem.attentionType === 'wecom_reply_draft'
-        ? h(ActivityWeComDraftDetail, {
+    const drawer = detailItem && (detailItem.attentionType === 'wecom_reply_draft'
+      ? h(ActivityWeComDraftDetail, {
             key: detailItem.entityKey,
             item: detailItem,
             initialPhase: wecomPhases[detailItem.entityKey] || '',
@@ -783,10 +890,38 @@
             onClose: () => setDetailKey(''),
             onChanged: refreshAfterChange,
           })
-        : detailItem && h(ActivityTaskDetail, {
+      : h(ActivityTaskDetail, {
             key: detailItem.entityKey,
             item: detailItem,
             openSession,
             onClose: () => setDetailKey(''),
+            onAct: actTask(detailItem),
+            busy: busy === detailItem.entityKey,
+            error: actionError,
           }))
+    return h('div', { className: 'kode-activity-viewport' },
+      h('div', {
+        className: 'kode-activity-scroll',
+        'data-drawer-open': detailItem ? 'true' : undefined,
+        'aria-hidden': detailItem ? 'true' : undefined,
+        inert: detailItem ? true : undefined,
+      },
+        h('div', { className: 'kode-memory-page kode-activity-page' },
+          h('header', { className: 'kode-activity-head' },
+            h('div', { className: 'kode-activity-title' },
+              h('span', { className: 'kode-activity-title-icon', 'aria-hidden': true }, activityIcon(18)),
+              h('div', null,
+                h('h1', null, kodeT('活动提醒')),
+                h('p', null, data ? kodeT('{actions} 项待处理', { actions: summary.actionCount }) : kodeT('正在读取…')))),
+            h('div', { className: 'kode-activity-tools' },
+              h(Button, {
+                type: 'button', size: 'sm', variant: 'ghost', disabled: snapshot.loading,
+                'aria-label': kodeT('刷新活动提醒'),
+                onClick: () => void refreshActivity().catch(() => {}),
+              }, h(IconRefreshOutlineRegular, { size: 14 }), kodeT('刷新')))),
+          (snapshot.error || actionError) && h('div', { className: 'kode-activity-banner', role: 'alert' },
+            h(IconWarningOutlineRegular, { size: 14 }), h('span', null, actionError || snapshot.error),
+            h(Button, { type: 'button', size: 'sm', variant: 'ghost', onClick: () => void refreshActivity().catch(() => {}) }, kodeT('重试'))),
+          h('section', { className: 'kode-activity-panel', 'aria-label': kodeT('待你处理') }, body))),
+      drawer)
   }
