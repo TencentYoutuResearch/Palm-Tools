@@ -21,49 +21,61 @@
   }
 
   // `differ` names the fields whose values differ between the entries an audit finding compares.
-  function MemorySources({ item, host = 'local', openSession, differ, health }) {
+  function MemorySources({ item, host = 'local', openSession, differ, health, rationale }) {
     const sessionRaw = typeof item.session === 'string' ? item.session.trim() : ''
     const sessionTarget = memorySessionTarget(sessionRaw)
     const canOpenSession = host === 'local' && Boolean(sessionTarget) && typeof openSession === 'function'
     const appliesTo = Array.isArray(item.applies_to) ? item.applies_to.filter(Boolean) : []
     const evidence = Array.isArray(item.evidence) ? item.evidence.filter(Boolean) : []
     const contributors = Array.isArray(item.contributors) ? item.contributors.filter(Boolean) : []
+    const rationaleText = typeof rationale === 'string' ? rationale.trim() : ''
     const hasHealth = Boolean(health)
     const detailCount = (sessionRaw ? 1 : 0) + appliesTo.length + evidence.length + contributors.length + (item.ttl_days ? 1 : 0)
     const hasDetails = detailCount > 0 || Boolean(health?.last_verified_at || health?.last_used_at || health?.needs_review)
+    const hasSourceRow = Boolean(sessionRaw || detailCount || hasHealth)
     const [open, setOpen] = useState(() => Boolean(differ && differ.size > 0))
-    if (!sessionRaw && !detailCount && !hasHealth) return null
-    return h('div', { className: 'kode-memory-sources' },
-      h('div', { className: 'kode-memory-meta-strip' },
-        hasHealth && h('span', { className: 'kode-memory-health-summary', 'data-warn': health.needs_review ? 'true' : undefined },
-          kodeT('采用 {used} · 存疑 {flagged}', { used: health.useful_count ?? 0, flagged: health.invalid_count ?? 0 })),
-        sessionRaw && (canOpenSession
-          ? h('button', {
+    if (!rationaleText && !hasSourceRow) return null
+    const sourcePillLabel = sessionRaw ? kodeT('来源会话') : hasHealth ? kodeT('健康记录') : kodeT('溯源信息')
+    return h('div', { className: 'kode-mem-sections is-meta kode-memory-sources', role: 'list' },
+      rationaleText && h('div', { className: 'kode-mem-section-row kode-memory-rationale-row', 'data-section': 'meta', role: 'listitem' },
+        h('div', { className: 'kode-mem-section-rail' },
+          h('span', { className: 'kode-mem-section-pill', 'data-key': 'meta' }, kodeT('提议理由'))),
+        h('div', { className: 'kode-mem-section-content' },
+          h('p', { className: 'kode-memory-rationale-text' }, h(MemoryText, { value: rationaleText })))),
+      hasSourceRow && h('div', { className: 'kode-mem-section-row kode-memory-source-section-row', 'data-section': 'meta', role: 'listitem' },
+        h('div', { className: 'kode-mem-section-rail' },
+          h('span', { className: 'kode-mem-section-pill', 'data-key': 'meta' }, sourcePillLabel)),
+        h('div', { className: 'kode-mem-section-content' },
+          h('div', { className: 'kode-memory-meta-row-main' },
+            hasHealth && h('span', { className: 'kode-memory-health-summary', 'data-warn': health.needs_review ? 'true' : undefined },
+              kodeT('采用 {used} · 存疑 {flagged}', { used: health.useful_count ?? 0, flagged: health.invalid_count ?? 0 })),
+            sessionRaw && (canOpenSession
+              ? h('button', {
+                  type: 'button',
+                  className: 'kode-memory-session-link',
+                  title: kodeT('打开来源会话') + ': ' + sessionRaw,
+                  onClick: () => void openSession(sessionTarget),
+                }, '↗ ', h(MemoryText, { value: sessionTarget }))
+              : h('span', { className: 'kode-memory-source-pill', title: sessionRaw }, h(MemoryText, { value: sessionTarget }))),
+            appliesTo.length > 0 && h('span', { className: 'kode-memory-path-chip', title: appliesTo[0] },
+              h(MemoryText, { value: appliesTo[0] })),
+            appliesTo.length > 1 && h('span', { className: 'kode-memory-path-more' },
+              kodeT('+{n} 路径', { n: appliesTo.length - 1 })),
+            hasDetails && h('button', {
               type: 'button',
-              className: 'kode-memory-session-link',
-              title: kodeT('打开来源会话'),
-              onClick: () => void openSession(sessionTarget),
-            }, '↗ ', kodeT('来源会话'))
-          : h('span', { className: 'kode-memory-source-pill', title: sessionRaw }, kodeT('来源会话'))),
-        appliesTo.length > 0 && h('span', { className: 'kode-memory-path-chip', title: appliesTo[0] },
-          h(MemoryText, { value: appliesTo[0] })),
-        appliesTo.length > 1 && h('span', { className: 'kode-memory-path-more' },
-          kodeT('+{n} 路径', { n: appliesTo.length - 1 })),
-        hasDetails && h('button', {
-          type: 'button',
-          className: 'kode-memory-detail-toggle',
-          'aria-expanded': open,
-          onClick: () => setOpen(value => !value),
-        }, hasHealth
-          ? (open ? kodeT('收起详情') : kodeT('详情与复核记录'))
-          : (open ? kodeT('收起溯源') : kodeT('溯源与依据 ({n})', { n: detailCount })))),
+              className: 'kode-memory-detail-toggle',
+              'aria-expanded': open,
+              onClick: () => setOpen(value => !value),
+            }, hasHealth
+              ? (open ? kodeT('收起详情') : kodeT('详情与复核记录'))
+              : (open ? kodeT('收起溯源') : kodeT('溯源与依据 ({n})', { n: detailCount })))))),
       open && hasDetails && h('div', { className: 'kode-memory-detail-box' },
         sessionRaw && h('div', { className: 'kode-memory-detail-kv' },
           h('span', { className: 'kode-memory-detail-k' }, kodeT('来源会话')),
           canOpenSession
             ? h('button', {
                 type: 'button',
-                className: 'kode-memory-session-link',
+                className: 'kode-memory-session-link is-full',
                 title: kodeT('打开来源会话'),
                 onClick: () => void openSession(sessionTarget),
               }, h(MemoryText, { value: sessionRaw }))
@@ -100,212 +112,509 @@
     const value = String(id ?? '')
     return value.length > 14 ? '…' + value.slice(-10) : value
   }
-  // Safe inline renderer: tokenizes backtick code spans first, then [[id]]/[[id|label]] chips,
-  // safe http/https/mailto links (downgrading images to links without fetching), bare path protection,
-  // and **bold**. All user/agent text flows through MemoryText so raw HTML is escaped and never translated.
-  const MEMORY_INLINE_TOKEN = /\[\[([A-Za-z0-9][A-Za-z0-9_-]{1,63})(?:\|([^\]\n]+))?\]\]|(!?)\[([^\]\n]+)\]\(([^)\s\n]+)\)|(?:^|(?<=[\s(（]))(?:[~.]{0,2}\/|[A-Za-z]:\\)?[A-Za-z0-9_.@~-]+(?:[\\/][A-Za-z0-9_.@~*-]+)+|\*\*([^*\n]+?)\*\*/g
-  function memoryInlinePlain(text, opts, keyPrefix, depth) {
+  const MEMORY_REF_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$/
+  const MEMORY_BARE_PATH_CHAR = /^[A-Za-z0-9_.@~*:/\\-]$/
+  // Linear O(n) inline AST scanner with monotonic delimiter cursors: guarantees worst-case O(n)
+  // even on adversarial inputs (e.g. 32KiB of repeated '[' or '[abc](' or spaces) while preserving
+  // exact [start, end) offsets for syntax-safe diff projection.
+  function parseMemoryInlineAst(raw, baseOffset = 0, depth = 0) {
+    const src = String(raw ?? '')
+    const len = src.length
+    const nodes = []
+    if (!len) return nodes
+    const pushText = (from, to) => {
+      if (to <= from) return
+      const value = src.slice(from, to)
+      const prev = nodes.at(-1)
+      if (prev?.type === 'text' && prev.end === baseOffset + from) {
+        prev.value += value
+        prev.end = baseOffset + to
+      } else {
+        nodes.push({ type: 'text', start: baseOffset + from, end: baseOffset + to, value })
+      }
+    }
+    let pos = 0, textStart = 0
+    let nextTick = -1, nextNewline = -1, nextRefClose = -1, nextBrOpen = -1, nextBrClose = -1, nextParenClose = -1, nextBoldClose = -1
+    const findNext = (cached, needle, from) => {
+      if (cached === Infinity) return Infinity
+      if (cached >= from) return cached
+      const idx = src.indexOf(needle, from)
+      return idx === -1 ? Infinity : idx
+    }
+    while (pos < len) {
+      const ch = src[pos]
+      // 1. Inline code span `...` (single line)
+      if (ch === '`') {
+        nextTick = findNext(nextTick, '`', pos + 1)
+        nextNewline = findNext(nextNewline, '\n', pos + 1)
+        if (nextTick < nextNewline && nextTick > pos + 1) {
+          pushText(textStart, pos)
+          nodes.push({
+            type: 'code',
+            start: baseOffset + pos,
+            end: baseOffset + nextTick + 1,
+            innerStart: baseOffset + pos + 1,
+            innerEnd: baseOffset + nextTick,
+            value: src.slice(pos + 1, nextTick),
+          })
+          pos = nextTick + 1
+          textStart = pos
+          continue
+        }
+        pos++
+        continue
+      }
+      // 2. Memory reference [[id]] or [[id|label]]
+      if (ch === '[' && src[pos + 1] === '[') {
+        nextRefClose = findNext(nextRefClose, ']]', pos + 2)
+        nextNewline = findNext(nextNewline, '\n', pos + 2)
+        if (nextRefClose < nextNewline && nextRefClose - pos <= 256) {
+          const body = src.slice(pos + 2, nextRefClose)
+          const pipe = body.indexOf('|')
+          const refId = pipe >= 0 ? body.slice(0, pipe) : body
+          const label = pipe >= 0 ? body.slice(pipe + 1).trim() : ''
+          if (MEMORY_REF_ID_RE.test(refId) && !body.includes('[')) {
+            pushText(textStart, pos)
+            nodes.push({
+              type: 'ref',
+              start: baseOffset + pos,
+              end: baseOffset + nextRefClose + 2,
+              id: refId,
+              label,
+            })
+            pos = nextRefClose + 2
+            textStart = pos
+            continue
+          }
+        }
+        pos++
+        continue
+      }
+      // 3. Markdown link [label](url) or image ![alt](url) (downgraded to safe link / blocked text)
+      if (ch === '[' || (ch === '!' && src[pos + 1] === '[')) {
+        const isImage = ch === '!'
+        const brStart = isImage ? pos + 1 : pos
+        nextBrClose = findNext(nextBrClose, ']', brStart + 1)
+        nextNewline = findNext(nextNewline, '\n', brStart + 1)
+        nextBrOpen = findNext(nextBrOpen, '[', brStart + 1)
+        if (nextBrClose < nextNewline && nextBrClose > brStart + 1 && nextBrClose < nextBrOpen && src[nextBrClose + 1] === '(') {
+          const urlOpen = nextBrClose + 2
+          nextParenClose = findNext(nextParenClose, ')', urlOpen)
+          if (nextParenClose < nextNewline && nextParenClose > urlOpen && nextParenClose - urlOpen <= 2048) {
+            const url = src.slice(urlOpen, nextParenClose)
+            if (!/\s/.test(url)) {
+              pushText(textStart, pos)
+              nodes.push({
+                type: 'link',
+                start: baseOffset + pos,
+                end: baseOffset + nextParenClose + 1,
+                isImage,
+                labelStart: baseOffset + brStart + 1,
+                labelEnd: baseOffset + nextBrClose,
+                label: src.slice(brStart + 1, nextBrClose),
+                urlStart: baseOffset + urlOpen,
+                urlEnd: baseOffset + nextParenClose,
+                url,
+              })
+              pos = nextParenClose + 1
+              textStart = pos
+              continue
+            }
+          }
+        }
+        pos++
+        continue
+      }
+      // 4. Bare path protection (e.g. foo_bar/baz_qux, crates/**/src/my_file.rs)
+      if ((pos === 0 || /[\s(（]/.test(src[pos - 1])) && MEMORY_BARE_PATH_CHAR.test(ch) && ch !== '*') {
+        let end = pos
+        let hasSlash = false
+        while (end < len && MEMORY_BARE_PATH_CHAR.test(src[end])) {
+          if (src[end] === '/' || src[end] === '\\') hasSlash = true
+          end++
+        }
+        if (hasSlash) {
+          const candidate = src.slice(pos, end)
+          if (!candidate.includes('://') && /[A-Za-z0-9]/.test(candidate)) {
+            pos = end
+            continue
+          }
+        }
+      }
+      // 5. Bold **...** (single line, bounded nesting)
+      if (ch === '*' && src[pos + 1] === '*' && depth < 3) {
+        nextBoldClose = findNext(nextBoldClose, '**', pos + 2)
+        nextNewline = findNext(nextNewline, '\n', pos + 2)
+        if (nextBoldClose < nextNewline && nextBoldClose > pos + 2) {
+          const inner = src.slice(pos + 2, nextBoldClose)
+          if (inner.trim() && !inner.startsWith('*') && !inner.endsWith('*')) {
+            pushText(textStart, pos)
+            nodes.push({
+              type: 'strong',
+              start: baseOffset + pos,
+              end: baseOffset + nextBoldClose + 2,
+              innerStart: baseOffset + pos + 2,
+              innerEnd: baseOffset + nextBoldClose,
+              children: parseMemoryInlineAst(inner, baseOffset + pos + 2, depth + 1),
+            })
+            pos = nextBoldClose + 2
+            textStart = pos
+            continue
+          }
+        }
+        pos += 2
+        continue
+      }
+      pos++
+    }
+    pushText(textStart, len)
+    return nodes
+  }
+  function renderMemoryRefNode(node, opts, key) {
+    const refId = node.id
+    const rawLabel = node.label
+    const resolvedTitle = rawLabel || (opts?.refMap?.get?.(refId)?.title ? shortMemoryTitle(opts.refMap.get(refId).title).slice(0, 24) : '')
+    const shortTag = memoryRefShortId(refId)
+    const displayLabel = resolvedTitle || shortTag
+    const showCodeTail = Boolean(resolvedTitle && resolvedTitle !== shortTag)
+    const refTitle = rawLabel ? `${rawLabel} (${refId})` : refId
+    const chipChildren = [
+      h(MemoryText, { key: 'a', value: '↗ ' + displayLabel }),
+      showCodeTail ? h('code', { key: 'c' }, h(MemoryText, { value: shortTag })) : null,
+    ].filter(Boolean)
+    return typeof opts?.onRefClick === 'function'
+      ? h('button', {
+          key,
+          type: 'button',
+          className: 'kode-mem-ref-chip',
+          'data-ref-id': refId,
+          title: refTitle,
+          onClick: event => {
+            event?.stopPropagation?.()
+            return opts.onRefClick({ id: refId, label: rawLabel, opener: event?.currentTarget ?? null })
+          },
+        }, ...chipChildren)
+      : h('span', {
+          key,
+          className: 'kode-mem-ref-chip is-static',
+          'data-ref-id': refId,
+          title: refTitle,
+        }, ...chipChildren)
+  }
+  function renderMemoryInlineAst(ast, opts, keyPrefix = 'i') {
     const out = []
-    const src = String(text ?? '')
-    if (!src) return out
-    let last = 0, tokenIdx = 0
-    MEMORY_INLINE_TOKEN.lastIndex = 0
-    for (const match of src.matchAll(MEMORY_INLINE_TOKEN)) {
-      const start = match.index
-      if (start > last) out.push(h(MemoryText, { key: `${keyPrefix}t${tokenIdx++}`, value: src.slice(last, start) }))
-      const full = match[0]
-      if (match[1]) {
-        const refId = match[1]
-        const rawLabel = match[2]?.trim() || ''
-        const resolvedTitle = rawLabel || (opts?.refMap?.get?.(refId)?.title ? shortMemoryTitle(opts.refMap.get(refId).title).slice(0, 24) : '')
-        const shortTag = memoryRefShortId(refId)
-        const displayLabel = resolvedTitle || shortTag
-        const showCodeTail = Boolean(resolvedTitle && resolvedTitle !== shortTag)
-        const refTitle = rawLabel ? `${rawLabel} (${refId})` : refId
-        const chipChildren = [
-          h(MemoryText, { key: 'a', value: '↗ ' + displayLabel }),
-          showCodeTail ? h('code', { key: 'c' }, h(MemoryText, { value: shortTag })) : null,
-        ].filter(Boolean)
-        out.push(typeof opts?.onRefClick === 'function'
-          ? h('button', {
-              key: `${keyPrefix}r${tokenIdx++}`,
-              type: 'button',
-              className: 'kode-mem-ref-chip',
-              'data-ref-id': refId,
-              title: refTitle,
-              onClick: event => {
-                event?.stopPropagation?.()
-                return opts.onRefClick({ id: refId, label: rawLabel })
-              },
-            }, ...chipChildren)
-          : h('span', {
-              key: `${keyPrefix}r${tokenIdx++}`,
-              className: 'kode-mem-ref-chip is-static',
-              'data-ref-id': refId,
-              title: refTitle,
-            }, ...chipChildren))
-      } else if (match[4] !== undefined && match[5] !== undefined) {
-        const isImage = match[3] === '!'
-        const label = match[4]
-        const safeUrl = safeMemoryUrl(match[5])
+    for (let i = 0; i < ast.length; i++) {
+      const node = ast[i]
+      const key = `${keyPrefix}-${i}`
+      if (node.type === 'text') {
+        out.push(h(MemoryText, { key, value: node.value }))
+      } else if (node.type === 'code') {
+        out.push(h('code', { key }, h(MemoryText, { value: node.value })))
+      } else if (node.type === 'ref') {
+        out.push(renderMemoryRefNode(node, opts, key))
+      } else if (node.type === 'link') {
+        const safeUrl = safeMemoryUrl(node.url)
         if (safeUrl) {
           out.push(h('a', {
-            key: `${keyPrefix}l${tokenIdx++}`,
-            className: isImage ? 'kode-mem-md-link is-image-fallback' : 'kode-mem-md-link',
+            key,
+            className: node.isImage ? 'kode-mem-md-link is-image-fallback' : 'kode-mem-md-link',
             href: safeUrl,
             target: '_blank',
             rel: 'noopener noreferrer',
-          }, isImage
-            ? h(React.Fragment, null, '[', kodeT('图片'), ': ', h(MemoryText, { value: label }), ']')
-            : h(MemoryText, { value: label })))
+          }, node.isImage
+            ? h(React.Fragment, null, '[', kodeT('图片'), ': ', h(MemoryText, { value: node.label }), ']')
+            : h(MemoryText, { value: node.label })))
         } else {
-          out.push(h('span', { key: `${keyPrefix}b${tokenIdx++}`, className: 'kode-mem-md-blocked' },
-            h(MemoryText, { value: label })))
+          out.push(h('span', { key, className: 'kode-mem-md-blocked' }, h(MemoryText, { value: node.label })))
         }
-      } else if (match[6] !== undefined) {
-        const inner = match[6]
-        if (!inner.trim() || depth > 2) {
-          out.push(h(MemoryText, { key: `${keyPrefix}s${tokenIdx++}`, value: full }))
-        } else {
-          out.push(h('strong', { key: `${keyPrefix}s${tokenIdx++}` }, ...memoryInline(inner, opts, depth + 1)))
-        }
-      } else {
-        // Bare path with underscores/asterisks stays literal text and never triggers emphasis.
-        out.push(h(MemoryText, { key: `${keyPrefix}p${tokenIdx++}`, value: full }))
+      } else if (node.type === 'strong') {
+        out.push(h('strong', { key }, ...renderMemoryInlineAst(node.children, opts, `${key}-s`)))
       }
-      last = start + full.length
     }
-    if (last < src.length) out.push(h(MemoryText, { key: `${keyPrefix}e`, value: src.slice(last) }))
     return out
   }
-  function memoryInline(text, opts, depth = 0) {
-    const parts = String(text ?? '').split(/(`[^`\n]+`)/g)
-    const nodes = []
-    for (let index = 0; index < parts.length; index++) {
-      const part = parts[index]
-      if (!part) continue
-      if (index % 2 === 1) {
-        nodes.push(h('code', { key: `c${index}` }, h(MemoryText, { value: part.slice(1, -1) })))
+  function memoryInline(text, opts) {
+    return renderMemoryInlineAst(parseMemoryInlineAst(text, 0, 0), opts, 'i')
+  }
+  function annotateDiffRuns(runs) {
+    const out = []
+    let cursor = 0
+    for (const run of runs ?? []) {
+      const text = String(run?.text ?? '')
+      if (!text) continue
+      out.push({ type: run.type, start: cursor, end: cursor + text.length, text })
+      cursor += text.length
+    }
+    return { fullText: out.map(r => r.text).join(''), runs: out }
+  }
+  function rangeHasChange(offsetRuns, start, end) {
+    if (end <= start) return false
+    // Binary search for first run with run.end > start
+    let lo = 0, hi = offsetRuns.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (offsetRuns[mid].end <= start) lo = mid + 1
+      else hi = mid
+    }
+    for (let i = lo; i < offsetRuns.length && offsetRuns[i].start < end; i++) {
+      if (offsetRuns[i].type !== 'same') return true
+    }
+    return false
+  }
+  function sliceTextWithDiffRuns(text, baseOffset, offsetRuns, mark, keyPrefix, wrapSameFragment = false) {
+    const end = baseOffset + text.length
+    if (!text) return []
+    const markClass = mark === 'del' ? 'kode-mem-diff-del' : 'kode-mem-diff-add'
+    let lo = 0, hi = offsetRuns.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (offsetRuns[mid].end <= baseOffset) lo = mid + 1
+      else hi = mid
+    }
+    const out = []
+    let cursor = baseOffset, idx = 0
+    for (let i = lo; i < offsetRuns.length && offsetRuns[i].start < end; i++) {
+      const run = offsetRuns[i]
+      const segStart = Math.max(cursor, run.start)
+      const segEnd = Math.min(end, run.end)
+      if (segEnd <= segStart) continue
+      const piece = text.slice(segStart - baseOffset, segEnd - baseOffset)
+      const key = `${keyPrefix}-${idx++}`
+      if (run.type === 'same') {
+        out.push(wrapSameFragment ? h(React.Fragment, { key }, h(MemoryText, { value: piece })) : h(MemoryText, { key, value: piece }))
       } else {
-        nodes.push(...memoryInlinePlain(part, opts, `p${index}-`, depth))
+        out.push(h(mark, { key, className: markClass }, h(MemoryText, { value: piece })))
+      }
+      cursor = segEnd
+    }
+    if (cursor < end) {
+      const piece = text.slice(cursor - baseOffset)
+      const key = `${keyPrefix}-tail`
+      out.push(wrapSameFragment ? h(React.Fragment, { key }, h(MemoryText, { value: piece })) : h(MemoryText, { key, value: piece }))
+    }
+    return out
+  }
+  function renderInlineAstWithDiff(ast, offsetRuns, mark, opts, keyPrefix = 'd', wrapSameFragment = false) {
+    const markClass = mark === 'del' ? 'kode-mem-diff-del' : 'kode-mem-diff-add'
+    const out = []
+    for (let i = 0; i < ast.length; i++) {
+      const node = ast[i]
+      const key = `${keyPrefix}-${i}`
+      if (node.type === 'text') {
+        out.push(...sliceTextWithDiffRuns(node.value, node.start, offsetRuns, mark, key, wrapSameFragment))
+      } else if (node.type === 'code') {
+        const innerChanged = rangeHasChange(offsetRuns, node.innerStart, node.innerEnd)
+        const outerChanged = rangeHasChange(offsetRuns, node.start, node.end)
+        const codeEl = h('code', { key },
+          ...(innerChanged
+            ? sliceTextWithDiffRuns(node.value, node.innerStart, offsetRuns, mark, `${key}-c`, false)
+            : [h(MemoryText, { key: 'v', value: node.value })]))
+        out.push(!innerChanged && outerChanged ? h(mark, { key: `${key}-m`, className: markClass }, codeEl) : codeEl)
+      } else if (node.type === 'ref') {
+        const chip = renderMemoryRefNode(node, opts, `${key}-chip`)
+        out.push(rangeHasChange(offsetRuns, node.start, node.end)
+          ? h(mark, { key, className: markClass }, chip)
+          : chip)
+      } else if (node.type === 'link') {
+        const safeUrl = safeMemoryUrl(node.url)
+        const urlChanged = rangeHasChange(offsetRuns, node.urlStart, node.urlEnd)
+        const labelChanged = rangeHasChange(offsetRuns, node.labelStart, node.labelEnd)
+        const labelNodes = !urlChanged && labelChanged
+          ? sliceTextWithDiffRuns(node.label, node.labelStart, offsetRuns, mark, `${key}-lb`, false)
+          : [h(MemoryText, { key: 'v', value: node.label })]
+        const linkEl = safeUrl
+          ? h('a', {
+              key: `${key}-a`,
+              className: node.isImage ? 'kode-mem-md-link is-image-fallback' : 'kode-mem-md-link',
+              href: safeUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+            }, node.isImage
+              ? h(React.Fragment, null, '[', kodeT('图片'), ': ', ...labelNodes, ']')
+              : h(React.Fragment, null, ...labelNodes))
+          : h('span', { key: `${key}-b`, className: 'kode-mem-md-blocked' }, ...labelNodes)
+        out.push(urlChanged ? h(mark, { key, className: markClass }, linkEl) : linkEl)
+      } else if (node.type === 'strong') {
+        const innerChanged = rangeHasChange(offsetRuns, node.innerStart, node.innerEnd)
+        const outerChanged = rangeHasChange(offsetRuns, node.start, node.end)
+        const strongEl = h('strong', { key },
+          ...renderInlineAstWithDiff(node.children, offsetRuns, mark, opts, `${key}-s`, false))
+        out.push(!innerChanged && outerChanged ? h(mark, { key: `${key}-m`, className: markClass }, strongEl) : strongEl)
       }
     }
-    return nodes
+    return out
   }
   function memoryDiffBody(runs, mark, opts) {
-    return runs.map((run, index) => run.type === 'same'
-      ? h(React.Fragment, { key: index }, ...memoryInline(run.text, opts))
-      : h(mark, { key: index }, ...memoryInline(run.text, opts)))
+    const { fullText, runs: offsetRuns } = annotateDiffRuns(runs)
+    if (!fullText) return Array.isArray(runs) ? runs.slice(0, 0) : []
+    const rendered = renderInlineAstWithDiff(parseMemoryInlineAst(fullText, 0, 0), offsetRuns, mark, opts, 'db', true)
+    return Array.isArray(runs) ? runs.slice(0, 0).concat(rendered) : rendered
   }
   const MEMORY_FENCE_OPEN = /^(\s*)(`{3,}|~{3,})([A-Za-z0-9_+-]*)\s*$/
   const MEMORY_SECTION_HEAD = /^(?:#{1,4}\s+)?(?:\*\*(Rule|Why|How)\s*[:：]?\*\*\s*[:：]?|(Rule|Why|How)\s*[:：])(?:\s+(.*)|\s*)$|^#{1,4}\s+(Rule|Why|How)\s*[:：]?\s*$/
-  const MEMORY_INLINE_SECTION_SPLIT = /\s+(?=\*\*(?:Rule|Why|How)\s*[:：]?\*\*)/g
-  const MEMORY_UL_ITEM = /^(\s*)[-*+]\s+(.*)$/
-  const MEMORY_OL_ITEM = /^(\s*)(\d+)\.\s+(.*)$/
+  const MEMORY_INLINE_SECTION_PROBE = /^\*\*(?:Rule|Why|How)\s*[:：]?\*\*/
+  const MEMORY_UL_ITEM = /^(\s*)([-*+]\s+)(.*)$/
+  const MEMORY_OL_ITEM = /^(\s*)(\d+\.\s+)(.*)$/
   function splitInlineSectionLine(line) {
-    // Split inline `**Rule:** ... **Why:** ...` into separate lines while respecting backticks.
-    const parts = line.split(/(`[^`\n]+`)/g)
-    const out = ['']
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i]
-      if (!part) continue
-      if (i % 2 === 1) {
-        out[out.length - 1] += part
-      } else {
-        const pieces = part.split(MEMORY_INLINE_SECTION_SPLIT)
-        out[out.length - 1] += pieces[0]
-        for (let j = 1; j < pieces.length; j++) out.push(pieces[j])
+    // Linear O(n) single-pass split for inline `**Rule:** ... **Why:** ...` while skipping backticks.
+    const out = []
+    const len = line.length
+    let segStart = 0, idx = 0
+    while (idx < len) {
+      const ch = line[idx]
+      if (ch === '`') {
+        const close = line.indexOf('`', idx + 1)
+        idx = close > idx ? close + 1 : idx + 1
+        continue
       }
+      if (ch === '*' && line[idx + 1] === '*' && idx > segStart && /\s/.test(line[idx - 1])) {
+        const match = MEMORY_INLINE_SECTION_PROBE.exec(line.slice(idx, idx + 16))
+        if (match) {
+          const prev = line.slice(segStart, idx).trimEnd()
+          if (prev) out.push(prev)
+          segStart = idx
+          idx += match[0].length
+          continue
+        }
+        idx += 2
+        continue
+      }
+      idx++
     }
+    out.push(line.slice(segStart))
     return out
+  }
+  function leadingSpaces(line) {
+    let n = 0
+    while (n < line.length && (line[n] === ' ' || line[n] === '\t')) n += line[n] === '\t' ? 2 : 1
+    return n
+  }
+  function computeLineOffsets(lines) {
+    const offsets = new Array(lines.length)
+    let cursor = 0
+    for (let i = 0; i < lines.length; i++) {
+      offsets[i] = cursor
+      cursor += lines[i].length + 1
+    }
+    return offsets
   }
   function memoryFenceClose(line, fence) {
     const trimmed = line.trim()
     return trimmed.length >= fence.length && trimmed[0] === fence[0] && [...trimmed].every(ch => ch === fence[0])
   }
-  function consumeMemoryFence(lines, startIndex) {
+  function consumeMemoryFence(lines, lineOffsets, startIndex) {
     const openMatch = lines[startIndex]?.match(MEMORY_FENCE_OPEN)
     if (!openMatch) return null
     const indent = openMatch[1].length
     const fence = openMatch[2]
     const lang = openMatch[3] || 'text'
     const codeLines = []
+    const codeEntries = []
     let i = startIndex + 1
     while (i < lines.length && !memoryFenceClose(lines[i], fence)) {
       const rawLine = lines[i]
-      codeLines.push(indent > 0 && rawLine.startsWith(' '.repeat(indent)) ? rawLine.slice(indent) : rawLine)
+      const trimBy = indent > 0 && rawLine.startsWith(' '.repeat(indent)) ? indent : 0
+      const text = trimBy ? rawLine.slice(trimBy) : rawLine
+      codeLines.push(text)
+      codeEntries.push({ text, offset: (lineOffsets ? lineOffsets[i] : 0) + trimBy })
       i++
     }
     if (i < lines.length) i++
     return {
-      block: { type: 'code', lang, code: codeLines.join('\n'), lineCount: codeLines.length },
+      block: { type: 'code', lang, code: codeLines.join('\n'), codeEntries, lineCount: codeLines.length },
       nextIndex: i,
     }
   }
-  function parseMemoryBlocks(lines) {
+  function parseMemoryList(lines, lineOffsets, startIndex, baseIndent, depth = 0) {
+    const firstLine = lines[startIndex]
+    const firstUl = firstLine.match(MEMORY_UL_ITEM)
+    const firstOl = !firstUl ? firstLine.match(MEMORY_OL_ITEM) : null
+    if (!firstUl && !firstOl) return null
+    const ordered = Boolean(firstOl)
+    const itemRe = ordered ? MEMORY_OL_ITEM : MEMORY_UL_ITEM
+    const parsedStart = ordered ? Number.parseInt(firstOl[2], 10) : 1
+    const start = Number.isFinite(parsedStart) ? parsedStart : 1
+    const items = []
+    let i = startIndex
+    while (i < lines.length) {
+      const itemMatch = lines[i].match(itemRe)
+      if (!itemMatch || leadingSpaces(lines[i]) !== baseIndent) break
+      const prefixLen = itemMatch[1].length + itemMatch[2].length
+      const item = {
+        lines: [{ text: itemMatch[3], offset: (lineOffsets ? lineOffsets[i] : 0) + prefixLen }],
+        blocks: [],
+      }
+      i++
+      while (i < lines.length) {
+        let k = i
+        while (k < lines.length && !lines[k].trim()) k++
+        if (k >= lines.length) break
+        const nextLine = lines[k]
+        const nextIndent = leadingSpaces(nextLine)
+        // Nested sublist (same-type or mixed UL/OL at deeper indent)
+        if (depth < 6 && nextIndent > baseIndent && (MEMORY_UL_ITEM.test(nextLine) || MEMORY_OL_ITEM.test(nextLine))) {
+          const sub = parseMemoryList(lines, lineOffsets, k, nextIndent, depth + 1)
+          if (sub) {
+            item.blocks.push(sub.block)
+            i = sub.nextIndex
+            continue
+          }
+        }
+        // Fenced code block continuation (direct, indented, multi-fence, or trailing after last item)
+        if (MEMORY_FENCE_OPEN.test(nextLine)) {
+          const nested = consumeMemoryFence(lines, lineOffsets, k)
+          if (nested) {
+            item.blocks.push(nested.block)
+            i = nested.nextIndex
+            continue
+          }
+        }
+        // Indented continuation line of the same item
+        if (k === i && nextIndent >= baseIndent + 2 && !MEMORY_UL_ITEM.test(nextLine) && !MEMORY_OL_ITEM.test(nextLine)) {
+          const trimStart = nextLine.length - nextLine.trimStart().length
+          item.lines.push({ text: nextLine.trim(), offset: (lineOffsets ? lineOffsets[i] : 0) + trimStart })
+          i++
+          continue
+        }
+        break
+      }
+      items.push(item)
+      let next = i
+      while (next < lines.length && !lines[next].trim()) next++
+      if (next < lines.length && leadingSpaces(lines[next]) === baseIndent && itemRe.test(lines[next])) {
+        i = next
+        continue
+      }
+      break
+    }
+    return {
+      block: ordered ? { type: 'ol', start, items } : { type: 'ul', items },
+      nextIndex: i,
+    }
+  }
+  function parseMemoryBlocks(lines, lineOffsets = computeLineOffsets(lines)) {
     const blocks = []
     let i = 0
     while (i < lines.length) {
       const line = lines[i]
       if (!line.trim()) { i++; continue }
-      const fence = consumeMemoryFence(lines, i)
+      const fence = consumeMemoryFence(lines, lineOffsets, i)
       if (fence) {
         blocks.push(fence.block)
         i = fence.nextIndex
         continue
       }
-      const ulMatch = line.match(MEMORY_UL_ITEM)
-      const olMatch = !ulMatch ? line.match(MEMORY_OL_ITEM) : null
-      if (ulMatch || olMatch) {
-        const ordered = Boolean(olMatch)
-        const itemRe = ordered ? MEMORY_OL_ITEM : MEMORY_UL_ITEM
-        const start = ordered ? Number.parseInt(olMatch[2], 10) || 1 : 1
-        const items = []
-        while (i < lines.length) {
-          const itemMatch = lines[i].match(itemRe)
-          if (!itemMatch) break
-          const item = { lines: [ordered ? itemMatch[3] : itemMatch[2]], blocks: [] }
-          i++
-          while (i < lines.length) {
-            if (/^\s{2,}\S/.test(lines[i]) && !MEMORY_FENCE_OPEN.test(lines[i]) && !MEMORY_UL_ITEM.test(lines[i]) && !MEMORY_OL_ITEM.test(lines[i])) {
-              item.lines.push(lines[i].trim())
-              i++
-              continue
-            }
-            let k = i
-            while (k < lines.length && !lines[k].trim()) k++
-            if (k < lines.length && MEMORY_FENCE_OPEN.test(lines[k])) {
-              const nested = consumeMemoryFence(lines, k)
-              if (nested) {
-                let after = nested.nextIndex
-                while (after < lines.length && !lines[after].trim()) after++
-                const directlyAttached = k === i
-                const indentedFence = /^\s+/.test(lines[k])
-                const listContinues = after < lines.length && itemRe.test(lines[after])
-                if (directlyAttached || indentedFence || listContinues) {
-                  item.blocks.push(nested.block)
-                  i = nested.nextIndex
-                  continue
-                }
-              }
-            }
-            break
-          }
-          items.push(item)
-          let next = i
-          while (next < lines.length && !lines[next].trim()) next++
-          if (next < lines.length && itemRe.test(lines[next])) {
-            i = next
-            continue
-          }
-          break
+      if (MEMORY_UL_ITEM.test(line) || MEMORY_OL_ITEM.test(line)) {
+        const list = parseMemoryList(lines, lineOffsets, i, leadingSpaces(line), 0)
+        if (list) {
+          blocks.push(list.block)
+          i = list.nextIndex
+          continue
         }
-        blocks.push(ordered ? { type: 'ol', start, items } : { type: 'ul', items })
-        continue
       }
       const para = []
       while (i < lines.length && lines[i].trim() && !MEMORY_FENCE_OPEN.test(lines[i]) && !MEMORY_UL_ITEM.test(lines[i]) && !MEMORY_OL_ITEM.test(lines[i])) {
-        para.push(lines[i])
+        para.push({ text: lines[i], offset: lineOffsets[i] })
         i++
       }
       if (para.length) blocks.push({ type: 'p', lines: para })
@@ -357,6 +666,7 @@
       ;(current ? current.lines : preambleLines).push(line)
     }
     return {
+      preambleRaw: preambleLines.join('\n'),
       preamble: parseMemoryBlocks(preambleLines),
       sections: sections.map(section => ({
         key: section.key,
@@ -365,9 +675,11 @@
       })),
     }
   }
-  function MemoryCodeBlock({ lang, code, lineCount }) {
+  function MemoryCodeBlock({ lang, code, lineCount, diffNodes }) {
     const [expanded, setExpanded] = useState(false)
     const [copied, setCopied] = useState(false)
+    const copyTimer = useRef(null)
+    useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current) }, [])
     const isLong = lineCount > 5
     const folded = isLong && !expanded
     const copy = async event => {
@@ -375,7 +687,8 @@
       try {
         await navigator.clipboard.writeText(code)
         setCopied(true)
-        setTimeout(() => setCopied(false), 1600)
+        if (copyTimer.current) clearTimeout(copyTimer.current)
+        copyTimer.current = setTimeout(() => setCopied(false), 1600)
       } catch {}
     }
     return h('div', { className: 'kode-mem-codeblock', 'data-folded': folded ? 'true' : 'false' },
@@ -384,7 +697,7 @@
           h(MemoryText, { value: lang }), ' · ', kodeT('{n} 行', { n: lineCount })),
         h('button', { type: 'button', className: 'kode-mem-codeblock-btn', onClick: copy },
           copied ? kodeT('已复制') : kodeT('复制代码'))),
-      h('pre', null, h('code', null, h(MemoryText, { value: code }))),
+      h('pre', null, h('code', null, ...(diffNodes ?? [h(MemoryText, { key: 'c', value: code })]))),
       isLong && h('button', {
         type: 'button',
         className: 'kode-mem-codeblock-foldbar',
@@ -395,8 +708,20 @@
   function renderMemoryLinesInline(lines, opts, keyPrefix) {
     const out = []
     for (let i = 0; i < lines.length; i++) {
+      const entry = typeof lines[i] === 'string' ? { text: lines[i], offset: 0 } : lines[i]
       if (i > 0) out.push(h('br', { key: `${keyPrefix}br${i}` }))
-      out.push(h(React.Fragment, { key: `${keyPrefix}ln${i}` }, ...memoryInline(lines[i], opts)))
+      out.push(h(React.Fragment, { key: `${keyPrefix}ln${i}` }, ...memoryInline(entry.text, opts)))
+    }
+    return out
+  }
+  function renderMemoryLinesWithDiff(lines, offsetRuns, mark, opts, keyPrefix) {
+    const out = []
+    for (let i = 0; i < lines.length; i++) {
+      const entry = lines[i]
+      if (i > 0) out.push(h('br', { key: `${keyPrefix}br${i}` }))
+      const ast = parseMemoryInlineAst(entry.text, entry.offset, 0)
+      out.push(h(React.Fragment, { key: `${keyPrefix}ln${i}` },
+        ...renderInlineAstWithDiff(ast, offsetRuns, mark, opts, `${keyPrefix}d${i}`, false)))
     }
     return out
   }
@@ -416,16 +741,37 @@
       return h('p', { key }, ...renderMemoryLinesInline(block.lines, opts, `${key}-p`))
     })
   }
+  function renderMemoryBlocksWithDiff(blocks, offsetRuns, mark, opts, keyPrefix = 'bd') {
+    return blocks.map((block, index) => {
+      const key = `${keyPrefix}-${index}`
+      if (block.type === 'code') {
+        const diffNodes = []
+        const entries = block.codeEntries ?? []
+        for (let lineIdx = 0; lineIdx < entries.length; lineIdx++) {
+          if (lineIdx > 0) diffNodes.push(h(MemoryText, { key: `${key}-nl${lineIdx}`, value: '\n' }))
+          diffNodes.push(...sliceTextWithDiffRuns(entries[lineIdx].text, entries[lineIdx].offset, offsetRuns, mark, `${key}-cl${lineIdx}`, false))
+        }
+        return h(MemoryCodeBlock, { key, lang: block.lang, code: block.code, lineCount: block.lineCount, diffNodes })
+      }
+      if (block.type === 'ul' || block.type === 'ol') {
+        const listProps = block.type === 'ol' && block.start !== 1 ? { key, start: block.start } : { key }
+        return h(block.type, listProps, ...block.items.map((item, itemIdx) =>
+          h('li', { key: `${key}-i${itemIdx}` },
+            ...renderMemoryLinesWithDiff(item.lines, offsetRuns, mark, opts, `${key}-i${itemIdx}-`),
+            ...(item.blocks.length ? renderMemoryBlocksWithDiff(item.blocks, offsetRuns, mark, opts, `${key}-i${itemIdx}-sub`) : []))))
+      }
+      return h('p', { key }, ...renderMemoryLinesWithDiff(block.lines, offsetRuns, mark, opts, `${key}-p`))
+    })
+  }
   function renderMemoryStructuredContent(text, opts) {
     const parsed = parseMemorySections(text)
-    const inlineOpts = opts
     if (!parsed.sections.length) {
-      return renderMemoryBlocks(parsed.preamble, inlineOpts, 'md')
+      return renderMemoryBlocks(parsed.preamble, opts, 'md')
     }
     const nodes = []
     if (parsed.preamble.length) {
       nodes.push(h('div', { key: 'preamble', className: 'kode-mem-md-preamble' },
-        ...renderMemoryBlocks(parsed.preamble, inlineOpts, 'pre')))
+        ...renderMemoryBlocks(parsed.preamble, opts, 'pre')))
     }
     nodes.push(h('div', { key: 'sections', className: 'kode-mem-sections', role: 'list' },
       ...parsed.sections.map((section, idx) =>
@@ -433,22 +779,7 @@
           h('div', { className: 'kode-mem-section-rail' },
             h('span', { className: 'kode-mem-section-pill', 'data-key': section.key }, section.key)),
           h('div', { className: 'kode-mem-section-content' },
-            ...renderMemoryBlocks(section.blocks, inlineOpts, `sec-${idx}`))))))
-    return nodes
-  }
-  function renderDiffRunsWithBreaks(runs, mark, opts) {
-    const nodes = []
-    runs.forEach((run, runIndex) => {
-      const lines = String(run.text ?? '').split('\n')
-      lines.forEach((line, lineIndex) => {
-        if (lineIndex > 0) nodes.push(h('br', { key: `d${runIndex}-br${lineIndex}` }))
-        if (!line) return
-        const inner = memoryInline(line, opts)
-        nodes.push(run.type === 'same'
-          ? h(React.Fragment, { key: `d${runIndex}-l${lineIndex}` }, ...inner)
-          : h(mark, { key: `d${runIndex}-l${lineIndex}`, className: mark === 'del' ? 'kode-mem-diff-del' : 'kode-mem-diff-add' }, ...inner))
-      })
-    })
+            ...renderMemoryBlocks(section.blocks, opts, `sec-${idx}`))))))
     return nodes
   }
   function MemorySupersedesDiff({ oldText, newText, supersedesId, diffMode, onDiffModeChange, onRefClick, refMap }) {
@@ -458,6 +789,13 @@
     const computeDiff = typeof memoryDiff === 'function'
       ? memoryDiff
       : (a, b) => ({ before: [{ type: 'del', text: String(a ?? '') }], after: [{ type: 'ins', text: String(b ?? '') }] })
+    const renderBlockDiffSide = (raw, runs, mark, prefix) => {
+      const normalized = String(raw ?? '').replace(/\r\n?/g, '\n')
+      const lines = normalized.split('\n')
+      const blocks = parseMemoryBlocks(lines, computeLineOffsets(lines))
+      const { runs: offsetRuns } = annotateDiffRuns(runs)
+      return renderMemoryBlocksWithDiff(blocks, offsetRuns, mark, opts, prefix)
+    }
     const useStructured = oldParsed.sections.length > 0 && newParsed.sections.length > 0 && !oldParsed.preamble.length && !newParsed.preamble.length
     let oldContent, newContent
     if (useStructured) {
@@ -482,22 +820,24 @@
             h('div', { className: 'kode-mem-section-rail' },
               h('span', { className: 'kode-mem-section-pill', 'data-key': key }, key)),
             h('div', { className: 'kode-mem-section-content' },
-              h('p', { className: 'kode-mem-diff-para' }, ...renderDiffRunsWithBreaks(diff.before, 'del', opts)))))
+              ...renderBlockDiffSide(a, diff.before, 'del', `old-${key}`))))
         }
         if (b) {
           newRows.push(h('div', { key, className: 'kode-mem-section-row', 'data-section': key, role: 'listitem' },
             h('div', { className: 'kode-mem-section-rail' },
               h('span', { className: 'kode-mem-section-pill', 'data-key': key }, key)),
             h('div', { className: 'kode-mem-section-content' },
-              h('p', { className: 'kode-mem-diff-para' }, ...renderDiffRunsWithBreaks(diff.after, 'ins', opts)))))
+              ...renderBlockDiffSide(b, diff.after, 'ins', `new-${key}`))))
         }
       }
       oldContent = [h('div', { key: 'old-sec', className: 'kode-mem-sections', role: 'list' }, ...oldRows)]
       newContent = [h('div', { key: 'new-sec', className: 'kode-mem-sections', role: 'list' }, ...newRows)]
     } else {
-      const diff = computeDiff(oldText, newText)
-      oldContent = renderDiffRunsWithBreaks(diff.before, 'del', opts)
-      newContent = renderDiffRunsWithBreaks(diff.after, 'ins', opts)
+      const aNorm = String(oldText ?? '').replace(/\r\n?/g, '\n')
+      const bNorm = String(newText ?? '').replace(/\r\n?/g, '\n')
+      const diff = computeDiff(aNorm, bNorm)
+      oldContent = renderBlockDiffSide(aNorm, diff.before, 'del', 'old-raw')
+      newContent = renderBlockDiffSide(bNorm, diff.after, 'ins', 'new-raw')
     }
     return h('div', { className: 'kode-memory-diff-wrap' },
       h('div', { className: 'kode-memory-diff-bar' },
@@ -522,15 +862,33 @@
   function MemoryPendingMoreMenu({ id, open, disabled, onToggle, onClose, onBlacklist }) {
     const anchor = useRef(null)
     const trigger = useRef(null)
+    const menuRef = useRef(null)
+    const copyTimer = useRef(null)
     const [copied, setCopied] = useState(false)
+    useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current) }, [])
     useEffect(() => {
       if (!open) return
+      const getItems = () => Array.from(menuRef.current?.querySelectorAll?.('[role="menuitem"]:not(:disabled)') ?? [])
+      const items = getItems()
+      items[0]?.focus?.()
       const onPointerDown = event => { if (!anchor.current?.contains?.(event.target)) onClose() }
       const onKeyDown = event => {
-        if (event.key !== 'Escape') return
-        event.stopPropagation()
-        onClose()
-        trigger.current?.focus?.()
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          onClose()
+          trigger.current?.focus?.()
+          return
+        }
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+        const currentItems = getItems()
+        if (!currentItems.length) return
+        event.preventDefault?.()
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        const idx = currentItems.indexOf(active)
+        if (event.key === 'Home') currentItems[0]?.focus?.()
+        else if (event.key === 'End') currentItems[currentItems.length - 1]?.focus?.()
+        else if (event.key === 'ArrowDown') currentItems[(idx + 1 + currentItems.length) % currentItems.length]?.focus?.()
+        else if (event.key === 'ArrowUp') currentItems[(idx - 1 + currentItems.length) % currentItems.length]?.focus?.()
       }
       document.addEventListener?.('pointerdown', onPointerDown)
       document.addEventListener?.('keydown', onKeyDown, true)
@@ -543,7 +901,8 @@
       try {
         await navigator.clipboard.writeText(id)
         setCopied(true)
-        setTimeout(() => setCopied(false), 1400)
+        if (copyTimer.current) clearTimeout(copyTimer.current)
+        copyTimer.current = setTimeout(() => setCopied(false), 1400)
       } catch {}
       onClose()
     }
@@ -563,7 +922,7 @@
         title: kodeT('更多操作'),
         onClick: event => { event?.stopPropagation?.(); onToggle() },
       }, '⋯'),
-      open && h('div', { id: menuId, className: 'kode-memory-more-menu', role: 'menu', 'aria-label': kodeT('更多操作') },
+      open && h('div', { id: menuId, ref: menuRef, className: 'kode-memory-more-menu', role: 'menu', 'aria-label': kodeT('更多操作') },
         h('button', { type: 'button', role: 'menuitem', onClick: copyId },
           copied ? kodeT('已复制') : kodeT('复制完整 ID')),
         h('button', {
@@ -576,15 +935,24 @@
   }
   function MemoryRefPreview({ preview, host, onClose, onOpenFact }) {
     const dialogRef = useRef(null)
+    const closeBtnRef = useRef(null)
+    const closeAndRestore = () => {
+      const opener = preview?.opener
+      onClose()
+      opener?.focus?.()
+    }
     useEffect(() => {
       if (!preview) return
+      closeBtnRef.current?.focus?.()
       const onPointerDown = event => {
         if (!dialogRef.current?.contains?.(event.target) && !event.target?.closest?.('.kode-mem-ref-chip')) onClose()
       }
       const onKeyDown = event => {
         if (event.key !== 'Escape') return
         event.stopPropagation()
+        const opener = preview?.opener
         onClose()
+        opener?.focus?.()
       }
       document.addEventListener?.('pointerdown', onPointerDown)
       document.addEventListener?.('keydown', onKeyDown, true)
@@ -599,16 +967,18 @@
       ref: dialogRef,
       className: 'kode-memory-ref-preview',
       role: 'dialog',
+      'aria-modal': 'false',
       'aria-label': kodeT('引用记忆预览'),
     },
       h('div', { className: 'kode-memory-ref-preview-head' },
         h('span', { className: 'kode-memory-ref-preview-kicker' }, kodeT('引用记忆预览')),
         h(MemoryIdChip, { id: preview.id }),
         h('button', {
+          ref: closeBtnRef,
           type: 'button',
           className: 'kode-memory-ref-preview-close',
           'aria-label': kodeT('关闭预览'),
-          onClick: onClose,
+          onClick: closeAndRestore,
         }, '×')),
       preview.status === 'loading' && h('p', { className: 'kode-memory-ref-preview-state' }, kodeT('正在加载关联记忆…')),
       (preview.status === 'missing' || preview.status === 'error') && h('p', { className: 'kode-memory-ref-preview-state' },
@@ -643,9 +1013,16 @@
   // Long opaque IDs are shown shortened and copy in full on click.
   function MemoryIdChip({ id }) {
     const [copied, setCopied] = useState(false)
+    const copyTimer = useRef(null)
+    useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current) }, [])
     const copy = async event => {
       event.stopPropagation()
-      try { await navigator.clipboard.writeText(id); setCopied(true); setTimeout(() => setCopied(false), 1600) } catch {}
+      try {
+        await navigator.clipboard.writeText(id)
+        setCopied(true)
+        if (copyTimer.current) clearTimeout(copyTimer.current)
+        copyTimer.current = setTimeout(() => setCopied(false), 1600)
+      } catch {}
     }
     return h('button', { type: 'button', className: 'kode-memory-id', 'data-copied': copied || undefined,
         title: kodeT('点击复制完整 ID：{id}', { id }), onClick: copy }, copied ? kodeT('已复制') : memoryShortId(id))
@@ -1101,6 +1478,7 @@
     const [refPreview, setRefPreview] = useState(null)
     const [highlightFactId, setHighlightFactId] = useState(null)
     const [refNotice, setRefNotice] = useState(null)
+    const [refCacheVersion, setRefCacheVersion] = useState(0)
     const factsRequest = useRef(0), tabChosen = useRef(Boolean(initialTarget.current?.tab || initialTarget.current?.scope))
     const camera = useRef(memorySphereCamera()), listTarget = useRef(null)
     const refFactsCache = useRef(new Map()), highlightTimer = useRef(null), pendingLocateId = useRef(null)
@@ -1325,13 +1703,20 @@
       if (next.has(id)) next.delete(id); else next.add(id)
       return next
     })
+    const authorSubjectMap = useMemo(() => {
+      const map = new Map()
+      for (const row of energyAuthors) {
+        if (row?.author && row?.subject) map.set(row.author, row.subject)
+      }
+      return map
+    }, [energyAuthors])
     const refMap = useMemo(() => {
       const map = new Map()
       for (const item of pending) if (item?.id) map.set(item.id, item)
       for (const fact of factsData?.facts ?? []) if (fact?.id) map.set(fact.id, fact)
       for (const fact of refFactsCache.current.get(host) ?? []) if (fact?.id && !map.has(fact.id)) map.set(fact.id, fact)
       return map
-    }, [pending, factsData, host])
+    }, [pending, factsData, host, refCacheVersion])
     const triggerFactHighlight = id => {
       setHighlightFactId(id)
       if (highlightTimer.current) clearTimeout(highlightTimer.current)
@@ -1348,7 +1733,7 @@
         triggerFactHighlight(targetId)
       }
     }, [tab, factsData])
-    const handleRefClick = async ({ id, label }) => {
+    const handleRefClick = async ({ id, label, opener = null }) => {
       if (!id) return
       if (tab === 'facts') {
         const list = factsData?.facts ?? []
@@ -1375,29 +1760,30 @@
       const existingFact = (factsData?.facts ?? []).find(f => f.id === id)
         ?? (refFactsCache.current.get(host) ?? []).find(f => f.id === id)
       if (existingFact) {
-        setRefPreview({ id, label, status: 'ready', fact: existingFact, isPending: false })
+        setRefPreview({ id, label, opener, status: 'ready', fact: existingFact, isPending: false })
         return
       }
       const existingPending = pending.find(p => p.id === id)
       if (existingPending) {
-        setRefPreview({ id, label, status: 'ready', fact: existingPending, isPending: true })
+        setRefPreview({ id, label, opener, status: 'ready', fact: existingPending, isPending: true })
         return
       }
       const targetHost = host
-      setRefPreview({ id, label, status: 'loading', fact: null, isPending: false })
+      setRefPreview({ id, label, opener, status: 'loading', fact: null, isPending: false })
       try {
         const res = await memoryCall('?view=facts&limit=1000', null, targetHost)
         if (hostRef.current !== targetHost) return
         const fetched = Array.isArray(res?.facts) ? res.facts : []
         refFactsCache.current.set(targetHost, fetched)
+        setRefCacheVersion(v => v + 1)
         const found = fetched.find(f => f.id === id)
         setRefPreview(prev => prev?.id === id
-          ? (found ? { id, label, status: 'ready', fact: found, isPending: false } : { id, label, status: 'missing', fact: null, isPending: false })
+          ? (found ? { id, label, opener: prev.opener, status: 'ready', fact: found, isPending: false } : { id, label, opener: prev.opener, status: 'missing', fact: null, isPending: false })
           : prev)
       } catch (error) {
         if (hostRef.current !== targetHost) return
         setRefPreview(prev => prev?.id === id
-          ? { id, label, status: 'error', fact: null, isPending: false, error: memoryErrorText(error) }
+          ? { id, label, opener: prev.opener, status: 'error', fact: null, isPending: false, error: memoryErrorText(error) }
           : prev)
       }
     }
@@ -1427,10 +1813,11 @@
         : fact.health.needs_review ? { state: 'needs_review', label: kodeT('待复核') }
         : fact.health.invalid_count > 0 ? { state: 'flagged', label: kodeT('存疑 {n}', { n: fact.health.invalid_count }) }
         : { state: 'used', label: kodeT('已验证') }
-      const scopeSubject = fact.subject?.type === 'bot' ? fact.subject : fact.scope_subject
+      const scopeSubject = fact.scope_subject
+      const authorSubject = fact.subject?.type === 'bot' ? fact.subject : (authorSubjectMap.get(fact.author) ?? fact.subject)
       const scopeLabel = memorySubjectLabel(scopeSubject, fact.scope)
-      const authorName = memorySubjectLabel(fact.subject, fact.author)
-      const showAuthorMeta = Boolean(authorName && authorName !== scopeLabel)
+      const authorLabel = memorySubjectLabel(authorSubject, fact.author)
+      const showAuthorChip = Boolean(authorSubject?.type === 'bot' || (memoryNamedAuthor(authorSubject) && authorLabel !== scopeLabel) || (fact.author && authorLabel !== scopeLabel && authorLabel !== kodeT('共享记忆')))
       const due = emphasized || !!fact.health?.needs_review
       const hasRecall = typeof fact.recall_count === 'number' && Number.isFinite(fact.recall_count)
       const shouldClamp = clamp ?? (!inspector && !body)
@@ -1439,9 +1826,10 @@
           h('div', { className: 'kode-memory-card-head-left' },
             fact.kind && h('span', { className: 'kode-agent-tag kode-memory-kind-pill', 'data-kind': fact.kind }, MEMORY_KIND_LABELS[fact.kind] ?? fact.kind),
             h(MemorySubject, { subject: scopeSubject, scope: fact.scope, host, badge: true }),
+            showAuthorChip && h('span', { className: 'kode-memory-author-subject' },
+              h(MemorySubject, { subject: authorSubject, scope: fact.author, host })),
             healthStatus && h('span', { className: 'kode-agent-tag kode-memory-health-pill', 'data-health': healthStatus.state }, healthStatus.label)),
           h('div', { className: 'kode-memory-card-head-right' },
-            showAuthorMeta && h('span', { className: 'kode-memory-author-meta' }, authorName),
             (hasRecall || fact.created) && h('span', { className: 'kode-memory-meta' },
               hasRecall ? kodeT('命中 {n} 次', { n: fact.recall_count }) : '',
               hasRecall && fact.created ? ' · ' : '',
@@ -1450,8 +1838,8 @@
         h('div', { key: 'stage', className: 'kode-memory-card-stage' },
           (fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) &&
             h('strong', { className: 'kode-memory-title' }, h(MemoryText, { value: shortMemoryTitle(fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) })),
-          h(MemoryBody, { text: fact.body || fact.snippet || '', nodes: body, clamp: shouldClamp, onRefClick: handleRefClick, refMap })),
-        h(MemorySources, { key: 'sources', item: fact, host, openSession, differ, health: fact.health }),
+          h(MemoryBody, { text: fact.body || fact.snippet || '', nodes: body, clamp: shouldClamp, onRefClick: handleRefClick, refMap }),
+          h(MemorySources, { item: fact, host, openSession, differ, health: fact.health })),
         h('div', { key: 'footer', className: 'kode-memory-card-footer' },
           Array.isArray(fact.tags) && fact.tags.length > 0 && h('div', { className: 'kode-memory-tags' },
             ...fact.tags.map(tag => h('span', { key: tag, className: 'kode-agent-tag kode-memory-tag' }, `#${tag}`))),
@@ -1574,10 +1962,11 @@
               const energyRatio = Math.max(0, Math.min(1, itemEnergy / (itemMax || 15)))
               const isSelected = selectedIds.has(item.id)
               const isDiff = Boolean(item.supersedes && item.superseded_body)
-              const scopeSubject = item.subject?.type === 'bot' ? item.subject : item.scope_subject
+              const scopeSubject = item.scope_subject
+              const authorSubject = item.subject?.type === 'bot' ? item.subject : (authorSubjectMap.get(item.author) ?? item.subject)
               const scopeLabel = memorySubjectLabel(scopeSubject, item.scope)
-              const authorName = memorySubjectLabel(item.subject, item.author)
-              const showAuthorName = Boolean(authorName && authorName !== scopeLabel)
+              const authorName = memorySubjectLabel(authorSubject, item.author)
+              const showAuthorChip = Boolean(authorSubject?.type === 'bot' || (memoryNamedAuthor(authorSubject) && authorName !== scopeLabel) || (item.author && authorName !== scopeLabel && authorName !== kodeT('共享记忆')))
               const energySummary = kodeT('{author} · 能量 {energy}/{max} · 置信度 {confidence}', {
                 author: authorName,
                 energy: itemEnergy.toFixed(1),
@@ -1598,13 +1987,15 @@
                     pending.length > 1 && h('input', { type: 'checkbox', className: 'kode-memory-card-check', 'aria-label': kodeT('选择 {name}', { name: item.title || item.id }), checked: isSelected, onChange: () => toggleSelect(item.id) }),
                     item.kind && h('span', { className: 'kode-agent-tag kode-memory-kind-pill', 'data-kind': item.kind }, MEMORY_KIND_LABELS[item.kind] ?? item.kind),
                     h(MemorySubject, { subject: scopeSubject, scope: item.scope, host, badge: true }),
+                    showAuthorChip && h('span', { className: 'kode-memory-author-subject' },
+                      h(MemorySubject, { subject: authorSubject, scope: item.author, host })),
                     item.supersedes && h('span', { className: 'kode-agent-tag kode-memory-supersedes-badge' }, kodeT('替代旧记忆'))),
                   h('div', { className: 'kode-memory-card-head-right', title: energySummary },
                     h('span', { className: 'kode-memory-energy-inline', 'data-low': energyRatio < 0.35 ? 'true' : undefined, title: kodeT('作者能量 {energy}/{max}', { energy: itemEnergy.toFixed(1), max: itemMax.toFixed(0) }) },
                       h('span', { className: 'kode-memory-energy-mini-bar', 'aria-hidden': true }, h('span', { style: { width: `${Math.round(energyRatio * 100)}%` } })),
                       h('span', null, `${itemEnergy.toFixed(1)}/${itemMax.toFixed(0)}`)),
                     h('span', { className: 'kode-memory-author-meta' },
-                      showAuthorName ? `${authorName} · ` : '', kodeT('置信度 {confidence}', { confidence: (item.confidence ?? 0.8).toFixed(2) })),
+                      kodeT('置信度 {confidence}', { confidence: (item.confidence ?? 0.8).toFixed(2) })),
                     item.created && h('span', { className: 'kode-memory-meta' }, formatMemoryTime(item.created)),
                     h(MemoryIdChip, { id: item.id }))),
                 h('div', { className: 'kode-memory-card-stage' },
@@ -1621,10 +2012,7 @@
                         refMap,
                       })
                     : h(MemoryBody, { text: item.body, clamp: true, onRefClick: handleRefClick, refMap })),
-                  !isEditing && item.rationale && h('div', { className: 'kode-memory-rationale' },
-                    h('strong', null, kodeT('提议理由')),
-                    h('span', null, h(MemoryText, { value: item.rationale })))),
-                h(MemorySources, { item, host, openSession }),
+                  !isEditing && h(MemorySources, { item, host, openSession, rationale: item.rationale })),
                 !isEditing && h('div', { className: 'kode-memory-card-footer' },
                   Array.isArray(item.tags) && item.tags.length > 0 && h('div', { className: 'kode-memory-tags' },
                     ...item.tags.map(tag => h('span', { key: tag, className: 'kode-agent-tag kode-memory-tag' }, `#${tag}`))),

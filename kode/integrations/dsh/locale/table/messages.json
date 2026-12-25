@@ -26336,6 +26336,15 @@
       "de": "Hinweis schließen",
       "ru": "Закрыть уведомление",
       "pt": "Fechar aviso"
+    },
+    "溯源信息": {
+      "en": "Provenance",
+      "ja": "出典情報",
+      "es": "Origen",
+      "fr": "Origine",
+      "de": "Herkunft",
+      "ru": "Источники",
+      "pt": "Origem"
     }
   }
 }

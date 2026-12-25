@@ -51,6 +51,8 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
   const docListeners = new Map()
   const pendingEffects = []
   const cleanups = []
+  const timers = new Map()
+  const clearedTimers = []
   const botProfileSlice = botProfileSrc.slice(
     botProfileSrc.indexOf('  function botProfile'),
     botProfileSrc.indexOf('  function useBotAvatarStatus'),
@@ -80,9 +82,11 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     navIcon: (size, ...paths) => h('svg', { width: size, height: size }, ...paths),
     transport: { current: 'local' },
     localStorage: { getItem: () => null, setItem() {} },
+    navigator: { clipboard: { writeText: async () => {} } },
     window: { addEventListener() {}, removeEventListener() {} },
     document: {
       hidden: false,
+      activeElement: null,
       addEventListener(type, fn) {
         if (!docListeners.has(type)) docListeners.set(type, new Set())
         docListeners.get(type).add(fn)
@@ -92,8 +96,15 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
       },
     },
     URLSearchParams,
-    setTimeout: () => 0,
-    clearTimeout() {},
+    setTimeout: (() => {
+      let nextId = 1
+      return fn => {
+        const id = nextId++
+        timers.set(id, fn)
+        return id
+      }
+    })(),
+    clearTimeout: id => { clearedTimers.push(id); timers.delete(id) },
     setInterval: () => 0,
     clearInterval() {},
     fetchHost: async (url, init, host) => {
@@ -141,6 +152,10 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
   return {
     apiCalls,
     states,
+    refs,
+    timers,
+    clearedTimers,
+    document: scope.document,
     MemorySources: scope.exports.MemorySources,
     MemoryGraph: scope.exports.MemoryGraph,
     MemoryBody: scope.exports.MemoryBody,
@@ -149,6 +164,9 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     memoryInline: scope.exports.memoryInline,
     dispatchDocEvent(type, event) {
       for (const fn of [...(docListeners.get(type) ?? [])]) fn(event)
+    },
+    unmount() {
+      while (cleanups.length) { try { cleanups.pop()() } catch {} }
     },
     render() {
       while (cleanups.length) { try { cleanups.pop()() } catch {} }
@@ -997,4 +1015,261 @@ test('pending overflow ⋯ menu hides destructive blacklist, supports Esc/outsid
   const form = findAll(tree, n => n.props?.className === 'kode-memory-reason-form')
   assert.equal(form.length, 1)
   assert.match(visibleText(form[0]), /拉黑原因（将额外扣除 2\.0 能量）/)
+})
+
+test('P1-1 & P2-4: supersedes Diff preserves inline syntax without bare backticks and renders lists and fenced code blocks', () => {
+  const oldBody = [
+    '**Rule:** 严格使用 **旧规则** 处理，参见 [旧文档](https://docs.kode.internal/v1) 与 [[01AAA111111111111111111111|旧规范]]。',
+    '**How:**',
+    '1. 调用 `memoryInline()` 然后继续。',
+    '```bash',
+    'npm test',
+    '```',
+  ].join('\n')
+  const newBody = [
+    '**Rule:** 严格使用 **新安全规则** 处理，参见 [新文档](https://docs.kode.internal/v2) 与 [[01BBB222222222222222222222|新规范]]。',
+    '**How:**',
+    '1. 调用 `memoryInline({ ops })` 然后继续。',
+    '```bash',
+    'npm run i18n:check',
+    'npm test',
+    '```',
+  ].join('\n')
+
+  const harness = createMemoryHarness({
+    summary: {
+      max_energy: 15,
+      stats: { pending: 1, active_facts: 0 },
+      energy_by_author: [],
+      pending: [{
+        id: 'diff-ast-1',
+        title: 'AST-safe block diff',
+        kind: 'invariant',
+        scope: 'project:kode',
+        author: 'bot:opus',
+        confidence: 0.96,
+        created: '2026-12-25T05:00:00Z',
+        supersedes: '01OLD000000000000000000000',
+        superseded_body: oldBody,
+        body: newBody,
+      }],
+    },
+  })
+  const tree = harness.render()
+  const newBox = findAll(tree, n => n.props?.className === 'kode-memory-diff-box is-new')[0]
+  const oldBox = findAll(tree, n => n.props?.className === 'kode-memory-diff-box is-old')[0]
+
+  // Zero bare backticks, bold markers, or broken ref brackets on either side
+  assert.doesNotMatch(visibleText(oldBox), /`|\*\*|\[\[|\]\]/, 'old diff side must not leak raw inline syntax')
+  assert.doesNotMatch(visibleText(newBox), /`|\*\*|\[\[|\]\]/, 'new diff side must not leak raw inline syntax')
+
+  // Inserted "{ ops }" is rendered inside <code> as <ins>
+  const newHow = findAll(newBox, n => n.props?.className === 'kode-mem-section-row' && n.props?.['data-section'] === 'How')[0]
+  const newHowOl = findAll(newHow, n => n.type === 'ol')
+  assert.equal(newHowOl.length, 1, 'How diff preserves <ol> list structure')
+  const newInlineCodes = findAll(newHowOl[0], n => n.type === 'code' && visibleText(n).includes('memoryInline'))
+  assert.equal(newInlineCodes.length, 1)
+  const insInsideCode = findAll(newInlineCodes[0], n => n.type === 'ins')
+  assert.ok(insInsideCode.length >= 1, 'inserted characters inside backtick span render inside <code>')
+  assert.match(insInsideCode.map(visibleText).join(''), /\{ ops \}/)
+
+  // Fenced code block inside diff renders as real MemoryCodeBlock with diff-marked lines
+  const diffCodeBlocks = findAll(newHow, n => n.props?.className === 'kode-mem-codeblock')
+  assert.equal(diffCodeBlocks.length, 1, 'fenced code block in diff renders as MemoryCodeBlock')
+  assert.ok(findAll(diffCodeBlocks[0], n => n.type === 'ins' && visibleText(n).includes('npm run i18n:check')).length >= 1)
+
+  // Bold, link, and [[id|label]] ref chip in Rule diff remain intact and highlighted
+  const newRule = findAll(newBox, n => n.props?.className === 'kode-mem-section-row' && n.props?.['data-section'] === 'Rule')[0]
+  const strongEl = findAll(newRule, n => n.type === 'strong')[0]
+  assert.ok(strongEl && findAll(strongEl, n => n.type === 'ins').length >= 1, 'bold diff highlights inside <strong>')
+  const linkEl = findAll(newRule, n => n.type === 'a')[0]
+  assert.equal(linkEl.props.href, 'https://docs.kode.internal/v2')
+  assert.equal(linkEl.props.rel, 'noopener noreferrer')
+  const refChip = findAll(newRule, n => n.props?.className === 'kode-mem-ref-chip')[0]
+  assert.equal(refChip.props['data-ref-id'], '01BBB222222222222222222222')
+})
+
+test('P2-2: inline & section scanners stay strictly linear O(n) on 32KiB adversarial inputs', () => {
+  const harness = createMemoryHarness()
+  const spaces = ' '.repeat(32000) + '**Why:** tail'
+  const openBrackets = '['.repeat(32000)
+  const linkStarts = '[abc]('.repeat(16000)
+  const nestedOpen = '['.repeat(16000) + '](https://example.com)'
+  const boldNoise = '**a '.repeat(8000)
+
+  const t0 = performance.now()
+  harness.parseMemorySections(spaces)
+  harness.memoryInline(openBrackets)
+  harness.memoryInline(linkStarts)
+  harness.memoryInline(nestedOpen)
+  harness.memoryInline(boldNoise)
+  const elapsed = performance.now() - t0
+  assert.ok(elapsed < 200, `expected linear O(n) scan < 200ms on 32KiB adversarial inputs, got ${elapsed.toFixed(1)}ms`)
+})
+
+test('P2-3 & P3-5: block parser handles blank-line dual code blocks, trailing code block, nested UL/OL, and 0-start OL', () => {
+  const harness = createMemoryHarness()
+
+  // 1) Dual code blocks separated by blank lines inside OL
+  const dual = harness.parseMemorySections([
+    '1. Step one',
+    '2. Step two:',
+    '',
+    '```bash',
+    'echo first',
+    '```',
+    '',
+    '```bash',
+    'echo second',
+    '```',
+    '',
+    '3. Step three',
+  ].join('\n'))
+  assert.equal(dual.preamble.length, 1)
+  assert.equal(dual.preamble[0].type, 'ol')
+  assert.equal(dual.preamble[0].items.length, 3)
+  assert.equal(dual.preamble[0].items[1].blocks.length, 2)
+  assert.deepEqual(Array.from(dual.preamble[0].items[1].blocks, b => b.type), ['code', 'code'])
+
+  // 2) Trailing code block after last item with blank line
+  const trailing = harness.parseMemorySections('1. First\n2. Final:\n\n```sh\ndone\n```')
+  assert.equal(trailing.preamble.length, 1)
+  assert.equal(trailing.preamble[0].items.length, 2)
+  assert.equal(trailing.preamble[0].items[1].blocks.length, 1)
+  assert.equal(trailing.preamble[0].items[1].blocks[0].type, 'code')
+
+  // 3) Mixed UL inside OL and same-type OL inside OL
+  const nested = harness.parseMemorySections([
+    '1. Outer A',
+    '  - Sub bullet 1',
+    '  - Sub bullet 2',
+    '2. Outer B',
+    '  1. Nested step 1',
+    '  2. Nested step 2',
+  ].join('\n'))
+  assert.equal(nested.preamble.length, 1)
+  assert.equal(nested.preamble[0].type, 'ol')
+  assert.equal(nested.preamble[0].items.length, 2)
+  assert.equal(nested.preamble[0].items[0].blocks[0].type, 'ul')
+  assert.equal(nested.preamble[0].items[0].blocks[0].items.length, 2)
+  assert.equal(nested.preamble[0].items[1].blocks[0].type, 'ol')
+  assert.equal(nested.preamble[0].items[1].blocks[0].items.length, 2)
+
+  // 4) P3-5: 0. ordered list start preserved as start={0}
+  const zeroStart = harness.parseMemorySections('0. Zero\n1. One')
+  assert.equal(zeroStart.preamble[0].type, 'ol')
+  assert.equal(zeroStart.preamble[0].start, 0)
+})
+
+test('User UI & P3-6/7/8: unified rationale/source left-rail rows, real proposer avatar, refCacheVersion, timer cleanup, and a11y focus', async () => {
+  const factsPayload = {
+    scopes: ['project:kode'],
+    scope_subjects: { 'project:kode': { type: 'project', project_name: 'kode' } },
+    edges: [],
+    facts: [{
+      id: '01M6E3PYK2YGCG59WWKHVNZ6CD',
+      title: '部署总规标题',
+      kind: 'recipe',
+      scope: 'project:kode',
+      scope_subject: { type: 'project', project_name: 'kode' },
+      subject: { type: 'bot', bot_id: 'helper', bot_name: '小邹 · 构建助手', bot_avatar: 'avatars/helper', bot_agent_type: 'claude' },
+      author: 'bot:helper',
+      recall_count: 8,
+      created: '2026-12-24T10:00:00Z',
+      session: 'dsh-local/session-fact-1',
+      body: '**Rule:** 统一走 deploy-local.sh。',
+      health: { needs_review: false, expired: false, useful_count: 5, invalid_count: 0 },
+    }],
+  }
+  const summary = {
+    max_energy: 15,
+    stats: { pending: 1, active_facts: 1 },
+    energy_by_author: [
+      { author: 'bot:helper', energy: 12.5, max: 15, subject: { type: 'bot', bot_id: 'helper', bot_name: '小邹 · 构建助手', bot_avatar: 'avatars/helper', bot_agent_type: 'claude' } },
+    ],
+    pending: [{
+      id: '01PEND11111111111111111111',
+      title: '统一构建流程',
+      kind: 'gotcha',
+      scope: 'project:kode',
+      scope_subject: { type: 'project', project_name: 'kode' },
+      subject: { type: 'bot', bot_id: 'helper', bot_name: '小邹 · 构建助手', bot_avatar: 'avatars/helper', bot_agent_type: 'claude' },
+      author: 'bot:helper',
+      confidence: 0.92,
+      created: '2026-12-24T11:00:00Z',
+      session: 'dsh-local/session-pend-9',
+      applies_to: ['kode/integrations/dsh/src/agent-client/*'],
+      rationale: '防止手动覆盖导致缓存失步。',
+      body: '**Why:** 参见 [[01M6E3PYK2YGCG59WWKHVNZ6CD]]。',
+    }],
+  }
+
+  const harness = createMemoryHarness({
+    summary,
+    runEffects: true,
+    fetchResponse: url => url.includes('view=facts') ? factsPayload : summary,
+  })
+  let tree = harness.render()
+
+  // 1) Proposer real AgentAvatar rendered in card header via MemorySubject
+  const card = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')[0]
+  const authorSubject = findAll(card, n => n.props?.className === 'kode-memory-author-subject')
+  assert.equal(authorSubject.length, 1)
+  const avatarInHeader = findAll(authorSubject[0], n => n.type === 'AgentAvatar')
+  assert.equal(avatarInHeader.length, 1, 'proposer avatar renders via AgentAvatar in pending card header')
+  assert.equal(avatarInHeader[0].props.profile.type, 'claude')
+  assert.match(avatarInHeader[0].props.profile.avatar.url, /avatars%2Fhelper/)
+  assert.match(visibleText(authorSubject[0]), /小邹 · 构建助手/)
+
+  // 2) Unified left-rail rows for 提议理由 and 来源会话 matching Rule/Why/How geometry
+  const metaRows = findAll(card, n => String(n.props?.className ?? '').includes('kode-mem-section-row') && n.props?.['data-section'] === 'meta')
+  assert.equal(metaRows.length, 2)
+  assert.deepEqual(
+    metaRows.map(r => visibleText(findAll(r, n => n.props?.className === 'kode-mem-section-pill')[0])),
+    ['提议理由', '来源会话'],
+  )
+
+  // 3) P3-6 & P3-8: clicking [[id]] updates refCacheVersion (refMap resolves title) and Esc restores focus to opener
+  let openerFocused = false
+  const fakeOpener = { focus() { openerFocused = true } }
+  const chip = findAll(card, n => n.props?.className === 'kode-mem-ref-chip')[0]
+  assert.doesNotMatch(visibleText(chip), /部署总规标题/, 'before fetch, bare [[id]] shows short id')
+  await chip.props.onClick({ stopPropagation() {}, currentTarget: fakeOpener })
+  tree = harness.render()
+  const preview = findAll(tree, n => n.props?.className === 'kode-memory-ref-preview')[0]
+  assert.equal(preview.props['aria-modal'], 'false')
+  // After cache fetch incremented refCacheVersion, ref chip now resolves the fact title from refMap!
+  assert.equal(harness.states.get(27), 1, 'refCacheVersion incremented after cache write')
+  const updatedChip = findAll(tree, n => n.props?.className === 'kode-mem-ref-chip')[0]
+  assert.match(visibleText(updatedChip), /部署总规标题/, 'refCacheVersion recomputes refMap after fetch')
+  harness.dispatchDocEvent('keydown', { key: 'Escape', stopPropagation() {} })
+  assert.equal(openerFocused, true, 'Escape on MemoryRefPreview restores focus to opener chip')
+
+  // 4) P3-8: MemoryPendingMoreMenu keyboard ArrowDown/ArrowUp/Home/End navigation
+  const focused = []
+  const itemA = { focus() { focused.push('A'); harness.document.activeElement = itemA } }
+  const itemB = { focus() { focused.push('B'); harness.document.activeElement = itemB } }
+  const moreBtn = findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-more-trigger'))[0]
+  moreBtn.props.onClick({ stopPropagation() {} })
+  tree = harness.render()
+  // Attach mock menuRef DOM node so menu keyboard navigation can query items
+  const menuNode = findAll(tree, n => n.props?.className === 'kode-memory-more-menu')[0]
+  menuNode.props.ref.current = { querySelectorAll: () => [itemA, itemB] }
+  // Re-run effect with menuRef populated
+  tree = harness.render()
+  assert.equal(focused.at(-1), 'A', 'opening menu focuses first item')
+  harness.dispatchDocEvent('keydown', { key: 'ArrowDown', preventDefault() {} })
+  assert.equal(focused.at(-1), 'B')
+  harness.dispatchDocEvent('keydown', { key: 'Home', preventDefault() {} })
+  assert.equal(focused.at(-1), 'A')
+  harness.dispatchDocEvent('keydown', { key: 'End', preventDefault() {} })
+  assert.equal(focused.at(-1), 'B')
+
+  // 5) P3-7: Copy timer cleared on unmount
+  const idChip = findAll(tree, n => n.props?.className === 'kode-memory-id')[0]
+  await idChip.props.onClick({ stopPropagation() {} })
+  const activeTimersBeforeUnmount = harness.timers.size
+  assert.ok(activeTimersBeforeUnmount >= 1)
+  harness.unmount()
+  assert.equal(harness.timers.size, 0, 'copy feedback timeout is cleared on unmount')
 })
