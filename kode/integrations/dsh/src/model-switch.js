@@ -12,11 +12,12 @@
 
 const sameRoute = (left, right) => left.provider === right.provider && left.model === right.model
 const routeLabel = (route, other) => route.provider === other.provider ? route.model : `${route.provider}/${route.model}`
+const concreteModel = route => typeof route?.model === 'string' && route.model.length > 0 && route.model !== 'default'
 
 /** The route change to announce, or undefined when there is none: a first
- *  request, the same route, or an effort-only change. */
+ *  request, an unresolved default, the same route, or an effort-only change. */
 export function modelSwitch(previous, selection) {
-  if (!previous || !selection || sameRoute(previous, selection)) return undefined
+  if (!concreteModel(previous) || !concreteModel(selection) || sameRoute(previous, selection)) return undefined
   return { from: routeLabel(previous, selection), to: routeLabel(selection, previous) }
 }
 

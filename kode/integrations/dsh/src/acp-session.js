@@ -459,7 +459,7 @@ export class AcpSession {
     if (cursorModels?.length) {
       const current = currentModel() ?? this.profile.defaultModel
       const currentId = cursorModelVariant(current)?.model ?? current ?? cursorModels.find(row => row.isDefault)?.value ?? cursorModels[0].value
-      return cursorModels.map(row => ({ id: row.value, model: row.value, displayName: row.name ?? row.value, isDefault: row.value === currentId, inputModalities, ...modelCapabilities(row, true) }))
+      return cursorModels.map(row => ({ id: row.value, model: row.value, displayName: row.name ?? row.value, isDefault: row.value === currentId, inputModalities, controlsProbed: true, ...modelCapabilities(row, true) }))
     }
     const sessionModels = () => {
       const option = modelOption(this.state)
@@ -471,9 +471,10 @@ export class AcpSession {
       const requested = cursor ? resolveModelIntent(sessionModels(), requestedModel, { cursor }).model : requestedModel
       await this.selectModel(requested, signal)
     }
-    const current = currentModel()
-    return sessionModels().map(row => ({
-      ...row, model: row.id, isDefault: row.id === (modelHint === undefined ? current : defaultModel), inputModalities,
+    const current = currentModel(), listed = sessionModels()
+    const defaultId = modelHint !== undefined && listed.some(row => row.id === defaultModel && row.id !== 'default') ? defaultModel : current
+    return listed.map(row => ({
+      ...row, model: row.id, isDefault: row.id === defaultId, inputModalities, controlsProbed: row.id === current,
       ...(row.id === current ? { ...modelCapabilities(this.state, cursor), ...(requestedModel && row.id !== requestedModel ? { aliases: [requestedModel] } : {}) } : {}),
     }))
   }
@@ -536,17 +537,22 @@ export class AcpSession {
       if (fastValue(option.currentValue) !== fast) await setConfig(option, value)
     }
   }
-  /** Apply one advertised model and return the id that was sent. */
+  /** Apply one advertised model and return the id that must be reported back. */
   async selectModel(model, signal) {
     if (model && model !== 'default') {
       const option = modelOption(this.state)
       if (option) {
         // Claude's bridge resolves native aliases, including provider models and context suffixes.
+        const claudeAlias = this.profile.type === 'claude' && !optionAllows(option, model) && model !== option.currentValue
         if (this.profile.type !== 'claude' && model !== option.currentValue) model = resolveAdvertisedModel(flattenOptions(option.options), model)
         if (this.profile.type === 'cursor' && model === option.currentValue) return model
         const result = await this.request('session/set_config_option', { sessionId: this.threadId, configId: option.id, value: model }, signal)
         if (result.configOptions) this.state.configOptions = result.configOptions
         else option.currentValue = model
+        if (claudeAlias) {
+          const updated = modelOption(this.state), applied = updated?.currentValue
+          if (applied && optionAllows(updated, applied)) return applied
+        }
       } else if (this.state.models?.availableModels?.length) {
         model = resolveAdvertisedModel(this.state.models.availableModels, model)
         await this.request('session/set_model', { sessionId: this.threadId, modelId: model }, signal)
@@ -562,7 +568,7 @@ export class AcpSession {
   assertModelApplied(requested) {
     if (!requested || requested === 'default') return
     const applied = modelOption(this.state)?.currentValue ?? this.state.models?.currentModelId
-    if (applied !== undefined && applied !== requested) throw new Error(`Agent reported model "${applied}" after being asked to switch to "${requested}". The turn was not sent; reselect the model or refresh the model list.`)
+    if (applied && applied !== requested) throw new Error(`Agent reported model "${applied}" after being asked to switch to "${requested}". The turn was not sent; reselect the model or refresh the model list.`)
   }
   observeSubagent(update) {
     if (typeof update.id !== 'string' || !update.id || update.id.length > 512) return

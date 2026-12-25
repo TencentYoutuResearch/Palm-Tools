@@ -198,21 +198,38 @@ test('known ACP child permissions inherit the active parent approval flow', asyn
 })
 
 test('Claude model aliases use authoritative native resolution and retain the canonical picker identity', async () => {
-  const session = new AcpSession({ type: 'claude' }, tmpdir())
-  session.state = { configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'claude-default', options: [{ value: 'claude-kimi-k3.1-pro[1m]', name: 'Kimi' }] }] }
+  const session = new AcpSession({ type: 'claude', policyManagedByHost: true }, tmpdir())
+  const options = [{ value: 'claude-kimi-k3.1-pro[1m]', name: 'Kimi' }, { value: 'claude-hy4[1m]', name: 'HY4' }]
+  session.state = { configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'claude-default', options }] }
   session.open = async () => {}
   session.waitForCommands = async () => {}
   session.info = { agentCapabilities: {} }
+  let echoed = 'claude-kimi-k3.1-pro[1m]'
   session.request = async (method, params) => {
     assert.equal(method, 'session/set_config_option')
     assert.equal(params.configId, 'model')
-    if (params.value !== 'kimi-k3.1-pro') throw new Error('Native model rejected')
-    return { configOptions: [{ ...session.state.configOptions[0], currentValue: 'claude-kimi-k3.1-pro[1m]' }] }
+    if (params.value === 'unknown-model') throw new Error('Native model rejected')
+    return { configOptions: [{ ...session.state.configOptions[0], currentValue: echoed }] }
   }
   const models = await session.listModels(undefined, { model: 'kimi-k3.1-pro' })
   assert.equal(models[0].id, 'claude-kimi-k3.1-pro[1m]')
   assert.deepEqual(models[0].aliases, ['kimi-k3.1-pro'])
   await assert.rejects(session.selectModel('unknown-model'), /Native model rejected/)
+
+  // Native aliases resolved to an advertised Claude option pass pre-prompt verification.
+  session.state = { configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'claude-default', options }] }
+  await session.configure('kimi-k3.1-pro', AbortSignal.timeout(5000))
+  assert.equal(session.state.configOptions[0].currentValue, 'claude-kimi-k3.1-pro[1m]')
+
+  // Empty reported currentValue does not block startup, while a real unapplied switch still stops the turn.
+  echoed = ''
+  await session.configure('claude-hy4[1m]', AbortSignal.timeout(5000))
+  echoed = 'claude-kimi-k3.1-pro[1m]'
+  await assert.rejects(session.configure('claude-hy4[1m]', AbortSignal.timeout(5000)),
+    /reported model "claude-kimi-k3.1-pro\[1m\]" after being asked to switch to "claude-hy4\[1m\]"/)
+  echoed = 'unlisted-fallback'
+  await assert.rejects(session.configure('hy4', AbortSignal.timeout(5000)),
+    /reported model "unlisted-fallback" after being asked to switch to "hy4"/)
 })
 
 test('ACP model hints keep the default while probing alternate reasoning controls', async () => {

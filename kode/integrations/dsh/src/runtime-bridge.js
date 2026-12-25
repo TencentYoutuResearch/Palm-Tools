@@ -1417,10 +1417,12 @@ export class RuntimeBridge {
       // finish in the background. The first turn resolves the advertised model
       // and fails there if it is unknown.
       let models = (await runtime.adapter.warmModels?.(provider, profile, hint)) ?? null
+      const needsControls = Boolean(preference?.reasoningEffort || preference?.fast !== undefined || preference?.modelConfig !== undefined)
+      if (models && needsControls && hint && runtime.adapter.modelControlsUnprobed?.(profile, models, hint)) models = null
       if (payload.strict_selection || runtime.profiles.authorityNodeId || payload.fast !== undefined || payload.model_config !== undefined || payload.reasoning_effort != null) {
-        models ??= await runtime.adapter.listModels(provider, profile, hint)
+        models ??= await runtime.adapter.listModels(provider, profile, hint, Boolean(hint))
       } else if (!models && hint) {
-        const pending = Promise.resolve(runtime.adapter.listModels?.(provider, profile, hint))
+        const pending = Promise.resolve(runtime.adapter.listModels?.(provider, profile, hint, true))
         pending.catch(error => { this.ctx.logger?.warn?.('Kode runtime: warming the model catalog after create_session failed: %s', error.message) })
         models = await new Promise((resolve, reject) => {
           const timer = setTimeout(() => resolve(null), CREATE_MODEL_WAIT_MS)
@@ -1690,7 +1692,7 @@ export class RuntimeBridge {
       } else {
         selection = effort === undefined
           ? { model: payload.model }
-          : resolveDefaultSelection(await runtime.adapter.listModels(provider, profile, payload.model), { model: payload.model, reasoningEffort: effort }, undefined, { cursor: profile.type === 'cursor' })
+          : resolveDefaultSelection(await runtime.adapter.listModels(provider, profile, payload.model, true), { model: payload.model, reasoningEffort: effort }, undefined, { cursor: profile.type === 'cursor' })
         result = agent.selectModel({ provider, model: selection.model, reasoningEffort: selection.reasoningEffort })
         await agent.ctx.sessions.flush(agent.session)
       }
