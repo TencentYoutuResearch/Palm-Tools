@@ -1093,10 +1093,12 @@
     KODE_MEMORY_UNKNOWN_VIEW: '未知的记忆视图。',
     KODE_MEMORY_BAD_JSON: '请求内容不是有效的 JSON。',
     KODE_MEMORY_INVALID_ID: '记忆 ID 无效。',
+    KODE_MEMORY_INVALID_INDEX: '记忆索引路径无效，需要指向 backend 的 MEMORY.md 文件。',
     KODE_MEMORY_MISSING_VERDICT: '缺少审核结论。',
     KODE_MEMORY_UNKNOWN_ACTION: '不支持的记忆操作，请更新主机上的 Kode 后重试。',
     KODE_MEMORY_TOO_LARGE: '请求内容过大。',
     'inactive fact': '这条记忆已失效或已被废弃，请刷新后重试。',
+    'an observation is evicted with feedback, not reverted': '观察池中的记忆通过使用反馈转正或淘汰，不能撤销。',
   }
   function memoryErrorText(error) {
     const detail = error.detail ?? /^kode backend \(\d+\): (.+)$/.exec(error.message ?? '')?.[1]

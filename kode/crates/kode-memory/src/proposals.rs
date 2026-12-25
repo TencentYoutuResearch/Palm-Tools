@@ -1,6 +1,10 @@
 //! Serialize duplicate detection and creation across all writers in this vault.
+//! `propose_with_signal` is the only entry: validation, Tier 0, duplicate
+//! detection and tier routing all happen under the vault lock, in that order.
+use super::similarity;
 use super::*;
 use crate::runtime_context::project_identity::read_scopes;
+use crate::store::admission::{route, Signal, Tier, Trigger};
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -15,6 +19,7 @@ pub struct ProposalDetails {
 
 impl MemoryStore {
     /// Existing callers may omit provenance and expiry.
+    #[allow(clippy::too_many_arguments)]
     pub fn propose(
         &mut self,
         author: &str,
@@ -45,6 +50,8 @@ impl MemoryStore {
         )
     }
 
+    /// A draft the caller wants the owner to review.
+    #[allow(clippy::too_many_arguments)]
     pub fn propose_with_details(
         &mut self,
         author: &str,
@@ -58,8 +65,43 @@ impl MemoryStore {
         force: bool,
         kind: Option<Kind>,
         title: Option<String>,
-        mut details: ProposalDetails,
+        details: ProposalDetails,
     ) -> Result<ProposeResult> {
+        self.propose_with_signal(
+            author,
+            session,
+            scope,
+            body,
+            tags,
+            supersedes,
+            confidence,
+            rationale,
+            force,
+            kind,
+            title,
+            details,
+            Signal::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_with_signal(
+        &mut self,
+        author: &str,
+        session: Option<&str>,
+        scope: Scope,
+        body: &str,
+        tags: Vec<String>,
+        supersedes: Option<String>,
+        confidence: Option<f32>,
+        rationale: Option<String>,
+        force: bool,
+        kind: Option<Kind>,
+        title: Option<String>,
+        mut details: ProposalDetails,
+        signal: Signal,
+    ) -> Result<ProposeResult> {
+        signal.validate()?;
         let length = body.chars().count();
         if length > MAX_BODY_LEN {
             return Ok(ProposeResult::BodyTooLong {
@@ -82,20 +124,47 @@ impl MemoryStore {
                 details.subsystem = subsystem;
             }
         }
-        details.validate()?;
+        details.validate(signal.workspace.as_deref())?;
         crate::fact::validate_verified_by(&details.verified_by)?;
+        // Tier 0 comes first: excluded text is never written anywhere.
+        if let Some(excluded) = exclusion::exclude(
+            body,
+            title.as_deref(),
+            rationale.as_deref(),
+            &details.evidence,
+            signal.trigger.automatic(),
+        ) {
+            self.metrics.append(
+                &MetricsEvent::new(EventKind::Excluded)
+                    .author(author)
+                    .scope(&scope_str)
+                    .trigger_source(signal.trigger.as_str())
+                    .reason(excluded.reason()),
+            );
+            return Ok(ProposeResult::Excluded {
+                reason: excluded.reason().to_owned(),
+            });
+        }
         let _lock = self.lock_vault()?;
         self.validate_replacement(supersedes.as_deref(), &scope_str)?;
         // Verified aliases only participate in duplicate checks. Replacements,
         // evidence merges and new drafts stay in the authorized write scope.
-        let duplicate_scopes = read_scopes(&self.root, std::slice::from_ref(&scope_str));
+        let duplicate_scopes = if signal.duplicate_scopes.is_empty() {
+            read_scopes(&self.root, std::slice::from_ref(&scope_str))
+        } else {
+            signal.duplicate_scopes.clone()
+        };
         let normalized = normalize_body(body);
         let restrictions = explicit_paths(&details.applies_to, paths_inferred);
         for candidate_scope in &duplicate_scopes {
             if let Some(found) =
-                self.exact_duplicate(candidate_scope, &normalized, restrictions, None)?
+                self.exact_duplicate(candidate_scope, &normalized, &restrictions, None)?
             {
-                return Ok(duplicate(found, false));
+                return if matches!(signal.trigger, Trigger::Review | Trigger::Agent) {
+                    Ok(duplicate(found, false))
+                } else {
+                    self.absorb(&found.id, author, session, &details)
+                };
             }
         }
         // Do not expose an unreviewed body to another session. Preserve the first
@@ -149,6 +218,7 @@ impl MemoryStore {
                     snippet: String::new(),
                     scope: p.meta.scope,
                     tags: vec![],
+                    staged: false,
                 },
                 true,
             ));
@@ -162,55 +232,65 @@ impl MemoryStore {
             })
         };
         let hits = search_scope(&scope_str)?;
+        let mut supersedes = supersedes;
+        let mut related: Vec<String> = Vec::new();
+        let mut dispute = false;
+        let mut replaces_approved_core = false;
+        let mut top_dup_similarity = None;
         if supersedes.is_none() && !force {
-            let mut candidates = Vec::new();
-            let mut alias_hits = Vec::new();
-            for alias in duplicate_scopes.iter().filter(|scope| **scope != scope_str) {
-                alias_hits.extend(search_scope(alias)?);
-            }
-            for hit in hits.iter().chain(&alias_hits) {
-                let (existing, paths): (String, String) = self.conn.query_row(
-                    "SELECT body, CASE WHEN paths_inferred THEN '[]' ELSE applies_to END
-                     FROM facts WHERE id=?1",
-                    [&hit.id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )?;
-                if !same_paths(&paths, restrictions)? {
-                    continue;
+            let near = self.near_duplicates(&duplicate_scopes, body, &normalized, &restrictions)?;
+            top_dup_similarity = near.first().map(|candidate| candidate.similarity);
+            // Two reviewed notes already disagree on this subject. The new text
+            // picks a side, which is the owner's choice to make.
+            dispute = self.disputed(&near)?;
+            if let (false, Some(top)) = (dispute, near.first().cloned()) {
+                let same_rule = top.similarity >= DUP_THRESHOLD;
+                if same_rule && matches!(signal.trigger, Trigger::Review | Trigger::Agent) {
+                    // An agent is told and decides; an automatic writer merges.
+                    return Ok(ProposeResult::Duplicate(DuplicateInfo {
+                        pending: false,
+                        existing_id: top.id.clone(),
+                        similarity: top.similarity,
+                        snippet: top.snippet.clone(),
+                        candidates: near,
+                    }));
                 }
-                let similarity = text_overlap(&normalized, &normalize_body(&existing));
-                if similarity >= DUP_THRESHOLD {
-                    candidates.push(DuplicateCandidate {
-                        id: hit.id.clone(),
-                        similarity,
-                        snippet: hit.snippet.clone(),
-                        scope: hit.scope.clone(),
-                        tags: hit.tags.clone(),
-                    });
+                if signal.trigger == Trigger::Correction {
+                    // A correction replaces the rule the user just overruled,
+                    // unless the owner approved that rule as a core invariant.
+                    if let Some(core) = self.replacement_target(&top.id, &scope_str)? {
+                        replaces_approved_core = core;
+                        supersedes = Some(top.id.clone());
+                    }
+                } else if same_rule {
+                    return self.absorb(&top.id, author, session, &details);
+                } else {
+                    related.push(top.id.clone());
                 }
             }
-            candidates.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
-            candidates.truncate(DUP_CANDIDATES_K);
-            if let Some(top) = candidates.first() {
-                return Ok(ProposeResult::Duplicate(DuplicateInfo {
-                    pending: false,
-                    existing_id: top.id.clone(),
-                    similarity: top.similarity,
-                    snippet: top.snippet.clone(),
-                    candidates,
-                }));
-            }
+        }
+        if let Some(id) = supersedes.as_deref() {
+            replaces_approved_core |= self.replacement_target(id, &scope_str)?.unwrap_or(false);
         }
         let auto_related: Vec<String> = select_auto_related(&hits, &tags)
             .into_iter()
-            .filter(|id| supersedes.as_deref() != Some(id.as_str()))
+            .filter(|id| supersedes.as_deref() != Some(id.as_str()) && !related.contains(id))
             .collect();
+        related.extend(auto_related);
 
+        let text = format!("{body}\n{}", title.as_deref().unwrap_or_default());
+        let tier = route(&scope_str, &signal, &text, dispute, replaces_approved_core);
         let id = ulid::Ulid::new().to_string();
         let now_secs = now_secs();
         let created = format_rfc3339(now_secs);
         let title = normalize_or_derive_title(title, &tags, kind, body);
-        let meta = FactMeta {
+        let observations = |session: Option<&str>| {
+            vec![crate::fact::Observation {
+                session: session.unwrap_or(author).to_owned(),
+                at: now_secs,
+            }]
+        };
+        let mut meta = FactMeta {
             id: id.clone(),
             author: author.to_string(),
             session: session.map(String::from),
@@ -219,7 +299,7 @@ impl MemoryStore {
             confidence: confidence.unwrap_or(0.8),
             tags,
             title,
-            supersedes,
+            supersedes: supersedes.clone(),
             ttl_days: details.ttl_days,
             deprecated: false,
             host_local: false,
@@ -228,7 +308,7 @@ impl MemoryStore {
             applies_to: details.applies_to,
             paths_inferred,
             links: vec![],
-            related: auto_related,
+            related,
             contradicts: vec![],
             tried: None,
             failed_because: None,
@@ -237,43 +317,291 @@ impl MemoryStore {
             contributors: vec![],
             last_verified_at: None,
             verified_by: details.verified_by,
-        };
-        let pending = PendingFact {
-            meta,
-            body: body.to_string(),
-            rationale,
+            review_mode: match tier {
+                Tier::AutoCommit => ReviewMode::AutoCommitted,
+                Tier::Staged => ReviewMode::Staged,
+                _ => ReviewMode::Reviewed,
+            },
+            trigger_source: (signal.trigger != Trigger::Review)
+                .then(|| signal.trigger.as_str().to_owned()),
+            topic_key: signal.topic_key.clone(),
+            quote: signal
+                .quote
+                .clone()
+                .filter(|_| signal.trigger.user_sourced()),
+            observations: match tier {
+                Tier::AutoCommit | Tier::Staged => observations(session),
+                _ => vec![],
+            },
+            staged_at: (tier == Tier::Staged).then(|| format_rfc3339(now_secs)),
+            auto_committed_at: (tier == Tier::AutoCommit).then(|| format_rfc3339(now_secs)),
         };
 
-        let md = pending_to_markdown(&pending)?;
-        let tmp = tmp_path(&self.root, &id);
-        let final_path = pending_path(&self.root, &id);
-        atomic_write(&tmp, &final_path, &md)?;
-
-        // metrics:propose 成功才记 — 路径上面的 dup / too-long 早返回了
-        let mut event = MetricsEvent::new(EventKind::Propose)
+        // Every tier records the same decision fields; only a draft that waits
+        // for the owner is a "propose" event, which the rolling quota counts.
+        let (confidence, fact_kind) = (meta.confidence, meta.kind.as_str().to_owned());
+        let event = |kind: EventKind| {
+            let mut event = MetricsEvent::new(kind)
                 .author(author)
                 .scope(scope.as_str())
-                .fact_id(&id);
-        if author.starts_with("auto_digest:") {
-            event.session_id = session.map(str::to_owned);
-        }
-        self.metrics.append(&event);
-        if !pending.meta.related.is_empty() {
-            self.metrics.append(
-                &MetricsEvent::new(EventKind::RelationSuggested)
-                    .author(author)
-                    .scope(scope.as_str())
-                    .fact_id(&id)
-                    .reason(format!("{} related candidates", pending.meta.related.len())),
-            );
-        }
+                .tier(tier.as_u8())
+                .trigger_source(signal.trigger.as_str())
+                .confidence(confidence)
+                .fact_kind(fact_kind.as_str());
+            if let Some(similarity) = top_dup_similarity {
+                event = event.top_dup_similarity(similarity);
+            }
+            if author.starts_with("auto_digest:") {
+                event.session_id = session.map(str::to_owned);
+            }
+            event
+        };
+        match tier {
+            Tier::AutoCommit => {
+                let fact = Fact {
+                    meta,
+                    body: body.to_string(),
+                };
+                self.validate_approval(&fact)?;
+                self.commit_to_facts(&fact)?;
+                self.record_accepted_relations(&fact);
+                self.metrics
+                    .append(&event(EventKind::AutoCommit).fact_id(&id));
+                Ok(ProposeResult::AutoCommitted { id })
+            }
+            Tier::Staged => {
+                // One conversation repeating a subject updates its own draft.
+                if let Some(key) = signal.topic_key.as_deref() {
+                    if let Some(previous) =
+                        self.staged_with_topic(session.unwrap_or(author), key)?
+                    {
+                        meta.id = previous.meta.id.clone();
+                        meta.created = previous.meta.created.clone();
+                        meta.observations = previous.meta.observations.clone();
+                        meta.staged_at = previous.meta.staged_at.clone();
+                    }
+                }
+                let fact = Fact {
+                    meta,
+                    body: body.to_string(),
+                };
+                self.validate_approval(&fact)?;
+                self.commit_to_facts(&fact)?;
+                self.record_accepted_relations(&fact);
+                self.metrics
+                    .append(&event(EventKind::Stage).fact_id(&fact.meta.id));
+                Ok(ProposeResult::Staged { id: fact.meta.id })
+            }
+            Tier::Excluded | Tier::Review => {
+                // One conversation repeating a subject replaces its own draft
+                // instead of adding a second item to the owner's queue.
+                if let Some(key) = signal.topic_key.as_deref() {
+                    if let Some(previous) = self.list_pending()?.into_iter().find(|p| {
+                        p.meta.session.as_deref() == session
+                            && p.meta.topic_key.as_deref() == Some(key)
+                    }) {
+                        meta.id = previous.meta.id.clone();
+                        meta.author = previous.meta.author.clone();
+                        meta.created = previous.meta.created.clone();
+                    }
+                }
+                let pending = PendingFact {
+                    meta,
+                    body: body.to_string(),
+                    rationale,
+                };
+                let md = pending_to_markdown(&pending)?;
+                let tmp = tmp_path(&self.root, &pending.meta.id);
+                let final_path = pending_path(&self.root, &pending.meta.id);
+                atomic_write(&tmp, &final_path, &md)?;
 
-        Ok(ProposeResult::Accepted { id })
+                // metrics:propose 成功才记 — 路径上面的 dup / too-long 早返回了
+                self.metrics
+                    .append(&event(EventKind::Propose).fact_id(&pending.meta.id));
+                if !pending.meta.related.is_empty() {
+                    self.metrics.append(
+                        &MetricsEvent::new(EventKind::RelationSuggested)
+                            .author(author)
+                            .scope(scope.as_str())
+                            .fact_id(&pending.meta.id)
+                            .reason(format!("{} related candidates", pending.meta.related.len())),
+                    );
+                }
+                Ok(ProposeResult::Accepted {
+                    id: pending.meta.id,
+                })
+            }
+        }
+    }
+
+    /// Fold a repeated rule into the note that already states it. A staged note
+    /// seen again from another conversation has earned its place in `facts/`.
+    fn absorb(
+        &mut self,
+        id: &str,
+        author: &str,
+        session: Option<&str>,
+        details: &ProposalDetails,
+    ) -> Result<ProposeResult> {
+        let mut fact = self.read(id)?;
+        let staged = fact.meta.review_mode == ReviewMode::Staged;
+        if let Some(session) = session.filter(|s| !s.is_empty()) {
+            if !fact.meta.observations.iter().any(|o| o.session == session) {
+                fact.meta.observations.push(crate::fact::Observation {
+                    session: session.to_owned(),
+                    at: now_secs(),
+                });
+            }
+        }
+        if author != fact.meta.author
+            && fact.meta.contributors.len() < 16
+            && !fact.meta.contributors.iter().any(|s| s == author)
+        {
+            fact.meta.contributors.push(author.to_owned());
+        }
+        for item in &details.evidence {
+            if fact.meta.evidence.len() < 12 && !fact.meta.evidence.contains(item) {
+                fact.meta.evidence.push(item.clone());
+            }
+        }
+        for item in &details.verified_by {
+            if fact.meta.verified_by.len() < 16 && !fact.meta.verified_by.contains(item) {
+                fact.meta.verified_by.push(item.clone());
+            }
+        }
+        let conversations = fact
+            .meta
+            .observations
+            .iter()
+            .map(|o| o.session.as_str())
+            .collect::<HashSet<_>>()
+            .len();
+        self.metrics.append(
+            &MetricsEvent::new(EventKind::Merge)
+                .author(author)
+                .scope(&fact.meta.scope)
+                .fact_id(id),
+        );
+        if staged && conversations >= 2 {
+            self.promote_locked(&mut fact, "second sighting")?;
+            return Ok(ProposeResult::Promoted { id: id.to_owned() });
+        }
+        self.commit_to_facts(&fact)?;
+        Ok(ProposeResult::Merged { id: id.to_owned() })
+    }
+
+    /// Notes in the visible scopes that state a similar rule, most similar first.
+    fn near_duplicates(
+        &self,
+        scopes: &[String],
+        body: &str,
+        normalized: &str,
+        restrictions: &[String],
+    ) -> Result<Vec<DuplicateCandidate>> {
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::new();
+        for scope in scopes {
+            let query = format!("{body} {}", similarity::concept_words(body).join(" "));
+            let hits = self.search_active_unlogged(&SearchOpts {
+                query: &query,
+                scope: Some(scope),
+                top_k: DUP_CANDIDATES_K,
+                include_staged: true,
+                ..Default::default()
+            })?;
+            for hit in hits {
+                if !seen.insert(hit.id.clone()) {
+                    continue;
+                }
+                let (existing, paths, staged): (String, String, bool) = self.conn.query_row(
+                    "SELECT body, CASE WHEN paths_inferred THEN '[]' ELSE applies_to END,
+                            review_mode = 'staged'
+                     FROM facts WHERE id=?1",
+                    [&hit.id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                if !same_paths(&paths, restrictions)? {
+                    continue;
+                }
+                let similarity =
+                    similarity::similarity(normalized, &normalize_body(&existing)).hybrid;
+                if similarity >= GRAY_THRESHOLD {
+                    candidates.push(DuplicateCandidate {
+                        id: hit.id.clone(),
+                        similarity,
+                        snippet: hit.snippet.clone(),
+                        scope: hit.scope.clone(),
+                        tags: hit.tags.clone(),
+                        staged,
+                    });
+                }
+            }
+        }
+        candidates.sort_by(|a, b| {
+            b.similarity
+                .total_cmp(&a.similarity)
+                .then_with(|| a.staged.cmp(&b.staged))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        candidates.truncate(DUP_CANDIDATES_K);
+        Ok(candidates)
+    }
+
+    /// Whether the closest candidates already contradict each other.
+    fn disputed(&self, candidates: &[DuplicateCandidate]) -> Result<bool> {
+        for pair in candidates
+            .iter()
+            .take(3)
+            .zip(candidates.iter().skip(1).take(3))
+        {
+            let linked: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM links WHERE kind = 'contradicts'
+                    AND ((src_id = ?1 AND dst_id = ?2) OR (src_id = ?2 AND dst_id = ?1)))",
+                params![pair.0.id, pair.1.id],
+                |row| row.get(0),
+            )?;
+            if linked {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `id` may be replaced by a note in `scope`, and whether the
+    /// owner approved it as a core rule.
+    fn replacement_target(&self, id: &str, scope: &str) -> Result<Option<bool>> {
+        let Ok(fact) = self.read(id) else {
+            return Ok(None);
+        };
+        if fact.meta.scope != scope || fact.meta.deprecated {
+            return Ok(None);
+        }
+        Ok(Some(
+            fact.meta.review_mode == ReviewMode::Reviewed
+                && matches!(fact.meta.kind, Kind::Invariant | Kind::Preference),
+        ))
+    }
+
+    fn staged_with_topic(&self, session: &str, key: &str) -> Result<Option<Fact>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id FROM facts WHERE review_mode = 'staged' AND deprecated = 0 AND session = ?1
+                AND json_extract(topic_key, '$') = ?2 ORDER BY staged_ts DESC LIMIT 1",
+        )?;
+        let id: Option<String> = stmt.query_row(params![session, key], |row| row.get(0)).ok();
+        id.map(|id| self.read(&id)).transpose()
     }
 
     fn validate_replacement(&self, target: Option<&str>, scope: &str) -> Result<()> {
         if let Some(id) = target {
             persistence::check_id(id)?;
+            // A new version may replace a draft that is still waiting.
+            if let Ok(draft) = self.read_pending(id) {
+                anyhow::ensure!(
+                    draft.meta.scope == scope,
+                    "replacement requires a proposal in the same scope"
+                );
+                return Ok(());
+            }
             let old = self.read(id).context("replacement target unavailable")?;
             anyhow::ensure!(
                 old.meta.id == id && old.meta.scope == scope && !old.meta.deprecated,
@@ -339,6 +667,7 @@ impl MemoryStore {
                     snippet,
                     scope: scope.to_owned(),
                     tags: vec![],
+                    staged: false,
                 }));
             }
         }
@@ -394,8 +723,56 @@ fn validate_content(body: &str, confidence: f32, tags: &[String]) -> Result<()> 
     Ok(())
 }
 
+/// Whether a value starts like an absolute path on this or any platform.
+fn absolute_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with(['/', '\\', '~'])
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\'))
+        || path.starts_with("\\\\")
+}
+
+/// Keep paths relative to the workspace. A path inside the workspace the
+/// proposal was made from is rewritten; any other absolute path is refused,
+/// because it would only make sense on the machine that wrote it.
+fn relative_to_workspace(path: &str, workspace: Option<&Path>) -> Result<String> {
+    if !absolute_prefix(path) {
+        return Ok(path.to_owned());
+    }
+    let unified = path.replace('\\', "/");
+    let root = workspace
+        .filter(|root| !root.as_os_str().is_empty())
+        .map(|root| {
+            root.to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_owned()
+        });
+    let Some(root) = root.filter(|root| !root.is_empty()) else {
+        anyhow::bail!("absolute paths are not allowed; use a path relative to the workspace");
+    };
+    // Only a drive letter is case-insensitive; POSIX paths keep their case.
+    let same_root = |prefix: &str| {
+        if root.ends_with(':') || root.get(..2).is_some_and(|drive| drive.ends_with(':')) {
+            prefix.eq_ignore_ascii_case(&root)
+        } else {
+            prefix == root
+        }
+    };
+    let inside =
+        unified.get(..root.len()).is_some_and(same_root) && unified[root.len()..].starts_with('/');
+    let rest = unified[root.len()..].trim_start_matches('/');
+    anyhow::ensure!(
+        inside && !rest.is_empty(),
+        "absolute paths are not allowed; use a path relative to the workspace"
+    );
+    Ok(rest.to_owned())
+}
+
 impl ProposalDetails {
-    fn validate(&mut self) -> Result<()> {
+    fn validate(&mut self, workspace: Option<&Path>) -> Result<()> {
         anyhow::ensure!(
             self.evidence.len() <= 12
                 && self.applies_to.len() <= 16
@@ -409,9 +786,17 @@ impl ProposalDetails {
                 !item.is_empty() && item.len() <= 512 && !item.chars().any(char::is_control),
                 "invalid evidence or path"
             );
+            let value = std::mem::take(item);
+            *item = relative_to_workspace(&value, workspace)?;
         }
         self.applies_to = normalized_paths(&self.applies_to);
         for pattern in &self.applies_to {
+            anyhow::ensure!(
+                !pattern
+                    .split('/')
+                    .any(|part| matches!(part, "" | "." | "..")),
+                "invalid applies_to glob"
+            );
             super::retrieval::checked_glob(pattern).context("invalid applies_to glob")?;
         }
         Ok(())
@@ -440,18 +825,4 @@ fn suggest_kind(body: &str) -> Kind {
         }
     }
     Kind::Gotcha
-}
-
-/// Sørensen–Dice on distinct bigrams. Ranking bonuses must not turn a popular
-/// but unrelated rule into a duplicate. Short rules require exact matches.
-fn text_overlap(a: &str, b: &str) -> f32 {
-    fn pairs(s: &str) -> HashSet<(char, char)> {
-        s.chars().zip(s.chars().skip(1)).collect()
-    }
-    let x = pairs(a);
-    let y = pairs(b);
-    if x.len().min(y.len()) < 8 {
-        return 0.;
-    }
-    2. * x.intersection(&y).count() as f32 / (x.len() + y.len()) as f32
 }

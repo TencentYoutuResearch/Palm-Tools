@@ -590,19 +590,20 @@ pub async fn memory_review(hub: &Hub, id: &str, verdict: ReviewVerdict) -> Resul
     let mem = memory_vault(hub)?;
     let verdict = verdict.into_verdict()?;
     route_memory(hub, &mem).await?;
-    let (outcome, author) = {
+    let (outcome, author, trigger_source) = {
         let mut store = mem.store.lock().await;
         let pending = store.read_pending(id)?;
         let author = pending.meta.author.clone();
+        let trigger_source = pending.meta.trigger_source.clone();
         let outcome = store.review(id, verdict)?;
-        (outcome, author)
+        (outcome, author, trigger_source)
     };
     let max_energy = kode_memory::budget::MAX_ENERGY;
     let energy = {
         let mut budget = mem.budget.lock().await;
         match outcome {
             kode_memory::store::ReviewOutcome::Approved => {
-                let _ = budget.add(&author, kode_memory::budget::REWARD_APPROVE);
+                let _ = budget.add(&author, kode_memory::budget::approve_refund(trigger_source.as_deref()));
             }
             kode_memory::store::ReviewOutcome::Rejected => {
                 let _ = budget.penalize(&author, kode_memory::budget::PENALTY_REJECT);
@@ -677,6 +678,135 @@ pub async fn memory_verify(hub: &Hub, id: &str) -> Result<Value> {
     let mem = memory_vault(hub)?;
     let mut store = mem.store.lock().await;
     Ok(json!({ "health": store.verify_fact(id)? }))
+}
+
+/// Owner-only audit trail of automatic admission. The same data feeds the
+/// daily summary: each row carries the id that reverts it.
+pub async fn memory_auto_committed(
+    hub: &Hub,
+    hours: u64,
+    scope: Option<&str>,
+) -> Result<Value> {
+    let mem = memory_vault(hub)?;
+    let routing = route_memory(hub, &mem).await?;
+    let scope = scope.map(|scope| routing.scope(scope));
+    let (records, staged) = {
+        let store = mem.store.lock().await;
+        (
+            store.auto_committed_since(scope.as_deref(), hours.clamp(1, 24 * 365))?,
+            store.list_staged()?,
+        )
+    };
+    let items: Vec<Value> = records
+        .iter()
+        .map(|record| {
+            json!({
+                "id": record.id,
+                "revert_id": record.id,
+                "revert": format!("/api/v1/messaging/memory/facts/{}/revert", record.id),
+                "title": record.title,
+                "kind": record.kind,
+                "scope": record.scope,
+                "scope_subject": routing.presentation(&record.scope),
+                "trigger_source": record.trigger_source,
+                "committed_at": record.committed_at,
+                "snippet": record.snippet,
+                "supersedes": record.supersedes,
+                "reverted": record.reverted,
+            })
+        })
+        .collect();
+    let observations: Vec<Value> = staged
+        .iter()
+        .map(|note| {
+            json!({
+                "id": note.hit.id, "kind": note.hit.kind, "scope": note.hit.scope,
+                "staged_at": note.staged_at, "days_left": note.days_left,
+                "observations": note.observations, "trigger_source": note.trigger_source,
+                "snippet": note.hit.snippet,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "hours": hours,
+        "auto_committed": items,
+        "staged": observations,
+        "counts": {
+            "auto_committed": records.iter().filter(|r| !r.reverted).count(),
+            "reverted": records.iter().filter(|r| r.reverted).count(),
+            "staged": staged.len(),
+        },
+    }))
+}
+
+/// Owner-only way back from an automatic admission. What the note had retired
+/// becomes active again, and automatic admission for its author pauses.
+pub async fn memory_revert(hub: &Hub, id: &str, reason: &str) -> Result<Value> {
+    let mem = memory_vault(hub)?;
+    let reason = reason.trim();
+    let reason = if reason.is_empty() {
+        "reverted by owner"
+    } else {
+        reason
+    };
+    let report = {
+        let mut store = mem.store.lock().await;
+        let author = store.read(id)?.meta.author;
+        let report = store.revert(id, reason)?;
+        if report.automatic {
+            let mut budget = mem.budget.lock().await;
+            let _ = budget.penalize(&author, kode_memory::budget::PENALTY_REVERT);
+            let until = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+                + kode_memory::budget::SUSPEND_SECS;
+            let _ = budget.suspend(&author, until);
+        }
+        report
+    };
+    if mem.root.join("vault/.git").is_dir() && kode_memory::git_sync::is_enabled(&mem.root) {
+        let root = mem.root.clone();
+        let message = format!("kode-memory: revert {id}");
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = kode_memory::git_sync::commit_and_push(&root, &message) {
+                tracing::warn!(%error, "memory git sync failed after revert");
+            }
+        });
+    }
+    Ok(json!({
+        "id": report.id, "restored": report.restored, "automatic": report.automatic,
+    }))
+}
+
+/// Experience recorded for each project.
+pub async fn memory_experiences(hub: &Hub, scope: Option<&str>) -> Result<Value> {
+    let mem = memory_vault(hub)?;
+    let routing = route_memory(hub, &mem).await?;
+    let scope = scope.map(|scope| routing.scope(scope));
+    let projects = mem.store.lock().await.experiences(scope.as_deref())?;
+    Ok(json!({ "projects": projects }))
+}
+
+/// Compare the vault with a backend's own `MEMORY.md` index.
+pub async fn memory_parity(
+    hub: &Hub,
+    index: &std::path::Path,
+    scope: Option<&str>,
+) -> Result<Value> {
+    anyhow::ensure!(
+        index.file_name().and_then(|n| n.to_str()) == Some("MEMORY.md"),
+        "the index must be a MEMORY.md file"
+    );
+    let text = tokio::fs::read_to_string(index).await?;
+    let entries = kode_memory::parity::parse_memory_index(&text);
+    let mem = memory_vault(hub)?;
+    let routing = route_memory(hub, &mem).await?;
+    let scopes: Vec<String> = scope
+        .map(|scope| vec![routing.scope(scope)])
+        .unwrap_or_default();
+    let report = mem.store.lock().await.parity(&entries, &scopes)?;
+    Ok(serde_json::to_value(&report)?)
 }
 
 /// Owner-only soft deprecation of an approved fact.
@@ -780,7 +910,9 @@ mod tests {
         let routing = super::super::memory_routing::Routing::new(&hub, &vault);
         assert!(!routing.is_child("native-thread"));
         let result = tool(&hub, "session-main", "memory_propose", args.clone()).await.unwrap();
-        assert_eq!(result["status"], "pending_review");
+        // The partner has no project here, so its own inference is only observed.
+        assert_eq!(result["status"], "staged");
+        assert!(result["id"].as_str().is_some());
         let denied = tool(&hub, "session-child", "memory_propose", args).await.unwrap_err();
         assert_eq!(denied.to_string(), "Only the parent session can propose memories");
     }
@@ -1007,7 +1139,10 @@ mod tests {
         let budget = tool(&hub, "session-a", "memory_budget_status", json!({})).await.unwrap();
         assert_eq!(budget["author"], "bot:bot_example");
         assert_eq!(budget["scope"], "bot:bot_example");
-        assert!((budget["energy"].as_f64().unwrap() - 14.0).abs() < 0.05);
+        // A shared rule waits for the owner, and a draft waiting for review
+        // costs COST_REVIEW rather than the provisional COST_PROPOSE.
+        let waiting = kode_memory::budget::MAX_ENERGY - kode_memory::budget::COST_REVIEW;
+        assert!((budget["energy"].as_f64().unwrap() as f32 - waiting).abs() < 0.05);
 
         assert!(tool(&hub, "session-a", "memory_propose", json!({"body":"child"}))
             .await.unwrap_err().to_string().contains("parent session"));
@@ -1038,7 +1173,7 @@ mod tests {
         }
 
 
-        // Edit & Approve p1: refunds full COST_PROPOSE (REWARD_APPROVE == 1.0)
+        // Edit & Approve p1: refunds exactly what the draft cost
         let approved = memory_review(
             &hub,
             &id1,
@@ -1057,8 +1192,8 @@ mod tests {
         assert_eq!(approved["outcome"], "approved");
         assert_eq!(approved["remaining_pending"], 1);
         let expected_after_approve = kode_memory::budget::MAX_ENERGY
-            - 2.0 * kode_memory::budget::COST_PROPOSE
-            + kode_memory::budget::REWARD_APPROVE;
+            - 2.0 * kode_memory::budget::COST_REVIEW
+            + kode_memory::budget::approve_refund(Some("agent"));
         assert!(
             (approved["author_energy"].as_f64().unwrap() as f32 - expected_after_approve).abs()
                 < 0.05

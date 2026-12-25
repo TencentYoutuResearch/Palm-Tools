@@ -95,7 +95,7 @@ impl MemoryStore {
              )
              SELECT f.id, f.kind, f.created_ts, f.last_verified_ts, f.ttl_days,
                     coalesce(u.useful_count, 0), coalesce(u.invalid_count, 0),
-                    u.last_use, u.last_dispute,
+                    u.last_use, u.last_dispute, f.review_mode,
                     f.body, f.evidence, f.contributors, f.applies_to
              FROM json_each(?1) page
              JOIN facts f ON f.id=page.value
@@ -115,10 +115,10 @@ impl MemoryStore {
                 hit,
                 health: FactHealth::from_row(row, now)?,
                 ttl_days: row.get(4)?,
-                body: row.get(9)?,
-                evidence: serde_json::from_str(row.get_ref(10)?.as_str()?)?,
-                contributors: serde_json::from_str(row.get_ref(11)?.as_str()?)?,
-                applies_to: serde_json::from_str(row.get_ref(12)?.as_str()?)?,
+                body: row.get(10)?,
+                evidence: serde_json::from_str(row.get_ref(11)?.as_str()?)?,
+                contributors: serde_json::from_str(row.get_ref(12)?.as_str()?)?,
+                applies_to: serde_json::from_str(row.get_ref(13)?.as_str()?)?,
             });
         }
         Ok(facts)

@@ -23604,6 +23604,24 @@
       "ru": "Эта запись неактивна или помечена как устаревшая. Обновите и повторите попытку.",
       "pt": "Esta memória está inativa ou descontinuada. Atualize e tente novamente."
     },
+    "记忆索引路径无效，需要指向 backend 的 MEMORY.md 文件。": {
+      "en": "The memory index path is invalid. It must point to the backend's MEMORY.md file.",
+      "ja": "メモリ索引のパスが無効です。backend の MEMORY.md ファイルを指定してください。",
+      "es": "La ruta del índice de memoria no es válida. Debe apuntar al archivo MEMORY.md del backend.",
+      "fr": "Le chemin de l'index de mémoire est invalide. Il doit désigner le fichier MEMORY.md du backend.",
+      "de": "Der Pfad zum Speicherindex ist ungültig. Er muss auf die MEMORY.md-Datei des Backends zeigen.",
+      "ru": "Недопустимый путь к индексу памяти. Он должен указывать на файл MEMORY.md backend.",
+      "pt": "O caminho do índice de memória é inválido. Ele deve apontar para o arquivo MEMORY.md do backend."
+    },
+    "观察池中的记忆通过使用反馈转正或淘汰，不能撤销。": {
+      "en": "A memory in the observation pool is admitted or dropped by usage feedback; it cannot be reverted.",
+      "ja": "観察プールのメモリは使用フィードバックで採用または除外されます。取り消すことはできません。",
+      "es": "Una memoria en el grupo de observación se admite o se descarta según el uso; no se puede revertir.",
+      "fr": "Une mémoire en cours d'observation est admise ou écartée selon les retours d'utilisation ; elle ne peut pas être rétablie.",
+      "de": "Ein Speichereintrag im Beobachtungspool wird durch Nutzungsfeedback aufgenommen oder verworfen; er kann nicht zurückgenommen werden.",
+      "ru": "Запись в пуле наблюдения принимается или удаляется по отзывам об использовании; отменить её нельзя.",
+      "pt": "Uma memória no pool de observação é admitida ou descartada pelo feedback de uso; não pode ser revertida."
+    },
     "这段时间里伙伴的提醒先攒着，结束后合成一条发给你。定时任务照常运行。": {
       "en": "During this window, partner notifications are held and sent to you as one message when it ends. Scheduled tasks still run as usual.",
       "de": "In diesem Zeitraum werden die Hinweise des Partners gesammelt und danach als eine Nachricht an dich gesendet. Geplante Aufgaben laufen wie gewohnt weiter.",

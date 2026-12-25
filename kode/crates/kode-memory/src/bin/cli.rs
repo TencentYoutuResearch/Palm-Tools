@@ -14,6 +14,11 @@
 //!   migrate-scopes [--dry-run]   预览/幂等合并历史子目录、worktree 分裂 Scope
 //!   backfill-metadata [--dry-run] 预览/幂等回填 applies_to 与 subsystem
 //!   heal-runtime [--dry-run]     预览/自愈 MCP 与 Hook 配置漂移
+//!   auto-committed [--hours N]   静默审计流:近期自动入库的记忆(含 ULID 与 Revert 用 id)
+//!   staged                       14 天观察池中的记忆
+//!   revert <id> [--reason]       撤销一条自动入库的记忆,恢复被它替换的旧条
+//!   experiences [--scope S]      按项目聚合的经验(recipe / gotcha / invariant 与证据)
+//!   parity-check --index FILE    对照 backend 自己的 MEMORY.md,报告双写漂移
 //!
 //! 路径默认 ~/.kode-memory,可用 --root 或 env KODE_MEMORY_ROOT 覆盖。
 
@@ -22,10 +27,11 @@ use chrono::{DateTime, Local};
 use clap::{Parser, Subcommand, ValueEnum};
 use kode_memory::{
     budget::{
-        BudgetError, BudgetStore, COST_PROPOSE, MAX_ENERGY, PENALTY_BLACKLIST, PENALTY_REJECT,
-        REWARD_APPROVE,
+        approve_refund, BudgetError, BudgetStore, COST_PROPOSE, MAX_ENERGY, PENALTY_BLACKLIST,
+        PENALTY_REJECT, PENALTY_REVERT, SUSPEND_SECS,
     },
     git_sync::{self, SyncOpts},
+    parity,
     store::{ProposeResult, ReviewOutcome, Verdict},
     Kind, MemoryStore, Scope,
 };
@@ -215,6 +221,44 @@ enum Cmd {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
+    /// List memory that entered facts/ without a review click (default: last 7 days)
+    AutoCommitted {
+        #[arg(long, default_value_t = 168)]
+        hours: u64,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// List memory waiting in the observation pool
+    Staged {
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Undo an automatic admission and restore what it replaced
+    Revert {
+        id: String,
+        #[arg(long, default_value = "reverted by owner")]
+        reason: String,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Show the experience recorded for each project
+    Experiences {
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Compare the vault with a backend's own MEMORY.md index (dual-write drift)
+    ParityCheck {
+        #[arg(long)]
+        index: PathBuf,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
@@ -353,7 +397,207 @@ fn main() -> Result<()> {
             let report = kode_memory::store::backfill_metadata(&root, dry_run)?;
             print_migration_report(&report, json)
         }
+        Cmd::AutoCommitted { hours, scope, json } => {
+            cmd_auto_committed(&root, hours, scope.as_deref(), json)
+        }
+        Cmd::Staged { json } => cmd_staged(&root, json),
+        Cmd::Revert { id, reason, json } => cmd_revert(&root, &id, &reason, json),
+        Cmd::Experiences { scope, json } => cmd_experiences(&root, scope.as_deref(), json),
+        Cmd::ParityCheck { index, scope, json } => {
+            cmd_parity(&root, &index, scope.as_deref(), json)
+        }
     }
+}
+
+/// Open without locking or reconciling. A vault that has no index yet, such as
+/// one copied from another machine, is indexed once.
+fn read_only_store(root: &std::path::Path) -> Result<MemoryStore> {
+    MemoryStore::open_index_only(root).or_else(|_| MemoryStore::open(root))
+}
+
+/// The silent audit trail of automatic admission. It never opens the review
+/// queue: a note that needed the owner is in `pending`, not here. The read-only
+/// commands below never lock, reconcile or migrate the vault.
+fn cmd_auto_committed(
+    root: &std::path::Path,
+    hours: u64,
+    scope: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    let store = read_only_store(root)?;
+    let records = store.auto_committed_since(scope, hours)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "hours": hours, "scope": scope, "count": records.len(),
+                "items": records.iter().map(|r| serde_json::json!({
+                    "id": r.id, "revert_id": r.id, "title": r.title, "kind": r.kind, "scope": r.scope,
+                    "trigger_source": r.trigger_source, "committed_at": r.committed_at,
+                    "snippet": r.snippet, "supersedes": r.supersedes, "reverted": r.reverted,
+                })).collect::<Vec<_>>(),
+            }))?
+        );
+        return Ok(());
+    }
+    if records.is_empty() {
+        println!("{}(最近 {}h 没有自动入库){}", c_dim(), hours, c_reset());
+        return Ok(());
+    }
+    println!(
+        "{}最近 {}h 自动入库 {} 条{}",
+        c_bold(),
+        hours,
+        records.len(),
+        c_reset()
+    );
+    for r in &records {
+        println!(
+            "  {} {} [{}] {}{}{}",
+            c_dim_text(&local_time(&r.committed_at)),
+            r.id,
+            r.kind,
+            first_line_clip(&r.snippet, 100),
+            if r.reverted { " (已撤销)" } else { "" },
+            c_dim()
+        );
+    }
+    println!(
+        "{}  撤销:kode-memory revert <id> --reason <原因>{}",
+        c_dim(),
+        c_reset()
+    );
+    Ok(())
+}
+
+fn cmd_staged(root: &std::path::Path, json: bool) -> Result<()> {
+    let store = read_only_store(root)?;
+    let records = store.list_staged()?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &serde_json::json!({ "count": records.len(), "items": records })
+            )?
+        );
+        return Ok(());
+    }
+    if records.is_empty() {
+        println!("{}(观察池为空){}", c_dim(), c_reset());
+        return Ok(());
+    }
+    println!("{}观察池 {} 条{}", c_bold(), records.len(), c_reset());
+    for r in &records {
+        println!(
+            "  {} {} [{}] 剩余 {} 天 · {} 个会话 · {}",
+            c_dim_text(&local_time(&r.staged_at)),
+            r.hit.id,
+            r.hit.kind,
+            r.days_left,
+            r.observations,
+            first_line_clip(&r.hit.snippet, 100)
+        );
+    }
+    Ok(())
+}
+
+fn cmd_revert(root: &std::path::Path, id: &str, reason: &str, json: bool) -> Result<()> {
+    let mut store = MemoryStore::open(root)?;
+    let author = store.read(id)?.meta.author;
+    let report = store.revert(id, reason)?;
+    if report.automatic {
+        let mut budget = BudgetStore::open(root)?;
+        let _ = budget.penalize(&author, PENALTY_REVERT);
+        let _ = budget.suspend(&author, now_unix() + SUSPEND_SECS);
+    }
+    if git_sync::is_enabled(root) {
+        if let Err(e) = git_sync::commit_and_push(root, &format!("kode-memory: revert {id}")) {
+            eprintln!("{}  ⚠ git sync failed: {}{}", c_yellow(), e, c_reset());
+        }
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "id": report.id, "restored": report.restored, "automatic": report.automatic,
+            }))?
+        );
+    } else {
+        println!("{}✓ reverted{} {}", c_green(), c_reset(), report.id);
+        for restored in &report.restored {
+            println!("  恢复了被它替换的旧条:{restored}");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_experiences(root: &std::path::Path, scope: Option<&str>, json: bool) -> Result<()> {
+    let store = read_only_store(root)?;
+    let projects = store.experiences(scope)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&projects)?);
+        return Ok(());
+    }
+    if projects.is_empty() {
+        println!("{}(没有项目级经验){}", c_dim(), c_reset());
+        return Ok(());
+    }
+    for project in &projects {
+        let counts: Vec<String> = project
+            .counts
+            .iter()
+            .map(|(kind, n)| format!("{kind} {n}"))
+            .collect();
+        println!(
+            "{}{} ({}){}",
+            c_bold(),
+            project.slug,
+            counts.join(", "),
+            c_reset()
+        );
+        for item in project.items.iter().take(10) {
+            println!(
+                "  [{}] {} {}",
+                item.kind,
+                item.id,
+                first_line_clip(&item.snippet, 100)
+            );
+        }
+        if project.items.len() > 10 {
+            println!(
+                "{}  ... 还有 {} 条{}",
+                c_dim(),
+                project.items.len() - 10,
+                c_reset()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_parity(
+    root: &std::path::Path,
+    index: &PathBuf,
+    scope: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    let entries = parity::parse_memory_index(&std::fs::read_to_string(index)?);
+    let store = read_only_store(root)?;
+    let scopes: Vec<String> = scope.map(|s| vec![s.to_owned()]).unwrap_or_default();
+    let report = store.parity(&entries, &scopes)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("{}", parity::render(&report));
+    }
+    Ok(())
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn cmd_heal_runtime(dry_run: bool, json: bool) -> Result<()> {
@@ -615,6 +859,24 @@ fn cmd_propose(
                 max
             );
         }
+        // Nothing below this line stores a draft, so the provisional charge goes back.
+        ProposeResult::Excluded { reason } => {
+            let _ = budget.add(author, COST_PROPOSE);
+            println!(
+                "{}✗ 已排除（{}）{}:内容不会写入记忆。凭据、转述的系统消息、一次性细节和变更摘要不属于长期记忆。",
+                c_red(),
+                reason,
+                c_reset()
+            );
+        }
+        ProposeResult::Merged { id } => {
+            let _ = budget.add(author, COST_PROPOSE);
+            println!("{}ℹ 规则已存在{}:证据已并入 {}", c_dim(), c_reset(), id);
+        }
+        // The manual entry always asks for a review.
+        ProposeResult::AutoCommitted { .. }
+        | ProposeResult::Staged { .. }
+        | ProposeResult::Promoted { .. } => unreachable!("manual proposals request review"),
     }
     Ok(())
 }
@@ -710,6 +972,7 @@ fn cmd_review(
     let mut budget = BudgetStore::open(root)?;
     let pending = store.read_pending(id)?;
     let author = pending.meta.author.clone();
+    let trigger_source = pending.meta.trigger_source.clone();
 
     let v = match verdict {
         VerdictArg::Approve => Verdict::Approve,
@@ -746,7 +1009,7 @@ fn cmd_review(
     let outcome_str;
     match outcome {
         ReviewOutcome::Approved => {
-            let _ = budget.add(&author, REWARD_APPROVE);
+            let _ = budget.add(&author, approve_refund(trigger_source.as_deref()));
             outcome_str = "approved";
             if !json {
                 println!(

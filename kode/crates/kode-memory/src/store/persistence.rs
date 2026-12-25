@@ -26,7 +26,7 @@ pub(super) fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn mark_deprecated(fact: &mut Fact, reason: &str) {
+pub(super) fn mark_deprecated(fact: &mut Fact, reason: &str) {
     if !fact.meta.deprecated {
         fact.meta.deprecated = true;
         fact.body
@@ -58,21 +58,41 @@ fn looks_like_fact(path: &Path, text: &str) -> bool {
     id && scope
 }
 
-/// Read the durable facts without writing notes, creating a vault or migrating
-/// a legacy layout. A dry run can use this without opening an index.
+/// Read the durable notes without writing them, creating a vault or migrating
+/// a legacy layout. A dry run can use this without opening an index. Approved
+/// notes win over a staged copy left behind by an interrupted move.
 pub(super) fn read_notes(
     root: &Path,
     index: Option<&Connection>,
 ) -> Result<BTreeMap<String, (PathBuf, Fact)>> {
-    let mut notes = BTreeMap::new();
-    let dir = if index.is_none() && !vault_dir(root).try_exists()? {
+    let legacy = index.is_none() && !vault_dir(root).try_exists()?;
+    let facts = if legacy {
         root.join("facts")
     } else {
         facts_dir(root)
     };
-    let entries = match fs::read_dir(&dir) {
+    let mut notes = read_dir_notes(root, index, &facts, legacy)?;
+    if !legacy {
+        for (id, entry) in read_dir_notes(root, index, &staged_dir(root), false)? {
+            notes.entry(id).or_insert(entry);
+        }
+    }
+    Ok(notes)
+}
+
+fn read_dir_notes(
+    root: &Path,
+    index: Option<&Connection>,
+    dir: &Path,
+    legacy: bool,
+) -> Result<BTreeMap<String, (PathBuf, Fact)>> {
+    let mut notes = BTreeMap::new();
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(error) if index.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if legacy && error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(notes);
+        }
+        Err(error) if dir == staged_dir(root) && error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(notes);
         }
         Err(error) => return Err(error).with_context(|| format!("read {}", dir.display())),
@@ -132,6 +152,7 @@ impl MemoryStore {
     /// and commit a consistent snapshot of facts, FTS and edges in one transaction.
     pub(crate) fn reconcile_locked(&mut self) -> Result<usize> {
         let mut notes = read_notes(&self.root, Some(&self.conn))?;
+        self.drop_stale_staged(&notes)?;
         let superseded: HashSet<_> = notes
             .values()
             .filter_map(|(_, fact)| fact.meta.supersedes.clone())
@@ -206,6 +227,31 @@ impl MemoryStore {
         Ok(changes)
     }
 
+    /// An interrupted move between pools can leave a second copy of a note.
+    /// The approved copy is the durable one; the staged leftover is removed.
+    fn drop_stale_staged(&self, notes: &BTreeMap<String, (PathBuf, Fact)>) -> Result<()> {
+        let staged = staged_dir(&self.root);
+        if !staged.try_exists()? {
+            return Ok(());
+        }
+        for entry in fs::read_dir(&staged)? {
+            let path = entry?.path();
+            let Some(leaf) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let Some(id) = leaf.split('-').next() else {
+                continue;
+            };
+            if notes
+                .get(id)
+                .is_some_and(|(kept, _)| kept.parent() != Some(staged.as_path()))
+            {
+                fs::remove_file(&path).with_context(|| format!("remove {}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn begin_review(&mut self, id: &str) -> Result<File> {
         check_id(id)?;
         let lock = self.lock_vault()?;
@@ -230,33 +276,56 @@ impl MemoryStore {
     }
 
     /// The caller holds the vault lock. Preserve the actual filename on
-    /// edits, even if the title/slug changed in Obsidian.
+    /// edits, even if the title/slug changed in Obsidian. A note lives in
+    /// `staged/` while it is observed and moves to `facts/` when admitted.
     pub(super) fn commit_to_facts(&mut self, fact: &Fact) -> Result<()> {
         check_id(&fact.meta.id)?;
         let previous = self.resolve_fact_path(&fact.meta.id);
+        let staged = fact.meta.review_mode == ReviewMode::Staged;
+        let dir = if staged {
+            staged_dir(&self.root)
+        } else {
+            facts_dir(&self.root)
+        };
+        std::fs::create_dir_all(&dir)?;
         let mut retired = None;
         if previous.is_none() {
             if let Some(old_id) = &fact.meta.supersedes {
-                let mut old = self.read(old_id)?;
-                mark_deprecated(&mut old, "superseded");
-                let original = self
-                    .resolve_fact_path(old_id)
-                    .context("missing superseded fact")?;
-                retired = Some((original, old));
+                // The target may still be a draft in the review queue.
+                if let Ok(mut old) = self.read(old_id) {
+                    mark_deprecated(&mut old, "superseded");
+                    let original = self
+                        .resolve_fact_path(old_id)
+                        .context("missing superseded fact")?;
+                    retired = Some((original, old));
+                }
             }
         }
-        let path = previous
-            .unwrap_or_else(|| fact_path(&self.root, &fact.meta.id, fact.meta.title.as_deref()));
+        let path = match &previous {
+            Some(old) if old.parent() == Some(dir.as_path()) => old.clone(),
+            Some(old) => dir.join(old.file_name().unwrap_or_default()),
+            None => {
+                let fresh = fact_path(&self.root, &fact.meta.id, fact.meta.title.as_deref());
+                dir.join(fresh.file_name().unwrap_or_default())
+            }
+        };
         self.write_note(&path, fact)?;
         if let Some((original, old)) = &retired {
             self.write_note(original, old)?;
         }
         let tx = self.conn.transaction()?;
         index_fact(&tx, fact, &path, false)?;
-        if let Some((original, old)) = retired {
-            index_fact(&tx, &old, &original, false)?;
+        if let Some((original, old)) = &retired {
+            index_fact(&tx, &old, original, false)?;
         }
         tx.commit()?;
+        if let Some(old) = previous {
+            if old != path {
+                // The index already points at the new copy; reconcile cleans up
+                // if the process ends before this removal.
+                let _ = fs::remove_file(old);
+            }
+        }
         Ok(())
     }
 
@@ -298,8 +367,9 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
     // (reconcile / review 改 title 等)会把召回计数清零。UPSERT 只改
     // 文件里真正存在的字段,索引里的召回反馈列保持原值。
     let changed = tx.prepare_cached(
-            "INSERT INTO facts(id, author, session, scope, created, created_ts, confidence, tags, supersedes, ttl_days, deprecated, body, kind, subsystem, applies_to, links, title, last_verified_ts, source_file, evidence, contributors, paths_inferred)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+            "INSERT INTO facts(id, author, session, scope, created, created_ts, confidence, tags, supersedes, ttl_days, deprecated, body, kind, subsystem, applies_to, links, title, last_verified_ts, source_file, evidence, contributors, paths_inferred,
+                    review_mode, trigger_source, topic_key, staged_ts, observations, auto_committed_ts)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
              ON CONFLICT(id) DO UPDATE SET
                author = excluded.author, session = excluded.session, scope = excluded.scope,
                created = excluded.created, created_ts = excluded.created_ts,
@@ -311,7 +381,10 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
                paths_inferred = excluded.paths_inferred,
                title = excluded.title, last_verified_ts = excluded.last_verified_ts,
                source_file = excluded.source_file,
-               evidence = excluded.evidence, contributors = excluded.contributors
+               evidence = excluded.evidence, contributors = excluded.contributors,
+               review_mode = excluded.review_mode, trigger_source = excluded.trigger_source,
+               topic_key = excluded.topic_key, staged_ts = excluded.staged_ts,
+               observations = excluded.observations, auto_committed_ts = excluded.auto_committed_ts
               WHERE facts.author IS NOT excluded.author
                  OR facts.session IS NOT excluded.session
                  OR facts.scope IS NOT excluded.scope
@@ -331,7 +404,13 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
                  OR facts.last_verified_ts IS NOT excluded.last_verified_ts
                  OR facts.source_file IS NOT excluded.source_file
                  OR facts.evidence IS NOT excluded.evidence
-                 OR facts.contributors IS NOT excluded.contributors")?
+                 OR facts.contributors IS NOT excluded.contributors
+                 OR facts.review_mode IS NOT excluded.review_mode
+                 OR facts.trigger_source IS NOT excluded.trigger_source
+                 OR facts.topic_key IS NOT excluded.topic_key
+                 OR facts.staged_ts IS NOT excluded.staged_ts
+                 OR facts.observations IS NOT excluded.observations
+                 OR facts.auto_committed_ts IS NOT excluded.auto_committed_ts")?
         .execute(params![
                 fact.meta.id,
                 fact.meta.author,
@@ -351,10 +430,16 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
                 links_json,
                 fact.meta.title,
                 fact.meta.last_verified_at.as_deref().and_then(parse_rfc3339_secs).map(|v| v as i64),
-                path.file_name().and_then(|name|name.to_str()),
+                source_name(path, fact),
                 serde_json::to_string(&fact.meta.evidence)?,
                 serde_json::to_string(&fact.meta.contributors)?,
                 fact.meta.paths_inferred,
+                fact.meta.review_mode.as_str(),
+                fact.meta.trigger_source,
+                fact.meta.topic_key,
+                fact.meta.staged_at.as_deref().and_then(parse_rfc3339_secs).map(|v| v as i64),
+                serde_json::to_string(&fact.meta.observations)?,
+                fact.meta.auto_committed_at.as_deref().and_then(parse_rfc3339_secs).map(|v| v as i64),
         ])?;
     if rebuild || changed > 0 {
         if !rebuild {
@@ -373,6 +458,19 @@ fn index_fact(tx: &Connection, fact: &Fact, path: &Path, rebuild: bool) -> Resul
     }
     write_link_rows(tx, fact)?;
     Ok(changed)
+}
+
+/// Staged notes record their directory so both pools share one index.
+fn source_name(path: &Path, fact: &Fact) -> String {
+    let leaf = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if fact.meta.review_mode == ReviewMode::Staged {
+        format!("staged/{leaf}")
+    } else {
+        leaf.to_owned()
+    }
 }
 
 fn write_link_rows(tx: &Connection, fact: &Fact) -> Result<()> {

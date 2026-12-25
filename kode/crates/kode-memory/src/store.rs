@@ -4,7 +4,9 @@
 //! 1. 进程内复用 MemoryStore，跨进程写入通过 .kode/vault.lock 串行化
 //! 2. Markdown 原子替换后提交索引事务，崩溃后由 reconcile 修复
 //! 3. id 是 ULID,可排序文件名安全
-//! 4. **agent 不能直接写 facts/**,必须走 propose → review approve
+//! 4. **agent 不能直接写 facts**:只有用户自己的原话经宿主核实后可自动入库
+//!    (`review_mode: auto_committed`,可一键 Revert),其余推断先进入 `staged/`
+//!    观察池或 `pending/` 审核,见 `store/admission.rs`
 //! 5. FTS5 必须用 trigram tokenizer(unicode61 不分词中文)
 //! 6. `vault/` 下的 markdown 是 source of truth;`.kode/` 下是私有索引(可重建)
 //! 7. Obsidian-compat 布局:Obsidian 在 root/vault/ 打开,看不到 SQLite / budget
@@ -22,14 +24,29 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::fact::{render_obsidian_links, Fact, FactMeta, Kind, Scope};
+use crate::fact::{render_obsidian_links, Fact, FactMeta, Kind, ReviewMode, Scope};
 use crate::metrics::{EventKind, MetricsEvent, MetricsLog};
 
+#[path = "admission.rs"]
+mod admission;
 #[path = "context.rs"]
 mod context;
+#[path = "exclusion.rs"]
+mod exclusion;
 #[path = "proposals.rs"]
 mod proposals;
+#[path = "similarity.rs"]
+pub(crate) mod similarity;
+pub use admission::{
+    high_risk, AutoCommitRecord, Experience, ProjectExperience, RevertReport, Signal, StagedRecord,
+    Tier, Trigger, STAGED_RANK_FACTOR, STAGED_TTL_DAYS,
+};
 pub use context::{FactHealth, STARTUP_CONTEXT_BUDGET_BYTES};
+/// Coverage of a short text in a longer one, for dual-write parity checks.
+#[doc(hidden)]
+pub fn similarity_coverage(needle: &str, haystack: &str) -> f32 {
+    similarity::coverage(needle, haystack)
+}
 pub use proposals::ProposalDetails;
 
 /// 可复用的检索 / 列表结果。
@@ -59,6 +76,10 @@ pub struct SearchHit {
     /// One-hop relation context, capped by the search path to keep MCP output bounded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<RelationSummary>,
+    /// The note is still in the observation pool: searchable so an agent can
+    /// confirm it, but not part of the reviewed pool.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub staged: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -99,6 +120,9 @@ pub struct SearchOpts<'a> {
     /// 当前编辑文件 / 当前 cwd 子路径,用于 `applies_to` glob 加分。
     /// 不传 = 不加分。
     pub current_path: Option<&'a str>,
+    /// Include notes from the observation pool. Owner listings leave them out;
+    /// agent search includes them at a lower rank so they can be confirmed.
+    pub include_staged: bool,
 }
 
 /// 反链一条:谁引用了我。
@@ -172,7 +196,7 @@ pub enum ReviewOutcome {
 ///   - 选择 supersedes 替换某条
 ///   - 选择 force=true 强制写入(确认是不同语义、误判)
 ///   - 放弃这条
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DuplicateInfo {
     pub pending: bool,
     /// 最相似的一条 id(向后兼容字段;= candidates[0].id)
@@ -188,17 +212,23 @@ pub struct DuplicateInfo {
 }
 
 /// `DuplicateInfo.candidates` 的元素。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DuplicateCandidate {
     pub id: String,
     pub similarity: f32,
     pub snippet: String,
     pub scope: String,
     pub tags: Vec<String>,
+    /// The candidate is itself still in the observation pool.
+    #[serde(default)]
+    pub staged: bool,
 }
 
-/// Normalized character bigram overlap, independent of rank, age and feedback.
+/// Same rule in different words. Independent of rank, age and feedback.
 const DUP_THRESHOLD: f32 = 0.75;
+/// From this similarity upwards two notes share a subject without being the
+/// same rule: an automatic writer links or observes instead of adding a twin.
+const GRAY_THRESHOLD: f32 = 0.45;
 /// `DuplicateInfo.candidates` 返回的最大条数。
 const DUP_CANDIDATES_K: usize = 5;
 /// 自动关联只取少量高置信候选，避免把相同关键词下的所有 fact 串成噪声图。
@@ -241,6 +271,7 @@ impl MemoryStore {
     /// <root>/
     ///   vault/                     ← Obsidian 在这层打开 vault
     ///     facts/<id>.md            已审核,被检索   ← source of truth
+    ///     staged/<id>.md          观察池:推断类记忆二次复现或反馈后转正
     ///     pending/<id>.md          待审提议
     ///     .obsidian/               (用户加的 Obsidian 配置;reconcile 跳过)
     ///   .kode/                     ← 私有索引/能量(不进 vault,Obsidian 看不到)
@@ -295,6 +326,7 @@ impl MemoryStore {
         Self::migrate_legacy_layout(&root)?;
 
         std::fs::create_dir_all(facts_dir(&root))?;
+        std::fs::create_dir_all(staged_dir(&root))?;
         std::fs::create_dir_all(pending_dir(&root))?;
         std::fs::create_dir_all(archive_rejected_dir(&root))?;
         std::fs::create_dir_all(tmp_dir(&root))?;
@@ -432,6 +464,20 @@ impl MemoryStore {
                 )?;
             }
         }
+        // Admission bookkeeping. Notes that predate it were all owner-approved.
+        // `facts` and `staged` notes share one index so a single search sees both.
+        for (column, kind) in [
+            ("review_mode", "TEXT NOT NULL DEFAULT 'reviewed'"),
+            ("trigger_source", "TEXT"),
+            ("topic_key", "TEXT"),
+            ("staged_ts", "INTEGER"),
+            ("observations", "TEXT NOT NULL DEFAULT '[]'"),
+            ("auto_committed_ts", "INTEGER"),
+        ] {
+            if !cols.iter().any(|c| c == column) {
+                conn.execute(&format!("ALTER TABLE facts ADD COLUMN {column} {kind}"), [])?;
+            }
+        }
 
         // 现在 kind/subsystem 列一定存在,可以建索引了
         conn.execute_batch(
@@ -450,6 +496,7 @@ impl MemoryStore {
         store.init_feedback()?;
         if reconcile {
             store.reconcile_locked()?;
+            store.sweep_staged_locked()?;
         }
         Ok(store)
     }
@@ -643,6 +690,7 @@ impl MemoryStore {
                 };
                 self.validate_approval(&fact)?;
                 self.commit_to_facts(&fact)?;
+                self.retire_replaced_draft(&fact)?;
                 self.record_accepted_relations(&fact);
                 self.remove_pending_file(id)?;
                 self.metrics.append(
@@ -686,6 +734,7 @@ impl MemoryStore {
                 let fact = Fact { meta, body };
                 self.validate_approval(&fact)?;
                 self.commit_to_facts(&fact)?;
+                self.retire_replaced_draft(&fact)?;
                 self.record_accepted_relations(&fact);
                 self.remove_pending_file(id)?;
                 self.metrics.append(
@@ -822,6 +871,19 @@ impl MemoryStore {
         Ok(())
     }
 
+    /// A new version may replace a draft that was still waiting. The approved
+    /// note already carries the rule, so the old draft leaves the queue.
+    fn retire_replaced_draft(&self, fact: &Fact) -> Result<()> {
+        let Some(target) = fact.meta.supersedes.as_deref() else {
+            return Ok(());
+        };
+        if let Ok(draft) = self.read_pending(target) {
+            self.archive_rejected(target, &format!("superseded by {}", fact.meta.id), &draft)?;
+            self.remove_pending_file(target)?;
+        }
+        Ok(())
+    }
+
     fn archive_rejected(&self, id: &str, reason: &str, pending: &PendingFact) -> Result<()> {
         let mut p = pending.clone();
         p.rationale = Some(format!(
@@ -865,17 +927,26 @@ impl MemoryStore {
         let dir = facts_dir(&self.root);
         // Obsidian can rename the complete file. Reconciliation records the
         // actual leaf name, so edits keep using that path without another scan.
+        // Staged notes carry their directory in the recorded name.
         if let Ok(name) = self.conn.query_row(
             "SELECT source_file FROM facts WHERE id=?1", [id], |r| r.get::<_, String>(0),
         ) {
-            let path = dir.join(&name);
-            if path.parent() == Some(dir.as_path())
-                && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
-            {
+            // A bare leaf is an approved note, whatever Obsidian renamed it to.
+            let path = match name.split_once('/') {
+                Some(("staged", leaf)) if !leaf.contains('/') => staged_dir(&self.root).join(leaf),
+                Some(_) => return None,
+                None => dir.join(&name),
+            };
+            if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
                 return Some(path);
             }
         }
-        let entries = std::fs::read_dir(&dir).ok()?;
+        [dir, staged_dir(&self.root)].into_iter().find_map(|dir| Self::scan_for_id(&dir, id))
+    }
+
+    /// Find `<id>.md` or `<id>-<slug>.md` in one directory.
+    fn scan_for_id(dir: &Path, id: &str) -> Option<PathBuf> {
+        let entries = std::fs::read_dir(dir).ok()?;
         for entry in entries.filter_map(|e| e.ok()) {
             if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
                 continue;
@@ -1047,6 +1118,8 @@ impl MemoryStore {
                 params![id, n as i64],
             )?;
         }
+        // The observation pool expires whether or not anyone reopens the vault.
+        self.sweep_staged()?;
         // Hourly housekeeping. Never wait on another reader to truncate the WAL.
         if let Ok(db) = Connection::open_with_flags(sqlite_path(&self.root), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE) {
             let _ = db.busy_timeout(std::time::Duration::ZERO)
@@ -1086,6 +1159,7 @@ impl MemoryStore {
             subsystem: filter.subsystem,
             include_deprecated: filter.include_deprecated,
             current_path: None,
+            include_staged: false,
         })
     }
 
@@ -1127,7 +1201,7 @@ impl MemoryStore {
         let mut sql = String::from(
             "SELECT id, author, scope, created, confidence, tags, body, kind, subsystem, title,
                     recall_count_30d
-             FROM facts f WHERE f.created_ts >= ? AND f.deprecated = 0",
+             FROM facts f WHERE f.created_ts >= ? AND f.deprecated = 0 AND f.review_mode <> 'staged'",
         );
         let mut args = vec![rusqlite::types::Value::Integer(cutoff as i64)];
         if let Some(scope) = scope {
@@ -1159,6 +1233,7 @@ impl MemoryStore {
                     title: row.get(9)?,
                     recall_count: row.get(10)?,
                     relations: vec![],
+                    staged: false,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1170,7 +1245,7 @@ impl MemoryStore {
     pub fn distinct_scopes(&self) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT DISTINCT scope FROM facts WHERE deprecated = 0 ORDER BY scope")?;
+            .prepare("SELECT DISTINCT scope FROM facts WHERE deprecated = 0 AND review_mode <> 'staged' ORDER BY scope")?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1188,7 +1263,8 @@ impl MemoryStore {
     /// remain visible to the owner for renewal, just as in browse_facts.
     pub fn fact_counts(&self) -> Result<(i64, i64)> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FILTER (WHERE deprecated = 0), COUNT(*) FROM facts",
+            "SELECT COUNT(*) FILTER (WHERE deprecated = 0 AND review_mode <> 'staged'),
+                    COUNT(*) FILTER (WHERE review_mode <> 'staged') FROM facts",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
@@ -1197,7 +1273,8 @@ impl MemoryStore {
     /// Exact scope counts for the owner, independent of the browser page limit.
     pub fn fact_counts_in_scope(&self, scope: &str) -> Result<(i64, i64)> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FILTER (WHERE deprecated = 0), COUNT(*) FROM facts WHERE scope = ?1",
+            "SELECT COUNT(*) FILTER (WHERE deprecated = 0 AND review_mode <> 'staged'),
+                    COUNT(*) FILTER (WHERE review_mode <> 'staged') FROM facts WHERE scope = ?1",
             [scope],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
@@ -1291,6 +1368,13 @@ impl MemoryStore {
                 contributors: vec![],
                 last_verified_at: None,
                 verified_by: vec![],
+                review_mode: ReviewMode::Reviewed,
+                trigger_source: None,
+                topic_key: None,
+                quote: None,
+                observations: vec![],
+                staged_at: None,
+                auto_committed_at: None,
             },
             body: body.to_string(),
         };
@@ -1299,11 +1383,39 @@ impl MemoryStore {
     }
 }
 
-#[derive(Debug)]
+/// Where a proposal went. Every variant except `BodyTooLong` is a decision the
+/// vault already made; callers only settle the budget and report it.
+#[derive(Debug, PartialEq)]
 pub enum ProposeResult {
-    Accepted { id: String },
+    /// Waiting in `pending/` for the owner (Tier 3).
+    Accepted {
+        id: String,
+    },
+    /// Written to `facts/` from the user's own words (Tier 1).
+    AutoCommitted {
+        id: String,
+    },
+    /// Written to `staged/` for observation (Tier 2).
+    Staged {
+        id: String,
+    },
+    /// A staged note this proposal confirmed from a second conversation.
+    Promoted {
+        id: String,
+    },
+    /// The rule already existed; only evidence was added to `id`.
+    Merged {
+        id: String,
+    },
     Duplicate(DuplicateInfo),
-    BodyTooLong { len: usize, max: usize },
+    /// Tier 0: nothing was stored.
+    Excluded {
+        reason: String,
+    },
+    BodyTooLong {
+        len: usize,
+        max: usize,
+    },
 }
 
 // ─── 路径布局 helpers(2026-06 Obsidian-compat 后) ─────────────────────────
@@ -1327,6 +1439,11 @@ pub(crate) fn facts_dir(root: &Path) -> PathBuf {
 
 pub(crate) fn pending_dir(root: &Path) -> PathBuf {
     vault_dir(root).join("pending")
+}
+
+/// Notes waiting for a second sighting. Not approved, not pending review.
+pub(crate) fn staged_dir(root: &Path) -> PathBuf {
+    vault_dir(root).join("staged")
 }
 
 fn obsidian_note_name(path: &Path) -> Option<String> {
@@ -1413,6 +1530,10 @@ pub(crate) fn tmp_path(root: &Path, id: &str) -> PathBuf {
 
 pub(crate) fn archive_rejected_dir(root: &Path) -> PathBuf {
     private_dir(root).join("archive").join("rejected")
+}
+
+pub(crate) fn archive_staged_dir(root: &Path) -> PathBuf {
+    private_dir(root).join("archive").join("staged")
 }
 
 pub(crate) fn sqlite_path(root: &Path) -> PathBuf {

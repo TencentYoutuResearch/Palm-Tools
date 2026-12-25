@@ -14,6 +14,12 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
+/// Owner-only memory routes added with tiered admission: the audit trail of
+/// automatic admission, its way back, per-project experience and the check
+/// against a backend's own memory index.
+#[path = "api_memory_audit.rs"]
+mod memory_audit;
+
 pub(super) struct Error(pub(super) StatusCode, pub(super) String);
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -108,6 +114,10 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/memory/pending", get(memory_pending_list))
         .route("/api/v1/messaging/memory/pending/:id/review", post(memory_pending_review))
         .route("/api/v1/messaging/memory/facts", get(memory_facts_list))
+        .route("/api/v1/messaging/memory/auto-committed", get(memory_audit::auto_committed))
+        .route("/api/v1/messaging/memory/experiences", get(memory_audit::experiences))
+        .route("/api/v1/messaging/memory/parity", post(memory_audit::parity))
+        .route("/api/v1/messaging/memory/facts/:id/revert", post(memory_audit::revert))
         .route("/api/v1/messaging/memory/facts/:id/verify", post(memory_fact_verify))
         .route("/api/v1/messaging/memory/facts/:id/deprecate", post(memory_fact_deprecate))
         .route("/api/v1/messaging/cloud/status", get(cloud_status))
