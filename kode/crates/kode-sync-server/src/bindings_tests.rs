@@ -6,9 +6,8 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValu
 
 const READ: [&str; 2] = ["sessions.read", "sessions.content.read"];
 
-type Socket = tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
->;
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -67,10 +66,7 @@ impl Harness {
     /// Connects the desktop's agent socket and reads its server hello.
     async fn agent(&self) -> Socket {
         let mut request = self
-            .url(&format!(
-                "/api/v1/agent/ws?device_id={}",
-                self.device_id
-            ))
+            .url(&format!("/api/v1/agent/ws?device_id={}", self.device_id))
             .replace("http://", "ws://")
             .into_client_request()
             .unwrap();
@@ -90,9 +86,10 @@ impl Harness {
             .replace("http://", "ws://")
             .into_client_request()
             .unwrap();
-        request
-            .headers_mut()
-            .insert("Authorization", HeaderValue::from_str(&format!("Bearer {token}")).unwrap());
+        request.headers_mut().insert(
+            "Authorization",
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
         let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
         assert_eq!(next_frame(&mut socket).await["type"], "connection.hello");
         socket
@@ -123,7 +120,13 @@ impl Harness {
     /// Creates a pairing code and claims it, as a phone does.
     async fn pair(&self, scopes: Value, phone: &str) -> Value {
         let code = self.create_code(scopes).await;
-        self.claim(&code, phone).send().await.unwrap().json().await.unwrap()
+        self.claim(&code, phone)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
     }
 
     fn insert_binding(&self, id: &str, token: &str, scopes: &[&str], expires_at: Option<i64>) {
@@ -151,7 +154,9 @@ impl Harness {
             .inner
             .db
             .lock()
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
             .unwrap()
     }
 
@@ -216,14 +221,28 @@ async fn claim_issues_exactly_the_scopes_of_its_pairing_code() {
     let client = Harness::client();
 
     assert_eq!(
-        client.get(h.url("/api/v1/sessions")).bearer_auth(token).send().await.unwrap().status(),
+        client
+            .get(h.url("/api/v1/sessions"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::OK
     );
     // Reading content, sending input and reaching another Worker each need a
     // scope this phone was never given.
     for (method, path, scope) in [
-        (reqwest::Method::GET, "/api/v1/sessions/1/history", "sessions.content.read"),
-        (reqwest::Method::POST, "/api/v1/sessions/1/input", "sessions.send"),
+        (
+            reqwest::Method::GET,
+            "/api/v1/sessions/1/history",
+            "sessions.content.read",
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v1/sessions/1/input",
+            "sessions.send",
+        ),
     ] {
         let response = client
             .request(method, h.url(path))
@@ -233,7 +252,10 @@ async fn claim_issues_exactly_the_scopes_of_its_pairing_code() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
-        let detail = response.json::<Value>().await.unwrap()["detail"].as_str().unwrap().to_string();
+        let detail = response.json::<Value>().await.unwrap()["detail"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert!(detail.contains(scope), "{detail}");
     }
     let other_worker = client
@@ -249,18 +271,31 @@ async fn claim_issues_exactly_the_scopes_of_its_pairing_code() {
         Err(ApiError::Forbidden(_))
     ));
     // The code remembers what was asked of it, and so does the binding.
-    let code = h.create_code(json!(["sessions.read", "sessions.send"])).await;
+    let code = h
+        .create_code(json!(["sessions.read", "sessions.send"]))
+        .await;
     let code_id = code["pairing_id"].as_str().unwrap().to_string();
     assert_eq!(
         h.state
             .inner
             .db
             .lock()
-            .query_row("SELECT scopes_json FROM pairings WHERE id=?1", [code_id], |row| row.get::<_, String>(0))
+            .query_row(
+                "SELECT scopes_json FROM pairings WHERE id=?1",
+                [code_id],
+                |row| row.get::<_, String>(0)
+            )
             .unwrap(),
         r#"["sessions.read","sessions.send"]"#
     );
-    let second = h.claim(&code, "Second phone").send().await.unwrap().json::<Value>().await.unwrap();
+    let second = h
+        .claim(&code, "Second phone")
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
     assert_eq!(second["scopes"], json!(["sessions.read", "sessions.send"]));
 }
 
@@ -301,13 +336,25 @@ async fn read_only_binding_cannot_write_bot_tasks_or_advance_a_cursor() {
 
     // Every write is refused before the desktop hears about it.
     for (method, path, body) in [
-        (reqwest::Method::POST, "/api/v1/messaging/workbench/bot-tasks", json!({"op":"approve"})),
-        (reqwest::Method::POST, "/api/v1/messaging/sessions/s1/cursor", json!({"seq":9})),
-        (reqwest::Method::POST, "/api/v1/memory/pending/1/review", json!({"verdict":"approve"})),
+        (
+            reqwest::Method::POST,
+            "/api/v1/messaging/workbench/bot-tasks",
+            json!({"op":"approve"}),
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v1/messaging/sessions/s1/cursor",
+            json!({"seq":9}),
+        ),
+        (
+            reqwest::Method::POST,
+            "/api/v1/memory/pending/1/review",
+            json!({"verdict":"approve"}),
+        ),
         (
             reqwest::Method::POST,
             "/api/v1/attachments",
-            json!({"upload_id":"u","name":"a.txt","size":5,"offset":0,"data":"YQ=="})
+            json!({"upload_id":"u","name":"a.txt","size":5,"offset":0,"data":"YQ=="}),
         ),
     ] {
         let response = client
@@ -319,14 +366,24 @@ async fn read_only_binding_cannot_write_bot_tasks_or_advance_a_cursor() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
     }
-    assert!(tokio::time::timeout(Duration::from_millis(300), agent.next())
-        .await
-        .is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), agent.next())
+            .await
+            .is_err()
+    );
 
     // Reading the board and the cursor still reaches the desktop.
     for (path, kind, body) in [
-        ("/api/v1/messaging/workbench/bot-tasks", "bot_tasks_list", json!({"items":[]})),
-        ("/api/v1/messaging/sessions/s1/cursor", "session_cursor_get", json!({"seen":0})),
+        (
+            "/api/v1/messaging/workbench/bot-tasks",
+            "bot_tasks_list",
+            json!({"items":[]}),
+        ),
+        (
+            "/api/v1/messaging/sessions/s1/cursor",
+            "session_cursor_get",
+            json!({"seen":0}),
+        ),
     ] {
         let call = tokio::spawn({
             let client = client.clone();
@@ -370,7 +427,10 @@ async fn read_only_binding_cannot_write_bot_tasks_or_advance_a_cursor() {
         }
     });
     let request = next_setup(&mut agent).await;
-    assert_eq!(request["kind"], kode_relay_protocol::SETUP_KIND_BOT_TASKS_CHANGE);
+    assert_eq!(
+        request["kind"],
+        kode_relay_protocol::SETUP_KIND_BOT_TASKS_CHANGE
+    );
     assert_eq!(request["payload"], json!({"op":"approve"}));
     reply_setup(&mut agent, &request, json!({"ok":true})).await;
     assert_eq!(call.await.unwrap().status(), StatusCode::OK);
@@ -413,11 +473,17 @@ fn every_setup_kind_has_a_scope_and_every_write_needs_sessions_send() {
     let declared: Vec<&str> = source
         .lines()
         .filter_map(|line| line.trim().strip_prefix("pub const SETUP_KIND_"))
-        .filter_map(|rest| rest.split_once('"').map(|(_, value)| value.split_once('"').unwrap().0))
+        .filter_map(|rest| {
+            rest.split_once('"')
+                .map(|(_, value)| value.split_once('"').unwrap().0)
+        })
         .collect();
     assert!(declared.len() >= 14, "{declared:?}");
     for kind in declared {
-        assert!(table.iter().any(|(known, _)| *known == kind), "setup kind {kind} has no scope rule");
+        assert!(
+            table.iter().any(|(known, _)| *known == kind),
+            "setup kind {kind} has no scope rule"
+        );
     }
 }
 
@@ -438,7 +504,10 @@ async fn expired_binding_is_refused_and_cannot_rotate() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(response.json::<Value>().await.unwrap()["error"], "token_expired");
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "token_expired"
+        );
     }
     // It no longer keeps the desktop in "a phone is listening" mode.
     assert!(!h.state.sync_enabled(&h.device_id).unwrap());
@@ -469,7 +538,10 @@ async fn rotation_replaces_the_secret_and_extends_the_binding() {
         .inner
         .db
         .lock()
-        .execute("UPDATE bindings SET expires_at=?1", [now_ms() as i64 + 60_000])
+        .execute(
+            "UPDATE bindings SET expires_at=?1",
+            [now_ms() as i64 + 60_000],
+        )
         .unwrap();
     let rotated: Value = client
         .post(h.url("/api/v1/auth/token"))
@@ -541,7 +613,13 @@ async fn desktop_lists_and_revokes_one_phone() {
     // Only this desktop's own bearer may list or revoke its bindings.
     for bearer in [token(&lost), "kdev_not_a_device_token"] {
         assert_eq!(
-            client.get(h.url(&path)).bearer_auth(bearer).send().await.unwrap().status(),
+            client
+                .get(h.url(&path))
+                .bearer_auth(bearer)
+                .send()
+                .await
+                .unwrap()
+                .status(),
             StatusCode::UNAUTHORIZED
         );
     }
@@ -682,7 +760,10 @@ async fn pairing_is_refused_once_a_desktop_reaches_its_limit_of_phones() {
         .inner
         .db
         .lock()
-        .execute("UPDATE bindings SET expires_at=?1 WHERE mobile_name='One'", [now_ms() as i64 - 1])
+        .execute(
+            "UPDATE bindings SET expires_at=?1 WHERE mobile_name='One'",
+            [now_ms() as i64 - 1],
+        )
         .unwrap();
     let claim = h.claim(&code, "Three").send().await.unwrap();
     assert_eq!(claim.status(), StatusCode::OK);
@@ -721,8 +802,11 @@ async fn legacy_database_gains_binding_lifetimes_and_private_permissions() {
     }
     // The file and directory an earlier server left open to every user.
     std::fs::set_permissions(&database_path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    std::fs::set_permissions(database_path.parent().unwrap(), std::fs::Permissions::from_mode(0o755))
-        .unwrap();
+    std::fs::set_permissions(
+        database_path.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     let state = ServerState::open(ServerConfig {
         database_path: database_path.clone(),
         public_url: "https://sync.example.test".into(),
@@ -745,25 +829,39 @@ async fn legacy_database_gains_binding_lifetimes_and_private_permissions() {
     // the desktop's monitor binding and revoked rows are left alone.
     let ttl = state.inner.policy.lock().binding_ttl_ms as i64;
     let expires: Option<i64> = db
-        .query_row("SELECT expires_at FROM bindings WHERE id='bind_old'", [], |row| row.get(0))
+        .query_row(
+            "SELECT expires_at FROM bindings WHERE id='bind_old'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     let now = now_ms() as i64;
     assert!(expires.unwrap() > now + ttl - 5_000);
     for untouched in ["desktop-monitor-1", "bind_revoked"] {
         let expires: Option<i64> = db
-            .query_row("SELECT expires_at FROM bindings WHERE id=?1", [untouched], |row| row.get(0))
+            .query_row(
+                "SELECT expires_at FROM bindings WHERE id=?1",
+                [untouched],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(expires, None, "{untouched}");
     }
-    db.execute("INSERT INTO pairings(id,device_id,secret_hash,expires_at) VALUES('p','d','s',1)", [])
-        .unwrap();
+    db.execute(
+        "INSERT INTO pairings(id,device_id,secret_hash,expires_at) VALUES('p','d','s',1)",
+        [],
+    )
+    .unwrap();
     assert_eq!(
-        db.query_row("SELECT scopes_json FROM pairings WHERE id='p'", [], |row| row.get::<_, String>(0))
-            .unwrap(),
+        db.query_row("SELECT scopes_json FROM pairings WHERE id='p'", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap(),
         "[]"
     );
     drop(db);
-    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&database_path), 0o600);
     assert_eq!(mode(database_path.parent().unwrap()), 0o700);
     // SQLite gives the write-ahead log the mode of the database file.
@@ -926,7 +1024,10 @@ fn capability_route(capability: &str) -> (reqwest::Method, &'static str) {
         "bindings.device-revoke" => (reqwest::Method::GET, "/api/v1/devices/none/bindings"),
         "queue.edit" => (reqwest::Method::PATCH, "/api/v1/sessions/1/queue/x"),
         "queue.steer" => (reqwest::Method::POST, "/api/v1/sessions/1/queue/x/steer"),
-        "workbench.bots" => (reqwest::Method::GET, "/api/v1/messaging/workbench/bot-tasks"),
+        "workbench.bots" => (
+            reqwest::Method::GET,
+            "/api/v1/messaging/workbench/bot-tasks",
+        ),
         "session.cursor" => (reqwest::Method::GET, "/api/v1/messaging/sessions/1/cursor"),
         "session.dispatch-create" => (reqwest::Method::PUT, "/api/v1/sessions"),
         "input.mode" => (reqwest::Method::POST, "/api/v1/sessions/1/input"),
@@ -960,10 +1061,17 @@ async fn healthz_declares_capabilities_whose_routes_exist() {
             .unwrap();
         let status = response.status();
         assert!(
-            !matches!(status, StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED),
+            !matches!(
+                status,
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            ),
             "{capability}: {status}"
         );
-        assert_ne!(status, StatusCode::OK, "{capability} answered without a token");
+        assert_ne!(
+            status,
+            StatusCode::OK,
+            "{capability} answered without a token"
+        );
     }
     // The plain alias and the namespaced one agree.
     let alias: Value = client

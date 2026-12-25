@@ -38,11 +38,16 @@ fn pairing_scopes(requested: &[String]) -> Result<Vec<String>, ApiError> {
 }
 
 fn scopes_json(scopes: &[String]) -> Result<String, ApiError> {
-    serde_json::to_string(scopes).map_err(|_| ApiError::Internal("scope serialization failed".into()))
+    serde_json::to_string(scopes)
+        .map_err(|_| ApiError::Internal("scope serialization failed".into()))
 }
 
 /// Phone bindings of `device_id` that can still authenticate.
-pub(super) fn live_binding_count(db: &Connection, device_id: &str, now: u64) -> rusqlite::Result<i64> {
+pub(super) fn live_binding_count(
+    db: &Connection,
+    device_id: &str,
+    now: u64,
+) -> rusqlite::Result<i64> {
     db.query_row(
         "SELECT COUNT(*) FROM bindings
          WHERE device_id=?1 AND revoked_at IS NULL AND id NOT LIKE 'desktop-monitor-%'
@@ -154,7 +159,8 @@ pub(super) async fn claim_pairing(
                 },
             )
             .optional()?;
-        let Some((device_id, device_name, expected, pairing_expires_at, claimed_at, stored)) = row else {
+        let Some((device_id, device_name, expected, pairing_expires_at, claimed_at, stored)) = row
+        else {
             return Err(ApiError::NotFound("pairing not found".into()));
         };
         let now = now_ms();
@@ -232,15 +238,11 @@ pub(super) async fn current_binding(
 ) -> Result<Json<CurrentBindingResp>, ApiError> {
     let token = bearer(&headers).ok_or(ApiError::Unauthorized)?;
     let auth = state.binding_for_token(&token)?;
-    let (mobile_name, created_at): (String, i64) = state
-        .inner
-        .db
-        .lock()
-        .query_row(
-            "SELECT mobile_name, created_at FROM bindings WHERE id=?1",
-            [&auth.binding_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+    let (mobile_name, created_at): (String, i64) = state.inner.db.lock().query_row(
+        "SELECT mobile_name, created_at FROM bindings WHERE id=?1",
+        [&auth.binding_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
     Ok(Json(CurrentBindingResp {
         binding_id: auth.binding_id,
         device_id: auth.device_id,
@@ -278,7 +280,12 @@ pub(super) async fn rotate_token(
     state.inner.db.lock().execute(
         "UPDATE bindings SET token_hash=?1, expires_at=?2, last_used_at=?3
          WHERE id=?4 AND revoked_at IS NULL",
-        params![token_hash(&access_token), expires_at as i64, now as i64, auth.binding_id],
+        params![
+            token_hash(&access_token),
+            expires_at as i64,
+            now as i64,
+            auth.binding_id
+        ],
     )?;
     Ok(Json(RotateTokenResp {
         access_token,
@@ -325,17 +332,17 @@ pub(super) async fn list_device_bindings(
              ORDER BY created_at, id",
         )?;
         let rows = statement
-        .query_map([device_id.as_str()], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, Option<i64>>(4)?,
-                row.get::<_, Option<i64>>(5)?,
-            ))
-        })?
-        .collect::<Result<_, _>>()?;
+            .query_map([device_id.as_str()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
         rows
     };
     let bindings: Vec<Value> = rows
@@ -383,7 +390,6 @@ pub(super) async fn revoke_device_binding(
     Ok(StatusCode::NO_CONTENT)
 }
 
-
 impl ServerState {
     /// The live binding behind a bearer, whatever its scopes. An expired
     /// binding is refused here, so every route that authenticates a token
@@ -418,7 +424,9 @@ impl ServerState {
             .map_err(|_| ApiError::Internal("invalid binding scopes".into()))?;
         // Leave when this phone was last seen, so the desktop can tell a phone
         // in use from one that was lost. Written at most once an hour.
-        if last_used_at.is_none_or(|at| now.saturating_sub(at.max(0) as u64) >= BINDING_TOUCH_INTERVAL_MS) {
+        if last_used_at
+            .is_none_or(|at| now.saturating_sub(at.max(0) as u64) >= BINDING_TOUCH_INTERVAL_MS)
+        {
             db.execute(
                 "UPDATE bindings SET last_used_at=?1 WHERE id=?2",
                 params![now as i64, binding_id],
@@ -432,7 +440,11 @@ impl ServerState {
         })
     }
 
-    pub(super) fn mobile_auth(&self, token: &str, required_scope: &str) -> Result<BindingAuth, ApiError> {
+    pub(super) fn mobile_auth(
+        &self,
+        token: &str,
+        required_scope: &str,
+    ) -> Result<BindingAuth, ApiError> {
         let auth = self.binding_for_token(token)?;
         if !auth.scopes.iter().any(|scope| scope == required_scope) {
             return Err(ApiError::Forbidden(format!(
@@ -620,7 +632,6 @@ pub(super) struct SweepReport {
     pub(super) sessions: usize,
 }
 
-
 /// A database written by an earlier server has none of the binding lifetime
 /// columns. Add them, and give phone bindings that never had an expiry a full
 /// window in which to rotate. Desktop monitor bindings are minted by the
@@ -644,9 +655,7 @@ fn add_column_if_missing(
     definition: &str,
 ) -> rusqlite::Result<()> {
     let present = db.query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1)"
-        ),
+        &format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1)"),
         [column],
         |row| row.get::<_, bool>(0),
     )?;
