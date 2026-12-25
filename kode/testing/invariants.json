@@ -352,5 +352,21 @@
       "kode/integrations/dsh/test/bots-api.test.js",
       "kode/integrations/dsh/test/session-create.test.js"
     ]
+  },
+  {
+    "id": "managed-codex-mailbox-disabled-where-configured",
+    "title": "A managed Codex thread sends the kode_sessions disable entry only where the configuration Codex loads defines that server, so thread/start, thread/resume and thread/fork are each accepted on their first attempt",
+    "source_pr": 345,
+    "severity": "high",
+    "applies_to": [
+      "kode/integrations/dsh/src/codex-session.js",
+      "kode/integrations/dsh/src/codex-mailbox.js",
+      "kode/integrations/dsh/test/fixture-codex-server.js"
+    ],
+    "verified_by": [
+      "kode/integrations/dsh/test/codex-session.test.js",
+      "kode/integrations/dsh/test/codex-session-cli-contract.test.js",
+      "kode/integrations/dsh/test/codex-mailbox.test.js"
+    ]
   }
 ]
