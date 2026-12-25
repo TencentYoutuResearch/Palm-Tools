@@ -48,6 +48,50 @@ test('Cursor command registration uses the live session instead of triggering ca
   assert.ok(commands.has('fixture-command'))
   assert.equal((await commands.get('mode').handler({ agent, rawInput: '', signal: AbortSignal.timeout(1000) })).text, 'plan — Plan')
 })
+test('native skill commands steer while running only when busyEnter=steer and the Agent supports it', async () => {
+  const commands = new Map(), calls = []
+  const register = row => { commands.set(row.name, row); return () => commands.delete(row.name) }
+  const settings = { busyEnter: 'steer' }
+  const agent = {
+    id: 'codex', status: 'running', session: { header: {} },
+    steer: message => calls.push(['steer', message]),
+    followup: message => calls.push(['followup', message]),
+    ctx: {
+      inject: (_, setup) => setup({ commands: { register } }),
+      sessionProjections: { stateOf: () => ({}) },
+      sessions: { flush: async () => {} },
+      get: name => name === 'settings' ? { describe: () => [{ ns: 'ui-conversation', value: { busyEnter: settings.busyEnter } }] } : undefined,
+    },
+  }
+  const service = {
+    commandOwners: new Map(),
+    adapter: { live: new Map(), supportsSteering: candidate => candidate.id === 'codex', capabilities: async () => ({ commands: [] }) },
+  }
+  await mountNativeCommands(agent, service, { type: 'codex' })
+  service.commandOwners.get(agent.id).update([{ name: 'palm-device-toolkit:dev-owner', description: 'Owner skill', kind: 'skill', input: { hint: 'task' } }])
+  const handler = commands.get('palm-device-toolkit-dev-owner').handler
+  const attachment = { type: 'file', attachment: { id: 'file-1' } }
+  const invoke = () => handler({ agent, rawInput: ' 监督下进程', attachments: [attachment], signal: AbortSignal.timeout(1000) })
+
+  await invoke()
+  assert.equal(calls.at(-1)[0], 'steer')
+  assert.deepEqual(calls.at(-1)[1].content, [{ type: 'text', text: '$palm-device-toolkit:dev-owner 监督下进程' }, attachment])
+  assert.equal(calls.at(-1)[1].source.kind, 'user')
+
+  agent.status = 'idle'
+  await invoke()
+  assert.equal(calls.at(-1)[0], 'followup')
+
+  agent.status = 'running'
+  settings.busyEnter = 'queue'
+  await invoke()
+  assert.equal(calls.at(-1)[0], 'followup')
+
+  settings.busyEnter = 'steer'
+  service.adapter.supportsSteering = () => false
+  await invoke()
+  assert.equal(calls.at(-1)[0], 'followup')
+})
 for(const late of [false,true])test(`ACP discovers commands ${late?'after':'before'} setup and dispatches the original skill spelling`,async()=>{
   const root=await mkdtemp(join(tmpdir(),'kode-acp-commands-')),log=join(root,'wire.jsonl')
   const session=new AcpSession({type:'custom',executable:process.execPath,args:[fileURLToPath(new URL('./fixture-acp-server.js',import.meta.url))],env:{KODE_ACP_FIXTURE_LOG:log,...(late?{KODE_ACP_LATE_COMMANDS:'1'}:{})}},root)
