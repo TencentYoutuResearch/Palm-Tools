@@ -72,7 +72,7 @@ test('hooks controller.commands.updateQueue so gateway-captured remote methods s
   assert.equal(commands.calls, 1)
 })
 
-test('relay and notice inputs are immutable in either queue, including restored agents', async () => {
+test('relay and notice inputs reject edit while allowing remove and steering validation, including restored agents', async () => {
   for (const source of [
     { kind: 'agent-message', form: 'relay', senderSessionId: 'kode:node:session' },
     { kind: 'agent-message', form: 'relay', senderSessionId: 'kode:node:kode:notice:watch' },
@@ -80,16 +80,28 @@ test('relay and notice inputs are immutable in either queue, including restored 
   ]) {
     const f = fixture()
     f.message.source = source
-    f.agent.assertSteeringAvailable = undefined
-    for (const kind of ['edit', 'remove', 'steer']) {
-      await assert.rejects(f.controller.updateQueue({ ...f.request, action: { kind } }), /只读/)
-    }
+    await assert.rejects(f.controller.updateQueue({ ...f.request, action: { kind: 'edit', content: [{ type: 'text', text: 'edited' }] } }), /不支持编辑/)
     assert.equal(f.controller.calls, 0)
-    f.agent.inbox.nextStep.push(f.agent.inbox.nextTurn.pop())
+
+    // Remove passes through to the session controller cleanly.
+    assert.deepEqual(await f.controller.updateQueue({ ...f.request, action: { kind: 'remove' } }), { upstream: true })
+    assert.equal(f.controller.calls, 1)
+
+    // Steer validates steering support before moving relay from next-turn to next-step.
+    f.agent.runtime.adapter.supportsSteering = () => false
+    await assert.rejects(f.controller.updateQueue({ ...f.request, action: { kind: 'steer' } }), /不支持原生中途插入/)
+    assert.equal(f.agent.inbox.nextStep.length, 0)
+    f.agent.runtime.adapter.supportsSteering = () => true
+    assert.deepEqual(await f.controller.updateQueue({ ...f.request, action: { kind: 'steer' } }), { accepted: true })
+    assert.deepEqual(f.agent.inbox.nextStep, [f.message])
+
+    // Restored agents keep edit blocked and allow remove.
     f.dispose()
     f.controller.resolveAgent = async () => f.agent
     installQueueSteering({ agents: { get: () => undefined } }, f.controller)
-    await assert.rejects(f.controller.updateQueue({ ...f.request, action: { kind: 'remove' } }), /只读/)
+    await assert.rejects(f.controller.updateQueue({ ...f.request, action: { kind: 'edit', content: [{ type: 'text', text: 'edited' }] } }), /不支持编辑/)
+    assert.deepEqual(await f.controller.updateQueue({ ...f.request, action: { kind: 'remove' } }), { upstream: true })
+    assert.equal(f.controller.calls, 2)
   }
 })
 

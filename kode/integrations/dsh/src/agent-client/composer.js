@@ -460,6 +460,9 @@
     const rows = props.useProjection('inbox')?.['next-turn'] ?? []
     const protectedRows = new Map(rows.filter(row => ['notice', 'relay'].includes(origin(row))).map(row => [row.id, row]))
     const tree = native(props)
+    const tr = typeof kodeT === 'function' ? kodeT : text => text
+    const editLabel = props.t?.('queue.edit')
+    const steerLabel = props.t?.('queue.steer')
     const actionLabels = new Set(['edit', 'remove', 'steer', 'save', 'cancelEdit']
       .map(key => props.t?.(`queue.${key}`)).filter(Boolean))
     const hasQueueClass = (el, name) => typeof el?.props?.className === 'string'
@@ -472,44 +475,100 @@
       const walk = item => Array.isArray(item) ? item.some(walk) : React.isValidElement(item) && (isQueueControls(item) || walk(item.props.children))
       return walk(el.props.children)
     }
+    const wrapsActionButton = (node, label) => {
+      if (!label || !React.isValidElement(node)) return false
+      if (node.type === 'button' && node.props['aria-label'] === label) return true
+      const child = node.props.children
+      return React.isValidElement(child) && child.type === 'button' && child.props['aria-label'] === label
+    }
+    const adaptActionNode = (node, { disableEdit, editDisabledTitle }) => {
+      if (!node || typeof node !== 'object') return node
+      if (Array.isArray(node)) return node.map(item => adaptActionNode(item, { disableEdit, editDisabledTitle }))
+      if (!React.isValidElement(node)) return node
+      if (node.type === 'button') {
+        if (disableEdit && editLabel && node.props['aria-label'] === editLabel) {
+          const disabledClass = [node.props.className, 'kode-queue-action-disabled'].filter(Boolean).join(' ')
+          return React.cloneElement(node, {
+            className: disabledClass,
+            disabled: true,
+            'aria-disabled': 'true',
+            title: editDisabledTitle,
+            onClick: undefined,
+          }, node.props.children)
+        }
+        if (!capable && steerLabel && node.props['aria-label'] === steerLabel) {
+          return React.cloneElement(node, {
+            disabled: true,
+            'aria-disabled': 'true',
+            title: tr('当前 Agent 不支持中途插话，请保留排队发送。'),
+            onClick: undefined,
+          }, node.props.children)
+        }
+        return node
+      }
+      const disableTip = (disableEdit && wrapsActionButton(node, editLabel))
+        || (!capable && wrapsActionButton(node, steerLabel))
+      return React.cloneElement(
+        node,
+        disableTip && node.props && 'label' in node.props ? { disabled: true } : {},
+        adaptActionNode(node.props.children, { disableEdit, editDisabledTitle }),
+      )
+    }
     const adaptProtectedRow = (li, row) => {
-      const summary = h(QueueSummary, { row, sessions: props.queueSessions, notice: origin(row) === 'notice' })
-      const rowClass = [li.props.className, 'kode-queue-row-readonly'].filter(Boolean).join(' ')
-      let explicitPreview = null, lastSpanPreview = null, hasStructure = false
+      const notice = origin(row) === 'notice'
+      const meta = queueRelayMeta(row, notice)
+      const leadGlyph = typeof relayIcon === 'function'
+        ? relayIcon(meta.kind, meta.badge)
+        : h('span', { className: 'kode-relay-icon', 'data-relay-kind': meta.kind, 'aria-hidden': true })
+      const summary = h(QueueSummary, { row, sessions: props.queueSessions, notice })
+      const rowClass = [li.props.className, 'kode-queue-row-relay'].filter(Boolean).join(' ')
+      const editDisabledTitle = tr(notice ? '系统提醒消息不支持编辑' : '会话通信消息不支持编辑')
+      let explicitPreview = null, lastSpanPreview = null, hasStructure = false, hasLead = false
       const scan = item => {
         if (Array.isArray(item)) { for (const child of item) scan(child); return }
         if (!React.isValidElement(item) || isQueueControls(item)) return
         if (isFragment(item)) { scan(item.props.children); return }
         hasStructure = true
+        if (hasQueueClass(item, 'lead')) { hasLead = true; return }
         if (hasQueueClass(item, 'preview')) explicitPreview = item
-        else if (item.type === 'span' && !item.props['aria-hidden'] && !hasQueueClass(item, 'lead') && !hasQueueClass(item, 'attachments') && !hasQueueClass(item, 'status')) lastSpanPreview = item
+        else if (item.type === 'span' && !item.props['aria-hidden'] && !hasQueueClass(item, 'attachments') && !hasQueueClass(item, 'status')) lastSpanPreview = item
       }
       scan(li.props.children)
       const target = explicitPreview ?? lastSpanPreview
-      if (!target && !hasStructure) return React.cloneElement(li, { className: rowClass }, summary)
-      let placed = false
+      const standaloneLead = h('span', { key: 'kode-queue-lead', className: 'kode-queue-lead', 'aria-hidden': true }, leadGlyph)
+      if (!target && !hasStructure) {
+        return React.cloneElement(li, { className: rowClass, 'data-relay-kind': meta.kind }, [standaloneLead, summary])
+      }
+      let placedPreview = false, placedLead = false
       const rewrite = item => {
-        if (Array.isArray(item)) return item.map(rewrite).filter(child => child !== null)
+        if (Array.isArray(item)) return item.map(rewrite)
         if (!React.isValidElement(item)) return item
-        if (isQueueControls(item)) return null
+        if (isQueueControls(item)) return adaptActionNode(item, { disableEdit: true, editDisabledTitle })
         if (isFragment(item)) return React.cloneElement(item, {}, rewrite(item.props.children))
+        if (hasQueueClass(item, 'lead')) {
+          placedLead = true
+          const leadClass = [item.props.className, 'kode-queue-lead'].filter(Boolean).join(' ')
+          return React.cloneElement(item, { className: leadClass, 'aria-hidden': true }, leadGlyph)
+        }
         if (item === target) {
-          placed = true
+          placedPreview = true
           const previewClass = [item.props.className, 'kode-queue-preview'].filter(Boolean).join(' ')
           return React.cloneElement(item, { className: previewClass }, summary)
         }
-        if (!target && !placed && !item.props['aria-hidden'] && !hasQueueClass(item, 'lead') && !hasQueueClass(item, 'attachments')) {
-          placed = true
+        if (!target && !placedPreview && !item.props['aria-hidden'] && !hasQueueClass(item, 'attachments')) {
+          placedPreview = true
           return h('span', { className: 'kode-queue-preview', children: summary })
         }
         return item
       }
-      const nextChildren = rewrite(li.props.children)
-      if (!placed) {
-        const list = Array.isArray(nextChildren) ? nextChildren : nextChildren != null ? [nextChildren] : []
-        return React.cloneElement(li, { className: rowClass }, [...list, h('span', { className: 'kode-queue-preview', children: summary })])
+      let nextChildren = rewrite(li.props.children)
+      const list = Array.isArray(nextChildren) ? [...nextChildren] : nextChildren != null ? [nextChildren] : []
+      if (!placedPreview) list.push(h('span', { className: 'kode-queue-preview', children: summary }))
+      if (!placedLead && !hasLead) {
+        if (list[0] === false || list[0] == null) list[0] = standaloneLead
+        else list.unshift(standaloneLead)
       }
-      return React.cloneElement(li, { className: rowClass }, nextChildren)
+      return React.cloneElement(li, { className: rowClass, 'data-relay-kind': meta.kind }, list)
     }
     const adaptQueue = node => {
       if (!node || typeof node !== 'object') return node
@@ -518,27 +577,58 @@
       const children = node.props.children
       const row = node.type === 'li' && protectedRows.get(node.key)
       if (row) return adaptProtectedRow(node, row)
-      const steering = node.props['aria-label'] === props.t('queue.steer')
-      return React.cloneElement(node, {
-        ...(!capable && steering ? { disabled: true, title: '当前 Agent 不支持中途插话，请保留排队发送。', onClick: undefined } : {}),
-      }, adaptQueue(children))
+      if (!capable && node.type === 'button' && steerLabel && node.props['aria-label'] === steerLabel) {
+        return React.cloneElement(node, {
+          disabled: true,
+          'aria-disabled': 'true',
+          title: tr('当前 Agent 不支持中途插话，请保留排队发送。'),
+          onClick: undefined,
+        }, adaptQueue(children))
+      }
+      if (!capable && wrapsActionButton(node, steerLabel) && node.props && 'label' in node.props) {
+        return React.cloneElement(node, { disabled: true }, adaptQueue(children))
+      }
+      return React.cloneElement(node, {}, adaptQueue(children))
     }
     return capable && !protectedRows.size ? tree : adaptQueue(tree)
   }
+  function queueRelayMeta(row, notice) {
+    const relay = typeof parseRelay === 'function' ? parseRelay(row) : undefined
+    const direction = row?.direction ?? row?.source?.direction
+    const isReply = Boolean(relay?.replyTo || row?.reply || row?.replyTo || row?.source?.reply || row?.source?.replyTo || row?.source?.inReplyTo)
+    if (direction === 'sent') {
+      const kind = isReply ? 'replied' : 'sent'
+      const status = row?.deliveryStatus ?? row?.status ?? row?.source?.deliveryStatus ?? row?.source?.status
+      const badge = typeof relayBadge === 'function'
+        ? relayBadge({ direction: 'sent', deliveryStatus: status, status }, kind).badge
+        : undefined
+      return { kind, badge, relay }
+    }
+    if (!notice && isReply) return { kind: 'reply', badge: 'reply', relay }
+    return { kind: 'incoming', badge: undefined, relay }
+  }
   function QueueSummary({ row, sessions, notice }) {
     const nameOf = useNames(sessions)
-    const relay = parseRelay(row)
-    const from = notice ? '关注 / 提醒' : relay ? nameOf(...relay.address.split('/')) : '会话消息'
+    const relay = typeof parseRelay === 'function' ? parseRelay(row) : undefined
+    const sent = (row?.direction ?? row?.source?.direction) === 'sent'
+    const targetAddr = row?.source?.targetSessionId?.startsWith('kode:')
+      ? row.source.targetSessionId.slice(5).replace(':', '/')
+      : row?.source?.target?.node_id && row?.source?.target?.session_id
+        ? `${row.source.target.node_id}/${row.source.target.session_id}`
+        : ''
+    const peerAddr = relay?.address || targetAddr
+    const from = notice ? '关注 / 提醒'
+      : peerAddr ? nameOf(...peerAddr.split('/'))
+      : row?.source?.peerName || (sent ? '发送消息' : '会话消息')
     // Notices have a different instruction footer from peer messages.
     const body = notice && !relay ? textContent(row.content)
       .replace(/^Kode session message [^\n]*:\n/, '').split('\n\nThis is a Kode notice')[0] : ''
     const report = relayTitlePrefix(body)
-    const raw = relay?.title || row.source.title || relay?.content || report.title || report.content || '待处理消息'
+    const raw = relay?.title || row.source?.title || relay?.content || report.title || report.content || '待处理消息'
     const summary = raw.replace(/\s+/g, ' ').trim() || '待处理消息'
     return h('span', { className: 'kode-queue-summary' },
       h('span', { className: 'kode-queue-source' }, from),
-      h('span', { className: 'kode-queue-text' }, summary.slice(0, 160)),
-      h('span', { className: 'kode-queue-readonly' }, '只读'))
+      h('span', { className: 'kode-queue-text' }, summary.slice(0, 160)))
   }
   function useDirectory(sessionId, sessions, host = transport?.current ?? 'local') {
     const id = useSyncExternalStore(sessionId ? emptyAvatarSubscribe : sessions.list.subscribe, () =>

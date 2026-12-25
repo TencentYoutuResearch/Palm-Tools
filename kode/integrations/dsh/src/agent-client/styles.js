@@ -2843,12 +2843,14 @@ body[data-ds-dark-theme] .kode-norm-family{color:#93c5fd}
 .kode-bot-plugin-picker-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-module-platform)}
 .kode-bot-cap-mcp-val{font-size:15px}
 .kode-bot-plugin-chip.is-exclusive{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 42%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent)}
-[data-queue-dock] li.kode-queue-row-readonly{padding-right:12px}
+.kode-queue-lead{display:grid;flex:none;place-items:center;width:16px;height:16px;--kode-badge-seam:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1))}
+.kode-queue-lead>.kode-relay-icon{color:var(--dsw-alias-label-secondary)}
 .kode-queue-preview{flex:1 1 auto;min-width:0;display:flex;align-items:center}
 .kode-queue-summary{display:flex;align-items:center;gap:8px;min-width:0;width:100%;font:var(--dsw-font-xs-13);font-family:Inter,var(--dsw-font-family);color:var(--dsw-alias-label-primary-dimmed)}
 .kode-queue-source{flex:0 1 auto;max-width:min(160px,36%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 6px;border-radius:var(--dsw-radius-xs,4px);background:color-mix(in srgb,var(--dsw-alias-label-tertiary) 10%,transparent);color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:500;line-height:18px}
 .kode-queue-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary-dimmed)}
-.kode-queue-readonly{flex:none;display:inline-flex;align-items:center;height:18px;padding:0 6px;box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l1);border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-bg-base) 55%,transparent);color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:1;white-space:nowrap}
+[data-queue-dock] button.kode-queue-action-disabled,[data-queue-dock] button.kode-queue-action-disabled:disabled{color:var(--dsw-alias-label-tertiary);opacity:.38;cursor:not-allowed;background:transparent}
+[data-queue-dock] button.kode-queue-action-disabled:hover{background:transparent}
 /* Match the Chat action row's 28px controls and glyph axis; the quote preview
    itself is capped and ellipsized by the official QuotePreview CSS. */
 .kode-quote-reply-action{display:inline-flex;align-items:center;justify-content:center;flex:none;width:calc(28px + var(--dsh-content-font-delta,0px));height:calc(28px + var(--dsh-content-font-delta,0px));box-sizing:border-box;padding:6px;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
