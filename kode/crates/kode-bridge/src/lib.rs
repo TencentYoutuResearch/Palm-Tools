@@ -24,7 +24,7 @@ use kode_core::{
     CoreEvent, SessionId,
 };
 use kode_memory::{
-    budget::{BudgetStore, PENALTY_BLACKLIST, PENALTY_REJECT, REWARD_APPROVE},
+    budget::{BudgetStore, PENALTY_BLACKLIST, PENALTY_REJECT},
     git_sync,
     store::{ReviewOutcome, SearchOpts, Verdict},
     MemoryStore,
@@ -4934,22 +4934,23 @@ async fn memory_review(
         .verdict
         .into_verdict()
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let (outcome, author) = {
+    let (outcome, author, trigger_source) = {
         let mut store = mem.store.lock().await;
         let p = store
             .read_pending(&id)
             .map_err(|e| ApiError::NotFound(e.to_string()))?;
         let author = p.meta.author.clone();
+        let trigger_source = p.meta.trigger_source.clone();
         let outcome = store
             .review(&id, verdict)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        (outcome, author)
+        (outcome, author, trigger_source)
     };
     let energy = {
         let mut budget = mem.budget.lock().await;
         match outcome {
             ReviewOutcome::Approved => {
-                let _ = budget.add(&author, REWARD_APPROVE);
+                let _ = budget.add(&author, kode_memory::budget::approve_refund(trigger_source.as_deref()));
             }
             ReviewOutcome::Rejected => {
                 let _ = budget.penalize(&author, PENALTY_REJECT);
@@ -5013,6 +5014,7 @@ async fn memory_search(
             subsystem: None,
             include_deprecated: false,
             current_path: None,
+            include_staged: false,
         })
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let items = hits.clone();

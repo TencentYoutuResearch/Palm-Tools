@@ -57,6 +57,22 @@ pub enum EventKind {
     RelationFollowed,
     /// 用户/系统 deprecate 一条 fact
     Deprecate,
+    /// Tier 1:用户原话直接进入 facts/,可在审计流中 Revert
+    AutoCommit,
+    /// Tier 2:推断类记忆进入 14 天观察池
+    Stage,
+    /// 观察池中的记忆因跨会话二次复现或有用反馈转入 facts/
+    Promote,
+    /// 观察池中的记忆到期未被再次复现
+    StageExpired,
+    /// 观察池中的记忆被反馈无用后立即淘汰
+    Evict,
+    /// 同一规则再次出现,只向已有条目追加证据
+    Merge,
+    /// 所有者撤销一条自动入库的记忆
+    Revert,
+    /// Tier 0:提案被硬排除,任何位置都没有写入
+    Excluded,
 }
 
 impl EventKind {
@@ -77,6 +93,14 @@ impl EventKind {
             Self::Disputed => "disputed",
             Self::Verified => "verified",
             Self::Deprecate => "deprecate",
+            Self::AutoCommit => "auto_commit",
+            Self::Stage => "stage",
+            Self::Promote => "promote",
+            Self::StageExpired => "stage_expired",
+            Self::Evict => "evict",
+            Self::Merge => "merge",
+            Self::Revert => "revert",
+            Self::Excluded => "excluded",
         }
     }
 
@@ -88,9 +112,24 @@ impl EventKind {
         )
     }
 
-    /// 是否算"接受"(用于接受率分子)
+    /// 是否算"接受"(用于接受率分子)。自动入库不经过人审,不计入接受率。
     pub fn is_accept(self) -> bool {
         matches!(self, Self::Approve | Self::EditThenApprove)
+    }
+
+    /// 自动入库及其后续动作。它们不占用待审名额,也不点亮红点。
+    pub fn is_admission(self) -> bool {
+        matches!(
+            self,
+            Self::AutoCommit
+                | Self::Stage
+                | Self::Promote
+                | Self::StageExpired
+                | Self::Evict
+                | Self::Merge
+                | Self::Revert
+                | Self::Excluded
+        )
     }
 }
 
@@ -119,6 +158,21 @@ pub struct MetricsEvent {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// 提案置信度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
+    /// 提案的种类(gotcha / invariant / ...)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fact_kind: Option<String>,
+    /// 提案由哪种信号产生,见 `store::Trigger`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_source: Option<String>,
+    /// 查重时最相似条目的相似度,无候选时缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_dup_similarity: Option<f32>,
+    /// 提案被分到的档位:0 排除 / 1 自动入库 / 2 观察池 / 3 人审。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<u8>,
 }
 
 impl MetricsEvent {
@@ -136,6 +190,11 @@ impl MetricsEvent {
             hit_ids: None,
             session_id: None,
             reason: None,
+            confidence: None,
+            fact_kind: None,
+            trigger_source: None,
+            top_dup_similarity: None,
+            tier: None,
         }
     }
 
@@ -175,6 +234,26 @@ impl MetricsEvent {
         self.reason = Some(v.into());
         self
     }
+    pub fn confidence(mut self, v: f32) -> Self {
+        self.confidence = Some(v);
+        self
+    }
+    pub fn fact_kind(mut self, v: impl AsRef<str>) -> Self {
+        self.fact_kind = Some(v.as_ref().to_owned());
+        self
+    }
+    pub fn trigger_source(mut self, v: impl AsRef<str>) -> Self {
+        self.trigger_source = Some(v.as_ref().to_owned());
+        self
+    }
+    pub fn top_dup_similarity(mut self, v: f32) -> Self {
+        self.top_dup_similarity = Some(v);
+        self
+    }
+    pub fn tier(mut self, v: u8) -> Self {
+        self.tier = Some(v);
+        self
+    }
 }
 
 /// 7 天聚合输出。给 GUI hover 卡片 + CLI dashboard 用。
@@ -191,6 +270,12 @@ pub struct Aggregate7d {
     pub by_author_accept_rate: std::collections::HashMap<String, AuthorAcceptRate>,
     /// 今日(0 点至现在)的 propose 总数 — GUI hover 卡片直接显示
     pub today_proposes: u64,
+    /// 7 天内自动进入 facts/ 的条数(含观察池转正)。
+    pub auto_committed: u64,
+    /// 7 天内进入观察池的条数。
+    pub staged: u64,
+    /// 7 天内被所有者撤销的自动入库条数。
+    pub reverted: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -248,21 +333,36 @@ impl MetricsLog {
     }
 
     fn generation(&self, index: usize) -> PathBuf {
-        if index == 0 { self.path.clone() }
-        else { self.path.with_extension(format!("jsonl.{index}")) }
+        if index == 0 {
+            self.path.clone()
+        } else {
+            self.path.with_extension(format!("jsonl.{index}"))
+        }
     }
 
     fn write_line(&self, line: &str) -> std::io::Result<()> {
-        let lock = self.file.lock().map_err(|_| std::io::Error::other("metrics mutex poisoned"))?;
+        let lock = self
+            .file
+            .lock()
+            .map_err(|_| std::io::Error::other("metrics mutex poisoned"))?;
         fs2::FileExt::lock_exclusive(&*lock)?;
         let result = (|| {
-            if self.path.metadata().is_ok_and(|m| m.len() >= 8 * 1024 * 1024) {
+            if self
+                .path
+                .metadata()
+                .is_ok_and(|m| m.len() >= 8 * 1024 * 1024)
+            {
                 for index in (0..3).rev() {
                     let from = self.generation(index);
-                    if from.exists() { std::fs::rename(from, self.generation(index + 1))?; }
+                    if from.exists() {
+                        std::fs::rename(from, self.generation(index + 1))?;
+                    }
                 }
             }
-            let mut file = OpenOptions::new().create(true).append(true).open(&self.path)?;
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)?;
             writeln!(file, "{line}")
         })();
         fs2::FileExt::unlock(&*lock)?;
@@ -270,12 +370,18 @@ impl MetricsLog {
     }
 
     fn lines(&self) -> std::io::Result<impl Iterator<Item = std::io::Result<String>>> {
-        let lock = self.file.lock().map_err(|_| std::io::Error::other("metrics mutex poisoned"))?;
+        let lock = self
+            .file
+            .lock()
+            .map_err(|_| std::io::Error::other("metrics mutex poisoned"))?;
         fs2::FileExt::lock_shared(&*lock)?;
-        let files = (0..=3).rev().filter_map(|i| match File::open(self.generation(i)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            result => Some(result),
-        }).collect::<std::io::Result<Vec<_>>>();
+        let files = (0..=3)
+            .rev()
+            .filter_map(|i| match File::open(self.generation(i)) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                result => Some(result),
+            })
+            .collect::<std::io::Result<Vec<_>>>();
         fs2::FileExt::unlock(&*lock)?;
         Ok(files?.into_iter().flat_map(|f| BufReader::new(f).lines()))
     }
@@ -326,6 +432,12 @@ impl MetricsLog {
 
             if event.kind == EventKind::Propose && event.ts >= cutoff_today {
                 agg.today_proposes += 1;
+            }
+            match event.kind {
+                EventKind::AutoCommit | EventKind::Promote => agg.auto_committed += 1,
+                EventKind::Stage => agg.staged += 1,
+                EventKind::Revert => agg.reverted += 1,
+                _ => {}
             }
 
             if event.kind.is_review_terminal() {
@@ -636,7 +748,7 @@ mod tests {
         let log = make_log(&tmp);
 
         let now = TEST_DAY_START + 12 * 3600; // 当日 12:00 UTC
-        // 1 小时前(今日内)
+                                              // 1 小时前(今日内)
         let mut a = MetricsEvent::new(EventKind::Propose).author("x");
         a.ts = now - 3600;
         log.append(&a);
@@ -687,7 +799,12 @@ fn rotation_reopens_other_writers_and_bounds_history() {
     let a = MetricsLog::open(dir.path()).unwrap();
     let b = MetricsLog::open(dir.path()).unwrap();
     for _ in 0..5 {
-        OpenOptions::new().write(true).open(a.path()).unwrap().set_len(8 * 1024 * 1024).unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(a.path())
+            .unwrap()
+            .set_len(8 * 1024 * 1024)
+            .unwrap();
         a.write_line("one").unwrap();
     }
     b.write_line("two").unwrap();

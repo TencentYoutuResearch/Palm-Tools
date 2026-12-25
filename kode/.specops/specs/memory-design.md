@@ -22,7 +22,7 @@ paths:
 
 ## 0. TL;DR
 
-记忆池保存可复用的工作约束、排错经验、做法及经确认的偏好。Agent 提议，用户审批。正式记忆有独立 ID，替换和废弃保留历史。启动时 DSH 可直接提供已审核的短摘要，其他集成通过提示或 hook 引导 Agent 调用 `memory_context`。摘要仅供参考，不能覆盖用户指令。工作时仍需结合模块、相对路径及报错主动检索。详见 [体验步骤](./memory-quickstart.md)。
+记忆池保存可复用的工作约束、排错经验、做法及经确认的偏好。提案按来源分档：用户在真实消息里说出的规范、纠偏和拍板结论直接入库并可一键撤销；Agent 推断的经验先进入 14 天观察池，跨会话再次出现或被确认有用后转正；`shared` 规则、高危动作和要推翻所有者批准的核心规范仍然必须人工审核。正式记忆有独立 ID，替换和废弃保留历史。启动时 DSH 可直接提供已审核的短摘要，其他集成通过提示或 hook 引导 Agent 调用 `memory_context`。摘要仅供参考，不能覆盖用户指令。工作时仍需结合模块、相对路径及报错主动检索。详见 [体验步骤](./memory-quickstart.md)。
 
 ## 1. 为什么要做这个
 
@@ -75,11 +75,19 @@ kode v0.2 已经把 PTY / session / config 抽到 `kode-core`,从 TUI 切到独�
 
 直觉是"让 agent 自由写,反正可以检索"。错的。低门槛 → 池子很快被低质量内容稀释 → 检索召回率下降 → 用户失去信任 → 系统死亡。
 
-所以:
-- **agent 不能直接写入** memory 池。它只能 `memory_propose(...)`。
-- 提议进入 `pending/` 待审核
-- **用户**通过 kode UI(`Cmd+Shift+M`)审核:approve / edit-then-approve / reject / blacklist
-- 只有 approve 后才进 `facts/`,被检索到
+所以写入按**来源**分档,而不是一律等用户点确认(2026-12;此前的提议全部进入待审,实测约 19 条/天、近一半被驳回):
+
+| 档位 | 去向 | 内容 | 退出方式 |
+|---|---|---|---|
+| Tier 0 | 不写入 | 凭据与高熵串、转述的会话消息与通知、一次性 run id / 临时路径 / 未完成工作、单次 PR 或提交摘要、工具自带报错、只以配置或文档为依据的"规范" | `error: excluded`,只记录原因 |
+| Tier 1 | `facts/`,`review_mode: auto_committed` | 用户在真实消息里说出的规范、纠偏,以及对伙伴所提决策的结论 | 所有一键 Revert,恢复被它替换的旧条 |
+| Tier 2 | `staged/`,14 天 | agent 或自动提炼推断出的经验 | 跨会话二次复现或 `useful=true` 转正;到期未复现归档;`useful=false` 立即淘汰 |
+| Tier 3 | `pending/` | `shared` 规则、高危动作(远端主机、删数据、免审合入与发版、对外群发、权限放开、证书密钥)、要推翻所有者批准的核心规范、同题双向矛盾、所有者或 agent 明确要求审核的草稿 | 用户审核:approve / edit-then-approve / reject / blacklist |
+
+- **agent 不能自行决定一条推断进入已审核池**:它的 `memory_propose` 与自动提炼都走 Tier 2。模型输出不能携带来源信号,`trigger_source`、`quote`、`topic_key` 只由宿主填写。
+- **用户原话是确认本身**。宿主从真实用户消息中读取规范与决策,话题收敛后才写入,见 §5.3;模型不参与改写。
+- **无法判定归属时不写入 `shared`**。作用域按 `project → bot → shared` 解析,没有项目的记忆进入伙伴的观察池;`shared` 永远需要审核。
+- 观察池中的记忆可以搜到(排序 ×0.65)但不进入启动快照,也不自动召回;它不占待审名额,不改变待审数量,因此不点亮红点。
 
 ### 3.2 为什么用能量预算制(而不是硬限额或 TTL)
 
@@ -95,11 +103,17 @@ kode v0.2 已经把 PTY / session / config 抽到 `kode-core`,从 TUI 切到独�
 
 | 行为 | 能量变化 |
 |---|---|
-| 新提议进入待审 | −1 |
-| 重复、校验失败或提议写入失败 | 退回预扣 |
-| 通过或编辑后通过 | +1 |
+| 预扣(所有提案) | −1 |
+| 进入待审(Tier 3) | 再 −2,共 −3 |
+| 进入观察池(Tier 2) | 退回 0.5,共 −0.5 |
+| 自动入库(Tier 1) | 共 −1 |
+| 重复、合并、排除、校验失败或写入失败 | 退回预扣 |
+| 通过或编辑后通过 | 退还该草稿的入库成本(手动草稿 1,分档草稿 3) |
 | 拒绝 | 额外 −0.5 |
 | 拉黑 | 额外 −2 |
+| 撤销一条自动入库 | −4,并暂停该作者 24 小时 |
+
+所有 `auto_digest:<会话>` 共用一个能量桶,自动提炼的总速率因此有上限。
 
 ### 3.3 项目和会话身份
 
@@ -124,7 +138,8 @@ kode v0.2 已经把 PTY / session / config 抽到 `kode-core`,从 TUI 切到独�
 ```text
 ~/.kode-memory/
 ├── vault/
-│   ├── facts/               已审核，按 frontmatter 中的 ID 标识
+│   ├── facts/               已入库，按 frontmatter 中的 ID 标识
+│   ├── staged/              观察池，二次复现或反馈后转入 facts/
 │   └── pending/             提议及理由
 └── .kode/
     ├── archive/rejected/    拒绝记录
@@ -163,6 +178,8 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 - `supersedes` 指向同作用域内仍有效的旧条目。审核通过后原文保留并标记废弃。
 - `paths_inferred: true` 表示由正文或证据推断的路径，仅用于排序。显式声明和缺少该标志的历史路径仍限制自动注入。主动搜索可返回范围外条目供检查。
 - `evidence`、`contributors`、`applies_to`、`subsystem`、`ttl_days`、`last_verified_at` 都兼容缺失。证据和贡献者可随正式条目进入 Git，需要用户审阅。
+- `review_mode` 记录入库方式:`reviewed`(默认,所有者审核)、`auto_committed`(自动入库,可撤销)。观察池中的笔记位于 `staged/`,值为 `staged`。
+- `trigger_source`、`topic_key`、`quote`、`observations`、`staged_at`、`auto_committed_at` 由宿主填写,说明一条自动入库的记忆从哪里来、被哪些会话确认过;它们随笔记进入 Git,内容不含用户消息以外的文本。
 
 ### 关系闭环与升级迁移（2026-09）
 
@@ -181,7 +198,17 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 
 `facts_fts` 用 FTS5 trigram 覆盖正文、标签、标题和适用路径。短词和中文混排有独立候选逻辑。私有表 `recall_seen` 和 `usage_feedback` 负责会话去重。指标流可恢复历史用量，项目绑定和预算独立备份。
 
-### 4.4 DSH 共享记忆图谱
+### 4.4 观察池与撤销（2026-12）
+
+观察池与已入库笔记共用一个索引表,靠 `review_mode` 区分;`staged/` 中的文件名同样使用 `<id>-<slug>.md`。转正时文件移入 `facts/`,索引随之更新,中断的移动由 reconcile 清理。转正、淘汰和到期都写 metrics 事件(`promote`、`evict`、`stage_expired`),被移出的文件保留在 `.kode/archive/staged/` 并注明原因。观察池不进入 Git 历史:新初始化的仓库把 `/staged/` 写入本机 `.git/info/exclude`,同步器也从不暂存它。
+
+撤销(`kode-memory revert <id>` 或 `POST /api/v1/messaging/memory/facts/{id}/revert`)把一条自动入库的记忆标记为 reverted,清空它的 `supersedes`,并恢复被它替换的旧条,旧条不再被 reconcile 重新废弃。观察池中的笔记不适用撤销,它们通过反馈淘汰。
+
+### 4.5 与 backend 本地记忆的双写（2026-12）
+
+backend 自己的文件记忆(例如 Claude 的 `MEMORY.md`)与共享记忆池**并存**,不做单一真源,也不冻结或清空任何一方。分工:跨会话、跨 Agent 的经验走记忆池;backend 的索引保留它自己的工作规则。同一条用户规范应当两边都有、措辞一致,`prompt.rs` 与 DSH 的记忆提示都要求双写。`kode-memory parity-check --index <MEMORY.md>` 把索引中的每一行与记忆库里的规范按覆盖度比对,输出三组结果:一致、仅索引(需要补提给记忆池)、仅记忆库(需要在本地索引补一行)。它是只读检查,不合并两套存储。
+
+### 4.6 DSH 共享记忆图谱
 
 有待审批提议时先显示审核队列。已入库页支持图谱和列表切换，共用搜索结果、作用域和选中项。只把展示方式保存在本地。图谱沿用页面底色，默认只绘制节点和连线。拖动可自由旋转，滚轮或双指捏合缩放。悬停或用方向键聚焦时，当前节点放大并显示标题，与它直接相连的节点和连线高亮。空间允许时会显示相邻标题，移开后隐藏。点击或回车打开详情。系统开启减少动态效果时关闭旋转惯性和渐变。
 
@@ -214,10 +241,25 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 }
 ```
 
-正文最多 1000 字符。在同作用域、同一组规范化适用路径内，比较规范化正文。相同待审内容且替换目标相同则保留原作者、措辞和理由，合并新证据和贡献者。重复调用返回 `duplicate`，待审正文不对外泄露。近似度由文本重叠计算，阈值为 0.75，`force` 只允许绕过近似查重。审批时再次检查替换目标、重复内容与关系，失败保留待审项。
+正文最多 1000 字符。在同作用域、同一组规范化适用路径内，比较规范化正文。相同待审内容且替换目标相同则保留原作者、措辞和理由，合并新证据和贡献者。重复调用返回 `duplicate`，待审正文不对外泄露。近似度由文本重叠计算，阈值为 0.75，`force` 只允许绕过近似查重。审批时再次检查替换目标、重复内容与关系，失败保留待审项。`supersedes` 可以指向仍在待审的草稿;新版本通过后,旧草稿离开队列。
 
-### 5.2 上下文与复核
+查重范围是会话可见的全部作用域(`project`、`bot`、`shared`),不限于写入作用域。近似度取三个视图中的最高值:字符二元组 Dice、同语言词元 Dice、以及跨语言的工程概念 Dice——"工作树 / worktree"、"测试 / test" 这类概念按英文名归一后比较,因此中文规则可以和英文的同一规则对上。相似度达到 0.75 视为同一规则:交互式调用方(Agent 或所有者)收到 `duplicate` 与候选后自行决定 `supersedes` 或 `force`,自动写入方只向已有条目追加证据(`merged`)。0.45 到 0.75 之间是同题不同规则:自动提炼进入观察池并与那条记忆建立 `related`;用户的纠偏则替换它所纠正的规则,若那条规则是所有者批准的核心规范,替换稿进入待审。最接近的候选之间已有 `contradicts` 关系时,新提案进入待审,由所有者二选一。
 
+`applies_to` 与 `evidence` 中的绝对路径(以 `/`、`~` 或盘符开头)在宿主给出工作区时改写为相对路径,否则拒绝;工作区以外的路径无法改写,一律拒绝。
+
+### 5.2 用户原话、纠偏与决策信号（2026-12）
+
+除了在会话空闲后由模型提炼,DSH 每完成一轮还把这一轮的结构化窗口交给宿主(`memory/auto-digest/run` 的 `norm` 字段):用户消息的原文、Agent 的提问、提问工具的参数、本轮是否审核了记忆提案、是否有成功的编辑。宿主用 `signals.rs` 识别其中的规则,**不经过模型**:
+
+- 只有真实用户消息才算用户发言。`Kode session message`、任务通知、`kode:notice:*`、定时提醒和 harness 注入的 reminder 在判断前被剔除,写入前再作为 Tier 0 检查一次。
+- **显式规范**:出现"记住、以后都、这是规范、一律、原则就是、remember、always、never"等提示词的用户消息。
+- **纠偏**:用户否定 Agent 的做法并给出替代("不要用 X,应该用 Y")。记录用户的原话与被纠正的做法。
+- **决策**:伙伴提出的方案对比、拍板项、多选项问题或提问工具,与随后真实用户输入的结论配对。结论按原话保存,正文带 `**Why:**`(用户给出的理由;没有时写明所回答的请求)和 `**How to apply:**`,`evidence` 引用会话 id、消息 id 和项目 slug。所有者对记忆提案的 approve / reject / edit-then-approve / blacklist,以及讨论记忆审核本身的问答,一律不作为偏好学习。
+- **话题收敛**:讨论过程中同一话题的后续说法只更新会话内的草稿槽位,不送审;方案落地执行、用户转到别的话题或会话空闲后,只保留最终版本。多轮翻转只记最终版和翻转次数。
+
+这些记忆按 §3.1 分档:项目里的用户原话直接入库,并写入 `trigger_source`(`user_norm`、`correction`、`decision`)。
+
+### 5.3 上下文与复核
 无关键词时优先选取约束与偏好。给出路径时增加匹配的路径规则，给出任务关键词时优先返回相关条目。待复核时暂停自动注入，主动搜索仍可找到并降低排序。`recipe` 90 天、`dead_end` 60 天、`gotcha` 180 天触发提醒。明确设置的 `ttl_days` 到期后 Agent 不再读取该条。以上策略保留 Markdown 历史。
 
 用户在详情页确认有效后更新 `last_verified_at`，重算有效期并解除当时的争议。有用和存疑次数保留，之后的新质疑可再次触发复核。最后使用时间取最近一次明确的正反馈。
@@ -229,6 +271,8 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 ### 6.1 metrics.jsonl 事件流
 
 每个事件一行 JSON。新增的搜索和召回事件只保存必要元数据，不记录查询文本、原始路径和报错。历史文件保持原样。反馈及复核分别使用 `useful`、`disputed`、`verified`。
+
+自动入库使用独立事件:`auto_commit`、`stage`、`promote`、`merge`、`stage_expired`、`evict`、`revert`、`excluded`,它们不计入接受率,也不占待审名额。入库类事件(`propose`、`auto_commit`、`stage`、`excluded`)带 `tier`、`trigger_source`、`confidence`、`fact_kind` 和 `top_dup_similarity`。
 
 ### 6.1.1 召回命中计数口径(2026-12)
 
@@ -253,13 +297,17 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 
 升级后重启 Kode 和 DSH 扩展，再开启新会话。已有标签页继续使用原有提示和工具注册。
 
+### 6.1.2 近期自动入库审计流（2026-12）
+
+`kode-memory auto-committed [--hours 168] [--scope S] --json`、`GET /api/v1/messaging/memory/auto-committed?hours=168` 与 DSH 的 `/api/kode/memory?view=auto-committed` 返回同一份数据:近期自动入库的条目(含观察池转正),每条带 ULID、`revert_id`、种类、作用域、来源信号、入库时间、摘要和是否已撤销;同时附带观察池中的笔记和剩余天数。它只读、静默,不发送消息,也不改变待审数量,供每日摘要任务读取。一键撤销使用同一 id:`POST /api/v1/messaging/memory/facts/{id}/revert` 或 `kode-memory revert <id>`。按项目聚合的经验用 `kode-memory experiences [--scope project:<slug>]` 或 `GET /api/v1/messaging/memory/experiences` 读取。
+
 ### 6.2 质量指标
 
 用 `kode-memory dashboard` 查看近期提议和处置。使用率、搜索命中和审批结果分别计量。用户打开详情与 Agent 明确反馈有用是两种不同信号，不能用命中次数推断事实一定正确。
 
 ### 6.3 老化追踪
 
-按 §5.2 的规则显示复核提醒，由用户确认条目是否仍然有效。到期和存疑不删除源文件。
+按 §5.3 的规则显示复核提醒，由用户确认条目是否仍然有效。到期和存疑不删除源文件。
 
 ### 6.4 跨 Agent 对比
 
@@ -293,7 +341,7 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 1. **`facts/*.md` 是 source of truth**。任何路径不允许"只更新 SQLite 不更新文件"。
 2. 单文件原子写。跨文件与 SQLite 的中断由 reconcile 修复。
 3. 审核、提议和修改共用跨进程 vault 锁，网络请求不持该锁。
-4. Agent 只能提议或反馈。用户保留审核、废弃和复核操作。
+4. Agent 只能提议或反馈,它的推断最多进入观察池。只有用户在真实消息里说出的规范、纠偏与决策可以不经审核入库,且必须可一键撤销;审核、废弃、撤销和复核仍由用户执行。宿主写入的来源信号不接受模型输出。
 5. **FTS5 必须用 trigram tokenizer**。unicode61 不分词中文,用了就废。
 6. **能量点变化必须事件驱动**,即每次 propose / approve / reject 都立刻更新 budget.json,不要批量 / 异步。
 7. **metrics.jsonl 永远 append-only**。任何代码路径不允许 truncate / overwrite。
@@ -309,8 +357,9 @@ PtyHost::kill 必须用 clone_killer() 拿独立 kill 句柄。
 
 - ❌ 把"agent 思考过程"塞进 memory(那是 trace 的事)
 - 不主动推断或记录未确认的偏好。
-- ❌ 让 agent 写入门槛降低("先写进来再说")—— 池子会被淹没
-- ❌ 跳过 pending 直接写入 facts/ —— 信任靠机制建立,不靠 agent 自觉
+- ❌ 让 Agent 的推断绕过观察池("先写进来再说")—— 池子会被淹没
+- ❌ 把无法归属的记忆默认写进 `shared`,或让模型输出声称"用户说过" —— 用户原话只由宿主从真实用户消息中读取
+- ❌ 在话题仍在讨论时就送审或入库 —— 只沉淀收敛后的最终版本
 - ❌ 在 SQLite 里存只在数据库存在、文件里没有的字段 —— reconcile 一跑就丢
 - ❌ 给 memory 加"知识库"功能(导入大段文档) —— 那是 RAG 的活,不要混
 

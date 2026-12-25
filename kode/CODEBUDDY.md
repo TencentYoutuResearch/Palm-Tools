@@ -115,8 +115,8 @@ Token 用量历史由 `crates/kode-bridge/src/usage_ledger.rs` 记进按年分�
 
 - 共享 memory root 默认 `~/.kode-memory`,可用 `KODE_MEMORY_ROOT` 覆盖。
 - 模型侧通过 MCP server:`kode-memory-mcp`;GUI/CLI 也读同一套 SQLite + markdown fact 文件。
-- memory 是“提议 + 审核”模型。agent 应 `memory_propose`,由用户/GUI review 后才正式进入可检索池。
-- 不要重新引入直接写入 fact 的捷径;`memory_write` 这类接口违反审核模型。
+- memory 按来源分档入库(见 `.specops/specs/memory-design.md` §3.1):用户在真实消息里说出的规范/纠偏/决策由宿主直接写入 `facts/`(`review_mode: auto_committed`,可一键 Revert);agent 的 `memory_propose` 与自动提炼进入 `vault/staged/` 观察池,二次复现或有用反馈后转正;`shared` 规则、高危动作和推翻核心规范仍进 `pending/` 等审核。
+- 不要重新引入绕过分档的直接写入接口;`memory_write` 这类接口违反审核模型。来源信号(`trigger_source`/`quote`/`topic_key`)只能由宿主填写,不接受模型输出;无法归属的记忆不得默认写入 `shared`。
 - 改 memory 相关代码前先看 [`.specops/specs/memory-design.md`](./.specops/specs/memory-design.md) 和 [`.specops/specs/memory-git-sync.md`](./.specops/specs/memory-git-sync.md)。
 - 在 kode 内工作时,改模块前先搜 MCP memory:模块名、错误文本、设计关键词都要搜一次。
 
@@ -233,7 +233,7 @@ flutter test
 3. 改默认配置、启动参数、backend 行为必须加回归测试。
 4. 改 GUI 交互要跑 `pnpm check`,有条件就用真实 GUI 目视验证。
 5. 改 bridge / remote / mobile 协议先以 [`.specops/specs/json-protocol-stack.md`](./.specops/specs/json-protocol-stack.md) 为 L1/L2 唯一权威(信封、`ProtocolHello`、`StreamTracker`、`after_seq`、Schema 兼容),L3 业务端点再对照各自 spec(`remote-protocol.md` / `cloud-sync-protocol.md` / `account-relay-protocol.md`),并补 REST/WS 测试与 `cargo test -p kode-protocol` 守卫。
-6. 改 memory 要保持 append-only + review queue 模型,不要绕过审核。
+6. 改 memory 要保持 append-only,并遵守分档规则:自动入库只接受宿主核实过的用户原话,agent 推断必须先进观察池,`shared` 与高危内容必须经审核。
 7. SSH/网络测试 fixture 只用 `example.com` / `.example` 保留域名、RFC 5737 测试网段和虚构用户/路径;不要把个人主机名、内网域名、真实 IP 或本机用户目录带入测试。
 
 ## 不要做的事

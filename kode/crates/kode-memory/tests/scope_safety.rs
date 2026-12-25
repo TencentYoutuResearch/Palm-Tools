@@ -152,12 +152,12 @@ fn verified_subdirectory_alias_is_readable_until_a_marker_or_nested_repo_is_adde
         "LegacySemaphore private instructions",
     );
     assert_eq!(project_scope(root, &sub).unwrap().unwrap(), scopes[0]);
-    let search = || {
+    let search = |store: &MemoryStore| {
         store
             .agent_search(&scopes, "LegacySemaphore", None, 5)
             .unwrap()
     };
-    assert_eq!(search()[0].id, id);
+    assert_eq!(search(&store)[0].id, id);
     assert_eq!(
         store
             .memory_context(&scopes, Some("LegacySemaphore"), None, 1)
@@ -175,7 +175,7 @@ fn verified_subdirectory_alias_is_readable_until_a_marker_or_nested_repo_is_adde
     assert!(store.record_feedback(&scopes, &id, "one", true).unwrap());
     let marker = sub.join(".kode-memory-scope");
     fs::write(&marker, "inner").unwrap();
-    assert!(search().is_empty());
+    assert!(search(&store).is_empty());
     assert!(store.agent_read(&scopes, &id).is_err());
     assert!(migrate_scopes(root, true, false, &[])
         .unwrap()
@@ -183,7 +183,7 @@ fn verified_subdirectory_alias_is_readable_until_a_marker_or_nested_repo_is_adde
         .is_empty());
     fs::remove_file(marker).unwrap();
     repo(&sub);
-    assert!(search().is_empty());
+    assert!(search(&store).is_empty());
     assert!(migrate_scopes(root, true, false, &[])
         .unwrap()
         .aliases

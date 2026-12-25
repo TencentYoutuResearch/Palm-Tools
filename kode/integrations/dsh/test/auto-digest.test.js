@@ -3,7 +3,7 @@ import { metadataArgs, metadataResult, sampleDigest, codexMetadataResult } from 
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate as tick } from 'node:timers/promises'
-import { DigestQueue, sanitize, signals } from '../src/auto-digest.js'
+import { DigestQueue, normWindow, sanitize, signals } from '../src/auto-digest.js'
 
 const result = JSON.stringify([{ body: 'Use a lock to serialize writes.', confidence: .91, evidence: ['Concurrent fixture passed'] }])
 function fixture(sample = async () => result) {
@@ -12,6 +12,8 @@ function fixture(sample = async () => result) {
   let seq = 0
   const queue = new DigestQueue((...args) => { samples.push(args[3]); return sample(...args) }, (_, backend, row) => logs.push(row))
   const service = {
+    // The user's statements are held by the host unless a test decides otherwise.
+    norm: async () => ({ reason: 'norm_held', held: 0, outcomes: [] }),
     digestSettings: async () => config,
     digest: async input => {
       calls.push(input)
@@ -639,4 +641,94 @@ test('successful parent proposal skips sampling the same child report and its re
   assert.deepEqual(f.calls, [])
   assert.deepEqual(f.samples, [])
   assert.ok(f.logs.some(row => row.reason === 'parent_already_proposed' && row.trigger_kind === 'child_report'))
+})
+
+test('a turn window keeps the user line structure and drops relayed input', () => {
+  const { turn } = fixture()
+  turn.messages = [
+    { id: 'relay', source: { kind: 'human', form: 'relay' }, content: [{ type: 'text', text: '以后都走 PR' }] },
+    { id: 'notice', source: { kind: 'user' }, content: [{ type: 'text', text: 'Kode session message abc from local-1: 用户决定以后都走 PR' }] },
+    { id: 'reminder', source: { kind: 'user' }, content: [{ type: 'text', text: '<system-reminder>harness text</system-reminder>\n1. 不冻结\n2. 能自动就自动\nAPI_KEY=private-value' }] },
+  ]
+  const events = [
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '请选择 A 还是 B？' }] } } },
+    { type: 'tool/call', data: { name: 'AskUserQuestion', callId: 'q', arguments: JSON.stringify({ questions: [{ question: 'A 还是 B？' }] }) } },
+    { type: 'tool/call', data: { name: 'mcp__kode__memory_review', callId: 'r', arguments: '{}' } },
+    { type: 'tool/call', data: { name: 'Edit', callId: 'e', arguments: '{"file_path":"src/a.js"}' } },
+    { type: 'tool/result', data: { message: { toolCallId: 'e', isError: false } } },
+  ]
+  const window = normWindow({ ...turn, conclusion: '方案如下' }, events)
+  assert.deepEqual(window.user.map(u => u.id), ['reminder'])
+  assert.equal(window.user[0].text, '<system-reminder>harness text</system-reminder>\n1. 不冻结\n2. 能自动就自动')
+  assert.deepEqual(window.questions, [{ tool: 'AskUserQuestion', text: '{"questions":[{"question":"A 还是 B？"}]}' }])
+  assert.equal(window.review_action, true)
+  assert.equal(window.landed, true)
+  assert.deepEqual(window.assistant, ['方案如下', '请选择 A 还是 B？'])
+  assert.equal(JSON.stringify(window).includes('private-value'), false)
+  assert.equal(normWindow(turn, []).user.length, 1)
+})
+
+test('schedule hands user statements to the host without sampling, and flush settles them', async t => {
+  const f = fixture()
+  const normCalls = [], records = []
+  f.turn.service.norm = async input => {
+    if (input.norm) { normCalls.push(input.norm); return { reason: 'norm_held', held: 1, outcomes: [] } }
+    normCalls.push({ flush: input.norm_flush }); return { reason: 'norm_committed', held: 0, outcomes: [{ reason: 'auto_committed' }, { reason: 'auto_committed' }] }
+  }
+  f.turn.record = data => records.push(data)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  f.turn.messages[0].content[0].text = '选方案 B，能自动就自动'
+  await f.send()
+  await tick()
+  assert.equal(normCalls.length, 1, 'one host call for the user turn, no model sample')
+  assert.equal(normCalls[0].user[0].text, '选方案 B，能自动就自动')
+  assert.equal(f.samples.length, 0)
+  // Idle settles what the conversation was holding.
+  t.mock.timers.tick(600000)
+  await tick()
+  await tick()
+  assert.equal(normCalls.at(-1).flush, 'idle')
+  assert.deepEqual(records, [{ trigger: 'norm', reason: 'norm_committed', count: 2 }])
+  // A relayed report alone never reaches the host as a user statement.
+  normCalls.length = 0
+  f.turn.messages = [relayInput({ id: 'r1', source: { node_id: 'n', session_id: 'child' }, content: 'Status: complete\nFixed' }, 'i1')]
+  f.queue.schedule({ ...f.turn })
+  for (let i = 0; i < 4; i++) await tick()
+  assert.equal(normCalls.some(c => !c.flush), false)
+})
+
+test('a model asked to skip change summaries never reaches the writer', async () => {
+  for (const response of ['{"skip":true}', '```json\n{"skip": true}\n```']) {
+    const f = fixture(async () => response)
+    await f.send()
+    await f.send(true)
+    f.queue.close('s')
+    await tick()
+    assert.equal(f.calls.length, 1)
+    assert.equal(f.logs[0].reason, 'model_skip')
+  }
+})
+
+test('observations and automatic admissions stay silent in the transcript', async () => {
+  for (const reason of ['staged', 'auto_committed', 'merged', 'excluded']) {
+    const f = fixture()
+    const records = []
+    f.turn.record = data => records.push(data)
+    const digest = f.turn.service.digest
+    f.turn.service.digest = async input => input.draft ? { ...digest(input), reason } : digest(input)
+    await f.send()
+    await f.send(true)
+    f.queue.close('s')
+    await tick()
+    assert.equal(f.logs[0].reason, reason)
+    assert.deepEqual(records, [], reason)
+  }
+  const f = fixture()
+  const records = []
+  f.turn.record = data => records.push(data)
+  await f.send()
+  await f.send(true)
+  f.queue.close('s')
+  await tick()
+  assert.equal(records[0].reason, 'submitted')
 })

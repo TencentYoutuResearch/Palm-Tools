@@ -95,7 +95,8 @@ export function memoryPromptInput({ cwd, scope = memoryScope(cwd), backend = 'ds
     '处理项目规范、架构决策、模块修改或报错时先用 memory_search(query=关键词, current_path=项目相对路径, compact=true, top_k=5) 检索，结果不足时扩大到 10 条。用 memory_read(id=..., from_id=...) 查看关联。',
     '按实际使用结果调用 memory_feedback(id=..., useful=true/false)。',
     ...(readOnlyMemory ? ['子会话只查询记忆，将结论交给父会话判断是否送审。'] : [
-      '长期规则先查重，再用 memory_propose(title=短标题, body=结论和原因, evidence=[依据], applies_to=[路径]) 送审。勿保存凭据或临时细节。',
+      '长期规则先查重，再用 memory_propose(title=短标题, body=结论和原因, evidence=[依据], applies_to=[路径]) 提交。勿保存凭据或临时细节。status 为 staged 表示进入观察池，再次遇到同一经验时重新提交即可促成转正；pending_review 表示等待所有者审核。',
+      '双写：用户明确的规范、纠偏和拍板结论既要提交给 memory_propose，也要写进本地 MEMORY.md，两处标题和措辞保持一致。',
       '维护本地 MEMORY.md 时，每条用 - [短标题](file.md) — 一句提示，保留已有文件链接。',
       'duplicate 且 pending=true 表示已在待审。否则看 candidates，同义跳过，过时用 supersedes 指定已审核的旧 ID。仅确认不同经验时可用 force=true。out_of_energy 时停止提议。',
     ]),
@@ -124,7 +125,7 @@ export function appendMemoryReminder(input, codex, missed) {
   const text = [
     '<kode-memory-reminder>',
     (missed ? '上轮有记忆请求未见提议，若仍适用请核对。' : '') +
-      '用户说“记住/以后都/这是规范/remember”时，先 memory_search 查重，再用 memory_propose 送审新规则，勿仅写本地 MEMORY.md。跳过重复、敏感或临时内容。',
+      '用户说“记住/以后都/这是规范/remember”时，先 memory_search 查重，再用 memory_propose 提交新规则，同时写进本地 MEMORY.md（双写）。跳过重复、敏感或临时内容。',
     '</kode-memory-reminder>',
   ].join('\n')
   input.push({ type: 'text', text, ...(!codex ? { annotations: { audience: ['assistant'] } } : {}) })

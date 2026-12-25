@@ -2,6 +2,8 @@ import { admitHostRequest } from './host-admission.js'
 
 const VALID_ID = /^[A-Za-z0-9_-]{1,64}$/
 const DIGEST_PATH = '/api/v1/messaging/memory/auto-digest'
+const AUDIT_PATH = '/api/v1/messaging/memory/auto-committed'
+const EXPERIENCES_PATH = '/api/v1/messaging/memory/experiences'
 const GIT_PATH = '/api/v1/messaging/memory/git'
 const MAX_BODY_BYTES = 32 * 1024
 
@@ -30,6 +32,21 @@ export function registerMemoryApi(ctx, backend, { localBackend = false } = {}) {
         if (view === 'git') {
           gitRequest = true
           return send(200, await backend.call(GIT_PATH))
+        }
+        // The silent audit trail of automatic admission, for the daily summary.
+        if (view === 'auto-committed') {
+          const qs = new URLSearchParams()
+          const hours = url.searchParams.get('hours')
+          const scope = url.searchParams.get('scope')
+          if (hours && /^\d+$/.test(hours)) qs.set('hours', hours)
+          if (scope && scope.trim()) qs.set('scope', scope.trim())
+          const suffix = qs.toString() ? `?${qs.toString()}` : ''
+          return send(200, await backend.call(`${AUDIT_PATH}${suffix}`))
+        }
+        if (view === 'experiences') {
+          const scope = url.searchParams.get('scope')
+          const suffix = scope && scope.trim() ? `?scope=${encodeURIComponent(scope.trim())}` : ''
+          return send(200, await backend.call(`${EXPERIENCES_PATH}${suffix}`))
         }
         if (view === 'facts') {
           const qs = new URLSearchParams()
@@ -116,6 +133,20 @@ export function registerMemoryApi(ctx, backend, { localBackend = false } = {}) {
           return fail(400, 'KODE_MEMORY_INVALID_ID', 'Invalid memory ID')
         }
         return send(200, await backend.call(`/api/v1/messaging/memory/facts/${encodeURIComponent(input.id)}/verify`, {}))
+      }
+      if (input.action === 'revert') {
+        if (typeof input.id !== 'string' || !VALID_ID.test(input.id)) {
+          return fail(400, 'KODE_MEMORY_INVALID_ID', 'Invalid memory ID')
+        }
+        const reason = typeof input.reason === 'string' ? input.reason : ''
+        return send(200, await backend.call(`/api/v1/messaging/memory/facts/${encodeURIComponent(input.id)}/revert`, { reason }))
+      }
+      if (input.action === 'parity') {
+        if (typeof input.index !== 'string' || !input.index || Object.keys(input).some(k => !['action', 'index', 'scope'].includes(k))) {
+          return fail(400, 'KODE_MEMORY_INVALID_INDEX', 'Invalid memory index')
+        }
+        const scope = typeof input.scope === 'string' ? input.scope : undefined
+        return send(200, await backend.call('/api/v1/messaging/memory/parity', { index: input.index, ...(scope === undefined ? {} : { scope }) }))
       }
       if (input.action === 'deprecate') {
         if (typeof input.id !== 'string' || !VALID_ID.test(input.id)) {

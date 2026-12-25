@@ -2,7 +2,7 @@
 //! phrases. A literal scan handles terms shorter than SQLite's tokenizer accepts.
 //! Keep candidate selection separate from logging, deduplication and actual use.
 
-use super::{now_secs, snippet_of, MemoryStore, SearchHit, SearchOpts};
+use super::{now_secs, snippet_of, MemoryStore, SearchHit, SearchOpts, STAGED_RANK_FACTOR};
 use anyhow::Result;
 use rusqlite::{params_from_iter, types::Value, Row};
 use std::collections::HashSet;
@@ -483,7 +483,7 @@ impl MemoryStore {
         let mut sql = String::from(
             "SELECT f.id, f.author, f.scope, f.created, f.created_ts, f.confidence, f.tags,
                     f.body, f.kind, f.subsystem, f.applies_to, f.recall_clicked_count_30d,
-                    f.title, f.recall_count_30d, ",
+                    f.title, f.recall_count_30d, f.review_mode, ",
         );
         let mut args: Vec<Value> = Vec::new();
         let short = match pass {
@@ -528,6 +528,9 @@ impl MemoryStore {
         }
         if active_only || !opts.include_deprecated {
             sql.push_str(" AND f.deprecated = 0");
+        }
+        if !opts.include_staged {
+            sql.push_str(" AND f.review_mode <> 'staged'");
         }
         if active_only {
             sql.push_str(ACTIVE_TTL);
@@ -588,7 +591,7 @@ impl MemoryStore {
         for row in stmt.query_map(params_from_iter(args), |r| {
             let mut hit = query.rank(r, path.as_deref(), now, pass)?;
             if let (Some(_), Some(h)) = (scopes, &mut hit) {
-                h.score += r.get::<_, f32>(15)?;
+                h.score += r.get::<_, f32>(16)?;
             }
             Ok(hit)
         })? {
@@ -625,7 +628,8 @@ impl Query {
         let confidence: f32 = row.get(5)?;
         let created: i64 = row.get(4)?;
         let clicked: i64 = row.get(11)?;
-        let rank = -row.get::<_, f32>(14)?;
+        let rank = -row.get::<_, f32>(15)?;
+        let staged = row.get_ref(14)?.as_str()? == "staged";
 
         let patterns: Vec<String> =
             serde_json::from_str(row.get_ref(10)?.as_str()?).unwrap_or_default();
@@ -732,6 +736,12 @@ impl Query {
             + 0.05 * confidence.clamp(0.0, 1.0)
             + 0.03 * ((clicked.max(0) as f32).ln_1p() / 5.0_f32.ln()).min(1.0)
             + 0.04 * 0.5_f32.powf(age_days / 180.0);
+        // An observation can be found and confirmed, but loses to reviewed notes.
+        let score = if staged {
+            score * STAGED_RANK_FACTOR
+        } else {
+            score
+        };
 
         Ok(Some(SearchHit {
             id: row.get(0)?,
@@ -747,6 +757,7 @@ impl Query {
             title,
             recall_count: row.get(13)?,
             relations: vec![],
+            staged,
         }))
     }
 }
@@ -874,7 +885,7 @@ mod tests {
         let query = Query::parse("配置 选项");
         let score = |body: &str, tags: &str| {
             db.query_row(
-                "SELECT 'id','a','shared','now',0,1.0,?1,?2,'gotcha',NULL,'[]',0,NULL,0,-3.0",
+                "SELECT 'id','a','shared','now',0,1.0,?1,?2,'gotcha',NULL,'[]',0,NULL,0,'reviewed',-3.0",
                 [tags, body],
                 |row| query.rank(row, None, 0, PassKind::ExpansionFts { min_matches: 1 }),
             )

@@ -16,6 +16,7 @@ fn relation_hit(id: &str, score: f32, tags: &[&str]) -> SearchHit {
         title: None,
         recall_count: 0,
         relations: vec![],
+        staged: false,
     }
 }
 

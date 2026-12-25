@@ -1,12 +1,30 @@
 //! Only the host can select the separate digest account. Never accept tool
 //! names, author, scope, replacement IDs or force flags from model output.
+//!
+//! Two kinds of memory come out of a conversation. Knowledge that an agent
+//! inferred is sampled by a model from finished turns and enters the
+//! observation pool. A rule the user stated is read from the user's own
+//! message by [`kode_memory::signals`] and admitted at once; no model sits
+//! between the user's words and the vault.
 use super::{memory_vault, settings};
 use crate::messaging::{bots, ext::session_tools, memory_routing::Routing, Hub};
+use crate::MemoryHandle;
 use anyhow::Result;
-use kode_memory::{mcp_server::agent_tool, runtime_context::AutoDigest};
+use kode_memory::{
+    mcp_server::{agent_propose, agent_tool, AgentIdentity},
+    runtime_context::AutoDigest,
+    signals::{self, NormTracker, Slot},
+    store::Signal,
+    Trigger,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::HashMap, io::BufRead};
+use std::{
+    collections::HashMap,
+    io::BufRead,
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
 
 const WINDOW_SECONDS: i64 = 86_400;
 const SESSION_MAX: usize = 2;
@@ -21,6 +39,11 @@ pub struct Request {
     report_node: Option<String>,
     report_task: Option<String>,
     draft: Option<Draft>,
+    /// One finished turn, for the rules the user stated in it.
+    norm: Option<signals::Window>,
+    /// Hold on a conversation event (idle, close, compaction): settle the
+    /// statements still waiting for their subject to calm down.
+    norm_flush: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +66,9 @@ fn limit(
 ) -> Result<Option<Value>> {
     let mut pending = HashMap::new();
     let mut legacy = Vec::new();
+    // Every sampled proposal counts once, whether it waits for review or not.
+    let mut samples: Vec<i64> = Vec::new();
+    let mut released = 0;
     let (mut refunded, mut rejects) = (0, 0);
     let mut cooldown = false;
     for line in rows.lines() {
@@ -62,7 +88,9 @@ fn limit(
         let recent = now.saturating_sub(ts) < WINDOW_SECONDS;
         let fact_id = row["fact_id"].as_str().filter(|id| !id.is_empty());
         match row["kind"].as_str() {
+            Some("stage") if recent => samples.push(ts),
             Some("propose") if recent => {
+                samples.push(ts);
                 let same_session = row["session_id"] == session;
                 if let Some(id) = fact_id {
                     pending.insert(id.to_owned(), (ts, same_session));
@@ -74,6 +102,7 @@ fn limit(
             }
             Some(kind @ ("approve" | "edit_then_approve" | "reject" | "blacklist")) => {
                 let removed = fact_id.is_some_and(|id| pending.remove(id).is_some());
+                released += usize::from(removed);
                 match kind {
                     "reject" => {
                         rejects += 1;
@@ -89,14 +118,17 @@ fn limit(
             _ => {}
         }
     }
-    let used = legacy.len() + pending.len();
+    let waiting = legacy.len() + pending.len();
     let slots = || legacy.iter().chain(pending.values());
     let session_used = slots().filter(|(_, same_session)| *same_session).count();
+    // A review gives the sample's slot back; an observation keeps its own for
+    // the day because nobody will review it.
+    let used = samples.len().saturating_sub(released);
     Ok(if cooldown {
-        Some(json!({"reason":"cooldown", "used":used}))
+        Some(json!({"reason":"cooldown", "used":waiting}))
     } else if used >= max {
-        // When the cap was lowered, several slots may need to expire.
-        let mut timestamps: Vec<_> = slots().map(|&(ts, _)| ts).collect();
+        // When the cap was lowered, several samples may need to expire.
+        let mut timestamps = samples.clone();
         let (_, expiry, _) = timestamps.select_nth_unstable(used - max);
         Some(json!({
             "reason":"quota_exceeded", "used":used, "max":max, "approved_refunded":refunded,
@@ -113,6 +145,14 @@ fn limit(
     })
 }
 
+/// One slot per conversation for the statements still under discussion.
+static NORMS: LazyLock<std::sync::Mutex<NormTracker>> =
+    LazyLock::new(|| std::sync::Mutex::new(NormTracker::new()));
+
+fn with_norms<T>(update: impl FnOnce(&mut NormTracker) -> T) -> T {
+    update(&mut NORMS.lock().unwrap_or_else(|error| error.into_inner()))
+}
+
 pub async fn run(hub: &Hub, input: Request) -> Result<Value> {
     static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _writer = WRITER.lock().await;
@@ -123,7 +163,10 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     if input.backend.trim().is_empty() {
         return Ok(json!({"reason":"invalid_backend"}));
     }
-    if !config.enabled || (!config.on_child_report && (!input.report_sources.is_empty() || input.report_task.is_some())) {
+    if !config.enabled
+        || (!config.on_child_report
+            && (!input.report_sources.is_empty() || input.report_task.is_some()))
+    {
         return Ok(json!({"reason":"policy_off"}));
     }
     let owner = session_tools::session_owner(hub, &input.session)?;
@@ -155,11 +198,13 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
         };
         let qualified = format!("{node}:{session}");
         // Older task links were stored under the bare session ID.
-        sources.push(if routing.digest_allowed(&input.session, std::slice::from_ref(&qualified)) {
-            qualified.clone()
-        } else {
-            session
-        });
+        sources.push(
+            if routing.digest_allowed(&input.session, std::slice::from_ref(&qualified)) {
+                qualified.clone()
+            } else {
+                session
+            },
+        );
         remote_task_quota = Some(qualified);
     }
     if !routing.digest_allowed(&input.session, &sources) {
@@ -171,13 +216,36 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     if !bots::memory_policy(bot, settings(hub)?.memory_enabled).enabled {
         return Ok(json!({"reason":"memory_disabled"}));
     }
+    let workspace = routing
+        .session_workspace(&input.session)
+        .and_then(|cwd| std::fs::canonicalize(cwd).ok());
     let mut identity = routing.identity(&input.session, bot);
     identity.author = format!("auto_digest:{}", identity.author);
     identity.record_usage = false;
+    if input.norm.is_some() || input.norm_flush.is_some() {
+        // The user's words need no sampling and no sample quota. Energy still
+        // applies, and the vault decides the tier from the scope and subject.
+        identity.session = input.session.clone();
+        let settled = if let Some(window) = &input.norm {
+            with_norms(|tracker| tracker.ingest(&input.session, window))
+        } else {
+            with_norms(|tracker| tracker.release(&input.session))
+        };
+        if input.norm_flush.as_deref() == Some("close") {
+            with_norms(|tracker| tracker.forget(&input.session));
+        }
+        let outcomes = commit_norms(&memory, &identity, &input.session, &workspace, settled).await;
+        let held = with_norms(|tracker| tracker.held(&input.session));
+        return Ok(json!({
+            "reason": if outcomes.is_empty() { "norm_held" } else { "norm_committed" },
+            "held": held,
+            "outcomes": outcomes,
+        }));
+    }
     // Attribute proposal metrics to the validated child when present. Review
     // cooldown and the rolling quota still follow the digest author.
-    identity.session = remote_task_quota
-        .unwrap_or_else(|| routing.digest_quota_session(&input.session, &sources));
+    identity.session =
+        remote_task_quota.unwrap_or_else(|| routing.digest_quota_session(&input.session, &sources));
     let path = memory.root.join(".kode/metrics.jsonl");
     let author = identity.author.clone();
     let session = identity.session.clone();
@@ -230,24 +298,79 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     {
         return Ok(json!({"reason":"invalid_path"}));
     }
-    let result = agent_tool(
-        "memory_propose",
-        &json!({"body":draft.body,"tags":["auto_digest"],"title":draft.title.as_deref().or_else(|| draft.body.lines().next()),"applies_to":draft.applies_to,
-        "confidence":draft.confidence,"evidence":draft.evidence}),
+    // Inferred knowledge: the vault observes it before it joins the pool.
+    let result = agent_propose(
         &memory.store,
         &memory.budget,
         &identity,
+        &json!({"body":draft.body,"tags":["auto_digest"],"title":draft.title.as_deref().or_else(|| draft.body.lines().next()),"applies_to":draft.applies_to,
+        "confidence":draft.confidence,"evidence":draft.evidence}),
+        Signal {
+            trigger: if input.report_task.is_some() || !input.report_sources.is_empty() {
+                Trigger::ChildReport
+            } else {
+                Trigger::AutoDigest
+            },
+            workspace: workspace.clone(),
+            duplicate_scopes: identity.scopes(),
+            ..Default::default()
+        },
     )
     .await?;
     if result["error"] == "out_of_energy" {
-        return Ok(json!({"reason":"out_of_energy", "current":result["current"],
-            "needed":result["needed"], "next_refill_at":result["next_refill_at"]}));
+        return Ok(
+            json!({"reason":"out_of_energy", "current":result["current"],
+            "needed":result["needed"], "next_refill_at":result["next_refill_at"]}),
+        );
     }
-    Ok(
-        json!({"reason":if result["status"] == "pending_review" { "submitted" }
-        else if result["error"] == "duplicate" { "duplicate" } else { "error" },
-        "quota_bucket": identity.author}),
-    )
+    let reason = match result["status"].as_str() {
+        Some("pending_review") => "submitted",
+        Some("staged") => "staged",
+        Some("auto_committed" | "promoted") => "auto_committed",
+        Some("merged") => "merged",
+        _ => match result["error"].as_str() {
+            Some("duplicate") => "duplicate",
+            Some("excluded") => "excluded",
+            Some(error) => error,
+            None => "error",
+        },
+    };
+    Ok(json!({"reason":reason, "exclusion":result["reason"],
+        "quota_bucket": identity.author}))
+}
+
+/// Admit the user's settled statements. Each becomes one note whose body keeps
+/// the user's words and whose evidence names the conversation and messages.
+async fn commit_norms(
+    memory: &Arc<MemoryHandle>,
+    identity: &AgentIdentity,
+    session: &str,
+    workspace: &Option<PathBuf>,
+    settled: Vec<Slot>,
+) -> Vec<Value> {
+    let mut outcomes = Vec::new();
+    for slot in settled {
+        let composed = signals::compose(&slot);
+        let scope = identity.scopes().first().cloned().unwrap_or_default();
+        let mut signal = signals::signal(&slot);
+        signal.duplicate_scopes = identity.scopes();
+        signal.workspace = workspace.clone();
+        let args = json!({
+            "body": composed.body, "title": composed.title, "kind": composed.kind.as_str(),
+            "tags": ["user_norm"], "confidence": 0.9,
+            "evidence": signals::evidence(session, &slot, &scope),
+        });
+        let result = agent_propose(&memory.store, &memory.budget, identity, &args, signal).await;
+        outcomes.push(match result {
+            Ok(ref value) => json!({
+                "trigger": slot.trigger.as_str(), "flips": slot.flips,
+                "reason": value["status"].as_str().or(value["error"].as_str()).unwrap_or("error"),
+                "id": value["id"], "exclusion": value["reason"],
+            }),
+            Err(error) => json!({"trigger": slot.trigger.as_str(), "reason": "error", "error": error.to_string()}),
+        });
+    }
+    outcomes
 }
 
 #[cfg(test)]
@@ -304,6 +427,8 @@ mod tests {
             report_sources: vec![],
             report_node: None,
             report_task: None,
+            norm: None,
+            norm_flush: None,
             draft: Some(Draft {
                 title: None,
                 body: concat!(
@@ -349,50 +474,79 @@ mod tests {
                     )
                     .unwrap();
             }
-            assert!(
-                !store
-                    .search(&query, Some("shared"), 5, false)
-                    .unwrap()
-                    .is_empty()
-            );
+            assert!(!store
+                .search(&query, Some("shared"), 5, false)
+                .unwrap()
+                .is_empty());
         }
         let digest_author = "auto_digest:test-session";
         let capacity = kode_memory::budget::MAX_ENERGY;
-        mem.budget.lock().await.add(digest_author, -capacity).unwrap();
-        let blocked = run_with_config(&hub, request(), config.clone()).await.unwrap();
+        mem.budget
+            .lock()
+            .await
+            .add(digest_author, -capacity)
+            .unwrap();
+        let blocked = run_with_config(&hub, request(), config.clone())
+            .await
+            .unwrap();
         assert_eq!(blocked["reason"], "out_of_energy");
         assert!(blocked["current"].as_f64().unwrap() < 1.0);
-        mem.budget.lock().await.add(digest_author, capacity).unwrap();
+        mem.budget
+            .lock()
+            .await
+            .add(digest_author, capacity)
+            .unwrap();
+        // This conversation belongs to no project and no partner. Nothing
+        // automatic is written to the shared pool, so the digest waits for review.
         assert_eq!(
             run_with_config(&hub, request(), config.clone())
                 .await
                 .unwrap()["reason"],
             "submitted"
         );
-        super::super::route_memory(&hub, &mem).await.unwrap();
         let pending = mem.store.lock().await.list_pending().unwrap();
         assert_eq!(pending.len(), 1);
-        assert!(
-            pending[0]
-                .meta
-                .title
-                .as_deref()
-                .unwrap()
-                .starts_with("For concurrent JSON")
+        assert!(pending[0]
+            .meta
+            .title
+            .as_deref()
+            .unwrap()
+            .starts_with("For concurrent JSON"));
+        assert_eq!(pending[0].meta.author, digest_author);
+        assert_eq!(
+            pending[0].meta.trigger_source.as_deref(),
+            Some("auto_digest")
         );
-        assert_eq!(pending[0].meta.author, "auto_digest:test-session");
+        assert!(mem.store.lock().await.list_staged().unwrap().is_empty());
         assert_eq!(mem.budget.lock().await.peek_energy("test-session"), 15.0);
-        mem.store
-            .lock()
-            .await
-            .review(&pending[0].meta.id, kode_memory::store::Verdict::Approve)
-            .unwrap();
+        // A draft waiting for review costs the review price, not the sample price.
+        assert!(
+            (capacity
+                - mem.budget.lock().await.peek_energy(digest_author)
+                - kode_memory::budget::COST_REVIEW)
+                .abs()
+                < 1e-3
+        );
+        super::super::route_memory(&hub, &mem).await.unwrap();
         assert_eq!(
             run_with_config(&hub, request(), config.clone())
                 .await
                 .unwrap()["reason"],
             "duplicate"
         );
+        mem.store
+            .lock()
+            .await
+            .review(&pending[0].meta.id, kode_memory::store::Verdict::Approve)
+            .unwrap();
+        // The approved note now states the rule: a repeat only adds evidence.
+        assert_eq!(
+            run_with_config(&hub, request(), config.clone())
+                .await
+                .unwrap()["reason"],
+            "merged"
+        );
+        assert_eq!(mem.store.lock().await.count().unwrap(), 2);
         let mut scoped = request();
         let draft = scoped.draft.as_mut().unwrap();
         draft.body =
@@ -447,7 +601,7 @@ mod tests {
                 run_with_config(&hub, child_request(&query), config.clone())
                     .await
                     .unwrap()["reason"],
-                "duplicate"
+                "merged"
             );
             let mut submission = child_request(body);
             if let Some(node) = node {
@@ -472,11 +626,253 @@ mod tests {
         over_daily_quota.report_sources = vec!["child-one".into()];
         over_daily_quota.draft = None;
         assert_eq!(
-            run_with_config(&hub, over_daily_quota, config)
+            run_with_config(&hub, over_daily_quota, config.clone())
                 .await
                 .unwrap()["reason"],
             "quota_exceeded"
         );
+        // A project session observes inferred knowledge instead of asking.
+        let project = dir.path().join("palm-tools");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        let input = serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"boot-1","sessions":[
+                {"session_id":"project-session",
+                 "dto":{"runtime_session_id":"project-session","cwd":project,"model":"gpt-6"},"events":[]}
+            ]
+        }))
+        .unwrap();
+        ctx.runtimes.publish(&ctx, input).unwrap();
+        let mut observed = request();
+        observed.session = "project-session".into();
+        observed.draft.as_mut().unwrap().body =
+            "Release the database connection before dropping the cursor.".into();
+        assert_eq!(
+            run_with_config(&hub, observed, config).await.unwrap()["reason"],
+            "staged"
+        );
+        assert_eq!(mem.store.lock().await.list_staged().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn user_statements_are_admitted_without_a_model() {
+        use kode_memory::signals::{Question, UserText, Window};
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = Hub::open(
+            crate::messaging::Config {
+                node_id: "test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let root = dir.path().join("memory");
+        let mem = Arc::new(crate::MemoryHandle {
+            root: root.clone(),
+            store: tokio::sync::Mutex::new(kode_memory::MemoryStore::open(&root).unwrap()),
+            budget: tokio::sync::Mutex::new(kode_memory::budget::BudgetStore::open(&root).unwrap()),
+        });
+        *hub.memory.lock() = Some(mem.clone());
+        // A project session of a partner: the user's rule belongs to the project.
+        let project = dir.path().join("palm-tools");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        let scope = kode_memory::runtime_context::project_scope(&root, &project)
+            .unwrap()
+            .unwrap();
+        // The host knows which workspace the conversation runs in.
+        let input = serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"boot-1","sessions":[
+                {"session_id":"norm-session",
+                 "dto":{"runtime_session_id":"norm-session","cwd":project,"model":"gpt-6"},"events":[]}
+            ]
+        }))
+        .unwrap();
+        ctx.runtimes.publish(&ctx, input).unwrap();
+        let config = AutoDigest {
+            enabled: true,
+            ..Default::default()
+        };
+        let norm = |window: Window| Request {
+            session: "norm-session".into(),
+            backend: "claude".into(),
+            report_sources: vec![],
+            report_node: None,
+            report_task: None,
+            draft: None,
+            norm: Some(window),
+            norm_flush: None,
+        };
+        let flush = |trigger: &str| Request {
+            session: "norm-session".into(),
+            backend: "claude".into(),
+            report_sources: vec![],
+            report_node: None,
+            report_task: None,
+            draft: None,
+            norm: None,
+            norm_flush: Some(trigger.into()),
+        };
+        // A window with only a relayed report is not the user speaking.
+        let notice = Window {
+            user: vec![UserText {
+                id: "n1".into(),
+                text: "Kode session message abc: 用户决定以后都走方案 B".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            run_with_config(&hub, norm(notice), config.clone())
+                .await
+                .unwrap()["reason"],
+            "norm_held"
+        );
+        // The partner asks, the user decides, and nothing is written until it settles.
+        let ask = Window {
+            assistant: vec!["方案 A 是冻结旧索引，方案 B 是保持双写。请选择 A 还是 B？".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            run_with_config(&hub, norm(ask), config.clone())
+                .await
+                .unwrap()["reason"],
+            "norm_held"
+        );
+        let answer = Window {
+            user: vec![UserText {
+                id: "a1".into(),
+                text: "选方案 B，能自动就自动".into(),
+            }],
+            ..Default::default()
+        };
+        let held = run_with_config(&hub, norm(answer), config.clone())
+            .await
+            .unwrap();
+        assert_eq!(held["reason"], "norm_held");
+        assert_eq!(held["held"], 1);
+        assert!(mem
+            .store
+            .lock()
+            .await
+            .auto_committed_since(Some(&scope), 24)
+            .unwrap()
+            .is_empty());
+        // Carrying out the plan settles the subject.
+        let landed = Window {
+            landed: true,
+            ..Default::default()
+        };
+        let settled = run_with_config(&hub, norm(landed), config.clone())
+            .await
+            .unwrap();
+        assert_eq!(settled["reason"], "norm_committed");
+        assert_eq!(settled["outcomes"][0]["reason"], "auto_committed");
+        assert_eq!(settled["outcomes"][0]["trigger"], "decision");
+        let admitted = mem
+            .store
+            .lock()
+            .await
+            .auto_committed_since(Some(&scope), 24)
+            .unwrap();
+        assert_eq!(admitted.len(), 1);
+        let fact = mem.store.lock().await.read(&admitted[0].id).unwrap();
+        assert!(fact.body.contains("**决策：**选方案 B"));
+        assert_eq!(fact.meta.scope, scope);
+        assert_eq!(fact.meta.evidence[0], "session:norm-session");
+        assert_eq!(fact.meta.evidence[1], "message:a1");
+        // Idle releases what is still held, and closing forgets the conversation.
+        let rule = Window {
+            user: vec![UserText {
+                id: "r1".into(),
+                text: "记住：发布说明一律用英文".into(),
+            }],
+            ..Default::default()
+        };
+        run_with_config(&hub, norm(rule), config.clone())
+            .await
+            .unwrap();
+        let released = run_with_config(&hub, flush("idle"), config.clone())
+            .await
+            .unwrap();
+        assert_eq!(released["outcomes"][0]["trigger"], "user_norm");
+        assert_eq!(released["held"], 0);
+        // Approving a memory proposal is never learned as a preference.
+        let review = Window {
+            user: vec![UserText {
+                id: "v1".into(),
+                text: "approve".into(),
+            }],
+            questions: vec![Question {
+                tool: "mcp__kode__memory_review".into(),
+                text: "{}".into(),
+            }],
+            review_action: true,
+            ..Default::default()
+        };
+        let outcome = run_with_config(&hub, norm(review), config.clone())
+            .await
+            .unwrap();
+        assert_eq!(outcome["reason"], "norm_held");
+        assert_eq!(outcome["held"], 0);
+        run_with_config(&hub, flush("close"), config.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            mem.store
+                .lock()
+                .await
+                .auto_committed_since(None, 24)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(mem.store.lock().await.list_pending().unwrap().is_empty());
+        // The owner can take an admission back; the partner's budget pauses.
+        let reverted = super::super::memory_revert(&hub, &admitted[0].id, "wrong choice")
+            .await
+            .unwrap();
+        assert_eq!(reverted["automatic"], true);
+        let trail = mem
+            .store
+            .lock()
+            .await
+            .auto_committed_since(None, 24)
+            .unwrap();
+        assert!(
+            trail
+                .iter()
+                .find(|r| r.id == admitted[0].id)
+                .unwrap()
+                .reverted
+        );
+        assert!(
+            trail
+                .iter()
+                .find(|r| r.id != admitted[0].id)
+                .unwrap()
+                .reverted
+                == false
+        );
+        let author = &fact.meta.author;
+        let energy = mem.budget.lock().await.peek_energy(author);
+        assert!(
+            (kode_memory::budget::MAX_ENERGY
+                - energy
+                - kode_memory::budget::COST_AUTO_COMMIT * 2.0
+                - kode_memory::budget::PENALTY_REVERT)
+                .abs()
+                < 1e-3
+        );
+        assert!(matches!(
+            mem.budget.lock().await.try_charge(author, 1.0).unwrap_err(),
+            kode_memory::budget::BudgetError::Suspended { .. }
+        ));
+        let audit = super::super::memory_auto_committed(&hub, 24 * 7, None)
+            .await
+            .unwrap();
+        assert_eq!(audit["counts"]["auto_committed"], 1);
+        assert_eq!(audit["counts"]["reverted"], 1);
+        assert_eq!(audit["auto_committed"][0]["revert_id"], admitted[0].id);
     }
 
     #[test]
@@ -500,8 +896,12 @@ mod tests {
 
         for approval in ["approve", "edit_then_approve"] {
             let mut events = proposals.to_vec();
-            events.extend([(approval, 86_401, Some("b")), (approval, 86_401, Some("b")),
-                (approval, 86_401, None), (approval, 86_401, Some("unrelated"))]);
+            events.extend([
+                (approval, 86_401, Some("b")),
+                (approval, 86_401, Some("b")),
+                (approval, 86_401, None),
+                (approval, 86_401, Some("unrelated")),
+            ]);
             assert!(check(&events, 86_401, 2).is_none());
             let quota = check(&events, 86_401, 1).unwrap();
             assert_eq!(quota["used"], 1);
@@ -514,10 +914,27 @@ mod tests {
         assert_eq!(blacklist["reason"], "cooldown");
         assert_eq!(blacklist["used"], 0);
 
-        let rejects = [("reject", 100, None), ("reject", 100, None), ("propose", 100, None)];
+        // Observations count toward the daily samples and are never released by a review.
+        let staged = [
+            ("propose", 100, Some("b")),
+            ("stage", 100, Some("c")),
+            ("stage", 100, Some("d")),
+        ];
+        assert!(check(&staged, 101, 4).is_none());
+        assert_eq!(check(&staged, 101, 3).unwrap()["reason"], "quota_exceeded");
+        assert_eq!(check(&staged, 101, 3).unwrap()["used"], 3);
+
+        let rejects = [
+            ("reject", 100, None),
+            ("reject", 100, None),
+            ("propose", 100, None),
+        ];
         assert_eq!(check(&rejects, 86_499, 1).unwrap()["reason"], "cooldown");
         assert!(check(&rejects, 86_500, 1).is_none());
         assert!(check(&[rejects[0], ("approve", 100, None), rejects[1]], 101, 4).is_none());
-        assert_eq!(check(&[("blacklist", 100, None)], 101, 4).unwrap()["reason"], "cooldown");
+        assert_eq!(
+            check(&[("blacklist", 100, None)], 101, 4).unwrap()["reason"],
+            "cooldown"
+        );
     }
 }

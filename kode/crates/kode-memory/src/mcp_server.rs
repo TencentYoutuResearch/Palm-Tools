@@ -14,8 +14,8 @@
 //! ```
 
 use crate::{
-    budget::{BudgetError, BudgetStore, COST_PROPOSE, MAX_ENERGY},
-    store::ProposeResult,
+    budget::{BudgetError, BudgetStore, COST_PROPOSE, COST_REVIEW, COST_STAGED, MAX_ENERGY},
+    store::{ProposeResult, Signal, Trigger},
     Kind, MemoryStore, ProposalDetails, Scope,
 };
 use anyhow::{bail, Context, Result};
@@ -235,7 +235,10 @@ async fn handle(method: &str, params: Value, state: Option<&State>) -> Result<Op
 /// are deliberately absent here and from the dispatcher below.
 pub fn localized_tool_specs() -> Vec<Value> {
     let mut tools = tool_specs().to_vec();
-    if let Some(proposal) = tools.iter_mut().find(|tool| tool["name"] == "memory_propose") {
+    if let Some(proposal) = tools
+        .iter_mut()
+        .find(|tool| tool["name"] == "memory_propose")
+    {
         if let Some(locale) = crate::runtime_context::AutoDigest::load().content_locale() {
             proposal["inputSchema"]["properties"]["body"]["description"] =
                 json!(format!("Write the rule, title, rationale and evidence in locale {locale}. Use one rule and its concrete reason. Preserve identifiers and links."));
@@ -504,70 +507,157 @@ pub async fn agent_tool(
             )
         }
         "memory_propose" => {
-            let scope = Scope::parse(scopes.first().context("No proposal scope")?)?;
-            let body = required("body")?;
-            if body.len() > 6000 {
-                bail!("Memory proposal is too long (maximum 6000 bytes)")
-            }
-            let tags: Vec<String> =
-                serde_json::from_value(args.get("tags").cloned().unwrap_or(json!([])))?;
-            if tags.len() > 50 {
-                bail!("Too many memory tags")
-            }
-            let kind = args["kind"].as_str().map(Kind::parse).transpose()?;
-            let details: ProposalDetails = serde_json::from_value(args.clone())?;
-            let author = &identity.author;
-            let mut budget = budget.lock().await;
-            let remaining = match budget.try_charge(author, COST_PROPOSE) {
-                Ok(remaining) => remaining,
-                Err(BudgetError::OutOfEnergy {
-                    current,
-                    needed,
-                    next_refill_at,
-                }) => {
-                    return Ok(
-                        json!({"error":"out_of_energy","current":current, "needed":needed, "next_refill_at":next_refill_at}),
-                    );
-                }
-                Err(error) => return Err(error.into()),
-            };
-            let mut store = store.lock().await;
-            let outcome = store.propose_with_details(
-                author,
-                Some(&identity.session),
-                scope,
-                body,
-                tags,
-                args["supersedes"].as_str().map(Into::into),
-                args["confidence"].as_f64().map(|v| v as f32),
-                args["rationale"].as_str().map(Into::into),
-                args["force"].as_bool().unwrap_or(false),
-                kind,
-                args["title"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(Into::into),
-                details,
-            );
-            if !matches!(&outcome, Ok(ProposeResult::Accepted { .. })) {
-                budget.add(author, COST_PROPOSE)?;
-            }
-            Ok(match outcome? {
-                ProposeResult::Accepted { id } => {
-                    json!({"ok":true,"id":id,"energy_remaining":remaining,"status":"pending_review"})
-                }
-                ProposeResult::Duplicate(info) => {
-                    json!({"error":"duplicate","existing_id":info.existing_id,
-                    "pending":info.pending,"similarity":info.similarity,"snippet":info.snippet,"candidates":info.candidates})
-                }
-                ProposeResult::BodyTooLong { len, max } => {
-                    json!({"error":"body_too_long","len":len,"max":max})
-                }
-            })
+            // Without a host signal this is the agent's own inference.
+            agent_propose(
+                store,
+                budget,
+                identity,
+                &args,
+                Signal {
+                    trigger: Trigger::Agent,
+                    ..Default::default()
+                },
+            )
+            .await
         }
         _ => bail!("Unknown Agent memory tool; review operations are owner-only"),
     }
+}
+
+/// Adjust the provisional charge to what the vault decided. A draft waiting
+/// for the owner costs the most, an observation the least, and nothing that
+/// was not stored costs anything.
+fn settle(budget: &mut BudgetStore, author: &str, outcome: &ProposeResult) -> Result<f32> {
+    let adjustment = match outcome {
+        ProposeResult::Accepted { .. } => COST_PROPOSE - COST_REVIEW,
+        ProposeResult::AutoCommitted { .. } | ProposeResult::Promoted { .. } => 0.0,
+        ProposeResult::Staged { .. } => COST_PROPOSE - COST_STAGED,
+        ProposeResult::Merged { .. }
+        | ProposeResult::Duplicate(_)
+        | ProposeResult::Excluded { .. }
+        | ProposeResult::BodyTooLong { .. } => COST_PROPOSE,
+    };
+    budget.add(author, adjustment)
+}
+
+/// Propose with a trusted host signal. `memory_propose` calls it with the
+/// `Agent` signal; the automatic digest passes what it observed. The signal
+/// never comes from `args`: model output must not be able to claim that the
+/// user said something.
+pub async fn agent_propose(
+    store: &Mutex<MemoryStore>,
+    budget: &Mutex<BudgetStore>,
+    identity: &AgentIdentity,
+    args: &Value,
+    mut signal: Signal,
+) -> Result<Value> {
+    for field in ["signal", "trigger", "trigger_source", "quote", "topic_key"] {
+        if args.get(field).is_some() {
+            bail!("{field} is assigned by the host, not by the caller");
+        }
+    }
+    let body = args["body"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .context("body is required")?;
+    if body.len() > 6000 {
+        bail!("Memory proposal is too long (maximum 6000 bytes)")
+    }
+    let scopes = identity.restrict(args, None)?;
+    let scope = Scope::parse(scopes.first().context("No proposal scope")?)?;
+    let tags: Vec<String> = serde_json::from_value(args.get("tags").cloned().unwrap_or(json!([])))?;
+    if tags.len() > 50 {
+        bail!("Too many memory tags")
+    }
+    let kind = args["kind"].as_str().map(Kind::parse).transpose()?;
+    let details: ProposalDetails = serde_json::from_value(args.clone())?;
+    if signal.duplicate_scopes.is_empty() {
+        signal.duplicate_scopes = identity.scopes();
+    }
+    let author = &identity.author;
+    let mut budget = budget.lock().await;
+    let remaining = match budget.try_charge(author, COST_PROPOSE) {
+        Ok(remaining) => remaining,
+        Err(BudgetError::OutOfEnergy {
+            current,
+            needed,
+            next_refill_at,
+        }) => {
+            return Ok(
+                json!({"error":"out_of_energy","current":current, "needed":needed, "next_refill_at":next_refill_at}),
+            );
+        }
+        Err(BudgetError::Suspended { until }) => {
+            return Ok(json!({"error":"suspended","until":until}));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let outcome = store.lock().await.propose_with_signal(
+        author,
+        Some(&identity.session),
+        scope,
+        body,
+        tags,
+        args["supersedes"].as_str().map(Into::into),
+        args["confidence"].as_f64().map(|v| v as f32),
+        args["rationale"].as_str().map(Into::into),
+        args["force"].as_bool().unwrap_or(false),
+        kind,
+        args["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Into::into),
+        details,
+        signal,
+    );
+    let stored = matches!(
+        &outcome,
+        Ok(ProposeResult::Accepted { .. }
+            | ProposeResult::AutoCommitted { .. }
+            | ProposeResult::Staged { .. }
+            | ProposeResult::Promoted { .. })
+    );
+    if !stored {
+        budget.add(author, COST_PROPOSE)?;
+    }
+    Ok(match outcome? {
+        ProposeResult::Accepted { id } => {
+            let energy = settle(
+                &mut budget,
+                author,
+                &ProposeResult::Accepted { id: id.clone() },
+            )?;
+            json!({"ok":true,"id":id,"energy_remaining":energy,"status":"pending_review","tier":3})
+        }
+        ProposeResult::AutoCommitted { id } => {
+            json!({"ok":true,"id":id,"energy_remaining":remaining,"status":"auto_committed","tier":1})
+        }
+        ProposeResult::Staged { id } => {
+            let energy = settle(
+                &mut budget,
+                author,
+                &ProposeResult::Staged { id: id.clone() },
+            )?;
+            json!({"ok":true,"id":id,"energy_remaining":energy,"status":"staged","tier":2})
+        }
+        ProposeResult::Promoted { id } => {
+            json!({"ok":true,"id":id,"energy_remaining":remaining,"status":"promoted","tier":1})
+        }
+        ProposeResult::Merged { id } => {
+            json!({"ok":true,"id":id,"energy_remaining":remaining,"status":"merged"})
+        }
+        ProposeResult::Duplicate(info) => {
+            json!({"error":"duplicate","existing_id":info.existing_id,
+            "pending":info.pending,"similarity":info.similarity,"snippet":info.snippet,"candidates":info.candidates})
+        }
+        ProposeResult::Excluded { reason } => {
+            json!({"error":"excluded","reason":reason,"energy_remaining":remaining})
+        }
+        ProposeResult::BodyTooLong { len, max } => {
+            json!({"error":"body_too_long","len":len,"max":max})
+        }
+    })
 }
 
 #[cfg(test)]
@@ -751,10 +841,20 @@ mod tests {
                 Some(&state),
             )
         };
-        invoke("memory_propose", json!({"body":"Record the serial reset after changing baud rate","author":"forged","session":"forged","evidence":["fixture.rs:12"],"applies_to":["src/**"],"subsystem":"serial","ttl_days":42,"verified_by":["tests/serial.rs"]})).await.unwrap();
+        let out = invoke("memory_propose", json!({"body":"Record the serial reset after changing baud rate","author":"forged","session":"forged","evidence":["fixture.rs:12"],"applies_to":["src/**"],"subsystem":"serial","ttl_days":42,"verified_by":["tests/serial.rs"]})).await.unwrap().unwrap();
+        let data: Value =
+            serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
+        // Without a host signal this is the agent's own inference: it is
+        // observed before it joins the reviewed pool.
+        assert_eq!(data["status"], "staged");
+        assert_eq!(data["tier"], 2);
+        let id = data["id"].as_str().unwrap().to_owned();
         let pending = state.store.lock().await.list_pending().unwrap();
-        assert_eq!(pending.len(), 1);
-        let meta = &pending[0].meta;
+        assert!(
+            pending.is_empty(),
+            "an agent proposal never opens the review queue by itself"
+        );
+        let meta = state.store.lock().await.read(&id).unwrap().meta;
         assert_eq!(meta.author, "managed-agent");
         assert_eq!(meta.session.as_deref(), Some("trusted-session"));
         assert_eq!(meta.scope, "project:local");
@@ -763,6 +863,9 @@ mod tests {
         assert_eq!(meta.applies_to, ["src/**"]);
         assert_eq!(meta.subsystem.as_deref(), Some("serial"));
         assert_eq!(meta.verified_by, ["tests/serial.rs"]);
+        assert_eq!(meta.trigger_source.as_deref(), Some("agent"));
+        assert_eq!(meta.review_mode, crate::fact::ReviewMode::Staged);
+        assert_eq!(state.store.lock().await.list_staged().unwrap().len(), 1);
         for name in [
             "memory_search",
             "memory_list_recent",
@@ -776,11 +879,35 @@ mod tests {
             .await
             .is_err());
         }
-        assert_eq!(state.store.lock().await.list_pending().unwrap().len(), 1);
-        state.store.lock().await.review(&meta.id, crate::store::Verdict::Approve).unwrap();
-        let read = invoke("memory_read", json!({"id":meta.id})).await.unwrap().unwrap();
-        let read: Value = serde_json::from_str(read["content"][0]["text"].as_str().unwrap()).unwrap();
+        // Model output cannot claim that the user said something.
+        let forged = invoke(
+            "memory_propose",
+            json!({"body":"Always reset the port","trigger_source":"user_norm"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(forged.to_string().contains("assigned by the host"));
+        assert!(state.store.lock().await.list_pending().unwrap().is_empty());
+        // An observation can be read so an agent can confirm it.
+        let read = invoke("memory_read", json!({"id":id}))
+            .await
+            .unwrap()
+            .unwrap();
+        let read: Value =
+            serde_json::from_str(read["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(read["meta"]["verified_by"], json!(["tests/serial.rs"]));
+        // Shared rules are the one thing an agent can never admit on its own.
+        let shared = invoke(
+            "memory_propose",
+            json!({"body":"Always quote identifiers in release notes","scope":"shared"}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let shared: Value =
+            serde_json::from_str(shared["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(shared["status"], "pending_review");
+        assert_eq!(state.store.lock().await.list_pending().unwrap().len(), 1);
     }
 
     #[tokio::test]

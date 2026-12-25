@@ -382,17 +382,33 @@ async fn bot_memory_overrides_global_and_keeps_author_project_and_private_scope(
         .unwrap()
         .error_for_status()
         .unwrap();
-    let all = get(&s, ADMIN, "memory/pending").await;
-    assert!(all["pending"]
+    // A shared rule waits for the owner. The partner's own scope has no
+    // project, so its proposal is observed instead of queued for review.
+    let all: Value = get(&s, ADMIN, "memory/pending").await;
+    let shared = all["pending"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|p| p["scope"] == "shared" && p["author"] == private));
-    let pending_path = format!("memory/pending?scope={private}");
-    let pending = get(&s, ADMIN, &pending_path).await;
-    assert_eq!(pending["stats"]["pending"], 1);
-    assert_eq!(pending["energy_by_author"][0]["author"], private);
-    let id = pending["pending"][0]["id"].as_str().unwrap();
+        .find(|p| p["scope"] == "shared" && p["author"] == private)
+        .expect("the shared rule waits for review")
+        .clone();
+    assert!(!all["pending"].as_array().unwrap().iter().any(|p| p["scope"] == private));
+    let audit: Value = get(&s, ADMIN, "memory/auto-committed").await;
+    let observed = audit["staged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["scope"] == private)
+        .expect("the private proposal is observed")
+        .clone();
+    let id = shared["id"].as_str().unwrap();
+    let observed_id = observed["id"].as_str().unwrap();
+    // Usage feedback is the observation pool's verdict: helpful means admitted.
+    tool("memory_feedback", json!({"id": observed_id, "useful": true}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     client
         .post(format!("{}/api/v1/messaging/memory/pending/{id}/review", s.url))
         .bearer_auth(ADMIN)
@@ -402,11 +418,16 @@ async fn bot_memory_overrides_global_and_keeps_author_project_and_private_scope(
         .unwrap()
         .error_for_status()
         .unwrap();
+    let pending_path = format!("memory/pending?scope={private}");
     assert_eq!(get(&s, ADMIN, &pending_path).await["stats"]["active_facts"], 1);
-    assert_eq!(
-        get(&s, ADMIN, &format!("memory/facts?scope={private}")).await["facts"][0]["id"],
-        id
-    );
+    let facts: Value = get(&s, ADMIN, &format!("memory/facts?scope={private}")).await;
+    assert_eq!(facts["facts"][0]["id"], observed_id);
+    let trail: Value = get(&s, ADMIN, "memory/auto-committed").await;
+    assert!(trail["auto_committed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == observed_id && r["revert_id"] == observed_id));
     bot["memory"]["defaultScope"] = json!("project");
     bots(&s, json!({"action":"upsert","bot":bot})).await;
     let budget: Value = tool("memory_budget_status", json!({}))

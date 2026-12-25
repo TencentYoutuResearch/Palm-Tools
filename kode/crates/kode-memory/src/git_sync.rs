@@ -259,15 +259,19 @@ fn prepare_repo(root: &Path, branch: &str) -> Result<()> {
     if let Some(dir) = exclude.parent().filter(|_| vault.join(".git").is_dir()) {
         std::fs::create_dir_all(dir)?;
         let content = std::fs::read_to_string(&exclude).unwrap_or_default();
-        if !content.lines().any(|line| line == "/pending/") {
-            use std::io::Write;
-            writeln!(
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(exclude)?,
-                "\n/pending/"
-            )?;
+        // Drafts and observations are not approved. Keep them out of history
+        // unless the owner opts in for drafts; observations are never synced.
+        for directory in ["/pending/", "/staged/"] {
+            if !content.lines().any(|line| line == directory) {
+                use std::io::Write;
+                writeln!(
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&exclude)?,
+                    "\n{directory}"
+                )?;
+            }
         }
     }
     if !git_ok(root, &["rev-parse", "--verify", "HEAD"]) {

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use kode_memory::{
-    budget::{BudgetStore, COST_PROPOSE, PENALTY_BLACKLIST, PENALTY_REJECT, REWARD_APPROVE},
+    budget::{approve_refund, BudgetStore, COST_PROPOSE, PENALTY_BLACKLIST, PENALTY_REJECT},
     git_sync,
     store::{
         Backlink, FactWithBacklinks, PendingFact, RelationSummary, ReviewOutcome, SearchHit,
@@ -433,19 +433,20 @@ pub async fn memory_review(
 ) -> Result<ReviewResult, String> {
     let h = handle.inner().clone();
     let v = verdict.into_verdict().map_err(err_to_string)?;
-    let (outcome, author) = {
+    let (outcome, author, trigger_source) = {
         let mut store = h.store.lock().await;
         // 先读 pending 拿 author(review 后 pending 文件就被移走了)
         let p = store.read_pending(&id).map_err(err_to_string)?;
         let author = p.meta.author.clone();
+        let trigger_source = p.meta.trigger_source.clone();
         let outcome = store.review(&id, v).map_err(err_to_string)?;
-        (outcome, author)
+        (outcome, author, trigger_source)
     };
     let energy = {
         let mut budget = h.budget.lock().await;
         match outcome {
             ReviewOutcome::Approved => {
-                let _ = budget.add(&author, REWARD_APPROVE);
+                let _ = budget.add(&author, approve_refund(trigger_source.as_deref()));
             }
             ReviewOutcome::Rejected => {
                 let _ = budget.penalize(&author, PENALTY_REJECT);
@@ -601,6 +602,13 @@ pub async fn memory_propose(
             let _ = h.budget.lock().await.add(&author, COST_PROPOSE);
             Err(format!("body too long: {} > {}", len, max))
         }
+        // Secrets, relayed envelopes and one-off details are never stored.
+        ProposeResult::Excluded { reason } => {
+            let _ = h.budget.lock().await.add(&author, COST_PROPOSE);
+            Err(format!("excluded: {reason}"))
+        }
+        // A draft filed by hand always asks for review.
+        other => Err(format!("unexpected proposal outcome: {other:?}")),
     }
 }
 
@@ -652,6 +660,8 @@ pub async fn memory_search(
         subsystem: args.subsystem.as_deref(),
         include_deprecated: args.include_deprecated,
         current_path: args.current_path.as_deref(),
+        // The owner browser lists admitted notes; observations have their own view.
+        include_staged: false,
     };
     let hits = store.search_with_opts(&opts).map_err(err_to_string)?;
     Ok(hits

@@ -9,6 +9,10 @@
 //! - 能量不足 1 点时 propose 直接拒绝(out_of_energy)
 //! - 6h 完整回血到上限（每 24 分钟恢复 1 点，避免被长时间卡死）
 //!
+//! 2026-12 分档扣费:待审草案(Tier 3)占 3 点,自动入库(Tier 1)占 1 点,
+//! 观察池(Tier 2)占 0.5 点;自动入库被撤销时倒扣 4 点并暂停该作者 24 小时。
+//! 所有 `auto_digest:<会话>` 共用一个能量桶,自动提炼的总速率因此有上限。
+//!
 //! 不变量(§8.6):事件驱动,每次变化立即落盘,**不要**批量异步。
 
 use crate::store::{atomic_write, exclusive_lock};
@@ -19,8 +23,40 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_ENERGY: f32 = 15.0;
+/// A draft someone filed by hand for the owner to review.
 pub const COST_PROPOSE: f32 = 1.0;
+/// Tier 3: a proposal routed to the review queue. It occupies the owner's
+/// attention until it is reviewed, so it costs the most.
+pub const COST_REVIEW: f32 = 3.0;
+/// Tier 1: admitted at once from the user's own words, revertible.
+pub const COST_AUTO_COMMIT: f32 = 1.0;
+/// Tier 2: only observed; expires on its own when nothing confirms it.
+pub const COST_STAGED: f32 = 0.5;
+/// Undoing an automatic admission. Admission also pauses for `SUSPEND_SECS`.
+pub const PENALTY_REVERT: f32 = 4.0;
+pub const SUSPEND_SECS: u64 = 24 * 3600;
 pub const REWARD_APPROVE: f32 = 1.0;
+
+/// Every automatic digest shares one bucket. Separate per-conversation buckets
+/// multiplied the limit by the number of conversations.
+const DIGEST_BUCKET: &str = "auto_digest";
+
+fn bucket(author: &str) -> String {
+    if author.starts_with("auto_digest:") {
+        DIGEST_BUCKET.to_owned()
+    } else {
+        author.to_owned()
+    }
+}
+
+/// What an approval gives back: exactly what the draft cost to file.
+pub fn approve_refund(trigger_source: Option<&str>) -> f32 {
+    if trigger_source.is_some() {
+        COST_REVIEW
+    } else {
+        COST_PROPOSE
+    }
+}
 pub const PENALTY_REJECT: f32 = 0.5; // 额外,加上 propose 的 -1 共 -1.5
 pub const PENALTY_BLACKLIST: f32 = 2.0; // 额外,加上 propose 的 -1 共 -3
 /// 6h 完整回血一次(从 0 → MAX_ENERGY 需要 6 小时，即每 24 分钟恢复 1 点)
@@ -33,6 +69,9 @@ pub struct AuthorBudget {
     pub energy: f32,
     /// 上次更新的 unix 秒。下次读时根据时间差补血
     pub last_update_ts: u64,
+    /// 自动入库被撤销后,在此之前不再接受该作者的自动提案。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspended_until: Option<u64>,
 }
 
 impl AuthorBudget {
@@ -41,6 +80,7 @@ impl AuthorBudget {
             author: author.to_string(),
             energy: MAX_ENERGY,
             last_update_ts: now,
+            suspended_until: None,
         }
     }
 
@@ -56,7 +96,7 @@ impl AuthorBudget {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct BudgetFile {
     authors: HashMap<String, AuthorBudget>,
 }
@@ -110,7 +150,37 @@ impl BudgetStore {
     fn begin_update(&mut self) -> Result<std::fs::File> {
         let lock = exclusive_lock(&self.path.with_extension("lock"))?;
         self.file = Self::load(&self.path)?;
+        Self::merge_digest_buckets(&mut self.file.authors);
         Ok(lock)
+    }
+
+    /// Older ledgers kept one account per conversation. Combine what they
+    /// spent into the shared bucket, preserving each account's refill date.
+    fn merge_digest_buckets(authors: &mut HashMap<String, AuthorBudget>) {
+        let aliases: Vec<String> = authors
+            .keys()
+            .filter(|author| author.starts_with("auto_digest:") && *author != DIGEST_BUCKET)
+            .cloned()
+            .collect();
+        if aliases.is_empty() {
+            return;
+        }
+        let mut spent = 0.0;
+        let mut latest = 0;
+        for alias in aliases {
+            let Some(mut old) = authors.remove(&alias) else {
+                continue;
+            };
+            old.refill_to_now(now_secs());
+            spent += MAX_ENERGY - old.energy;
+            latest = latest.max(old.last_update_ts);
+        }
+        let entry = authors
+            .entry(DIGEST_BUCKET.to_owned())
+            .or_insert_with(|| AuthorBudget::new(DIGEST_BUCKET, latest));
+        entry.refill_to_now(now_secs());
+        entry.energy = (entry.energy - spent).max(0.0);
+        entry.last_update_ts = latest.max(entry.last_update_ts);
     }
 
     fn refresh(&mut self) {
@@ -123,11 +193,12 @@ impl BudgetStore {
     /// 拿一个 author 的当前能量(已应用回血)。
     pub fn current_energy(&mut self, author: &str) -> f32 {
         self.refresh();
+        Self::merge_digest_buckets(&mut self.file.authors);
         let now = now_secs();
         let entry = self
             .file
             .authors
-            .entry(author.to_string())
+            .entry(bucket(author))
             .or_insert_with(|| AuthorBudget::new(author, now));
         entry.refill_to_now(now);
         entry.energy
@@ -136,11 +207,14 @@ impl BudgetStore {
     /// Inspect an account without creating a row for a new conversation.
     pub fn peek_energy(&self, author: &str) -> f32 {
         let current = Self::load(&self.path);
+        let mut current = current.unwrap_or_else(|error| {
+            tracing::warn!(%error, "using last known memory budget");
+            self.file.clone()
+        });
+        Self::merge_digest_buckets(&mut current.authors);
         current
-            .as_ref()
-            .unwrap_or(&self.file)
             .authors
-            .get(author)
+            .get(&bucket(author))
             .map_or(MAX_ENERGY, |entry| {
                 let mut entry = entry.clone();
                 entry.refill_to_now(now_secs());
@@ -155,9 +229,14 @@ impl BudgetStore {
         let entry = self
             .file
             .authors
-            .entry(author.to_string())
+            .entry(bucket(author))
             .or_insert_with(|| AuthorBudget::new(author, now));
         entry.refill_to_now(now);
+        if entry.suspended_until.is_some_and(|until| until > now) {
+            return Err(BudgetError::Suspended {
+                until: entry.suspended_until.unwrap_or_default(),
+            });
+        }
         if entry.energy < cost {
             // 算还需多少秒能恢复到 cost
             let needed = cost - entry.energy;
@@ -182,7 +261,7 @@ impl BudgetStore {
         let entry = self
             .file
             .authors
-            .entry(author.to_string())
+            .entry(bucket(author))
             .or_insert_with(|| AuthorBudget::new(author, now));
         entry.refill_to_now(now);
         entry.energy = (entry.energy + delta).min(MAX_ENERGY).max(0.0);
@@ -197,11 +276,24 @@ impl BudgetStore {
         self.add(author, -delta)
     }
 
+    /// Refuse automatic proposals from `author` until `until` (unix seconds).
+    pub fn suspend(&mut self, author: &str, until: u64) -> Result<()> {
+        let _lock = self.begin_update()?;
+        let entry = self
+            .file
+            .authors
+            .entry(bucket(author))
+            .or_insert_with(|| AuthorBudget::new(author, now_secs()));
+        entry.suspended_until = Some(entry.suspended_until.unwrap_or_default().max(until));
+        self.persist()
+    }
+
     /// 列出所有 author 的当前能量(已应用回血)。给 GUI metrics summary 用,
     /// 不写盘 — 仅在内存里把每条 budget 算一次回血。
     /// 返回 (author, energy)。**顺序按 author 字典序**(便于 UI 稳定渲染)。
     pub fn iter_authors(&mut self) -> Vec<(String, f32)> {
         self.refresh();
+        Self::merge_digest_buckets(&mut self.file.authors);
         let now = now_secs();
         // 先把所有 entry 补血到 now。这里直接 mut 借,避免 clone。
         for entry in self.file.authors.values_mut() {
@@ -218,8 +310,10 @@ impl BudgetStore {
     }
 
     /// Merge historical accounts by combining their unrefilled charges.
+    /// Automatic digests always resolve to their shared bucket.
     pub fn route_authors(&mut self, route: impl Fn(&str) -> String) -> Result<()> {
         let _lock = self.begin_update()?;
+        let route = |author: &str| bucket(&route(author));
         let aliases: Vec<_> = self
             .file
             .authors
@@ -269,6 +363,8 @@ impl BudgetStore {
 
 #[derive(Debug, thiserror::Error)]
 pub enum BudgetError {
+    #[error("automatic admission suspended until unix {until}")]
+    Suspended { until: u64 },
     #[error("out of energy: have {current:.2}, need {needed:.2}, refill at unix {next_refill_at}")]
     OutOfEnergy {
         current: f32,
@@ -415,6 +511,54 @@ mod tests {
             expected,
             e
         );
+    }
+
+    #[test]
+    fn automatic_digests_share_one_bucket_and_legacy_accounts_are_merged() {
+        let tmp = TempDir::new().unwrap();
+        let mut legacy = BudgetStore::open(tmp.path()).unwrap();
+        legacy.try_charge("auto_digest:session-a", 2.0).unwrap();
+        legacy.try_charge("auto_digest:session-b", 3.0).unwrap();
+        legacy.try_charge("bot:bot_demo", 1.0).unwrap();
+        let mut budget = BudgetStore::open(tmp.path()).unwrap();
+        // What the two conversations spent is what the shared bucket spent.
+        let energy = budget.current_energy("auto_digest:session-c");
+        assert!((energy - (MAX_ENERGY - 5.0)).abs() < 0.01, "{energy}");
+        assert!(budget.try_charge("auto_digest:session-c", 10.0).is_ok());
+        assert!(matches!(
+            budget.try_charge("auto_digest:session-d", 1.0).unwrap_err(),
+            BudgetError::OutOfEnergy { .. }
+        ));
+        assert_eq!(
+            budget
+                .iter_authors()
+                .iter()
+                .filter(|(a, _)| a.starts_with("auto_digest"))
+                .count(),
+            1
+        );
+        // Other authors keep their own accounts.
+        assert!((budget.current_energy("bot:bot_demo") - (MAX_ENERGY - 1.0)).abs() < 0.01);
+        // A suspension of automatic admission covers every digest conversation.
+        let now = now_secs();
+        budget.suspend("auto_digest:session-a", now + 60).unwrap();
+        assert!(matches!(
+            budget.try_charge("auto_digest:session-z", 1.0).unwrap_err(),
+            BudgetError::Suspended { .. }
+        ));
+        // A suspension that lies in the past does not block anything.
+        budget.suspend("bot:bot_later", now - 1).unwrap();
+        assert!(budget.try_charge("bot:bot_later", 1.0).is_ok());
+    }
+
+    #[test]
+    fn refunds_match_what_each_kind_of_draft_cost() {
+        assert_eq!(approve_refund(None), COST_PROPOSE);
+        assert_eq!(approve_refund(Some("auto_digest")), COST_REVIEW);
+        assert_eq!(approve_refund(Some("agent")), COST_REVIEW);
+        assert!(COST_STAGED < COST_AUTO_COMMIT && COST_AUTO_COMMIT < COST_REVIEW);
+        assert!(PENALTY_REVERT > COST_REVIEW);
+        assert_eq!(SUSPEND_SECS, 24 * 3600);
     }
 
     #[test]

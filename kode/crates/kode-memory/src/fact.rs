@@ -33,6 +33,26 @@ impl Scope {
         }
     }
 
+    /// A project scope owns experience about one checkout. Only these scopes
+    /// may hold automatically admitted knowledge; see `store::admission`.
+    pub fn is_project(&self) -> bool {
+        matches!(self, Self::Project(_))
+    }
+
+    pub fn is_bot(&self) -> bool {
+        matches!(self, Self::Bot(_))
+    }
+
+    /// Parse a scope string and report which routing branch it belongs to.
+    pub fn branch(s: &str) -> Option<&'static str> {
+        match s {
+            "shared" | "global" => Some("shared"),
+            other if other.starts_with("project:") => Some("project"),
+            other if other.starts_with("bot:") => Some("bot"),
+            _ => None,
+        }
+    }
+
     pub fn parse(s: &str) -> Result<Self> {
         // `global` 是旧别名,已并入 `shared` — 兼容老输入。
         if s == "shared" || s == "global" {
@@ -96,13 +116,66 @@ impl Default for Kind {
     }
 }
 
+/// How a note entered the pool. Notes written before this field existed were
+/// all approved by the owner, so the default is `Reviewed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewMode {
+    /// Approved through the pending queue by the owner.
+    #[default]
+    Reviewed,
+    /// Admitted without a review click because the user stated it directly,
+    /// or promoted from the observation pool. Revertible.
+    AutoCommitted,
+    /// Waiting in `vault/staged/` for a second occurrence or usage feedback.
+    Staged,
+}
+
+impl ReviewMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Reviewed => "reviewed",
+            Self::AutoCommitted => "auto_committed",
+            Self::Staged => "staged",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "reviewed" => Ok(Self::Reviewed),
+            "auto_committed" => Ok(Self::AutoCommitted),
+            "staged" => Ok(Self::Staged),
+            other => Err(anyhow!("invalid review mode: {}", other)),
+        }
+    }
+}
+
+fn is_reviewed(mode: &ReviewMode) -> bool {
+    *mode == ReviewMode::Reviewed
+}
+
+/// One independent sighting of a note: which conversation saw it and when.
+/// A staged note is promoted by a sighting from a *different* conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Observation {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    /// Unix seconds.
+    pub at: u64,
+}
+
 /// frontmatter 里的元数据。
 pub(crate) fn validate_verified_by(entries: &[String]) -> Result<()> {
-    anyhow::ensure!(entries.len() <= 16, "verified_by allows up to 16 references");
+    anyhow::ensure!(
+        entries.len() <= 16,
+        "verified_by allows up to 16 references"
+    );
     for entry in entries {
         let valid_component = |part: &str| {
             !matches!(part, "" | "." | "..")
-                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         };
         let valid = match entry.strip_prefix("walkthrough:") {
             Some(id) => valid_component(id),
@@ -190,10 +263,78 @@ pub struct FactMeta {
     pub contributors: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_verified_at: Option<String>,
+    /// Admission path of this note. Missing on notes approved before the
+    /// tiered admission existed; those count as `Reviewed`.
+    #[serde(default, skip_serializing_if = "is_reviewed")]
+    pub review_mode: ReviewMode,
+    /// Which host signal produced the note (`user_norm`, `decision`,
+    /// `auto_digest`, ...). Absent for proposals the owner or an agent filed
+    /// without a host signal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_source: Option<String>,
+    /// Stable key of the subject a user statement is about. Two statements
+    /// with the same key in one conversation are one rule, not two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_key: Option<String>,
+    /// The user's own words that produced the note, for automatic admission
+    /// from a real user message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+    /// Conversations that independently produced or confirmed this note.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observations: Vec<Observation>,
+    /// RFC3339 time a note entered the observation pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_at: Option<String>,
+    /// RFC3339 time a note entered `facts/` without an owner review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_committed_at: Option<String>,
 }
 
 fn default_confidence() -> f32 {
     0.8
+}
+
+#[cfg(test)]
+impl FactMeta {
+    /// A complete note that hand-written test cases override field by field.
+    pub(crate) fn fixture() -> Self {
+        Self {
+            verified_by: vec![],
+            host_local: false,
+            id: String::new(),
+            author: String::new(),
+            session: None,
+            scope: String::new(),
+            created: String::new(),
+            confidence: 0.8,
+            tags: vec![],
+            title: None,
+            supersedes: None,
+            ttl_days: None,
+            deprecated: false,
+            kind: Kind::Gotcha,
+            subsystem: None,
+            applies_to: vec![],
+            paths_inferred: false,
+            links: vec![],
+            related: vec![],
+            contradicts: vec![],
+            tried: None,
+            failed_because: None,
+            use_instead: None,
+            evidence: vec![],
+            contributors: vec![],
+            last_verified_at: None,
+            review_mode: ReviewMode::Reviewed,
+            trigger_source: None,
+            topic_key: None,
+            quote: None,
+            observations: vec![],
+            staged_at: None,
+            auto_committed_at: None,
+        }
+    }
 }
 
 /// 一条完整的 fact = frontmatter + body。
@@ -354,6 +495,7 @@ mod tests {
                 contributors: vec![],
                 last_verified_at: None,
                 verified_by: vec![],
+                ..FactMeta::fixture()
             },
             body: "PtyHost::kill 必须用 clone_killer()。".into(),
         };
@@ -454,6 +596,7 @@ deprecated: false
                 contributors: vec![],
                 last_verified_at: None,
                 verified_by: vec![],
+                ..FactMeta::fixture()
             },
             body: "see related ids".into(),
         };
@@ -496,6 +639,7 @@ deprecated: false
                 contributors: vec![],
                 last_verified_at: None,
                 verified_by: vec![],
+                ..FactMeta::fixture()
             },
             body: "记录 PtyHost::kill 走过的弯路。".into(),
         };
@@ -623,6 +767,7 @@ links:
                 contributors: vec![],
                 last_verified_at: None,
                 verified_by: vec![],
+                ..FactMeta::fixture()
             },
             body: "test".into(),
         };
@@ -647,7 +792,12 @@ mod verification_tests {
         validate_verified_by(&fact.meta.verified_by).unwrap();
         let roundtrip = Fact::from_markdown(&fact.to_markdown().unwrap()).unwrap();
         assert_eq!(roundtrip.meta.verified_by, fact.meta.verified_by);
-        for invalid in ["../test".into(), "/test".into(), "walkthrough:".into(), "a".repeat(257)] {
+        for invalid in [
+            "../test".into(),
+            "/test".into(),
+            "walkthrough:".into(),
+            "a".repeat(257),
+        ] {
             assert!(validate_verified_by(&[invalid]).is_err());
         }
     }

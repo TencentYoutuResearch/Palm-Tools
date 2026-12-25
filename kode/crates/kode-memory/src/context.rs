@@ -22,11 +22,15 @@ pub struct FactHealth {
     pub needs_review: bool,
     #[serde(skip)]
     pub(super) unresolved_dispute: bool,
+    /// Still in the observation pool, in column 9.
+    #[serde(skip)]
+    pub(super) staged: bool,
 }
 
 impl FactHealth {
     // Both eligibility and the owner page project kind, created/verified timestamps,
-    // TTL, useful/invalid counts, last use and last unresolved dispute in columns 1..=8.
+    // TTL, useful/invalid counts, last use and last unresolved dispute in columns 1..=8,
+    // and the review mode in column 9.
     pub(super) fn from_row(r: &rusqlite::Row<'_>, now: u64) -> rusqlite::Result<Self> {
         let verified: Option<u64> = r.get(3)?;
         let since = verified.unwrap_or(r.get(2)?);
@@ -51,6 +55,7 @@ impl FactHealth {
             invalid_count: r.get(6)?,
             expired,
             unresolved_dispute,
+            staged: r.get::<_, String>(9)?.as_str() == "staged",
             needs_review: expired || review_due || unresolved_dispute,
         })
     }
@@ -112,7 +117,8 @@ impl MemoryStore {
                 (SELECT COUNT(*) FROM usage_feedback WHERE fact_id=f.id AND useful=1),
                 (SELECT COUNT(*) FROM usage_feedback WHERE fact_id=f.id AND useful=0),
                 (SELECT MAX(ts) FROM usage_feedback WHERE fact_id=f.id AND useful=1),
-                (SELECT MAX(ts) FROM usage_feedback WHERE fact_id=f.id AND useful=0 AND resolved=0)
+                (SELECT MAX(ts) FROM usage_feedback WHERE fact_id=f.id AND useful=0 AND resolved=0),
+                f.review_mode
              FROM facts f WHERE f.id=?1 AND f.deprecated=0",
         )?;
         let now = now_secs();
@@ -144,8 +150,12 @@ impl MemoryStore {
         self.fact_health(id)
     }
 
+    /// Usage feedback is also the observation pool's verdict: a staged note
+    /// that helped is admitted, one that did not is removed at once. An
+    /// admitted note that is disputed stops feeding startup snapshots and
+    /// drops in rank until the owner looks at it.
     pub fn record_feedback(
-        &self,
+        &mut self,
         scopes: &[String],
         id: &str,
         session_id: &str,
@@ -154,7 +164,7 @@ impl MemoryStore {
         anyhow::ensure!(!session_id.trim().is_empty(), "missing memory session");
         let _lock = self.lock_vault()?;
         let scopes = &read_scopes(&self.root, scopes);
-        self.allowed(scopes, id)?.context("memory unavailable")?;
+        let health = self.allowed(scopes, id)?.context("memory unavailable")?;
         let event = if useful {
             EventKind::Useful
         } else {
@@ -167,6 +177,14 @@ impl MemoryStore {
         )? == 1;
         if written {
             self.metrics.append(&ev);
+        }
+        if health.staged {
+            if useful {
+                let mut fact = self.read(id)?;
+                self.promote_locked(&mut fact, "usage feedback")?;
+            } else {
+                self.evict_staged_locked(id, "disputed by an agent")?;
+            }
         }
         Ok(written)
     }
@@ -203,7 +221,7 @@ impl MemoryStore {
         let Some(row) = self.eligibility(id)? else {
             return Ok(false);
         };
-        if row.health.unresolved_dispute || row.health.expired {
+        if row.health.unresolved_dispute || row.health.expired || row.health.staged {
             return Ok(false);
         }
         self.matches_explicit_path(id, current_path)
@@ -256,6 +274,9 @@ impl MemoryStore {
             &SearchOpts {
                 query,
                 current_path: path,
+                // Startup candidates must be admitted already. A search may
+                // surface an observation so the agent can confirm it.
+                include_staged: !preload,
                 kinds: if preload {
                     vec![Kind::Gotcha, Kind::Invariant]
                 } else {
@@ -275,12 +296,15 @@ impl MemoryStore {
             if preload
                 && (row.confidence < super::auto_recall::AUTO_RECALL_MIN_CONFIDENCE
                     || health.unresolved_dispute
+                    || health.staged
                     || !self.matches_explicit_path(&row.id, path)?)
             {
                 continue;
             }
             row.score += health.useful_count.min(3) as f32 * 0.012;
-            if health.needs_review {
+            if health.unresolved_dispute {
+                row.score *= 0.5;
+            } else if health.needs_review {
                 row.score *= 0.70;
             }
             results.push(row);
@@ -374,6 +398,7 @@ impl MemoryStore {
             "SELECT id,author,scope,created,confidence,tags,body,kind,subsystem,title,recall_count_30d,applies_to
              FROM facts WHERE scope IN (SELECT value FROM json_each(?1)) AND deprecated=0
                 AND (ttl_days IS NULL OR coalesce(last_verified_ts,created_ts)+ttl_days*86400>unixepoch())
+                AND review_mode <> 'staged'
                 AND ((?2 AND applies_to <> '[]') OR (NOT ?2 AND (applies_to = '[]' OR paths_inferred)))
                 AND (kind = 'invariant') = ?3
              ORDER BY CASE kind WHEN 'invariant' THEN 0 WHEN 'preference' THEN 1 ELSE 2 END,
@@ -461,6 +486,7 @@ impl MemoryStore {
                         title: hit_title.clone(),
                         recall_count: row.get(10)?,
                         relations: vec![],
+                        staged: false,
                     },
                 );
                 eligible[priority] += 1;

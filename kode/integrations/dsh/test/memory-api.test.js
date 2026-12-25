@@ -223,3 +223,37 @@ test('auto digest configuration is owner-only and rejects unrecognized fields', 
   assert.deepEqual((await post(updated)).body, expected)
   assert.deepEqual(calls, Array(4).fill('/api/v1/messaging/memory/auto-digest'))
 })
+
+test('memory api proxies the silent audit trail, experiences, revert and parity for the owner', async () => {
+  const calls = []
+  const api = fixture(async (path, body) => {
+    calls.push({ path, body })
+    if (path.includes('auto-committed')) return { hours: 168, auto_committed: [{ id: '01FACT', revert_id: '01FACT' }], staged: [], counts: { auto_committed: 1 } }
+    if (path.includes('experiences')) return { projects: [{ slug: 'palm-tools', items: [] }] }
+    if (path.endsWith('/revert')) return { id: '01FACT', restored: [], automatic: true }
+    if (path.endsWith('/parity')) return { index_total: 3, matched: [], index_only: [], vault_only: [] }
+    return { ok: true }
+  })
+  api.setOwner(false)
+  assert.equal((await api.request({ query: '?view=auto-committed' })).status, 403)
+  assert.equal((await api.request({ method: 'POST', body: { action: 'revert', id: '01FACT' } })).status, 403)
+  api.setOwner(true)
+  const audit = await api.request({ query: '?view=auto-committed&hours=168&scope=project%3Apalm-tools&junk=1' })
+  assert.equal(audit.status, 200)
+  assert.equal(audit.body.auto_committed[0].revert_id, '01FACT')
+  assert.equal(calls.at(-1).path, '/api/v1/messaging/memory/auto-committed?hours=168&scope=project%3Apalm-tools')
+  assert.equal((await api.request({ query: '?view=auto-committed' })).status, 200)
+  assert.equal(calls.at(-1).path, '/api/v1/messaging/memory/auto-committed')
+  await api.request({ query: '?view=experiences&scope=project%3Apalm-tools' })
+  assert.equal(calls.at(-1).path, '/api/v1/messaging/memory/experiences?scope=project%3Apalm-tools')
+  assert.equal((await api.request({ method: 'POST', body: { action: 'revert', id: '../bad' } })).status, 400)
+  const revert = await api.request({ method: 'POST', body: { action: 'revert', id: '01FACT', reason: 'wrong project' } })
+  assert.equal(revert.body.automatic, true)
+  assert.equal(calls.at(-1).path, '/api/v1/messaging/memory/facts/01FACT/revert')
+  assert.deepEqual(calls.at(-1).body, { reason: 'wrong project' })
+  assert.equal((await api.request({ method: 'POST', body: { action: 'parity', index: '' } })).status, 400)
+  assert.equal((await api.request({ method: 'POST', body: { action: 'parity', index: '/x/MEMORY.md', extra: 1 } })).status, 400)
+  const parity = await api.request({ method: 'POST', body: { action: 'parity', index: '/home/example/.claude/projects/bot/memory/MEMORY.md' } })
+  assert.equal(parity.body.index_total, 3)
+  assert.deepEqual(calls.at(-1).body, { index: '/home/example/.claude/projects/bot/memory/MEMORY.md' })
+})
