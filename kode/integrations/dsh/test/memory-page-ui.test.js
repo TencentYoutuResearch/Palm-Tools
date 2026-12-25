@@ -42,12 +42,15 @@ function expand(node) {
   return { ...node, children: Array.isArray(node.children) ? node.children.map(expand) : node.children }
 }
 
-function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算机' }], stateOverrides = {}, openSession } = {}) {
+function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算机' }], stateOverrides = {}, openSession, fetchResponse, kodeLocaleRuntime, runEffects = false } = {}) {
   const states = new Map()
   let stateCursor = 0
   let refCursor = 0
   const refs = []
   const apiCalls = []
+  const docListeners = new Map()
+  const pendingEffects = []
+  const cleanups = []
   const botProfileSlice = botProfileSrc.slice(
     botProfileSrc.indexOf('  function botProfile'),
     botProfileSrc.indexOf('  function useBotAvatarStatus'),
@@ -61,6 +64,7 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     React: { Fragment: 'fragment' },
     h,
     kodeT,
+    kodeLocaleRuntime,
     Button: 'Button',
     SelectField: 'SelectField',
     Failure: 'Failure',
@@ -76,19 +80,37 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     navIcon: (size, ...paths) => h('svg', { width: size, height: size }, ...paths),
     transport: { current: 'local' },
     localStorage: { getItem: () => null, setItem() {} },
-    window: { addEventListener() {} },
-    document: { hidden: false, addEventListener() {} },
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: {
+      hidden: false,
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set())
+        docListeners.get(type).add(fn)
+      },
+      removeEventListener(type, fn) {
+        docListeners.get(type)?.delete(fn)
+      },
+    },
     URLSearchParams,
+    setTimeout: () => 0,
+    clearTimeout() {},
     setInterval: () => 0,
     clearInterval() {},
     fetchHost: async (url, init, host) => {
       apiCalls.push({ url, init, host })
-      return { ok: true, status: 200, json: async () => ({}) }
+      const payload = typeof fetchResponse === 'function' ? await fetchResponse(url, init, host) : {}
+      return { ok: true, status: 200, json: async () => payload }
     },
     parseHostJson: async res => res.json(),
     useProjectHosts: () => ({ data: { hosts }, loaded: true }),
-    useSyncExternalStore: (_sub, get) => get(),
-    useEffect() {},
+    useSyncExternalStore: (sub, get) => {
+      if (typeof sub === 'function') {
+        const unsub = sub(() => {})
+        if (typeof unsub === 'function') unsub()
+      }
+      return get()
+    },
+    useEffect(fn) { if (runEffects) pendingEffects.push(fn) },
     useMemo: fn => fn(),
     useRef: initial => {
       const idx = refCursor++
@@ -112,7 +134,7 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     mountMemorySphere: () => ({ configure() {}, aim() {}, zoom() {}, reset() {}, destroy() {} }),
   }
   vm.runInNewContext(
-    `${botProfileSlice}\n${memoryGraphModelSrc}\n${memoryGraphSrc}\n${memoryAuditSrc}\n${memoryPageSrc}\nthis.exports = { KodeMemoryPage, MemoryGraph, MemorySources, publishMemory };`,
+    `${botProfileSlice}\n${memoryGraphModelSrc}\n${memoryGraphSrc}\n${memoryAuditSrc}\n${memoryPageSrc}\nthis.exports = { KodeMemoryPage, MemoryGraph, MemorySources, MemoryBody, MemorySupersedesDiff, parseMemorySections, memoryInline, publishMemory };`,
     scope,
   )
   if (summary) scope.exports.publishMemory({ data: summary, error: '', recoveryNeeded: false, loaded: true })
@@ -121,10 +143,26 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     states,
     MemorySources: scope.exports.MemorySources,
     MemoryGraph: scope.exports.MemoryGraph,
+    MemoryBody: scope.exports.MemoryBody,
+    MemorySupersedesDiff: scope.exports.MemorySupersedesDiff,
+    parseMemorySections: scope.exports.parseMemorySections,
+    memoryInline: scope.exports.memoryInline,
+    dispatchDocEvent(type, event) {
+      for (const fn of [...(docListeners.get(type) ?? [])]) fn(event)
+    },
     render() {
+      while (cleanups.length) { try { cleanups.pop()() } catch {} }
+      pendingEffects.length = 0
       stateCursor = 0
       refCursor = 0
-      return expand(scope.exports.KodeMemoryPage({ slots: {}, openSession }))
+      const tree = expand(scope.exports.KodeMemoryPage({ slots: {}, openSession }))
+      if (runEffects) {
+        for (const fn of pendingEffects.splice(0)) {
+          const cleanup = fn()
+          if (typeof cleanup === 'function') cleanups.push(cleanup)
+        }
+      }
+      return tree
     },
   }
 }
@@ -641,4 +679,322 @@ test('inline digest follows the disabled memory setting and partner controls mat
   assert.equal(child.props.disabled, true)
   assert.ok(findAll(off, node => node.type === 'button').every(node => node.props.disabled))
   assert.ok(findAll(off, node => node.type === 'select')[0].props.disabled)
+})
+
+test('Rule/Why/How renders as separated vertical rows and keeps ordered list numbering continuous across code blocks', () => {
+  const body = `**Rule:** 修改 \`kode/integrations/dsh/src/agent-client/\` 下任何脚本后，必须运行 \`deploy-local.sh\` 同步打包。
+
+**Why:** 缓存带 hash 的 bundle 导致失步，详见 [[01M6E3PYK2YGCG59WWKHVNZ6CD|部署脚本总规]]。
+
+**How:**
+1. 本地验证修改并确保 \`npm test\` 通过
+2. 执行统一部署命令：
+\`\`\`bash
+bash kode/integrations/dsh/scripts/deploy-local.sh --verify
+# line 2
+KODE_SKIP_BRIDGE=1 bash kode/integrations/dsh/scripts/deploy-local.sh
+# line 4
+tail -n 80 ~/Library/Logs/kode/dsh-plugin.log
+# line 6
+\`\`\`
+3. 参见 [DSH 插件打包说明](https://docs.kode.internal/dsh/bundle-pipeline#cache-busting) 确认版本号已递增。`
+
+  const harness = createMemoryHarness({
+    summary: {
+      max_energy: 15,
+      stats: { pending: 1, active_facts: 0 },
+      energy_by_author: [],
+      pending: [{
+        id: '01MAG9P1X8K2M4N7R3T5V8W0AB',
+        title: 'macOS DSH 插件构建规范',
+        kind: 'gotcha',
+        scope: 'project:kode',
+        author: 'bot:helper',
+        confidence: 0.92,
+        created: '2026-12-24T10:20:00Z',
+        body,
+        tags: ['deploy', 'dsh'],
+      }],
+    },
+  })
+  const tree = harness.render()
+
+  // Separated vertical Rule/Why/How rows
+  const sectionRows = findAll(tree, n => n.props?.className === 'kode-mem-section-row')
+  assert.deepEqual(sectionRows.map(r => r.props['data-section']), ['Rule', 'Why', 'How'])
+  for (const row of sectionRows) {
+    assert.equal(findAll(row, n => n.props?.className === 'kode-mem-section-rail').length, 1)
+    assert.equal(findAll(row, n => n.props?.className === 'kode-mem-section-content').length, 1)
+  }
+
+  // Ordered list in How keeps all 3 steps inside ONE <ol>, with the 6-line code block nested inside step 2
+  const howRow = sectionRows[2]
+  const ols = findAll(howRow, n => n.type === 'ol')
+  assert.equal(ols.length, 1, 'code block between step 2 and step 3 must not split <ol> or reset numbering to 1')
+  const lis = findAll(ols[0], n => n.type === 'li')
+  assert.equal(lis.length, 3)
+  const nestedCode = findAll(lis[1], n => n.props?.className === 'kode-mem-codeblock')
+  assert.equal(nestedCode.length, 1, 'fenced code block belongs inside list item 2')
+  assert.equal(nestedCode[0].props['data-folded'], 'true', 'code blocks > 5 lines start folded')
+  assert.match(visibleText(nestedCode[0]), /bash · 6 行[\s\S]*展开全部 6 行代码/)
+
+  // Even when author repeats "1." after a fenced code block, parser still keeps ONE continuous <ol>
+  const parsedRepeat = harness.parseMemorySections('**How:**\n1. First\n2. Second\n```sh\necho hi\n```\n1. Third')
+  assert.equal(parsedRepeat.sections.length, 1)
+  assert.equal(parsedRepeat.sections[0].blocks.length, 1)
+  assert.equal(parsedRepeat.sections[0].blocks[0].type, 'ol')
+  assert.equal(parsedRepeat.sections[0].blocks[0].items.length, 3)
+  assert.equal(parsedRepeat.sections[0].blocks[0].items[1].blocks[0].type, 'code')
+
+  // Standalone <ol> starting at 3 preserves start={3}
+  const parsedStart = harness.parseMemorySections('3. Continue step three\n4. Step four')
+  assert.equal(parsedStart.preamble[0].type, 'ol')
+  assert.equal(parsedStart.preamble[0].start, 3)
+
+  // Inline "**Rule:** ... **Why:** ..." splits cleanly into separate vertical rows
+  const parsedInline = harness.parseMemorySections('**Rule:** Use `foo` only. **Why:** Avoid race. **How:** Run `bar`.')
+  assert.deepEqual(Array.from(parsedInline.sections, s => s.key), ['Rule', 'Why', 'How'])
+
+  // Lossless clamp uses fade mask (max-height:152px), never -webkit-line-clamp, and supports @container(max-width:480px)
+  assert.match(stylesSrc, /@container \(max-width:480px\)\{\.kode-mem-section-row\{grid-template-columns:minmax\(0,1fr\)/)
+  assert.match(graphStylesSrc, /\.kode-memory-card \.kode-memory-body\[data-clamped\]\{position:relative;max-height:152px;overflow:hidden\}/)
+  assert.doesNotMatch(graphStylesSrc, /-webkit-line-clamp/)
+  const memoryCssSlice = stylesSrc.slice(stylesSrc.indexOf('.kode-memory-page{'), stylesSrc.indexOf('html[data-kode-embed]'))
+  assert.doesNotMatch(memoryCssSlice, /--dsw-alias-bg-surface-l1|--dsw-alias-state-warning-primary/)
+})
+
+test('safe Markdown neutralizes XSS HTML, blocks dangerous protocols, downgrades images, and preserves bare paths', () => {
+  const maliciousBody = [
+    '**Rule:** Raw <img src=x onerror=alert(1)> and <script>alert(2)</script> must stay text.',
+    'Links: [ok](https://example.com/docs), [js](javascript:alert(1)), [data](data:text/html,<svg>), [vbs](vbscript:msgbox).',
+    'Images: ![diagram](https://evil.io/pixel.png) and ![bad](javascript:alert(3)).',
+    'Paths: foo_bar/baz_qux and crates/**/src/my_file.rs with **bold text**.',
+  ].join('\n\n')
+  const harness = createMemoryHarness({
+    summary: {
+      max_energy: 15,
+      stats: { pending: 1, active_facts: 0 },
+      energy_by_author: [],
+      pending: [{
+        id: 'sec-1',
+        title: 'Security boundary',
+        kind: 'invariant',
+        scope: 'shared',
+        author: 'bot:sec',
+        confidence: 0.9,
+        created: '2026-12-25T00:00:00Z',
+        body: maliciousBody,
+      }],
+    },
+  })
+  const tree = harness.render()
+  assert.equal(findAll(tree, n => n.type === 'img').length, 0, 'images must never auto-fetch via <img>')
+  assert.equal(findAll(tree, n => n.type === 'script').length, 0, 'raw <script> must never become an element')
+
+  const links = findAll(tree, n => n.type === 'a')
+  assert.deepEqual(links.map(a => a.props.href), ['https://example.com/docs', 'https://evil.io/pixel.png'])
+  for (const a of links) {
+    assert.equal(a.props.target, '_blank')
+    assert.equal(a.props.rel, 'noopener noreferrer')
+  }
+  assert.match(visibleText(links[1]), /\[图片: diagram\]/)
+
+  const blocked = findAll(tree, n => n.props?.className === 'kode-mem-md-blocked')
+  assert.deepEqual(blocked.map(visibleText), ['js', 'data', 'vbs', 'bad'])
+
+  // Raw HTML stays verbatim text and bare paths with underscores/globstars are not turned into emphasis
+  const stageText = visibleText(findAll(tree, n => n.props?.className === 'kode-memory-card-stage')[0])
+  assert.match(stageText, /<img src=x onerror=alert\(1\)>/)
+  assert.match(stageText, /<script>alert\(2\)<\/script>/)
+  assert.match(stageText, /foo_bar\/baz_qux/)
+  assert.match(stageText, /crates\/\*\*\/src\/my_file\.rs/)
+  assert.equal(findAll(tree, n => n.type === 'em' || n.type === 'i').length, 0)
+  const strongs = findAll(tree, n => n.type === 'strong' && visibleText(n) === 'bold text')
+  assert.equal(strongs.length, 1)
+})
+
+test('[[id]] chips locate & highlight on facts tab, show notice when filtered out, and open Esc-dismissible preview on pending tab', async () => {
+  const factsPayload = {
+    scopes: ['shared', 'project:kode'],
+    scope_subjects: { 'project:kode': { type: 'project', project_name: 'kode' } },
+    edges: [],
+    facts: [
+      {
+        id: '01M6E3PYK2YGCG59WWKHVNZ6CD',
+        title: '部署脚本总规',
+        kind: 'recipe',
+        scope: 'project:kode',
+        author: 'bot:alpha',
+        recall_count: 10,
+        created: '2026-12-20T08:00:00Z',
+        body: '**Rule:** 参考 [[01M2PV1Q6AP7EZTWJYRRNEH229|rAF 攒批]] 与 [[01MISSING99999999999999999|缺失条目]]。',
+        health: { needs_review: false, expired: false, useful_count: 5, invalid_count: 0 },
+      },
+      {
+        id: '01M2PV1Q6AP7EZTWJYRRNEH229',
+        title: 'rAF 攒批机制',
+        kind: 'gotcha',
+        scope: 'project:kode',
+        author: 'bot:alpha',
+        recall_count: 4,
+        created: '2026-12-21T08:00:00Z',
+        body: '**Why:** 避免高频重渲染。',
+        health: { needs_review: false, expired: false, useful_count: 2, invalid_count: 0 },
+      },
+    ],
+  }
+  const summary = {
+    max_energy: 15,
+    stats: { pending: 1, active_facts: 2 },
+    energy_by_author: [],
+    pending: [{
+      id: '01MAG9P1X8K2M4N7R3T5V8W0AB',
+      title: '构建规范提议',
+      kind: 'gotcha',
+      scope: 'project:kode',
+      author: 'bot:alpha',
+      confidence: 0.9,
+      created: '2026-12-24T10:00:00Z',
+      body: '**Why:** 参见 [[01M6E3PYK2YGCG59WWKHVNZ6CD|部署脚本总规]] 与 [[01NOACCESS1234567890123456]]。',
+    }],
+  }
+
+  // 1) Facts tab: click visible target highlights card; click missing target shows restrained notice
+  const factsHarness = createMemoryHarness({
+    summary,
+    stateOverrides: { 4: 'facts', 14: { host: 'local', value: factsPayload }, 15: 'deploy', 19: 'list' },
+  })
+  let tree = factsHarness.render()
+  const refChips = findAll(tree, n => n.props?.className === 'kode-mem-ref-chip')
+  assert.equal(refChips.length, 2)
+  await refChips[0].props.onClick({ stopPropagation() {} })
+  tree = factsHarness.render()
+  const cards = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  assert.equal(cards[1].props['data-highlighted'], 'true', 'target fact card gets highlighted')
+
+  await refChips[1].props.onClick({ stopPropagation() {} })
+  tree = factsHarness.render()
+  const refNotice = findAll(tree, n => n.props?.className === 'kode-memory-ref-notice')
+  assert.equal(refNotice.length, 1)
+  assert.match(visibleText(refNotice[0]), /不在当前视图或筛选范围内/)
+  assert.match(visibleText(refNotice[0]), /重置筛选/)
+
+  // 2) Pending tab: click [[id]] fetches facts and opens read-only floating preview; Esc closes it
+  const pendingHarness = createMemoryHarness({
+    summary,
+    runEffects: true,
+    fetchResponse: url => url.includes('view=facts') ? factsPayload : {},
+  })
+  tree = pendingHarness.render()
+  const pendingChips = findAll(tree, n => n.props?.className === 'kode-mem-ref-chip')
+  assert.equal(pendingChips.length, 2)
+  await pendingChips[0].props.onClick({ stopPropagation() {} })
+  tree = pendingHarness.render()
+  let preview = findAll(tree, n => n.props?.className === 'kode-memory-ref-preview')
+  assert.equal(preview.length, 1)
+  assert.equal(preview[0].props.role, 'dialog')
+  assert.match(visibleText(preview[0]), /部署脚本总规/)
+
+  // Esc key closes floating preview
+  pendingHarness.dispatchDocEvent('keydown', { key: 'Escape', stopPropagation() {} })
+  tree = pendingHarness.render()
+  assert.equal(findAll(tree, n => n.props?.className === 'kode-memory-ref-preview').length, 0)
+
+  // Missing / no-permission ID shows restrained fallback text
+  await pendingChips[1].props.onClick({ stopPropagation() {} })
+  tree = pendingHarness.render()
+  preview = findAll(tree, n => n.props?.className === 'kode-memory-ref-preview')
+  assert.equal(preview.length, 1)
+  assert.match(visibleText(preview[0]), /未找到对应记忆，或当前无权限查看该条目/)
+})
+
+test('pending overflow ⋯ menu hides destructive blacklist, supports Esc/outside close, and supersedes spans full width with diff mode switch', () => {
+  class ClassLocaleRuntime {
+    constructor(active) {
+      this.active = active
+      this.revision = 1
+      this.listeners = new Set()
+    }
+    subscribe(fn) {
+      this.listeners.add(fn)
+      return () => this.listeners.delete(fn)
+    }
+    getSnapshot() {
+      return { active: this.active, revision: this.revision }
+    }
+  }
+  const localeService = new ClassLocaleRuntime('zh-CN')
+  const harness = createMemoryHarness({
+    kodeLocaleRuntime: localeService,
+    runEffects: true,
+    summary: {
+      max_energy: 15,
+      stats: { pending: 1, active_facts: 2 },
+      energy_by_author: [],
+      pending: [{
+        id: '01MAG9P2C4E6G8K0M2P4R6STUV',
+        title: '共享记忆 Markdown 安全边界规范',
+        kind: 'invariant',
+        scope: 'project:kode',
+        author: 'bot:opus',
+        confidence: 0.95,
+        created: '2026-12-25T02:42:00Z',
+        supersedes: '01M4K9XZ2P8QTR7V3W5N8B1C6D',
+        superseded_body: '**Rule:** 仅使用 `<pre>` 展示纯文本。\n**Why:** 防止 <script> 注入。',
+        body: '**Rule:** 支持安全子集 Markdown 渲染，严禁原始 HTML。\n**Why:** 提升可读性并防止 <script> 注入。',
+        tags: ['markdown', 'security'],
+      }],
+    },
+  })
+
+  let tree = harness.render()
+  const card = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')[0]
+  assert.equal(card.props['data-pending'], 'true')
+  assert.equal(card.props['data-span'], 'true', 'supersedes card spans full 2-column width')
+
+  // Diff bar switches split <-> unified and renders word-level del/ins with safe inline code & escaped HTML
+  const diffPair = () => findAll(tree, n => n.props?.className === 'kode-memory-diff-pair')[0]
+  assert.equal(diffPair().props['data-mode'], 'split')
+  assert.ok(findAll(diffPair(), n => n.type === 'del' && n.props?.className === 'kode-mem-diff-del').length > 0)
+  assert.ok(findAll(diffPair(), n => n.type === 'ins' && n.props?.className === 'kode-mem-diff-add').length > 0)
+  assert.equal(findAll(diffPair(), n => n.type === 'script').length, 0)
+  assert.ok(findAll(diffPair(), n => n.type === 'code' && visibleText(n) === '<pre>').length >= 1)
+
+  const unifiedBtn = findAll(tree, n => n.type === 'button' && visibleText(n) === '统一视图')[0]
+  unifiedBtn.props.onClick()
+  tree = harness.render()
+  assert.equal(diffPair().props['data-mode'], 'unified')
+
+  // Primary footer keeps 批准 / 编辑 / 拒绝 + ⋯ overflow trigger (no bare 拉黑 button)
+  const actions = findAll(tree, n => n.props?.className === 'kode-memory-actions')[0]
+  assert.deepEqual(
+    findAll(actions, n => n.type === 'Button').map(visibleText),
+    ['批准', '编辑', '拒绝', '⋯'],
+  )
+  const moreBtn = findAll(actions, n => String(n.props?.className ?? '').includes('kode-memory-more-trigger'))[0]
+  assert.equal(moreBtn.props['aria-haspopup'], 'menu')
+  assert.equal(moreBtn.props['aria-expanded'], false)
+
+  // Open overflow menu -> shows Copy full ID + Blacklist (-2.0 energy)
+  moreBtn.props.onClick({ stopPropagation() {} })
+  tree = harness.render()
+  let menu = findAll(tree, n => n.props?.className === 'kode-memory-more-menu')
+  assert.equal(menu.length, 1)
+  assert.equal(menu[0].props.role, 'menu')
+  assert.deepEqual(findAll(menu[0], n => n.props?.role === 'menuitem').map(visibleText), ['复制完整 ID', '拉黑（扣 2.0 能量）'])
+
+  // Esc closes overflow menu
+  harness.dispatchDocEvent('keydown', { key: 'Escape', stopPropagation() {} })
+  tree = harness.render()
+  assert.equal(findAll(tree, n => n.props?.className === 'kode-memory-more-menu').length, 0)
+
+  // Reopen and click Blacklist -> opens confirmation form
+  findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-more-trigger'))[0].props.onClick({ stopPropagation() {} })
+  tree = harness.render()
+  const blacklistItem = findAll(tree, n => n.props?.role === 'menuitem' && n.props?.className === 'is-danger')[0]
+  blacklistItem.props.onClick()
+  tree = harness.render()
+  const form = findAll(tree, n => n.props?.className === 'kode-memory-reason-form')
+  assert.equal(form.length, 1)
+  assert.match(visibleText(form[0]), /拉黑原因（将额外扣除 2\.0 能量）/)
 })

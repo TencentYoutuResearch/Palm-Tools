@@ -26057,6 +26057,285 @@
       "de": "Delegation fehlgeschlagen: ",
       "ru": "Ошибка делегирования: ",
       "pt": "Falha no envio: "
+    },
+    "采用 {used} · 存疑 {flagged}": {
+      "en": "Used {used} · Flagged {flagged}",
+      "ja": "採用 {used} · 疑問 {flagged}",
+      "es": "Usado {used} · En duda {flagged}",
+      "fr": "Utilisée {used} · Contestée {flagged}",
+      "de": "Genutzt {used} · Fraglich {flagged}",
+      "ru": "Использовано {used} · Спорно {flagged}",
+      "pt": "Usado {used} · Em dúvida {flagged}"
+    },
+    "+{n} 路径": {
+      "en": "+{n} paths",
+      "ja": "+{n} パス",
+      "es": "+{n} rutas",
+      "fr": "+{n} chemins",
+      "de": "+{n} Pfade",
+      "ru": "+{n} путей",
+      "pt": "+{n} caminhos"
+    },
+    "收起详情": {
+      "en": "Hide details",
+      "ja": "詳細を閉じる",
+      "es": "Ocultar detalles",
+      "fr": "Masquer les détails",
+      "de": "Details ausblenden",
+      "ru": "Скрыть подробности",
+      "pt": "Ocultar detalhes"
+    },
+    "详情与复核记录": {
+      "en": "Details & review log",
+      "ja": "詳細と確認履歴",
+      "es": "Detalles e historial de revisión",
+      "fr": "Détails et historique de vérification",
+      "de": "Details & Prüfverlauf",
+      "ru": "Подробности и история проверок",
+      "pt": "Detalhes e histórico de revisão"
+    },
+    "收起溯源": {
+      "en": "Hide provenance",
+      "ja": "出典を閉じる",
+      "es": "Ocultar origen",
+      "fr": "Masquer l’origine",
+      "de": "Herkunft ausblenden",
+      "ru": "Скрыть источники",
+      "pt": "Ocultar origem"
+    },
+    "溯源与依据 ({n})": {
+      "en": "Provenance & evidence ({n})",
+      "ja": "出典と根拠 ({n})",
+      "es": "Origen y evidencias ({n})",
+      "fr": "Origine et preuves ({n})",
+      "de": "Herkunft & Belege ({n})",
+      "ru": "Источники и подтверждения ({n})",
+      "pt": "Origem e evidências ({n})"
+    },
+    "健康记录": {
+      "en": "Health log",
+      "ja": "健全性履歴",
+      "es": "Registro de salud",
+      "fr": "Historique de santé",
+      "de": "Statusverlauf",
+      "ru": "История состояния",
+      "pt": "Histórico de saúde"
+    },
+    "图片": {
+      "en": "Image",
+      "ja": "画像",
+      "es": "Imagen",
+      "fr": "Image",
+      "de": "Bild",
+      "ru": "Изображение",
+      "pt": "Imagem"
+    },
+    "{n} 行": {
+      "en": "{n} lines",
+      "ja": "{n} 行",
+      "es": "{n} líneas",
+      "fr": "{n} lignes",
+      "de": "{n} Zeilen",
+      "ru": "{n} строк",
+      "pt": "{n} linhas"
+    },
+    "复制代码": {
+      "en": "Copy code",
+      "ja": "コードをコピー",
+      "es": "Copiar código",
+      "fr": "Copier le code",
+      "de": "Code kopieren",
+      "ru": "Копировать код",
+      "pt": "Copiar código"
+    },
+    "收起代码块": {
+      "en": "Collapse code block",
+      "ja": "コードブロックを折りたたむ",
+      "es": "Contraer bloque de código",
+      "fr": "Réduire le bloc de code",
+      "de": "Codeblock einklappen",
+      "ru": "Свернуть блок кода",
+      "pt": "Recolher bloco de código"
+    },
+    "展开全部 {n} 行代码": {
+      "en": "Expand all {n} lines",
+      "ja": "全 {n} 行のコードを展開",
+      "es": "Mostrar las {n} líneas de código",
+      "fr": "Afficher les {n} lignes de code",
+      "de": "Alle {n} Codezeilen anzeigen",
+      "ru": "Развернуть все {n} строк кода",
+      "pt": "Expandir todas as {n} linhas de código"
+    },
+    "将替代旧记忆": {
+      "en": "Supersedes memory",
+      "ja": "旧メモリを置換",
+      "es": "Reemplazará a la memoria",
+      "fr": "Remplace la mémoire",
+      "de": "Ersetzt bestehende Erinnerung",
+      "ru": "Заменяет память",
+      "pt": "Substituirá a memória"
+    },
+    "对比视图": {
+      "en": "Diff view",
+      "ja": "差分表示",
+      "es": "Vista de diferencias",
+      "fr": "Mode de comparaison",
+      "de": "Diff-Ansicht",
+      "ru": "Режим сравнения",
+      "pt": "Modo de comparação"
+    },
+    "并排对比": {
+      "en": "Side by side",
+      "ja": "並列比較",
+      "es": "Lado a lado",
+      "fr": "Côte à côte",
+      "de": "Nebeneinander",
+      "ru": "Рядом",
+      "pt": "Lado a lado"
+    },
+    "统一视图": {
+      "en": "Unified",
+      "ja": "統合表示",
+      "es": "Vista unificada",
+      "fr": "Vue unifiée",
+      "de": "Einheitlich",
+      "ru": "Единый вид",
+      "pt": "Unificado"
+    },
+    "本次提议": {
+      "en": "This proposal",
+      "ja": "今回の提案",
+      "es": "Esta propuesta",
+      "fr": "Cette proposition",
+      "de": "Dieser Vorschlag",
+      "ru": "Это предложение",
+      "pt": "Esta proposta"
+    },
+    "更多操作": {
+      "en": "More actions",
+      "ja": "その他の操作",
+      "es": "Más acciones",
+      "fr": "Plus d’actions",
+      "de": "Weitere Aktionen",
+      "ru": "Другие действия",
+      "pt": "Mais ações"
+    },
+    "复制完整 ID": {
+      "en": "Copy full ID",
+      "ja": "完全な ID をコピー",
+      "es": "Copiar ID completo",
+      "fr": "Copier l’ID complet",
+      "de": "Vollständige ID kopieren",
+      "ru": "Скопировать полный ID",
+      "pt": "Copiar ID completo"
+    },
+    "拉黑（扣 2.0 能量）": {
+      "en": "Blacklist (-2.0 energy)",
+      "ja": "ブラックリスト（エネルギー -2.0）",
+      "es": "Bloquear (-2.0 de energía)",
+      "fr": "Mettre sur liste noire (-2,0 d’énergie)",
+      "de": "Sperren (-2,0 Energie)",
+      "ru": "В чёрный список (-2.0 энергии)",
+      "pt": "Bloquear (-2,0 de energia)"
+    },
+    "引用记忆预览": {
+      "en": "Referenced memory preview",
+      "ja": "参照メモリのプレビュー",
+      "es": "Vista previa de memoria referenciada",
+      "fr": "Aperçu de la mémoire référencée",
+      "de": "Vorschau der verknüpften Erinnerung",
+      "ru": "Предпросмотр связанной памяти",
+      "pt": "Prévia da memória referenciada"
+    },
+    "关闭预览": {
+      "en": "Close preview",
+      "ja": "プレビューを閉じる",
+      "es": "Cerrar vista previa",
+      "fr": "Fermer l’aperçu",
+      "de": "Vorschau schließen",
+      "ru": "Закрыть предпросмотр",
+      "pt": "Fechar prévia"
+    },
+    "正在加载关联记忆…": {
+      "en": "Loading referenced memory…",
+      "ja": "参照メモリを読み込み中…",
+      "es": "Cargando memoria referenciada…",
+      "fr": "Chargement de la mémoire référencée…",
+      "de": "Verknüpfte Erinnerung wird geladen…",
+      "ru": "Загрузка связанной памяти…",
+      "pt": "Carregando memória referenciada…"
+    },
+    "未找到对应记忆，或当前无权限查看该条目。": {
+      "en": "Memory not found, or you do not have permission to view this entry.",
+      "ja": "対象のメモリが見つからないか、閲覧権限がありません。",
+      "es": "No se encontró la memoria o no tienes permiso para ver esta entrada.",
+      "fr": "Mémoire introuvable ou autorisation insuffisante pour consulter cette entrée.",
+      "de": "Erinnerung nicht gefunden oder keine Berechtigung zur Ansicht dieses Eintrags.",
+      "ru": "Запись памяти не найдена или нет прав для её просмотра.",
+      "pt": "Memória não encontrada ou sem permissão para visualizar este item."
+    },
+    "在已入库中查看": {
+      "en": "View in approved",
+      "ja": "承認済みで表示",
+      "es": "Ver en aprobadas",
+      "fr": "Voir dans les mémoires approuvées",
+      "de": "In bestätigten anzeigen",
+      "ru": "Открыть в сохранённых",
+      "pt": "Ver nas aprovadas"
+    },
+    "目标记忆 {id} 不在当前视图或筛选范围内": {
+      "en": "Target memory {id} is outside the current view or filter",
+      "ja": "対象のメモリ {id} は現在の表示または絞り込み範囲外です",
+      "es": "La memoria destino {id} está fuera de la vista o filtro actual",
+      "fr": "La mémoire cible {id} ne figure pas dans la vue ou le filtre actuel",
+      "de": "Zielerinnerung {id} liegt außerhalb der aktuellen Ansicht oder Filterung",
+      "ru": "Целевая память {id} не входит в текущий вид или фильтр",
+      "pt": "A memória de destino {id} está fora da visualização ou filtro atual"
+    },
+    "替代旧记忆": {
+      "en": "Supersedes",
+      "ja": "旧メモリを置換",
+      "es": "Reemplaza",
+      "fr": "Remplace",
+      "de": "Ersetzt",
+      "ru": "Заменяет",
+      "pt": "Substitui"
+    },
+    "作者能量 {energy}/{max}": {
+      "en": "Author energy {energy}/{max}",
+      "ja": "作成者エネルギー {energy}/{max}",
+      "es": "Energía del autor {energy}/{max}",
+      "fr": "Énergie de l’auteur {energy}/{max}",
+      "de": "Autorenenergie {energy}/{max}",
+      "ru": "Энергия автора {energy}/{max}",
+      "pt": "Energia do autor {energy}/{max}"
+    },
+    "提议理由": {
+      "en": "Rationale",
+      "ja": "提案理由",
+      "es": "Motivo",
+      "fr": "Justification",
+      "de": "Begründung",
+      "ru": "Причина",
+      "pt": "Justificativa"
+    },
+    "重置筛选": {
+      "en": "Reset filter",
+      "ja": "絞り込みをリセット",
+      "es": "Restablecer filtro",
+      "fr": "Réinitialiser le filtre",
+      "de": "Filter zurücksetzen",
+      "ru": "Сбросить фильтр",
+      "pt": "Redefinir filtro"
+    },
+    "关闭提示": {
+      "en": "Dismiss notice",
+      "ja": "通知を閉じる",
+      "es": "Cerrar aviso",
+      "fr": "Fermer l’avis",
+      "de": "Hinweis schließen",
+      "ru": "Закрыть уведомление",
+      "pt": "Fechar aviso"
     }
   }
 }

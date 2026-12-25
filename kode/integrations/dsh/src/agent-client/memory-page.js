@@ -21,43 +21,608 @@
   }
 
   // `differ` names the fields whose values differ between the entries an audit finding compares.
-  function MemorySources({ item, host = 'local', openSession, differ }) {
-    const fields = [
-      ['evidence', kodeT('依据'), item.evidence],
-      ['applies_to', kodeT('适用路径'), item.applies_to],
-      ['contributors', kodeT('共同提议'), item.contributors],
-    ]
+  function MemorySources({ item, host = 'local', openSession, differ, health }) {
     const sessionRaw = typeof item.session === 'string' ? item.session.trim() : ''
     const sessionTarget = memorySessionTarget(sessionRaw)
     const canOpenSession = host === 'local' && Boolean(sessionTarget) && typeof openSession === 'function'
-    const hasFields = fields.some(([, , values]) => Array.isArray(values) && values.length)
-    if (!sessionRaw && !hasFields && !item.ttl_days) return null
+    const appliesTo = Array.isArray(item.applies_to) ? item.applies_to.filter(Boolean) : []
+    const evidence = Array.isArray(item.evidence) ? item.evidence.filter(Boolean) : []
+    const contributors = Array.isArray(item.contributors) ? item.contributors.filter(Boolean) : []
+    const hasHealth = Boolean(health)
+    const detailCount = (sessionRaw ? 1 : 0) + appliesTo.length + evidence.length + contributors.length + (item.ttl_days ? 1 : 0)
+    const hasDetails = detailCount > 0 || Boolean(health?.last_verified_at || health?.last_used_at || health?.needs_review)
+    const [open, setOpen] = useState(() => Boolean(differ && differ.size > 0))
+    if (!sessionRaw && !detailCount && !hasHealth) return null
     return h('div', { className: 'kode-memory-sources' },
-      sessionRaw && h('div', { className: 'kode-memory-meta kode-memory-source-row' },
-        h('span', { className: 'kode-memory-source-label' }, kodeT('来源会话')),
-        ' · ',
-        canOpenSession
+      h('div', { className: 'kode-memory-meta-strip' },
+        hasHealth && h('span', { className: 'kode-memory-health-summary', 'data-warn': health.needs_review ? 'true' : undefined },
+          kodeT('采用 {used} · 存疑 {flagged}', { used: health.useful_count ?? 0, flagged: health.invalid_count ?? 0 })),
+        sessionRaw && (canOpenSession
           ? h('button', {
               type: 'button',
               className: 'kode-memory-session-link',
               title: kodeT('打开来源会话'),
               onClick: () => void openSession(sessionTarget),
-            }, sessionRaw)
-          : h('span', { className: 'kode-memory-source-value' }, sessionRaw)),
-      ...fields.filter(([, , values]) => Array.isArray(values) && values.length).map(([key, label, values]) =>
-        h('div', { key, className: 'kode-memory-meta kode-memory-source-row', 'data-diff': differ?.has(key) || undefined }, label, ' · ', values.join(' · '))),
-      item.ttl_days ? h('div', { className: 'kode-memory-meta kode-memory-source-row', 'data-diff': differ?.has('ttl_days') || undefined }, kodeT('有效期 {n} 天', { n: item.ttl_days })) : null)
+            }, '↗ ', kodeT('来源会话'))
+          : h('span', { className: 'kode-memory-source-pill', title: sessionRaw }, kodeT('来源会话'))),
+        appliesTo.length > 0 && h('span', { className: 'kode-memory-path-chip', title: appliesTo[0] },
+          h(MemoryText, { value: appliesTo[0] })),
+        appliesTo.length > 1 && h('span', { className: 'kode-memory-path-more' },
+          kodeT('+{n} 路径', { n: appliesTo.length - 1 })),
+        hasDetails && h('button', {
+          type: 'button',
+          className: 'kode-memory-detail-toggle',
+          'aria-expanded': open,
+          onClick: () => setOpen(value => !value),
+        }, hasHealth
+          ? (open ? kodeT('收起详情') : kodeT('详情与复核记录'))
+          : (open ? kodeT('收起溯源') : kodeT('溯源与依据 ({n})', { n: detailCount })))),
+      open && hasDetails && h('div', { className: 'kode-memory-detail-box' },
+        sessionRaw && h('div', { className: 'kode-memory-detail-kv' },
+          h('span', { className: 'kode-memory-detail-k' }, kodeT('来源会话')),
+          canOpenSession
+            ? h('button', {
+                type: 'button',
+                className: 'kode-memory-session-link',
+                title: kodeT('打开来源会话'),
+                onClick: () => void openSession(sessionTarget),
+              }, h(MemoryText, { value: sessionRaw }))
+            : h('span', { className: 'kode-memory-source-value' }, h(MemoryText, { value: sessionRaw }))),
+        appliesTo.length > 0 && h('div', { className: 'kode-memory-detail-kv', 'data-diff': differ?.has('applies_to') || undefined },
+          h('span', { className: 'kode-memory-detail-k' }, kodeT('适用路径')),
+          h('span', { className: 'kode-memory-detail-paths' },
+            ...appliesTo.map((path, index) => h('code', { key: index, className: 'kode-memory-path-chip' }, h(MemoryText, { value: path }))))),
+        evidence.length > 0 && h('div', { className: 'kode-memory-detail-kv', 'data-diff': differ?.has('evidence') || undefined },
+          h('span', { className: 'kode-memory-detail-k' }, kodeT('依据')),
+          h('span', { className: 'kode-memory-detail-v' }, h(MemoryText, { value: evidence.join(' · ') }))),
+        contributors.length > 0 && h('div', { className: 'kode-memory-detail-kv', 'data-diff': differ?.has('contributors') || undefined },
+          h('span', { className: 'kode-memory-detail-k' }, kodeT('共同提议')),
+          h('span', { className: 'kode-memory-detail-v' }, h(MemoryText, { value: contributors.join(' · ') }))),
+        item.ttl_days ? h('div', { className: 'kode-memory-detail-kv', 'data-diff': differ?.has('ttl_days') || undefined },
+          h('span', { className: 'kode-memory-detail-k' }, kodeT('有效期 {n} 天', { n: item.ttl_days })),
+          h('span', { className: 'kode-memory-detail-v' }, '')) : null,
+        hasHealth && h('div', { className: 'kode-memory-detail-kv kode-memory-health-detail' },
+          h('span', { className: 'kode-memory-detail-k' }, kodeT('健康记录')),
+          h('span', { className: 'kode-memory-detail-v' },
+            health.needs_review && h('strong', null, health.expired ? kodeT('已到期，复核前暂停使用') : kodeT('待复核'), ' · '),
+            kodeT('已采用 {used} 次 · 存疑 {flagged} 次', { used: health.useful_count ?? 0, flagged: health.invalid_count ?? 0 }),
+            health.last_verified_at ? ' · ' + kodeT('最近复核') + ' ' + formatMemoryTime(health.last_verified_at) : '',
+            health.last_used_at ? ' · ' + kodeT('最近采用') + ' ' + formatMemoryTime(health.last_used_at) : ''))))
   }
-  // Backtick spans in memory text render as quiet code chips; every run stays untranslated.
-  function memoryInline(text) {
-    return String(text ?? '').split(/(`[^`\n]+`)/g).map((part, index) => !part ? null
-      : index % 2 ? h('code', { key: index }, h(MemoryText, { value: part.slice(1, -1) }))
-      : h(MemoryText, { key: index, value: part }))
+  function safeMemoryUrl(raw) {
+    const trimmed = String(raw ?? '').trim()
+    if (!trimmed || /[\u0000-\u0020\u007f]/.test(trimmed)) return null
+    if (!/^(?:https?:\/\/|mailto:)/i.test(trimmed)) return null
+    return trimmed
   }
-  function memoryDiffBody(runs, mark) {
+  function memoryRefShortId(id) {
+    if (typeof memoryShortId === 'function') return memoryShortId(id)
+    const value = String(id ?? '')
+    return value.length > 14 ? '…' + value.slice(-10) : value
+  }
+  // Safe inline renderer: tokenizes backtick code spans first, then [[id]]/[[id|label]] chips,
+  // safe http/https/mailto links (downgrading images to links without fetching), bare path protection,
+  // and **bold**. All user/agent text flows through MemoryText so raw HTML is escaped and never translated.
+  const MEMORY_INLINE_TOKEN = /\[\[([A-Za-z0-9][A-Za-z0-9_-]{1,63})(?:\|([^\]\n]+))?\]\]|(!?)\[([^\]\n]+)\]\(([^)\s\n]+)\)|(?:^|(?<=[\s(（]))(?:[~.]{0,2}\/|[A-Za-z]:\\)?[A-Za-z0-9_.@~-]+(?:[\\/][A-Za-z0-9_.@~*-]+)+|\*\*([^*\n]+?)\*\*/g
+  function memoryInlinePlain(text, opts, keyPrefix, depth) {
+    const out = []
+    const src = String(text ?? '')
+    if (!src) return out
+    let last = 0, tokenIdx = 0
+    MEMORY_INLINE_TOKEN.lastIndex = 0
+    for (const match of src.matchAll(MEMORY_INLINE_TOKEN)) {
+      const start = match.index
+      if (start > last) out.push(h(MemoryText, { key: `${keyPrefix}t${tokenIdx++}`, value: src.slice(last, start) }))
+      const full = match[0]
+      if (match[1]) {
+        const refId = match[1]
+        const rawLabel = match[2]?.trim() || ''
+        const resolvedTitle = rawLabel || (opts?.refMap?.get?.(refId)?.title ? shortMemoryTitle(opts.refMap.get(refId).title).slice(0, 24) : '')
+        const shortTag = memoryRefShortId(refId)
+        const displayLabel = resolvedTitle || shortTag
+        const showCodeTail = Boolean(resolvedTitle && resolvedTitle !== shortTag)
+        const refTitle = rawLabel ? `${rawLabel} (${refId})` : refId
+        const chipChildren = [
+          h(MemoryText, { key: 'a', value: '↗ ' + displayLabel }),
+          showCodeTail ? h('code', { key: 'c' }, h(MemoryText, { value: shortTag })) : null,
+        ].filter(Boolean)
+        out.push(typeof opts?.onRefClick === 'function'
+          ? h('button', {
+              key: `${keyPrefix}r${tokenIdx++}`,
+              type: 'button',
+              className: 'kode-mem-ref-chip',
+              'data-ref-id': refId,
+              title: refTitle,
+              onClick: event => {
+                event?.stopPropagation?.()
+                return opts.onRefClick({ id: refId, label: rawLabel })
+              },
+            }, ...chipChildren)
+          : h('span', {
+              key: `${keyPrefix}r${tokenIdx++}`,
+              className: 'kode-mem-ref-chip is-static',
+              'data-ref-id': refId,
+              title: refTitle,
+            }, ...chipChildren))
+      } else if (match[4] !== undefined && match[5] !== undefined) {
+        const isImage = match[3] === '!'
+        const label = match[4]
+        const safeUrl = safeMemoryUrl(match[5])
+        if (safeUrl) {
+          out.push(h('a', {
+            key: `${keyPrefix}l${tokenIdx++}`,
+            className: isImage ? 'kode-mem-md-link is-image-fallback' : 'kode-mem-md-link',
+            href: safeUrl,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+          }, isImage
+            ? h(React.Fragment, null, '[', kodeT('图片'), ': ', h(MemoryText, { value: label }), ']')
+            : h(MemoryText, { value: label })))
+        } else {
+          out.push(h('span', { key: `${keyPrefix}b${tokenIdx++}`, className: 'kode-mem-md-blocked' },
+            h(MemoryText, { value: label })))
+        }
+      } else if (match[6] !== undefined) {
+        const inner = match[6]
+        if (!inner.trim() || depth > 2) {
+          out.push(h(MemoryText, { key: `${keyPrefix}s${tokenIdx++}`, value: full }))
+        } else {
+          out.push(h('strong', { key: `${keyPrefix}s${tokenIdx++}` }, ...memoryInline(inner, opts, depth + 1)))
+        }
+      } else {
+        // Bare path with underscores/asterisks stays literal text and never triggers emphasis.
+        out.push(h(MemoryText, { key: `${keyPrefix}p${tokenIdx++}`, value: full }))
+      }
+      last = start + full.length
+    }
+    if (last < src.length) out.push(h(MemoryText, { key: `${keyPrefix}e`, value: src.slice(last) }))
+    return out
+  }
+  function memoryInline(text, opts, depth = 0) {
+    const parts = String(text ?? '').split(/(`[^`\n]+`)/g)
+    const nodes = []
+    for (let index = 0; index < parts.length; index++) {
+      const part = parts[index]
+      if (!part) continue
+      if (index % 2 === 1) {
+        nodes.push(h('code', { key: `c${index}` }, h(MemoryText, { value: part.slice(1, -1) })))
+      } else {
+        nodes.push(...memoryInlinePlain(part, opts, `p${index}-`, depth))
+      }
+    }
+    return nodes
+  }
+  function memoryDiffBody(runs, mark, opts) {
     return runs.map((run, index) => run.type === 'same'
-      ? h(React.Fragment, { key: index }, ...memoryInline(run.text))
-      : h(mark, { key: index }, ...memoryInline(run.text)))
+      ? h(React.Fragment, { key: index }, ...memoryInline(run.text, opts))
+      : h(mark, { key: index }, ...memoryInline(run.text, opts)))
+  }
+  const MEMORY_FENCE_OPEN = /^(\s*)(`{3,}|~{3,})([A-Za-z0-9_+-]*)\s*$/
+  const MEMORY_SECTION_HEAD = /^(?:#{1,4}\s+)?(?:\*\*(Rule|Why|How)\s*[:：]?\*\*\s*[:：]?|(Rule|Why|How)\s*[:：])(?:\s+(.*)|\s*)$|^#{1,4}\s+(Rule|Why|How)\s*[:：]?\s*$/
+  const MEMORY_INLINE_SECTION_SPLIT = /\s+(?=\*\*(?:Rule|Why|How)\s*[:：]?\*\*)/g
+  const MEMORY_UL_ITEM = /^(\s*)[-*+]\s+(.*)$/
+  const MEMORY_OL_ITEM = /^(\s*)(\d+)\.\s+(.*)$/
+  function splitInlineSectionLine(line) {
+    // Split inline `**Rule:** ... **Why:** ...` into separate lines while respecting backticks.
+    const parts = line.split(/(`[^`\n]+`)/g)
+    const out = ['']
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]
+      if (!part) continue
+      if (i % 2 === 1) {
+        out[out.length - 1] += part
+      } else {
+        const pieces = part.split(MEMORY_INLINE_SECTION_SPLIT)
+        out[out.length - 1] += pieces[0]
+        for (let j = 1; j < pieces.length; j++) out.push(pieces[j])
+      }
+    }
+    return out
+  }
+  function memoryFenceClose(line, fence) {
+    const trimmed = line.trim()
+    return trimmed.length >= fence.length && trimmed[0] === fence[0] && [...trimmed].every(ch => ch === fence[0])
+  }
+  function consumeMemoryFence(lines, startIndex) {
+    const openMatch = lines[startIndex]?.match(MEMORY_FENCE_OPEN)
+    if (!openMatch) return null
+    const indent = openMatch[1].length
+    const fence = openMatch[2]
+    const lang = openMatch[3] || 'text'
+    const codeLines = []
+    let i = startIndex + 1
+    while (i < lines.length && !memoryFenceClose(lines[i], fence)) {
+      const rawLine = lines[i]
+      codeLines.push(indent > 0 && rawLine.startsWith(' '.repeat(indent)) ? rawLine.slice(indent) : rawLine)
+      i++
+    }
+    if (i < lines.length) i++
+    return {
+      block: { type: 'code', lang, code: codeLines.join('\n'), lineCount: codeLines.length },
+      nextIndex: i,
+    }
+  }
+  function parseMemoryBlocks(lines) {
+    const blocks = []
+    let i = 0
+    while (i < lines.length) {
+      const line = lines[i]
+      if (!line.trim()) { i++; continue }
+      const fence = consumeMemoryFence(lines, i)
+      if (fence) {
+        blocks.push(fence.block)
+        i = fence.nextIndex
+        continue
+      }
+      const ulMatch = line.match(MEMORY_UL_ITEM)
+      const olMatch = !ulMatch ? line.match(MEMORY_OL_ITEM) : null
+      if (ulMatch || olMatch) {
+        const ordered = Boolean(olMatch)
+        const itemRe = ordered ? MEMORY_OL_ITEM : MEMORY_UL_ITEM
+        const start = ordered ? Number.parseInt(olMatch[2], 10) || 1 : 1
+        const items = []
+        while (i < lines.length) {
+          const itemMatch = lines[i].match(itemRe)
+          if (!itemMatch) break
+          const item = { lines: [ordered ? itemMatch[3] : itemMatch[2]], blocks: [] }
+          i++
+          while (i < lines.length) {
+            if (/^\s{2,}\S/.test(lines[i]) && !MEMORY_FENCE_OPEN.test(lines[i]) && !MEMORY_UL_ITEM.test(lines[i]) && !MEMORY_OL_ITEM.test(lines[i])) {
+              item.lines.push(lines[i].trim())
+              i++
+              continue
+            }
+            let k = i
+            while (k < lines.length && !lines[k].trim()) k++
+            if (k < lines.length && MEMORY_FENCE_OPEN.test(lines[k])) {
+              const nested = consumeMemoryFence(lines, k)
+              if (nested) {
+                let after = nested.nextIndex
+                while (after < lines.length && !lines[after].trim()) after++
+                const directlyAttached = k === i
+                const indentedFence = /^\s+/.test(lines[k])
+                const listContinues = after < lines.length && itemRe.test(lines[after])
+                if (directlyAttached || indentedFence || listContinues) {
+                  item.blocks.push(nested.block)
+                  i = nested.nextIndex
+                  continue
+                }
+              }
+            }
+            break
+          }
+          items.push(item)
+          let next = i
+          while (next < lines.length && !lines[next].trim()) next++
+          if (next < lines.length && itemRe.test(lines[next])) {
+            i = next
+            continue
+          }
+          break
+        }
+        blocks.push(ordered ? { type: 'ol', start, items } : { type: 'ul', items })
+        continue
+      }
+      const para = []
+      while (i < lines.length && lines[i].trim() && !MEMORY_FENCE_OPEN.test(lines[i]) && !MEMORY_UL_ITEM.test(lines[i]) && !MEMORY_OL_ITEM.test(lines[i])) {
+        para.push(lines[i])
+        i++
+      }
+      if (para.length) blocks.push({ type: 'p', lines: para })
+    }
+    return blocks
+  }
+  function parseMemorySections(text) {
+    const rawLines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
+    const normalized = []
+    let activeFence = null
+    for (const line of rawLines) {
+      if (activeFence) {
+        normalized.push(line)
+        if (memoryFenceClose(line, activeFence)) activeFence = null
+        continue
+      }
+      const openMatch = line.match(MEMORY_FENCE_OPEN)
+      if (openMatch) {
+        activeFence = openMatch[2]
+        normalized.push(line)
+        continue
+      }
+      normalized.push(...splitInlineSectionLine(line))
+    }
+    const preambleLines = []
+    const sections = []
+    let current = null
+    activeFence = null
+    for (const line of normalized) {
+      if (activeFence) {
+        ;(current ? current.lines : preambleLines).push(line)
+        if (memoryFenceClose(line, activeFence)) activeFence = null
+        continue
+      }
+      const openMatch = line.match(MEMORY_FENCE_OPEN)
+      if (openMatch) {
+        activeFence = openMatch[2]
+        ;(current ? current.lines : preambleLines).push(line)
+        continue
+      }
+      const headMatch = line.match(MEMORY_SECTION_HEAD)
+      if (headMatch) {
+        const key = headMatch[1] || headMatch[2] || headMatch[4]
+        const rest = (headMatch[3] ?? '').trim()
+        current = { key, lines: rest ? [rest] : [] }
+        sections.push(current)
+        continue
+      }
+      ;(current ? current.lines : preambleLines).push(line)
+    }
+    return {
+      preamble: parseMemoryBlocks(preambleLines),
+      sections: sections.map(section => ({
+        key: section.key,
+        raw: section.lines.join('\n').trim(),
+        blocks: parseMemoryBlocks(section.lines),
+      })),
+    }
+  }
+  function MemoryCodeBlock({ lang, code, lineCount }) {
+    const [expanded, setExpanded] = useState(false)
+    const [copied, setCopied] = useState(false)
+    const isLong = lineCount > 5
+    const folded = isLong && !expanded
+    const copy = async event => {
+      event?.stopPropagation?.()
+      try {
+        await navigator.clipboard.writeText(code)
+        setCopied(true)
+        setTimeout(() => setCopied(false), 1600)
+      } catch {}
+    }
+    return h('div', { className: 'kode-mem-codeblock', 'data-folded': folded ? 'true' : 'false' },
+      h('div', { className: 'kode-mem-codeblock-head' },
+        h('span', { className: 'kode-mem-codeblock-meta' },
+          h(MemoryText, { value: lang }), ' · ', kodeT('{n} 行', { n: lineCount })),
+        h('button', { type: 'button', className: 'kode-mem-codeblock-btn', onClick: copy },
+          copied ? kodeT('已复制') : kodeT('复制代码'))),
+      h('pre', null, h('code', null, h(MemoryText, { value: code }))),
+      isLong && h('button', {
+        type: 'button',
+        className: 'kode-mem-codeblock-foldbar',
+        'aria-expanded': expanded,
+        onClick: () => setExpanded(value => !value),
+      }, expanded ? kodeT('收起代码块') : kodeT('展开全部 {n} 行代码', { n: lineCount })))
+  }
+  function renderMemoryLinesInline(lines, opts, keyPrefix) {
+    const out = []
+    for (let i = 0; i < lines.length; i++) {
+      if (i > 0) out.push(h('br', { key: `${keyPrefix}br${i}` }))
+      out.push(h(React.Fragment, { key: `${keyPrefix}ln${i}` }, ...memoryInline(lines[i], opts)))
+    }
+    return out
+  }
+  function renderMemoryBlocks(blocks, opts, keyPrefix = 'b') {
+    return blocks.map((block, index) => {
+      const key = `${keyPrefix}-${index}`
+      if (block.type === 'code') {
+        return h(MemoryCodeBlock, { key, lang: block.lang, code: block.code, lineCount: block.lineCount })
+      }
+      if (block.type === 'ul' || block.type === 'ol') {
+        const listProps = block.type === 'ol' && block.start !== 1 ? { key, start: block.start } : { key }
+        return h(block.type, listProps, ...block.items.map((item, itemIdx) =>
+          h('li', { key: `${key}-i${itemIdx}` },
+            ...renderMemoryLinesInline(item.lines, opts, `${key}-i${itemIdx}-`),
+            ...(item.blocks.length ? renderMemoryBlocks(item.blocks, opts, `${key}-i${itemIdx}-sub`) : []))))
+      }
+      return h('p', { key }, ...renderMemoryLinesInline(block.lines, opts, `${key}-p`))
+    })
+  }
+  function renderMemoryStructuredContent(text, opts) {
+    const parsed = parseMemorySections(text)
+    const inlineOpts = opts
+    if (!parsed.sections.length) {
+      return renderMemoryBlocks(parsed.preamble, inlineOpts, 'md')
+    }
+    const nodes = []
+    if (parsed.preamble.length) {
+      nodes.push(h('div', { key: 'preamble', className: 'kode-mem-md-preamble' },
+        ...renderMemoryBlocks(parsed.preamble, inlineOpts, 'pre')))
+    }
+    nodes.push(h('div', { key: 'sections', className: 'kode-mem-sections', role: 'list' },
+      ...parsed.sections.map((section, idx) =>
+        h('div', { key: `${section.key}-${idx}`, className: 'kode-mem-section-row', 'data-section': section.key, role: 'listitem' },
+          h('div', { className: 'kode-mem-section-rail' },
+            h('span', { className: 'kode-mem-section-pill', 'data-key': section.key }, section.key)),
+          h('div', { className: 'kode-mem-section-content' },
+            ...renderMemoryBlocks(section.blocks, inlineOpts, `sec-${idx}`))))))
+    return nodes
+  }
+  function renderDiffRunsWithBreaks(runs, mark, opts) {
+    const nodes = []
+    runs.forEach((run, runIndex) => {
+      const lines = String(run.text ?? '').split('\n')
+      lines.forEach((line, lineIndex) => {
+        if (lineIndex > 0) nodes.push(h('br', { key: `d${runIndex}-br${lineIndex}` }))
+        if (!line) return
+        const inner = memoryInline(line, opts)
+        nodes.push(run.type === 'same'
+          ? h(React.Fragment, { key: `d${runIndex}-l${lineIndex}` }, ...inner)
+          : h(mark, { key: `d${runIndex}-l${lineIndex}`, className: mark === 'del' ? 'kode-mem-diff-del' : 'kode-mem-diff-add' }, ...inner))
+      })
+    })
+    return nodes
+  }
+  function MemorySupersedesDiff({ oldText, newText, supersedesId, diffMode, onDiffModeChange, onRefClick, refMap }) {
+    const opts = { onRefClick, refMap }
+    const oldParsed = parseMemorySections(oldText)
+    const newParsed = parseMemorySections(newText)
+    const computeDiff = typeof memoryDiff === 'function'
+      ? memoryDiff
+      : (a, b) => ({ before: [{ type: 'del', text: String(a ?? '') }], after: [{ type: 'ins', text: String(b ?? '') }] })
+    const useStructured = oldParsed.sections.length > 0 && newParsed.sections.length > 0 && !oldParsed.preamble.length && !newParsed.preamble.length
+    let oldContent, newContent
+    if (useStructured) {
+      const oldMap = new Map()
+      const newMap = new Map()
+      const order = []
+      for (const s of oldParsed.sections) {
+        if (!order.includes(s.key)) order.push(s.key)
+        oldMap.set(s.key, (oldMap.has(s.key) ? oldMap.get(s.key) + '\n' : '') + s.raw)
+      }
+      for (const s of newParsed.sections) {
+        if (!order.includes(s.key)) order.push(s.key)
+        newMap.set(s.key, (newMap.has(s.key) ? newMap.get(s.key) + '\n' : '') + s.raw)
+      }
+      const oldRows = [], newRows = []
+      for (const key of order) {
+        const a = oldMap.get(key) ?? ''
+        const b = newMap.get(key) ?? ''
+        const diff = computeDiff(a, b)
+        if (a) {
+          oldRows.push(h('div', { key, className: 'kode-mem-section-row', 'data-section': key, role: 'listitem' },
+            h('div', { className: 'kode-mem-section-rail' },
+              h('span', { className: 'kode-mem-section-pill', 'data-key': key }, key)),
+            h('div', { className: 'kode-mem-section-content' },
+              h('p', { className: 'kode-mem-diff-para' }, ...renderDiffRunsWithBreaks(diff.before, 'del', opts)))))
+        }
+        if (b) {
+          newRows.push(h('div', { key, className: 'kode-mem-section-row', 'data-section': key, role: 'listitem' },
+            h('div', { className: 'kode-mem-section-rail' },
+              h('span', { className: 'kode-mem-section-pill', 'data-key': key }, key)),
+            h('div', { className: 'kode-mem-section-content' },
+              h('p', { className: 'kode-mem-diff-para' }, ...renderDiffRunsWithBreaks(diff.after, 'ins', opts)))))
+        }
+      }
+      oldContent = [h('div', { key: 'old-sec', className: 'kode-mem-sections', role: 'list' }, ...oldRows)]
+      newContent = [h('div', { key: 'new-sec', className: 'kode-mem-sections', role: 'list' }, ...newRows)]
+    } else {
+      const diff = computeDiff(oldText, newText)
+      oldContent = renderDiffRunsWithBreaks(diff.before, 'del', opts)
+      newContent = renderDiffRunsWithBreaks(diff.after, 'ins', opts)
+    }
+    return h('div', { className: 'kode-memory-diff-wrap' },
+      h('div', { className: 'kode-memory-diff-bar' },
+        h('span', { className: 'kode-memory-diff-bar-title' },
+          kodeT('将替代旧记忆'), ' ',
+          supersedesId && h(MemoryIdChip, { id: supersedesId })),
+        h('div', { className: 'kode-memory-diff-switch', role: 'group', 'aria-label': kodeT('对比视图') },
+          h('button', { type: 'button', 'aria-pressed': diffMode === 'split', onClick: () => onDiffModeChange('split') }, kodeT('并排对比')),
+          h('button', { type: 'button', 'aria-pressed': diffMode === 'unified', onClick: () => onDiffModeChange('unified') }, kodeT('统一视图')))),
+      h('div', { className: 'kode-memory-diff-pair', 'data-mode': diffMode },
+        h('div', { className: 'kode-memory-diff-box is-old' },
+          h('div', { className: 'kode-memory-diff-label' },
+            h('span', null, '旧记忆将被替代'),
+            supersedesId && h('span', { className: 'kode-memory-diff-sub' }, h(MemoryText, { value: memoryRefShortId(supersedesId) }))),
+          h('div', { className: 'kode-memory-body kode-mem-md-body kode-memory-diff-body' }, ...oldContent)),
+        h('div', { className: 'kode-memory-diff-box is-new' },
+          h('div', { className: 'kode-memory-diff-label' },
+            h('span', null, '拟替换为新规则'),
+            h('span', { className: 'kode-memory-diff-sub' }, kodeT('本次提议'))),
+          h('div', { className: 'kode-memory-body kode-mem-md-body kode-memory-diff-body' }, ...newContent))))
+  }
+  function MemoryPendingMoreMenu({ id, open, disabled, onToggle, onClose, onBlacklist }) {
+    const anchor = useRef(null)
+    const trigger = useRef(null)
+    const [copied, setCopied] = useState(false)
+    useEffect(() => {
+      if (!open) return
+      const onPointerDown = event => { if (!anchor.current?.contains?.(event.target)) onClose() }
+      const onKeyDown = event => {
+        if (event.key !== 'Escape') return
+        event.stopPropagation()
+        onClose()
+        trigger.current?.focus?.()
+      }
+      document.addEventListener?.('pointerdown', onPointerDown)
+      document.addEventListener?.('keydown', onKeyDown, true)
+      return () => {
+        document.removeEventListener?.('pointerdown', onPointerDown)
+        document.removeEventListener?.('keydown', onKeyDown, true)
+      }
+    }, [open, onClose])
+    const copyId = async () => {
+      try {
+        await navigator.clipboard.writeText(id)
+        setCopied(true)
+        setTimeout(() => setCopied(false), 1400)
+      } catch {}
+      onClose()
+    }
+    const menuId = `kode-mem-more-${id}`
+    return h('span', { className: 'kode-memory-more-wrap', ref: anchor, 'data-open': open ? 'true' : undefined },
+      h(Button, {
+        type: 'button',
+        variant: 'ghost',
+        size: 'sm',
+        className: 'kode-memory-more-trigger',
+        ref: trigger,
+        disabled,
+        'aria-haspopup': 'menu',
+        'aria-expanded': open,
+        'aria-controls': menuId,
+        'aria-label': kodeT('更多操作'),
+        title: kodeT('更多操作'),
+        onClick: event => { event?.stopPropagation?.(); onToggle() },
+      }, '⋯'),
+      open && h('div', { id: menuId, className: 'kode-memory-more-menu', role: 'menu', 'aria-label': kodeT('更多操作') },
+        h('button', { type: 'button', role: 'menuitem', onClick: copyId },
+          copied ? kodeT('已复制') : kodeT('复制完整 ID')),
+        h('button', {
+          type: 'button',
+          role: 'menuitem',
+          className: 'is-danger',
+          disabled,
+          onClick: () => { onClose(); onBlacklist() },
+        }, kodeT('拉黑（扣 2.0 能量）'))))
+  }
+  function MemoryRefPreview({ preview, host, onClose, onOpenFact }) {
+    const dialogRef = useRef(null)
+    useEffect(() => {
+      if (!preview) return
+      const onPointerDown = event => {
+        if (!dialogRef.current?.contains?.(event.target) && !event.target?.closest?.('.kode-mem-ref-chip')) onClose()
+      }
+      const onKeyDown = event => {
+        if (event.key !== 'Escape') return
+        event.stopPropagation()
+        onClose()
+      }
+      document.addEventListener?.('pointerdown', onPointerDown)
+      document.addEventListener?.('keydown', onKeyDown, true)
+      return () => {
+        document.removeEventListener?.('pointerdown', onPointerDown)
+        document.removeEventListener?.('keydown', onKeyDown, true)
+      }
+    }, [preview, onClose])
+    if (!preview) return null
+    const fact = preview.fact
+    return h('div', {
+      ref: dialogRef,
+      className: 'kode-memory-ref-preview',
+      role: 'dialog',
+      'aria-label': kodeT('引用记忆预览'),
+    },
+      h('div', { className: 'kode-memory-ref-preview-head' },
+        h('span', { className: 'kode-memory-ref-preview-kicker' }, kodeT('引用记忆预览')),
+        h(MemoryIdChip, { id: preview.id }),
+        h('button', {
+          type: 'button',
+          className: 'kode-memory-ref-preview-close',
+          'aria-label': kodeT('关闭预览'),
+          onClick: onClose,
+        }, '×')),
+      preview.status === 'loading' && h('p', { className: 'kode-memory-ref-preview-state' }, kodeT('正在加载关联记忆…')),
+      (preview.status === 'missing' || preview.status === 'error') && h('p', { className: 'kode-memory-ref-preview-state' },
+        preview.error || kodeT('未找到对应记忆，或当前无权限查看该条目。')),
+      preview.status === 'ready' && fact && h('div', { className: 'kode-memory-ref-preview-body' },
+        h('div', { className: 'kode-memory-ref-preview-meta' },
+          fact.kind && h('span', { className: 'kode-agent-tag kode-memory-kind-pill', 'data-kind': fact.kind }, MEMORY_KIND_LABELS[fact.kind] ?? fact.kind),
+          h(MemorySubject, { subject: fact.subject?.type === 'bot' ? fact.subject : fact.scope_subject, scope: fact.scope, host, badge: true })),
+        (fact.title || memoryLead(fact.body || fact.snippet)) && h('strong', { className: 'kode-memory-ref-preview-title' },
+          h(MemoryText, { value: shortMemoryTitle(fact.title || memoryLead(fact.body || fact.snippet)) })),
+        h('div', { className: 'kode-memory-body kode-mem-md-body is-preview' },
+          ...renderMemoryStructuredContent(fact.body || fact.snippet || '', {})),
+        !preview.isPending && typeof onOpenFact === 'function' && h('div', { className: 'kode-memory-ref-preview-foot' },
+          h(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => onOpenFact(fact.id) }, kodeT('在已入库中查看')))))
   }
   // Only a named partner or project is worth an author row; the shared identity reads as a label.
   const memoryNamedAuthor = subject => subject?.type === 'bot' || (!!subject?.project_name && subject.project_name !== 'shared')
@@ -85,13 +650,22 @@
     return h('button', { type: 'button', className: 'kode-memory-id', 'data-copied': copied || undefined,
         title: kodeT('点击复制完整 ID：{id}', { id }), onClick: copy }, copied ? kodeT('已复制') : memoryShortId(id))
   }
-  function MemoryBody({ text, nodes, clamp }) {
+  function MemoryBody({ text, nodes, clamp, onRefClick, refMap }) {
     const [expanded, setExpanded] = useState(false)
-    // Outside a comparison, long text folds to four lines; the full text stays one click away.
-    const folded = clamp && !expanded && (text.length > 220 || text.split('\n').length > 4)
+    const raw = String(text ?? '')
+    const lines = raw.split('\n')
+    const hasFence = /(?:^|\n)\s*(?:`{3,}|~{3,})/.test(raw)
+    const sectionCount = (raw.match(/(?:^|\n)\s*(?:\*\*(?:Rule|Why|How)\s*[:：]?\*\*|(?:Rule|Why|How)\s*[:：])/g) ?? []).length
+    const isLong = raw.length > 260 || lines.length > 6 || hasFence || sectionCount >= 3
+    // Always render the complete safe Markdown tree first, then fold visually with a fade mask
+    // so unfolding never breaks unclosed syntax.
+    const folded = Boolean(clamp && !expanded && isLong)
     return h(React.Fragment, null,
-      h('pre', { className: 'kode-memory-body', 'data-clamped': folded || undefined }, ...(nodes ?? memoryInline(text))),
-      (folded || expanded) && h(Button, { type: 'button', variant: 'ghost', size: 'sm', className: 'kode-memory-expand',
+      nodes
+        ? h('pre', { className: 'kode-memory-body is-diff-nodes', 'data-clamped': folded || undefined }, ...nodes)
+        : h('div', { className: 'kode-memory-body kode-mem-md-body', 'data-clamped': folded || undefined },
+            ...renderMemoryStructuredContent(raw, { onRefClick, refMap })),
+      (folded || (clamp && expanded && isLong)) && h(Button, { type: 'button', variant: 'ghost', size: 'sm', className: 'kode-memory-expand',
         'aria-expanded': expanded, onClick: () => setExpanded(!expanded) }, expanded ? kodeT('收起') : kodeT('展开全文')))
   }
 
@@ -522,8 +1096,14 @@
     const [display, setDisplay] = useState(memoryInitialDisplay)
     const [selectedFact, setSelectedFact] = useState(null)
     const [listCount, setListCount] = useState(60)
+    const [diffMode, setDiffMode] = useState('split')
+    const [openMenuId, setOpenMenuId] = useState(null)
+    const [refPreview, setRefPreview] = useState(null)
+    const [highlightFactId, setHighlightFactId] = useState(null)
+    const [refNotice, setRefNotice] = useState(null)
     const factsRequest = useRef(0), tabChosen = useRef(Boolean(initialTarget.current?.tab || initialTarget.current?.scope))
     const camera = useRef(memorySphereCamera()), listTarget = useRef(null)
+    const refFactsCache = useRef(new Map()), highlightTimer = useRef(null), pendingLocateId = useRef(null)
     const model = useMemo(() => memoryGraphModel(factsData?.facts, factsData?.edges), [factsData])
     const chooseFact = id => {
       setSelectedFact(id)
@@ -537,13 +1117,21 @@
       if (next === 'list') setListCount(Math.max(60, (model.byId.get(id)?.index ?? 0) + 1))
     }
     useEffect(() => {
-      if (display === 'list' && selectedFact) listTarget.current?.scrollIntoView({ block: 'nearest' })
-    }, [display, selectedFact])
-    const chooseTab = next => { tabChosen.current = true; setTab(next) }
+      if (display === 'list' && selectedFact) listTarget.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+    }, [display, selectedFact, highlightFactId])
+    useEffect(() => () => { if (highlightTimer.current) clearTimeout(highlightTimer.current) }, [])
+    const chooseTab = next => {
+      tabChosen.current = true
+      setTab(next)
+      setOpenMenuId(null)
+      setRefPreview(null)
+      setRefNotice(null)
+    }
     const switchHost = next => {
       factsRequest.current++
       setHost(next); setFactsQuery(''); setFactsScope(''); chooseFact(null)
       setFactsError(''); setFactsLoading(false); setFacts({ host: null, value: null })
+      setOpenMenuId(null); setRefPreview(null); setRefNotice(null); setHighlightFactId(null)
       camera.current = memorySphereCamera()
     }
 
@@ -737,38 +1325,133 @@
       if (next.has(id)) next.delete(id); else next.add(id)
       return next
     })
+    const refMap = useMemo(() => {
+      const map = new Map()
+      for (const item of pending) if (item?.id) map.set(item.id, item)
+      for (const fact of factsData?.facts ?? []) if (fact?.id) map.set(fact.id, fact)
+      for (const fact of refFactsCache.current.get(host) ?? []) if (fact?.id && !map.has(fact.id)) map.set(fact.id, fact)
+      return map
+    }, [pending, factsData, host])
+    const triggerFactHighlight = id => {
+      setHighlightFactId(id)
+      if (highlightTimer.current) clearTimeout(highlightTimer.current)
+      highlightTimer.current = setTimeout(() => setHighlightFactId(curr => curr === id ? null : curr), 2400)
+    }
+    useEffect(() => {
+      if (tab !== 'facts' || !pendingLocateId.current || !Array.isArray(factsData?.facts)) return
+      const targetId = pendingLocateId.current
+      pendingLocateId.current = null
+      const idx = factsData.facts.findIndex(fact => fact.id === targetId)
+      if (idx >= 0) {
+        if (idx >= listCount) setListCount(Math.max(60, idx + 1))
+        setSelectedFact(targetId)
+        triggerFactHighlight(targetId)
+      }
+    }, [tab, factsData])
+    const handleRefClick = async ({ id, label }) => {
+      if (!id) return
+      if (tab === 'facts') {
+        const list = factsData?.facts ?? []
+        const idx = list.findIndex(fact => fact.id === id)
+        if (idx >= 0) {
+          setRefNotice(null)
+          if (display === 'graph') {
+            chooseFact(id)
+          } else {
+            if (idx >= listCount) setListCount(Math.max(60, idx + 1))
+            setSelectedFact(id)
+            triggerFactHighlight(id)
+          }
+        } else {
+          setRefNotice({
+            id,
+            message: kodeT('目标记忆 {id} 不在当前视图或筛选范围内', { id: memoryRefShortId(id) }),
+            canResetFilter: Boolean(factsQuery.trim() || factsScope),
+          })
+        }
+        return
+      }
+      // Pending / Audit tabs: open read-only floating preview card.
+      const existingFact = (factsData?.facts ?? []).find(f => f.id === id)
+        ?? (refFactsCache.current.get(host) ?? []).find(f => f.id === id)
+      if (existingFact) {
+        setRefPreview({ id, label, status: 'ready', fact: existingFact, isPending: false })
+        return
+      }
+      const existingPending = pending.find(p => p.id === id)
+      if (existingPending) {
+        setRefPreview({ id, label, status: 'ready', fact: existingPending, isPending: true })
+        return
+      }
+      const targetHost = host
+      setRefPreview({ id, label, status: 'loading', fact: null, isPending: false })
+      try {
+        const res = await memoryCall('?view=facts&limit=1000', null, targetHost)
+        if (hostRef.current !== targetHost) return
+        const fetched = Array.isArray(res?.facts) ? res.facts : []
+        refFactsCache.current.set(targetHost, fetched)
+        const found = fetched.find(f => f.id === id)
+        setRefPreview(prev => prev?.id === id
+          ? (found ? { id, label, status: 'ready', fact: found, isPending: false } : { id, label, status: 'missing', fact: null, isPending: false })
+          : prev)
+      } catch (error) {
+        if (hostRef.current !== targetHost) return
+        setRefPreview(prev => prev?.id === id
+          ? { id, label, status: 'error', fact: null, isPending: false, error: memoryErrorText(error) }
+          : prev)
+      }
+    }
+    const openRefInFacts = id => {
+      setRefPreview(null)
+      pendingLocateId.current = id
+      tabChosen.current = true
+      setTab('facts')
+      if (display !== 'list') {
+        setDisplay('list')
+        try { localStorage.setItem(MEMORY_DISPLAY_KEY, 'list') } catch {}
+      }
+      if (factsData?.facts?.some(f => f.id === id)) {
+        const idx = factsData.facts.findIndex(f => f.id === id)
+        if (idx >= listCount) setListCount(Math.max(60, idx + 1))
+        setSelectedFact(id)
+        triggerFactHighlight(id)
+        pendingLocateId.current = null
+      }
+    }
     // The parts of one stored entry, shared by the list, the graph inspector and the audit panes.
     // `emphasized` raises the review action to primary; `body` swaps in a compared (diffed) body.
-    const factParts = (fact, { inspector = false, emphasized = false, body, differ, clamp = false } = {}) => {
+    const factParts = (fact, { inspector = false, emphasized = false, body, differ, clamp } = {}) => {
       const depTarget = reasonTarget?.id === fact.id && reasonTarget?.kind === 'deprecate' ? reasonTarget : null
       const healthStatus = !fact.health ? null
         : fact.health.expired ? { state: 'flagged', label: kodeT('已到期') }
         : fact.health.needs_review ? { state: 'needs_review', label: kodeT('待复核') }
         : fact.health.invalid_count > 0 ? { state: 'flagged', label: kodeT('存疑 {n}', { n: fact.health.invalid_count }) }
         : { state: 'used', label: kodeT('已验证') }
+      const scopeSubject = fact.subject?.type === 'bot' ? fact.subject : fact.scope_subject
+      const scopeLabel = memorySubjectLabel(scopeSubject, fact.scope)
       const authorName = memorySubjectLabel(fact.subject, fact.author)
+      const showAuthorMeta = Boolean(authorName && authorName !== scopeLabel)
       const due = emphasized || !!fact.health?.needs_review
       const hasRecall = typeof fact.recall_count === 'number' && Number.isFinite(fact.recall_count)
+      const shouldClamp = clamp ?? (!inspector && !body)
       return [
         h('div', { key: 'head', className: 'kode-memory-card-head' },
-          h(MemorySubject, { subject: fact.subject?.type === 'bot' ? fact.subject : fact.scope_subject, scope: fact.scope, host, badge: true }),
-          fact.kind && h('span', { className: 'kode-agent-tag kode-memory-kind-pill', 'data-kind': fact.kind }, MEMORY_KIND_LABELS[fact.kind] ?? fact.kind),
-          healthStatus && h('span', { className: 'kode-agent-tag kode-memory-health-pill', 'data-health': healthStatus.state }, healthStatus.label),
-          h('span', { className: 'kode-memory-author-meta' }, authorName),
-          h('span', { className: 'kode-memory-meta' },
-            hasRecall ? kodeT('命中 {n} 次', { n: fact.recall_count }) : '',
-            hasRecall && fact.created ? ' · ' : '',
-            fact.created ? formatMemoryTime(fact.created) : ''),
-          h(MemoryIdChip, { id: fact.id })),
-        (fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) &&
-          h('strong', { key: 'title', className: 'kode-memory-title' }, h(MemoryText, { value: shortMemoryTitle(fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) })),
-        h(MemoryBody, { key: 'body', text: fact.body || fact.snippet || '', nodes: body, clamp }),
-        h(MemorySources, { key: 'sources', item: fact, host, openSession, differ }),
-        fact.health && h('div', { key: 'health', className: 'kode-memory-meta kode-memory-health-detail' },
-          fact.health.needs_review && h('strong', null, fact.health.expired ? kodeT('已到期，复核前暂停使用') : kodeT('待复核'), ' · '),
-          kodeT('已采用 {used} 次 · 存疑 {flagged} 次', { used: fact.health.useful_count, flagged: fact.health.invalid_count }),
-          fact.health.last_verified_at && ' · ' + kodeT('最近复核') + ' ' + formatMemoryTime(fact.health.last_verified_at),
-          fact.health.last_used_at && ' · ' + kodeT('最近采用') + ' ' + formatMemoryTime(fact.health.last_used_at)),
+          h('div', { className: 'kode-memory-card-head-left' },
+            fact.kind && h('span', { className: 'kode-agent-tag kode-memory-kind-pill', 'data-kind': fact.kind }, MEMORY_KIND_LABELS[fact.kind] ?? fact.kind),
+            h(MemorySubject, { subject: scopeSubject, scope: fact.scope, host, badge: true }),
+            healthStatus && h('span', { className: 'kode-agent-tag kode-memory-health-pill', 'data-health': healthStatus.state }, healthStatus.label)),
+          h('div', { className: 'kode-memory-card-head-right' },
+            showAuthorMeta && h('span', { className: 'kode-memory-author-meta' }, authorName),
+            (hasRecall || fact.created) && h('span', { className: 'kode-memory-meta' },
+              hasRecall ? kodeT('命中 {n} 次', { n: fact.recall_count }) : '',
+              hasRecall && fact.created ? ' · ' : '',
+              fact.created ? formatMemoryTime(fact.created) : ''),
+            h(MemoryIdChip, { id: fact.id }))),
+        h('div', { key: 'stage', className: 'kode-memory-card-stage' },
+          (fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) &&
+            h('strong', { className: 'kode-memory-title' }, h(MemoryText, { value: shortMemoryTitle(fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) })),
+          h(MemoryBody, { text: fact.body || fact.snippet || '', nodes: body, clamp: shouldClamp, onRefClick: handleRefClick, refMap })),
+        h(MemorySources, { key: 'sources', item: fact, host, openSession, differ, health: fact.health }),
         h('div', { key: 'footer', className: 'kode-memory-card-footer' },
           Array.isArray(fact.tags) && fact.tags.length > 0 && h('div', { className: 'kode-memory-tags' },
             ...fact.tags.map(tag => h('span', { key: tag, className: 'kode-agent-tag kode-memory-tag' }, `#${tag}`))),
@@ -790,10 +1473,23 @@
             h(Button, { type: 'submit', variant: 'primary', disabled: busy }, '确认废弃'))),
       ]
     }
-    const renderFact = (fact, inspector) => h(inspector ? 'article' : 'li', { key: fact.id, className: 'kode-agent-row kode-memory-card',
+    const renderFact = (fact, inspector) => {
+      const factHealthState = !fact.health ? undefined
+        : fact.health.expired ? 'flagged'
+        : fact.health.needs_review ? 'needs_review'
+        : fact.health.invalid_count > 0 ? 'flagged'
+        : 'used'
+      return h(inspector ? 'article' : 'li', {
+        key: fact.id,
+        className: 'kode-agent-row kode-memory-card',
         ref: !inspector && selectedFact === fact.id ? listTarget : undefined,
-        'data-selected': !inspector && selectedFact === fact.id || undefined },
-      ...factParts(fact, { inspector }))
+        'data-fact': 'true',
+        'data-kind': fact.kind || undefined,
+        'data-health': factHealthState,
+        'data-selected': !inspector && selectedFact === fact.id ? 'true' : undefined,
+        'data-highlighted': !inspector && highlightFactId === fact.id ? 'true' : undefined,
+      }, ...factParts(fact, { inspector }))
+    }
     const allSelected = pending.length > 0 && pending.every(item => selectedIds.has(item.id))
     const hostOptions = (hostsData?.hosts ?? [{ id: 'local', name: '此计算机' }]).map(row => ({ value: row.id, label: row.name }))
     const showHostPicker = hostsLoaded ? hostOptions.length > 1 : memoryHostPickerHint()
@@ -874,50 +1570,77 @@
               const isEditing = editingId === item.id
               const itemReason = reasonTarget?.id === item.id ? reasonTarget : null
               const itemMax = item.max_energy ?? maxEnergy
+              const itemEnergy = item.author_energy ?? itemMax
+              const energyRatio = Math.max(0, Math.min(1, itemEnergy / (itemMax || 15)))
               const isSelected = selectedIds.has(item.id)
+              const isDiff = Boolean(item.supersedes && item.superseded_body)
+              const scopeSubject = item.subject?.type === 'bot' ? item.subject : item.scope_subject
+              const scopeLabel = memorySubjectLabel(scopeSubject, item.scope)
               const authorName = memorySubjectLabel(item.subject, item.author)
+              const showAuthorName = Boolean(authorName && authorName !== scopeLabel)
               const energySummary = kodeT('{author} · 能量 {energy}/{max} · 置信度 {confidence}', {
                 author: authorName,
-                energy: (item.author_energy ?? itemMax).toFixed(1),
+                energy: itemEnergy.toFixed(1),
                 max: itemMax.toFixed(0),
                 confidence: (item.confidence ?? 0.8).toFixed(2),
               })
               return h('li', {
                 key: item.id,
                 className: 'kode-agent-row kode-memory-card',
+                'data-pending': 'true',
                 'data-kind': item.kind || undefined,
+                'data-span': isDiff ? 'true' : undefined,
                 'data-selected': isSelected ? 'true' : undefined,
                 'data-editing': isEditing ? 'true' : undefined,
               },
                 h('div', { className: 'kode-memory-card-head' },
-                  pending.length > 1 && h('input', { type: 'checkbox', 'aria-label': kodeT('选择 {name}', { name: item.title || item.id }), checked: isSelected, onChange: () => toggleSelect(item.id) }),
-                  h(MemorySubject, { subject: item.subject?.type === 'bot' ? item.subject : item.scope_subject, scope: item.scope, host, badge: true }),
-                  item.kind && h('span', { className: 'kode-agent-tag kode-memory-kind-pill', 'data-kind': item.kind }, MEMORY_KIND_LABELS[item.kind] ?? item.kind),
-                  h('span', { className: 'kode-memory-author-meta', title: energySummary },
-                    authorName, ' · ', kodeT('置信度 {confidence}', { confidence: (item.confidence ?? 0.8).toFixed(2) })),
-                  item.created && h('span', { className: 'kode-memory-meta' }, formatMemoryTime(item.created))),
-                h('strong', { className: 'kode-memory-title' }, h(MemoryText, { value: shortMemoryTitle(item.title || item.id) || item.id })),
-                item.supersedes && h('p', { className: 'kode-config-note kode-memory-supersedes' }, kodeT('将替代旧记忆：{name}', { name: item.supersedes })),
-                !isEditing && (item.superseded_body
-                  ? h('div', { className: 'kode-memory-diff-pair' },
-                      h('div', { className: 'kode-memory-diff-box is-old' },
-                        h('span', { className: 'kode-memory-diff-label' }, '旧记忆将被替代'),
-                        h('pre', { className: 'kode-memory-body kode-memory-diff-body' }, item.superseded_body)),
-                      h('div', { className: 'kode-memory-diff-box is-new' },
-                        h('span', { className: 'kode-memory-diff-label' }, '拟替换为新规则'),
-                        h('pre', { className: 'kode-memory-body kode-memory-diff-body' }, item.body)))
-                  : h(MemoryBody, { text: item.body, clamp: true })),
-                !isEditing && item.rationale && h('p', { className: 'kode-memory-rationale' }, h('strong', null, '理由：'), item.rationale),
+                  h('div', { className: 'kode-memory-card-head-left' },
+                    pending.length > 1 && h('input', { type: 'checkbox', className: 'kode-memory-card-check', 'aria-label': kodeT('选择 {name}', { name: item.title || item.id }), checked: isSelected, onChange: () => toggleSelect(item.id) }),
+                    item.kind && h('span', { className: 'kode-agent-tag kode-memory-kind-pill', 'data-kind': item.kind }, MEMORY_KIND_LABELS[item.kind] ?? item.kind),
+                    h(MemorySubject, { subject: scopeSubject, scope: item.scope, host, badge: true }),
+                    item.supersedes && h('span', { className: 'kode-agent-tag kode-memory-supersedes-badge' }, kodeT('替代旧记忆'))),
+                  h('div', { className: 'kode-memory-card-head-right', title: energySummary },
+                    h('span', { className: 'kode-memory-energy-inline', 'data-low': energyRatio < 0.35 ? 'true' : undefined, title: kodeT('作者能量 {energy}/{max}', { energy: itemEnergy.toFixed(1), max: itemMax.toFixed(0) }) },
+                      h('span', { className: 'kode-memory-energy-mini-bar', 'aria-hidden': true }, h('span', { style: { width: `${Math.round(energyRatio * 100)}%` } })),
+                      h('span', null, `${itemEnergy.toFixed(1)}/${itemMax.toFixed(0)}`)),
+                    h('span', { className: 'kode-memory-author-meta' },
+                      showAuthorName ? `${authorName} · ` : '', kodeT('置信度 {confidence}', { confidence: (item.confidence ?? 0.8).toFixed(2) })),
+                    item.created && h('span', { className: 'kode-memory-meta' }, formatMemoryTime(item.created)),
+                    h(MemoryIdChip, { id: item.id }))),
+                h('div', { className: 'kode-memory-card-stage' },
+                  h('strong', { className: 'kode-memory-title' }, h(MemoryText, { value: shortMemoryTitle(item.title || item.id) || item.id })),
+                  item.supersedes && !item.superseded_body && h('p', { className: 'kode-config-note kode-memory-supersedes' }, kodeT('将替代旧记忆：{name}', { name: item.supersedes })),
+                  !isEditing && (isDiff
+                    ? h(MemorySupersedesDiff, {
+                        oldText: item.superseded_body,
+                        newText: item.body,
+                        supersedesId: item.supersedes,
+                        diffMode,
+                        onDiffModeChange: setDiffMode,
+                        onRefClick: handleRefClick,
+                        refMap,
+                      })
+                    : h(MemoryBody, { text: item.body, clamp: true, onRefClick: handleRefClick, refMap })),
+                  !isEditing && item.rationale && h('div', { className: 'kode-memory-rationale' },
+                    h('strong', null, kodeT('提议理由')),
+                    h('span', null, h(MemoryText, { value: item.rationale })))),
                 h(MemorySources, { item, host, openSession }),
                 !isEditing && h('div', { className: 'kode-memory-card-footer' },
                   Array.isArray(item.tags) && item.tags.length > 0 && h('div', { className: 'kode-memory-tags' },
                     ...item.tags.map(tag => h('span', { key: tag, className: 'kode-agent-tag kode-memory-tag' }, `#${tag}`))),
                   !itemReason && h('div', { className: 'kode-memory-actions' },
-                    h(Button, { type: 'button', variant: 'primary', size: 'sm', disabled: busy, onClick: () => void reviewOne(item, { kind: 'approve' }, '已批准并入库') },
+                    h(Button, { type: 'button', variant: 'primary', size: 'sm', className: 'kode-memory-approve-btn', disabled: busy, onClick: () => void reviewOne(item, { kind: 'approve' }, '已批准并入库') },
                       h(IconCheckOutlineRegular, { size: 13 }), '批准'),
-                    h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => startEdit(item) }, '编辑后批准'),
+                    h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => startEdit(item) }, '编辑'),
                     h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => setReasonTarget({ id: item.id, kind: 'reject', reason: '' }) }, '拒绝'),
-                    h(Button, { type: 'button', variant: 'outline', size: 'sm', className: 'kode-delete', disabled: busy, onClick: () => setReasonTarget({ id: item.id, kind: 'blacklist', reason: '' }) }, '拉黑'))),
+                    h(MemoryPendingMoreMenu, {
+                      id: item.id,
+                      open: openMenuId === item.id,
+                      disabled: busy,
+                      onToggle: () => setOpenMenuId(curr => curr === item.id ? null : item.id),
+                      onClose: () => setOpenMenuId(curr => curr === item.id ? null : curr),
+                      onBlacklist: () => setReasonTarget({ id: item.id, kind: 'blacklist', reason: '' }),
+                    }))),
 
                 !isEditing && itemReason && h('form', {
                   className: 'kode-memory-reason-form',
@@ -1017,6 +1740,27 @@
           h(Button, { type: 'submit', variant: 'outline', disabled: factsLoading }, factsLoading ? '搜索中…' : '搜索')),
 
         h(Failure, { text: factsError }),
+        refNotice && h('div', { className: 'kode-memory-ref-notice', role: 'status' },
+          h('span', null, refNotice.message),
+          refNotice.canResetFilter && h(Button, {
+            type: 'button',
+            variant: 'outline',
+            size: 'sm',
+            onClick: () => {
+              const targetId = refNotice.id
+              setRefNotice(null)
+              setFactsQuery('')
+              setFactsScope('')
+              pendingLocateId.current = targetId
+              void loadFacts('', '', host)
+            },
+          }, kodeT('重置筛选')),
+          h('button', {
+            type: 'button',
+            className: 'kode-memory-ref-notice-close',
+            'aria-label': kodeT('关闭提示'),
+            onClick: () => setRefNotice(null),
+          }, '×')),
         !factsData && !factsError && h(MemoryCardsPlaceholder, { label: '正在读取已入库记忆', actions: ['废弃'], metaWidth: '8em', count: data && !factsQuery && !factsScope ? activeFacts : undefined }),
         factsData && !factsLoading && !(factsData.facts?.length) && h('div', { className: 'kode-agent-row kode-memory-empty' },
           h('strong', null, factsQuery.trim() || factsScope ? '没有匹配的记忆' : '暂无可显示的记忆'),
@@ -1031,5 +1775,11 @@
                 h('ul', { className: 'kode-agent-rows kode-memory-grid' },
                   ...memorySections(factsData.facts.slice(0, listCount), fact => renderFact(fact, false), host))),
               model.nodes.length > listCount && h(Button, { type:'button', variant:'outline', onClick: () => setListCount(n => n+60) },
-                '加载更多')))))))
+                '加载更多')))))),
+      h(MemoryRefPreview, {
+        preview: refPreview,
+        host,
+        onClose: () => setRefPreview(null),
+        onOpenFact: openRefInFacts,
+      }))
   }
