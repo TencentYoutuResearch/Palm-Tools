@@ -827,6 +827,97 @@ mod tests {
             2
         );
         assert!(mem.store.lock().await.list_pending().unwrap().is_empty());
+        // A revert below pauses the shared digest account, so the partner
+        // scenario runs first.
+        // A partner's main conversation runs in the partner's home and has no
+        // project. The user's decisions there are admitted the same way.
+        let roster = hub.store.document("bots").unwrap();
+        hub.store
+            .save_document(
+                "bots",
+                roster["revision"].as_u64().unwrap(),
+                json!({
+                    // The roster root is what tells routing that the directory is a
+                    // partner's home rather than a project.
+                    "root": dir.path().join("bots"),
+                    "bots": [{"id": "bot_demo", "name": "Demo", "backend_key": "codex",
+                              "main_session": {"runtime": "dsh", "session_id": "bot-session"}}]
+                }),
+            )
+            .unwrap();
+        let home = dir.path().join("bots").join("bot_demo");
+        std::fs::create_dir_all(&home).unwrap();
+        let input = serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"boot-1","sessions":[
+                {"session_id":"bot-session",
+                 "dto":{"runtime_session_id":"bot-session","cwd":home,"model":"gpt-6"},"events":[]}
+            ]
+        }))
+        .unwrap();
+        ctx.runtimes.publish(&ctx, input).unwrap();
+        let bot_norm = |window: Window| Request {
+            session: "bot-session".into(),
+            backend: "codex".into(),
+            report_sources: vec![],
+            report_node: None,
+            report_task: None,
+            draft: None,
+            norm: Some(window),
+            norm_flush: None,
+        };
+        let ask = Window {
+            assistant: vec!["发布说明用中文还是英文？请选择".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            run_with_config(&hub, bot_norm(ask), config.clone())
+                .await
+                .unwrap()["reason"],
+            "norm_held"
+        );
+        let answer = Window {
+            user: vec![UserText {
+                id: "b1".into(),
+                text: "以后都用英文写".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            run_with_config(&hub, bot_norm(answer), config.clone())
+                .await
+                .unwrap()["held"],
+            1
+        );
+        let landed = run_with_config(
+            &hub,
+            bot_norm(Window {
+                landed: true,
+                ..Default::default()
+            }),
+            config.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            landed["outcomes"][0]["reason"], "auto_committed",
+            "{landed}"
+        );
+        {
+            let store = mem.store.lock().await;
+            let partner_admitted = store
+                .auto_committed_since(Some("bot:bot_demo"), 24)
+                .unwrap();
+            assert_eq!(partner_admitted.len(), 1);
+            assert!(
+                matches!(
+                    partner_admitted[0].trigger_source.as_deref(),
+                    Some("decision" | "user_norm" | "correction")
+                ),
+                "{partner_admitted:?}"
+            );
+            assert!(store.list_staged().unwrap().is_empty());
+            assert!(store.list_pending().unwrap().is_empty());
+        }
         // The owner can take an admission back; the partner's budget pauses.
         let reverted = super::super::memory_revert(&hub, &admitted[0].id, "wrong choice")
             .await
@@ -858,7 +949,9 @@ mod tests {
         assert!(
             (kode_memory::budget::MAX_ENERGY
                 - energy
-                - kode_memory::budget::COST_AUTO_COMMIT * 2.0
+                // Three admissions share the digest account: two in the
+                // project and one in the partner's scope.
+                - kode_memory::budget::COST_AUTO_COMMIT * 3.0
                 - kode_memory::budget::PENALTY_REVERT)
                 .abs()
                 < 1e-3
@@ -870,7 +963,7 @@ mod tests {
         let audit = super::super::memory_auto_committed(&hub, 24 * 7, None)
             .await
             .unwrap();
-        assert_eq!(audit["counts"]["auto_committed"], 1);
+        assert_eq!(audit["counts"]["auto_committed"], 2);
         assert_eq!(audit["counts"]["reverted"], 1);
         assert_eq!(audit["auto_committed"][0]["revert_id"], admitted[0].id);
     }

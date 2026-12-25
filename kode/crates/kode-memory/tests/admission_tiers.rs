@@ -311,26 +311,126 @@ fn shared_rules_high_risk_actions_and_disputes_always_wait_for_the_owner() {
 }
 
 #[test]
-fn without_a_project_a_note_belongs_to_the_partner_and_is_only_observed() {
+fn a_rule_the_user_stated_in_a_partners_scope_is_admitted_at_once() {
     let root = tempdir().unwrap();
     let mut store = MemoryStore::open(root.path()).unwrap();
-    // The user's rule is still theirs, but without a project it stays in the
-    // partner's pool; the shared pool is never the default.
-    let result = propose(
+    // A partner's main conversation has no project, and it is where the user
+    // states most rules. Their own words are kept there exactly as in a project.
+    let partner = Scope::Bot("bot_demo".into());
+    let norm = id_of(&propose(
         &mut store,
         "bot:bot_demo",
         "s",
-        Scope::Bot("bot_demo".into()),
+        partner.clone(),
         RULE,
         signal(Trigger::ExplicitNorm),
-    );
-    assert!(matches!(result, ProposeResult::Staged { .. }));
+    ));
+    let correction_quote = "不要用 marxwang 作 author，统一用 gnoxia";
+    let correction = id_of(&propose(
+        &mut store,
+        "bot:bot_demo",
+        "s",
+        partner.clone(),
+        correction_quote,
+        Signal {
+            trigger: Trigger::Correction,
+            topic_key: Some("commit-author".into()),
+            quote: Some(correction_quote.into()),
+            ..Default::default()
+        },
+    ));
+    let decision = id_of(&propose(
+        &mut store,
+        "bot:bot_demo",
+        "s",
+        partner.clone(),
+        "**决策：**选方案 B\n**Why:** 能自动就自动\n**How to apply:** 再遇到「记忆分流方案」时按此结论执行。",
+        Signal {
+            trigger: Trigger::Decision,
+            topic_key: Some("memory-routing".into()),
+            quote: Some("选方案 B，能自动就自动".into()),
+            ..Default::default()
+        },
+    ));
+    for (id, trigger) in [
+        (&norm, "user_norm"),
+        (&correction, "correction"),
+        (&decision, "decision"),
+    ] {
+        let fact = store.read(id).unwrap();
+        assert_eq!(
+            fact.meta.review_mode,
+            ReviewMode::AutoCommitted,
+            "{trigger}"
+        );
+        assert_eq!(fact.meta.scope, "bot:bot_demo");
+        assert_eq!(fact.meta.trigger_source.as_deref(), Some(trigger));
+        assert!(fact.meta.quote.is_some() && fact.meta.supersedes.is_none());
+    }
+    // Nothing waited anywhere, and nothing reached the shared pool.
     assert!(store.list_pending().unwrap().is_empty());
+    assert!(store.list_staged().unwrap().is_empty());
     assert!(store
         .search("推送分支", Some("shared"), 5, false)
         .unwrap()
         .is_empty());
+    // The partner's next conversation starts with the rule already in place.
     let scopes = ["bot:bot_demo".to_owned()];
+    let snapshot = store
+        .memory_context(&scopes, Some("推送分支"), None, 5)
+        .unwrap();
+    assert!(snapshot.iter().any(|hit| hit.id == norm), "{snapshot:?}");
+    assert_eq!(store.auto_committed_since(None, 24).unwrap().len(), 3);
+    // A session that belongs to neither a project nor a partner still needs a review.
+    let unattributed = propose(
+        &mut store,
+        "session-only",
+        "s",
+        Scope::Shared,
+        RULE,
+        signal(Trigger::ExplicitNorm),
+    );
+    assert!(matches!(unattributed, ProposeResult::Accepted { .. }));
+}
+
+#[test]
+fn a_partners_inference_is_still_only_observed() {
+    let root = tempdir().unwrap();
+    let mut store = MemoryStore::open(root.path()).unwrap();
+    let partner = Scope::Bot("bot_demo".into());
+    for (trigger, body) in [
+        (Trigger::Agent, RULE),
+        (Trigger::AutoDigest, "合并前先跑 npm test"),
+        (Trigger::ChildReport, "关闭窗口前先保存布局"),
+    ] {
+        let result = propose(
+            &mut store,
+            "bot:bot_demo",
+            "s",
+            partner.clone(),
+            body,
+            Signal {
+                trigger,
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(result, ProposeResult::Staged { .. }),
+            "{trigger:?}"
+        );
+    }
+    let scopes = ["bot:bot_demo".to_owned()];
+    assert!(store
+        .memory_context(&scopes, Some("推送分支"), None, 5)
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .auto_recall(&scopes, "推送分支前跑测试", None, "reader", 3)
+        .unwrap()
+        .is_empty());
+    assert!(store.list_pending().unwrap().is_empty());
+    assert_eq!(store.list_staged().unwrap().len(), 3);
+    assert!(store.auto_committed_since(None, 24).unwrap().is_empty());
     assert!(
         store
             .agent_search(&scopes, "推送分支前跑测试", None, 5)

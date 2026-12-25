@@ -683,10 +683,11 @@ impl MemoryStore {
 
 /// Decide where a proposal goes. Subject and scope come before provenance:
 /// a shared rule or a high-risk action always waits for the owner, whoever
-/// stated it. Only a rule the user stated in a project is admitted at once.
-/// Everything else automatic lands in the observation pool of the project or,
-/// when no project can be determined, of the partner. Nothing automatic is
-/// ever written to the shared pool.
+/// stated it. A rule the user stated is admitted at once in a project or in
+/// a partner's scope; a partner's main conversation has no project and is
+/// where most of its rules are stated. Everything else automatic lands in
+/// the observation pool of the project or, when no project can be determined,
+/// of the partner. Nothing automatic is ever written to the shared pool.
 pub(super) fn route(
     scope: &str,
     signal: &Signal,
@@ -706,7 +707,7 @@ pub(super) fn route(
         return Tier::Review;
     }
     match (Scope::branch(scope), signal.trigger.user_sourced()) {
-        (Some("project"), true) => Tier::AutoCommit,
+        (Some("project" | "bot"), true) => Tier::AutoCommit,
         (Some("project" | "bot"), _) => Tier::Staged,
         _ => Tier::Review,
     }
