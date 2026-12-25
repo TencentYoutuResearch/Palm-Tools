@@ -755,6 +755,10 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
 
     /// One published session DTO, without scanning the whole directory.
     pub fn snapshot(&self, id: u64) -> Option<Value> {
+        self.snapshot_at(id, crate::now_ms())
+    }
+
+    pub(crate) fn snapshot_at(&self, id: u64, now: u64) -> Option<Value> {
         let guard = self.db.lock();
         let db = guard.as_ref()?;
         let encoded: String = db
@@ -773,7 +777,7 @@ pub fn activity(&self, ids: &[u64]) -> HashMap<u64, Activity> {
                 .flatten()
                 .map(|seen| self.effective_seen(runtime, seen))
         });
-        let online = seen.is_some_and(|seen| crate::now_ms().saturating_sub(seen) < 15000);
+        let online = seen.is_some_and(|seen| now.saturating_sub(seen) < 15000);
         let mut alive = online;
         if dto["runtime"] == "gui" {
             alive = online
