@@ -4864,6 +4864,7 @@ test('chat and preview gestures resolve through the native context menu plugin',
     normalizeMediaReference: path => path, workspaceReferencePath: (cwd, path) => cwd + '/' + path,
     MarkdownDelegateProvider: 'delegate', nativeMediaReferenceAction() {}, IconFolderCloseRegular() {},
     Modal: 'modal', attachmentKind: path => path.endsWith('.png') ? 'image' : 'video',
+    openKodeImageViewer() {},
     probeMediaReference: async () => ({ kind: 'file', size: 7 }),
   }
   let listDirectory = false
@@ -4940,8 +4941,12 @@ test('chat and preview gestures resolve through the native context menu plugin',
       listDirectory = false
       for (const entry of entries.filter(({ kind }) => ['image', 'video'].includes(kind))) {
         const view = preview({ path: '/project/' + entry.name, kind: entry.kind }, floating)
-        await check(view.children.find(child => child?.type === (entry.kind === 'image' ? 'img' : 'video')).props,
-          floating ? 'kode.remote-media' : entry.kind, '/project/' + entry.name, true)
+        const body = view.children.find(child => child?.type === (entry.kind === 'image' ? 'button' : 'video'))
+        if (entry.kind === 'image') {
+          assert.equal(body.props.className, 'kode-file-media-button')
+          assert.equal(body.children[0].type, 'img')
+        }
+        await check(body.props, floating ? 'kode.remote-media' : entry.kind, '/project/' + entry.name, true)
       }
     }
     assert.ok(focus.length >= 18 && focus.every(Boolean))

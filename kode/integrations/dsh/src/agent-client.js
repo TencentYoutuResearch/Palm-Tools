@@ -54,6 +54,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include worktrees-page.js
   // @include input-presentation.js
   // @include mentions.js
+  // @include image-lightbox.js
   // @include shared-conversation.js
   // @include account-devices.js
   // @include attachment-previews.js
@@ -73,6 +74,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     avatarContext = ctx
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-media-preview' }, FloatingMediaPreview))
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-external-open-notice' }, ExternalOpenNotice))
+    installKodeImageZoom(ctx)
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'kode-avatar-dialog' }, AvatarDialog))
     ctx.inject(['kodeTransport'], scope => {
       if (!scope.kodeTransport) return
