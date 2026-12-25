@@ -1,7 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { readFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { headlessArgs, resolveChrome } from './headless-chrome.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
@@ -408,3 +415,474 @@ function findReceipt(node) {
   for (const child of node.children ?? []) { const found = findReceipt(child); if (found) return found }
   return null
 }
+
+test('canRewritePlainDraft refuses setDraft when InputState.occurrences, legacy references/quotes, or DOM quote/chip nodes are present', () => {
+  const listeners = {}, updates = [], drafts = []
+  const scope = load()
+  scope.clearTimeout = () => {}
+  scope.document = { addEventListener: (type, fn) => { listeners[type] = fn }, removeEventListener() {} }
+  scope.useEffect = fn => fn()
+  let mountedDecorator = null
+  const root = {
+    contains: () => true, setAttribute() {}, removeAttribute() {}, hasAttribute: () => false,
+    querySelector: () => mountedDecorator,
+  }
+  const occurrence = { occurrenceId: 1, source: 'file', ref: 'src/a.js', offset: 0, length: 9, label: 'a.js', clipboardText: '@src/a.js' }
+  const keyboard = {
+    snapshot: { phase: 'plain', draft: '@src/a.js check', occurrences: [occurrence] },
+    caretSpan: () => ({ start: 15, end: 15 }),
+    editor: { getRootElement: () => root, registerUpdateListener: fn => { updates.push(fn); return () => {} }, isComposing: () => false },
+    arbitrate: () => 'pass', submit() {}, steerQueue() {},
+  }
+  scope.ComposerRecall({
+    native: 'bar', keyboard, sessionId: 's1',
+    inputActions: { setDraft: text => drafts.push(text) },
+    useChat: select => select({ nodes: { values: () => [] } }),
+  })
+
+  // Upstream InputState.occurrences blocks both rightGuard and control-char setDraft rewrites.
+  listeners.keydown({ key: 'ArrowRight', target: root })
+  keyboard.snapshot = { phase: 'plain', draft: '@src/a.js check + ghost', occurrences: [occurrence] }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, [], 'rightGuard must not call setDraft while occurrences exist')
+
+  keyboard.snapshot = { phase: 'plain', draft: '@src/a.js check\u001d', occurrences: [occurrence] }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, [], 'control-char stripping must not call setDraft while occurrences exist')
+
+  // Legacy references / quotes snapshots are also protected.
+  for (const extra of [{ references: [occurrence] }, { quotes: [{ offset: 0, length: 4, text: 'hi' }] }]) {
+    listeners.keydown({ key: 'ArrowRight', target: root })
+    keyboard.snapshot = { phase: 'plain', draft: 'changed\u001d', occurrences: [], ...extra }
+    updates.forEach(fn => fn())
+    assert.deepEqual(drafts, [])
+  }
+
+  // Mounted QuoteNode DOM ([data-composer-quote]) is protected even though InputState omits quotes.
+  mountedDecorator = { nodeType: 1 }
+  listeners.keydown({ key: 'ArrowRight', target: root })
+  keyboard.snapshot = { phase: 'plain', draft: '> quote\n\nhi\u001d', occurrences: [] }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, [])
+
+  // Once plain and free of chips/quotes, plain draft rewrites resume.
+  mountedDecorator = null
+  keyboard.snapshot = { phase: 'plain', draft: 'plain\u001d', occurrences: [] }
+  updates.forEach(fn => fn())
+  assert.deepEqual(drafts, ['plain'])
+})
+
+test('capture-phase delete/linebreak keydown syncs stale Lexical DOM selection across M8/M7 and M1 without touching synced, IME or external events', () => {
+  const listeners = {}, dispatched = [], discreteUpdates = []
+  const scope = load()
+  scope.Event = class Event { constructor(type) { this.type = type } }
+  const textNode = { nodeType: 3, nodeValue: 'abcdef', parentElement: null }
+  const textSpan = { nodeType: 1, firstChild: textNode, closest: () => null }
+  textNode.parentElement = textSpan
+  const quoteButton = { nodeType: 1, closest: sel => sel === '[contenteditable="false"]' ? { nodeType: 1 } : null }
+
+  const domSelection = { rangeCount: 1, anchorNode: textNode, anchorOffset: 6, focusNode: textNode, focusOffset: 6 }
+  let lexSelection = { anchor: { key: 't1', offset: 6, type: 'text' }, focus: { key: 't1', offset: 6, type: 'text' } }
+  let isFromDOMUpdate = false, composing = false
+
+  const doc = {
+    activeElement: null,
+    defaultView: { Event: scope.Event, getSelection: () => domSelection },
+    addEventListener: (type, fn) => { listeners[type] = fn },
+    removeEventListener() {},
+    dispatchEvent(event) {
+      dispatched.push(event.type)
+      if (event.type !== 'selectionchange') return true
+      // Mirror Lexical 0.49.0 Wn()/Rn(): first selectionchange after DOM update swallows interior text offsets.
+      if (isFromDOMUpdate) {
+        isFromDOMUpdate = false
+        const interior = off => off !== 0 && off !== textNode.nodeValue.length
+        if (interior(domSelection.anchorOffset) && interior(domSelection.focusOffset)) return true
+      }
+      editor._pendingEditorState = {
+        _selection: {
+          anchor: { key: 't1', offset: domSelection.anchorOffset, type: 'text' },
+          focus: { key: 't1', offset: domSelection.focusOffset, type: 'text' },
+        },
+      }
+      return true
+    },
+  }
+  const root = {
+    isContentEditable: true, ownerDocument: doc,
+    contains: node => node === root || node === textSpan || node === textNode || node === quoteButton,
+    setAttribute() {}, removeAttribute() {}, hasAttribute: () => false,
+    closest: () => root,
+  }
+  doc.activeElement = root
+  const editor = {
+    _pendingEditorState: null,
+    _inputState: { compositionPhase: 'idle' },
+    getRootElement: () => root,
+    isEditable: () => true,
+    isComposing: () => composing,
+    getElementByKey: key => key === 't1' ? textSpan : null,
+    getEditorState: () => ({ _selection: lexSelection }),
+    update(fn, options) {
+      discreteUpdates.push(Boolean(options?.discrete))
+      fn()
+      if (this._pendingEditorState) {
+        lexSelection = this._pendingEditorState._selection
+        this._pendingEditorState = null
+      }
+    },
+    registerUpdateListener: () => () => {},
+  }
+  scope.document = doc
+  scope.useEffect = fn => fn()
+  scope.ComposerRecall({
+    native: 'bar',
+    keyboard: { snapshot: { phase: 'plain', draft: 'abcdef', occurrences: [] }, caretSpan: () => ({ start: 6, end: 6 }), editor, arbitrate: () => 'pass', submit() {} },
+    sessionId: 's1', inputActions: { setDraft() {} }, useChat: () => undefined,
+  })
+
+  // 1. Already-synced selection: 0 selectionchange dispatches, 0 discrete flushes.
+  listeners.keydown({ key: 'Backspace', target: root })
+  assert.deepEqual(dispatched, [])
+  assert.deepEqual(discreteUpdates, [])
+
+  // 2. M8/M7 (click/arrow moved DOM caret to offset 2, selectionchange not yet delivered): 1 selectionchange + discrete flush.
+  domSelection.anchorOffset = domSelection.focusOffset = 2
+  listeners.keydown({ key: 'Backspace', target: root })
+  assert.deepEqual(dispatched, ['selectionchange'])
+  assert.deepEqual(discreteUpdates, [true])
+  assert.equal(lexSelection.anchor.offset, 2)
+
+  // 3. M1 (isSelectionChangeFromDOMUpdate=true swallows 1st selectionchange on interior offset 3): 2 selectionchanges + discrete flush.
+  dispatched.length = 0; discreteUpdates.length = 0
+  lexSelection = { anchor: { key: 't1', offset: 6, type: 'text' }, focus: { key: 't1', offset: 6, type: 'text' } }
+  isFromDOMUpdate = true
+  domSelection.anchorOffset = domSelection.focusOffset = 3
+  listeners.keydown({ key: 'Backspace', target: textSpan })
+  assert.deepEqual(dispatched, ['selectionchange', 'selectionchange'])
+  assert.deepEqual(discreteUpdates, [true])
+  assert.equal(lexSelection.anchor.offset, 3)
+
+  // 4. Delete, Shift+Enter, and Ctrl+H/D/K/O also sync when stale; plain Enter and printable keys do not.
+  for (const [idx, ev] of [
+    { key: 'Delete' },
+    { key: 'Enter', shiftKey: true },
+    { key: 'h', ctrlKey: true },
+    { key: 'k', ctrlKey: true },
+  ].entries()) {
+    dispatched.length = 0; discreteUpdates.length = 0
+    domSelection.anchorOffset = domSelection.focusOffset = idx + 1
+    listeners.keydown({ ...ev, target: root })
+    assert.equal(dispatched.length, 1, `${ev.key} syncs stale DOM selection`)
+    assert.equal(lexSelection.anchor.offset, idx + 1)
+  }
+  dispatched.length = 0; discreteUpdates.length = 0
+  domSelection.anchorOffset = domSelection.focusOffset = 1
+  for (const ev of [{ key: 'a' }, { key: '/' }, { key: '$' }, { key: 'Enter' }, { key: 'ArrowLeft' }]) {
+    listeners.keydown({ ...ev, target: root })
+  }
+  assert.deepEqual(dispatched, [], 'typing, triggers, plain Enter and navigation arrows never force synthetic selectionchange')
+
+  // 5. IME composition, decorator [contenteditable="false"] controls, and unfocused roots are untouched.
+  listeners.keydown({ key: 'Backspace', target: root, isComposing: true })
+  listeners.keydown({ key: 'Backspace', target: root, keyCode: 229 })
+  composing = true; listeners.keydown({ key: 'Backspace', target: root }); composing = false
+  editor._inputState.compositionPhase = 'ending-safari'
+  listeners.keydown({ key: 'Backspace', target: root })
+  editor._inputState.compositionPhase = 'idle'
+  listeners.keydown({ key: 'Backspace', target: quoteButton })
+  doc.activeElement = { nodeType: 1 }
+  listeners.keydown({ key: 'Backspace', target: root })
+  assert.deepEqual(dispatched, [])
+})
+
+const CHROME_PATH = resolveChrome()
+function resolveOptionalPackageDir(specifier) {
+  try {
+    const req = createRequire(import.meta.url)
+    return dirname(req.resolve(`${specifier}/package.json`))
+  } catch { return null }
+}
+const CONVERSATION_PKG = resolveOptionalPackageDir('@deepseek-ai/dsh-client-ui-conversation')
+const TRIGGER_PKG = resolveOptionalPackageDir('@deepseek-ai/dsh-client-ui-input-trigger')
+const ESBUILD_PKG = resolveOptionalPackageDir('esbuild')
+const ESBUILD_BIN = ESBUILD_PKG && existsSync(join(ESBUILD_PKG, 'bin/esbuild')) ? join(ESBUILD_PKG, 'bin/esbuild') : null
+const CONVERSATION_MAP = CONVERSATION_PKG && existsSync(join(CONVERSATION_PKG, 'lib/client.js.map'))
+  ? join(CONVERSATION_PKG, 'lib/client.js.map') : null
+
+test('headless Chrome: Lexical 0.49.0 M1/M7/M8 delete-key sync and occurrences guard preserve IME, Undo/Redo, and / and $ menus', {
+  skip: !CHROME_PATH || !CONVERSATION_MAP || !TRIGGER_PKG || !ESBUILD_BIN,
+}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-composer-lexical-'))
+  const lexDir = join(dir, 'lexical')
+  const stubDir = join(dir, 'stubs')
+  await mkdir(lexDir, { recursive: true })
+  await mkdir(stubDir, { recursive: true })
+
+  let chrome, ws
+  try {
+    const map = JSON.parse(readFileSync(CONVERSATION_MAP, 'utf8'))
+    map.sources.forEach((src, i) => {
+      if (/lexical/i.test(src)) {
+        const content = map.sourcesContent?.[i]
+        if (content) writeFile(join(lexDir, basename(src)), content, 'utf8')
+      }
+      if (src.endsWith('/clsx.mjs')) writeFile(join(stubDir, 'clsx.mjs'), map.sourcesContent[i], 'utf8')
+      if (src.endsWith('/file-reference/src/grammar.ts')) {
+        writeFile(join(stubDir, 'grammar.ts'), map.sourcesContent[i].replace('@deepseek-ai/dsh-workspace-path', './workspace-path.mjs'), 'utf8')
+      }
+      if (src.endsWith('/workspace-path/lib/index.js')) writeFile(join(stubDir, 'workspace-path.mjs'), map.sourcesContent[i], 'utf8')
+    })
+    await Promise.all([
+      writeFile(join(stubDir, 'dragon.mjs'), 'export const DragonExtension = { name: "@lexical/dragon" }\n'),
+      writeFile(join(stubDir, 'jsx-runtime.mjs'), 'export const Fragment = Symbol.for("react.fragment"); export const jsx = (t, p, k) => ({ type: t, props: p, key: k }); export const jsxs = jsx;\n'),
+      writeFile(join(stubDir, 'client-store.mjs'), 'export function createSnapshotStore(v){const s=new Set();return{getSnapshot:()=>v,set(n){if(Object.is(v,n))return;v=n;for(const f of [...s])f()},subscribe(f){s.add(f);return()=>s.delete(f)}}}\n'),
+      writeFile(join(stubDir, 'primitives.mjs'), 'export const formatQuoteText=t=>String(t??"").split("\\n").map(l=>l===""?">":"> "+l).join("\\n")+"\\n\\n";export const QuotePreview=p=>p;export const ReferenceChip=p=>p;export const HoverCard=p=>p;export const HoverCardGroup=p=>p;export const ReferenceIconRegular=p=>p;export const focusWithoutRing=(e,o)=>e?.focus?.(o);export const isMobileDevice=()=>false;export const modalSelector="[data-modal]";\n'),
+    ])
+    // Ensure async source writes finished
+    for (let i = 0; i < map.sources.length; i++) {
+      const src = map.sources[i]
+      if (/lexical/i.test(src) && map.sourcesContent?.[i]) await writeFile(join(lexDir, basename(src)), map.sourcesContent[i], 'utf8')
+    }
+    await writeFile(join(dir, 'entry.ts'), [
+      `import * as Lexical from 'lexical'`,
+      `import { SessionInputShell } from ${JSON.stringify(join(CONVERSATION_PKG, 'src/client/input/facade.ts'))}`,
+      `import { registerComposerKeymap } from ${JSON.stringify(join(CONVERSATION_PKG, 'src/client/input/editor/keymap.ts'))}`,
+      `import { InputTriggerController } from ${JSON.stringify(join(TRIGGER_PKG, 'src/client/controller.ts'))}`,
+      `window.__HARNESS__ = { Lexical, SessionInputShell, registerComposerKeymap, InputTriggerController }`,
+    ].join('\n'))
+
+    const bundlePath = join(dir, 'bundle.js')
+    execFileSync(ESBUILD_BIN, [
+      join(dir, 'entry.ts'), '--bundle', '--format=iife', '--platform=browser', '--target=chrome120', '--jsx=automatic',
+      `--alias:react/jsx-runtime=${join(stubDir, 'jsx-runtime.mjs')}`,
+      `--alias:@deepseek-ai/dsh-client-store=${join(stubDir, 'client-store.mjs')}`,
+      `--alias:@deepseek-ai/dsh-client-ui-primitives/client=${join(stubDir, 'primitives.mjs')}`,
+      `--alias:@deepseek-ai/dsh-client-ui-primitives=${join(stubDir, 'primitives.mjs')}`,
+      `--alias:@deepseek-ai/dsh-file-reference/grammar=${join(stubDir, 'grammar.ts')}`,
+      `--alias:clsx=${join(stubDir, 'clsx.mjs')}`,
+      `--alias:lexical=${join(lexDir, 'Lexical.prod.mjs')}`,
+      `--alias:@lexical/selection=${join(lexDir, 'LexicalSelection.prod.mjs')}`,
+      `--alias:@lexical/utils=${join(lexDir, 'LexicalUtils.prod.mjs')}`,
+      `--alias:@lexical/extension=${join(lexDir, 'LexicalExtension.prod.mjs')}`,
+      `--alias:@lexical/html=${join(lexDir, 'LexicalHtml.prod.mjs')}`,
+      `--alias:@lexical/clipboard=${join(lexDir, 'LexicalClipboard.prod.mjs')}`,
+      `--alias:@lexical/plain-text=${join(lexDir, 'LexicalPlainText.prod.mjs')}`,
+      `--alias:@lexical/history=${join(lexDir, 'LexicalHistory.prod.mjs')}`,
+      `--alias:@lexical/text=${join(lexDir, 'LexicalText.prod.mjs')}`,
+      `--alias:@lexical/dragon=${join(stubDir, 'dragon.mjs')}`,
+      '--loader:.module.css=local-css', '--loader:.css=css', `--outfile=${bundlePath}`,
+    ], { stdio: 'pipe' })
+
+    const bundleJs = readFileSync(bundlePath, 'utf8')
+    const composerRecallOnly = source.slice(source.indexOf('  /** A remote @bot mention'), source.indexOf('  function VoiceProviderChoice'))
+    const htmlPath = join(dir, 'composer.html')
+    await writeFile(htmlPath, `<!doctype html><html><head><meta charset="utf-8"><style>
+      body{margin:16px;font-family:monospace;font-size:16px}
+      #composer{min-height:40px;padding:8px;border:1px solid #888;white-space:pre-wrap;outline:none;line-height:24px}
+      [data-composer-chip],[data-composer-command],[data-composer-quote]{display:inline-block;min-width:10px;min-height:14px}
+    </style></head><body><div data-input-scroll><div id="composer" contenteditable="true" role="textbox" data-composer-input></div></div>
+    <script>${bundleJs}</script>
+    <script>
+      var __cleanups = [];
+      const React = { Fragment: 'fragment', useLayoutEffect: fn => { const c = fn(); if (typeof c === 'function') __cleanups.push(c); } };
+      const h = (t, p, ...c) => ({ type: t, props: p, children: c });
+      const useState = v => [typeof v === 'function' ? v() : v, () => {}];
+      const useRef = v => ({ current: v });
+      const useMemo = fn => fn();
+      const useEffect = fn => { const c = fn(); if (typeof c === 'function') __cleanups.push(c); };
+      const IconPaperPlaneOutlineRegular = 'plane', kodeT = k => k, fetchHost = async () => ({ ok: true });
+      ${helpers}
+      ${guard}
+      ${heightGuard}
+      ${composerRecallOnly}
+      window.boot = (withKode = true) => {
+        if (window.__teardown) window.__teardown();
+        __cleanups = [];
+        const { SessionInputShell, registerComposerKeymap, InputTriggerController } = window.__HARNESS__;
+        const root = document.getElementById('composer');
+        root.innerHTML = '';
+        const sources = [
+          { trigger: '/', name: 'commands', async candidates(_s, req) { return [{ name: 'goal', value: 'goal' }, { name: 'grill-me', value: 'grill-me' }].filter(r => r.name.includes(req.query)); }, onPick(p) { return { claim: { name: p.candidate.name, token: '/' + p.candidate.name + ' ', async submit() { return { kind: 'success' }; } } }; } },
+          { trigger: '@', name: 'kode-mentions', async candidates() { return [{ name: 'composer.js', value: 'src/composer.js', icon: 'file' }]; }, onPick(p) { return { insert: { source: 'kode-mentions', ref: p.candidate.value, label: p.candidate.name, appearance: 'file', clipboardText: '@' + p.candidate.value } }; }, codec: { async serialize(r) { return '@' + r; } } },
+          { trigger: '$', name: 'kode-codex-skills', showGroupTitle: false, async candidates(_s, req) { return [{ name: 'documents:documents', value: '/s/d', section: '技能' }].filter(r => r.name.includes(req.query)); }, onPick({ candidate }) { return { text: '$' + candidate.name + ' ' }; } },
+        ];
+        let shell = null;
+        const actx = { effect() {}, bail(_sub, ev, pl) {
+          if (ev === 'slash/input-begin-command') return shell.beginCommand(pl.claim, pl.span) ? true : undefined;
+          if (ev === 'slash/input-insert-reference') return shell.insertReference(pl.reference, pl.span) ? true : undefined;
+          if (ev === 'slash/input-insert-text') return shell.insertText(pl.text, pl.span, pl.continue) ? true : undefined;
+        } };
+        const controller = new InputTriggerController({ actx, sessionId: 's1', roster: { sources: t => sources.filter(s => s.trigger === t), all: () => sources } });
+        const origTrack = controller.track.bind(controller);
+        let prev = null, dollar = false, lastContent = null, lastCaret = null;
+        controller.track = function(draft, caret, g, rev) {
+          const content = rev + ':' + draft;
+          if (content === lastContent && caret === lastCaret) return;
+          const caretOnly = content === lastContent;
+          lastContent = content; lastCaret = caret;
+          if (caretOnly) return origTrack(draft, caret, g, rev);
+          const m = g.tier === 'plain' && /(?:^|\\s)\\$([a-zA-Z0-9_:-]*)$/.exec(draft.slice(0, caret));
+          if (!m) { if (dollar) controller.dismiss(); dollar = false; prev = null; return origTrack(draft, caret, g, rev); }
+          const start = caret - m[1].length - 1, stamp = start + ':' + caret + ':' + m[1] + ':' + rev;
+          if (stamp === prev) return;
+          prev = stamp; dollar = true;
+          origTrack(draft, caret, g, rev);
+          controller.toggleSource('kode-codex-skills', { trigger: '$', query: m[1], quoted: false, position: 'leading', span: { start, end: caret, draftRev: rev } });
+        };
+        shell = new SessionInputShell({ actx, inputTriggers: () => controller, defaultSink: async () => ({ kind: 'success' }), commandAttachments: { serialize: async () => [], release() {}, unsupportedNotice: t => t } });
+        const editor = shell.editor;
+        editor.setRootElement(root);
+        editor.setEditable(true);
+        const setDraftCalls = [];
+        const rawKb = { get snapshot() { return shell.snapshot; }, editor, submit: (m, s) => shell.submit(m, s), steerQueue: () => {}, paste: t => shell.paste(t), caretSpan: () => shell.caretSpan(), arbitrate: (k, c) => shell.arbitrate(k, c), space: () => shell.space(), dismissPopup: () => shell.dismissPopup(), recallHistory: d => shell.recallHistory(d), bindFilePicker: p => shell.bindFilePicker(p) };
+        const disposers = [];
+        let syntheticSc = 0;
+        const origDispatch = document.dispatchEvent.bind(document);
+        document.dispatchEvent = ev => { if (ev?.type === 'selectionchange' && !ev.isTrusted) syntheticSc++; return origDispatch(ev); };
+        disposers.push(() => { document.dispatchEvent = origDispatch; });
+        let kb = rawKb;
+        if (withKode) {
+          composerArrowGuard.install({ effect: fn => disposers.push(fn()) });
+          kb = ComposerRecall({ native: 'bar', keyboard: rawKb, sessionId: 's1', inputActions: { ...shell.actions, setDraft: t => { setDraftCalls.push(t); shell.actions.setDraft(t); } }, useChat: () => undefined }).props.keyboard;
+        }
+        const offKey = registerComposerKeymap(editor, { arbitrate: (k, c) => kb.arbitrate(k, c), space: () => kb.space(), dismissPopup: () => kb.dismissPopup(), recallHistory: d => kb.recallHistory(d), canSubmit: () => true, submit: a => kb.submit(a ? 'steer' : 'queue', 'enter'), intakeFiles() {}, pasteText: t => kb.paste(t) });
+        window.__T__ = {
+          root, editor, shell,
+          state: () => ({ draft: shell.snapshot.draft, phase: shell.snapshot.phase, occurrences: shell.snapshot.occurrences.length, caret: shell.caretSpan(), menuOpen: controller.menu.getSnapshot().open, query: controller.menu.getSnapshot().hit?.query ?? null, syntheticSc, setDraftCalls: [...setDraftCalls] }),
+          triggerM1(text, off) { shell.setDraft(text); const t = document.createTreeWalker(root, NodeFilter.SHOW_TEXT).nextNode(); window.getSelection().setBaseAndExtent(t, off, t, off); },
+          charCoords(idx) { const t = document.createTreeWalker(root, NodeFilter.SHOW_TEXT).nextNode(), r = document.createRange(), i = Math.min(idx, t.nodeValue.length - 1); r.setStart(t, i); r.setEnd(t, i + 1); const b = r.getBoundingClientRect(); return { x: idx <= i ? b.left + 1 : b.right - 1, y: (b.top + b.bottom) / 2 }; },
+        };
+        window.__teardown = () => { for (const c of __cleanups) c?.(); offKey(); shell.dispose(); for (const d of disposers) d?.(); };
+        root.focus();
+      };
+    </script></body></html>`, 'utf8')
+
+    chrome = spawn(CHROME_PATH, [
+      ...headlessArgs, '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0',
+      `--user-data-dir=${join(dir, 'profile')}`, 'about:blank',
+    ], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const wsUrl = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Chrome startup timeout')), 15000)
+      let stderr = ''
+      chrome.stderr.on('data', chunk => {
+        stderr += chunk.toString()
+        const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
+        if (m) { clearTimeout(timeout); resolve(m[1]) }
+      })
+      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited (${code}): ${stderr}`)) })
+    })
+    const port = new URL(wsUrl).port
+    const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
+    ws = new WebSocket((targets.find(row => row.type === 'page') ?? targets[0]).webSocketDebuggerUrl)
+    await new Promise((res, rej) => { ws.addEventListener('open', res, { once: true }); ws.addEventListener('error', rej, { once: true }) })
+    let nextId = 1
+    const pending = new Map()
+    ws.addEventListener('message', ev => {
+      const msg = JSON.parse(String(ev.data))
+      if (!msg.id || !pending.has(msg.id)) return
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message)); else resolve(msg.result)
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++; pending.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params }))
+    })
+    const evalJs = async expr => {
+      const r = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })
+      if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails))
+      return r.result.value
+    }
+    const sleep = ms => new Promise(r => setTimeout(r, ms))
+    const KEYS = {
+      Backspace: { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 },
+      Delete: { key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 },
+      ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 },
+      ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 },
+      Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
+      '$': { key: '$', code: 'Digit4', windowsVirtualKeyCode: 52 },
+      '@': { key: '@', code: 'Digit2', windowsVirtualKeyCode: 50 },
+      '/': { key: '/', code: 'Slash', windowsVirtualKeyCode: 191 },
+    }
+    const press = async (key, modifiers = 0) => {
+      const def = KEYS[key] ?? { key, code: /[a-zA-Z]/.test(key) ? 'Key' + key.toUpperCase() : '', windowsVirtualKeyCode: /[a-zA-Z]/.test(key) ? key.toUpperCase().charCodeAt(0) : 0 }
+      const printable = key.length === 1 && (modifiers & 7) === 0
+      await cdp('Input.dispatchKeyEvent', { type: printable ? 'keyDown' : 'rawKeyDown', ...def, modifiers, ...(printable ? { text: key, unmodifiedText: key } : {}) })
+      await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...def, modifiers })
+    }
+    const type = async str => { for (const ch of str) { await press(ch); await sleep(6) } await sleep(20) }
+
+    await cdp('Page.enable'); await cdp('Runtime.enable')
+    await cdp('Page.navigate', { url: pathToFileURL(htmlPath).href })
+    for (let i = 0; i < 60; i++) { if (await evalJs('typeof window.boot === "function"')) break; await sleep(25) }
+
+    // 1. Upstream baseline reproduces M1 even after >1000ms wait.
+    await evalJs('window.boot(false); window.__T__.triggerM1("abcdef", 3)')
+    await sleep(1020)
+    await press('Backspace')
+    assert.equal((await evalJs('window.__T__.state()')).draft, 'abcde')
+
+    // 2. Kode ComposerRecall fixes M1 (after >1000ms AND 0ms combined M1+M7) and M8 click+Backspace.
+    await evalJs('window.boot(true); window.__T__.triggerM1("abcdef", 3)')
+    await sleep(1020)
+    await press('Backspace')
+    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, caret: window.__T__.state().caret })'), { draft: 'abdef', caret: { start: 2, end: 2 } })
+
+    await evalJs('window.boot(true)')
+    await type('abcdef')
+    const pt = await evalJs('window.__T__.charCoords(2)')
+    await Promise.all([
+      cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', clickCount: 1 }),
+      cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', clickCount: 1 }),
+      cdp('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...KEYS.Backspace }),
+      cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...KEYS.Backspace }),
+    ])
+    await sleep(25)
+    assert.equal((await evalJs('window.__T__.state()')).draft, 'acdef')
+
+    // 3. Normal synced typing, IME composition, multi-select, Undo/Redo, '/', '$' and occurrences guard.
+    await evalJs('window.boot(true)')
+    await type('hi')
+    await cdp('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 })
+    await cdp('Input.insertText', { text: '你好' })
+    await sleep(25)
+    await press('Backspace')
+    await sleep(20)
+    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, sc: window.__T__.state().syntheticSc })'), { draft: 'hi你', sc: 0 })
+
+    // Undo/Redo merges consecutive Backspaces after M1 and restores pre-delete caret.
+    await evalJs('window.boot(true)')
+    await type('abcdef')
+    await sleep(1020)
+    await evalJs('(() => { window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true; const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode(); window.getSelection().setBaseAndExtent(t, 4, t, 4); })()')
+    await sleep(50)
+    await press('Backspace'); await sleep(10); await press('Backspace'); await sleep(20)
+    await press('z', 4); await sleep(20)
+    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, caret: window.__T__.state().caret })'), { draft: 'abcdef', caret: { start: 4, end: 4 } })
+
+    // '/' and '$' candidate menus stay live and pick accurately after M1 Backspace.
+    await evalJs('window.boot(true)'); await type('/goal')
+    await evalJs('(() => { window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true; const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode(); window.getSelection().setBaseAndExtent(t, 3, t, 3); })()')
+    await sleep(40); await press('Backspace'); await sleep(25)
+    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, open: window.__T__.state().menuOpen, q: window.__T__.state().query })'), { draft: '/gal', open: true, q: 'g' })
+
+    await evalJs('window.boot(true)'); await type('$doc')
+    await evalJs('(() => { window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true; const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode(); window.getSelection().setBaseAndExtent(t, 3, t, 3); })()')
+    await sleep(40); await press('Backspace'); await sleep(25); await press('Enter'); await sleep(25)
+    assert.equal((await evalJs('window.__T__.state()')).draft, '$documents:documents c')
+
+    // ReferenceChip occurrences prevent setDraft rewrites.
+    await evalJs('window.boot(true)'); await type('@comp'); await sleep(25); await press('Enter'); await sleep(25); await press('ArrowRight')
+    await evalJs('window.__T__.editor.update(() => { window.__HARNESS__.Lexical.$getRoot().getFirstChild().getLastChild().setTextContent(" \\u001d"); }, { discrete: true })')
+    await sleep(25)
+    assert.deepEqual(await evalJs('({ occ: window.__T__.state().occurrences, calls: window.__T__.state().setDraftCalls })'), { occ: 1, calls: [] })
+  } finally {
+    ws?.close()
+    if (chrome) {
+      const exited = new Promise(resolve => chrome.once('exit', resolve))
+      chrome.kill('SIGTERM')
+      await exited
+    }
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+})

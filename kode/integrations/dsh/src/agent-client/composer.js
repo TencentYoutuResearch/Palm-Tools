@@ -49,6 +49,71 @@
   }
   const dispatchFinal = state => state === 'cancelled' || state === 'replied' || state === 'failed' || state === 'degraded' || state === 'error'
 
+  /**
+   * Lexical 0.49.0 runs deletion and Shift+Enter commands synchronously inside
+   * `keydown` (`preventDefault()` suppresses `beforeinput`), where
+   * `$createRangeSelectionFromDom` clones `prevSelection` instead of reading
+   * the live DOM selection (`window.event.type === "keydown"`). That deletes at
+   * the stale caret after fast click/arrow + Backspace (M7/M8) and after Blink
+   * coalesces `isSelectionChangeFromDOMUpdate` with an in-node caret move that
+   * `Wn`/`Rn` swallows permanently (M1).
+   */
+  function composerNeedsLiveSelection(event) {
+    if (!event || typeof event.key !== 'string') return false
+    if (event.key === 'Backspace' || event.key === 'Delete') return true
+    if (event.key === 'Enter' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) return true
+    if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      const key = event.key.toLowerCase()
+      return key === 'h' || key === 'd' || key === 'k' || key === 'o'
+    }
+    return false
+  }
+  function composerDomPointMatches(editor, point, domNode, domOffset) {
+    if (!point || !domNode) return false
+    const element = editor.getElementByKey?.(point.key)
+    if (!element) return false
+    if (point.type === 'text') {
+      const text = element.nodeType === 3 ? element : element.firstChild
+      return text
+        ? domNode === text && domOffset === point.offset
+        : domNode === element && domOffset === 0 && point.offset === 0
+    }
+    return point.type === 'element' && domNode === element && domOffset === point.offset
+  }
+  function syncComposerDomSelection(editor, event, composing) {
+    if (composing || !editor || !composerNeedsLiveSelection(event)) return false
+    const phase = editor._inputState?.compositionPhase
+    if (phase && phase !== 'idle') return false
+    const root = editor.getRootElement?.()
+    if (!root || !root.isContentEditable || editor.isEditable?.() === false) return false
+    const target = event.target
+    if (target !== root && !root.contains?.(target)) return false
+    const targetElement = target?.nodeType === 3 ? target.parentElement : target
+    if (targetElement && targetElement !== root && targetElement.closest?.('[contenteditable="false"]')) return false
+    const doc = root.ownerDocument
+    if (!doc || doc.activeElement !== root || typeof doc.dispatchEvent !== 'function') return false
+    const EventCtor = doc.defaultView?.Event ?? globalThis.Event
+    if (typeof EventCtor !== 'function') return false
+    const domSelection = doc.defaultView?.getSelection?.() ?? doc.getSelection?.()
+    if (!domSelection || !(domSelection.rangeCount > 0)) return false
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = domSelection
+    if (!anchorNode || !focusNode || !root.contains(anchorNode) || !root.contains(focusNode)) return false
+    const synced = () => {
+      const selection = (editor._pendingEditorState ?? editor.getEditorState?.())?._selection
+      return Boolean(selection?.anchor && selection?.focus
+        && composerDomPointMatches(editor, selection.anchor, domSelection.anchorNode, domSelection.anchorOffset)
+        && composerDomPointMatches(editor, selection.focus, domSelection.focusNode, domSelection.focusOffset))
+    }
+    if (synced()) return false
+    // When `isSelectionChangeFromDOMUpdate` is still true and `Rn()` matches an
+    // interior text offset, the first `selectionchange` only clears that flag;
+    // the second runs `Ai()` to build `_pendingEditorState` from the live DOM.
+    doc.dispatchEvent(new EventCtor('selectionchange'))
+    if (!editor._pendingEditorState && !synced()) doc.dispatchEvent(new EventCtor('selectionchange'))
+    if (editor._pendingEditorState) editor.update?.(() => {}, { discrete: true })
+    return true
+  }
+
   /** ↑/↓ recall over the shipped composer keymap; an open trigger menu keeps the arrows. */
   function ComposerRecall({ native, ...props }) {
     const { keyboard } = props
@@ -201,13 +266,16 @@
         recall.state.rightGuard = null
       }
       const canRewritePlainDraft = () => keyboard.snapshot?.phase === 'plain'
+        && !keyboard.snapshot?.occurrences?.length
         && !keyboard.snapshot?.references?.length && !keyboard.snapshot?.quotes?.length
+        && !editor?.getRootElement?.()?.querySelector?.('[data-composer-quote], [data-composer-chip]')
       // The shared guard filters control/PUA arrow glyphs in every text entry.
       // This editor only supplies its draft-safe insertion and recall/rightGuard state.
       const unregisterGuard = composerArrowGuard.register(() => editor?.getRootElement?.(), {
         isComposing: () => Boolean(editor?.isComposing?.()),
         keydown: (arrow, event, composing) => {
           recall.state.arrow = (arrow === 'ArrowUp' || arrow === 'ArrowDown') ? event : null
+          syncComposerDomSelection(editor, event, composing)
           // A bare right arrow only moves the caret. If Lexical's DOM
           // reconciliation (ghost hint, chip release) turns that into text,
           // the update listener restores the draft; IME and Cmd/Ctrl+Right
