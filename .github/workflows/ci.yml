@@ -25,13 +25,67 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The hosted macOS runners are the scarce ones: a request that waits 15
+  # minutes is cancelled without running a step, and the run fails with it. A
+  # push that changes only the Flutter app (kode/apps/mobile) or documentation
+  # cannot change a Rust or Electron result, so such a push drops the macOS
+  # legs of those two jobs instead of queueing for them. Every main push still
+  # gets a run of its own that runs to completion, and the ubuntu and Windows
+  # legs still run. release.yml reuses a main run only when its macOS jobs
+  # ran, so this shortcut never stands in for a macOS verification.
+  changes:
+    name: Detect desktop-relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      headless_os: ${{ steps.detect.outputs.headless_os }}
+      electron_os: ${{ steps.detect.outputs.electron_os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: List the runners the Rust and Electron jobs need
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          headless='["ubuntu-latest","macos-15","windows-latest"]'
+          electron='["macos-15","windows-latest"]'
+          # Anything unexpected (another event, an unknown base, an empty diff)
+          # keeps every leg.
+          if [[ "$EVENT_NAME" == push && "$REF" == refs/heads/main && -n "$BEFORE" ]] \
+            && git fetch --quiet --depth=1 origin "$BEFORE" \
+            && changed="$(git -c core.quotePath=false diff --name-only "$BEFORE" "$SHA")" \
+            && [[ -n "$changed" ]]; then
+            desktop=false
+            while IFS= read -r path; do
+              case "$path" in
+                kode/apps/mobile/*|*.md|*.mdx) ;;
+                *) desktop=true; break ;;
+              esac
+            done <<< "$changed"
+            if [[ "$desktop" == false ]]; then
+              echo "Only kode/apps/mobile or documentation changed; the macOS legs are not needed."
+              headless='["ubuntu-latest","windows-latest"]'
+              electron='["windows-latest"]'
+            fi
+          fi
+          {
+            echo "headless_os=$headless"
+            echo "electron_os=$electron"
+          } >> "$GITHUB_OUTPUT"
+
   headless:
     name: Headless CLI (${{ matrix.os }})
+    needs: changes
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        # The changes job drops the macOS leg when the push cannot affect it.
+        os: ${{ fromJSON(needs.changes.outputs.headless_os) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -164,11 +218,12 @@ jobs:
 
   electron:
     name: Electron desktop engine and package (${{ matrix.os }})
+    needs: changes
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.electron_os) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -289,42 +344,47 @@ jobs:
   # The push-main matrix is asynchronous, so a red main has no PR check to
   # report it. Keep the failed-run conclusion (GitHub then notifies watchers)
   # and add one explicit annotation + summary line for the GitHub watch flow.
+  # A cancelled job counts as well: a macOS request that waits too long is
+  # cancelled without running a step, the run fails, and no job reports a
+  # failure.
   # There is no webhook/bot credential here: delivery into the Kode main
   # session depends on that existing watch connector polling notifications.
   main-failure-notice:
     name: Main CI failure notice
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(needs.*.result, 'failure') }}
-    needs: [headless, frontend, specops, electron]
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    needs: [changes, headless, frontend, specops, electron]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - name: Annotate the failed main run
         shell: bash
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
           HEADLESS_RESULT: ${{ needs.headless.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           SPECOPS_RESULT: ${{ needs.specops.result }}
           ELECTRON_RESULT: ${{ needs.electron.result }}
           HEAD_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           failed=()
-          for pair in "headless:$HEADLESS_RESULT" "frontend:$FRONTEND_RESULT" "specops:$SPECOPS_RESULT" "electron:$ELECTRON_RESULT"; do
+          for pair in "changes:$CHANGES_RESULT" "headless:$HEADLESS_RESULT" "frontend:$FRONTEND_RESULT" "specops:$SPECOPS_RESULT" "electron:$ELECTRON_RESULT"; do
             name="${pair%%:*}"
             result="${pair##*:}"
-            if [[ "$result" == failure ]]; then
-              failed+=("$name")
+            if [[ "$result" == failure || "$result" == cancelled ]]; then
+              failed+=("$name=$result")
             fi
           done
-          message="Main CI failed at $HEAD_SHA: ${failed[*]}. See $RUN_URL"
+          message="Main CI failed at $HEAD_SHA (run $RUN_ID): ${failed[*]}. See $RUN_URL"
           echo "::error title=Main CI failed::$message"
           {
             echo "## Main CI failed"
             echo
             echo "- Commit: \`$HEAD_SHA\`"
-            echo "- Failed jobs: ${failed[*]}"
-            echo "- Run: $RUN_URL"
+            echo "- Run: $RUN_URL (id $RUN_ID)"
+            echo "- Failed or cancelled jobs: ${failed[*]}"
             echo
             echo "GitHub notifies repository watchers of the failed workflow run; the existing Kode GitHub watch flow can surface that notification in the main session. No webhook or bot credential is configured in this workflow."
           } >> "$GITHUB_STEP_SUMMARY"

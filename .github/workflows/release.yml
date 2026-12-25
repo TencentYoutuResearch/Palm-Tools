@@ -39,13 +39,33 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$MANUAL_SKIP" == true ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
-            if gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-                -f branch=main -f event=push -f status=success -f head_sha="$GITHUB_SHA" |
-                jq -e --arg sha "$GITHUB_SHA" 'any(.workflow_runs[];
-                  .head_sha == $sha and .head_branch == "main" and .event == "push" and .conclusion == "success")' >/dev/null; then
+            # ci.yml drops its macOS jobs when a main push changes only
+            # kode/apps/mobile or documentation, so a green run by itself does
+            # not prove that the desktop sources were built on macOS. Take the
+            # newest main run whose macOS jobs ran, and reuse it only when the
+            # tag descends from it and adds nothing that could change their
+            # result. Any lookup error falls back to the full verification.
+            runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f branch=main -f event=push -f status=success -f per_page=30 |
+              jq -r '.workflow_runs[] | select(.head_branch == "main" and .event == "push" and .conclusion == "success") | "\(.id) \(.head_sha)"' || true)"
+            reusable=false
+            while [[ -n "$runs" ]] && read -r run_id run_sha; do
+              if gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" -f filter=latest -f per_page=100 |
+                  jq -e --argjson macos '["Headless CLI (macos-15)", "Electron desktop engine and package (macos-15)"]' \
+                    '. as $run | all($macos[]; . as $name | any($run.jobs[]; .name == $name and .conclusion == "success"))' >/dev/null; then
+                # The compare endpoint lists at most 300 files, so a longer list cannot be trusted.
+                if gh api --method GET "repos/$GITHUB_REPOSITORY/compare/$run_sha...$GITHUB_SHA" |
+                    jq -e '(.status == "ahead" or .status == "identical") and (.files | length) < 300
+                      and all(.files[].filename; test("^kode/apps/mobile/|\\.(md|mdx)$"))' >/dev/null; then
+                  reusable=true
+                fi
+                break
+              fi
+            done <<< "$runs"
+            if [[ "$reusable" == true ]]; then
               echo "skip=true" >> "$GITHUB_OUTPUT"
             else
-              echo "No successful main CI run confirmed for $GITHUB_SHA. Running full verification."
+              echo "No main CI run with the macOS jobs covers $GITHUB_SHA. Running full verification."
             fi
           fi
 
@@ -57,8 +77,18 @@ jobs:
     permissions:
       contents: read
 
+  # The compile jobs wait for the source to be verified: a reused green main
+  # run, or a green verify. Started beside verify, one release asked for four
+  # macOS runners at once and the hosted queue cancelled the requests that
+  # waited too long; a red verify still paid for the whole cross-platform
+  # build. The same gate on remote-memory-bridge also holds back the desktop
+  # app jobs that need it.
   headless-cli:
     name: Build headless CLI (${{ matrix.target }})
+    needs: [verify-plan, verify]
+    if: >-
+      ${{ always() && !cancelled() &&
+          (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.verify-plan.result == 'success' && needs.verify-plan.outputs.skip == 'true')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -195,7 +225,10 @@ jobs:
 
   remote-memory-bridge:
     name: Build Linux bundles (bridge & sync server)
-    if: ${{ inputs.publish_cli_to_tag == '' }}
+    needs: [verify-plan, verify]
+    if: >-
+      ${{ always() && !cancelled() && inputs.publish_cli_to_tag == '' &&
+          (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && needs.verify-plan.result == 'success' && needs.verify-plan.outputs.skip == 'true')) }}
     runs-on: ubuntu-latest
 
     steps:
@@ -532,3 +565,51 @@ jobs:
           fi
           gh release view "$tag" -R "$REPOSITORY" > /dev/null
           gh release upload "$tag" -R "$REPOSITORY" --clobber release-assets/headless/*
+
+  # A tag push has no PR check to report a red run, so a release that stopped
+  # short of publishing was silent. Whenever the publishing job did not
+  # succeed (failed, cancelled, or skipped because an earlier job stopped the
+  # chain), name the jobs that failed or were cancelled and how the publishing
+  # job ended. There is no webhook/bot credential here; like the main failure
+  # notice in ci.yml, this relies on the repository watch flow.
+  release-failure-notice:
+    name: Release failure notice
+    if: >-
+      ${{ always() &&
+          ((github.event_name == 'push' && needs.publish-release.result != 'success') ||
+           (github.event_name == 'workflow_dispatch' && inputs.publish_cli_to_tag != '' && needs.publish-cli-backfill.result != 'success')) }}
+    needs: [verify-plan, verify, localization-coverage, remote-memory-bridge, headless-cli, package-headless-cli, macos-app, windows-app, publish-release, publish-cli-backfill]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Annotate the unpublished release run
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.publish_cli_to_tag }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # A tag push publishes through publish-release; a manual CLI backfill through publish-cli-backfill.
+          if [[ "$EVENT_NAME" == push ]]; then publish=publish-release; else publish=publish-cli-backfill; fi
+          broken="$(jq -r --arg publish "$publish" '
+            [to_entries | sort_by(.key)[] | select(.key != $publish and (.value.result == "failure" or .value.result == "cancelled"))
+              | "\(.key) (\(.value.result))"] | join(", ")' <<< "$NEEDS")"
+          outcome="$(jq -r --arg publish "$publish" '.[$publish].result' <<< "$NEEDS")"
+          message="Release for $TAG did not publish at $HEAD_SHA (run $RUN_ID). Failed or cancelled jobs: ${broken:-none}. $publish: $outcome. See $RUN_URL"
+          echo "::error title=Release did not publish::$message"
+          {
+            echo "## Release did not publish"
+            echo
+            echo "- Tag: \`$TAG\`"
+            echo "- Commit: \`$HEAD_SHA\`"
+            echo "- Run: $RUN_URL (id $RUN_ID)"
+            echo "- Failed or cancelled jobs: ${broken:-none}"
+            echo "- $publish: $outcome"
+            echo
+            echo "GitHub notifies repository watchers of the failed workflow run; the existing Kode GitHub watch flow can surface that notification in the main session. No webhook or bot credential is configured in this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
