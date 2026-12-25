@@ -1075,6 +1075,10 @@ test('headless Chrome: Lexical 0.49.0 M1/M7/M8 delete-key sync and occurrences g
       await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...def, modifiers })
     }
     const type = async str => { for (const ch of str) { await press(ch); await sleep(6) } await sleep(20) }
+    // Lexical binds undo to Cmd+Z on Apple platforms and Ctrl+Z everywhere else (it tests
+    // navigator.platform); CDP key modifiers are Ctrl = 2 and Meta = 4. Ask the page which
+    // platform it reports instead of assuming the host's: ubuntu CI runs these steps too.
+    const undoModifiers = async () => (await evalJs("/Mac|iPod|iPhone|iPad/.test(navigator.platform)")) ? 4 : 2
 
     await cdp('Page.enable'); await cdp('Runtime.enable')
     await cdp('Page.navigate', { url: pathToFileURL(htmlPath).href })
@@ -1115,14 +1119,17 @@ test('headless Chrome: Lexical 0.49.0 M1/M7/M8 delete-key sync and occurrences g
     assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, sc: window.__T__.state().syntheticSc })'), { draft: 'hi你', sc: 0 })
 
     // Undo/Redo merges consecutive Backspaces after M1 and restores pre-delete caret.
-    await evalJs('window.boot(true)')
-    await type('abcdef')
-    await sleep(1020)
-    await evalJs('(() => { window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true; const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode(); window.getSelection().setBaseAndExtent(t, 4, t, 4); })()')
-    await sleep(50)
-    await press('Backspace'); await sleep(10); await press('Backspace'); await sleep(20)
-    await press('z', 4); await sleep(20)
-    assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, caret: window.__T__.state().caret })'), { draft: 'abcdef', caret: { start: 4, end: 4 } })
+    const assertUndoRestoresMergedBackspaces = async label => {
+      await evalJs('window.boot(true)')
+      await type('abcdef')
+      await sleep(1020)
+      await evalJs('(() => { window.__T__.editor._inputState.isSelectionChangeFromDOMUpdate = true; const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode(); window.getSelection().setBaseAndExtent(t, 4, t, 4); })()')
+      await sleep(50)
+      await press('Backspace'); await sleep(10); await press('Backspace'); await sleep(20)
+      await press('z', await undoModifiers()); await sleep(20)
+      assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, caret: window.__T__.state().caret })'), { draft: 'abcdef', caret: { start: 4, end: 4 } }, label)
+    }
+    await assertUndoRestoresMergedBackspaces()
 
     // '/' and '$' candidate menus stay live and pick accurately after M1 Backspace.
     await evalJs('window.boot(true)'); await type('/goal')
@@ -1186,7 +1193,7 @@ test('headless Chrome: Lexical 0.49.0 M1/M7/M8 delete-key sync and occurrences g
       draft: 'abdef\nxyz',
       caret: { start: 2, end: 2 },
     })
-    await press('z', 4)
+    await press('z', await undoModifiers())
     await sleep(25)
     assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, caret: window.__T__.state().caret })'), {
       draft: 'abcdef\nxyz',
@@ -1240,6 +1247,17 @@ test('headless Chrome: Lexical 0.49.0 M1/M7/M8 delete-key sync and occurrences g
     await evalJs('(() => { const t = document.createTreeWalker(window.__T__.root, NodeFilter.SHOW_TEXT).nextNode(); const dt = new DataTransfer(); dt.setData("text/plain", "!"); t.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt })); })()')
     await sleep(20)
     assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, sc: window.__T__.state().syntheticSc })'), { draft: 'aXYZ!ef', sc: 2 })
+
+    // Cross-platform guard: replay the merged-Backspace undo under the other platform family so
+    // both accelerators run wherever the suite does (macOS locally, ubuntu in PR checks). Lexical
+    // reads navigator.platform when it loads, so the page is reloaded with the override in place.
+    const emulatedPlatform = await evalJs("/Mac|iPod|iPhone|iPad/.test(navigator.platform)") ? 'Linux x86_64' : 'MacIntel'
+    const hostUndoModifiers = await undoModifiers()
+    await cdp('Emulation.setUserAgentOverride', { userAgent: await evalJs('navigator.userAgent'), platform: emulatedPlatform })
+    await cdp('Page.navigate', { url: pathToFileURL(htmlPath).href })
+    for (let i = 0; i < 160; i++) { if (await evalJs(`typeof window.boot === "function" && navigator.platform === ${JSON.stringify(emulatedPlatform)}`)) break; await sleep(25) }
+    assert.notEqual(await undoModifiers(), hostUndoModifiers, `undo accelerator follows the emulated ${emulatedPlatform} page`)
+    await assertUndoRestoresMergedBackspaces('undo restores the merged Backspaces under the emulated platform')
   } finally {
     ws?.close()
     if (chrome) {
