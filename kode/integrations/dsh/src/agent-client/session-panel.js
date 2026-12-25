@@ -334,12 +334,26 @@
       h(native, props))
   }
   function PanelList({ rows, renderFactorySlot, renderRow, visibleLimit = 3 }) {
-    const [expanded, setExpanded] = useState(false)
-    const limit = visibleLimit, foldable = rows.length > limit
-    const label = expanded ? '收起' : kodeT('显示另外 {n} 项', { n: rows.length - limit })
+    const step = 5, limit = Math.max(0, visibleLimit), maxExtra = Math.max(0, rows.length - limit)
+    // Store expansion offset above visibleLimit so async visibleLimit drops still fold unexpanded rows, and clamp on shrink.
+    const [extraCount, setExtraCount] = useState(0)
+    const extra = Math.min(extraCount, maxExtra)
+    if (extraCount !== extra) setExtraCount(extra)
+    const visibleCount = Math.min(rows.length, limit + extra)
+    const foldable = rows.length > limit, remaining = rows.length - visibleCount
+    const expanded = foldable && remaining <= 0
+    const label = expanded ? kodeT('收起') : kodeT('显示另外 {n} 项', { n: Math.min(step, remaining) })
     return h(React.Fragment, null,
-      (expanded ? rows : rows.slice(0, limit)).map(renderRow),
-      foldable && renderFactorySlot('conversation.session.panel.fold', { expanded, label, name: label, onToggle: () => setExpanded(value => !value) }))
+      rows.slice(0, visibleCount).map(renderRow),
+      foldable && renderFactorySlot('conversation.session.panel.fold', {
+        expanded,
+        label,
+        name: label,
+        onToggle: () => setExtraCount(prior => {
+          const current = Math.min(prior, maxExtra)
+          return current >= maxExtra ? 0 : Math.min(maxExtra, current + step)
+        }),
+      }))
   }
   function DisclosurePanelRows({ rows, renderFactorySlot, rowProps, content }) {
     const [selected, setSelected] = useState(null)

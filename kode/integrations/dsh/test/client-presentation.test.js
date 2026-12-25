@@ -2749,7 +2749,7 @@ test('Kode review, subagent and communication rows stay one line and show three 
   const tree = list.type(list.props)
   assert.equal(tree.children[0].length, 3)
   assert.ok(tree.children[0].every(item => item.children[0].props.compact === true))
-  assert.equal(folds[0].label, '显示另外 2 项', 'the native fold still reveals every item')
+  assert.equal(folds[0].label, '显示另外 2 项', 'batches up to five hidden items per fold step')
   assert.match(source, /\[data-kode-panel-row\]\[data-kode-compact\] \[data-row-part=lines\]\{display:grid;grid-template-columns:minmax\(0,1fr\) fit-content\(55%\)/)
   assert.match(source, /\[data-kode-panel-row\]\[data-kode-compact\] \[data-row-part=detail\]\{[^}]*width:100%;min-width:0;max-width:none;justify-self:end;text-align:right/)
   assert.match(source, /renderRow: row => h\(React\.Fragment, \{ key: row\.url \}, h\(SessionPanelRow, \{ href: row\.url, compact: true,/)
@@ -5654,4 +5654,235 @@ test('active locale sync serializes concurrent switches, retries transient failu
     assert.deepEqual(sentLocales, ['zh-CN'], `status ${status} stops retrying without looping`)
     for (const dispose of c.disposers) dispose()
   }
+})
+
+test('PanelList expands in fixed +5 steps across profile-card sections, collapses back to visibleLimit, clamps on shrink, and resets on session switch', () => {
+  const dicts = {}
+  let activeLang = 'zh'
+  const locale = {
+    register(_ns, lang, dict) { dicts[lang] = dict; return () => {} },
+    bind: () => (key, params) => {
+      const template = dicts[activeLang]?.[key] ?? dicts.en?.[key] ?? key
+      return params ? template.replace(/\{(\w+)\}/g, (m, k) => k in params ? String(params[k]) : m) : template
+    },
+    getSnapshot: () => ({ active: activeLang, revision: 0 }),
+    subscribe: () => () => {},
+  }
+  const instances = new Map()
+  let activeInstance = null
+  const c = client(undefined, {}, { locale }, {}, {
+    useState(initial) {
+      const box = activeInstance
+      const idx = box.cursor++
+      if (!(idx in box.slots)) box.slots[idx] = typeof initial === 'function' ? initial() : initial
+      return [box.slots[idx], next => { box.slots[idx] = typeof next === 'function' ? next(box.slots[idx]) : next }]
+    },
+    useEffect() {},
+  })
+  const renderNode = (node, path, seen) => {
+    if (node == null || typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map((child, i) => renderNode(child, `${path}/${i}`, seen))
+    const keyPart = node.props?.key != null ? `:${node.props.key}` : ''
+    if (typeof node.type === 'function') {
+      const id = `${path}/${node.type.name || 'fn'}${keyPart}`
+      seen.add(id)
+      let box = instances.get(id)
+      if (!box) { box = { slots: [], cursor: 0 }; instances.set(id, box) }
+      box.cursor = 0
+      const prev = activeInstance
+      activeInstance = box
+      try { return renderNode(node.type(node.props), id, seen) }
+      finally { activeInstance = prev }
+    }
+    return { ...node, children: (node.children ?? []).map((child, i) => renderNode(child, `${path}${keyPart}/${i}`, seen)) }
+  }
+  const mount = renderFn => {
+    const seen = new Set()
+    const tree = renderNode(renderFn(), 'root', seen)
+    for (const id of [...instances.keys()]) if (!seen.has(id)) instances.delete(id)
+    return tree
+  }
+  const collectRows = (node, pred, out = []) => {
+    if (node == null || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const item of node) collectRows(item, pred, out); return out }
+    if (pred(node)) out.push(node)
+    for (const child of node.children ?? []) collectRows(child, pred, out)
+    return out
+  }
+
+  const SubagentsSection = c.entryById('kode-child-agents')
+  const makeSubagents = count => Object.fromEntries(
+    Array.from({ length: count }, (_, i) => {
+      const n = i + 1
+      return [`sub-${n}`, { id: `sub-${n}`, title: `子任务 ${n}`, status: 'running', model: 'deepseek-chat', task: `task ${n}` }]
+    }),
+  )
+  let currentSessionId = 'sess-12'
+  let subagentsState = makeSubagents(12)
+  let folds = []
+  const drawSubagents = () => {
+    folds = []
+    const tree = mount(() => SubagentsSection({
+      sessionId: currentSessionId,
+      slots: c.ctx.slots,
+      useProjection: key => key === 'kodeNativeSubagents' ? subagentsState : undefined,
+      renderFactorySlot: (name, props) => {
+        if (name === 'conversation.session.panel.fold') folds.push(props)
+        return { type: name, props, children: [] }
+      },
+    }))
+    const rows = collectRows(tree, n => n.props && Object.hasOwn(n.props, 'data-kode-panel-row'))
+    return { rows, fold: folds[0] }
+  }
+
+  // 1. 12 items (visibleLimit = 3): 3 (+5) -> 8 (+4) -> 12 (收起) -> 3 (+5).
+  let view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold.expanded, false)
+  assert.equal(view.fold.label, '显示另外 5 项')
+  assert.equal(view.fold.name, '显示另外 5 项')
+
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 8)
+  assert.equal(view.fold.expanded, false)
+  assert.equal(view.fold.label, '显示另外 4 项')
+
+  // Verify English i18n dictionary translation on intermediate step and Collapse state.
+  activeLang = 'en'
+  view = drawSubagents()
+  assert.equal(view.fold.label, 'Show 4 more')
+
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 12)
+  assert.equal(view.fold.expanded, true)
+  assert.equal(view.fold.label, 'Collapse')
+
+  activeLang = 'zh'
+  view = drawSubagents()
+  assert.equal(view.fold.label, '收起')
+
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold.expanded, false)
+  assert.equal(view.fold.label, '显示另外 5 项')
+
+  // 2. Boundary: total <= visibleLimit (1, 2, 3) renders no fold button.
+  for (const total of [1, 2, 3]) {
+    currentSessionId = `sess-le-${total}`
+    subagentsState = makeSubagents(total)
+    view = drawSubagents()
+    assert.equal(view.rows.length, total)
+    assert.equal(view.fold, undefined, `total=${total} <= visibleLimit renders no fold button`)
+  }
+
+  // 3. Boundary: total === visibleLimit + 5 (8 items) unfolds all in 1 click and shows 收起.
+  currentSessionId = 'sess-8'
+  subagentsState = makeSubagents(8)
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold.expanded, false)
+  assert.equal(view.fold.label, '显示另外 5 项')
+
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 8)
+  assert.equal(view.fold.expanded, true)
+  assert.equal(view.fold.label, '收起')
+
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold.expanded, false)
+  assert.equal(view.fold.label, '显示另外 5 项')
+
+  // 4. Shrink/clamp & dirty-state guard:
+  //    a) Expand 10 -> 8, shrink to 6 (> visibleLimit): clamps to 6 and offers 收起.
+  currentSessionId = 'sess-shrink'
+  subagentsState = makeSubagents(10)
+  view = drawSubagents()
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 8)
+  subagentsState = makeSubagents(6)
+  view = drawSubagents()
+  assert.equal(view.rows.length, 6)
+  assert.equal(view.fold.expanded, true)
+  assert.equal(view.fold.label, '收起')
+
+  //    b) Shrink while mounted down to <= visibleLimit (3), then grow back to 9: starts fresh at 3 (+5), not stale 6/8.
+  subagentsState = makeSubagents(3)
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold, undefined)
+  subagentsState = makeSubagents(9)
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3, 'shrinking to <= visibleLimit resets stored expansion')
+  assert.equal(view.fold.expanded, false)
+  assert.equal(view.fold.label, '显示另外 5 项')
+
+  // 5. Session switch resets expansion state cleanly via list key.
+  view.fold.onToggle()
+  view = drawSubagents()
+  assert.equal(view.rows.length, 8)
+  currentSessionId = 'sess-other'
+  subagentsState = makeSubagents(10)
+  view = drawSubagents()
+  assert.equal(view.rows.length, 3)
+  assert.equal(view.fold.label, '显示另外 5 项')
+
+  // 6. Dynamic visibleLimit (SessionReviewLinks: visibleLimit drops to 0 when all reviews resolve as merged).
+  const ReviewSection = c.entryById('kode-review-links')
+  let reviews = Array.from({ length: 7 }, (_, i) => ({
+    url: `https://forge.example/team/repo/-/merge_requests/${i + 1}`,
+    number: String(i + 1),
+    repo: 'team/repo',
+    kind: 'MR',
+    status: 'open',
+  }))
+  const drawReviews = () => {
+    folds = []
+    const tree = mount(() => ReviewSection({
+      sessionId: 'sess-reviews',
+      slots: c.ctx.slots,
+      useProjection: (_, select) => select({ reviews }),
+      renderFactorySlot: (name, props) => {
+        if (name === 'conversation.session.panel.fold') folds.push(props)
+        return { type: name, props, children: [] }
+      },
+    }))
+    return { links: collectRows(tree, n => n.type === 'a'), fold: folds[0] }
+  }
+  let revView = drawReviews()
+  assert.equal(revView.links.length, 3)
+  assert.equal(revView.fold.label, '显示另外 4 项')
+
+  // All 7 reviews become merged -> visibleLimit drops from 3 to 0; unexpanded list folds to 0 and expands +5 -> +2 -> 收起 -> 0.
+  reviews = reviews.map(row => ({ ...row, status: 'merged' }))
+  revView = drawReviews()
+  assert.equal(revView.links.length, 0)
+  assert.equal(revView.fold.expanded, false)
+  assert.equal(revView.fold.label, '显示另外 5 项')
+
+  revView.fold.onToggle()
+  revView = drawReviews()
+  assert.equal(revView.links.length, 5)
+  assert.equal(revView.fold.expanded, false)
+  assert.equal(revView.fold.label, '显示另外 2 项')
+
+  revView.fold.onToggle()
+  revView = drawReviews()
+  assert.equal(revView.links.length, 7)
+  assert.equal(revView.fold.expanded, true)
+  assert.equal(revView.fold.label, '收起')
+
+  revView.fold.onToggle()
+  revView = drawReviews()
+  assert.equal(revView.links.length, 0)
+  assert.equal(revView.fold.expanded, false)
+  assert.equal(revView.fold.label, '显示另外 5 项')
+
+  for (const dispose of c.disposers) dispose()
 })
