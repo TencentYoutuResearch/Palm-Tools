@@ -366,7 +366,7 @@ void main() {
       'https://office.example.com',
     );
     final home = _endpoint('home', 'Home Mac', 'https://home.example.com');
-    _answerAppVersion('0.1.0', '1798114457');
+    _answerAppVersion('0.3.1-rc.2', '1798114457');
     for (final theme in [KillLaTheme.light(), KillLaTheme.dark()]) {
       // Paired devices, signed out.
       await _show(
@@ -543,10 +543,10 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    _answerAppVersion('0.1.0', '1798114457');
+    _answerAppVersion('0.3.1-rc.2', '1798114457');
     await _show(tester);
     expect(find.text('Version'), findsOneWidget);
-    expect(find.text('0.1.0 (build 1798114457)'), findsOneWidget);
+    expect(find.text('0.3.1-rc.2 (build 1798114457)'), findsOneWidget);
     final built = DateTime.fromMillisecondsSinceEpoch(1798114457 * 1000);
     expect(find.text('Built ${_clock(built)}'), findsOneWidget);
 
@@ -554,8 +554,8 @@ void main() {
     // as a sentence instead of the punctuated line.
     final semantics = tester.ensureSemantics();
     final node = tester.getSemantics(find.text('Version'));
-    expect(node.label, contains('Version 0.1.0, build 1798114457'));
-    expect(node.label, isNot(contains('0.1.0 (build 1798114457)')));
+    expect(node.label, contains('Version 0.3.1-rc.2, build 1798114457'));
+    expect(node.label, isNot(contains('0.3.1-rc.2 (build 1798114457)')));
     expect(node.label, isNot(contains('Send action while running')));
     semantics.dispose();
   });
@@ -565,9 +565,9 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({});
     // A number pinned by hand names no moment, so none is shown.
-    _answerAppVersion('0.1.0', '42');
+    _answerAppVersion('0.3.1-rc.2', '42');
     await _show(tester);
-    expect(find.text('0.1.0 (build 42)'), findsOneWidget);
+    expect(find.text('0.3.1-rc.2 (build 42)'), findsOneWidget);
     expect(find.textContaining('Built'), findsNothing);
   });
 
@@ -582,10 +582,10 @@ void main() {
 
   testWidgets('the version reads in the device language', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    _answerAppVersion('0.1.0', '1798114457');
+    _answerAppVersion('0.3.1-rc.2', '1798114457');
     await _show(tester, locale: const Locale('zh'));
     expect(find.text('版本'), findsOneWidget);
-    expect(find.text('0.1.0（构建 1798114457）'), findsOneWidget);
+    expect(find.text('0.3.1-rc.2（构建 1798114457）'), findsOneWidget);
     final built = DateTime.fromMillisecondsSinceEpoch(1798114457 * 1000);
     expect(find.text('构建于 ${_clock(built)}'), findsOneWidget);
   });
@@ -594,7 +594,7 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    _answerAppVersion('0.1.0', '1798114457');
+    _answerAppVersion('0.3.1-rc.2', '1798114457');
     for (final theme in [KillLaTheme.light(), KillLaTheme.dark()]) {
       await _show(
         tester,
@@ -608,7 +608,7 @@ void main() {
         200,
       );
       expect(tester.takeException(), isNull);
-      expect(find.text('0.1.0 (build 1798114457)'), findsOneWidget);
+      expect(find.text('0.3.1-rc.2 (build 1798114457)'), findsOneWidget);
       expect(find.textContaining('Built '), findsOneWidget);
     }
   });

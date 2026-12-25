@@ -4,20 +4,25 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Every build gets its own version code instead of the `+1` in pubspec.yaml.
-// The script runs while Gradle configures the project, which is also when the
-// Flutter plugin reads the version code to number split APKs.
-val kodeBuildNumber = providers.exec {
-    commandLine("sh", layout.projectDirectory.file("../../tool/build_number.sh").asFile.absolutePath)
-    // The script says on stderr why it refused a number; that text is the error.
-    isIgnoreExitValue = true
-}.let { output ->
-    val exitValue = output.result.get().exitValue
-    check(exitValue == 0) {
-        "tool/build_number.sh failed: ${output.standardError.asText.get().trim()}"
+// Every build gets its own version code and the name of its release, instead of
+// the `+0` and the name in pubspec.yaml. The scripts run while Gradle configures
+// the project, which is also when the Flutter plugin reads the version code to
+// number split APKs.
+//
+// A script says on stderr why it refused a value; that text is the error.
+fun tool(name: String): String {
+    val output = providers.exec {
+        commandLine("sh", layout.projectDirectory.file("../../tool/$name").asFile.absolutePath)
+        isIgnoreExitValue = true
     }
-    output.standardOutput.asText.get().trim().toInt()
+    check(output.result.get().exitValue == 0) {
+        "tool/$name failed: ${output.standardError.asText.get().trim()}"
+    }
+    return output.standardOutput.asText.get().trim()
 }
+
+val kodeBuildNumber = tool("build_number.sh").toInt()
+val kodeVersionName = tool("version_name.sh")
 
 android {
     namespace = "dev.kode.kode_mobile"
@@ -36,9 +41,9 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        // Every build takes its own version code; the name stays Flutter's.
+        // Every build takes its own version code and the name of its release.
         versionCode = kodeBuildNumber
-        versionName = flutter.versionName
+        versionName = kodeVersionName
     }
 
     buildTypes {

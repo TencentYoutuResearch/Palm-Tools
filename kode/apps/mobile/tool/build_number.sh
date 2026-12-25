@@ -2,10 +2,10 @@
 # Prints the build number of the Kode mobile app.
 #
 # A build takes the Unix time of the moment it is packaged, so no two builds
-# share a number and the number also says when a package was made. pubspec.yaml
-# keeps `version: 0.1.0+1` for the version name; the build number comes from
-# here, through android/app/build.gradle.kts and the Runner target's last build
-# phase.
+# share a number and the number also says when a package was made. The number
+# comes from here, not from the `+0` in pubspec.yaml: it reaches a package
+# through android/app/build.gradle.kts and the last build phase of the Runner
+# and the KodeWatch target. tool/version_name.sh gives the version name.
 #
 # KODE_MOBILE_BUILD_NUMBER pins the number instead, so that the iOS and the
 # Android package of one release can carry the same value.
