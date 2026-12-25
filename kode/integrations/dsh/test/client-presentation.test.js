@@ -4955,13 +4955,48 @@ test('macOS window drag regions protect DockKit tabs and leave the strip filler 
   const manifest = JSON.parse(readFileSync(new URL('../kode-extension/kode-extension.json', import.meta.url), 'utf8'))
   const exclude = manifest.contributes.sessionViews.find(view => view.dragRegion).dragRegion.exclude
   const styles = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
-  const nativeNoDrag = embed.match(/if \(config\.drag && nativeHost\)[\s\S]*?\} ([\s\S]*?)\{ -webkit-app-region: no-drag; \}/)[1]
-  const macNoDrag = styles.match(/html\[data-kode-platform=macos\] :is\(([^)]+)\)\{-webkit-app-region:no-drag\}/)[1]
-  for (const selectors of [nativeNoDrag, exclude, macNoDrag]) {
+  // Electron hit-tests the page's app-region boxes by geometry in DOM order and ignores
+  // overflow clipping, so a `no-drag` box subtracts from the window's draggable area wherever
+  // it is: the buttons of a message scrolled under the header made the header's middle
+  // undraggable. A control therefore counts only inside a drag row, and neither embed.js nor
+  // the manifest may name one as a page-wide exclusion again.
+  // test/window-drag-geometry.test.js measures the result in Chromium.
+  const control = /^(?:button|a|input|textarea|select|summary|\[contenteditable|\[draggable|\[role)/
+  const selectorList = text => {
+    const entries = []
+    let depth = 0, start = 0
+    for (const [index, char] of [...text].entries()) {
+      if (char === '(' || char === '[') depth++
+      else if (char === ')' || char === ']') depth--
+      else if (char === ',' && depth === 0) { entries.push(text.slice(start, index).trim()); start = index + 1 }
+    }
+    return [...entries, text.slice(start).trim()].filter(Boolean)
+  }
+  const native = embed.match(/if \(config\.drag && nativeHost\) \{[\s\S]*?\n  \}\n/)?.[0]
+  const surfaces = native?.match(/const surfaces = \[([\s\S]*?)\]\.filter\(Boolean\)/)?.[1]
+  const controls = embed.match(/const dragControls = '([^']+)'/)?.[1]
+  const macNoDrag = styles.match(/html\[data-kode-platform=macos\] :is\(([^)]+)\)\{-webkit-app-region:no-drag\}/)?.[1]
+  assert.ok(native && surfaces && controls, 'embed.js builds the Electron drag rules from a row scope, a control list and a list of surfaces')
+  assert.ok(macNoDrag, 'the client stylesheet subtracts the drag marks on macOS')
+  const rowControls = native.match(/\$\{dragRow\} :is\(\$\{dragControls\}\)/g) ?? []
+  assert.equal(native.split('${dragControls}').length - 1, 1, 'the Electron rules name the controls once')
+  assert.deepEqual(rowControls, ['${dragRow} :is(${dragControls})'], 'controls are excluded only inside a drag row')
+  const surfacesByName = selectorList(surfaces).map(item => item.replace(/^'([^']*)'$/, '$1')).filter(item => !item.startsWith('config.'))
+  for (const item of [...surfacesByName, ...selectorList(exclude)]) assert.doesNotMatch(item, control, `${item} is not a surface`)
+  assert.match(surfaces, /config\.drag\.exclude/)
+  for (const selectors of [macNoDrag, ...selectorList(exclude)]) assert.doesNotMatch(selectors, /(?:^|,)\s*\[role=/, 'a role is excluded only below a row')
+  // A row's tabs and buttons stay clickable, DockKit's strip chrome opts out, the filler
+  // between the tabs drags, and the mark that makes Electron recollect the rects is
+  // subtracted wherever it is set.
+  for (const selectors of [surfaces, exclude, macNoDrag]) {
     assert.match(selectors, /\[data-window-drag-exclude\]/)
-    assert.match(selectors, /\[role="?tab"?\]/)
+    assert.match(selectors, /\[data-window-drag-recall\]/)
     assert.doesNotMatch(selectors, /data-dockkit-strip-fill/)
   }
+  for (const selectors of [exclude, macNoDrag]) assert.match(selectors, /data-dockkit-strip-chrome/)
+  assert.match(controls, /^button, a, input, textarea, select, summary, /)
+  for (const role of ['button', 'tab', 'switch', 'menuitem']) assert.match(controls, new RegExp(`\\[role="${role}"\\]`))
+  assert.match(native, /:where\(html\[data-kode-platform="macos"\] \*\) \{ -webkit-app-region: initial; \}/, 'the inherited property is reset')
 })
 
 test('partner board filter pills stay as compact as the board pills', () => {
