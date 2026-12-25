@@ -1,13 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { rm } from 'node:fs/promises'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 
 const source = await readAgentClientSource()
 const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
@@ -506,36 +503,11 @@ function extractKodeCss(rawStylesJs) {
 }
 
 test('headless Chrome: relay queue bar renders relay lead icons and DSH queue actions with grayed disabled edit across light and dark themes', { skip: !CHROME_PATH }, async () => {
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-dsh-relay-queue-chrome-'))
-  const chrome = spawn(CHROME_PATH, [
-    ...headlessArgs,
-    '--no-sandbox',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-dsh-relay-queue-chrome-' })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) {
-          clearTimeout(timeout)
-          resolve(match[1])
-        }
-      })
-      chrome.on('exit', code => {
-        clearTimeout(timeout)
-        reject(new Error(`Chrome exited early (${code}): ${stderr}`))
-      })
-    })
-
-    const port = new URL(wsUrl).port
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
     const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
     assert.ok(pageTarget?.webSocketDebuggerUrl, 'found Chrome page target')
@@ -788,7 +760,6 @@ test('headless Chrome: relay queue bar renders relay lead icons and DSH queue ac
     }
   } finally {
     try { ws?.close() } catch {}
-    chrome.kill('SIGKILL')
-    await rm(userDataDir, { recursive: true, force: true })
+    await chrome.close()
   }
 })

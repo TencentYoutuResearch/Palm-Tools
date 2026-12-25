@@ -1,8 +1,7 @@
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { headlessArgs, launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
-import { once } from 'node:events'
+import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -933,9 +932,9 @@ test('agent-client injects kodeInterface and mounts ConversationBackground persi
   hooks.cleanup()
 })
 
-test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises opacity with readability scrim in light & dark themes, and survives composer approval takeover', async () => {
+test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises opacity with readability scrim in light & dark themes, and survives composer approval takeover', async t => {
   const chromePath = resolveChrome()
-  if (!chromePath) return
+  if (!chromePath) { t.skip('headless Chrome is not installed'); return }
 
   let css = ''
   const styleNode = { textContent: '', remove() {} }
@@ -948,7 +947,6 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
   })
 
   const dir = await mkdtemp(join(tmpdir(), 'kode-wallpaper-motion-'))
-  const profileDir = join(dir, 'chrome-profile')
   const videoPath = join(dir, 'loop.mp4')
   let hasRealVideo = false
   try {
@@ -1012,29 +1010,13 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
 
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address()
-  const chrome = spawn(chromePath, [
-    ...headlessArgs,
-    '--no-sandbox',
-    '--disable-gpu',
-    '--autoplay-policy=no-user-gesture-required',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${profileDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const chrome = await launchHeadlessChrome({
+    flags: ['--no-sandbox', '--disable-gpu', '--autoplay-policy=no-user-gesture-required'], prefix: 'kode-wallpaper-motion-chrome-',
+  })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) { clearTimeout(timeout); resolve(match[1]) }
-      })
-      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
-    })
-    const cdpPort = new URL(wsUrl).port
+    const cdpPort = chrome.port
     const targets = await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then(r => r.json())
     const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
     ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
@@ -1159,13 +1141,9 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
     if (hasRealVideo) assert.ok(report.afterTakeover.readyState >= 2, `real H.264 MP4 reached readyState=${report.afterTakeover.readyState}`)
   } finally {
     try { ws?.close() } catch {}
-    if (chrome.exitCode === null && chrome.signalCode === null) {
-      const exited = once(chrome, 'exit')
-      chrome.kill('SIGTERM')
-      await exited
-    }
+    await chrome.close()
     await new Promise(resolve => server.close(resolve))
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(dir, { recursive: true, force: true })
   }
 })
 

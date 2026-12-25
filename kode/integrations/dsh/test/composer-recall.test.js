@@ -1,14 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
@@ -1022,21 +1022,8 @@ test('headless Chrome: Lexical 0.49.0 M1/M7/M8 delete-key sync and occurrences g
       };
     </script></body></html>`, 'utf8')
 
-    chrome = spawn(CHROME_PATH, [
-      ...headlessArgs, '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0',
-      `--user-data-dir=${join(dir, 'profile')}`, 'about:blank',
-    ], { stdio: ['ignore', 'pipe', 'pipe'] })
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (m) { clearTimeout(timeout); resolve(m[1]) }
-      })
-      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited (${code}): ${stderr}`)) })
-    })
-    const port = new URL(wsUrl).port
+    chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-composer-recall-chrome-' })
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
     ws = new WebSocket((targets.find(row => row.type === 'page') ?? targets[0]).webSocketDebuggerUrl)
     await new Promise((res, rej) => { ws.addEventListener('open', res, { once: true }); ws.addEventListener('error', rej, { once: true }) })
@@ -1242,11 +1229,7 @@ test('headless Chrome: Lexical 0.49.0 M1/M7/M8 delete-key sync and occurrences g
     assert.deepEqual(await evalJs('({ draft: window.__T__.state().draft, sc: window.__T__.state().syntheticSc })'), { draft: 'aXYZ!ef', sc: 2 })
   } finally {
     ws?.close()
-    if (chrome) {
-      const exited = new Promise(resolve => chrome.once('exit', resolve))
-      chrome.kill('SIGTERM')
-      await exited
-    }
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    await chrome?.close()
+    await rm(dir, { recursive: true, force: true })
   }
 })

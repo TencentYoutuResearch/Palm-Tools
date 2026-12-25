@@ -1,12 +1,9 @@
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 /** Plan A whole-notch U-contour aura + inner wash, legacy 6px dot removal, and CI-safe headless Chrome CSSOM verification. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
 import { readWorkbenchUi } from '../scripts/read-workbench-ui.js'
 
 const source = await readWorkbenchUi()
@@ -196,30 +193,11 @@ test('Plan A removes legacy 6px status dots, mounts U-aura layers, and propagate
 const CHROME_PATH = resolveChrome()
 
 test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, physical/non-camera modes, narrow cold-start width, and prefers-reduced-motion', { skip: !CHROME_PATH }, async () => {
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-notch-whole-aura-'))
-  const chrome = spawn(CHROME_PATH, [
-    ...headlessArgs,
-    '--no-sandbox',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-notch-whole-aura-' })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) { clearTimeout(timeout); resolve(match[1]) }
-      })
-      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
-    })
-
-    const port = new URL(wsUrl).port
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
     const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
     ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
@@ -544,7 +522,6 @@ test('headless Chrome CSSOM: Plan A U-contour bounds, 5-state motion grammar, ph
     assert.equal(restoredAnim, 'kode-notch-aura-stream', 'restoring prefers-reduced-motion: no-preference resumes Plan A stream animation')
   } finally {
     try { ws?.close() } catch {}
-    try { chrome.kill('SIGKILL') } catch {}
-    await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await chrome.close()
   }
 })

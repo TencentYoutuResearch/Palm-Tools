@@ -1,11 +1,7 @@
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
@@ -410,30 +406,11 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact avatars veri
   const chromePath = resolveChrome()
   assert.ok(chromePath, 'headless Chrome binary should be available to verify real computed CSSOM')
 
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-profile-purple-anim-'))
-  const chrome = spawn(chromePath, [
-    ...headlessArgs,
-    '--no-sandbox',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-profile-purple-anim-' })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) { clearTimeout(timeout); resolve(match[1]) }
-      })
-      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
-    })
-
-    const port = new URL(wsUrl).port
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
     const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
     ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
@@ -736,7 +713,6 @@ test('headless Chrome CSSOM: 32px, 72px nameplate, and 18px compact avatars veri
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
   } finally {
     try { ws?.close() } catch {}
-    try { chrome.kill('SIGKILL') } catch {}
-    await rm(userDataDir, { recursive: true, force: true })
+    await chrome.close()
   }
 })

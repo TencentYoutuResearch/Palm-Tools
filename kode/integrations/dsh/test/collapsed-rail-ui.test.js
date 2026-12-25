@@ -1,10 +1,7 @@
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 
 const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
@@ -82,30 +79,10 @@ test('collapsed account launcher is a centered 36px footer stack in every update
   const chrome = resolveChrome()
   if (!chrome) { t.skip('headless Chrome is not installed'); return }
 
-  const dir = await mkdtemp(join(tmpdir(), 'kode-collapsed-rail-'))
-  const browser = spawn(chrome, [
-    ...headlessArgs, '--disable-gpu', '--no-sandbox', '--remote-debugging-port=0',
-    `--user-data-dir=${join(dir, 'chrome-profile')}`, 'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const browser = await launchHeadlessChrome({ flags: ['--disable-gpu', '--no-sandbox'], prefix: 'kode-collapsed-rail-chrome-' })
   let ws
   try {
-    const debuggerUrl = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Chrome DevTools startup timed out')), 15000)
-      const finish = (error, url) => {
-        clearTimeout(timer)
-        if (error) reject(error)
-        else resolve(url)
-      }
-      let stderr = ''
-      browser.stderr.on('data', chunk => {
-        stderr += chunk
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) finish(null, match[1])
-      })
-      browser.once('error', finish)
-      browser.once('exit', code => finish(new Error(`Chrome exited (${code}): ${stderr}`)))
-    })
-    const port = new URL(debuggerUrl).port
+    const port = browser.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(10000) }).then(response => response.json())
     const page = targets.find(target => target.type === 'page')
     assert.ok(page, 'Chrome opened a page target')
@@ -331,9 +308,6 @@ test('collapsed account launcher is a centered 36px footer stack in every update
     assert.equal(baseline.dotZIndex, 'auto', 'baseline sync dot has no stacking context')
   } finally {
     ws?.close()
-    if (browser.pid && browser.exitCode === null && browser.signalCode === null) {
-      await new Promise(resolve => { browser.once('exit', resolve); browser.kill() })
-    }
-    await rm(dir, { recursive: true, force: true })
+    await browser.close()
   }
 })

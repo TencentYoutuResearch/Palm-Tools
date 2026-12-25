@@ -13,7 +13,14 @@ const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8'
 const baselinePath = fileURLToPath(new URL('./single-source-guard-baseline.json', import.meta.url))
 // This file holds the guard's own examples, which must not count as violations.
 const guard = relative(root, fileURLToPath(import.meta.url))
+// The launcher's own test repeats the raw teardown to show why it loses.
+const launcherTest = `${dsh}/test/headless-chrome.test.js`
 const isDshTest = path => path.startsWith(`${dsh}/test/`) && path.endsWith('.test.js') && path !== guard
+// A test that drives Chrome through the shared launcher must not stop Chrome or
+// remove its profile itself: Chrome's helpers outlive the browser process and
+// keep writing into the profile, which is what made main red with ENOTEMPTY.
+const chromeTest = path => isDshTest(path) && path !== launcherTest
+const drivesChrome = (path, source) => chromeTest(path) && /['"][^'"]*headless-chrome\.js['"]/.test(source)
 const rules = [
   ['archive-state', path => path.endsWith('/workbench_state.rs') || (path.startsWith(`${dsh}/`) && !isDshTest(path)),
     /\barchivedSessionIds\b/g],
@@ -35,10 +42,16 @@ const rules = [
   // With an HTTP entry Codex refuses the transport and drops the whole configuration.
   ['mailbox-override', path => path.startsWith(`${dsh}/src/`) && !isDshTest(path),
     /\bmcp_servers\s*\.\s*kode_sessions\s*=\s*\{/g],
+  ['chrome-spawn', chromeTest,
+    /\bspawn\s*\(\s*[^;]{0,600}?--(?:remote-debugging-port|user-data-dir)=/g],
+  ['chrome-kill', drivesChrome,
+    /\b\w+\s*\??\.\s*kill\s*\(\s*['"]SIGKILL['"]\s*\)/g],
+  ['chrome-profile-rm', drivesChrome,
+    /\brm(?:Sync)?\s*\(\s*[\w.]*\b(?:userDataDir|profileDir)\b/g],
 ]
 
 function inspect(path, source) {
-  return rules.flatMap(([rule, applies, pattern, text]) => applies(path)
+  return rules.flatMap(([rule, applies, pattern, text]) => applies(path, source)
     ? Array.from(source.matchAll(pattern), match => {
       const start = source.lastIndexOf('\n', match.index - 1) + 1
       const end = source.indexOf('\n', match.index + match[0].length)
@@ -134,6 +147,33 @@ test('guard detects prohibited paths and counts duplicate matches', () => {
   assert.deepEqual(inspect(adapter, clobber), ['mailbox-override: mcp_servers.kode_sessions={command="kode-sessions-disabled",enabled=false}'])
   assert.equal(inspect(adapter, "'-c', 'mcp_servers.kode_sessions.enabled=false'").length, 0, 'an override that leaves the user\'s transport in place is allowed')
   assert.equal(inspect(`${dsh}/test/example.test.js`, clobber).length, 0, 'a test may model the override')
+})
+
+test('guard keeps tests from starting or stopping Chrome without the shared launcher', () => {
+  const example = `${dsh}/test/example.test.js`
+  const imports = "import { resolveChrome } from './headless-chrome.js'\n"
+  const rawSource = imports + [
+    "const chrome = spawn(CHROME_PATH, [",
+    "  ...headlessArgs,",
+    "  '--remote-debugging-port=0',",
+    "  `--user-data-dir=${userDataDir}`,",
+    "  'about:blank',",
+    "], { stdio: 'pipe' })",
+    "try { chrome.kill('SIGKILL') } catch {}",
+    "await rm(userDataDir, { recursive: true, force: true })",
+  ].join('\n')
+  assert.deepEqual(inspect(example, rawSource), [
+    "chrome-kill: try { chrome.kill('SIGKILL') } catch {}",
+    'chrome-profile-rm: await rm(userDataDir, { recursive: true, force: true })',
+    "chrome-spawn: const chrome = spawn(CHROME_PATH, [ ...headlessArgs, '--remote-debugging-port=0',",
+  ])
+  const launch = imports + "const chrome = await launchHeadlessChrome({ prefix: 'kode-x-' })\nawait chrome.close()\n"
+  assert.deepEqual(inspect(example, launch), [], 'the launcher is the supported way')
+  // A process that is not Chrome may still be killed, and the launcher's own
+  // test may show the raw teardown.
+  assert.deepEqual(inspect(example, "child.kill('SIGKILL')\nawait rm(dir, { recursive: true })"), [])
+  assert.equal(inspect(`${dsh}/test/other.test.js`, "import { launchHeadlessChrome } from '../test/headless-chrome.js'\nchrome.proc.kill('SIGKILL')").length, 1)
+  assert.deepEqual(inspect(launcherTest, rawSource), [])
 })
 
 test('a rule extended to more files may only import matches the base commit already had', t => {

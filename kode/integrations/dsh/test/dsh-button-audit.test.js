@@ -1,11 +1,8 @@
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { spawn } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
@@ -514,36 +511,11 @@ test('P2 fixes: integration-hub Cancel button has type=button, BotSessionsSectio
 const CHROME_PATH = resolveChrome()
 
 test('headless Chrome: 212px narrow macOS sidebar collapsed hover keeps all Worktree & Partner header buttons unclipped and elementFromPoint hits each button; partner PendingBadge & card have zero nested buttons', { skip: !CHROME_PATH }, async () => {
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-dsh-chrome-audit-'))
-  const chrome = spawn(CHROME_PATH, [
-    ...headlessArgs,
-    '--no-sandbox',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-dsh-chrome-audit-' })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) {
-          clearTimeout(timeout)
-          resolve(match[1])
-        }
-      })
-      chrome.on('exit', code => {
-        clearTimeout(timeout)
-        reject(new Error(`Chrome exited early (${code}): ${stderr}`))
-      })
-    })
-
-    const port = new URL(wsUrl).port
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
     const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
     assert.ok(pageTarget?.webSocketDebuggerUrl, 'found Chrome page target')
@@ -782,8 +754,7 @@ test('headless Chrome: 212px narrow macOS sidebar collapsed hover keeps all Work
     assert.equal(partnerAudit.railPending.hitSelf, true, 'rail PendingBadge button hits itself')
   } finally {
     try { ws?.close() } catch {}
-    chrome.kill('SIGKILL')
-    await rm(userDataDir, { recursive: true, force: true })
+    await chrome.close()
   }
 })
 

@@ -1,12 +1,8 @@
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
@@ -57,34 +53,11 @@ function loadUpstreamSessionPanelCss() {
 `
 }
 
-async function withCdpPage(chromePath, extraArgs, run) {
-  const dir = await mkdtemp(join(tmpdir(), 'kode-board-header-'))
-  const browser = spawn(chromePath, [
-    ...headlessArgs,
-    ...extraArgs,
-    '--disable-gpu',
-    '--no-sandbox',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${join(dir, 'chrome-profile')}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+async function withCdpPage(extraArgs, run) {
+  const browser = await launchHeadlessChrome({ flags: [...extraArgs, '--disable-gpu', '--no-sandbox'], prefix: 'kode-board-header-chrome-' })
   let ws
   try {
-    const debuggerUrl = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Chrome DevTools startup timed out')), 15000)
-      let stderr = ''
-      browser.stderr.on('data', chunk => {
-        stderr += chunk
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) {
-          clearTimeout(timer)
-          resolve(match[1])
-        }
-      })
-      browser.once('error', error => { clearTimeout(timer); reject(error) })
-      browser.once('exit', code => { clearTimeout(timer); reject(new Error(`Chrome exited (${code}): ${stderr}`)) })
-    })
-    const port = new URL(debuggerUrl).port
+    const port = browser.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(10000) }).then(r => r.json())
     const page = targets.find(t => t.type === 'page') ?? targets[0]
     assert.ok(page?.webSocketDebuggerUrl, 'Chrome opened a debuggable page target')
@@ -120,10 +93,7 @@ async function withCdpPage(chromePath, extraArgs, run) {
     return await run({ cdp, evaluate })
   } finally {
     ws?.close()
-    if (browser.pid && browser.exitCode === null && browser.signalCode === null) {
-      await new Promise(resolve => { browser.once('exit', resolve); browser.kill() })
-    }
-    await rm(dir, { recursive: true, force: true })
+    await browser.close()
   }
 }
 
@@ -351,7 +321,7 @@ test('headless Chrome (@media(hover:hover)): board action icon and drag grip are
   const upstreamCss = loadUpstreamSessionPanelCss()
   const html = buildPanelFixtureHtml(kodeCss, upstreamCss)
 
-  await withCdpPage(chrome, [
+  await withCdpPage([
     '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
   ], async ({ cdp, evaluate }) => {
     await cdp('Page.enable')
@@ -481,7 +451,7 @@ test('headless Chrome (@media(hover:none)): touch devices keep board action visi
   const upstreamCss = loadUpstreamSessionPanelCss()
   const html = buildPanelFixtureHtml(kodeCss, upstreamCss)
 
-  await withCdpPage(chrome, [
+  await withCdpPage([
     '--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2',
   ], async ({ cdp, evaluate }) => {
     await cdp('Page.enable')

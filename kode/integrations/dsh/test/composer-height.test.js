@@ -1,13 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const guardSource = readFileSync(new URL('../src/agent-client/composer-height-guard.js', import.meta.url), 'utf8')
@@ -199,31 +198,13 @@ html,body{margin:0}
 
   const dir = await mkdtemp(join(tmpdir(), 'kode-composer-height-'))
   const htmlPath = join(dir, 'composer-height.html')
-  const userDataDir = join(dir, 'chrome-profile')
   await writeFile(htmlPath, html, 'utf8')
 
-  const chrome = spawn(CHROME_PATH, [
-    ...headlessArgs,
-    '--no-sandbox',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-composer-height-chrome-' })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) { clearTimeout(timeout); resolve(match[1]) }
-      })
-      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
-    })
-    const port = new URL(wsUrl).port
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(response => response.json())
     ws = new WebSocket((targets.find(row => row.type === 'page') ?? targets[0]).webSocketDebuggerUrl)
     await new Promise((resolve, reject) => {
@@ -357,9 +338,7 @@ html,body{margin:0}
     assert.equal(states.inline.adjusted, false, 'a sentinel without a trailing newline is untouched')
   } finally {
     ws?.close()
-    const exited = new Promise(resolve => chrome.once('exit', resolve))
-    chrome.kill('SIGTERM')
-    await exited
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    await chrome.close()
+    await rm(dir, { recursive: true, force: true })
   }
 })
