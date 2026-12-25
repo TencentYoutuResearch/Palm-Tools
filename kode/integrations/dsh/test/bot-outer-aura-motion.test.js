@@ -1,12 +1,8 @@
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 /** Scheme 1 sidebar partner card outer hollow aura + orthogonal selected bar + unified fluid starlight avatar motion. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { spawn } from 'node:child_process'
 import vm from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
@@ -373,30 +369,11 @@ test('unified CSS declares v6 C1 180° point-symmetric card counter-flow, GPU po
 const CHROME_PATH = resolveChrome()
 
 test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits only running/delegating while awaiting/done stay strictly stationary (opacity-only pulse/twinkle), coexists with selected Chrome bar, handles reduced-motion, and keeps 16px-72px avatar dots unclipped', { skip: !CHROME_PATH }, async () => {
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-dsh-aura-audit-'))
-  const chrome = spawn(CHROME_PATH, [
-    ...headlessArgs,
-    '--no-sandbox',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-dsh-aura-audit-' })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) { clearTimeout(timeout); resolve(match[1]) }
-      })
-      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
-    })
-
-    const port = new URL(wsUrl).port
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
     const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
     ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
@@ -1257,7 +1234,6 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
   } finally {
     try { ws?.close() } catch {}
-    try { chrome.kill('SIGKILL') } catch {}
-    await rm(userDataDir, { recursive: true, force: true })
+    await chrome.close()
   }
 })

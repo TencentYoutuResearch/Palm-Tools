@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
@@ -10,7 +9,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { previewSessionLineage, registerWorkspacePreviewApi } from '../src/attachment-preview-api.js'
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 
 const source = await readAgentClientSource()
 const stylesSource = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
@@ -310,36 +309,11 @@ test('ConversationFilePreview and ConversationDirectoryPreview render unified .k
 const CHROME_PATH = resolveChrome()
 
 test('headless Chromium box-model: .kode-preview-actions <a> and <button> match height, top, and bottom to 0px across rest, wrap, hover, and focus-visible', { skip: !CHROME_PATH }, async () => {
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-preview-align-chrome-'))
-  const chrome = spawn(CHROME_PATH, [
-    ...headlessArgs,
-    '--no-sandbox',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-preview-align-chrome-' })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) {
-          clearTimeout(timeout)
-          resolve(match[1])
-        }
-      })
-      chrome.on('exit', code => {
-        clearTimeout(timeout)
-        reject(new Error(`Chrome exited early (${code}): ${stderr}`))
-      })
-    })
-
-    const port = new URL(wsUrl).port
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(res => res.json())
     const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
     assert.ok(pageTarget?.webSocketDebuggerUrl)
@@ -611,7 +585,6 @@ test('headless Chromium box-model: .kode-preview-actions <a> and <button> match 
     )
   } finally {
     try { ws?.close() } catch {}
-    chrome.kill('SIGKILL')
-    await rm(userDataDir, { recursive: true, force: true }).catch(() => {})
+    await chrome.close()
   }
 })

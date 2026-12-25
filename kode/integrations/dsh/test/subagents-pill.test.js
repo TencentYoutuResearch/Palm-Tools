@@ -2,11 +2,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { readFile } from 'node:fs/promises'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 import { sessionTreeLinks } from '../src/messaging-api.js'
 import { botsView } from '../src/bots-api.js'
@@ -1319,29 +1316,11 @@ test('headless Chrome: SubagentsPill A1 center-symmetric aura and B1 20px avatar
   }
   const css = chunks.join('\n')
 
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-subagents-pill-chrome-'))
-  const chrome = spawn(CHROME_PATH, [
-    ...headlessArgs,
-    '--no-sandbox',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-subagents-pill-chrome-' })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) { clearTimeout(timeout); resolve(match[1]) }
-      })
-      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
-    })
-    const port = new URL(wsUrl).port
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
     ws = new WebSocket((targets.find(t => t.type === 'page') ?? targets[0]).webSocketDebuggerUrl)
     await new Promise((resolve, reject) => {
@@ -1503,12 +1482,7 @@ test('headless Chrome: SubagentsPill A1 center-symmetric aura and B1 20px avatar
     }
   } finally {
     ws?.close()
-    if (chrome.exitCode === null) {
-      const exited = new Promise(resolve => chrome.once('exit', resolve))
-      chrome.kill('SIGTERM')
-      await exited
-    }
-    await rm(userDataDir, { recursive: true, force: true })
+    await chrome.close()
   }
 })
 
@@ -1525,29 +1499,11 @@ test('headless Chrome: Proposal A popover panel renders compact tags, sticky hea
   }
   const css = chunks.join('\n')
 
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-subagents-popover-chrome-'))
-  const chrome = spawn(CHROME_PATH, [
-    ...headlessArgs,
-    '--no-sandbox',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-subagents-popover-chrome-' })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) { clearTimeout(timeout); resolve(match[1]) }
-      })
-      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
-    })
-    const port = new URL(wsUrl).port
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
     ws = new WebSocket((targets.find(t => t.type === 'page') ?? targets[0]).webSocketDebuggerUrl)
     await new Promise((resolve, reject) => {
@@ -1781,11 +1737,6 @@ test('headless Chrome: Proposal A popover panel renders compact tags, sticky hea
     assert.deepEqual(consoleErrors, [], 'no console errors in headless Chrome')
   } finally {
     ws?.close()
-    if (chrome.exitCode === null) {
-      const exited = new Promise(resolve => chrome.once('exit', resolve))
-      chrome.kill('SIGTERM')
-      await exited
-    }
-    await rm(userDataDir, { recursive: true, force: true })
+    await chrome.close()
   }
 })

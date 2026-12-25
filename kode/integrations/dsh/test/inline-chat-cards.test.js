@@ -1,13 +1,9 @@
 /** Inline chat cards (A1 BotProposalCard + B1 DelegationCreateCard) unit & headless Chrome layout tests. */
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
@@ -1183,29 +1179,11 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
     return vnodeToHtml(tree)
   }).join('\n')
 
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-inline-cards-chrome-'))
-  const chrome = spawn(chromePath, [
-    ...headlessArgs,
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    '--window-size=1024,900',
-    'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const chrome = await launchHeadlessChrome({ flags: ['--window-size=1024,900'], prefix: 'kode-inline-cards-chrome-' })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) { clearTimeout(timeout); resolve(match[1]) }
-      })
-      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
-    })
-
-    const port = new URL(wsUrl).port
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
     const pageTarget = targets.find(item => item.type === 'page') ?? targets[0]
     assert.ok(pageTarget?.webSocketDebuggerUrl)
@@ -1396,8 +1374,7 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
     }
   } finally {
     try { ws?.close() } catch {}
-    chrome.kill('SIGKILL')
-    await rm(userDataDir, { recursive: true, force: true })
+    await chrome.close()
   }
 })
 
@@ -1811,29 +1788,11 @@ test('headless Chrome wallpaper scene regression: real DSH dark & light tokens o
   )
   const wallpaperDataUrl = `data:image/svg+xml,${highContrastWallpaperSvg}`
 
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kode-inline-cards-scene-'))
-  const chrome = spawn(chromePath, [
-    ...headlessArgs,
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    '--window-size=1024,1400',
-    'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const chrome = await launchHeadlessChrome({ flags: ['--window-size=1024,1400'], prefix: 'kode-inline-cards-scene-' })
 
   let ws
   try {
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15000)
-      let stderr = ''
-      chrome.stderr.on('data', chunk => {
-        stderr += chunk.toString()
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) { clearTimeout(timeout); resolve(match[1]) }
-      })
-      chrome.on('exit', code => { clearTimeout(timeout); reject(new Error(`Chrome exited early (${code}): ${stderr}`)) })
-    })
-
-    const port = new URL(wsUrl).port
+    const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())
     const pageTarget = targets.find(item => item.type === 'page') ?? targets[0]
     assert.ok(pageTarget?.webSocketDebuggerUrl)
@@ -2147,7 +2106,6 @@ ${kodeCss}
     }
   } finally {
     try { ws?.close() } catch {}
-    chrome.kill('SIGKILL')
-    await rm(userDataDir, { recursive: true, force: true })
+    await chrome.close()
   }
 })

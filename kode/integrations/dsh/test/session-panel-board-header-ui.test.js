@@ -1,12 +1,8 @@
-import { headlessArgs, resolveChrome } from './headless-chrome.js'
+import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { readAgentClientSource } from '../scripts/build-agent-client.js'
 
 const source = await readAgentClientSource()
@@ -57,34 +53,11 @@ function loadUpstreamSessionPanelCss() {
 `
 }
 
-async function withCdpPage(chromePath, extraArgs, run) {
-  const dir = await mkdtemp(join(tmpdir(), 'kode-board-header-'))
-  const browser = spawn(chromePath, [
-    ...headlessArgs,
-    ...extraArgs,
-    '--disable-gpu',
-    '--no-sandbox',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${join(dir, 'chrome-profile')}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+async function withCdpPage(extraArgs, run) {
+  const browser = await launchHeadlessChrome({ flags: [...extraArgs, '--disable-gpu', '--no-sandbox'], prefix: 'kode-board-header-chrome-' })
   let ws
   try {
-    const debuggerUrl = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Chrome DevTools startup timed out')), 15000)
-      let stderr = ''
-      browser.stderr.on('data', chunk => {
-        stderr += chunk
-        const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
-        if (match) {
-          clearTimeout(timer)
-          resolve(match[1])
-        }
-      })
-      browser.once('error', error => { clearTimeout(timer); reject(error) })
-      browser.once('exit', code => { clearTimeout(timer); reject(new Error(`Chrome exited (${code}): ${stderr}`)) })
-    })
-    const port = new URL(debuggerUrl).port
+    const port = browser.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(10000) }).then(r => r.json())
     const page = targets.find(t => t.type === 'page') ?? targets[0]
     assert.ok(page?.webSocketDebuggerUrl, 'Chrome opened a debuggable page target')
@@ -120,11 +93,14 @@ async function withCdpPage(chromePath, extraArgs, run) {
     return await run({ cdp, evaluate })
   } finally {
     ws?.close()
-    if (browser.pid && browser.exitCode === null && browser.signalCode === null) {
-      await new Promise(resolve => { browser.once('exit', resolve); browser.kill() })
-    }
-    await rm(dir, { recursive: true, force: true })
+    await browser.close()
   }
+}
+
+/** The section title keeps the full width of its text (nothing squeezes or truncates it) and ends before its action button. */
+function assertTitleUnobstructed({ titleRect, titleNaturalWidth, btnRect }, label = 'section title') {
+  assert.ok(titleRect.width > 0 && Math.abs(titleRect.width - titleNaturalWidth) <= 0.5 && titleRect.right <= btnRect.left,
+    `${label} is unobstructed (width ${titleRect.width} vs text ${titleNaturalWidth}, right ${titleRect.right} <= ${btnRect.left})`)
 }
 
 function buildPanelFixtureHtml(kodeCss, upstreamCss) {
@@ -278,6 +254,17 @@ function buildPanelFixtureHtml(kodeCss, upstreamCss) {
           cy: +(r.top + r.height / 2).toFixed(2),
         }
       }
+      // Width the title text takes on one line when nothing squeezes or truncates it, measured
+      // on a copy of the title outside the flex flow. The title box must equal it whatever the
+      // glyphs weigh: the ubuntu CI image has no CJK font and draws 伙伴看板 as four narrow boxes.
+      const naturalTextWidth = el => {
+        const probe = el.cloneNode(true)
+        probe.style.cssText = 'position:absolute;visibility:hidden;width:max-content;max-width:none;overflow:visible'
+        el.parentNode.appendChild(probe)
+        const width = probe.getBoundingClientRect().width
+        probe.remove()
+        return +width.toFixed(2)
+      }
       const actionsCs = getComputedStyle(actions)
       const btnCs = getComputedStyle(btn)
       const gripCs = getComputedStyle(grip)
@@ -290,6 +277,7 @@ function buildPanelFixtureHtml(kodeCss, upstreamCss) {
         focusWithin: head.matches(':focus-within'),
         headRect: box(head),
         titleRect: box(title),
+        titleNaturalWidth: naturalTextWidth(title),
         actionsRect: box(actions),
         btnRect: btnBox,
         gripRect: gripBox,
@@ -351,7 +339,7 @@ test('headless Chrome (@media(hover:hover)): board action icon and drag grip are
   const upstreamCss = loadUpstreamSessionPanelCss()
   const html = buildPanelFixtureHtml(kodeCss, upstreamCss)
 
-  await withCdpPage(chrome, [
+  await withCdpPage([
     '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
   ], async ({ cdp, evaluate }) => {
     await cdp('Page.enable')
@@ -375,8 +363,15 @@ test('headless Chrome (@media(hover:hover)): board action icon and drag grip are
     assert.equal(restBoard.actionsStyle.pointerEvents, 'none', 'hidden board action takes no stray pointer hits at rest')
     assert.equal(restBoard.gripStyle.opacity, '0', 'drag grip is hidden at rest')
     assert.equal(restBoard.gripStyle.position, 'static', 'drag grip sits in flex flow instead of overlapping via position:absolute')
-    assert.ok(restBoard.titleRect.width > 40 && restBoard.titleRect.right <= restBoard.btnRect.left,
-      `section title is unobstructed (${restBoard.titleRect.right} <= ${restBoard.btnRect.left})`)
+    assertTitleUnobstructed(restBoard)
+    // Font independence: the title invariant must hold however wide the glyphs are, so replay it
+    // with a narrow and a wide title before restoring the fixture text.
+    const boardTitle = await evaluate("document.getElementById('title-board').textContent")
+    for (const text of ['ab', 'WWWWWWWWWW']) {
+      await evaluate(`document.getElementById('title-board').textContent = ${JSON.stringify(text)}`)
+      assertTitleUnobstructed(await evaluate("window.__measure('board')"), `section title "${text}"`)
+    }
+    await evaluate(`document.getElementById('title-board').textContent = ${JSON.stringify(boardTitle)}`)
     assert.ok(restBoard.btnRect.right <= restBoard.gripRect.left,
       `at rest, board action and grip never overlap (${restBoard.btnRect.right} <= ${restBoard.gripRect.left})`)
     assert.equal(restConnectors.actionsStyle.opacity, '0', 'connectors action icon is also hidden at rest')
@@ -481,7 +476,7 @@ test('headless Chrome (@media(hover:none)): touch devices keep board action visi
   const upstreamCss = loadUpstreamSessionPanelCss()
   const html = buildPanelFixtureHtml(kodeCss, upstreamCss)
 
-  await withCdpPage(chrome, [
+  await withCdpPage([
     '--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2',
   ], async ({ cdp, evaluate }) => {
     await cdp('Page.enable')

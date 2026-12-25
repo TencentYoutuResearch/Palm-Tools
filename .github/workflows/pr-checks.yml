@@ -134,17 +134,27 @@ jobs:
         if: steps.changes.outputs.dsh == 'true' || steps.changes.outputs.timers == 'true' || steps.changes.outputs.guard == 'true'
         with:
           node-version: '24'
-      - name: Test the DSH integration without a browser
+      - name: Configure headless Chrome for DSH browser tests
+        # The same contract as the frontend job of ci.yml. A missing browser
+        # fails here: without one the browser tests skip instead of failing.
+        if: steps.changes.outputs.dsh == 'true'
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome)"
+          test -x "$chrome"
+          "$chrome" --headless --no-sandbox --dump-dom about:blank > /dev/null
+          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
+          cd kode/integrations/dsh
+          CHROME_PATH="$chrome" node --input-type=module -e "const { resolveChrome } = await import('./test/headless-chrome.js'); if (!resolveChrome()) throw new Error('resolveChrome() finds no browser: the browser tests would be skipped')"
+      - name: Test the DSH integration
         if: steps.changes.outputs.dsh == 'true'
         working-directory: kode/integrations/dsh
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --include=optional --no-audit --no-fund
-          # Every test file except those that drive headless Chrome.
-          tests=()
-          while IFS= read -r file; do tests+=("$file"); done < <(grep -L "headless-chrome" test/*.test.js)
-          echo "Running ${#tests[@]} of $(find test -name '*.test.js' | wc -l | tr -d ' ') DSH test files"
-          node --test --test-concurrency=2 "${tests[@]}"
+          # The whole suite, the headless Chrome tests included. Leaving them to
+          # main let their teardown failures reach main (run 51725666683, #340).
+          npm test
       - name: Check single-source baselines
         if: steps.changes.outputs.guard == 'true'
         env:
