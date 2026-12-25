@@ -80,6 +80,17 @@ jobs:
   headless:
     name: Headless CLI (${{ matrix.os }})
     needs: changes
+    # The hosted macOS arm64 pool is scarce. This job and electron each have
+    # a leg on it, and asked together one of the two regularly waited 15
+    # minutes for a runner and was abandoned: 23 of 40 legs between runs
+    # 51526147020 and 51769796887. The macOS legs share one group per run, so
+    # the second only asks for its runner once the first has finished. A job
+    # waiting here has not requested a runner, so the acquisition limit does
+    # not apply to it. Every other leg gets a group of its own and is not
+    # held back.
+    concurrency:
+      group: ${{ matrix.os == 'macos-15' && format('macos-15-{0}', github.run_id) || format('{0}-{1}-{2}', github.job, matrix.os, github.run_id) }}
+      cancel-in-progress: false
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -99,7 +110,9 @@ jobs:
         with:
           workspaces: kode
       - run: cargo build --locked -p kode-cli -p kode-memory
-      - run: cargo test --locked -p kode-relay-protocol -p kode-cli -p kode-bridge -p kode-relay -p kode-sync-server -p kode-memory -- --test-threads=1
+      # cargo stops at the first failing test binary; without --no-fail-fast
+      # a red binary hides every binary after it.
+      - run: cargo test --locked --no-fail-fast -p kode-relay-protocol -p kode-cli -p kode-bridge -p kode-relay -p kode-sync-server -p kode-memory -- --test-threads=1
       - name: Test Unix CLI installer script
         if: runner.os != 'Windows'
         shell: bash
@@ -219,6 +232,10 @@ jobs:
   electron:
     name: Electron desktop engine and package (${{ matrix.os }})
     needs: changes
+    # The macOS leg waits for the headless one; see the concurrency block there.
+    concurrency:
+      group: ${{ matrix.os == 'macos-15' && format('macos-15-{0}', github.run_id) || format('{0}-{1}-{2}', github.job, matrix.os, github.run_id) }}
+      cancel-in-progress: false
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -254,7 +271,7 @@ jobs:
         run: python3 deploy/test_dmg_layout.py
       - name: Test shared PTY behavior
         run: |
-          cargo test --locked -p kode-core --lib pty::tests:: -- --test-threads=1
+          cargo test --locked --no-fail-fast -p kode-core --lib pty::tests:: -- --test-threads=1
       - name: Build SpecOps node bundle
         # kode-engine's SpecOps discovery test resolves the debug Node bundle.
         if: runner.os == 'macOS'
@@ -262,13 +279,13 @@ jobs:
         run: pnpm install --frozen-lockfile && pnpm -C frontend install --frozen-lockfile && pnpm build
       - name: Test desktop engine and CLI feature (macOS)
         if: runner.os == 'macOS'
-        run: cargo test --locked -p kode-engine -p kode-cli --features kode-cli/desktop-engine -- --test-threads=1
+        run: cargo test --locked --no-fail-fast -p kode-engine -p kode-cli --features kode-cli/desktop-engine -- --test-threads=1
       - name: Test desktop engine and CLI feature (Windows)
         if: runner.os == 'Windows'
         # These kode-engine unit tests assume POSIX paths, HOME, /bin/sh and
         # Windows-illegal filenames; the macOS rust/electron jobs cover them.
         run: >-
-          cargo test --locked -p kode-engine -p kode-cli --features kode-cli/desktop-engine -- --test-threads=1
+          cargo test --locked --no-fail-fast -p kode-engine -p kode-cli --features kode-cli/desktop-engine -- --test-threads=1
           --skip backend_admin::tests::which_finds_windows_executable_via_pathext
           --skip commands::avatar_generation_tests::avatar_prompt_is_single_line_and_contains_required_context
           --skip memory_mcp::tests::is_configured_for_spec_claude_uses_effective_user_config
@@ -344,47 +361,40 @@ jobs:
   # The push-main matrix is asynchronous, so a red main has no PR check to
   # report it. Keep the failed-run conclusion (GitHub then notifies watchers)
   # and add one explicit annotation + summary line for the GitHub watch flow.
-  # A cancelled job counts as well: a macOS request that waits too long is
-  # cancelled without running a step, the run fails, and no job reports a
-  # failure.
+  #
+  # The condition accepts one result only: success. The `needs` context is
+  # documented with success, failure, cancelled and skipped, but a matrix job
+  # with a leg that was never assigned a runner reports `abandoned`, and
+  # reports it for the whole matrix even when another leg failed a test (run
+  # 51769796887: Headless CLI (windows-latest) failed, the job said
+  # `abandoned`). A condition that lists the results it treats as broken
+  # skipped this job in ten runs; one that asks whether every job succeeded
+  # cannot be surprised by a result it has never seen.
   # There is no webhook/bot credential here: delivery into the Kode main
   # session depends on that existing watch connector polling notifications.
   main-failure-notice:
     name: Main CI failure notice
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    if: >-
+      ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          (needs.changes.result != 'success' || needs.headless.result != 'success' || needs.frontend.result != 'success' ||
+           needs.specops.result != 'success' || needs.electron.result != 'success') }}
     needs: [changes, headless, frontend, specops, electron]
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
     steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: kode/scripts
       - name: Annotate the failed main run
-        shell: bash
         env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          HEADLESS_RESULT: ${{ needs.headless.result }}
-          FRONTEND_RESULT: ${{ needs.frontend.result }}
-          SPECOPS_RESULT: ${{ needs.specops.result }}
-          ELECTRON_RESULT: ${{ needs.electron.result }}
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
           HEAD_SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          failed=()
-          for pair in "changes:$CHANGES_RESULT" "headless:$HEADLESS_RESULT" "frontend:$FRONTEND_RESULT" "specops:$SPECOPS_RESULT" "electron:$ELECTRON_RESULT"; do
-            name="${pair%%:*}"
-            result="${pair##*:}"
-            if [[ "$result" == failure || "$result" == cancelled ]]; then
-              failed+=("$name=$result")
-            fi
-          done
-          message="Main CI failed at $HEAD_SHA (run $RUN_ID): ${failed[*]}. See $RUN_URL"
-          echo "::error title=Main CI failed::$message"
-          {
-            echo "## Main CI failed"
-            echo
-            echo "- Commit: \`$HEAD_SHA\`"
-            echo "- Run: $RUN_URL (id $RUN_ID)"
-            echo "- Failed or cancelled jobs: ${failed[*]}"
-            echo
-            echo "GitHub notifies repository watchers of the failed workflow run; the existing Kode GitHub watch flow can surface that notification in the main session. No webhook or bot credential is configured in this workflow."
-          } >> "$GITHUB_STEP_SUMMARY"
+        # Lists every leg that did not succeed from the jobs API, a leg that
+        # never got a runner included; see the script for why `needs` is not enough.
+        run: node kode/scripts/main-ci-notice.mjs
