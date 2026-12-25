@@ -27,7 +27,7 @@ export function machoKind(head) {
   return head?.length >= 4 ? MAGICS[Buffer.from(head.subarray(0, 4)).toString('hex')] : undefined
 }
 
-async function* blocks(readable) {
+export async function* blocks(readable) {
   let pending = Buffer.alloc(0)
   for await (const chunk of readable) {
     pending = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk)
@@ -39,9 +39,9 @@ async function* blocks(readable) {
   if (pending.length) throw new Error('Truncated tar stream')
 }
 
-const text = buffer => buffer.toString('utf8').split('\0', 1)[0]
+export const text = buffer => buffer.toString('utf8').split('\0', 1)[0]
 
-function octal(buffer) {
+export function octal(buffer) {
   // Never treat a base-256 (large file) size as an empty entry and skip its data.
   if (buffer[0] & 0x80) throw new Error('Unsupported base-256 tar size')
   const value = text(buffer).trim()
@@ -49,7 +49,7 @@ function octal(buffer) {
 }
 
 /** PAX extended headers carry paths longer than the 100-byte ustar field. */
-function paxPath(data) {
+export function paxPath(data) {
   let offset = 0
   while (offset < data.length) {
     const space = data.indexOf(' ', offset)

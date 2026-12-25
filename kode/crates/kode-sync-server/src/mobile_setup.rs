@@ -15,8 +15,34 @@ pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS session_creates(
     payload_json TEXT NOT NULL,
     status_code INTEGER,
     response_json TEXT,
+    created_at INTEGER NOT NULL DEFAULT 0,
     UNIQUE(binding_id, idempotency_key)
 );";
+
+/// The scope a setup request needs before it is sent to a desktop. A request
+/// that changes anything on the desktop, such as a session, an attachment,
+/// a memory verdict, a task board or a read cursor, needs `sessions.send`; a
+/// binding that may only read must never be able to make the desktop write.
+///
+/// Reads are named one by one. Anything else, including a kind added later,
+/// needs the write scope: an unclassified request fails closed.
+pub(super) fn setup_scope(kind: &str) -> &'static str {
+    const READ: &str = "sessions.content.read";
+    match kind {
+        "backends" | "models" | "directories"
+        | kode_relay_protocol::SETUP_KIND_IMAGE
+        | kode_relay_protocol::SETUP_KIND_HISTORY
+        | kode_relay_protocol::SETUP_KIND_FILE_PREVIEW
+        | kode_relay_protocol::SETUP_KIND_MEMORY_PENDING
+        | kode_relay_protocol::SETUP_KIND_MEMORY_SEARCH
+        | kode_relay_protocol::SETUP_KIND_MEMORY_RECENT
+        | kode_relay_protocol::SETUP_KIND_BOT_ROSTER
+        | kode_relay_protocol::SETUP_KIND_BOT_WATCHES
+        | kode_relay_protocol::SETUP_KIND_BOT_TASKS_LIST
+        | kode_relay_protocol::SETUP_KIND_SESSION_CURSOR_GET => READ,
+        _ => "sessions.send",
+    }
+}
 
 pub(super) async fn backends(
     axum::extract::State(state): axum::extract::State<ServerState>,
@@ -280,12 +306,7 @@ pub(super) async fn dispatch_for_boot(
     expected_boot: Option<&str>,
 ) -> Result<Reply, ApiError> {
     let creating = kind == "create_session";
-    let scope = if creating || kind == ATTACHMENT_KIND || kind == kode_relay_protocol::SETUP_KIND_MEMORY_REVIEW {
-        "sessions.send"
-    } else {
-        "sessions.content.read"
-    };
-    let auth = worker_auth_from_headers(state, headers, scope)?;
+    let auth = worker_auth_from_headers(state, headers, setup_scope(kind))?;
     let mut id = format!("setup_{}", Uuid::new_v4().simple());
     // A desktop monitor token can inspect and control a sibling Worker without
     // a mobile pairing. Wake that Worker before sending the setup frame so its
@@ -334,8 +355,8 @@ pub(super) async fn dispatch_for_boot(
                     "Desktop is offline; session was not created".into(),
                 ));
             }
-            db.execute("INSERT INTO session_creates(id,binding_id,device_id,idempotency_key,payload_json) VALUES(?1,?2,?3,?4,?5)",
-                params![id, auth.binding_id, auth.worker_id, key, payload.to_string()])?;
+            db.execute("INSERT INTO session_creates(id,binding_id,device_id,idempotency_key,payload_json,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![id, auth.binding_id, auth.worker_id, key, payload.to_string(), now_ms() as i64])?;
         }
     }
     if durable && !agent.as_ref().is_some_and(|agent| {
@@ -378,7 +399,7 @@ pub(super) async fn dispatch_for_boot(
     let result = tokio::time::timeout(timeout, rx).await;
     drop(guard);
     // Recheck revocation after the desktop read has completed.
-    worker_auth_from_headers(state, headers, scope)?;
+    worker_auth_from_headers(state, headers, setup_scope(kind))?;
     Ok(match result {
         // A restarted desktop may have reused the same local session number.
         Ok(Ok((boot, _))) if expected_boot.is_some_and(|expected| expected != boot) => {

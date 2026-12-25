@@ -169,6 +169,8 @@ pub async fn invoke(
         | "cloud_sync_workers"
         | "cloud_sync_rename_worker"
         | "cloud_sync_remove_worker"
+        | "cloud_sync_bindings"
+        | "cloud_sync_revoke_binding"
         | "cloud_sync_worker_inventory"
         | "cloud_sync_worker_sessions"
         | "cloud_sync_worker_history"
@@ -1318,6 +1320,16 @@ mod cloud_sync_rpc {
                 cloud_sync_remove_worker(
                     host.require::<CloudSyncManager>()?,
                     arg(&args, "workerId")?,
+                )
+                .await?,
+            ),
+            "cloud_sync_bindings" => value(
+                cloud_sync_bindings(host.require::<CloudSyncManager>()?).await?,
+            ),
+            "cloud_sync_revoke_binding" => value(
+                cloud_sync_revoke_binding(
+                    host.require::<CloudSyncManager>()?,
+                    arg(&args, "bindingId")?,
                 )
                 .await?,
             ),

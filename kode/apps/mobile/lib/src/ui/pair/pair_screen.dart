@@ -224,7 +224,9 @@ class _PairScreenState extends ConsumerState<PairScreen> {
   bool _handleQr(String raw) {
     final login = QrLoginHandoff.tryParseUri(raw);
     final palm = PalmHandoff.tryParse(raw);
-    final pair = PairingInvite.tryParseUri(raw);
+    // Read the pairing code without the address rule, so a code that points
+    // at an insecure address can be named instead of read as "not a code".
+    final pair = PairingInvite.tryParseUri(raw, allowInsecure: true);
     if (login == null && palm == null && pair == null) return false;
     setState(() {
       _scanning = false;
@@ -234,10 +236,63 @@ class _PairScreenState extends ConsumerState<PairScreen> {
       _approveQrLogin(login);
     } else if (palm != null) {
       _approvePalmHandoff(palm);
+    } else if (!PairingInvite.allowsServer(pair!.serverUrl)) {
+      _fail(AppStrings.of(context).pairErrorInsecure, _Card.scan);
     } else {
-      _claim(pair!, from: _Card.scan);
+      _confirmAndClaim(pair, from: _Card.scan);
     }
     return true;
+  }
+
+  /// A scanned code names the server that will carry everything this phone
+  /// sends from then on. The person confirms that address first; nothing is
+  /// sent until they do.
+  Future<void> _confirmAndClaim(
+    PairingInvite invite, {
+    required _Card from,
+  }) async {
+    if (_claiming) return;
+    final s = AppStrings.of(context);
+    final host = Uri.tryParse(invite.serverUrl)?.host ?? invite.serverUrl;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: Colors.transparent,
+        child: GlassSurface(
+          key: const ValueKey('pair-confirm-dialog'),
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                s.connectConfirmQuestion(host),
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 8),
+              Text(s.connectConfirmBody),
+              const SizedBox(height: 16),
+              Wrap(
+                children: [
+                  TextButton(
+                    key: const ValueKey('pair-confirm-cancel'),
+                    onPressed: () => Navigator.pop(context),
+                    child: Text(s.cancel),
+                  ),
+                  FilledButton(
+                    key: const ValueKey('pair-confirm-connect'),
+                    onPressed: () => Navigator.pop(context, true),
+                    child: Text(s.connectConfirmAction),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _claim(invite, from: from);
   }
 
   /// Decode a QR code from a photo in the library, for phones without a usable
@@ -383,11 +438,8 @@ class _PairScreenState extends ConsumerState<PairScreen> {
   /// nothing else; otherwise the three fields all have to be filled.
   bool get _manualReady {
     final server = _serverCtrl.text.trim();
-    final parsed = Uri.tryParse(server);
     final fields =
-        parsed != null &&
-        (parsed.scheme == 'http' || parsed.scheme == 'https') &&
-        parsed.host.isNotEmpty &&
+        PairingInvite.allowsServer(server) &&
         _pairingIdCtrl.text.trim().isNotEmpty &&
         _secretCtrl.text.trim().isNotEmpty;
     return fields ||
@@ -402,14 +454,16 @@ class _PairScreenState extends ConsumerState<PairScreen> {
     final serverUrl = _serverCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
     final pairingId = _pairingIdCtrl.text.trim();
     final secret = _secretCtrl.text.trim();
-    final parsed = Uri.tryParse(serverUrl);
-    if (parsed == null ||
-        (parsed.scheme != 'http' && parsed.scheme != 'https') ||
-        parsed.host.isEmpty ||
-        pairingId.isEmpty ||
-        secret.isEmpty) {
+    if (!PairingInvite.allowsServer(serverUrl)) {
       // Connect stays off until the fields are complete, so this is only for
       // a submit that got past it.
+      _fail(
+        AppStrings.of(context).pairErrorInsecure,
+        _Card.manual,
+      );
+      return;
+    }
+    if (serverUrl.isEmpty || pairingId.isEmpty || secret.isEmpty) {
       _fail(AppStrings.of(context).pairErrorIncomplete, _Card.manual);
       return;
     }
@@ -726,6 +780,15 @@ class _PairScreenState extends ConsumerState<PairScreen> {
             keyboardType: TextInputType.url,
             onChanged: _serverChanged,
           ),
+          if (_insecureServer)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(
+                s.pairErrorInsecure,
+                key: const ValueKey('pair-insecure-note'),
+                style: TextStyle(fontSize: 12, color: colors.error),
+              ),
+            ),
           _input(
             label: s.pairingIdField,
             controller: _pairingIdCtrl,
@@ -973,6 +1036,20 @@ class _PairScreenState extends ConsumerState<PairScreen> {
         ),
       ),
     );
+  }
+
+  /// The server field holds an address this phone will not connect to.
+  bool get _insecureServer {
+    final Uri? parsed;
+    try {
+      parsed = Uri.tryParse(_serverCtrl.text.trim());
+    } catch (_) {
+      return false;
+    }
+    return parsed != null &&
+        parsed.scheme == 'http' &&
+        parsed.host.isNotEmpty &&
+        !PairingInvite.allowInsecurePairing;
   }
 
   /// Editing a field is the start of fixing what the message was about.

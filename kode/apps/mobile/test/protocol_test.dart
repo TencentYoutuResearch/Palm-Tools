@@ -106,6 +106,31 @@ void main() {
       );
       expect(invite, isNull);
     });
+    test('a release phone refuses a code for an http server', () {
+      addTearDown(() => PairingInvite.allowInsecurePairingOverride = null);
+      PairingInvite.allowInsecurePairingOverride = false;
+      const code =
+          'kode://cloud-pair?server=http%3A%2F%2F127.0.0.1%3A18787&pairing_id=p&secret=s';
+      expect(PairingInvite.tryParseUri(code), isNull);
+      expect(PairingInvite.allowsServer('http://127.0.0.1:18787'), isFalse);
+      // The same code is readable when the rule is lifted, so a phone can
+      // say why it was refused.
+      expect(PairingInvite.tryParseUri(code, allowInsecure: true), isNotNull);
+      expect(
+        PairingInvite.tryParseUri(code.replaceFirst('http%3A', 'https%3A')),
+        isNotNull,
+      );
+    });
+
+    test('a debug phone may pair with a local http server', () {
+      expect(PairingInvite.allowInsecurePairing, isTrue);
+      expect(
+        PairingInvite.tryParseUri(
+          'kode://pair?server=http%3A%2F%2F127.0.0.1%3A18787&pairing_id=p&secret=s',
+        ),
+        isNotNull,
+      );
+    });
   });
 
   group('Endpoint URLs', () {

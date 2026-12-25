@@ -29,6 +29,16 @@ impl CloudSyncManager {
             .rename_worker(worker_id, display_name)
             .await
     }
+    pub async fn list_bindings(&self) -> Result<Value, String> {
+        kode_bridge::cloud_sync::CloudSyncManager::new(self.ctx.clone())
+            .list_bindings()
+            .await
+    }
+    pub async fn revoke_binding(&self, binding_id: &str) -> Result<(), String> {
+        kode_bridge::cloud_sync::CloudSyncManager::new(self.ctx.clone())
+            .revoke_binding(binding_id)
+            .await
+    }
     pub async fn remove_worker(&self, worker_id: &str) -> Result<Value, String> {
         decode(
             crate::backend_runtime::call(
@@ -236,6 +246,17 @@ pub async fn cloud_sync_remove_worker(
     worker_id: String,
 ) -> Result<Value, String> {
     manager.remove_worker(&worker_id).await
+}
+pub async fn cloud_sync_bindings(
+    manager: State<CloudSyncManager>,
+) -> Result<Value, String> {
+    manager.list_bindings().await
+}
+pub async fn cloud_sync_revoke_binding(
+    manager: State<CloudSyncManager>,
+    binding_id: String,
+) -> Result<(), String> {
+    manager.revoke_binding(&binding_id).await
 }
 pub async fn cloud_sync_worker_inventory(
     manager: State<CloudSyncManager>,

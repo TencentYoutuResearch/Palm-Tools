@@ -7,6 +7,7 @@
 //! HTTP(S) ingress; on a managed or legacy package it updates in place without
 //! removing the persistent data volume.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,73 @@ pub struct CloudDeployReq {
     pub update_existing: bool,
     #[serde(default)]
     pub reset_existing: bool,
+    /// Host interface the public ingress binds to. Absent, every interface.
+    #[serde(default)]
+    pub ingress_bind_address: Option<String>,
+    /// Source networks allowed to reach a Docker ingress, as addresses or
+    /// CIDR blocks. Empty allows every source. Meant for an ingress whose TLS
+    /// ends at a gateway in front of this host, where the hop to Caddy is
+    /// plain HTTP.
+    #[serde(default)]
+    pub ingress_allowed_cidrs: Vec<String>,
+}
+
+/// How the public ingress may be reached.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Ingress {
+    bind: Option<IpAddr>,
+    allowed_cidrs: Vec<String>,
+}
+
+/// An address or CIDR block in the form Caddy's `remote_ip` matcher takes.
+fn parse_cidr(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let (address, prefix) = match raw.split_once('/') {
+        Some((address, prefix)) => {
+            let address: IpAddr = address.parse().ok()?;
+            let prefix: u8 = prefix.parse().ok()?;
+            let bits = if address.is_ipv4() { 32 } else { 128 };
+            if prefix > bits {
+                return None;
+            }
+            (address, Some(prefix))
+        }
+        None => (raw.parse().ok()?, None),
+    };
+    match (address, prefix) {
+        (IpAddr::V4(ip), Some(prefix)) => {
+            // A block is written as its network address, so what it covers
+            // can be read off the configuration.
+            let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+            Some(format!("{}/{}", Ipv4Addr::from(u32::from(ip) & mask), prefix))
+        }
+        (address, Some(prefix)) => Some(format!("{address}/{prefix}")),
+        (address, None) => Some(address.to_string()),
+    }
+}
+
+fn validate_ingress(req: &CloudDeployReq, deployment_kind: &str) -> Result<Ingress, String> {
+    let bind = match req.ingress_bind_address.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) => Some(
+            raw.parse::<IpAddr>()
+                .map_err(|_| "the ingress bind address must be an IP address of this host".to_string())?,
+        ),
+    };
+    let mut allowed_cidrs = Vec::new();
+    for raw in &req.ingress_allowed_cidrs {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        allowed_cidrs.push(
+            parse_cidr(raw)
+                .ok_or_else(|| format!("invalid ingress source {raw}; use an IP address or CIDR block"))?,
+        );
+    }
+    if !allowed_cidrs.is_empty() && deployment_kind != "docker" {
+        return Err("allowed ingress sources need the Docker deployment, which puts Caddy in front of the sync server".into());
+    }
+    Ok(Ingress { bind, allowed_cidrs })
 }
 
 fn default_deployment_kind() -> String {
@@ -102,6 +170,7 @@ pub async fn deploy_cloud_sync(
     if req.update_existing && req.reset_existing {
         return Err("upgrade and clean install cannot be requested together".into());
     }
+    let ingress = validate_ingress(&req, deployment_kind)?;
     let remote_deploy_dir = if deployment_kind == "docker" {
         Some(validate_remote_deploy_dir(
             req.remote_deploy_dir
@@ -157,6 +226,7 @@ pub async fn deploy_cloud_sync(
             &server_url,
             req.update_existing,
             req.reset_existing,
+            &ingress,
         )?;
         run_ssh(&ssh_host, req.ssh_port, &update)
             .map_err(|error| fail(&app, "Extracting", "Docker package update failed", error))?;
@@ -239,20 +309,7 @@ pub async fn deploy_cloud_sync(
         emit(&app, "Extracting", "done", "installed");
 
         emit(&app, "StartingNew", "running", "starting sync service");
-        let public_url = shell_quote(&server_url);
-        let deployment_id_env = shell_quote(&deployment_id);
-        let start = format!(
-            "nohup env KODE_SYNC_BIND=0.0.0.0:{port} \
-         KODE_SYNC_DATABASE=$HOME/{dir}/data/kode-sync.db \
-         KODE_SYNC_PUBLIC_URL={public_url} \
-         KODE_SYNC_DEPLOYMENT_ID={deployment_id_env} \
-         RUST_LOG=info,kode_sync_server=info \
-         $HOME/{dir}/bin/kode sync-server \
-         > $HOME/{dir}/sync-server.log 2>&1 < /dev/null & \
-         echo $! > $HOME/{dir}/sync-server.pid",
-            port = req.remote_port,
-            dir = REMOTE_INSTALL_DIR,
-        );
+        let start = standalone_start_command(req.remote_port, &server_url, &deployment_id, ingress.bind);
         run_ssh(&ssh_host, req.ssh_port, &start)
             .map_err(|error| fail(&app, "StartingNew", "start failed", error))?;
         emit(&app, "StartingNew", "done", "started");
@@ -271,11 +328,7 @@ pub async fn deploy_cloud_sync(
             remote_dir.shell_expr,
         )
     } else {
-        format!(
-            "curl -fsS --max-time 3 http://127.0.0.1:{}/healthz | grep -F {}",
-            req.remote_port,
-            shell_quote(&deployment_id),
-        )
+        standalone_health_command(req.remote_port, &deployment_id, ingress.bind)
     };
     let mut last_error = String::new();
     for attempt in 1..=LOCAL_HEALTH_RETRIES {
@@ -412,8 +465,57 @@ pub async fn deploy_cloud_sync(
     Ok(CloudDeployResult { backend })
 }
 
+/// Starts the standalone sync server on `bind`, or on every interface.
+fn standalone_start_command(port: u16, server_url: &str, deployment_id: &str, bind: Option<IpAddr>) -> String {
+    format!(
+        "nohup env KODE_SYNC_BIND={bind}:{port} \
+         KODE_SYNC_DATABASE=$HOME/{dir}/data/kode-sync.db \
+         KODE_SYNC_PUBLIC_URL={public_url} \
+         KODE_SYNC_DEPLOYMENT_ID={deployment_id_env} \
+         RUST_LOG=info,kode_sync_server=info \
+         $HOME/{dir}/bin/kode sync-server \
+         > $HOME/{dir}/sync-server.log 2>&1 < /dev/null & \
+         echo $! > $HOME/{dir}/sync-server.pid",
+        bind = bind.map(|ip| ip.to_string()).unwrap_or_else(|| "0.0.0.0".into()),
+        port = port,
+        dir = REMOTE_INSTALL_DIR,
+        public_url = shell_quote(server_url),
+        deployment_id_env = shell_quote(deployment_id),
+    )
+}
+
+/// Checks a standalone sync server where it was told to listen.
+fn standalone_health_command(port: u16, deployment_id: &str, bind: Option<IpAddr>) -> String {
+    format!(
+        "curl -fsS --max-time 3 http://{bind}:{port}/healthz | grep -F {}",
+        shell_quote(deployment_id),
+        bind = bind.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        port = port,
+    )
+}
+
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+/// The Caddy site that fronts the sync server. A DevCloud host receives plain
+/// HTTP from the gateway that ended the client's TLS; every other host gets
+/// Caddy's own HTTPS. With allowed sources, a request that did not come from
+/// one of them is refused before it reaches the sync server.
+fn caddyfile(domain: &str, allowed_cidrs: &[String]) -> String {
+    let devcloud = domain.ends_with(".devcloud.woa.com");
+    let scheme = if devcloud { "http://" } else { "" };
+    let gate = if allowed_cidrs.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "  @not_gateway not remote_ip {}\n  respond @not_gateway 403\n",
+            allowed_cidrs.join(" ")
+        )
+    };
+    format!(
+        "{scheme}{domain} {{\n  encode zstd gzip\n{gate}  reverse_proxy sync-server:8787\n  header {{\n    Strict-Transport-Security \"max-age=31536000; includeSubDomains\"\n    X-Content-Type-Options \"nosniff\"\n    Referrer-Policy \"no-referrer\"\n    -Server\n  }}\n}}\n"
+    )
 }
 
 fn docker_install_command(
@@ -422,22 +524,14 @@ fn docker_install_command(
     server_url: &str,
     update_existing: bool,
     reset_existing: bool,
+    ingress: &Ingress,
 ) -> Result<String, String> {
     let domain = url::Url::parse(server_url)
         .map_err(|error| format!("invalid public sync URL: {error}"))?
         .host_str()
         .ok_or_else(|| "the public sync URL has no hostname".to_string())?
         .to_string();
-    let devcloud = domain.ends_with(".devcloud.woa.com");
-    let caddyfile = if devcloud {
-        format!(
-            "http://{domain} {{\n  encode zstd gzip\n  reverse_proxy sync-server:8787\n  header {{\n    Strict-Transport-Security \"max-age=31536000; includeSubDomains\"\n    X-Content-Type-Options \"nosniff\"\n    Referrer-Policy \"no-referrer\"\n    -Server\n  }}\n}}\n"
-        )
-    } else {
-        format!(
-            "{domain} {{\n  encode zstd gzip\n  reverse_proxy sync-server:8787\n  header {{\n    Strict-Transport-Security \"max-age=31536000; includeSubDomains\"\n    X-Content-Type-Options \"nosniff\"\n    Referrer-Policy \"no-referrer\"\n    -Server\n  }}\n}}\n"
-        )
-    };
+    let caddyfile = caddyfile(&domain, &ingress.allowed_cidrs);
     let dockerfile = r#"FROM alpine:3.22
 RUN apk add --no-cache ca-certificates curl && install -d /data
 COPY bin/kode /usr/local/bin/kode
@@ -465,7 +559,7 @@ ENTRYPOINT ["/usr/local/bin/kode", "sync-server"]
     restart: unless-stopped
     depends_on:
       sync-server: { condition: service_healthy }
-    ports: ["80:80", "443:443", "443:443/udp"]
+    ports: ["${KODE_SYNC_INGRESS_BIND}80:80", "${KODE_SYNC_INGRESS_BIND}443:443", "${KODE_SYNC_INGRESS_BIND}443:443/udp"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./data/caddy-data:/data
@@ -490,7 +584,12 @@ esac
 "#,
         compose_shell_function()
     );
-    let env_file = format!("KODE_SYNC_DOMAIN={domain}\nKODE_SYNC_LOG=info,kode_sync_server=info\n");
+    // An empty bind publishes every host interface; an address publishes that
+    // interface only.
+    let env_file = format!(
+        "KODE_SYNC_DOMAIN={domain}\nKODE_SYNC_LOG=info,kode_sync_server=info\nKODE_SYNC_INGRESS_BIND={}\n",
+        ingress.bind.map(|ip| format!("{ip}:")).unwrap_or_default()
+    );
 
     let clean_install = reset_existing && !update_existing;
     Ok(format!(
@@ -673,6 +772,7 @@ mod tests {
             "https://developer-any5.devcloud.woa.com",
             false,
             false,
+            &Ingress::default(),
         )
         .unwrap();
         assert!(command.contains("http://developer-any5.devcloud.woa.com"));
@@ -683,8 +783,102 @@ mod tests {
         assert!(command.contains("./data/caddy-data:/data"));
         assert!(!command.contains("kode-sync-data:/data"));
         assert!(command.contains("COPY bin/kode /usr/local/bin/kode"));
+        // Without a chosen interface the ingress is published on all of them.
+        assert!(command.contains(r#"ports: ["${KODE_SYNC_INGRESS_BIND}80:80", "${KODE_SYNC_INGRESS_BIND}443:443", "${KODE_SYNC_INGRESS_BIND}443:443/udp"]"#));
+        assert!(command.contains("KODE_SYNC_INGRESS_BIND=\n"));
+        assert!(!command.contains("remote_ip"));
         assert!(command.contains(r#"ENTRYPOINT ["/usr/local/bin/kode", "sync-server"]"#));
         assert!(!command.contains("COPY bin/kode-sync-server"));
+    }
+
+    #[test]
+    fn devcloud_ingress_admits_only_the_gateway_sources() {
+        let dir = validate_remote_deploy_dir(DEFAULT_REMOTE_DOCKER_DIR).unwrap();
+        let mut req = deploy_request("docker");
+        req.server_url = "https://sync.devcloud.woa.com".into();
+        req.ingress_bind_address = Some("192.0.2.5".into());
+        req.ingress_allowed_cidrs = vec!["198.51.100.3/24".into(), "192.0.2.7".into()];
+        let ingress = validate_ingress(&req, "docker").unwrap();
+        let command = docker_install_command(
+            &dir,
+            REMOTE_TARBALL,
+            "https://sync.devcloud.woa.com",
+            false,
+            false,
+            &ingress,
+        )
+        .unwrap();
+        // Plain HTTP from the gateway is answered only for the gateway's own
+        // networks; anything else that reaches the port is refused there.
+        assert!(command.contains("http://sync.devcloud.woa.com"));
+        assert!(command.contains("@not_gateway not remote_ip 198.51.100.0/24 192.0.2.7"));
+        assert!(command.contains("respond @not_gateway 403"));
+        // The refusal stands in front of the proxy in the file.
+        let gate = command.find("respond @not_gateway 403").unwrap();
+        let proxy = command.find("reverse_proxy sync-server:8787").unwrap();
+        assert!(gate < proxy);
+        // And the ingress is published on the one interface.
+        assert!(command.contains("KODE_SYNC_INGRESS_BIND=192.0.2.5:\n"));
+        assert!(command.contains(r#""${KODE_SYNC_INGRESS_BIND}443:443/udp""#));
+    }
+
+    #[test]
+    fn ingress_sources_and_interfaces_are_validated() {
+        assert_eq!(parse_cidr("198.51.100.3/24").as_deref(), Some("198.51.100.0/24"));
+        assert_eq!(parse_cidr(" 192.0.2.7 ").as_deref(), Some("192.0.2.7"));
+        assert_eq!(parse_cidr("2001:db8::/32").as_deref(), Some("2001:db8::/32"));
+        assert_eq!(parse_cidr("192.0.2.0/33"), None);
+        assert_eq!(parse_cidr("192.0.2.0/-1"), None);
+        assert_eq!(parse_cidr("gateway.internal"), None);
+        assert_eq!(parse_cidr("192.0.2.1:443"), None);
+
+        let mut req = deploy_request("docker");
+        req.ingress_allowed_cidrs = vec!["198.51.100.0/24".into()];
+        req.ingress_bind_address = Some("sync.internal".into());
+        assert!(validate_ingress(&req, "docker").is_err());
+        req.ingress_bind_address = Some("192.0.2.5".into());
+        req.ingress_allowed_cidrs = vec!["198.51.100.0/24".into(), "gateway.internal".into()];
+        assert!(validate_ingress(&req, "docker").unwrap_err().contains("invalid ingress source gateway.internal"));
+        req.ingress_allowed_cidrs = vec!["".into(), "198.51.100.0/24".into()];
+        assert_eq!(
+            validate_ingress(&req, "docker").unwrap(),
+            Ingress { bind: Some("192.0.2.5".parse().unwrap()), allowed_cidrs: vec!["198.51.100.0/24".into()] }
+        );
+        // A standalone server has no Caddy to check sources for it.
+        assert!(validate_ingress(&req, "standalone").is_err());
+        req.ingress_allowed_cidrs = Vec::new();
+        assert_eq!(
+            validate_ingress(&req, "standalone").unwrap(),
+            Ingress { bind: Some("192.0.2.5".parse().unwrap()), allowed_cidrs: Vec::new() }
+        );
+    }
+
+    #[test]
+    fn standalone_server_listens_where_it_was_told() {
+        let every = standalone_start_command(8787, "https://sync.example.com", "deploy-1", None);
+        assert!(every.contains("KODE_SYNC_BIND=0.0.0.0:8787"));
+        let one = standalone_start_command(8787, "https://sync.example.com", "deploy-1", Some("192.0.2.5".parse().unwrap()));
+        assert!(one.contains("KODE_SYNC_BIND=192.0.2.5:8787"));
+        assert!(!one.contains("0.0.0.0"));
+        // The health check follows the interface the server listens on.
+        assert!(standalone_health_command(8787, "deploy-1", None).contains("http://127.0.0.1:8787/healthz"));
+        assert!(standalone_health_command(8787, "deploy-1", Some("192.0.2.5".parse().unwrap())).contains("http://192.0.2.5:8787/healthz"));
+    }
+
+    fn deploy_request(deployment_kind: &str) -> CloudDeployReq {
+        CloudDeployReq {
+            name: "Sync".into(),
+            ssh_host: "sync.example.com".into(),
+            ssh_port: 22,
+            remote_port: 8787,
+            server_url: "https://sync.example.com".into(),
+            deployment_kind: deployment_kind.into(),
+            remote_deploy_dir: None,
+            update_existing: false,
+            reset_existing: false,
+            ingress_bind_address: None,
+            ingress_allowed_cidrs: Vec::new(),
+        }
     }
 
     #[test]
@@ -696,6 +890,7 @@ mod tests {
             "https://sync.example.com",
             false,
             false,
+            &Ingress::default(),
         )
         .unwrap();
         assert!(command.contains("sync.example.com {"));
@@ -711,6 +906,7 @@ mod tests {
             "https://sync.example.com",
             false,
             true,
+            &Ingress::default(),
         )
         .unwrap();
         assert!(command

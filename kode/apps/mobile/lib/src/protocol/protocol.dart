@@ -6,6 +6,8 @@ library;
 
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
+
 import 'subagents.dart';
 
 export 'subagents.dart';
@@ -726,7 +728,41 @@ class PairingInvite {
     required this.secret,
   });
 
-  static PairingInvite? tryParseUri(String raw) {
+  /// Whether a phone may claim a code for a plain `http://` server. Only a
+  /// debug build talking to a local server, or a build made with
+  /// `--dart-define=KODE_ALLOW_HTTP_PAIRING=true`, may. A code carries the
+  /// address the phone will then trust with everything it sends, so a
+  /// release build pairs over TLS or not at all.
+  static const bool _insecureByBuild =
+      kDebugMode || bool.fromEnvironment('KODE_ALLOW_HTTP_PAIRING');
+  static bool? _insecureOverride;
+  static bool get allowInsecurePairing =>
+      _insecureOverride ?? _insecureByBuild;
+
+  /// Tests run in debug mode, where a local server is allowed. A test of the
+  /// release rule sets this to `false` for its duration.
+  @visibleForTesting
+  static set allowInsecurePairingOverride(bool? allowed) =>
+      _insecureOverride = allowed;
+
+  /// Whether [serverUrl] is an address a phone may connect to.
+  static bool allowsServer(String serverUrl) {
+    final Uri? parsed;
+    try {
+      parsed = Uri.tryParse(serverUrl);
+    } catch (_) {
+      return false;
+    }
+    if (parsed == null || parsed.host.isEmpty) return false;
+    return parsed.scheme == 'https' ||
+        (allowInsecurePairing && parsed.scheme == 'http');
+  }
+
+  /// Reads a pairing code. The server in it must be one a phone may connect
+  /// to. [allowInsecure] only lifts that rule, so a caller can read a code
+  /// it must refuse and say why.
+  static PairingInvite? tryParseUri(String raw, {bool? allowInsecure}) {
+    final insecure = allowInsecure ?? allowInsecurePairing;
     final s = raw.trim();
     final Uri uri;
     try {
@@ -754,16 +790,52 @@ class PairingInvite {
         secret.isEmpty) {
       return null;
     }
-    final parsedServer = Uri.tryParse(serverUrl);
-    if (parsedServer == null ||
-        (parsedServer.scheme != 'http' && parsedServer.scheme != 'https') ||
-        parsedServer.host.isEmpty) {
+    final Uri? parsedServer;
+    try {
+      parsedServer = Uri.tryParse(serverUrl);
+    } catch (_) {
       return null;
     }
+    if (parsedServer == null || parsedServer.host.isEmpty) return null;
+    final secure = parsedServer.scheme == 'https' ||
+        (insecure && parsedServer.scheme == 'http');
+    if (!secure) return null;
     return PairingInvite(
       serverUrl: serverUrl.replaceAll(RegExp(r'/+$'), ''),
       pairingId: pairingId,
       secret: secret,
     );
   }
+}
+
+/// What the sync server reports about itself before any token is sent.
+class ServerHealth {
+  final String? version;
+
+  /// Features the server offers. Empty for a server that predates the list.
+  final Set<String> capabilities;
+
+  const ServerHealth({this.version, this.capabilities = const {}});
+
+  /// Whether the server names [capability]. A server that reports no list
+  /// names none: the caller probes it as it did before the list existed.
+  bool supports(String capability) => capabilities.contains(capability);
+
+  factory ServerHealth.fromJson(Map<String, dynamic> json) => ServerHealth(
+    version: json['version'] as String?,
+    capabilities: {
+      for (final capability in json['capabilities'] as List<dynamic>? ?? const [])
+        if (capability is String) capability,
+    },
+  );
+}
+
+/// Optional sync server features, as `/api/v1/healthz` names them.
+abstract final class ServerCapability {
+  /// Phone tokens expire and `POST /api/v1/auth/token` rotates one.
+  static const bindingsRotate = 'bindings.rotate';
+
+  /// Queue entries can be edited and steered into the running turn.
+  static const queueEdit = 'queue.edit';
+  static const queueSteer = 'queue.steer';
 }

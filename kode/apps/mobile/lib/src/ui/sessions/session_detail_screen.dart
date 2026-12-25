@@ -1084,8 +1084,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     final activity = ref
         .read(sessionActivityIndexProvider)
         .of(widget.sessionId, liveStatus: _liveStatus);
-    if (activity != SessionActivity.busy ||
-        summary?.steeringAvailable != true) {
+    if (activity != SessionActivity.busy || !_steeringAvailable(summary)) {
       return null;
     }
     final mobilePref = ref.read(busySendPreferenceProvider).valueOrNull;
@@ -1190,11 +1189,21 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
 
   /// The queue dock above the composer. One message is the dock itself; more
   /// collapse behind a count header, as they do on the desktop.
+  /// Whether the server in use can steer a queued message. A server that
+  /// reports no feature list is an older one: it is asked as before.
+  bool _serverSteers(WidgetRef ref) =>
+      ref.watch(serverHealthProvider)?.supports(ServerCapability.queueSteer) ??
+      true;
+
+  bool _steeringAvailable(SessionDto? summary) =>
+      (summary?.steeringAvailable ?? false) && _serverSteers(ref);
+
   Widget _serverQueue(
     List<QueuedInput> items,
     List<QueuedSessionMessage> local, {
     required bool canSteerNow,
     required bool steeringAvailable,
+    required String steerUnsupportedHint,
     required QueueStalled? stalled,
   }) {
     final total = items.length + local.length;
@@ -1330,7 +1339,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
             if (cantSteer)
               _dockNotice(
                 Icons.info_outline_rounded,
-                s.steerUnsupportedHint,
+                steerUnsupportedHint,
                 color: colors.onSurfaceVariant,
               ),
             if (expanded)
@@ -1910,8 +1919,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final running = activity == SessionActivity.busy;
     // Only the desktop knows whether the running Agent can take a message
-    // mid-turn; every "insert now" target waits for it to say so.
-    final canSteerNow = running && (summary?.steeringAvailable ?? false);
+    // mid-turn; every "insert now" target waits for it to say so. A sync
+    // server that reports its features and leaves queue steering out cannot
+    // carry the request either.
+    final serverSteers = _serverSteers(ref);
+    final canSteerNow = running && _steeringAvailable(summary);
     if (_cachedRevision != _transcriptRevision || _cachedRunning != running) {
       _cachedRevision = _transcriptRevision;
       _cachedRunning = running;
@@ -2100,7 +2112,11 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                 summary?.queuedInputs ?? const [],
                 localQueue,
                 canSteerNow: canSteerNow,
-                steeringAvailable: summary?.steeringAvailable == true,
+                steeringAvailable: _steeringAvailable(summary),
+                // The reason is named where it lies: the Agent, or the server.
+                steerUnsupportedHint: serverSteers
+                    ? AppStrings.of(context).steerUnsupportedHint
+                    : AppStrings.of(context).steerUnsupportedServer,
                 stalled: summary?.queueStalled,
               ),
             ],

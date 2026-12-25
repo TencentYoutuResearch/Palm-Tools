@@ -37,6 +37,15 @@ test('plans PR check script unit tests when their sources change', () => {
   assert.equal(planVerification(['kode/scripts/bare-cjk-allowlist.json'], 'auto').length, 0);
 });
 
+test('plans the Linux bundle guards when the bundle or its build files change', () => {
+  const checks = planVerification(['kode/deploy/build-remote-memory-bridge.sh', 'kode/deploy/linux-bundle-source.mjs'], 'auto');
+  assert.deepEqual(checks.map(({ command, args }) => [command, ...args]), [
+    ['node', '--test', 'deploy/linux-bundle-source.test.mjs'],
+    ['bash', 'deploy/test_prebuilt_bundles.sh'],
+  ]);
+  assert.equal(planVerification(['kode/run.sh'], 'auto').length, 0);
+});
+
 test('isolates runtime configuration without mutating the parent environment', () => {
   const env = {
     KODE_GUI_RUNTIME: 'desktop', KODE_SPECOPS_BIN: '/mock/specops',

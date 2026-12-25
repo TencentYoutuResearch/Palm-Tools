@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findMachOInTgz } from '../../deploy/vendor-macho.mjs'
+import { enforceBundleFreshness } from '../../deploy/linux-bundle-source.mjs'
 
 // deploy/resources is copied once, outside app.asar and the DSH tarball.
 // Reject extra variants, original artwork, links and incomplete sets before signing.
@@ -42,6 +43,9 @@ if (process.argv[2] === '--check-avatars') process.exit(0)
 // without Developer ID signing; such a binary cannot be signed inside a tarball.
 const nested = await findMachOInTgz(join(resources, 'extensions/kode-new-ui/vendor/kode-dsh.tgz'))
 if (nested.length) throw new Error('Nested Mach-O in vendored plugin: ' + nested.map(file => `${file.path} (${file.kind})`).join(', '))
+// The Linux bundle beside these resources is copied, never rebuilt here. It
+// has to come from the sources this app is packaged from.
+await enforceBundleFreshness(join(resources, 'kode-remote-memory-bridge-linux-musl.tar.gz'), { root })
 const { packager } = await import('@electron/packager')
 const profile = process.argv[2] ?? 'release'
 if (!['release', 'debug'].includes(profile)) throw new Error('Expected release or debug profile')

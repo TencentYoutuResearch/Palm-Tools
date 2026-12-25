@@ -5,6 +5,7 @@
   import {
     ipc,
     type CloudBackendSummary,
+    type CloudBinding,
     type CloudDeployProgress,
     type CloudPairingPayload,
     type CloudSyncStatus,
@@ -12,6 +13,7 @@
   import Icon from './Icon.svelte'
   import { currentLocale, t } from './i18n'
   import { outsidePressClose } from './outside_close'
+  import { formatLocalDateTimeShort } from './time'
 
   /** `embedded` renders the body inside Settings, which owns the frame,
    *  Escape and focus. */
@@ -54,7 +56,13 @@
   let remotePort = $state('8787')
   let publicUrl = $state('')
   let remoteDeployDir = $state('')
+  let ingressBind = $state('')
+  let ingressSources = $state('')
   let resetExisting = $state(false)
+  /** Phones that can still reach the active sync server's desktop. */
+  let bindings = $state<CloudBinding[]>([])
+  let bindingsError = $state('')
+  let revokingId = $state('')
   let existingUrl = $state('')
   let deploySteps = $state(
     DEPLOY_STEPS.map((step) => ({ step, status: 'pending' as StepStatus })),
@@ -153,6 +161,38 @@
     } catch (reason) {
       if (showError) error = tr('pairing.statusFailed', { error: String(reason) })
     }
+    if (status?.connected) void refreshBindings()
+    else bindings = []
+  }
+
+  /** The phones paired with this desktop. A monitor binding is the desktop's
+   *  own and is managed by the desktop, so only phones are listed. */
+  async function refreshBindings() {
+    try {
+      const listed = await ipc.cloudSyncBindings()
+      bindings = listed.bindings.filter((binding) => binding.kind === 'mobile')
+      bindingsError = ''
+    } catch (reason) {
+      bindings = []
+      bindingsError = String(reason)
+    }
+  }
+
+  async function revokeBinding(bindingId: string) {
+    if (busy) return
+    busy = 'pairing'
+    revokingId = bindingId
+    error = ''
+    try {
+      await ipc.cloudSyncRevokeBinding(bindingId)
+      await refreshBindings()
+      await refreshStatus()
+    } catch (reason) {
+      error = tr('pairing.devices.revokeFailed', { error: String(reason) })
+    } finally {
+      revokingId = ''
+      busy = ''
+    }
   }
 
   async function createPairing(targetUrl = activeBackend?.server_url ?? '') {
@@ -248,6 +288,8 @@
         remote_deploy_dir: sshDeployKind === 'docker' ? remoteDeployDir.trim() : null,
         update_existing: redeployingCurrent,
         reset_existing: !redeployingCurrent && resetExisting,
+        ingress_bind_address: ingressBind.trim() || null,
+        ingress_allowed_cidrs: ingressSources.split(/[\s,]+/).filter(Boolean),
       })
       await refreshStatus()
       selectedBackendId = result.backend.id
@@ -297,6 +339,8 @@
     remotePort = '8787'
     publicUrl = ''
     remoteDeployDir = ''
+    ingressBind = ''
+    ingressSources = ''
     resetExisting = false
     resetDeploySteps()
     view = 'deploy'
@@ -440,6 +484,53 @@
                   <span>{tr('pairing.waitingHint')}</span>
                 </div>
               </div>
+            {/if}
+
+            {#if status?.connected}
+              <section class="paired-devices" aria-label={tr('pairing.devices.title')}>
+                <div class="paired-devices-head">
+                  <strong>{tr('pairing.devices.title')}</strong>
+                  <span>{tr('pairing.devices.count', { count: bindings.length })}</span>
+                </div>
+                {#if bindingsError}
+                  <p class="paired-devices-note">{tr('pairing.devices.loadFailed', { error: bindingsError })}</p>
+                {:else if bindings.length === 0}
+                  <p class="paired-devices-note">{tr('pairing.devices.empty')}</p>
+                {/if}
+                {#if bindings.length > 0}
+                  <ul class="paired-devices-list">
+                    {#each bindings as binding (binding.binding_id)}
+                      <li>
+                        <div class="paired-device-copy">
+                          <span class="paired-device-name">{binding.mobile_name}</span>
+                          <span class="paired-device-meta">
+                            {binding.expired
+                              ? tr('pairing.devices.expired')
+                              : tr('pairing.devices.lastUsed', {
+                                  time: formatLocalDateTimeShort(new Date(binding.last_used_at ?? binding.created_at).toISOString()),
+                                })}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          class="text-button paired-device-revoke"
+                          data-binding-id={binding.binding_id}
+                          onclick={() => void revokeBinding(binding.binding_id)}
+                          disabled={Boolean(busy)}
+                          aria-busy={revokingId === binding.binding_id}
+                        >
+                          {#if revokingId === binding.binding_id}
+                            <span class="spinner" aria-hidden="true"></span>
+                          {:else}
+                            <Icon name="x" size={13} />
+                          {/if}
+                          {tr('pairing.devices.revoke')}
+                        </button>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+              </section>
             {/if}
 
             <div class="backend-actions">
@@ -652,6 +743,41 @@
                   />
                   <p>{tr('pairing.deploy.remoteDirHint')}</p>
                 </div>
+              {/if}
+
+              {#if !redeployingCurrent}
+                <div class="field">
+                  <label for="cloud-ingress-bind">{tr('pairing.deploy.ingressBind')}</label>
+                  <input
+                    id="cloud-ingress-bind"
+                    type="text"
+                    bind:value={ingressBind}
+                    placeholder="0.0.0.0"
+                    autocomplete="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    disabled={Boolean(busy)}
+                    aria-describedby="cloud-ingress-bind-hint"
+                  />
+                  <p id="cloud-ingress-bind-hint">{tr('pairing.deploy.ingressBindHint')}</p>
+                </div>
+                {#if sshDeployKind === 'docker'}
+                  <div class="field">
+                    <label for="cloud-ingress-sources">{tr('pairing.deploy.ingressSources')}</label>
+                    <input
+                      id="cloud-ingress-sources"
+                      type="text"
+                      bind:value={ingressSources}
+                      placeholder="10.0.0.0/8, 192.0.2.1"
+                      autocomplete="off"
+                      autocapitalize="none"
+                      spellcheck="false"
+                      disabled={Boolean(busy)}
+                      aria-describedby="cloud-ingress-sources-hint"
+                    />
+                    <p id="cloud-ingress-sources-hint">{tr('pairing.deploy.ingressSourcesHint')}</p>
+                  </div>
+                {/if}
               {/if}
 
               {#if !redeployingCurrent}
@@ -975,8 +1101,19 @@
   .sync-state.waiting { color: var(--st-warn); }
   .sync-state div { display: grid; gap: 2px; }
   .sync-state span { color: var(--fg-secondary); font-size: var(--fs-xs); line-height: 1.4; }
+  .paired-devices { display: grid; gap: var(--sp-2); }
+  .paired-devices-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); font-size: var(--fs-sm); }
+  .paired-devices-head span { color: var(--fg-secondary); font-size: var(--fs-xs); }
+  .paired-devices-note { margin: 0; color: var(--fg-secondary); font-size: var(--fs-xs); line-height: 1.4; }
+  .paired-devices-list { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid var(--bd-default); }
+  .paired-devices-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3); background: var(--bg-input); }
+  .paired-devices-list li + li { border-top: 1px solid var(--bd-default); }
+  .paired-device-copy { display: grid; min-width: 0; gap: 2px; }
+  .paired-device-name { overflow: hidden; color: var(--fg-primary); font-size: var(--fs-sm); text-overflow: ellipsis; white-space: nowrap; }
+  .paired-device-meta { color: var(--fg-secondary); font-size: var(--fs-xs); }
   .text-button { display: inline-flex; width: fit-content; align-items: center; gap: 6px; border: 0; background: transparent; padding: 0; color: var(--fg-secondary); font: var(--fs-sm) var(--font-ui); cursor: pointer; }
   .text-button:hover:not(:disabled) { color: var(--acc); }
+  .text-button.paired-device-revoke { flex: none; }
   .backend-actions { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
   .qr-column { display: flex; flex-direction: column; gap: var(--sp-2); }
   .qr-frame { display: grid; width: 100%; aspect-ratio: 1; place-items: center; border-radius: var(--rad-md); background: #fff; padding: var(--sp-2); }

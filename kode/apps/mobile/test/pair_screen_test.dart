@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:kode_mobile/src/api/account_client.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
+import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/dsh_vector_icon.dart';
 import 'package:kode_mobile/src/ui/pair/pair_screen.dart';
@@ -296,29 +297,48 @@ void main() {
     expect(_chevron(DshGlyph.chevronDown), findsOneWidget);
   });
 
-  testWidgets('choosing a photo decodes the first Kode QR and claims it', (
+  testWidgets('a scanned code is claimed only after its server is confirmed', (
     tester,
   ) async {
-    var picks = 0;
-    var reads = 0;
+    var claims = 0;
+    PairingInvite? claimed;
     await _pumpPairScreen(
       tester,
-      pickQrPhoto: () async {
-        picks++;
-        return XFile('qr-photo.png');
-      },
-      readQrPhoto: (image) async {
-        reads++;
-        expect(image.path, 'qr-photo.png');
-        return ['https://example.com/not-a-kode-code', _pairingLink];
+      pickQrPhoto: () async => XFile('qr-photo.png'),
+      readQrPhoto: (image) async => [
+        'https://example.com/not-a-kode-code',
+        _pairingLink,
+      ],
+      claimPairing: (invite) async {
+        claims++;
+        claimed = invite;
+        throw const FormatException('stop after the claim');
       },
     );
 
     await _choosePhoto(tester);
     await tester.pumpAndSettle();
 
-    expect(picks, 1);
-    expect(reads, 1);
+    // The address is shown, and nothing has been sent.
+    expect(find.byKey(const ValueKey('pair-confirm-dialog')), findsOneWidget);
+    expect(find.text('Connect to sync.example.com?'), findsOneWidget);
+    expect(claims, 0);
+
+    await tester.tap(find.byKey(const ValueKey('pair-confirm-cancel')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('pair-confirm-dialog')), findsNothing);
+    expect(claims, 0);
+
+    await _choosePhoto(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('pair-confirm-connect')));
+    await tester.pumpAndSettle();
+
+    // Claimed against the address that was confirmed.
+    expect(claims, 1);
+    expect(claimed!.serverUrl, 'https://sync.example.com');
+    expect(claimed!.pairingId, 'pair_photo');
+    expect(claimed!.secret, 'kp_photo');
     // The code filled the form, which stays closed while the claim is made.
     await _openManualForm(tester);
     final inputs = tester
@@ -329,6 +349,95 @@ void main() {
     expect(inputs[2].controller!.text, 'kp_photo');
     expect(find.text(_photoError), findsNothing);
     expect(find.text(_notKodeError), findsNothing);
+  });
+
+  testWidgets('a code for an http server is refused by a release phone', (
+    tester,
+  ) async {
+    addTearDown(() => PairingInvite.allowInsecurePairingOverride = null);
+    PairingInvite.allowInsecurePairingOverride = false;
+    var claims = 0;
+    await _pumpPairScreen(
+      tester,
+      pickQrPhoto: () async => XFile('qr-photo.png'),
+      readQrPhoto: (image) async => [
+        'kode://cloud-pair?server=http%3A%2F%2Fsync.example.com&pairing_id=pair_x&secret=kp_x',
+      ],
+      claimPairing: (_) async {
+        claims++;
+        throw StateError('must not be reached');
+      },
+    );
+
+    await _choosePhoto(tester);
+    await tester.pumpAndSettle();
+
+    expect(claims, 0);
+    expect(find.byKey(const ValueKey('pair-confirm-dialog')), findsNothing);
+    expect(
+      find.text(
+        'This pairing code uses an insecure http address. Create a new code with an https server address.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(_notKodeError), findsNothing);
+  });
+
+  testWidgets('a debug phone may still pair with a local http server', (
+    tester,
+  ) async {
+    expect(PairingInvite.allowInsecurePairing, isTrue);
+    PairingInvite? claimed;
+    await _pumpPairScreen(
+      tester,
+      pickQrPhoto: () async => XFile('qr-photo.png'),
+      readQrPhoto: (image) async => [
+        'kode://cloud-pair?server=http%3A%2F%2F127.0.0.1%3A18787&pairing_id=pair_x&secret=kp_x',
+      ],
+      claimPairing: (invite) async {
+        claimed = invite;
+        throw const FormatException('stop after the claim');
+      },
+    );
+
+    await _choosePhoto(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('Connect to 127.0.0.1?'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('pair-confirm-connect')));
+    await tester.pumpAndSettle();
+    expect(claimed?.serverUrl, 'http://127.0.0.1:18787');
+  });
+
+  testWidgets('the manual form will not connect a release phone to http', (
+    tester,
+  ) async {
+    addTearDown(() => PairingInvite.allowInsecurePairingOverride = null);
+    PairingInvite.allowInsecurePairingOverride = false;
+    var claims = 0;
+    await _pumpPairScreen(
+      tester,
+      claimPairing: (_) async {
+        claims++;
+        throw StateError('must not be reached');
+      },
+    );
+    await _openManualForm(tester);
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'http://sync.example.com');
+    await tester.pump();
+    await tester.enterText(fields.at(1), 'pair_manual');
+    await tester.enterText(fields.at(2), 'kp_manual');
+    await tester.pump();
+
+    FilledButton connect() => tester.widget<FilledButton>(find.byKey(_connect));
+    expect(connect().onPressed, isNull);
+    expect(find.byKey(const ValueKey('pair-insecure-note')), findsOneWidget);
+    expect(claims, 0);
+
+    await tester.enterText(fields.at(0), 'https://sync.example.com');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('pair-insecure-note')), findsNothing);
+    expect(connect().onPressed, isNotNull);
   });
 
   testWidgets('cancelling the photo picker stays silent', (tester) async {

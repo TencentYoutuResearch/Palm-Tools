@@ -42,7 +42,34 @@ use tokio::sync::{broadcast, mpsc};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
+mod bindings;
 mod mobile_setup;
+
+use bindings::{
+    claim_pairing, create_pairing, current_binding, list_device_bindings, revoke_current_binding,
+    revoke_device_binding, rotate_token, Policy,
+};
+
+/// Optional server features, declared by `/api/v1/healthz` so a client can tell
+/// an old deployment from a broken route before it sends a request. A client
+/// treats a missing name as "not available" and an absent list as an older
+/// server it must probe as before.
+pub const CAPABILITIES: [&str; 9] = [
+    // A pairing claim issues exactly the scopes the pairing requested.
+    "pairing.scopes",
+    // Phone tokens expire and `POST /api/v1/auth/token` rotates one.
+    "bindings.rotate",
+    // A desktop lists and revokes its own bindings through
+    // `/api/v1/devices/:id/bindings`.
+    "bindings.device-revoke",
+    "queue.edit",
+    "queue.steer",
+    // Workbench roster, watches and task board.
+    "workbench.bots",
+    "session.cursor",
+    "session.dispatch-create",
+    "input.mode",
+];
 
 pub async fn run_from_env() -> anyhow::Result<()> {
     let (bind, database, url) = resolve_config(None, None, None)?;
@@ -86,12 +113,14 @@ pub async fn run_server(
         database_path,
         public_url,
     })?;
+    let sweeper = state.spawn_sweeper();
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(%bind, "kode sync server listening");
-    axum::serve(listener, build_router(state))
+    let result = axum::serve(listener, build_router(state))
         .with_graceful_shutdown(shutdown_signal())
-        .await?;
-    Ok(())
+        .await;
+    sweeper.abort();
+    result.map_err(anyhow::Error::from)
 }
 
 async fn shutdown_signal() {
@@ -118,15 +147,25 @@ const PAIRING_TTL_MS: u64 = 2 * 60 * 1000;
 const COMMAND_TTL_MS: u64 = 30 * 1000;
 const MONITOR_TARGET_TTL_MS: u64 = 30 * 1000;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
-const DEFAULT_SCOPES: [&str; 4] = [
+/// What a phone needs to use one desktop: list its sessions, read their
+/// content and send it input.
+const MOBILE_SCOPES: [&str; 3] = [
     "sessions.read",
     "sessions.content.read",
     "sessions.send",
+];
+/// `workers.monitor` selects any Worker of this server through a request
+/// header. Only a desktop holds it, and only over a binding its own device
+/// bearer minted; a pairing code never grants it, so a phone stays inside the
+/// desktop it scanned.
+const MONITOR_SCOPES: [&str; 4] = [
+    MOBILE_SCOPES[0],
+    MOBILE_SCOPES[1],
+    MOBILE_SCOPES[2],
     "workers.monitor",
 ];
 const WORKER_HEADER: &str = "x-kode-worker-id";
 const MOBILE_HEARTBEAT_MS: u64 = 15_000;
-
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub database_path: PathBuf,
@@ -143,6 +182,7 @@ struct Inner {
     public_url: String,
     allow_shared_inventory: parking_lot::Mutex<bool>,
     mirror_all_workers: bool,
+    policy: parking_lot::Mutex<Policy>,
     agents: parking_lot::Mutex<HashMap<String, AgentConnection>>,
     monitor_targets: parking_lot::Mutex<HashMap<String, u64>>,
     setup_pending: parking_lot::Mutex<mobile_setup::Pending>,
@@ -207,6 +247,10 @@ fn cloud_event(session_id: i64, kind: impl Into<String>, payload: Value) -> Clou
 enum ApiError {
     BadRequest(String),
     Unauthorized,
+    /// The token belongs to a binding whose lifetime ran out. It is distinct
+    /// from an unknown token so a phone can ask to pair again instead of
+    /// retrying a request that will keep failing.
+    TokenExpired,
     Forbidden(String),
     NotFound(String),
     Conflict(String),
@@ -221,6 +265,11 @@ impl IntoResponse for ApiError {
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
                 "invalid token".into(),
+            ),
+            Self::TokenExpired => (
+                StatusCode::UNAUTHORIZED,
+                "token_expired",
+                "binding expired; rotate the token before it expires or pair again".into(),
             ),
             Self::Forbidden(v) => (StatusCode::FORBIDDEN, "forbidden", v),
             Self::NotFound(v) => (StatusCode::NOT_FOUND, "not_found", v),
@@ -240,10 +289,19 @@ impl From<rusqlite::Error> for ApiError {
 
 impl ServerState {
     pub fn open(config: ServerConfig) -> anyhow::Result<Self> {
-        if let Some(parent) = config.database_path.parent() {
+        let policy = Policy::from_env();
+        let database_path = &config.database_path;
+        if let Some(parent) = database_path.parent() {
             std::fs::create_dir_all(parent)?;
+            bindings::restrict_directory(parent)?;
         }
-        let db = Connection::open(&config.database_path)?;
+        // The file holds conversation text and token hashes. Create it private
+        // so it never exists with wider permissions, even for the moment
+        // before the first statement runs; SQLite gives the WAL and shared
+        // memory files the mode of this file.
+        bindings::create_private(database_path)?;
+        bindings::restrict_file(database_path)?;
+        let db = Connection::open(database_path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -264,7 +322,8 @@ impl ServerState {
                device_id TEXT NOT NULL REFERENCES devices(id),
                secret_hash TEXT NOT NULL,
                expires_at INTEGER NOT NULL,
-               claimed_at INTEGER
+               claimed_at INTEGER,
+               scopes_json TEXT NOT NULL DEFAULT '[]'
              );
              CREATE TABLE IF NOT EXISTS bindings(
                id TEXT PRIMARY KEY,
@@ -273,7 +332,9 @@ impl ServerState {
                token_hash TEXT NOT NULL UNIQUE,
                scopes_json TEXT NOT NULL,
                created_at INTEGER NOT NULL,
-               revoked_at INTEGER
+               revoked_at INTEGER,
+               expires_at INTEGER,
+               last_used_at INTEGER
              );
              CREATE TABLE IF NOT EXISTS sessions(
                id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -324,6 +385,7 @@ impl ServerState {
             db.execute_batch("ALTER TABLE events ADD COLUMN history_only INTEGER NOT NULL DEFAULT 0")?;
         }
         db.execute_batch(mobile_setup::SCHEMA)?;
+        bindings::migrate_binding_columns(&db, &policy)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 db: parking_lot::Mutex::new(db),
@@ -336,6 +398,7 @@ impl ServerState {
                 mirror_all_workers: std::env::var("KODE_SYNC_MIRROR_ALL_WORKERS")
                     .ok()
                     .is_some_and(|value| value == "1"),
+                policy: parking_lot::Mutex::new(policy),
                 agents: parking_lot::Mutex::new(HashMap::new()),
                 monitor_targets: parking_lot::Mutex::new(HashMap::new()),
                 setup_pending: parking_lot::Mutex::new(HashMap::new()),
@@ -391,15 +454,12 @@ impl ServerState {
         }
     }
 
+    /// Phone bindings of `device_id` that can still authenticate. An expired
+    /// binding no longer counts: nobody can read through it, so it must not
+    /// keep session mirroring switched on either.
     fn binding_count(&self, device_id: &str) -> Result<u64, ApiError> {
         let db = self.inner.db.lock();
-        let count = db.query_row(
-            "SELECT COUNT(*) FROM bindings
-             WHERE device_id=?1 AND revoked_at IS NULL
-               AND id NOT LIKE 'desktop-monitor-%'",
-            [device_id],
-            |row| row.get::<_, i64>(0),
-        )?;
+        let count = bindings::live_binding_count(&db, device_id, now_ms())?;
         Ok(count.max(0) as u64)
     }
 
@@ -454,39 +514,6 @@ impl ServerState {
         Ok(expected.is_some_and(|v| constant_eq(&v, &token_hash(token))))
     }
 
-    fn mobile_auth(&self, token: &str, required_scope: &str) -> Result<BindingAuth, ApiError> {
-        let hash = token_hash(token);
-        let db = self.inner.db.lock();
-        let row = db
-            .query_row(
-                "SELECT id, device_id, scopes_json FROM bindings
-                 WHERE token_hash=?1 AND revoked_at IS NULL",
-                [hash],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((binding_id, device_id, scopes_json)) = row else {
-            return Err(ApiError::Unauthorized);
-        };
-        let scopes: Vec<String> = serde_json::from_str(&scopes_json)
-            .map_err(|_| ApiError::Internal("invalid binding scopes".into()))?;
-        if !scopes.iter().any(|scope| scope == required_scope) {
-            return Err(ApiError::Forbidden(format!(
-                "missing scope {required_scope}"
-            )));
-        }
-        Ok(BindingAuth {
-            binding_id,
-            device_id,
-            scopes,
-        })
-    }
 }
 
 fn ensure_worker_profile_columns(db: &Connection) -> rusqlite::Result<()> {
@@ -517,6 +544,7 @@ pub fn build_router(state: ServerState) -> Router {
         )
         .route("/api/v1/devices/:id/pairings", post(create_pairing))
         .route("/api/v1/pairings/:id/claim", post(claim_pairing))
+        .route("/api/v1/auth/token", post(rotate_token))
         .route("/api/v1/workers", get(list_workers))
         .route(
             "/api/v1/workers/:worker_id",
@@ -531,7 +559,17 @@ pub fn build_router(state: ServerState) -> Router {
             get(list_worker_sessions),
         )
         .route("/api/v1/agent/ws", get(agent_ws_upgrade))
-        .route("/api/v1/bindings/current", delete(revoke_current_binding))
+        .route(
+            "/api/v1/bindings/current",
+            get(current_binding).delete(revoke_current_binding),
+        )
+        // A desktop manages the bindings of its own device with its device
+        // bearer, which is the only credential that can address a device id.
+        .route("/api/v1/devices/:id/bindings", get(list_device_bindings))
+        .route(
+            "/api/v1/devices/:id/bindings/:binding_id",
+            delete(revoke_device_binding),
+        )
         .route(
             "/api/v1/sessions",
             get(list_sessions).post(mobile_setup::create).put(mobile_setup::create),
@@ -598,6 +636,7 @@ async fn healthz() -> Json<Value> {
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "deployment_id": std::env::var("KODE_SYNC_DEPLOYMENT_ID").ok(),
+        "capabilities": CAPABILITIES,
     }))
 }
 
@@ -710,7 +749,7 @@ async fn create_monitor_binding(
         return Err(ApiError::Unauthorized);
     }
     let access_token = random_token("kmob");
-    let scopes: Vec<String> = DEFAULT_SCOPES.iter().map(|v| (*v).to_string()).collect();
+    let scopes: Vec<String> = MONITOR_SCOPES.iter().map(|v| (*v).to_string()).collect();
     let scopes_json = serde_json::to_string(&scopes)
         .map_err(|_| ApiError::Internal("scope serialization failed".into()))?;
     let binding_id = format!("desktop-monitor-{}", Uuid::new_v4().simple());
@@ -1046,191 +1085,6 @@ async fn list_worker_sessions(
         .filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
         .collect::<Vec<_>>();
     Ok(Json(json!({ "sessions": sessions })))
-}
-
-#[derive(Deserialize)]
-struct PairingCreateReq {
-    #[serde(default)]
-    scopes: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct PairingResp {
-    pairing_id: String,
-    secret: String,
-    uri: String,
-    expires_at: u64,
-}
-
-async fn create_pairing(
-    axum::extract::State(state): axum::extract::State<ServerState>,
-    Path(device_id): Path<String>,
-    headers: HeaderMap,
-    Json(req): Json<PairingCreateReq>,
-) -> Result<Json<PairingResp>, ApiError> {
-    let token = bearer(&headers).ok_or(ApiError::Unauthorized)?;
-    if !state.device_authorized(&device_id, &token)? {
-        return Err(ApiError::Unauthorized);
-    }
-    let scopes = if req.scopes.is_empty() {
-        DEFAULT_SCOPES.iter().map(|v| (*v).to_string()).collect()
-    } else {
-        validate_scopes(&req.scopes)?
-    };
-    let pairing_id = format!("pair_{}", Uuid::new_v4().simple());
-    let secret = random_token("kp");
-    let expires_at = now_ms() + PAIRING_TTL_MS;
-    {
-        let db = state.inner.db.lock();
-        db.execute(
-            "INSERT INTO pairings(id, device_id, secret_hash, expires_at) VALUES(?1, ?2, ?3, ?4)",
-            params![
-                pairing_id,
-                device_id,
-                token_hash(&secret),
-                expires_at as i64
-            ],
-        )?;
-    }
-    let scopes_json = serde_json::to_string(&scopes).unwrap_or_else(|_| "[]".into());
-    let uri = format!(
-        "kode://cloud-pair?server={}&pairing_id={}&secret={}&scopes={}",
-        url::form_urlencoded::byte_serialize(state.inner.public_url.as_bytes()).collect::<String>(),
-        pairing_id,
-        url::form_urlencoded::byte_serialize(secret.as_bytes()).collect::<String>(),
-        url::form_urlencoded::byte_serialize(scopes_json.as_bytes()).collect::<String>()
-    );
-    Ok(Json(PairingResp {
-        pairing_id,
-        secret,
-        uri,
-        expires_at,
-    }))
-}
-
-#[derive(Deserialize)]
-struct ClaimPairingReq {
-    secret: String,
-    mobile_name: String,
-}
-
-#[derive(Serialize)]
-struct ClaimPairingResp {
-    server_url: String,
-    device_id: String,
-    device_name: String,
-    access_token: String,
-    scopes: Vec<String>,
-}
-
-async fn claim_pairing(
-    axum::extract::State(state): axum::extract::State<ServerState>,
-    Path(pairing_id): Path<String>,
-    Json(req): Json<ClaimPairingReq>,
-) -> Result<Json<ClaimPairingResp>, ApiError> {
-    if req.secret.is_empty() || req.mobile_name.trim().is_empty() {
-        return Err(ApiError::BadRequest(
-            "secret and mobile_name are required".into(),
-        ));
-    }
-    let access_token = random_token("kmob");
-    let scopes: Vec<String> = DEFAULT_SCOPES.iter().map(|v| (*v).to_string()).collect();
-    let scopes_json = serde_json::to_string(&scopes)
-        .map_err(|_| ApiError::Internal("scope serialization failed".into()))?;
-    let binding_id = format!("bind_{}", Uuid::new_v4().simple());
-    let (device_id, device_name) = {
-        let mut db = state.inner.db.lock();
-        let tx = db.transaction()?;
-        let row = tx
-            .query_row(
-                "SELECT p.device_id, d.name, p.secret_hash, p.expires_at, p.claimed_at
-                 FROM pairings p JOIN devices d ON d.id=p.device_id
-                 WHERE p.id=?1 AND d.revoked_at IS NULL",
-                [pairing_id.as_str()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, Option<i64>>(4)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((device_id, device_name, expected, expires_at, claimed_at)) = row else {
-            return Err(ApiError::NotFound("pairing not found".into()));
-        };
-        if claimed_at.is_some() {
-            return Err(ApiError::Conflict("pairing already claimed".into()));
-        }
-        if expires_at < now_ms() as i64 {
-            return Err(ApiError::Conflict("pairing expired".into()));
-        }
-        if !constant_eq(&expected, &token_hash(&req.secret)) {
-            return Err(ApiError::Unauthorized);
-        }
-        tx.execute(
-            "UPDATE pairings SET claimed_at=?1 WHERE id=?2 AND claimed_at IS NULL",
-            params![now_ms() as i64, pairing_id],
-        )?;
-        tx.execute(
-            "INSERT INTO bindings(id, device_id, mobile_name, token_hash, scopes_json, created_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                binding_id,
-                device_id,
-                req.mobile_name.trim(),
-                token_hash(&access_token),
-                scopes_json,
-                now_ms() as i64
-            ],
-        )?;
-        tx.commit()?;
-        (device_id, device_name)
-    };
-    let binding_count = state.binding_count(&device_id)?;
-    if let Some(agent) = state.inner.agents.lock().get_mut(&device_id) {
-        agent.sync_enabled = true;
-        let _ = agent.tx.send(ServerFrame::PairingBound { binding_count });
-    }
-    Ok(Json(ClaimPairingResp {
-        server_url: state.inner.public_url.clone(),
-        device_id,
-        device_name,
-        access_token,
-        scopes,
-    }))
-}
-
-async fn revoke_current_binding(
-    axum::extract::State(state): axum::extract::State<ServerState>,
-    headers: HeaderMap,
-) -> Result<StatusCode, ApiError> {
-    let token = bearer(&headers).ok_or(ApiError::Unauthorized)?;
-    let auth = state.mobile_auth(&token, "sessions.read")?;
-    {
-        let db = state.inner.db.lock();
-        db.execute(
-            "UPDATE bindings SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL",
-            params![now_ms() as i64, auth.binding_id],
-        )?;
-    }
-    let binding_count = state.binding_count(&auth.device_id)?;
-    let sync_enabled = state.sync_enabled(&auth.device_id)?;
-    if let Some(agent) = state.inner.agents.lock().get_mut(&auth.device_id) {
-        agent.sync_enabled = sync_enabled;
-        let _ = agent.tx.send(ServerFrame::BindingChanged {
-            sync_enabled,
-            binding_count,
-        });
-    }
-    state.publish_all_mobile(cloud_event(
-        0,
-        "binding.revoked",
-        json!({"binding_id": auth.binding_id}),
-    ));
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -2148,6 +2002,9 @@ struct BindingAuth {
     binding_id: String,
     device_id: String,
     scopes: Vec<String>,
+    /// When the binding stops authenticating; `None` for a binding that
+    /// does not expire.
+    expires_at: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -2945,7 +2802,7 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
 fn validate_scopes(scopes: &[String]) -> Result<Vec<String>, ApiError> {
     let mut result = Vec::new();
     for scope in scopes {
-        if !DEFAULT_SCOPES.contains(&scope.as_str()) {
+        if !MONITOR_SCOPES.contains(&scope.as_str()) {
             return Err(ApiError::BadRequest(format!("unsupported scope {scope}")));
         }
         if !result.contains(scope) {
@@ -3033,6 +2890,8 @@ fn now_ms() -> u64 {
 }
 
 #[cfg(test)]
+mod bindings_tests;
+#[cfg(test)]
 mod mobile_setup_tests;
 #[cfg(test)]
 mod multidevice_tests;
@@ -3084,7 +2943,7 @@ mod tests {
             db.execute(
                 "INSERT INTO bindings(id,device_id,mobile_name,token_hash,scopes_json,created_at)
                  VALUES('b','office','phone',?1,?2,1)",
-                params![token_hash("phone"), serde_json::to_string(&DEFAULT_SCOPES).unwrap()],
+                params![token_hash("phone"), serde_json::to_string(&MONITOR_SCOPES).unwrap()],
             )
             .unwrap();
         }

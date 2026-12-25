@@ -268,7 +268,7 @@ async fn mobile_monitor_scope_routes_sessions_to_the_selected_worker() {
              VALUES('office','office','phone',?1,?2,1)",
             params![
                 token_hash("office"),
-                serde_json::to_string(&DEFAULT_SCOPES).unwrap()
+                serde_json::to_string(&MONITOR_SCOPES).unwrap()
             ],
         )
         .unwrap();
@@ -365,7 +365,7 @@ async fn monitor_and_mobile_lists_hide_duplicate_runtime_identity() {
              VALUES('office','office','phone',?1,?2,1)",
             params![
                 token_hash("office"),
-                serde_json::to_string(&DEFAULT_SCOPES).unwrap()
+                serde_json::to_string(&MONITOR_SCOPES).unwrap()
             ],
         )
         .unwrap();
@@ -428,7 +428,7 @@ async fn monitor_request_enables_target_sync_until_its_lease_expires() {
              VALUES('office','office','phone',?1,?2,1)",
             params![
                 token_hash("office"),
-                serde_json::to_string(&DEFAULT_SCOPES).unwrap()
+                serde_json::to_string(&MONITOR_SCOPES).unwrap()
             ],
         )
         .unwrap();
@@ -669,7 +669,7 @@ async fn independent_devices_share_server_without_sharing_sessions_or_commands()
                 params![
                     device,
                     token_hash(device),
-                    serde_json::to_string(&DEFAULT_SCOPES).unwrap()
+                    serde_json::to_string(&MONITOR_SCOPES).unwrap()
                 ],
             )
             .unwrap();
@@ -837,7 +837,7 @@ async fn session_management_dispatches_rename_and_delete_to_the_owning_desktop()
              VALUES('office','office','phone',?1,?2,1)",
             params![
                 token_hash("office"),
-                serde_json::to_string(&DEFAULT_SCOPES).unwrap()
+                serde_json::to_string(&MONITOR_SCOPES).unwrap()
             ],
         )
         .unwrap();
@@ -932,7 +932,7 @@ async fn executed_delete_cleans_up_a_stale_cloud_session() {
              VALUES('office-binding','office','phone',?1,?2,1)",
             params![
                 token_hash("mobile"),
-                serde_json::to_string(&DEFAULT_SCOPES).unwrap()
+                serde_json::to_string(&MONITOR_SCOPES).unwrap()
             ],
         )
         .unwrap();
@@ -1018,7 +1018,7 @@ async fn offline_worker_sessions_are_removed_and_can_still_be_deleted() {
              VALUES('offline','offline','phone',?1,?2,1)",
             params![
                 token_hash("offline"),
-                serde_json::to_string(&DEFAULT_SCOPES).unwrap()
+                serde_json::to_string(&MONITOR_SCOPES).unwrap()
             ],
         )
         .unwrap();
@@ -1084,7 +1084,7 @@ async fn disconnect_expires_every_live_session_for_that_worker() {
              VALUES('worker','worker','phone',?1,?2,1)",
             params![
                 token_hash("worker"),
-                serde_json::to_string(&DEFAULT_SCOPES).unwrap()
+                serde_json::to_string(&MONITOR_SCOPES).unwrap()
             ],
         )
         .unwrap();
@@ -1136,7 +1136,7 @@ async fn offline_worker_removal_revokes_bindings_sessions_and_directory_entry() 
              VALUES('zombie-binding','zombie','phone',?1,?2,1)",
             params![
                 token_hash("zombie-token"),
-                serde_json::to_string(&DEFAULT_SCOPES).unwrap()
+                serde_json::to_string(&MONITOR_SCOPES).unwrap()
             ],
         )
         .unwrap();
@@ -1342,7 +1342,7 @@ impl MobileHarness {
                  VALUES('binding','office','phone',?1,?2,1)",
                 params![
                     token_hash("phone-token"),
-                    serde_json::to_string(&DEFAULT_SCOPES).unwrap()
+                    serde_json::to_string(&MONITOR_SCOPES).unwrap()
                 ],
             )
             .unwrap();
@@ -1535,7 +1535,7 @@ async fn mobile_hello_advertises_canonical_handshake_and_legacy_fields() {
     // Old wire fields stay intact.
     assert_eq!(payload["device_id"], "office");
     assert_eq!(payload["bound_device_id"], "office");
-    assert_eq!(payload["scopes"], json!(DEFAULT_SCOPES));
+    assert_eq!(payload["scopes"], json!(MONITOR_SCOPES));
     assert_eq!(payload["desktop_online"], false);
     assert_eq!(payload["event_seq"], 3);
     // Envelopes already stored before the protocol upgrade still deserialize.
