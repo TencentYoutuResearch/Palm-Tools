@@ -288,7 +288,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
       const preference = record.selection ?? creationModelPreference(runtime.profiles.defaultModelFor?.(profile.id),
         requestedModel ?? record.model, record.role?.reasoningEffort ?? effortRequest, record.role)
       const modelHint = preference?.model ?? record.model ?? profile.defaultModel
-      const models = (await runtime.adapter.listModels(provider, profile, modelHint)).filter(row => row.id !== 'default' || row.fastCapability || row.modelConfigOptions?.length)
+      const models = (await runtime.adapter.listModels(provider, profile, modelHint, Boolean(modelHint))).filter(row => row.id !== 'default' || row.fastCapability || row.modelConfigOptions?.length)
       let selection
       try {
         selection = resolveDefaultSelection(models, preference, record.model ?? profile.defaultModel, { cursor: profile.type === 'cursor', exact: Boolean(record.role?.model) })

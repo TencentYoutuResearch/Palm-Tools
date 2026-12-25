@@ -246,8 +246,43 @@ export class AgentRuntimeAdapter {
   async freshModels(provider, profileOverride, modelHint) {
     const profile = profileOverride ?? this.profile(provider)
     this.stop.signal.throwIfAborted()
-    const entry = this.probeCatalog(this.catalogKey(provider, profile, await this.extensionRevision?.() ?? 0, modelHint), provider, profile, process.cwd(), modelHint)
+    const entry = this.probeCatalog(this.catalogKey(provider, profile, await this.extensionRevision?.() ?? 0, modelHint), provider, profile, process.cwd(), modelHint, { mergeCachedControls: false })
     return (await entry.models).models
+  }
+  modelControlsUnprobed(profile, models, modelHint, selectedModelOnly) {
+    if (!modelHint || modelHint === 'default' || !Array.isArray(models) || !models.length) return false
+    const hasControls = row => Boolean(row?.reasoningEfforts?.length || row?.fastCapability || row?.modelConfigOptions?.length)
+    const partial = selectedModelOnly ?? (profile?.type !== 'codex' && profile?.protocol !== 'codex'
+      && models.some(row => row.controlsProbed === false || (row.controlsProbed === undefined && !hasControls(row))))
+    if (!partial) return false
+    const normalize = value => String(value ?? '').trim().toLocaleLowerCase()
+    const variant = profile?.type === 'cursor' ? cursorModelVariant(modelHint)?.model : undefined
+    const targets = [modelHint, ...(variant ? [variant] : [])]
+    const selected = models.find(row => targets.some(t => row.id === t || row.aliases?.includes(t)))
+      ?? models.find(row => targets.some(t => [row.id, row.name, ...(row.aliases ?? [])].some(v => v != null && normalize(v) === normalize(t))))
+    if (!selected) return profile?.type === 'claude'
+    if (typeof selected.controlsProbed === 'boolean') return !selected.controlsProbed
+    if (hasControls(selected)) return false
+    return !selected.isDefault || models.some(other => other.id !== selected.id && hasControls(other))
+  }
+  mergeProbedModelControls(previous, next) {
+    if (!Array.isArray(previous) || !previous.length || !Array.isArray(next)) return next
+    const hasControls = row => Boolean(row?.reasoningEfforts?.length || row?.fastCapability || row?.modelConfigOptions?.length)
+    const byId = new Map(previous.filter(row => row?.controlsProbed === true || (row?.controlsProbed === undefined && hasControls(row))).map(row => [row.id, row]))
+    if (!byId.size) return next
+    return next.map(row => {
+      if (row.controlsProbed !== false) return row
+      const prior = byId.get(row.id)
+      if (!prior) return row
+      return {
+        ...row, controlsProbed: true,
+        reasoningEfforts: prior.reasoningEfforts ?? row.reasoningEfforts,
+        ...(prior.defaultReasoningEffort ? { defaultReasoningEffort: prior.defaultReasoningEffort } : {}),
+        ...(prior.fastCapability ? { fastCapability: prior.fastCapability } : {}),
+        ...(prior.modelConfigOptions?.length ? { modelConfigOptions: prior.modelConfigOptions } : {}),
+        ...(prior.aliases?.length && !row.aliases?.length ? { aliases: prior.aliases } : {}),
+      }
+    })
   }
   /** The advertised model list does not depend on the model hint; the hint
    *  only selects which reasoning efforts ACP reports. Treat every key with
@@ -336,8 +371,10 @@ export class AgentRuntimeAdapter {
     // One entry per provider family; hint variants would fill the cache limit.
     this.retiredProviders.delete(key.slice(0, key.indexOf(':')))
     const family = this.catalogFamily(key)
+    const prior = row.selectedModelOnly ? this.familyEntry(this.diskCatalog, family)?.models : undefined
+    const models = prior ? this.mergeProbedModelControls(prior, row.models) : row.models
     for (const existing of this.diskCatalog.keys()) if (existing.startsWith(family)) this.diskCatalog.delete(existing)
-    this.diskCatalog.set(key, { ...row, savedAt: Date.now() })
+    this.diskCatalog.set(key, { ...row, models, savedAt: Date.now() })
     while (this.diskCatalog.size > MAX_DISK_MODEL_CATALOGS) this.diskCatalog.delete(this.diskCatalog.keys().next().value)
     void this.persistDiskCatalog()
   }
@@ -382,7 +419,7 @@ export class AgentRuntimeAdapter {
     }
     return entry.commands.get(cwd)
   }
-  probeCatalog(key, provider, profile, cwd, modelHint) {
+  probeCatalog(key, provider, profile, cwd, modelHint, { mergeCachedControls = true } = {}) {
     const ready = Promise.withResolvers()
     ready.promise.catch(() => {})
     const entry = { models: ready.promise, probe: null, commands: new Map(), nativeCommands: [], skills: undefined }
@@ -396,12 +433,13 @@ export class AgentRuntimeAdapter {
           ? session.listSkills(AbortSignal.any([this.stop.signal, AbortSignal.timeout(20000)]))
             .catch(error => { this.ctx.logger?.warn('Codex skill discovery failed: %s', error.message); return { skills: [] } })
           : undefined
-        const models = await session.listModels(AbortSignal.any([this.stop.signal, AbortSignal.timeout(probeTimeout(profile, 45_000))]), { model: modelHint })
+        const models = await session.listModels(AbortSignal.any([this.stop.signal, AbortSignal.timeout(probeTimeout(profile, 45_000))]), modelHint ? { modelHint } : {})
         // `waitForCommands` inside listModels is what fills the command table.
         entry.nativeCommands = session.commands ?? []
         const rows = models.filter(m => (m.model ?? m.id) !== 'default' || m.fastCapability || m.modelConfigOptions?.length).map(m => ({
           provider, id: m.model ?? m.id, name: m.displayName ?? m.model ?? m.id,
           ...(m.aliases ? { aliases: m.aliases } : {}), isDefault: Boolean(m.isDefault),
+          ...(typeof m.controlsProbed === 'boolean' ? { controlsProbed: m.controlsProbed } : {}),
           inputModalities: profile.type === 'codex' || profile.protocol === 'codex' || profile.type === 'claude' ? ['text', 'image'] : m.inputModalities ?? ['text'],
           reasoningEfforts: m.reasoningEfforts ?? (m.supportedReasoningEfforts ?? []).map(effort => ({ id: effort.reasoningEffort, name: effort.reasoningEffort, description: effort.description })),
           ...(m.defaultReasoningEffort ? { defaultReasoningEffort: m.defaultReasoningEffort } : {}),
@@ -409,18 +447,31 @@ export class AgentRuntimeAdapter {
           ...(m.modelConfigOptions?.length ? { modelConfigOptions: m.modelConfigOptions } : {}),
           ...(profile.type === 'codex' || profile.protocol === 'codex' ? { fastCapability: codexFastCapability(m) } : {}),
         }))
-        const modelCatalog = { models: profile.type === 'cursor' ? withModelVariantFast(rows) : rows, modes: session.state?.modes?.availableModes ?? [] }
         // Session-based ACP advertises controls only for the selected model.
         // Codex and the Cursor extension already describe every model.
         entry.selectedModelOnly = Boolean(session.threadId && profile.type !== 'codex' && profile.protocol !== 'codex')
+        const family = this.catalogFamily(key)
+        const priorModels = mergeCachedControls && entry.selectedModelOnly
+          ? (this.familyCatalog(family)?.readyModels ?? this.familyEntry(this.diskCatalog, family)?.models)
+          : undefined
+        const mergedRows = priorModels ? this.mergeProbedModelControls(priorModels, rows) : rows
+        const modelCatalog = { models: profile.type === 'cursor' ? withModelVariantFast(mergedRows) : mergedRows, modes: session.state?.modes?.availableModes ?? [] }
         entry.readyModels = modelCatalog.models
+        if (mergeCachedControls && entry.selectedModelOnly) {
+          for (const [existingKey, existingEntry] of this.catalogs) {
+            if (existingEntry !== entry && existingKey.startsWith(family) && existingEntry.readyModels) {
+              existingEntry.readyModels = modelCatalog.models
+              existingEntry.models = Promise.resolve({ models: modelCatalog.models, modes: modelCatalog.modes })
+            }
+          }
+        }
         ready.resolve(modelCatalog)
-        if (!profile.overlayContext) this.saveDiskCatalogEntry(key, { ...modelCatalog, nativeCommands: entry.nativeCommands, selectedModelOnly: entry.selectedModelOnly })
+        if (!profile.overlayContext && mergeCachedControls) this.saveDiskCatalogEntry(key, { ...modelCatalog, nativeCommands: entry.nativeCommands, selectedModelOnly: entry.selectedModelOnly })
         // Skills ride the same handshake; keep the probe session alive until
         // they settle so a later caller reading commands does not find them gone.
         if (entry.skills) {
           const skills = await entry.skills
-          if (!profile.overlayContext) this.saveDiskCatalogEntry(key, { models: modelCatalog.models, modes: modelCatalog.modes, nativeCommands: entry.nativeCommands, skills })
+          if (!profile.overlayContext && mergeCachedControls) this.saveDiskCatalogEntry(key, { models: modelCatalog.models, modes: modelCatalog.modes, nativeCommands: entry.nativeCommands, skills })
         }
         return modelCatalog
       } finally { this.probes.delete(session); await session.close() }
@@ -486,13 +537,10 @@ export class AgentRuntimeAdapter {
       }
     }
     let models = await entry.models
-    if (exact && entry.selectedModelOnly && modelHint && modelHint !== 'default') {
-      const selected = models.models.find(row => row.id === modelHint || row.aliases?.includes(modelHint))
-      if (selected && !selected.isDefault && !selected.reasoningEfforts?.length) {
-        if (!this.catalogs.has(detailKey)) this.catalogs.set(detailKey, this.probeCatalog(detailKey, provider, profile, cwd, modelHint))
-        entry = this.catalogs.get(detailKey)
-        models = await entry.models
-      }
+    if (exact && entry.selectedModelOnly && this.modelControlsUnprobed(profile, models.models, modelHint, true)) {
+      if (!this.catalogs.has(detailKey)) this.catalogs.set(detailKey, this.probeCatalog(detailKey, provider, profile, cwd, modelHint))
+      entry = this.catalogs.get(detailKey)
+      models = await entry.models
     }
     return includeCommands ? { ...models, commands: await this.commandsFor(entry, profile, cwd) } : models
   }

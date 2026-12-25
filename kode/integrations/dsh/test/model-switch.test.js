@@ -6,6 +6,9 @@ const route = (model, provider = 'kode-agent-codebuddy', reasoningEffort) => ({ 
 
 test('a route change is the only thing announced as a model switch', () => {
   assert.equal(modelSwitch(undefined, route('kimi-k3-ioa')), undefined, 'a first request has no earlier route')
+  assert.equal(modelSwitch(route('default'), route('kimi-k3-ioa')), undefined, 'an unresolved default route is not announced as a prior model')
+  assert.equal(modelSwitch(route('kimi-k3-ioa'), route('default')), undefined, 'switching to an unresolved default waits for a concrete model')
+  assert.equal(modelSwitch(route(''), route('kimi-k3-ioa')), undefined, 'an empty model field is ignored')
   assert.equal(modelSwitch(route('kimi-k3-ioa'), route('kimi-k3-ioa')), undefined, 'the same route is not a switch')
   assert.equal(modelSwitch(route('kimi-k3-ioa'), route('kimi-k3-ioa', 'kode-agent-codebuddy', 'high')), undefined, 'an effort-only change is not a switch')
   assert.deepEqual(modelSwitch(route('hy4std'), route('kimi-k3-ioa')), { from: 'hy4std', to: 'kimi-k3-ioa' })

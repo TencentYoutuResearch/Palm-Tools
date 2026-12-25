@@ -332,3 +332,145 @@ test('AgentRuntimeAdapter serves persisted model catalog immediately on restart 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('switching to an ACP Agent or creating a session probes unprobed default-model efforts instead of failing on a sibling hint cache', async () => {
+  const { fileURLToPath } = await import('node:url')
+  const { AgentRuntimeAdapter, profileRoute } = await import('../src/agent-runtime.js')
+  const { RuntimeBridge } = await import('../src/runtime-bridge.js')
+  const { installSessionCreator } = await import('../src/session-create.js')
+  const acpFixture = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
+  const root = await mkdtemp(join(tmpdir(), 'kode-acp-switch-regression-'))
+  const cacheFile = join(root, 'dsh-model-catalog-cache.json')
+  const profiles = await new AgentProfiles(join(root, 'profiles.json')).open([
+    { id: 'kode-codex', name: 'Codex', type: 'codex', executable: process.execPath },
+    { id: 'kode-codebuddy', name: 'CodeBuddy', type: 'custom', executable: process.execPath, args: [acpFixture] },
+  ])
+  await profiles.setDefaultProfile('kode-codebuddy')
+  await profiles.setDefaultModel('kode-codebuddy', { model: 'fixture-fast', reasoningEffort: 'high' })
+  let handler, selection = { provider: 'kode-agent-kode-codex', model: 'gpt-6.3-astra', reasoningEffort: 'medium' }
+  const baseSession = createTestSession('draft-switch')
+  const session = createTestSession('draft-switch', [], { ...baseSession.header, cwd: root })
+  const selected = []
+  const agent = {
+    id: 'draft-switch', status: 'idle', isKodeNativeAgent: true, session,
+    selectModel: route => { selected.push(route); selection = { ...route }; return { selected: selection } },
+    ctx: { sessions: { flush: async () => {} }, parallel: async () => {} },
+  }
+  await profiles.bind(agent.id, 'kode-codex')
+  const adapter = new AgentRuntimeAdapter({ on() {}, logger: { warn() {} } }, profiles, {
+    modelCatalogCacheFile: cacheFile, modelCatalogRefreshDelayMs: 60_000,
+  })
+  const cbProfile = profiles.get('kode-codebuddy'), cbProvider = profileRoute(cbProfile.id)
+  const ctx = {
+    webServer: { register: route => { if (route.path === '/api/kode/agents') handler = route.handler; return () => {} } },
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    agents: { get: id => id === agent.id ? agent : undefined },
+    agentDefaultModel: { currentSelection: () => selection },
+    sessionProjections: { stateOf: (_s, key) => key === 'kodeTurnBoundary' ? { lastTurn: 0 } : key === 'modelSelection' ? { next: selection } : {} },
+    sessionController: { resolveAgent: async () => ({ agent }) },
+  }
+  registerAgentApi(ctx, { profiles, adapter, hasRuntime: () => true, refresh() {} })
+  const server = http.createServer((req, res) => { void handler(req, res) })
+  server.listen(0, '127.0.0.1'); await once(server, 'listening')
+  const endpoint = `http://127.0.0.1:${server.address().port}/api/kode/agents`
+  const callApi = (query, body) => fetch(`${endpoint}${query}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'content-type': 'application/json' },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  })
+  try {
+    // Opening an existing conversation on fixture-large caches a partial ACP catalog where fixture-fast has no efforts yet.
+    const seeded = await adapter.listModels(cbProvider, cbProfile, 'fixture-large')
+    assert.equal(seeded.find(row => row.id === 'fixture-large')?.defaultReasoningEffort, 'medium')
+    assert.deepEqual(seeded.find(row => row.id === 'fixture-fast')?.reasoningEfforts, [])
+    assert.equal(seeded.find(row => row.id === 'fixture-fast')?.isDefault, true, 'hint probe preserves the Agent default model flag')
+
+    // Also test a legacy pre-fix on-disk catalog entry lacking controlsProbed and isDefault on fixture-fast.
+    const coldAdapter = new AgentRuntimeAdapter({ on() {}, logger: { warn() {} } }, profiles, {
+      modelCatalogCacheFile: cacheFile, modelCatalogRefreshDelayMs: 60_000,
+    })
+    const legacyKey = coldAdapter.catalogFamily(coldAdapter.catalogKey(cbProvider, cbProfile, 0, ''))
+    coldAdapter.diskCatalog.set(legacyKey, {
+      savedAt: Date.now(),
+      selectedModelOnly: true,
+      models: [
+        { provider: cbProvider, id: 'fixture-fast', name: 'Fast', isDefault: false, reasoningEfforts: [] },
+        { provider: cbProvider, id: 'fixture-large', name: 'Large', isDefault: true, defaultReasoningEffort: 'high', reasoningEfforts: [{ id: 'high', name: 'High' }] },
+      ],
+      modes: [],
+    })
+    try {
+      assert.equal(coldAdapter.modelControlsUnprobed(cbProfile, coldAdapter.diskCatalog.get(legacyKey).models, 'fixture-fast', true), true)
+      assert.equal(coldAdapter.modelControlsUnprobed(cbProfile, coldAdapter.diskCatalog.get(legacyKey).models, 'fixture-large', true), false)
+    } finally { await coldAdapter.close() }
+
+    // Home GET directory with the partial warm catalog does not report a false effort error on the saved default.
+    const homeView = await (await callApi('')).json()
+    assert.equal(homeView.modelError, undefined)
+    assert.deepEqual(homeView.defaultModelSelection, { model: 'fixture-fast', reasoningEffort: 'high' })
+
+    // Switching the draft session from Codex (gpt-6.3-astra · medium) to CodeBuddy probes fixture-fast and succeeds.
+    const switched = await callApi(`?session_id=${agent.id}`, { action: 'select', profileId: 'kode-codebuddy', sessionId: agent.id })
+    assert.equal(switched.status, 200)
+    assert.deepEqual(selected.at(-1), { provider: cbProvider, model: 'fixture-fast', reasoningEffort: 'high' })
+    assert.equal(profiles.binding(agent.id)?.profile.id, 'kode-codebuddy')
+
+    // Merged family catalog now retains controls for both models in one disk entry, while invalid efforts still fail.
+    assert.equal(adapter.diskCatalog.size, 1)
+    const warmBoth = await adapter.warmModels(cbProvider, cbProfile)
+    assert.deepEqual(warmBoth.find(row => row.id === 'fixture-fast')?.reasoningEfforts.map(e => e.id), ['medium', 'high'])
+    assert.deepEqual(warmBoth.find(row => row.id === 'fixture-large')?.reasoningEfforts.map(e => e.id), ['medium', 'high'])
+    const badEffort = await callApi(`?session_id=${agent.id}`, {
+      action: 'select', profileId: 'kode-codebuddy', sessionId: agent.id, model: 'fixture-fast', reasoningEffort: 'max',
+    })
+    assert.equal(badEffort.status, 400)
+
+    // SessionCreator and RuntimeBridge also probe unprobed ACP model controls when validating an effort.
+    const adapterOnlyLarge = new AgentRuntimeAdapter({ on() {}, logger: { warn() {} } }, profiles, { modelCatalogRefreshDelayMs: 60_000 })
+    try {
+      await adapterOnlyLarge.listModels(cbProvider, cbProfile, 'fixture-large')
+      let creator, state = null, rev = 0
+      const createdRoutes = [], rows = []
+      const baseChild = createTestSession('child')
+      const childAgent = {
+        id: '', session: createTestSession('child', [], { ...baseChild.header, cwd: root }),
+        selectModel: route => createdRoutes.push(route), followup() {},
+        ctx: { sessions: { flush: async () => {} } },
+      }
+      const runtime = { profiles, adapter: adapterOnlyLarge, hasRuntime: () => true, recordBinding() {} }
+      const services = {
+        agents: { get: id => rows.some(r => r.sessionId === id) ? childAgent : undefined },
+        kodeAgents: runtime,
+        workspaceRegistry: { list: () => [{ id: 'ws', path: root, title: 'Root' }], resolveByPath: async () => ({ id: 'ws', path: root, title: 'Root' }) },
+        sessionController: {
+          create: async req => { childAgent.id = req.sessionId; rows.push({ sessionId: req.sessionId, cwd: root, blank: true }); return { sessionId: req.sessionId } },
+          resolveAgent: async () => ({ agent: childAgent }), selectModel: async () => {}, rename: async () => {}, list: async () => ({ items: rows }),
+        },
+        permissionPresets: { names: ['read-only', 'workspace-write', 'danger-full-access'], set() {}, current: () => 'workspace-write', catalog: () => ({ options: [] }) },
+      }
+      const client = { call: async (path, body) => {
+        if (path.endsWith('/delegation-roles')) return { revision: 1, value: { version: 1, roles: [] } }
+        if (Array.isArray(body?.sessions)) return { sessions: body.sessions.map((r, i) => ({ session_id: r.session_id, id: i + 1 })) }
+        if (path.split('?')[0].endsWith('/sessions')) return { sessions: [] }
+        if (!body) return { value: state && structuredClone(state), revision: rev }
+        state = structuredClone(body.value); return { value: state, revision: ++rev }
+      } }
+      installSessionCreator({ get: k => services[k], provide: (_k, v) => { creator = v }, effect() {} }, client, 'host.local')
+      const created = await creator.create({ title: 'Bug-Fix Check', task: 'Verify', agent: 'CodeBuddy', idempotency_key: 'cb-default-effort' })
+      assert.equal(created.model, 'fixture-fast')
+      assert.deepEqual(createdRoutes.at(-1), { provider: cbProvider, model: 'fixture-fast', reasoningEffort: 'high' })
+
+      const bridge = new RuntimeBridge({ get: k => services[k] }, client)
+      await adapterOnlyLarge.invalidateModels(cbProvider)
+      await adapterOnlyLarge.listModels(cbProvider, cbProfile, 'fixture-large')
+      await bridge.execute({ id: 'bridge-create-cb', kind: 'create_session', payload: { backend_key: 'dsh:kode-codebuddy', cwd: root, strict_selection: true } })
+      assert.deepEqual(createdRoutes.at(-1), { provider: cbProvider, model: 'fixture-fast', reasoningEffort: 'high' })
+    } finally {
+      await adapterOnlyLarge.close()
+    }
+  } finally {
+    await adapter.close()
+    server.close(); await once(server, 'close')
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -63,8 +63,8 @@ export function registerAgentApi(ctx, service) {
     // an empty live projection must fall through to the durable checkpoint.
     return state?.pending ?? state?.next ?? state?.lastUsed
   }
-  const modelsFor = async (profile, catalog, modelHint) => profile
-    ? (adapter.listModels ? await adapter.listModels(profileRoute(profile.id), profile, modelHint) : catalog.groups.find(g => g.id === profileRoute(profile.id))?.models ?? []).filter(m => m.id !== 'default' || m.fastCapability || m.modelConfigOptions?.length)
+  const modelsFor = async (profile, catalog, modelHint, exact = Boolean(modelHint)) => profile
+    ? (adapter.listModels ? await adapter.listModels(profileRoute(profile.id), profile, modelHint, exact) : catalog.groups.find(g => g.id === profileRoute(profile.id))?.models ?? []).filter(m => m.id !== 'default' || m.fastCapability || m.modelConfigOptions?.length)
     : catalog.groups.filter(g => !g.id.startsWith('kode-agent-')).flatMap(g => g.models.map(m => ({ ...m, provider: g.id })))
   const defaultProfile = () => {
     if (profiles.usesSharedRegistry) return profiles.defaultLaunchProfile()
@@ -289,11 +289,12 @@ export function registerAgentApi(ctx, service) {
               // the response so a blocked event loop cannot hold this request.
               const warm = await adapter.warmModels?.(profileRoute(profile.id), profile, modelHint)
               models = presentModels(warm ?? [])
+              const unprobedHint = Boolean(models.length && modelHint && adapter.modelControlsUnprobed?.(profile, models, modelHint))
               if (!models.length) {
                 modelsPending = true
                 startupTrace('agent-directory models-deferred', { type: profile?.type ?? 'none', cached: 0 })
               }
-              if (modelsPending) {
+              if (modelsPending || unprobedHint) {
                 const key = `${profileRoute(profile?.id ?? '')}:${modelHint ?? ''}`
                 const now = Date.now()
                 if (now - (modelProbes.get(key) ?? 0) > MODEL_PROBE_COOLDOWN_MS) {
@@ -316,8 +317,13 @@ export function registerAgentApi(ctx, service) {
         if (modelsMs >= 250) { startupTrace('agent-directory model-discovery', { ms: modelsMs, type: profile?.type ?? 'none', pending: Boolean(modelsPending) }); ctx.logger?.info?.('[kode-startup] agent-directory model-discovery ms=%d total_ms=%d type=%s', modelsMs, Math.round(performance.now()-started), profile?.type ?? 'none') }
         if (!binding && profile && !available(profile)) modelError = '所选 Agent 的执行插件未安装。'
         if (!binding && !profilesOnly && !probeModel && profile && models.length) {
-          try { defaultModelSelection = resolveDefaultSelection(models, defaultPreference, profile.defaultModel, { cursor: profile.type === 'cursor' }) }
-          catch (error) { modelError = error.message }
+          const targetHint = defaultPreference?.model ?? profile.defaultModel
+          const unprobedDefault = Boolean(targetHint && adapter.modelControlsUnprobed?.(profile, models, targetHint))
+          try { defaultModelSelection = resolveDefaultSelection(models, defaultPreference, profile.defaultModel, { cursor: profile.type === 'cursor', ...(unprobedDefault ? { explicitReasoningEffort: false } : {}) }) }
+          catch (error) { if (!unprobedDefault) modelError = error.message }
+          if (unprobedDefault && defaultPreference?.reasoningEffort && defaultModelSelection && !defaultModelSelection.reasoningEffort) {
+            defaultModelSelection = { ...defaultModelSelection, reasoningEffort: defaultPreference.reasoningEffort }
+          }
         }
         const policy = agent?.ctx?.get('sandboxPolicy')?.resolve({ session: agent.session })
         const skillOwner = agent ?? (storedRow && { id: sessionId, session: { header: { parentSession: storedRow.parentSessionId } } })
