@@ -60,6 +60,37 @@ function extractCss(rawStylesJs) {
   return rawStylesJs.slice(bodyStart, bodyEnd)
 }
 
+function createCommunicationPanelScope(overrides = {}) {
+  const scope = {
+    h, kodeT, React: { Fragment: 'fragment' },
+    setTimeout, clearTimeout, queueMicrotask,
+    useSyncExternalStore: (_sub, get) => get(), useEffect() {},
+    useState: v => [v, () => {}],
+    useRef: v => ({ current: v }),
+    refreshNames() {},
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
+    useBotsData: () => ({ bots: [], agents: [] }),
+    botOfSession: () => undefined,
+    useAvatarRules: () => ({ rules: [], loaded: true }),
+    useAvatarLibrary: () => ({ avatars: [], loaded: true }),
+    AgentAvatar: 'AgentAvatar', BotAvatar: 'BotAvatar', Tooltip: 'Tooltip', Toast: 'Toast',
+    IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconChevronDownOutlineRegular: 'chevron', IconInfoOutlineRegular: 'info',
+    PanelList: 'PanelList', PanelMarkdown: 'PanelMarkdown', cardKey: id => id,
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
+    transport: { current: 'local' },
+    ...overrides,
+  }
+  vm.runInNewContext([
+    between('  const deliveryStatusLabels =', '\n') + '\n',
+    between('  function useNames(', '  // Presentation only'),
+    between('  const relayKinds = {', '  // Agent prose reads'),
+    between('  function showPeerNavigationError(', '  function RelayToggle('),
+    between('  function SessionPanelRow(', '  function SessionGitLocation('),
+    between('  function relayKind(', '  function KodeCommunication('),
+  ].join('\n'), scope)
+  return scope
+}
+
 test('profile card CommunicationRows + SessionPanelRow: jump-to-message row keeps independent peer button with no nesting, no inline detail, and no blue underline CSS', async () => {
   const opened = []
   let dismissed = 0
@@ -91,35 +122,12 @@ test('profile card CommunicationRows + SessionPanelRow: jump-to-message row keep
   }
   const local = { byId: { 's-self': { title: '当前会话' }, 's-peer': { title: 'DeepSeek 协助' } } }
   let noticeState = null
-  const scope = {
-    h, kodeT, React: { Fragment: 'fragment' },
+  const scope = createCommunicationPanelScope({
     document: fakeDoc,
-    setTimeout, clearTimeout, queueMicrotask,
-    useSyncExternalStore: (_sub, get) => get(), useEffect() {},
     useState: v => [noticeState ?? v, next => { noticeState = typeof next === 'function' ? next(noticeState) : next }],
-    useRef: v => ({ current: v }),
-    refreshNames() {},
     namesStore: { subscribe() {}, getSnapshot: () => directory },
-    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
-    useBotsData: () => ({ bots: [], agents: [] }),
-    botOfSession: () => undefined,
-    useAvatarRules: () => ({ rules: [], loaded: true }),
-    useAvatarLibrary: () => ({ avatars: [], loaded: true }),
-    AgentAvatar: 'AgentAvatar', BotAvatar: 'BotAvatar', Tooltip: 'Tooltip', Toast: 'Toast',
-    IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconChevronDownOutlineRegular: 'chevron', IconInfoOutlineRegular: 'info',
-    PanelList: 'PanelList', PanelMarkdown: 'PanelMarkdown', cardKey: id => id,
-    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
-    transport: { current: 'local' },
     switchHost: (_, { sessionId }) => opened.push(sessionId),
-  }
-  vm.runInNewContext([
-    between('  const deliveryStatusLabels =', '\n') + '\n',
-    between('  function useNames(', '  // Presentation only'),
-    between('  const relayKinds = {', '  // Agent prose reads'),
-    between('  function showPeerNavigationError(', '  function RelayToggle('),
-    between('  function SessionPanelRow(', '  function SessionGitLocation('),
-    between('  function relayKind(', '  function KodeCommunication('),
-  ].join('\n'), scope)
+  })
 
   const expand = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? node.map(expand) : typeof node.type === 'function' ? expand(node.type(node.props)) : { ...node, children: expand(node.children) }
   const messages = [
@@ -336,6 +344,379 @@ test('profile card CommunicationRows + SessionPanelRow: jump-to-message row keep
   })
   assert.equal(okMiss, false)
   assert.equal(unavailableCalls, 1)
+})
+
+test('CommunicationRows: switching sessionId or unmounting cancels deferred loadThrough without stale callbacks, notice, or DOM scroll/highlight', async () => {
+  const createDeferred = () => {
+    let resolve
+    const promise = new Promise(r => { resolve = r })
+    return { promise, resolve }
+  }
+  const makeTarget = () => {
+    const attrs = new Map()
+    const scrolled = []
+    return {
+      isConnected: true,
+      offsetWidth: 80,
+      parentElement: null,
+      scrolled,
+      hasAttribute: k => attrs.has(k),
+      setAttribute: (k, v) => attrs.set(k, v),
+      removeAttribute: k => attrs.delete(k),
+      closest: () => null,
+      scrollIntoView: opts => scrolled.push({ ...opts }),
+    }
+  }
+
+  const oldSwitchTarget = makeTarget()
+  const newSessionTarget = makeTarget()
+  const unmountTarget = makeTarget()
+  let oldSwitchLoaded = false
+  let unmountHitLoaded = false
+
+  const fakeDoc = {
+    querySelector: sel => {
+      if (sel.includes('data-conversation-session="s-old"')) {
+        return {
+          querySelectorAll: inner => oldSwitchLoaded && inner.includes('data-kode-relay-id="m-old-hit"') ? [oldSwitchTarget] : [],
+          querySelector: inner => oldSwitchLoaded && inner.includes('data-kode-relay-id="m-old-hit"') ? oldSwitchTarget : null,
+        }
+      }
+      if (sel.includes('data-conversation-session="s-old-miss"')) {
+        return { querySelectorAll: () => [], querySelector: () => null }
+      }
+      if (sel.includes('data-conversation-session="s-new"')) {
+        return {
+          querySelectorAll: inner => inner.includes('data-kode-relay-id="m-new"') ? [newSessionTarget] : [],
+          querySelector: inner => inner.includes('data-kode-relay-id="m-new"') ? newSessionTarget : null,
+        }
+      }
+      if (sel.includes('data-conversation-session="s-unmount-hit"')) {
+        return {
+          querySelectorAll: inner => unmountHitLoaded && inner.includes('data-kode-relay-id="m-unmount-hit"') ? [unmountTarget] : [],
+          querySelector: inner => unmountHitLoaded && inner.includes('data-kode-relay-id="m-unmount-hit"') ? unmountTarget : null,
+        }
+      }
+      if (sel.includes('data-conversation-session="s-unmount-miss"')) {
+        return { querySelectorAll: () => [], querySelector: () => null }
+      }
+      return sel === '[data-conversation-session]' ? {} : null
+    },
+  }
+
+  const directory = {
+    nodeId: 'local',
+    sessions: [{ address: { node_id: 'local', session_id: 's-peer' }, title: 'DeepSeek 协助' }],
+    error: '',
+  }
+  const local = {
+    byId: {
+      's-old': { title: '旧会话' },
+      's-old-miss': { title: '旧会话缺失目标' },
+      's-new': { title: '新会话' },
+      's-unmount-hit': { title: '待卸载会话' },
+      's-unmount-miss': { title: '待卸载缺失目标会话' },
+      's-peer': { title: 'DeepSeek 协助' },
+    },
+  }
+
+  const hooksRef = {
+    current: {
+      useState: v => [v, () => {}],
+      useRef: v => ({ current: v }),
+      useEffect() {},
+    },
+  }
+  const scope = createCommunicationPanelScope({
+    document: fakeDoc,
+    namesStore: { subscribe() {}, getSnapshot: () => directory },
+    useState: init => hooksRef.current.useState(init),
+    useRef: init => hooksRef.current.useRef(init),
+    useEffect: (fn, deps) => hooksRef.current.useEffect(fn, deps),
+  })
+
+  let onLocatedCalls = 0
+  let onUnavailableCalls = 0
+  const origJump = scope.jumpToRelayMessage
+  scope.jumpToRelayMessage = opts => origJump({
+    ...opts,
+    onLocated: (...args) => { onLocatedCalls += 1; return opts?.onLocated?.(...args) },
+    onUnavailable: (...args) => { onUnavailableCalls += 1; return opts?.onUnavailable?.(...args) },
+  })
+
+  const depsEqual = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+  const mountRows = initialProps => {
+    const fiber = { states: [], refs: [], effects: [], unmounted: false }
+    let latestProps = initialProps
+    let tree = null
+    const renderOnce = props => {
+      latestProps = props
+      let stateIdx = 0, refIdx = 0, effectIdx = 0
+      const pendingEffects = []
+      let mutatedDuringRender = false
+      hooksRef.current = {
+        useState(init) {
+          const idx = stateIdx++
+          if (!(idx in fiber.states)) fiber.states[idx] = typeof init === 'function' ? init() : init
+          const setState = next => {
+            const prev = fiber.states[idx]
+            const resolved = typeof next === 'function' ? next(prev) : next
+            if (!Object.is(prev, resolved)) {
+              fiber.states[idx] = resolved
+              mutatedDuringRender = true
+            }
+          }
+          return [fiber.states[idx], setState]
+        },
+        useRef(init) {
+          const idx = refIdx++
+          if (!(idx in fiber.refs)) fiber.refs[idx] = { current: init }
+          return fiber.refs[idx]
+        },
+        useEffect(create, deps) {
+          const idx = effectIdx++
+          const prev = fiber.effects[idx]
+          if (!prev || !deps || !depsEqual(prev.deps, deps)) {
+            pendingEffects.push({ idx, create, deps })
+          }
+        },
+      }
+      tree = scope.CommunicationRows(props)
+      mutatedDuringRender = false
+      for (const { idx, create, deps } of pendingEffects) {
+        fiber.effects[idx]?.cleanup?.()
+        const cleanup = create()
+        fiber.effects[idx] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+      }
+      if (mutatedDuringRender && !fiber.unmounted) {
+        renderOnce(latestProps)
+      }
+      return tree
+    }
+    renderOnce(initialProps)
+    return {
+      get tree() { return tree },
+      getNotice: () => fiber.states[0] ?? null,
+      rerender: nextProps => renderOnce(nextProps ?? latestProps),
+      unmount() {
+        if (fiber.unmounted) return
+        fiber.unmounted = true
+        for (const slot of fiber.effects) slot?.cleanup?.()
+        fiber.effects.length = 0
+      },
+    }
+  }
+
+  const expand = node => !node || typeof node !== 'object' ? node : Array.isArray(node) ? node.map(expand) : typeof node.type === 'function' ? expand(node.type(node.props)) : { ...node, children: expand(node.children) }
+  const clickJumpRow = (tree, row) => {
+    const panelList = collectNodes(tree, n => n.type === 'PanelList')[0]
+    assert.ok(panelList)
+    const rendered = expand(panelList.props.renderRow(row))
+    const btn = collectNodes(rendered, n => n.type === 'button' && n.props?.className === 'kode-panel-split-chevron')[0]
+      ?? collectNodes(rendered, n => n.type === 'button' && n.props?.['data-row-part'] === 'body')[0]
+    assert.ok(btn, 'located jump trigger button for row')
+    btn.props.onClick({ stopPropagation() {} })
+  }
+  const flushJump = async () => {
+    for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve))
+  }
+
+  const deferredSwitchHit = createDeferred()
+  const deferredSwitchMiss = createDeferred()
+  const deferredUnmountHit = createDeferred()
+  const deferredUnmountMiss = createDeferred()
+  let loadOlderCalls = 0
+  let loadThroughCalls = []
+
+  const sessions = {
+    list: { subscribe() {}, getSnapshot: () => local },
+    binding: id => {
+      if (id === 's-old') {
+        return {
+          session: {
+            getSnapshot: () => ({ openState: 'open', hasMore: !oldSwitchLoaded, baseSeq: oldSwitchLoaded ? 1 : 50 }),
+            loadThrough: seq => { loadThroughCalls.push([id, seq]); return deferredSwitchHit.promise },
+            loadOlder: async () => { loadOlderCalls += 1 },
+          },
+        }
+      }
+      if (id === 's-old-miss') {
+        return {
+          session: {
+            getSnapshot: () => ({ openState: 'open', hasMore: true, baseSeq: 50 }),
+            loadThrough: seq => { loadThroughCalls.push([id, seq]); return deferredSwitchMiss.promise },
+            loadOlder: async () => { loadOlderCalls += 1 },
+          },
+        }
+      }
+      if (id === 's-unmount-hit') {
+        return {
+          session: {
+            getSnapshot: () => ({ openState: 'open', hasMore: !unmountHitLoaded, baseSeq: unmountHitLoaded ? 1 : 50 }),
+            loadThrough: seq => { loadThroughCalls.push([id, seq]); return deferredUnmountHit.promise },
+            loadOlder: async () => { loadOlderCalls += 1 },
+          },
+        }
+      }
+      if (id === 's-unmount-miss') {
+        return {
+          session: {
+            getSnapshot: () => ({ openState: 'open', hasMore: true, baseSeq: 50 }),
+            loadThrough: seq => { loadThroughCalls.push([id, seq]); return deferredUnmountMiss.promise },
+            loadOlder: async () => { loadOlderCalls += 1 },
+          },
+        }
+      }
+      return undefined
+    },
+  }
+
+  const oldRows = [
+    { id: 'm-old-hit', eventSeq: 12, direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '历史消息命中' },
+    { id: 'm-old-immediate-miss', direction: 'received', nodeId: 'remote-node', sessionId: 's-remote', title: '缺失消息' },
+  ]
+  const oldMissRows = [
+    { id: 'm-old-miss', eventSeq: 9, direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '历史消息缺失' },
+  ]
+  const newRows = [
+    { id: 'm-new', direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '新会话消息' },
+  ]
+
+  // ── Case 1a: Switch sessionId while deferred loadThrough (whose old DOM node later appears) is in flight ──
+  let dismissed = 0
+  const host = mountRows({
+    sessionId: 's-old',
+    sessions,
+    messages: oldRows,
+    dismissOverlay: () => { dismissed += 1 },
+  })
+
+  // Populate an existing unavailable notice on s-old first to verify sessionId switch clears it immediately
+  clickJumpRow(host.tree, oldRows[1])
+  await flushJump()
+  assert.equal(onUnavailableCalls, 1)
+  assert.equal(host.getNotice()?.text, '暂未在当前会话中找到该通信消息')
+  assert.equal(collectNodes(host.rerender(), n => n.type === 'Toast').length, 1)
+
+  onLocatedCalls = 0
+  onUnavailableCalls = 0
+  dismissed = 0
+  loadOlderCalls = 0
+
+  // Trigger deferred loadThrough(12) on s-old, then switch sessionId -> s-new before loadThrough resolves
+  clickJumpRow(host.tree, oldRows[0])
+  assert.deepEqual(loadThroughCalls, [['s-old', 12]])
+
+  host.rerender({
+    sessionId: 's-new',
+    sessions,
+    messages: newRows,
+    dismissOverlay: () => { dismissed += 1 },
+  })
+  assert.equal(host.getNotice(), null, 'switching sessionId clears prior notice immediately')
+  assert.equal(collectNodes(host.tree, n => n.type === 'Toast').length, 0)
+
+  oldSwitchLoaded = true
+  deferredSwitchHit.resolve()
+  await flushJump()
+
+  assert.equal(onLocatedCalls, 0, 'resolved old loadThrough after sessionId switch must not call onLocated')
+  assert.equal(onUnavailableCalls, 0, 'resolved old loadThrough after sessionId switch must not call onUnavailable')
+  assert.equal(dismissed, 0, 'resolved old loadThrough after sessionId switch must not dismiss overlay')
+  assert.equal(loadOlderCalls, 0, 'resolved old loadThrough after sessionId switch must not continue paging loadOlder')
+  assert.equal(host.getNotice(), null, 'resolved old loadThrough after sessionId switch must not update notice')
+  assert.equal(collectNodes(host.rerender(), n => n.type === 'Toast').length, 0)
+  assert.equal(oldSwitchTarget.scrolled.length, 0, 'resolved old loadThrough after sessionId switch must not scroll old node')
+  assert.equal(oldSwitchTarget.hasAttribute('data-kode-relay-highlight'), false, 'resolved old loadThrough after sessionId switch must not highlight old node')
+
+  // ── Case 1b: Switch sessionId while deferred loadThrough (whose target remains missing) is in flight ──
+  host.rerender({
+    sessionId: 's-old-miss',
+    sessions,
+    messages: oldMissRows,
+    dismissOverlay: () => { dismissed += 1 },
+  })
+  clickJumpRow(host.tree, oldMissRows[0])
+  assert.deepEqual(loadThroughCalls.at(-1), ['s-old-miss', 9])
+
+  host.rerender({
+    sessionId: 's-new',
+    sessions,
+    messages: newRows,
+    dismissOverlay: () => { dismissed += 1 },
+  })
+  deferredSwitchMiss.resolve()
+  await flushJump()
+
+  assert.equal(onUnavailableCalls, 0, 'missing target in old session must not call onUnavailable after sessionId switch')
+  assert.equal(onLocatedCalls, 0)
+  assert.equal(dismissed, 0)
+  assert.equal(loadOlderCalls, 0, 'missing target in old session must not page loadOlder after sessionId switch')
+  assert.equal(host.getNotice(), null, 'missing target in old session must not write notice into new session')
+  assert.equal(collectNodes(host.rerender(), n => n.type === 'Toast').length, 0)
+
+  // Jumping in the new active session still works normally afterwards
+  clickJumpRow(host.tree, newRows[0])
+  await flushJump()
+  assert.equal(onLocatedCalls, 1)
+  assert.equal(dismissed, 1)
+  assert.equal(newSessionTarget.scrolled.length, 1)
+  assert.equal(newSessionTarget.hasAttribute('data-kode-relay-highlight'), true)
+  host.unmount()
+
+  // ── Case 2a: Unmount CommunicationRows while deferred loadThrough (whose old DOM node later appears) is in flight ──
+  onLocatedCalls = 0
+  onUnavailableCalls = 0
+  dismissed = 0
+  loadOlderCalls = 0
+
+  const unmountHitRows = [
+    { id: 'm-unmount-hit', eventSeq: 21, direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '卸载前跳转命中' },
+  ]
+  const unmountHitHost = mountRows({
+    sessionId: 's-unmount-hit',
+    sessions,
+    messages: unmountHitRows,
+    dismissOverlay: () => { dismissed += 1 },
+  })
+  clickJumpRow(unmountHitHost.tree, unmountHitRows[0])
+  assert.deepEqual(loadThroughCalls.at(-1), ['s-unmount-hit', 21])
+
+  unmountHitHost.unmount()
+  unmountHitLoaded = true
+  deferredUnmountHit.resolve()
+  await flushJump()
+
+  assert.equal(onLocatedCalls, 0, 'resolved old loadThrough after unmount must not call onLocated')
+  assert.equal(onUnavailableCalls, 0, 'resolved old loadThrough after unmount must not call onUnavailable')
+  assert.equal(dismissed, 0, 'resolved old loadThrough after unmount must not dismiss overlay')
+  assert.equal(loadOlderCalls, 0)
+  assert.equal(unmountHitHost.getNotice(), null, 'resolved old loadThrough after unmount must not update notice')
+  assert.equal(unmountTarget.scrolled.length, 0, 'resolved old loadThrough after unmount must not scroll old node')
+  assert.equal(unmountTarget.hasAttribute('data-kode-relay-highlight'), false, 'resolved old loadThrough after unmount must not highlight old node')
+
+  // ── Case 2b: Unmount CommunicationRows while deferred loadThrough (whose target remains missing) is in flight ──
+  const unmountMissRows = [
+    { id: 'm-unmount-miss', eventSeq: 7, direction: 'sent', nodeId: 'local', sessionId: 's-peer', title: '卸载前跳转缺失' },
+  ]
+  const unmountMissHost = mountRows({
+    sessionId: 's-unmount-miss',
+    sessions,
+    messages: unmountMissRows,
+    dismissOverlay: () => { dismissed += 1 },
+  })
+  clickJumpRow(unmountMissHost.tree, unmountMissRows[0])
+  assert.deepEqual(loadThroughCalls.at(-1), ['s-unmount-miss', 7])
+
+  unmountMissHost.unmount()
+  deferredUnmountMiss.resolve()
+  await flushJump()
+
+  assert.equal(onUnavailableCalls, 0, 'missing target after unmount must not call onUnavailable')
+  assert.equal(onLocatedCalls, 0)
+  assert.equal(dismissed, 0)
+  assert.equal(loadOlderCalls, 0, 'missing target after unmount must not page loadOlder')
+  assert.equal(unmountMissHost.getNotice(), null, 'missing target after unmount must not update notice')
 })
 
 test('inline RelayToggle / RelayCard / MessagingTool: non-button header, Style A peer link for local peers, plain text for unreachable remote peers, zero nested buttons', () => {

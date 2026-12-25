@@ -386,6 +386,14 @@
     const workspaceSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
     const [notice, setNotice] = typeof useState === 'function' ? useState(null) : [null, () => {}]
     const jumpState = typeof useRef === 'function' ? useRef({ token: 0, noticeSeq: 0 }) : { current: { token: 0, noticeSeq: 0 } }
+    if (typeof useEffect === 'function') {
+      useEffect(() => {
+        setNotice(null)
+        return () => {
+          jumpState.current.token = (jumpState.current.token ?? 0) + 1
+        }
+      }, [sessionId])
+    }
     const showUnavailableNotice = () => {
       const nextId = (jumpState.current.noticeSeq ?? 0) + 1
       jumpState.current.noticeSeq = nextId
