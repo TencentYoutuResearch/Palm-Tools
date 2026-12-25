@@ -37,18 +37,28 @@ const ownGroup = process.platform !== 'win32'
 const running = new Set()
 let guarded = false
 
-// A group whose remaining members have exited but are not reaped yet cannot be
-// signalled: macOS answers EPERM for it, other systems ESRCH. The group is this
+// There is nothing to signal before the process exists (a launch that failed)
+// or once every member of its group has exited but is not reaped yet: macOS
+// answers EPERM for such a group, other systems ESRCH. The group is this
 // process's own, so a real permission failure is not possible.
 function signalGroup(proc, signal) {
+  if (!proc.pid) return
   try { ownGroup ? process.kill(-proc.pid, signal) : proc.kill(signal) }
   catch (error) { if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error }
 }
 
-const killRunning = () => { for (const proc of running) signalGroup(proc, 'SIGKILL') }
+/** True while a process of the group that `proc` leads is still alive. */
+function groupAlive(proc) {
+  try { process.kill(-proc.pid, 0); return true }
+  catch (error) { if (error.code === 'ESRCH' || error.code === 'EPERM') return false; throw error }
+}
+
+// Best effort, so that one group that cannot be signalled keeps none of the others alive.
+const killRunning = () => { for (const proc of running) { try { signalGroup(proc, 'SIGKILL') } catch {} } }
 
 function track(proc) {
-  if (ownGroup && !guarded) {
+  if (!ownGroup || !proc.pid) return
+  if (!guarded) {
     guarded = true
     for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
       process.once(name, () => { killRunning(); process.kill(process.pid, name) })
@@ -85,7 +95,7 @@ function devtoolsEndpoint(proc, timeoutMs) {
       const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
       if (match) finish(null, match[1])
     }
-    const onExit = code => finish(new Error(`Chrome exited early (${code}): ${stderr}`))
+    const onExit = (code, signal) => finish(new Error(`Chrome exited early (${code ?? signal}): ${stderr}`))
     const onError = error => finish(error)
     const timer = setTimeout(() => finish(new Error('Chrome DevTools startup timeout')), timeoutMs)
     proc.stderr.on('data', onData)
@@ -95,12 +105,14 @@ function devtoolsEndpoint(proc, timeoutMs) {
 }
 
 /**
- * Stops Chrome and removes its profile, in that order.
+ * Stops Chrome, waits until nothing of it is left and only then removes the
+ * profile.
  *
  * `exit` fires while Chrome's helpers are still alive and still writing into
  * the profile, so a removal that follows `exit`, or only `kill()`, races them
  * and fails with ENOTEMPTY. `close` fires once every process that inherited
- * Chrome's stderr is gone; only then is the profile safe to remove.
+ * Chrome's stderr is gone, and the group is checked on top of that for a
+ * process that did not inherit it.
  */
 async function closeChrome(proc, closed, userDataDir, gracefulTimeoutMs) {
   const gone = closed.catch(() => {}) // A launch that failed has nothing to wait for.
@@ -115,6 +127,14 @@ async function closeChrome(proc, closed, userDataDir, gracefulTimeoutMs) {
     }
   }
   await gone
+  // A helper that did not inherit stderr is not covered by `close` and can
+  // outlive it by a moment. Wait until the group is empty, but not for a process
+  // that has already exited and only waits to be reaped: it holds no file.
+  if (ownGroup && proc.pid) {
+    const deadline = performance.now() + 1000
+    while (groupAlive(proc) && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  running.delete(proc) // From here on nothing is left that the end of the run would have to kill.
   await rm(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
 
@@ -135,10 +155,9 @@ export async function launchHeadlessChrome({
   closed.catch(() => {})
   track(proc)
   let closing
-  // A Chrome that could not be stopped stays tracked so that it is still killed
-  // when the test run ends.
+  // closeChrome() drops the group from the set it keeps once the group is gone;
+  // one that could not be stopped stays in it and is killed when the run ends.
   const close = () => closing ??= closeChrome(proc, closed, userDataDir, gracefulTimeoutMs)
-    .then(() => { running.delete(proc) })
   try {
     const wsUrl = await devtoolsEndpoint(proc, 15000)
     return { proc, userDataDir, wsUrl, port: Number(new URL(wsUrl).port), close }

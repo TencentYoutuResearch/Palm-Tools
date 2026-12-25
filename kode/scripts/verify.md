@@ -125,9 +125,11 @@ A test that drives a long-lived Chrome (DevTools over CDP) starts it with
 `close()` it returns. Chrome's helpers outlive the browser process and keep
 writing into the profile, so `close()` stops the whole process group, waits for
 it and only then removes the profile. `single-source-guard.test.js` rejects a
-test that spawns Chrome, sends it `SIGKILL` or removes the profile itself (the
-`chrome-spawn`, `chrome-kill` and `chrome-profile-rm` rules). A one-shot
-`--dump-dom` call exits before `execFileSync` returns and needs no launcher.
+test that gives Chrome a DevTools endpoint or starts it with a profile itself,
+touches the raw process behind the launcher, or removes the profile itself (the
+`chrome-spawn`, `chrome-signal` and `chrome-profile-rm` rules). A one-shot
+`--dump-dom` call runs to completion before `execFileSync` returns and needs no
+launcher.
 
 The pull request job runs the whole DSH suite, browser tests included, and
 fails when Chrome is missing instead of running with those tests skipped.

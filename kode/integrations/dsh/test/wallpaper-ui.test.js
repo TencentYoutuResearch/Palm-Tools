@@ -1010,12 +1010,11 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
 
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address()
-  const chrome = await launchHeadlessChrome({
-    flags: ['--no-sandbox', '--disable-gpu', '--autoplay-policy=no-user-gesture-required'], prefix: 'kode-wallpaper-motion-chrome-',
-  })
-
-  let ws
+  let chrome, ws
   try {
+    chrome = await launchHeadlessChrome({
+      flags: ['--no-sandbox', '--disable-gpu', '--autoplay-policy=no-user-gesture-required'], prefix: 'kode-wallpaper-motion-chrome-',
+    })
     const cdpPort = chrome.port
     const targets = await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then(r => r.json())
     const pageTarget = targets.find(t => t.type === 'page') ?? targets[0]
@@ -1141,7 +1140,7 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
     if (hasRealVideo) assert.ok(report.afterTakeover.readyState >= 2, `real H.264 MP4 reached readyState=${report.afterTakeover.readyState}`)
   } finally {
     try { ws?.close() } catch {}
-    await chrome.close()
+    await chrome?.close()
     await new Promise(resolve => server.close(resolve))
     await rm(dir, { recursive: true, force: true })
   }

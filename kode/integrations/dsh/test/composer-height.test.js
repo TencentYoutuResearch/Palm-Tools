@@ -200,10 +200,9 @@ html,body{margin:0}
   const htmlPath = join(dir, 'composer-height.html')
   await writeFile(htmlPath, html, 'utf8')
 
-  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-composer-height-chrome-' })
-
-  let ws
+  let chrome, ws
   try {
+    chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-composer-height-chrome-' })
     const port = chrome.port
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then(response => response.json())
     ws = new WebSocket((targets.find(row => row.type === 'page') ?? targets[0]).webSocketDebuggerUrl)
@@ -338,7 +337,7 @@ html,body{margin:0}
     assert.equal(states.inline.adjusted, false, 'a sentinel without a trailing newline is untouched')
   } finally {
     ws?.close()
-    await chrome.close()
+    await chrome?.close()
     await rm(dir, { recursive: true, force: true })
   }
 })

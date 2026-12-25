@@ -79,7 +79,8 @@ test('helpers outlive a browser that is only killed and keep writing into its pr
     await once(proc, 'exit')
     assert.equal(existsSync(join(userDataDir, 'Default')), false, 'the browser itself wrote nothing on the way out')
     await rm(userDataDir, { recursive: true, force: true })
-    assert.ok(await until(() => existsSync(`${userDataDir}.flushed`)), 'the helpers flush after the browser is gone')
+    // The helpers flush about 30ms after the browser is gone; a loaded machine may need longer.
+    assert.ok(await until(() => existsSync(`${userDataDir}.flushed`), 15000), 'the helpers flush after the browser is gone')
     assert.ok(existsSync(join(userDataDir, 'Default')), 'the flushed state recreated the profile after its removal')
   } finally { try { process.kill(-proc.pid, 'SIGKILL') } catch {} }
 })
@@ -118,6 +119,16 @@ test('close() kills a whole group that ignores SIGTERM', posix, async t => {
   assert.equal(await until(() => !groupAlive(chrome.proc.pid)), true, 'no helper of the group survives close()')
 })
 
+test('close() waits for a helper that kept an stderr of its own before removing the profile', posix, async t => {
+  const prefix = 'kode-fake-chrome-lingering-'
+  t.after(() => discard(prefix))
+  const chrome = await withMode('lingering', () => launchHeadlessChrome({ executable: fakeChrome, prefix }))
+  await chrome.close()
+  await new Promise(resolve => setTimeout(resolve, 250)) // Later than that helper's flush.
+  assert.ok(existsSync(`${chrome.userDataDir}.flushed`), 'the helper flushed before the profile went')
+  assert.equal(existsSync(chrome.userDataDir), false, 'nothing was written into the profile after its removal')
+})
+
 test('close() settles for a Chrome that exited on its own and still removes its profile', posix, async t => {
   const prefix = 'kode-fake-chrome-crash-'
   t.after(() => discard(prefix))
@@ -136,12 +147,21 @@ test('a Chrome that cannot start rejects and leaves no profile behind', posix, a
   for (const prefix of prefixes) assert.deepEqual(leftovers(prefix), [], `${prefix}* is left behind`)
 })
 
+test('a Chrome that a signal killed is reported with that signal', posix, async t => {
+  const prefix = 'kode-fake-chrome-abort-'
+  t.after(() => discard(prefix))
+  await assert.rejects(withMode('abort', () => launchHeadlessChrome({ executable: fakeChrome, prefix })), /Chrome exited early \(SIGKILL\)/)
+  assert.deepEqual(leftovers(prefix), [], `${prefix}* is left behind`)
+})
+
 test('an interrupted test run does not leave Chrome behind', posix, async t => {
   const prefix = 'kode-fake-chrome-interrupt-'
   t.after(() => discard(prefix))
-  // A test process of its own: the signals reach it, not this test.
+  // A test process of its own: the signals reach it, not this test. A launch
+  // that failed comes first, as it has no process to stop.
   const script = `
     const { launchHeadlessChrome } = await import(${JSON.stringify(pathToFileURL(launcher).href)})
+    await launchHeadlessChrome({ executable: ${JSON.stringify(join(tmpdir(), 'no-such-chrome'))}, prefix: ${JSON.stringify(prefix)} }).catch(() => {})
     const chrome = await launchHeadlessChrome({ executable: ${JSON.stringify(fakeChrome)}, prefix: ${JSON.stringify(prefix)} })
     console.log(JSON.stringify({ pid: chrome.proc.pid }))
     setInterval(() => {}, 1000)

@@ -16,11 +16,16 @@ const guard = relative(root, fileURLToPath(import.meta.url))
 // The launcher's own test repeats the raw teardown to show why it loses.
 const launcherTest = `${dsh}/test/headless-chrome.test.js`
 const isDshTest = path => path.startsWith(`${dsh}/test/`) && path.endsWith('.test.js') && path !== guard
-// A test that drives Chrome through the shared launcher must not stop Chrome or
-// remove its profile itself: Chrome's helpers outlive the browser process and
-// keep writing into the profile, which is what made main red with ENOTEMPTY.
+// A test must not start or stop Chrome itself: Chrome's helpers outlive the
+// browser process and keep writing into its profile, which is what made main
+// red with ENOTEMPTY. test/headless-chrome.js owns the whole lifecycle, so the
+// rules look for what a hand-written session cannot do without.
 const chromeTest = path => isDshTest(path) && path !== launcherTest
 const drivesChrome = (path, source) => chromeTest(path) && /['"][^'"]*headless-chrome\.js['"]/.test(source)
+// A Chrome that is driven needs a DevTools endpoint, wherever its flags are
+// written; a process started with a profile is managed by the test either way.
+const startsChrome = source => /--remote-debugging-(?:port|pipe)/.test(source)
+  || /\bspawn\s*\(\s*[^;]{0,600}?--user-data-dir=/.test(source)
 const rules = [
   ['archive-state', path => path.endsWith('/workbench_state.rs') || (path.startsWith(`${dsh}/`) && !isDshTest(path)),
     /\barchivedSessionIds\b/g],
@@ -42,12 +47,20 @@ const rules = [
   // With an HTTP entry Codex refuses the transport and drops the whole configuration.
   ['mailbox-override', path => path.startsWith(`${dsh}/src/`) && !isDshTest(path),
     /\bmcp_servers\s*\.\s*kode_sessions\s*=\s*\{/g],
+  ['chrome-spawn', chromeTest, /--remote-debugging-(?:port|pipe)[^\s'"]*/g],
   ['chrome-spawn', chromeTest,
-    /\bspawn\s*\(\s*[^;]{0,600}?--(?:remote-debugging-port|user-data-dir)=/g],
-  ['chrome-kill', drivesChrome,
-    /\b\w+\s*\??\.\s*kill\s*\(\s*['"]SIGKILL['"]\s*\)/g],
-  ['chrome-profile-rm', drivesChrome,
+    /\bspawn\s*\(\s*[^;]{0,600}?--user-data-dir=/g],
+  // Only the launcher's handle exposes the raw process, so every way of
+  // signalling it is one pattern; a child process of another kind is not touched.
+  ['chrome-signal', drivesChrome,
+    /\b\w+\s*\.\s*proc\b|\b(?:const|let|var)\s*\{\s*[^}]*\bproc\b[^}]*\}/g],
+  // The profile that the launcher created is reached under its own name.
+  ['chrome-profile-rm', (path, source) => drivesChrome(path, source) && !startsChrome(source),
     /\brm(?:Sync)?\s*\(\s*[\w.]*\b(?:userDataDir|profileDir)\b/g],
+  // A test that starts Chrome itself cannot be trusted with any directory removal:
+  // the profile may sit inside a fixture directory under any name.
+  ['chrome-profile-rm', (path, source) => chromeTest(path) && startsChrome(source),
+    /\brm(?:Sync)?\s*\(\s*[\w.]+/g],
 ]
 
 function inspect(path, source) {
@@ -163,16 +176,29 @@ test('guard keeps tests from starting or stopping Chrome without the shared laun
     "await rm(userDataDir, { recursive: true, force: true })",
   ].join('\n')
   assert.deepEqual(inspect(example, rawSource), [
-    "chrome-kill: try { chrome.kill('SIGKILL') } catch {}",
     'chrome-profile-rm: await rm(userDataDir, { recursive: true, force: true })',
-    "chrome-spawn: const chrome = spawn(CHROME_PATH, [ ...headlessArgs, '--remote-debugging-port=0',",
+    "chrome-spawn: '--remote-debugging-port=0',",
+    "chrome-spawn: const chrome = spawn(CHROME_PATH, [ ...headlessArgs, '--remote-debugging-port=0', `--user-data-dir=${userDataDir}`,",
   ])
-  const launch = imports + "const chrome = await launchHeadlessChrome({ prefix: 'kode-x-' })\nawait chrome.close()\n"
-  assert.deepEqual(inspect(example, launch), [], 'the launcher is the supported way')
-  // A process that is not Chrome may still be killed, and the launcher's own
-  // test may show the raw teardown.
-  assert.deepEqual(inspect(example, "child.kill('SIGKILL')\nawait rm(dir, { recursive: true })"), [])
-  assert.equal(inspect(`${dsh}/test/other.test.js`, "import { launchHeadlessChrome } from '../test/headless-chrome.js'\nchrome.proc.kill('SIGKILL')").length, 1)
+  // The DevTools endpoint gives a hand-written session away wherever its flags are written.
+  assert.deepEqual(inspect(example, imports + "const args = ['--remote-debugging-pipe', `--user-data-dir=${userDataDir}`]\nspawn(CHROME_PATH, args)"),
+    ["chrome-spawn: const args = ['--remote-debugging-pipe', `--user-data-dir=${userDataDir}`]"])
+  // Every way of signalling the process behind the launcher.
+  for (const signal of ["chrome.proc.kill('SIGKILL')", "chrome.proc.kill('SIGTERM')", 'chrome.proc.kill()',
+    "process.kill(-chrome.proc.pid, 'SIGKILL')", 'const { proc } = chrome\nproc.kill()']) {
+    assert.equal(inspect(example, imports + signal).length, 1, signal)
+  }
+  // A profile inside a fixture directory is removed with that directory.
+  const fixture = "const chrome = spawn(CHROME_PATH, [...headlessArgs, `--user-data-dir=${join(dir, 'chrome-profile')}`])\nawait rm(dir, { recursive: true })"
+  assert.deepEqual(inspect(example, fixture), [
+    'chrome-profile-rm: await rm(dir, { recursive: true })',
+    "chrome-spawn: const chrome = spawn(CHROME_PATH, [...headlessArgs, `--user-data-dir=${join(dir, 'chrome-profile')}`])",
+  ])
+  // The launcher, another child process and a one-shot dump are left alone.
+  assert.deepEqual(inspect(example, imports + "const chrome = await launchHeadlessChrome({ prefix: 'kode-x-' })\nawait chrome.close()\n"), [])
+  assert.deepEqual(inspect(example, imports + "child.kill('SIGKILL')\nawait rm(dir, { recursive: true })"), [])
+  assert.deepEqual(inspect(example, "execFileSync(chrome, [...headlessArgs, `--user-data-dir=${join(dir, 'chrome-profile')}`, '--dump-dom'])\nawait rm(dir)"), [])
+  // The launcher's own test may show the raw teardown.
   assert.deepEqual(inspect(launcherTest, rawSource), [])
 })
 
