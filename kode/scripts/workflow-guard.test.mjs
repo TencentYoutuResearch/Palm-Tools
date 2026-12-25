@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { checkWorkflows, guard, legs, parse, parseYaml, run, starts } from './workflow-guard.mjs';
+
+const committed = {
+  ci: parseYaml(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')),
+  release: parseYaml(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8')),
+  checks: parseYaml(readFileSync(new URL('../../.github/workflows/pr-checks.yml', import.meta.url), 'utf8')),
+};
+
+/** The committed workflows with `change` applied to one of them. */
+function changed(name, change) {
+  const copy = structuredClone(committed);
+  change(copy[name]);
+  return checkWorkflows(copy);
+}
+const PUSH = { event_name: 'push', ref: 'refs/heads/main' };
+const SUCCESS = { changes: 'success', headless: 'success', frontend: 'success', specops: 'success', electron: 'success' };
+
+test('the committed workflows pass the guard', () => {
+  assert.deepEqual(guard(), []);
+});
+
+// Ground truth for the expression evaluator: these are the `needs` results of
+// runs 51756612793, 51764300333, 51740724243 and 51769796887 and whether the
+// notice job of that time ran, read from the jobs and step logs.
+const LISTING_RESULTS = "${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}";
+
+test('the evaluator reproduces what GitHub did with a notice that lists broken results', () => {
+  const old = { needs: Object.keys(SUCCESS), if: LISTING_RESULTS };
+  const started = results => starts(old, { results, github: PUSH });
+  assert.equal(started({ ...SUCCESS, headless: 'abandoned', frontend: 'failure' }), true, '51756612793: the notice ran for the Frontend & DSH failure');
+  assert.equal(started({ ...SUCCESS, electron: 'abandoned' }), false, '51764300333 and 51740724243: only a macOS leg was abandoned, the notice was skipped');
+  // 51769796887: Headless CLI (windows-latest) failed a test, and the job still reported `abandoned` for the macOS leg.
+  assert.equal(started({ ...SUCCESS, headless: 'abandoned', electron: 'abandoned' }), false, 'the notice was skipped');
+});
+
+test('a notice that lists the results it reports is rejected', () => {
+  const problems = changed('ci', ci => { ci.jobs['main-failure-notice'].if = LISTING_RESULTS; });
+  assert.ok(problems.some(problem => problem === '.github/workflows/ci.yml: main-failure-notice stays skipped when electron is abandoned (a push to main)'));
+  assert.ok(problems.every(problem => problem.includes('main-failure-notice')), problems.join('\n'));
+  const notice = committed.ci.jobs['main-failure-notice'];
+  for (const result of ['failure', 'cancelled', 'abandoned', 'skipped']) {
+    assert.equal(starts(notice, { results: { ...SUCCESS, electron: result }, github: PUSH }), true, result);
+  }
+  assert.equal(starts(notice, { results: SUCCESS, github: PUSH }), false);
+});
+
+test('a notice that stops waiting for a job is rejected', () => {
+  const problems = changed('ci', ci => { ci.jobs['main-failure-notice'].needs = ['changes', 'headless', 'frontend', 'specops']; });
+  assert.ok(problems.includes('.github/workflows/ci.yml: main-failure-notice does not wait for electron; a red electron would not be reported'));
+  // A job named by the condition but not waited for reads as null, which is not success: the notice would run for every push.
+  assert.ok(problems.includes('.github/workflows/ci.yml: main-failure-notice runs when every job succeeded (a push to main)'));
+  const release = changed('release', workflow => { workflow.jobs['release-failure-notice'].needs = ['verify-plan', 'publish-release']; });
+  assert.ok(release.some(problem => problem.includes('release-failure-notice does not wait for macos-app')));
+});
+
+test('the macOS legs of a workflow wait for each other', () => {
+  const group = "${{ matrix.os == 'macos-15' && format('macos-15-{0}', github.run_id) || format('{0}-{1}-{2}', github.job, matrix.os, github.run_id) }}";
+  const apart = changed('ci', ci => { delete ci.jobs.headless.concurrency; });
+  assert.ok(apart.includes('.github/workflows/ci.yml: headless runs on macos-15 with no job-level concurrency group'));
+  const split = changed('ci', ci => { ci.jobs.electron.concurrency.group = group.replace("'macos-15-{0}'", "'electron-macos-15-{0}'"); });
+  assert.ok(split.includes('.github/workflows/ci.yml: the macos-15 legs of headless and electron wait in 2 concurrency groups'));
+  const shared = changed('ci', ci => { ci.jobs.headless.concurrency.group = "${{ format('macos-15-{0}', github.run_id) }}"; });
+  assert.ok(shared.includes('.github/workflows/ci.yml: a leg that needs no macos-15 runner waits in the macos-15 concurrency group'));
+  const cancelling = changed('release', workflow => { workflow.jobs['headless-cli'].concurrency['cancel-in-progress'] = true; });
+  assert.ok(cancelling.includes('.github/workflows/release.yml: headless-cli cancels a job that waits in its concurrency group'));
+  const release = changed('release', workflow => { delete workflow.jobs['macos-app'].concurrency; });
+  assert.ok(release.includes('.github/workflows/release.yml: macos-app runs on macos-15 with no job-level concurrency group'));
+});
+
+test('the caller of ci.yml allows every permission its jobs ask for', () => {
+  const problems = changed('release', workflow => { delete workflow.jobs.verify.permissions.actions; });
+  assert.deepEqual(problems, ['.github/workflows/release.yml: verify allows contents but the ci.yml job main-failure-notice needs actions; GitHub refuses to start the reusable workflow']);
+});
+
+test('the changes job narrows the matrices by the macOS leg only', () => {
+  const problems = changed('ci', ci => {
+    ci.jobs.changes.steps[1].run = ci.jobs.changes.steps[1].run.replace(`headless='["ubuntu-latest","windows-latest"]'`, `headless='["ubuntu-latest"]'`);
+  });
+  assert.ok(problems.includes('.github/workflows/ci.yml: the narrowed headless_os list drops something other than macos-15'));
+  const elsewhere = changed('ci', ci => { ci.jobs.headless['runs-on'] = 'ubuntu-latest'; });
+  assert.ok(elsewhere.includes('.github/workflows/ci.yml: the headless legs of headless_os do not run on matrix.os'));
+});
+
+test('verify-plan reuses a run only by jobs that ci.yml runs on the scarce runner', () => {
+  const problems = changed('release', workflow => {
+    workflow.jobs['verify-plan'].steps[0].run = workflow.jobs['verify-plan'].steps[0].run.replace('Headless CLI (macos-15)', 'Headless CLI (macOS)');
+  });
+  assert.deepEqual(problems, ['.github/workflows/release.yml: verify-plan reuses a main run by the job "Headless CLI (macOS)", which ci.yml no longer runs on macos-15']);
+});
+
+test('cargo test reports every failing binary', () => {
+  const problems = changed('ci', ci => {
+    ci.jobs.headless.steps = ci.jobs.headless.steps.map(step => ({ ...step, run: step.run?.replace(' --no-fail-fast', '') }));
+  });
+  assert.deepEqual(problems, ['.github/workflows/ci.yml: headless runs cargo test without --no-fail-fast; a failing binary hides the ones after it']);
+});
+
+test('a publishing gate that lists bad results is rejected', () => {
+  const problems = changed('release', workflow => {
+    workflow.jobs['publish-release'].if = "${{ always() && !cancelled() && startsWith(github.ref, 'refs/tags/') && needs.macos-app.result != 'failure' && needs.windows-app.result != 'failure' }}";
+  });
+  assert.ok(problems.some(problem => problem.startsWith('.github/workflows/release.yml: publish-release runs when ')
+    && problem.includes('"macos-app":"abandoned"')), problems.join('\n'));
+});
+
+test('the release notice lists every result but success', () => {
+  const problems = changed('release', workflow => {
+    const step = workflow.jobs['release-failure-notice'].steps[0];
+    step.run = step.run.replace('.value.result != "success" and .value.result != "skipped"', '(.value.result == "failure" or .value.result == "cancelled")');
+  });
+  assert.deepEqual(problems, ['.github/workflows/release.yml: release-failure-notice names the results it reports; a result it does not name is reported as none']);
+});
+
+test('the lightweight PR job runs the guard and the notice tests', () => {
+  const problems = changed('checks', checks => {
+    checks.jobs.checks.steps = checks.jobs.checks.steps.map(step => ({ ...step, run: step.run?.replace(/ kode\/scripts\/(?:workflow-guard|main-ci-notice)\.test\.mjs/g, '') }));
+  });
+  assert.deepEqual(problems, [
+    '.github/workflows/pr-checks.yml: the lightweight job does not run workflow-guard.test.mjs',
+    '.github/workflows/pr-checks.yml: the lightweight job does not run main-ci-notice.test.mjs',
+  ]);
+});
+
+test('expressions follow GitHub: case-insensitive strings, loose truthiness, operands returned by && and ||', () => {
+  const evaluate = (source, contexts = {}) => run(parse(source), contexts);
+  assert.equal(evaluate("'Success' == 'success'"), true);
+  assert.equal(evaluate("null == ''"), true);
+  assert.equal(evaluate("'a' && 'b'"), 'b');
+  assert.equal(evaluate("'' || 'b'"), 'b');
+  assert.equal(evaluate('!0'), true);
+  assert.equal(evaluate("format('{0}-{1}}}', 'a', 2)"), 'a-2}');
+  assert.equal(evaluate("contains(fromJSON('[\"x\",\"Y\"]'), 'y')"), true);
+  assert.deepEqual(evaluate('needs.*.result', { needs: { a: { result: 'x' }, b: { result: 'y' } } }), ['x', 'y']);
+  assert.throws(() => evaluate("hashFiles('**')"), /not modelled/);
+  assert.throws(() => evaluate('runner.os'), /no runner context/);
+  assert.throws(() => evaluate('a +'), /cannot read|ends early/);
+});
+
+test('a job with needs also requires success unless a status function is used', () => {
+  const job = { needs: ['a'], if: "${{ inputs.go == 'yes' }}" };
+  const always = { ...job, if: "${{ always() && inputs.go == 'yes' }}" };
+  assert.equal(starts(job, { results: { a: 'failure' }, inputs: { go: 'yes' } }), false);
+  assert.equal(starts(job, { results: { a: 'success' }, inputs: { go: 'yes' } }), true);
+  assert.equal(starts(job, { results: { a: 'success' }, inputs: { go: 'no' } }), false);
+  assert.equal(starts(always, { results: { a: 'failure' }, inputs: { go: 'yes' } }), true);
+});
+
+test('matrix legs come from explicit keys or from include', () => {
+  const combined = legs({ strategy: { matrix: { os: ['a', 'b'], n: [1, 2] } } });
+  assert.deepEqual(combined.map(({ os, n }) => [os, n]), [['a', 1], ['a', 2], ['b', 1], ['b', 2]]);
+  assert.deepEqual(legs({ strategy: { matrix: { include: [{ os: 'a' }, { os: 'b' }] } } }), [{ os: 'a' }, { os: 'b' }]);
+  assert.deepEqual(legs({}), [{}]);
+  assert.throws(() => legs({ strategy: { matrix: { os: ['a'], include: [{ os: 'b' }] } } }), /not modelled/);
+});
+
+test('workflow YAML keeps the on key', () => {
+  assert.deepEqual(parseYaml('on:\n  push: [main]\njobs:\n  a:\n    if: ${{ always() }}\n    runs-on: ubuntu-latest\n'),
+    { on: { push: ['main'] }, jobs: { a: { if: '${{ always() }}', 'runs-on': 'ubuntu-latest' } } });
+  assert.throws(() => parseYaml('jobs: [unclosed'), /needs Ruby/);
+});

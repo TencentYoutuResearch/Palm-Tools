@@ -125,6 +125,16 @@ test('maps contract, invariant ledger, role evaluation and formal paths to order
   assert.ok(planVerification(paths, 'auto').filter(check => check.cwd.startsWith('kode/apps')).every(check => check.environment === 'rust'));
 });
 
+test('plans the workflow guard when a workflow or one of its scripts changes', () => {
+  const guard = [['scripts/workflow-guard.mjs'], ['--test', 'scripts/workflow-guard.test.mjs', 'scripts/main-ci-notice.test.mjs']];
+  for (const path of ['.github/workflows/ci.yml', 'kode/scripts/workflow-guard.mjs', 'kode/scripts/main-ci-notice.mjs',
+    'kode/scripts/workflow-guard.test.mjs', 'kode/scripts/main-ci-notice.test.mjs']) {
+    assert.deepEqual(planVerification([path], 'auto').map(check => check.args), guard, path);
+  }
+  assert.deepEqual(planVerification(['kode/scripts/verify.test.mjs', 'README.md'], 'auto').map(check => check.args),
+    [['--test', 'scripts/verify.test.mjs']]);
+});
+
 /** A repository on `main` with one commit, and a git runner rooted in it. */
 function repository(t) {
   const directory = mkdtempSync(join(tmpdir(), 'kode-baseline-'));
