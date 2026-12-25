@@ -6510,7 +6510,7 @@ test('活动提醒 registers the unified sidebar entry, badge and task/session p
   const now = Date.now()
   const snapshot = {
     revision: 6,
-    summary: { badgeCount: 102, actionCount: 4, unreadNoticeCount: 2 },
+    summary: { badgeCount: 102, actionCount: 2, unreadNoticeCount: 2 },
     attentionItems: [
       {
         kind: 'plan', entityKey: 'task:plan-1', subjectKey: 'task:plan-1',
@@ -6563,25 +6563,32 @@ test('活动提醒 registers the unified sidebar entry, badge and task/session p
   trailing.component()
   await new Promise(resolve => setTimeout(resolve, 10))
   const badge = trailing.component()
-  assert.equal(badge.props.className, 'kode-bot-badge kode-activity-badge is-danger')
-  assert.equal(badge.children[0], '99+')
-  assert.match(badge.props['aria-label'], /4 项待处理/)
-  assert.match(badge.props['aria-label'], /2 条未读通知/)
+  assert.equal(badge.props.className, 'kode-bot-badge kode-activity-badge is-warning')
+  assert.equal(badge.children[0], '2', 'the v1 badge uses actionCount, not badgeCount or unread notices')
+  assert.equal(badge.props['aria-label'], '2 项待处理')
 
   const wrapper = main()
   const page = wrapper.children[0]
   const tree = expand(page)
   assert.ok(findNode(tree, node => node.type === 'h1' && node.children?.includes('活动提醒')))
-  assert.ok(findNode(tree, node => node.props?.className === 'kode-activity-task-list'))
-  assert.ok(findNode(tree, node => node.props?.className === 'kode-activity-session'))
-  assert.ok(findNode(tree, node => String(node.props?.className ?? '').includes('kode-kanban-card')))
+  assert.ok(findNode(tree, node => String(node.props?.className ?? '').includes('kode-memory-page')))
+  assert.ok(findNode(tree, node => node.props?.className === 'kode-memory-grid kode-activity-grid'))
+  assert.ok(findNode(tree, node => node.props?.className?.includes('kode-activity-session-item')))
+  assert.ok(findNode(tree, node => node.props?.className?.includes('kode-activity-kanban-card')))
+  assert.ok(findNode(tree, node => node.props?.className === 'kode-memory-card-head'))
+  assert.ok(findNode(tree, node => visibleText(node).includes('阻塞当前会话')))
+  assert.equal(findNode(tree, node => node.props?.className === 'kode-activity-tabs'), undefined)
+  assert.equal(findNode(tree, node => visibleText(node).includes('通知/动态')), undefined)
+  assert.equal(findNode(tree, node => visibleText(node).includes('TAPD 新增 3 个任务')), undefined)
+  assert.equal(findNode(tree, node => node.props?.className === 'kode-task-remove'), undefined)
   for (const dispose of c.disposers) dispose()
 })
 
 test('活动提醒 badge uses amber for actionable-only snapshots and hides at zero', async () => {
-  for (const [summary, expected] of [
-    [{ badgeCount: 3, actionCount: 3, unreadNoticeCount: 0 }, 'is-warning'],
-    [{ badgeCount: 0, actionCount: 0, unreadNoticeCount: 0 }, 'hidden'],
+  for (const [summary, expected, text] of [
+    [{ badgeCount: 3, actionCount: 3, unreadNoticeCount: 5 }, 'is-warning', '3'],
+    [{ badgeCount: 102, actionCount: 102, unreadNoticeCount: 0 }, 'is-warning', '99+'],
+    [{ badgeCount: 5, actionCount: 0, unreadNoticeCount: 5 }, 'hidden', ''],
   ]) {
     const c = client(undefined, undefined, { layout: { selectPanel() {} } }, {
       fetch: async url => String(url).includes('/api/kode/activity')
@@ -6593,12 +6600,90 @@ test('活动提醒 badge uses amber for actionable-only snapshots and hides at z
     await new Promise(resolve => setTimeout(resolve, 10))
     const badge = trailing.component()
     if (expected === 'hidden') assert.equal(badge, null)
-    else assert.equal(badge.props.className, 'kode-bot-badge kode-activity-badge is-warning')
+    else {
+      assert.equal(badge.props.className, 'kode-bot-badge kode-activity-badge is-warning')
+      assert.equal(badge.children[0], text)
+      assert.equal(badge.props['aria-label'], `${summary.actionCount} 项待处理`)
+    }
     for (const dispose of c.disposers) dispose()
   }
 })
 
-test('活动提醒 notifications render Task Center batches and mark a notice read through the host', async () => {
+test('活动提醒 opens async task details by whole card and session blockers directly', async () => {
+  const now = Date.now()
+  const snapshot = {
+    revision: 4,
+    summary: { badgeCount: 2, actionCount: 2, unreadNoticeCount: 0 },
+    attentionItems: [
+      {
+        kind: 'plan', entityKey: 'task:plan-1', subjectKey: 'task:plan-1',
+        title: '发布 Kode 0.2.3 测试版本', summary: '发布摘要',
+        bot: { id: 'kit', name: 'Kit' }, createdAt: now - 3000, updatedAt: now - 1000,
+        source: { type: 'partner_task', taskId: 'plan-1', taskKind: 'plan' },
+        actions: ['task_approve', 'task_reject'],
+        task: {
+          id: 'plan-1', bot: 'kit', kind: 'plan', status: 'needs_user',
+          title: '发布 Kode 0.2.3 测试版本', reason: '发布摘要', detail: '完整背景',
+          session_uuid: 'session-plan', payload: {
+            decision_summary: '发布摘要', decision_support: '同意后继续',
+            steps: [{ title: '检查回归' }, { title: '发布测试包' }],
+          },
+        },
+      },
+      {
+        kind: 'session_interaction', entityKey: 'session:s1:plan-review:r1', subjectKey: 'session:s1:plan-review:r1',
+        title: '发布计划审阅', summary: '计划等待你审阅', createdAt: now - 2500, updatedAt: now - 500,
+        source: { type: 'session_interaction', sessionId: 's1', targetSessionId: 'root-1', interactionKind: 'plan-review' },
+        actions: ['open_session'],
+      },
+    ],
+    notifications: [],
+  }
+  const opened = []
+  const harness = statefulRenderHooks()
+  const c = client(undefined, undefined, {
+    layout: { selectPanel() {} },
+    uiWorkspace: { openSession: async id => { const target = id; opened.push(target) } },
+  }, {
+    fetch: async url => String(url).includes('/api/kode/activity')
+      ? { ok: true, json: async () => snapshot }
+      : { ok: true, json: async () => ({}) },
+  }, harness.hooks)
+  const renderPage = () => {
+    harness.reset()
+    return expand(c.entry('main', 'kode-activity')().children[0])
+  }
+  const trailing = c.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-activity')
+  trailing.component()
+  await new Promise(resolve => setTimeout(resolve, 15))
+
+  let tree = renderPage()
+  const planCard = findNode(tree, node => String(node.props?.className ?? '').includes('kode-activity-kanban-card'))
+  assert.ok(planCard)
+  planCard.props.onClick({ target: {} })
+  tree = renderPage()
+  const modal = findNode(tree, node => node.type === 'Modal')
+  assert.ok(modal)
+  assert.match(modal.props.className, /kode-activity-task-dialog/)
+  assert.ok(findNode(modal, node => visibleText(node).includes('完整背景')))
+  assert.ok(findNode(modal, node => visibleText(node).includes('检查回归')))
+  assert.ok(findNode(modal, node => visibleText(node).includes('同意后继续')))
+  const open = findNode(modal.props.footer, node => node.type === 'Button' && visibleText(node).includes('打开来源会话'))
+  assert.ok(open)
+  open.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(opened, ['session-plan'])
+
+  tree = renderPage()
+  const blocker = findNode(tree, node => String(node.props?.className ?? '').includes('kode-activity-session-item'))
+  assert.ok(blocker)
+  blocker.props.onClick({ target: {} })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(opened, ['session-plan', 'root-1'])
+  for (const dispose of c.disposers) dispose()
+})
+
+test('活动提醒 v1 hides the notifications layer and never counts unread notices in the badge', async () => {
   const now = Date.now()
   const notice = {
     id: 'notice-1', kind: 'task_center_sync', source: { type: 'task_center', label: 'TAPD' },
@@ -6608,42 +6693,26 @@ test('活动提醒 notifications render Task Center batches and mark a notice re
     payload: { count: 3, highlights: [{ taskKey: 'tc-1', title: '修复同步', cause: 'mention' }] },
     systemNotification: { eligible: true, reason: 'mention' },
   }
-  const posts = []
   const snapshot = {
-    revision: 2, summary: { badgeCount: 1, actionCount: 0, unreadNoticeCount: 1 },
+    revision: 2, summary: { badgeCount: 5, actionCount: 0, unreadNoticeCount: 1 },
     attentionItems: [], notifications: [notice],
   }
   const c = client(undefined, undefined, { layout: { selectPanel() {} } }, {
-    fetch: async (url, init) => {
-      if (String(url).includes('/api/kode/activity')) {
-        if (init?.body) {
-          const body = JSON.parse(init.body)
-          posts.push(body)
-          if (body.action === 'read') {
-            const next = { ...notice, readAt: now + 1, unread: false }
-            return { ok: true, json: async () => ({ ...snapshot, summary: { badgeCount: 0, actionCount: 0, unreadNoticeCount: 0 }, notifications: [next] }) }
-          }
-        }
-        return { ok: true, json: async () => snapshot }
-      }
+    fetch: async url => {
+      if (String(url).includes('/api/kode/activity')) return { ok: true, json: async () => snapshot }
       return { ok: true, json: async () => ({}) }
     },
-  }, {
-    useState(initial) { return [initial === 'attention' ? 'notifications' : initial, () => {}] },
   })
   const trailing = c.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-activity')
   trailing.component()
   await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(trailing.component(), null, 'unread notices do not create a v1 badge')
   const wrapper = c.entry('main', 'kode-activity')()
   const tree = expand(wrapper.children[0])
-  assert.ok(findNode(tree, node => node.children?.includes?.('TAPD 新增 3 个任务，其中 1 个 @你')))
-  assert.ok(findNode(tree, node => node.props?.className === 'kode-activity-highlights'))
-  assert.ok(findNode(tree, node => node.children?.includes?.('@你')))
-  assert.ok(findNode(tree, node => visibleText(node).includes('查看本轮新增')))
-  const markRead = findNode(tree, node => node.type === 'Button' && visibleText(node).includes('标为已读') && !visibleText(node).includes('全部标为已读'))
-  assert.ok(markRead)
-  await markRead.props.onClick()
-  assert.deepEqual(posts, [{ action: 'read', id: 'notice-1' }])
+  assert.equal(findNode(tree, node => visibleText(node).includes('TAPD 新增 3 个任务')), undefined)
+  assert.equal(findNode(tree, node => visibleText(node).includes('通知/动态')), undefined)
+  assert.equal(findNode(tree, node => node.props?.className === 'kode-activity-highlights'), undefined)
+  assert.ok(findNode(tree, node => visibleText(node).includes('暂时没有需要你处理的事项')))
   for (const dispose of c.disposers) dispose()
 })
 
@@ -6720,18 +6789,15 @@ function wecomDraftSnapshot(now = Date.now()) {
   }
 }
 
-test('活动提醒 renders WeCom reply drafts as a detailed confirmation flow and reuses the WeCom owner actions', async () => {
-  const now = Date.now()
-  const snapshot = wecomDraftSnapshot(now)
+test('活动提醒 renders WeCom reply drafts as shared-memory cards and sends directly from the card', async () => {
+  const snapshot = wecomDraftSnapshot()
   const autoRequests = []
-  let sendResult = { ok: true, accepted: true, draft: { status: 'sent' } }
+  const sendResult = { ok: true, accepted: true, draft: { status: 'sent' } }
   const harness = statefulRenderHooks()
   const c = client(undefined, undefined, { layout: { selectPanel() {} } }, {
     fetch: async (url, init) => {
       const target = String(url)
-      if (target.includes('/api/kode/activity')) {
-        return { ok: true, json: async () => snapshot }
-      }
+      if (target.includes('/api/kode/activity')) return { ok: true, json: async () => snapshot }
       if (target.includes('/api/palm-device/wecom-chat/unread-auto')) {
         const body = JSON.parse(init?.body ?? '{}')
         autoRequests.push(body)
@@ -6751,58 +6817,144 @@ test('活动提醒 renders WeCom reply drafts as a detailed confirmation flow an
   await new Promise(resolve => setTimeout(resolve, 15))
 
   const listTree = renderPage()
-  assert.ok(findNode(listTree, node => node.props?.className === 'kode-activity-wecom-card'))
-  assert.ok(findNode(listTree, node => visibleText(node).includes('研发群')))
-  assert.ok(findNode(listTree, node => visibleText(node).includes('今天能回归吗？')))
-  assert.ok(findNode(listTree, node => visibleText(node).includes('同意后发送至「研发群」')))
-  assert.equal(findNode(listTree, node => node.type === 'Button' && visibleText(node).includes('发送到群')), undefined, 'the list never sends external WeCom replies directly')
+  const card = findNode(listTree, node => String(node.props?.className ?? '').includes('kode-activity-wecom-card'))
+  assert.ok(card)
+  assert.match(card.props.className, /kode-memory-card/)
+  assert.ok(findNode(card, node => node.props?.className === 'kode-memory-card-head'))
+  assert.ok(findNode(card, node => visibleText(node).includes('研发群')))
+  assert.ok(findNode(card, node => visibleText(node).includes('今天能回归吗？')))
+  assert.ok(findNode(card, node => visibleText(node).includes('已回归通过，Android 不在本轮范围。')))
+  assert.equal(findNode(card, node => node.type === 'Button' && visibleText(node).includes('查看详情并确认')), undefined)
 
-  const open = findNode(listTree, node => node.type === 'Button' && visibleText(node).includes('查看详情并确认'))
-  assert.ok(open)
-  open.props.onClick()
+  const send = findNode(card, node => node.type === 'Button' && visibleText(node).includes('发送到群'))
+  assert.ok(send)
+  assert.equal(send.props.disabled, false)
+  send.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.deepEqual(autoRequests.at(-1), {
+    action: 'send-draft', draftId: 'draft-1', sessionId: 'wc-session', content: '已回归通过，Android 不在本轮范围。',
+  })
+
+  const sentTree = renderPage()
+  const sentCard = findNode(sentTree, node => String(node.props?.className ?? '').includes('kode-activity-wecom-card'))
+  assert.match(visibleText(sentCard), /已提交（API 已接受）/)
+  assert.equal(findNode(sentCard, node => node.type === 'Button' && visibleText(node).includes('发送到群')), undefined)
+  sentCard.props.onClick({ target: {} })
   const detailTree = renderPage()
   const modal = findNode(detailTree, node => node.type === 'Modal')
-  assert.ok(modal, 'clicking the draft opens the desktop detail dialog')
+  assert.ok(modal, 'clicking the whole card opens the desktop detail dialog')
   assert.match(modal.props.className, /kode-activity-wecom-dialog/)
-  assert.ok(findNode(modal, node => visibleText(node).includes('企业微信 · 自动回复审批')))
   assert.ok(findNode(modal, node => visibleText(node).includes('完整问题：今天能回归吗？')))
-  assert.ok(findNode(modal, node => visibleText(node).includes('本批另有 2 条核心命中')))
-  assert.ok(findNode(modal, node => node.type === 'textarea' && node.props.value.includes('已回归通过')))
+  assert.equal(findNode(modal, node => node.type === 'textarea').props.disabled, true)
+  for (const dispose of c.disposers) dispose()
+})
 
+test('活动提醒 confirms a WeCom ignore from the card and reuses the owner action', async () => {
+  const snapshot = wecomDraftSnapshot()
+  const requests = []
+  const harness = statefulRenderHooks()
+  const c = client(undefined, undefined, { layout: { selectPanel() {} } }, {
+    fetch: async (url, init) => {
+      const target = String(url)
+      if (target.includes('/api/kode/activity')) return { ok: true, json: async () => snapshot }
+      if (target.includes('/api/palm-device/wecom-chat/unread-auto')) {
+        const body = JSON.parse(init?.body ?? '{}')
+        requests.push(body)
+        return { ok: true, json: async () => ({ ok: true, draft: { status: 'ignored' } }) }
+      }
+      return { ok: true, json: async () => ({}) }
+    },
+  }, harness.hooks)
+  const renderPage = () => {
+    harness.reset()
+    return expand(c.entry('main', 'kode-activity')().children[0])
+  }
+  const trailing = c.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-activity')
+  trailing.component()
+  await new Promise(resolve => setTimeout(resolve, 15))
+
+  let tree = renderPage()
+  let ignore = findNode(tree, node => node.type === 'Button' && visibleText(node).includes('暂不处理'))
+  assert.ok(ignore)
+  ignore.props.onClick()
+  assert.equal(requests.length, 0, 'the first click only asks for confirmation')
+  tree = renderPage()
+  ignore = findNode(tree, node => node.type === 'Button' && visibleText(node).includes('确认暂不处理'))
+  assert.ok(ignore)
+  ignore.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.deepEqual(requests.at(-1), { action: 'ignore-draft', draftId: 'draft-1', sessionId: 'wc-session' })
+  tree = renderPage()
+  assert.match(visibleText(tree), /已暂不处理/)
+  for (const dispose of c.disposers) dispose()
+})
+
+test('活动提醒 opens WeCom details by whole card and preserves edit and needs-review states', async () => {
+  const snapshot = wecomDraftSnapshot()
+  const autoRequests = []
+  const sendResult = { ok: true, accepted: true, draft: { status: 'sent' } }
+  const harness = statefulRenderHooks()
+  const c = client(undefined, undefined, { layout: { selectPanel() {} } }, {
+    fetch: async (url, init) => {
+      const target = String(url)
+      if (target.includes('/api/kode/activity')) return { ok: true, json: async () => snapshot }
+      if (target.includes('/api/palm-device/wecom-chat/unread-auto')) {
+        const body = JSON.parse(init?.body ?? '{}')
+        autoRequests.push(body)
+        if (body.action === 'edit-draft') return { ok: true, json: async () => ({ ok: true, draft: { status: 'pending' } }) }
+        if (body.action === 'send-draft') return { ok: true, json: async () => sendResult }
+      }
+      return { ok: true, json: async () => ({}) }
+    },
+  }, harness.hooks)
+  const renderPage = () => {
+    harness.reset()
+    return expand(c.entry('main', 'kode-activity')().children[0])
+  }
+  const trailing = c.ctx.slots.entries('sidebar.panellist.trailing').find(entry => entry.options.id === 'kode-activity')
+  trailing.component()
+  await new Promise(resolve => setTimeout(resolve, 15))
+
+  let tree = renderPage()
+  const card = findNode(tree, node => String(node.props?.className ?? '').includes('kode-activity-wecom-card'))
+  card.props.onClick({ target: {} })
+  tree = renderPage()
+  let modal = findNode(tree, node => node.type === 'Modal')
+  assert.ok(modal)
+  assert.ok(findNode(modal, node => visibleText(node).includes('本批另有 2 条核心命中')))
   const textarea = findNode(modal, node => node.type === 'textarea')
+  assert.ok(textarea.props.value.includes('已回归通过'))
   textarea.props.onChange({ target: { value: '修订后的回复：已回归通过。' } })
   textarea.props.onBlur({ target: { value: '修订后的回复：已回归通过。' } })
-  await new Promise(resolve => setTimeout(resolve, 10))
+  await new Promise(resolve => setTimeout(resolve, 15))
   assert.deepEqual(autoRequests[0], {
     action: 'edit-draft', draftId: 'draft-1', sessionId: 'wc-session', content: '修订后的回复：已回归通过。',
   })
 
-  const editedTree = renderPage()
-  const editedModal = findNode(editedTree, node => node.type === 'Modal')
-  const send = findNode(editedModal.props.footer, node => node.type === 'Button' && visibleText(node).includes('发送到群'))
+  tree = renderPage()
+  modal = findNode(tree, node => node.type === 'Modal')
+  const send = findNode(modal.props.footer, node => node.type === 'Button' && visibleText(node).includes('发送到群'))
   assert.ok(send)
-  assert.equal(send.props.disabled, false)
   send.props.onClick()
   await new Promise(resolve => setTimeout(resolve, 15))
   assert.deepEqual(autoRequests[1], {
     action: 'send-draft', draftId: 'draft-1', sessionId: 'wc-session', content: '修订后的回复：已回归通过。',
   })
-
-  const sentTree = renderPage()
-  const sentModal = findNode(sentTree, node => node.type === 'Modal')
-  assert.match(visibleText(sentModal.props.footer), /已提交（API 已接受）/)
-  assert.equal(findNode(sentModal.props.footer, node => node.type === 'Button' && visibleText(node).includes('发送到群')), undefined)
-  assert.equal(findNode(sentModal, node => node.type === 'textarea').props.disabled, true, 'sent drafts are read-only until the original task syncs')
+  tree = renderPage()
+  modal = findNode(tree, node => node.type === 'Modal')
+  assert.match(visibleText(modal.props.footer), /已提交（API 已接受）/)
+  assert.equal(findNode(modal.props.footer, node => node.type === 'Button' && visibleText(node).includes('发送到群')), undefined)
+  assert.equal(findNode(modal, node => node.type === 'textarea').props.disabled, true)
   for (const dispose of c.disposers) dispose()
 
-  // Unknown send results keep the draft and forbid automatic retries.
   const failureHarness = statefulRenderHooks()
-  sendResult = { ok: false, code: 'send_result_unknown', needsReview: true, error: '发送结果不确定' }
   const failure = client(undefined, undefined, { layout: { selectPanel() {} } }, {
     fetch: async (url, init) => {
       const target = String(url)
       if (target.includes('/api/kode/activity')) return { ok: true, json: async () => snapshot }
-      if (target.includes('/api/palm-device/wecom-chat/unread-auto')) return { ok: true, json: async () => sendResult }
+      if (target.includes('/api/palm-device/wecom-chat/unread-auto')) {
+        return { ok: true, json: async () => ({ ok: false, code: 'send_result_unknown', needsReview: true, error: '发送结果不确定' }) }
+      }
       return { ok: true, json: async () => ({}) }
     },
   }, failureHarness.hooks)
@@ -6814,7 +6966,7 @@ test('活动提醒 renders WeCom reply drafts as a detailed confirmation flow an
   failureTrailing.component()
   await new Promise(resolve => setTimeout(resolve, 15))
   const failureList = renderFailure()
-  findNode(failureList, node => node.type === 'Button' && visibleText(node).includes('查看详情并确认')).props.onClick()
+  findNode(failureList, node => String(node.props?.className ?? '').includes('kode-activity-wecom-card')).props.onClick({ target: {} })
   const failureModal = findNode(renderFailure(), node => node.type === 'Modal')
   findNode(failureModal.props.footer, node => node.type === 'Button' && visibleText(node).includes('发送到群')).props.onClick()
   await new Promise(resolve => setTimeout(resolve, 15))

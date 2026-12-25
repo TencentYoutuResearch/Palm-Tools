@@ -130,14 +130,8 @@ class BotTask {
       status == BotTaskStatus.needsUser &&
       (kind == BotTaskKind.plan || kind == BotTaskKind.outbound);
 
-  /// WeCom auto-reply drafts are still synchronized as plans for compatibility,
-  /// but they have the same external-send boundary as outbound drafts.
-  bool get isWeComReplyDraft =>
-      kind == BotTaskKind.plan && payload['wecom_chat'] is Map;
-
-  /// External drafts are sent from the desktop; mobile can only reject them.
-  bool get canApproveOnMobile =>
-      needsApproval && kind == BotTaskKind.plan && !isWeComReplyDraft;
+  /// Outbound drafts are sent from the desktop; mobile can only reject them.
+  bool get canApproveOnMobile => needsApproval && kind == BotTaskKind.plan;
 
   List<BotTaskStep> get steps => BotTaskStep.listFrom(payload['steps']);
 

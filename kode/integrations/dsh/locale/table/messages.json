@@ -30866,6 +30866,66 @@
     },
     "全部标为已读": {
       "en": "Mark all as read"
+    },
+    "{actions} 项待处理": {
+      "en": "{actions} awaiting action"
+    },
+    "企微自动回复": {
+      "en": "WeCom auto-reply"
+    },
+    "当前草稿": {
+      "en": "Current draft"
+    },
+    "发送到：{chat} · 确认前不会外发": {
+      "en": "Sends to: {chat} · Nothing is sent before confirmation"
+    },
+    "已提交，仅表示企微 API 已接受": {
+      "en": "Submitted; this only means the WeCom API accepted it"
+    },
+    "上次发送结果未知，禁止自动重试": {
+      "en": "The last send result is unknown; automatic retry is disabled"
+    },
+    "去会话处理": {
+      "en": "Open conversation"
+    },
+    "阻塞当前会话": {
+      "en": "Blocks this conversation"
+    },
+    "待你确认": {
+      "en": "Needs your confirmation"
+    },
+    "待发送": {
+      "en": "Ready to send"
+    },
+    "异步": {
+      "en": "Async"
+    },
+    "待处理事项": {
+      "en": "Item needing action"
+    },
+    "摘要": {
+      "en": "Summary"
+    },
+    "步骤": {
+      "en": "Steps"
+    },
+    "待发送消息": {
+      "en": "Message to send"
+    },
+    "工作区权限": {
+      "en": "Workspace access"
+    },
+    "关注运行": {
+      "en": "Watch run"
+    },
+    "需要查看": {
+      "en": "Needs review"
+    },
+    "企微插件未保留摘要": {
+      "en": "The WeCom plugin kept no summary"
+    },
+    "暂不处理": {
+      "en": "Not now"
     }
   }
 }

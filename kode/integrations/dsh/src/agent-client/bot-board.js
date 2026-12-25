@@ -48,7 +48,7 @@
       }))
   }
 
-  function KanbanCard({ item, bot, watch, showBot, ui, busy, onAct, readOnly = false, onFilter, host, onOpenSession }) {
+  function KanbanCard({ item, bot, watch, showBot, ui, busy, onAct, readOnly = false, onFilter, host, onOpenSession, activityMeta = null, onCardOpen = null }) {
     const [note, setNote] = useState('')
     const [content, setContent] = useState(item.task?.payload?.content ?? '')
     const [confirmDelete, setConfirmDelete] = useState(false)
@@ -59,13 +59,33 @@
     const planPending = task?.kind === 'plan' && task.status === 'needs_user'
     const open = id => onOpenSession ? onOpenSession(id) : ui()?.openSession(id)
     const filterLabel = onFilter && bot && kodeT('筛选「{name}」的任务', { name: bot.name })
-    const header = h('div', { className: 'kode-kanban-card-head' },
-      showBot && bot && h('span', { className: 'kode-kanban-who' },
-        onFilter ? h('button', { type: 'button', className: 'kode-partner-board-card-filter', title: filterLabel, 'aria-label': filterLabel, onClick: () => onFilter(bot.id) },
-          h(BotAvatar, { bot, size: 22, showStatus: false, host })) : h(BotAvatar, { bot, size: 18, showStatus: false }),
-        h('span', null, bot.name)),
-      h('span', { className: 'kode-kanban-time' }, shortTime(item.time)),
-      !readOnly && (task?.kind === 'task' || (task?.kind === 'plan' && !planPending)) && (confirmDelete
+    const cardProps = (className, extra = {}) => ({
+      className: activityMeta ? `kode-memory-card kode-activity-kanban-card ${className}` : className,
+      ...(activityMeta?.tone ? { 'data-kind': activityMeta.tone } : {}),
+      ...(onCardOpen ? {
+        tabIndex: 0,
+        onClick: event => {
+          if (event.target?.closest?.('button,input,textarea,select,a,summary')) return
+          onCardOpen()
+        },
+        onKeyDown: event => {
+          if (event.target !== event.currentTarget) return
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onCardOpen()
+          }
+        },
+      } : {}),
+      ...extra,
+    })
+    const actions = (...nodes) => {
+      const visible = nodes.filter(Boolean)
+      if (!visible.length) return null
+      return activityMeta
+        ? h('div', { className: 'kode-memory-card-footer' }, h('div', { className: 'kode-memory-actions' }, ...visible))
+        : h('div', { className: 'kode-kanban-actions' }, ...visible)
+    }
+    const removeControl = !readOnly && !activityMeta && (task?.kind === 'task' || (task?.kind === 'plan' && !planPending)) && (confirmDelete
         ? h('span', { className: 'kode-inline-confirm is-compact', role: 'group', 'aria-label': kodeT('删除任务「{name}」？', { name: task.title }) },
             h('button', { type: 'button', className: 'kode-inline-confirm-btn', disabled: busy, onClick: () => setConfirmDelete(false) }, '取消'),
             h('button', { type: 'button', className: 'kode-inline-confirm-btn is-danger', disabled: busy, onClick: () => { setConfirmDelete(false); void onAct({ action: 'task_delete', id: task.id }) } }, '确认删除'))
@@ -76,20 +96,36 @@
             'aria-label': '删除任务',
             disabled: busy,
             onClick: () => setConfirmDelete(true),
-          }, '×')))
+          }, '×'))
+    const header = activityMeta
+      ? h('div', { className: 'kode-memory-card-head' },
+          showBot && bot && h('span', { className: 'kode-memory-scope' },
+            h(BotAvatar, { bot, size: 16, showStatus: false, host }),
+            h('span', null, bot.name)),
+          activityMeta.kind && h('span', { className: 'kode-memory-kind-pill', 'data-kind': activityMeta.kindTone || activityMeta.tone || 'preference' }, activityMeta.kind),
+          activityMeta.state && h('span', { className: 'kode-memory-health-pill', 'data-health': activityMeta.stateTone || 'neutral' }, activityMeta.state),
+          h('span', { className: 'kode-memory-meta' }, shortTime(item.time)))
+      : h('div', { className: 'kode-kanban-card-head' },
+          showBot && bot && h('span', { className: 'kode-kanban-who' },
+            onFilter ? h('button', { type: 'button', className: 'kode-partner-board-card-filter', title: filterLabel, 'aria-label': filterLabel, onClick: () => onFilter(bot.id) },
+              h(BotAvatar, { bot, size: 22, showStatus: false, host })) : h(BotAvatar, { bot, size: 18, showStatus: false }),
+            h('span', null, bot.name)),
+          h('span', { className: 'kode-kanban-time' }, shortTime(item.time)),
+          removeControl)
 
     if (task?.status === 'needs_user' && task.payload?.workspace_access) {
-      return h('li', { className: 'kode-kanban-card is-plan' }, header,
+      return h('li', cardProps('kode-kanban-card is-plan'), header,
         h(WorkspaceAccessDetails, { access: task.payload.workspace_access, catalog: botsSnapshot.data?.workspaces }),
         !readOnly && h('input', { className: 'kode-inbox-note', placeholder: kodeT('补充意见（可选）'), value: note, disabled: busy, onChange: event => setNote(event.target.value) }),
-        !readOnly && h('div', { className: 'kode-kanban-actions' },
+        !readOnly && actions(
+          activityMeta && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note }) }, kodeT('不同意')),
           h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void onAct({ action: 'task_approve', id: task.id, note }) }, kodeT('批准')),
-          h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note }) }, kodeT('不同意'))))
+          !activityMeta && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note }) }, kodeT('不同意'))))
     }
 
     // An approved plan stays in the done column as history only: no approval controls.
     if (item.kind === 'plan' && !planPending) {
-      return h('li', { className: 'kode-kanban-card is-plan', 'data-status': task.status },
+      return h('li', cardProps('kode-kanban-card is-plan', { 'data-status': task.status }),
         header,
         h('strong', { className: 'kode-kanban-title' }, task.title),
         task.reason && h('p', { className: 'kode-secondary kode-kanban-desc' }, task.reason))
@@ -102,9 +138,9 @@
         : 'kode-secondary kode-kanban-desc'
       const steps = (task.payload?.steps ?? []).filter(step => !decisionSupport || String(step?.title ?? '').trim() !== decisionSupport)
       const background = decisionSummary ? String(task.detail ?? '').trim() : ''
-      return h('li', { className: 'kode-kanban-card is-plan' },
+      return h('li', cardProps('kode-kanban-card is-plan'),
         header,
-        h('span', { className: 'kode-kanban-pill is-amber' }, '计划待批准'),
+        !activityMeta && h('span', { className: 'kode-kanban-pill is-amber' }, '计划待批准'),
         h('strong', { className: 'kode-kanban-title' }, task.title),
         overview && h('p', { className: overviewClass }, overview),
         decisionSupport && h('p', { className: 'kode-secondary kode-kanban-support' }, decisionSupport),
@@ -114,33 +150,37 @@
         steps.length > 0 && h('ol', { className: 'kode-kanban-steps' },
           ...steps.slice(0, 5).map((step, index) => h('li', { key: index }, step.title))),
         !readOnly && h('input', { className: 'kode-inbox-note', placeholder: '补充意见（可选）', value: note, disabled: busy, onChange: event => setNote(event.target.value) }),
-        !readOnly && h('div', { className: 'kode-kanban-actions' },
+        !readOnly && actions(
+          activityMeta && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note }) }, '不同意'),
           h(Button, { size: 'sm', variant: 'primary', disabled: busy, onClick: () => void onAct({ action: 'task_approve', id: task.id, note }) }, '批准'),
-          h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note }) }, '不同意')))
+          !activityMeta && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note }) }, '不同意')))
     }
 
     if (item.kind === 'outbound') {
-      return h('li', { className: 'kode-kanban-card is-outbound' },
+      return h('li', cardProps('kode-kanban-card is-outbound'),
         header,
-        h('span', { className: 'kode-kanban-pill is-amber' }, kodeT('待发送 · {name}', { name: task.payload?.chat_id || kodeT('企业微信') })),
+        !activityMeta && h('span', { className: 'kode-kanban-pill is-amber' }, kodeT('待发送 · {name}', { name: task.payload?.chat_id || kodeT('企业微信') })),
         h('textarea', { className: 'kode-inbox-draft', rows: Math.min(6, Math.max(2, content.split('\n').length)), value: content, readOnly, disabled: busy, onChange: event => setContent(event.target.value) }),
-        !readOnly && h('div', { className: 'kode-kanban-actions' },
+        !readOnly && actions(
+          activityMeta && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note: content !== task.payload?.content ? '用户改过内容但决定不发' : '' }) }, '不发'),
           h(Button, { size: 'sm', variant: 'primary', disabled: busy || !content.trim(), onClick: () => void onAct({ action: 'outbox_send', id: task.id, content }) }, '发送'),
-          h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note: content !== task.payload?.content ? '用户改过内容但决定不发' : '' }) }, '不发')))
+          !activityMeta && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_reject', id: task.id, note: content !== task.payload?.content ? '用户改过内容但决定不发' : '' }) }, '不发')))
     }
 
     if (item.kind === 'run') {
       const running = ['starting', 'running'].includes(run.status)
       const needs = run.status === 'needs_user'
-      return h('li', { className: `kode-kanban-card is-run${running ? ' is-live' : ''}` },
+      return h('li', cardProps(`kode-kanban-card is-run${running ? ' is-live' : ''}`),
         header,
-        h('span', { className: `kode-kanban-pill is-${needs ? 'amber' : running ? 'blue' : run.status === 'failed' ? 'rose' : 'green'}` },
+        !activityMeta && h('span', { className: `kode-kanban-pill is-${needs ? 'amber' : running ? 'blue' : run.status === 'failed' ? 'rose' : 'green'}` },
           running && h('span', { className: 'kode-kanban-live-dot', 'aria-hidden': true }),
           needs ? '关注任务等你处理' : running ? '后台执行中' : run.status === 'failed' ? '执行异常' : '关注已完成'),
         h('strong', { className: 'kode-kanban-title' }, watch?.spec?.name ?? '关注任务'),
         run.summary && h('p', { className: 'kode-secondary kode-kanban-desc' }, run.summary),
-        run.session_uuid && h('div', { className: 'kode-kanban-actions' },
-          h(Button, { size: 'sm', variant: needs ? 'primary' : 'ghost', onClick: () => void open(run.session_uuid) }, needs ? '去处理' : '打开会话')))
+        run.session_uuid && (activityMeta
+          ? actions(h(Button, { size: 'sm', variant: 'primary', onClick: () => void open(run.session_uuid) }, needs ? '去处理' : '打开会话'))
+          : h('div', { className: 'kode-kanban-actions' },
+              h(Button, { size: 'sm', variant: needs ? 'primary' : 'ghost', onClick: () => void open(run.session_uuid) }, needs ? '去处理' : '打开会话'))))
     }
 
     // Standard task card
@@ -148,17 +188,17 @@
     const overviewClass = decisionSummary
       ? 'kode-secondary kode-kanban-desc is-explicit'
       : 'kode-secondary kode-kanban-desc'
-    return h('li', { className: 'kode-kanban-card', 'data-status': task.status },
+    return h('li', cardProps('kode-kanban-card', { 'data-status': task.status }),
       header,
-      task.status === 'waiting' && h('span', { className: 'kode-kanban-pill is-slate' }, '等待中'),
-      task.status === 'planned' && h('span', { className: 'kode-kanban-pill is-slate' }, '计划中'),
+      !activityMeta && task.status === 'waiting' && h('span', { className: 'kode-kanban-pill is-slate' }, '等待中'),
+      !activityMeta && task.status === 'planned' && h('span', { className: 'kode-kanban-pill is-slate' }, '计划中'),
       h('strong', { className: 'kode-kanban-title' }, task.title),
       overview && h('p', { className: overviewClass }, overview),
       decisionSupport && h('p', { className: 'kode-secondary kode-kanban-support' }, decisionSupport),
       task.due && h('span', { className: `kode-agent-tag${task.due < Date.now() && !task.closed ? ' is-late' : ''}` }, kodeT('截止 {time}', { time: shortTime(task.due) })),
-      h('div', { className: 'kode-kanban-card-foot' },
+      h('div', { className: activityMeta ? 'kode-memory-card-footer' : 'kode-kanban-card-foot' },
         !readOnly && h(SelectField, { label: '状态', showLabel: false, value: task.status, options: TASK_STATUS_OPTIONS, disabled: busy, onChange: value => void onAct({ action: 'task_upsert', task: { id: task.id, status: value } }) }),
-        h('div', { className: 'kode-kanban-actions' },
+        h('div', { className: activityMeta ? 'kode-memory-actions' : 'kode-kanban-actions' },
           !readOnly && task.status === 'needs_user' && h(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void onAct({ action: 'task_upsert', task: { id: task.id, status: 'in_progress' } }) }, '继续'),
           task.session_uuid && h(Button, { size: 'sm', variant: 'ghost', onClick: () => void open(task.session_uuid) }, onFilter && task.status === 'needs_user' ? '去处理' : '会话'))))
   }

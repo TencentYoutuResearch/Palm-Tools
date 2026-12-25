@@ -4,6 +4,14 @@
     'plan-review': { label: '计划待审', tone: 'blue', title: '计划等待你审阅' },
     question: { label: '待回答', tone: 'violet', title: '等待你回答问题' },
   }
+  const ACTIVITY_WECOM_PHASE = {
+    pending: { label: '待确认', health: 'needs_review' },
+    sending: { label: '发送中', health: 'neutral' },
+    sent: { label: '已提交（API 已接受）', health: 'used' },
+    ignored: { label: '已暂不处理', health: 'neutral' },
+    expired: { label: '已失效', health: 'flagged' },
+    'needs-review': { label: '待确认结果', health: 'flagged' },
+  }
   async function activityCall(body) {
     const response = await fetchHost('/api/kode/activity', body
       ? { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
@@ -154,16 +162,14 @@
   function ActivityBadge() {
     const { data } = useActivity()
     const summary = data?.summary
-    const count = Math.max(0, Math.trunc(Number(summary?.badgeCount)) || 0)
-    if (!count) return null
-    const unread = Math.max(0, Math.trunc(Number(summary?.unreadNoticeCount)) || 0)
     const action = Math.max(0, Math.trunc(Number(summary?.actionCount)) || 0)
-    const label = kodeT('{actions} 项待处理，{unread} 条未读通知', { actions: action, unread })
+    if (!action) return null
+    const label = kodeT('{actions} 项待处理', { actions: action })
     return h('span', {
-      className: `kode-bot-badge kode-activity-badge ${unread > 0 ? 'is-danger' : 'is-warning'}`,
+      className: 'kode-bot-badge kode-activity-badge is-warning',
       'aria-label': label,
       title: label,
-    }, count > 99 ? '99+' : String(count))
+    }, action > 99 ? '99+' : String(action))
   }
   function activityHumanTime(ms) {
     const value = Number(ms)
@@ -171,22 +177,22 @@
     try { return new Date(value).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }
     catch { return '' }
   }
-  function activityDeepLinkButton(notice, openSession) {
-    const link = notice.deepLink
-    if (!link) return null
-    const taskCenter = notice.kind === 'task_center_sync' || link.entry === 'task-center' || link.type === 'task-center'
-    const label = taskCenter ? kodeT('查看本轮新增') : kodeT('打开来源')
-    const open = () => {
-      if (taskCenter) {
-        // Task Center owns its own loader and will send an ack after it loads the filtered batch.
-        window.dispatchEvent?.(new CustomEvent('kode-activity-open-deeplink', { detail: link }))
-        return
-      }
-      const target = link.targetSessionId || link.sessionId
-      if (target) return void openSession?.(target)
-      if (link.url) window.open?.(link.url, '_blank', 'noopener,noreferrer')
+  function activityCardClickProps(onOpen) {
+    if (typeof onOpen !== 'function') return {}
+    return {
+      tabIndex: 0,
+      onClick: event => {
+        if (event.target?.closest?.('button,input,textarea,select,a,summary')) return
+        onOpen()
+      },
+      onKeyDown: event => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onOpen()
+        }
+      },
     }
-    return h(Button, { type: 'button', size: 'sm', variant: taskCenter ? 'primary' : 'outline', onClick: open }, label)
   }
   const WECOM_CHAT_API = '/api/palm-device/wecom-chat'
   const WECOM_AUTO_API = '/api/palm-device/wecom-chat/unread-auto'
@@ -229,38 +235,143 @@
       format: String(wecom.format ?? 'markdown'),
     }
   }
-  function ActivityWeComDraftCard({ item, onOpen, openSession }) {
+  function activityWeComInitialPhase(item, override = '') {
+    if (override && ACTIVITY_WECOM_PHASE[override]) return override
+    const info = activityWeComDraftData(item)
+    const status = String(info.wecom.status ?? info.payload.wecom_status ?? '').trim()
+    if (status === 'needs_review') return 'needs-review'
+    if (ACTIVITY_WECOM_PHASE[status]) return status
+    return info.wecom.needsReview || info.payload.needs_review ? 'needs-review' : 'pending'
+  }
+  function activityWeComFailurePhase(result) {
+    const code = String(result?.code ?? '')
+    const status = String(result?.draft?.status ?? '')
+    if (result?.needsReview || code === 'send_result_unknown' || status === 'needs-review' || status === 'needs_review') return 'needs-review'
+    if (['draft_expired', 'draft_not_found', 'task_expired', 'forbidden_chat', 'draft_already_resolved'].includes(code) || status === 'expired') return 'expired'
+    if (code === 'draft_in_flight') return 'pending'
+    return ''
+  }
+  function ActivityWeComDraftCard({ item, onOpen, onChanged, initialPhase = '', onPhase, draftOverride = '' }) {
     const info = activityWeComDraftData(item)
     const bot = item.bot
-    const sessionId = info.sessionId
-    return h('li', { className: 'kode-activity-wecom-card', 'data-attention-type': 'wecom_reply_draft' },
-      h('div', { className: 'kode-activity-wecom-head' },
-        bot && h('span', { className: 'kode-kanban-who' },
-          h(BotAvatar, { bot, size: 18, showStatus: false }),
-          h('span', null, bot.name)),
-        h('span', { className: 'kode-activity-pill is-amber' }, kodeT('企微自动回复 · {chat}', { chat: info.chatName })),
-        h('span', { className: 'kode-activity-time' }, activityHumanTime(item.updatedAt))),
-      h('strong', { className: 'kode-activity-wecom-title' }, info.task.title || kodeT('企微回复草稿')),
-      (info.summary || info.content) && h('p', { className: 'kode-activity-wecom-summary' }, info.summary || info.content),
-      info.support && h('p', { className: 'kode-activity-wecom-support' }, info.support),
-      info.background && h('details', { className: 'kode-activity-wecom-more' },
-        h('summary', null, kodeT('展开完整上下文')),
-        h('div', { className: 'kode-activity-wecom-more-body' }, info.background)),
-      h('div', { className: 'kode-activity-wecom-actions' },
-        h(Button, { type: 'button', size: 'sm', variant: 'primary', onClick: onOpen }, kodeT('查看详情并确认')),
-        sessionId && openSession && h(Button, {
-          type: 'button', size: 'sm', variant: 'ghost',
-          onClick: () => void openSession(sessionId),
-        }, kodeT('打开会话')),
-        h('span', { className: 'kode-activity-note' }, kodeT('列表不直接外发，发送与编辑在详情确认'))))
+    const { draftId, sessionId, chatName } = info
+    const currentDraft = String(draftOverride || info.content || '').trim()
+    const [phase, setPhase] = useState(() => activityWeComInitialPhase(item, initialPhase))
+    const [busy, setBusy] = useState('')
+    const [error, setError] = useState('')
+    const [confirmIgnore, setConfirmIgnore] = useState(false)
+    useEffect(() => { onPhase?.(phase) }, [phase])
+    const scheduleChanged = () => {
+      const timer = setTimeout(() => onChanged?.(), 1200)
+      timer?.unref?.()
+    }
+    const applyFailure = (result, fallback = 'pending') => {
+      setError(result?.error || kodeT('企微草稿操作失败'))
+      const next = activityWeComFailurePhase(result) || fallback
+      setPhase(next)
+      if (next !== 'pending' || result?.code === 'draft_in_flight') scheduleChanged()
+    }
+    const sendDraft = async () => {
+      if (busy || phase !== 'pending') return
+      if (!currentDraft) { setError(kodeT('回复内容不能为空')); return }
+      if (!draftId) { setError(kodeT('缺少草稿标识，无法发送')); return }
+      setBusy('send'); setError(''); setPhase('sending')
+      try {
+        const result = await wecomOwnerCall(WECOM_AUTO_API, { action: 'send-draft', draftId, sessionId, content: currentDraft })
+        if (result?.ok === false) { applyFailure(result); return }
+        setPhase('sent')
+        onChanged?.()
+        scheduleChanged()
+      } catch (failure) {
+        setPhase('pending')
+        setError(kodeT('发送请求失败，草稿正文已保留：{message}', { message: failure.message }))
+      } finally { setBusy('') }
+    }
+    const ignoreDraft = async () => {
+      if (busy || phase !== 'pending') return
+      if (!confirmIgnore) { setConfirmIgnore(true); return }
+      setBusy('ignore'); setError('')
+      try {
+        const result = await wecomOwnerCall(WECOM_AUTO_API, { action: 'ignore-draft', draftId, sessionId })
+        if (result?.ok === false) { applyFailure(result); return }
+        setPhase('ignored')
+        onChanged?.()
+        scheduleChanged()
+      } catch (failure) { setError(failure.message) }
+      finally { setBusy(''); setConfirmIgnore(false) }
+    }
+    const phaseMeta = ACTIVITY_WECOM_PHASE[phase] ?? ACTIVITY_WECOM_PHASE.pending
+    const bodyParts = []
+    if (info.summary) bodyParts.push(info.summary)
+    if (currentDraft && !info.summary.includes(currentDraft)) bodyParts.push(`${kodeT('当前草稿')}：${currentDraft}`)
+    if (!bodyParts.length) bodyParts.push(info.task.reason || info.task.detail || kodeT('企微插件未保留摘要'))
+    const rationale = phase === 'sent'
+      ? kodeT('已提交，仅表示企微 API 已接受')
+      : phase === 'needs-review'
+        ? kodeT('上次发送结果未知，禁止自动重试')
+        : kodeT('发送到：{chat} · 确认前不会外发', { chat: chatName })
+    const actionButtons = []
+    if (phase === 'pending') {
+      actionButtons.push(h(Button, {
+        key: 'ignore', type: 'button', size: 'sm', variant: 'outline', disabled: Boolean(busy),
+        onClick: () => void ignoreDraft(),
+      }, confirmIgnore ? kodeT('确认暂不处理') : kodeT('暂不处理')))
+      confirmIgnore && actionButtons.push(h(Button, {
+        key: 'cancel', type: 'button', size: 'sm', variant: 'ghost', disabled: Boolean(busy),
+        onClick: () => setConfirmIgnore(false),
+      }, kodeT('取消')))
+      actionButtons.push(h(Button, {
+        key: 'send', type: 'button', size: 'sm', variant: 'primary',
+        disabled: Boolean(busy) || !currentDraft,
+        onClick: () => void sendDraft(),
+      }, busy === 'send' ? kodeT('发送中…') : kodeT('发送到群')))
+    } else if (phase === 'sending') {
+      actionButtons.push(h(Button, { key: 'sending', type: 'button', size: 'sm', variant: 'primary', disabled: true }, kodeT('发送中…')))
+    } else if (phase === 'sent') {
+      actionButtons.push(h(Button, { key: 'sent', type: 'button', size: 'sm', variant: 'primary', disabled: true }, kodeT('已提交（API 已接受）')))
+    } else if (phase === 'ignored') {
+      actionButtons.push(h(Button, { key: 'ignored', type: 'button', size: 'sm', variant: 'outline', disabled: true }, kodeT('已暂不处理')))
+    } else if (phase === 'expired') {
+      actionButtons.push(h(Button, { key: 'expired', type: 'button', size: 'sm', variant: 'outline', disabled: true }, kodeT('已失效')))
+    } else if (phase === 'needs-review') {
+      actionButtons.push(h(Button, { key: 'review', type: 'button', size: 'sm', variant: 'outline', disabled: true }, kodeT('禁止重试')))
+    }
+    const openCard = () => {
+      onPhase?.(phase)
+      onOpen?.()
+    }
+    return h('li', {
+      className: 'kode-memory-card kode-activity-wecom-card',
+      'data-kind': 'gotcha',
+      'data-attention-type': 'wecom_reply_draft',
+      ...activityCardClickProps(openCard),
+    },
+      h('div', { className: 'kode-memory-card-head' },
+        h('span', { className: 'kode-memory-scope' },
+          bot ? h(BotAvatar, { bot, size: 16, showStatus: false }) : null,
+          h('span', null, bot ? kodeT('伙伴 · {name}', { name: bot.name }) : kodeT('企业微信'))),
+        h('span', { className: 'kode-memory-kind-pill', 'data-kind': 'gotcha' }, kodeT('企微自动回复')),
+        h('span', { className: 'kode-memory-health-pill', 'data-health': phaseMeta.health }, phaseMeta.label),
+        h('span', { className: 'kode-memory-meta' }, activityHumanTime(item.updatedAt))),
+      h('strong', { className: 'kode-memory-title' }, info.task.title || kodeT('企微回复草稿')),
+      h('div', { className: 'kode-memory-body' }, bodyParts.join('\n\n')),
+      h('p', { className: 'kode-memory-rationale' }, rationale),
+      error && h('div', { className: 'kode-activity-card-error', role: 'alert' }, error),
+      h('div', { className: 'kode-memory-card-footer' },
+        h('div', { className: 'kode-memory-tags' },
+          h('span', { className: 'kode-memory-tag' }, '#企微'),
+          h('span', { className: 'kode-memory-tag' }, `#${chatName}`),
+          h('span', { className: 'kode-memory-tag' }, '#异步')),
+        h('div', { className: 'kode-memory-actions' }, ...actionButtons)))
   }
-  function ActivityWeComDraftDetail({ item, onClose, onChanged, openSession }) {
+  function ActivityWeComDraftDetail({ item, onClose, onChanged, openSession, initialPhase = '', draftOverride = '', onDraft }) {
     const info = activityWeComDraftData(item)
     const { task, draftId, sessionId, chatName, format } = info
-    const [draft, setDraft] = useState(info.content)
-    const [savedDraft, setSavedDraft] = useState(info.content)
+    const initialDraft = String(draftOverride || info.content || '')
+    const [draft, setDraft] = useState(initialDraft)
+    const [savedDraft, setSavedDraft] = useState(initialDraft)
     const [saveState, setSaveState] = useState('saved')
-    const [phase, setPhase] = useState('pending')
+    const [phase, setPhase] = useState(() => activityWeComInitialPhase(item, initialPhase))
     const [busy, setBusy] = useState('')
     const [error, setError] = useState('')
     const [confirmIgnore, setConfirmIgnore] = useState(false)
@@ -273,18 +384,11 @@
     }
     const applyOwnerFailure = result => {
       const code = String(result?.code ?? '')
-      const status = String(result?.draft?.status ?? '')
       const message = result?.error || kodeT('企微草稿操作失败')
       setError(message)
-      if (result?.needsReview || code === 'send_result_unknown' || status === 'needs-review') {
-        setPhase('needs-review')
-      } else if (['draft_expired', 'draft_not_found', 'task_expired', 'forbidden_chat', 'draft_already_resolved'].includes(code) || status === 'expired') {
-        setPhase('expired')
-        scheduleRefresh()
-      } else if (code === 'draft_in_flight') {
-        setPhase('pending')
-        scheduleRefresh()
-      }
+      const next = activityWeComFailurePhase(result)
+      if (next) setPhase(next)
+      if (next === 'expired' || next === 'needs-review' || code === 'draft_in_flight') scheduleRefresh()
     }
     const saveDraft = async (value = draft) => {
       const content = String(value ?? '').trim()
@@ -297,6 +401,7 @@
         if (epoch !== saveEpoch.current) return
         if (result?.ok === false) { setSaveState('error'); applyOwnerFailure(result); return }
         setSavedDraft(content)
+        onDraft?.(content)
         setSaveState('saved')
       } catch (failure) {
         if (epoch !== saveEpoch.current) return
@@ -320,6 +425,7 @@
         const result = await wecomOwnerCall(WECOM_AUTO_API, { action: 'send-draft', draftId, sessionId, content })
         if (result?.ok === false) { applyOwnerFailure(result); return }
         setSavedDraft(content)
+        onDraft?.(content)
         setSaveState('saved')
         setPhase('sent')
         onChanged?.()
@@ -451,67 +557,117 @@
           onClick: () => void openSession(sessionId),
         }, kodeT('打开来源会话'))))
   }
-  function ActivitySessionItem({ item, openSession, busy, onOpen }) {
+  function activityMemoryTone(tone) {
+    return ({ amber: 'gotcha', blue: 'preference', violet: 'invariant', rose: 'dead_end', neutral: 'preference' })[tone] || 'preference'
+  }
+  function activityMetaFor(item) {
+    const task = item.task ?? {}
+    const payload = task.payload && typeof task.payload === 'object' ? task.payload : {}
+    if (item.source?.type === 'watch_run') {
+      return { tone: 'dead_end', kind: '关注运行', kindTone: 'dead_end', state: '需要查看', stateTone: 'flagged' }
+    }
+    if (payload.workspace_access) {
+      return { tone: 'invariant', kind: '工作区权限', kindTone: 'invariant', state: '异步', stateTone: 'neutral' }
+    }
+    if (task.kind === 'outbound') {
+      return { tone: 'gotcha', kind: '待发送', kindTone: 'gotcha', state: '异步', stateTone: 'neutral' }
+    }
+    if (task.kind === 'plan') {
+      if (payload.wecom_chat) {
+        return { tone: 'gotcha', kind: '企微自动回复', kindTone: 'gotcha', state: '待确认', stateTone: 'needs_review' }
+      }
+      return { tone: 'preference', kind: '计划待审', kindTone: 'preference', state: '异步', stateTone: 'neutral' }
+    }
+    return { tone: 'recipe', kind: '待你确认', kindTone: 'recipe', state: '异步', stateTone: 'neutral' }
+  }
+  function ActivitySessionItem({ item, openSession, busy }) {
     const kind = item.source?.interactionKind
     const copy = ACTIVITY_INTERACTION[kind] ?? ACTIVITY_INTERACTION.question
     const target = item.source?.targetSessionId || item.source?.sessionId
-    return h('li', { className: 'kode-activity-session', 'data-kind': kind },
-      h('div', { className: 'kode-activity-session-head' },
-        h('span', { className: `kode-activity-pill is-${copy.tone}` }, copy.label),
-        h('strong', { className: 'kode-activity-session-title' }, item.title || copy.title),
-        h('span', { className: 'kode-activity-time' }, activityHumanTime(item.updatedAt))),
-      h('p', { className: 'kode-activity-session-summary' }, item.summary || copy.title),
-      h('div', { className: 'kode-activity-session-actions' },
-        h(Button, {
-          type: 'button', size: 'sm', variant: 'primary', disabled: busy || !target || !openSession,
-          onClick: () => { if (target) { void onOpen?.(); void openSession?.(target) } },
-        }, kodeT('打开会话')),
-        h('span', { className: 'kode-activity-note' }, kodeT('打开来源不会自动清除，完成后自动更新'))))
+    const tone = activityMemoryTone(copy.tone)
+    const open = () => { if (target) void openSession?.(target) }
+    return h('li', {
+      className: 'kode-memory-card kode-activity-session-item',
+      'data-kind': tone,
+      ...activityCardClickProps(open),
+    },
+      h('div', { className: 'kode-memory-card-head' },
+        h('span', { className: 'kode-memory-scope' }, kodeT('会话')),
+        h('span', { className: 'kode-memory-kind-pill', 'data-kind': tone }, copy.label),
+        h('span', { className: 'kode-memory-health-pill', 'data-health': 'needs_review' }, kodeT('阻塞当前会话')),
+        h('span', { className: 'kode-memory-meta' }, activityHumanTime(item.updatedAt))),
+      h('strong', { className: 'kode-memory-title' }, item.title || copy.title),
+      h('div', { className: 'kode-memory-body' }, item.summary || copy.title),
+      h('div', { className: 'kode-memory-card-footer' },
+        h('div', { className: 'kode-memory-tags' },
+          h('span', { className: 'kode-memory-tag' }, '#会话'),
+          h('span', { className: 'kode-memory-tag' }, '#阻塞')),
+        h('div', { className: 'kode-memory-actions' },
+          h(Button, {
+            type: 'button', size: 'sm', variant: 'primary', disabled: busy || !target || !openSession,
+            onClick: open,
+          }, kodeT('去会话处理')))))
   }
-  function ActivityNotification({ notice, busy, onRead, onReadAll, openSession }) {
-    const unread = !notice.readAt
-    const taskCenter = notice.kind === 'task_center_sync'
-    const sourceLabel = notice.source?.label || notice.source?.type || kodeT('通知')
-    const highlights = Array.isArray(notice.payload?.highlights) ? notice.payload.highlights : []
-    const count = Number(notice.payload?.count) || 0
-    return h('li', { className: 'kode-activity-notice', 'data-unread': unread || undefined, 'data-kind': notice.kind },
-      h('span', { className: 'kode-activity-unread-dot', 'aria-label': unread ? kodeT('未读') : undefined }),
-      h('div', { className: 'kode-activity-notice-main' },
-        h('div', { className: 'kode-activity-notice-meta' },
-          h('span', { className: `kode-activity-pill is-${taskCenter ? 'amber' : 'neutral'}` }, taskCenter ? kodeT('任务同步') : sourceLabel),
-          !taskCenter && h('span', { className: 'kode-activity-source' }, sourceLabel),
-          taskCenter && count > 0 && h('span', { className: 'kode-activity-source' }, kodeT('本轮新增 {n} 项', { n: count })),
-          h('span', { className: 'kode-activity-time' }, activityHumanTime(notice.createdAt))),
-        h('h3', { className: 'kode-activity-notice-title' }, notice.title),
-        notice.body && h('p', { className: 'kode-activity-notice-body' }, notice.body),
-        highlights.length > 0 && h('ul', { className: 'kode-activity-highlights' },
-          ...highlights.slice(0, 5).map((item, index) => h('li', { key: item.taskKey || index },
-            item.cause === 'mention' && h('span', { className: 'kode-activity-mention' }, '@你'),
-            h('span', null, item.title || item.externalId || item.taskKey || kodeT('未命名任务'))))),
-        h('div', { className: 'kode-activity-notice-actions' },
-          activityDeepLinkButton(notice, openSession),
-          unread && h(Button, {
-            type: 'button', size: 'sm', variant: 'ghost', disabled: busy,
-            onClick: () => void onRead?.(notice),
-          }, kodeT('标为已读')),
-          !unread && h('span', { className: 'kode-activity-read-note' }, kodeT('已读')))))
+  function ActivityTaskDetail({ item, onClose, openSession }) {
+    const task = item.task ?? {}
+    const payload = task.payload && typeof task.payload === 'object' ? task.payload : {}
+    const meta = activityMetaFor(item)
+    const sessionId = task.session_uuid || item.source?.sessionUuid || ''
+    const summary = String(payload.decision_summary || item.summary || task.reason || '').trim()
+    const support = String(payload.decision_support || '').trim()
+    const background = String(task.detail || '').trim()
+    const steps = Array.isArray(payload.steps) ? payload.steps.filter(Boolean) : []
+    const workspace = payload.workspace_access
+    const outbound = task.kind === 'outbound' ? String(payload.content ?? item.summary ?? '').trim() : ''
+    const footer = h(React.Fragment, null,
+      h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: onClose }, kodeT('关闭')),
+      sessionId && h(Button, {
+        type: 'button', size: 'sm', variant: 'primary',
+        onClick: () => { void openSession?.(sessionId); onClose?.() },
+      }, kodeT('打开来源会话')))
+    return h(Modal, {
+      open: true, title: item.title || task.title || kodeT('待处理事项'), closeLabel: kodeT('关闭'),
+      className: 'kode-activity-task-dialog', onClose, footer,
+    },
+      h('div', { className: 'kode-activity-task-body' },
+        h('header', { className: 'kode-activity-detail-head' },
+          h('div', { className: 'kode-memory-card-head' },
+            item.bot && h('span', { className: 'kode-memory-scope' },
+              h(BotAvatar, { bot: item.bot, size: 16, showStatus: false }),
+              h('span', null, kodeT('伙伴 · {name}', { name: item.bot.name }))),
+            h('span', { className: 'kode-memory-kind-pill', 'data-kind': meta.kindTone }, meta.kind),
+            h('span', { className: 'kode-memory-health-pill', 'data-health': meta.stateTone }, meta.state),
+            h('span', { className: 'kode-memory-meta' }, activityHumanTime(item.updatedAt)))),
+        summary && h('section', { className: 'kode-activity-detail-section' },
+          h('h3', null, kodeT('摘要')),
+          h('div', { className: 'kode-activity-detail-context' }, summary)),
+        support && h('p', { className: 'kode-memory-rationale' }, support),
+        workspace && h('section', { className: 'kode-activity-detail-section' },
+          h('h3', null, kodeT('工作区权限')),
+          h('div', { className: 'kode-activity-detail-context' },
+            h(WorkspaceAccessDetails, { access: workspace, catalog: botsSnapshot.data?.workspaces }))),
+        steps.length > 0 && h('section', { className: 'kode-activity-detail-section' },
+          h('h3', null, kodeT('步骤')),
+          h('ol', { className: 'kode-activity-detail-steps' },
+            ...steps.slice(0, 12).map((step, index) => h('li', { key: index }, step.title || step)))),
+        outbound && h('section', { className: 'kode-activity-detail-section' },
+          h('h3', null, kodeT('待发送消息')),
+          h('div', { className: 'kode-activity-detail-context' }, outbound)),
+        background && background !== summary && h('section', { className: 'kode-activity-detail-section' },
+          h('h3', null, kodeT('完整上下文')),
+          h('div', { className: 'kode-activity-detail-context' }, background))))
   }
   function ActivityPage({ slots, openSession }) {
     const snapshot = useActivity()
-    const [tab, setTab] = useState('attention')
     const [busy, setBusy] = useState('')
     const [actionError, setActionError] = useState('')
     const [detailKey, setDetailKey] = useState('')
+    const [wecomPhases, setWecomPhases] = useState({})
+    const [wecomDrafts, setWecomDrafts] = useState({})
     const data = snapshot.data
     const attention = data?.attentionItems ?? []
-    const notifications = data?.notifications ?? []
     const summary = data?.summary ?? { badgeCount: 0, actionCount: 0, unreadNoticeCount: 0 }
     const detailItem = detailKey ? attention.find(item => item.entityKey === detailKey) : null
-    const tabButton = (id, label, count) => h('button', {
-      key: id, type: 'button', className: 'kode-activity-tab', role: 'tab',
-      'aria-selected': tab === id, 'aria-controls': `kode-activity-${id}`,
-      onClick: () => setTab(id),
-    }, label, h('span', { className: 'kode-activity-tab-count' }, String(count)))
     const actTask = item => async body => {
       setBusy(item.entityKey); setActionError('')
       try {
@@ -524,111 +680,113 @@
         return false
       } finally { setBusy('') }
     }
-    const readNotice = async notice => {
-      setBusy(`notice:${notice.id}`); setActionError('')
-      try {
-        const next = await activityCall({ action: 'read', id: notice.id })
-        applyActivitySnapshot(next)
-      } catch (failure) { setActionError(failure.message) }
-      finally { setBusy('') }
+    const openItem = item => {
+      if (item.source?.type === 'session_interaction') {
+        const target = item.source?.targetSessionId || item.source?.sessionId
+        if (target && openSession) void openSession(target)
+        return
+      }
+      if (item.attentionType === 'wecom_reply_draft') {
+        setDetailKey(item.entityKey)
+        return
+      }
+      if (item.source?.type === 'watch_run' && item.source?.sessionUuid && openSession) {
+        void openSession(item.source.sessionUuid)
+        return
+      }
+      setDetailKey(item.entityKey)
     }
-    const readAll = async () => {
-      setBusy('notices:all'); setActionError('')
-      try {
-        const next = await activityCall({ action: 'read_all' })
-        applyActivitySnapshot(next)
-      } catch (failure) { setActionError(failure.message) }
-      finally { setBusy('') }
-    }
+    const refreshAfterChange = () => { watchesWake?.(); void refreshActivity().catch(() => {}) }
+    const setWecomPhase = (key, next) => setWecomPhases(prev => prev[key] === next ? prev : { ...prev, [key]: next })
+    const setWecomDraft = (key, next) => setWecomDrafts(prev => prev[key] === next ? prev : { ...prev, [key]: next })
     let body
     if (!data && !snapshot.error) {
       body = h('div', { className: 'kode-activity-skeleton kode-skeleton', 'aria-busy': true },
         h(LoadingStatus, { label: kodeT('正在读取活动提醒') }),
-        ...Array.from({ length: 3 }, (_, index) => h('div', { key: index, className: 'kode-activity-skeleton-row', 'aria-hidden': true },
-          h('span', { className: 'kode-activity-skeleton-dot' }),
-          h('div', { className: 'kode-activity-skeleton-lines' }, h(SkeletonBar, { width: index === 1 ? '58%' : '76%' }), h(SkeletonBar, { width: '42%' })))))
+        h('div', { className: 'kode-memory-grid kode-activity-grid', 'aria-hidden': true },
+          ...Array.from({ length: 4 }, (_, index) => h('div', { key: index, className: 'kode-memory-card kode-activity-skeleton-card' },
+            h(SkeletonBar, { width: index % 2 ? '58%' : '76%' }),
+            h(SkeletonBar, { width: '100%' }),
+            h(SkeletonBar, { width: '68%' })))))
     } else if (!data && snapshot.error) {
       body = h('div', { className: 'kode-activity-error', role: 'alert' },
         h('div', null, h('strong', null, kodeT('无法读取活动提醒')), h('p', null, snapshot.error)),
         h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => void refreshActivity().catch(() => {}) }, kodeT('重试')))
-    } else if (tab === 'attention') {
+    } else {
       body = attention.length
-        ? h('ul', { className: 'kode-activity-task-list', 'aria-label': kodeT('需要你处理') },
-            ...attention.map(item => {
-              if (item.attentionType === 'wecom_reply_draft') {
-                return h(ActivityWeComDraftCard, {
-                  key: item.entityKey, item,
-                  openSession,
-                  onOpen: () => setDetailKey(item.entityKey),
+        ? h('div', { className: 'kode-memory-list-frame' },
+            h('ul', { className: 'kode-memory-grid kode-activity-grid', 'aria-label': kodeT('待你处理') },
+              ...attention.map(item => {
+                if (item.attentionType === 'wecom_reply_draft') {
+                  return h(ActivityWeComDraftCard, {
+                    key: item.entityKey,
+                    item,
+                    initialPhase: wecomPhases[item.entityKey] || '',
+                    draftOverride: wecomDrafts[item.entityKey] || '',
+                    onOpen: () => setDetailKey(item.entityKey),
+                    onChanged: refreshAfterChange,
+                    onPhase: next => setWecomPhase(item.entityKey, next),
+                  })
+                }
+                if (item.source?.type === 'session_interaction') {
+                  return h(ActivitySessionItem, {
+                    key: item.entityKey, item, openSession, busy: busy === item.entityKey,
+                  })
+                }
+                return h(KanbanCard, {
+                  key: item.entityKey,
+                  item: item.source?.type === 'watch_run' ? { ...item, kind: 'run', time: item.updatedAt } : { ...item, time: item.updatedAt },
+                  bot: item.bot,
+                  watch: item.watch,
+                  showBot: true,
+                  ui: () => ({ openSession }),
+                  busy: busy === item.entityKey,
+                  readOnly: false,
+                  host: 'local',
+                  onOpenSession: openSession,
+                  onAct: actTask(item),
+                  activityMeta: activityMetaFor(item),
+                  onCardOpen: () => openItem(item),
                 })
-              }
-              if (item.source?.type === 'session_interaction') {
-                return h(ActivitySessionItem, {
-                  key: item.entityKey, item, openSession, busy: busy === item.entityKey,
-                })
-              }
-              return h(KanbanCard, {
-                key: item.entityKey,
-                item: item.source?.type === 'watch_run' ? { ...item, kind: 'run', time: item.updatedAt } : { ...item, time: item.updatedAt },
-                bot: item.bot,
-                watch: item.watch,
-                showBot: true,
-                ui: () => ({ openSession }),
-                busy: busy === item.entityKey,
-                readOnly: false,
-                host: 'local',
-                onOpenSession: openSession,
-                onAct: actTask(item),
-              })
-            }))
+              })))
         : h('div', { className: 'kode-activity-empty' },
             h('span', { className: 'kode-activity-empty-icon', 'aria-hidden': true }, h(IconCheckCircleOutlineRegular, { size: 20 })),
             h('strong', null, kodeT('暂时没有需要你处理的事项')),
             h('p', null, kodeT('新的审批、草稿、工作区权限或待回答会出现在这里。')))
-    } else {
-      body = notifications.length
-        ? h('ul', { className: 'kode-activity-notices', 'aria-label': kodeT('通知/动态') },
-            ...notifications.map(notice => h(ActivityNotification, {
-              key: notice.id, notice, busy: busy === `notice:${notice.id}`,
-              onRead: readNotice, onReadAll: readAll, openSession,
-            })))
-        : h('div', { className: 'kode-activity-empty' },
-            h('span', { className: 'kode-activity-empty-icon', 'aria-hidden': true }, h(IconCheckOutlineRegular, { size: 20 })),
-            h('strong', null, kodeT('暂时没有新的通知')),
-            h('p', null, kodeT('完成报告和任务同步提醒会按时间出现在这里。')))
     }
     return h(React.Fragment, null,
-      h('div', { className: 'kode-activity-page' },
-      h('header', { className: 'kode-activity-head' },
-        h('div', { className: 'kode-activity-title' },
-          h('span', { className: 'kode-activity-title-icon', 'aria-hidden': true }, activityIcon(18)),
-          h('div', null,
-            h('h1', null, kodeT('活动提醒')),
-            h('p', null, data ? kodeT('{actions} 项待处理 · {unread} 条未读', { actions: summary.actionCount, unread: summary.unreadNoticeCount }) : kodeT('正在读取…')))),
-        h('div', { className: 'kode-activity-tools' },
-          h(Button, {
-            type: 'button', size: 'sm', variant: 'ghost', disabled: snapshot.loading,
-            'aria-label': kodeT('刷新活动提醒'),
-            onClick: () => void refreshActivity().catch(() => {}),
-          }, h(IconRefreshOutlineRegular, { size: 14 }), kodeT('刷新')))),
-      h('div', { className: 'kode-activity-tabs', role: 'tablist', 'aria-label': kodeT('活动提醒分层') },
-        tabButton('attention', kodeT('需要你处理'), summary.actionCount),
-        tabButton('notifications', kodeT('通知/动态'), summary.unreadNoticeCount),
-        tab === 'notifications' && h('span', { className: 'kode-activity-tab-tools' },
-          h(Button, {
-            type: 'button', size: 'sm', variant: 'ghost',
-            disabled: summary.unreadNoticeCount === 0 || busy === 'notices:all',
-            onClick: () => void readAll(),
-          }, kodeT('全部标为已读')))),
-      (snapshot.error || actionError) && h('div', { className: 'kode-activity-banner', role: 'alert' },
-        h(IconWarningOutlineRegular, { size: 14 }), h('span', null, actionError || snapshot.error),
-        h(Button, { type: 'button', size: 'sm', variant: 'ghost', onClick: () => void refreshActivity().catch(() => {}) }, kodeT('重试'))),
-      h('section', { id: `kode-activity-${tab}`, className: 'kode-activity-panel', role: 'tabpanel', 'aria-label': tab === 'attention' ? kodeT('需要你处理') : kodeT('通知/动态') }, body)),
-      detailItem && h(ActivityWeComDraftDetail, {
-        key: detailItem.entityKey,
-        item: detailItem,
-        openSession,
-        onClose: () => setDetailKey(''),
-        onChanged: () => { watchesWake?.(); void refreshActivity().catch(() => {}) },
-      }))
+      h('div', { className: 'kode-memory-page kode-activity-page' },
+        h('header', { className: 'kode-activity-head' },
+          h('div', { className: 'kode-activity-title' },
+            h('span', { className: 'kode-activity-title-icon', 'aria-hidden': true }, activityIcon(18)),
+            h('div', null,
+              h('h1', null, kodeT('活动提醒')),
+              h('p', null, data ? kodeT('{actions} 项待处理', { actions: summary.actionCount }) : kodeT('正在读取…')))),
+          h('div', { className: 'kode-activity-tools' },
+            h(Button, {
+              type: 'button', size: 'sm', variant: 'ghost', disabled: snapshot.loading,
+              'aria-label': kodeT('刷新活动提醒'),
+              onClick: () => void refreshActivity().catch(() => {}),
+            }, h(IconRefreshOutlineRegular, { size: 14 }), kodeT('刷新')))),
+        (snapshot.error || actionError) && h('div', { className: 'kode-activity-banner', role: 'alert' },
+          h(IconWarningOutlineRegular, { size: 14 }), h('span', null, actionError || snapshot.error),
+          h(Button, { type: 'button', size: 'sm', variant: 'ghost', onClick: () => void refreshActivity().catch(() => {}) }, kodeT('重试'))),
+        h('section', { className: 'kode-activity-panel', 'aria-label': kodeT('待你处理') }, body)),
+      detailItem && detailItem.attentionType === 'wecom_reply_draft'
+        ? h(ActivityWeComDraftDetail, {
+            key: detailItem.entityKey,
+            item: detailItem,
+            initialPhase: wecomPhases[detailItem.entityKey] || '',
+            draftOverride: wecomDrafts[detailItem.entityKey] || '',
+            openSession,
+            onDraft: next => setWecomDraft(detailItem.entityKey, next),
+            onClose: () => setDetailKey(''),
+            onChanged: refreshAfterChange,
+          })
+        : detailItem && h(ActivityTaskDetail, {
+            key: detailItem.entityKey,
+            item: detailItem,
+            openSession,
+            onClose: () => setDetailKey(''),
+          }))
   }

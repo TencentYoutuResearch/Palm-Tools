@@ -133,7 +133,7 @@ test('ActivityNotice delivery is deduplicated, absorbed by active subjects, and 
   assert.equal(second.statusCode, 200)
   assert.equal(second.body.notifications.length, 1)
   assert.equal(second.body.summary.unreadNoticeCount, 1)
-  assert.equal(second.body.summary.badgeCount, 2)
+  assert.equal(second.body.summary.badgeCount, 1, 'unread notices do not enter the v1 desktop badge')
   assert.equal(second.body.notifications[0].unread, true)
 
   const replay = await h.request('POST', {
@@ -179,7 +179,7 @@ test('Task Center sync notice captures bounded highlights and ack is idempotent'
   })
   assert.equal(ingest.statusCode, 200)
   assert.equal(ingest.body.summary.unreadNoticeCount, 1)
-  assert.equal(ingest.body.summary.badgeCount, 1, 'one batch is one badge, not count=3')
+  assert.equal(ingest.body.summary.badgeCount, 0, 'Task Center notices stay outside the v1 badge')
   const notice = ingest.body.notifications[0]
   assert.equal(notice.kind, 'task_center_sync')
   assert.equal(notice.payload.count, 3)

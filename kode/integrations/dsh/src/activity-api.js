@@ -377,7 +377,7 @@ export function registerActivityApi(ctx, backend, { getPending = null, storageDi
     return {
       revision: memoRevision || Math.max(watchRevision, integer(doc.revision)),
       summary: {
-        badgeCount: attention.length + unreadNotices,
+        badgeCount: attention.length,
         actionCount: attention.length,
         unreadNoticeCount: unreadNotices,
       },
