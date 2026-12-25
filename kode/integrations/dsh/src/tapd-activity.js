@@ -2,6 +2,8 @@ import { isSessionClear } from './session-clear.js'
 
 const origins = new Set(['https://tapd.woa.com', 'https://tapd.cn', 'https://www.tapd.cn'])
 const ENTITY_TYPES = new Set(['bug', 'story', 'task'])
+const TAPD_URL_PATTERN = /https:\/\/(?:tapd\.woa\.com|(?:www\.)?tapd\.cn)\/[^\s<>"'`()\[\]{}|\\，。；：！？、（）【】《》「」『』〈〉［］｛｝]+/gi
+const TAPD_URL_TRAILING = /[,.;:!?，。；：！？)\]}）】》」』〉］｝]+$/u
 const WRAPPER_TYPES = [
   ['Bug', 'bug'], ['bug', 'bug'],
   ['Story', 'story'], ['story', 'story'],
@@ -35,9 +37,15 @@ export function canonicalTapdId(workspace, rawId) {
   return short || undefined
 }
 
+function trimTapdUrl(value) {
+  return typeof value === 'string' ? value.trim().replace(TAPD_URL_TRAILING, '').trim() : ''
+}
+
 export function tapdReference(value) {
+  const raw = trimTapdUrl(value)
+  if (!raw) return
   let url
-  try { url = new URL(value) } catch { return }
+  try { url = new URL(raw) } catch { return }
   if (!origins.has(url.origin) || url.username || url.password) return
   const detail = /^\/(?:tapd_fe\/)?(\d+)\/(bug|story|task|prong\/stories)\/(?:detail\/|view\/)?(\d+)\/?$/.exec(url.pathname)
   const legacy = /^\/(\d+)\/(bug|story|task)_view\/?$/.exec(url.pathname)
@@ -185,30 +193,62 @@ function scanLinks(links, message, dismissed) {
   let rows
   const blocks = Array.isArray(message?.content) ? message.content : []
   for (const block of blocks) {
-    if (!block || typeof block !== 'object' || block.type !== 'text' || typeof block.text !== 'string') continue
-    let previous = ''
-    for (const line of block.text.split('\n')) {
-      const devices = [...new Set(Array.from(line.matchAll(/(?:设备(?:\s*SN)?|\bSN)\s*[：:=]\s*([a-z0-9][a-z0-9_.:-]{1,127})/gi), m => m[1]))]
-      const matches = [...line.matchAll(/https:\/\/(?:tapd\.woa\.com|(?:www\.)?tapd\.cn)\/[^\s<>"'`\])|]+/gi)]
-      const lineRefs = matches.map(m => tapdReference(m[0].replace(/[,.;，。；]+$/u, ''))).filter(Boolean)
-      for (const match of matches) {
-        const ref = tapdReference(match[0].replace(/[,.;，。；]+$/u, ''))
-        if (!ref || isTapdDismissed(dismissed, ref)) continue
-        const label = /\[([^\]\n]+)\]\($/.exec(line.slice(0, match.index))?.[1]
-        const copied = line.trim() === match[0] && /^\s*【(.+)】\s*$/.exec(previous)?.[1]
-        const title = useful(label) ?? useful(copied) ?? extractTableCellTitle(line, ref, lineRefs)
-        rows ??= new Map(links.map(row => [row.url, row]))
-        const prior = rows.get(ref.url)
-        rows.set(ref.url, { url: ref.url, ...prior, ...(title && { title }),
-          devices: [...new Set([...(prior?.devices ?? []), ...(devices.length === 1 ? devices : [])])] })
+    if (!block || typeof block !== 'object') continue
+    const texts = block.type === 'text' && typeof block.text === 'string'
+      ? [block.text]
+      : block.type === 'tool-call' || block.type === 'tool_call'
+        ? textValues(block.arguments ?? block.input)
+        : []
+    for (const text of texts) {
+      let previous = ''
+      for (const line of text.split('\n')) {
+        const devices = [...new Set(Array.from(line.matchAll(/(?:设备(?:\s*SN)?|\bSN)\s*[：:=]\s*([a-z0-9][a-z0-9_.:-]{1,127})/gi), m => m[1]))]
+        const matches = [...line.matchAll(TAPD_URL_PATTERN)]
+        const lineRefs = matches.map(m => tapdReference(m[0])).filter(Boolean)
+        for (const match of matches) {
+          const ref = tapdReference(match[0])
+          if (!ref || isTapdDismissed(dismissed, ref)) continue
+          const label = /\[([^\]\n]+)\]\($/.exec(line.slice(0, match.index))?.[1]
+          const copied = line.trim() === match[0] && /^\s*【(.+)】\s*$/.exec(previous)?.[1]
+          const title = useful(label) ?? useful(copied) ?? extractTableCellTitle(line, ref, lineRefs)
+          rows ??= new Map(links.map(row => [tapdKey(row.url) ?? row.url, row]))
+          const key = tapdKey(ref.url) ?? ref.url
+          const prior = rows.get(key)
+          rows.set(key, { url: prior?.url ?? ref.url, ...prior, ...(title && { title }),
+            devices: [...new Set([...(prior?.devices ?? []), ...(devices.length === 1 ? devices : [])])] })
+        }
+        previous = line
       }
-      previous = line
     }
   }
   return rows ? [...rows.values()].slice(-100) : links
 }
 
-const tapdServer = value => typeof value === 'string' && /(?:^|_)tapd_taihu$/.test(value)
+const tapdServer = value => typeof value === 'string' && /(?:^|_)(?:tapd_taihu|tapd_mcp_http)$/i.test(value)
+
+function textValues(value, depth = 0, output = []) {
+  if (output.length >= 200 || depth > 6) return output
+  if (typeof value === 'string') {
+    const parsed = parse(value)
+    if (parsed && typeof parsed === 'object') {
+      const nested = textValues(parsed, depth + 1)
+      if (nested.length) {
+        output.push(...nested.slice(0, 200 - output.length))
+        return output
+      }
+    }
+    if (value.trim()) output.push(value.slice(0, 65536))
+    return output
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) textValues(item, depth + 1, output)
+    return output
+  }
+  if (value && typeof value === 'object') {
+    for (const item of Object.values(value)) textValues(item, depth + 1, output)
+  }
+  return output
+}
 
 function toolEntityType(toolName) {
   if (typeof toolName !== 'string') return undefined
@@ -235,18 +275,34 @@ function inferWorkspaceFromLongId(rawId, links) {
 function toolPayload(value, name) {
   if (value?.status === 'failed' || value?.status === 'inProgress') return {}
   if (tapdServer(value?.server)) {
-    const parsedArgs = parse(value.arguments)
-    return { args: parsedArgs?.tool_args, toolName: parsedArgs?.tool_name, payload: value.result, knownTapd: true }
+    const parsedArgs = parse(value.arguments) ?? {}
+    const args = parse(parsedArgs.tool_args) ?? parsedArgs.tool_args ?? parsedArgs
+    return {
+      args,
+      toolName: parsedArgs.tool_name ?? parsedArgs.name,
+      payload: value.result ?? value.structuredContent ?? value,
+      knownTapd: true,
+    }
   }
   const input = parse(value?.input)
   if (value?.title === 'MCP Tool proxy_execute_tool' && input?.ToolName === 'proxy_execute_tool' && tapdServer(input.ServerName)) {
-    const parsedArgs = parse(input.Arguments)
-    return { args: parsedArgs?.tool_args, toolName: parsedArgs?.tool_name, payload: value.aggregatedOutput, knownTapd: true }
+    const parsedArgs = parse(input.Arguments) ?? {}
+    return {
+      args: parse(parsedArgs.tool_args) ?? parsedArgs.tool_args ?? parsedArgs,
+      toolName: parsedArgs.tool_name ?? parsedArgs.name,
+      payload: value.aggregatedOutput,
+      knownTapd: true,
+    }
   }
   if (value?.type === 'mcpToolCall' || value?.title === 'MCP Tool proxy_execute_tool') return {}
   if (name === 'tapd_execute' || value?.name === 'tapd_execute' || value?.tool === 'tapd_execute') {
-    const parsedArgs = parse(value?.arguments ?? input)
-    return { args: parsedArgs?.tool_args, toolName: parsedArgs?.tool_name, payload: value?.result ?? value, knownTapd: true }
+    const parsedArgs = parse(value?.arguments ?? input) ?? {}
+    return {
+      args: parse(parsedArgs.tool_args) ?? parsedArgs.tool_args ?? parsedArgs,
+      toolName: parsedArgs.tool_name ?? parsedArgs.name,
+      payload: value?.result ?? value,
+      knownTapd: true,
+    }
   }
   return { payload: value }
 }
@@ -270,12 +326,17 @@ export function reduceTapd(state, event) {
     const dismissed = [...state.dismissed, key]
     return { ...state, dismissed, links: state.links.filter(row => !isTapdDismissed(dismissed, row.url)) }
   }
-  if (event.type === 'tool/call' && data.name === 'tapd_execute' && typeof data.callId === 'string') {
-    const parsedArgs = parse(data.arguments)
-    const workspace = parseWorkspace(parse(parsedArgs?.tool_args)?.workspace_id)
-    const type = toolEntityType(parsedArgs?.tool_name)
-    const entry = { callId: data.callId, ...(workspace && { workspace }), ...(type && { type }) }
-    return { ...state, pending: [...(state.pending ?? []), entry].slice(-100) }
+  if (event.type === 'tool/call') {
+    const links = scanLinks(state.links, { content: [{ type: 'tool-call', arguments: data.arguments }] }, state.dismissed)
+    let next = links === state.links ? state : { ...state, links }
+    if (data.name === 'tapd_execute' && typeof data.callId === 'string') {
+      const parsedArgs = parse(data.arguments)
+      const workspace = parseWorkspace(parse(parsedArgs?.tool_args)?.workspace_id)
+      const type = toolEntityType(parsedArgs?.tool_name)
+      const entry = { callId: data.callId, ...(workspace && { workspace }), ...(type && { type }) }
+      next = { ...next, pending: [...(next.pending ?? []), entry].slice(-100) }
+    }
+    return next
   }
   const message = event.type === 'user/message' && ['user', 'human', 'agent-message'].includes(data.source?.kind) ? data
     : ['assistant/message', 'agent-message'].includes(event.type) ? data.message ?? data : undefined
@@ -294,6 +355,15 @@ export function reduceTapd(state, event) {
   const rawContent = data.message?.content ?? data.content
   const blocks = Array.isArray(rawContent) ? rawContent : []
   const isTapdExecute = Boolean(pending) || data.name === 'tapd_execute' || data.message?.name === 'tapd_execute'
+  let linkMap, linksChanged = false
+  const ensureLink = ref => {
+    if (!ref || isTapdDismissed(state.dismissed, ref)) return
+    const key = tapdKey(ref.url) ?? ref.url
+    linkMap ??= new Map(links.map(row => [tapdKey(row.url) ?? row.url, row]))
+    if (linkMap.has(key)) return
+    linkMap.set(key, { url: ref.url, devices: [] })
+    linksChanged = true
+  }
   for (const block of blocks) {
     if (!block || typeof block !== 'object' || typeof block.text !== 'string') continue
     const value = parse(block.text)
@@ -316,6 +386,13 @@ export function reduceTapd(state, event) {
       const canonId = workspace ? canonicalTapdId(workspace, rawId) : undefined
       const key = workspace && ENTITY_TYPES.has(type) && canonId ? `${workspace}/${type}/${canonId}` : undefined
       if (!key) continue
+      const generated = workspace && ENTITY_TYPES.has(type) && /^\d+$/.test(rawId)
+        ? tapdReference(`https://tapd.woa.com/tapd_fe/${workspace}/${type}/detail/${rawId}`)
+        : undefined
+      const linkRef = detailRef?.workspace === workspace && detailRef?.type === type
+        ? detailRef
+        : generated
+      ensureLink(linkRef)
       const { title, status } = tapdRowMetadata(row)
       if (title) {
         names ??= new Map(Object.entries(state.names))
@@ -329,8 +406,14 @@ export function reduceTapd(state, event) {
       }
     }
   }
-  return names || statuses ? { ...state, ...(names && { names: Object.fromEntries([...names].slice(-500)) }),
-    ...(statuses && { statuses: Object.fromEntries([...statuses].slice(-500)) }) } : state
+  return names || statuses || linksChanged
+    ? {
+        ...state,
+        ...(linksChanged && { links: [...linkMap.values()].slice(-100) }),
+        ...(names && { names: Object.fromEntries([...names].slice(-500)) }),
+        ...(statuses && { statuses: Object.fromEntries([...statuses].slice(-500)) }),
+      }
+    : state
 }
 
 function metadataValue(values, ref) {
