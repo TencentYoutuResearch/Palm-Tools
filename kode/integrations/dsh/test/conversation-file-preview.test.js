@@ -60,6 +60,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     return fetch(origin + url, { ...options, headers: { 'sec-fetch-site': 'same-origin' } })
   }
   let tab, probed, hookSlots, cursor, effects
+  const openedImages = []
   const scope = {
     h: (type, props, ...children) => ({ type, props, children }),
     ReferenceChip: 'reference-chip', UserTextRun: 'user-text',
@@ -78,6 +79,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     },
     transport: null, window: {}, previewReferenceAction: () => undefined, previewMediaTrigger: () => ({}),
     attachmentKind: path => path.endsWith('.png') ? 'image' : 'file', Failure: 'failure',
+    openKodeImageViewer: image => { openedImages.push(image) },
     fetchHost, AbortController, TextDecoder, URLSearchParams, kodeT: text => text,
     useState(initial) {
       const index = cursor++
@@ -121,16 +123,21 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     for (const effect of effects) effect()
     effects = null
     if (name.endsWith('.png')) {
-      const [loading, image] = first.children.slice(-2)
+      const [loading, button] = first.children.slice(-2)
       assert.equal(loading.props.role, 'status')
       assert.equal(loading.children[0], '正在读取…')
+      assert.equal(button.type, 'button')
+      assert.equal(button.props.className, 'kode-file-media-button')
+      const image = button.children[0]
       assert.equal(image.type, 'img')
       assert.equal(image.props.style.display, 'none')
+      button.props.onClick()
+      assert.equal(openedImages.at(-1).src, image.props.src)
       image.props.onLoad()
       cursor = 0
-      const [loadedStatus, loadedImage] = Preview(props).children.slice(-2)
+      const [loadedStatus, loadedButton] = Preview(props).children.slice(-2)
       assert.equal(loadedStatus, false)
-      assert.equal(loadedImage.props.style, undefined)
+      assert.equal(loadedButton.children[0].props.style, undefined)
       image.props.onError()
       cursor = 0
       assert.equal(Preview(props).children.at(-1).type, 'failure')
