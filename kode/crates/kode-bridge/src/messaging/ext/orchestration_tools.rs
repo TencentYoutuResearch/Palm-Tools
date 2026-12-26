@@ -83,6 +83,7 @@ pub(super) fn definitions(has_bot: bool) -> Vec<Value> {
                     "properties": {
                         "title": {"type": "string"},
                         "task": {"type": "string", "description": "Initial assignment text"},
+                        "task_type": {"type": "string", "description": "Task type for applicable verification rules"},
                         "idempotency_key": {"type": "string", "description": "Reuse this key to check or retry the same dispatch. Supply a key when dispatching without a task_id if the call may need to be retried."},
                         "task_id": {"type": "string", "description": "Existing or new board task id to bind"},
                         "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Task ids that must be done first"},
@@ -926,9 +927,22 @@ async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Valu
         format!("task-dispatch-{}", store::digest(&format!("{bot_id}\n{key}")))
     }).unwrap_or_else(fresh_id));
     let key = format!("{}{}", kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX, store::digest(&format!("{}\n{id}\n{}", hub.node_id(), supplied_key.unwrap_or_default())));
+    let mut brief = args["task"].as_str()
+        .unwrap_or(args["title"].as_str().unwrap_or_default()).to_owned();
+    let memory = hub.memory.lock().clone();
+    if let Some(memory) = memory {
+        match memory.store.lock().await.pa_dispatch_rules(args["task_type"].as_str()) {
+            Ok(rules) if !rules.is_empty() => {
+                brief.push_str("\n\nPA preferences and verification requirements\n");
+                brief.push_str(&rules.join("\n"));
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "could not load PA dispatch rules"),
+        }
+    }
     let request = json!({
         "title": args["title"].as_str().unwrap_or("Unified Dispatch"),
-        "task": args["task"].as_str().unwrap_or(args["title"].as_str().unwrap_or_default()),
+        "task": brief,
         "backend": constraints.backend,
         "workspace": constraints.workspace,
         "permission_mode": effective_permission.as_deref().or_else(|| args["permission_mode"].as_str()),

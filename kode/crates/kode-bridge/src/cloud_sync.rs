@@ -1786,7 +1786,21 @@ impl CloudSyncManager {
         let (socket, _) = connect_async(request)
             .await
             .map_err(|error| format!("WebSocket connect failed: {error}"))?;
-        self.run_agent_socket(socket, generation, device_id, kind).await
+        let supports_pa_summary = if kind == BackendKind::AccountRelay {
+            let health = self.inner.client.get(format!("{server_url}/healthz"))
+                .timeout(Duration::from_secs(2)).send().await;
+            match health.and_then(reqwest::Response::error_for_status) {
+                Ok(response) => response.json::<Value>().await.ok().is_some_and(|health| {
+                    health["capabilities"].as_array().is_some_and(|capabilities| {
+                        capabilities.iter().any(|cap| cap == kode_relay_protocol::FEATURE_DEVICE_SUMMARY)
+                    })
+                }),
+                Err(_) => false,
+            }
+        } else {
+            false
+        };
+        self.run_agent_socket(socket, generation, device_id, kind, supports_pa_summary).await
     }
 
     async fn run_agent_socket<S>(
@@ -1795,6 +1809,7 @@ impl CloudSyncManager {
         generation: u64,
         device_id: String,
         kind: BackendKind,
+        supports_pa_summary: bool,
     ) -> Result<(), String>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -1831,6 +1846,8 @@ impl CloudSyncManager {
             .map(|store| store.subscribe_workspace_revision());
         let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pa_summary = tokio::time::interval(Duration::from_secs(60));
+        pa_summary.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             if self.inner.generation.load(Ordering::SeqCst) != generation {
@@ -1838,6 +1855,18 @@ impl CloudSyncManager {
                 return Ok(());
             }
             tokio::select! {
+                _ = pa_summary.tick(), if kind == BackendKind::AccountRelay && supports_pa_summary => {
+                    let frame = kode_relay_protocol::AgentFrame::DeviceSummary(
+                        kode_relay_protocol::DeviceStateSummary {
+                            device_id: device_id.clone(),
+                            online: true,
+                            ..Default::default()
+                        },
+                    );
+                    let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                    socket.send(Message::Text(raw)).await
+                        .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                }
                 Some(result) = setup_tasks.next(), if !setup_tasks.is_empty() => {
                     let raw = result
                         .map_err(|error| format!("Desktop setup task failed: {error}"))?
@@ -1937,8 +1966,19 @@ impl CloudSyncManager {
                                 }
                                 ServerFrame::PaLeaseGranted { .. }
                                 | ServerFrame::PaLeaseRevoked { .. }
-                                | ServerFrame::GlobalSnapshotUpdated { .. }
-                                | ServerFrame::ConfigSync(_) => {}
+                                | ServerFrame::GlobalSnapshotUpdated { .. } => {}
+                                ServerFrame::ConfigSync(patch) => {
+                                    if kind == BackendKind::AccountRelay {
+                                        let hub = self.inner.ctx.node_hub.lock().upgrade();
+                                        if let Some(hub) = hub {
+                                            if let Err(error) = crate::messaging::delegation_roles::apply_pa_config(
+                                                &hub, &device_id, patch,
+                                            ) {
+                                                tracing::warn!(%error, "PA configuration rejected");
+                                            }
+                                        }
+                                    }
+                                }
                                 ServerFrame::Pong => {}
                                 // Optional stream heartbeat (`stream.heartbeat`
                                 // capability); `ping`/`pong` remain frozen.
@@ -2088,6 +2128,7 @@ impl CloudSyncManager {
     fn agent_capabilities(&self) -> Vec<String> {
         let mut capabilities = machine_capabilities();
         capabilities.push(kode_relay_protocol::FEATURE_SETUP_HISTORY.into());
+        capabilities.push(kode_relay_protocol::FEATURE_DEVICE_SUMMARY.into());
         if self.inner.ctx.node_hub.lock().upgrade().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_DISPATCH_CREATE.into());
         }
@@ -3614,7 +3655,7 @@ mod tests {
             }
             let agent = manager.clone();
             let task = tokio::spawn(async move {
-                agent.run_agent_socket(socket, 0, "fixture".into(), kind).await
+                agent.run_agent_socket(socket, 0, "fixture".into(), kind, false).await
             });
             tokio::time::timeout(Duration::from_secs(3), async {
                 let mut snapshots = 0;

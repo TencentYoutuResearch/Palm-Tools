@@ -7,6 +7,33 @@ use kode_relay_protocol::{PaCognitiveProfile, PaDodRule, PaTasteProfile, PaTaste
 use rusqlite::OptionalExtension;
 
 impl MemoryStore {
+    /// Read the effective PA preference and verification facts for task dispatch.
+    pub fn pa_dispatch_rules(&self, task_type: Option<&str>) -> Result<Vec<String>> {
+        let mut rules = Vec::new();
+        for slot in PaTasteSlot::ALL {
+            let name = serde_json::to_value(slot)?;
+            let name = name.as_str().expect("PA slot serializes as a string");
+            if let Some((_, body)) = self.current_pa_rule(&format!("pa_taste:{name}"), None)? {
+                if !body.trim().is_empty() {
+                    rules.push(format!("- {name}: {body}"));
+                }
+            }
+        }
+        if let Some(task_type) = task_type {
+            let mut statement = self.conn.prepare(
+                "SELECT body FROM facts WHERE scope = 'shared' AND kind = 'invariant'
+                 AND subsystem = 'pa_dod' AND deprecated = 0 ORDER BY title, id",
+            )?;
+            for body in statement.query_map([], |row| row.get::<_, String>(0))? {
+                let rule: PaDodRule = serde_json::from_str(&body?)?;
+                if rule.task_type == task_type {
+                    rules.push(format!("- Verification: {}", rule.rule));
+                }
+            }
+        }
+        Ok(rules)
+    }
+
     /// Apply one slot that the owner explicitly edited in the PA profile.
     pub fn save_pa_taste(&mut self, slot: PaTasteSlot, body: &str) -> Result<String> {
         let slot_name = serde_json::to_value(slot)?;

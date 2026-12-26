@@ -564,3 +564,48 @@ mod tests {
         );
     }
 }
+
+/// Apply a validated account configuration and its remote version atomically.
+pub(crate) fn apply_pa_config(
+    hub: &Arc<Hub>,
+    device_id: &str,
+    patch: kode_relay_protocol::PaConfigSyncPatch,
+) -> Result<()> {
+    let _guard = hub.gate.lock();
+    let key = match patch.kind.as_str() {
+        "delegation-roles" => KEY,
+        "pa-dod" => "pa-dod",
+        _ => anyhow::bail!("unsupported PA configuration kind"),
+    };
+    ensure!(patch.version > 0, "invalid PA configuration version");
+    let version_key = format!("pa-config-version:{device_id}:{key}");
+    let version = hub.store.document(&version_key)?;
+    if version["value"].as_i64().is_some_and(|current| current >= patch.version) {
+        return Ok(());
+    }
+    let current = hub.store.document(key)?;
+    let payload = if key == KEY {
+        agent_authority::require_local_owner(hub)?;
+        let roles = validate(&patch.payload)?;
+        let (_, roster) = super::bots::roster(hub)?;
+        let previous = all(&current)?;
+        validate_bot_references(&roles, &roster, None, Some(&previous))?;
+        json!({"version": 1, "roles": roles})
+    } else {
+        let rules: Vec<kode_relay_protocol::PaDodRule> = serde_json::from_value(patch.payload)?;
+        let mut ids = std::collections::HashSet::new();
+        for rule in &rules {
+            ensure!(
+                !rule.id.trim().is_empty() && ids.insert(&rule.id)
+                    && !rule.task_type.trim().is_empty() && !rule.rule.trim().is_empty(),
+                "invalid PA DoD rule"
+            );
+        }
+        serde_json::to_value(rules)?
+    };
+    hub.store.save_documents([
+        (key, current["revision"].as_u64().unwrap_or(0), payload),
+        (&version_key, version["revision"].as_u64().unwrap_or(0), json!(patch.version)),
+    ])?;
+    Ok(())
+}
