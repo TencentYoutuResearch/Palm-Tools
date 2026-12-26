@@ -22,7 +22,7 @@ import 'src/ui/sessions/session_workspace.dart';
 import 'src/ui/theme.dart';
 import 'src/ui/appearance.dart';
 import 'src/ui/glass_tabs.dart';
-import 'src/ui/model_quotas_screen.dart';
+import 'src/ui/settings_screen.dart';
 import 'src/ui/glass.dart';
 
 void main() {
@@ -49,7 +49,7 @@ final _routerProvider = Provider<GoRouter>((ref) {
         if (loc == '/devices/sessions' || loc == '/devices/bindings') {
           return null;
         }
-        if (loc == '/devices' && signedIn) return null;
+        if ((loc == '/devices' || loc == '/remote') && signedIn) return null;
         return signedIn ? '/devices' : '/pair';
       }
       if (loc == '/devices/sessions' || loc == '/devices/bindings') {
@@ -112,10 +112,23 @@ final _routerProvider = Provider<GoRouter>((ref) {
         routes: [
           sessionWorkspaceRoute(),
           GoRoute(
-            path: '/quotas',
-            builder: (_, _) => const ModelQuotasScreen(),
+            path: '/devices',
+            pageBuilder: (_, state) => NoTransitionPage(
+              key: state.pageKey,
+              child: const DevicesScreen(asRemoteTab: true),
+            ),
           ),
-          GoRoute(path: '/devices', builder: (_, _) => const DevicesScreen(asSettings: true)),
+          GoRoute(
+            path: '/settings',
+            pageBuilder: (_, state) => NoTransitionPage(
+              key: state.pageKey,
+              child: const SettingsScreen(),
+            ),
+          ),
+          // Legacy route compatibility: quotas now sit at the top of Settings,
+          // and /remote aliases the Remote devices tab.
+          GoRoute(path: '/quotas', redirect: (_, _) => '/settings'),
+          GoRoute(path: '/remote', redirect: (_, _) => '/devices'),
         ],
       ),
     ],

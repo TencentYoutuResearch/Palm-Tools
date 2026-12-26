@@ -282,13 +282,19 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
         endpoint?.activeWorkerName ?? endpoint?.deviceName ?? 'Sessions';
 
     void chooseDesktop() {
-      // Account relays and direct bridge bindings manage hosts on /devices;
-      // only self-hosted sync servers expose multi-worker switching.
-      context.push(
-        (endpoint?.isRelay ?? false) || endpoint?.serverKind == 'kode-bridge'
-            ? '/devices'
-            : '/workers',
-      );
+      // On phone, tapping the top device capsule switches straight to the
+      // dedicated Remote tab. In split-pane mode, keep multi-worker switching
+      // for self-hosted sync servers.
+      if (!widget.inPane) {
+        context.go('/devices');
+        return;
+      }
+      if ((endpoint?.isRelay ?? false) ||
+          endpoint?.serverKind == 'kode-bridge') {
+        context.go('/devices');
+      } else {
+        context.push('/workers');
+      }
     }
 
     final desktopTitle = InkWell(
@@ -386,7 +392,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                       case _SessionAction.refresh:
                         unawaited(_refreshSessions());
                       case _SessionAction.devices:
-                        context.push('/devices');
+                        context.go('/devices');
                     }
                   },
                   itemBuilder: (_) => [

@@ -46,9 +46,18 @@ class AppStrings {
   bool get _zh => languageCode == 'zh';
 
   String get glassSessions => _zh ? '会话' : 'Sessions';
+  String get glassRemote => _zh ? '远程' : 'Remote';
   String get glassQuotas => _zh ? '余量' : 'Quotas';
+  String get glassSubscriptionQuotas =>
+      _zh ? '订阅额度' : 'Subscription Quotas';
   String get glassSettings => _zh ? '设置' : 'Settings';
   String get glassAppearance => _zh ? '外观' : 'Appearance';
+  String get glassAppearanceSection => _zh ? '外观与主题色' : 'Appearance';
+  String get glassConversationPreferences =>
+      _zh ? '对话与输入偏好' : 'Preferences';
+  String get glassSpeechSubtitle =>
+      _zh ? '长按麦克风可随时快速切换' : 'Long-press mic in chat to switch';
+  String get glassLiveSync => _zh ? '实时同步' : 'Refresh';
   String get glassSystem => _zh ? '跟随系统' : 'System';
   String get glassLight => _zh ? '浅色' : 'Light';
   String get glassDark => _zh ? '深色' : 'Dark';

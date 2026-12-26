@@ -5,25 +5,21 @@ import 'package:go_router/go_router.dart';
 import '../../api/account_client.dart';
 import '../../api/api_client.dart';
 import '../../l10n/app_strings.dart';
-import '../../platform/app_version.dart';
 import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
 import '../dsh_vector_icon.dart';
 import '../glass.dart';
 import '../glass_tabs.dart';
-import '../appearance_settings.dart';
-import '../appearance.dart';
-import '../sessions/speech_locale.dart';
 import '../palm/palm_capture_screen.dart';
 import '../theme.dart';
 
-/// Settings and the desktops this phone can use, read top to bottom: the
-/// account with the desktops it lists, the desktops added with a QR code,
-/// then the preferences. One action sits under all of them: add a desktop.
+/// Remote connection and desktop device management: the account with the
+/// cloud desktops it lists, the desktops added with a QR code, and one
+/// primary action to pair a new desktop.
 class DevicesScreen extends ConsumerStatefulWidget {
-  const DevicesScreen({super.key, this.asSettings = false});
+  const DevicesScreen({super.key, this.asRemoteTab = false});
 
-  final bool asSettings;
+  final bool asRemoteTab;
 
   @override
   ConsumerState<DevicesScreen> createState() => _DevicesScreenState();
@@ -62,182 +58,14 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
 
   String? get _activeKey => ref.read(endpointProvider)?.storageKey;
 
-  /// The phone's default Send action while the Agent runs. Following the
-  /// desktop is the default and is stored as no value at all. The Preferences
-  /// section it opens closes with the version of the installed package.
-  Widget _busySendPreference(BuildContext context, {bool showHeader = true}) {
-    final s = AppStrings.of(context);
-    final colors = Theme.of(context).colorScheme;
-    // PopupMenuButton reports a null value as a dismissed menu, so "follow
-    // the desktop" travels under a sentinel.
-    const follow = '_follow';
-    final preference = ref.watch(busySendPreferenceProvider).valueOrNull;
-    String labelFor(String value) => switch (value) {
-      'queue' => s.busySendQueue,
-      'steer' => s.busySendSteer,
-      _ => s.busySendFollowDesktop,
-    };
-    final label = labelFor(preference ?? follow);
-    final picker = PopupMenuButton<String>(
-      tooltip: s.busySendSettingTitle,
-      initialValue: preference ?? follow,
-      onSelected: (value) => ref
-          .read(busySendPreferenceProvider.notifier)
-          .setMode(value == follow ? null : value),
-      itemBuilder: (_) => [
-        for (final value in const [follow, 'queue', 'steer'])
-          PopupMenuItem(
-            value: value,
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 24,
-                  child: value == (preference ?? follow)
-                      ? Icon(
-                          Icons.check_rounded,
-                          size: 18,
-                          color: colors.primary,
-                        )
-                      : null,
-                ),
-                Expanded(
-                  child: Text(
-                    labelFor(value),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: colors.onSurface),
-                  ),
-                ),
-              ],
-            ),
-          ),
-      ],
-      icon: _SettingPicker(label),
-    );
-    final text = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          s.busySendSettingTitle,
-          style: TextStyle(
-            color: colors.onSurface,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          s.busySendSettingSubtitle,
-          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-        ),
-      ],
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (showHeader) ...[
-          Text(
-            s.preferencesSection,
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 8),
-        ],
-        GlassSurface(
-          key: const ValueKey('devices-busy-send-preference'),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
-            // The picker sits beside the text while both fit. Large text or a
-            // narrow screen moves it below instead of squeezing either.
-            child: LayoutBuilder(
-              builder: (context, constraints) =>
-                  _SettingPicker.widthOf(context, label) + 12 + 120 <=
-                      constraints.maxWidth
-                  ? Row(
-                      children: [
-                        Expanded(child: text),
-                        const SizedBox(width: 12),
-                        picker,
-                      ],
-                    )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        text,
-                        const SizedBox(height: 10),
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxWidth: constraints.maxWidth,
-                          ),
-                          child: picker,
-                        ),
-                      ],
-                    ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        _appVersion(context),
-      ],
-    );
-  }
-
-  /// The version of the installed package. Two packages of the same version
-  /// name differ by their build number, so a phone can say which one it has.
-  Widget _appVersion(BuildContext context) {
-    final version = ref.watch(appVersionProvider).valueOrNull;
-    if (version == null) return const SizedBox.shrink();
-    final s = AppStrings.of(context);
-    final colors = Theme.of(context).colorScheme;
-    final builtAt = version.builtAt;
-    return GlassSurface(
-      key: const ValueKey('devices-app-version'),
-      // One stop for a screen reader, apart from the settings above it.
-      child: Semantics(
-        container: true,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-          // Each line wraps on its own, so large text on a narrow screen
-          // moves the build time under the version instead of clipping it.
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                s.appVersionTitle,
-                style: TextStyle(
-                  color: colors.onSurface,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Semantics(
-                label: s.appVersionSemantics(version.name, version.build),
-                excludeSemantics: true,
-                child: Text(
-                  s.appVersionLabel(version.name, version.build),
-                  style: TextStyle(color: colors.onSurface),
-                ),
-              ),
-              if (builtAt != null) ...[
-                const SizedBox(height: 2),
-                Text(
-                  s.appBuiltAt(_clockTime(builtAt)),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// `2026-12-24 20:14`, in the phone's own time zone.
-  static String _clockTime(DateTime time) {
-    String two(int value) => value.toString().padLeft(2, '0');
-    return '${time.year}-${two(time.month)}-${two(time.day)} '
-        '${two(time.hour)}:${two(time.minute)}';
+  Future<void> _refreshAll() async {
+    await _accountKey.currentState?.refresh();
+    final collection = await ref
+        .read(endpointStorageProvider)
+        .loadCollection();
+    if (mounted) {
+      ref.read(savedEndpointsProvider.notifier).state = collection.endpoints;
+    }
   }
 
   Future<void> _remove(Endpoint endpoint) async {
@@ -514,7 +342,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
         .watch(savedEndpointsProvider)
         .where((endpoint) => !endpoint.isRelay)
         .toList(growable: false);
-    final activeKey = ref.watch(endpointProvider)?.storageKey;
+    final activeEndpoint = ref.watch(endpointProvider);
+    final activeKey = activeEndpoint?.storageKey;
     final signedIn = ref.watch(accountProvider) != null;
     final revokedName = ref.watch(bindingRevokedProvider);
     final s = AppStrings.of(context);
@@ -528,7 +357,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
         16,
         8,
         16,
-        widget.asSettings ? bottomClearance + 14 : 12,
+        widget.asRemoteTab ? bottomClearance + 14 : 12,
       ),
       child: GlassSurface(
         radius: 24,
@@ -557,62 +386,33 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
       ),
     );
 
-    final speechCard = GlassSurface(
-      radius: 22,
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-        title: Text(
-          s.glassSpeechLanguage,
-          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
-        ),
-        subtitle: Text(
-          zh ? '长按麦克风可随时快速切换' : 'Long-press mic in chat to switch',
-          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-        ),
-        trailing: DropdownButtonHideUnderline(
-          child: DropdownButton<SpeechInputLanguage>(
-            value: ref.watch(appearanceProvider).speech,
-            onChanged: (speech) =>
-                ref.read(appearanceProvider).update(speech: speech),
-            items: [
-              for (final language in SpeechInputLanguage.values)
-                DropdownMenuItem(
-                  value: language,
-                  child: Text(
-                    language.localeLabel,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-
     return GlassScaffold(
-      appBar: widget.asSettings
+      appBar: widget.asRemoteTab
           ? null
           : GlassAppBar(title: Text(s.devicesScreenTitle)),
       body: SafeArea(
-        bottom: !widget.asSettings,
+        bottom: !widget.asRemoteTab,
         child: Column(
           children: [
-            if (widget.asSettings)
+            if (widget.asRemoteTab)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 10, 16, 6),
                 child: Row(
                   children: [
-                    Text(
-                      s.glassSettings,
-                      style: Theme.of(context).textTheme.displayLarge?.copyWith(
-                        fontSize: 28,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.6,
+                    Flexible(
+                      child: Text(
+                        s.glassRemote,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.displayLarge
+                            ?.copyWith(
+                              fontSize: 28,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.6,
+                            ),
                       ),
                     ),
+                    const SizedBox(width: 8),
                     const Spacer(),
                     GlassSurface(
                       radius: 20,
@@ -626,23 +426,57 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          DshVectorIcon(
-                            DshGlyph.desktopOutline,
-                            size: 14,
-                            color: colors.onSurfaceVariant,
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: activeEndpoint != null
+                                  ? const Color(0xFF22C55E)
+                                  : colors.onSurfaceVariant,
+                            ),
                           ),
-                          const SizedBox(width: 6),
-                          Text(
-                            zh
-                                ? '已配对 $pairedCount 台'
-                                : '$pairedCount paired',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: colors.onSurface,
+                          const SizedBox(width: 7),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 150),
+                            child: Text(
+                              activeEndpoint != null
+                                  ? activeEndpoint.activeWorkerName
+                                  : (zh
+                                        ? '已配对 $pairedCount 台'
+                                        : '$pairedCount paired'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: colors.onSurface,
+                              ),
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    GlassSurface(
+                      radius: 18,
+                      blur: true,
+                      floating: true,
+                      subtle: true,
+                      child: IconButton(
+                        key: const ValueKey('remote-refresh-button'),
+                        tooltip: s.refreshDesktops,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 34,
+                          height: 34,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: _refreshAll,
+                        icon: Icon(
+                          Icons.refresh_rounded,
+                          size: 18,
+                          color: colors.onSurfaceVariant,
+                        ),
                       ),
                     ),
                   ],
@@ -717,89 +551,54 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
               ),
             Expanded(
               child: RefreshIndicator(
-                onRefresh: () async {
-                  await _accountKey.currentState?.refresh();
-                  final collection = await ref
-                      .read(endpointStorageProvider)
-                      .loadCollection();
-                  if (mounted) {
-                    ref.read(savedEndpointsProvider.notifier).state =
-                        collection.endpoints;
-                  }
-                },
+                onRefresh: _refreshAll,
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: EdgeInsets.fromLTRB(
                     16,
                     10,
                     16,
-                    widget.asSettings ? bottomClearance + 24 : 16,
+                    widget.asRemoteTab ? bottomClearance + 24 : 16,
                   ),
                   children: [
-                    if (widget.asSettings) ...[
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                        child: Text(
-                          zh ? '外观与主题色' : s.glassAppearance,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
+                    if (signedIn)
+                      _AccountDesktops(
+                        key: _accountKey,
+                        busy: _busyKey != null,
+                        onActivate: _activate,
+                        onboard: ref.read(accountOnboardingProvider),
+                      )
+                    else
+                      _accountBanner(context),
+                    const SizedBox(height: 20),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                      child: Text(
+                        s.pairedDevicesSection,
+                        style: widget.asRemoteTab
+                            ? TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: colors.onSurfaceVariant,
+                              )
+                            : Theme.of(context).textTheme.titleMedium,
                       ),
-                      const AppearanceSettings(),
-                      const SizedBox(height: 20),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                        child: Text(
-                          zh ? '对话与输入偏好' : s.preferencesSection,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: colors.onSurfaceVariant,
-                          ),
+                    ),
+                    if (endpoints.isEmpty)
+                      _emptyPaired(context, signedIn: signedIn)
+                    else
+                      for (final endpoint in endpoints) ...[
+                        _pairedDevice(
+                          context,
+                          endpoint,
+                          active: endpoint.storageKey == activeKey,
+                          busy: endpoint.storageKey == _busyKey,
                         ),
-                      ),
-                      speechCard,
-                      const SizedBox(height: 12),
-                      _busySendPreference(context, showHeader: false),
-                      const SizedBox(height: 20),
-                      if (signedIn)
-                        _AccountDesktops(
-                          key: _accountKey,
-                          busy: _busyKey != null,
-                          onActivate: _activate,
-                          onboard: ref.read(accountOnboardingProvider),
-                        )
-                      else
-                        _accountBanner(context),
-                      const SizedBox(height: 20),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                        child: Text(
-                          s.pairedDevicesSection,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                      if (endpoints.isEmpty)
-                        _emptyPaired(context, signedIn: signedIn)
-                      else
-                        for (final endpoint in endpoints) ...[
-                          _pairedDevice(
-                            context,
-                            endpoint,
-                            active: endpoint.storageKey == activeKey,
-                            busy: endpoint.storageKey == _busyKey,
-                          ),
-                          if (endpoint != endpoints.last)
-                            const SizedBox(height: 8),
-                        ],
-                      const SizedBox(height: 12),
+                        if (endpoint != endpoints.last)
+                          const SizedBox(height: 8),
+                      ],
+                    if (widget.asRemoteTab) ...[
+                      const SizedBox(height: 16),
                       GlassSurface(
                         radius: 24,
                         blur: true,
@@ -825,48 +624,13 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                           ),
                         ),
                       ),
-                    ] else ...[
-                      if (signedIn)
-                        _AccountDesktops(
-                          key: _accountKey,
-                          busy: _busyKey != null,
-                          onActivate: _activate,
-                          onboard: ref.read(accountOnboardingProvider),
-                        )
-                      else
-                        _accountBanner(context),
-                      const SizedBox(height: 20),
-                      Text(
-                        s.pairedDevicesSection,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 8),
-                      if (endpoints.isEmpty)
-                        _emptyPaired(context, signedIn: signedIn)
-                      else
-                        for (final endpoint in endpoints) ...[
-                          _pairedDevice(
-                            context,
-                            endpoint,
-                            active: endpoint.storageKey == activeKey,
-                            busy: endpoint.storageKey == _busyKey,
-                          ),
-                          if (endpoint != endpoints.last)
-                            const SizedBox(height: 8),
-                        ],
-                      const SizedBox(height: 16),
-                      _busySendPreference(context),
-                      const SizedBox(height: 16),
-                      const AppearanceSettings(),
-                      const SizedBox(height: 12),
-                      speechCard,
                     ],
                   ],
                 ),
               ),
             ),
             // The one action under everything: add a desktop (standalone route).
-            if (!widget.asSettings) addDeviceButton,
+            if (!widget.asRemoteTab) addDeviceButton,
           ],
         ),
       ),
@@ -929,76 +693,6 @@ class _CurrentPill extends StatelessWidget {
             fontWeight: FontWeight.w600,
             color: colors.primary,
           ),
-        ),
-      ),
-    );
-  }
-}
-
-/// The pill that shows a setting's current value and opens its choices.
-class _SettingPicker extends StatelessWidget {
-  const _SettingPicker(this.label);
-
-  final String label;
-
-  static const _padding = EdgeInsets.fromLTRB(12, 6, 8, 6);
-  static const _labelGap = 4.0;
-  static const _chevronSize = 18.0;
-
-  /// The pill's width for [label] at the current text scale, so a row can
-  /// tell whether its text still fits beside it.
-  static double widthOf(BuildContext context, String label) {
-    final painter = TextPainter(
-      text: TextSpan(text: label, style: _labelStyle(context)),
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
-      maxLines: 1,
-    )..layout();
-    final width =
-        painter.width + _padding.horizontal + _labelGap + _chevronSize;
-    painter.dispose();
-    return width;
-  }
-
-  static TextStyle _labelStyle(BuildContext context) =>
-      DefaultTextStyle.of(context).style.merge(
-        TextStyle(
-          color: Theme.of(context).colorScheme.onSurface,
-          fontWeight: FontWeight.w600,
-        ),
-      );
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      padding: _padding,
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: colors.outline),
-      ),
-      // Sized to its label, yet able to give the label up with an ellipsis
-      // when the screen leaves it no other choice.
-      child: IntrinsicWidth(
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: _labelStyle(context),
-              ),
-            ),
-            const SizedBox(width: _labelGap),
-            Icon(
-              Icons.expand_more_rounded,
-              size: _chevronSize,
-              color: colors.onSurfaceVariant,
-            ),
-          ],
         ),
       ),
     );

@@ -28,13 +28,13 @@ class GlassTabs extends StatelessWidget {
         Icons.chat_bubble_rounded,
       ),
       (
-        '/quotas',
-        s.glassQuotas,
-        Icons.speed_outlined,
-        Icons.speed_rounded,
+        '/devices',
+        s.glassRemote,
+        Icons.devices_outlined,
+        Icons.devices_rounded,
       ),
       (
-        '/devices',
+        '/settings',
         s.glassSettings,
         Icons.settings_outlined,
         Icons.settings_rounded,

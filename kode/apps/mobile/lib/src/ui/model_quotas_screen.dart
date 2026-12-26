@@ -11,25 +11,32 @@ import 'glass.dart';
 import 'glass_tabs.dart';
 import 'theme.dart';
 
-class ModelQuotasScreen extends ConsumerStatefulWidget {
-  const ModelQuotasScreen({super.key});
+/// Embedded frosted-glass Subscription Quotas module, pinned at the top of
+/// [SettingsScreen] and also hosted standalone by [ModelQuotasScreen].
+class ModelQuotasSection extends ConsumerStatefulWidget {
+  const ModelQuotasSection({
+    super.key,
+    this.showHeader = true,
+  });
+
+  final bool showHeader;
 
   @override
-  ConsumerState<ModelQuotasScreen> createState() => _ModelQuotasScreenState();
+  ConsumerState<ModelQuotasSection> createState() => ModelQuotasSectionState();
 }
 
-class _ModelQuotasScreenState extends ConsumerState<ModelQuotasScreen> {
+class ModelQuotasSectionState extends ConsumerState<ModelQuotasSection> {
   bool _allDevices = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_refresh());
+      if (mounted) unawaited(refresh());
     });
   }
 
-  Future<void> _refresh({bool force = false}) async {
+  Future<void> refresh({bool force = false}) async {
     final api = ref.read(apiClientProvider);
     if (api != null) {
       await ref.read(modelQuotasProvider.notifier).load(api, force: force);
@@ -41,7 +48,6 @@ class _ModelQuotasScreenState extends ConsumerState<ModelQuotasScreen> {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     final dark = colors.brightness == Brightness.dark;
-    final zh = Localizations.localeOf(context).languageCode == 'zh';
     final active = ref.watch(endpointProvider);
     final endpoints = ref.watch(savedEndpointsProvider);
     final cache = ref.watch(modelQuotasProvider);
@@ -59,172 +65,187 @@ class _ModelQuotasScreenState extends ConsumerState<ModelQuotasScreen> {
             if (active != null) (name: active.activeWorkerName, quota: current),
           ]
         : [(name: active?.activeWorkerName ?? '', quota: current)];
-    final bottomClearance = GlassTabs.bottomClearance(context) + 24;
 
-    return GlassScaffold(
-      body: Column(
-        children: [
-          SafeArea(
-            bottom: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 16, 6),
-              child: Row(
-                children: [
-                  Text(
-                    zh ? '订阅余量' : s.glassQuotas,
-                    style: Theme.of(context).textTheme.displayLarge?.copyWith(
-                      fontSize: 28,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.6,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.showHeader) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 2, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    s.glassSubscriptionQuotas,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: colors.onSurfaceVariant,
                     ),
                   ),
-                  const Spacer(),
-                  GlassSurface(
-                    radius: 20,
-                    blur: true,
-                    floating: true,
-                    subtle: true,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(20),
-                      onTap: current?.loading == true
-                          ? null
-                          : () => _refresh(force: true),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (current?.loading == true)
-                              SizedBox.square(
-                                dimension: 12,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.8,
-                                  color: colors.primary,
-                                ),
-                              )
-                            else
-                              Container(
-                                width: 7,
-                                height: 7,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: current?.offline == true
-                                      ? KillLaColors.warning
-                                      : const Color(0xFF22C55E),
-                                ),
+                ),
+                GlassSurface(
+                  radius: 20,
+                  blur: true,
+                  floating: true,
+                  subtle: true,
+                  child: InkWell(
+                    key: const ValueKey('settings-quotas-refresh'),
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: current?.loading == true
+                        ? null
+                        : () => refresh(force: true),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (current?.loading == true)
+                            SizedBox.square(
+                              dimension: 11,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                                color: colors.primary,
                               ),
-                            const SizedBox(width: 7),
-                            Text(
-                              zh ? '实时同步' : s.glassRefresh,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: colors.onSurface,
+                            )
+                          else
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: current?.offline == true
+                                    ? KillLaColors.warning
+                                    : const Color(0xFF22C55E),
                               ),
                             ),
-                          ],
-                        ),
+                          const SizedBox(width: 6),
+                          Text(
+                            s.glassLiveSync,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                ],
-              ),
-            ),
-          ),
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: () => _refresh(force: true),
-              child: ListView(
-                padding: EdgeInsets.fromLTRB(16, 10, 16, bottomClearance),
-                physics: const AlwaysScrollableScrollPhysics(),
-                children: [
-                  GlassSegmentedControl<bool>(
-                    segments: [
-                      (value: false, label: s.glassCurrentDevice, key: null),
-                      (value: true, label: s.glassCachedDevices, key: null),
-                    ],
-                    selected: _allDevices,
-                    onChanged: (value) => setState(() => _allDevices = value),
-                  ),
-                  const SizedBox(height: 16),
-                  for (final entry in entries) ...[
-                    if (entry.name.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                entry.name,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                            if (entry.quota?.snapshot case final snapshot?)
-                              if (entry.quota!.offline ||
-                                  (_allDevices &&
-                                      entry.name != active?.activeWorkerName))
-                                Text(
-                                  s.glassCachedAt(
-                                    MaterialLocalizations.of(context)
-                                        .formatTimeOfDay(
-                                          TimeOfDay.fromDateTime(
-                                            snapshot.fetchedAt,
-                                          ),
-                                        ),
-                                  ),
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                ),
-                          ],
-                        ),
-                      ),
-                    if (entry.quota?.loading == true)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(999),
-                          child: const LinearProgressIndicator(minHeight: 2.5),
-                        ),
-                      ),
-                    if (entry.quota?.snapshot case final snapshot?) ...[
-                      for (final quota in snapshot.backends)
-                        if (quota.remaining != null)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: _QuotaCard(quota: quota, dark: dark),
-                          ),
-                    ],
-                    if (entry.quota?.loading != true &&
-                        entry.quota?.snapshot == null)
-                      GlassSurface(
-                        radius: 20,
-                        padding: const EdgeInsets.all(20),
-                        child: Text(
-                          entry.quota?.offline == true
-                              ? s.glassQuotaOffline
-                              : s.glassQuotaEmpty,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    const SizedBox(height: 8),
-                  ],
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ],
+        GlassSegmentedControl<bool>(
+          segments: [
+            (value: false, label: s.glassCurrentDevice, key: null),
+            (value: true, label: s.glassCachedDevices, key: null),
+          ],
+          selected: _allDevices,
+          onChanged: (value) => setState(() => _allDevices = value),
+        ),
+        const SizedBox(height: 12),
+        for (final entry in entries) ...[
+          if (entry.name.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      entry.name,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  if (entry.quota?.snapshot case final snapshot?)
+                    if (entry.quota!.offline ||
+                        (_allDevices &&
+                            entry.name != active?.activeWorkerName))
+                      Text(
+                        s.glassCachedAt(
+                          MaterialLocalizations.of(context).formatTimeOfDay(
+                            TimeOfDay.fromDateTime(snapshot.fetchedAt),
+                          ),
+                        ),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                ],
+              ),
+            ),
+          if (entry.quota?.loading == true)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: const LinearProgressIndicator(minHeight: 2.5),
+              ),
+            ),
+          if (entry.quota?.snapshot case final snapshot?) ...[
+            for (final quota in snapshot.backends)
+              if (quota.remaining != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _QuotaCard(quota: quota, dark: dark),
+                ),
+          ],
+          if (entry.quota?.loading != true && entry.quota?.snapshot == null)
+            GlassSurface(
+              radius: 20,
+              padding: const EdgeInsets.all(18),
+              child: Text(
+                entry.quota?.offline == true
+                    ? s.glassQuotaOffline
+                    : s.glassQuotaEmpty,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class ModelQuotasScreen extends ConsumerStatefulWidget {
+  const ModelQuotasScreen({super.key});
+
+  @override
+  ConsumerState<ModelQuotasScreen> createState() => _ModelQuotasScreenState();
+}
+
+class _ModelQuotasScreenState extends ConsumerState<ModelQuotasScreen> {
+  final _sectionKey = GlobalKey<ModelQuotasSectionState>();
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final bottomClearance = GlassTabs.bottomClearance(context) + 24;
+
+    return GlassScaffold(
+      appBar: GlassAppBar(title: Text(s.glassSubscriptionQuotas)),
+      body: RefreshIndicator(
+        onRefresh: () =>
+            _sectionKey.currentState?.refresh(force: true) ?? Future.value(),
+        child: ListView(
+          padding: EdgeInsets.fromLTRB(16, 10, 16, bottomClearance),
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            ModelQuotasSection(key: _sectionKey),
+          ],
+        ),
       ),
     );
   }
