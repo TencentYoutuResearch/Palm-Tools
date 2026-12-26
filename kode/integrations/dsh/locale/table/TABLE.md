@@ -30,7 +30,7 @@
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 启用 JS | Enable JS | — | — | — | — | — | — |
-| 停止 JS | Stop JS | — | — | — | — | — | — |
+| JS 已开启 | JS enabled | — | — | — | — | — | — |
 | 收件箱 | Inbox | — | — | — | — | — | — |
 | 巡检决策台 | Review desk | — | — | — | — | — | — |
 | {count} 条待批 | {count} pending | — | — | — | — | — | — |

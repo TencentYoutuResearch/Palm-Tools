@@ -7,6 +7,16 @@ button[data-kode-kind="video"]{--kode-reference-icon:url("data:image/svg+xml,%3C
 
 .kode-preview{box-sizing:border-box;height:100%;min-width:0;overflow:auto;padding:12px;color:var(--dsw-alias-label-primary)}
 .kode-preview-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;padding:10px;margin-bottom:10px;border:1px solid var(--dsw-alias-border-l,var(--dsw-alias-border-l2));border-radius:8px;background:var(--dsw-alias-bg-module-platform)}
+.kode-preview-tab{position:relative;padding:0}
+.kode-preview-tab>iframe{display:block}
+.kode-preview .kode-preview-glass{position:absolute;z-index:4;top:0;width:max-content;max-width:calc(100% - 16px);box-sizing:border-box;display:grid;gap:8px;margin:0;border-radius:12px;border:1px solid var(--dsw-alias-border-l,var(--dsw-alias-border-l2));background:color-mix(in srgb,var(--dsw-alias-bg-module-platform) 82%,transparent);backdrop-filter:blur(20px) saturate(160%);box-shadow:0 8px 24px #0003;opacity:1;transition:opacity 130ms ease}
+.kode-preview-glass[inert]{opacity:0;visibility:hidden;pointer-events:none}
+.kode-preview-glass .kode-file-path{font-family:monospace;white-space:normal;overflow-wrap:anywhere}
+.kode-preview-glass .kode-preview-name small{margin-inline-start:8px;font-size:10px;color:var(--dsw-alias-label-secondary)}
+.kode-preview-glass .kode-preview-actions{justify-content:flex-start;flex-wrap:nowrap;overflow-x:auto;padding:2px;margin:0}
+.kode-preview .kode-preview-glass button[aria-pressed=true]{border-color:var(--dsw-alias-border-l,var(--dsw-alias-border-l2))}
+.kode-preview-glass button[aria-pressed=true]::before{content:"";width:5px;height:5px;margin-inline-end:5px;border-radius:50%;background:#0a84ff}
+@media(prefers-reduced-motion:reduce){.kode-preview .kode-preview-glass{transition:none}}
 .kode-preview-trail,.kode-preview-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
 .kode-preview-trail{flex:1 1 160px}
 .kode-preview-actions{margin-inline-start:auto;justify-content:flex-end}
