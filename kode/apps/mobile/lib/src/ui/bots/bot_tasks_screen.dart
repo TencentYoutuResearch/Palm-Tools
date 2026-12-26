@@ -21,8 +21,43 @@ import 'bot_avatar.dart';
 bool _needsHumanDecision(BotTask task) =>
     task.status == BotTaskStatus.needsUser;
 
+Future<void> showBotTaskBoard(
+  BuildContext context, {
+  String? botId,
+  String? botName,
+}) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  showDragHandle: false,
+  backgroundColor: Colors.transparent,
+  builder: (context) => FractionallySizedBox(
+    heightFactor: .85,
+    child: GlassSurface(
+      blur: true,
+      prominent: true,
+      radius: 28,
+      child: Material(
+        type: MaterialType.transparency,
+        child: SafeArea(
+          top: false,
+          child: BotTasksScreen(botId: botId, botName: botName, inDrawer: true),
+        ),
+      ),
+    ),
+  ),
+);
+
 class BotTasksScreen extends ConsumerStatefulWidget {
-  const BotTasksScreen({super.key});
+  const BotTasksScreen({
+    super.key,
+    this.botId,
+    this.botName,
+    this.inDrawer = false,
+  });
+  final String? botId;
+  final String? botName;
+  final bool inDrawer;
 
   @override
   ConsumerState<BotTasksScreen> createState() => _BotTasksScreenState();
@@ -98,7 +133,10 @@ class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
   @override
   Widget build(BuildContext context) {
     final tasks = ref.watch(botTasksProvider);
-    final rows = tasks.valueOrNull ?? const <BotTask>[];
+    final allRows = tasks.valueOrNull ?? const <BotTask>[];
+    final rows = widget.botId == null
+        ? allRows
+        : allRows.where((task) => task.bot == widget.botId).toList();
     final inboxRows = rows.where(_needsHumanDecision).toList(growable: false);
     final filtered = _statusFilter == null
         ? rows
@@ -106,29 +144,66 @@ class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
     final awaiting = inboxRows.length;
     final s = AppStrings.of(context);
 
-    return GlassScaffold(
-      appBar: GlassAppBar(
-        title: _AppBarTitle(
-          title: s.botTasksTitle,
-          subtitle: s.botTasksSubtitle(awaiting),
-        ),
-      ),
-      body: Column(
-        children: [
+    final title = _AppBarTitle(
+      title: widget.inDrawer
+          ? [widget.botName, s.taskBoard].nonNulls.join(' · ')
+          : s.botTasksTitle,
+      subtitle: s.botTasksSubtitle(awaiting),
+    );
+    final body = Column(
+      children: [
+        if (widget.inDrawer)
+          ListTile(
+            title: title,
+            trailing: CloseButton(onPressed: () => Navigator.of(context).pop()),
+          ),
+        if (widget.inDrawer)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<String>(
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment(
+                    value: BotTaskStatus.needsUser,
+                    label: Text(s.taskBoardPending),
+                  ),
+                  ButtonSegment(
+                    value: BotTaskStatus.inProgress,
+                    label: Text(s.statusLabel(BotTaskStatus.inProgress)),
+                  ),
+                  ButtonSegment(value: '', label: Text(s.allFilter)),
+                ],
+                selected: {_statusFilter ?? ''},
+                onSelectionChanged: (selection) => setState(() {
+                  _statusFilter = selection.single.isEmpty
+                      ? null
+                      : selection.single;
+                }),
+              ),
+            ),
+          )
+        else
           _StatusFilters(
             selected: _statusFilter,
             awaiting: awaiting,
             onChanged: (status) => setState(() => _statusFilter = status),
           ),
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: _refresh,
-              child: _boardBody(tasks, rows, filtered),
-            ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: _refresh,
+            child: _boardBody(tasks, rows, filtered),
           ),
-        ],
-      ),
+        ),
+      ],
     );
+    return widget.inDrawer
+        ? body
+        : GlassScaffold(
+            appBar: GlassAppBar(title: title),
+            body: body,
+          );
   }
 
   Widget _boardBody(
@@ -685,19 +760,30 @@ class _ProposalActions extends StatelessWidget {
   Widget build(BuildContext context) {
     final zh = Localizations.localeOf(context).languageCode == 'zh';
     final actions = {
-      'approve_once': zh ? '批准本次' : 'Approve once',
-      'draft_worktree': zh ? '开草稿' : 'Create draft',
-      'trust_category_l3': zh ? '放权此类' : 'Trust category',
+      'approve_once': zh ? '批准一次' : 'Approve once',
+      'draft_worktree': zh ? 'Worktree 草稿' : 'Worktree draft',
+      'trust_category_l3': zh ? '信任此类' : 'Trust category',
       'ignore_demote': zh ? '忽略降权' : 'Dismiss and lower trust',
     };
     return Wrap(
       spacing: 8,
+      runSpacing: 4,
       children: [
         for (final entry in actions.entries)
-          OutlinedButton(
-            onPressed: busy ? null : () => onAction(entry.key),
-            child: Text(entry.value),
-          ),
+          switch (entry.key) {
+            'approve_once' => FilledButton(
+              onPressed: busy ? null : () => onAction(entry.key),
+              child: Text(entry.value),
+            ),
+            'ignore_demote' => TextButton(
+              onPressed: busy ? null : () => onAction(entry.key),
+              child: Text(entry.value),
+            ),
+            _ => OutlinedButton(
+              onPressed: busy ? null : () => onAction(entry.key),
+              child: Text(entry.value),
+            ),
+          },
       ],
     );
   }

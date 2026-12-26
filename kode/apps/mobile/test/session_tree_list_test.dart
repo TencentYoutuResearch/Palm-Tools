@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
@@ -45,6 +46,18 @@ void main() {
   testWidgets('child sessions fold under their parent at any depth', (
     tester,
   ) async {
+    final router = GoRouter(
+      initialLocation: '/sessions',
+      routes: [
+        GoRoute(path: '/sessions', builder: (_, _) => const SessionsScreen()),
+        GoRoute(
+          path: '/sessions/:id',
+          builder: (_, state) =>
+              Scaffold(body: Text('Opened ${state.pathParameters['id']}')),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -53,9 +66,9 @@ void main() {
           wsClientProvider.overrideWith((ref) => null),
           eventStreamProvider.overrideWith((ref) => const Stream.empty()),
         ],
-        child: MaterialApp(
+        child: MaterialApp.router(
           theme: KillLaTheme.dark(),
-          home: const SessionsScreen(),
+          routerConfig: router,
         ),
       ),
     );
@@ -79,5 +92,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Nested task'), findsOneWidget);
     expect(find.textContaining('子任务'), findsOneWidget);
+    await tester.tap(find.text('Nested task'));
+    await tester.pumpAndSettle();
+    expect(find.text('Opened 3'), findsOneWidget);
   });
 }

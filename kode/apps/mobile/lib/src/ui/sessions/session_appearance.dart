@@ -68,6 +68,7 @@ class SessionStatusAvatar extends ConsumerWidget {
   final SessionActivity activity;
   final double size;
   final SessionImageRef? avatarImage;
+  final String? partnerName;
 
   const SessionStatusAvatar({
     super.key,
@@ -76,6 +77,7 @@ class SessionStatusAvatar extends ConsumerWidget {
     required this.activity,
     this.size = 38,
     this.avatarImage,
+    this.partnerName,
   });
 
   @override
@@ -89,7 +91,8 @@ class SessionStatusAvatar extends ConsumerWidget {
         ? ref.watch(botAvatarImagesProvider)
         : null;
     final avatarRef = avatarImage ?? session?.avatarImage ?? botImages?[botId];
-    if (avatarRef == null) {
+    final name = partnerName;
+    if (avatarRef == null && name == null) {
       return BackendStatusAvatar(
         backendKey: backendKey,
         activity: activity,
@@ -100,7 +103,20 @@ class SessionStatusAvatar extends ConsumerWidget {
     final colors = Theme.of(context).colorScheme;
     final strings = AppStrings.of(context);
     final badgeSize = (size * 0.30).clamp(9.0, 12.0);
-    final radius = BorderRadius.circular(size * 0.32);
+    final radius = BorderRadius.circular(size * (name == null ? .32 : .5));
+    final fallback = name == null || name.isEmpty
+        ? BackendAvatar(backendKey: backendKey, size: size)
+        : CircleAvatar(
+            backgroundColor: colors.primaryContainer,
+            foregroundColor: colors.onPrimaryContainer,
+            child: Text(
+              String.fromCharCode(name.runes.first).toUpperCase(),
+              style: TextStyle(
+                fontSize: size * .38,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          );
 
     return Semantics(
       label: activity.semantics(strings),
@@ -116,12 +132,13 @@ class SessionStatusAvatar extends ConsumerWidget {
                 Positioned.fill(
                   child: ClipRRect(
                     borderRadius: radius,
-                    child: SyncedImage(
-                      imageRef: avatarRef,
-                      fit: BoxFit.cover,
-                      fallback: (_) =>
-                          BackendAvatar(backendKey: backendKey, size: size),
-                    ),
+                    child: avatarRef == null
+                        ? fallback
+                        : SyncedImage(
+                            imageRef: avatarRef,
+                            fit: BoxFit.cover,
+                            fallback: (_) => fallback,
+                          ),
                   ),
                 ),
                 if (activity.hasStatusDot)

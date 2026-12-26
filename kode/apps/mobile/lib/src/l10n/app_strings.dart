@@ -197,6 +197,21 @@ class AppStrings {
   String get needsUserInputReason => _zh ? '待用户处理' : 'Needs user input';
   String get cancelledReason => _zh ? '已取消' : 'Cancelled';
 
+  String taskBoardCount(int count) =>
+      _zh ? '任务板 ($count)' : 'Task board ($count)';
+  String get taskBoard => _zh ? '任务板' : 'Task board';
+  String get taskBoardPending => _zh ? '待确认' : 'Awaiting approval';
+  String partnerPending(int count) =>
+      _zh ? '$count 项待确认' : '$count awaiting approval';
+  String partnerRunning(int count) =>
+      _zh ? '$count 个子任务运行中' : '$count child sessions running';
+  String partnerUnread(int count) => _zh ? '$count 条未读' : '$count unread';
+  String get sessionSearchHint =>
+      _zh ? '搜索伙伴、会话或工作区…' : 'Search sessions, bots, workspaces…';
+  String get currentSessionSettings =>
+      _zh ? '当前会话设置' : 'Current session settings';
+  String get activityJustNow => _zh ? '刚刚' : 'Now';
+
   // Home / sessions navigation
   String get botTasksEntry => _zh ? '伙伴任务' : 'Bot tasks';
   String botTasksMenuLabel(int pending) => pending > 0

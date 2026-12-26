@@ -36,6 +36,7 @@ import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
 import '../theme.dart';
 import '../glass.dart';
+import '../bots/bot_tasks_screen.dart';
 import 'attachment_views.dart';
 import 'markdown_image.dart';
 import 'session_images_view.dart';
@@ -2079,15 +2080,35 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                       ),
                     ),
                   ),
+                  if (summary?.botKind == 'main')
+                    GlassSurface(
+                      radius: 28,
+                      subtle: true,
+                      child: IconButton(
+                        tooltip: AppStrings.of(context).taskBoard,
+                        onPressed: () => showBotTaskBoard(
+                          context,
+                          botId: summary?.botId,
+                          botName: summary?.botName,
+                        ),
+                        icon: const Icon(Icons.checklist_rtl_outlined),
+                      ),
+                    ),
                   GlassSurface(
                     radius: 28,
                     blur: false,
                     floating: true,
                     child: IconButton(
-                      tooltip: 'Session info and actions',
+                      tooltip: summary?.botKind == 'main'
+                          ? AppStrings.of(context).currentSessionSettings
+                          : 'Session info and actions',
                       onPressed: () =>
                           _sessionActions(displayTitle, cwd, activity),
-                      icon: const Icon(Icons.more_horiz_rounded),
+                      icon: Icon(
+                        summary?.botKind == 'main'
+                            ? Icons.tune_rounded
+                            : Icons.more_horiz_rounded,
+                      ),
                     ),
                   ),
                 ],
