@@ -1233,10 +1233,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         : stalled.retrying
         ? s.queueStalledRetrying(stalled.attempts ?? 0, stalled.error)
         : s.queueStalledStopped(stalled.error);
-    // The desktop says this Agent cannot take a message mid-turn. Each row's
-    // "insert now" keeps its place and stays dimmed; without a word the dimmed
-    // icon reads as a control that is not there yet.
-    final cantSteer = items.isNotEmpty && !steeringAvailable;
     final now = DateTime.now().millisecondsSinceEpoch;
     final longestWait = _longestWait(items, now);
     String waitMark(Duration wait) => wait < queuedNoticeAfter
@@ -1340,12 +1336,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                   ),
                 ),
               ),
-            if (cantSteer)
-              _dockNotice(
-                Icons.info_outline_rounded,
-                steerUnsupportedHint,
-                color: colors.onSurfaceVariant,
-              ),
             if (expanded)
               ConstrainedBox(
                 constraints: BoxConstraints(
@@ -1359,6 +1349,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                       _serverQueueRow(
                         item,
                         canSteerNow: canSteerNow,
+                        steeringAvailable: steeringAvailable,
+                        steerUnsupportedHint: steerUnsupportedHint,
                         showLead: total == 1,
                       ),
                     for (final message in local)
@@ -1397,6 +1389,8 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   Widget _serverQueueRow(
     QueuedInput item, {
     required bool canSteerNow,
+    required bool steeringAvailable,
+    required String steerUnsupportedHint,
     required bool showLead,
   }) {
     final s = AppStrings.of(context);
@@ -1467,16 +1461,32 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                   : () => _runQueueAction(item.id, 'remove'),
             ),
             // The rightmost target never leaves: a turn that just ended must
-            // not slide "remove" under a thumb that meant "insert now".
+            // not slide "remove" under a thumb that meant "insert now". When
+            // steering is unsupported, keep the button dimmed and explain why
+            // on tap via a lightweight SnackBar instead of a persistent banner.
             _GlyphButton(
               key: ValueKey('session-queue-steer-${item.id}'),
               glyph: DshGlyph.sendUpOutline,
               strokeWidth: 1.35,
-              tooltip: s.steerMessage,
-              color: colors.primary,
-              onPressed: pending || !canSteerNow
+              tooltip: steeringAvailable
+                  ? s.steerMessage
+                  : steerUnsupportedHint,
+              color: canSteerNow
+                  ? colors.primary
+                  : colors.onSurfaceVariant.withValues(alpha: 0.38),
+              onPressed: pending
                   ? null
-                  : () => _runQueueAction(item.id, 'steer'),
+                  : canSteerNow
+                  ? () => _runQueueAction(item.id, 'steer')
+                  : !steeringAvailable
+                  ? () {
+                      ScaffoldMessenger.of(context)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          SnackBar(content: Text(steerUnsupportedHint)),
+                        );
+                    }
+                  : null,
             ),
           ],
         );
@@ -2757,7 +2767,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                     children: [
                       if (!expanded) ...[
                         _attachButton(),
-                        const SizedBox(width: 7),
+                        const SizedBox(width: 4),
                       ],
                       Expanded(
                         key: const ValueKey('session-composer-input-slot'),
@@ -2780,21 +2790,23 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                             hintText: _listening
                                 ? 'Listening…'
                                 : 'Message $backendLabel…',
+                            hintMaxLines: 1,
                             filled: false,
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
                             isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 13,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: expanded ? 12 : 6,
                               vertical: 12,
                             ),
                           ),
                         ),
                       ),
                       if (!expanded) ...[
+                        const SizedBox(width: 2),
                         _voiceButton(),
-                        const SizedBox(width: 7),
+                        const SizedBox(width: 5),
                         _composerCommitButton(
                           working,
                           value.text,

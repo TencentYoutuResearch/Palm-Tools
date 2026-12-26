@@ -1914,65 +1914,51 @@ void main() {
     expect(find.text('2 queued'), findsOneWidget);
   });
 
-  testWidgets('a session that cannot steer says so above its queue', (
-    tester,
-  ) async {
-    final api = _FakeApiClient();
-    final events = StreamController<Envelope>.broadcast();
-    addTearDown(events.close);
-    final queued = [_queued('server-1', 'waiting text')];
-    await _pumpSession(
-      tester,
-      api,
-      events: events.stream,
-      session: {
-        'status': 'busy',
-        'steering_available': false,
-        'queued_inputs': queued,
-      },
-    );
-    expect(find.text("This session doesn't support steering"), findsOneWidget);
+  testWidgets(
+    'a session that cannot steer keeps the queue clean and explains on tap',
+    (tester) async {
+      final api = _FakeApiClient();
+      final events = StreamController<Envelope>.broadcast();
+      addTearDown(events.close);
+      final queued = [_queued('server-1', 'waiting text')];
+      await _pumpSession(
+        tester,
+        api,
+        events: events.stream,
+        session: {
+          'status': 'busy',
+          'steering_available': false,
+          'queued_inputs': queued,
+        },
+      );
+      // No persistent warning banner sits above the queued row.
+      expect(find.text("This session doesn't support steering"), findsNothing);
 
-    // "Insert now" keeps its place and stays dimmed, so a thumb that reaches
-    // for it still cannot land on "remove".
-    final target = tester.getTopRight(_queueAction('steer', 'server-1'));
-    expect(
-      _enabledState(tester, _queueAction('steer', 'server-1')),
-      Tristate.isFalse,
-    );
-    await tester.tap(_queueAction('steer', 'server-1'), warnIfMissed: false);
-    await tester.pumpAndSettle();
-    expect(api.steered, isEmpty);
+      // "Insert now" keeps its place; tapping it explains via SnackBar without
+      // issuing a steer request.
+      final target = tester.getTopRight(_queueAction('steer', 'server-1'));
+      await tester.tap(_queueAction('steer', 'server-1'));
+      await tester.pumpAndSettle();
+      expect(api.steered, isEmpty);
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(find.text("This session doesn't support steering"), findsOneWidget);
 
-    // Several messages say it under their count as well.
-    events.add(
-      _sessionUpdated({
-        'status': 'busy',
-        'steering_available': false,
-        'queued_inputs': [_queued('server-1', 'first'), _queued('server-2')],
-      }),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('2 queued'), findsOneWidget);
-    expect(find.text("This session doesn't support steering"), findsOneWidget);
-
-    // Steering becomes available: the notice leaves and the same target
-    // turns on.
-    events.add(
-      _sessionUpdated({
-        'status': 'busy',
-        'steering_available': true,
-        'queued_inputs': queued,
-      }),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text("This session doesn't support steering"), findsNothing);
-    expect(tester.getTopRight(_queueAction('steer', 'server-1')), target);
-    expect(
-      _enabledState(tester, _queueAction('steer', 'server-1')),
-      Tristate.isTrue,
-    );
-  });
+      // Steering becomes available: the same target turns active and steers.
+      events.add(
+        _sessionUpdated({
+          'status': 'busy',
+          'steering_available': true,
+          'queued_inputs': queued,
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getTopRight(_queueAction('steer', 'server-1')), target);
+      expect(
+        _enabledState(tester, _queueAction('steer', 'server-1')),
+        Tristate.isTrue,
+      );
+    },
+  );
 
   testWidgets('the steering notice reads in the device language', (
     tester,
@@ -1991,6 +1977,11 @@ void main() {
         'queued_inputs': [_queued('server-1', '等待中的消息')],
       },
     );
+    // Clean queue dock by default; tapping the dimmed steer button shows the
+    // localized notice in a SnackBar.
+    expect(find.text('此会话不支持直接插入'), findsNothing);
+    await tester.tap(_queueAction('steer', 'server-1'));
+    await tester.pumpAndSettle();
     expect(find.text('此会话不支持直接插入'), findsOneWidget);
   });
 
