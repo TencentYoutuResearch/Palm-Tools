@@ -160,6 +160,17 @@ void main() {
           cwd: '/work/palm-tools',
           tokens: TokensDto(),
         ),
+        SessionDto(
+          id: 6,
+          backendKey: 'codex',
+          title: 'Auth token cleanup',
+          model: 'gpt-5',
+          status: 'idle',
+          cwd: '/work/palm-tools',
+          tokens: TokensDto(),
+          parentSessionId: 2,
+          childKind: 'subtask',
+        ),
       ]);
 
       final router = GoRouter(
@@ -215,19 +226,23 @@ void main() {
       await tester.tap(find.byType(CloseButton));
       await tester.pumpAndSettle();
 
+      // Partner rows stay compact and do NOT render inline child session
+      // foldouts; workspace sessions keep their parent/child tree intact.
+      expect(find.byKey(const ValueKey('session-children-5')), findsNothing);
+      expect(find.text('Fox Adopted Task'), findsNothing);
+      expect(find.text('Fox Subtask'), findsNothing);
       expect(find.text('Linked helper outside bot home'), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('session-children-5')));
+
+      // Workspace child session tree still expands and opens normally.
+      expect(find.text('Auth token cleanup'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('session-children-2')));
       await tester.pumpAndSettle();
-      expect(find.text('Fox Adopted Task'), findsOneWidget);
-      expect(find.text('Fox Subtask'), findsOneWidget);
-      expect(find.text('Linked helper outside bot home'), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('session-children-3')));
+      final workspaceChild = find.text('Auth token cleanup');
+      expect(workspaceChild, findsOneWidget);
+      await tester.ensureVisible(workspaceChild);
+      await tester.tap(workspaceChild);
       await tester.pumpAndSettle();
-      final helper = find.text('Linked helper outside bot home');
-      await tester.ensureVisible(helper);
-      await tester.tap(helper);
-      await tester.pumpAndSettle();
-      expect(find.text('Opened 4'), findsOneWidget);
+      expect(find.text('Opened 6'), findsOneWidget);
     },
   );
 }
