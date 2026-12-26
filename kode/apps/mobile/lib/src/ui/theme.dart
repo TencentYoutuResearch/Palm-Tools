@@ -1,7 +1,7 @@
 /// Kode Flutter theme — iOS-inspired glass chrome with Kode semantic accents.
 ///
 /// 设计语言:
-///   - green-tinted neutral surfaces + soft green accent
+///   - cool neutral surfaces and a customizable accent
 ///   - low-contrast borders and compact information density
 ///   - status colors are semantic; they do not replace the primary accent
 ///
@@ -33,8 +33,8 @@ class KillLaColors {
   static const bgTertiary = Color(0xFF2B353C);
 
   /// Kode desktop accent.
-  static const accent = Color(0xFF9FE870);
-  static const accentHover = Color(0xFFB3F28B);
+  static const accent = Color(0xFF8AB4F8);
+  static const accentHover = Color(0xFFA5C7FF);
 
   /// 深红 —— 错误 / 危险
   static const danger = Color(0xFFE06C75);
@@ -53,15 +53,15 @@ class KillLaColors {
   static const textSecondary = Color(0xFFB6BDB5);
   static const textMuted = Color(0xFF858E85);
 
-  static const border = Color(0xFF303831);
+  static const border = Color(0xFF303842);
   static const borderStrong = Color(0xFF465047);
 
   // ---- Light (副皮,同样保持绿色中性调,避免与 dark 反差过猛)----
   static const lightBg = Color(0xFFF2F5F7);
   static const lightSurface = Color(0xFFE8EEF0);
   static const lightElevated = Color(0xFFFCFDFE);
-  static const lightAccent = Color(0xFF2D704A);
-  static const lightAccentHover = Color(0xFF397E57);
+  static const lightAccent = Color(0xFF3B66F5);
+  static const lightAccentHover = Color(0xFF3156CF);
   static const lightDanger = Color(0xFFB54750);
   static const lightWarning = Color(0xFF9A6B20);
   static const lightBusy = Color(0xFF3977A8);
@@ -71,7 +71,7 @@ class KillLaColors {
   static const lightTextPrimary = Color(0xFF202620);
   static const lightTextSecondary = Color(0xFF566057);
   static const lightTextMuted = Color(0xFF778178);
-  static const lightBorder = Color(0xFFCCD4CB);
+  static const lightBorder = Color(0xFFCCD4E0);
 
   /// permission mode chip 配色
   static Color modeColor(String? m) => switch (m) {
@@ -105,17 +105,17 @@ class KillLaColors {
 class KillLaTheme {
   KillLaTheme._();
 
-  static ThemeData dark() {
-    const onAccent = Color(0xFF07100B);
+  static ThemeData dark([Color accent = KillLaColors.accent]) {
+    const onAccent = Color(0xFF0B1220);
 
     final scheme = ColorScheme(
       brightness: Brightness.dark,
-      primary: KillLaColors.accent,
+      primary: accent,
       onPrimary: onAccent,
-      primaryContainer: const Color(0xFF243B26),
+      primaryContainer: const Color(0xFF29374D),
       onPrimaryContainer: KillLaColors.textPrimary,
       secondary: KillLaColors.warning,
-      secondaryContainer: const Color(0xFF30342D),
+      secondaryContainer: const Color(0xFF30343D),
       onSecondaryContainer: KillLaColors.textPrimary,
       tertiary: KillLaColors.busy,
       onSecondary: Colors.black,
@@ -139,21 +139,21 @@ class KillLaTheme {
       textSecondary: KillLaColors.textSecondary,
       textMuted: KillLaColors.textMuted,
       border: KillLaColors.border,
-      accent: KillLaColors.accent,
+      accent: accent,
     );
   }
 
-  static ThemeData light() {
+  static ThemeData light([Color accent = KillLaColors.lightAccent]) {
     const onAccent = Colors.white;
 
     final scheme = ColorScheme(
       brightness: Brightness.light,
-      primary: KillLaColors.lightAccent,
+      primary: accent,
       onPrimary: onAccent,
-      primaryContainer: const Color(0xFFDDEED7),
+      primaryContainer: const Color(0xFFE4EAFF),
       onPrimaryContainer: KillLaColors.lightTextPrimary,
       secondary: KillLaColors.lightWarning,
-      secondaryContainer: const Color(0xFFE9EDE6),
+      secondaryContainer: const Color(0xFFE9EDF4),
       onSecondaryContainer: KillLaColors.lightTextPrimary,
       tertiary: KillLaColors.lightBusy,
       onSecondary: Colors.black,
@@ -177,7 +177,7 @@ class KillLaTheme {
       textSecondary: KillLaColors.lightTextSecondary,
       textMuted: KillLaColors.lightTextMuted,
       border: KillLaColors.lightBorder,
-      accent: KillLaColors.lightAccent,
+      accent: accent,
     );
   }
 

@@ -685,6 +685,27 @@ async fn attachment_chunks_reach_the_desktop_and_oversize_is_rejected() {
 }
 
 #[tokio::test]
+async fn model_quota_tunnels_force_and_maps_legacy_desktop_response() {
+    let h = harness().await;
+    let mut agent = h.agent(ALICE, "desk").await;
+    let url = format!("{}/api/v1/model-quota?force=1", h.base);
+    assert_eq!(h.http.get(&url).send().await.unwrap().status(), 401);
+    let mut phone = h.phone(ALICE_PHONE, "desk").await;
+    agent.expect_gate(true, json!([session(4, "quota")])).await;
+    let _ = next_json(&mut phone).await;
+    let request = h.http.get(url).bearer_auth(ALICE_PHONE).header(DEVICE_HEADER, "desk");
+    let response = tokio::spawn(async move { request.send().await.unwrap() });
+    let frame = agent.frame().await;
+    assert_eq!(frame["kind"], kode_relay_protocol::SETUP_KIND_MODEL_QUOTA);
+    assert_eq!(frame["payload"], json!({"force": 1}));
+    agent.send(json!({
+        "type": "setup.result", "request_id": frame["request_id"], "boot_id": "boot-1",
+        "status": 400, "body": {"error": "bad_request", "detail": "Unsupported mobile setup operation"}
+    })).await;
+    assert_eq!(response.await.unwrap().status(), 404);
+}
+
+#[tokio::test]
 async fn media_seek_streams_only_the_requested_bytes_from_the_desktop() {
     let h = harness().await;
     let mut agent = h.agent(ALICE, "desk").await;

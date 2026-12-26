@@ -10,6 +10,9 @@ import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
 import '../dsh_vector_icon.dart';
 import '../glass.dart';
+import '../appearance_settings.dart';
+import '../appearance.dart';
+import '../sessions/speech_locale.dart';
 import '../palm/palm_capture_screen.dart';
 import '../theme.dart';
 
@@ -17,7 +20,9 @@ import '../theme.dart';
 /// account with the desktops it lists, the desktops added with a QR code,
 /// then the preferences. One action sits under all of them: add a desktop.
 class DevicesScreen extends ConsumerStatefulWidget {
-  const DevicesScreen({super.key});
+  const DevicesScreen({super.key, this.asSettings = false});
+
+  final bool asSettings;
 
   @override
   ConsumerState<DevicesScreen> createState() => _DevicesScreenState();
@@ -513,7 +518,9 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     final colors = Theme.of(context).colorScheme;
 
     return GlassScaffold(
-      appBar: GlassAppBar(title: Text(s.devicesScreenTitle)),
+      appBar: GlassAppBar(
+        title: Text(widget.asSettings ? s.glassSettings : s.devicesScreenTitle),
+      ),
       body: SafeArea(
         child: Column(
           children: [
@@ -575,9 +582,9 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                       ),
                       IconButton(
                         tooltip: s.closeNotice,
-                        onPressed: () => ref
-                            .read(bindingRevokedProvider.notifier)
-                            .state = null,
+                        onPressed: () =>
+                            ref.read(bindingRevokedProvider.notifier).state =
+                                null,
                         icon: const Icon(Icons.close, size: 18),
                       ),
                     ],
@@ -629,7 +636,27 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                           const SizedBox(height: 8),
                       ],
                     const SizedBox(height: 20),
-                    // Preferences close the list, right after the paired devices.
+                    const AppearanceSettings(),
+                    const SizedBox(height: 20),
+                    GlassSurface(
+                      child: ListTile(
+                        title: Text(s.glassSpeechLanguage),
+                        trailing: DropdownButton<SpeechInputLanguage>(
+                          value: ref.watch(appearanceProvider).speech,
+                          onChanged: (speech) => ref
+                              .read(appearanceProvider)
+                              .update(speech: speech),
+                          items: [
+                            for (final language in SpeechInputLanguage.values)
+                              DropdownMenuItem(
+                                value: language,
+                                child: Text(language.localeLabel),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     _busySendPreference(context),
                   ],
                 ),
@@ -1015,8 +1042,7 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
   /// Errors of an action that changes another device: 404/405 means the relay
   /// predates its route, and no token or session id ever reaches the banner.
   String _actionError(Object error, AppStrings s) {
-    if (error is ApiException &&
-        (error.status == 404 || error.status == 405)) {
+    if (error is ApiException && (error.status == 404 || error.status == 405)) {
       return s.updateServerRequired;
     }
     if (error is ApiException && error.detail.isNotEmpty) return error.detail;
@@ -1077,8 +1103,8 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
     final session = ref.read(accountProvider);
     if (session == null || _busySignOut) return;
     final s = AppStrings.of(context);
-    final noRecovery = session.email.isEmpty &&
-        (_palm == null || !_palmEnrolled);
+    final noRecovery =
+        session.email.isEmpty && (_palm == null || !_palmEnrolled);
     final confirmed = await _confirmDanger(
       title: s.signOutQuestion(session.label),
       body: noRecovery ? s.signOutNoRecoveryBody : s.signOutBody,
@@ -1135,7 +1161,9 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
     }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(AppStrings.of(context).disconnectedToast(device.name))),
+      SnackBar(
+        content: Text(AppStrings.of(context).disconnectedToast(device.name)),
+      ),
     );
   }
 
@@ -1271,11 +1299,7 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
         container: true,
         excludeSemantics: true,
         label: rowLabel,
-        child: Text(
-          device.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+        child: Text(device.name, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
       subtitle: ExcludeSemantics(child: Text(status)),
       trailing: Row(
@@ -1303,11 +1327,7 @@ class _AccountDesktopsState extends ConsumerState<_AccountDesktops> {
                 if (action == 'open') _open(session, device);
                 if (action == 'disconnect') _disconnect(session, device);
                 if (action == 'remove_desktop') {
-                  _removeDesktop(
-                    session,
-                    device,
-                    offline: !device.online,
-                  );
+                  _removeDesktop(session, device, offline: !device.online);
                 }
               },
               itemBuilder: (_) => [

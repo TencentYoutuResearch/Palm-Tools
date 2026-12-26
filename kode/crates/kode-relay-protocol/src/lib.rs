@@ -628,6 +628,21 @@ mod tests {
     }
 }
 
+pub const SETUP_KIND_MODEL_QUOTA: &str = "model_quota";
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct ModelQuotaQuery {
+    pub force: Option<u8>,
+}
+
+/// Older desktop agents reject unrecognized setup operations with HTTP 400.
+pub fn model_quota_reply(status: u16, body: serde_json::Value) -> (u16, serde_json::Value) {
+    if status == 400 && body["detail"] == "Unsupported mobile setup operation" {
+        return (404, serde_json::json!({"error": "model_quota_unavailable"}));
+    }
+    (status, body)
+}
+
 pub const SETUP_KIND_MEMORY_PENDING: &str = "memory_pending";
 
 pub const SETUP_KIND_MEMORY_REVIEW: &str = "memory_review";

@@ -17,6 +17,7 @@ import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/io.dart';
 
+import '../protocol/model_quota.dart';
 import '../protocol/attachments.dart';
 import '../protocol/bot_tasks.dart';
 import '../protocol/bot_roster.dart';
@@ -956,6 +957,16 @@ class ApiClient {
               .map(MemoryItem.fromJson)
               .toList()
         : const [];
+  }
+
+  Future<ModelQuotaSnapshot?> modelQuota({bool force = false}) async {
+    final response = await _get(
+      '/api/v1/model-quota',
+      queryParameters: {if (force) 'force': 1},
+    );
+    if (response.statusCode == 404) return null;
+    _check(response);
+    return ModelQuotaSnapshot.fromJson(response.data as Map<String, dynamic>);
   }
 
   Options get _memoryRouting =>

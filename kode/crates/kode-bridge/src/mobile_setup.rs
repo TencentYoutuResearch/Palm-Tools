@@ -435,6 +435,11 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
     }
     let decode = |error: serde_json::Error| ApiError::BadRequest(error.to_string());
     match kind {
+        kode_relay_protocol::SETUP_KIND_MODEL_QUOTA => {
+            let query = serde_json::from_value(payload).map_err(decode)?;
+            let Json(snapshot) = crate::get_model_quota(Query(query)).await;
+            serde_json::to_value(snapshot).map_err(|error| ApiError::Internal(error.to_string()))
+        }
         kode_relay_protocol::SETUP_KIND_MEMORY_PENDING => {
             memory_list_pending(Extension(ctx)).await.map(|Json(value)| value)
         }

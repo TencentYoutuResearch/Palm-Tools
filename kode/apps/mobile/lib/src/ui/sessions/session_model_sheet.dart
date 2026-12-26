@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../../l10n/app_strings.dart';
+import '../glass.dart';
+
 import '../../protocol/session_setup.dart';
+import '../../protocol/model_quota.dart';
 import 'model_option_tile.dart';
 import 'reasoning_effort_picker.dart';
 
@@ -13,11 +17,13 @@ class SessionModelSheet extends StatefulWidget {
     required this.currentModel,
     this.backendKey,
     this.currentReasoningEffort,
+    this.quota,
     required this.load,
   });
   final String currentModel;
   final String? backendKey;
   final String? currentReasoningEffort;
+  final BackendQuota? quota;
   final Future<ModelCatalogue> Function() load;
 
   @override
@@ -57,6 +63,19 @@ class _SessionModelSheetState extends State<SessionModelSheet> {
               icon: const Icon(Icons.close),
             ),
           ),
+          if (widget.quota?.remaining case final remaining?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: GlassSurface(
+                subtle: true,
+                padding: const EdgeInsets.all(8),
+                child: Text(
+                  AppStrings.of(
+                    context,
+                  ).glassSharedQuota(remaining.toStringAsFixed(0)),
+                ),
+              ),
+            ),
           Flexible(
             child: FutureBuilder<ModelCatalogue>(
               future: _models,
@@ -118,6 +137,10 @@ class _SessionModelSheetState extends State<SessionModelSheet> {
                             ModelOptionTile(
                               label: model.label,
                               id: model.id,
+                              remaining: widget.quota?.modelRemaining(
+                                model.id,
+                                model.label,
+                              ),
                               selected: model.id == selected?.id,
                               onTap: () => setState(() {
                                 _selected = model;

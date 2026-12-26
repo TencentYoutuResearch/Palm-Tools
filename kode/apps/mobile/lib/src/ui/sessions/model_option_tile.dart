@@ -7,10 +7,12 @@ class ModelOptionTile extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.id,
+    this.remaining,
   });
 
   final String label;
   final String? id;
+  final double? remaining;
   final bool selected;
   final VoidCallback onTap;
 
@@ -65,11 +67,23 @@ class ModelOptionTile extends StatelessWidget {
                     color: colors.onSurfaceVariant,
                   ),
                 ),
-          trailing: SizedBox(
-            width: 20,
-            child: selected
-                ? Icon(Icons.check_rounded, color: colors.primary, size: 20)
-                : null,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (remaining case final percent?)
+                Text(
+                  '${percent.toStringAsFixed(0)}%',
+                  style: TextStyle(
+                    color: percent == 0
+                        ? colors.error
+                        : colors.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              if (remaining != null && selected) const SizedBox(width: 6),
+              if (selected)
+                Icon(Icons.check_rounded, color: colors.primary, size: 20),
+            ],
           ),
           onTap: onTap,
         ),

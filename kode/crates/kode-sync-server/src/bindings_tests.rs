@@ -444,13 +444,14 @@ fn every_setup_kind_has_a_scope_and_every_write_needs_sessions_send() {
     use kode_relay_protocol as protocol;
     let read = "sessions.content.read";
     let send = "sessions.send";
-    let table: [(&str, &str); 18] = [
+    let table: [(&str, &str); 19] = [
         ("backends", read),
         ("models", read),
         ("directories", read),
         (protocol::SETUP_KIND_IMAGE, read),
         (protocol::SETUP_KIND_HISTORY, read),
         (protocol::SETUP_KIND_FILE_PREVIEW, read),
+        (protocol::SETUP_KIND_MODEL_QUOTA, read),
         (protocol::SETUP_KIND_MEMORY_PENDING, read),
         (protocol::SETUP_KIND_MEMORY_SEARCH, read),
         (protocol::SETUP_KIND_MEMORY_RECENT, read),

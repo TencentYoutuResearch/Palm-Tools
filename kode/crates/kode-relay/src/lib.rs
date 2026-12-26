@@ -394,6 +394,7 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/auth/qr/handoff/:id", get(qr::poll))
         .route("/api/v1/auth/qr/handoff/:id/approve", post(qr::approve))
         .route("/api/v1/fs/list", get(setup::directories))
+        .route("/api/v1/model-quota", get(setup::model_quota))
         .route("/api/v1/memory/pending", get(setup::memory_pending))
         .route("/api/v1/memory/pending/:id/review", post(setup::memory_review))
         .route("/api/v1/memory/search", get(setup::memory_search))

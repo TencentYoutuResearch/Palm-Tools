@@ -2,8 +2,10 @@
 /// scrolling cards use the same translucent material without a backdrop filter.
 library;
 
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'appearance.dart';
 
 class GlassSurface extends StatelessWidget {
   const GlassSurface({
@@ -12,6 +14,7 @@ class GlassSurface extends StatelessWidget {
     this.radius = 22,
     this.blur = false,
     this.padding = EdgeInsets.zero,
+    this.margin = EdgeInsets.zero,
     this.floating = false,
     this.subtle = false,
     this.prominent = false,
@@ -21,6 +24,7 @@ class GlassSurface extends StatelessWidget {
   final double radius;
   final bool blur;
   final EdgeInsetsGeometry padding;
+  final EdgeInsetsGeometry margin;
   final bool floating;
   final bool subtle;
 
@@ -80,7 +84,7 @@ class GlassSurface extends StatelessWidget {
       ),
     );
     // The shadow must sit outside the blur clip or it gets cut off entirely.
-    return DecoratedBox(
+    final surface = DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(radius),
         boxShadow: floating && !subtle && !solid
@@ -108,10 +112,11 @@ class GlassSurface extends StatelessWidget {
               ),
       ),
     );
+    return Padding(padding: margin, child: surface);
   }
 }
 
-/// Owns one static backdrop per route; keyboard/safe-area behavior stays with Scaffold.
+/// Owns one backdrop per route; keyboard/safe-area behavior stays with Scaffold.
 class GlassScaffold extends StatelessWidget {
   const GlassScaffold({
     super.key,
@@ -130,6 +135,11 @@ class GlassScaffold extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final highContrast = MediaQuery.highContrastOf(context);
+    final motion = GlassMotion.of(context);
+    final showOrbs =
+        motion?.enabled == true &&
+        !highContrast &&
+        !MediaQuery.disableAnimationsOf(context);
     final scaffold = Scaffold(
       backgroundColor: Colors.transparent,
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
@@ -158,9 +168,14 @@ class GlassScaffold extends StatelessWidget {
                 ],
               ),
       ),
-      child: background == null
-          ? scaffold
-          : Stack(fit: StackFit.expand, children: [background!, scaffold]),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (showOrbs) _GlassOrbs(palette: motion!.palette),
+          ?background,
+          scaffold,
+        ],
+      ),
     );
   }
 }
@@ -240,4 +255,64 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
             ],
     );
   }
+}
+
+class _GlassOrbs extends StatefulWidget {
+  const _GlassOrbs({required this.palette});
+
+  final List<Color> palette;
+
+  @override
+  State<_GlassOrbs> createState() => _GlassOrbsState();
+}
+
+class _GlassOrbsState extends State<_GlassOrbs>
+    with SingleTickerProviderStateMixin {
+  late final _phase = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 32),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _phase.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: RepaintBoundary(
+      child: CustomPaint(painter: _OrbPainter(_phase, widget.palette)),
+    ),
+  );
+}
+
+class _OrbPainter extends CustomPainter {
+  _OrbPainter(this.phase, this.palette) : super(repaint: phase);
+
+  final Animation<double> phase;
+  final List<Color> palette;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final radius = size.shortestSide * .62;
+    for (var i = 0; i < palette.length; i++) {
+      final angle =
+          phase.value * 2 * math.pi + i * 2 * math.pi / palette.length;
+      final center = Offset(
+        size.width * (.5 + .36 * math.sin(angle)),
+        size.height * (.5 + .35 * math.sin(2 * angle)),
+      );
+      final shader = RadialGradient(
+        colors: [
+          palette[i].withValues(alpha: .15),
+          palette[i].withValues(alpha: 0),
+        ],
+      ).createShader(Rect.fromCircle(center: center, radius: radius));
+      canvas.drawCircle(center, radius, Paint()..shader = shader);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_OrbPainter oldDelegate) => oldDelegate.palette != palette;
 }

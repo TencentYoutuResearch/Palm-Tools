@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../l10n/app_strings.dart';
+import '../../state/model_quotas.dart';
 import '../../api/api_client.dart';
 import '../../protocol/session_setup.dart';
 import '../../state/providers.dart';
@@ -57,6 +59,13 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final api = ref.read(apiClientProvider);
+      if (api != null) {
+        unawaited(ref.read(modelQuotasProvider.notifier).load(api));
+      }
+    });
     _cwd.text = widget.initialCwd ?? "";
     _api = ref.read(apiClientProvider);
     unawaited(_load());
@@ -324,6 +333,11 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final remaining = ref
+        .watch(activeQuotaProvider)
+        ?.forBackend(_backend?.key)
+        ?.remaining;
     ref.listen(endpointProvider, (previous, next) {
       if (previous != next) context.go('/sessions');
     });
@@ -340,7 +354,7 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
         if (!didPop) unawaited(_confirmLeave());
       },
       child: GlassScaffold(
-        appBar: const GlassAppBar(title: Text('New session')),
+        appBar: GlassAppBar(title: Text(strings.glassNewSession)),
         body: SafeArea(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -350,21 +364,35 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                       child: ListView(
                         padding: const EdgeInsets.all(16),
                         children: [
-                          Row(
-                            children: [
-                              const Icon(Icons.computer_rounded),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'On ${ref.watch(endpointProvider)?.deviceName ?? 'your desktop'}',
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.titleMedium,
-                                ),
-                              ),
-                            ],
+                          const SizedBox(height: 30),
+                          Icon(
+                            Icons.auto_awesome_rounded,
+                            color: colors.primary,
                           ),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 12),
+                          Text(
+                            strings.glassNewGreeting,
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.headlineSmall,
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            strings.glassNewHint,
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 24),
+                          if (remaining != null && remaining < 20) ...[
+                            GlassSurface(
+                              subtle: true,
+                              padding: const EdgeInsets.all(10),
+                              child: Text(
+                                remaining == 0
+                                    ? strings.glassExhausted
+                                    : strings.glassLowQuota,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                          ],
                           if (_loadError != null) ...[
                             Text(
                               _loadError!,

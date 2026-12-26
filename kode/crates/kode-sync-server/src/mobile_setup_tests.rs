@@ -116,6 +116,20 @@ async fn setup_requests_are_scoped_and_creates_are_not_replayed() {
         assert_eq!(response.status(), 200);
         assert_eq!(response.json::<Value>().await.unwrap(), result);
     }
+    let quota_url = format!("{origin}/api/v1/model-quota?force=1");
+    assert_eq!(client.get(&quota_url).send().await.unwrap().status(), 401);
+    let request = client.get(quota_url).bearer_auth("desktop");
+    let call = tokio::spawn(async move { request.send().await.unwrap() });
+    let frame: Value =
+        serde_json::from_str(agent.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(frame["kind"], kode_relay_protocol::SETUP_KIND_MODEL_QUOTA);
+    assert_eq!(frame["payload"], json!({"force": 1}));
+    let snapshot = json!({"fetched_at_ms": 123, "backends": []});
+    agent.send(tokio_tungstenite::tungstenite::Message::Text(json!({
+        "type":"setup.result","request_id":frame["request_id"],"boot_id":"boot","status":200,"body":snapshot
+    }).to_string())).await.unwrap();
+    assert_eq!(call.await.unwrap().json::<Value>().await.unwrap(), snapshot);
+
     let body = json!({"backend_key":"codex","cwd":"/workspace","model":"test-model","permission_mode":"bypass"});
     let req = client
         .post(format!("{origin}/api/v1/sessions"))

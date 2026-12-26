@@ -45,6 +45,8 @@ import 'composer_attachments.dart';
 import 'message_link.dart';
 import 'message_markdown.dart';
 import '../dsh_vector_icon.dart';
+import '../appearance.dart';
+import '../../state/model_quotas.dart';
 import 'speech_dictation.dart';
 import 'speech_locale.dart';
 import 'session_send_button.dart';
@@ -213,6 +215,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     _dictation = SpeechDictationController(
       engine: ref.read(speechDictationEngineProvider)(),
       onTranscript: _applySpeechTranscript,
+      language: ref.read(appearanceProvider).speech,
     )..addListener(_handleDictationChanged);
     final draft = ref.read(sessionDraftProvider)[widget.sessionId];
     if (draft != null) {
@@ -1616,6 +1619,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     unawaited(HapticFeedback.selectionClick());
     final next = await _dictation.switchLanguage(_inputCtrl.text);
     if (!mounted) return;
+    unawaited(ref.read(appearanceProvider).update(speech: next));
     if (!_listening) {
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
@@ -1644,17 +1648,21 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
     if (_modelBusy) return;
     final api = ref.read(apiClientProvider);
     if (api == null) return;
+    unawaited(ref.read(modelQuotasProvider.notifier).load(api));
     setState(() => _modelBusy = true);
     try {
       final selected = await showModalBottomSheet<SessionModelSelection>(
         context: context,
         isScrollControlled: true,
         showDragHandle: true,
-        builder: (_) => SessionModelSheet(
-          backendKey: backendKey,
-          currentModel: currentModel,
-          currentReasoningEffort: effort,
-          load: () => api.listModels(backendKey),
+        builder: (_) => Consumer(
+          builder: (context, ref, _) => SessionModelSheet(
+            backendKey: backendKey,
+            currentModel: currentModel,
+            currentReasoningEffort: effort,
+            quota: ref.watch(activeQuotaProvider)?.forBackend(backendKey),
+            load: () => api.listModels(backendKey),
+          ),
         ),
       );
       if (!mounted ||
@@ -3468,7 +3476,7 @@ class _MessageBubble extends StatelessWidget {
         backgroundColor: colors.onSurface.withValues(alpha: 0.08),
       ),
       codeblockDecoration: BoxDecoration(
-        color: colors.surfaceContainerHighest,
+        color: colors.surfaceContainerHighest.withValues(alpha: .62),
         borderRadius: BorderRadius.circular(10),
       ),
       codeblockPadding: const EdgeInsets.all(14),
@@ -3875,14 +3883,10 @@ class _AskQuestionsCardState extends ConsumerState<_AskQuestionsCard> {
       return _selections.containsKey(id);
     });
 
-    return Container(
+    return GlassSurface(
+      subtle: true,
       margin: const EdgeInsets.symmetric(vertical: 8),
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: colors.outlineVariant),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

@@ -45,6 +45,53 @@ class AppStrings {
 
   bool get _zh => languageCode == 'zh';
 
+  String get glassSessions => _zh ? '会话' : 'Sessions';
+  String get glassQuotas => _zh ? '余量' : 'Quotas';
+  String get glassSettings => _zh ? '设置' : 'Settings';
+  String get glassAppearance => _zh ? '外观' : 'Appearance';
+  String get glassSystem => _zh ? '跟随系统' : 'System';
+  String get glassLight => _zh ? '浅色' : 'Light';
+  String get glassDark => _zh ? '深色' : 'Dark';
+  String get glassMotion => _zh ? '背景流光光点动画' : 'Animated background lights';
+  String get glassCustom => _zh ? '自定义主题色' : 'Custom accent';
+  String get glassDone => _zh ? '完成' : 'Done';
+  String get glassCurrentDevice => _zh ? '当前设备' : 'Current device';
+  String get glassCachedDevices => _zh ? '多设备缓存' : 'Cached devices';
+  String get glassQuotaEmpty =>
+      _zh ? '暂无订阅余量' : 'No subscription quota available';
+  String get glassQuotaOffline =>
+      _zh ? '无法获取订阅余量' : 'Quota is temporarily unavailable';
+  String get glassRefresh => _zh ? '刷新余量' : 'Refresh quotas';
+  String get glassLowQuota =>
+      _zh ? '订阅余量低于 20%' : 'Subscription quota below 20%';
+  String get glassExhausted => _zh ? '订阅余量已用完' : 'Subscription quota exhausted';
+  String get glassNewSession => _zh ? '新建会话' : 'New session';
+  String get glassNewGreeting =>
+      _zh ? '你好，想从哪里开始？' : 'What would you like to work on?';
+  String get glassNewHint => _zh
+      ? '选择工作区、模型和权限，然后发送第一条消息。'
+      : 'Choose a workspace, model and permission mode, then send your first message.';
+  String get glassSpeechLanguage => _zh ? '语音听写语言' : 'Dictation language';
+  String glassSharedQuota(String percent) =>
+      _zh ? '订阅共享余量 $percent%' : 'Shared subscription quota · $percent%';
+  String get glassHue => _zh ? '色相' : 'Hue';
+  String get glassSaturation => _zh ? '饱和度' : 'Saturation';
+  String get glassLightness => _zh ? '亮度' : 'Lightness';
+
+  List<String> get glassPresets => _zh
+      ? const ['星云柔蓝', '石墨雾黑', '钛金冷雾', '暮光靛紫', '琥珀暖金', '珊瑚绯红']
+      : const [
+          'Nebula Blue',
+          'Graphite',
+          'Titanium',
+          'Twilight Indigo',
+          'Amber',
+          'Coral',
+        ];
+
+  String glassCachedAt(String time) => _zh ? '已缓存 · $time' : 'Cached · $time';
+  String glassResetIn(String time) => _zh ? '$time 后重置' : 'Resets in $time';
+
   int get _index {
     final index = languageCodes.indexOf(languageCode);
     return index < 0 ? languageCodes.indexOf('en') : index;

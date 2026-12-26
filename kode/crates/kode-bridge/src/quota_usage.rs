@@ -50,10 +50,7 @@ pub struct QuotaCredits {
     pub used: Option<f64>,
     pub limit: Option<f64>,
 }
-#[derive(Deserialize)]
-pub struct QuotaQuery {
-    pub force: Option<u8>,
-}
+pub use kode_relay_protocol::ModelQuotaQuery as QuotaQuery;
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }

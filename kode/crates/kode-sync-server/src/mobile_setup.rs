@@ -33,6 +33,7 @@ pub(super) fn setup_scope(kind: &str) -> &'static str {
         | kode_relay_protocol::SETUP_KIND_IMAGE
         | kode_relay_protocol::SETUP_KIND_HISTORY
         | kode_relay_protocol::SETUP_KIND_FILE_PREVIEW
+        | kode_relay_protocol::SETUP_KIND_MODEL_QUOTA
         | kode_relay_protocol::SETUP_KIND_MEMORY_PENDING
         | kode_relay_protocol::SETUP_KIND_MEMORY_SEARCH
         | kode_relay_protocol::SETUP_KIND_MEMORY_RECENT
@@ -548,6 +549,16 @@ pub(super) fn complete(
         let _ = tx.send((boot_id.to_owned(), reply));
     }
     Ok(())
+}
+
+pub(crate) async fn model_quota(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<kode_relay_protocol::ModelQuotaQuery>,
+) -> Result<Response, ApiError> {
+    let kind = kode_relay_protocol::SETUP_KIND_MODEL_QUOTA;
+    let (status, body) = dispatch_reply(&state, &headers, kind, json!(query)).await?;
+    Ok(response(kode_relay_protocol::model_quota_reply(status, body)))
 }
 
 pub(crate) async fn memory_pending(

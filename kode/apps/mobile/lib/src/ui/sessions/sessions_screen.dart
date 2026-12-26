@@ -1068,6 +1068,7 @@ class _PathGroupCard extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     return GlassSurface(
       radius: 18,
+      subtle: true,
       child: Column(
         children: [
           Tooltip(
@@ -1423,13 +1424,16 @@ class _SessionTile extends ConsumerWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                SessionStatusAvatar(
-                  session: s,
-                  backendKey: s.backendKey,
-                  activity: activity,
-                  size: inPane ? 30 : 36,
+                SizedBox(
+                  width: 8,
+                  child: SessionStatusDot(
+                    activity: activity,
+                    size: 6,
+                    borderColor: Colors.transparent,
+                    borderWidth: 0,
+                  ),
                 ),
-                SizedBox(width: inPane ? 7 : 12),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,

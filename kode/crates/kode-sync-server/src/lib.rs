@@ -577,6 +577,7 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/v1/backends", get(mobile_setup::backends))
         .route("/api/v1/backends/:key/models", get(mobile_setup::models))
         .route("/api/v1/fs/list", get(mobile_setup::directories))
+        .route("/api/v1/model-quota", get(mobile_setup::model_quota))
         .route("/api/v1/memory/pending", get(mobile_setup::memory_pending))
         .route("/api/v1/memory/pending/:id/review", post(mobile_setup::memory_review))
         .route("/api/v1/memory/search", get(mobile_setup::memory_search))

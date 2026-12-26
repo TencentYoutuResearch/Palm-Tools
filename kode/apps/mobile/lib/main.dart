@@ -20,6 +20,9 @@ import 'src/ui/devices/devices_screen.dart';
 import 'src/ui/devices/workers_screen.dart';
 import 'src/ui/sessions/session_workspace.dart';
 import 'src/ui/theme.dart';
+import 'src/ui/appearance.dart';
+import 'src/ui/glass_tabs.dart';
+import 'src/ui/model_quotas_screen.dart';
 import 'src/ui/glass.dart';
 
 void main() {
@@ -80,7 +83,6 @@ final _routerProvider = Provider<GoRouter>((ref) {
               : null,
         ),
       ),
-      GoRoute(path: '/devices', builder: (_, _) => const DevicesScreen()),
       GoRoute(
         path: '/devices/sessions',
         builder: (_, _) => const AccountSessionsScreen(),
@@ -103,7 +105,19 @@ final _routerProvider = Provider<GoRouter>((ref) {
           ),
         ],
       ),
-      sessionWorkspaceRoute(),
+      ShellRoute(
+        builder: (context, state, child) => ref.read(endpointProvider) == null
+            ? child
+            : GlassTabs(path: state.uri.path, child: child),
+        routes: [
+          sessionWorkspaceRoute(),
+          GoRoute(
+            path: '/quotas',
+            builder: (_, _) => const ModelQuotasScreen(),
+          ),
+          GoRoute(path: '/devices', builder: (_, _) => const DevicesScreen(asSettings: true)),
+        ],
+      ),
     ],
   );
 });
@@ -193,12 +207,17 @@ class _KodeAppState extends ConsumerState<KodeApp> {
     ref.watch(watchLinkProvider);
     final router = ref.watch(_routerProvider);
 
+    final appearance = ref.watch(appearanceProvider);
     return MaterialApp.router(
       title: 'kode',
-      // Same green-neutral token family as the Kode desktop GUI.
-      themeMode: ThemeMode.system,
-      theme: KillLaTheme.light(),
-      darkTheme: KillLaTheme.dark(),
+      themeMode: appearance.mode,
+      theme: KillLaTheme.light(appearance.accent),
+      darkTheme: KillLaTheme.dark(appearance.darkAccent),
+      builder: (context, child) => GlassMotion(
+        enabled: appearance.animate,
+        palette: appearance.orbPalette,
+        child: child!,
+      ),
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
