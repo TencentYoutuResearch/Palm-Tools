@@ -715,11 +715,11 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                               ),
                       ),
                     ),
-                    ('bots-gap', () => const SizedBox(height: 6)),
+                    ('bots-gap', () => const SizedBox(height: 5)),
                     (
                       'partners-card',
                       () => GlassSurface(
-                        radius: 22,
+                        radius: 20,
                         child: Column(
                           children: [
                             for (final (i, bot) in botGroups.indexed) ...[
@@ -727,10 +727,10 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                                 Divider(
                                   height: 1,
                                   thickness: 0.5,
-                                  indent: widget.inPane ? 48 : 68,
-                                  endIndent: 14,
+                                  indent: widget.inPane ? 44 : 57,
+                                  endIndent: 12,
                                   color: colors.outlineVariant.withValues(
-                                    alpha: 0.28,
+                                    alpha: 0.24,
                                   ),
                                 ),
                               _PartnerTree(
@@ -745,7 +745,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                       ),
                     ),
                     if (groups.isNotEmpty)
-                      ('sections-gap', () => const SizedBox(height: 18)),
+                      ('sections-gap', () => const SizedBox(height: 14)),
                   ],
                   if (groups.isNotEmpty) ...[
                     if (botGroups.isNotEmpty) ...[
@@ -928,65 +928,109 @@ class _PartnerTree extends ConsumerWidget {
         : bot.tagline ??
               _sessionMetaLine(primary, activity.of(primary.id), strings);
 
+    final hasChildren = (tree[primary.id] ?? const []).isNotEmpty;
+    final selected = primary.id == selectedId;
     final tile = _SessionTreeTile(
       session: primary,
       childrenByParent: tree,
       selectedId: selectedId,
       inPane: inPane,
-      rootRow: ListTile(
-        selected: primary.id == selectedId,
-        onTap: primary.id == selectedId
-            ? null
-            : () => context.go('/sessions/${primary.id}'),
-        leading: SessionStatusAvatar(
-          session: primary,
-          avatarImage: avatar,
-          partnerName: bot.name,
-          backendKey: primary.backendKey,
-          activity: activity.bot(bot.sessions),
-          size: inPane ? 30 : 42,
-        ),
-        title: Text(
-          bot.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-        ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (caption.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  caption,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
+      isPartnerRoot: true,
+      rootRow: Semantics(
+        selected: selected,
+        child: Ink(
+          color: selected ? colors.primary.withValues(alpha: .12) : null,
+          child: InkWell(
+            onTap: selected
+                ? null
+                : () => context.go('/sessions/${primary.id}'),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                inPane ? 10 : 12,
+                inPane ? 7 : 8,
+                inPane ? 10 : 12,
+                hasChildren ? 4 : (inPane ? 7 : 8),
               ),
-            if (status.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  status,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: (pending > 0 || running > 0)
-                        ? FontWeight.w600
-                        : FontWeight.w500,
-                    color: (pending > 0 || running > 0)
-                        ? colors.primary
-                        : colors.onSurfaceVariant,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  SessionStatusAvatar(
+                    session: primary,
+                    avatarImage: avatar,
+                    partnerName: bot.name,
+                    backendKey: primary.backendKey,
+                    activity: activity.bot(bot.sessions),
+                    size: inPane ? 30 : 35,
                   ),
-                ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                bot.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  height: 1.2,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.onSurface,
+                                ),
+                              ),
+                            ),
+                            if (latest?.updated != null &&
+                                latest!.updated! > 0) ...[
+                              const SizedBox(width: 8),
+                              _ActivityTime(latest.updated),
+                            ],
+                          ],
+                        ),
+                        if (caption.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              caption,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 1.25,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        if (status.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              status,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                height: 1.2,
+                                fontWeight: (pending > 0 || running > 0)
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: (pending > 0 || running > 0)
+                                    ? colors.primary
+                                    : colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-          ],
+            ),
+          ),
         ),
-        trailing: _ActivityTime(latest?.updated),
       ),
     );
     if (bot.sessions.length > 1) return tile;
@@ -1250,6 +1294,8 @@ class _SessionTreeTile extends ConsumerStatefulWidget {
   final int? selectedId;
   final bool inPane;
   final Widget? rootRow;
+  final bool isPartnerRoot;
+  final bool isChild;
   const _SessionTreeTile({
     super.key,
     required this.session,
@@ -1257,6 +1303,8 @@ class _SessionTreeTile extends ConsumerStatefulWidget {
     required this.selectedId,
     required this.inPane,
     this.rootRow,
+    this.isPartnerRoot = false,
+    this.isChild = false,
   });
 
   @override
@@ -1277,6 +1325,12 @@ class _SessionTreeTileState extends ConsumerState<_SessionTreeTile> {
       ),
     );
     final indent = widget.inPane ? 8.0 : 14.0;
+    final toggleLeft = widget.isPartnerRoot
+        ? (widget.inPane ? 44.0 : 57.0)
+        : (indent + 14.0);
+    final childLeft = widget.isPartnerRoot
+        ? (widget.inPane ? 24.0 : 34.0)
+        : indent;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1285,6 +1339,7 @@ class _SessionTreeTileState extends ConsumerState<_SessionTreeTile> {
               s: widget.session,
               selected: widget.selectedId == widget.session.id,
               inPane: widget.inPane,
+              compact: widget.isChild,
             ),
         if (children.isNotEmpty) ...[
           Semantics(
@@ -1295,16 +1350,16 @@ class _SessionTreeTileState extends ConsumerState<_SessionTreeTile> {
               onTap: () => setState(() => _open = !_open),
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
-                  indent + 16,
-                  0,
-                  widget.inPane ? 8 : 14,
-                  10,
+                  toggleLeft,
+                  2,
+                  widget.inPane ? 8 : 12,
+                  _open ? 4 : 7,
                 ),
                 child: Row(
                   children: [
                     Icon(
                       Icons.subdirectory_arrow_right_rounded,
-                      size: 15,
+                      size: 14,
                       color: colors.onSurfaceVariant,
                     ),
                     const SizedBox(width: 4),
@@ -1316,7 +1371,8 @@ class _SessionTreeTileState extends ConsumerState<_SessionTreeTile> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 11.5,
+                          height: 1.2,
                           fontWeight: FontWeight.w600,
                           color: running > 0
                               ? colors.primary
@@ -1324,11 +1380,12 @@ class _SessionTreeTileState extends ConsumerState<_SessionTreeTile> {
                         ),
                       ),
                     ),
+                    const SizedBox(width: 2),
                     Icon(
                       _open
                           ? Icons.keyboard_arrow_up_rounded
                           : Icons.keyboard_arrow_down_rounded,
-                      size: 16,
+                      size: 15,
                       color: colors.onSurfaceVariant,
                     ),
                   ],
@@ -1338,23 +1395,36 @@ class _SessionTreeTileState extends ConsumerState<_SessionTreeTile> {
           ),
           if (_open)
             Padding(
-              padding: EdgeInsets.only(left: indent),
+              padding: EdgeInsets.fromLTRB(childLeft, 0, 0, 4),
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   border: BorderDirectional(
-                    start: BorderSide(color: colors.outlineVariant, width: 0),
+                    start: BorderSide(
+                      color: colors.outlineVariant.withValues(alpha: 0.28),
+                      width: 1,
+                    ),
                   ),
                 ),
                 child: Column(
                   children: [
-                    for (final child in children)
+                    for (var i = 0; i < children.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                          height: 1,
+                          thickness: 0.5,
+                          indent: 24,
+                          endIndent: 12,
+                          color: colors.outlineVariant.withValues(alpha: 0.18),
+                        ),
                       _SessionTreeTile(
-                        key: ValueKey(child.id),
-                        session: child,
+                        key: ValueKey(children[i].id),
+                        session: children[i],
                         childrenByParent: widget.childrenByParent,
                         selectedId: widget.selectedId,
                         inPane: widget.inPane,
+                        isChild: true,
                       ),
+                    ],
                   ],
                 ),
               ),
@@ -1422,10 +1492,12 @@ class _SessionTile extends ConsumerWidget {
   final SessionDto s;
   final bool selected;
   final bool inPane;
+  final bool compact;
   const _SessionTile({
     required this.s,
     required this.selected,
     required this.inPane,
+    this.compact = false,
   });
 
   @override
@@ -1451,8 +1523,8 @@ class _SessionTile extends ConsumerWidget {
           onTap: selected ? null : () => context.go('/sessions/${s.id}'),
           child: Padding(
             padding: EdgeInsets.symmetric(
-              horizontal: inPane ? 8 : 14,
-              vertical: inPane ? 10 : 11,
+              horizontal: inPane ? 8 : (compact ? 12 : 14),
+              vertical: compact ? (inPane ? 5 : 6) : (inPane ? 9 : 10),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
@@ -1482,7 +1554,8 @@ class _SessionTile extends ConsumerWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 14.5,
+                                fontSize: compact ? 13.5 : 14.5,
+                                height: 1.2,
                                 fontWeight: FontWeight.w600,
                                 color: colors.onSurface,
                               ),
@@ -1499,13 +1572,14 @@ class _SessionTile extends ConsumerWidget {
                         ],
                       ),
                       if (metaLine.isNotEmpty) ...[
-                        const SizedBox(height: 3),
+                        SizedBox(height: compact ? 2 : 3),
                         Text(
                           metaLine,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: compact ? 11.5 : 12,
+                            height: 1.2,
                             color: activity.hasStatusDot
                                 ? activity.color(Theme.of(context).brightness)
                                 : colors.onSurfaceVariant.withValues(
