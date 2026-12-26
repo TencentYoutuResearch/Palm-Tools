@@ -146,7 +146,7 @@ export class Views {
     if (config.localDsh) {
       const configDir = process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support')
         : process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
-      const connection = process.env.KODE_WORKBENCH_CONNECTION ?? (configDir && join(configDir, 'kode', 'workbench-connection.json'))
+      const connection = process.env.KODE_WORKBENCH_CONNECTION || (configDir && join(configDir, 'kode', 'workbench-connection.json'))
       const owner = connection && await readFile(connection + '.dsh-view.json', 'utf8').then(JSON.parse).catch(() => null)
       if (this.isCreateAborted(id)) return null
       try {

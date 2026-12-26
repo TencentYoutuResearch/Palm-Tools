@@ -4,7 +4,7 @@ import { daemonEnvironment } from '../daemon-env.mjs'
 
 test('daemon drops inherited terminal and Claude child-session pollution on both platforms', () => {
   const polluted = {
-    TERM: 'DUMB', COLORTERM: '', NO_COLOR: '1', CI: '1', CODEX_CI: '1',
+    KODE_WORKBENCH_CONNECTION: '', TERM: 'DUMB', COLORTERM: '', NO_COLOR: '1', CI: '1', CODEX_CI: '1',
     AI_AGENT: 'claude-code', CODEX_SESSION_ID: 'fixture', CODEX_THREAD_ID: 'fixture',
     ANTIGRAVITY_AGENT: '1', FORCE_COLOR: 'false',
     CLAUDE_CODE_CHILD_SESSION: '1', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'fixture',
@@ -23,7 +23,7 @@ test('daemon drops inherited terminal and Claude child-session pollution on both
 })
 
 test('valid terminal color capabilities and intentional preferences survive daemon launch', () => {
-  const valid = { TERM: 'xterm-256color', COLORTERM: 'truecolor', FORCE_COLOR: '3', CLAUDE_CONFIG_DIR: 'custom' }
+  const valid = { KODE_WORKBENCH_CONNECTION: '/custom/connection.json', TERM: 'xterm-256color', COLORTERM: 'truecolor', FORCE_COLOR: '3', CLAUDE_CONFIG_DIR: 'custom' }
   assert.deepEqual(daemonEnvironment(valid), valid)
   for (const value of ['', '0', 'FALSE']) assert.deepEqual(daemonEnvironment({ FORCE_COLOR: value }), {})
 })

@@ -19,7 +19,14 @@ struct Connection {
 static START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Connection document shared by every frontend of the workbench service.
 pub fn connection_path() -> anyhow::Result<std::path::PathBuf> {
-    std::env::var_os("KODE_WORKBENCH_CONNECTION")
+    resolve_connection_path(std::env::var_os("KODE_WORKBENCH_CONNECTION"))
+}
+
+fn resolve_connection_path(
+    value: Option<std::ffi::OsString>,
+) -> anyhow::Result<std::path::PathBuf> {
+    value
+        .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| dirs::config_dir().map(|root| root.join("kode/workbench-connection.json")))
         .ok_or_else(|| anyhow::anyhow!("config directory unavailable"))
@@ -965,5 +972,18 @@ mod recovery_tests {
         .unwrap();
         assert_eq!(kept["node_id"], "local-kept");
         validate_origin(&created.url).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod connection_path_tests {
+    use super::resolve_connection_path;
+
+    #[test]
+    fn empty_connection_override_uses_default_path() {
+        assert_eq!(
+            resolve_connection_path(Some("".into())).unwrap(),
+            resolve_connection_path(None).unwrap()
+        );
     }
 }

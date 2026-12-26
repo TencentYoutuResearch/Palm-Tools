@@ -34,6 +34,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include bot-watches.js
   // @include bot-connectors.js
   // @include bot-board.js
+  // @include proposal-inbox.js
   let openHubPage
   // @include bots-page.js
   // @include capability-hub.js
@@ -480,6 +481,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       }
     }, 'kode.session-names')
     // @include styles.js
+    installProposalInboxStyles(ctx)
     // @include memory-graph-styles.js
     ctx.slots.inject('conversation.hero.agentPreset', () => ctx.slots.register({ name: 'conversation.hero.agentPreset', id: 'kode-agent', inject: sessionId => ({ sessionId, sessions: ctx.sessions, remote: ctx.remote, slots: ctx.slots }) }, AgentControl))
     ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, HeroBrandMark))

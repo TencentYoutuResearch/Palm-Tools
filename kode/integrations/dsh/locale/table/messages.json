@@ -22,6 +22,57 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "提案与待办收件箱（{count} 条待处理）": {
+      "en": "Proposal and task inbox ({count} pending)"
+    },
+    "提案与待办收件箱": {
+      "en": "Proposal and task inbox"
+    },
+    "批准本次": {
+      "en": "Approve once"
+    },
+    "开 worktree 草稿": {
+      "en": "Create worktree draft"
+    },
+    "放权此类自动做": {
+      "en": "Trust this category to run automatically"
+    },
+    "忽略并降权": {
+      "en": "Dismiss and lower trust"
+    },
+    "放权需要已批准的低风险类别，且伙伴权限上限须允许编辑。": {
+      "en": "Trust requires an approved low-risk category and a partner permission ceiling that allows edits."
+    },
+    "收件箱操作失败：{error}": {
+      "en": "Inbox action failed: {error}"
+    },
+    "已处理此待办。": {
+      "en": "Item handled."
+    },
+    "所有伙伴目前都没有需要你处理的事项。": {
+      "en": "No items need your attention across your partners."
+    },
+    "正在读取收件箱": {
+      "en": "Loading inbox"
+    },
+    "类别：{category}": {
+      "en": "Category: {category}"
+    },
+    "风险：{risk}": {
+      "en": "Risk: {risk}"
+    },
+    "预期收益：{impact}": {
+      "en": "Expected benefit: {impact}"
+    },
+    "证据": {
+      "en": "Evidence"
+    },
+    "计划步骤": {
+      "en": "Plan steps"
+    },
+    "进入伙伴工作台": {
+      "en": "Open partner workspace"
+    },
     " · 伙伴设置": {
       "en": " · partner settings",
       "ja": " · パートナー設定",
