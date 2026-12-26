@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use tower_http::trace::TraceLayer;
 
 mod agent;
+mod pa;
 pub mod identity;
 mod mobile;
 pub mod palm;
@@ -348,6 +349,7 @@ impl RelayState {
 pub fn build_router(state: RelayState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/api/v1/pa/state", get(pa::state))
         .route("/api/v1/healthz", get(healthz))
         .route("/api/v1/agent/ws", get(agent::upgrade))
         .route("/api/v1/account/devices", get(mobile::devices))

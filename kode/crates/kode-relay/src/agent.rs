@@ -368,11 +368,48 @@ fn handle_frame(
                 tracing::debug!(%device_id, ?reason, %detail, "peer frame dropped");
             }
         }
-        AgentFrame::DeviceSummary(_)
-        | AgentFrame::PaLeaseRenew { .. }
-        | AgentFrame::PaInboxAck { .. }
-        | AgentFrame::PaEpisodeUpsert { .. }
-        | AgentFrame::PaMemorySync { .. } => {}
+        AgentFrame::PaLeaseRenew { pa_epoch } => {
+            handle_pa_fence(caller, tx, |db| {
+                db.renew_pa_lease(&caller.user_id, device_id, pa_epoch, now as i64)
+            });
+        }
+        AgentFrame::PaInboxAck {
+            pa_epoch,
+            message_ids,
+        } => {
+            handle_pa_fence(caller, tx, |db| {
+                db.ack_pa_inbox(
+                    &caller.user_id,
+                    device_id,
+                    pa_epoch,
+                    now as i64,
+                    &message_ids,
+                )
+            });
+        }
+        AgentFrame::DeviceSummary(mut summary) => {
+            if let Some(db) = &caller.state_db {
+                let capabilities = &tenant.devices[device_id].capabilities;
+                if capabilities
+                    .iter()
+                    .any(|cap| cap == kode_relay_protocol::FEATURE_DEVICE_SUMMARY)
+                {
+                    summary.device_id = device_id.to_owned();
+                    summary.online = true;
+                    let eligible = capabilities
+                        .iter()
+                        .any(|cap| cap == kode_relay_protocol::FEATURE_PA_HOST);
+                    match db.update_pa_summary(&caller.user_id, &summary, now as i64, eligible) {
+                        Ok(Some(grant)) => {
+                            let _ = tx.send(grant);
+                        }
+                        Ok(None) => {}
+                        Err(error) => tracing::warn!(%error, "could not write PA summary"),
+                    }
+                }
+            }
+        }
+        AgentFrame::PaEpisodeUpsert { .. } | AgentFrame::PaMemorySync { .. } => {}
         AgentFrame::Ping => {
             let _ = tx.send(ServerFrame::Pong);
         }
@@ -380,5 +417,28 @@ fn handle_frame(
             // Optional desktop liveness watermark: last_seen_ms was refreshed
             // above, and the mobile heartbeat is driven by StreamTracker.
         }
+    }
+}
+
+fn handle_pa_fence(
+    caller: &Caller,
+    tx: &mpsc::UnboundedSender<ServerFrame>,
+    apply: impl FnOnce(&crate::persistence::StateDb) -> anyhow::Result<bool>,
+) {
+    let Some(db) = &caller.state_db else {
+        return;
+    };
+    match apply(db) {
+        Ok(true) => {}
+        Ok(false) => match db.pa_epoch(&caller.user_id) {
+            Ok(current_epoch) => {
+                let _ = tx.send(ServerFrame::PaLeaseRevoked {
+                    current_epoch,
+                    reason: "stale_or_expired_lease".into(),
+                });
+            }
+            Err(error) => tracing::warn!(%error, "could not load PA epoch"),
+        },
+        Err(error) => tracing::warn!(%error, "could not write PA lease or inbox"),
     }
 }
