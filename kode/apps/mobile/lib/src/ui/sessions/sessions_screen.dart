@@ -10,10 +10,12 @@ import '../../api/api_client.dart';
 import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart';
 import '../../protocol/bot_tasks.dart';
+import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
 import '../glass_tabs.dart';
 import '../bots/bot_tasks_screen.dart';
+import '../pa/pa_entry_card.dart';
 import '../theme.dart';
 import 'backend_identity.dart';
 import 'session_appearance.dart';
@@ -235,6 +237,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
   Future<void> _refreshSessions() async {
     ref.invalidate(botRosterProvider);
     ref.read(syncedImageRetryEpochProvider.notifier).state++;
+    unawaited(ref.read(paStateProvider.notifier).refresh());
     await ref.read(sessionsProvider.notifier).refresh();
   }
 
@@ -670,6 +673,8 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                 }
 
                 final rowBuilders = <(String, Widget Function())>[
+                  if (endpoint != null && _query.trim().isEmpty)
+                    ('pa-entry', () => const PaEntryCard()),
                   if (botGroups.isNotEmpty) ...[
                     (
                       'bots-label',

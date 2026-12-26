@@ -13,6 +13,8 @@ import 'src/state/providers.dart';
 import 'src/ui/login/login_screen.dart';
 import 'src/ui/bots/bot_tasks_screen.dart';
 import 'src/ui/memory/memory_screen.dart';
+import 'src/ui/pa/pa_cockpit_screen.dart';
+import 'src/ui/pa/pa_memory_screen.dart';
 import 'src/ui/pair/pair_screen.dart';
 import 'src/ui/devices/account_sessions_screen.dart';
 import 'src/ui/devices/bindings_screen.dart';
@@ -93,6 +95,16 @@ final _routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(path: '/workers', builder: (_, _) => const WorkersScreen()),
       GoRoute(path: '/memory', builder: (_, _) => const MemoryScreen()),
+      GoRoute(
+        path: '/pa',
+        builder: (_, _) => const PaCockpitScreen(),
+        routes: [
+          GoRoute(
+            path: 'memory',
+            builder: (_, _) => const PaMemoryScreen(),
+          ),
+        ],
+      ),
       GoRoute(
         path: '/bots/tasks',
         builder: (_, _) => const BotTasksScreen(),
