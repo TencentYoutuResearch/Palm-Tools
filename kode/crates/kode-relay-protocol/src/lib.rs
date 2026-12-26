@@ -107,6 +107,8 @@ pub const PEER_FRAME_RATE: u32 = 120;
 pub const PEER_FRAME_BYTES_RATE: usize = 4 * 1024 * 1024;
 
 pub mod media;
+pub mod pa;
+pub use pa::*;
 
 /// Read a chunk of a file in the selected session's workspace.
 pub const SETUP_KIND_FILE_PREVIEW: &str = "file_preview";
@@ -256,6 +258,26 @@ fn crate_now_ms() -> u64 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum AgentFrame {
+    #[serde(rename = "pa.device_summary")]
+    DeviceSummary(DeviceStateSummary),
+    #[serde(rename = "pa.lease_renew")]
+    PaLeaseRenew { pa_epoch: u64 },
+    #[serde(rename = "pa.inbox_ack")]
+    PaInboxAck {
+        pa_epoch: u64,
+        message_ids: Vec<String>,
+    },
+    #[serde(rename = "pa.episode_upsert")]
+    PaEpisodeUpsert {
+        episodes: Vec<PaEpisode>,
+        threads: Vec<PaActiveThread>,
+    },
+    #[serde(rename = "pa.memory_sync")]
+    PaMemorySync {
+        taste_slots: PaTasteProfile,
+        dod_rules: Vec<PaDodRule>,
+        facts: Vec<Value>,
+    },
     #[serde(rename = "hello")]
     Hello {
         boot_id: String,
@@ -366,6 +388,19 @@ pub struct NodeProfile {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ServerFrame {
+    #[serde(rename = "pa.lease_granted")]
+    PaLeaseGranted {
+        pa_epoch: u64,
+        lease_expires_at_ms: i64,
+        snapshot: GlobalPaSnapshot,
+        pending_inbox: Vec<PaInboxMessage>,
+    },
+    #[serde(rename = "pa.lease_revoked")]
+    PaLeaseRevoked { current_epoch: u64, reason: String },
+    #[serde(rename = "pa.snapshot_updated")]
+    GlobalSnapshotUpdated { snapshot: GlobalPaSnapshot },
+    #[serde(rename = "pa.config_sync")]
+    ConfigSync(PaConfigSyncPatch),
     #[serde(rename = "server.hello")]
     Hello {
         sync_enabled: bool,

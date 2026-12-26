@@ -1935,6 +1935,10 @@ impl CloudSyncManager {
                                         })
                                     }));
                                 }
+                                ServerFrame::PaLeaseGranted { .. }
+                                | ServerFrame::PaLeaseRevoked { .. }
+                                | ServerFrame::GlobalSnapshotUpdated { .. }
+                                | ServerFrame::ConfigSync(_) => {}
                                 ServerFrame::Pong => {}
                                 // Optional stream heartbeat (`stream.heartbeat`
                                 // capability); `ping`/`pong` remain frozen.

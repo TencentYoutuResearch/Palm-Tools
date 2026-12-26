@@ -368,6 +368,11 @@ fn handle_frame(
                 tracing::debug!(%device_id, ?reason, %detail, "peer frame dropped");
             }
         }
+        AgentFrame::DeviceSummary(_)
+        | AgentFrame::PaLeaseRenew { .. }
+        | AgentFrame::PaInboxAck { .. }
+        | AgentFrame::PaEpisodeUpsert { .. }
+        | AgentFrame::PaMemorySync { .. } => {}
         AgentFrame::Ping => {
             let _ = tx.send(ServerFrame::Pong);
         }
