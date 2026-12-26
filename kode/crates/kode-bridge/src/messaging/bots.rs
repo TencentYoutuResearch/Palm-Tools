@@ -844,6 +844,7 @@ pub(super) fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Opt
 fn apply_with_options(roster: &mut Roster, change: Change, now: u64, validate_bot_refs: bool) -> Result<Option<String>> {
     match change {
         Change::Upsert { mut bot } => {
+            bot.name = bot.name.trim().into();
             bot.workspaces = normalize_workspaces(bot.workspaces)?;
             bot.dismissed_workspaces = normalize_workspaces(bot.dismissed_workspaces)?;
             // Validate like associated workspaces, but retain the chosen launch
