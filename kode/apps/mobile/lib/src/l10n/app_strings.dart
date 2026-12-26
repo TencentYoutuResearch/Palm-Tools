@@ -101,6 +101,102 @@ class AppStrings {
   String glassCachedAt(String time) => _zh ? '已缓存 · $time' : 'Cached · $time';
   String glassResetIn(String time) => _zh ? '$time 后重置' : 'Resets in $time';
 
+  // ---- PA & Memory Archive (strictly no "全局" / "Global") ----
+  String get paTitle => 'PA';
+  String get paTabChat => _zh ? '对话' : 'Chat';
+  String get paTabInbox => _zh ? '待拍板' : 'Inbox';
+  String get paTabPartners => _zh ? '伙伴' : 'Partners';
+  String get paMemoryArchive => _zh ? '记忆档案' : 'Memory Archive';
+  String get paTasteCards => _zh ? '品位卡' : 'Taste Cards';
+  String get paDodRules => _zh ? '验证规则' : 'Verification Rules';
+  String get paActiveThreads => _zh ? '活跃主线' : 'Active Threads';
+  String get paEpisodes => _zh ? '蒸馏记录' : 'Distilled Episodes';
+  String get paPrivateSession => _zh ? '私密会话' : 'Private Session';
+  String get paPrivateSessionSubtitle =>
+      _zh ? '不参与 PA 蒸馏' : 'Excluded from PA distillation';
+  String get paEntryDefaultSubtitle =>
+      _zh ? '随时对话、拍板提案或查看伙伴进度' : 'Chat, review proposals, or check partners';
+  String paDevicesOnlineCount(int count) =>
+      _zh ? '$count 台设备在线' : '$count online';
+  String paPendingCount(int count) => _zh ? '$count 待拍板' : '$count pending';
+  String get paEnter => _zh ? '进入' : 'Open';
+  String get paFilterPending => _zh ? '待处理' : 'Pending';
+  String get paFilterAll => _zh ? '全部' : 'All';
+  String get paActionApproveOnce => _zh ? '仅此一次' : 'Approve Once';
+  String get paActionDraftWorktree => _zh ? '草稿试跑' : 'Draft Worktree';
+  String get paActionTrustCategory => _zh ? '信任此类' : 'Trust Category';
+  String get paActionIgnoreDemote => _zh ? '忽略降权' : 'Ignore';
+  String get paActionDiscuss => _zh ? '跟 PA 聊聊' : 'Discuss with PA';
+  String get paChatPlaceholder =>
+      _zh ? '直接给 PA 发消息，或讨论待拍板提案…' : 'Message PA or discuss a proposal…';
+  String get paChatEmptyTitle => _zh ? '随时与 PA 对话' : 'Start a conversation with PA';
+  String get paChatEmptyBody => _zh
+      ? '消息会自动路由至当前在线主设备；主设备离线时会进入离线队列并在上线后派发。'
+      : 'Messages route to your primary online device, or queue offline until it reconnects.';
+  String get paStatusSending => _zh ? '发送中…' : 'Sending…';
+  String get paStatusDispatched => _zh ? '已派发' : 'Dispatched';
+  String get paStatusQueuedOffline => _zh ? '离线排队中' : 'Queued offline';
+  String get paStatusFailed => _zh ? '发送失败' : 'Failed';
+  String get paOpenSessionStream => _zh ? '查看 PA 会话流' : 'Open PA session';
+  String paContextProposalLabel(String title) =>
+      _zh ? '讨论提案：$title' : 'Proposal: $title';
+  String get paInboxEmpty => _zh ? '暂无待拍板提案' : 'No proposals waiting';
+  String get paInboxAllEmpty => _zh ? '暂无提案记录' : 'No proposals yet';
+  String get paPartnersEmpty => _zh ? '暂无已同步设备与伙伴' : 'No synced devices yet';
+  String get paDeviceOnline => _zh ? '在线' : 'Online';
+  String get paDeviceOffline => _zh ? '离线' : 'Offline';
+  String get paTaskActive => _zh ? '运行中' : 'Active';
+  String get paTaskIdle => _zh ? '空闲' : 'Idle';
+  String get paConflictRefreshed =>
+      _zh ? '状态已更新，已为你自动刷新最新内容' : 'Updated elsewhere — refreshed to latest';
+  String get paUnsupportedTitle => _zh ? '当前服务尚未启用 PA' : 'PA is not enabled on this server';
+  String get paUnsupportedBody => _zh
+      ? '升级桌面端或云端中继服务后即可使用 PA 对话、待拍板与记忆档案。既有会话、伙伴与额度功能不受影响。'
+      : 'Upgrade your desktop or relay server to enable PA chat, proposals, and memory archive. Existing sessions and quotas continue working normally.';
+  String get paUnsupportedShort => _zh ? '当前服务未启用 PA' : 'PA unavailable on server';
+  String get paSlotEmptyHint => _zh ? '点击补充偏好…' : 'Tap to set preference…';
+  String get paEditSlotTitle => _zh ? '编辑品位卡' : 'Edit Taste Card';
+  String get paEditSlotHint =>
+      _zh ? '用简短一句话描述你的偏好（最多 160 字）' : 'Describe your preference concisely (max 160 chars)';
+  String get paSave => _zh ? '保存' : 'Save';
+  String get paCancel => _zh ? '取消' : 'Cancel';
+  String get paAddDodRule => _zh ? '新增规则' : 'Add rule';
+  String get paDodEmpty => _zh ? '暂无自定义验证规则' : 'No verification rules yet';
+  String get paDodTaskTypeHint => _zh ? '任务类型（如 ui / backend / test）' : 'Task type (e.g. ui, backend, test)';
+  String get paDodRuleHint => _zh ? '验证标准（如 必须附真实渲染截图核验）' : 'Verification rule';
+  String get paThreadsEmpty => _zh ? '暂无活跃主线' : 'No active threads yet';
+  String get paEpisodesEmpty => _zh ? '暂无蒸馏记录' : 'No distilled episodes yet';
+  String get paForgetEpisode => _zh ? '忘掉这条' : 'Forget';
+  String get paClearEpisodes => _zh ? '清空' : 'Clear all';
+  String get paClearEpisodesConfirm =>
+      _zh ? '确认清空全部蒸馏记录？此操作不可撤销。' : 'Clear all distilled episodes? This cannot be undone.';
+  String get paPrivateOnHint =>
+      _zh ? '已开启私密会话：不参与 PA 蒸馏' : 'Private session enabled';
+  String get paPrivateOffHint =>
+      _zh ? '已关闭私密会话' : 'Private session disabled';
+
+  String paTasteSlotLabel(String wireKey) => switch (wireKey) {
+    'ui_visual' => _zh ? 'UI 视觉' : 'UI Visual',
+    'layout_alignment' => _zh ? '布局对齐' : 'Layout Alignment',
+    'code_style' => _zh ? '代码风格' : 'Code Style',
+    'verification_rigor' => _zh ? '验证严谨度' : 'Verification Rigor',
+    'communication_tone' => _zh ? '沟通风格' : 'Communication Tone',
+    'tool_preference' => _zh ? '工具偏好' : 'Tool Preference',
+    'safety_boundary' => _zh ? '安全边界' : 'Safety Boundary',
+    'architecture_bias' => _zh ? '架构偏好' : 'Architecture Bias',
+    _ => wireKey,
+  };
+
+  String paProposalStatusLabel(String status) => switch (status) {
+    'pending' => _zh ? '待拍板' : 'Pending',
+    'approved' || 'approved_once' => _zh ? '已批准' : 'Approved',
+    'drafted' || 'draft_worktree' => _zh ? '草稿试跑' : 'Drafted',
+    'trusted' || 'trust_category_l3' => _zh ? '已信任此类' : 'Trusted',
+    'ignored' || 'ignore_demote' => _zh ? '已忽略' : 'Ignored',
+    'discussed' || 'discuss_with_pa' => _zh ? '已带入对话' : 'Discussed',
+    _ => status,
+  };
+
   int get _index {
     final index = languageCodes.indexOf(languageCode);
     return index < 0 ? languageCodes.indexOf('en') : index;

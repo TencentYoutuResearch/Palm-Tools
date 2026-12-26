@@ -10,10 +10,12 @@ import '../../api/api_client.dart';
 import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart';
 import '../../protocol/bot_tasks.dart';
+import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
 import '../glass_tabs.dart';
 import '../bots/bot_tasks_screen.dart';
+import '../pa/pa_entry_card.dart';
 import '../theme.dart';
 import 'backend_identity.dart';
 import 'session_appearance.dart';
@@ -235,6 +237,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
   Future<void> _refreshSessions() async {
     ref.invalidate(botRosterProvider);
     ref.read(syncedImageRetryEpochProvider.notifier).state++;
+    unawaited(ref.read(paStateProvider.notifier).refresh());
     await ref.read(sessionsProvider.notifier).refresh();
   }
 
@@ -670,6 +673,8 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                 }
 
                 final rowBuilders = <(String, Widget Function())>[
+                  if (endpoint != null && _query.trim().isEmpty)
+                    ('pa-entry', () => const PaEntryCard()),
                   if (botGroups.isNotEmpty) ...[
                     (
                       'bots-label',
@@ -916,95 +921,107 @@ class _PartnerTree extends ConsumerWidget {
     final selected = primary.id == selectedId;
     final tile = Semantics(
       selected: selected,
-      child: Ink(
-        color: selected ? colors.primary.withValues(alpha: .12) : null,
-        child: InkWell(
-          onTap: selected
-              ? null
-              : () => context.go('/sessions/${primary.id}'),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: inPane ? 10 : 12,
-              vertical: inPane ? 7 : 8,
+      child: ClipRect(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: SessionBackgroundLayer(session: primary, compact: true),
             ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                SessionStatusAvatar(
-                  session: primary,
-                  avatarImage: avatar,
-                  partnerName: bot.name,
-                  backendKey: primary.backendKey,
-                  activity: activity.bot(bot.sessions),
-                  size: inPane ? 30 : 35,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              bot.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                height: 1.2,
-                                fontWeight: FontWeight.w600,
-                                color: colors.onSurface,
+            Material(
+              type: MaterialType.transparency,
+              child: Ink(
+                color: selected ? colors.primary.withValues(alpha: .12) : null,
+                child: InkWell(
+                  onTap: selected
+                      ? null
+                      : () => context.go('/sessions/${primary.id}'),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: inPane ? 10 : 12,
+                      vertical: inPane ? 7 : 8,
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        SessionStatusAvatar(
+                          session: primary,
+                          avatarImage: avatar,
+                          partnerName: bot.name,
+                          backendKey: primary.backendKey,
+                          activity: activity.bot(bot.sessions),
+                          size: inPane ? 30 : 35,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      bot.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 14.5,
+                                        height: 1.2,
+                                        fontWeight: FontWeight.w600,
+                                        color: colors.onSurface,
+                                      ),
+                                    ),
+                                  ),
+                                  if (latest?.updated != null &&
+                                      latest!.updated! > 0) ...[
+                                    const SizedBox(width: 8),
+                                    _ActivityTime(latest.updated),
+                                  ],
+                                ],
                               ),
-                            ),
-                          ),
-                          if (latest?.updated != null &&
-                              latest!.updated! > 0) ...[
-                            const SizedBox(width: 8),
-                            _ActivityTime(latest.updated),
-                          ],
-                        ],
-                      ),
-                      if (caption.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            caption,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              height: 1.25,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      if (status.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            status,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              height: 1.2,
-                              fontWeight: (pending > 0 || running > 0)
-                                  ? FontWeight.w600
-                                  : FontWeight.w500,
-                              color: (pending > 0 || running > 0)
-                                  ? colors.primary
-                                  : colors.onSurfaceVariant,
-                            ),
+                              if (caption.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    caption,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      height: 1.25,
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              if (status.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    status,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      height: 1.2,
+                                      fontWeight: (pending > 0 || running > 0)
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                      color: (pending > 0 || running > 0)
+                                          ? colors.primary
+                                          : colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-              ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );

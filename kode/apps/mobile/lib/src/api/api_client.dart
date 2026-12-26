@@ -22,6 +22,7 @@ import '../protocol/attachments.dart';
 import '../protocol/bot_tasks.dart';
 import '../protocol/bot_roster.dart';
 import '../protocol/memory.dart';
+import '../protocol/pa.dart';
 import '../protocol/protocol.dart';
 import '../protocol/session_setup.dart';
 import 'gateway_session.dart';
@@ -1129,6 +1130,142 @@ class ApiClient {
       data: {'action': 'delete', 'id': id},
     );
     _check(resp);
+  }
+
+  /// Whether an error means the connected server predates `/api/v1/pa/*`.
+  static bool isPaUnsupportedError(Object error) =>
+      error is ApiException &&
+      (error.status == 404 || error.status == 405 || error.status == 501);
+
+  /// `GET /api/v1/pa/state` — PA lease state, devices, and pending counts.
+  Future<PaStateResponse> getPaState() async {
+    final resp = await _get('/api/v1/pa/state');
+    _check(resp);
+    return PaStateResponse.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `POST /api/v1/pa/messages` — accepts 200 (dispatched) or 202 (queued_offline).
+  Future<PaMessageReceipt> sendPaMessage({
+    required String text,
+    required String clientMsgId,
+    String? contextProposalId,
+    String? targetDeviceId,
+  }) async {
+    final resp = await _dio.post(
+      '/api/v1/pa/messages',
+      data: {
+        'text': text,
+        'client_msg_id': clientMsgId,
+        if (contextProposalId != null && contextProposalId.isNotEmpty)
+          'context_proposal_id': contextProposalId,
+        if (targetDeviceId != null && targetDeviceId.isNotEmpty)
+          'target_device_id': targetDeviceId,
+      },
+    );
+    _check(resp);
+    return PaMessageReceipt.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `GET /api/v1/pa/proposals?status=pending|all`.
+  Future<List<PaProposal>> listPaProposals({String status = 'pending'}) async {
+    final resp = await _get(
+      '/api/v1/pa/proposals',
+      queryParameters: {'status': status},
+    );
+    _check(resp);
+    final raw = resp.data is Map ? resp.data['proposals'] : null;
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => PaProposal.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+  }
+
+  /// `POST /api/v1/pa/proposals/:id/review`.
+  Future<PaReviewResponse> reviewPaProposal(
+    String id, {
+    required PaReviewAction action,
+    int? expectedVersion,
+    String? note,
+  }) async {
+    final noteText = note?.trim() ?? '';
+    final resp = await _dio.post(
+      '/api/v1/pa/proposals/${Uri.encodeComponent(id)}/review',
+      data: {
+        'action': action.wireValue,
+        'expected_version': ?expectedVersion,
+        if (noteText.isNotEmpty) 'note': noteText,
+      },
+    );
+    _check(resp);
+    return PaReviewResponse.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `GET /api/v1/pa/profile`.
+  Future<PaProfile> getPaProfile() async {
+    final resp = await _get('/api/v1/pa/profile');
+    _check(resp);
+    return PaProfile.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `PUT /api/v1/pa/profile`.
+  Future<PaProfile> updatePaProfile({
+    int? expectedVersion,
+    Map<String, String>? tasteSlots,
+    List<PaDodRule>? dodRules,
+    List<PaPrivateScope>? privateScopes,
+  }) async {
+    final resp = await _dio.put(
+      '/api/v1/pa/profile',
+      data: {
+        'expected_version': ?expectedVersion,
+        'taste_slots': ?tasteSlots,
+        if (dodRules != null)
+          'dod_rules': [for (final rule in dodRules) rule.toJson()],
+        if (privateScopes != null)
+          'private_scopes': [for (final scope in privateScopes) scope.toJson()],
+      },
+    );
+    _check(resp);
+    return PaProfile.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `DELETE /api/v1/pa/profile/episodes/:id`.
+  Future<int> deletePaEpisode(String id) async {
+    final resp = await _dio.delete(
+      '/api/v1/pa/profile/episodes/${Uri.encodeComponent(id)}',
+    );
+    _check(resp);
+    return (resp.data is Map ? (resp.data['deleted'] as num?)?.toInt() : null) ??
+        0;
+  }
+
+  /// `DELETE /api/v1/pa/profile/episodes`.
+  Future<int> deleteAllPaEpisodes() async {
+    final resp = await _dio.delete('/api/v1/pa/profile/episodes');
+    _check(resp);
+    return (resp.data is Map ? (resp.data['deleted'] as num?)?.toInt() : null) ??
+        0;
   }
 
   Future<Response<dynamic>> _get(

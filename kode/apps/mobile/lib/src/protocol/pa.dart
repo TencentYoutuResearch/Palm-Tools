@@ -1,0 +1,543 @@
+/// PA (Personal Assistant) and Cognitive Memory protocol DTOs.
+///
+/// Mirrors `kode-relay-protocol::pa` and `/api/v1/pa/*` routes on both
+/// `kode-relay` (cloud) and `kode-bridge` (local).
+library;
+
+/// Fixed 8-slot taste profile keys matching `PaTasteSlot` on the wire.
+enum PaTasteSlot {
+  uiVisual('ui_visual'),
+  layoutAlignment('layout_alignment'),
+  codeStyle('code_style'),
+  verificationRigor('verification_rigor'),
+  communicationTone('communication_tone'),
+  toolPreference('tool_preference'),
+  safetyBoundary('safety_boundary'),
+  architectureBias('architecture_bias');
+
+  const PaTasteSlot(this.wireKey);
+  final String wireKey;
+
+  static PaTasteSlot? fromWire(String key) {
+    for (final slot in values) {
+      if (slot.wireKey == key) return slot;
+    }
+    return null;
+  }
+}
+
+/// Proposal review actions matching `POST /api/v1/pa/proposals/:id/review`.
+enum PaReviewAction {
+  approveOnce('approve_once'),
+  draftWorktree('draft_worktree'),
+  trustCategoryL3('trust_category_l3'),
+  ignoreDemote('ignore_demote'),
+  discussWithPa('discuss_with_pa');
+
+  const PaReviewAction(this.wireValue);
+  final String wireValue;
+}
+
+class PaPartnerTask {
+  final String label;
+  final bool idle;
+
+  const PaPartnerTask({required this.label, required this.idle});
+
+  factory PaPartnerTask.fromJson(Map<String, dynamic> j) => PaPartnerTask(
+    label: j['label'] as String? ?? '',
+    idle: j['idle'] as bool? ?? false,
+  );
+
+  Map<String, dynamic> toJson() => {'label': label, 'idle': idle};
+}
+
+class PaDeviceSummary {
+  final String deviceId;
+  final bool online;
+  final List<String> workspaces;
+  final List<PaPartnerTask> partnerTasks;
+  final Object? quotas;
+
+  const PaDeviceSummary({
+    required this.deviceId,
+    required this.online,
+    this.workspaces = const [],
+    this.partnerTasks = const [],
+    this.quotas,
+  });
+
+  factory PaDeviceSummary.fromJson(Map<String, dynamic> j) => PaDeviceSummary(
+    deviceId: j['device_id'] as String? ?? '',
+    online: j['online'] as bool? ?? false,
+    workspaces: ((j['workspaces'] as List?) ?? const [])
+        .whereType<String>()
+        .toList(growable: false),
+    partnerTasks: ((j['partner_tasks'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => PaPartnerTask.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false),
+    quotas: j['quotas'],
+  );
+
+  /// Compact display label derived from device_id without exposing raw prefixes.
+  String get displayName {
+    final trimmed = deviceId.trim();
+    if (trimmed.isEmpty) return 'Device';
+    if (trimmed.length <= 24) return trimmed;
+    return '${trimmed.substring(0, 12)}…${trimmed.substring(trimmed.length - 6)}';
+  }
+}
+
+class PaStateInfo {
+  final String? primaryDeviceId;
+  final int paEpoch;
+  final int leaseExpiresAtMs;
+  final String? activeSessionCursor;
+
+  const PaStateInfo({
+    this.primaryDeviceId,
+    this.paEpoch = 0,
+    this.leaseExpiresAtMs = 0,
+    this.activeSessionCursor,
+  });
+
+  factory PaStateInfo.fromJson(Map<String, dynamic> j) => PaStateInfo(
+    primaryDeviceId: j['primary_device_id'] as String?,
+    paEpoch: (j['pa_epoch'] as num?)?.toInt() ?? 0,
+    leaseExpiresAtMs: (j['lease_expires_at_ms'] as num?)?.toInt() ?? 0,
+    activeSessionCursor: j['active_session_cursor'] as String?,
+  );
+}
+
+class PaSnapshot {
+  final List<PaDeviceSummary> devices;
+  final List<String> pendingProposals;
+
+  const PaSnapshot({
+    this.devices = const [],
+    this.pendingProposals = const [],
+  });
+
+  factory PaSnapshot.fromJson(Map<String, dynamic> j) => PaSnapshot(
+    devices: ((j['devices'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => PaDeviceSummary.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false),
+    pendingProposals: ((j['pending_proposals'] as List?) ?? const [])
+        .whereType<String>()
+        .toList(growable: false),
+  );
+}
+
+class PaStateResponse {
+  final PaStateInfo paState;
+  final PaSnapshot snapshot;
+  final List<PaDeviceSummary> devices;
+  final int pendingInboxCount;
+  final int pendingProposalsCount;
+
+  const PaStateResponse({
+    required this.paState,
+    required this.snapshot,
+    this.devices = const [],
+    this.pendingInboxCount = 0,
+    this.pendingProposalsCount = 0,
+  });
+
+  factory PaStateResponse.fromJson(Map<String, dynamic> j) {
+    final paStateMap = j['pa_state'] is Map
+        ? Map<String, dynamic>.from(j['pa_state'] as Map)
+        : const <String, dynamic>{};
+    final snapshotMap = j['snapshot'] is Map
+        ? Map<String, dynamic>.from(j['snapshot'] as Map)
+        : const <String, dynamic>{};
+    final devices = ((j['devices'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => PaDeviceSummary.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+    final snapshot = PaSnapshot.fromJson(snapshotMap);
+    return PaStateResponse(
+      paState: PaStateInfo.fromJson(paStateMap),
+      snapshot: snapshot,
+      devices: devices.isNotEmpty ? devices : snapshot.devices,
+      pendingInboxCount: (j['pending_inbox_count'] as num?)?.toInt() ?? 0,
+      pendingProposalsCount:
+          (j['pending_proposals_count'] as num?)?.toInt() ??
+          snapshot.pendingProposals.length,
+    );
+  }
+
+  int get onlineDeviceCount => devices.where((d) => d.online).length;
+}
+
+class PaMessageReceipt {
+  final String messageId;
+  final String status;
+  final String? primaryDeviceId;
+  final int paEpoch;
+  final int? sessionId;
+  final String? sessionTitle;
+
+  const PaMessageReceipt({
+    required this.messageId,
+    required this.status,
+    this.primaryDeviceId,
+    this.paEpoch = 0,
+    this.sessionId,
+    this.sessionTitle,
+  });
+
+  bool get isDispatched => status == 'dispatched';
+  bool get isQueuedOffline => status == 'queued_offline';
+
+  factory PaMessageReceipt.fromJson(Map<String, dynamic> j) {
+    int? sessionId;
+    String? sessionTitle;
+    final rawSession = j['session'];
+    if (rawSession is Map) {
+      final sessionMap = Map<String, dynamic>.from(rawSession);
+      final rawId = sessionMap['id'] ?? sessionMap['session_id'];
+      if (rawId is num) {
+        sessionId = rawId.toInt();
+      } else if (rawId is String) {
+        sessionId = int.tryParse(rawId);
+      }
+      sessionTitle = sessionMap['title'] as String?;
+    }
+    return PaMessageReceipt(
+      messageId: j['message_id'] as String? ?? '',
+      status: j['status'] as String? ?? 'queued_offline',
+      primaryDeviceId: j['primary_device_id'] as String?,
+      paEpoch: (j['pa_epoch'] as num?)?.toInt() ?? 0,
+      sessionId: sessionId,
+      sessionTitle: sessionTitle,
+    );
+  }
+}
+
+class PaProposal {
+  final String id;
+  final String category;
+  final String status;
+  final int version;
+  final String? targetDeviceId;
+  final String evidence;
+  final Map<String, dynamic> payload;
+
+  const PaProposal({
+    required this.id,
+    required this.category,
+    required this.status,
+    required this.version,
+    this.targetDeviceId,
+    this.evidence = '',
+    this.payload = const {},
+  });
+
+  bool get isPending => status == 'pending';
+
+  String get title {
+    final candidate =
+        payload['title'] ??
+        payload['summary'] ??
+        payload['action'] ??
+        payload['label'];
+    if (candidate is String && candidate.trim().isNotEmpty) {
+      return candidate.trim();
+    }
+    return category.isNotEmpty ? category : id;
+  }
+
+  String get detail {
+    final candidate =
+        payload['description'] ?? payload['detail'] ?? payload['reason'];
+    if (candidate is String && candidate.trim().isNotEmpty) {
+      return candidate.trim();
+    }
+    return evidence.trim();
+  }
+
+  String? get partnerName {
+    final candidate =
+        payload['bot_name'] ?? payload['partner'] ?? payload['source'];
+    if (candidate is String && candidate.trim().isNotEmpty) {
+      return candidate.trim();
+    }
+    return null;
+  }
+
+  String? get riskLevel {
+    final candidate = payload['risk'] ?? payload['risk_level'];
+    if (candidate is String && candidate.trim().isNotEmpty) {
+      return candidate.trim().toLowerCase();
+    }
+    return null;
+  }
+
+  factory PaProposal.fromJson(Map<String, dynamic> j) {
+    final rawPayload = j['payload'];
+    return PaProposal(
+      id: j['id'] as String? ?? '',
+      category: j['category'] as String? ?? '',
+      status: j['status'] as String? ?? 'pending',
+      version: (j['version'] as num?)?.toInt() ?? 0,
+      targetDeviceId: j['target_device_id'] as String?,
+      evidence: j['evidence'] as String? ?? '',
+      payload: rawPayload is Map
+          ? Map<String, dynamic>.from(rawPayload)
+          : const <String, dynamic>{},
+    );
+  }
+}
+
+class PaReviewResponse {
+  final PaProposal proposal;
+  final bool configSyncBroadcast;
+  final String? discussMessageId;
+  final bool? dispatched;
+
+  const PaReviewResponse({
+    required this.proposal,
+    this.configSyncBroadcast = false,
+    this.discussMessageId,
+    this.dispatched,
+  });
+
+  factory PaReviewResponse.fromJson(Map<String, dynamic> j) {
+    final rawProp = j['proposal'] is Map
+        ? Map<String, dynamic>.from(j['proposal'] as Map)
+        : const <String, dynamic>{};
+    return PaReviewResponse(
+      proposal: PaProposal.fromJson(rawProp),
+      configSyncBroadcast: j['config_sync_broadcast'] as bool? ?? false,
+      discussMessageId: j['discuss_message_id'] as String?,
+      dispatched: j['dispatched'] as bool?,
+    );
+  }
+}
+
+class PaDodRule {
+  final String id;
+  final String taskType;
+  final String rule;
+
+  const PaDodRule({
+    required this.id,
+    required this.taskType,
+    required this.rule,
+  });
+
+  factory PaDodRule.fromJson(Map<String, dynamic> j) => PaDodRule(
+    id: j['id'] as String? ?? '',
+    taskType: j['task_type'] as String? ?? '',
+    rule: j['rule'] as String? ?? '',
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'task_type': taskType,
+    'rule': rule,
+  };
+}
+
+class PaActiveThread {
+  final String id;
+  final String workspace;
+  final String summary;
+  final List<String> episodeIds;
+  final int updatedAtMs;
+
+  const PaActiveThread({
+    required this.id,
+    required this.workspace,
+    required this.summary,
+    this.episodeIds = const [],
+    this.updatedAtMs = 0,
+  });
+
+  factory PaActiveThread.fromJson(Map<String, dynamic> j) => PaActiveThread(
+    id: j['id'] as String? ?? '',
+    workspace: j['workspace'] as String? ?? '',
+    summary: j['summary'] as String? ?? '',
+    episodeIds: ((j['episode_ids'] as List?) ?? const [])
+        .whereType<String>()
+        .toList(growable: false),
+    updatedAtMs: (j['updated_at_ms'] as num?)?.toInt() ?? 0,
+  );
+}
+
+class PaEpisodePointer {
+  final String deviceId;
+  final String sessionId;
+  final List<int> seqRange;
+
+  const PaEpisodePointer({
+    this.deviceId = '',
+    this.sessionId = '',
+    this.seqRange = const [0, 0],
+  });
+
+  factory PaEpisodePointer.fromJson(Map<String, dynamic> j) => PaEpisodePointer(
+    deviceId: j['device_id'] as String? ?? '',
+    sessionId: j['session_id'] as String? ?? '',
+    seqRange: ((j['seq_range'] as List?) ?? const [])
+        .whereType<num>()
+        .map((n) => n.toInt())
+        .toList(growable: false),
+  );
+}
+
+class PaEpisode {
+  final String id;
+  final int timestampMs;
+  final String workspace;
+  final String source;
+  final String summary;
+  final List<String> decisions;
+  final List<String> signals;
+  final List<String> openLoops;
+  final PaEpisodePointer pointer;
+
+  const PaEpisode({
+    required this.id,
+    required this.timestampMs,
+    this.workspace = '',
+    this.source = 'session',
+    required this.summary,
+    this.decisions = const [],
+    this.signals = const [],
+    this.openLoops = const [],
+    this.pointer = const PaEpisodePointer(),
+  });
+
+  factory PaEpisode.fromJson(Map<String, dynamic> j) => PaEpisode(
+    id: j['id'] as String? ?? '',
+    timestampMs: (j['timestamp_ms'] as num?)?.toInt() ?? 0,
+    workspace: j['workspace'] as String? ?? '',
+    source: j['source'] as String? ?? 'session',
+    summary: j['summary'] as String? ?? '',
+    decisions: ((j['decisions'] as List?) ?? const [])
+        .whereType<String>()
+        .toList(growable: false),
+    signals: ((j['signals'] as List?) ?? const [])
+        .whereType<String>()
+        .toList(growable: false),
+    openLoops: ((j['open_loops'] as List?) ?? const [])
+        .whereType<String>()
+        .toList(growable: false),
+    pointer: j['pointer'] is Map
+        ? PaEpisodePointer.fromJson(
+            Map<String, dynamic>.from(j['pointer'] as Map),
+          )
+        : const PaEpisodePointer(),
+  );
+}
+
+class PaPrivateScope {
+  final String scopeKind;
+  final String scopeId;
+  final bool paPrivate;
+
+  const PaPrivateScope({
+    required this.scopeKind,
+    required this.scopeId,
+    required this.paPrivate,
+  });
+
+  factory PaPrivateScope.fromJson(Map<String, dynamic> j) => PaPrivateScope(
+    scopeKind: j['scope_kind'] as String? ?? 'session',
+    scopeId: j['scope_id'] as String? ?? '',
+    paPrivate: j['pa_private'] as bool? ?? false,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'scope_kind': scopeKind,
+    'scope_id': scopeId,
+    'pa_private': paPrivate,
+  };
+}
+
+class PaProfile {
+  final Map<String, String> tasteSlots;
+  final List<PaDodRule> dodRules;
+  final List<PaActiveThread> activeThreads;
+  final List<PaEpisode> episodes;
+  final List<PaPrivateScope> privateScopes;
+  final int version;
+
+  const PaProfile({
+    this.tasteSlots = const {},
+    this.dodRules = const [],
+    this.activeThreads = const [],
+    this.episodes = const [],
+    this.privateScopes = const [],
+    this.version = 0,
+  });
+
+  factory PaProfile.empty() => PaProfile(
+    tasteSlots: {for (final slot in PaTasteSlot.values) slot.wireKey: ''},
+  );
+
+  factory PaProfile.fromJson(Map<String, dynamic> j) {
+    final slots = <String, String>{
+      for (final slot in PaTasteSlot.values) slot.wireKey: '',
+    };
+    final rawSlots = j['taste_slots'];
+    if (rawSlots is Map) {
+      for (final entry in rawSlots.entries) {
+        final key = entry.key.toString();
+        if (slots.containsKey(key)) {
+          slots[key] = entry.value?.toString() ?? '';
+        }
+      }
+    }
+    return PaProfile(
+      tasteSlots: Map.unmodifiable(slots),
+      dodRules: ((j['dod_rules'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => PaDodRule.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      activeThreads: ((j['active_threads'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => PaActiveThread.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      episodes: ((j['episodes'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => PaEpisode.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      privateScopes: ((j['private_scopes'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => PaPrivateScope.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      version: (j['version'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  String slotValue(PaTasteSlot slot) => tasteSlots[slot.wireKey] ?? '';
+
+  bool isSessionPrivate(String sessionId) {
+    for (final scope in privateScopes) {
+      if (scope.scopeKind == 'session' && scope.scopeId == sessionId) {
+        return scope.paPrivate;
+      }
+    }
+    return false;
+  }
+
+  PaProfile copyWith({
+    Map<String, String>? tasteSlots,
+    List<PaDodRule>? dodRules,
+    List<PaActiveThread>? activeThreads,
+    List<PaEpisode>? episodes,
+    List<PaPrivateScope>? privateScopes,
+    int? version,
+  }) => PaProfile(
+    tasteSlots: tasteSlots ?? this.tasteSlots,
+    dodRules: dodRules ?? this.dodRules,
+    activeThreads: activeThreads ?? this.activeThreads,
+    episodes: episodes ?? this.episodes,
+    privateScopes: privateScopes ?? this.privateScopes,
+    version: version ?? this.version,
+  );
+}

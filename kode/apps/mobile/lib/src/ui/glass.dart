@@ -282,11 +282,13 @@ class GlassScaffold extends StatelessWidget {
     this.appBar,
     this.resizeToAvoidBottomInset,
     this.background,
+    this.suppressOrbs = false,
   });
   final Widget body;
   final PreferredSizeWidget? appBar;
   final bool? resizeToAvoidBottomInset;
   final Widget? background;
+  final bool suppressOrbs;
 
   @override
   Widget build(BuildContext context) {
@@ -296,6 +298,7 @@ class GlassScaffold extends StatelessWidget {
     final highContrast = MediaQuery.highContrastOf(context);
     final motion = GlassMotion.of(context);
     final showOrbs =
+        !suppressOrbs &&
         motion?.enabled == true &&
         !highContrast &&
         !MediaQuery.disableAnimationsOf(context);
