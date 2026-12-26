@@ -354,6 +354,11 @@
   function ConversationFilePreview({ file, useContextMenu }) {
     const [content, setContent] = useState(null), [error, setError] = useState('')
     const ext = file.path.split('.').pop().toLowerCase()
+    const html = /^html?$/i.test(ext) && file.path.split(/[\\/]/).at(-1).includes('.')
+    const [scriptApproval, setScriptApproval] = useState(null)
+    const previewIdentity = JSON.stringify([file.path, file.host, file.device, file.sessionId])
+    const jsEnabled = scriptApproval?.identity === previewIdentity && scriptApproval.content === content
+    if (scriptApproval && !jsEnabled) setScriptApproval(null)
     const image = attachmentKind(file.path) === 'image'
     const video = attachmentKind(file.path) === 'video'
     const { getTriggerProps } = useContextMenu?.() ?? {}
@@ -439,6 +444,7 @@
     const markdownContent = /^(md|markdown)$/.test(ext) && typeof content === 'string'
       ? (typeof localMarkdownFileLinks === 'function' ? localMarkdownFileLinks(content) : content)
       : content
+    const scriptLabel = html && (jsEnabled ? kodeT('停止 JS') : kodeT('启用 JS'))
     return h('section', { 'aria-label': file.path, className: 'kode-preview kode-file-preview' },
       h('header', { className: 'kode-preview-header' },
         h('div', { className: 'kode-file-heading', title: file.path },
@@ -449,17 +455,28 @@
         h('button', { type: 'button', onClick: () => navigator.clipboard.writeText(file.path).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('复制路径')),
         !file.node && (!file.host || file.host === 'local') && window.kodeDesktop?.revealPath &&
           h('button', { type: 'button', onClick: () => window.kodeDesktop.revealPath({ sessionId: String(file.sessionId), path: file.path }).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('显示文件位置')),
+        html && h('button', { type: 'button', disabled: content === null || Boolean(error),
+          'aria-pressed': jsEnabled, onClick: () => setScriptApproval(jsEnabled ? null : { identity: previewIdentity, content }) }, scriptLabel),
         insert && h('button', { type: 'button', onClick: () => { try { insert() } catch (error) { setError(error.message) } } }, kodeT('添加到对话')))),
       error ? h(Failure, { text: error }) : (image || video) && !url ? h('p', { role: 'status' }, '正在读取…') : image ? h('img', { ...mediaTrigger, src: url, alt: file.path, className: 'kode-file-media', onError: failed })
       : video ? h('video', { ...mediaTrigger, src: url, controls: true, playsInline: true, preload: 'metadata', className: 'kode-file-media', onError: failed })
       : content === null ? h('p', { role: 'status' }, '正在读取…')
-      : /^html?$/.test(ext) ? h('iframe', { sandbox: '', title: file.path, style: { width: '100%', height: '100%', border: 0 },
-          srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">${content}` })
+      : html ? h('iframe', { key: `${file.path}:${jsEnabled ? 'js' : 'safe'}`, sandbox: jsEnabled ? 'allow-scripts' : '',
+          title: file.path, style: { width: '100%', height: '100%', border: 0 }, srcDoc: htmlPreviewDocument(content, jsEnabled) })
       : /^(md|markdown)$/.test(ext) ? (typeof MarkdownDelegateProvider !== 'undefined'
           ? h(MarkdownDelegateProvider, { ...markdownDelegate, openFile: openPreviewMarkdownFile },
               h(MarkdownText, { text: markdownContent, labels: markdownLabels, omitHtml: true }))
           : h(MarkdownText, { text: markdownContent, labels: markdownLabels, omitHtml: true }))
       : h('pre', { className: 'kode-file-code' }, content))
+  }
+  function htmlPreviewDocument(content, jsEnabled) {
+    const policy = jsEnabled
+      ? "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none';"
+      : "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+    const meta = `<meta http-equiv="Content-Security-Policy" content="${policy}">`
+    // Match only leading markup so a later or commented-out head cannot delay enforcement.
+    const prologue = /^(?:[\s\uFEFF]|<!--[\s\S]*?-->)*(?:<!doctype html\s*>)?(?:\s|<!--[\s\S]*?-->)*(?:<html(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>)?(?:\s|<!--[\s\S]*?-->)*(?:<head(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>)?/i
+    return content.replace(prologue, opening => opening + meta)
   }
   function InlineFileChat({native,...props}) {
     const target = useSyncExternalStore(sharedStore.subscribe, sharedStore.getSnapshot)

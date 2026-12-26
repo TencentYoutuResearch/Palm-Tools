@@ -14,21 +14,58 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2959 / 2959 | 100.0% |
-| en | English | 2959 / 2959 | 100.0% |
-| ja | 日本語 | 2861 / 2959 | 96.7% |
-| es | Español | 2856 / 2959 | 96.5% |
-| fr | Français | 2856 / 2959 | 96.5% |
-| de | Deutsch | 2856 / 2959 | 96.5% |
-| ru | Русский | 2856 / 2959 | 96.5% |
-| pt | Português (Brasil) | 2856 / 2959 | 96.5% |
+| zh | 中文 | 3035 / 3035 | 100.0% |
+| en | English | 3035 / 3035 | 100.0% |
+| ja | 日本語 | 2900 / 3035 | 95.6% |
+| es | Español | 2895 / 3035 | 95.4% |
+| fr | Français | 2895 / 3035 | 95.4% |
+| de | Deutsch | 2895 / 3035 | 95.4% |
+| ru | Русский | 2895 / 3035 | 95.4% |
+| pt | Português (Brasil) | 2895 / 3035 | 95.4% |
 
-源文案 2959 条；Client 源码中尚未收录的中文文案 133 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 3035 条；Client 源码中尚未收录的中文文案 133 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 启用 JS | Enable JS | — | — | — | — | — | — |
+| 停止 JS | Stop JS | — | — | — | — | — | — |
+| 收件箱 | Inbox | — | — | — | — | — | — |
+| 巡检决策台 | Review desk | — | — | — | — | — | — |
+| {count} 条待批 | {count} pending | — | — | — | — | — | — |
+| 计划与待办 | Plans and tasks | — | — | — | — | — | — |
+| 待批队列 | Pending queue | — | — | — | — | — | — |
+| 此筛选下没有待办 | No pending items match this filter | — | — | — | — | — | — |
+| 收件箱已清空 | Inbox cleared | — | — | — | — | — | — |
+| 证据路径（{count}） | Evidence ({count}) | — | — | — | — | — | — |
+| 计划步骤（{count}） | Plan steps ({count}) | — | — | — | — | — | — |
+| 开草稿 | Create draft | — | — | — | — | — | — |
+| 放权此类 | Trust category | — | — | — | — | — | — |
+| ↑↓ 切换 · {shortcut}↵ 批准 · Esc 关闭 | ↑↓ Select · {shortcut}↵ Approve · Esc Close | — | — | — | — | — | — |
+| 低风险 | Low risk | — | — | — | — | — | — |
+| 中风险 | Medium risk | — | — | — | — | — | — |
+| 高风险 | High risk | — | — | — | — | — | — |
+| 预期收益 | Expected benefit | — | — | — | — | — | — |
+| 提案 | Proposals | — | — | — | — | — | — |
+| 待办 | Task | — | — | — | — | — | — |
+| 提案与待办收件箱（{count} 条待处理） | Proposal and task inbox ({count} pending) | — | — | — | — | — | — |
+| 提案与待办收件箱 | Proposal and task inbox | — | — | — | — | — | — |
+| 批准本次 | Approve once | — | — | — | — | — | — |
+| 开 worktree 草稿 | Create worktree draft | — | — | — | — | — | — |
+| 放权此类自动做 | Trust this category to run automatically | — | — | — | — | — | — |
+| 忽略并降权 | Dismiss and lower trust | — | — | — | — | — | — |
+| 放权需要已批准的低风险类别，且伙伴权限上限须允许编辑。 | Trust requires an approved low-risk category and a partner permission ceiling that allows edits. | — | — | — | — | — | — |
+| 收件箱操作失败：{error} | Inbox action failed: {error} | — | — | — | — | — | — |
+| 已处理此待办。 | Item handled. | — | — | — | — | — | — |
+| 所有伙伴目前都没有需要你处理的事项。 | No items need your attention across your partners. | — | — | — | — | — | — |
+| 正在读取收件箱 | Loading inbox | — | — | — | — | — | — |
+| 类别：{category} | Category: {category} | — | — | — | — | — | — |
+| 风险：{risk} | Risk: {risk} | — | — | — | — | — | — |
+| 预期收益：{impact} | Expected benefit: {impact} | — | — | — | — | — | — |
+| 证据 | Evidence | — | — | — | — | — | — |
+| 计划步骤 | Plan steps | — | — | — | — | — | — |
+| 进入伙伴工作台 | Open partner workspace | — | — | — | — | — | — |
 |  · 伙伴设置 |  · partner settings |  · パートナー設定 |  · configuración del compañero |  · configuration du partenaire |  · Partnerkonfiguration |  · настройки партнёра |  · configurações do parceiro |
 |  · 同步到企微 {name} |  · synced to WeCom {name} |  · WeCom {name} に同期 |  · sincronizado con WeCom {name} |  · synchronisé avec WeCom {name} |  · mit WeCom {name} synchronisiert |  · синхронизация с WeCom {name} |  · sincronizado com WeCom {name} |
 |  · 批准后全额返还，6 小时恢复至上限 |  · Fully refunded after approval, back to the limit in 6 hours |  · 承認後に全額戻り、6 時間で上限まで回復 |  · Reembolso completo tras la aprobación; el límite se recupera en 6 horas |  · remboursé intégralement après approbation, plafond rétabli en 6 heures |  · Nach der Genehmigung vollständig erstattet, in 6 Stunden wieder am Limit |  · Полный возврат после одобрения, лимит восстановится через 6 часов |  · Reembolso integral após aprovação, de volta ao limite em 6 horas |
@@ -2661,6 +2698,8 @@
 | 跟随全局设置（当前全局会话通信已关闭）。 | Follows global setting (global session messaging is currently off). | グローバル設定に従います（現在グローバルのセッション通信はオフです）。 | Sigue la configuración global (la mensajería global está desactivada). | Suit le réglage global (la messagerie globale est actuellement désactivée). | Folgt der globalen Einstellung (globale Sitzungskommunikation ist derzeit aus). | Следует глобальным настройкам (обмен сообщениями сейчас выключен). | Segue a configuração global (a comunicação global de sessões está desativada). |
 | 跟随全局默认 | Follow global default | グローバル既定に従う | Seguir valor global | Suivre la valeur globale | Globaler Standard | По глобальным настройкам | Seguir padrão global |
 | 跟随头像背景 | Match avatar background | アバターの背景に合わせる | Igualar el fondo del avatar | Reprendre l’arrière-plan de l’avatar | Wie Avatar-Hintergrund | Совпадать с фоном аватара | Acompanhar o fundo do avatar |
+| 跟随 Kode 语言 | Follow Kode language | Kode の言語に合わせる | Seguir el idioma de Kode | Suivre la langue de Kode | Kode-Sprache verwenden | Следовать языку Kode | Seguir o idioma do Kode |
+| 跟随 Kode 语言（当前：{language}） | Follow Kode language (current: {language}) | Kode の言語に合わせる（現在：{language}） | Seguir el idioma de Kode (actual: {language}) | Suivre la langue de Kode (actuelle : {language}) | Kode-Sprache verwenden (aktuell: {language}) | Следовать языку Kode (текущий: {language}) | Seguir o idioma do Kode (atual: {language}) |
 | 跟随系统 | Follow system | システム設定に従う | Seguir el sistema | Suivre le système | Systemeinstellung verwenden | Язык системы | Seguir o sistema |
 | 跟随统计范围 | Follow stats range | 統計範囲に連動 | Seguir el rango de estadísticas | Suivre la plage des statistiques | Wie Statistikzeitraum | Следовать диапазону статистики | Acompanhar o intervalo das estatísticas |
 | 跟随记忆开关 | Follow memory switch | メモリ設定に従う | Seguir interruptor de memoria | Suivre le réglage mémoire | Speicher-Schalter folgen | Как переключатель памяти | Seguir chave de memória |
@@ -2712,6 +2751,8 @@
 | 这台电脑的 dsh 里还没有可用的 Agent。 | No Agent is available in dsh on this computer. | このコンピューターの dsh には利用可能な Agent がまだありません。 | Aún no hay ningún Agent disponible en dsh en este equipo. | Aucun Agent disponible dans dsh sur cet ordinateur. | Noch kein Agent in dsh auf diesem Computer verfügbar. | В dsh на этом компьютере пока нет доступного Agent. | Ainda não há Agent disponível no dsh deste computador. |
 | 这台电脑的 ~/.claude、~/.agents、~/.codex 等 skills 目录里没有找到技能。 | No skills found in ~/.claude, ~/.agents, ~/.codex, or other skills directories on this computer. | このコンピューターの ~/.claude、~/.agents、~/.codex などの skills ディレクトリにスキルが見つかりませんでした。 | No se encontraron skills en ~/.claude, ~/.agents, ~/.codex ni otros directorios de skills de este equipo. | Aucun Skill trouvé dans les répertoires skills ~/.claude, ~/.agents, ~/.codex, etc. de cet ordinateur. | In ~/.claude, ~/.agents, ~/.codex und anderen skills-Verzeichnissen auf diesem Computer wurden keine Skills gefunden. | В каталогах навыков ~/.claude, ~/.agents, ~/.codex и других на этом компьютере навыки не найдены. | Nenhuma Habilidade encontrada nos diretórios de skills ~/.claude, ~/.agents, ~/.codex ou outros neste computador. |
 | 这条记忆已失效或已被废弃，请刷新后重试。 | This memory is inactive or deprecated. Refresh and try again. | このメモリは無効か、すでに廃止されています。更新してから再試行してください。 | Esta memoria está inactiva o marcada como obsoleta. Actualiza e inténtalo de nuevo. | Cette mémoire est inactive ou dépréciée. Actualisez et réessayez. | Diese Erinnerung ist inaktiv oder als veraltet markiert. Aktualisieren und erneut versuchen. | Эта запись неактивна или помечена как устаревшая. Обновите и повторите попытку. | Esta memória está inativa ou descontinuada. Atualize e tente novamente. |
+| 记忆索引路径无效，需要指向 backend 的 MEMORY.md 文件。 | The memory index path is invalid. It must point to the backend's MEMORY.md file. | メモリ索引のパスが無効です。backend の MEMORY.md ファイルを指定してください。 | La ruta del índice de memoria no es válida. Debe apuntar al archivo MEMORY.md del backend. | Le chemin de l'index de mémoire est invalide. Il doit désigner le fichier MEMORY.md du backend. | Der Pfad zum Speicherindex ist ungültig. Er muss auf die MEMORY.md-Datei des Backends zeigen. | Недопустимый путь к индексу памяти. Он должен указывать на файл MEMORY.md backend. | O caminho do índice de memória é inválido. Ele deve apontar para o arquivo MEMORY.md do backend. |
+| 观察池中的记忆通过使用反馈转正或淘汰，不能撤销。 | A memory in the observation pool is admitted or dropped by usage feedback; it cannot be reverted. | 観察プールのメモリは使用フィードバックで採用または除外されます。取り消すことはできません。 | Una memoria en el grupo de observación se admite o se descarta según el uso; no se puede revertir. | Une mémoire en cours d'observation est admise ou écartée selon les retours d'utilisation ; elle ne peut pas être rétablie. | Ein Speichereintrag im Beobachtungspool wird durch Nutzungsfeedback aufgenommen oder verworfen; er kann nicht zurückgenommen werden. | Запись в пуле наблюдения принимается или удаляется по отзывам об использовании; отменить её нельзя. | Uma memória no pool de observação é admitida ou descartada pelo feedback de uso; não pode ser revertida. |
 | 这段时间里伙伴的提醒先攒着，结束后合成一条发给你。定时任务照常运行。 | During this window, partner notifications are held and sent to you as one message when it ends. Scheduled tasks still run as usual. | この間はパートナーからの通知を保留し、終了後に 1 件にまとめて送信します。定期タスクは通常どおり実行されます。 | Durante este intervalo, los avisos del compañero se acumulan y al terminar te llegan en un único mensaje. Las tareas programadas siguen ejecutándose con normalidad. | Pendant cette période, les notifications du partenaire sont regroupées et vous sont envoyées en un seul message à la fin. Les tâches planifiées continuent normalement. | In diesem Zeitraum werden die Hinweise des Partners gesammelt und danach als eine Nachricht an dich gesendet. Geplante Aufgaben laufen wie gewohnt weiter. | В этот период уведомления от партнёра копятся, а по окончании приходят вам одним сообщением. Запланированные задачи работают как обычно. | Durante esse período, os avisos do parceiro ficam acumulados e chegam a você em uma única mensagem ao final. As tarefas agendadas continuam funcionando normalmente. |
 | 进入会话 {name} | Open session {name} | — | — | — | — | — | — |
 | 进入会话 ↗ | Open session ↗ | セッションを開く ↗ | Abrir sesión ↗ | Ouvrir la session ↗ | Sitzung öffnen ↗ | Открыть сессию ↗ | Abrir sessão ↗ |
@@ -2988,3 +3029,38 @@
 | 回执摘要 | Receipt summary | 返信サマリー | Resumen de respuesta | Résumé du retour | Rückmeldungsübersicht | Сводка ответа | Resumo do retorno |
 | 原绑定伙伴不可用，派发已中止且不做静默降级。请重新选择可用伙伴或改用 Agent / 模型职责。 | The bound partner is unavailable. Dispatch was aborted without silent fallback. Choose another partner or switch to an Agent/model role. | 紐付けられたパートナーは利用できません。サイレントフォールバックは行わず委任を中止しました。別のパートナーを選ぶか、Agent / モデル役割へ切り替えてください。 | El compañero vinculado no está disponible. El envío se canceló sin degradación silenciosa. Elige otro compañero o cambia a un rol de Agent/modelo. | Le partenaire associé est indisponible. L’envoi a été interrompu sans repli silencieux. Choisissez un autre partenaire ou passez à un rôle Agent/modèle. | Der verknüpfte Partner ist nicht verfügbar. Die Delegation wurde ohne stilles Fallback abgebrochen. Wähle einen anderen Partner oder wechsle zu einer Agent-/Modellrolle. | Привязанный партнёр недоступен. Делегирование остановлено без скрытого отката. Выберите другого партнёра или переключитесь на роль Agent / модели. | O parceiro vinculado está indisponível. O envio foi interrompido sem fallback silencioso. Escolha outro parceiro ou mude para um papel de Agent/modelo. |
 | 派发失败： | Dispatch failed:  | 委任に失敗しました： | Error de envío:  | Échec de l’envoi :  | Delegation fehlgeschlagen:  | Ошибка делегирования:  | Falha no envio:  |
+| 采用 {used} · 存疑 {flagged} | Used {used} · Flagged {flagged} | 採用 {used} · 疑問 {flagged} | Usado {used} · En duda {flagged} | Utilisée {used} · Contestée {flagged} | Genutzt {used} · Fraglich {flagged} | Использовано {used} · Спорно {flagged} | Usado {used} · Em dúvida {flagged} |
+| +{n} 路径 | +{n} paths | +{n} パス | +{n} rutas | +{n} chemins | +{n} Pfade | +{n} путей | +{n} caminhos |
+| 收起详情 | Hide details | 詳細を閉じる | Ocultar detalles | Masquer les détails | Details ausblenden | Скрыть подробности | Ocultar detalhes |
+| 详情与复核记录 | Details & review log | 詳細と確認履歴 | Detalles e historial de revisión | Détails et historique de vérification | Details & Prüfverlauf | Подробности и история проверок | Detalhes e histórico de revisão |
+| 收起溯源 | Hide provenance | 出典を閉じる | Ocultar origen | Masquer l’origine | Herkunft ausblenden | Скрыть источники | Ocultar origem |
+| 溯源与依据 ({n}) | Provenance & evidence ({n}) | 出典と根拠 ({n}) | Origen y evidencias ({n}) | Origine et preuves ({n}) | Herkunft & Belege ({n}) | Источники и подтверждения ({n}) | Origem e evidências ({n}) |
+| 健康记录 | Health log | 健全性履歴 | Registro de salud | Historique de santé | Statusverlauf | История состояния | Histórico de saúde |
+| 图片 | Image | 画像 | Imagen | Image | Bild | Изображение | Imagem |
+| {n} 行 | {n} lines | {n} 行 | {n} líneas | {n} lignes | {n} Zeilen | {n} строк | {n} linhas |
+| 复制代码 | Copy code | コードをコピー | Copiar código | Copier le code | Code kopieren | Копировать код | Copiar código |
+| 收起代码块 | Collapse code block | コードブロックを折りたたむ | Contraer bloque de código | Réduire le bloc de code | Codeblock einklappen | Свернуть блок кода | Recolher bloco de código |
+| 展开全部 {n} 行代码 | Expand all {n} lines | 全 {n} 行のコードを展開 | Mostrar las {n} líneas de código | Afficher les {n} lignes de code | Alle {n} Codezeilen anzeigen | Развернуть все {n} строк кода | Expandir todas as {n} linhas de código |
+| 将替代旧记忆 | Supersedes memory | 旧メモリを置換 | Reemplazará a la memoria | Remplace la mémoire | Ersetzt bestehende Erinnerung | Заменяет память | Substituirá a memória |
+| 对比视图 | Diff view | 差分表示 | Vista de diferencias | Mode de comparaison | Diff-Ansicht | Режим сравнения | Modo de comparação |
+| 并排对比 | Side by side | 並列比較 | Lado a lado | Côte à côte | Nebeneinander | Рядом | Lado a lado |
+| 统一视图 | Unified | 統合表示 | Vista unificada | Vue unifiée | Einheitlich | Единый вид | Unificado |
+| 本次提议 | This proposal | 今回の提案 | Esta propuesta | Cette proposition | Dieser Vorschlag | Это предложение | Esta proposta |
+| 更多操作 | More actions | その他の操作 | Más acciones | Plus d’actions | Weitere Aktionen | Другие действия | Mais ações |
+| 复制完整 ID | Copy full ID | 完全な ID をコピー | Copiar ID completo | Copier l’ID complet | Vollständige ID kopieren | Скопировать полный ID | Copiar ID completo |
+| 拉黑（扣 2.0 能量） | Blacklist (-2.0 energy) | ブラックリスト（エネルギー -2.0） | Bloquear (-2.0 de energía) | Mettre sur liste noire (-2,0 d’énergie) | Sperren (-2,0 Energie) | В чёрный список (-2.0 энергии) | Bloquear (-2,0 de energia) |
+| 引用记忆预览 | Referenced memory preview | 参照メモリのプレビュー | Vista previa de memoria referenciada | Aperçu de la mémoire référencée | Vorschau der verknüpften Erinnerung | Предпросмотр связанной памяти | Prévia da memória referenciada |
+| 关闭预览 | Close preview | プレビューを閉じる | Cerrar vista previa | Fermer l’aperçu | Vorschau schließen | Закрыть предпросмотр | Fechar prévia |
+| 正在加载关联记忆… | Loading referenced memory… | 参照メモリを読み込み中… | Cargando memoria referenciada… | Chargement de la mémoire référencée… | Verknüpfte Erinnerung wird geladen… | Загрузка связанной памяти… | Carregando memória referenciada… |
+| 未找到对应记忆，或当前无权限查看该条目。 | Memory not found, or you do not have permission to view this entry. | 対象のメモリが見つからないか、閲覧権限がありません。 | No se encontró la memoria o no tienes permiso para ver esta entrada. | Mémoire introuvable ou autorisation insuffisante pour consulter cette entrée. | Erinnerung nicht gefunden oder keine Berechtigung zur Ansicht dieses Eintrags. | Запись памяти не найдена или нет прав для её просмотра. | Memória não encontrada ou sem permissão para visualizar este item. |
+| 在已入库中查看 | View in approved | 承認済みで表示 | Ver en aprobadas | Voir dans les mémoires approuvées | In bestätigten anzeigen | Открыть в сохранённых | Ver nas aprovadas |
+| 目标记忆 {id} 不在当前视图或筛选范围内 | Target memory {id} is outside the current view or filter | 対象のメモリ {id} は現在の表示または絞り込み範囲外です | La memoria destino {id} está fuera de la vista o filtro actual | La mémoire cible {id} ne figure pas dans la vue ou le filtre actuel | Zielerinnerung {id} liegt außerhalb der aktuellen Ansicht oder Filterung | Целевая память {id} не входит в текущий вид или фильтр | A memória de destino {id} está fora da visualização ou filtro atual |
+| 替代旧记忆 | Supersedes | 旧メモリを置換 | Reemplaza | Remplace | Ersetzt | Заменяет | Substitui |
+| 作者能量 {energy}/{max} | Author energy {energy}/{max} | 作成者エネルギー {energy}/{max} | Energía del autor {energy}/{max} | Énergie de l’auteur {energy}/{max} | Autorenenergie {energy}/{max} | Энергия автора {energy}/{max} | Energia do autor {energy}/{max} |
+| 提议理由 | Rationale | 提案理由 | Motivo | Justification | Begründung | Причина | Justificativa |
+| 重置筛选 | Reset filter | 絞り込みをリセット | Restablecer filtro | Réinitialiser le filtre | Filter zurücksetzen | Сбросить фильтр | Redefinir filtro |
+| 关闭提示 | Dismiss notice | 通知を閉じる | Cerrar aviso | Fermer l’avis | Hinweis schließen | Закрыть уведомление | Fechar aviso |
+| 溯源信息 | Provenance | 出典情報 | Origen | Origine | Herkunft | Источники | Origem |
+| 暂未在当前会话中找到该通信消息 | This relay message could not be located in the current session | 現在のセッションでこの通信メッセージが見つかりませんでした | No se pudo localizar este mensaje de comunicación en la sesión actual | Ce message de communication est introuvable dans la session en cours | Diese Kommunikationsnachricht konnte in der aktuellen Sitzung nicht gefunden werden | Не удалось найти это сообщение связи в текущей сессии | Não foi possível localizar esta mensagem de comunicação na sessão atual |
+| 会话通信消息不支持编辑 | Session relay messages cannot be edited | セッション通信メッセージは編集できません | Los mensajes de comunicación entre sesiones no se pueden editar | Les messages de relais entre sessions ne peuvent pas être modifiés | Sitzungs-Relay-Nachrichten können nicht bearbeitet werden | Сообщения обмена между сессиями нельзя редактировать | Mensagens de comunicação entre sessões não podem ser editadas |
+| 系统提醒消息不支持编辑 | System notice messages cannot be edited | システム通知メッセージは編集できません | Los mensajes de aviso del sistema no se pueden editar | Les messages d’avis système ne peuvent pas être modifiés | Systemhinweise können nicht bearbeitet werden | Системные уведомления нельзя редактировать | Mensagens de aviso do sistema não podem ser editadas |

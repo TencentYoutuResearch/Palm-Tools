@@ -23,7 +23,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
   await Promise.all([mkdir(home), mkdir(project), mkdir(child)])
   const fixtures = [
     ['tests.js', project, 'export const ok = true'],
-    ['talk.html', child, '<h1>Code review</h1>'],
+    ['talk.html', child, '<!DOCTYPE html><html><head><title>Review</title></head><body><h1>Code review</h1></body></html>'],
     ['pond.png', project, png],
   ]
   for (const [name, directory, contents] of fixtures) await writeFile(join(directory, name), contents)
@@ -130,12 +130,34 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     } else {
       for (let i = 0; hookSlots[0] === null && !hookSlots[1] && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10))
       cursor = 0
-      const body = Preview(props).children.at(-1)
+      const render = (previewProps = props) => { cursor = 0; return Preview(previewProps) }
+      const toggle = tree => findNode(tree, node => typeof node.props?.['aria-pressed'] === 'boolean')
+      const tree = render()
+      const body = tree.children.at(-1)
       assert.equal(body.type, name.endsWith('.html') ? 'iframe' : 'pre')
       if (body.type === 'iframe') {
         assert.equal(body.props.sandbox, '')
-        assert.ok(body.props.srcDoc.endsWith(expected))
-      } else assert.equal(body.children[0], expected)
+        assert.match(body.props.srcDoc, /^<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy"/)
+        assert.equal(toggle(tree).props['aria-pressed'], false)
+        toggle(tree).props.onClick()
+        const enabled = render()
+        const frame = enabled.children.at(-1)
+        assert.equal(frame.props.sandbox, 'allow-scripts')
+        assert.doesNotMatch(frame.props.sandbox, /allow-same-origin/)
+        assert.match(frame.props.srcDoc, /script-src 'unsafe-inline';.*connect-src 'none'/)
+        assert.notEqual(frame.props.key, body.props.key)
+        toggle(enabled).props.onClick()
+        assert.equal(render().children.at(-1).props.sandbox, '')
+        toggle(render()).props.onClick()
+        assert.equal(render({ ...props, file: { ...props.file, path: 'next.HTML' } }).children.at(-1).props.sandbox, '')
+        assert.equal(render().children.at(-1).props.sandbox, '')
+        toggle(render()).props.onClick()
+        hookSlots[0] += '\n'
+        assert.equal(render().children.at(-1).props.sandbox, '')
+      } else {
+        assert.ok(!toggle(tree))
+        assert.equal(body.children[0], expected)
+      }
     }
   }
   // The native mention seat says "missing" for paths outside its workspace.

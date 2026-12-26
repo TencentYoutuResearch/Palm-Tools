@@ -12,6 +12,7 @@ button[data-kode-kind="video"]{--kode-reference-icon:url("data:image/svg+xml,%3C
 .kode-preview-actions{margin-inline-start:auto;justify-content:flex-end}
 .kode-preview button,.kode-preview-actions a{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;min-height:26px;margin:0;padding:2px 7px;border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:12px;text-decoration:none;cursor:pointer}
 .kode-preview-actions :is(button,a){flex:none;height:26px;line-height:1;white-space:nowrap;border-color:var(--dsw-alias-border-l,var(--dsw-alias-border-l2))}
+.kode-preview .kode-preview-actions button[aria-pressed=true]{background:var(--dsw-alias-interactive-bg-hover);border-color:currentColor}
 .kode-preview :is(button,a):hover{background:var(--dsw-alias-interactive-bg-hover);color:inherit;text-decoration:none}
 .kode-preview :is(button,a,input):focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-accent-primary,var(--dsw-alias-state-business-primary,#3d6ff5)));outline-offset:1px}
 .kode-preview-trail button{max-width:100%;overflow-wrap:anywhere;text-align:start}

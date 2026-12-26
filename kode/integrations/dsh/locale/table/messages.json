@@ -22,6 +22,12 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "启用 JS": {
+      "en": "Enable JS"
+    },
+    "停止 JS": {
+      "en": "Stop JS"
+    },
     "收件箱": {
       "en": "Inbox"
     },
