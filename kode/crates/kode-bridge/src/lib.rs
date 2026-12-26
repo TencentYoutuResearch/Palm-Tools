@@ -1245,6 +1245,7 @@ pub(crate) fn build_router_with_pairings(
         .merge(remote_hosts::api::router(Arc::clone(&ctx), jobs, ops))
         .route("/api/v1/pa/state", get(messaging::pa_local::state))
         .route("/api/v1/pa/messages", post(messaging::pa_local::message))
+        .route("/api/v1/pa/messages/:id", get(messaging::pa_local::message_state))
         .route("/api/v1/pa/proposals", get(messaging::pa_local::proposals))
         .route("/api/v1/pa/proposals/:id/review", post(messaging::pa_local::review))
         .route("/api/v1/pa/profile", get(messaging::pa_local::profile).put(messaging::pa_local::update_profile))

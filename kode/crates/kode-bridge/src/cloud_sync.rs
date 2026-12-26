@@ -1786,21 +1786,24 @@ impl CloudSyncManager {
         let (socket, _) = connect_async(request)
             .await
             .map_err(|error| format!("WebSocket connect failed: {error}"))?;
-        let supports_pa_summary = if kind == BackendKind::AccountRelay {
-            let health = self.inner.client.get(format!("{server_url}/healthz"))
-                .timeout(Duration::from_secs(2)).send().await;
-            match health.and_then(reqwest::Response::error_for_status) {
-                Ok(response) => response.json::<Value>().await.ok().is_some_and(|health| {
-                    health["capabilities"].as_array().is_some_and(|capabilities| {
-                        capabilities.iter().any(|cap| cap == kode_relay_protocol::FEATURE_DEVICE_SUMMARY)
-                    })
-                }),
-                Err(_) => false,
-            }
+        let health = if kind == BackendKind::AccountRelay {
+            self.inner.client.get(format!("{server_url}/healthz"))
+                .timeout(Duration::from_secs(2)).send().await.ok()
         } else {
-            false
+            None
         };
-        self.run_agent_socket(socket, generation, device_id, kind, supports_pa_summary).await
+        let health = match health.and_then(|response| response.error_for_status().ok()) {
+            Some(response) => response.json::<Value>().await.ok(),
+            None => None,
+        };
+        let supports = |feature: &str| health.as_ref()
+            .and_then(|health| health["capabilities"].as_array())
+            .is_some_and(|capabilities| capabilities.iter().any(|cap| cap == feature));
+        self.run_agent_socket(
+            socket, generation, device_id, kind,
+            supports(kode_relay_protocol::FEATURE_DEVICE_SUMMARY),
+            supports(kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC),
+        ).await
     }
 
     async fn run_agent_socket<S>(
@@ -1810,6 +1813,7 @@ impl CloudSyncManager {
         device_id: String,
         kind: BackendKind,
         supports_pa_summary: bool,
+        supports_pa_activity: bool,
     ) -> Result<(), String>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -1851,6 +1855,9 @@ impl CloudSyncManager {
             kode_relay_protocol::PA_LEASE_RENEW_INTERVAL_MS as u64,
         ));
         pa_renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pa_activity = tokio::time::interval(Duration::from_secs(2));
+        pa_activity.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut sent_activity = None;
         let mut pa_summary = tokio::time::interval(Duration::from_secs(60));
         pa_summary.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -1867,6 +1874,18 @@ impl CloudSyncManager {
                     let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
                     socket.send(Message::Text(raw)).await
                         .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                }
+                _ = pa_activity.tick(), if supports_pa_activity => {
+                    if let Some(batch) = crate::messaging::pa_local::activity_batch(&self.inner.ctx).await {
+                        if !batch.0.is_empty() && sent_activity.as_ref() != Some(&batch) {
+                            let (episodes, threads) = batch.clone();
+                            let frame = kode_relay_protocol::AgentFrame::PaEpisodeUpsert { episodes, threads };
+                            let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                            socket.send(Message::Text(raw)).await
+                                .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                            sent_activity = Some(batch);
+                        }
+                    }
                 }
                 _ = pa_summary.tick(), if kind == BackendKind::AccountRelay && supports_pa_summary => {
                     let frame = kode_relay_protocol::AgentFrame::DeviceSummary(
@@ -1984,7 +2003,7 @@ impl CloudSyncManager {
                                     {
                                         pa_epoch = Some(epoch);
                                         let message_ids = crate::messaging::pa_local::accept_inbox(
-                                            &self.inner.ctx, pending_inbox,
+                                            &self.inner.ctx, pending_inbox, lease_expires_at_ms,
                                         ).await;
                                         if !message_ids.is_empty() {
                                             let frame = kode_relay_protocol::AgentFrame::PaInboxAck {
@@ -2163,9 +2182,9 @@ impl CloudSyncManager {
     fn agent_capabilities(&self) -> Vec<String> {
         let mut capabilities = machine_capabilities();
         capabilities.push(kode_relay_protocol::FEATURE_SETUP_HISTORY.into());
-        capabilities.push(kode_relay_protocol::FEATURE_DEVICE_SUMMARY.into());
         if self.inner.ctx.node_hub.lock().upgrade().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_DISPATCH_CREATE.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_HOST.into());
         }
         if self.inner.ctx.peer_relay.declaration().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_PEER_LINK.into());
@@ -2717,6 +2736,8 @@ pub(crate) fn node_os_arch() -> String {
 
 pub(crate) fn machine_capabilities() -> Vec<String> {
     let mut capabilities = crate::worker_inventory::worker_capabilities();
+    capabilities.push(kode_relay_protocol::FEATURE_DEVICE_SUMMARY.into());
+    capabilities.push(kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC.into());
     capabilities.extend(
         ["git", "docker", "xcodebuild", "cargo", "node"]
             .into_iter()
@@ -3690,7 +3711,7 @@ mod tests {
             }
             let agent = manager.clone();
             let task = tokio::spawn(async move {
-                agent.run_agent_socket(socket, 0, "fixture".into(), kind, false).await
+                agent.run_agent_socket(socket, 0, "fixture".into(), kind, false, false).await
             });
             tokio::time::timeout(Duration::from_secs(3), async {
                 let mut snapshots = 0;

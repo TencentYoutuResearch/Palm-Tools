@@ -25,6 +25,17 @@ static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 struct LocalState {
     profile: PaCognitiveProfile,
     inbox: Vec<PaInboxMessage>,
+    receipts: std::collections::BTreeMap<String, Value>,
+    ledger: std::collections::VecDeque<ActivityEntry>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ActivityEntry {
+    kind: String,
+    session: String,
+    workspace: String,
+    seq: u64,
+    timestamp_ms: u64,
 }
 
 fn hub(ctx: &Ctx) -> Result<Arc<Hub>, ApiError> {
@@ -82,7 +93,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
             "lease_expires_at_ms": null, "active_session_cursor": null
         },
         "snapshot": snapshot, "devices": devices,
-        "pending_inbox_count": local.inbox.len(), "pending_proposals_count": 0
+        "pending_inbox_count": local.inbox.len().saturating_sub(local.receipts.len()), "pending_proposals_count": 0
     })))
 }
 
@@ -113,26 +124,90 @@ pub(crate) async fn message(
         target_device_id: input.target_device_id,
         context_proposal_id: input.context_proposal_id,
     };
-    let id = enqueue(&hub, proposed).await?;
+    let id = enqueue(&hub, proposed.clone()).await?;
+    let mut proposed = proposed;
+    proposed.message_id = id.clone();
+    let receipt = dispatch(&ctx, &hub, &proposed).await.ok();
+    let (code, status) = if receipt.is_some() {
+        (StatusCode::OK, "dispatched")
+    } else {
+        (StatusCode::ACCEPTED, "queued_offline")
+    };
     Ok((
-        StatusCode::ACCEPTED,
+        code,
         Json(json!({
-            "message_id": id, "status": "queued_offline",
-            "primary_device_id": hub.node_id(), "pa_epoch": 0
+            "message_id": id, "status": status,
+            "primary_device_id": hub.node_id(), "pa_epoch": 0,
+            "session": receipt,
         })),
     ))
 }
 
-pub(crate) async fn accept_inbox(ctx: &Ctx, messages: Vec<PaInboxMessage>) -> Vec<String> {
+pub(crate) async fn message_state(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let hub = hub(&ctx)?;
+    let (_, state) = load(&hub)?;
+    if !state.inbox.iter().any(|message| message.message_id == id) {
+        return Err(ApiError::NotFound("PA message not found".into()));
+    }
+    let receipt = state.receipts.get(&id);
+    Ok(Json(json!({
+        "message_id": id,
+        "status": if receipt.is_some() { "dispatched" } else { "queued_offline" },
+        "session": receipt,
+    })))
+}
+
+pub(crate) async fn accept_inbox(
+    ctx: &Arc<Ctx>,
+    messages: Vec<PaInboxMessage>,
+    expires_at: i64,
+) -> Vec<String> {
     let Ok(hub) = hub(ctx) else { return Vec::new() };
     let mut accepted = Vec::new();
-    for message in messages {
-        let id = message.message_id.clone();
-        if enqueue(&hub, message).await.is_ok() {
-            accepted.push(id);
+    for mut message in messages {
+        if crate::now_ms() as i64 >= expires_at {
+            break;
+        }
+        let remote_id = message.message_id.clone();
+        if let Ok(id) = enqueue(&hub, message.clone()).await {
+            message.message_id = id;
+            if dispatch(ctx, &hub, &message).await.is_ok() {
+                accepted.push(remote_id);
+            }
         }
     }
     accepted
+}
+
+async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result<Value, ApiError> {
+    if let Some(receipt) = load(hub)?.1.receipts.get(&message.message_id) {
+        return Ok(receipt.clone());
+    }
+    use sha2::{Digest, Sha256};
+    let key = format!(
+        "pa-message-{:x}",
+        Sha256::digest(message.message_id.as_bytes())
+    );
+    let receipt = crate::hosted_sessions::create_dispatched_session(
+        ctx.clone(),
+        json!({
+            "idempotency_key": key,
+            "title": "Global PA",
+            "prompt": message.text,
+            "permission_mode": "plan",
+        }),
+    )
+    .await?;
+    let _write = WRITES.lock().await;
+    let (revision, mut state) = load(hub)?;
+    state
+        .receipts
+        .insert(message.message_id.clone(), receipt.clone());
+    save(hub, revision, &state)?;
+    Ok(receipt)
 }
 
 async fn enqueue(hub: &Hub, message: PaInboxMessage) -> Result<String, ApiError> {
@@ -318,7 +393,15 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             let (Some(hub), Some(ctx)) = (hub.upgrade(), ctx.upgrade()) else {
                 break;
             };
-            if !matches!(event.r#type.as_str(), "message" | "session.turn_finished") {
+            if !matches!(
+                event.r#type.as_str(),
+                "message"
+                    | "session.turn_finished"
+                    | "session.created"
+                    | "session.updated"
+                    | "session.status"
+                    | "session.exited"
+            ) {
                 continue;
             }
             let Some((session, workspace)) =
@@ -336,7 +419,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 continue;
             };
             let _write = WRITES.lock().await;
-            let Ok((revision, mut local)) = load(&hub) else {
+            let Ok((mut revision, mut local)) = load(&hub) else {
                 continue;
             };
             if private(
@@ -347,6 +430,30 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             ) {
                 pending.remove(&event.session_id);
                 continue;
+            }
+            if event.r#type != "message" {
+                if let Some(seq) = event.seq {
+                    while local.ledger.len() >= 512 {
+                        local.ledger.pop_front();
+                    }
+                    local.ledger.push_back(ActivityEntry {
+                        kind: if event.payload["restart_interrupted"].is_string()
+                            || event.payload["outcome"] == "interrupted"
+                        {
+                            "session.interrupted".into()
+                        } else {
+                            event.r#type.clone()
+                        },
+                        session: session.clone(),
+                        workspace: workspace.clone(),
+                        seq,
+                        timestamp_ms: event.ts,
+                    });
+                    if save(&hub, revision, &local).is_err() {
+                        continue;
+                    }
+                    revision += 1;
+                }
             }
             if event.r#type == "message" {
                 let Some(seq) = event.seq else { continue };
@@ -387,6 +494,12 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                     pending.insert(event.session_id, episode);
                 }
                 continue;
+            }
+            if event.r#type != "session.turn_finished" {
+                continue;
+            }
+            if let Some(seq) = event.seq {
+                let _ = super::ext::pa_reflect_rework(&hub, &session, seq, event.ts);
             }
             let Some(episode) = pending.remove(&event.session_id).filter(|episode| {
                 episode.pointer.session_id == session && episode.workspace == workspace
@@ -542,4 +655,37 @@ fn ext_storage_error(_: ApiError) -> super::ext::Error {
         StatusCode::SERVICE_UNAVAILABLE,
         "PA storage is unavailable".into(),
     )
+}
+
+pub(crate) type ActivityBatch = (
+    Vec<kode_relay_protocol::PaEpisode>,
+    Vec<kode_relay_protocol::PaActiveThread>,
+);
+
+pub(crate) async fn activity_batch(ctx: &Ctx) -> Option<ActivityBatch> {
+    let hub = hub(ctx).ok()?;
+    let _write = WRITES.lock().await;
+    let (_, local) = load(&hub).ok()?;
+    let profile = &local.profile;
+    let episodes: Vec<_> = profile
+        .episodes
+        .iter()
+        .rev()
+        .filter(|episode| {
+            episode.pointer.device_id == hub.node_id()
+                && !private(profile, &episode.pointer.session_id, "", &episode.workspace)
+        })
+        .take(32)
+        .cloned()
+        .collect();
+    let ids: std::collections::HashSet<_> = episodes.iter().map(|episode| &episode.id).collect();
+    let threads = profile
+        .active_threads
+        .iter()
+        .rev()
+        .filter(|thread| thread.episode_ids.iter().any(|id| ids.contains(id)))
+        .take(32)
+        .cloned()
+        .collect();
+    Some((episodes, threads))
 }
