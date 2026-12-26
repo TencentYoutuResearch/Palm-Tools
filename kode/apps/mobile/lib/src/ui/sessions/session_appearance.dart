@@ -200,10 +200,10 @@ class SessionBackgroundLayer extends StatelessWidget {
           color.withValues(alpha: color.a * opacity),
       ],
     );
-    final imageOpacity = compact ? (dark ? 0.38 : 0.28) : (dark ? 0.24 : 0.16);
+    final imageOpacity = compact ? (dark ? 0.38 : 0.28) : (dark ? 0.45 : 0.34);
     final gradientOpacity = compact
         ? (dark ? 0.34 : 0.22)
-        : (dark ? 0.20 : 0.12);
+        : (dark ? 0.32 : 0.22);
     return RepaintBoundary(
       child: IgnorePointer(
         child: Stack(
@@ -240,8 +240,8 @@ class SessionBackgroundLayer extends StatelessWidget {
                           base.withValues(alpha: dark ? 0.24 : 0.38),
                         ]
                       : [
-                          base.withValues(alpha: dark ? 0.72 : 0.78),
-                          base.withValues(alpha: dark ? 0.86 : 0.88),
+                          base.withValues(alpha: dark ? 0.38 : 0.48),
+                          base.withValues(alpha: dark ? 0.58 : 0.66),
                         ],
                 ),
               ),

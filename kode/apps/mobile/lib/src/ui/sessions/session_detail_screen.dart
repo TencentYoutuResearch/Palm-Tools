@@ -2099,8 +2099,12 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
         ? null
         : {for (final (index, entry) in entries.indexed) entry.key: index};
 
+    final hasCustomBackdrop =
+        summary?.backgroundImage != null || summary?.bannerImage != null;
+
     return GlassScaffold(
       resizeToAvoidBottomInset: false,
+      suppressOrbs: hasCustomBackdrop,
       background: SessionBackgroundLayer(session: summary),
       body: AnimatedPadding(
         padding: EdgeInsets.only(bottom: keyboardInset),
