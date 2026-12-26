@@ -667,13 +667,29 @@ pub(crate) async fn activity_batch(ctx: &Ctx) -> Option<ActivityBatch> {
     let _write = WRITES.lock().await;
     let (_, local) = load(&hub).ok()?;
     let profile = &local.profile;
+    let has_private_sessions = profile.private_scopes.iter().any(|scope| {
+        scope.pa_private && scope.scope_kind == kode_relay_protocol::PaPrivateScopeKind::Session
+    });
+    let runtime_ids: std::collections::HashMap<_, _> = ctx
+        .sessions
+        .lock()
+        .iter()
+        .filter_map(|(id, session)| Some((session.session_id.clone()?, id.to_string())))
+        .collect();
     let episodes: Vec<_> = profile
         .episodes
         .iter()
         .rev()
         .filter(|episode| {
+            let runtime = runtime_ids.get(&episode.pointer.session_id);
             episode.pointer.device_id == hub.node_id()
-                && !private(profile, &episode.pointer.session_id, "", &episode.workspace)
+                && (!has_private_sessions || runtime.is_some())
+                && !private(
+                    profile,
+                    &episode.pointer.session_id,
+                    runtime.map(String::as_str).unwrap_or_default(),
+                    &episode.workspace,
+                )
         })
         .take(32)
         .cloned()
