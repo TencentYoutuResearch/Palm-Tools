@@ -277,6 +277,11 @@ impl RelayState {
             // that device in a tenant no later request can reach.
             let in_use = Arc::strong_count(shared) > 1;
             let mut tenant = shared.lock();
+            if let Some(db) = self.inner.state_db.as_deref() {
+                if let Err(error) = pa::elect_online(db, user, &tenant, now as i64) {
+                    tracing::warn!(%error, "PA timeout failover failed");
+                }
+            }
             tenant.devices.retain(|id, device| {
                 device.apply_stream_gate(now);
                 device.creates.retain(|_, receipt| receipt.created_ms + create_ttl > now);
@@ -350,6 +355,11 @@ pub fn build_router(state: RelayState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/v1/pa/state", get(pa::state))
+        .route("/api/v1/pa/messages", post(pa::message))
+        .route("/api/v1/pa/proposals", get(pa::proposals))
+        .route("/api/v1/pa/profile", get(pa::profile).put(pa::update_profile))
+        .route("/api/v1/pa/profile/episodes", delete(pa::delete_episodes))
+        .route("/api/v1/pa/profile/episodes/:id", delete(pa::delete_episode))
         .route("/api/v1/healthz", get(healthz))
         .route("/api/v1/agent/ws", get(agent::upgrade))
         .route("/api/v1/account/devices", get(mobile::devices))

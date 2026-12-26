@@ -2161,3 +2161,35 @@ async fn desktop_event_seq_reaches_phone_as_upstream_seq() {
     assert!(legacy.get("upstream_seq").is_none());
     assert!(legacy["seq"].as_u64().unwrap() > relay_seq);
 }
+
+#[tokio::test]
+async fn pa_offline_routes_preserve_account_boundaries_and_idempotency() {
+    let h = harness_with_db(Some(std::path::Path::new(":memory:"))).await;
+    let body = json!({"text": "Review the plan", "client_msg_id": "client-1"});
+    let url = format!("{}/api/v1/pa/messages", h.base);
+    let first = h.http.post(&url).bearer_auth(ALICE_PHONE).json(&body).send().await.unwrap();
+    assert_eq!(first.status(), 202);
+    let first: Value = first.json().await.unwrap();
+    let replay = h.http.post(&url).bearer_auth(ALICE).json(&body).send().await.unwrap();
+    assert_eq!(replay.status(), 202);
+    let replay: Value = replay.json().await.unwrap();
+    assert_eq!(first["message_id"], replay["message_id"]);
+    assert_eq!(first["status"], "queued_offline");
+
+    for (token, expected) in [(ALICE, 1), (BOB, 0)] {
+        let state: Value = h.http.get(format!("{}/api/v1/pa/state", h.base))
+            .bearer_auth(token).send().await.unwrap().error_for_status().unwrap()
+            .json().await.unwrap();
+        assert_eq!(state["pending_inbox_count"], expected);
+    }
+
+    let profile = format!("{}/api/v1/pa/profile", h.base);
+    let patch = json!({"expected_version": 0, "taste_slots": {"code_style": "Use helpers"}});
+    let result = h.http.put(&profile).bearer_auth(ALICE).json(&patch).send().await.unwrap();
+    assert_eq!(result.status(), 200);
+    let stale = h.http.put(&profile).bearer_auth(ALICE).json(&patch).send().await.unwrap();
+    assert_eq!(stale.status(), 409);
+    let foreign: Value = h.http.get(&profile).bearer_auth(BOB).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(foreign["taste_slots"]["code_style"], "");
+}

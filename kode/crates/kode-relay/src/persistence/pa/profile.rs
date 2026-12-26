@@ -1,0 +1,215 @@
+//! Atomic profile mutations and episode deletion.
+
+use anyhow::Result;
+use kode_relay_protocol::{PaCognitiveProfile, PaDodRule, PaPrivateScope, PaTasteProfile};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+use super::super::StateDb;
+
+#[derive(Deserialize)]
+pub(crate) struct ProfilePatch {
+    #[serde(default, alias = "version")]
+    pub expected_version: Option<i64>,
+    pub taste_slots: Option<PaTasteProfile>,
+    pub dod_rules: Option<Vec<PaDodRule>>,
+    pub private_scopes: Option<Vec<PaPrivateScope>>,
+}
+
+pub(crate) enum ProfileUpdate {
+    Saved(PaCognitiveProfile),
+    Conflict,
+    Invalid(&'static str),
+}
+
+fn records<T: DeserializeOwned>(db: &Connection, table: &str, user: &str) -> Result<Vec<T>> {
+    let mut query = db.prepare(&format!(
+        "SELECT body_json FROM {table} WHERE user_id = ?1 ORDER BY id"
+    ))?;
+    let mut out = Vec::new();
+    for body in query.query_map([user], |row| row.get::<_, String>(0))? {
+        out.push(serde_json::from_str(&body?)?);
+    }
+    Ok(out)
+}
+
+fn put(
+    db: &Connection,
+    table: &str,
+    user: &str,
+    id: &str,
+    now: i64,
+    value: &impl Serialize,
+) -> Result<()> {
+    db.execute(
+        &format!(
+            "INSERT INTO {table} (user_id, id, updated_at_ms, body_json)
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT(user_id, id) DO UPDATE SET
+                updated_at_ms = excluded.updated_at_ms, body_json = excluded.body_json"
+        ),
+        params![user, id, now, serde_json::to_string(value)?],
+    )?;
+    Ok(())
+}
+
+fn read(db: &Connection, user: &str) -> Result<PaCognitiveProfile> {
+    let mut profile = PaCognitiveProfile::default();
+    for slots in records::<PaTasteProfile>(db, "pa_taste_slots", user)? {
+        profile.taste_slots.extend(slots);
+    }
+    profile.dod_rules = records(db, "pa_dod_rules", user)?;
+    profile.private_scopes = records(db, "pa_private_scopes", user)?;
+    profile.active_threads = records(db, "pa_threads", user)?;
+    profile.episodes = records(db, "pa_episodes", user)?;
+    profile.version = db
+        .query_row(
+            "SELECT version FROM pa_profile_versions WHERE user_id = ?1",
+            [user],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    Ok(profile)
+}
+
+fn bump(db: &Connection, user: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO pa_profile_versions (user_id, version) VALUES (?1, 1)
+         ON CONFLICT(user_id) DO UPDATE SET version = version + 1",
+        [user],
+    )?;
+    Ok(())
+}
+
+impl StateDb {
+    pub(crate) fn read_pa_profile(&self, user: &str) -> Result<PaCognitiveProfile> {
+        read(&self.0.lock(), user)
+    }
+
+    pub(crate) fn update_pa_profile(
+        &self,
+        user: &str,
+        now: i64,
+        patch: ProfilePatch,
+    ) -> Result<ProfileUpdate> {
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut profile = read(&tx, user)?;
+        if patch.expected_version.is_some_and(|v| v != profile.version) {
+            return Ok(ProfileUpdate::Conflict);
+        }
+        if let Some(slots) = patch.taste_slots {
+            profile.taste_slots.extend(slots);
+            if let Err(error) = PaCognitiveProfile::validate_taste_slots(&profile.taste_slots) {
+                return Ok(ProfileUpdate::Invalid(error));
+            }
+            for (slot, value) in profile.taste_slots {
+                let key = serde_json::to_string(&slot)?;
+                put(
+                    &tx,
+                    "pa_taste_slots",
+                    user,
+                    &key,
+                    now,
+                    &PaTasteProfile::from([(slot, value)]),
+                )?;
+            }
+        }
+        if let Some(rules) = patch.dod_rules {
+            if rules.iter().any(|r| {
+                r.id.trim().is_empty() || r.task_type.trim().is_empty() || r.rule.trim().is_empty()
+            }) {
+                return Ok(ProfileUpdate::Invalid(
+                    "DoD rules require an id, task type, and rule",
+                ));
+            }
+            tx.execute("DELETE FROM pa_dod_rules WHERE user_id = ?1", [user])?;
+            for rule in rules {
+                put(&tx, "pa_dod_rules", user, &rule.id, now, &rule)?;
+            }
+        }
+        if let Some(scopes) = patch.private_scopes {
+            for scope in scopes {
+                if scope.scope_id.trim().is_empty() {
+                    return Ok(ProfileUpdate::Invalid("private scope id is required"));
+                }
+                let key = serde_json::to_string(&(scope.scope_kind, &scope.scope_id))?;
+                put(&tx, "pa_private_scopes", user, &key, now, &scope)?;
+            }
+        }
+        bump(&tx, user)?;
+        let profile = read(&tx, user)?;
+        tx.commit()?;
+        Ok(ProfileUpdate::Saved(profile))
+    }
+
+    pub(crate) fn delete_pa_episodes(
+        &self,
+        user: &str,
+        id: Option<&str>,
+        now: i64,
+    ) -> Result<usize> {
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deleted = tx.execute(
+            "DELETE FROM pa_episodes WHERE user_id = ?1 AND (?2 IS NULL OR id = ?2)",
+            params![user, id],
+        )?;
+        if deleted > 0 {
+            let threads = records::<kode_relay_protocol::PaActiveThread>(&tx, "pa_threads", user)?;
+            for mut thread in threads {
+                let before = thread.episode_ids.len();
+                thread
+                    .episode_ids
+                    .retain(|episode| id.is_some_and(|id| id != episode));
+                if before == thread.episode_ids.len() {
+                    continue;
+                }
+                if thread.episode_ids.is_empty() {
+                    tx.execute(
+                        "DELETE FROM pa_threads WHERE user_id = ?1 AND id = ?2",
+                        params![user, thread.id],
+                    )?;
+                } else {
+                    put(&tx, "pa_threads", user, &thread.id, now, &thread)?;
+                }
+            }
+            bump(&tx, user)?;
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kode_relay_protocol::PaTasteSlot;
+
+    #[test]
+    fn profile_patch_is_account_scoped_and_fenced_by_version() {
+        let (db, _) = StateDb::open(std::path::Path::new(":memory:")).unwrap();
+        let patch = || ProfilePatch {
+            expected_version: Some(0),
+            taste_slots: Some(PaTasteProfile::from([(
+                PaTasteSlot::UiVisual,
+                "Muted".into(),
+            )])),
+            dod_rules: None,
+            private_scopes: None,
+        };
+        let ProfileUpdate::Saved(profile) = db.update_pa_profile("a", 42, patch()).unwrap() else {
+            panic!("first profile update should succeed");
+        };
+        assert_eq!(profile.version, 1);
+        assert_eq!(profile.taste_slots.len(), 8);
+        assert!(matches!(
+            db.update_pa_profile("a", 43, patch()).unwrap(),
+            ProfileUpdate::Conflict
+        ));
+        assert_eq!(
+            db.read_pa_profile("b").unwrap(),
+            PaCognitiveProfile::default()
+        );
+    }
+}

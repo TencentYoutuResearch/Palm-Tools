@@ -157,6 +157,14 @@ async fn run(
             // Waiters learn the desktop is gone instead of timing out.
             device.setup_pending.clear();
             let _ = caller.persist_device(&device_id, device, epoch);
+            if let Some(db) = &caller.state_db {
+                let now = now_ms() as i64;
+                if let Err(error) = db.expire_pa_lease(&caller.user_id, &device_id, now)
+                    .and_then(|()| crate::pa::elect_online(db, &caller.user_id, &tenant, now))
+                {
+                    tracing::warn!(%error, "PA disconnect failover failed");
+                }
+            }
         }
     }
     crate::peer::announce(&tenant, &device_id, false);

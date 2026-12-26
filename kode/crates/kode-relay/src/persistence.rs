@@ -5,7 +5,7 @@ use anyhow::{ensure, Result};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, TransactionBehavior};
 
-mod pa;
+pub(crate) mod pa;
 
 use crate::tenant::{CommandReceipt, Device, Tenant};
 

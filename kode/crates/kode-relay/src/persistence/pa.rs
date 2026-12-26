@@ -5,7 +5,11 @@ use rusqlite::Connection;
 
 pub(super) fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS pa_state (
+        "CREATE TABLE IF NOT EXISTS pa_profile_versions (
+            user_id TEXT PRIMARY KEY NOT NULL,
+            version INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS pa_state (
             user_id TEXT PRIMARY KEY NOT NULL,
             primary_device_id TEXT,
             pa_epoch INTEGER NOT NULL DEFAULT 0,
@@ -327,5 +331,71 @@ impl super::StateDb {
             |row| row.get(0),
         )?;
         Ok((state, devices, proposals, pending))
+    }
+}
+
+mod profile;
+pub(crate) use profile::{ProfilePatch, ProfileUpdate};
+
+impl super::StateDb {
+    pub(crate) fn queue_pa_message(
+        &self,
+        user: &str,
+        message: &kode_relay_protocol::PaInboxMessage,
+        now: i64,
+    ) -> Result<(kode_relay_protocol::PaInboxMessage, bool)> {
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO pa_pending_inbox
+             (user_id, message_id, client_msg_id, target_device_id, created_at_ms, body_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(user_id, client_msg_id) DO NOTHING",
+            rusqlite::params![
+                user,
+                message.message_id,
+                message.client_msg_id,
+                message.target_device_id,
+                now,
+                serde_json::to_string(message)?
+            ],
+        )?;
+        let (stored, consumed): (String, bool) = tx.query_row(
+            "SELECT body_json, consumed FROM pa_pending_inbox
+             WHERE user_id = ?1 AND client_msg_id = ?2",
+            (user, &message.client_msg_id),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        tx.commit()?;
+        Ok((serde_json::from_str(&stored)?, consumed))
+    }
+
+    pub(crate) fn list_pa_proposals(
+        &self,
+        user: &str,
+        pending_only: bool,
+    ) -> Result<Vec<kode_relay_protocol::PaGlobalProposal>> {
+        let db = self.0.lock();
+        let mut query = db.prepare(
+            "SELECT body_json FROM global_proposals WHERE user_id = ?1
+             AND (NOT ?2 OR json_extract(body_json, '$.status') = 'pending')
+             ORDER BY updated_at_ms DESC, id",
+        )?;
+        let mut proposals = Vec::new();
+        for json in query.query_map((user, pending_only), |row| row.get::<_, String>(0))? {
+            proposals.push(serde_json::from_str(&json?)?);
+        }
+        Ok(proposals)
+    }
+}
+
+impl super::StateDb {
+    pub(crate) fn expire_pa_lease(&self, user: &str, id: &str, now: i64) -> Result<()> {
+        self.0.lock().execute(
+            "UPDATE pa_state SET lease_expires_at_ms = ?3
+             WHERE user_id = ?1 AND primary_device_id = ?2 AND lease_expires_at_ms > ?3",
+            (user, id, now),
+        )?;
+        Ok(())
     }
 }
