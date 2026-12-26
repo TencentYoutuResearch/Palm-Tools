@@ -406,3 +406,187 @@ impl super::StateDb {
 
 mod review;
 pub(crate) use review::{ReviewAction, ReviewRequest, ReviewResult};
+
+impl super::StateDb {
+    /// Persist a bounded activity batch and isolate all records by account and
+    /// authenticated device, including devices with colliding local IDs.
+    pub(crate) fn upsert_pa_activity(
+        &self,
+        user: &str,
+        device: &str,
+        episodes: Vec<kode_relay_protocol::PaEpisode>,
+        threads: Vec<kode_relay_protocol::PaActiveThread>,
+        now: i64,
+    ) -> Result<()> {
+        use kode_relay_protocol::{PaPrivateScope, PaPrivateScopeKind};
+
+        anyhow::ensure!(
+            episodes.len() <= 64 && threads.len() <= 64,
+            "PA activity batch too large"
+        );
+        let retention = now.saturating_sub(21 * 24 * 60 * 60 * 1000);
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut scopes = Vec::new();
+        {
+            let mut query =
+                tx.prepare("SELECT body_json FROM pa_private_scopes WHERE user_id = ?1")?;
+            for body in query.query_map([user], |row| row.get::<_, String>(0))? {
+                scopes.push(serde_json::from_str::<PaPrivateScope>(&body?)?);
+            }
+        }
+        let private_workspace = |workspace: &str| {
+            scopes.iter().any(|scope| {
+                scope.pa_private
+                    && scope.scope_kind == PaPrivateScopeKind::Workspace
+                    && (scope.scope_id == workspace
+                        || std::path::Path::new(workspace).starts_with(&scope.scope_id))
+            })
+        };
+        let mut accepted = std::collections::HashMap::new();
+        {
+            let mut put = tx.prepare(
+                "INSERT INTO pa_episodes (user_id, id, updated_at_ms, body_json)
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(user_id, id) DO NOTHING",
+            )?;
+            for mut episode in episodes {
+                if episode.timestamp_ms < retention
+                    || episode.timestamp_ms > now.saturating_add(60_000)
+                    || episode.pointer.session_id.len() > 256
+                    || episode.id.len() > 1024
+                    || episode.workspace.len() > 4096
+                    || episode.pointer.seq_range[0] > episode.pointer.seq_range[1]
+                    || private_workspace(&episode.workspace)
+                    || scopes.iter().any(|scope| {
+                        scope.pa_private
+                            && scope.scope_kind == PaPrivateScopeKind::Session
+                            && scope.scope_id == episode.pointer.session_id
+                    })
+                {
+                    continue;
+                }
+                let total = std::iter::once(&episode.summary)
+                    .chain(&episode.decisions)
+                    .chain(&episode.signals)
+                    .chain(&episode.open_loops)
+                    .map(|text| text.chars().count())
+                    .sum::<usize>();
+                if total > 150
+                    || episode.decisions.len() + episode.signals.len() + episode.open_loops.len()
+                        > 32
+                {
+                    continue;
+                }
+                episode.pointer.device_id = device.to_owned();
+                let id = serde_json::to_string(&(
+                    device,
+                    &episode.pointer.session_id,
+                    episode.pointer.seq_range,
+                ))?;
+                accepted.insert(std::mem::replace(&mut episode.id, id.clone()), id);
+                put.execute(rusqlite::params![
+                    user,
+                    episode.id,
+                    episode.timestamp_ms,
+                    serde_json::to_string(&episode)?
+                ])?;
+            }
+        }
+        {
+            let mut put = tx.prepare(
+                "INSERT INTO pa_threads (user_id, id, updated_at_ms, body_json)
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(user_id, id) DO UPDATE SET
+                    updated_at_ms = excluded.updated_at_ms, body_json = excluded.body_json
+                 WHERE excluded.updated_at_ms >= pa_threads.updated_at_ms",
+            )?;
+            for mut thread in threads {
+                if thread.id.len() > 1024
+                    || thread.workspace.len() > 4096
+                    || thread.summary.chars().count() > 150
+                    || thread.episode_ids.len() > 64
+                    || thread.updated_at_ms < retention
+                    || thread.updated_at_ms > now.saturating_add(60_000)
+                    || private_workspace(&thread.workspace)
+                {
+                    continue;
+                }
+                thread.episode_ids = thread
+                    .episode_ids
+                    .iter()
+                    .filter_map(|id| accepted.get(id).cloned())
+                    .collect();
+                if thread.episode_ids.is_empty() {
+                    continue;
+                }
+                thread.id = serde_json::to_string(&(device, &thread.id))?;
+                put.execute(rusqlite::params![
+                    user,
+                    thread.id,
+                    thread.updated_at_ms,
+                    serde_json::to_string(&thread)?
+                ])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM pa_threads WHERE user_id = ?1 AND updated_at_ms < ?2",
+            (user, retention),
+        )?;
+        tx.execute(
+            "DELETE FROM pa_episodes WHERE user_id = ?1 AND updated_at_ms < ?2",
+            (user, retention),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::super::StateDb;
+    use kode_relay_protocol::{PaEpisode, PaEpisodePointer, PaEpisodeSource};
+
+    #[test]
+    fn activity_batches_are_idempotent_and_isolated_by_account_and_device() {
+        let (db, _) = StateDb::open(std::path::Path::new(":memory:")).unwrap();
+        db.0.lock()
+            .execute(
+                "INSERT INTO pa_private_scopes(user_id, id, updated_at_ms, body_json)
+             VALUES ('a', 'secret', 0, ?1)",
+                [r#"{"scope_kind":"session","scope_id":"secret","pa_private":true}"#],
+            )
+            .unwrap();
+        let episode = |session: &str| PaEpisode {
+            id: "local-id".into(),
+            timestamp_ms: 10,
+            workspace: "/workspace".into(),
+            source: PaEpisodeSource::Session,
+            summary: "Completed work".into(),
+            decisions: Vec::new(),
+            signals: Vec::new(),
+            open_loops: Vec::new(),
+            pointer: PaEpisodePointer {
+                device_id: "claimed-device".into(),
+                session_id: session.into(),
+                seq_range: [1, 2],
+            },
+        };
+        for device in ["desktop-a", "desktop-b", "desktop-a"] {
+            db.upsert_pa_activity(
+                "a",
+                device,
+                vec![episode("public"), episode("secret")],
+                vec![],
+                10,
+            )
+            .unwrap();
+        }
+        let profile = db.read_pa_profile("a").unwrap();
+        assert_eq!(profile.episodes.len(), 2);
+        assert!(profile
+            .episodes
+            .iter()
+            .all(|item| item.pointer.session_id == "public"
+                && item.pointer.device_id != "claimed-device"));
+        assert!(db.read_pa_profile("b").unwrap().episodes.is_empty());
+    }
+}

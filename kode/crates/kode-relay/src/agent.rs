@@ -417,7 +417,20 @@ fn handle_frame(
                 }
             }
         }
-        AgentFrame::PaEpisodeUpsert { .. } | AgentFrame::PaMemorySync { .. } => {}
+        AgentFrame::PaEpisodeUpsert { episodes, threads } => {
+            if let Some(db) = &caller.state_db {
+                if tenant.devices[device_id].capabilities.iter()
+                    .any(|cap| cap == kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC)
+                {
+                    if let Err(error) = db.upsert_pa_activity(
+                        &caller.user_id, device_id, episodes, threads, now as i64,
+                    ) {
+                        tracing::warn!(%error, "PA activity batch rejected");
+                    }
+                }
+            }
+        }
+        AgentFrame::PaMemorySync { .. } => {}
         AgentFrame::Ping => {
             let _ = tx.send(ServerFrame::Pong);
         }

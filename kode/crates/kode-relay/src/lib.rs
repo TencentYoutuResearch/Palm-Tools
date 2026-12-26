@@ -497,6 +497,7 @@ async fn healthz(axum::extract::State(state): axum::extract::State<RelayState>) 
     }
     if state.inner.state_db.is_some() {
         capabilities.push(kode_relay_protocol::FEATURE_DEVICE_SUMMARY);
+        capabilities.push(kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC);
     }
     Json(json!({
         "status": "ok",

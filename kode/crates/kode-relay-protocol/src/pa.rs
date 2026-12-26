@@ -5,6 +5,7 @@ use serde_json::Value;
 
 pub const CAPABILITY_PA_GLOBAL: &str = "pa.global";
 pub const FEATURE_PA_HOST: &str = "pa.host.v1";
+pub const FEATURE_PA_ACTIVITY_SYNC: &str = "pa.activity-sync.v1";
 pub const FEATURE_DEVICE_SUMMARY: &str = "pa.device-summary.v1";
 pub const PA_SNAPSHOT_TOKEN_LIMIT: usize = 1500;
 pub const PA_TASTE_TOKEN_LIMIT: usize = 350;
