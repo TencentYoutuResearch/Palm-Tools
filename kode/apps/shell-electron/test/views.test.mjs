@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { guardSubframeNavigation } from '../web-policy.mjs'
 import { compileFunction, runInNewContext } from 'node:vm'
 import {
   FIRST_INTERACTION_EVENTS,
@@ -146,6 +147,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
   }
 
   const mocks = {
+    guardSubframeNavigation,
     powerMonitor: Object.assign(new EventEmitter(), { isOnBatteryPower: () => false }),
     WebContentsView: MockWebContentsView,
     app: { getPath: () => '/tmp', getVersion: () => '0.2.2-test' },
@@ -585,6 +587,22 @@ test('DSH loads its stable origin and a backend restart on another port keeps th
   const navigation = { url: 'http://127.0.0.1:6712/other', preventDefault() { this.prevented = true } }
   wc.emit('will-navigate', navigation)
   assert.equal(navigation.prevented, true)
+
+  for (const event of ['will-frame-navigate', 'will-redirect']) {
+    const blocked = target => {
+      const details = { url: target, isMainFrame: false, frame: { url: 'about:srcdoc' },
+        preventDefault() { this.prevented = true } }
+      wc.emit(event, details)
+      return Boolean(details.prevented)
+    }
+    for (const target of ['http://127.0.0.1:6712/outside', 'https://example.test/', 'file:///tmp/preview.html']) {
+      assert.equal(blocked(target), true, target)
+    }
+    for (const target of [record.origin + '/child', 'about:srcdoc', 'about:blank', 'kode-app://gui/',
+      'data:text/html,preview', 'blob:null/preview']) {
+      assert.equal(blocked(target), false, target)
+    }
+  }
 
   // In-place reconnect after the backend restarted elsewhere.
   h.setBackend('http://127.0.0.1:7001/?token=relaunch')

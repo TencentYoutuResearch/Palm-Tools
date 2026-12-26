@@ -1,4 +1,4 @@
-import { previewAllowed } from './web-policy.mjs'
+import { guardSubframeNavigation, previewAllowed } from './web-policy.mjs'
 import { BrowserWindow, powerMonitor, WebContentsView, app, session, shell } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -227,7 +227,11 @@ export class Views {
     })
     const allowed = candidate => { try { return new URL(candidate).origin === url.origin } catch { return false } }
     contents.on('will-navigate', (event, candidate) => { if (!allowed(event.url ?? candidate)) event.preventDefault() })
-    contents.on('will-redirect', (event, candidate) => { if (!allowed(event.url ?? candidate)) event.preventDefault() })
+    if (config.localDsh) guardSubframeNavigation(contents, url.origin)
+    contents.on('will-redirect', (event, candidate) => {
+      if (config.localDsh && event.isMainFrame === false) return
+      if (!allowed(event.url ?? candidate)) event.preventDefault()
+    })
     contents.setWindowOpenHandler(details => {
       const island = this.desktop.windowOpen(current, details)
       if (island) return island

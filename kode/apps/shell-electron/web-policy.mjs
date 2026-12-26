@@ -1,3 +1,19 @@
+// The opaque preview sandbox still permits navigation of the frame itself.
+export function guardSubframeNavigation(contents, origin) {
+  const guard = event => {
+    if (event.isMainFrame !== false) return
+    let url
+    try { url = new URL(event.url) } catch { event.preventDefault(); return }
+    if (url.protocol === 'data:' || url.protocol === 'blob:') return
+    if (url.protocol === 'about:' && ['blank', 'srcdoc'].includes(url.pathname)) return
+    if (url.protocol === 'kode-app:' && url.host === 'gui' && !url.username && !url.password) return
+    if (['http:', 'https:'].includes(url.protocol) && url.origin === origin && !url.username && !url.password) return
+    event.preventDefault()
+  }
+  contents.on('will-frame-navigate', guard)
+  contents.on('will-redirect', guard)
+}
+
 // A preview shares the DSH login but never the privileged view preload.
 export function previewAllowed(owner, raw) {
   if (owner.extension !== 'kode.new-ui' || owner.name !== 'dsh' || !owner.visible || owner.blocked) return false
