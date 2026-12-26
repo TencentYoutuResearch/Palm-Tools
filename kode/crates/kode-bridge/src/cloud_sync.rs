@@ -1846,6 +1846,11 @@ impl CloudSyncManager {
             .map(|store| store.subscribe_workspace_revision());
         let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pa_epoch = None;
+        let mut pa_renew = tokio::time::interval(Duration::from_millis(
+            kode_relay_protocol::PA_LEASE_RENEW_INTERVAL_MS as u64,
+        ));
+        pa_renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut pa_summary = tokio::time::interval(Duration::from_secs(60));
         pa_summary.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -1855,6 +1860,14 @@ impl CloudSyncManager {
                 return Ok(());
             }
             tokio::select! {
+                _ = pa_renew.tick(), if pa_epoch.is_some() => {
+                    let frame = kode_relay_protocol::AgentFrame::PaLeaseRenew {
+                        pa_epoch: pa_epoch.expect("PA lease renewal requires an epoch"),
+                    };
+                    let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                    socket.send(Message::Text(raw)).await
+                        .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                }
                 _ = pa_summary.tick(), if kind == BackendKind::AccountRelay && supports_pa_summary => {
                     let frame = kode_relay_protocol::AgentFrame::DeviceSummary(
                         kode_relay_protocol::DeviceStateSummary {
@@ -1964,9 +1977,31 @@ impl CloudSyncManager {
                                         })
                                     }));
                                 }
-                                ServerFrame::PaLeaseGranted { .. }
-                                | ServerFrame::PaLeaseRevoked { .. }
-                                | ServerFrame::GlobalSnapshotUpdated { .. } => {}
+                                ServerFrame::PaLeaseGranted { pa_epoch: epoch, lease_expires_at_ms, pending_inbox, .. } => {
+                                    if kind == BackendKind::AccountRelay
+                                        && lease_expires_at_ms > crate::now_ms() as i64
+                                        && pa_epoch.is_none_or(|current| epoch >= current)
+                                    {
+                                        pa_epoch = Some(epoch);
+                                        let message_ids = crate::messaging::pa_local::accept_inbox(
+                                            &self.inner.ctx, pending_inbox,
+                                        ).await;
+                                        if !message_ids.is_empty() {
+                                            let frame = kode_relay_protocol::AgentFrame::PaInboxAck {
+                                                pa_epoch: epoch, message_ids,
+                                            };
+                                            let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                                            socket.send(Message::Text(raw)).await
+                                                .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                                        }
+                                    }
+                                }
+                                ServerFrame::PaLeaseRevoked { current_epoch, .. } => {
+                                    if pa_epoch.is_some_and(|epoch| current_epoch >= epoch) {
+                                        pa_epoch = None;
+                                    }
+                                }
+                                ServerFrame::GlobalSnapshotUpdated { .. } => {}
                                 ServerFrame::ConfigSync(patch) => {
                                     if kind == BackendKind::AccountRelay {
                                         let hub = self.inner.ctx.node_hub.lock().upgrade();

@@ -1,0 +1,545 @@
+//! Durable local PA state for the workbench bridge.
+
+use std::sync::Arc;
+
+use axum::{
+    extract::{Extension, Path},
+    http::StatusCode,
+    Json,
+};
+use kode_relay_protocol::{
+    DeviceStateSummary, GlobalPaSnapshot, PaCognitiveProfile, PaDodRule, PaInboxMessage,
+    PaPrivateScope, PaTasteProfile,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::Hub;
+use crate::{ApiError, Ctx};
+
+const DOCUMENT: &str = "pa-local";
+static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct LocalState {
+    profile: PaCognitiveProfile,
+    inbox: Vec<PaInboxMessage>,
+}
+
+fn hub(ctx: &Ctx) -> Result<Arc<Hub>, ApiError> {
+    ctx.node_hub
+        .lock()
+        .upgrade()
+        .ok_or_else(|| ApiError::ServiceUnavailable("PA workbench storage is unavailable".into()))
+}
+
+fn fail(error: impl std::fmt::Display) -> ApiError {
+    tracing::warn!(%error, "local PA storage operation failed");
+    ApiError::Internal("PA storage operation failed".into())
+}
+
+fn load(hub: &Hub) -> Result<(u64, LocalState), ApiError> {
+    let mut document = hub.store.document(DOCUMENT).map_err(fail)?;
+    let revision = document["revision"].as_u64().unwrap_or_default();
+    let value = document["value"].take();
+    let state = if value.is_null() {
+        LocalState::default()
+    } else {
+        serde_json::from_value(value).map_err(fail)?
+    };
+    Ok((revision, state))
+}
+
+fn save(hub: &Hub, revision: u64, state: &LocalState) -> Result<(), ApiError> {
+    hub.store
+        .save_document(
+            DOCUMENT,
+            revision,
+            serde_json::to_value(state).map_err(fail)?,
+        )
+        .map_err(fail)?;
+    Ok(())
+}
+
+pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value>, ApiError> {
+    let hub = hub(&ctx)?;
+    let (_, local) = load(&hub)?;
+    let id = hub.node_id();
+    let devices = vec![DeviceStateSummary {
+        device_id: id.to_owned(),
+        online: true,
+        ..Default::default()
+    }];
+    let mut snapshot = GlobalPaSnapshot {
+        devices: devices.clone(),
+        pending_proposals: Vec::new(),
+    };
+    snapshot.trim_to_budget();
+    Ok(Json(json!({
+        "pa_state": {
+            "primary_device_id": id, "pa_epoch": 0,
+            "lease_expires_at_ms": null, "active_session_cursor": null
+        },
+        "snapshot": snapshot, "devices": devices,
+        "pending_inbox_count": local.inbox.len(), "pending_proposals_count": 0
+    })))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MessageRequest {
+    text: String,
+    client_msg_id: String,
+    context_proposal_id: Option<String>,
+    target_device_id: Option<String>,
+}
+
+pub(crate) async fn message(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Json(input): Json<MessageRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if input.text.trim().is_empty()
+        || input.text.len() > 64 * 1024
+        || input.client_msg_id.trim().is_empty()
+        || input.client_msg_id.len() > 200
+    {
+        return Err(ApiError::BadRequest("invalid PA message".into()));
+    }
+    let hub = hub(&ctx)?;
+    let proposed = PaInboxMessage {
+        message_id: uuid::Uuid::new_v4().to_string(),
+        client_msg_id: input.client_msg_id,
+        text: input.text,
+        target_device_id: input.target_device_id,
+        context_proposal_id: input.context_proposal_id,
+    };
+    let id = enqueue(&hub, proposed).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "message_id": id, "status": "queued_offline",
+            "primary_device_id": hub.node_id(), "pa_epoch": 0
+        })),
+    ))
+}
+
+pub(crate) async fn accept_inbox(ctx: &Ctx, messages: Vec<PaInboxMessage>) -> Vec<String> {
+    let Ok(hub) = hub(ctx) else { return Vec::new() };
+    let mut accepted = Vec::new();
+    for message in messages {
+        let id = message.message_id.clone();
+        if enqueue(&hub, message).await.is_ok() {
+            accepted.push(id);
+        }
+    }
+    accepted
+}
+
+async fn enqueue(hub: &Hub, message: PaInboxMessage) -> Result<String, ApiError> {
+    let _write = WRITES.lock().await;
+    let (revision, mut state) = load(hub)?;
+    if let Some(old) = state
+        .inbox
+        .iter()
+        .find(|old| old.client_msg_id == message.client_msg_id)
+    {
+        if old.text != message.text
+            || old.target_device_id != message.target_device_id
+            || old.context_proposal_id != message.context_proposal_id
+        {
+            return Err(ApiError::Conflict(
+                "PA client message id was already used".into(),
+            ));
+        }
+        return Ok(old.message_id.clone());
+    }
+    let id = message.message_id.clone();
+    state.inbox.push(message);
+    save(hub, revision, &state)?;
+    Ok(id)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ProfileInput {
+    #[serde(default, alias = "version")]
+    expected_version: Option<i64>,
+    taste_slots: Option<PaTasteProfile>,
+    dod_rules: Option<Vec<PaDodRule>>,
+    private_scopes: Option<Vec<PaPrivateScope>>,
+}
+
+pub(crate) async fn profile(
+    Extension(ctx): Extension<Arc<Ctx>>,
+) -> Result<Json<PaCognitiveProfile>, ApiError> {
+    let hub = hub(&ctx)?;
+    Ok(Json(load(&hub)?.1.profile))
+}
+
+pub(crate) async fn update_profile(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Json(input): Json<ProfileInput>,
+) -> Result<Json<PaCognitiveProfile>, ApiError> {
+    let hub = hub(&ctx)?;
+    let _write = WRITES.lock().await;
+    let (revision, mut state) = load(&hub)?;
+    if input
+        .expected_version
+        .is_some_and(|expected| expected != state.profile.version)
+    {
+        return Err(ApiError::Conflict("PA profile version changed".into()));
+    }
+    let tastes = input.taste_slots.unwrap_or_default();
+    state.profile.taste_slots.extend(tastes.clone());
+    PaCognitiveProfile::validate_taste_slots(&state.profile.taste_slots)
+        .map_err(|error| ApiError::BadRequest(error.into()))?;
+    let rules = input.dod_rules.unwrap_or_default();
+    if rules.iter().any(|r| {
+        r.id.trim().is_empty() || r.task_type.trim().is_empty() || r.rule.trim().is_empty()
+    }) || tastes.values().any(|value| value.trim().is_empty())
+    {
+        return Err(ApiError::BadRequest(
+            "PA rule text and identifiers are required".into(),
+        ));
+    }
+    for scope in input.private_scopes.unwrap_or_default() {
+        if scope.scope_id.trim().is_empty() {
+            return Err(ApiError::BadRequest("private scope id is required".into()));
+        }
+        state.profile.private_scopes.retain(|existing| {
+            existing.scope_kind != scope.scope_kind || existing.scope_id != scope.scope_id
+        });
+        state.profile.private_scopes.push(scope);
+    }
+    if !tastes.is_empty() || !rules.is_empty() {
+        let memory = ctx
+            .effective_memory()
+            .ok_or_else(|| ApiError::ServiceUnavailable("PA memory vault is unavailable".into()))?;
+        let mut memory = memory.store.lock().await;
+        for (slot, text) in tastes {
+            memory.save_pa_taste(slot, &text).map_err(fail)?;
+        }
+        for rule in rules {
+            memory.save_pa_dod(&rule).map_err(fail)?;
+            state.profile.dod_rules.retain(|old| old.id != rule.id);
+            state.profile.dod_rules.push(rule);
+        }
+    }
+    state.profile.version += 1;
+    save(&hub, revision, &state)?;
+    Ok(Json(state.profile))
+}
+
+pub(crate) async fn delete_episode(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    delete_for(&ctx, Some(&id)).await
+}
+
+pub(crate) async fn delete_episodes(
+    Extension(ctx): Extension<Arc<Ctx>>,
+) -> Result<Json<Value>, ApiError> {
+    delete_for(&ctx, None).await
+}
+
+async fn delete_for(ctx: &Ctx, id: Option<&str>) -> Result<Json<Value>, ApiError> {
+    let hub = hub(ctx)?;
+    let _write = WRITES.lock().await;
+    let (revision, mut state) = load(&hub)?;
+    let before = state.profile.episodes.len();
+    state
+        .profile
+        .episodes
+        .retain(|episode| id.is_some_and(|id| id != episode.id));
+    let deleted = before - state.profile.episodes.len();
+    if deleted > 0 {
+        state.profile.active_threads.retain_mut(|thread| {
+            let had_sources = !thread.episode_ids.is_empty();
+            thread
+                .episode_ids
+                .retain(|episode| id.is_some_and(|id| id != episode));
+            !had_sources || !thread.episode_ids.is_empty()
+        });
+        state.profile.version += 1;
+        save(&hub, revision, &state)?;
+    }
+    Ok(Json(json!({"deleted": deleted})))
+}
+
+fn private(profile: &PaCognitiveProfile, session: &str, runtime: &str, workspace: &str) -> bool {
+    use kode_relay_protocol::PaPrivateScopeKind;
+    profile.private_scopes.iter().any(|scope| {
+        scope.pa_private
+            && match scope.scope_kind {
+                PaPrivateScopeKind::Session => {
+                    scope.scope_id == session || scope.scope_id == runtime
+                }
+                PaPrivateScopeKind::Workspace => {
+                    let root = std::path::Path::new(&scope.scope_id);
+                    // An unresolved workspace identifier cannot prove that
+                    // the current path lies outside the private workspace.
+                    if !root.is_absolute() {
+                        return true;
+                    }
+                    let cwd = std::path::Path::new(workspace);
+                    cwd.starts_with(root)
+                        || match (cwd.canonicalize(), root.canonicalize()) {
+                            (Ok(cwd), Ok(root)) => cwd.starts_with(root),
+                            _ => true,
+                        }
+                }
+            }
+    })
+}
+
+pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
+    use kode_relay_protocol::{PaEpisode, PaEpisodePointer, PaEpisodeSource};
+    use std::collections::HashMap;
+
+    let mut events = ctx.bus.subscribe();
+    let mut stop = hub.ext.stop_signal();
+    let hub = Arc::downgrade(hub);
+    let ctx = Arc::downgrade(ctx);
+    tokio::spawn(async move {
+        let mut pending = HashMap::<crate::SessionId, PaEpisode>::new();
+        loop {
+            let delivery = tokio::select! {
+                _ = stop.changed() => break,
+                delivery = events.recv() => delivery,
+            };
+            let event = match delivery {
+                Ok(event) => event,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    pending.clear();
+                    continue;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            let (Some(hub), Some(ctx)) = (hub.upgrade(), ctx.upgrade()) else {
+                break;
+            };
+            if !matches!(event.r#type.as_str(), "message" | "session.turn_finished") {
+                continue;
+            }
+            let Some((session, workspace)) =
+                ctx.sessions
+                    .lock()
+                    .get(&event.session_id)
+                    .and_then(|session| {
+                        Some((
+                            session.session_id.clone()?,
+                            session.cwd.to_str()?.to_owned(),
+                        ))
+                    })
+            else {
+                pending.remove(&event.session_id);
+                continue;
+            };
+            let _write = WRITES.lock().await;
+            let Ok((revision, mut local)) = load(&hub) else {
+                continue;
+            };
+            if private(
+                &local.profile,
+                &session,
+                &event.session_id.to_string(),
+                &workspace,
+            ) {
+                pending.remove(&event.session_id);
+                continue;
+            }
+            if event.r#type == "message" {
+                let Some(seq) = event.seq else { continue };
+                let Some(text) = event.payload["text"]
+                    .as_str()
+                    .or_else(|| event.payload["content"].as_str())
+                else {
+                    continue;
+                };
+                if pending.len() >= 128 {
+                    pending.clear();
+                }
+                if let Some(mut episode) = kode_memory::micro_distiller::MicroDistiller::distill(
+                    event.ts as i64,
+                    workspace,
+                    PaEpisodeSource::Session,
+                    PaEpisodePointer {
+                        device_id: hub.node_id().to_owned(),
+                        session_id: session,
+                        seq_range: [seq, seq],
+                    },
+                    text,
+                ) {
+                    if event.payload["role"] != "user" {
+                        episode.signals.clear();
+                    }
+                    if let Some(previous) = pending.get(&event.session_id).filter(|previous| {
+                        previous.pointer.session_id == episode.pointer.session_id
+                            && previous.workspace == episode.workspace
+                    }) {
+                        if episode.signals.is_empty() {
+                            episode.signals.clone_from(&previous.signals);
+                        }
+                        if episode.decisions.is_empty() {
+                            episode.decisions.clone_from(&previous.decisions);
+                        }
+                    }
+                    pending.insert(event.session_id, episode);
+                }
+                continue;
+            }
+            let Some(episode) = pending.remove(&event.session_id).filter(|episode| {
+                episode.pointer.session_id == session && episode.workspace == workspace
+            }) else {
+                continue;
+            };
+            if local
+                .profile
+                .episodes
+                .iter()
+                .any(|item| item.id == episode.id)
+            {
+                continue;
+            }
+            let thread_id = format!("session:{}", episode.pointer.session_id);
+            let thread = kode_relay_protocol::PaActiveThread {
+                id: thread_id.clone(),
+                workspace: episode.workspace.clone(),
+                summary: episode.summary.clone(),
+                episode_ids: vec![episode.id.clone()],
+                updated_at_ms: event.ts as i64,
+            };
+            local
+                .profile
+                .active_threads
+                .retain(|item| item.id != thread_id);
+            local.profile.active_threads.push(thread);
+            let session_id = episode.pointer.session_id.clone();
+            local.profile.episodes.push(episode);
+            let evidence = correction_evidence(&local.profile, &session_id);
+            let cutoff = (event.ts as i64).saturating_sub(21 * 24 * 60 * 60 * 1000);
+            local
+                .profile
+                .episodes
+                .retain(|episode| episode.timestamp_ms >= cutoff);
+            local
+                .profile
+                .active_threads
+                .retain(|thread| thread.updated_at_ms >= cutoff);
+            local.profile.version += 1;
+            if save(&hub, revision, &local).is_ok() {
+                if let Some(evidence) = evidence {
+                    let _ = super::ext::pa_reflect(&hub, &session_id, &evidence);
+                }
+            }
+        }
+    });
+}
+
+fn correction_evidence(profile: &PaCognitiveProfile, session: &str) -> Option<[String; 2]> {
+    let mut recent = profile
+        .episodes
+        .iter()
+        .rev()
+        .filter(|episode| episode.pointer.session_id == session);
+    let first = recent.next()?;
+    let second = recent.next()?;
+    if first.signals.is_empty() || second.signals.is_empty() {
+        return None;
+    }
+    Some([second.id.clone(), first.id.clone()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kode_relay_protocol::PaPrivateScopeKind;
+
+    #[test]
+    fn private_scopes_match_session_and_workspace_before_distillation() {
+        let mut profile = PaCognitiveProfile::default();
+        let workspace = tempfile::tempdir().unwrap();
+        let normal = tempfile::tempdir().unwrap();
+        let workspace = workspace.path().to_str().unwrap();
+        let normal = normal.path().to_str().unwrap();
+        profile.private_scopes.push(PaPrivateScope {
+            scope_kind: PaPrivateScopeKind::Session,
+            scope_id: "runtime-42".into(),
+            pa_private: true,
+        });
+        profile.private_scopes.push(PaPrivateScope {
+            scope_kind: PaPrivateScopeKind::Workspace,
+            scope_id: workspace.into(),
+            pa_private: true,
+        });
+        assert!(private(&profile, "session", "runtime-42", normal));
+        assert!(private(&profile, "session", "runtime-43", workspace));
+        assert!(!private(&profile, "session", "runtime-43", normal));
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ProposalQuery {
+    status: Option<String>,
+}
+
+pub(crate) async fn proposals(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    axum::extract::Query(query): axum::extract::Query<ProposalQuery>,
+) -> Result<Json<Value>, super::ext::Error> {
+    let hub = hub(&ctx).map_err(ext_storage_error)?;
+    let pending = match query.status.as_deref() {
+        None | Some("pending") => true,
+        Some("all") => false,
+        Some(_) => {
+            return Err(super::ext::Error(
+                StatusCode::BAD_REQUEST,
+                "Unknown proposal status".into(),
+            ))
+        }
+    };
+    let proposals = super::ext::pa_proposals(&hub, pending)?;
+    Ok(Json(
+        json!({"total": proposals.len(), "proposals": proposals}),
+    ))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ReviewInput {
+    action: String,
+    expected_version: Option<i64>,
+}
+
+pub(crate) async fn review(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<String>,
+    Json(input): Json<ReviewInput>,
+) -> Result<Json<Value>, super::ext::Error> {
+    let hub = hub(&ctx).map_err(ext_storage_error)?;
+    let proposal = super::ext::pa_review(&hub, &id, &input.action, input.expected_version)?;
+    if input.action == "discuss_with_pa" {
+        let discuss_message_id = enqueue(
+            &hub,
+            PaInboxMessage {
+                message_id: uuid::Uuid::new_v4().to_string(),
+                client_msg_id: uuid::Uuid::new_v4().to_string(),
+                text: format!("Discuss proposal {id}. Evidence: {}", proposal.evidence),
+                context_proposal_id: Some(id),
+                target_device_id: None,
+            },
+        )
+        .await
+        .map_err(ext_storage_error)?;
+        return Ok(Json(
+            json!({"proposal": proposal, "discuss_message_id": discuss_message_id}),
+        ));
+    }
+    Ok(Json(json!({"proposal": proposal})))
+}
+
+fn ext_storage_error(_: ApiError) -> super::ext::Error {
+    super::ext::Error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "PA storage is unavailable".into(),
+    )
+}

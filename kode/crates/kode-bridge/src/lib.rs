@@ -1243,6 +1243,13 @@ pub(crate) fn build_router_with_pairings(
     let protected = node_directory::router(&ctx)
         .merge(node_ws::router(Arc::clone(&ctx)))
         .merge(remote_hosts::api::router(Arc::clone(&ctx), jobs, ops))
+        .route("/api/v1/pa/state", get(messaging::pa_local::state))
+        .route("/api/v1/pa/messages", post(messaging::pa_local::message))
+        .route("/api/v1/pa/proposals", get(messaging::pa_local::proposals))
+        .route("/api/v1/pa/proposals/:id/review", post(messaging::pa_local::review))
+        .route("/api/v1/pa/profile", get(messaging::pa_local::profile).put(messaging::pa_local::update_profile))
+        .route("/api/v1/pa/profile/episodes", delete(messaging::pa_local::delete_episodes))
+        .route("/api/v1/pa/profile/episodes/:id", delete(messaging::pa_local::delete_episode))
         .route("/api/v1/pairings", post(direct_pairing::create))
         .route("/api/v1/workers", get(direct_pairing::workers))
         .route(
