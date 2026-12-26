@@ -85,6 +85,16 @@ pub const SETUP_KIND_IMAGE: &str = "image";
 /// and the size/rate limits below.
 pub const FEATURE_PEER_LINK: &str = "peer.link.v1";
 
+/// Mobile session capabilities shared by the sync server and account relay.
+pub mod session_capability {
+    pub const QUEUE_EDIT: &str = "queue.edit";
+    pub const QUEUE_STEER: &str = "queue.steer";
+    pub const WORKBENCH_BOTS: &str = "workbench.bots";
+    pub const SESSION_CURSOR: &str = "session.cursor";
+    pub const SESSION_DISPATCH_CREATE: &str = "session.dispatch-create";
+    pub const INPUT_MODE: &str = "input.mode";
+}
+
 /// Largest opaque `data` payload a device may forward through the relay. The
 /// messaging link already caps whole frames at 128 KiB, so this leaves room for
 /// either transport to wrap a link frame without resizing the channel.

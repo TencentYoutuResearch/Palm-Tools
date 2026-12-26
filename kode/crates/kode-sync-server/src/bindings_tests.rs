@@ -1027,15 +1027,25 @@ fn capability_route(capability: &str) -> (reqwest::Method, &'static str) {
         "pairing.scopes" => (reqwest::Method::POST, "/api/v1/devices/none/pairings"),
         "bindings.rotate" => (reqwest::Method::POST, "/api/v1/auth/token"),
         "bindings.device-revoke" => (reqwest::Method::GET, "/api/v1/devices/none/bindings"),
-        "queue.edit" => (reqwest::Method::PATCH, "/api/v1/sessions/1/queue/x"),
-        "queue.steer" => (reqwest::Method::POST, "/api/v1/sessions/1/queue/x/steer"),
-        "workbench.bots" => (
+        kode_relay_protocol::session_capability::QUEUE_EDIT => {
+            (reqwest::Method::PATCH, "/api/v1/sessions/1/queue/x")
+        }
+        kode_relay_protocol::session_capability::QUEUE_STEER => {
+            (reqwest::Method::POST, "/api/v1/sessions/1/queue/x/steer")
+        }
+        kode_relay_protocol::session_capability::WORKBENCH_BOTS => (
             reqwest::Method::GET,
             "/api/v1/messaging/workbench/bot-tasks",
         ),
-        "session.cursor" => (reqwest::Method::GET, "/api/v1/messaging/sessions/1/cursor"),
-        "session.dispatch-create" => (reqwest::Method::PUT, "/api/v1/sessions"),
-        "input.mode" => (reqwest::Method::POST, "/api/v1/sessions/1/input"),
+        kode_relay_protocol::session_capability::SESSION_CURSOR => {
+            (reqwest::Method::GET, "/api/v1/messaging/sessions/1/cursor")
+        }
+        kode_relay_protocol::session_capability::SESSION_DISPATCH_CREATE => {
+            (reqwest::Method::PUT, "/api/v1/sessions")
+        }
+        kode_relay_protocol::session_capability::INPUT_MODE => {
+            (reqwest::Method::POST, "/api/v1/sessions/1/input")
+        }
         other => panic!("capability {other} has no route in this test"),
     }
 }

@@ -62,13 +62,13 @@ pub const CAPABILITIES: [&str; 9] = [
     // A desktop lists and revokes its own bindings through
     // `/api/v1/devices/:id/bindings`.
     "bindings.device-revoke",
-    "queue.edit",
-    "queue.steer",
+    kode_relay_protocol::session_capability::QUEUE_EDIT,
+    kode_relay_protocol::session_capability::QUEUE_STEER,
     // Workbench roster, watches and task board.
-    "workbench.bots",
-    "session.cursor",
-    "session.dispatch-create",
-    "input.mode",
+    kode_relay_protocol::session_capability::WORKBENCH_BOTS,
+    kode_relay_protocol::session_capability::SESSION_CURSOR,
+    kode_relay_protocol::session_capability::SESSION_DISPATCH_CREATE,
+    kode_relay_protocol::session_capability::INPUT_MODE,
 ];
 
 pub async fn run_from_env() -> anyhow::Result<()> {

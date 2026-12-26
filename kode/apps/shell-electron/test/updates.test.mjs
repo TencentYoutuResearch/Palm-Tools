@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
-import { createUpdater as makeUpdater, selectRelease, repository, winChannel, winFeedName, winInstallerName, winPortableName } from '../updates.mjs'
+import { createUpdater as makeUpdater, selectRelease, listReleaseTags, repository, winChannel, winFeedName, winInstallerName, winPortableName } from '../updates.mjs'
 import { winChannel as verifyChannel, winFeedName as verifyFeedName, winInstallerName as verifyInstallerName, winPortableName as verifyPortableName } from '../../../deploy/verify-electron-windows-assets.mjs'
 
 const release = (tag, files = [], extras = {}) => ({
@@ -23,6 +23,26 @@ const createUpdater = config => makeUpdater({
   ...config,
 })
 
+test('stable release metadata resolves GitHub redirects without following them', async () => {
+  const base = `https://github.com/${repository}/releases`
+  for (const status of [301, 302, 307, 308]) {
+    for (const location of [`${base}/tag/v2.0.0`, 'tag/v2.0.0']) {
+      const tags = await listReleaseTags(async (url, options) => {
+        assert.equal(url, `${base}/latest`)
+        assert.equal(options.method, 'HEAD')
+        assert.equal(options.redirect, 'manual')
+        return new Response(null, { status, headers: { location } })
+      }, { beta: false })
+      assert.deepEqual(tags, [{ tag_name: 'v2.0.0' }])
+    }
+  }
+  for (const location of ['/wrong/releases/tag/v2.0.0', '//example.com' + new URL(base).pathname + '/tag/v2.0.0', 'https://[', null]) {
+    await assert.rejects(listReleaseTags(async () => new Response(null, {
+      status: 302, headers: location ? { location } : {},
+    }), { beta: false }), /Invalid GitHub latest release redirect/)
+  }
+})
+
 test('public release metadata avoids the REST API and supports retry after HTTP 403', async () => {
   const base = `https://github.com/${repository}/releases`
   let blocked = true
@@ -31,7 +51,7 @@ test('public release metadata avoids the REST API and supports retry after HTTP 
     async fetchRelease(url, options) {
       if (url === `${base}/latest`) {
         assert.equal(options.method, 'HEAD')
-        return { ok: true, url: `${base}/tag/v2.0.0` }
+        return { status: 200, url: `${base}/tag/v2.0.0` }
       }
       if (url === `${base}.atom`) {
         if (blocked) return new Response('', { status: 403 })

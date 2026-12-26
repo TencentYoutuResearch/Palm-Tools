@@ -897,6 +897,76 @@ async fn healthz_identifies_the_relay_and_its_issuer() {
 }
 
 #[tokio::test]
+async fn healthz_declares_registered_mobile_session_capabilities() {
+    use kode_relay_protocol::session_capability::*;
+    use reqwest::{Method, StatusCode};
+
+    let (h, _) = session_relay().await;
+    let routes = [
+        (QUEUE_EDIT, Method::PATCH, "/api/v1/sessions/1/queue/x"),
+        (QUEUE_EDIT, Method::DELETE, "/api/v1/sessions/1/queue/x"),
+        (
+            QUEUE_STEER,
+            Method::POST,
+            "/api/v1/sessions/1/queue/x/steer",
+        ),
+        (INPUT_MODE, Method::POST, "/api/v1/sessions/1/input"),
+        (
+            WORKBENCH_BOTS,
+            Method::GET,
+            "/api/v1/messaging/workbench/bot-tasks",
+        ),
+        (
+            SESSION_CURSOR,
+            Method::GET,
+            "/api/v1/messaging/sessions/1/cursor",
+        ),
+        (SESSION_DISPATCH_CREATE, Method::PUT, "/api/v1/sessions"),
+    ];
+    let mut expected = std::collections::BTreeSet::from([kode_relay_protocol::FEATURE_PEER_LINK]);
+    for (capability, method, path) in routes {
+        let status = h
+            .http
+            .request(method.clone(), format!("{}{path}", h.base))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert!(
+            status.is_client_error()
+                && !matches!(
+                    status,
+                    StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+                ),
+            "{capability}: {method} {path} returned {status}"
+        );
+        expected.insert(capability);
+    }
+    for path in ["/healthz", "/api/v1/healthz"] {
+        let health: Value = h
+            .http
+            .get(format!("{}{path}", h.base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["sessions"], true);
+        let capabilities = health["capabilities"].as_array().unwrap();
+        assert_eq!(capabilities.len(), expected.len());
+        assert_eq!(
+            capabilities
+                .iter()
+                .map(|cap| cap.as_str().unwrap())
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn sweeper_forgets_empty_tenants() {
     let h = harness().await;
     assert_eq!(h.get("/api/v1/account/devices", BOB, "none").await.0, 200);

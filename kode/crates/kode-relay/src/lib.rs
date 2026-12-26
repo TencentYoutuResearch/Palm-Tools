@@ -454,6 +454,18 @@ pub fn build_router(state: RelayState) -> Router {
         .with_state(state)
 }
 
+const MOBILE_SESSION_CAPABILITIES: &[&str] = {
+    use kode_relay_protocol::session_capability::*;
+    &[
+        QUEUE_EDIT,
+        QUEUE_STEER,
+        WORKBENCH_BOTS,
+        SESSION_CURSOR,
+        SESSION_DISPATCH_CREATE,
+        INPUT_MODE,
+    ]
+};
+
 async fn healthz(axum::extract::State(state): axum::extract::State<RelayState>) -> Json<Value> {
     // Clients show only the sign-in methods listed here, in this order, and
     // ignore ids they do not know, so new methods need no client release.
@@ -466,6 +478,10 @@ async fn healthz(axum::extract::State(state): axum::extract::State<RelayState>) 
             .push(json!({"id": "palmx", "app_id": palmx.app_id, "base_url": palmx.base_url}));
     }
     login_methods.push(json!({"id": "email"}));
+    let mut capabilities = vec![kode_relay_protocol::FEATURE_PEER_LINK];
+    if state.sessions().is_some() {
+        capabilities.extend_from_slice(MOBILE_SESSION_CAPABILITIES);
+    }
     Json(json!({
         "status": "ok",
         "server_kind": "kode-relay",
@@ -473,8 +489,7 @@ async fn healthz(axum::extract::State(state): axum::extract::State<RelayState>) 
         "login_methods": login_methods,
         // Clients that see this ask sign-ins for relay sessions.
         "sessions": state.sessions().is_some(),
-        // Agent capabilities the relay forwards; desktops need no probe.
-        "capabilities": [kode_relay_protocol::FEATURE_PEER_LINK],
+        "capabilities": capabilities,
         "version": env!("CARGO_PKG_VERSION"),
         "deployment_id": std::env::var("KODE_RELAY_DEPLOYMENT_ID").ok(),
     }))
