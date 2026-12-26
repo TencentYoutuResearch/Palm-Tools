@@ -34,7 +34,7 @@ test('inbox preserves proposal review verbs and routes ordinary task approval th
 })
 
 const chrome = resolveChrome()
-test('inbox rail and decision deck fit light, dark, and narrow viewports', { skip: !chrome }, async () => {
+test('inbox decision deck fits light, dark, and narrow viewports', { skip: !chrome }, async () => {
   const css = source.match(/style\.textContent = `([\s\S]*?)`/)[1]
   const dir = await mkdtemp(join(tmpdir(), 'kode-inbox-layout-'))
   try {
@@ -42,8 +42,7 @@ test('inbox rail and decision deck fit light, dark, and narrow viewports', { ski
     await writeFile(page, `<!doctype html><meta charset="utf-8">
       <iframe width="920" height="520"></iframe><iframe width="320" height="360"></iframe><output></output>
       <script>
-        const markup = '<div class="kode-inbox"><button class="kode-inbox-trigger"><svg width="18" height="18"></svg>Inbox</button></div>'
-          + '<dialog class="kode-inbox-drawer"><header class="drawer-c-top">Review desk<button>×</button></header>'
+        const markup = '<dialog class="kode-inbox-drawer"><header class="drawer-c-top">Review desk<button>×</button></header>'
           + '<div class="drawer-c-split"><div class="deck-queue"><button class="deck-item active">First item</button></div>'
           + '<article class="deck-detail"><div class="deck-detail-scroll"><div class="evidence-item"><code>'
           + 'longword'.repeat(50) + '</code></div></div><footer class="deck-footer"><button class="aui-btn aui-btn-primary">Approve once</button><button class="aui-btn aui-btn-outline">Create draft</button></footer></article></div></dialog>'
@@ -51,8 +50,6 @@ test('inbox rail and decision deck fit light, dark, and narrow viewports', { ski
           const doc = frame.contentDocument
           const win = frame.contentWindow
           doc.body.innerHTML = '<style>' + ${JSON.stringify(css)} + '</style>' + markup
-          const trigger = doc.querySelector('.kode-inbox-trigger')
-          const glyph = trigger.querySelector('svg').getBoundingClientRect()
           const dialog = doc.querySelector('dialog')
           const split = doc.querySelector('.drawer-c-split')
           const detail = doc.querySelector('.deck-detail-scroll')
@@ -60,7 +57,7 @@ test('inbox rail and decision deck fit light, dark, and narrow viewports', { ski
           return [false, true].map(dark => {
             doc.body.toggleAttribute('data-ds-dark-theme', dark)
             const bounds = dialog.getBoundingClientRect()
-            return [win.getComputedStyle(trigger).borderTopWidth, glyph.width, glyph.height,
+            return [
               bounds.left >= 0 && bounds.right <= win.innerWidth && bounds.bottom <= win.innerHeight,
               dialog.scrollWidth <= dialog.clientWidth && detail.scrollWidth <= detail.clientWidth,
               win.getComputedStyle(split).gridTemplateColumns.split(' ').length,
@@ -71,10 +68,10 @@ test('inbox rail and decision deck fit light, dark, and narrow viewports', { ski
       </script>`)
     const { stdout } = await promisify(execFile)(chrome, [...headlessArgs, '--dump-dom', `--user-data-dir=${dir}`, `file://${page}`], { timeout: 15000 })
     assert.deepEqual(JSON.parse(stdout.match(/<output>(.*?)<\/output>/)?.[1] ?? 'null'), [
-      ['0px', 18, 18, true, true, 2, 'rgb(255, 255, 255)', 'rgb(17, 19, 24)'],
-      ['0px', 18, 18, true, true, 2, 'rgb(22, 25, 32)', 'rgb(242, 244, 248)'],
-      ['0px', 18, 18, true, true, 1, 'rgb(255, 255, 255)', 'rgb(17, 19, 24)'],
-      ['0px', 18, 18, true, true, 1, 'rgb(22, 25, 32)', 'rgb(242, 244, 248)'],
+      [true, true, 2, 'rgb(255, 255, 255)', 'rgb(17, 19, 24)'],
+      [true, true, 2, 'rgb(22, 25, 32)', 'rgb(242, 244, 248)'],
+      [true, true, 1, 'rgb(255, 255, 255)', 'rgb(17, 19, 24)'],
+      [true, true, 1, 'rgb(22, 25, 32)', 'rgb(242, 244, 248)'],
     ])
   } finally {
     await rm(dir, { recursive: true, force: true })

@@ -431,15 +431,9 @@
   }
 
 .kode-inbox { flex: none; }
-.kode-inbox-trigger { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--aui-ink-2); font: inherit; font-size: 13px; cursor: pointer; }
-.kode-inbox-trigger:hover { background: var(--aui-subtle); }
-.kode-inbox-trigger svg { flex: none; color: var(--aui-muted); }
-.kode-inbox-trigger[data-pending=true] { color: var(--aui-ink); font-weight: 500; }
-.kode-inbox-trigger[data-pending=true] svg { color: var(--aui-blue); }
 .kode-inbox-badge { display: inline-flex; align-items: center; flex: none; height: 18px; margin-inline-start: auto; padding: 0 7px; border-radius: 999px; border: 1px solid var(--aui-blue-border); background: var(--aui-blue-soft); color: var(--aui-blue); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .kode-inbox-trigger .kode-inbox-badge { box-shadow: var(--aui-blue-glow); }
-.kode-inbox[data-compact=true] .kode-inbox-trigger { margin: auto; justify-content: center; width: 36px; height: 36px; padding: 0; }
-.kode-inbox[data-compact=true] .kode-inbox-badge { position: absolute; top: 7px; inset-inline-end: 7px; width: 7px; height: 7px; padding: 0; font-size: 0; background: var(--aui-blue); border: 0; box-shadow: 0 0 0 2px var(--aui-sidebar); }
+.kode-inbox[data-compact=true] .kode-inbox-badge { width: 7px; height: 7px; padding: 0; font-size: 0; background: var(--aui-blue); border: 0; box-shadow: 0 0 0 2px var(--aui-sidebar); }
 .kode-inbox-drawer { box-sizing: border-box; width: min(860px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; overflow: auto; border: 1px solid var(--aui-border); border-radius: 16px; background: var(--aui-surface); color: var(--aui-ink); box-shadow: var(--aui-shadow-lg); font: 13px/1.5 var(--aui-font); overflow-wrap: anywhere; }
 .kode-inbox-drawer::backdrop { background: rgba(15, 23, 42, .24); backdrop-filter: blur(4px); }
 .kode-inbox-drawer *, .kode-inbox-trigger * { box-sizing: border-box; }
@@ -502,7 +496,7 @@
     const [reviewed, setReviewed] = useState(null)
     const drawer = useRef(null)
     const railAnchor = useRef(null)
-    const [railSeat, setRailSeat] = useState(null)
+    const [navigation, setNavigation] = useState(null)
     const queue = useRef(null)
     const [filter, setFilter] = useState('all')
     const [selected, setSelected] = useState(null)
@@ -539,12 +533,29 @@
     useRailEffect(() => {
       const sidebar = railAnchor.current?.closest('[class*="root"]:has([data-sidebar-toggle])')
       if (!sidebar) return
+      // Insert a dialog trigger alongside native panel rows and reuse their CSS module classes.
       const seat = document.createElement('div')
+      seat.classList.add('kode-inbox')
+      seat.dataset.compact = String(!wide)
+      setNavigation(null)
       function place() {
-        const schedules = sidebar.querySelector('.kode-schedules-marker')?.closest('[class*="panelEntry"]')
-        if (schedules && schedules.nextElementSibling !== seat) schedules.after(seat)
-        if (!schedules && seat.isConnected) seat.remove()
-        setRailSeat(schedules ? seat : null)
+        const peer = sidebar.querySelector('.kode-schedules-marker')?.closest('[class*="panelEntry"]')
+          ?? sidebar.querySelector('nav[class*="panelList"] > [class*="panelEntry"]:not(.kode-inbox)')
+        const row = peer?.querySelector('button[class*="panelRow"]')
+        if (!row) {
+          if (seat.isConnected) seat.remove()
+          return
+        }
+        const entryClasses = [...peer.classList].filter(name => !name.includes('panelEntryActive'))
+        const entryClass = ['kode-inbox', ...entryClasses].join(' ')
+        if (seat.className !== entryClass) seat.className = entryClass
+        if (peer.nextElementSibling !== seat) peer.after(seat)
+        const glyph = row.querySelector('[class*="panelGlyph"]')
+        const trailing = row.querySelector('[class*="panelTrailing"]')
+        const label = row.querySelector('[class*="panelTitle"]')
+        const classes = [row.className, glyph?.className, label?.className, trailing?.className]
+        setNavigation(previous => previous?.seat === seat && classes.every((name, index) => previous.classes[index] === name)
+          ? previous : { seat, classes })
       }
       place()
       const observer = new MutationObserver(place)
@@ -602,14 +613,15 @@
     const shortcut = globalThis.navigator?.platform?.includes('Mac') ? '⌘' : 'Ctrl+'
     const count = tasks.length > 0 && h('span', { className: 'kode-inbox-badge' }, tasks.length)
     const error = feedback ?? (loadError && { error: true, text: kodeT('收件箱操作失败：{error}', { error: loadError }) })
-    const trigger = h('div', { className: 'kode-inbox', 'data-compact': !wide },
-      h('button', { type: 'button', className: 'kode-inbox-trigger', title,
-        'aria-label': tasks.length ? kodeT('提案与待办收件箱（{count} 条待处理）', { count: tasks.length }) : title,
-        'aria-haspopup': 'dialog', 'aria-keyshortcuts': 'Meta+I Control+I',
-        'data-pending': tasks.length > 0, onClick: toggle },
-        inboxGlyph(sidebarIconSize), wide && h('span', null, kodeT('收件箱')), count))
+    const [rowClass, glyphClass, labelClass, trailingClass] = navigation?.classes ?? []
+    const trigger = navigation && h('button', { type: 'button', className: `kode-inbox-trigger ${rowClass}`, title,
+      'aria-label': tasks.length ? kodeT('提案与待办收件箱（{count} 条待处理）', { count: tasks.length }) : title,
+      'aria-haspopup': 'dialog', 'aria-keyshortcuts': 'Meta+I Control+I', onClick: toggle },
+      h('span', { className: glyphClass, 'aria-hidden': 'true' }, inboxGlyph(sidebarIconSize)),
+      wide && h('span', { className: labelClass }, kodeT('收件箱')),
+      h('span', { className: trailingClass, 'aria-hidden': 'true' }, count))
     return h(React.Fragment, null, h('span', { ref: railAnchor, hidden: true }),
-      railSeat ? createPortal(trigger, railSeat) : trigger,
+      navigation && createPortal(trigger, navigation.seat),
       h('dialog', { ref: drawer, className: 'kode-inbox-drawer', 'aria-label': title,
         onClick: event => {
           if (event.target !== drawer.current) return
