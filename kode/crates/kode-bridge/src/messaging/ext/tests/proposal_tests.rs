@@ -228,3 +228,25 @@ async fn quiet_hours_hold_proposals_and_l3_drafts_stay_read_only() {
     assert_eq!(recorded.lock().creates[0]["permission_mode"], "plan");
     worker.abort();
 }
+
+#[tokio::test]
+async fn pa_reflection_submits_a_reviewable_route_proposal_after_two_reworks() {
+    let s = server().await;
+    let bot = partner(&s, "plan", 8).await;
+    bots(&s, json!({
+        "action": "set_main_session", "id": bot,
+        "session": {"runtime": "dsh", "session_id": "pa-reflection-parent"}
+    })).await;
+    let links = json!({"links": {
+        "pa-first": {"parent":"pa-reflection-parent","task_id":"task-reflection","role_key":"verify","created":1},
+        "pa-second": {"parent":"pa-reflection-parent","task_id":"task-reflection","role_key":"verify","created":2},
+        "pa-third": {"parent":"pa-reflection-parent","task_id":"task-reflection","role_key":"verify","created":3}
+    }});
+    s.hub.store.save_document(crate::messaging::session_tree::DOCUMENT, 0, links).unwrap();
+    crate::messaging::ext::pa_reflect_rework(&s.hub, "pa-third", 52, crate::now_ms()).unwrap();
+    let rows = crate::messaging::ext::pa_proposals(&s.hub, true).unwrap();
+    let proposal = rows.iter().find(|row| row.category == "delegation_route_revision").unwrap();
+    assert_eq!(proposal.status, "pending");
+    assert_eq!(proposal.payload["evidence"][0]["ref"], "pa-third:52");
+    assert!(crate::messaging::ext::pa_reflect_rework(&s.hub, "pa-third", 53, crate::now_ms()).is_err());
+}

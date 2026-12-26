@@ -38,11 +38,39 @@ struct ActivityEntry {
     timestamp_ms: u64,
 }
 
-fn hub(ctx: &Ctx) -> Result<Arc<Hub>, ApiError> {
-    ctx.node_hub
-        .lock()
-        .upgrade()
-        .ok_or_else(|| ApiError::ServiceUnavailable("PA workbench storage is unavailable".into()))
+struct LocalStore {
+    hub: Option<Arc<Hub>>,
+    store: Arc<super::store::Store>,
+}
+
+impl LocalStore {
+    fn open(ctx: &Ctx) -> Result<Self, ApiError> {
+        if let Some(hub) = ctx.node_hub.lock().upgrade() {
+            return Ok(Self {
+                store: hub.store.clone(),
+                hub: Some(hub),
+            });
+        }
+        type OpenStores =
+            std::collections::HashMap<std::path::PathBuf, std::sync::Weak<super::store::Store>>;
+        static FALLBACK: std::sync::LazyLock<parking_lot::Mutex<OpenStores>> =
+            std::sync::LazyLock::new(Default::default);
+        let path = crate::cloud_sync::CloudSyncManager::pa_storage_path(ctx);
+        let mut fallback = FALLBACK.lock();
+        let store = if let Some(store) = fallback.get(&path).and_then(std::sync::Weak::upgrade) {
+            store
+        } else {
+            fallback.retain(|_, store| store.strong_count() != 0);
+            let store = Arc::new(super::store::Store::open(&path, "pa-local").map_err(fail)?);
+            fallback.insert(path, Arc::downgrade(&store));
+            store
+        };
+        Ok(Self { hub: None, store })
+    }
+
+    fn node_id(&self) -> &str {
+        self.hub.as_ref().map_or("pa-local", |hub| hub.node_id())
+    }
 }
 
 fn fail(error: impl std::fmt::Display) -> ApiError {
@@ -50,8 +78,8 @@ fn fail(error: impl std::fmt::Display) -> ApiError {
     ApiError::Internal("PA storage operation failed".into())
 }
 
-fn load(hub: &Hub) -> Result<(u64, LocalState), ApiError> {
-    let mut document = hub.store.document(DOCUMENT).map_err(fail)?;
+fn load(store: &super::store::Store) -> Result<(u64, LocalState), ApiError> {
+    let mut document = store.document(DOCUMENT).map_err(fail)?;
     let revision = document["revision"].as_u64().unwrap_or_default();
     let value = document["value"].take();
     let state = if value.is_null() {
@@ -62,8 +90,8 @@ fn load(hub: &Hub) -> Result<(u64, LocalState), ApiError> {
     Ok((revision, state))
 }
 
-fn save(hub: &Hub, revision: u64, state: &LocalState) -> Result<(), ApiError> {
-    hub.store
+fn save(store: &super::store::Store, revision: u64, state: &LocalState) -> Result<(), ApiError> {
+    store
         .save_document(
             DOCUMENT,
             revision,
@@ -74,17 +102,31 @@ fn save(hub: &Hub, revision: u64, state: &LocalState) -> Result<(), ApiError> {
 }
 
 pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value>, ApiError> {
-    let hub = hub(&ctx)?;
-    let (_, local) = load(&hub)?;
-    let id = hub.node_id();
+    if let Some((_, state)) =
+        crate::cloud_sync::CloudSyncManager::pa_view::<Value>(&ctx, "state").await
+    {
+        return Ok(Json(state));
+    }
+    let local = LocalStore::open(&ctx)?;
+    let (_, state) = load(&local.store)?;
+    let id = local.node_id();
     let devices = vec![DeviceStateSummary {
         device_id: id.to_owned(),
         online: true,
         ..Default::default()
     }];
+    let pending_proposals = local
+        .hub
+        .as_ref()
+        .and_then(|hub| super::ext::pa_proposals(hub, true).ok())
+        .unwrap_or_default();
+    let pending_proposals_count = pending_proposals.len();
     let mut snapshot = GlobalPaSnapshot {
         devices: devices.clone(),
-        pending_proposals: Vec::new(),
+        pending_proposals: pending_proposals
+            .into_iter()
+            .map(|proposal| proposal.id)
+            .collect(),
     };
     snapshot.trim_to_budget();
     Ok(Json(json!({
@@ -93,7 +135,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
             "lease_expires_at_ms": null, "active_session_cursor": null
         },
         "snapshot": snapshot, "devices": devices,
-        "pending_inbox_count": local.inbox.len().saturating_sub(local.receipts.len()), "pending_proposals_count": 0
+        "pending_inbox_count": state.inbox.len().saturating_sub(state.receipts.len()), "pending_proposals_count": pending_proposals_count
     })))
 }
 
@@ -116,7 +158,7 @@ pub(crate) async fn message(
     {
         return Err(ApiError::BadRequest("invalid PA message".into()));
     }
-    let hub = hub(&ctx)?;
+    let local = LocalStore::open(&ctx)?;
     let proposed = PaInboxMessage {
         message_id: uuid::Uuid::new_v4().to_string(),
         client_msg_id: input.client_msg_id,
@@ -124,10 +166,13 @@ pub(crate) async fn message(
         target_device_id: input.target_device_id,
         context_proposal_id: input.context_proposal_id,
     };
-    let id = enqueue(&hub, proposed.clone()).await?;
+    let id = enqueue(&local.store, proposed.clone()).await?;
     let mut proposed = proposed;
     proposed.message_id = id.clone();
-    let receipt = dispatch(&ctx, &hub, &proposed).await.ok();
+    let receipt = match &local.hub {
+        Some(hub) => dispatch(&ctx, hub, &proposed).await.ok(),
+        None => None,
+    };
     let (code, status) = if receipt.is_some() {
         (StatusCode::OK, "dispatched")
     } else {
@@ -137,7 +182,7 @@ pub(crate) async fn message(
         code,
         Json(json!({
             "message_id": id, "status": status,
-            "primary_device_id": hub.node_id(), "pa_epoch": 0,
+            "primary_device_id": local.node_id(), "pa_epoch": 0,
             "session": receipt,
         })),
     ))
@@ -147,8 +192,8 @@ pub(crate) async fn message_state(
     Extension(ctx): Extension<Arc<Ctx>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let hub = hub(&ctx)?;
-    let (_, state) = load(&hub)?;
+    let local = LocalStore::open(&ctx)?;
+    let (_, state) = load(&local.store)?;
     if !state.inbox.iter().any(|message| message.message_id == id) {
         return Err(ApiError::NotFound("PA message not found".into()));
     }
@@ -165,14 +210,16 @@ pub(crate) async fn accept_inbox(
     messages: Vec<PaInboxMessage>,
     expires_at: i64,
 ) -> Vec<String> {
-    let Ok(hub) = hub(ctx) else { return Vec::new() };
+    let Some(hub) = ctx.node_hub.lock().upgrade() else {
+        return Vec::new();
+    };
     let mut accepted = Vec::new();
     for mut message in messages {
         if crate::now_ms() as i64 >= expires_at {
             break;
         }
         let remote_id = message.message_id.clone();
-        if let Ok(id) = enqueue(&hub, message.clone()).await {
+        if let Ok(id) = enqueue(&hub.store, message.clone()).await {
             message.message_id = id;
             if dispatch(ctx, &hub, &message).await.is_ok() {
                 accepted.push(remote_id);
@@ -183,7 +230,7 @@ pub(crate) async fn accept_inbox(
 }
 
 async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result<Value, ApiError> {
-    if let Some(receipt) = load(hub)?.1.receipts.get(&message.message_id) {
+    if let Some(receipt) = load(&hub.store)?.1.receipts.get(&message.message_id) {
         return Ok(receipt.clone());
     }
     use sha2::{Digest, Sha256};
@@ -202,17 +249,17 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     )
     .await?;
     let _write = WRITES.lock().await;
-    let (revision, mut state) = load(hub)?;
+    let (revision, mut state) = load(&hub.store)?;
     state
         .receipts
         .insert(message.message_id.clone(), receipt.clone());
-    save(hub, revision, &state)?;
+    save(&hub.store, revision, &state)?;
     Ok(receipt)
 }
 
-async fn enqueue(hub: &Hub, message: PaInboxMessage) -> Result<String, ApiError> {
+async fn enqueue(store: &super::store::Store, message: PaInboxMessage) -> Result<String, ApiError> {
     let _write = WRITES.lock().await;
-    let (revision, mut state) = load(hub)?;
+    let (revision, mut state) = load(store)?;
     if let Some(old) = state
         .inbox
         .iter()
@@ -230,7 +277,7 @@ async fn enqueue(hub: &Hub, message: PaInboxMessage) -> Result<String, ApiError>
     }
     let id = message.message_id.clone();
     state.inbox.push(message);
-    save(hub, revision, &state)?;
+    save(store, revision, &state)?;
     Ok(id)
 }
 
@@ -246,17 +293,77 @@ pub(crate) struct ProfileInput {
 pub(crate) async fn profile(
     Extension(ctx): Extension<Arc<Ctx>>,
 ) -> Result<Json<PaCognitiveProfile>, ApiError> {
-    let hub = hub(&ctx)?;
-    Ok(Json(load(&hub)?.1.profile))
+    let local = LocalStore::open(&ctx)?;
+    let mut profile = load(&local.store)?.1.profile;
+    if let Some((device_id, cloud)) =
+        crate::cloud_sync::CloudSyncManager::pa_view::<PaCognitiveProfile>(&ctx, "profile").await
+    {
+        merge_profile(&mut profile, cloud, &device_id);
+    }
+    Ok(Json(profile))
+}
+
+fn merge_profile(local: &mut PaCognitiveProfile, cloud: PaCognitiveProfile, own_device: &str) {
+    for (slot, value) in cloud.taste_slots {
+        if !value.is_empty() {
+            local.taste_slots.insert(slot, value);
+        }
+    }
+    for rule in cloud.dod_rules {
+        local.dod_rules.retain(|old| old.id != rule.id);
+        local.dod_rules.push(rule);
+    }
+    for scope in cloud.private_scopes {
+        if let Some(old) = local
+            .private_scopes
+            .iter_mut()
+            .find(|old| old.scope_kind == scope.scope_kind && old.scope_id == scope.scope_id)
+        {
+            old.pa_private |= scope.pa_private;
+        } else {
+            local.private_scopes.push(scope);
+        }
+    }
+    for episode in cloud.episodes {
+        if episode.pointer.device_id == own_device
+            && local.episodes.iter().any(|old| {
+                old.pointer.session_id == episode.pointer.session_id
+                    && old.pointer.seq_range == episode.pointer.seq_range
+            })
+        {
+            continue;
+        }
+        if !private(local, &episode.pointer.session_id, "", &episode.workspace)
+            && !local.episodes.iter().any(|old| old.id == episode.id)
+        {
+            local.episodes.push(episode);
+        }
+    }
+    for mut thread in cloud.active_threads {
+        thread
+            .episode_ids
+            .retain(|id| local.episodes.iter().any(|episode| &episode.id == id));
+        if !thread.episode_ids.is_empty()
+            && !local.active_threads.iter().any(|old| old.id == thread.id)
+        {
+            local.active_threads.push(thread);
+        }
+    }
+    local
+        .episodes
+        .sort_by_key(|episode| std::cmp::Reverse(episode.timestamp_ms));
+    local
+        .active_threads
+        .sort_by_key(|thread| std::cmp::Reverse(thread.updated_at_ms));
 }
 
 pub(crate) async fn update_profile(
     Extension(ctx): Extension<Arc<Ctx>>,
     Json(input): Json<ProfileInput>,
 ) -> Result<Json<PaCognitiveProfile>, ApiError> {
-    let hub = hub(&ctx)?;
+    let local = LocalStore::open(&ctx)?;
     let _write = WRITES.lock().await;
-    let (revision, mut state) = load(&hub)?;
+    let (revision, mut state) = load(&local.store)?;
     if input
         .expected_version
         .is_some_and(|expected| expected != state.profile.version)
@@ -300,7 +407,7 @@ pub(crate) async fn update_profile(
         }
     }
     state.profile.version += 1;
-    save(&hub, revision, &state)?;
+    save(&local.store, revision, &state)?;
     Ok(Json(state.profile))
 }
 
@@ -318,9 +425,9 @@ pub(crate) async fn delete_episodes(
 }
 
 async fn delete_for(ctx: &Ctx, id: Option<&str>) -> Result<Json<Value>, ApiError> {
-    let hub = hub(ctx)?;
+    let local = LocalStore::open(ctx)?;
     let _write = WRITES.lock().await;
-    let (revision, mut state) = load(&hub)?;
+    let (revision, mut state) = load(&local.store)?;
     let before = state.profile.episodes.len();
     state
         .profile
@@ -336,7 +443,7 @@ async fn delete_for(ctx: &Ctx, id: Option<&str>) -> Result<Json<Value>, ApiError
             !had_sources || !thread.episode_ids.is_empty()
         });
         state.profile.version += 1;
-        save(&hub, revision, &state)?;
+        save(&local.store, revision, &state)?;
     }
     Ok(Json(json!({"deleted": deleted})))
 }
@@ -419,7 +526,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 continue;
             };
             let _write = WRITES.lock().await;
-            let Ok((mut revision, mut local)) = load(&hub) else {
+            let Ok((mut revision, mut local)) = load(&hub.store) else {
                 continue;
             };
             if private(
@@ -449,7 +556,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                         seq,
                         timestamp_ms: event.ts,
                     });
-                    if save(&hub, revision, &local).is_err() {
+                    if save(&hub.store, revision, &local).is_err() {
                         continue;
                     }
                     revision += 1;
@@ -540,7 +647,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 .active_threads
                 .retain(|thread| thread.updated_at_ms >= cutoff);
             local.profile.version += 1;
-            if save(&hub, revision, &local).is_ok() {
+            if save(&hub.store, revision, &local).is_ok() {
                 if let Some(evidence) = evidence {
                     let _ = super::ext::pa_reflect(&hub, &session_id, &evidence);
                 }
@@ -600,7 +707,7 @@ pub(crate) async fn proposals(
     Extension(ctx): Extension<Arc<Ctx>>,
     axum::extract::Query(query): axum::extract::Query<ProposalQuery>,
 ) -> Result<Json<Value>, super::ext::Error> {
-    let hub = hub(&ctx).map_err(ext_storage_error)?;
+    let local = LocalStore::open(&ctx).map_err(ext_storage_error)?;
     let pending = match query.status.as_deref() {
         None | Some("pending") => true,
         Some("all") => false,
@@ -611,7 +718,32 @@ pub(crate) async fn proposals(
             ))
         }
     };
-    let proposals = super::ext::pa_proposals(&hub, pending)?;
+    let mut proposals = match &local.hub {
+        Some(hub) => super::ext::pa_proposals(hub, pending)?,
+        None => Vec::new(),
+    };
+    #[derive(Deserialize)]
+    struct RemoteProposals {
+        proposals: Vec<kode_relay_protocol::PaGlobalProposal>,
+    }
+    let resource = if pending {
+        "proposals?status=pending"
+    } else {
+        "proposals?status=all"
+    };
+    if let Some((_, remote)) =
+        crate::cloud_sync::CloudSyncManager::pa_view::<RemoteProposals>(&ctx, resource).await
+    {
+        for proposal in remote.proposals {
+            if let Some(old) = proposals.iter_mut().find(|old| old.id == proposal.id) {
+                if proposal.version >= old.version {
+                    *old = proposal;
+                }
+            } else {
+                proposals.push(proposal);
+            }
+        }
+    }
     Ok(Json(
         json!({"total": proposals.len(), "proposals": proposals}),
     ))
@@ -628,11 +760,14 @@ pub(crate) async fn review(
     Path(id): Path<String>,
     Json(input): Json<ReviewInput>,
 ) -> Result<Json<Value>, super::ext::Error> {
-    let hub = hub(&ctx).map_err(ext_storage_error)?;
-    let proposal = super::ext::pa_review(&hub, &id, &input.action, input.expected_version)?;
+    let local = LocalStore::open(&ctx).map_err(ext_storage_error)?;
+    let hub = local.hub.as_ref().ok_or_else(|| {
+        super::ext::Error(StatusCode::NOT_FOUND, "Local proposal not found".into())
+    })?;
+    let proposal = super::ext::pa_review(hub, &id, &input.action, input.expected_version)?;
     if input.action == "discuss_with_pa" {
         let discuss_message_id = enqueue(
-            &hub,
+            &local.store,
             PaInboxMessage {
                 message_id: uuid::Uuid::new_v4().to_string(),
                 client_msg_id: uuid::Uuid::new_v4().to_string(),
@@ -663,9 +798,9 @@ pub(crate) type ActivityBatch = (
 );
 
 pub(crate) async fn activity_batch(ctx: &Ctx) -> Option<ActivityBatch> {
-    let hub = hub(ctx).ok()?;
+    let storage = LocalStore::open(ctx).ok()?;
     let _write = WRITES.lock().await;
-    let (_, local) = load(&hub).ok()?;
+    let (_, local) = load(&storage.store).ok()?;
     let profile = &local.profile;
     let has_private_sessions = profile.private_scopes.iter().any(|scope| {
         scope.pa_private && scope.scope_kind == kode_relay_protocol::PaPrivateScopeKind::Session
@@ -682,7 +817,7 @@ pub(crate) async fn activity_batch(ctx: &Ctx) -> Option<ActivityBatch> {
         .rev()
         .filter(|episode| {
             let runtime = runtime_ids.get(&episode.pointer.session_id);
-            episode.pointer.device_id == hub.node_id()
+            episode.pointer.device_id == storage.node_id()
                 && (!has_private_sessions || runtime.is_some())
                 && !private(
                     profile,
