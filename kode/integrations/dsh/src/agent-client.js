@@ -35,6 +35,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include bot-connectors.js
   // @include bot-board.js
   // @include proposal-inbox.js
+  // @include pa-cockpit.js
   let openHubPage
   // @include bots-page.js
   // @include capability-hub.js
@@ -482,6 +483,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     }, 'kode.session-names')
     // @include styles.js
     installProposalInboxStyles(ctx)
+    installPaCockpitStyles(ctx)
     // @include memory-graph-styles.js
     ctx.slots.inject('conversation.hero.agentPreset', () => ctx.slots.register({ name: 'conversation.hero.agentPreset', id: 'kode-agent', inject: sessionId => ({ sessionId, sessions: ctx.sessions, remote: ctx.remote, slots: ctx.slots }) }, AgentControl))
     ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, HeroBrandMark))
@@ -515,6 +517,10 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       }
       openBotChat = openBotSession
       scope.slots.inject('main', () => {
+        const KodePaMainPage = () => h(KodePaPage, { openSession: openBotSession })
+        return scope.slots.register({ name: 'main', key: 'kode-pa' }, KodePaMainPage)
+      })
+      scope.slots.inject('main', () => {
         const KodeMemoryMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeMemoryPage, { slots: scope.slots, openSession: openBotSession }))
         return scope.slots.register({ name: 'main', key: 'kode-memory' }, KodeMemoryMainPage)
       })
@@ -537,6 +543,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       })
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'schedules' }, () => h('span', { className: 'kode-schedules-marker', hidden: true })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'plugins' }, () => h('span', { className: 'kode-plugins-marker', hidden: true })))
+      scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-pa' }, PaPendingBadge))
+      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-pa', order: 0.5, label: () => 'PA' }, PaNavIcon))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-memory' }, MemoryPendingBadge))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: () => kodeT('共享记忆') }, MemoryNavIcon))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-hub', order: 5.7, label: () => kodeT('插件与技能') }, HubNavIcon))

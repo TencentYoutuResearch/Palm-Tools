@@ -26501,6 +26501,270 @@
       "de": "Systemhinweise können nicht bearbeitet werden",
       "ru": "Системные уведомления нельзя редактировать",
       "pt": "Mensagens de aviso do sistema não podem ser editadas"
+    },
+    "视觉审美": {
+      "en": "Visual taste"
+    },
+    "例如：克制色彩、玻璃浮层、拒绝杂乱彩色胶囊": {
+      "en": "e.g., restrained palette, glass overlays, no cluttered color pills"
+    },
+    "布局对齐": {
+      "en": "Layout alignment"
+    },
+    "例如：侧栏像素对齐、发丝线分层、无溢出": {
+      "en": "e.g., pixel-aligned sidebar, hairline dividers, no overflow"
+    },
+    "代码风格": {
+      "en": "Code style"
+    },
+    "例如：小步提交、纯函数易测、无多余依赖": {
+      "en": "e.g., small commits, testable pure helpers, minimal dependencies"
+    },
+    "验证标准": {
+      "en": "Verification rigor"
+    },
+    "例如：单测全绿 + 真实渲染截图目视核验": {
+      "en": "e.g., green unit tests + visual check of rendered screenshots"
+    },
+    "沟通风格": {
+      "en": "Communication tone"
+    },
+    "例如：结论先行、精炼对比、附文件路径": {
+      "en": "e.g., lead with conclusions, concise comparisons, include file paths"
+    },
+    "工具偏好": {
+      "en": "Tool preference"
+    },
+    "例如：优先独立 worktree、避免污染主分支": {
+      "en": "e.g., prefer isolated worktrees and keep main branch clean"
+    },
+    "安全边界": {
+      "en": "Safety boundary"
+    },
+    "例如：高风险操作先确认、不擅自推送远端": {
+      "en": "e.g., confirm risky actions first, never push unasked"
+    },
+    "架构倾向": {
+      "en": "Architecture bias"
+    },
+    "例如：复用既有契约、优雅降级、零侵入": {
+      "en": "e.g., reuse existing contracts, graceful degradation, minimal intrusion"
+    },
+    "仅此一次": {
+      "en": "Approve once"
+    },
+    "草稿试跑": {
+      "en": "Draft worktree"
+    },
+    "跟 PA 聊聊": {
+      "en": "Discuss with PA"
+    },
+    "信任此类": {
+      "en": "Trust category"
+    },
+    "忽略降权": {
+      "en": "Ignore & demote"
+    },
+    "PA 服务尚未启用，当前处于离线展示态。": {
+      "en": "PA service is not enabled yet; showing offline state."
+    },
+    "内容已被其他设备更新，已自动刷新最新状态。": {
+      "en": "Updated from another device; refreshed to the latest state."
+    },
+    "PA 请求暂时不可用，请稍后重试。": {
+      "en": "PA request is temporarily unavailable. Please try again."
+    },
+    "{n} 条待处理事项": {
+      "en": "{n} pending items"
+    },
+    "待拍板": {
+      "en": "Pending"
+    },
+    "已忽略": {
+      "en": "Ignored"
+    },
+    "已规划": {
+      "en": "Planned"
+    },
+    "已批准": {
+      "en": "Approved"
+    },
+    "记忆档案": {
+      "en": "Memory Profile"
+    },
+    "品位卡、验证规则与近期蒸馏记录，每条均可编辑或删除": {
+      "en": "Taste cards, verification rules, and distilled episodes — editable and removable"
+    },
+    "品位卡": {
+      "en": "Taste Cards"
+    },
+    "8 槽位": {
+      "en": "8 slots"
+    },
+    "尚未设置": {
+      "en": "Not set"
+    },
+    "验证规则": {
+      "en": "Verification Rules"
+    },
+    "任务类型（例如：ui、rust、test）": {
+      "en": "Task type (e.g., ui, rust, test)"
+    },
+    "验收规则说明": {
+      "en": "Verification rule description"
+    },
+    "暂无验证规则，点击右上角可添加。": {
+      "en": "No verification rules yet. Click Add Rule above."
+    },
+    "活跃主线": {
+      "en": "Active Threads"
+    },
+    "自动汇总": {
+      "en": "Auto-summarized"
+    },
+    "{n} 条蒸馏记录": {
+      "en": "{n} distilled episodes"
+    },
+    "当前暂无活跃主线。": {
+      "en": "No active threads right now."
+    },
+    "蒸馏记录": {
+      "en": "Distilled Episodes"
+    },
+    "清空记录": {
+      "en": "Clear all"
+    },
+    "忘掉这条": {
+      "en": "Forget"
+    },
+    "暂无蒸馏记录。": {
+      "en": "No distilled episodes yet."
+    },
+    "已派发至 {device} 处理。": {
+      "en": "Dispatched to {device}."
+    },
+    "当前设备": {
+      "en": "this device"
+    },
+    "当前主设备暂不可达，消息已进入离线队列，恢复在线后将自动派发。": {
+      "en": "Primary device is currently unreachable; message is queued and will dispatch once back online."
+    },
+    "消息已派发完成，可打开会话查看详情。": {
+      "en": "Message dispatched. Open the session to inspect details."
+    },
+    "已载入提案上下文，你可以直接提问细节、风险影响或修改建议。": {
+      "en": "Proposal context loaded. Ask about details, risks, or suggested edits."
+    },
+    "已提交处理决策。": {
+      "en": "Decision submitted."
+    },
+    "品位卡已保存。": {
+      "en": "Taste card saved."
+    },
+    "验证规则已保存。": {
+      "en": "Verification rules saved."
+    },
+    "蒸馏记录已清空。": {
+      "en": "Distilled episodes cleared."
+    },
+    "PA 驾驶舱": {
+      "en": "PA Cockpit"
+    },
+    "视图切换": {
+      "en": "Switch view"
+    },
+    "PA 服务暂未就绪": {
+      "en": "PA service unavailable"
+    },
+    "当前主机尚未启用 PA 接口，或服务正在启动中。你可以稍后重试。": {
+      "en": "This host has not enabled PA endpoints yet, or the service is still starting. Please retry later."
+    },
+    "PA 对话": {
+      "en": "PA Conversation"
+    },
+    "正在同步状态…": {
+      "en": "Syncing status..."
+    },
+    "已汇总 {devices} 台在线设备 · {pending} 项待拍板": {
+      "en": "{devices} online devices · {pending} pending proposals"
+    },
+    "右侧收件箱已整理好当前待拍板事项。你可以直接批复，或点击「跟 PA 聊聊」把提案上下文带入这里核对细节。": {
+      "en": "Pending proposals are ready in the Inbox on the right. Review them directly or click Discuss with PA to inspect details here."
+    },
+    "目前没有待拍板事项。你可以直接在这里向 PA 下发任务、跨设备协调，或打开右上角「记忆档案」调整品位卡与验证规则。": {
+      "en": "No pending proposals right now. Send tasks to PA here, coordinate across devices, or open Memory Profile above to edit taste cards and rules."
+    },
+    "已派发": {
+      "en": "Dispatched"
+    },
+    "离线排队": {
+      "en": "Queued offline"
+    },
+    "引用提案": {
+      "en": "Referenced proposal"
+    },
+    "打开承接会话": {
+      "en": "Open session"
+    },
+    "刷新派发状态": {
+      "en": "Refresh dispatch status"
+    },
+    "已关联提案：{title}": {
+      "en": "Linked proposal: {title}"
+    },
+    "移除提案关联": {
+      "en": "Remove linked proposal"
+    },
+    "和 PA 讨论提案、分派任务，或调整记忆档案…": {
+      "en": "Discuss proposals, dispatch tasks, or update your memory profile..."
+    },
+    "目标设备": {
+      "en": "Target device"
+    },
+    "自动选择主设备": {
+      "en": "Auto-select primary device"
+    },
+    "Enter 发送 · Shift+Enter 换行": {
+      "en": "Enter to send · Shift+Enter for newline"
+    },
+    "提案筛选": {
+      "en": "Filter proposals"
+    },
+    "正在讨论": {
+      "en": "Discussing"
+    },
+    "当前无待拍板提案": {
+      "en": "No pending proposals"
+    },
+    "暂无提案记录": {
+      "en": "No proposals yet"
+    },
+    "当伙伴巡检发现需要确认的改动时，会按优先级汇入这里。": {
+      "en": "Proposals surfaced by partner patrols will appear here by priority."
+    },
+    "暂无活跃伙伴任务": {
+      "en": "No active partner tasks"
+    },
+    "暂无在线设备": {
+      "en": "No online devices"
+    },
+    "设备上线后，将在此展示伙伴任务与工作区摘要。": {
+      "en": "Partner tasks and workspace summaries will appear once devices come online."
+    },
+    "开启后，本会话不参与 PA 蒸馏": {
+      "en": "When enabled, this session is excluded from PA distillation"
+    },
+    "私密已开启": {
+      "en": "Private on"
+    },
+    "私密会话": {
+      "en": "Private Session"
+    },
+    "私密会话（不参与 PA 蒸馏）": {
+      "en": "Private Session (excluded from PA distillation)"
+    },
+    "切换私密会话": {
+      "en": "Toggle private session"
     }
   }
 }

@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import test from 'node:test'
+import { BackendClient } from '../src/backend-client.js'
+import { registerPaApi, resolvePaBackendRoute } from '../src/pa-api.js'
+
+test('resolvePaBackendRoute maps all PA endpoints and rejects traversal or invalid queries', () => {
+  assert.deepEqual(resolvePaBackendRoute('GET', '/api/kode/pa/state', new URLSearchParams()), {
+    method: 'GET', path: '/api/v1/pa/state', hasBody: false,
+  })
+  assert.deepEqual(resolvePaBackendRoute('POST', '/api/kode/pa/messages', new URLSearchParams()), {
+    method: 'POST', path: '/api/v1/pa/messages', hasBody: true,
+  })
+  assert.deepEqual(resolvePaBackendRoute('GET', '/api/kode/pa/messages/msg-1', new URLSearchParams()), {
+    method: 'GET', path: '/api/v1/pa/messages/msg-1', hasBody: false,
+  })
+  assert.deepEqual(resolvePaBackendRoute('GET', '/api/kode/pa/proposals', new URLSearchParams('status=pending')), {
+    method: 'GET', path: '/api/v1/pa/proposals?status=pending', hasBody: false,
+  })
+  assert.deepEqual(resolvePaBackendRoute('GET', '/api/kode/pa/proposals', new URLSearchParams('status=all')), {
+    method: 'GET', path: '/api/v1/pa/proposals?status=all', hasBody: false,
+  })
+  assert.equal(resolvePaBackendRoute('GET', '/api/kode/pa/proposals', new URLSearchParams('status=bogus')), null)
+  assert.deepEqual(resolvePaBackendRoute('POST', '/api/kode/pa/proposals/p-1/review', new URLSearchParams()), {
+    method: 'POST', path: '/api/v1/pa/proposals/p-1/review', hasBody: true,
+  })
+  assert.deepEqual(resolvePaBackendRoute('GET', '/api/kode/pa/profile', new URLSearchParams()), {
+    method: 'GET', path: '/api/v1/pa/profile', hasBody: false,
+  })
+  assert.deepEqual(resolvePaBackendRoute('PUT', '/api/kode/pa/profile', new URLSearchParams()), {
+    method: 'PUT', path: '/api/v1/pa/profile', hasBody: true,
+  })
+  assert.deepEqual(resolvePaBackendRoute('DELETE', '/api/kode/pa/profile/episodes', new URLSearchParams()), {
+    method: 'DELETE', path: '/api/v1/pa/profile/episodes', hasBody: false,
+  })
+  assert.deepEqual(resolvePaBackendRoute('DELETE', '/api/kode/pa/profile/episodes/ep-9', new URLSearchParams()), {
+    method: 'DELETE', path: '/api/v1/pa/profile/episodes/ep-9', hasBody: false,
+  })
+  assert.equal(resolvePaBackendRoute('GET', '/api/kode/pa/messages/..', new URLSearchParams()), null)
+  assert.equal(resolvePaBackendRoute('DELETE', '/api/kode/pa/profile/episodes/a%2Fb', new URLSearchParams()), null)
+})
+
+test('BackendClient permits /api/v1/pa/* requests and preserves status codes', async () => {
+  const calls = []
+  const client = new BackendClient('http://127.0.0.1:47870', 'secret-token', {
+    fetch: async (url, init) => {
+      calls.push({ url, method: init.method, body: init.body })
+      if (url.endsWith('/api/v1/pa/messages')) {
+        return Response.json({ message_id: 'm1', status: 'queued_offline', session: null }, { status: 202 })
+      }
+      if (url.endsWith('/api/v1/pa/profile') && init.method === 'PUT') {
+        return Response.json({ error: 'version conflict' }, { status: 409 })
+      }
+      return Response.json({ ok: true })
+    },
+  })
+  const queued = await client.request('POST', '/api/v1/pa/messages', { text: 'hi', client_msg_id: 'c1' })
+  assert.equal(queued.status, 'queued_offline')
+  await assert.rejects(
+    client.request('PUT', '/api/v1/pa/profile', { expected_version: 1, taste_slots: { ui_visual: 'clean' } }),
+    { status: 409 },
+  )
+  await client.request('DELETE', '/api/v1/pa/profile/episodes/ep-1')
+  assert.deepEqual(calls.map(c => c.method), ['POST', 'PUT', 'DELETE'])
+})
+
+test('registerPaApi enforces owner admission and proxies queued_offline as 202', async () => {
+  let registered
+  const ctx = {
+    connection: {
+      admit: () => ({ peer: { principal: { kind: 'owner' } } }),
+    },
+    webServer: {
+      register(entry) { registered = entry; return () => {} },
+    },
+  }
+  const seen = []
+  const backend = {
+    async request(method, path, body) {
+      seen.push({ method, path, body })
+      if (path === '/api/v1/pa/messages') {
+        return { message_id: 'm2', status: 'queued_offline', primary_device_id: 'mac', pa_epoch: 1, session: null }
+      }
+      return { deleted: 2 }
+    },
+  }
+  registerPaApi(ctx, backend)
+  assert.equal(registered.kind, 'prefix')
+  assert.equal(registered.path, '/api/kode/pa')
+
+  const invoke = async (method, url, body, peer = { principal: { kind: 'owner' } }) => {
+    const req = Readable.from(body ? [JSON.stringify(body)] : [])
+    req.method = method
+    req.url = url
+    req.headers = {}
+    let status = 200
+    let payload = ''
+    const res = {
+      set statusCode(v) { status = v },
+      get statusCode() { return status },
+      setHeader() {},
+      end(chunk) { payload = String(chunk ?? '') },
+    }
+    await registered.handler(req, res, peer)
+    return { status, body: JSON.parse(payload) }
+  }
+
+  const forbidden = await invoke('GET', '/api/kode/pa/state', null, { principal: { kind: 'guest' } })
+  assert.equal(forbidden.status, 403)
+
+  const accepted = await invoke('POST', '/api/kode/pa/messages', { text: 'hello', client_msg_id: 'id-1' })
+  assert.equal(accepted.status, 202)
+  assert.equal(accepted.body.status, 'queued_offline')
+
+  const cleared = await invoke('DELETE', '/api/kode/pa/profile/episodes', null)
+  assert.equal(cleared.status, 200)
+  assert.equal(cleared.body.deleted, 2)
+  assert.equal(seen.length, 2)
+})

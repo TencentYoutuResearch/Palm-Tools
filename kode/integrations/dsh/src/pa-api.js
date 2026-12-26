@@ -1,0 +1,96 @@
+import { admitHostRequest } from './host-admission.js'
+
+const PREFIX = '/api/kode/pa'
+const MAX_BODY_BYTES = 128 * 1024
+
+function segment(raw) {
+  let value
+  try { value = decodeURIComponent(raw) } catch { return null }
+  if (!value || value === '.' || value === '..' || /[/\\?#]/.test(value)) return null
+  return encodeURIComponent(value)
+}
+
+async function readJsonBody(req, limit = MAX_BODY_BYTES) {
+  let body = ''
+  for await (const chunk of req) {
+    body += chunk
+    if (Buffer.byteLength(body) > limit) throw Object.assign(new Error('Request too large'), { status: 413 })
+  }
+  if (!body.trim()) return {}
+  try {
+    return JSON.parse(body)
+  } catch {
+    throw Object.assign(new Error('Invalid JSON payload'), { status: 400 })
+  }
+}
+
+export function resolvePaBackendRoute(method, pathname, searchParams) {
+  if (!pathname.startsWith(PREFIX + '/')) return null
+  const tail = pathname.slice(PREFIX.length + 1)
+  const parts = tail.split('/').filter(Boolean)
+  if (!parts.length) return null
+
+  if (method === 'GET' && parts.length === 1 && parts[0] === 'state') {
+    return { method: 'GET', path: '/api/v1/pa/state', hasBody: false }
+  }
+  if (method === 'POST' && parts.length === 1 && parts[0] === 'messages') {
+    return { method: 'POST', path: '/api/v1/pa/messages', hasBody: true }
+  }
+  if (method === 'GET' && parts.length === 2 && parts[0] === 'messages') {
+    const id = segment(parts[1])
+    return id ? { method: 'GET', path: `/api/v1/pa/messages/${id}`, hasBody: false } : null
+  }
+  if (method === 'GET' && parts.length === 1 && parts[0] === 'proposals') {
+    const status = searchParams?.get('status')
+    if (status && status !== 'pending' && status !== 'all') return null
+    const query = status ? `?status=${encodeURIComponent(status)}` : ''
+    return { method: 'GET', path: `/api/v1/pa/proposals${query}`, hasBody: false }
+  }
+  if (method === 'POST' && parts.length === 3 && parts[0] === 'proposals' && parts[2] === 'review') {
+    const id = segment(parts[1])
+    return id ? { method: 'POST', path: `/api/v1/pa/proposals/${id}/review`, hasBody: true } : null
+  }
+  if ((method === 'GET' || method === 'PUT') && parts.length === 1 && parts[0] === 'profile') {
+    return { method, path: '/api/v1/pa/profile', hasBody: method === 'PUT' }
+  }
+  if (method === 'DELETE' && parts.length === 2 && parts[0] === 'profile' && parts[1] === 'episodes') {
+    return { method: 'DELETE', path: '/api/v1/pa/profile/episodes', hasBody: false }
+  }
+  if (method === 'DELETE' && parts.length === 3 && parts[0] === 'profile' && parts[1] === 'episodes') {
+    const id = segment(parts[2])
+    return id ? { method: 'DELETE', path: `/api/v1/pa/profile/episodes/${id}`, hasBody: false } : null
+  }
+  return null
+}
+
+/** Host-owner proxy for local/synced PA endpoints (`/api/v1/pa/*`). */
+export function registerPaApi(ctx, backend) {
+  return ctx.webServer.register({
+    kind: 'prefix',
+    path: PREFIX,
+    handler: async (req, res, peer) => {
+      const send = (status, value) => {
+        res.statusCode = status
+        res.setHeader('content-type', 'application/json')
+        res.setHeader('cache-control', 'no-store')
+        res.end(JSON.stringify(value))
+      }
+      const admitted = admitHostRequest(ctx, req, peer)
+      if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') {
+        return send(403, { code: 'KODE_PA_OWNER_REQUIRED', error: 'Host owner required' })
+      }
+      const url = new URL(req.url || PREFIX, 'http://localhost')
+      const route = resolvePaBackendRoute(req.method || 'GET', url.pathname, url.searchParams)
+      if (!route) return send(404, { error: 'Unknown PA route' })
+      try {
+        const body = route.hasBody ? await readJsonBody(req) : undefined
+        const result = await backend.request(route.method, route.path, body)
+        const status = route.path === '/api/v1/pa/messages' && result?.status === 'queued_offline' ? 202 : 200
+        return send(status, result)
+      } catch (error) {
+        const status = Number.isInteger(error?.status) ? error.status : 502
+        return send(status, { error: error?.message || 'PA request failed' })
+      }
+    },
+  })
+}
