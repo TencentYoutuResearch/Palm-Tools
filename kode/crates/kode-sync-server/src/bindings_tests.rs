@@ -537,13 +537,14 @@ async fn rotation_replaces_the_secret_and_extends_the_binding() {
     assert_eq!(before["expires_at"], claim["expires_at"]);
 
     // Near the end of its life the phone rotates; the lifetime starts over.
+    let old_expiry = now_ms() + 60_000;
     h.state
         .inner
         .db
         .lock()
         .execute(
             "UPDATE bindings SET expires_at=?1",
-            [now_ms() as i64 + 60_000],
+            [old_expiry as i64],
         )
         .unwrap();
     let rotated: Value = client
@@ -557,7 +558,7 @@ async fn rotation_replaces_the_secret_and_extends_the_binding() {
         .unwrap();
     let second = rotated["access_token"].as_str().unwrap();
     assert_ne!(second, first);
-    assert!(rotated["expires_at"].as_u64().unwrap() > before["expires_at"].as_u64().unwrap());
+    assert!(rotated["expires_at"].as_u64().unwrap() > old_expiry);
     assert_eq!(rotated["scopes"], json!(["sessions.read"]));
     // A copy of the old secret is worthless from this moment on.
     assert_eq!(
