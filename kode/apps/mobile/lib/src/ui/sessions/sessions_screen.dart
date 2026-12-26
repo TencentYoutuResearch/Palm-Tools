@@ -863,6 +863,7 @@ class _BotSessionCard extends ConsumerWidget {
         borderRadius: BorderRadius.circular(18),
         child: GlassSurface(
           radius: 18,
+          subtle: true,
           child: Stack(
             children: [
               Positioned.fill(

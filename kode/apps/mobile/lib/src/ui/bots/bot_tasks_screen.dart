@@ -265,7 +265,6 @@ class _StatusFilters extends StatelessWidget {
             label: s.statusLabel(BotTaskStatus.needsUser),
             count: awaiting,
             icon: _statusStyle(BotTaskStatus.needsUser, colors).$2,
-            color: _statusStyle(BotTaskStatus.needsUser, colors).$1,
             selected: selected == BotTaskStatus.needsUser,
             onSelected: () => onChanged(BotTaskStatus.needsUser),
           ),
@@ -275,7 +274,6 @@ class _StatusFilters extends StatelessWidget {
               chipKey: const ValueKey('bot-status-chip-all'),
               label: s.allFilter,
               icon: Icons.apps_rounded,
-              color: colors.primary,
               selected: selected == null,
               onSelected: () => onChanged(null),
             ),
@@ -287,7 +285,6 @@ class _StatusFilters extends StatelessWidget {
                 chipKey: ValueKey('bot-status-chip-$status'),
                 label: s.statusLabel(status),
                 icon: _statusStyle(status, colors).$2,
-                color: _statusStyle(status, colors).$1,
                 subdued: _isQuietStatus(status),
                 selected: selected == status,
                 onSelected: () => onChanged(status),
@@ -303,7 +300,6 @@ class _StatusChip extends StatelessWidget {
   const _StatusChip({
     required this.label,
     required this.icon,
-    required this.color,
     required this.selected,
     required this.onSelected,
     this.subdued = false,
@@ -312,7 +308,6 @@ class _StatusChip extends StatelessWidget {
   });
   final String label;
   final IconData icon;
-  final Color color;
   final bool selected;
   final bool subdued;
   final int? count;
@@ -324,7 +319,7 @@ class _StatusChip extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final dark = colors.brightness == Brightness.dark;
     final quiet = subdued && !selected;
-    final ink = selected ? color : colors.onSurfaceVariant;
+    final ink = selected ? colors.primary : colors.onSurfaceVariant;
     final text = count != null && count! > 0 ? '$label $count' : label;
     return ChoiceChip(
       key: chipKey,
@@ -339,10 +334,10 @@ class _StatusChip extends StatelessWidget {
       visualDensity: VisualDensity.compact,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       backgroundColor: colors.surface.withValues(alpha: dark ? .55 : .70),
-      selectedColor: color.withValues(alpha: dark ? .24 : .16),
+      selectedColor: colors.primary.withValues(alpha: dark ? .24 : .16),
       side: BorderSide(
         color: selected
-            ? color.withValues(alpha: .75)
+            ? colors.primary.withValues(alpha: .75)
             : colors.outline.withValues(alpha: quiet ? .32 : .55),
       ),
       labelStyle: TextStyle(
@@ -1007,33 +1002,22 @@ class _StatusBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
     final (color, icon) = _statusStyle(status, colors);
     final quiet = _isQuietStatus(status);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(
-          alpha: quiet ? (dark ? .08 : .06) : (dark ? .18 : .12),
-        ),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: quiet ? .22 : .45)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: color.withValues(alpha: quiet ? .7 : 1)),
-          const SizedBox(width: 4),
-          Text(
-            AppStrings.of(context).statusLabel(status),
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: color.withValues(alpha: quiet ? .8 : 1),
-            ),
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 12, color: color.withValues(alpha: quiet ? .7 : 1)),
+        const SizedBox(width: 4),
+        Text(
+          AppStrings.of(context).statusLabel(status),
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: color.withValues(alpha: quiet ? .8 : 1),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -1568,8 +1552,9 @@ class _DetailActionBar extends StatelessWidget {
     final actionStyle = _compactButtonStyle.copyWith(
       minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
     );
-    final rejectStyle = _dangerButtonStyle(context)
-        .copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 44)));
+    final rejectStyle = _dangerButtonStyle(
+      context,
+    ).copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 44)));
     if (task.needsApproval) {
       final reject = OutlinedButton.icon(
         key: ValueKey('bot-task-detail-reject-${task.id}'),
