@@ -1,0 +1,344 @@
+//! Authenticated PA account state.
+
+use axum::{extract::State, http::HeaderMap, Json};
+use kode_relay_protocol::GlobalPaSnapshot;
+use serde_json::{json, Value};
+
+use crate::{now_ms, ApiError, RelayState};
+
+pub(crate) async fn state(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let tenant = caller.tenant.lock();
+    let (pa_state, mut devices, proposals, pending_inbox_count) = db
+        .read_pa_state(&caller.user_id, now_ms() as i64)
+        .map_err(|error| {
+            tracing::warn!(%error, "could not load PA state");
+            ApiError::Unavailable
+        })?;
+    for summary in &mut devices {
+        summary.online = tenant
+            .devices
+            .get(&summary.device_id)
+            .is_some_and(|device| device.agent.is_some());
+    }
+    let pending_proposals_count = proposals.len();
+    let mut snapshot = GlobalPaSnapshot {
+        devices: devices.clone(),
+        pending_proposals: proposals,
+    };
+    snapshot.trim_to_budget();
+    Ok(Json(json!({
+        "pa_state": pa_state,
+        "snapshot": snapshot,
+        "devices": devices,
+        "pending_inbox_count": pending_inbox_count,
+        "pending_proposals_count": pending_proposals_count,
+    })))
+}
+
+use crate::persistence::pa::{ProfilePatch, ProfileUpdate};
+use axum::extract::Path;
+use kode_relay_protocol::PaCognitiveProfile;
+
+pub(crate) async fn profile(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+) -> Result<Json<PaCognitiveProfile>, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    db.read_pa_profile(&caller.user_id)
+        .map(Json)
+        .map_err(storage_error)
+}
+
+pub(crate) async fn update_profile(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    Json(patch): Json<ProfilePatch>,
+) -> Result<Json<PaCognitiveProfile>, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    match db
+        .update_pa_profile(&caller.user_id, now_ms() as i64, patch)
+        .map_err(storage_error)?
+    {
+        ProfileUpdate::Saved(profile) => Ok(Json(profile)),
+        ProfileUpdate::Conflict => Err(ApiError::Conflict("PA profile version changed".into())),
+        ProfileUpdate::Invalid(message) => Err(ApiError::BadRequest(message.into())),
+    }
+}
+
+pub(crate) async fn delete_episode(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    delete_episodes_for(&relay, &headers, Some(&id)).await
+}
+
+pub(crate) async fn delete_episodes(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    delete_episodes_for(&relay, &headers, None).await
+}
+
+async fn delete_episodes_for(
+    relay: &RelayState,
+    headers: &HeaderMap,
+    id: Option<&str>,
+) -> Result<Json<Value>, ApiError> {
+    let caller = relay.authenticate(headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let deleted = db
+        .delete_pa_episodes(&caller.user_id, id, now_ms() as i64)
+        .map_err(storage_error)?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+fn storage_error(error: anyhow::Error) -> ApiError {
+    tracing::warn!(%error, "PA storage operation failed");
+    ApiError::Unavailable
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct MessageRequest {
+    text: String,
+    client_msg_id: String,
+    context_proposal_id: Option<String>,
+    target_device_id: Option<String>,
+}
+
+pub(crate) async fn message(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    Json(request): Json<MessageRequest>,
+) -> Result<(axum::http::StatusCode, Json<Value>), ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    send_message(&caller, request)
+}
+
+fn send_message(
+    caller: &crate::Caller,
+    request: MessageRequest,
+) -> Result<(axum::http::StatusCode, Json<Value>), ApiError> {
+    use axum::http::StatusCode;
+    use kode_relay_protocol::{PaInboxMessage, ServerFrame};
+
+    if request.text.trim().is_empty()
+        || request.text.len() > crate::MAX_TEXT_BYTES
+        || request.client_msg_id.trim().is_empty()
+        || request.client_msg_id.len() > 200
+    {
+        return Err(ApiError::BadRequest(
+            "invalid PA text or client message id".into(),
+        ));
+    }
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let tenant = caller.tenant.lock();
+    if let Some(id) = &request.target_device_id {
+        if !tenant.devices.contains_key(id) {
+            return Err(ApiError::NotFound("unknown device".into()));
+        }
+    }
+    let now = now_ms() as i64;
+    let desired = PaInboxMessage {
+        message_id: uuid::Uuid::new_v4().to_string(),
+        client_msg_id: request.client_msg_id,
+        text: request.text,
+        context_proposal_id: request.context_proposal_id,
+        target_device_id: request.target_device_id,
+    };
+    let (stored, consumed) = db
+        .queue_pa_message(&caller.user_id, &desired, now)
+        .map_err(storage_error)?;
+    if stored.client_msg_id == desired.client_msg_id
+        && (stored.text != desired.text
+            || stored.target_device_id != desired.target_device_id
+            || stored.context_proposal_id != desired.context_proposal_id)
+    {
+        return Err(ApiError::Conflict(
+            "PA client message id was already used".into(),
+        ));
+    }
+
+    let (state, devices, proposals, _) = db
+        .read_pa_state(&caller.user_id, now)
+        .map_err(storage_error)?;
+    let agent = state.primary_device_id.as_ref().and_then(|id| {
+        if stored
+            .target_device_id
+            .as_ref()
+            .is_some_and(|target| target != id)
+        {
+            return None;
+        }
+        tenant.devices.get(id)?.agent.as_ref()
+    });
+    let dispatched = consumed
+        || agent.is_some_and(|agent| {
+            let mut snapshot = GlobalPaSnapshot {
+                devices,
+                pending_proposals: proposals,
+            };
+            snapshot.trim_to_budget();
+            agent
+                .tx
+                .send(ServerFrame::PaLeaseGranted {
+                    pa_epoch: state.pa_epoch,
+                    lease_expires_at_ms: state.lease_expires_at_ms,
+                    snapshot,
+                    pending_inbox: vec![stored.clone()],
+                })
+                .is_ok()
+        });
+    let (code, status) = if dispatched {
+        (StatusCode::OK, "dispatched")
+    } else {
+        (StatusCode::ACCEPTED, "queued_offline")
+    };
+    Ok((
+        code,
+        Json(json!({
+            "message_id": stored.message_id,
+            "status": status,
+            "primary_device_id": state.primary_device_id,
+            "pa_epoch": state.pa_epoch,
+        })),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ProposalQuery {
+    status: Option<String>,
+}
+
+pub(crate) async fn proposals(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<ProposalQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let pending = match query.status.as_deref() {
+        None | Some("pending") => true,
+        Some("all") => false,
+        Some(_) => return Err(ApiError::BadRequest("status must be pending or all".into())),
+    };
+    let proposals = db
+        .list_pa_proposals(&caller.user_id, pending)
+        .map_err(storage_error)?;
+    Ok(Json(
+        json!({ "total": proposals.len(), "proposals": proposals }),
+    ))
+}
+
+/// Called with the account's connection roster locked.
+pub(crate) fn elect_online(
+    db: &crate::persistence::StateDb,
+    user: &str,
+    tenant: &crate::tenant::Tenant,
+    now: i64,
+) -> anyhow::Result<()> {
+    use kode_relay_protocol::{FEATURE_DEVICE_SUMMARY, FEATURE_PA_HOST};
+    if !tenant.devices.values().any(|device| {
+        device.agent.is_some() && device.capabilities.iter().any(|cap| cap == FEATURE_PA_HOST)
+    }) {
+        return Ok(());
+    }
+    let (state, mut summaries, _, _) = db.read_pa_state(user, now)?;
+    if state.primary_device_id.is_some() {
+        return Ok(());
+    }
+    summaries.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+    for mut summary in summaries {
+        let Some(device) = tenant.devices.get(&summary.device_id) else {
+            continue;
+        };
+        let Some(agent) = &device.agent else {
+            continue;
+        };
+        if ![FEATURE_DEVICE_SUMMARY, FEATURE_PA_HOST]
+            .iter()
+            .all(|need| device.capabilities.iter().any(|cap| cap == need))
+        {
+            continue;
+        }
+        summary.online = true;
+        if let Some(grant) = db.update_pa_summary(user, &summary, now, true)? {
+            if agent.tx.send(grant).is_ok() {
+                return Ok(());
+            }
+            db.expire_pa_lease(user, &summary.device_id, now)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn review(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<crate::persistence::pa::ReviewRequest>,
+) -> Result<Json<Value>, ApiError> {
+    use crate::persistence::pa::{ReviewAction, ReviewResult};
+    use kode_relay_protocol::{ServerFrame, FEATURE_DEVICE_SUMMARY};
+
+    let caller = relay.authenticate(&headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let result = db
+        .review_pa_proposal(&caller.user_id, &id, &request, now_ms() as i64)
+        .map_err(storage_error)?;
+    let (proposal, patch) = match result {
+        ReviewResult::Saved(proposal, patch) => (proposal, patch),
+        ReviewResult::Missing => return Err(ApiError::NotFound("unknown PA proposal".into())),
+        ReviewResult::Conflict => return Err(ApiError::Conflict("PA proposal changed".into())),
+        ReviewResult::Invalid(reason) => return Err(ApiError::BadRequest(reason.into())),
+    };
+    if request.action == ReviewAction::DiscussWithPa {
+        let (_, Json(message)) = send_message(
+            &caller,
+            MessageRequest {
+                text: format!(
+                    "Discuss proposal {}. Evidence: {}",
+                    proposal.id, proposal.evidence
+                ),
+                client_msg_id: uuid::Uuid::new_v4().to_string(),
+                context_proposal_id: Some(proposal.id.clone()),
+                target_device_id: None,
+            },
+        )?;
+        return Ok(Json(json!({
+            "proposal": proposal,
+            "discuss_message_id": message["message_id"],
+            "dispatched": message["status"] == "dispatched",
+        })));
+    }
+    let config_sync_broadcast = patch.map_or(0, |patch| {
+        caller
+            .tenant
+            .lock()
+            .devices
+            .values()
+            .filter(|device| {
+                device
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap == FEATURE_DEVICE_SUMMARY)
+                    && device.agent.as_ref().is_some_and(|agent| {
+                        agent
+                            .tx
+                            .send(ServerFrame::ConfigSync(patch.clone()))
+                            .is_ok()
+                    })
+            })
+            .count()
+    });
+    Ok(Json(
+        json!({ "proposal": proposal, "config_sync_broadcast": config_sync_broadcast }),
+    ))
+}

@@ -1084,6 +1084,52 @@ impl CloudSyncManager {
         Ok((backend.server_url, session.access_token))
     }
 
+    pub(crate) fn pa_storage_path(ctx: &crate::Ctx) -> PathBuf {
+        ctx.cloud_sync.lock().upgrade()
+            .map(|inner| inner.config_path.clone())
+            .unwrap_or_else(config_path)
+            .with_file_name("pa-local.sqlite3")
+    }
+
+    /// Fetch the active account's PA view without retaining another account's
+    /// data after the selected relay changes.
+    pub(crate) async fn pa_view<T: serde::de::DeserializeOwned>(
+        ctx: &crate::Ctx,
+        path: &str,
+    ) -> Option<(String, T)> {
+        let inner = ctx.cloud_sync.lock().upgrade()?;
+        let manager = Self { inner };
+        let (backend_id, server_url, device_id, user_id, issuer) = {
+            let config = manager.inner.config.lock();
+            let backend = config.active_backend()?;
+            if backend.kind != BackendKind::AccountRelay {
+                return None;
+            }
+            let account = backend.account.as_ref()?;
+            (
+                backend.id.clone(), backend.server_url.clone(), config.installation_id.clone(),
+                account.user_id.clone(), account.issuer.clone(),
+            )
+        };
+        let generation = manager.inner.generation.load(Ordering::SeqCst);
+        let session = manager.fresh_session(&backend_id).await.ok()?;
+        if session.user_id != user_id || session.issuer != issuer {
+            return None;
+        }
+        let path = format!("{server_url}/api/v1/pa/{path}");
+        let response = manager.inner.client.get(path).bearer_auth(session.access_token)
+            .timeout(Duration::from_secs(2)).send().await.ok()?
+            .error_for_status().ok()?.json::<T>().await.ok()?;
+        let config = manager.inner.config.lock();
+        let still_active = config.active_backend().is_some_and(|backend| {
+            backend.id == backend_id && backend.server_url == server_url
+                && backend.account.as_ref().is_some_and(|account| {
+                    account.user_id == user_id && account.issuer == issuer
+                })
+        }) && manager.inner.generation.load(Ordering::SeqCst) == generation;
+        still_active.then_some((device_id, response))
+    }
+
     pub(crate) fn matches_installation(ctx: &crate::Ctx, node: &str) -> bool {
         let manager = ctx.cloud_sync.lock().upgrade();
         manager.is_some_and(|inner| inner.config.lock().installation_id == node)
@@ -1786,7 +1832,24 @@ impl CloudSyncManager {
         let (socket, _) = connect_async(request)
             .await
             .map_err(|error| format!("WebSocket connect failed: {error}"))?;
-        self.run_agent_socket(socket, generation, device_id, kind).await
+        let health = if kind == BackendKind::AccountRelay {
+            self.inner.client.get(format!("{server_url}/healthz"))
+                .timeout(Duration::from_secs(2)).send().await.ok()
+        } else {
+            None
+        };
+        let health = match health.and_then(|response| response.error_for_status().ok()) {
+            Some(response) => response.json::<Value>().await.ok(),
+            None => None,
+        };
+        let supports = |feature: &str| health.as_ref()
+            .and_then(|health| health["capabilities"].as_array())
+            .is_some_and(|capabilities| capabilities.iter().any(|cap| cap == feature));
+        self.run_agent_socket(
+            socket, generation, device_id, kind,
+            supports(kode_relay_protocol::FEATURE_DEVICE_SUMMARY),
+            supports(kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC),
+        ).await
     }
 
     async fn run_agent_socket<S>(
@@ -1795,6 +1858,8 @@ impl CloudSyncManager {
         generation: u64,
         device_id: String,
         kind: BackendKind,
+        supports_pa_summary: bool,
+        supports_pa_activity: bool,
     ) -> Result<(), String>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -1831,6 +1896,16 @@ impl CloudSyncManager {
             .map(|store| store.subscribe_workspace_revision());
         let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pa_epoch = None;
+        let mut pa_renew = tokio::time::interval(Duration::from_millis(
+            kode_relay_protocol::PA_LEASE_RENEW_INTERVAL_MS as u64,
+        ));
+        pa_renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pa_activity = tokio::time::interval(Duration::from_secs(2));
+        pa_activity.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut sent_activity = None;
+        let mut pa_summary = tokio::time::interval(Duration::from_secs(60));
+        pa_summary.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             if self.inner.generation.load(Ordering::SeqCst) != generation {
@@ -1838,6 +1913,38 @@ impl CloudSyncManager {
                 return Ok(());
             }
             tokio::select! {
+                _ = pa_renew.tick(), if pa_epoch.is_some() => {
+                    let frame = kode_relay_protocol::AgentFrame::PaLeaseRenew {
+                        pa_epoch: pa_epoch.expect("PA lease renewal requires an epoch"),
+                    };
+                    let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                    socket.send(Message::Text(raw)).await
+                        .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                }
+                _ = pa_activity.tick(), if supports_pa_activity => {
+                    if let Some(batch) = crate::messaging::pa_local::activity_batch(&self.inner.ctx).await {
+                        if !batch.0.is_empty() && sent_activity.as_ref() != Some(&batch) {
+                            let (episodes, threads) = batch.clone();
+                            let frame = kode_relay_protocol::AgentFrame::PaEpisodeUpsert { episodes, threads };
+                            let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                            socket.send(Message::Text(raw)).await
+                                .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                            sent_activity = Some(batch);
+                        }
+                    }
+                }
+                _ = pa_summary.tick(), if kind == BackendKind::AccountRelay && supports_pa_summary => {
+                    let frame = kode_relay_protocol::AgentFrame::DeviceSummary(
+                        kode_relay_protocol::DeviceStateSummary {
+                            device_id: device_id.clone(),
+                            online: true,
+                            ..Default::default()
+                        },
+                    );
+                    let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                    socket.send(Message::Text(raw)).await
+                        .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                }
                 Some(result) = setup_tasks.next(), if !setup_tasks.is_empty() => {
                     let raw = result
                         .map_err(|error| format!("Desktop setup task failed: {error}"))?
@@ -1934,6 +2041,43 @@ impl CloudSyncManager {
                                             request_id, boot_id, status, body,
                                         })
                                     }));
+                                }
+                                ServerFrame::PaLeaseGranted { pa_epoch: epoch, lease_expires_at_ms, pending_inbox, .. } => {
+                                    if kind == BackendKind::AccountRelay
+                                        && lease_expires_at_ms > crate::now_ms() as i64
+                                        && pa_epoch.is_none_or(|current| epoch >= current)
+                                    {
+                                        pa_epoch = Some(epoch);
+                                        let message_ids = crate::messaging::pa_local::accept_inbox(
+                                            &self.inner.ctx, pending_inbox, lease_expires_at_ms,
+                                        ).await;
+                                        if !message_ids.is_empty() {
+                                            let frame = kode_relay_protocol::AgentFrame::PaInboxAck {
+                                                pa_epoch: epoch, message_ids,
+                                            };
+                                            let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                                            socket.send(Message::Text(raw)).await
+                                                .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                                        }
+                                    }
+                                }
+                                ServerFrame::PaLeaseRevoked { current_epoch, .. } => {
+                                    if pa_epoch.is_some_and(|epoch| current_epoch >= epoch) {
+                                        pa_epoch = None;
+                                    }
+                                }
+                                ServerFrame::GlobalSnapshotUpdated { .. } => {}
+                                ServerFrame::ConfigSync(patch) => {
+                                    if kind == BackendKind::AccountRelay {
+                                        let hub = self.inner.ctx.node_hub.lock().upgrade();
+                                        if let Some(hub) = hub {
+                                            if let Err(error) = crate::messaging::delegation_roles::apply_pa_config(
+                                                &hub, &device_id, patch,
+                                            ) {
+                                                tracing::warn!(%error, "PA configuration rejected");
+                                            }
+                                        }
+                                    }
                                 }
                                 ServerFrame::Pong => {}
                                 // Optional stream heartbeat (`stream.heartbeat`
@@ -2086,6 +2230,7 @@ impl CloudSyncManager {
         capabilities.push(kode_relay_protocol::FEATURE_SETUP_HISTORY.into());
         if self.inner.ctx.node_hub.lock().upgrade().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_DISPATCH_CREATE.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_HOST.into());
         }
         if self.inner.ctx.peer_relay.declaration().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_PEER_LINK.into());
@@ -2637,6 +2782,8 @@ pub(crate) fn node_os_arch() -> String {
 
 pub(crate) fn machine_capabilities() -> Vec<String> {
     let mut capabilities = crate::worker_inventory::worker_capabilities();
+    capabilities.push(kode_relay_protocol::FEATURE_DEVICE_SUMMARY.into());
+    capabilities.push(kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC.into());
     capabilities.extend(
         ["git", "docker", "xcodebuild", "cargo", "node"]
             .into_iter()
@@ -2810,6 +2957,98 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pa_views_pull_the_active_account_and_persist_inbox_without_a_hub() {
+        use kode_relay::{build_router, identity::StaticVerifier, RelayState, RelayTimings};
+
+        let verifier = StaticVerifier::new([
+            ("tok-alice".to_string(), "alice".to_string()),
+            ("tok-bob".to_string(), "bob".to_string()),
+        ]);
+        let relay = RelayState::new(verifier, RelayTimings::default())
+            .with_state_db(std::path::Path::new(":memory:")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, build_router(relay)).await });
+        let http = reqwest::Client::new();
+        for (token, tone) in [("tok-alice", "Concise"), ("tok-bob", "Detailed")] {
+            http.put(format!("{base}/api/v1/pa/profile")).bearer_auth(token)
+                .json(&json!({"taste_slots":{"communication_tone":tone}}))
+                .send().await.unwrap().error_for_status().unwrap();
+        }
+
+        let mut request = format!(
+            "{}/api/v1/agent/ws?device_id=second-device",
+            base.replacen("http", "ws", 1)
+        ).into_client_request().unwrap();
+        request.headers_mut().insert("Authorization", HeaderValue::from_static("Bearer tok-alice"));
+        let (mut desktop, _) = connect_async(request).await.unwrap();
+        desktop.send(Message::Text(json!({
+            "type": "hello", "boot_id": "fixture", "sessions": [],
+            "capabilities": [kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC]
+        }).to_string())).await.unwrap();
+        desktop.send(Message::Text(json!({
+            "type": "pa.episode_upsert",
+            "episodes": [{
+                "id":"activity", "timestamp_ms": now_ms(), "workspace": "/example",
+                "source":"session","summary":"Verified a change", "decisions":[],
+                "signals":[], "open_loops":[],
+                "pointer":{"device_id":"second-device","session_id":"session-1","seq_range":[1,2]}
+            }],
+            "threads": []
+        }).to_string())).await.unwrap();
+        desktop.send(Message::Text(json!({"type":"ping"}).to_string())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(Ok(Message::Text(raw))) = desktop.next().await {
+                if serde_json::from_str::<Value>(&raw).unwrap()["type"] == "pong" {
+                    return;
+                }
+            }
+            panic!("relay disconnected before processing the activity batch");
+        }).await.unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("cloud-sync.json");
+        std::fs::write(&config_path, json!({
+            "installation_id": "pa-test",
+            "active_backend_id": "acct",
+            "backends": [{
+                "id": "acct", "name": "Account", "server_url": base,
+                "kind": "account_relay",
+                "account": {
+                    "issuer": "https://id.example.com", "user_id": "alice",
+                    "access_token": "tok-alice", "refresh_token": "fixture",
+                    "expires_at": now_ms() + 3_600_000, "relay": base,
+                }
+            }]
+        }).to_string()).unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "pa-view-fixture".into());
+        let manager = CloudSyncManager::isolated_for_test(ctx.clone(), config_path);
+        let axum::Json(profile) = crate::messaging::pa_local::profile(axum::Extension(ctx.clone()))
+            .await.unwrap();
+        assert_eq!(profile.taste_slots[&kode_relay_protocol::PaTasteSlot::CommunicationTone], "Concise");
+        assert_eq!(profile.episodes.len(), 1);
+        assert_eq!(profile.episodes[0].pointer.device_id, "second-device");
+
+        let input = || axum::Json(serde_json::from_value(json!({
+            "text": "Review design", "client_msg_id": "local-1"
+        })).unwrap());
+        let (code, axum::Json(first)) = crate::messaging::pa_local::message(
+            axum::Extension(ctx.clone()), input(),
+        ).await.unwrap();
+        assert_eq!(code, axum::http::StatusCode::ACCEPTED);
+        let (_, axum::Json(replay)) = crate::messaging::pa_local::message(
+            axum::Extension(ctx.clone()), input(),
+        ).await.unwrap();
+        assert_eq!(replay["message_id"], first["message_id"]);
+        let axum::Json(receipt) = crate::messaging::pa_local::message_state(
+            axum::Extension(ctx), axum::extract::Path(first["message_id"].as_str().unwrap().into()),
+        ).await.unwrap();
+        assert_eq!(receipt["status"], "queued_offline");
+        drop(manager);
+        server.abort();
+    }
 
     #[test]
     fn headless_adopts_the_legacy_home_config_only_while_the_shared_one_is_missing() {
@@ -3610,7 +3849,7 @@ mod tests {
             }
             let agent = manager.clone();
             let task = tokio::spawn(async move {
-                agent.run_agent_socket(socket, 0, "fixture".into(), kind).await
+                agent.run_agent_socket(socket, 0, "fixture".into(), kind, false, false).await
             });
             tokio::time::timeout(Duration::from_secs(3), async {
                 let mut snapshots = 0;

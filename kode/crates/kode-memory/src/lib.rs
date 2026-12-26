@@ -18,6 +18,7 @@ pub mod parity;
 mod process;
 pub mod prompt;
 pub mod signals;
+pub mod micro_distiller;
 pub mod runtime_context;
 pub mod store;
 

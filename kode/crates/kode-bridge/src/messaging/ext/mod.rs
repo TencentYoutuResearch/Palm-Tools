@@ -1033,3 +1033,100 @@ fn project(
 }
 
 mod workspace_clone;
+
+pub(super) fn pa_proposals(
+    hub: &Hub,
+    pending: bool,
+) -> Result<Vec<kode_relay_protocol::PaGlobalProposal>> {
+    Ok(hub.ext.store.tasks(None, 0)?.into_iter()
+        .filter(|row| row.kind == "proposal" && (!pending || row.status == "needs_user"))
+        .map(pa_proposal)
+        .collect())
+}
+
+fn pa_proposal(task: store::TaskRecord) -> kode_relay_protocol::PaGlobalProposal {
+    let payload = task.payload["proposal"].clone();
+    kode_relay_protocol::PaGlobalProposal {
+        id: task.id,
+        category: payload["category"].as_str().unwrap_or_default().into(),
+        status: if task.status == "needs_user" { "pending".into() } else { task.status },
+        version: task.updated as i64,
+        target_device_id: None,
+        evidence: task.detail,
+        payload,
+    }
+}
+
+pub(super) fn pa_review(
+    hub: &Hub,
+    id: &str,
+    action: &str,
+    expected: Option<i64>,
+) -> Result<kode_relay_protocol::PaGlobalProposal> {
+    let task = hub.ext.store.task(id)?.filter(|row| row.kind == "proposal")
+        .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Proposal not found".into()))?;
+    if expected.is_some_and(|version| version != task.updated as i64) {
+        return Err(Error(StatusCode::CONFLICT, "PA proposal changed".into()));
+    }
+    let action = match action {
+        "discuss_with_pa" => return Ok(pa_proposal(task)),
+        "approve_once" => proposals::Review::Approve,
+        "draft_worktree" => proposals::Review::Draft,
+        "trust_category_l3" => proposals::Review::Trust,
+        "ignore_demote" => proposals::Review::Ignore,
+        _ => return Err(Error(StatusCode::BAD_REQUEST, "Unknown PA review action".into())),
+    };
+    proposals::review(hub, id, action).map(pa_proposal)
+}
+
+pub(super) fn pa_reflect(hub: &Hub, session: &str, evidence: &[String; 2]) -> Result<()> {
+    let Some(bot) = session_tools::session_owner(hub, session)? else {
+        return Ok(());
+    };
+    let evidence = evidence.iter().map(|id| json!({
+        "kind": "pa_episode", "ref": id, "summary": "Correction requested after task work"
+    })).collect::<Vec<_>>();
+    proposals::create(hub, &bot, json!({
+        "title": "Review verification after repeated corrections",
+        "proposal": {
+            "category": "verification_dod",
+            "evidence": evidence,
+            "impact": "Repeated corrections indicate a missing verification step",
+            "plan": [{"title": "Identify and propose a verification step"}],
+            "risk": "medium",
+            "cost": {"tokens_est": 800, "duration_min": 5, "needs_worktree": false},
+            "dedup_key": format!("pa-verification-{session}")
+        }
+    }))?;
+    Ok(())
+}
+
+pub(super) fn pa_reflect_rework(hub: &Hub, session: &str, seq: u64, now: u64) -> Result<()> {
+    let tree = hub.store.document(super::session_tree::DOCUMENT)?;
+    let Some((task, rework)) = role_eval::pa_task_rework(&tree, session, now) else {
+        return Ok(());
+    };
+    if rework < 2 {
+        return Ok(());
+    }
+    let Some(bot) = session_tools::session_owner(hub, session)? else {
+        return Ok(());
+    };
+    proposals::create(hub, &bot, json!({
+        "title": "Review delegation routing after repeated rework",
+        "proposal": {
+            "category": "delegation_route_revision",
+            "evidence": [{
+                "kind": "role_eval",
+                "ref": format!("{session}:{seq}"),
+                "summary": format!("Role evaluation counted {rework} attempts requiring rework on this task"),
+            }],
+            "impact": "Repeated rework warrants reviewing the assigned role and verification brief",
+            "plan": [{"title": "Review the role assignment and propose a routing revision"}],
+            "risk": "medium",
+            "cost": {"tokens_est": 800, "duration_min": 5, "needs_worktree": false},
+            "dedup_key": format!("pa-route-{task}")
+        }
+    }))?;
+    Ok(())
+}

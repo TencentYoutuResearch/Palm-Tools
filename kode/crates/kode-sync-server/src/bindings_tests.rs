@@ -640,13 +640,13 @@ async fn desktop_lists_and_revokes_one_phone() {
         .unwrap();
     let phones = listed["bindings"].as_array().unwrap();
     assert_eq!(phones.len(), 2);
-    assert_eq!(phones[0]["mobile_name"], "Lost phone");
-    assert_eq!(phones[0]["kind"], "mobile");
-    assert_eq!(phones[0]["scopes"], json!(MOBILE_SCOPES));
-    assert!(phones[0]["last_used_at"].as_i64().is_some());
-    assert_eq!(phones[1]["mobile_name"], "Kept phone");
-    let lost_id = phones[0]["binding_id"].as_str().unwrap().to_string();
-    let kept_id = phones[1]["binding_id"].as_str().unwrap();
+    let lost_row = phones.iter().find(|phone| phone["mobile_name"] == "Lost phone").unwrap();
+    let kept_row = phones.iter().find(|phone| phone["mobile_name"] == "Kept phone").unwrap();
+    assert_eq!(lost_row["kind"], "mobile");
+    assert_eq!(lost_row["scopes"], json!(MOBILE_SCOPES));
+    assert!(lost_row["last_used_at"].as_i64().is_some());
+    let lost_id = lost_row["binding_id"].as_str().unwrap().to_string();
+    let kept_id = kept_row["binding_id"].as_str().unwrap();
 
     let mut kept_socket = h.phone_socket(token(&kept)).await;
     assert_eq!(
@@ -1027,15 +1027,25 @@ fn capability_route(capability: &str) -> (reqwest::Method, &'static str) {
         "pairing.scopes" => (reqwest::Method::POST, "/api/v1/devices/none/pairings"),
         "bindings.rotate" => (reqwest::Method::POST, "/api/v1/auth/token"),
         "bindings.device-revoke" => (reqwest::Method::GET, "/api/v1/devices/none/bindings"),
-        "queue.edit" => (reqwest::Method::PATCH, "/api/v1/sessions/1/queue/x"),
-        "queue.steer" => (reqwest::Method::POST, "/api/v1/sessions/1/queue/x/steer"),
-        "workbench.bots" => (
+        kode_relay_protocol::session_capability::QUEUE_EDIT => {
+            (reqwest::Method::PATCH, "/api/v1/sessions/1/queue/x")
+        }
+        kode_relay_protocol::session_capability::QUEUE_STEER => {
+            (reqwest::Method::POST, "/api/v1/sessions/1/queue/x/steer")
+        }
+        kode_relay_protocol::session_capability::WORKBENCH_BOTS => (
             reqwest::Method::GET,
             "/api/v1/messaging/workbench/bot-tasks",
         ),
-        "session.cursor" => (reqwest::Method::GET, "/api/v1/messaging/sessions/1/cursor"),
-        "session.dispatch-create" => (reqwest::Method::PUT, "/api/v1/sessions"),
-        "input.mode" => (reqwest::Method::POST, "/api/v1/sessions/1/input"),
+        kode_relay_protocol::session_capability::SESSION_CURSOR => {
+            (reqwest::Method::GET, "/api/v1/messaging/sessions/1/cursor")
+        }
+        kode_relay_protocol::session_capability::SESSION_DISPATCH_CREATE => {
+            (reqwest::Method::PUT, "/api/v1/sessions")
+        }
+        kode_relay_protocol::session_capability::INPUT_MODE => {
+            (reqwest::Method::POST, "/api/v1/sessions/1/input")
+        }
         other => panic!("capability {other} has no route in this test"),
     }
 }

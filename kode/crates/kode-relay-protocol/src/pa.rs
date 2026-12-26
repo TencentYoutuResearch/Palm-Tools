@@ -1,0 +1,294 @@
+//! Shared account PA data used by local and relay transports.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const CAPABILITY_PA_GLOBAL: &str = "pa.global";
+pub const FEATURE_PA_HOST: &str = "pa.host.v1";
+pub const FEATURE_PA_ACTIVITY_SYNC: &str = "pa.activity-sync.v1";
+pub const FEATURE_DEVICE_SUMMARY: &str = "pa.device-summary.v1";
+pub const PA_SNAPSHOT_TOKEN_LIMIT: usize = 1500;
+pub const PA_TASTE_TOKEN_LIMIT: usize = 350;
+pub const PA_TASTE_SLOT_CHAR_LIMIT: usize = 160;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaTasteSlot {
+    UiVisual,
+    LayoutAlignment,
+    CodeStyle,
+    VerificationRigor,
+    CommunicationTone,
+    ToolPreference,
+    SafetyBoundary,
+    ArchitectureBias,
+}
+
+impl PaTasteSlot {
+    pub const ALL: [Self; 8] = [
+        Self::UiVisual,
+        Self::LayoutAlignment,
+        Self::CodeStyle,
+        Self::VerificationRigor,
+        Self::CommunicationTone,
+        Self::ToolPreference,
+        Self::SafetyBoundary,
+        Self::ArchitectureBias,
+    ];
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeviceStateSummary {
+    pub device_id: String,
+    pub online: bool,
+    pub workspaces: Vec<String>,
+    pub partner_tasks: Vec<PaPartnerTask>,
+    pub quotas: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaPartnerTask {
+    pub label: String,
+    pub idle: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GlobalPaSnapshot {
+    pub devices: Vec<DeviceStateSummary>,
+    pub pending_proposals: Vec<String>,
+}
+
+impl GlobalPaSnapshot {
+    /// A UTF-8 byte budget conservatively bounds byte-based tokenizer output,
+    /// including the JSON envelope and escaping.
+    pub fn trim_to_budget(&mut self) {
+        while self.serialized_size() > PA_SNAPSHOT_TOKEN_LIMIT {
+            if let Some(device) = self.devices.iter_mut().rev().find(|device| {
+                !device.online
+                    && (!device.workspaces.is_empty()
+                        || !device.partner_tasks.is_empty()
+                        || device.quotas.is_some())
+            }) {
+                device.workspaces.clear();
+                device.partner_tasks.clear();
+                device.quotas = None;
+            } else if let Some((tasks, index)) = self.devices.iter_mut().rev().find_map(|device| {
+                let index = device.partner_tasks.iter().rposition(|task| task.idle)?;
+                Some((&mut device.partner_tasks, index))
+            }) {
+                tasks.remove(index);
+            } else if let Some(device) = self
+                .devices
+                .iter_mut()
+                .rev()
+                .find(|device| !device.workspaces.is_empty())
+            {
+                device.workspaces.pop();
+            } else if self.pending_proposals.pop().is_none() && self.devices.pop().is_none() {
+                break;
+            }
+        }
+    }
+
+    fn serialized_size(&self) -> usize {
+        serde_json::to_vec(self).map_or(usize::MAX, |bytes| bytes.len())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaDodRule {
+    pub id: String,
+    pub task_type: String,
+    pub rule: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaEpisode {
+    pub id: String,
+    pub timestamp_ms: i64,
+    pub workspace: String,
+    pub source: PaEpisodeSource,
+    pub summary: String,
+    pub decisions: Vec<String>,
+    pub signals: Vec<String>,
+    pub open_loops: Vec<String>,
+    pub pointer: PaEpisodePointer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaEpisodeSource {
+    Partner,
+    Session,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaEpisodePointer {
+    pub device_id: String,
+    pub session_id: String,
+    pub seq_range: [u64; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaActiveThread {
+    pub id: String,
+    pub workspace: String,
+    pub summary: String,
+    pub episode_ids: Vec<String>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaGlobalProposal {
+    pub id: String,
+    pub category: String,
+    pub status: String,
+    pub version: i64,
+    pub target_device_id: Option<String>,
+    pub evidence: String,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaPrivateScopeKind {
+    Session,
+    Workspace,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaPrivateScope {
+    pub scope_kind: PaPrivateScopeKind,
+    pub scope_id: String,
+    pub pa_private: bool,
+}
+
+pub type PaTasteProfile = std::collections::BTreeMap<PaTasteSlot, String>;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaCognitiveProfile {
+    pub taste_slots: PaTasteProfile,
+    pub dod_rules: Vec<PaDodRule>,
+    pub active_threads: Vec<PaActiveThread>,
+    pub episodes: Vec<PaEpisode>,
+    pub private_scopes: Vec<PaPrivateScope>,
+    pub version: i64,
+}
+
+impl Default for PaCognitiveProfile {
+    fn default() -> Self {
+        Self {
+            taste_slots: PaTasteSlot::ALL
+                .into_iter()
+                .map(|slot| (slot, String::new()))
+                .collect(),
+            dod_rules: Vec::new(),
+            active_threads: Vec::new(),
+            episodes: Vec::new(),
+            private_scopes: Vec::new(),
+            version: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaConfigSyncPatch {
+    pub kind: String,
+    pub version: i64,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaInboxMessage {
+    pub message_id: String,
+    pub client_msg_id: String,
+    pub text: String,
+    pub context_proposal_id: Option<String>,
+    pub target_device_id: Option<String>,
+}
+
+pub const PA_LEASE_TTL_MS: i64 = 30_000;
+pub const PA_LEASE_RENEW_INTERVAL_MS: i64 = 10_000;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PaState {
+    pub primary_device_id: Option<String>,
+    pub pa_epoch: u64,
+    pub lease_expires_at_ms: i64,
+    pub active_session_cursor: Option<String>,
+}
+
+impl PaState {
+    pub fn accepts(&self, device_id: &str, epoch: u64, now_ms: i64) -> bool {
+        self.primary_device_id.as_deref() == Some(device_id)
+            && self.pa_epoch == epoch
+            && now_ms < self.lease_expires_at_ms
+    }
+}
+
+impl PaCognitiveProfile {
+    pub fn validate_taste_slots(slots: &PaTasteProfile) -> Result<(), &'static str> {
+        if slots
+            .values()
+            .any(|text| text.chars().count() > PA_TASTE_SLOT_CHAR_LIMIT)
+        {
+            return Err("a taste slot exceeds the character limit");
+        }
+        if slots.values().map(String::len).sum::<usize>() > PA_TASTE_TOKEN_LIMIT {
+            return Err("taste slots exceed the combined token budget");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_crops_offline_details_before_online_tasks() {
+        let task = PaPartnerTask {
+            label: "verify".into(),
+            idle: false,
+        };
+        let mut snapshot = GlobalPaSnapshot {
+            devices: vec![
+                DeviceStateSummary {
+                    device_id: "offline".into(),
+                    workspaces: vec!["工作区".repeat(500)],
+                    ..Default::default()
+                },
+                DeviceStateSummary {
+                    device_id: "online".into(),
+                    online: true,
+                    partner_tasks: vec![task.clone()],
+                    ..Default::default()
+                },
+            ],
+            pending_proposals: Vec::new(),
+        };
+        snapshot.trim_to_budget();
+        assert!(snapshot.serialized_size() <= PA_SNAPSHOT_TOKEN_LIMIT);
+        assert!(snapshot.devices[0].workspaces.is_empty());
+        assert_eq!(snapshot.devices[1].partner_tasks, vec![task]);
+    }
+
+    #[test]
+    fn taste_limits_apply_to_characters_and_combined_budget() {
+        let mut slots = PaTasteProfile::new();
+        slots.insert(PaTasteSlot::UiVisual, "a".repeat(161));
+        assert!(PaCognitiveProfile::validate_taste_slots(&slots).is_err());
+        slots.insert(PaTasteSlot::UiVisual, "界".repeat(117));
+        assert!(PaCognitiveProfile::validate_taste_slots(&slots).is_err());
+        slots.insert(PaTasteSlot::UiVisual, "界".repeat(116));
+        assert!(PaCognitiveProfile::validate_taste_slots(&slots).is_ok());
+    }
+
+    #[test]
+    fn profile_has_all_eight_wire_slots() {
+        let profile = PaCognitiveProfile::default();
+        let json = serde_json::to_value(profile).unwrap();
+        assert_eq!(json["taste_slots"].as_object().unwrap().len(), 8);
+        assert_eq!(json["taste_slots"]["verification_rigor"], "");
+    }
+}

@@ -843,7 +843,7 @@ body[data-ds-dark-theme] .kode-scene-video[data-scene-mode="motion"]::after{back
    Drop only the unused reserve: --dsh-chat-end-inset then returns to 0 and the
    transcript and composer recenter on their own. The rule is more specific than
    the upstream :has() rule so style order cannot undo it. */
-html:not(:has([data-sidebar-right-panel][data-sidebar-right-open])) [data-conversation-content]:has([data-chat-aside] [data-session-panel-probe][data-session-panel-reserve]):not(:has([data-chat-aside] [data-session-panel])){--dsh-chat-end-reserve:0px}
+[data-conversation-content]:has([data-chat-aside] [data-session-panel-probe][data-session-panel-reserve]):not(:has([data-chat-aside] [data-session-panel])){--dsh-chat-end-reserve:0px}
 [data-kode-scene] [data-kode-user-bubble]{background:var(--dsw-specific-bubble,var(--dsw-alias-bg-module-platform));border:.5px solid var(--dsw-alias-border-l2)}
 .kode-editable-avatar{display:inline-flex;position:relative;flex:none}
 .kode-avatar-edit-mark{position:absolute;right:-6px;bottom:-5px;display:flex;align-items:center;justify-content:center;width:12px;height:12px;border-radius:50%;corner-shape:round;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}

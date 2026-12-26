@@ -897,6 +897,76 @@ async fn healthz_identifies_the_relay_and_its_issuer() {
 }
 
 #[tokio::test]
+async fn healthz_declares_registered_mobile_session_capabilities() {
+    use kode_relay_protocol::session_capability::*;
+    use reqwest::{Method, StatusCode};
+
+    let (h, _) = session_relay().await;
+    let routes = [
+        (QUEUE_EDIT, Method::PATCH, "/api/v1/sessions/1/queue/x"),
+        (QUEUE_EDIT, Method::DELETE, "/api/v1/sessions/1/queue/x"),
+        (
+            QUEUE_STEER,
+            Method::POST,
+            "/api/v1/sessions/1/queue/x/steer",
+        ),
+        (INPUT_MODE, Method::POST, "/api/v1/sessions/1/input"),
+        (
+            WORKBENCH_BOTS,
+            Method::GET,
+            "/api/v1/messaging/workbench/bot-tasks",
+        ),
+        (
+            SESSION_CURSOR,
+            Method::GET,
+            "/api/v1/messaging/sessions/1/cursor",
+        ),
+        (SESSION_DISPATCH_CREATE, Method::PUT, "/api/v1/sessions"),
+    ];
+    let mut expected = std::collections::BTreeSet::from([kode_relay_protocol::FEATURE_PEER_LINK]);
+    for (capability, method, path) in routes {
+        let status = h
+            .http
+            .request(method.clone(), format!("{}{path}", h.base))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert!(
+            status.is_client_error()
+                && !matches!(
+                    status,
+                    StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+                ),
+            "{capability}: {method} {path} returned {status}"
+        );
+        expected.insert(capability);
+    }
+    for path in ["/healthz", "/api/v1/healthz"] {
+        let health: Value = h
+            .http
+            .get(format!("{}{path}", h.base))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["sessions"], true);
+        let capabilities = health["capabilities"].as_array().unwrap();
+        assert_eq!(capabilities.len(), expected.len());
+        assert_eq!(
+            capabilities
+                .iter()
+                .map(|cap| cap.as_str().unwrap())
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn sweeper_forgets_empty_tenants() {
     let h = harness().await;
     assert_eq!(h.get("/api/v1/account/devices", BOB, "none").await.0, 200);
@@ -2090,4 +2160,52 @@ async fn desktop_event_seq_reaches_phone_as_upstream_seq() {
     assert_eq!(legacy["payload"]["text"], "legacy");
     assert!(legacy.get("upstream_seq").is_none());
     assert!(legacy["seq"].as_u64().unwrap() > relay_seq);
+}
+
+#[tokio::test]
+async fn pa_offline_routes_preserve_account_boundaries_and_idempotency() {
+    let h = harness_with_db(Some(std::path::Path::new(":memory:"))).await;
+    let body = json!({"text": "Review the plan", "client_msg_id": "client-1"});
+    let url = format!("{}/api/v1/pa/messages", h.base);
+    let first = h.http.post(&url).bearer_auth(ALICE_PHONE).json(&body).send().await.unwrap();
+    assert_eq!(first.status(), 202);
+    let first: Value = first.json().await.unwrap();
+    let replay = h.http.post(&url).bearer_auth(ALICE).json(&body).send().await.unwrap();
+    assert_eq!(replay.status(), 202);
+    let replay: Value = replay.json().await.unwrap();
+    assert_eq!(first["message_id"], replay["message_id"]);
+    assert_eq!(first["status"], "queued_offline");
+
+    for (token, expected) in [(ALICE, 1), (BOB, 0)] {
+        let state: Value = h.http.get(format!("{}/api/v1/pa/state", h.base))
+            .bearer_auth(token).send().await.unwrap().error_for_status().unwrap()
+            .json().await.unwrap();
+        assert_eq!(state["pending_inbox_count"], expected);
+    }
+
+    let profile = format!("{}/api/v1/pa/profile", h.base);
+    let patch = json!({"expected_version": 0, "taste_slots": {"code_style": "Use helpers"}});
+    let result = h.http.put(&profile).bearer_auth(ALICE).json(&patch).send().await.unwrap();
+    assert_eq!(result.status(), 200);
+    let stale = h.http.put(&profile).bearer_auth(ALICE).json(&patch).send().await.unwrap();
+    assert_eq!(stale.status(), 409);
+    let foreign: Value = h.http.get(&profile).bearer_auth(BOB).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(foreign["taste_slots"]["code_style"], "");
+}
+
+#[tokio::test]
+async fn pa_summary_capability_requires_an_enabled_state_store() {
+    for enabled in [false, true] {
+        let path = enabled.then(|| std::path::Path::new(":memory:"));
+        let h = harness_with_db(path).await;
+        let health: Value = h.http.get(format!("{}/healthz", h.base)).send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        let advertised = health["capabilities"].as_array().unwrap().iter()
+            .any(|item| item == kode_relay_protocol::FEATURE_DEVICE_SUMMARY);
+        assert_eq!(advertised, enabled);
+        let status = h.http.get(format!("{}/api/v1/pa/state", h.base))
+            .bearer_auth(ALICE).send().await.unwrap().status();
+        assert_eq!(status.as_u16(), if enabled { 200 } else { 503 });
+    }
 }

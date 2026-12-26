@@ -1,0 +1,592 @@
+//! Account-scoped durable PA records.
+
+use anyhow::Result;
+use rusqlite::Connection;
+
+pub(super) fn initialize(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pa_profile_versions (
+            user_id TEXT PRIMARY KEY NOT NULL,
+            version INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS pa_config_revisions (
+            user_id TEXT NOT NULL, kind TEXT NOT NULL, version INTEGER NOT NULL,
+            payload_json TEXT NOT NULL, PRIMARY KEY(user_id, kind)
+         );
+         CREATE TABLE IF NOT EXISTS pa_state (
+            user_id TEXT PRIMARY KEY NOT NULL,
+            primary_device_id TEXT,
+            pa_epoch INTEGER NOT NULL DEFAULT 0,
+            lease_expires_at_ms INTEGER NOT NULL DEFAULT 0,
+            active_session_cursor TEXT
+         );
+         CREATE TABLE IF NOT EXISTS pa_pending_inbox (
+            user_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            client_msg_id TEXT NOT NULL,
+            target_device_id TEXT,
+            consumed INTEGER NOT NULL DEFAULT 0 CHECK (consumed IN (0, 1)),
+            created_at_ms INTEGER NOT NULL,
+            body_json TEXT NOT NULL,
+            PRIMARY KEY (user_id, message_id),
+            UNIQUE (user_id, client_msg_id)
+         );
+         CREATE INDEX IF NOT EXISTS pa_pending_inbox_ready
+           ON pa_pending_inbox(user_id, consumed, target_device_id, created_at_ms);",
+    )?;
+
+    for table in [
+        "device_summaries",
+        "global_proposals",
+        "pa_episodes",
+        "pa_threads",
+        "pa_taste_slots",
+        "pa_dod_rules",
+        "pa_memory_facts",
+        "pa_private_scopes",
+    ] {
+        db.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {table} (
+                user_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                version INTEGER NOT NULL DEFAULT 0,
+                body_json TEXT NOT NULL,
+                PRIMARY KEY (user_id, id)
+             );"
+        ))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn election_waits_for_expiry_and_increments_epoch() {
+        use super::super::StateDb;
+        use kode_relay_protocol::{DeviceStateSummary, ServerFrame};
+        let (db, _) = StateDb::open(std::path::Path::new(":memory:")).unwrap();
+        let first = DeviceStateSummary {
+            device_id: "first".into(),
+            ..Default::default()
+        };
+        let second = DeviceStateSummary {
+            device_id: "second".into(),
+            ..Default::default()
+        };
+        assert!(db
+            .update_pa_summary("a", &first, 0, false)
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            db.update_pa_summary("a", &first, 0, true).unwrap(),
+            Some(ServerFrame::PaLeaseGranted { pa_epoch: 1, .. })
+        ));
+        assert!(db
+            .update_pa_summary("a", &second, 29_999, true)
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            db.update_pa_summary("a", &second, 30_000, true).unwrap(),
+            Some(ServerFrame::PaLeaseGranted { pa_epoch: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn expired_or_stale_lease_cannot_renew_or_consume() {
+        use super::super::StateDb;
+        let (db, _) = StateDb::open(std::path::Path::new(":memory:")).unwrap();
+        db.0.lock()
+            .execute_batch(
+                "INSERT INTO pa_state VALUES ('a', 'desktop', 2, 30000, NULL);
+             INSERT INTO pa_pending_inbox
+             VALUES ('a', 'message', 'client', NULL, 0, 0, '{}');",
+            )
+            .unwrap();
+        let ids = vec!["message".into()];
+        assert!(!db.renew_pa_lease("a", "desktop", 1, 10).unwrap());
+        assert!(!db.ack_pa_inbox("a", "desktop", 2, 30_000, &ids).unwrap());
+        assert!(!db.ack_pa_inbox("b", "desktop", 2, 10, &ids).unwrap());
+        assert!(db.renew_pa_lease("a", "desktop", 2, 10).unwrap());
+        assert!(db.ack_pa_inbox("a", "desktop", 2, 30_000, &ids).unwrap());
+        let consumed: bool =
+            db.0.lock()
+                .query_row(
+                    "SELECT consumed FROM pa_pending_inbox WHERE user_id = 'a'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+        assert!(consumed);
+    }
+
+    #[test]
+    fn pa_storage_initializes_idempotently_and_isolates_inbox_keys() {
+        let db = Connection::open_in_memory().unwrap();
+        initialize(&db).unwrap();
+        initialize(&db).unwrap();
+        let insert = "INSERT INTO pa_pending_inbox
+                      (user_id, message_id, client_msg_id, created_at_ms, body_json)
+                      VALUES (?1, 'msg', 'client', 0, '{}')";
+        db.execute(insert, ["account-a"]).unwrap();
+        db.execute(insert, ["account-b"]).unwrap();
+        assert!(db.execute(insert, ["account-a"]).is_err());
+    }
+}
+
+impl super::StateDb {
+    pub(crate) fn renew_pa_lease(
+        &self,
+        user_id: &str,
+        device_id: &str,
+        epoch: u64,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let updated = self.0.lock().execute(
+            "UPDATE pa_state SET lease_expires_at_ms = ?5
+             WHERE user_id = ?1 AND primary_device_id = ?2 AND pa_epoch = ?3
+               AND lease_expires_at_ms > ?4",
+            rusqlite::params![
+                user_id,
+                device_id,
+                epoch,
+                now_ms,
+                now_ms.saturating_add(kode_relay_protocol::PA_LEASE_TTL_MS),
+            ],
+        )?;
+        Ok(updated == 1)
+    }
+
+    pub(crate) fn ack_pa_inbox(
+        &self,
+        user_id: &str,
+        device_id: &str,
+        epoch: u64,
+        now_ms: i64,
+        message_ids: &[String],
+    ) -> Result<bool> {
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let owns_lease: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pa_state
+             WHERE user_id = ?1 AND primary_device_id = ?2 AND pa_epoch = ?3
+               AND lease_expires_at_ms > ?4)",
+            rusqlite::params![user_id, device_id, epoch, now_ms],
+            |row| row.get(0),
+        )?;
+        if !owns_lease {
+            return Ok(false);
+        }
+        {
+            let mut consume = tx.prepare(
+                "UPDATE pa_pending_inbox SET consumed = 1
+                 WHERE user_id = ?1 AND message_id = ?2
+                   AND (target_device_id IS NULL OR target_device_id = ?3)",
+            )?;
+            for id in message_ids {
+                consume.execute((user_id, id, device_id))?;
+            }
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub(crate) fn pa_epoch(&self, user_id: &str) -> Result<u64> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .0
+            .lock()
+            .query_row(
+                "SELECT pa_epoch FROM pa_state WHERE user_id = ?1",
+                [user_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+}
+
+impl super::StateDb {
+    pub(crate) fn update_pa_summary(
+        &self,
+        user: &str,
+        summary: &kode_relay_protocol::DeviceStateSummary,
+        now: i64,
+        eligible: bool,
+    ) -> Result<Option<kode_relay_protocol::ServerFrame>> {
+        use kode_relay_protocol::{GlobalPaSnapshot, ServerFrame, PA_LEASE_TTL_MS};
+        use rusqlite::params;
+
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO device_summaries(user_id, id, updated_at_ms, body_json)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(user_id, id) DO UPDATE SET
+                updated_at_ms = excluded.updated_at_ms, body_json = excluded.body_json",
+            params![
+                user,
+                summary.device_id,
+                now,
+                serde_json::to_string(summary)?
+            ],
+        )?;
+        let expires = now.saturating_add(PA_LEASE_TTL_MS);
+        let elected = eligible
+            && tx.execute(
+                "INSERT INTO pa_state(user_id, primary_device_id, pa_epoch, lease_expires_at_ms)
+             VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT(user_id) DO UPDATE SET
+                primary_device_id = excluded.primary_device_id,
+                pa_epoch = pa_state.pa_epoch + 1,
+                lease_expires_at_ms = excluded.lease_expires_at_ms
+             WHERE pa_state.lease_expires_at_ms <= ?4",
+                params![user, summary.device_id, expires, now],
+            )? == 1;
+        let grant = if elected {
+            let epoch = tx.query_row(
+                "SELECT pa_epoch FROM pa_state WHERE user_id = ?1",
+                [user],
+                |row| row.get(0),
+            )?;
+            let mut devices = tx.prepare(
+                "SELECT body_json FROM device_summaries WHERE user_id = ?1
+                 ORDER BY updated_at_ms DESC, id",
+            )?;
+            let mut snapshot = GlobalPaSnapshot::default();
+            for json in devices.query_map([user], |row| row.get::<_, String>(0))? {
+                snapshot.devices.push(serde_json::from_str(&json?)?);
+            }
+            snapshot.trim_to_budget();
+            let mut messages = tx.prepare(
+                "SELECT body_json FROM pa_pending_inbox WHERE user_id = ?1 AND consumed = 0
+                   AND (target_device_id IS NULL OR target_device_id = ?2)
+                 ORDER BY created_at_ms, message_id LIMIT 64",
+            )?;
+            let mut pending_inbox = Vec::new();
+            for json in messages.query_map(params![user, summary.device_id], |row| {
+                row.get::<_, String>(0)
+            })? {
+                pending_inbox.push(serde_json::from_str(&json?)?);
+            }
+            Some(ServerFrame::PaLeaseGranted {
+                pa_epoch: epoch,
+                lease_expires_at_ms: expires,
+                snapshot,
+                pending_inbox,
+            })
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(grant)
+    }
+}
+
+type PaStateRead = (
+    kode_relay_protocol::PaState,
+    Vec<kode_relay_protocol::DeviceStateSummary>,
+    Vec<String>,
+    u64,
+);
+
+impl super::StateDb {
+    pub(crate) fn read_pa_state(&self, user: &str, now: i64) -> Result<PaStateRead> {
+        use rusqlite::OptionalExtension;
+        let db = self.0.lock();
+        let mut state = db
+            .query_row(
+                "SELECT primary_device_id, pa_epoch, lease_expires_at_ms, active_session_cursor
+             FROM pa_state WHERE user_id = ?1",
+                [user],
+                |row| {
+                    Ok(kode_relay_protocol::PaState {
+                        primary_device_id: row.get(0)?,
+                        pa_epoch: row.get(1)?,
+                        lease_expires_at_ms: row.get(2)?,
+                        active_session_cursor: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default();
+        if state.lease_expires_at_ms <= now {
+            state.primary_device_id = None;
+        }
+        let mut summaries =
+            db.prepare("SELECT body_json FROM device_summaries WHERE user_id = ?1 ORDER BY id")?;
+        let mut devices = Vec::new();
+        for json in summaries.query_map([user], |row| row.get::<_, String>(0))? {
+            devices.push(serde_json::from_str(&json?)?);
+        }
+        let mut query = db.prepare(
+            "SELECT id FROM global_proposals
+             WHERE user_id = ?1 AND json_extract(body_json, '$.status') = 'pending'
+             ORDER BY updated_at_ms DESC, id",
+        )?;
+        let proposals = query
+            .query_map([user], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let pending = db.query_row(
+            "SELECT count(*) FROM pa_pending_inbox WHERE user_id = ?1 AND consumed = 0",
+            [user],
+            |row| row.get(0),
+        )?;
+        Ok((state, devices, proposals, pending))
+    }
+}
+
+mod profile;
+pub(crate) use profile::{ProfilePatch, ProfileUpdate};
+
+impl super::StateDb {
+    pub(crate) fn queue_pa_message(
+        &self,
+        user: &str,
+        message: &kode_relay_protocol::PaInboxMessage,
+        now: i64,
+    ) -> Result<(kode_relay_protocol::PaInboxMessage, bool)> {
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO pa_pending_inbox
+             (user_id, message_id, client_msg_id, target_device_id, created_at_ms, body_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(user_id, client_msg_id) DO NOTHING",
+            rusqlite::params![
+                user,
+                message.message_id,
+                message.client_msg_id,
+                message.target_device_id,
+                now,
+                serde_json::to_string(message)?
+            ],
+        )?;
+        let (stored, consumed): (String, bool) = tx.query_row(
+            "SELECT body_json, consumed FROM pa_pending_inbox
+             WHERE user_id = ?1 AND client_msg_id = ?2",
+            (user, &message.client_msg_id),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        tx.commit()?;
+        Ok((serde_json::from_str(&stored)?, consumed))
+    }
+
+    pub(crate) fn list_pa_proposals(
+        &self,
+        user: &str,
+        pending_only: bool,
+    ) -> Result<Vec<kode_relay_protocol::PaGlobalProposal>> {
+        let db = self.0.lock();
+        let mut query = db.prepare(
+            "SELECT body_json FROM global_proposals WHERE user_id = ?1
+             AND (NOT ?2 OR json_extract(body_json, '$.status') = 'pending')
+             ORDER BY updated_at_ms DESC, id",
+        )?;
+        let mut proposals = Vec::new();
+        for json in query.query_map((user, pending_only), |row| row.get::<_, String>(0))? {
+            proposals.push(serde_json::from_str(&json?)?);
+        }
+        Ok(proposals)
+    }
+}
+
+impl super::StateDb {
+    pub(crate) fn expire_pa_lease(&self, user: &str, id: &str, now: i64) -> Result<()> {
+        self.0.lock().execute(
+            "UPDATE pa_state SET lease_expires_at_ms = ?3
+             WHERE user_id = ?1 AND primary_device_id = ?2 AND lease_expires_at_ms > ?3",
+            (user, id, now),
+        )?;
+        Ok(())
+    }
+}
+
+mod review;
+pub(crate) use review::{ReviewAction, ReviewRequest, ReviewResult};
+
+impl super::StateDb {
+    /// Persist a bounded activity batch and isolate all records by account and
+    /// authenticated device, including devices with colliding local IDs.
+    pub(crate) fn upsert_pa_activity(
+        &self,
+        user: &str,
+        device: &str,
+        episodes: Vec<kode_relay_protocol::PaEpisode>,
+        threads: Vec<kode_relay_protocol::PaActiveThread>,
+        now: i64,
+    ) -> Result<()> {
+        use kode_relay_protocol::{PaPrivateScope, PaPrivateScopeKind};
+
+        anyhow::ensure!(
+            episodes.len() <= 64 && threads.len() <= 64,
+            "PA activity batch too large"
+        );
+        let retention = now.saturating_sub(21 * 24 * 60 * 60 * 1000);
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut scopes = Vec::new();
+        {
+            let mut query =
+                tx.prepare("SELECT body_json FROM pa_private_scopes WHERE user_id = ?1")?;
+            for body in query.query_map([user], |row| row.get::<_, String>(0))? {
+                scopes.push(serde_json::from_str::<PaPrivateScope>(&body?)?);
+            }
+        }
+        let private_workspace = |workspace: &str| {
+            scopes.iter().any(|scope| {
+                scope.pa_private
+                    && scope.scope_kind == PaPrivateScopeKind::Workspace
+                    && (scope.scope_id == workspace
+                        || std::path::Path::new(workspace).starts_with(&scope.scope_id))
+            })
+        };
+        let mut accepted = std::collections::HashMap::new();
+        {
+            let mut put = tx.prepare(
+                "INSERT INTO pa_episodes (user_id, id, updated_at_ms, body_json)
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(user_id, id) DO NOTHING",
+            )?;
+            for mut episode in episodes {
+                if episode.timestamp_ms < retention
+                    || episode.timestamp_ms > now.saturating_add(60_000)
+                    || episode.pointer.session_id.len() > 256
+                    || episode.id.len() > 1024
+                    || episode.workspace.len() > 4096
+                    || episode.pointer.seq_range[0] > episode.pointer.seq_range[1]
+                    || private_workspace(&episode.workspace)
+                    || scopes.iter().any(|scope| {
+                        scope.pa_private
+                            && scope.scope_kind == PaPrivateScopeKind::Session
+                            && scope.scope_id == episode.pointer.session_id
+                    })
+                {
+                    continue;
+                }
+                let total = std::iter::once(&episode.summary)
+                    .chain(&episode.decisions)
+                    .chain(&episode.signals)
+                    .chain(&episode.open_loops)
+                    .map(|text| text.chars().count())
+                    .sum::<usize>();
+                if total > 150
+                    || episode.decisions.len() + episode.signals.len() + episode.open_loops.len()
+                        > 32
+                {
+                    continue;
+                }
+                episode.pointer.device_id = device.to_owned();
+                let id = serde_json::to_string(&(
+                    device,
+                    &episode.pointer.session_id,
+                    episode.pointer.seq_range,
+                ))?;
+                accepted.insert(std::mem::replace(&mut episode.id, id.clone()), id);
+                put.execute(rusqlite::params![
+                    user,
+                    episode.id,
+                    episode.timestamp_ms,
+                    serde_json::to_string(&episode)?
+                ])?;
+            }
+        }
+        {
+            let mut put = tx.prepare(
+                "INSERT INTO pa_threads (user_id, id, updated_at_ms, body_json)
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(user_id, id) DO UPDATE SET
+                    updated_at_ms = excluded.updated_at_ms, body_json = excluded.body_json
+                 WHERE excluded.updated_at_ms >= pa_threads.updated_at_ms",
+            )?;
+            for mut thread in threads {
+                if thread.id.len() > 1024
+                    || thread.workspace.len() > 4096
+                    || thread.summary.chars().count() > 150
+                    || thread.episode_ids.len() > 64
+                    || thread.updated_at_ms < retention
+                    || thread.updated_at_ms > now.saturating_add(60_000)
+                    || private_workspace(&thread.workspace)
+                {
+                    continue;
+                }
+                thread.episode_ids = thread
+                    .episode_ids
+                    .iter()
+                    .filter_map(|id| accepted.get(id).cloned())
+                    .collect();
+                if thread.episode_ids.is_empty() {
+                    continue;
+                }
+                thread.id = serde_json::to_string(&(device, &thread.id))?;
+                put.execute(rusqlite::params![
+                    user,
+                    thread.id,
+                    thread.updated_at_ms,
+                    serde_json::to_string(&thread)?
+                ])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM pa_threads WHERE user_id = ?1 AND updated_at_ms < ?2",
+            (user, retention),
+        )?;
+        tx.execute(
+            "DELETE FROM pa_episodes WHERE user_id = ?1 AND updated_at_ms < ?2",
+            (user, retention),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::super::StateDb;
+    use kode_relay_protocol::{PaEpisode, PaEpisodePointer, PaEpisodeSource};
+
+    #[test]
+    fn activity_batches_are_idempotent_and_isolated_by_account_and_device() {
+        let (db, _) = StateDb::open(std::path::Path::new(":memory:")).unwrap();
+        db.0.lock()
+            .execute(
+                "INSERT INTO pa_private_scopes(user_id, id, updated_at_ms, body_json)
+             VALUES ('a', 'secret', 0, ?1)",
+                [r#"{"scope_kind":"session","scope_id":"secret","pa_private":true}"#],
+            )
+            .unwrap();
+        let episode = |session: &str| PaEpisode {
+            id: "local-id".into(),
+            timestamp_ms: 10,
+            workspace: "/workspace".into(),
+            source: PaEpisodeSource::Session,
+            summary: "Completed work".into(),
+            decisions: Vec::new(),
+            signals: Vec::new(),
+            open_loops: Vec::new(),
+            pointer: PaEpisodePointer {
+                device_id: "claimed-device".into(),
+                session_id: session.into(),
+                seq_range: [1, 2],
+            },
+        };
+        for device in ["desktop-a", "desktop-b", "desktop-a"] {
+            db.upsert_pa_activity(
+                "a",
+                device,
+                vec![episode("public"), episode("secret")],
+                vec![],
+                10,
+            )
+            .unwrap();
+        }
+        let profile = db.read_pa_profile("a").unwrap();
+        assert_eq!(profile.episodes.len(), 2);
+        assert!(profile
+            .episodes
+            .iter()
+            .all(|item| item.pointer.session_id == "public"
+                && item.pointer.device_id != "claimed-device"));
+        assert!(db.read_pa_profile("b").unwrap().episodes.is_empty());
+    }
+}

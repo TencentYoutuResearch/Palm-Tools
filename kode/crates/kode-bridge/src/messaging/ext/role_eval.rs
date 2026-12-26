@@ -377,3 +377,39 @@ mod tests {
         assert!(!serde_json::to_string(&roles).unwrap().contains("private"));
     }
 }
+
+/// Evaluate only the current local task's attempts, excluding remote links.
+pub(super) fn pa_task_rework(tree: &Value, session: &str, now: u64) -> Option<(String, usize)> {
+    let links = tree["value"]["links"].as_object()?;
+    let current = links.get(session)?;
+    if !current["child_node_id"].is_null() {
+        return None;
+    }
+    let task_id = label(&current["task_id"])?;
+    let task_links = links.iter().filter(|(_, link)| {
+        link["child_node_id"].is_null() && link["task_id"] == task_id
+    }).map(|(id, link)| (id.clone(), link.clone())).collect::<serde_json::Map<_, _>>();
+    let task_tree = serde_json::json!({"links": task_links});
+    let count = evaluate_roles(&task_tree, &[], &[], now)
+        .iter().map(|role| role.rework_count).sum();
+    Some((task_id.into(), count))
+}
+
+#[cfg(test)]
+mod pa_tests {
+    use super::*;
+
+    #[test]
+    fn pae_rework_counts_only_current_local_task_attempts() {
+        let tree = serde_json::json!({"value": {"links": {
+            "old": {"task_id":"task-a", "role_key":"verify", "created":1},
+            "retry": {"task_id":"task-a", "role_key":"verify", "created":2},
+            "current": {"task_id":"task-a", "role_key":"verify", "created":3},
+            "unrelated": {"task_id":"task-b", "role_key":"verify", "created":4},
+            "remote": {"task_id":"task-a", "role_key":"verify", "created":5, "child_node_id":"peer"}
+        }}});
+        assert_eq!(pa_task_rework(&tree, "current", 12), Some(("task-a".into(), 2)));
+        assert_eq!(pa_task_rework(&tree, "unrelated", 12), Some(("task-b".into(), 0)));
+        assert!(pa_task_rework(&tree, "remote", 12).is_none());
+    }
+}

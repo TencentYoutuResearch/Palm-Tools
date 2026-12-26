@@ -22,6 +22,7 @@ mod memory_routing;
 pub(crate) use integrations::{settings as integration_settings, Settings as IntegrationSettings};
 pub mod agents;
 pub(crate) mod delegation_roles;
+pub(crate) mod pa_local;
 mod codebuddy_registry;
 mod link;
 mod peers;
@@ -221,6 +222,9 @@ impl Hub {
         Ok(hub)
     }
     pub fn start(self: &Arc<Self>) {
+        if let Some(ctx) = self.ctx.upgrade() {
+            pa_local::observe(self, &ctx);
+        }
         ext::spawn_projector(self.clone());
         ext::spawn_watches(self.clone());
         // A restart (or a DSH `import_session`) can bring a bot's main
