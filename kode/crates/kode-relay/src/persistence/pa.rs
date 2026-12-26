@@ -9,6 +9,10 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             user_id TEXT PRIMARY KEY NOT NULL,
             version INTEGER NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS pa_config_revisions (
+            user_id TEXT NOT NULL, kind TEXT NOT NULL, version INTEGER NOT NULL,
+            payload_json TEXT NOT NULL, PRIMARY KEY(user_id, kind)
+         );
          CREATE TABLE IF NOT EXISTS pa_state (
             user_id TEXT PRIMARY KEY NOT NULL,
             primary_device_id TEXT,
@@ -399,3 +403,6 @@ impl super::StateDb {
         Ok(())
     }
 }
+
+mod review;
+pub(crate) use review::{ReviewAction, ReviewRequest, ReviewResult};

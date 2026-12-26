@@ -278,3 +278,67 @@ pub(crate) fn elect_online(
     }
     Ok(())
 }
+
+pub(crate) async fn review(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<crate::persistence::pa::ReviewRequest>,
+) -> Result<Json<Value>, ApiError> {
+    use crate::persistence::pa::{ReviewAction, ReviewResult};
+    use kode_relay_protocol::{ServerFrame, FEATURE_DEVICE_SUMMARY};
+
+    let caller = relay.authenticate(&headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let result = db
+        .review_pa_proposal(&caller.user_id, &id, &request, now_ms() as i64)
+        .map_err(storage_error)?;
+    let (proposal, patch) = match result {
+        ReviewResult::Saved(proposal, patch) => (proposal, patch),
+        ReviewResult::Missing => return Err(ApiError::NotFound("unknown PA proposal".into())),
+        ReviewResult::Conflict => return Err(ApiError::Conflict("PA proposal changed".into())),
+        ReviewResult::Invalid(reason) => return Err(ApiError::BadRequest(reason.into())),
+    };
+    if request.action == ReviewAction::DiscussWithPa {
+        let (_, Json(message)) = send_message(
+            &caller,
+            MessageRequest {
+                text: format!(
+                    "Discuss proposal {}. Evidence: {}",
+                    proposal.id, proposal.evidence
+                ),
+                client_msg_id: uuid::Uuid::new_v4().to_string(),
+                context_proposal_id: Some(proposal.id.clone()),
+                target_device_id: None,
+            },
+        )?;
+        return Ok(Json(json!({
+            "proposal": proposal,
+            "discuss_message_id": message["message_id"],
+            "dispatched": message["status"] == "dispatched",
+        })));
+    }
+    let config_sync_broadcast = patch.map_or(0, |patch| {
+        caller
+            .tenant
+            .lock()
+            .devices
+            .values()
+            .filter(|device| {
+                device
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap == FEATURE_DEVICE_SUMMARY)
+                    && device.agent.as_ref().is_some_and(|agent| {
+                        agent
+                            .tx
+                            .send(ServerFrame::ConfigSync(patch.clone()))
+                            .is_ok()
+                    })
+            })
+            .count()
+    });
+    Ok(Json(
+        json!({ "proposal": proposal, "config_sync_broadcast": config_sync_broadcast }),
+    ))
+}

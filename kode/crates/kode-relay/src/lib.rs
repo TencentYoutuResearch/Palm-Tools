@@ -357,6 +357,7 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/pa/state", get(pa::state))
         .route("/api/v1/pa/messages", post(pa::message))
         .route("/api/v1/pa/proposals", get(pa::proposals))
+        .route("/api/v1/pa/proposals/:id/review", post(pa::review))
         .route("/api/v1/pa/profile", get(pa::profile).put(pa::update_profile))
         .route("/api/v1/pa/profile/episodes", delete(pa::delete_episodes))
         .route("/api/v1/pa/profile/episodes/:id", delete(pa::delete_episode))
@@ -493,6 +494,9 @@ async fn healthz(axum::extract::State(state): axum::extract::State<RelayState>) 
     let mut capabilities = vec![kode_relay_protocol::FEATURE_PEER_LINK];
     if state.sessions().is_some() {
         capabilities.extend_from_slice(MOBILE_SESSION_CAPABILITIES);
+    }
+    if state.inner.state_db.is_some() {
+        capabilities.push(kode_relay_protocol::FEATURE_DEVICE_SUMMARY);
     }
     Json(json!({
         "status": "ok",

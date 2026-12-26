@@ -2193,3 +2193,19 @@ async fn pa_offline_routes_preserve_account_boundaries_and_idempotency() {
         .error_for_status().unwrap().json().await.unwrap();
     assert_eq!(foreign["taste_slots"]["code_style"], "");
 }
+
+#[tokio::test]
+async fn pa_summary_capability_requires_an_enabled_state_store() {
+    for enabled in [false, true] {
+        let path = enabled.then(|| std::path::Path::new(":memory:"));
+        let h = harness_with_db(path).await;
+        let health: Value = h.http.get(format!("{}/healthz", h.base)).send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        let advertised = health["capabilities"].as_array().unwrap().iter()
+            .any(|item| item == kode_relay_protocol::FEATURE_DEVICE_SUMMARY);
+        assert_eq!(advertised, enabled);
+        let status = h.http.get(format!("{}/api/v1/pa/state", h.base))
+            .bearer_auth(ALICE).send().await.unwrap().status();
+        assert_eq!(status.as_u16(), if enabled { 200 } else { 503 });
+    }
+}
