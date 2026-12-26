@@ -948,7 +948,7 @@ async fn existing_pty_session_receives_once_after_busy_and_approval_clear() {
         config::BackendConfig,
         session::{state::Status as RuntimeStatus, Session},
     };
-    let s = server("local", vec![]).await;
+    let s = unstarted_server("local", vec![], Default::default()).await;
     let backend = BackendConfig {
         protocol: None,
         command: "/bin/sh".into(),
@@ -960,7 +960,7 @@ async fn existing_pty_session_receives_once_after_busy_and_approval_clear() {
         acp: None,
         enabled: None,
     };
-    let mut session = Session::new(
+    let session = Session::new(
         77,
         "fixture-cli",
         &backend,
@@ -979,7 +979,6 @@ async fn existing_pty_session_receives_once_after_busy_and_approval_clear() {
         None,
     )
     .unwrap();
-    session.state.status = RuntimeStatus::Busy;
     s._ctx.sessions.lock().insert(77, session);
     s.hub.tick().await.unwrap();
     let target = s
@@ -998,6 +997,7 @@ async fn existing_pty_session_receives_once_after_busy_and_approval_clear() {
         .json()
         .await
         .unwrap();
+    s._ctx.sessions.lock().get_mut(&77).unwrap().state.status = RuntimeStatus::Busy;
     s.hub.tick().await.unwrap();
     assert_eq!(
         s.hub.store.get(&m.id).unwrap().unwrap().status,
@@ -1020,7 +1020,7 @@ async fn existing_pty_session_receives_once_after_busy_and_approval_clear() {
         json!({}),
     ));
     s.hub.tick().await.unwrap();
-    wait_status(&s.hub, &m.id, Status::Accepted).await;
+    assert_eq!(s.hub.store.get(&m.id).unwrap().unwrap().status, Status::Accepted);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             if s._ctx.sessions.lock()[&77]

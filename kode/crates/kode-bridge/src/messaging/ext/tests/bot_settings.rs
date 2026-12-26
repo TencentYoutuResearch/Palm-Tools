@@ -1168,7 +1168,8 @@ async fn concurrent_main_bootstrap_creates_single_session_and_propagates_set_mai
 
 #[tokio::test]
 async fn http_sessions_create_route_enforces_all_delegation_guards_and_idempotency() {
-    let s = server().await;
+    // Observe the queue before workers can consume it through normal runtime delivery.
+    let s = unstarted_server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let _host = host(s.ctx.clone(), recorded.clone());
     let work = tempfile::tempdir().unwrap();

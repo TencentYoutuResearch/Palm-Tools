@@ -1379,19 +1379,25 @@ mod tests {
     /// 这里走 isolated tempdir 模拟 HOME,两种路径分别建文件验证检测器都能命中。
     #[test]
     fn is_configured_for_spec_codebuddy_reads_both_legacy_and_v2_paths() {
-        use std::env;
-        use std::fs;
-        let tmp = env::temp_dir().join(format!("kode-mcp-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).unwrap();
+        use std::{env, fs, process::Command};
+
+        const FIXTURE: &str = "KODE_TEST_CODEBUDDY_CONFIG_HOME";
+        let Some(tmp) = env::var_os(FIXTURE).map(PathBuf::from) else {
+            let tmp = tempfile::tempdir().unwrap();
+            let output = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "memory_mcp::tests::is_configured_for_spec_codebuddy_reads_both_legacy_and_v2_paths"])
+                .env(FIXTURE, tmp.path())
+                .env("HOME", tmp.path())
+                .env("USERPROFILE", tmp.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            return;
+        };
         let payload = br#"{"mcpServers":{"memory":{"command":"x"}}}"#;
         let spec = McpSetupSpec::Codebuddy {
             cli: "codebuddy".into(),
         };
-
-        // 临时改 HOME 让 dirs::home_dir 指向 tmp
-        let old_home = env::var_os("HOME");
-        env::set_var("HOME", &tmp);
 
         // (a) 两个文件都不存在 → false
         assert!(!is_configured_for_spec(&spec), "no files: should be false");
@@ -1413,12 +1419,6 @@ mod tests {
             "legacy path only: should be true"
         );
 
-        // 还原 HOME
-        match old_home {
-            Some(h) => env::set_var("HOME", h),
-            None => env::remove_var("HOME"),
-        }
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     /// Standard Claude uses ~/.claude.json; wrappers retain isolated directories.

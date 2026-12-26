@@ -69,9 +69,13 @@
 
 <svelte:window onkeydown={(event) => { if (event.key === 'Escape' && open) open = false }} />
 
-<button class="inbox-trigger" type="button" aria-label={title} title={title} aria-expanded={open}
+<button class="inbox-trigger" class:compact type="button" aria-label={title} title={title} aria-expanded={open}
   onclick={() => { open = !open; error = ''; if (open) void refresh() }}>
-  <span aria-hidden="true">⇥</span>
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M22 12h-6l-2 3h-4l-2-3H2" />
+    <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+  </svg>
   {#if !compact}<span>{title}</span>{/if}
   {#if waiting.length}<span class="badge">{waiting.length}</span>{/if}
 </button>
@@ -116,8 +120,14 @@
 {/if}
 
 <style>
-  .inbox-trigger { display: flex; gap: 7px; align-items: center; margin: 4px 8px; }
-  .badge { border-radius: 10px; padding: 1px 6px; background: var(--accent, #475abe); color: white; }
+  .inbox-trigger { position: relative; display: flex; align-items: center; gap: 10px; min-height: 34px;
+    padding: 0 10px; margin: 0 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; }
+  .inbox-trigger:hover, .inbox-trigger[aria-expanded="true"] { background: color-mix(in srgb, currentColor 8%, transparent); }
+  .inbox-trigger.compact { width: 36px; height: 36px; justify-content: center; padding: 0; }
+  .compact .badge { position: absolute; top: 7px; right: 7px; width: 7px; height: 7px;
+    padding: 0; font-size: 0; background: var(--accent, #6088ed); box-shadow: 0 0 0 2px var(--bg, Canvas); }
+  .badge { margin-inline-start: auto; border-radius: 999px; padding: 0 7px; line-height: 18px;
+    background: color-mix(in srgb, var(--accent, #6088ed) 18%, transparent); font-variant-numeric: tabular-nums; }
   .drawer { position: fixed; z-index: 30; top: 52px; left: 8px; width: min(430px, calc(100vw - 16px)); max-height: calc(100vh - 65px); overflow: auto;
     padding: 14px; border: 1px solid var(--border, #777); border-radius: 10px; background: var(--bg, Canvas); color: var(--fg, CanvasText);
     box-shadow: 0 8px 30px #0004; }

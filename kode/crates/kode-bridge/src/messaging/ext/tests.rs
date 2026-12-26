@@ -26,6 +26,12 @@ impl Drop for Server {
 }
 
 async fn server() -> Server {
+    let server = unstarted_server().await;
+    server.hub.start();
+    server
+}
+
+async fn unstarted_server() -> Server {
     let root = tempfile::tempdir().unwrap();
     let ctx = crate::build_test_ctx(Default::default(), ADMIN.into());
     let hub = Hub::open_with_agent_home(
@@ -42,7 +48,6 @@ async fn server() -> Server {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let router = hub.router();
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    hub.start();
     Server {
         hub,
         ctx,

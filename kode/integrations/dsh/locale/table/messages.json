@@ -22,6 +22,60 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "收件箱": {
+      "en": "Inbox"
+    },
+    "巡检决策台": {
+      "en": "Review desk"
+    },
+    "{count} 条待批": {
+      "en": "{count} pending"
+    },
+    "计划与待办": {
+      "en": "Plans and tasks"
+    },
+    "待批队列": {
+      "en": "Pending queue"
+    },
+    "此筛选下没有待办": {
+      "en": "No pending items match this filter"
+    },
+    "收件箱已清空": {
+      "en": "Inbox cleared"
+    },
+    "证据路径（{count}）": {
+      "en": "Evidence ({count})"
+    },
+    "计划步骤（{count}）": {
+      "en": "Plan steps ({count})"
+    },
+    "开草稿": {
+      "en": "Create draft"
+    },
+    "放权此类": {
+      "en": "Trust category"
+    },
+    "↑↓ 切换 · {shortcut}↵ 批准 · Esc 关闭": {
+      "en": "↑↓ Select · {shortcut}↵ Approve · Esc Close"
+    },
+    "低风险": {
+      "en": "Low risk"
+    },
+    "中风险": {
+      "en": "Medium risk"
+    },
+    "高风险": {
+      "en": "High risk"
+    },
+    "预期收益": {
+      "en": "Expected benefit"
+    },
+    "提案": {
+      "en": "Proposals"
+    },
+    "待办": {
+      "en": "Task"
+    },
     "提案与待办收件箱（{count} 条待处理）": {
       "en": "Proposal and task inbox ({count} pending)"
     },

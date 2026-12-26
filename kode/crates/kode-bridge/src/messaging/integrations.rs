@@ -921,13 +921,14 @@ mod tests {
     async fn memory_uses_backend_vault_binds_author_and_requires_review() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
-        let hub = Hub::open(
+        let hub = Hub::open_with_agent_home(
             super::super::Config {
                 node_id: "memory-test".into(),
                 database: dir.path().join("backend.sqlite"),
                 peers: vec![],
             },
             &ctx,
+            dir.path().join("agent-home"),
         )
         .unwrap();
         let root = dir.path().join("memory");
@@ -974,13 +975,14 @@ mod tests {
                 .contains("disabled")
         );
         drop(hub);
-        let reopened = Hub::open(
+        let reopened = Hub::open_with_agent_home(
             super::super::Config {
                 node_id: "memory-test".into(),
                 database: dir.path().join("backend.sqlite"),
                 peers: vec![],
             },
             &ctx,
+            dir.path().join("agent-home"),
         )
         .unwrap();
         assert!(!settings(&reopened).unwrap().memory_enabled);

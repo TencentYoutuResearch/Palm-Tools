@@ -34,33 +34,47 @@ test('inbox preserves proposal review verbs and routes ordinary task approval th
 })
 
 const chrome = resolveChrome()
-test('inbox dialog fits a narrow viewport with readable light and dark colors', { skip: !chrome }, async () => {
-  const css = source.split('\n').filter(line => line.startsWith('.kode-inbox')).join('\n')
+test('inbox rail and decision deck fit light, dark, and narrow viewports', { skip: !chrome }, async () => {
+  const css = source.match(/style\.textContent = `([\s\S]*?)`/)[1]
   const dir = await mkdtemp(join(tmpdir(), 'kode-inbox-layout-'))
   try {
     const page = join(dir, 'inbox.html')
-    await writeFile(page, `<!doctype html><meta charset="utf-8"><style>${css}</style>
-      <iframe width="320" height="240"></iframe><output></output>
+    await writeFile(page, `<!doctype html><meta charset="utf-8">
+      <iframe width="920" height="520"></iframe><iframe width="320" height="360"></iframe><output></output>
       <script>
-        const doc = document.querySelector('iframe').contentDocument
-        doc.body.innerHTML = '<style>${css.replaceAll('\n', ' ')}</style><dialog class="kode-inbox-drawer"><header>Inbox<button>×</button></header>'
-          + '<article><h3>' + 'longword'.repeat(50) + '</h3><div class="kode-inbox-actions"><button>Approve once</button><button>Trust this category automatically</button></div></article>'.repeat(10) + '</dialog>'
-        const dialog = doc.querySelector('dialog')
-        dialog.showModal()
-        const state = [[ '#fff', '#222' ], [ '#222', '#fff' ]].map(([bg, fg]) => {
-          doc.body.style.setProperty('--dsw-alias-bg-layer-1', bg)
-          doc.body.style.setProperty('--dsw-alias-label-primary', fg)
-          const bounds = dialog.getBoundingClientRect()
-          const computed = doc.defaultView.getComputedStyle(dialog)
-          return [bounds.right <= 320, bounds.bottom <= 240, dialog.scrollWidth <= dialog.clientWidth,
-            dialog.scrollHeight > dialog.clientHeight, computed.backgroundColor, computed.color]
+        const markup = '<div class="kode-inbox"><button class="kode-inbox-trigger"><svg width="18" height="18"></svg>Inbox</button></div>'
+          + '<dialog class="kode-inbox-drawer"><header class="drawer-c-top">Review desk<button>×</button></header>'
+          + '<div class="drawer-c-split"><div class="deck-queue"><button class="deck-item active">First item</button></div>'
+          + '<article class="deck-detail"><div class="deck-detail-scroll"><div class="evidence-item"><code>'
+          + 'longword'.repeat(50) + '</code></div></div><footer class="deck-footer"><button class="aui-btn aui-btn-primary">Approve once</button><button class="aui-btn aui-btn-outline">Create draft</button></footer></article></div></dialog>'
+        const state = [...document.querySelectorAll('iframe')].flatMap(frame => {
+          const doc = frame.contentDocument
+          const win = frame.contentWindow
+          doc.body.innerHTML = '<style>' + ${JSON.stringify(css)} + '</style>' + markup
+          const trigger = doc.querySelector('.kode-inbox-trigger')
+          const glyph = trigger.querySelector('svg').getBoundingClientRect()
+          const dialog = doc.querySelector('dialog')
+          const split = doc.querySelector('.drawer-c-split')
+          const detail = doc.querySelector('.deck-detail-scroll')
+          dialog.showModal()
+          return [false, true].map(dark => {
+            doc.body.toggleAttribute('data-ds-dark-theme', dark)
+            const bounds = dialog.getBoundingClientRect()
+            return [win.getComputedStyle(trigger).borderTopWidth, glyph.width, glyph.height,
+              bounds.left >= 0 && bounds.right <= win.innerWidth && bounds.bottom <= win.innerHeight,
+              dialog.scrollWidth <= dialog.clientWidth && detail.scrollWidth <= detail.clientWidth,
+              win.getComputedStyle(split).gridTemplateColumns.split(' ').length,
+              win.getComputedStyle(dialog).backgroundColor, win.getComputedStyle(dialog).color]
+          })
         })
         document.querySelector('output').textContent = JSON.stringify(state)
       </script>`)
     const { stdout } = await promisify(execFile)(chrome, [...headlessArgs, '--dump-dom', `--user-data-dir=${dir}`, `file://${page}`], { timeout: 15000 })
     assert.deepEqual(JSON.parse(stdout.match(/<output>(.*?)<\/output>/)?.[1] ?? 'null'), [
-      [true, true, true, true, 'rgb(255, 255, 255)', 'rgb(34, 34, 34)'],
-      [true, true, true, true, 'rgb(34, 34, 34)', 'rgb(255, 255, 255)'],
+      ['0px', 18, 18, true, true, 2, 'rgb(255, 255, 255)', 'rgb(17, 19, 24)'],
+      ['0px', 18, 18, true, true, 2, 'rgb(22, 25, 32)', 'rgb(242, 244, 248)'],
+      ['0px', 18, 18, true, true, 1, 'rgb(255, 255, 255)', 'rgb(17, 19, 24)'],
+      ['0px', 18, 18, true, true, 1, 'rgb(22, 25, 32)', 'rgb(242, 244, 248)'],
     ])
   } finally {
     await rm(dir, { recursive: true, force: true })
