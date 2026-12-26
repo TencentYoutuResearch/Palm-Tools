@@ -5,6 +5,7 @@ edition = "2021"
 description = "Shared memory pool for kode-managed AI agents (prototype)"
 
 [dependencies]
+kode-relay-protocol = { path = "../kode-relay-protocol" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "io-std"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

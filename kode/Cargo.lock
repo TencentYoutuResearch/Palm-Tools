@@ -2913,6 +2913,7 @@ dependencies = [
  "dirs 5.0.1",
  "fs2",
  "globset",
+ "kode-relay-protocol",
  "rusqlite",
  "serde",
  "serde_json",

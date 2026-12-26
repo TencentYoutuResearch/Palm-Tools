@@ -14,6 +14,7 @@
 
 mod browse;
 mod persistence;
+mod pa_profile;
 pub use browse::{FactEdge, FactPage, OwnerFact};
 pub(crate) use persistence::exclusive_lock;
 
