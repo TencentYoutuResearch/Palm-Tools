@@ -1,0 +1,230 @@
+use super::{bots, host, server, Recorded, Server, ADMIN};
+use crate::messaging::{
+    bots::resolve,
+    ext::{proposals, tasks},
+};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+fn submission(key: &str, category: &str) -> Value {
+    json!({"title":"Review an improvement","proposal":{
+        "category":category,"evidence":[{"kind":"test","ref":"tests/check.rs:9","summary":"Path has no coverage"}],
+        "impact":"Reduce regressions","plan":[{"title":"Add focused coverage"}],"risk":"low",
+        "cost":{"tokens_est":300,"duration_min":5,"needs_worktree":false},"dedup_key":key
+    }})
+}
+
+async fn partner(s: &Server, permission: &str, daily_cap: u8) -> String {
+    bots(
+        s,
+        json!({"action":"upsert","bot":{
+            "name":"Proposal Partner","backend_key":"claude","permission_ceiling":permission,
+            "evolution":{"charter":"Review changes","daily_attention_cap":daily_cap}
+        }}),
+    )
+    .await["saved_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn action(s: &Server, id: &str, action: &str) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("{}/api/v1/messaging/workbench/bot-tasks", s.url))
+        .bearer_auth(ADMIN)
+        .json(&json!({"action":action,"id":id}))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn proposal_dedup_caps_rejections_and_pause() {
+    let s = server().await;
+    let id = partner(&s, "acceptEdits", 3).await;
+    let (bot, _) = resolve(&s.hub, &id).unwrap();
+    let mut invalid = submission("empty", "test_gap");
+    invalid["proposal"]["evidence"][0]["ref"] = json!(" ");
+    assert_eq!(proposals::create(&s.hub, &bot, invalid).unwrap_err().0, 400);
+    for key in ["one", "two", "three"] {
+        let created = proposals::create(&s.hub, &bot, submission(key, "test_gap")).unwrap();
+        assert_eq!(created["task"]["status"], "needs_user");
+        if key == "one" {
+            assert!(proposals::create(&s.hub, &bot, submission(key, "test_gap"))
+                .unwrap_err()
+                .1
+                .contains("dedup"));
+        }
+    }
+    assert!(
+        proposals::create(&s.hub, &bot, submission("four", "test_gap"))
+            .unwrap_err()
+            .1
+            .contains("cap")
+    );
+    let rows = tasks::view(&s.hub, Some(&id)).unwrap();
+    for row in rows.iter().take(2) {
+        assert!(action(&s, &row.id, "ignore_demote")
+            .await
+            .status()
+            .is_success());
+    }
+    let (bot, _) = resolve(&s.hub, &id).unwrap();
+    let config = bot.evolution.unwrap();
+    assert_eq!(
+        config.trust_overrides["test_gap"],
+        crate::messaging::bots::TrustLevel::L1
+    );
+    assert_eq!(config.category_cooldown_ms["test_gap"], 172_800_000);
+}
+
+#[tokio::test]
+async fn proposal_budget_pauses_before_watch_and_l3_respects_ceiling() {
+    let s = server().await;
+    let id = partner(&s, "plan", 8).await;
+    let (bot, _) = resolve(&s.hub, &id).unwrap();
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let worker = host(s.ctx.clone(), recorded.clone());
+    for key in ["first", "second", "third"] {
+        let created = proposals::create(&s.hub, &bot, submission(key, "test_gap")).unwrap();
+        let task = created["task_id"].as_str().unwrap();
+        assert_eq!(action(&s, task, "trust_category_l3").await.status(), 400);
+        if key != "first" {
+            assert!(action(&s, task, "ignore_demote")
+                .await
+                .status()
+                .is_success());
+        }
+    }
+    assert!(proposals::check_budget(&s.hub, &bot)
+        .unwrap_err()
+        .1
+        .contains("24 hours"));
+    let (bot, _) = resolve(&s.hub, &id).unwrap();
+    super::super::watches::test_evolution_filter(&s.hub, &bot).await;
+    assert!(recorded.lock().creates.is_empty());
+    worker.abort();
+}
+
+#[tokio::test]
+async fn code_drafts_are_isolated_and_other_categories_cannot_gain_l3() {
+    let s = server().await;
+    let repo = s._root.path().join("project");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "initial",
+    ]);
+    let initial = git(&["rev-parse", "main"]);
+    let created = super::legacy_bot(
+        &s,
+        json!({
+            "name":"Draft Fixture", "backend_key":"claude", "permission_ceiling":"acceptEdits"
+        }),
+        &repo,
+    )
+    .await;
+    let (bot, _) = resolve(&s.hub, created["saved_id"].as_str().unwrap()).unwrap();
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let worker = host(s.ctx.clone(), recorded.clone());
+    let created = proposals::create(&s.hub, &bot, submission("draft", "code_change")).unwrap();
+    let task = created["task_id"].as_str().unwrap();
+    assert_eq!(action(&s, task, "trust_category_l3").await.status(), 400);
+    let response = action(&s, task, "draft_worktree").await;
+    let status = response.status();
+    let body: Value = response.json().await.unwrap();
+    assert!(status.is_success(), "{body}");
+    let draft = &body["task"]["payload"]["proposal"]["draft_ref"];
+    assert_eq!(draft["merge_policy"], "mr_only");
+    assert!(std::path::Path::new(draft["path"].as_str().unwrap()).is_dir());
+    assert_ne!(draft["path"], json!(repo));
+    assert_eq!(git(&["rev-parse", "main"]), initial);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while recorded.lock().creates.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(recorded.lock().creates[0]["cwd"], draft["path"]);
+    worker.abort();
+}
+
+#[tokio::test]
+async fn quiet_hours_hold_proposals_and_l3_drafts_stay_read_only() {
+    use chrono::Timelike;
+    let s = server().await;
+    let id = partner(&s, "acceptEdits", 4).await;
+    let (bot, _) = resolve(&s.hub, &id).unwrap();
+    let now = chrono::Local::now();
+    let start = format!("{:02}:{:02}", (now.hour() + 23) % 24, now.minute());
+    let end = format!("{:02}:{:02}", (now.hour() + 1) % 24, now.minute());
+    bots(
+        &s,
+        json!({"action":"set_quiet_hours","quiet_hours":{"start":start,"end":end}}),
+    )
+    .await;
+    let mut feed = s.hub.ext.ui.subscribe();
+    let created = proposals::create(&s.hub, &bot, submission("doc-1", "doc_update")).unwrap();
+    assert_eq!(
+        feed.try_recv().unwrap()["type"],
+        "bot-notifications-updated"
+    );
+    while let Ok(event) = feed.try_recv() {
+        assert_ne!(event["type"], "notify", "{event}");
+    }
+    let db = rusqlite::Connection::open(s._root.path().join("messages.ext.sqlite")).unwrap();
+    let held: u64 = db
+        .query_row(
+            "SELECT count(*) FROM bot_notifications WHERE held=1 AND bot=?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(held, 1);
+    let task = created["task_id"].as_str().unwrap();
+    assert!(action(&s, task, "trust_category_l3")
+        .await
+        .status()
+        .is_success());
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let worker = host(s.ctx.clone(), recorded.clone());
+    let created = proposals::create(&s.hub, &bot, submission("doc-2", "doc_update")).unwrap();
+    assert_eq!(created["task"]["status"], "done");
+    assert_eq!(
+        created["task"]["payload"]["proposal"]["action_taken"],
+        "l3_draft"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while recorded.lock().creates.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(recorded.lock().creates[0]["permission_mode"], "plan");
+    worker.abort();
+}

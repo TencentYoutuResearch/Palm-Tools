@@ -174,6 +174,13 @@ class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
         key: ValueKey('task-${filtered[index].id}'),
         task: filtered[index],
         busy: _busyTaskIds.contains(filtered[index].id),
+        onProposal: (action) => _runTaskAction(
+          filtered[index].id,
+          () => ref
+              .read(botTasksProvider.notifier)
+              .reviewProposal(filtered[index].id, action),
+          fallback: AppStrings.of(context).reviewFailed,
+        ),
         onReview: (approve, note) =>
             _review(filtered[index], approve, note: note),
         onStatus: (status, reason) =>
@@ -537,12 +544,14 @@ class _TaskCard extends StatelessWidget {
     required this.task,
     required this.busy,
     required this.onReview,
+    required this.onProposal,
     required this.onStatus,
     required this.onOpen,
   });
   final BotTask task;
   final bool busy;
   final void Function(bool approve, String? note) onReview;
+  final ValueChanged<String> onProposal;
   final void Function(String status, String? reason) onStatus;
   final VoidCallback onOpen;
 
@@ -600,7 +609,9 @@ class _TaskCard extends StatelessWidget {
                       color: colors.onSurface,
                     ),
                   ),
-                  if (needsDecision) ...[
+                  if (task.kind == BotTaskKind.proposal)
+                    _ProposalFacts(task: task)
+                  else if (needsDecision) ...[
                     const SizedBox(height: 8),
                     _DecisionPanel(
                       headline: _decisionHeadline(task),
@@ -625,7 +636,9 @@ class _TaskCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          if (task.status == BotTaskStatus.needsUser && task.needsApproval)
+          if (needsDecision && task.kind == BotTaskKind.proposal)
+            _ProposalActions(busy: busy, onAction: onProposal)
+          else if (task.status == BotTaskStatus.needsUser && task.needsApproval)
             _ApprovalActions(
               task: task,
               busy: busy,
@@ -643,6 +656,54 @@ class _TaskCard extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _ProposalFacts extends StatelessWidget {
+  const _ProposalFacts({required this.task});
+  final BotTask task;
+
+  @override
+  Widget build(BuildContext context) {
+    final proposal = task.proposal;
+    final evidence = proposal['evidence'];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text("${proposal['category'] ?? ''} · ${proposal['risk'] ?? ''}"),
+        if (proposal['impact'] is String) Text(proposal['impact'] as String),
+        if (evidence is List)
+          for (final item in evidence.whereType<Map>())
+            Text("${item['summary'] ?? ''} · ${item['ref'] ?? ''}"),
+      ],
+    );
+  }
+}
+
+class _ProposalActions extends StatelessWidget {
+  const _ProposalActions({required this.busy, required this.onAction});
+  final bool busy;
+  final ValueChanged<String> onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final actions = {
+      'approve_once': zh ? '批准本次' : 'Approve once',
+      'draft_worktree': zh ? '开草稿' : 'Create draft',
+      'trust_category_l3': zh ? '放权此类' : 'Trust category',
+      'ignore_demote': zh ? '忽略降权' : 'Dismiss and lower trust',
+    };
+    return Wrap(
+      spacing: 8,
+      children: [
+        for (final entry in actions.entries)
+          OutlinedButton(
+            onPressed: busy ? null : () => onAction(entry.key),
+            child: Text(entry.value),
+          ),
+      ],
     );
   }
 }
@@ -1341,13 +1402,28 @@ class _BotTaskDetailScreenState extends ConsumerState<BotTaskDetailScreen> {
               ],
             ),
           ),
-          _DetailActionBar(
-            task: task,
-            busy: _busy,
-            onReview: (approve) => _review(task, approve),
-            onStatus: (status, {defaultReason}) =>
-                _setStatus(task, status, defaultReason: defaultReason),
-          ),
+          if (task.kind == BotTaskKind.proposal) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: _ProposalFacts(task: task),
+            ),
+            if (task.status == BotTaskStatus.needsUser)
+              _ProposalActions(
+                busy: _busy,
+                onAction: (action) => _submit(
+                  () => ref
+                      .read(botTasksProvider.notifier)
+                      .reviewProposal(task.id, action),
+                ),
+              ),
+          ] else
+            _DetailActionBar(
+              task: task,
+              busy: _busy,
+              onReview: (approve) => _review(task, approve),
+              onStatus: (status, {defaultReason}) =>
+                  _setStatus(task, status, defaultReason: defaultReason),
+            ),
         ],
       ),
     );
@@ -1492,9 +1568,8 @@ class _DetailActionBar extends StatelessWidget {
     final actionStyle = _compactButtonStyle.copyWith(
       minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
     );
-    final rejectStyle = _dangerButtonStyle(
-      context,
-    ).copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 44)));
+    final rejectStyle = _dangerButtonStyle(context)
+        .copyWith(minimumSize: const WidgetStatePropertyAll(Size(0, 44)));
     if (task.needsApproval) {
       final reject = OutlinedButton.icon(
         key: ValueKey('bot-task-detail-reject-${task.id}'),

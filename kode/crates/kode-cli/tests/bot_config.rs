@@ -239,6 +239,8 @@ async fn lifecycle(root: &Path, port: u16, online: bool) {
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&definition).unwrap()).unwrap();
     assert!(saved.get("main_session").is_none());
     saved["tagline"] = json!("Applied");
+    let evolution = json!({"charter":"Check test coverage","trust_overrides":{"test_gap":"L2"}});
+    saved["evolution"] = evolution.clone();
     std::fs::write(&definition, serde_json::to_vec(&saved).unwrap()).unwrap();
     for _ in 0..2 {
         let applied = call(
@@ -250,6 +252,11 @@ async fn lifecycle(root: &Path, port: u16, online: bool) {
         assert_eq!(applied["id"], id);
         assert_eq!(applied["tagline"], "Applied");
     }
+    let shown = call(root, port, &["bot", "show", id, "--json"]).await;
+    assert_eq!(shown["evolution"]["charter"], evolution["charter"]);
+    let updated = call(root, port, &["bot", "update", id, "--tagline", "Updated",
+        "--notify-session", "false", "--json"]).await;
+    assert_eq!(updated["evolution"], shown["evolution"]);
     saved["id"] = json!("");
     saved["name"] = json!("From stdin");
     let mut child = cli(root, port)

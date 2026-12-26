@@ -3565,3 +3565,5 @@ async fn role_eval_route_requires_admin_and_filters_repo() {
     let empty: Value = get(&format!("{endpoint}?repo=org/other")).send().await.unwrap().json().await.unwrap();
     assert_eq!(empty, json!([]));
 }
+
+mod proposal_tests;

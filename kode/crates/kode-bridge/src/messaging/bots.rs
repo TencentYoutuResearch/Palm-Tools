@@ -87,6 +87,31 @@ fn default_auto_workspace_binding() -> bool {
     true
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum TrustLevel {
+    L1,
+    #[default]
+    L2,
+    L3,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SignalSpec {
+    pub kind: String,
+    pub reference: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BotEvolutionConfig {
+    pub charter: String,
+    pub signals: Vec<SignalSpec>,
+    pub trust_overrides: std::collections::BTreeMap<String, TrustLevel>,
+    pub daily_attention_cap: Option<u8>,
+    pub category_cooldown_ms: std::collections::BTreeMap<String, u64>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Bot {
@@ -145,6 +170,8 @@ pub struct Bot {
     pub delegation: Option<BotDelegation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<BotMemoryConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolution: Option<BotEvolutionConfig>,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -412,6 +439,9 @@ impl Bot {
         }
         if self.persona.len() > MAX_PERSONA_BYTES {
             bail!("persona must stay under 16 KiB")
+        }
+        if self.evolution.as_ref().is_some_and(|config| config.charter.len() > 2048) {
+            bail!("evolution charter exceeds 2048 bytes")
         }
         if !valid_id(&self.backend_key) {
             bail!("invalid backend_key")
@@ -814,7 +844,6 @@ pub(super) fn apply(roster: &mut Roster, change: Change, now: u64) -> Result<Opt
 fn apply_with_options(roster: &mut Roster, change: Change, now: u64, validate_bot_refs: bool) -> Result<Option<String>> {
     match change {
         Change::Upsert { mut bot } => {
-            bot.name = bot.name.trim().into();
             bot.workspaces = normalize_workspaces(bot.workspaces)?;
             bot.dismissed_workspaces = normalize_workspaces(bot.dismissed_workspaces)?;
             // Validate like associated workspaces, but retain the chosen launch

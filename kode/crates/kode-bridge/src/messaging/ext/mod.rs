@@ -18,6 +18,7 @@ mod remote_watch;
 mod policy;
 mod orchestration_tools;
 pub(crate) mod session_tools;
+mod proposals;
 pub(crate) mod tasks;
 mod watch_spec;
 pub(crate) mod watches;
@@ -160,6 +161,7 @@ impl Gateway {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Error(pub(crate) StatusCode, pub(crate) String);
 impl IntoResponse for Error {
     fn into_response(self) -> Response {

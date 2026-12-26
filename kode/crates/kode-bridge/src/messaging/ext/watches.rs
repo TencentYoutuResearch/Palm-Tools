@@ -709,12 +709,39 @@ async fn fire(hub: &Arc<Hub>, state: &mut Dispatcher) {
         filter_exits(&mut batch.events, |id| ctx.as_ref()?.runtimes.snapshot(id));
         if batch.events.is_empty() { continue; }
         let (bot, spec) = (watch.bot.clone(), watch.spec.clone());
+        if let Err(reason) = evolution_admission(hub, &bot, &spec) {
+            tracing::debug!(watch = %id, %reason, "skipped evolution watch before session dispatch");
+            continue;
+        }
         match start(hub, &id, &bot, &spec, batch.events, batch.dropped).await {
             Ok(workspace) => state.busy.entry(bot).or_default().push((workspace, None)),
             Err(e) => tracing::warn!(error=%e, watch=%id, "bot watch run did not start"),
         }
         hub.ext.watches.changed(hub);
     }
+}
+
+fn evolution_admission(hub: &Hub, bot_id: &str, spec: &Spec) -> anyhow::Result<()> {
+    if spec.policy.evolution && spec.on.topic == "schedule" {
+        let (bot, _) = crate::messaging::bots::resolve(hub, bot_id)?;
+        super::proposals::check_budget(hub, &bot).map_err(|err| anyhow::anyhow!(err.1))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) async fn test_evolution_filter(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot) {
+    let spec = serde_json::from_value(json!({
+        "name":"Inspection", "on":{"topic":"schedule","match":{"cron":"0 9 * * *"}},
+        "do":"Inspect repository", "policy":{"evolution":true}
+    })).unwrap();
+    let mut state = Dispatcher::default();
+    state.watches.push(Watch { id: "proposal-test".into(), bot: bot.id.clone(), spec });
+    state.pending.insert("proposal-test".into(), Batch {
+        due: Instant::now(), events: vec![("schedule".into(), json!({}))], dropped: 0,
+    });
+    fire(hub, &mut state).await;
+    assert!(hub.ext.store.open_runs().unwrap().is_empty());
 }
 
 fn run_text(spec: &Spec, events: &[(String, Value)], dropped: usize, last: Option<String>) -> String {
@@ -812,7 +839,7 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
             // Never above the bot's ceiling: a lower ceiling wins.
             let permission = crate::messaging::bots::effective_permission(Some(&spec.policy.permission), &bot.permission_ceiling).unwrap_or_else(|_| bot.permission_ceiling.clone());
             let title = format!("{} · {}", bot.name, spec.name);
-            launch(hub, &bot, &workspace, &permission, &title, text, &run_id).await
+            launch(hub, &bot, &workspace, &permission, &title, text, &run_id, false).await
         }
     };
     match launched {
@@ -887,12 +914,12 @@ async fn resume(hub: &Arc<Hub>, (id, uuid): (u64, Option<String>), text: String,
 
 /// A fresh session for the run: dsh when it is running (where bots live),
 /// else the GUI runtime.
-async fn launch(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot, workspace: &Path, permission: &str, title: &str, text: String, run: &str) -> anyhow::Result<(u64, Option<String>)> {
+pub(super) async fn launch(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot, workspace: &Path, permission: &str, title: &str, text: String, run: &str, force_isolated: bool) -> anyhow::Result<(u64, Option<String>)> {
     let ctx = hub.ctx.upgrade().ok_or_else(|| anyhow::anyhow!("Kode is stopping"))?;
     let rid = format!("watch.{run}");
     let cwd = workspace.to_string_lossy();
     if ctx.runtimes.available("dsh") {
-        let isolated = crate::messaging::extensions::scope::watch_needs_overlay(hub, &bot.id)?;
+        let isolated = force_isolated || crate::messaging::extensions::scope::watch_needs_overlay(hub, &bot.id)?;
         let payload = json!({"bot_id":bot.id,"task":text,"workspace":cwd,"permission":permission,"title":title,"isolated_watch":isolated});
         let value = request_patiently(&ctx, "dsh", "bot_run", payload, &rid).await?;
         let id = value["id"].as_u64().ok_or_else(|| anyhow::anyhow!("dsh did not return the run session"))?;

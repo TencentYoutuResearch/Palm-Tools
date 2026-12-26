@@ -42,6 +42,7 @@ class BotTaskKind {
   static const task = 'task';
   static const plan = 'plan';
   static const outbound = 'outbound';
+  static const proposal = 'proposal';
 }
 
 int? _intOrNull(Object? value) => value is num ? value.toInt() : null;
@@ -99,6 +100,8 @@ class BotTask {
     this.updated,
     this.closed,
   });
+
+  Map<String, dynamic> get proposal => _map(payload['proposal']);
 
   factory BotTask.fromJson(Map<String, dynamic> j) => BotTask(
     id: _text(j['id']),

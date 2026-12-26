@@ -1065,12 +1065,21 @@ class ApiClient {
     String id, {
     required bool approve,
     String? note,
-  }) async {
+  }) => _submitBotTaskReview(id, approve ? 'approve' : 'reject', note);
+
+  Future<BotTask?> reviewBotProposal(String id, String action) =>
+      _submitBotTaskReview(id, action, null);
+
+  Future<BotTask?> _submitBotTaskReview(
+    String id,
+    String action,
+    String? note,
+  ) async {
     final noteText = note?.trim() ?? '';
     final resp = await _dio.post(
       '/api/v1/messaging/workbench/bot-tasks',
       data: {
-        'action': approve ? 'approve' : 'reject',
+        'action': action,
         'id': id,
         if (noteText.isNotEmpty) 'note': noteText,
       },

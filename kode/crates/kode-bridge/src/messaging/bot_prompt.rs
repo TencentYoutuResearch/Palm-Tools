@@ -762,6 +762,13 @@ pub fn effective_prompt_from_docs(bot: &Bot, voices_doc: &Value, connectors_doc:
     let tone_note = voice_entry.and_then(|v| v["tone_note"].as_str());
     let parts = [
         bot.persona_prompt(),
+        bot.evolution.as_ref().filter(|config| !config.charter.trim().is_empty())
+            .map(|config| {
+                let end = (0..=config.charter.len().min(2048)).rev()
+                    .find(|&index| config.charter.is_char_boundary(index)).unwrap_or(0);
+                format!("伙伴责任契约：{}", &config.charter[..end])
+            })
+            .unwrap_or_default(),
         bot.tagline.as_ref().map(|line| format!("伙伴定位：{line}")).unwrap_or_default(),
         tone_prompt(tone, tone_note),
         connectors_prompt(connectors_doc, &bot.id, &bot.name),

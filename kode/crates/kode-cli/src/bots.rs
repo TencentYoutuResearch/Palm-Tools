@@ -495,7 +495,7 @@ fn writable(mut row: Value) -> Value {
             "id" | "name" | "avatar" | "banner" | "persona" | "tagline" | "skills"
             | "template" | "outbound" | "backend_key" | "model" | "permission_ceiling"
             | "default_cwd" | "workspaces" | "auto_workspace_binding"
-            | "dismissed_workspaces" | "policies" | "delegation" | "memory")
+            | "dismissed_workspaces" | "policies" | "delegation" | "memory" | "evolution")
     });
     row
 }
@@ -1146,6 +1146,15 @@ async fn schedule(store: &Store, command: Schedule, machine: bool) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evolution_from_show_can_round_trip_through_bot_update() {
+        let shown = json!({"id":"kit","name":"Kit","backend_key":"claude","revision":1,
+            "evolution":{"charter":"Review coverage","trust_overrides":{"test_gap":"L2"}}});
+        let write = writable(shown.clone());
+        assert_eq!(write["evolution"], shown["evolution"]);
+        assert!(write.get("revision").is_none());
+    }
 
     #[test]
     fn exact_id_precedes_name_and_duplicate_names_report_ids() {

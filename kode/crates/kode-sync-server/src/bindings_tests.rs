@@ -339,7 +339,7 @@ async fn read_only_binding_cannot_write_bot_tasks_or_advance_a_cursor() {
         (
             reqwest::Method::POST,
             "/api/v1/messaging/workbench/bot-tasks",
-            json!({"op":"approve"}),
+            json!({"action":"trust_category_l3","id":"proposal-1"}),
         ),
         (
             reqwest::Method::POST,
@@ -420,7 +420,7 @@ async fn read_only_binding_cannot_write_bot_tasks_or_advance_a_cursor() {
             client
                 .post(url)
                 .bearer_auth("reader-token")
-                .json(&json!({"op":"approve"}))
+                .json(&json!({"action":"trust_category_l3","id":"proposal-1"}))
                 .send()
                 .await
                 .unwrap()
@@ -431,8 +431,11 @@ async fn read_only_binding_cannot_write_bot_tasks_or_advance_a_cursor() {
         request["kind"],
         kode_relay_protocol::SETUP_KIND_BOT_TASKS_CHANGE
     );
-    assert_eq!(request["payload"], json!({"op":"approve"}));
-    reply_setup(&mut agent, &request, json!({"ok":true})).await;
+    assert_eq!(request["payload"], json!({"action":"trust_category_l3","id":"proposal-1"}));
+    reply_setup(&mut agent, &request, json!({
+        "task":{"id":"proposal-1","kind":"proposal","status":"done",
+            "payload":{"proposal":{"trust_level":"L3"}}}
+    })).await;
     assert_eq!(call.await.unwrap().status(), StatusCode::OK);
 }
 

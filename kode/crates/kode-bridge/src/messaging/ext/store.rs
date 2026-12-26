@@ -724,8 +724,23 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRecord> {
 }
 
 impl Store {
-    pub fn save_task(&self, t: &TaskRecord) -> Result<()> {
-        self.db.lock().execute(
+    pub fn save_task(&self, task: &TaskRecord) -> Result<()> {
+        Self::write_task(&self.db.lock(), task)
+    }
+
+    pub(super) fn save_proposal_decision(&self, proposal: &TaskRecord, children: &[TaskRecord]) -> Result<()> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for child in children {
+            Self::write_task(&tx, child)?;
+        }
+        Self::write_task(&tx, proposal)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_task(db: &rusqlite::Connection, t: &TaskRecord) -> Result<()> {
+        db.execute(
             "INSERT INTO bot_tasks VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(id) DO UPDATE SET
              kind=excluded.kind,title=excluded.title,detail=excluded.detail,status=excluded.status,reason=excluded.reason,payload=excluded.payload,
              session_id=excluded.session_id,session_uuid=excluded.session_uuid,due=excluded.due,nudged=excluded.nudged,last_activity=excluded.last_activity,
@@ -766,6 +781,15 @@ impl Store {
     }
 
     /// Open tasks, and ones closed since `closed_since`, newest first.
+    pub(super) fn proposal_history(&self, since: u64) -> Result<Vec<TaskRecord>> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare(&format!(
+            "{TASK_SELECT} WHERE kind='proposal' AND (created>=?1 OR updated>=?1) ORDER BY updated, id"
+        ))?;
+        let rows = stmt.query_map(params![since], task_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn tasks(&self, bot: Option<&str>, closed_since: u64) -> Result<Vec<TaskRecord>> {
         let db = self.db.lock();
         let mut stmt = db.prepare(&format!("{TASK_SELECT} WHERE (?1 IS NULL OR bot=?1) AND (closed IS NULL OR closed>=?2) ORDER BY updated DESC LIMIT 500"))?;

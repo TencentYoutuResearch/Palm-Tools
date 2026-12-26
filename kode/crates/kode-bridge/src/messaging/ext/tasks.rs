@@ -29,11 +29,12 @@ const KINDS: &[&str] = &[
     BotTaskKind::Task.as_str(),
     BotTaskKind::Plan.as_str(),
     BotTaskKind::Outbound.as_str(),
+    BotTaskKind::Proposal.as_str(),
 ];
 /// No word from the conversation doing a task for this long raises it.
 pub const STALL_MS: u64 = 2 * 3_600_000;
 const RECENT_CLOSED_MS: u64 = 7 * 24 * 3_600_000;
-const MAX_OPEN: usize = 200;
+pub(super) const MAX_OPEN: usize = 200;
 
 pub fn status_label(status: &str) -> &'static str {
     match BotTaskStatus::from_str(status) {
@@ -158,6 +159,10 @@ fn task_payload<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::resul
 pub(crate) enum Change {
     Upsert { task: Input },
     Delete { id: String },
+    ApproveOnce { id: String },
+    DraftWorktree { id: String },
+    TrustCategoryL3 { id: String },
+    IgnoreDemote { id: String },
     /// Approve a plan: its steps become tasks and the bot is told to start.
     Approve {
         id: String,
@@ -354,6 +359,11 @@ pub(super) fn upsert(hub: &Hub, input: Input) -> Result<TaskRecord> {
     if input.payload.as_ref().is_some_and(|payload| payload.get("workspace_access").is_some()) {
         return Err(bad("工作区权限申请须通过专用工具提交"));
     }
+    if input.kind.as_deref() == Some("proposal")
+        || input.id.as_ref().map(|id| hub.ext.store.task(id)).transpose()?.flatten().is_some_and(|task| task.kind == "proposal")
+    {
+        return Err(bad("Proposals require the dedicated submission or review action"));
+    }
     save_task_input(hub, input)
 }
 
@@ -538,7 +548,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
             tracing::debug!(%error, "task completion signal skipped");
         }
     }
-    if task.status == BotTaskStatus::Done.as_str() && was != task.status {
+    if task.status == BotTaskStatus::Done.as_str() && was != task.status && task.kind != "proposal" {
         let report = task.session_id.and_then(|id| store.last_final_message(id).ok().flatten());
         let body = report.as_ref().and_then(|msg| msg["text"].as_str()).filter(|text| !text.trim().is_empty())
             .or_else(|| (!task.reason.trim().is_empty()).then_some(task.reason.as_str()))
@@ -587,6 +597,9 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
     let _gate = hub.ext.approval_gate.lock();
     let store = &hub.ext.store;
     let mut task = store.task(id)?.ok_or_else(|| Error(StatusCode::NOT_FOUND, "这个任务已不存在".into()))?;
+    if task.kind == "proposal" {
+        return Err(bad("Use a dedicated proposal review action"));
+    }
     if task.status != BotTaskStatus::NeedsUser.as_str() {
         return Err(bad("这件事已经处理过了"));
     }
@@ -975,7 +988,14 @@ pub(crate) fn apply_change(hub: &Hub, change: Change) -> Result<Value> {
         Change::Upsert { task } => upsert(hub, task)?,
         Change::Approve { id, note } => approve(hub, &id, &note, true)?,
         Change::Reject { id, note } => approve(hub, &id, &note, false)?,
+        Change::ApproveOnce { id } => super::proposals::review(hub, &id, super::proposals::Review::Approve)?,
+        Change::DraftWorktree { id } => super::proposals::review(hub, &id, super::proposals::Review::Draft)?,
+        Change::TrustCategoryL3 { id } => super::proposals::review(hub, &id, super::proposals::Review::Trust)?,
+        Change::IgnoreDemote { id } => super::proposals::review(hub, &id, super::proposals::Review::Ignore)?,
         Change::Delete { id } => {
+            if hub.ext.store.task(&id)?.is_some_and(|task| task.kind == "proposal") {
+                return Err(bad("Proposals are retained for cooldown and review accounting"));
+            }
             if !hub.ext.store.delete_task(&id)? {
                 return Err(Error(StatusCode::NOT_FOUND, "这个任务已不存在".into()));
             }

@@ -573,6 +573,27 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                 }
             }),
             json!({
+                "name": "bot_proposal_create",
+                "description": "Submit an evidence-backed partner proposal for review. Include dated or verifiable references; deduplication and attention limits apply.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["title", "proposal"],
+                    "properties": {
+                        "title": {"type": "string"},
+                        "proposal": {"type": "object", "required": ["category","evidence","impact","plan","risk","cost","dedup_key"], "properties": {
+                            "category": {"type": "string"},
+                            "evidence": {"type": "array", "items": {"type":"object","required":["kind","ref","summary"],"properties":{"kind":{"type":"string"},"ref":{"type":"string"},"summary":{"type":"string"}}}},
+                            "impact": {"type": "string"},
+                            "plan": {"type":"array","items":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"detail":{"type":"string"}}}},
+                            "risk": {"enum":["low","medium","high"]},
+                            "cost": {"type":"object","required":["tokens_est","duration_min","needs_worktree"],"properties":{"tokens_est":{"type":"integer"},"duration_min":{"type":"integer"},"needs_worktree":{"type":"boolean"}}},
+                            "dedup_key":{"type":"string"},
+                            "cooldown_ms":{"type":"integer"}
+                        }}
+                    }
+                }
+            }),
+            json!({
                 "name": "bot_task_update",
                 "description": "Create or update a board task and return its task_id for kode_sessions_create. Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.",
                 "inputSchema": {
@@ -652,6 +673,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
+                        "evolution": {"type":"boolean","description":"Apply proposal-budget prefilter before starting this scheduled inspection."},
                         "schedule_id": {"type": "string", "description": "Existing routine to change; omit to create."},
                         "id": {"type": "string", "description": "Alias for schedule_id"},
                         "name": {"type": "string"},
@@ -992,6 +1014,10 @@ pub(super) async fn call(
         "bot_tasks_list" => {
             let bot = bot.ok_or_else(|| forbidden("bot_tasks_list is only available in bot sessions"))?;
             exec_bot_tasks_list(&hub, &bot, &args)?
+        }
+        "bot_proposal_create" => {
+            let bot = bot.ok_or_else(|| forbidden("bot_proposal_create is only available in bot sessions"))?;
+            super::proposals::create(&hub, &bot, args)?
         }
         "bot_task_update" => {
             let bot = bot.ok_or_else(|| forbidden("bot_task_update is only available in bot sessions"))?;
@@ -3969,6 +3995,7 @@ fn exec_bot_schedule_upsert(hub: &Hub, bot: &bots::Bot, args: &Value) -> Result<
     let effective_perm = bots::effective_permission(Some(requested_perm), &bot.permission_ceiling)
         .unwrap_or_else(|_| bot.permission_ceiling.clone());
     let mut policy = json!({
+        "evolution": args["evolution"].as_bool().unwrap_or(false),
         "coalesce_secs": 0,
         "max_runs_per_hour": 2,
         "permission": effective_perm,
