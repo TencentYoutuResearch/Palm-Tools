@@ -27,51 +27,51 @@ import 'package:flutter/services.dart';
 class KillLaColors {
   KillLaColors._();
 
-  // ---- Dark (主皮)----
-  static const bgPrimary = Color(0xFF101419);
-  static const bgSecondary = Color(0xFF20282E);
-  static const bgTertiary = Color(0xFF2B353C);
+  // ---- Dark (深邃冷夜玻璃画布)----
+  static const bgPrimary = Color(0xFF0B0F17);
+  static const bgSecondary = Color(0xFF131A26);
+  static const bgTertiary = Color(0xFF1C2536);
 
-  /// Kode desktop accent.
+  /// Kode nebula soft blue (dark).
   static const accent = Color(0xFF8AB4F8);
   static const accentHover = Color(0xFFA5C7FF);
 
   /// 深红 —— 错误 / 危险
-  static const danger = Color(0xFFE06C75);
-  static const dangerStrong = Color(0xFFC95B65);
+  static const danger = Color(0xFFF87171);
+  static const dangerStrong = Color(0xFFEF4444);
 
-  /// 警示黄 —— Senketsu fiber 色,idle / 注意提示
-  static const warning = Color(0xFFE8B86D);
+  /// 警示黄 —— 温和琥珀,idle / 注意提示
+  static const warning = Color(0xFFFBBF24);
 
   /// 淡蓝 —— busy / running
-  static const busy = Color(0xFF7FB4E8);
+  static const busy = Color(0xFF7FB4F8);
 
   /// 紫 —— delegating(暗色皮用 DSH dark violet `#a78bfa`)
   static const delegating = Color(0xFFA78BFA);
 
-  static const textPrimary = Color(0xFFF0F3EE);
-  static const textSecondary = Color(0xFFB6BDB5);
-  static const textMuted = Color(0xFF858E85);
+  static const textPrimary = Color(0xFFF1F5F9);
+  static const textSecondary = Color(0xFF94A3B8);
+  static const textMuted = Color(0xFF64748B);
 
-  static const border = Color(0xFF303842);
-  static const borderStrong = Color(0xFF465047);
+  static const border = Color(0xFF263247);
+  static const borderStrong = Color(0xFF36455E);
 
-  // ---- Light (副皮,同样保持绿色中性调,避免与 dark 反差过猛)----
-  static const lightBg = Color(0xFFF2F5F7);
-  static const lightSurface = Color(0xFFE8EEF0);
-  static const lightElevated = Color(0xFFFCFDFE);
+  // ---- Light (清透冷瓷白玻璃画布)----
+  static const lightBg = Color(0xFFF4F7FC);
+  static const lightSurface = Color(0xFFEDF1F8);
+  static const lightElevated = Color(0xFFFFFFFF);
   static const lightAccent = Color(0xFF3B66F5);
-  static const lightAccentHover = Color(0xFF3156CF);
-  static const lightDanger = Color(0xFFB54750);
-  static const lightWarning = Color(0xFF9A6B20);
-  static const lightBusy = Color(0xFF3977A8);
+  static const lightAccentHover = Color(0xFF2F55D4);
+  static const lightDanger = Color(0xFFDC2626);
+  static const lightWarning = Color(0xFFB45309);
+  static const lightBusy = Color(0xFF3B66F5);
 
   /// 紫 —— delegating(亮色皮用 DSH violet `#7c3aed`)
   static const lightDelegating = Color(0xFF7C3AED);
-  static const lightTextPrimary = Color(0xFF202620);
-  static const lightTextSecondary = Color(0xFF566057);
-  static const lightTextMuted = Color(0xFF778178);
-  static const lightBorder = Color(0xFFCCD4E0);
+  static const lightTextPrimary = Color(0xFF0F172A);
+  static const lightTextSecondary = Color(0xFF475569);
+  static const lightTextMuted = Color(0xFF64748B);
+  static const lightBorder = Color(0xFFDCE3EE);
 
   /// permission mode chip 配色
   static Color modeColor(String? m) => switch (m) {

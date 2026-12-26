@@ -54,13 +54,32 @@ class _SessionModelSheetState extends State<SessionModelSheet> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          const SizedBox(height: 6),
+          Container(
+            width: 34,
+            height: 3.5,
+            decoration: BoxDecoration(
+              color: Theme.of(
+                context,
+              ).colorScheme.onSurfaceVariant.withValues(alpha: .32),
+              borderRadius: BorderRadius.circular(999),
+            ),
+          ),
           ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-            title: Text('Model', style: Theme.of(context).textTheme.titleLarge),
+            dense: true,
+            visualDensity: VisualDensity.compact,
+            contentPadding: const EdgeInsets.fromLTRB(18, 0, 10, 0),
+            title: Text(
+              'Model',
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
             trailing: IconButton(
               tooltip: 'Close',
               onPressed: () => Navigator.pop(context),
-              icon: const Icon(Icons.close),
+              icon: const Icon(Icons.close_rounded, size: 20),
             ),
           ),
           if (widget.quota?.remaining case final remaining?)

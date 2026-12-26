@@ -444,10 +444,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Delegating'), findsWidgets);
-    expect(find.textContaining('Running'), findsWidgets);
-    // Expand the folded child row so the busy child's avatar is laid out.
+    // Expand the folded child row so the busy child's label and avatar are laid out.
     await tester.tap(find.byKey(const ValueKey('session-children-7')));
     await tester.pumpAndSettle();
+    expect(find.textContaining('Running'), findsWidgets);
     final dots = tester
         .widgetList<Container>(find.byKey(const ValueKey('session-status-dot')))
         .map((container) => (container.decoration! as BoxDecoration).color)

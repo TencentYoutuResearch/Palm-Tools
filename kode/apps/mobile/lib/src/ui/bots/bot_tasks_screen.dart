@@ -159,29 +159,25 @@ class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
           ),
         if (widget.inDrawer)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<String>(
-                showSelectedIcon: false,
-                segments: [
-                  ButtonSegment(
-                    value: BotTaskStatus.needsUser,
-                    label: Text(s.taskBoardPending),
-                  ),
-                  ButtonSegment(
-                    value: BotTaskStatus.inProgress,
-                    label: Text(s.statusLabel(BotTaskStatus.inProgress)),
-                  ),
-                  ButtonSegment(value: '', label: Text(s.allFilter)),
-                ],
-                selected: {_statusFilter ?? ''},
-                onSelectionChanged: (selection) => setState(() {
-                  _statusFilter = selection.single.isEmpty
-                      ? null
-                      : selection.single;
-                }),
-              ),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            child: GlassSegmentedControl<String>(
+              segments: [
+                (
+                  value: BotTaskStatus.needsUser,
+                  label: s.taskBoardPending,
+                  key: null,
+                ),
+                (
+                  value: BotTaskStatus.inProgress,
+                  label: s.statusLabel(BotTaskStatus.inProgress),
+                  key: null,
+                ),
+                (value: '', label: s.allFilter, key: null),
+              ],
+              selected: _statusFilter ?? '',
+              onChanged: (selection) => setState(() {
+                _statusFilter = selection.isEmpty ? null : selection;
+              }),
             ),
           )
         else
@@ -759,31 +755,107 @@ class _ProposalActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final zh = Localizations.localeOf(context).languageCode == 'zh';
-    final actions = {
-      'approve_once': zh ? '批准一次' : 'Approve once',
-      'draft_worktree': zh ? 'Worktree 草稿' : 'Worktree draft',
-      'trust_category_l3': zh ? '信任此类' : 'Trust category',
-      'ignore_demote': zh ? '忽略降权' : 'Dismiss and lower trust',
-    };
-    return Wrap(
-      spacing: 8,
-      runSpacing: 4,
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final secondaryBg = dark
+        ? Colors.white.withValues(alpha: .07)
+        : colors.onSurface.withValues(alpha: .05);
+    final secondaryBorder = dark
+        ? Colors.white.withValues(alpha: .10)
+        : colors.outline.withValues(alpha: .35);
+    final secondaryStyle = OutlinedButton.styleFrom(
+      minimumSize: const Size(0, 40),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      backgroundColor: secondaryBg,
+      foregroundColor: colors.onSurface,
+      side: BorderSide(color: secondaryBorder, width: .7),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+    );
+    return Column(
       children: [
-        for (final entry in actions.entries)
-          switch (entry.key) {
-            'approve_once' => FilledButton(
-              onPressed: busy ? null : () => onAction(entry.key),
-              child: Text(entry.value),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                onPressed: busy ? null : () => onAction('approve_once'),
+                child: Text(
+                  zh ? '批准一次' : 'Approve once',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ),
-            'ignore_demote' => TextButton(
-              onPressed: busy ? null : () => onAction(entry.key),
-              child: Text(entry.value),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton(
+                style: secondaryStyle,
+                onPressed: busy ? null : () => onAction('draft_worktree'),
+                child: Text(
+                  zh ? 'Worktree 草稿' : 'Worktree draft',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ),
-            _ => OutlinedButton(
-              onPressed: busy ? null : () => onAction(entry.key),
-              child: Text(entry.value),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                style: secondaryStyle,
+                onPressed: busy ? null : () => onAction('trust_category_l3'),
+                child: Text(
+                  zh ? '信任此类' : 'Trust category',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ),
-          },
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  foregroundColor: colors.onSurfaceVariant,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                onPressed: busy ? null : () => onAction('ignore_demote'),
+                child: Text(
+                  zh ? '忽略降权' : 'Dismiss and lower trust',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }

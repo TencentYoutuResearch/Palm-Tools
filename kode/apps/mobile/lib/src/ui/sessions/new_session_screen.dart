@@ -11,6 +11,7 @@ import '../../api/api_client.dart';
 import '../../protocol/session_setup.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
+import '../theme.dart';
 import 'backend_identity.dart';
 import 'directory_picker_screen.dart';
 import 'project_path_tile.dart';
@@ -364,34 +365,109 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                       child: ListView(
                         padding: const EdgeInsets.all(16),
                         children: [
-                          const SizedBox(height: 30),
-                          Icon(
-                            Icons.auto_awesome_rounded,
-                            color: colors.primary,
+                          Center(
+                            child: Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(14),
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    colors.primary.withValues(
+                                      alpha: colors.brightness == Brightness.dark
+                                          ? .26
+                                          : .16,
+                                    ),
+                                    colors.primary.withValues(
+                                      alpha: colors.brightness == Brightness.dark
+                                          ? .10
+                                          : .06,
+                                    ),
+                                  ],
+                                ),
+                                border: Border.all(
+                                  color: colors.primary.withValues(alpha: .28),
+                                  width: .8,
+                                ),
+                              ),
+                              child: Icon(
+                                Icons.auto_awesome_rounded,
+                                color: colors.primary,
+                                size: 22,
+                              ),
+                            ),
                           ),
-                          const SizedBox(height: 12),
+                          const SizedBox(height: 8),
                           Text(
                             strings.glassNewGreeting,
                             textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.headlineSmall,
+                            style: Theme.of(context).textTheme.headlineSmall
+                                ?.copyWith(
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -.4,
+                                ),
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 2),
                           Text(
                             strings.glassNewHint,
                             textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: colors.onSurfaceVariant,
+                            ),
                           ),
-                          const SizedBox(height: 24),
+                          const SizedBox(height: 10),
                           if (remaining != null && remaining < 20) ...[
                             GlassSurface(
-                              subtle: true,
-                              padding: const EdgeInsets.all(10),
-                              child: Text(
-                                remaining == 0
-                                    ? strings.glassExhausted
-                                    : strings.glassLowQuota,
+                              radius: 16,
+                              tint: remaining == 0
+                                  ? colors.error
+                                  : KillLaColors.warning,
+                              borderColor:
+                                  (remaining == 0
+                                          ? colors.error
+                                          : KillLaColors.warning)
+                                      .withValues(alpha: .35),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 11,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 18,
+                                    color: remaining == 0
+                                        ? colors.error
+                                        : (colors.brightness == Brightness.dark
+                                              ? KillLaColors.warning
+                                              : KillLaColors.lightWarning),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      remaining == 0
+                                          ? strings.glassExhausted
+                                          : strings.glassLowQuota,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: remaining == 0
+                                            ? colors.error
+                                            : (colors.brightness ==
+                                                      Brightness.dark
+                                                  ? KillLaColors.warning
+                                                  : KillLaColors.lightWarning),
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            const SizedBox(height: 12),
+                            const SizedBox(height: 14),
                           ],
                           if (_loadError != null) ...[
                             Text(
@@ -658,9 +734,13 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                     ),
                     if (_backend != null && _loadError == null)
                       Padding(
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                         child: GlassSurface(
-                          padding: const EdgeInsets.all(12),
+                          radius: 24,
+                          blur: true,
+                          floating: true,
+                          prominent: true,
+                          padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
@@ -672,9 +752,20 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                                     : _model}${_effort == null ? '' : ' · ${_selectedModel?.effort(_effort)?.label ?? _effort}'} · ${directoryName(_cwd.text)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: colors.onSurfaceVariant,
+                                ),
                               ),
+                              const SizedBox(height: 8),
                               FilledButton.icon(
                                 onPressed: _submitting ? null : _create,
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size.fromHeight(46),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                ),
                                 icon: _submitting
                                     ? const SizedBox(
                                         width: 18,
@@ -683,7 +774,7 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                                           strokeWidth: 2,
                                         ),
                                       )
-                                    : const Icon(Icons.add),
+                                    : const Icon(Icons.add_rounded),
                                 label: Text(
                                   _uncertain
                                       ? 'Check creation result'

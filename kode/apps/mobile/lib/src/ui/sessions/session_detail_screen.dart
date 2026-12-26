@@ -1655,14 +1655,25 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
       final selected = await showModalBottomSheet<SessionModelSelection>(
         context: context,
         isScrollControlled: true,
-        showDragHandle: true,
+        useSafeArea: true,
+        showDragHandle: false,
+        backgroundColor: Colors.transparent,
         builder: (_) => Consumer(
-          builder: (context, ref, _) => SessionModelSheet(
-            backendKey: backendKey,
-            currentModel: currentModel,
-            currentReasoningEffort: effort,
-            quota: ref.watch(activeQuotaProvider)?.forBackend(backendKey),
-            load: () => api.listModels(backendKey),
+          builder: (context, ref, _) => Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+            child: GlassSurface(
+              radius: 28,
+              blur: true,
+              floating: true,
+              prominent: true,
+              child: SessionModelSheet(
+                backendKey: backendKey,
+                currentModel: currentModel,
+                currentReasoningEffort: effort,
+                quota: ref.watch(activeQuotaProvider)?.forBackend(backendKey),
+                load: () => api.listModels(backendKey),
+              ),
+            ),
           ),
         ),
       );
@@ -2048,28 +2059,30 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
               Row(
                 children: [
                   GlassSurface(
-                    radius: 28,
+                    radius: 22,
                     blur: false,
                     floating: true,
                     subtle: true,
                     child: IconButton(
                       constraints: const BoxConstraints.tightFor(
-                        width: 44,
-                        height: 44,
+                        width: 40,
+                        height: 40,
                       ),
+                      padding: EdgeInsets.zero,
                       tooltip: MaterialLocalizations.of(
                         context,
                       ).backButtonTooltip,
                       onPressed: () => Navigator.of(context).maybePop(),
                       icon: const Icon(
                         Icons.arrow_back_ios_new_rounded,
-                        size: 20,
+                        size: 18,
                       ),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
                       onTap: () => _sessionActions(displayTitle, cwd, activity),
                       child: _SessionHeaderTitle(
                         session: summary,
@@ -2077,38 +2090,54 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                         title: displayTitle,
                         activity: activity,
                         cwd: cwd,
+                        modelLabel: modelLabel,
                       ),
                     ),
                   ),
-                  if (summary?.botKind == 'main')
+                  if (summary?.botKind == 'main') ...[
+                    const SizedBox(width: 8),
                     GlassSurface(
-                      radius: 28,
+                      radius: 22,
+                      blur: false,
+                      floating: true,
                       subtle: true,
                       child: IconButton(
+                        constraints: const BoxConstraints.tightFor(
+                          width: 40,
+                          height: 40,
+                        ),
+                        padding: EdgeInsets.zero,
                         tooltip: AppStrings.of(context).taskBoard,
                         onPressed: () => showBotTaskBoard(
                           context,
                           botId: summary?.botId,
                           botName: summary?.botName,
                         ),
-                        icon: const Icon(Icons.checklist_rtl_outlined),
+                        icon: const Icon(
+                          Icons.checklist_rtl_outlined,
+                          size: 19,
+                        ),
                       ),
                     ),
+                  ],
+                  const SizedBox(width: 8),
                   GlassSurface(
-                    radius: 28,
+                    radius: 22,
                     blur: false,
                     floating: true,
+                    subtle: true,
                     child: IconButton(
+                      constraints: const BoxConstraints.tightFor(
+                        width: 40,
+                        height: 40,
+                      ),
+                      padding: EdgeInsets.zero,
                       tooltip: summary?.botKind == 'main'
                           ? AppStrings.of(context).currentSessionSettings
                           : 'Session info and actions',
                       onPressed: () =>
                           _sessionActions(displayTitle, cwd, activity),
-                      icon: Icon(
-                        summary?.botKind == 'main'
-                            ? Icons.tune_rounded
-                            : Icons.more_horiz_rounded,
-                      ),
+                      icon: const Icon(Icons.tune_rounded, size: 19),
                     ),
                   ),
                 ],
@@ -2152,7 +2181,7 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           ),
           composer: GlassSurface(
             key: const ValueKey('session-floating-composer'),
-            radius: 32,
+            radius: 28,
             blur: false,
             floating: true,
             prominent: true,
@@ -2809,9 +2838,17 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                                       ),
                                       onPressed: onModelTap,
                                       style: TextButton.styleFrom(
-                                        minimumSize: const Size(0, 44),
+                                        minimumSize: const Size(0, 40),
                                         padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
+                                          horizontal: 6,
+                                        ),
+                                        backgroundColor: Colors.transparent,
+                                        foregroundColor: colors.onSurface,
+                                        side: BorderSide.none,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
                                         ),
                                       ),
                                       child: Row(
@@ -2821,9 +2858,14 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                                               model.isEmpty ? 'Model' : model,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w500,
+                                                color: colors.onSurface,
+                                              ),
                                             ),
                                           ),
-                                          const SizedBox(width: 4),
+                                          const SizedBox(width: 3),
                                           if (_modelBusy)
                                             const SizedBox(
                                               width: 14,
@@ -2833,9 +2875,10 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
                                               ),
                                             )
                                           else
-                                            const Icon(
+                                            Icon(
                                               Icons.expand_more_rounded,
                                               size: 16,
+                                              color: colors.onSurfaceVariant,
                                             ),
                                         ],
                                       ),
@@ -3274,6 +3317,7 @@ class _SessionHeaderTitle extends StatelessWidget {
   final String title;
   final SessionActivity activity;
   final String? cwd;
+  final String? modelLabel;
 
   const _SessionHeaderTitle({
     this.session,
@@ -3281,6 +3325,7 @@ class _SessionHeaderTitle extends StatelessWidget {
     required this.title,
     required this.activity,
     required this.cwd,
+    this.modelLabel,
   });
 
   @override
@@ -3288,64 +3333,59 @@ class _SessionHeaderTitle extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final botLabel = session?.botName?.trim();
     final botTagline = session?.botTagline?.trim();
-    final headerTitle =
-        (botLabel != null && botLabel.isNotEmpty && session?.botKind == 'main')
-        ? botLabel
-        : title;
+    final isBotMain =
+        botLabel != null && botLabel.isNotEmpty && session?.botKind == 'main';
+    final headerTitle = isBotMain ? botLabel : title;
+    final metaSubtitle = [
+      backendIdentity(backendKey).label,
+      if (modelLabel != null && modelLabel!.trim().isNotEmpty)
+        modelLabel!.trim(),
+    ].join(' · ');
     final subtitle = (botTagline != null && botTagline.isNotEmpty)
         ? botTagline
-        : cwd;
+        : (metaSubtitle.isNotEmpty ? metaSubtitle : cwd);
     return Row(
       children: [
         SessionStatusAvatar(
           session: session,
           backendKey: backendKey,
           activity: activity,
-          size: 34,
+          size: 30,
         ),
-        const SizedBox(width: 9),
+        const SizedBox(width: 7),
         Expanded(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // The status chip is bounded (and the title ellipsizes) so a
-              // narrow screen never pushes the conversation title out.
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: Text(
-                      headerTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: colors.onSurface,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.15,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  SessionStatusChip(activity: activity),
-                ],
+              Text(
+                headerTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: colors.onSurface,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
+                ),
               ),
               const SizedBox(height: 2),
-              if (subtitle != null && subtitle.isNotEmpty)
-                Tooltip(
-                  message: cwd ?? subtitle,
-                  child: Row(
-                    children: [
-                      if (botTagline == null || botTagline.isEmpty) ...[
-                        Icon(
-                          Icons.folder_outlined,
-                          size: 11,
+              Tooltip(
+                message: cwd ?? subtitle ?? '',
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: SessionStatusChip(activity: activity),
+                    ),
+                    if (subtitle != null && subtitle.isNotEmpty) ...[
+                      Text(
+                        ' · ',
+                        style: TextStyle(
                           color: colors.onSurfaceVariant,
+                          fontSize: 11.5,
                         ),
-                        const SizedBox(width: 4),
-                      ],
-                      Expanded(
+                      ),
+                      Flexible(
                         child: Text(
                           subtitle,
                           maxLines: 1,
@@ -3353,14 +3393,14 @@ class _SessionHeaderTitle extends StatelessWidget {
                           style: TextStyle(
                             color: colors.onSurfaceVariant,
                             fontSize: 11.5,
-                            fontFamily: 'Menlo',
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
                       ),
                     ],
-                  ),
+                  ],
                 ),
+              ),
             ],
           ),
         ),
@@ -3488,29 +3528,38 @@ class _MessageBubble extends StatelessWidget {
 
   MarkdownStyleSheet _markdown(ColorScheme colors, Color accent) {
     final textColor = colors.onSurface;
+    final dark = colors.brightness == Brightness.dark;
     return MarkdownStyleSheet(
-      p: TextStyle(fontSize: 15, color: textColor, height: 1.5),
+      p: TextStyle(fontSize: 15.5, color: textColor, height: 1.58),
       code: TextStyle(
         fontFamily: 'Menlo',
         fontSize: 12.5,
         color: textColor,
-        backgroundColor: colors.onSurface.withValues(alpha: 0.08),
+        backgroundColor: colors.onSurface.withValues(alpha: dark ? 0.10 : 0.06),
       ),
       codeblockDecoration: BoxDecoration(
-        color: colors.surfaceContainerHighest.withValues(alpha: .62),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      codeblockPadding: const EdgeInsets.all(14),
-      blockquotePadding: const EdgeInsets.only(left: 10),
-      blockquoteDecoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(color: accent.withValues(alpha: 0.6), width: 2),
+        color: colors.surfaceContainerHighest.withValues(
+          alpha: dark ? .78 : .72,
+        ),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: dark
+              ? Colors.white.withValues(alpha: .08)
+              : Colors.black.withValues(alpha: .06),
+          width: .6,
         ),
       ),
-      blockquote: TextStyle(color: colors.onSurfaceVariant, height: 1.5),
+      codeblockPadding: const EdgeInsets.all(14),
+      blockquotePadding: const EdgeInsets.only(left: 12),
+      blockquoteDecoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(color: accent.withValues(alpha: 0.55), width: 2.5),
+        ),
+      ),
+      blockquote: TextStyle(color: colors.onSurfaceVariant, height: 1.55),
       strong: TextStyle(color: textColor, fontWeight: FontWeight.w700),
       em: TextStyle(color: textColor),
-      listBullet: TextStyle(color: textColor, fontSize: 15),
+      listBullet: TextStyle(color: textColor, fontSize: 15.5),
       h1: TextStyle(
         color: textColor,
         fontSize: 20,
@@ -3568,10 +3617,32 @@ class _MessageBubble extends StatelessWidget {
         'Completed in ${formatDuration(turnDurationMs!)}',
     ].join(' · ');
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 14,
+                  color: colors.primary,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  identity.label,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
           // MarkdownBody(不是 Markdown):后者自带滚动容器,在 ListView 里会冲突。
           if (text.isNotEmpty)
             MarkdownBody(
@@ -3608,6 +3679,7 @@ class _MessageBubble extends StatelessWidget {
   Widget _user(BuildContext context, ColorScheme colors) {
     final message = splitAttachmentMessage(text);
     final failed = deliveryStatus == SessionMessageQueueStatus.failed;
+    final dark = colors.brightness == Brightness.dark;
     final maxWidth = MediaQuery.sizeOf(context).width * 0.82;
     final muted = TextStyle(color: colors.onSurfaceVariant, fontSize: 11);
     final time = _time(context);
@@ -3621,15 +3693,29 @@ class _MessageBubble extends StatelessWidget {
               constraints: BoxConstraints(maxWidth: maxWidth),
               child: Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
+                  horizontal: 15,
+                  vertical: 11,
                 ),
                 decoration: BoxDecoration(
                   color: failed
-                      ? colors.error.withValues(alpha: 0.08)
-                      : colors.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(18),
-                  border: failed ? Border.all(color: colors.error) : null,
+                      ? colors.error.withValues(alpha: 0.10)
+                      : (dark
+                            ? const Color(0xFF1B2436).withValues(alpha: .88)
+                            : const Color(0xFFEAF0FA).withValues(alpha: .92)),
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(20),
+                    topRight: Radius.circular(20),
+                    bottomLeft: Radius.circular(20),
+                    bottomRight: Radius.circular(6),
+                  ),
+                  border: Border.all(
+                    color: failed
+                        ? colors.error
+                        : (dark
+                              ? Colors.white.withValues(alpha: .09)
+                              : Colors.white.withValues(alpha: .85)),
+                    width: .8,
+                  ),
                 ),
                 child: MarkdownBody(
                   data: markdownCache.normalize(message.text),

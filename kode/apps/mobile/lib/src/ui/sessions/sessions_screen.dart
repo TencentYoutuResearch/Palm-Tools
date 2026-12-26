@@ -12,6 +12,7 @@ import '../../protocol/protocol.dart';
 import '../../protocol/bot_tasks.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
+import '../glass_tabs.dart';
 import '../bots/bot_tasks_screen.dart';
 import '../theme.dart';
 import 'backend_identity.dart';
@@ -180,7 +181,6 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
   bool _searching = false;
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
-  int _filter = 0;
 
   AppLifecycleListener? _lifecycleListener;
   bool? _wasCurrent;
@@ -265,19 +265,15 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
       ),
     );
     // 触发 attention notifier 启动监听 — 不读值这里,_SessionTile 自己 watch
-    final attention = ref.watch(sessionAttentionProvider);
-    final unread = ref.watch(sessionUnreadCountProvider);
+    ref.watch(sessionAttentionProvider);
+    ref.watch(sessionUnreadCountProvider);
     // One semantic activity index shared with the conversation header.
-    final activityIndex = ref.watch(sessionActivityIndexProvider);
+    ref.watch(sessionActivityIndexProvider);
     // kode.json/v1 三游标账本的未读态(news - seen),旧 host 为空表。
-    final ledgerUnread = ref.watch(sessionUnreadProvider);
-    bool needsAttention(SessionDto s) =>
-        attention.containsKey(s.id) ||
-        (unread[s.id] ?? 0) > 0 ||
-        (ledgerUnread[s.id.toString()] ?? 0) > 0;
-    final rows = sessions.valueOrNull ?? <SessionDto>[];
+    ref.watch(sessionUnreadProvider);
 
     final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
     final s = AppStrings.of(context);
     final totalCount = sessions.valueOrNull?.length ?? 0;
     final pendingCount = ref.watch(memoryPendingCountProvider);
@@ -296,13 +292,16 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
     }
 
     final desktopTitle = InkWell(
-      borderRadius: BorderRadius.circular(widget.inPane ? 8 : 12),
+      borderRadius: BorderRadius.circular(widget.inPane ? 8 : 20),
       onTap: chooseDesktop,
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: widget.inPane ? 48 : 0),
+        constraints: BoxConstraints(
+          minHeight: widget.inPane ? 48 : 34,
+          maxWidth: widget.inPane ? double.infinity : 148,
+        ),
         child: Padding(
           padding: EdgeInsets.symmetric(
-            horizontal: widget.inPane ? 4 : 6,
+            horizontal: widget.inPane ? 4 : 11,
             vertical: 6,
           ),
           child: Row(
@@ -314,11 +313,11 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: wsError != null
-                      ? KillLaColors.busy
-                      : KillLaColors.accent,
+                      ? KillLaColors.warning
+                      : const Color(0xFF22C55E),
                 ),
               ),
-              SizedBox(width: widget.inPane ? 6 : 8),
+              SizedBox(width: widget.inPane ? 6 : 7),
               Flexible(
                 child: Text(
                   desktopName,
@@ -330,39 +329,43 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                           fontWeight: FontWeight.w600,
                           letterSpacing: 0,
                         )
-                      : const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.2,
+                      : TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurface,
                         ),
                 ),
               ),
-              const SizedBox(width: 2),
-              Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: widget.inPane ? 16 : 18,
-                color: colors.onSurfaceVariant,
-              ),
+              if (widget.inPane) ...[
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: colors.onSurfaceVariant,
+                ),
+              ],
             ],
           ),
         ),
       ),
     );
 
+    final bottomClearance = widget.inPane
+        ? 32.0
+        : GlassTabs.bottomClearance(context) + 24;
+
     return GlassScaffold(
-      appBar: GlassAppBar(
-        title: widget.inPane
-            ? Semantics(
+      appBar: widget.inPane
+          ? GlassAppBar(
+              title: Semantics(
                 button: true,
                 label: 'Choose desktop: $desktopName',
                 onTap: chooseDesktop,
                 excludeSemantics: true,
                 child: Tooltip(message: desktopName, child: desktopTitle),
-              )
-            : desktopTitle,
-        showBackButton: !widget.inPane,
-        actions: widget.inPane
-            ? [
+              ),
+              showBackButton: false,
+              actions: [
                 PopupMenuButton<_SessionAction>(
                   tooltip: 'Session actions',
                   icon: Badge(
@@ -421,105 +424,184 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                     ),
                   ],
                 ),
-              ]
-            : [
-                IconButton(
-                  key: const ValueKey('sessions-bot-tasks-button'),
-                  tooltip: s.botTasksTooltip(botTaskPendingCount),
-                  onPressed: endpoint == null
-                      ? null
-                      : () => context.push('/bots/tasks'),
-                  icon: Badge(
-                    isLabelVisible: botTaskPendingCount > 0,
-                    backgroundColor: colors.error,
-                    label: Text('$botTaskPendingCount'),
-                    child: const Icon(Icons.checklist_rtl_outlined),
-                  ),
-                ),
-                IconButton(
-                  key: const ValueKey('sessions-memory-button'),
-                  tooltip: 'Memory',
-                  onPressed: endpoint == null
-                      ? null
-                      : () => context.push('/memory'),
-                  icon: Badge(
-                    isLabelVisible: pendingCount > 0,
-                    label: Text('$pendingCount'),
-                    child: const Icon(Icons.auto_stories_outlined),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'New session',
-                  icon: const Icon(Icons.add_rounded),
-                  onPressed: endpoint == null
-                      ? null
-                      : () => context.push('/sessions/new'),
-                ),
               ],
-      ),
+            )
+          : null,
       body: Column(
         children: [
-          _ConnBanner(error: wsError),
-          if (rows.isNotEmpty)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: EdgeInsets.symmetric(horizontal: widget.inPane ? 8 : 12),
-              child: Row(
-                children: [
-                  for (final (i, label) in [
-                    'All',
-                    'Running (${rows.where((s) => activityIndex.of(s.id).isRunning).length})',
-                    'Attention (${rows.where(needsAttention).length})',
-                  ].indexed)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(label),
-                        selected: _filter == i,
-                        onSelected: (_) => setState(() => _filter = i),
+          if (!widget.inPane)
+            SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 10, 14, 6),
+                child: Row(
+                  children: [
+                    Flexible(
+                      flex: 0,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 112),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Text(
+                            s.glassSessions,
+                            maxLines: 1,
+                            style: Theme.of(context).textTheme.displayLarge
+                                ?.copyWith(
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.6,
+                                ),
+                          ),
+                        ),
                       ),
                     ),
-                ],
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: GlassSurface(
+                          radius: 20,
+                          blur: true,
+                          floating: true,
+                          subtle: true,
+                          child: desktopTitle,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    GlassSurface(
+                      radius: 16,
+                      blur: true,
+                      subtle: true,
+                      child: IconButton(
+                        key: const ValueKey('sessions-bot-tasks-button'),
+                        tooltip: s.botTasksTooltip(botTaskPendingCount),
+                        constraints: const BoxConstraints.tightFor(
+                          width: 32,
+                          height: 32,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: endpoint == null
+                            ? null
+                            : () => context.push('/bots/tasks'),
+                        icon: Badge(
+                          isLabelVisible: botTaskPendingCount > 0,
+                          backgroundColor: colors.error,
+                          label: Text('$botTaskPendingCount'),
+                          child: Icon(
+                            Icons.checklist_rtl_outlined,
+                            size: 16,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    GlassSurface(
+                      radius: 16,
+                      blur: true,
+                      subtle: true,
+                      child: IconButton(
+                        key: const ValueKey('sessions-memory-button'),
+                        tooltip: 'Memory',
+                        constraints: const BoxConstraints.tightFor(
+                          width: 32,
+                          height: 32,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: endpoint == null
+                            ? null
+                            : () => context.push('/memory'),
+                        icon: Badge(
+                          isLabelVisible: pendingCount > 0,
+                          label: Text('$pendingCount'),
+                          child: Icon(
+                            Icons.auto_stories_outlined,
+                            size: 16,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: colors.primary.withValues(
+                              alpha: dark ? .35 : .28,
+                            ),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Tooltip(
+                        message: 'New session',
+                        child: SizedBox(
+                          width: 36,
+                          height: 36,
+                          child: FilledButton(
+                            style: FilledButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              shape: const CircleBorder(),
+                            ),
+                            onPressed: endpoint == null
+                                ? null
+                                : () => context.push('/sessions/new'),
+                            child: const Icon(Icons.add_rounded, size: 20),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-
+          _ConnBanner(error: wsError),
           if (!widget.inPane || _searching)
             Padding(
               padding: EdgeInsets.fromLTRB(
                 widget.inPane ? 8 : 16,
-                4,
+                6,
                 widget.inPane ? 8 : 16,
                 8,
               ),
-              child: TextField(
-                controller: _searchCtrl,
-                autofocus: widget.inPane && _searching,
-                onChanged: (v) => setState(() => _query = v),
-                style: const TextStyle(fontSize: 14),
-                decoration: InputDecoration(
-                  hintText: s.sessionSearchHint,
-                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                  suffixIcon: _query.isEmpty
-                      ? null
-                      : IconButton(
-                          icon: const Icon(Icons.clear_rounded, size: 16),
-                          onPressed: () {
-                            _searchCtrl.clear();
-                            setState(() => _query = '');
-                          },
-                        ),
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  filled: true,
-                  fillColor: colors.surfaceContainerHighest.withValues(
-                    alpha: 0.45,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
+              child: GlassSurface(
+                radius: 16,
+                subtle: true,
+                child: TextField(
+                  controller: _searchCtrl,
+                  autofocus: widget.inPane && _searching,
+                  onChanged: (v) => setState(() => _query = v),
+                  style: const TextStyle(fontSize: 14),
+                  decoration: InputDecoration(
+                    hintText: s.sessionSearchHint,
+                    prefixIcon: Icon(
+                      Icons.search_rounded,
+                      size: 18,
+                      color: colors.onSurfaceVariant,
+                    ),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.clear_rounded, size: 16),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _query = '');
+                            },
+                          ),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 11,
+                    ),
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
                   ),
                 ),
               ),
@@ -538,16 +620,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                       ? const SizedBox.shrink()
                       : const _EmptyView();
                 }
-                final filtered = list
-                    .where(
-                      (s) =>
-                          _matchesQuery(s) &&
-                          (_filter == 0 ||
-                              (_filter == 1
-                                  ? activityIndex.of(s.id).isRunning
-                                  : needsAttention(s))),
-                    )
-                    .toList();
+                final filtered = list.where(_matchesQuery).toList();
                 if (filtered.isEmpty) {
                   return Center(
                     child: Text(
@@ -601,37 +674,59 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                             ? null
                             : TextButton(
                                 key: const ValueKey('partners-task-board'),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 4,
+                                  ),
+                                  minimumSize: const Size(0, 28),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
                                 onPressed: endpoint == null
                                     ? null
                                     : () => showBotTaskBoard(context),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Flexible(
-                                      child: Text(
-                                        s.taskBoardCount(botTaskPendingCount),
-                                        overflow: TextOverflow.ellipsis,
+                                    Text(
+                                      s.taskBoardCount(botTaskPendingCount),
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: colors.primary,
                                       ),
                                     ),
-                                    const Icon(
+                                    Icon(
                                       Icons.chevron_right_rounded,
-                                      size: 16,
+                                      size: 15,
+                                      color: colors.primary,
                                     ),
                                   ],
                                 ),
                               ),
                       ),
                     ),
+                    ('bots-gap', () => const SizedBox(height: 6)),
                     (
                       'partners-card',
                       () => GlassSurface(
-                        radius: 18,
-                        subtle: true,
+                        radius: 22,
                         child: Column(
                           children: [
                             for (final (i, bot) in botGroups.indexed) ...[
                               if (i > 0)
-                                const Divider(height: 1, thickness: 0.5),
+                                Divider(
+                                  height: 1,
+                                  thickness: 0.5,
+                                  indent: widget.inPane ? 48 : 68,
+                                  endIndent: 14,
+                                  color: colors.outlineVariant.withValues(
+                                    alpha: 0.28,
+                                  ),
+                                ),
                               _PartnerTree(
                                 key: ValueKey(bot.botId),
                                 bot: bot,
@@ -644,7 +739,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                       ),
                     ),
                     if (groups.isNotEmpty)
-                      ('sections-gap', () => const SizedBox(height: 20)),
+                      ('sections-gap', () => const SizedBox(height: 18)),
                   ],
                   if (groups.isNotEmpty) ...[
                     if (botGroups.isNotEmpty) ...[
@@ -691,9 +786,9 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                   child: ListView.builder(
                     padding: EdgeInsets.fromLTRB(
                       widget.inPane ? 8 : 16,
-                      8,
+                      6,
                       widget.inPane ? 8 : 16,
-                      32,
+                      bottomClearance,
                     ),
                     itemCount: rowBuilders.length,
                     findChildIndexCallback: (key) =>
@@ -726,35 +821,35 @@ class _SectionLabel extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Row(
         children: [
-          Flexible(
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.3,
-                color: colors.onSurfaceVariant,
-              ),
+          Expanded(
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.3,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '· $count',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurfaceVariant.withValues(alpha: 0.7),
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(width: 6),
-          Text(
-            '· $count',
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: colors.onSurfaceVariant.withValues(alpha: 0.7),
-            ),
-          ),
-          if (action != null)
-            Expanded(
-              child: Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: action!,
-              ),
-            ),
+          ?action,
         ],
       ),
     );
@@ -845,16 +940,43 @@ class _PartnerTree extends ConsumerWidget {
           activity: activity.bot(bot.sessions),
           size: inPane ? 30 : 42,
         ),
-        title: Text(bot.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(
+          bot.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+        ),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (caption.isNotEmpty)
-              Text(caption, maxLines: 1, overflow: TextOverflow.ellipsis),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  caption,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
             if (status.isNotEmpty)
-              Text(
-                status,
-                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  status,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: (pending > 0 || running > 0)
+                        ? FontWeight.w600
+                        : FontWeight.w500,
+                    color: (pending > 0 || running > 0)
+                        ? colors.primary
+                        : colors.onSurfaceVariant,
+                  ),
+                ),
               ),
           ],
         ),
@@ -956,8 +1078,7 @@ class _PathGroupCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return GlassSurface(
-      radius: 18,
-      subtle: true,
+      radius: 22,
       child: Column(
         children: [
           Tooltip(
@@ -966,8 +1087,8 @@ class _PathGroupCard extends StatelessWidget {
                 : group.key,
             child: InkWell(
               borderRadius: BorderRadius.vertical(
-                top: const Radius.circular(18),
-                bottom: Radius.circular(expanded ? 0 : 18),
+                top: const Radius.circular(22),
+                bottom: Radius.circular(expanded ? 0 : 22),
               ),
               onTap: onToggle,
               child: Padding(

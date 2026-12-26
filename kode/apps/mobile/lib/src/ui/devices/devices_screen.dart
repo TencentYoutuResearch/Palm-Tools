@@ -10,6 +10,7 @@ import '../../protocol/protocol.dart';
 import '../../state/providers.dart';
 import '../dsh_vector_icon.dart';
 import '../glass.dart';
+import '../glass_tabs.dart';
 import '../appearance_settings.dart';
 import '../appearance.dart';
 import '../sessions/speech_locale.dart';
@@ -64,7 +65,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   /// The phone's default Send action while the Agent runs. Following the
   /// desktop is the default and is stored as no value at all. The Preferences
   /// section it opens closes with the version of the installed package.
-  Widget _busySendPreference(BuildContext context) {
+  Widget _busySendPreference(BuildContext context, {bool showHeader = true}) {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     // PopupMenuButton reports a null value as a dismissed menu, so "follow
@@ -133,11 +134,13 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          s.preferencesSection,
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        const SizedBox(height: 8),
+        if (showHeader) ...[
+          Text(
+            s.preferencesSection,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+        ],
         GlassSurface(
           key: const ValueKey('devices-busy-send-preference'),
           child: Padding(
@@ -516,14 +519,135 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     final revokedName = ref.watch(bindingRevokedProvider);
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final bottomClearance = GlassTabs.bottomClearance(context);
+    final pairedCount = endpoints.length;
+
+    final addDeviceButton = Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        8,
+        16,
+        widget.asSettings ? bottomClearance + 14 : 12,
+      ),
+      child: GlassSurface(
+        radius: 24,
+        blur: true,
+        floating: true,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              key: const ValueKey('devices-add-device'),
+              onPressed: _busyKey == null
+                  ? () => context.push('/pair?add=1&scan=1')
+                  : null,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(24),
+                ),
+              ),
+              icon: const DshVectorIcon(DshGlyph.qrScanOutline, size: 20),
+              label: Text(s.addDeviceWithQr),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final speechCard = GlassSurface(
+      radius: 22,
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+        title: Text(
+          s.glassSpeechLanguage,
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+        ),
+        subtitle: Text(
+          zh ? '长按麦克风可随时快速切换' : 'Long-press mic in chat to switch',
+          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+        ),
+        trailing: DropdownButtonHideUnderline(
+          child: DropdownButton<SpeechInputLanguage>(
+            value: ref.watch(appearanceProvider).speech,
+            onChanged: (speech) =>
+                ref.read(appearanceProvider).update(speech: speech),
+            items: [
+              for (final language in SpeechInputLanguage.values)
+                DropdownMenuItem(
+                  value: language,
+                  child: Text(
+                    language.localeLabel,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
 
     return GlassScaffold(
-      appBar: GlassAppBar(
-        title: Text(widget.asSettings ? s.glassSettings : s.devicesScreenTitle),
-      ),
+      appBar: widget.asSettings
+          ? null
+          : GlassAppBar(title: Text(s.devicesScreenTitle)),
       body: SafeArea(
+        bottom: !widget.asSettings,
         child: Column(
           children: [
+            if (widget.asSettings)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 10, 16, 6),
+                child: Row(
+                  children: [
+                    Text(
+                      s.glassSettings,
+                      style: Theme.of(context).textTheme.displayLarge?.copyWith(
+                        fontSize: 28,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.6,
+                      ),
+                    ),
+                    const Spacer(),
+                    GlassSurface(
+                      radius: 20,
+                      blur: true,
+                      floating: true,
+                      subtle: true,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          DshVectorIcon(
+                            DshGlyph.desktopOutline,
+                            size: 14,
+                            color: colors.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            zh
+                                ? '已配对 $pairedCount 台'
+                                : '$pairedCount paired',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             if (_error != null)
               Semantics(
                 liveRegion: true,
@@ -605,95 +729,144 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                 },
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.all(12),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    10,
+                    16,
+                    widget.asSettings ? bottomClearance + 24 : 16,
+                  ),
                   children: [
-                    if (signedIn)
-                      _AccountDesktops(
-                        key: _accountKey,
-                        busy: _busyKey != null,
-                        onActivate: _activate,
-                        onboard: ref.read(accountOnboardingProvider),
-                      )
-                    else
-                      _accountBanner(context),
-                    const SizedBox(height: 20),
-                    Text(
-                      s.pairedDevicesSection,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: 8),
-                    if (endpoints.isEmpty)
-                      _emptyPaired(context, signedIn: signedIn)
-                    else
-                      for (final endpoint in endpoints) ...[
-                        _pairedDevice(
-                          context,
-                          endpoint,
-                          active: endpoint.storageKey == activeKey,
-                          busy: endpoint.storageKey == _busyKey,
-                        ),
-                        if (endpoint != endpoints.last)
-                          const SizedBox(height: 8),
-                      ],
-                    const SizedBox(height: 20),
-                    const AppearanceSettings(),
-                    const SizedBox(height: 20),
-                    GlassSurface(
-                      child: ListTile(
-                        title: Text(s.glassSpeechLanguage),
-                        trailing: DropdownButton<SpeechInputLanguage>(
-                          value: ref.watch(appearanceProvider).speech,
-                          onChanged: (speech) => ref
-                              .read(appearanceProvider)
-                              .update(speech: speech),
-                          items: [
-                            for (final language in SpeechInputLanguage.values)
-                              DropdownMenuItem(
-                                value: language,
-                                child: Text(language.localeLabel),
-                              ),
-                          ],
+                    if (widget.asSettings) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                        child: Text(
+                          zh ? '外观与主题色' : s.glassAppearance,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: colors.onSurfaceVariant,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    _busySendPreference(context),
+                      const AppearanceSettings(),
+                      const SizedBox(height: 20),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                        child: Text(
+                          zh ? '对话与输入偏好' : s.preferencesSection,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      speechCard,
+                      const SizedBox(height: 12),
+                      _busySendPreference(context, showHeader: false),
+                      const SizedBox(height: 20),
+                      if (signedIn)
+                        _AccountDesktops(
+                          key: _accountKey,
+                          busy: _busyKey != null,
+                          onActivate: _activate,
+                          onboard: ref.read(accountOnboardingProvider),
+                        )
+                      else
+                        _accountBanner(context),
+                      const SizedBox(height: 20),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                        child: Text(
+                          s.pairedDevicesSection,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      if (endpoints.isEmpty)
+                        _emptyPaired(context, signedIn: signedIn)
+                      else
+                        for (final endpoint in endpoints) ...[
+                          _pairedDevice(
+                            context,
+                            endpoint,
+                            active: endpoint.storageKey == activeKey,
+                            busy: endpoint.storageKey == _busyKey,
+                          ),
+                          if (endpoint != endpoints.last)
+                            const SizedBox(height: 8),
+                        ],
+                      const SizedBox(height: 12),
+                      GlassSurface(
+                        radius: 24,
+                        blur: true,
+                        floating: true,
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            key: const ValueKey('devices-add-device'),
+                            onPressed: _busyKey == null
+                                ? () => context.push('/pair?add=1&scan=1')
+                                : null,
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size.fromHeight(48),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(24),
+                              ),
+                            ),
+                            icon: const DshVectorIcon(
+                              DshGlyph.qrScanOutline,
+                              size: 20,
+                            ),
+                            label: Text(s.addDeviceWithQr),
+                          ),
+                        ),
+                      ),
+                    ] else ...[
+                      if (signedIn)
+                        _AccountDesktops(
+                          key: _accountKey,
+                          busy: _busyKey != null,
+                          onActivate: _activate,
+                          onboard: ref.read(accountOnboardingProvider),
+                        )
+                      else
+                        _accountBanner(context),
+                      const SizedBox(height: 20),
+                      Text(
+                        s.pairedDevicesSection,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 8),
+                      if (endpoints.isEmpty)
+                        _emptyPaired(context, signedIn: signedIn)
+                      else
+                        for (final endpoint in endpoints) ...[
+                          _pairedDevice(
+                            context,
+                            endpoint,
+                            active: endpoint.storageKey == activeKey,
+                            busy: endpoint.storageKey == _busyKey,
+                          ),
+                          if (endpoint != endpoints.last)
+                            const SizedBox(height: 8),
+                        ],
+                      const SizedBox(height: 16),
+                      _busySendPreference(context),
+                      const SizedBox(height: 16),
+                      const AppearanceSettings(),
+                      const SizedBox(height: 12),
+                      speechCard,
+                    ],
                   ],
                 ),
               ),
             ),
-            // The one action under everything: add a desktop.
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: GlassSurface(
-                radius: 24,
-                blur: true,
-                floating: true,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 48),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      key: const ValueKey('devices-add-device'),
-                      onPressed: _busyKey == null
-                          ? () => context.push('/pair?add=1&scan=1')
-                          : null,
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(48),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(24),
-                        ),
-                      ),
-                      icon: const DshVectorIcon(
-                        DshGlyph.qrScanOutline,
-                        size: 20,
-                      ),
-                      label: Text(s.addDeviceWithQr),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            // The one action under everything: add a desktop (standalone route).
+            if (!widget.asSettings) addDeviceButton,
           ],
         ),
       ),
