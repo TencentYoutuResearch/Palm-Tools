@@ -381,4 +381,47 @@ void main() {
       expect(busy.busySendMode, 'steer');
     });
   });
+
+  group('ServerHealth.supports', () {
+    test(
+      'treats kode-relay with sessions=true and no queue.* caps as supporting queue steer/edit',
+      () {
+        final relay = ServerHealth.fromJson({
+          'server_kind': 'kode-relay',
+          'sessions': true,
+          'capabilities': ['peer.link.v1'],
+        });
+        expect(relay.supports(ServerCapability.queueSteer), isTrue);
+        expect(relay.supports(ServerCapability.queueEdit), isTrue);
+        expect(relay.supports(ServerCapability.bindingsRotate), isFalse);
+      },
+    );
+
+    test(
+      'does not enable queue.steer for sync-server or relay with sessions=false or explicit queue.*',
+      () {
+        final oldSync = ServerHealth.fromJson({
+          'server_kind': 'kode-sync-server',
+          'sessions': true,
+          'capabilities': ['peer.link.v1'],
+        });
+        expect(oldSync.supports(ServerCapability.queueSteer), isFalse);
+
+        final relayNoSessions = ServerHealth.fromJson({
+          'server_kind': 'kode-relay',
+          'sessions': false,
+          'capabilities': ['peer.link.v1'],
+        });
+        expect(relayNoSessions.supports(ServerCapability.queueSteer), isFalse);
+
+        final relayEditOnly = ServerHealth.fromJson({
+          'server_kind': 'kode-relay',
+          'sessions': true,
+          'capabilities': ['peer.link.v1', 'queue.edit'],
+        });
+        expect(relayEditOnly.supports(ServerCapability.queueEdit), isTrue);
+        expect(relayEditOnly.supports(ServerCapability.queueSteer), isFalse);
+      },
+    );
+  });
 }
