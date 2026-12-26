@@ -3369,38 +3369,22 @@ class _SessionHeaderTitle extends StatelessWidget {
                   letterSpacing: -0.2,
                 ),
               ),
-              const SizedBox(height: 2),
-              Tooltip(
-                message: cwd ?? subtitle ?? '',
-                child: Row(
-                  children: [
-                    Flexible(
-                      child: SessionStatusChip(activity: activity),
+              if (subtitle != null && subtitle.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Tooltip(
+                  message: cwd ?? subtitle,
+                  child: Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: colors.onSurfaceVariant,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
                     ),
-                    if (subtitle != null && subtitle.isNotEmpty) ...[
-                      Text(
-                        ' · ',
-                        style: TextStyle(
-                          color: colors.onSurfaceVariant,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                      Flexible(
-                        child: Text(
-                          subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: colors.onSurfaceVariant,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
