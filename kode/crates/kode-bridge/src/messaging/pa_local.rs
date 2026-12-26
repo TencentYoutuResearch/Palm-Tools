@@ -242,7 +242,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
         ctx.clone(),
         json!({
             "idempotency_key": key,
-            "title": "Global PA",
+            "title": "PA",
             "prompt": message.text,
             "permission_mode": "plan",
         }),
