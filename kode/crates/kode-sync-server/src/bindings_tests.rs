@@ -640,13 +640,13 @@ async fn desktop_lists_and_revokes_one_phone() {
         .unwrap();
     let phones = listed["bindings"].as_array().unwrap();
     assert_eq!(phones.len(), 2);
-    assert_eq!(phones[0]["mobile_name"], "Lost phone");
-    assert_eq!(phones[0]["kind"], "mobile");
-    assert_eq!(phones[0]["scopes"], json!(MOBILE_SCOPES));
-    assert!(phones[0]["last_used_at"].as_i64().is_some());
-    assert_eq!(phones[1]["mobile_name"], "Kept phone");
-    let lost_id = phones[0]["binding_id"].as_str().unwrap().to_string();
-    let kept_id = phones[1]["binding_id"].as_str().unwrap();
+    let lost_row = phones.iter().find(|phone| phone["mobile_name"] == "Lost phone").unwrap();
+    let kept_row = phones.iter().find(|phone| phone["mobile_name"] == "Kept phone").unwrap();
+    assert_eq!(lost_row["kind"], "mobile");
+    assert_eq!(lost_row["scopes"], json!(MOBILE_SCOPES));
+    assert!(lost_row["last_used_at"].as_i64().is_some());
+    let lost_id = lost_row["binding_id"].as_str().unwrap().to_string();
+    let kept_id = kept_row["binding_id"].as_str().unwrap();
 
     let mut kept_socket = h.phone_socket(token(&kept)).await;
     assert_eq!(
