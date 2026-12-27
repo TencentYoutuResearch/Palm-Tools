@@ -315,7 +315,10 @@ impl super::StateDb {
                 user,
                 summary.device_id,
                 now,
-                serde_json::to_string(summary)?
+                serde_json::to_string(&kode_relay_protocol::DeviceStateSummary {
+                    claim_primary: false,
+                    ..summary.clone()
+                })?
             ],
         )?;
         let expires = now.saturating_add(PA_LEASE_TTL_MS);
@@ -325,16 +328,19 @@ impl super::StateDb {
              VALUES (?1, ?2, 1, ?3, ?5)
              ON CONFLICT(user_id) DO UPDATE SET
                 active_session_cursor = CASE WHEN pa_state.primary_device_id = excluded.primary_device_id
-                    THEN COALESCE(excluded.active_session_cursor, pa_state.active_session_cursor)
+                    THEN CASE WHEN ?6 THEN excluded.active_session_cursor
+                        ELSE COALESCE(excluded.active_session_cursor, pa_state.active_session_cursor) END
                     ELSE excluded.active_session_cursor END,
                 primary_device_id = excluded.primary_device_id,
                 pa_epoch = pa_state.pa_epoch + 1,
                 lease_expires_at_ms = excluded.lease_expires_at_ms
-             WHERE pa_state.lease_expires_at_ms <= ?4",
-                params![user, summary.device_id, expires, now, summary.active_session_id.as_deref().filter(|id| id.parse::<u64>().is_ok())],
+             WHERE pa_state.lease_expires_at_ms <= ?4
+                   OR (?6 AND pa_state.primary_device_id IS NOT excluded.primary_device_id)",
+                params![user, summary.device_id, expires, now, summary.active_session_id.as_deref().filter(|id| id.parse::<u64>().is_ok()), summary.claim_primary],
             )? == 1;
         if eligible {
-            if let Some(id) = summary.active_session_id.as_deref().filter(|id| id.parse::<u64>().is_ok()) {
+            let id = summary.active_session_id.as_deref().filter(|id| id.parse::<u64>().is_ok());
+            if id.is_some() || summary.claim_primary {
                 tx.execute(
                     "UPDATE pa_state SET active_session_cursor = ?4
                      WHERE user_id = ?1 AND primary_device_id = ?2 AND lease_expires_at_ms > ?3",

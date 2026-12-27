@@ -224,6 +224,7 @@ pub struct Inner {
     /// instead of polling.
     status_changes: tokio::sync::watch::Sender<()>,
     pa_changed: tokio::sync::Notify,
+    pa_claim_primary: std::sync::atomic::AtomicBool,
     generation: AtomicU64,
     boot_id: String,
     client: reqwest::Client,
@@ -337,6 +338,7 @@ impl CloudSyncManager {
                 status: Mutex::new(status),
                 status_changes: tokio::sync::watch::Sender::new(()),
                 pa_changed: tokio::sync::Notify::new(),
+                pa_claim_primary: Default::default(),
                 generation: AtomicU64::new(0),
                 boot_id: Uuid::new_v4().to_string(),
                 client: reqwest::Client::builder()
@@ -1145,6 +1147,14 @@ impl CloudSyncManager {
             Some(body), Some(&account)).await.map(|(_, response)| response)
     }
 
+    pub(crate) async fn revert_pa_revision(
+        ctx: &crate::Ctx, id: &str,
+    ) -> Option<Result<Value, reqwest::StatusCode>> {
+        let account = Self::pa_profile_account(ctx)?;
+        Self::pa_request(ctx, reqwest::Method::POST, &format!("revisions/{id}/revert"),
+            None, Some(&account)).await.map(|(_, response)| response)
+    }
+
     async fn pa_request<T: serde::de::DeserializeOwned>(
         ctx: &crate::Ctx,
         method: reqwest::Method,
@@ -1197,6 +1207,19 @@ impl CloudSyncManager {
                 })
         }) && manager.inner.generation.load(Ordering::SeqCst) == generation;
         still_active.then_some((device_id, response))
+    }
+
+    pub(crate) fn pa_device_id(ctx: &crate::Ctx) -> Option<String> {
+        let manager = ctx.cloud_sync.lock().upgrade()?;
+        let id = manager.config.lock().installation_id.clone();
+        Some(id)
+    }
+
+    pub(crate) fn claim_pa_primary(ctx: &crate::Ctx) {
+        if let Some(inner) = ctx.cloud_sync.lock().upgrade() {
+            inner.pa_claim_primary.store(true, Ordering::SeqCst);
+            inner.pa_changed.notify_one();
+        }
     }
 
     pub(crate) fn notify_pa_changed(ctx: &crate::Ctx) {
@@ -2016,10 +2039,15 @@ impl CloudSyncManager {
                 }, if kind == BackendKind::AccountRelay && supports_pa_summary => {
                     crate::messaging::ext::flush_pa_proposals(&self.inner.ctx).await;
                     crate::messaging::pa_local::refresh_cloud_profile(&self.inner.ctx).await;
-                    let frame = pa_summary_frame(&self.inner.ctx, &device_id);
+                    let claim = self.inner.pa_claim_primary.swap(false, Ordering::SeqCst);
+                    let frame = pa_summary_frame(&self.inner.ctx, &device_id, claim);
                     let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
-                    socket.send(Message::Text(raw)).await
-                        .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                    if let Err(error) = socket.send(Message::Text(raw)).await {
+                        if claim && self.inner.generation.load(Ordering::SeqCst) == generation {
+                            self.inner.pa_claim_primary.store(true, Ordering::SeqCst);
+                        }
+                        return Err(format!("WebSocket send failed: {error}"));
+                    }
                 }
                 Some(result) = setup_tasks.next(), if !setup_tasks.is_empty() => {
                     let raw = result
@@ -2062,9 +2090,10 @@ impl CloudSyncManager {
                                     ).await?;
                                 }
                                 ServerFrame::SetupRequest { request_id, kind, payload, expires_at } => {
-                                    let pa_proposal = matches!(kind.as_str(),
-                                        "pa.team.proposals.list" | "pa.team.proposals.review");
-                                    if (!sync_enabled && kind != "worker_inventory" && !pa_proposal)
+                                    let pa_setup = matches!(kind.as_str(),
+                                        "pa.team.proposals.list" | "pa.team.proposals.review"
+                                        | "pa.revisions.list" | "pa.revisions.revert" | "pa.threads.rotate");
+                                    if (!sync_enabled && kind != "worker_inventory" && !pa_setup)
                                         || expires_at <= now_ms()
                                         || setup_tasks.len() >= MAX_SETUP_TASKS
                                     {
@@ -2105,7 +2134,7 @@ impl CloudSyncManager {
                                                 )
                                             });
                                         let (status, body) = if headless
-                                            && !pa_proposal
+                                            && !pa_setup
                                             && kind != kode_relay_protocol::SETUP_KIND_HISTORY
                                             && (explicit_headless || !(ctx.runtimes.available("dsh")
                                                 || ctx.runtimes.available("gui")))
@@ -2139,7 +2168,7 @@ impl CloudSyncManager {
                                         ).await;
                                         let had_messages = !message_ids.is_empty();
                                         if had_runtime_update || had_messages {
-                                            let frame = pa_summary_frame(&self.inner.ctx, &device_id);
+                                            let frame = pa_summary_frame(&self.inner.ctx, &device_id, false);
                                             let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
                                             socket.send(Message::Text(raw)).await
                                                 .map_err(|error| format!("WebSocket send failed: {error}"))?;
@@ -2224,6 +2253,21 @@ impl CloudSyncManager {
                                 snapshotted_session_ids = self.send_snapshot(&mut socket).await?;
                             }
                             if snapshotted_session_ids.contains(&event.session_id) {
+                                let mut event = event;
+                                if matches!(event.r#type.as_str(), "session.status" | "session.updated" | "session.created")
+                                    && event.payload["status"] == "exited"
+                                    && crate::messaging::pa_local::active_session_id(&self.inner.ctx)
+                                        .as_deref() == Some(event.session_id.to_string().as_str())
+                                {
+                                    if let Some(mut dto) = self.inner.ctx.runtimes.snapshot(event.session_id) {
+                                        crate::messaging::pa_local::project_reserved_session(
+                                            &self.inner.ctx, event.session_id, &mut dto,
+                                        );
+                                        if dto["status"] != "exited" {
+                                            event.payload["status"] = dto["status"].take();
+                                        }
+                                    }
+                                }
                                 self.send_event(&mut socket, event).await?;
                             } else {
                                 tracing::debug!(
@@ -2296,7 +2340,21 @@ impl CloudSyncManager {
         S: SinkExt<Message> + Unpin,
         S::Error: std::fmt::Display,
     {
-        let sessions = session_snapshots(&self.inner.ctx);
+        let ctx = &self.inner.ctx;
+        let mut sessions = session_snapshots(ctx);
+        // Preserve a DSH PA reservation across directory refreshes while
+        // its runtime still reports the pre-first-turn status as exited.
+        if let Some(id) = crate::messaging::pa_local::active_session_id(ctx)
+            .and_then(|id| id.parse::<u64>().ok())
+            .filter(|id| !sessions.iter().any(|row| row["local_id"] == *id))
+        {
+            if let Some(mut dto) = ctx.runtimes.snapshot(id) {
+                crate::messaging::pa_local::project_reserved_session(ctx, id, &mut dto);
+                if dto["status"] != "exited" && dto["runtime_online"] == true && dto["archived"] != true {
+                    sessions.push(json!({"local_id": id, "dto": dto}));
+                }
+            }
+        }
         let session_ids = snapshot_session_ids(&sessions);
         send_json(
             socket,
@@ -2575,7 +2633,7 @@ fn native_rows(ctx: &crate::Ctx) -> Vec<Value> {
 
 /// GUI publication is a source for the shared directory, not a consumer of
 /// its projected identities or of sessions already owned by other runtimes.
-fn pa_summary_frame(ctx: &crate::Ctx, device_id: &str) -> kode_relay_protocol::AgentFrame {
+fn pa_summary_frame(ctx: &crate::Ctx, device_id: &str, claim_primary: bool) -> kode_relay_protocol::AgentFrame {
     let (id, runtime, runtime_revision) = crate::messaging::pa_local::runtime_snapshot(ctx);
     let (active_session_id, active_session) = pa_session_snapshot(ctx, id);
     let hub = ctx.node_hub.lock().upgrade();
@@ -2584,7 +2642,7 @@ fn pa_summary_frame(ctx: &crate::Ctx, device_id: &str) -> kode_relay_protocol::A
         Some((kind.to_owned(), stored["value"].as_i64()?))
     }).collect();
     let summary = crate::messaging::pa_local::device_summary(ctx, device_id);
-    let partner_sessions = session_snapshots(ctx).into_iter().filter_map(|mut row| {
+    let mut partner_sessions: Vec<_> = session_snapshots(ctx).into_iter().filter_map(|mut row| {
         let local_id = row["local_id"].as_u64()?;
         let dto = row["dto"].take();
         if dto["status"] == "exited" || !summary.partners.iter().any(|partner| {
@@ -2594,7 +2652,13 @@ fn pa_summary_frame(ctx: &crate::Ctx, device_id: &str) -> kode_relay_protocol::A
         }
         Some(kode_relay_protocol::AgentSession { local_id, dto })
     }).collect();
+    if let Some((local_id, dto)) = active_session_id.as_deref()
+        .and_then(|id| id.parse().ok()).zip(active_session.as_ref())
+    {
+        partner_sessions.push(kode_relay_protocol::AgentSession { local_id, dto: dto.clone() });
+    }
     kode_relay_protocol::AgentFrame::DeviceSummary(kode_relay_protocol::DeviceStateSummary {
+        claim_primary,
         partner_sessions: Some(partner_sessions),
         active_session_id,
         active_session,
@@ -2618,7 +2682,7 @@ fn pa_session_snapshot(ctx: &crate::Ctx, id: Option<String>) -> (Option<String>,
         crate::messaging::pa_local::project_reserved_session(ctx, id, &mut dto);
         (dto["status"] != "exited").then_some(dto)
     });
-    (Some(id), snapshot)
+    (snapshot.as_ref().map(|_| id), snapshot)
 }
 
 pub fn native_session_snapshots(ctx: &crate::Ctx) -> Vec<Value> {
@@ -4052,8 +4116,6 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         assert_eq!(second["session_id"], id);
         let third = send("third", "third PA turn").await;
         assert_eq!(third["session_id"], id);
-        assert!(memory.store.lock().await.pa_dispatch_rules(None).unwrap().iter()
-            .any(|rule| rule.contains("Use a concise tone in PA fixture turns")));
         assert_eq!(read_state().await["pa_state"]["active_session_cursor"], id);
         let session: Value = http.get(format!("{base}/api/v1/sessions/{id}"))
             .header("X-Kode-Device", "pa-desktop").bearer_auth("pa-token").send().await.unwrap()
@@ -4072,6 +4134,8 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }).await.unwrap();
+        assert!(memory.store.lock().await.pa_dispatch_rules(None).unwrap().iter()
+            .any(|rule| rule.contains("Use a concise tone in PA fixture turns")));
         let local_id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
         assert_eq!(ctx.sessions.lock().len(), 1);
 
@@ -4126,18 +4190,18 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         peer.start();
         let peer_config = dir.path().join("peer-cloud.json");
         std::fs::write(&peer_config, json!({
-            "installation_id":"pa-other-device","active_backend_id":"pa-relay",
+            "installation_id":"pa-a-other-device","active_backend_id":"pa-relay",
             "backends":[{"id":"pa-relay","name":"PA relay","server_url":base,"kind":"account_relay",
                 "account":{"issuer":"https://id.example.com","user_id":"pa-user",
                     "access_token":"pa-token","refresh_token":"r","expires_at":now_ms()+3_600_000}}]
         }).to_string()).unwrap();
-        let peer_manager = CloudSyncManager::with_config_path(peer_ctx, peer_config);
+        let peer_manager = CloudSyncManager::with_config_path(peer_ctx.clone(), peer_config);
         peer_manager.start_saved();
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let state = read_state().await;
                 if state["devices"].as_array().unwrap().iter().any(|device| {
-                    device["device_id"] == "pa-other-device" && device["partners"][0]["main_session_id"] == "worker"
+                    device["device_id"] == "pa-a-other-device" && device["partners"][0]["main_session_id"] == "worker"
                 }) && hub.cloud_routes().iter().any(|route| route.node_id == "pa-peer" && route.online) {
                     break;
                 }
@@ -4158,6 +4222,37 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                     .send().await.unwrap();
                 if response.status().is_success() {
                     break response.json().await.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        CloudSyncManager::claim_pa_primary(&peer_ctx);
+        let peer_state = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let state = read_state().await;
+                if state["pa_state"]["primary_device_id"] == "pa-a-other-device" {
+                    break state;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        assert!(peer_state["pa_state"]["active_session_cursor"].is_null());
+        let state: Value = http.get(format!("{bridge_base}/api/v1/pa/state"))
+            .bearer_auth("pa-relay-test").send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(state["pa_state"]["active_session_cursor"], local_id.to_string());
+        assert!(state["devices"].as_array().unwrap().iter()
+            .any(|device| device["device_id"] == "pa-a-other-device"));
+        http.post(format!("{bridge_base}/api/v1/pa/messages")).bearer_auth("pa-relay-test")
+            .json(&json!({"text":"Continue on this desktop","client_msg_id":"local-takeover"}))
+            .send().await.unwrap().error_for_status().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let state = read_state().await;
+                if state["pa_state"]["primary_device_id"] == "pa-desktop" {
+                    assert_eq!(state["pa_state"]["active_session_cursor"], id);
+                    assert!(state["pa_state"]["pa_epoch"].as_u64() > peer_state["pa_state"]["pa_epoch"].as_u64());
+                    break;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
@@ -4191,10 +4286,10 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             }
         }).await.unwrap();
         assert_eq!(contact["bot_name"], "Verifier");
-        assert_eq!(contact["device_id"], "pa-other-device");
+        assert_eq!(contact["device_id"], "pa-a-other-device");
         let target_id = contact["target_session_id"].as_str().unwrap();
         let target: Value = http.get(format!("{base}/api/v1/sessions/{target_id}"))
-            .header("X-Kode-Device", "pa-other-device").bearer_auth("pa-token").send().await.unwrap()
+            .header("X-Kode-Device", "pa-a-other-device").bearer_auth("pa-token").send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
         assert_eq!(target["title"], "Verifier");
 
@@ -4214,6 +4309,13 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }).await.unwrap();
+
+        let history: Value = http.get(format!("{base}/api/v1/sessions/{id}/history"))
+            .header("X-Kode-Device", "pa-desktop").bearer_auth("pa-token").send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert!(history["events"].as_array().unwrap().iter().any(|event| {
+            event["payload"]["text"].as_str().is_some_and(|text| text.contains("Verified PA fixture evidence"))
+        }), "{history}");
 
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -4253,9 +4355,26 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             .send().await.unwrap();
         let status = response.status();
         assert!(status.is_success(), "{}", response.text().await.unwrap());
+        let reviewed: Value = http.get(format!("{base}/api/v1/pa/proposals?status=all"))
+            .bearer_auth("pa-token").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert!(reviewed["proposals"].as_array().unwrap().iter()
+            .any(|row| row["id"] == proposal_id && row["status"] == "done"));
         assert!(std::fs::read_to_string(reviewer.workspace(&roster.root()).join("MEMORY.md"))
             .unwrap().contains(rule));
         assert_eq!(memory.store.lock().await.fact_counts_in_scope(&reviewer.memory_scope()).unwrap().0, 1);
+        for (url, token) in [(&bridge_base, "pa-relay-test"), (&base, "pa-token")] {
+            let revisions: Value = http.get(format!("{url}/api/v1/pa/revisions"))
+                .bearer_auth(token).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            assert!(revisions["revisions"].as_array().unwrap().iter()
+                .any(|row| row["revision_id"] == proposal_id && row["lifecycle"] == "trial"));
+        }
+        http.post(format!("{bridge_base}/api/v1/pa/revisions/{proposal_id}/revert"))
+            .bearer_auth("pa-relay-test").send().await.unwrap().error_for_status().unwrap();
+        let revisions: Value = http.get(format!("{base}/api/v1/pa/revisions"))
+            .bearer_auth("pa-token").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert!(revisions["revisions"].as_array().unwrap().iter()
+            .any(|row| row["revision_id"] == proposal_id && row["lifecycle"] == "reverted"));
+
 
         let axum::Json(profile) = crate::messaging::pa_local::update_profile(
             axum::extract::Extension(ctx.clone()),
@@ -4315,10 +4434,17 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-        }).await.unwrap_or_else(|_| panic!(
-            "PA rotation did not reach Relay, local state: {:?}, runtime host stopped: {}",
-            crate::messaging::pa_local::runtime_snapshot(&ctx), runtime_host.is_finished(),
-        ));
+        }).await;
+        let rotated_id = match rotated_id {
+            Ok(id) => id,
+            Err(_) => {
+                let (local, config, revision) = crate::messaging::pa_local::runtime_snapshot(&ctx);
+                let id = local.as_deref().and_then(|id| id.parse().ok()).unwrap_or_default();
+                panic!("PA rotation did not reach Relay. Local {local:?} {config:?} {revision:?}, runtime {:?}, history {:?}, Relay {}, host stopped {}",
+                    ctx.runtimes.snapshot(id), ctx.runtimes.history(id, 0, 1),
+                    read_state().await, runtime_host.is_finished());
+            }
+        };
         assert_eq!(read_state().await["pa_state"]["backend_key"], "dsh:builtin-antigravity");
 
         let switched = put_runtime(json!({"backend_key": "dsh:builtin-antigravity", "model": "another-model"})).await;

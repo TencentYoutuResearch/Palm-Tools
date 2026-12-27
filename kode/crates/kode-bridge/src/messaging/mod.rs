@@ -606,10 +606,26 @@ impl Hub {
         self.send_with_lineage(source, req, images, managed, default_interrupt, Vec::new(), None)
     }
 
+    fn resolve_local_pa_address(&self, target: &mut Address) {
+        if target.node_id != self.node_id() || target.session_id.parse::<u64>().is_err() {
+            return;
+        }
+        let Some(ctx) = self.ctx.upgrade() else { return };
+        if pa_local::active_session_id(&ctx).as_deref() != Some(target.session_id.as_str()) {
+            return;
+        }
+        if let Some(session) = crate::cloud_sync::session_snapshots(&ctx).iter().find_map(|row| {
+            (row["local_id"].as_u64() == target.session_id.parse().ok())
+                .then(|| row["dto"]["messaging_session_id"].as_str()).flatten()
+        }) {
+            target.session_id = session.to_owned();
+        }
+    }
+
     fn send_with_lineage(
         &self,
         source: &str,
-        req: SendRequest,
+        mut req: SendRequest,
         images: Vec<serde_json::Value>,
         managed: bool,
         default_interrupt: bool,
@@ -641,6 +657,7 @@ impl Hub {
         if req.target.node_id != self.node_id() && !self.routable(&req.target.node_id) {
             bail!("unknown peer")
         }
+        self.resolve_local_pa_address(&mut req.target);
         if self.archiving.lock().contains(&req.target) {
             bail!("Target session is being archived; refresh before sending more work")
         }
@@ -778,6 +795,7 @@ impl Hub {
         {
             bail!("invalid peer message")
         }
+        self.resolve_local_pa_address(&mut m.target);
         if !self.store.sessions()?.iter().any(|s| s.address == m.target) {
             bail!("unknown target session")
         }
@@ -1047,6 +1065,11 @@ impl Hub {
                 let text = native_message_input(m);
                 match crate::submit_text_input(&ctx, id, &text).await {
                     Ok(()) => {
+                        if pa_local::active_session_id(&ctx).as_deref() == Some(id.to_string().as_str()) {
+                            ctx.bus.emit(crate::EventEnvelope::new(id, "message", serde_json::json!({
+                                "role": "user", "text": text, "messaging_message_id": m.id,
+                            })));
+                        }
                         self.settle(
                             &sid,
                             &m.id,

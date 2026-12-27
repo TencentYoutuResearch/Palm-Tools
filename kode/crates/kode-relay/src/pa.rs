@@ -13,12 +13,19 @@ pub(crate) async fn state(
     let caller = relay.authenticate(&headers).await?;
     let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
     let tenant = caller.tenant.lock();
-    let (pa_state, mut devices, proposals, pending_inbox_count) = db
+    let (mut pa_state, mut devices, proposals, pending_inbox_count) = db
         .read_pa_state(&caller.user_id, now_ms() as i64)
         .map_err(|error| {
             tracing::warn!(%error, "could not load PA state");
             ApiError::Unavailable
         })?;
+    // The agent registers the PA snapshot and persists its mapped cursor.
+    // Only expose a cursor the current primary can route.
+    pa_state.active_session_cursor = pa_state.active_session_cursor.take().filter(|cursor| {
+        pa_state.primary_device_id.as_ref().and_then(|id| tenant.devices.get(id))
+            .zip(cursor.parse().ok())
+            .is_some_and(|(device, id)| device.sessions.live(id).is_some())
+    });
     for summary in &mut devices {
         summary.online = tenant
             .devices

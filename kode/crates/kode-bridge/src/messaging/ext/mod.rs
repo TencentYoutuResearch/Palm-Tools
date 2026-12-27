@@ -1094,14 +1094,52 @@ pub(crate) fn pa_revision_view(ctx: &crate::Ctx, revert_id: Option<&str>, relay:
 pub(crate) async fn pa_revisions(
     axum::Extension(ctx): axum::Extension<Arc<crate::Ctx>>,
 ) -> Result<Json<Value>> {
-    pa_revision_view(&ctx, None, false).map(Json)
+    let mut local = pa_revision_view(&ctx, None, false)?;
+    if let Some((_, remote)) = crate::cloud_sync::CloudSyncManager::pa_view::<Value>(
+        &ctx, "revisions",
+    ).await {
+        let revisions = local["revisions"].as_array_mut().expect("local revisions array");
+        for record in remote["revisions"].as_array().into_iter().flatten() {
+            if !revisions.iter().any(|row| row["revision_id"] == record["revision_id"]
+                || record["proposal_id"].as_str().is_some_and(|id| row["revision_id"] == id))
+            {
+                revisions.push(record.clone());
+            }
+        }
+        revisions.sort_by_key(|row| (row["created_at_ms"].as_i64(), row["version"].as_i64()));
+    }
+    Ok(Json(local))
 }
 
 pub(crate) async fn pa_revert_revision(
     axum::Extension(ctx): axum::Extension<Arc<crate::Ctx>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
-    pa_revision_view(&ctx, Some(&id), false).map(Json)
+    match pa_revision_view(&ctx, Some(&id), false) {
+        Ok(result) => {
+            flush_pa_proposals(&ctx).await;
+            Ok(Json(result))
+        }
+        Err(error) if error.0 == StatusCode::NOT_FOUND && super::valid_id(&id) => {
+            match crate::cloud_sync::CloudSyncManager::revert_pa_revision(&ctx, &id).await {
+                Some(Ok(result)) => Ok(Json(result)),
+                Some(Err(status)) if status != StatusCode::NOT_FOUND => {
+                    Err(Error(status, "Relay could not revert the PA revision".into()))
+                }
+                _ => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn queue_reviewed_pa_proposal(
+    ctx: &crate::Ctx, hub: &Hub, proposal: &kode_relay_protocol::PaGlobalProposal,
+) -> Result<()> {
+    if let Some(account) = crate::cloud_sync::CloudSyncManager::pa_profile_account(ctx) {
+        hub.ext.store.queue_pa_proposal(&account, proposal)?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn flush_pa_proposals(ctx: &crate::Ctx) {

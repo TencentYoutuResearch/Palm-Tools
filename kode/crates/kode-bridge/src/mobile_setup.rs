@@ -297,8 +297,8 @@ pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) 
             Ok(input) => input,
             Err(error) => return (400, json!({"error":"bad_request", "detail":error.to_string()})),
         };
-        return match crate::messaging::pa_local::rotate(
-            axum::extract::Extension(ctx), Some(axum::Json(input)),
+        return match crate::messaging::pa_local::rotate_local(
+            &ctx, Some(axum::Json(input)), false,
         ).await {
             Ok(axum::Json(value)) => (200, value),
             Err(error) => {

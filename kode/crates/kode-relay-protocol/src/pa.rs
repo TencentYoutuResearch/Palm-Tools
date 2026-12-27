@@ -58,6 +58,9 @@ pub struct PaPartnerSummary {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceStateSummary {
+    /// A one-shot request from a desktop handling a local PA operation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claim_primary: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub config_versions: std::collections::BTreeMap<String, i64>,
     pub device_id: String,

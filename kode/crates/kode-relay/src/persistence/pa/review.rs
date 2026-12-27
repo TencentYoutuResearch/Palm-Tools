@@ -247,27 +247,34 @@ impl StateDb {
         &self, user: &str, proposal: &PaGlobalProposal, now: i64,
     ) -> Result<Option<PaConfigSyncPatch>> {
         let kind = match proposal.category.as_str() {
-            "verification_dod" => "pa-dod",
-            "delegation_route_revision" => "delegation-roles",
-            _ => anyhow::bail!("unsupported PA configuration category"),
+            "verification_dod" => Some("pa-dod"),
+            "delegation_route_revision" => Some("delegation-roles"),
+            _ => None,
         };
-        anyhow::ensure!(proposal.status == "done" && proposal.payload["action_taken"] == "approve_once",
-            "PA proposal is not approved");
+        anyhow::ensure!(matches!(proposal.status.as_str(), "done" | "cancelled")
+            && proposal.payload["action_taken"].is_string(), "PA proposal is not reviewed");
+        let config = kind.filter(|_| proposal.status == "done"
+            && proposal.payload["action_taken"] == "approve_once"
+            && !proposal.payload["applied_config"].is_null());
         let mut db = self.0.lock();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = tx.execute(
             "INSERT INTO global_proposals(user_id, id, updated_at_ms, version, body_json)
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(user_id, id) DO NOTHING",
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(user_id, id) DO UPDATE SET updated_at_ms=excluded.updated_at_ms,
+                version=excluded.version, body_json=excluded.body_json
+             WHERE global_proposals.version <= excluded.version
+                AND json_extract(global_proposals.body_json, '$.status') = 'pending'",
             params![user, proposal.id, now, proposal.version, serde_json::to_string(proposal)?],
         )?;
-        if changed == 0 {
-            return Ok(None);
-        }
-        let patch = save_config(&tx, user, kind, proposal.payload["applied_config"].clone(),
-            proposal.payload["config_mode"] == "replace", &proposal.id, now)?
-            .ok_or_else(|| anyhow::anyhow!("invalid PA configuration"))?;
+        let patch = match config.filter(|_| changed != 0) {
+            Some(kind) => Some(save_config(&tx, user, kind, proposal.payload["applied_config"].clone(),
+                proposal.payload["config_mode"] == "replace", &proposal.id, now)?
+                .ok_or_else(|| anyhow::anyhow!("invalid PA configuration"))?),
+            None => None,
+        };
         tx.commit()?;
-        Ok(Some(patch))
+        Ok(patch)
     }
 }
 

@@ -25,6 +25,7 @@ static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[serde(default)]
 struct LocalState {
     pa_main_session_id: Option<String>,
+    awaiting_rotated_turn: bool,
     default_backend_key: Option<String>,
     default_model: Option<String>,
     runtime_revision: Option<String>,
@@ -454,17 +455,25 @@ pub(crate) async fn rotate(
     Extension(ctx): Extension<Arc<Ctx>>,
     input: Option<Json<RotateInput>>,
 ) -> Result<Json<Value>, ApiError> {
+    rotate_local(&ctx, input, true).await
+}
+
+pub(crate) async fn rotate_local(
+    ctx: &Arc<Ctx>, input: Option<Json<RotateInput>>, claim: bool,
+) -> Result<Json<Value>, ApiError> {
     use kode_relay_protocol::{PaActiveThread, PaEpisodePointer};
     let _dispatch = DISPATCH.lock().await;
     let _write = WRITES.lock().await;
-    let local = LocalStore::open(&ctx)?;
+    let local = LocalStore::open(ctx)?;
+    recover_session(ctx, &local.store)?;
     let (revision, mut state) = load(&local.store)?;
     let previous = state.pa_main_session_id.take();
+    state.awaiting_rotated_turn = true;
     state.injected_profile_snapshot = None;
     state.injected_profile_version = 0;
     let mut archived_episode_id = None;
     if let Some((previous, id)) = previous.as_deref().and_then(|id| Some((id, id.parse::<u64>().ok()?))) {
-        let snapshot = crate::cloud_sync::session_snapshots(&ctx).into_iter()
+        let snapshot = crate::cloud_sync::session_snapshots(ctx).into_iter()
             .find(|row| row["local_id"].as_u64() == Some(id));
         let fallback = ctx.runtimes.snapshot(id);
         let dto = snapshot.as_ref().map(|row| &row["dto"]).or(fallback.as_ref());
@@ -518,45 +527,98 @@ pub(crate) async fn rotate(
         }
     }
     save(&local.store, revision, &state)?;
-    crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
+    if claim {
+        crate::cloud_sync::CloudSyncManager::claim_pa_primary(ctx);
+    } else {
+        crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
+    }
     Ok(Json(json!({
         "rotated": true, "previous_session_id": previous,
         "archived_episode_id": archived_episode_id, "active_session_cursor": null,
     })))
 }
 
-pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value>, ApiError> {
-    if let Some((device_id, mut state)) =
-        crate::cloud_sync::CloudSyncManager::pa_view::<Value>(&ctx, "state").await
-    {
-        let local = device_summary(&ctx, &device_id);
-        if let Some(devices) = state["devices"].as_array_mut() {
-            if let Some(device) = devices.iter_mut().find(|device| device["device_id"] == device_id) {
-                device["active_contacts"] = json!(local.active_contacts);
-                device["partner_tasks"] = json!(local.partner_tasks);
-            } else {
-                devices.push(json!(local));
+fn recover_session(ctx: &Ctx, store: &super::store::Store) -> Result<LocalState, ApiError> {
+    let (revision, mut state) = load(store)?;
+    if state.awaiting_rotated_turn {
+        return Ok(state);
+    }
+    let rows = crate::cloud_sync::session_snapshots(ctx);
+    let current = state.pa_main_session_id.as_deref().and_then(|id| id.parse::<u64>().ok());
+    if let Some(id) = current {
+        if rows.iter().any(|row| row["local_id"].as_u64() == Some(id)
+            && row["dto"]["status"] != "exited")
+            || ctx.runtimes.snapshot(id).is_some_and(|dto| dto["status"] != "exited")
+        {
+            return Ok(state);
+        }
+    }
+    let tree = store.document(super::session_tree::DOCUMENT).map_err(fail)?;
+    let links = &tree["value"]["links"];
+    let candidate = rows.iter().filter(|row| {
+        let dto = &row["dto"];
+        dto["title"] == "PA" && dto["status"] != "exited"
+            && dto["runtime_online"] != false && dto["bot_id"].is_null()
+            && dto["bot_kind"] != "child" && dto["parent_session_id"].is_null()
+    }).filter_map(|row| {
+        let id = row["local_id"].as_u64()?;
+        let dto = &row["dto"];
+        let is_child = [dto["messaging_session_id"].as_str(), dto["runtime_session_id"].as_str(),
+            dto["session_uuid"].as_str(), Some(id.to_string().as_str())]
+            .into_iter().flatten().any(|key| super::session_tree::local_parent(links, key).is_some());
+        (!is_child).then_some(((dto["created_at"].as_u64().unwrap_or_default(), id), dto))
+    }).max_by_key(|(rank, _)| *rank);
+    let candidate_id = candidate.map(|((_, id), _)| id.to_string());
+    if state.pa_main_session_id != candidate_id {
+        state.pa_main_session_id = candidate_id;
+        if let Some((_, dto)) = candidate {
+            if state.default_backend_key.is_none() {
+                state.default_backend_key = session_backend(dto);
+            }
+            if state.default_model.is_none() {
+                state.default_model = dto["model"].as_str().map(str::to_owned);
             }
         }
-        return Ok(Json(state));
+        state.injected_profile_snapshot = None;
+        state.injected_profile_version = 0;
+        save(store, revision, &state)?;
+        crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
     }
+    Ok(state)
+}
+
+pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value>, ApiError> {
     let local = LocalStore::open(&ctx)?;
-    let (_, state) = load(&local.store)?;
-    let id = local.node_id();
-    let devices = vec![device_summary(&ctx, id)];
-    let pending_proposals = local
-        .hub
-        .as_ref()
-        .and_then(|hub| super::ext::pa_proposals(hub, true).ok())
-        .unwrap_or_default();
-    let pending_proposals_count = pending_proposals.len();
-    let mut snapshot = GlobalPaSnapshot {
-        devices: devices.clone(),
-        pending_proposals: pending_proposals
-            .into_iter()
-            .map(|proposal| proposal.id)
-            .collect(),
+    let state = {
+        let _write = WRITES.lock().await;
+        recover_session(&ctx, &local.store)?
     };
+    let cloud_id = crate::cloud_sync::CloudSyncManager::pa_device_id(&ctx);
+    let id = cloud_id.as_deref().unwrap_or_else(|| local.node_id());
+    let mut devices = vec![device_summary(&ctx, id)];
+    let proposals = local.hub.as_ref()
+        .and_then(|hub| super::ext::pa_proposals(hub, false).ok())
+        .unwrap_or_default();
+    let mut pending_proposals = proposals.iter().filter(|proposal| proposal.status == "pending")
+        .map(|proposal| proposal.id.clone()).collect::<Vec<_>>();
+    if let Some((own_device_id, cloud)) =
+        crate::cloud_sync::CloudSyncManager::pa_view::<Value>(&ctx, "state").await
+    {
+        devices.extend(cloud["devices"].as_array().into_iter().flatten()
+            .filter_map(|device| serde_json::from_value::<DeviceStateSummary>(device.clone()).ok())
+            .filter(|device| device.device_id != own_device_id && device.device_id != id));
+        for proposal in cloud["snapshot"]["pending_proposals"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str)
+        {
+            if !proposals.iter().any(|local| local.id == proposal)
+                && !pending_proposals.iter().any(|id| id == proposal)
+            {
+                pending_proposals.push(proposal.to_owned());
+            }
+        }
+    }
+    let pending_proposals_count = pending_proposals.len();
+    let mut snapshot = GlobalPaSnapshot { devices: devices.clone(), pending_proposals };
     snapshot.trim_to_budget();
     Ok(Json(json!({
         "pa_state": {
@@ -607,6 +669,7 @@ pub(crate) async fn message(
         Some(hub) => dispatch(&ctx, hub, &proposed).await.ok(),
         None => None,
     };
+    crate::cloud_sync::CloudSyncManager::claim_pa_primary(&ctx);
     let (code, status) = if receipt.is_some() {
         (StatusCode::OK, "dispatched")
     } else {
@@ -676,8 +739,12 @@ pub(crate) async fn runtime(
         .ok_or_else(|| ApiError::BadRequest("backend_key or model is required".into()))?;
     let local = LocalStore::open(&ctx)?;
     let _dispatch = DISPATCH.lock().await;
+    {
+        let _write = WRITES.lock().await;
+        recover_session(&ctx, &local.store)?;
+    }
     let (state, rotated) = apply_runtime(&ctx, &local.store, config, None).await?;
-    crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
+    crate::cloud_sync::CloudSyncManager::claim_pa_primary(&ctx);
     Ok(Json(json!({
         "backend_key": state.default_backend_key,
         "model": state.default_model,
@@ -918,7 +985,10 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     use crate::hosted_sessions as hosted;
     let _dispatch = DISPATCH.lock().await;
     sync_profile(ctx, &hub.store).await?;
-    let (_, state) = load(&hub.store)?;
+    let state = {
+        let _write = WRITES.lock().await;
+        recover_session(ctx, &hub.store)?
+    };
     if let Some(receipt) = state.receipts.get(&message.message_id) {
         return Ok(receipt.clone());
     }
@@ -991,6 +1061,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     let _write = WRITES.lock().await;
     let (revision, mut state) = load(&hub.store)?;
     state.pa_main_session_id = Some(session_id.to_string());
+    state.awaiting_rotated_turn = false;
     state.injected_profile_version = injected_version;
     state.injected_profile_snapshot = Some(injected);
     if state.default_backend_key.is_none() {
@@ -1730,6 +1801,18 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         let (_, observed) = load(&hub.store).unwrap();
         assert!(observed.profile.episodes.is_empty());
         assert!(observed.ledger.is_empty());
+        {
+            let _write = WRITES.lock().await;
+            let (revision, mut saved) = load(&hub.store).unwrap();
+            saved.pa_main_session_id = None;
+            save(&hub.store, revision, &saved).unwrap();
+        }
+        let Json(recovered) = state(Extension(ctx.clone())).await.unwrap();
+        assert_eq!(recovered["pa_state"]["active_session_cursor"], id);
+        let Json(rotated) = rotate(Extension(ctx.clone()), None).await.unwrap();
+        assert_eq!(rotated["previous_session_id"], id);
+        let Json(empty) = state(Extension(ctx.clone())).await.unwrap();
+        assert!(empty["pa_state"]["active_session_cursor"].is_null());
         crate::kill_session(Extension(ctx), Path(id.parse().unwrap())).await.unwrap();
     }
 
@@ -1834,7 +1917,7 @@ pub(crate) async fn proposals(
         }
     };
     let mut proposals = match &local.hub {
-        Some(hub) => super::ext::pa_proposals(hub, pending)?,
+        Some(hub) => super::ext::pa_proposals(hub, false)?,
         None => Vec::new(),
     };
     #[derive(Deserialize)]
@@ -1850,14 +1933,13 @@ pub(crate) async fn proposals(
         crate::cloud_sync::CloudSyncManager::pa_view::<RemoteProposals>(&ctx, resource).await
     {
         for proposal in remote.proposals {
-            if let Some(old) = proposals.iter_mut().find(|old| old.id == proposal.id) {
-                if proposal.version >= old.version {
-                    *old = proposal;
-                }
-            } else {
+            if !proposals.iter().any(|local| local.id == proposal.id) {
                 proposals.push(proposal);
             }
         }
+    }
+    if pending {
+        proposals.retain(|proposal| proposal.status == "pending");
     }
     Ok(Json(
         json!({"total": proposals.len(), "proposals": proposals}),
@@ -1896,7 +1978,11 @@ pub(crate) async fn review(
                 None => Err(error),
             }
         }
-        result => result,
+        Ok(result) => {
+            super::ext::flush_pa_proposals(&ctx).await;
+            Ok(result)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -1928,6 +2014,8 @@ pub(crate) async fn review_local(
             "session_id": receipt["id"],
         })));
     }
+    super::ext::queue_reviewed_pa_proposal(ctx, hub, &proposal)?;
+    crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
     Ok(Json(json!({"proposal": proposal})))
 }
 
