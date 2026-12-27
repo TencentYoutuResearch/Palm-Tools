@@ -52,10 +52,75 @@ class PaPartnerTask {
   Map<String, dynamic> toJson() => {'label': label, 'idle': idle};
 }
 
+class PaPartnerSummary {
+  final String botId;
+  final String name;
+  final String? tagline;
+  final String? backendKey;
+  final String? model;
+  final String status;
+  final String? mainSessionId;
+  final String? messagingNodeId;
+  final int busyTasks;
+
+  const PaPartnerSummary({
+    required this.botId,
+    required this.name,
+    this.tagline,
+    this.backendKey,
+    this.model,
+    this.status = 'available',
+    this.mainSessionId,
+    this.messagingNodeId,
+    this.busyTasks = 0,
+  });
+
+  bool get isBusy => busyTasks > 0 || status.trim().toLowerCase() == 'busy';
+
+  String get initial {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return '?';
+    final runes = trimmed.runes.toList(growable: false);
+    if (runes.length == 2 && (runes[0] == 0x5C0F || runes[0] == 0x5927)) {
+      return String.fromCharCode(runes[1]).toUpperCase();
+    }
+    return String.fromCharCode(runes.first).toUpperCase();
+  }
+
+  String? get subtitle {
+    final tag = tagline?.trim();
+    if (tag != null && tag.isNotEmpty) return tag;
+    final m = model?.trim();
+    if (m != null && m.isNotEmpty) return m;
+    final bk = backendKey?.trim();
+    if (bk != null && bk.isNotEmpty) return bk;
+    return null;
+  }
+
+  factory PaPartnerSummary.fromJson(Map<String, dynamic> j) {
+    final rawMainSession = j['main_session_id'];
+    final mainSession = rawMainSession is String
+        ? _nonEmptyString(rawMainSession)
+        : (rawMainSession is num ? '${rawMainSession.toInt()}' : null);
+    return PaPartnerSummary(
+      botId: j['bot_id'] as String? ?? '',
+      name: j['name'] as String? ?? '',
+      tagline: _nonEmptyString(j['tagline']),
+      backendKey: _nonEmptyString(j['backend_key']),
+      model: _nonEmptyString(j['model']),
+      status: _nonEmptyString(j['status']) ?? 'available',
+      mainSessionId: mainSession,
+      messagingNodeId: _nonEmptyString(j['messaging_node_id']),
+      busyTasks: (j['busy_tasks'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class PaDeviceSummary {
   final String deviceId;
   final bool online;
   final List<String> workspaces;
+  final List<PaPartnerSummary> partners;
   final List<PaPartnerTask> partnerTasks;
   final Object? quotas;
 
@@ -63,6 +128,7 @@ class PaDeviceSummary {
     required this.deviceId,
     required this.online,
     this.workspaces = const [],
+    this.partners = const [],
     this.partnerTasks = const [],
     this.quotas,
   });
@@ -72,6 +138,11 @@ class PaDeviceSummary {
     online: j['online'] as bool? ?? false,
     workspaces: ((j['workspaces'] as List?) ?? const [])
         .whereType<String>()
+        .toList(growable: false),
+    partners: ((j['partners'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => PaPartnerSummary.fromJson(Map<String, dynamic>.from(e)))
+        .where((p) => p.name.trim().isNotEmpty || p.botId.trim().isNotEmpty)
         .toList(growable: false),
     partnerTasks: ((j['partner_tasks'] as List?) ?? const [])
         .whereType<Map>()
@@ -132,13 +203,16 @@ class PaStateInfo {
     int? paEpoch,
     int? leaseExpiresAtMs,
     String? activeSessionCursor,
+    bool clearActiveSessionCursor = false,
     String? backendKey,
     String? model,
   }) => PaStateInfo(
     primaryDeviceId: primaryDeviceId ?? this.primaryDeviceId,
     paEpoch: paEpoch ?? this.paEpoch,
     leaseExpiresAtMs: leaseExpiresAtMs ?? this.leaseExpiresAtMs,
-    activeSessionCursor: activeSessionCursor ?? this.activeSessionCursor,
+    activeSessionCursor: clearActiveSessionCursor
+        ? null
+        : (activeSessionCursor ?? this.activeSessionCursor),
     backendKey: backendKey ?? this.backendKey,
     model: model ?? this.model,
   );
@@ -175,6 +249,37 @@ class PaRuntimeUpdateResponse {
       sessionId: _parseSessionId(rawSession),
       rawSessionId: rawSession == null ? null : '$rawSession',
       rotated: j['rotated'] as bool? ?? false,
+    );
+  }
+}
+
+/// Response from `POST /api/v1/pa/threads/rotate`.
+class PaThreadRotateResponse {
+  final bool rotated;
+  final String? previousSessionId;
+  final String? archivedEpisodeId;
+  final String? activeSessionCursor;
+
+  const PaThreadRotateResponse({
+    this.rotated = true,
+    this.previousSessionId,
+    this.archivedEpisodeId,
+    this.activeSessionCursor,
+  });
+
+  factory PaThreadRotateResponse.fromJson(Map<String, dynamic> j) {
+    String? stringify(Object? raw) {
+      if (raw == null) return null;
+      if (raw is String) return _nonEmptyString(raw);
+      if (raw is num) return '${raw.toInt()}';
+      return _nonEmptyString('$raw');
+    }
+
+    return PaThreadRotateResponse(
+      rotated: j['rotated'] as bool? ?? true,
+      previousSessionId: stringify(j['previous_session_id']),
+      archivedEpisodeId: stringify(j['archived_episode_id']),
+      activeSessionCursor: stringify(j['active_session_cursor']),
     );
   }
 }
@@ -382,12 +487,16 @@ class PaReviewResponse {
   final PaProposal proposal;
   final bool configSyncBroadcast;
   final String? discussMessageId;
+  final int? sessionId;
+  final String? rawSessionId;
   final bool? dispatched;
 
   const PaReviewResponse({
     required this.proposal,
     this.configSyncBroadcast = false,
     this.discussMessageId,
+    this.sessionId,
+    this.rawSessionId,
     this.dispatched,
   });
 
@@ -395,10 +504,13 @@ class PaReviewResponse {
     final rawProp = j['proposal'] is Map
         ? Map<String, dynamic>.from(j['proposal'] as Map)
         : const <String, dynamic>{};
+    final rawSession = j['session_id'];
     return PaReviewResponse(
       proposal: PaProposal.fromJson(rawProp),
       configSyncBroadcast: j['config_sync_broadcast'] as bool? ?? false,
-      discussMessageId: j['discuss_message_id'] as String?,
+      discussMessageId: _nonEmptyString(j['discuss_message_id']),
+      sessionId: _parseSessionId(rawSession),
+      rawSessionId: rawSession == null ? null : _nonEmptyString('$rawSession'),
       dispatched: j['dispatched'] as bool?,
     );
   }

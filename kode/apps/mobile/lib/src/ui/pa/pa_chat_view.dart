@@ -46,15 +46,37 @@ class _PaTranscriptItem {
   });
 }
 
+/// Pending `@partner` draft handed off from the PA Partners tab to Chat.
+class PaMentionDraft {
+  final int nonce;
+  final String partnerName;
+  final String deviceId;
+
+  const PaMentionDraft({
+    required this.nonce,
+    required this.partnerName,
+    required this.deviceId,
+  });
+}
+
+typedef _PaMentionCandidate = ({
+  PaPartnerSummary partner,
+  PaDeviceSummary device,
+});
+
 class PaChatStreamView extends ConsumerStatefulWidget {
   const PaChatStreamView({
     super.key,
     this.contextProposal,
     this.onClearContextProposal,
+    this.pendingMention,
+    this.onMentionConsumed,
   });
 
   final PaProposal? contextProposal;
   final VoidCallback? onClearContextProposal;
+  final PaMentionDraft? pendingMention;
+  final VoidCallback? onMentionConsumed;
 
   @override
   ConsumerState<PaChatStreamView> createState() => _PaChatStreamViewState();
@@ -88,6 +110,13 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   bool _modelApplying = false;
   int _transcriptRevision = 0;
   int _bindGeneration = 0;
+  int? _lastConsumedMentionNonce;
+  String? _targetDeviceId;
+  bool _mentionMenuOpen = false;
+  bool _mentionManual = false;
+  String _mentionQuery = '';
+  int? _mentionStartOffset;
+  int? _mentionEndOffset;
 
   ProviderSubscription<AsyncValue<Envelope>>? _wsSub;
   Timer? _liveFlushTimer;
@@ -95,6 +124,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   @override
   void initState() {
     super.initState();
+    _chatCtrl.addListener(_onComposerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _subscribeLive();
@@ -104,11 +134,24 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       } else {
         unawaited(_probeDefaultBackend());
       }
+      _consumePendingMentionIfNeeded();
     });
   }
 
   @override
+  void didUpdateWidget(covariant PaChatStreamView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.pendingMention != null &&
+        widget.pendingMention!.nonce != _lastConsumedMentionNonce) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _consumePendingMentionIfNeeded();
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    _chatCtrl.removeListener(_onComposerChanged);
     _wsSub?.close();
     _liveFlushTimer?.cancel();
     _pendingEvents.clear();
@@ -116,6 +159,157 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     _chatFocus.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _consumePendingMentionIfNeeded() {
+    final draft = widget.pendingMention;
+    if (draft == null || draft.nonce == _lastConsumedMentionNonce) return;
+    _lastConsumedMentionNonce = draft.nonce;
+    final token = '@${draft.partnerName} ';
+    final current = _chatCtrl.text;
+    final nextText = current.trim().isEmpty
+        ? token
+        : (current.startsWith(token) ? current : '$token${current.trimLeft()}');
+    setState(() {
+      _targetDeviceId = draft.deviceId;
+      _mentionMenuOpen = false;
+      _mentionManual = false;
+      _mentionQuery = '';
+      _mentionStartOffset = null;
+      _mentionEndOffset = null;
+      _chatCtrl.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: nextText.length),
+      );
+    });
+    _chatFocus.requestFocus();
+    widget.onMentionConsumed?.call();
+  }
+
+  void _onComposerChanged() {
+    final text = _chatCtrl.text;
+    final selection = _chatCtrl.selection;
+    final cursor = selection.isValid && selection.isCollapsed
+        ? selection.baseOffset
+        : text.length;
+    final safeCursor = cursor.clamp(0, text.length);
+    final beforeCursor = text.substring(0, safeCursor);
+    final atIndex = beforeCursor.lastIndexOf('@');
+    if (atIndex >= 0) {
+      final validPrefix =
+          atIndex == 0 || RegExp(r'\s').hasMatch(beforeCursor[atIndex - 1]);
+      final query = beforeCursor.substring(atIndex + 1);
+      final hasWhitespace = RegExp(r'\s').hasMatch(query);
+      if (validPrefix && !hasWhitespace) {
+        if (!_mentionMenuOpen ||
+            _mentionQuery != query ||
+            _mentionStartOffset != atIndex ||
+            _mentionEndOffset != safeCursor) {
+          setState(() {
+            _mentionMenuOpen = true;
+            _mentionManual = false;
+            _mentionQuery = query;
+            _mentionStartOffset = atIndex;
+            _mentionEndOffset = safeCursor;
+          });
+        }
+        return;
+      }
+    }
+    if (_mentionMenuOpen && !_mentionManual) {
+      setState(() {
+        _mentionMenuOpen = false;
+        _mentionQuery = '';
+        _mentionStartOffset = null;
+        _mentionEndOffset = null;
+      });
+    }
+  }
+
+  void _toggleMentionPicker() {
+    setState(() {
+      if (_mentionMenuOpen) {
+        _mentionMenuOpen = false;
+        _mentionManual = false;
+        _mentionQuery = '';
+        _mentionStartOffset = null;
+        _mentionEndOffset = null;
+      } else {
+        _mentionMenuOpen = true;
+        _mentionManual = true;
+        _mentionQuery = '';
+        _mentionStartOffset = null;
+        _mentionEndOffset = null;
+      }
+    });
+    if (_mentionMenuOpen) {
+      _chatFocus.requestFocus();
+    }
+  }
+
+  void _insertMention(_PaMentionCandidate candidate) {
+    final insert = '@${candidate.partner.name} ';
+    final text = _chatCtrl.text;
+    late final String nextText;
+    late final int nextCursor;
+    if (_mentionStartOffset != null &&
+        _mentionEndOffset != null &&
+        _mentionStartOffset! >= 0 &&
+        _mentionEndOffset! <= text.length &&
+        _mentionStartOffset! <= _mentionEndOffset!) {
+      nextText = text.replaceRange(
+        _mentionStartOffset!,
+        _mentionEndOffset!,
+        insert,
+      );
+      nextCursor = _mentionStartOffset! + insert.length;
+    } else {
+      final sel = _chatCtrl.selection;
+      final start = sel.isValid ? sel.start.clamp(0, text.length) : text.length;
+      final end = sel.isValid ? sel.end.clamp(0, text.length) : text.length;
+      final needsLeadingSpace =
+          start > 0 && !RegExp(r'\s').hasMatch(text[start - 1]);
+      final replacement = needsLeadingSpace ? ' $insert' : insert;
+      nextText = text.replaceRange(start, end, replacement);
+      nextCursor = start + replacement.length;
+    }
+    setState(() {
+      _targetDeviceId = candidate.device.deviceId;
+      _mentionMenuOpen = false;
+      _mentionManual = false;
+      _mentionQuery = '';
+      _mentionStartOffset = null;
+      _mentionEndOffset = null;
+      _chatCtrl.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: nextCursor),
+      );
+    });
+    _chatFocus.requestFocus();
+  }
+
+  List<_PaMentionCandidate> _filteredMentionCandidates(
+    List<PaDeviceSummary> devices,
+  ) {
+    final all = <_PaMentionCandidate>[];
+    final sortedDevices = [...devices]
+      ..sort((a, b) => (b.online ? 1 : 0).compareTo(a.online ? 1 : 0));
+    for (final device in sortedDevices) {
+      for (final partner in device.partners) {
+        all.add((partner: partner, device: device));
+      }
+    }
+    final query = _mentionQuery.trim().toLowerCase();
+    if (query.isEmpty) return all;
+    return all
+        .where(
+          (item) =>
+              item.partner.name.toLowerCase().contains(query) ||
+              item.partner.botId.toLowerCase().contains(query) ||
+              (item.partner.tagline?.toLowerCase().contains(query) ?? false) ||
+              item.device.displayName.toLowerCase().contains(query),
+        )
+        .toList(growable: false);
   }
 
   Future<void> _probeDefaultBackend() async {
@@ -484,9 +678,16 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     final text = _chatCtrl.text.trim();
     if (text.isEmpty || _sending) return;
     final contextProposal = widget.contextProposal;
+    final targetDeviceId = _targetDeviceId;
     final preferred = ref.read(paPreferredModelProvider);
     setState(() {
       _sending = true;
+      _targetDeviceId = null;
+      _mentionMenuOpen = false;
+      _mentionManual = false;
+      _mentionQuery = '';
+      _mentionStartOffset = null;
+      _mentionEndOffset = null;
       _chatCtrl.clear();
     });
     widget.onClearContextProposal?.call();
@@ -497,6 +698,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           .send(
             text: text,
             contextProposal: contextProposal,
+            targetDeviceId: targetDeviceId,
             backendKey: _boundSessionId == null ? preferred?.backendKey : null,
             model: _boundSessionId == null ? preferred?.model : null,
           );
@@ -776,6 +978,15 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     final paState = ref.watch(
       paStateProvider.select((v) => v.valueOrNull?.data?.paState),
     );
+    final devices = ref.watch(
+      paStateProvider.select(
+        (v) => v.valueOrNull?.data?.devices ?? const <PaDeviceSummary>[],
+      ),
+    );
+    final mentionCandidates = _mentionMenuOpen
+        ? _filteredMentionCandidates(devices)
+        : const <_PaMentionCandidate>[];
+    final hasAnyPartners = devices.any((d) => d.partners.isNotEmpty);
     final summary = activeSessionId == null
         ? null
         : ref.watch(
@@ -876,6 +1087,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               ? const Center(child: CircularProgressIndicator())
               : transcriptEntries.isEmpty
               ? ListView(
+                  key: const ValueKey('pa-chat-welcome'),
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                   children: [
                     GlassSurface(
@@ -885,15 +1097,23 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            s.paChatEmptyTitle,
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
-                              color: colors.onSurface,
-                            ),
+                          Row(
+                            children: [
+                              const PaOrbBadge(size: 28, radius: 9),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  s.paChatEmptyTitle,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                    color: colors.onSurface,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 8),
                           Text(
                             s.paChatEmptyBody,
                             style: TextStyle(
@@ -905,6 +1125,25 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                         ],
                       ),
                     ),
+                    const SizedBox(height: 10),
+                    for (var i = 0; i < s.paQuickPrompts.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 7),
+                      _QuickPromptTile(
+                        key: ValueKey('pa-quick-prompt-$i'),
+                        icon: switch (i) {
+                          0 => Icons.groups_outlined,
+                          1 => Icons.fact_check_outlined,
+                          _ => Icons.radar_rounded,
+                        },
+                        prompt: s.paQuickPrompts[i],
+                        onTap: _sending
+                            ? null
+                            : () {
+                                _chatCtrl.text = s.paQuickPrompts[i];
+                                unawaited(_sendMessage());
+                              },
+                      ),
+                    ],
                   ],
                 )
               : ListView.builder(
@@ -963,6 +1202,21 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               ),
             ),
           ),
+        if (_mentionMenuOpen)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+            child: _PaMentionPickerPanel(
+              candidates: mentionCandidates,
+              onSelect: _insertMention,
+              onClose: () => setState(() {
+                _mentionMenuOpen = false;
+                _mentionManual = false;
+                _mentionQuery = '';
+                _mentionStartOffset = null;
+                _mentionEndOffset = null;
+              }),
+            ),
+          ),
         // Frameless minimalist glass composer bar with frameless model trigger
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
@@ -972,13 +1226,53 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             blur: true,
             floating: true,
             prominent: true,
-            padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+            padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
+                    Tooltip(
+                      message: s.paMentionTriggerTooltip,
+                      child: InkWell(
+                        key: const ValueKey('pa-chat-mention-button'),
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: _toggleMentionPicker,
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _mentionMenuOpen
+                                ? colors.primary.withValues(
+                                    alpha: dark ? .24 : .14,
+                                  )
+                                : (hasAnyPartners
+                                      ? (dark
+                                            ? Colors.white.withValues(
+                                                alpha: .06,
+                                              )
+                                            : colors.onSurface.withValues(
+                                                alpha: .05,
+                                              ))
+                                      : Colors.transparent),
+                          ),
+                          child: Text(
+                            '@',
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w700,
+                              color: _mentionMenuOpen
+                                  ? colors.primary
+                                  : colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: TextField(
                         key: const ValueKey('pa-chat-input'),
@@ -1499,6 +1793,277 @@ class _PaMessageBubble extends StatelessWidget {
                 CopyFeedbackButton(text: text, tooltip: 'Copy reply'),
             ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickPromptTile extends StatelessWidget {
+  const _QuickPromptTile({
+    super.key,
+    required this.icon,
+    required this.prompt,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String prompt;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    return GlassSurface(
+      radius: 15,
+      blur: false,
+      subtle: true,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(15),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+          child: Row(
+            children: [
+              Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: colors.primary.withValues(alpha: dark ? .16 : .10),
+                ),
+                child: Icon(icon, size: 14, color: colors.primary),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  prompt,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: colors.onSurface,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.arrow_forward_rounded,
+                size: 15,
+                color: colors.onSurfaceVariant.withValues(alpha: .72),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PaMentionPickerPanel extends StatelessWidget {
+  const _PaMentionPickerPanel({
+    required this.candidates,
+    required this.onSelect,
+    required this.onClose,
+  });
+
+  final List<_PaMentionCandidate> candidates;
+  final ValueChanged<_PaMentionCandidate> onSelect;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    return GlassSurface(
+      key: const ValueKey('pa-mention-picker'),
+      radius: 18,
+      blur: false,
+      prominent: true,
+      borderColor: colors.primary.withValues(alpha: dark ? .26 : .18),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                '@',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: colors.primary,
+                ),
+              ),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  s.paMentionHeader,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              InkWell(
+                key: const ValueKey('pa-mention-close'),
+                borderRadius: BorderRadius.circular(12),
+                onTap: onClose,
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 15,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (candidates.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                s.paMentionEmpty,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 196),
+              child: ListView.separated(
+                shrinkWrap: true,
+                padding: EdgeInsets.zero,
+                itemCount: candidates.length,
+                separatorBuilder: (_, _) => Divider(
+                  height: 1,
+                  thickness: 0.5,
+                  color: dark
+                      ? Colors.white.withValues(alpha: .06)
+                      : Colors.black.withValues(alpha: .05),
+                ),
+                itemBuilder: (context, index) {
+                  final item = candidates[index];
+                  final partner = item.partner;
+                  final device = item.device;
+                  final detail = partner.subtitle;
+                  return InkWell(
+                    key: ValueKey('pa-mention-item-${partner.botId}'),
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => onSelect(item),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 7,
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 28,
+                            height: 28,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: colors.primary.withValues(
+                                alpha: dark ? .20 : .12,
+                              ),
+                              border: Border.all(
+                                color: colors.primary.withValues(
+                                  alpha: dark ? .30 : .20,
+                                ),
+                                width: .6,
+                              ),
+                            ),
+                            child: Text(
+                              partner.initial,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: colors.primary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  partner.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.onSurface,
+                                  ),
+                                ),
+                                if (detail != null)
+                                  Text(
+                                    detail,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 5.5,
+                                height: 5.5,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: device.online
+                                      ? (partner.isBusy
+                                            ? colors.primary
+                                            : colors.primary.withValues(
+                                                alpha: .55,
+                                              ))
+                                      : colors.onSurfaceVariant.withValues(
+                                          alpha: .40,
+                                        ),
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 92),
+                                child: Text(
+                                  device.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
         ],
       ),
     );

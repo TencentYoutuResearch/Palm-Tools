@@ -1175,6 +1175,24 @@ class ApiClient {
     );
   }
 
+  /// `POST /api/v1/pa/threads/rotate` — archives the current PA thread to
+  /// memory and resets the active session cursor for a fresh topic.
+  Future<PaThreadRotateResponse> rotatePaThread({String? summaryHint}) async {
+    final trimmed = summaryHint?.trim();
+    final resp = await _dio.post(
+      '/api/v1/pa/threads/rotate',
+      data: {
+        if (trimmed != null && trimmed.isNotEmpty) 'summary_hint': trimmed,
+      },
+    );
+    _check(resp);
+    return PaThreadRotateResponse.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
   /// `POST /api/v1/pa/messages` — accepts 200 (dispatched) or 202 (queued_offline).
   Future<PaMessageReceipt> sendPaMessage({
     required String text,

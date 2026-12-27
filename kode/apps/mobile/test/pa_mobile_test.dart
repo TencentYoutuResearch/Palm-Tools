@@ -52,6 +52,7 @@ class _FakePaApi extends ApiClient {
   final List<String> deletedEpisodeIds = [];
   final List<({int sessionId, String model, String? effort})> modelSwitches =
       [];
+  final List<String?> rotateThreadCalls = [];
   int clearEpisodesCalls = 0;
 
   Map<int, List<Envelope>> historyBySession = {};
@@ -359,17 +360,77 @@ class _FakePaApi extends ApiClient {
           deviceId: 'Mac-Studio',
           online: true,
           workspaces: ['Palm-Tools', 'kode'],
+          partners: [
+            PaPartnerSummary(
+              botId: 'bot-builder',
+              name: '小K',
+              tagline: '跨端构建与自动化验证',
+              backendKey: 'codex',
+              model: 'gpt-5.4',
+              status: 'busy',
+              mainSessionId: '101',
+              messagingNodeId: 'node-mac-studio',
+              busyTasks: 2,
+            ),
+            PaPartnerSummary(
+              botId: 'bot-mobile',
+              name: '小M',
+              tagline: '移动端毛玻璃交互与真机验收',
+              backendKey: 'antigravity',
+              model: 'gemini-4-neon',
+              status: 'available',
+              mainSessionId: '102',
+              messagingNodeId: 'node-mac-studio',
+              busyTasks: 0,
+            ),
+          ],
           partnerTasks: [PaPartnerTask(label: 'kode builder · 巡检 #14', idle: false)],
         ),
         PaDeviceSummary(
           deviceId: 'MARXWANG-MC3',
           online: false,
           workspaces: ['GameMaster'],
+          partners: [
+            PaPartnerSummary(
+              botId: 'bot-gm',
+              name: '小G',
+              backendKey: 'claude',
+              model: 'claude-opus-4',
+              status: 'available',
+              busyTasks: 0,
+            ),
+          ],
           partnerTasks: [PaPartnerTask(label: 'GameMaster · 数值草案', idle: true)],
         ),
       ],
       pendingInboxCount: 0,
       pendingProposalsCount: pending.length,
+    );
+  }
+
+  @override
+  Future<PaThreadRotateResponse> rotatePaThread({String? summaryHint}) async {
+    _checkSupported();
+    rotateThreadCalls.add(summaryHint);
+    final prev = activeSessionCursor;
+    activeSessionCursor = null;
+    profile = profile.copyWith(
+      episodes: [
+        PaEpisode(
+          id: 'ep-rotated-${rotateThreadCalls.length}',
+          timestampMs: 1700000099000,
+          workspace: 'Palm-Tools',
+          source: 'pa_rotate',
+          summary: summaryHint ?? '已归档当前 PA 对话线程',
+        ),
+        ...profile.episodes,
+      ],
+    );
+    return PaThreadRotateResponse(
+      rotated: true,
+      previousSessionId: prev,
+      archivedEpisodeId: 'ep-rotated-${rotateThreadCalls.length}',
+      activeSessionCursor: null,
     );
   }
 
@@ -643,6 +704,26 @@ void main() {
           'device_id': 'Mac-Studio',
           'online': true,
           'workspaces': ['Palm-Tools'],
+          'partners': [
+            {
+              'bot_id': 'bot-k',
+              'name': '小K',
+              'tagline': '构建与测试验证',
+              'backend_key': 'codex',
+              'model': 'gpt-5.4',
+              'status': 'busy',
+              'main_session_id': '301',
+              'messaging_node_id': 'node-mac',
+              'busy_tasks': 2,
+            },
+            {
+              'bot_id': 'bot-r',
+              'name': '小R',
+              'model': 'claude-sonnet-4',
+              'status': 'available',
+              'busy_tasks': 0,
+            },
+          ],
           'partner_tasks': [
             {'label': 'builder', 'idle': false},
           ],
@@ -661,6 +742,48 @@ void main() {
     expect(state.onlineDeviceCount, 1);
     expect(state.pendingProposalsCount, 2);
     expect(state.devices.first.partnerTasks.first.label, 'builder');
+    expect(state.devices.first.partners.length, 2);
+    final p0 = state.devices.first.partners.first;
+    expect(p0.botId, 'bot-k');
+    expect(p0.name, '小K');
+    expect(p0.tagline, '构建与测试验证');
+    expect(p0.backendKey, 'codex');
+    expect(p0.model, 'gpt-5.4');
+    expect(p0.status, 'busy');
+    expect(p0.mainSessionId, '301');
+    expect(p0.messagingNodeId, 'node-mac');
+    expect(p0.busyTasks, 2);
+    expect(p0.isBusy, isTrue);
+    expect(p0.subtitle, '构建与测试验证');
+    expect(state.devices.first.partners[1].subtitle, 'claude-sonnet-4');
+
+    final rotateRes = PaThreadRotateResponse.fromJson({
+      'rotated': true,
+      'previous_session_id': 77,
+      'archived_episode_id': 'ep-arch-1',
+      'active_session_cursor': null,
+    });
+    expect(rotateRes.rotated, isTrue);
+    expect(rotateRes.previousSessionId, '77');
+    expect(rotateRes.archivedEpisodeId, 'ep-arch-1');
+    expect(rotateRes.activeSessionCursor, isNull);
+
+    final reviewWithIntSession = PaReviewResponse.fromJson({
+      'proposal': {'id': 'p1', 'category': 'ops', 'status': 'discussed', 'version': 2},
+      'discuss_message_id': 'dm-1',
+      'session_id': 77,
+    });
+    expect(reviewWithIntSession.discussMessageId, 'dm-1');
+    expect(reviewWithIntSession.sessionId, 77);
+    expect(reviewWithIntSession.rawSessionId, '77');
+
+    final reviewWithStrSession = PaReviewResponse.fromJson({
+      'proposal': {'id': 'p2', 'category': 'ops', 'status': 'discussed', 'version': 3},
+      'discuss_message_id': 'dm-2',
+      'session_id': '1099511628999',
+    });
+    expect(reviewWithStrSession.sessionId, 1099511628999);
+    expect(reviewWithStrSession.rawSessionId, '1099511628999');
 
     final runtimeRes = PaRuntimeUpdateResponse.fromJson({
       'backend_key': 'antigravity',
@@ -794,6 +917,18 @@ void main() {
         s.paChatPlaceholder,
         s.paChatEmptyTitle,
         s.paChatEmptyBody,
+        s.paNewTopic,
+        s.paNewTopicTooltip,
+        s.paNewTopicRotated,
+        s.paNewTopicUnsupported,
+        s.paNewTopicFailed('err'),
+        s.paMentionTriggerTooltip,
+        s.paMentionHeader,
+        s.paMentionEmpty,
+        s.paPartnerBusyCount(2),
+        s.paPartnerIdle,
+        s.paPartnerTasksHeading,
+        ...s.paQuickPrompts,
         s.paStatusSending,
         s.paStatusDispatched,
         s.paStatusQueuedOffline,
@@ -1487,6 +1622,174 @@ void main() {
       // Session remains on Claude without crashing.
       expect(find.text('Claude Code'), findsOneWidget);
       expect(find.text('claude-sonnet-4'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'PA Chat New Topic rotates thread, clears stream, shows welcome quick prompts',
+    (tester) async {
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'a-before-rotate',
+                'role': 'assistant',
+                'text': '上一轮话题的详细讨论记录',
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+          ],
+        };
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      expect(find.text('上一轮话题的详细讨论记录'), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-new-topic-button')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('pa-new-topic-button')));
+      await tester.pumpAndSettle();
+
+      expect(api.rotateThreadCalls.length, 1);
+      expect(find.text('已归档至记忆，开启新话题'), findsOneWidget);
+      expect(find.text('上一轮话题的详细讨论记录'), findsNothing);
+      expect(find.byKey(const ValueKey('pa-chat-welcome')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-quick-prompt-0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-quick-prompt-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-quick-prompt-2')), findsOneWidget);
+
+      // Tap a one-tap quick prompt -> sends directly.
+      await tester.tap(find.byKey(const ValueKey('pa-quick-prompt-0')));
+      await tester.pumpAndSettle();
+      expect(api.sentMessages.length, 1);
+      expect(api.sentMessages.first['text'], '梳理今天各设备伙伴的进展与阻塞');
+    },
+  );
+
+  testWidgets(
+    'PA Chat @mention picker opens on @ input or button tap, filters, and inserts @partner with device context',
+    (tester) async {
+      final api = _FakePaApi();
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      // Tap @ trigger button to open picker.
+      await tester.tap(find.byKey(const ValueKey('pa-chat-mention-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('pa-mention-picker')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-mention-item-bot-builder')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-mention-item-bot-mobile')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-mention-item-bot-gm')), findsOneWidget);
+
+      // Close via close button.
+      await tester.tap(find.byKey(const ValueKey('pa-mention-close')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('pa-mention-picker')), findsNothing);
+
+      // Type @小K to open & filter picker.
+      await tester.enterText(find.byKey(const ValueKey('pa-chat-input')), '请 @小K');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('pa-mention-picker')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-mention-item-bot-builder')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-mention-item-bot-gm')), findsNothing);
+
+      // Tap partner -> replaces @小K with '@小K ' and closes picker.
+      await tester.tap(find.byKey(const ValueKey('pa-mention-item-bot-builder')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('pa-mention-picker')), findsNothing);
+      final input = tester.widget<TextField>(
+        find.byKey(const ValueKey('pa-chat-input')),
+      );
+      expect(input.controller!.text, '请 @小K ');
+
+      // Append command and send -> target_device_id is preserved.
+      await tester.enterText(
+        find.byKey(const ValueKey('pa-chat-input')),
+        '请 @小K 跑一下全量测试',
+      );
+      await tester.tap(find.byKey(const ValueKey('pa-chat-send')));
+      await tester.pumpAndSettle();
+      expect(api.sentMessages.length, 1);
+      expect(api.sentMessages.first['text'], '请 @小K 跑一下全量测试');
+      expect(api.sentMessages.first['target_device_id'], 'Mac-Studio');
+    },
+  );
+
+  testWidgets(
+    'PA Partners tab renders real cross-device partner roster and tapping a partner jumps to Chat with @partner prefilled',
+    (tester) async {
+      final api = _FakePaApi();
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.partners),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      // Real cross-device partners rendered with busy counts & tagline/model fallback.
+      expect(
+        find.byKey(const ValueKey('pa-partner-row-Mac-Studio-bot-builder')),
+        findsOneWidget,
+      );
+      expect(find.text('小K'), findsOneWidget);
+      expect(find.text('2 项进行中'), findsOneWidget);
+      expect(find.text('跨端构建与自动化验证'), findsOneWidget);
+      expect(find.text('小G'), findsOneWidget);
+      expect(find.text('claude-opus-4'), findsOneWidget);
+      // Legacy partner_tasks still visible.
+      expect(find.text('kode builder · 巡检 #14'), findsOneWidget);
+
+      // Tap partner row -> immediately switches to Chat tab with '@小M ' prefilled and focused.
+      await tester.tap(
+        find.byKey(const ValueKey('pa-partner-row-Mac-Studio-bot-mobile')),
+      );
+      await tester.pumpAndSettle();
+
+      final input = tester.widget<TextField>(
+        find.byKey(const ValueKey('pa-chat-input')),
+      );
+      expect(input.controller!.text, '@小M ');
+      expect(input.focusNode!.hasFocus, isTrue);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('pa-chat-input')),
+        '@小M 核验一下手机端截图',
+      );
+      await tester.tap(find.byKey(const ValueKey('pa-chat-send')));
+      await tester.pumpAndSettle();
+      expect(api.sentMessages.length, 1);
+      expect(api.sentMessages.first['target_device_id'], 'Mac-Studio');
     },
   );
 }
