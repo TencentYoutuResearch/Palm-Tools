@@ -1034,6 +1034,13 @@ fn project(
 
 mod workspace_clone;
 
+pub(super) fn pa_open_tasks(hub: &Hub) -> Vec<store::TaskRecord> {
+    hub.ext.store.tasks(None, u64::MAX).unwrap_or_default()
+        .into_iter()
+        .filter(|task| matches!(task.status.as_str(), "in_progress" | "needs_user"))
+        .collect()
+}
+
 pub(super) fn pa_proposals(
     hub: &Hub,
     pending: bool,
@@ -1072,7 +1079,7 @@ pub(super) fn pa_review(
         "discuss_with_pa" => return Ok(pa_proposal(task)),
         "approve_once" => proposals::Review::Approve,
         "draft_worktree" => proposals::Review::Draft,
-        "trust_category_l3" => proposals::Review::Trust,
+        "trust_category_l3" | "trust_kind" => proposals::Review::Trust,
         "ignore_demote" => proposals::Review::Ignore,
         _ => return Err(Error(StatusCode::BAD_REQUEST, "Unknown PA review action".into())),
     };
@@ -1084,7 +1091,7 @@ pub(super) fn pa_reflect(hub: &Hub, session: &str, evidence: &[String; 2]) -> Re
         return Ok(());
     };
     let evidence = evidence.iter().map(|id| json!({
-        "kind": "pa_episode", "ref": id, "summary": "Correction requested after task work"
+        "kind": "pa_episode", "ref": id, "summary": "Token audit: repeated correction consumed additional model turns. Check for missing acceptance criteria or verification evidence."
     })).collect::<Vec<_>>();
     proposals::create(hub, &bot, json!({
         "title": "Review verification after repeated corrections",
@@ -1092,7 +1099,7 @@ pub(super) fn pa_reflect(hub: &Hub, session: &str, evidence: &[String; 2]) -> Re
             "category": "verification_dod",
             "evidence": evidence,
             "impact": "Repeated corrections indicate a missing verification step",
-            "plan": [{"title": "Identify and propose a verification step"}],
+            "plan": [{"title": "Put the missing verification in the task brief and require evidence before reporting completion"}],
             "risk": "medium",
             "cost": {"tokens_est": 800, "duration_min": 5, "needs_worktree": false},
             "dedup_key": format!("pa-verification-{session}")
@@ -1119,10 +1126,10 @@ pub(super) fn pa_reflect_rework(hub: &Hub, session: &str, seq: u64, now: u64) ->
             "evidence": [{
                 "kind": "role_eval",
                 "ref": format!("{session}:{seq}"),
-                "summary": format!("Role evaluation counted {rework} attempts requiring rework on this task"),
+                "summary": format!("Token audit: role evaluation counted {rework} rework attempts. Check role and model fit and inspect omitted verification."),
             }],
             "impact": "Repeated rework warrants reviewing the assigned role and verification brief",
-            "plan": [{"title": "Review the role assignment and propose a routing revision"}],
+            "plan": [{"title": "Match the next assignment to the required skills and require test evidence before handoff"}],
             "risk": "medium",
             "cost": {"tokens_est": 800, "duration_min": 5, "needs_worktree": false},
             "dedup_key": format!("pa-route-{task}")

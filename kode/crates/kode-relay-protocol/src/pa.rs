@@ -6,6 +6,8 @@ use serde_json::Value;
 pub const CAPABILITY_PA_GLOBAL: &str = "pa.global";
 pub const FEATURE_PA_HOST: &str = "pa.host.v1";
 pub const FEATURE_PA_ACTIVITY_SYNC: &str = "pa.activity-sync.v1";
+pub const FEATURE_PA_PARTNER_COMMS: &str = "pa.partner-comms.v1";
+pub const FEATURE_PA_SESSION_ROTATE: &str = "pa.session-rotate.v1";
 pub const FEATURE_DEVICE_SUMMARY: &str = "pa.device-summary.v1";
 pub const PA_SNAPSHOT_TOKEN_LIMIT: usize = 1500;
 pub const PA_TASTE_TOKEN_LIMIT: usize = 350;
@@ -38,10 +40,29 @@ impl PaTasteSlot {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PaPartnerSummary {
+    pub bot_id: String,
+    pub name: String,
+    pub tagline: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messaging_node_id: Option<String>,
+    pub busy_tasks: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceStateSummary {
     pub device_id: String,
     pub online: bool,
     pub workspaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partners: Vec<PaPartnerSummary>,
     pub partner_tasks: Vec<PaPartnerTask>,
     pub quotas: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,10 +96,12 @@ impl GlobalPaSnapshot {
                 !device.online
                     && (!device.workspaces.is_empty()
                         || !device.partner_tasks.is_empty()
+                        || !device.partners.is_empty()
                         || device.quotas.is_some())
             }) {
                 device.workspaces.clear();
                 device.partner_tasks.clear();
+                device.partners.clear();
                 device.quotas = None;
             } else if let Some((tasks, index)) = self.devices.iter_mut().rev().find_map(|device| {
                 let index = device.partner_tasks.iter().rposition(|task| task.idle)?;
@@ -92,6 +115,10 @@ impl GlobalPaSnapshot {
                 .find(|device| !device.workspaces.is_empty())
             {
                 device.workspaces.pop();
+            } else if let Some(device) = self.devices.iter_mut().rev()
+                .find(|device| !device.partners.is_empty())
+            {
+                device.partners.pop();
             } else if self.pending_proposals.pop().is_none() && self.devices.pop().is_none() {
                 break;
             }

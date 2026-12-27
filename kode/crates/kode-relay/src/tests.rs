@@ -2201,12 +2201,21 @@ async fn pa_summary_capability_requires_an_enabled_state_store() {
         let h = harness_with_db(path).await;
         let health: Value = h.http.get(format!("{}/healthz", h.base)).send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
-        let advertised = health["capabilities"].as_array().unwrap().iter()
-            .any(|item| item == kode_relay_protocol::FEATURE_DEVICE_SUMMARY);
-        assert_eq!(advertised, enabled);
+        for feature in [
+            kode_relay_protocol::FEATURE_DEVICE_SUMMARY,
+            kode_relay_protocol::FEATURE_PA_PARTNER_COMMS,
+            kode_relay_protocol::FEATURE_PA_SESSION_ROTATE,
+        ] {
+            let advertised = health["capabilities"].as_array().unwrap().iter()
+                .any(|item| item == feature);
+            assert_eq!(advertised, enabled, "{feature}");
+        }
         let status = h.http.get(format!("{}/api/v1/pa/state", h.base))
             .bearer_auth(ALICE).send().await.unwrap().status();
         assert_eq!(status.as_u16(), if enabled { 200 } else { 503 });
+        let status = h.http.post(format!("{}/api/v1/pa/threads/rotate", h.base))
+            .bearer_auth(ALICE).json(&json!({})).send().await.unwrap().status();
+        assert_eq!(status.as_u16(), if enabled { 409 } else { 503 });
     }
 }
 

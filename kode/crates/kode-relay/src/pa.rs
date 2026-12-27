@@ -40,6 +40,24 @@ pub(crate) async fn state(
     })))
 }
 
+pub(crate) async fn rotate(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    payload: Option<Json<Value>>,
+) -> Result<axum::response::Response, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let (state, _, _, _) = db.read_pa_state(&caller.user_id, now_ms() as i64)
+        .map_err(storage_error)?;
+    let device_id = state.primary_device_id
+        .ok_or_else(|| ApiError::Conflict("PA desktop is offline".into()))?;
+    let reply = crate::setup::request(
+        &relay, &caller, &device_id, "pa.threads.rotate",
+        payload.map_or_else(|| json!({}), |Json(value)| value),
+    ).await?;
+    Ok(crate::setup::response(reply))
+}
+
 pub(crate) async fn runtime(
     State(relay): State<RelayState>,
     headers: HeaderMap,
@@ -313,9 +331,18 @@ pub(crate) async fn proposals(
         Some("all") => false,
         Some(_) => return Err(ApiError::BadRequest("status must be pending or all".into())),
     };
-    let proposals = db
-        .list_pa_proposals(&caller.user_id, pending)
-        .map_err(storage_error)?;
+    let mut proposals = db.list_pa_proposals(&caller.user_id, pending).map_err(storage_error)?;
+    if let Some(device_id) = primary_for_partner_comms(&caller)? {
+        if let Ok((200, value)) = crate::setup::request(
+            &relay, &caller, &device_id, "pa.team.proposals.list", json!({"pending":pending}),
+        ).await {
+            if let Ok(team) = serde_json::from_value::<Vec<kode_relay_protocol::PaGlobalProposal>>(
+                value["proposals"].clone(),
+            ) {
+                proposals.extend(team);
+            }
+        }
+    }
     Ok(Json(
         json!({ "total": proposals.len(), "proposals": proposals }),
     ))
@@ -363,17 +390,37 @@ pub(crate) fn elect_online(
     Ok(())
 }
 
+fn primary_for_partner_comms(caller: &crate::Caller) -> Result<Option<String>, ApiError> {
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let (state, _, _, _) = db.read_pa_state(&caller.user_id, now_ms() as i64)
+        .map_err(storage_error)?;
+    Ok(state.primary_device_id.filter(|id| {
+        caller.tenant.lock().devices.get(id).is_some_and(|device| {
+            device.agent.is_some() && device.capabilities.iter()
+                .any(|cap| cap == kode_relay_protocol::FEATURE_PA_PARTNER_COMMS)
+        })
+    }))
+}
+
 pub(crate) async fn review(
     State(relay): State<RelayState>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(request): Json<crate::persistence::pa::ReviewRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
     use crate::persistence::pa::{ReviewAction, ReviewResult};
     use kode_relay_protocol::{ServerFrame, FEATURE_DEVICE_SUMMARY};
 
     let caller = relay.authenticate(&headers).await?;
     let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    if id.starts_with("task-pa-") {
+        let device_id = primary_for_partner_comms(&caller)?
+            .ok_or_else(|| ApiError::Conflict("PA desktop is offline".into()))?;
+        let reply = crate::setup::request(&relay, &caller, &device_id, "pa.team.proposals.review",
+            json!({"id":id,"review":request})).await?;
+        return Ok(crate::setup::response(reply));
+    }
     let result = db
         .review_pa_proposal(&caller.user_id, &id, &request, now_ms() as i64)
         .map_err(storage_error)?;
@@ -384,7 +431,7 @@ pub(crate) async fn review(
         ReviewResult::Invalid(reason) => return Err(ApiError::BadRequest(reason.into())),
     };
     if request.action == ReviewAction::DiscussWithPa {
-        let (_, Json(message)) = send_message(
+        let (code, Json(mut message)) = send_message(
             &caller,
             MessageRequest {
                 text: format!(
@@ -399,11 +446,15 @@ pub(crate) async fn review(
             },
             relay.timings().viewer_lease,
         )?;
+        if code == axum::http::StatusCode::OK && message["session_id"].is_null() {
+            message["session_id"] = json!(wait_for_session(&caller, &message).await);
+        }
         return Ok(Json(json!({
             "proposal": proposal,
+            "session_id": message["session_id"],
             "discuss_message_id": message["message_id"],
             "dispatched": message["status"] == "dispatched",
-        })));
+        })).into_response());
     }
     let config_sync_broadcast = patch.map_or(0, |patch| {
         caller
@@ -427,5 +478,5 @@ pub(crate) async fn review(
     });
     Ok(Json(
         json!({ "proposal": proposal, "config_sync_broadcast": config_sync_broadcast }),
-    ))
+    ).into_response())
 }

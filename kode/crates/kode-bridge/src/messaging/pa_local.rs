@@ -106,6 +106,145 @@ fn save(store: &super::store::Store, revision: u64, state: &LocalState) -> Resul
     Ok(())
 }
 
+pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
+    use kode_relay_protocol::{PaPartnerSummary, PaPartnerTask};
+
+    let hub = ctx.node_hub.lock().upgrade();
+    let (_, workspaces) = crate::node_directory::local_workspaces(hub.as_ref());
+    let mut summary = DeviceStateSummary {
+        device_id: device_id.into(),
+        online: true,
+        workspaces: workspaces.into_iter()
+            .filter_map(|row| row["name"].as_str().or_else(|| row["id"].as_str()).map(str::to_owned))
+            .collect(),
+        ..Default::default()
+    };
+    let Some(hub) = hub else { return summary };
+    let Ok((_, roster)) = super::bots::roster(&hub) else { return summary };
+    let sessions = crate::cloud_sync::session_snapshots(ctx);
+    let tasks = super::ext::pa_open_tasks(&hub);
+    for bot in roster.bots {
+        let main_session_id = bot.main_session.map(|main| {
+            let aliases = ctx.runtimes.expand_aliases(&main.session_id, &[]);
+            super::bots::live_main(&sessions, &main, &aliases)
+                .and_then(|row| row["dto"]["messaging_session_id"].as_str())
+                .map(str::to_owned)
+                .unwrap_or(main.session_id)
+        });
+        let active = sessions.iter().filter(|row| {
+            row["dto"]["bot_id"].as_str() == Some(bot.id.as_str())
+                && matches!(row["dto"]["status"].as_str(), Some("busy" | "starting"))
+        }).collect::<Vec<_>>();
+        let bot_tasks = tasks.iter().filter(|task| task.bot == bot.id).collect::<Vec<_>>();
+        let mut busy_tasks = bot_tasks.len() as u32;
+        summary.partner_tasks.extend(bot_tasks.iter().map(|task| PaPartnerTask {
+            label: task.title.clone(),
+            idle: task.status == "needs_user",
+        }));
+        for row in active {
+            if bot_tasks.iter().any(|task| task.session_id == row["local_id"].as_u64()) {
+                continue;
+            }
+            busy_tasks += 1;
+            summary.partner_tasks.push(PaPartnerTask {
+                label: row["dto"]["title"].as_str().unwrap_or(&bot.name).into(),
+                idle: false,
+            });
+        }
+        summary.partners.push(PaPartnerSummary {
+            bot_id: bot.id,
+            name: bot.name,
+            tagline: bot.tagline.unwrap_or_default(),
+            backend_key: Some(bot.backend_key),
+            model: bot.model,
+            status: if busy_tasks > 0 { "busy" } else { "available" }.into(),
+            main_session_id,
+            messaging_node_id: Some(hub.node_id().into()),
+            busy_tasks,
+        });
+    }
+    summary
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RotateInput {
+    summary_hint: Option<String>,
+}
+
+pub(crate) async fn rotate(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    input: Option<Json<RotateInput>>,
+) -> Result<Json<Value>, ApiError> {
+    use kode_relay_protocol::{PaActiveThread, PaEpisodePointer};
+    let _dispatch = DISPATCH.lock().await;
+    let _write = WRITES.lock().await;
+    let local = LocalStore::open(&ctx)?;
+    let (revision, mut state) = load(&local.store)?;
+    let previous = state.pa_main_session_id.take();
+    let mut archived_episode_id = None;
+    if let Some((previous, id)) = previous.as_deref().and_then(|id| Some((id, id.parse::<u64>().ok()?))) {
+        let snapshot = crate::cloud_sync::session_snapshots(&ctx).into_iter()
+            .find(|row| row["local_id"].as_u64() == Some(id));
+        let fallback = ctx.runtimes.snapshot(id);
+        let dto = snapshot.as_ref().map(|row| &row["dto"]).or(fallback.as_ref());
+        if let Some(dto) = dto {
+            let session = dto["session_uuid"].as_str().unwrap_or(previous);
+            let workspace = dto["cwd"].as_str().unwrap_or_default();
+            if !private(&state.profile, session, previous, workspace) {
+                let mut events = ctx.runtimes.mobile_history_before(id, 0, None, 80).map_err(fail)?;
+                if events.is_empty() {
+                    events = ctx.bus.history_for(id, 0, usize::MAX, None);
+                }
+                let mut messages = events.iter().rev().filter(|event| event.r#type == "message")
+                    .filter_map(|event| {
+                        let text = event.payload["text"].as_str()
+                            .or_else(|| event.payload["content"].as_str())?;
+                        Some((event.seq?, text.chars().take(400).collect::<String>()))
+                    }).take(8).collect::<Vec<_>>();
+                messages.reverse();
+                if let (Some(first), Some(last)) = (messages.first(), messages.last()) {
+                    let mut text = messages.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+                    if let Some(hint) = input.and_then(|Json(input)| input.summary_hint) {
+                        text.push('\n');
+                        text.extend(hint.chars().take(400));
+                    }
+                    let now = crate::now_ms() as i64;
+                    if let Some(episode) = kode_memory::micro_distiller::MicroDistiller::archive(
+                        now,
+                        workspace.into(),
+                        PaEpisodePointer {
+                            device_id: local.node_id().into(),
+                            session_id: session.into(),
+                            seq_range: [first.0, last.0],
+                        },
+                        &text,
+                    ) {
+                        let thread_id = format!("session:{session}");
+                        state.profile.active_threads.retain(|thread| thread.id != thread_id);
+                        state.profile.active_threads.push(PaActiveThread {
+                            id: thread_id,
+                            workspace: episode.workspace.clone(),
+                            summary: episode.summary.clone(),
+                            episode_ids: vec![episode.id.clone()],
+                            updated_at_ms: now,
+                        });
+                        archived_episode_id = Some(episode.id.clone());
+                        state.profile.episodes.retain(|old| old.id != episode.id);
+                        state.profile.episodes.push(episode);
+                        state.profile.version += 1;
+                    }
+                }
+            }
+        }
+    }
+    save(&local.store, revision, &state)?;
+    crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
+    Ok(Json(json!({
+        "rotated": true, "previous_session_id": previous,
+        "archived_episode_id": archived_episode_id, "active_session_cursor": null,
+    })))
+}
+
 pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value>, ApiError> {
     if let Some((_, state)) =
         crate::cloud_sync::CloudSyncManager::pa_view::<Value>(&ctx, "state").await
@@ -115,11 +254,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
     let local = LocalStore::open(&ctx)?;
     let (_, state) = load(&local.store)?;
     let id = local.node_id();
-    let devices = vec![DeviceStateSummary {
-        device_id: id.to_owned(),
-        online: true,
-        ..Default::default()
-    }];
+    let devices = vec![device_summary(&ctx, id)];
     let pending_proposals = local
         .hub
         .as_ref()
@@ -279,6 +414,15 @@ pub(crate) fn runtime_snapshot(ctx: &Ctx) -> (Option<String>, Option<PaRuntimeCo
     }.normalized(), state.runtime_revision)
 }
 
+pub(super) fn preference_brief(hub: &Hub) -> Result<String, ApiError> {
+    let (_, state) = load(&hub.store)?;
+    Ok(format!(
+        "<user-taste-and-dod>\n品位卡: {}\nDoD: {}\n</user-taste-and-dod>",
+        json!(state.profile.taste_slots).to_string().chars().take(1200).collect::<String>(),
+        json!(state.profile.dod_rules).to_string().chars().take(800).collect::<String>(),
+    ))
+}
+
 fn routed_key(backend: &str, runtime: Option<&str>) -> String {
     runtime.map_or_else(|| backend.to_owned(), |runtime| format!("{runtime}:{backend}"))
 }
@@ -302,6 +446,68 @@ pub(crate) fn project_reserved_session(ctx: &Ctx, id: u64, dto: &mut Value) {
     {
         dto["status"] = json!("idle");
     }
+}
+
+fn pa_cwd(ctx: &Ctx, profile: &PaCognitiveProfile) -> Option<std::path::PathBuf> {
+    let hub = ctx.node_hub.lock().upgrade();
+    let (_, workspaces) = crate::node_directory::local_workspaces(hub.as_ref());
+    let paths = workspaces.iter().filter_map(|row| {
+        let path = std::path::Path::new(row["path"].as_str()?);
+        (path.is_absolute() && path.is_dir()).then_some((row, path))
+    });
+    paths.max_by_key(|(row, path)| {
+        profile.active_threads.iter()
+            .filter(|thread| row["id"].as_str() == Some(thread.workspace.as_str())
+                || path.to_str() == Some(thread.workspace.as_str()))
+            .map(|thread| thread.updated_at_ms)
+            .max()
+            .unwrap_or_default()
+    }).map(|(_, path)| path.to_owned()).or_else(dirs::home_dir)
+}
+
+async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> String {
+    let mut prompt = String::from(concat!(
+        "你是 PA，用户的跨设备私人助手兼伙伴团队幕僚长。重活按专长调度伙伴。\n",
+        "L1：命中已有品位卡或 DoD 的常规选择直接执行并在汇报留痕。\n",
+        "L2：新设计与业务分叉先筛选，在收件箱提交带推荐理由的提案。\n",
+        "L3：git push、开 PR、发版、删数据、改线上密钥必须等用户本人确认。\n",
+        "用 pa_partner_dispatch 的 ask 模式询问主会话，用 task 模式派独立任务并传递品位和 DoD。",
+        "收到 peer_reply 先对照 DoD 初审。漏跑测试、UI 缺真实宿主截图或违反红线时打回返工，达标后精炼汇报。\n"
+    ));
+    let hub = ctx.node_hub.lock().upgrade();
+    let local = device_summary(ctx, hub.as_ref().map_or("pa-local", |hub| hub.node_id()));
+    let cloud = crate::cloud_sync::CloudSyncManager::pa_view::<Value>(ctx, "state").await;
+    let mut devices = cloud.as_ref().and_then(|(_, state)| {
+        serde_json::from_value::<Vec<DeviceStateSummary>>(state["devices"].clone()).ok()
+    }).unwrap_or_default();
+    devices.retain(|device| device.device_id != local.device_id);
+    devices.insert(0, local);
+    let roster = devices.into_iter().map(|device| json!({
+        "device_id": device.device_id,
+        "online": device.online,
+        "partners": device.partners,
+    })).collect::<Vec<_>>();
+    let proposals = hub.as_ref().and_then(|hub| super::ext::pa_proposals(hub, true).ok())
+        .unwrap_or_default().into_iter().take(5).map(|proposal| json!({
+            "id": proposal.id, "category": proposal.category,
+            "evidence": proposal.evidence.chars().take(100).collect::<String>(),
+        })).collect::<Vec<_>>();
+    let mut threads = profile.active_threads.iter().collect::<Vec<_>>();
+    threads.sort_by_key(|thread| std::cmp::Reverse(thread.updated_at_ms));
+    threads.truncate(5);
+    for (heading, data, limit) in [
+        ("品位卡", json!(profile.taste_slots), 1450),
+        ("DoD", json!(profile.dod_rules), 950),
+        ("活跃主线", json!(threads), 650),
+        ("设备与伙伴花名册", json!(roster), 2050),
+        ("待拍板提案", json!(proposals), 450),
+    ] {
+        prompt.push_str(heading);
+        prompt.push('\n');
+        prompt.extend(data.to_string().chars().take(limit));
+        prompt.push('\n');
+    }
+    prompt.chars().take(6000).collect()
 }
 
 async fn apply_runtime(
@@ -366,7 +572,9 @@ async fn apply_runtime(
             "backend_key": backend_key,
             "runtime": backend_key.as_deref().and_then(|key| key.split_once(':')).map_or("headless", |(runtime, _)| runtime),
             "model": model,
-            "permission_mode": "plan",
+            "permission_mode": "default",
+            "cwd": pa_cwd(ctx, &previous.profile),
+            "system_prompt": compile_pa_system_prompt(ctx, &previous.profile).await,
         })).await?;
         session_id = Some(receipt["id"].as_u64().ok_or_else(|| fail("missing PA session id"))?.to_string());
     }
@@ -435,7 +643,9 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
                 "backend_key": routed_key(&backend, runtime),
                 "runtime": runtime.unwrap_or("headless"),
                 "model": model,
-                "permission_mode": "plan",
+                "permission_mode": "default",
+                "cwd": pa_cwd(ctx, &state.profile),
+                "system_prompt": compile_pa_system_prompt(ctx, &state.profile).await,
             }),
         ).await?;
         if receipt["initial_input"] == "unconfirmed" {
@@ -1032,6 +1242,17 @@ pub(crate) async fn proposals(
     ))
 }
 
+pub(crate) fn team_proposals(ctx: &Ctx, pending: bool) -> Result<Value, super::ext::Error> {
+    let local = LocalStore::open(ctx).map_err(ext_storage_error)?;
+    let proposals = match local.hub {
+        Some(hub) => super::ext::pa_proposals(&hub, pending)?.into_iter()
+            .filter(|proposal| proposal.id.starts_with("task-pa-"))
+            .collect::<Vec<_>>(),
+        None => Vec::new(),
+    };
+    Ok(json!({"proposals":proposals}))
+}
+
 #[derive(Deserialize)]
 pub(crate) struct ReviewInput {
     action: String,
@@ -1049,23 +1270,24 @@ pub(crate) async fn review(
     })?;
     let proposal = super::ext::pa_review(hub, &id, &input.action, input.expected_version)?;
     if input.action == "discuss_with_pa" {
-        let discuss_message_id = enqueue(
-            &local.store,
-            PaInboxMessage {
-                message_id: uuid::Uuid::new_v4().to_string(),
-                client_msg_id: uuid::Uuid::new_v4().to_string(),
-                text: format!("Discuss proposal {id}. Evidence: {}", proposal.evidence),
-                context_proposal_id: Some(id),
-                target_device_id: None,
-                backend_key: None,
-                model: None,
-            },
-        )
-        .await
-        .map_err(ext_storage_error)?;
-        return Ok(Json(
-            json!({"proposal": proposal, "discuss_message_id": discuss_message_id}),
-        ));
+        let proposed = PaInboxMessage {
+            message_id: uuid::Uuid::new_v4().to_string(),
+            client_msg_id: uuid::Uuid::new_v4().to_string(),
+            text: format!("Discuss proposal {id}. Evidence: {}", proposal.evidence),
+            context_proposal_id: Some(id),
+            target_device_id: None,
+            backend_key: None,
+            model: None,
+        };
+        let discuss_message_id = enqueue(&local.store, proposed.clone())
+            .await
+            .map_err(ext_storage_error)?;
+        let receipt = dispatch(&ctx, hub, &proposed).await.map_err(ext_storage_error)?;
+        return Ok(Json(json!({
+            "proposal": proposal,
+            "discuss_message_id": discuss_message_id,
+            "session_id": receipt["id"],
+        })));
     }
     Ok(Json(json!({"proposal": proposal})))
 }

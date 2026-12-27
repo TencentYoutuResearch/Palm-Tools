@@ -137,7 +137,7 @@ fn assert_strictly_inside_home(canon_home: &Path, canon_file: &Path) -> std::io:
     Ok(())
 }
 
-fn read_safe_rule_file(home: &Path, canon_home: &Path, name: &str) -> std::io::Result<Option<String>> {
+pub(super) fn read_safe_rule_file(home: &Path, canon_home: &Path, name: &str) -> std::io::Result<Option<String>> {
     let path = home.join(name);
     verify_parent_inside_home(canon_home, &path)?;
     let meta = match std::fs::symlink_metadata(&path) {
@@ -176,7 +176,7 @@ fn read_safe_rule_file(home: &Path, canon_home: &Path, name: &str) -> std::io::R
     Ok(Some(text))
 }
 
-fn write_if_changed_atomic(
+pub(super) fn write_if_changed_atomic(
     canon_home: &Path,
     name: &str,
     next: &str,

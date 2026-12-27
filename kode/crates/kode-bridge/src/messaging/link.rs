@@ -905,6 +905,7 @@ mod protocol_tests {
             in_reply_to: None,
             interrupt: true,
             hop_count: 0,
+            delegation_chain: Vec::new(),
             created_at: now(),
             expires_at: now() + 60_000,
             status: Status::Accepted,

@@ -3,21 +3,22 @@
 use anyhow::Result;
 use kode_relay_protocol::{PaConfigSyncPatch, PaGlobalProposal};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::super::StateDb;
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ReviewAction {
     ApproveOnce,
     DraftWorktree,
+    #[serde(alias = "trust_kind")]
     TrustCategoryL3,
     IgnoreDemote,
     DiscussWithPa,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct ReviewRequest {
     pub action: ReviewAction,
     pub note: Option<String>,

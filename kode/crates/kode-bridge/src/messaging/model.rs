@@ -57,6 +57,8 @@ pub struct Message {
     /// Bounds automatic reply chains across runtimes.
     #[serde(default)]
     pub hop_count: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegation_chain: Vec<String>,
     pub created_at: u64,
     pub expires_at: u64,
     pub status: Status,

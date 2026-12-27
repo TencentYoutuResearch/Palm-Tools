@@ -1,6 +1,25 @@
 use super::*;
 
 pub fn register() {
+    let Some(home) = dirs::home_dir() else { return };
+    let codex = std::env::var_os("CODEX_HOME").map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex")).join("config.toml");
+    if let Some((command, args)) = session_mcp::session_mcp_command() {
+        for (path, isolated) in [
+            (home.join(".claude.json"), false),
+            (home.join(".codebuddy/mcp.json"), false),
+            (home.join(".cursor/mcp.json"), true),
+            (home.join(".gemini/config/mcp_config.json"), true),
+        ] {
+            if let Err(error) = register_session_json(&path, &command, &args, isolated) {
+                tracing::warn!(path = %path.display(), %error, "session MCP registration failed");
+            }
+        }
+        if let Err(error) = register_session_codex(&codex, &command, &args) {
+            tracing::warn!(path = %codex.display(), %error, "session MCP registration failed");
+        }
+    }
+
     let Some(binary) =
         kode_memory::hook_setup::resolve_named_binary("kode-memory-mcp").or_else(|| {
             std::env::current_exe()
@@ -11,7 +30,6 @@ pub fn register() {
         tracing::warn!("kode-memory-mcp was not found");
         return;
     };
-    let Some(home) = dirs::home_dir() else { return };
     let root = resolve_memory_root();
     for relative in [
         ".claude.json",
@@ -26,13 +44,87 @@ pub fn register() {
             tracing::warn!(path = %path.display(), %error, "memory MCP registration failed");
         }
     }
-    let path = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"))
-        .join("config.toml");
-    if let Err(error) = register_codex(&path, &binary, &root) {
-        tracing::warn!(path = %path.display(), %error, "memory MCP registration failed");
+    if let Err(error) = register_codex(&codex, &binary, &root) {
+        tracing::warn!(path = %codex.display(), %error, "memory MCP registration failed");
     }
+}
+
+const SESSION_NAME: &str = "kode-shared-services";
+const SESSION_ENV: &[&str] = &[
+    "KODE_HOST", "KODE_SESSION_ID", "KODE_GUI_PROCESS_ID", "KODE_BACKEND_KEY",
+    "KODE_SESSION_MCP_ORIGIN", "KODE_WORKBENCH_CONNECTION", "KODE_MEMORY_ENABLED",
+    "KODE_MEMORY_ROOT", "KODE_MEMORY_CWD", "KODE_MEMORY_SESSION",
+];
+
+fn managed_session_server(command: Option<&str>, first: Option<&str>) -> bool {
+    command.and_then(|command| FsPath::new(command).file_stem()).is_some_and(|name| {
+        name == "shared-session-mcp" || (name == "kode" && first == Some("--kode-session-mcp"))
+    })
+}
+
+fn register_session_json(
+    path: &FsPath, command: &FsPath, args: &[&str], isolated: bool,
+) -> anyhow::Result<()> {
+    let before = read(path)?;
+    let mut config: Value = if before.trim().is_empty() { json!({}) } else { serde_json::from_str(&before)? };
+    let servers = config.as_object_mut().ok_or_else(|| anyhow::anyhow!("config must be an object"))?
+        .entry("mcpServers").or_insert_with(|| json!({})).as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("mcpServers must be an object"))?;
+    if let Some(entry) = servers.get_mut(SESSION_NAME) {
+        if !isolated || !managed_session_server(entry["command"].as_str(), entry["args"][0].as_str()) {
+            return Ok(());
+        }
+        if entry["env"].is_null() {
+            entry["env"] = json!({});
+        }
+        if let Some(env) = entry["env"].as_object_mut() {
+            env.entry("KODE_SESSION_MCP_ORIGIN").or_insert(json!("${env:KODE_SESSION_MCP_ORIGIN}"));
+            return save(path, &before, &serde_json::to_string_pretty(&config)?);
+        }
+        return Ok(());
+    }
+    let mut env = json!({});
+    if isolated {
+        for name in SESSION_ENV {
+            env[*name] = json!(format!("${{env:{name}}}"));
+        }
+    }
+    servers.insert(SESSION_NAME.into(), json!({"command":command,"type":"stdio","args":args,"env":env}));
+    save(path, &before, &serde_json::to_string_pretty(&config)?)
+}
+
+fn register_session_codex(path: &FsPath, command: &FsPath, args: &[&str]) -> anyhow::Result<()> {
+    use toml_edit::{value, Array, DocumentMut, Item, Table};
+    let before = read(path)?;
+    let mut config: DocumentMut = before.parse()?;
+    let servers = config.entry("mcp_servers").or_insert(Item::Table(Table::new())).as_table_mut()
+        .ok_or_else(|| anyhow::anyhow!("mcp_servers must be a table"))?;
+    if let Some(entry) = servers.get_mut(SESSION_NAME).and_then(Item::as_table_mut) {
+        if !managed_session_server(
+            entry.get("command").and_then(Item::as_str),
+            entry.get("args").and_then(Item::as_array).and_then(|args| args.get(0)).and_then(|arg| arg.as_str()),
+        ) {
+            return Ok(());
+        }
+        let env = entry.entry("env_vars").or_insert(value(Array::new())).as_array_mut()
+            .ok_or_else(|| anyhow::anyhow!("env_vars must be a TOML array"))?;
+        for name in SESSION_ENV {
+            if !env.iter().any(|value| value.as_str() == Some(*name)) {
+                env.push(*name);
+            }
+        }
+        return save(path, &before, &config.to_string());
+    }
+    if servers.contains_key(SESSION_NAME) {
+        return Ok(());
+    }
+    let mut entry = Table::new();
+    entry["command"] = value(command.to_string_lossy().as_ref());
+    entry["args"] = value(args.iter().copied().collect::<Array>());
+    entry["env_vars"] = value(SESSION_ENV.iter().copied().collect::<Array>());
+    entry["default_tools_approval_mode"] = value("writes");
+    servers.insert(SESSION_NAME, Item::Table(entry));
+    save(path, &before, &config.to_string())
 }
 
 const BINARY: &str = "kode-memory-mcp";

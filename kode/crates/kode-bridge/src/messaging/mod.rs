@@ -131,12 +131,22 @@ struct NativeBindings {
     sessions: HashMap<(String, String), agents::Change>,
 }
 
+fn valid_delegation_chain(chain: &[String]) -> bool {
+    let mut seen = HashSet::new();
+    chain.len() <= 8 && chain.iter().all(|id| valid_id(id) && seen.insert(id))
+}
+
 fn native_message_input(message: &Message) -> String {
     let hint = if message.in_reply_to.is_none() && !message.source.session_id.starts_with("kode:notice:") {
         format!("\n\nIf this message assigns you work, complete it directly without delegating the same work again. Reply with kode_sessions_send using in_reply_to={}. Start a final completion report with “状态：完成” or “Status: complete”.", message.id)
     } else { String::new() };
+    let chain = if message.delegation_chain.is_empty() {
+        String::new()
+    } else {
+        format!("[Kode delegation chain: {}]\n", serde_json::json!(message.delegation_chain))
+    };
     let relation = message.relation.as_deref().map(|value| format!("[Kode message relation: {value}]\n")).unwrap_or_default();
-    format!("[Session message {} from {}/{}]\n{relation}{}{hint}", message.id, message.source.node_id, message.source.session_id, native_message_body(message))
+    format!("[Session message {} from {}/{}]\n{relation}{chain}{}{hint}", message.id, message.source.node_id, message.source.session_id, native_message_body(message))
 }
 
 fn native_message_body(message: &Message) -> std::borrow::Cow<'_, str> {
@@ -591,6 +601,18 @@ impl Hub {
     }
 
     fn send_with_images(&self, source: &str, req: SendRequest, images: Vec<serde_json::Value>, managed: bool, default_interrupt: bool) -> Result<Message> {
+        self.send_with_lineage(source, req, images, managed, default_interrupt, Vec::new())
+    }
+
+    fn send_with_lineage(
+        &self,
+        source: &str,
+        req: SendRequest,
+        images: Vec<serde_json::Value>,
+        managed: bool,
+        default_interrupt: bool,
+        mut delegation_chain: Vec<String>,
+    ) -> Result<Message> {
         if !integrations::settings(self)?.messaging_enabled {bail!("Session communication is disabled in Kode settings")}
         let _guard = self.gate.lock();
         if !valid_id(&req.target.node_id)
@@ -619,6 +641,9 @@ impl Hub {
         if self.archiving.lock().contains(&req.target) {
             bail!("Target session is being archived; refresh before sending more work")
         }
+        if !valid_delegation_chain(&delegation_chain) {
+            bail!("invalid delegation chain");
+        }
         let mut hop_count = 0;
         if let Some(reply) = &req.in_reply_to {
             let original = self
@@ -634,6 +659,12 @@ impl Hub {
             {
                 bail!("reply does not match request participants")
             }
+            if !original.delegation_chain.is_empty() {
+                if !delegation_chain.is_empty() && delegation_chain != original.delegation_chain {
+                    bail!("reply delegation chain differs from the request");
+                }
+                delegation_chain = original.delegation_chain;
+            }
             hop_count = original.hop_count + 1;
             if hop_count > 8 {
                 bail!("reply chain limit reached; start a new explicit request")
@@ -648,6 +679,15 @@ impl Hub {
                 .any(|s| s.address == req.target)
         {
             bail!("unknown target session")
+        }
+        if local && req.in_reply_to.is_none() && !delegation_chain.is_empty() {
+            let owner = ext::session_tools::session_owner(self, &req.target.session_id)?;
+            if owner.is_some_and(|bot| delegation_chain.iter().any(|id| id == &bot.id))
+                || (delegation_chain.iter().any(|id| id == "pa")
+                    && ext::session_tools::is_pa_session(self, &req.target.session_id))
+            {
+                bail!("delegation cycle detected");
+            }
         }
         let relation = if managed {
             "child_assignment"
@@ -669,6 +709,7 @@ impl Hub {
             in_reply_to: req.in_reply_to,
             interrupt: if default_interrupt { relation.starts_with("child_") } else { req.interrupt },
             hop_count,
+            delegation_chain,
             created_at: now(),
             expires_at: now() + req.ttl_seconds * 1000,
             status: if local {
@@ -709,6 +750,7 @@ impl Hub {
             || m.relation.as_deref().is_some_and(|relation| !matches!(relation,
                 "child_assignment" | "child_report" | "peer_request" | "peer_reply"))
             || m.hop_count > 8
+            || !valid_delegation_chain(&m.delegation_chain)
             || m.expires_at.saturating_sub(m.created_at) > 86400 * 1000
         {
             bail!("invalid peer message")

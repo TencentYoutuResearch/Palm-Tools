@@ -2255,6 +2255,8 @@ impl CloudSyncManager {
         if self.inner.ctx.node_hub.lock().upgrade().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_DISPATCH_CREATE.into());
             capabilities.push(kode_relay_protocol::FEATURE_PA_HOST.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_PARTNER_COMMS.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_SESSION_ROTATE.into());
         }
         if self.inner.ctx.peer_relay.declaration().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_PEER_LINK.into());
@@ -2505,13 +2507,11 @@ fn pa_summary_frame(ctx: &crate::Ctx, device_id: &str) -> kode_relay_protocol::A
     let (id, runtime, runtime_revision) = crate::messaging::pa_local::runtime_snapshot(ctx);
     let (active_session_id, active_session) = pa_session_snapshot(ctx, id);
     kode_relay_protocol::AgentFrame::DeviceSummary(kode_relay_protocol::DeviceStateSummary {
-        device_id: device_id.to_owned(),
-        online: true,
         active_session_id,
         active_session,
         runtime,
         runtime_revision,
-        ..Default::default()
+        ..crate::messaging::pa_local::device_summary(ctx, device_id)
     })
 }
 
@@ -3877,7 +3877,15 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         config.backends.clear();
         config.backends.insert("pa-fixture".into(), backend);
         let ctx = crate::build_test_ctx(config, "pa-relay-test".into());
-        let _hub = crate::messaging::Hub::open(
+        let previous_vault = std::env::var_os("KODE_MEMORY_ROOT");
+        std::env::set_var("KODE_MEMORY_ROOT", dir.path().join("memory"));
+        let memory = ctx.effective_memory().unwrap();
+        if let Some(previous_vault) = previous_vault {
+            std::env::set_var("KODE_MEMORY_ROOT", previous_vault);
+        } else {
+            std::env::remove_var("KODE_MEMORY_ROOT");
+        }
+        let hub = crate::messaging::Hub::open(
             crate::messaging::Config {
                 node_id: "pa-desktop".into(),
                 database: dir.path().join("bridge.sqlite"),
@@ -3886,6 +3894,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             &ctx,
         ).unwrap();
 
+        hub.start();
         let relay = RelayState::new(
             StaticVerifier::new([("pa-token".into(), "pa-user".into())]),
             RelayTimings::default(),
@@ -3983,6 +3992,128 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             panic!("stream ended before the PA reply");
         }).await.unwrap();
 
+        use crate::messaging::{bots, model::RegisterRequest};
+        let peer_ctx = crate::build_test_ctx(Default::default(), "peer-admin".into());
+        let peer = crate::messaging::Hub::open(crate::messaging::Config {
+            node_id: "pa-peer".into(), database: dir.path().join("peer.sqlite"), peers: vec![],
+        }, &peer_ctx).unwrap();
+        let worker = peer.store.register(RegisterRequest {
+            session_id: "worker".into(), title: "Verifier".into(), runtime: "dsh".into(), owner_token: None,
+        }).unwrap();
+        let bot = serde_json::from_value(json!({
+            "name":"Verifier","backend_key":"codex","tagline":"Checks evidence",
+            "main_session":{"runtime":"dsh","session_id":"worker"}
+        })).unwrap();
+        bots::change(&peer, bots::Change::SetRoot {
+            root: Some(dir.path().join("peer-bots").to_string_lossy().into_owned()),
+        }).unwrap();
+        bots::change(&peer, bots::Change::Upsert { bot }).unwrap();
+        peer.start();
+        let peer_config = dir.path().join("peer-cloud.json");
+        std::fs::write(&peer_config, json!({
+            "installation_id":"pa-other-device","active_backend_id":"pa-relay",
+            "backends":[{"id":"pa-relay","name":"PA relay","server_url":base,"kind":"account_relay",
+                "account":{"issuer":"https://id.example.com","user_id":"pa-user",
+                    "access_token":"pa-token","refresh_token":"r","expires_at":now_ms()+3_600_000}}]
+        }).to_string()).unwrap();
+        let peer_manager = CloudSyncManager::with_config_path(peer_ctx, peer_config);
+        peer_manager.start_saved();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let state = read_state().await;
+                if state["devices"].as_array().unwrap().iter().any(|device| {
+                    device["device_id"] == "pa-other-device" && device["partners"][0]["name"] == "Verifier"
+                }) && hub.cloud_routes().iter().any(|route| route.node_id == "pa-peer" && route.online) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bridge_base = format!("http://{}", bridge_listener.local_addr().unwrap());
+        let app = crate::build_router_with_pairings(
+            ctx.clone(), crate::direct_pairing::DirectPairings::default(), hub.router(),
+        );
+        let bridge_server = tokio::spawn(async move { axum::serve(bridge_listener, app).await });
+        let auth: Value = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let response = http.post(format!("{bridge_base}/api/v1/messaging/native/resolve"))
+                    .bearer_auth("pa-relay-test")
+                    .json(&json!({"native_id":local_id,"process_id":std::process::id()}))
+                    .send().await.unwrap();
+                if response.status().is_success() {
+                    break response.json().await.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        let pa_token = auth["token"].as_str().unwrap();
+        let tool = |name, args| {
+            http.post(format!("{bridge_base}/api/v1/messaging/session-tools/call"))
+                .bearer_auth(pa_token).json(&json!({"name":name,"arguments":args})).send()
+        };
+        let response = tool("pa_partner_dispatch", json!({
+            "partner":"Verifier","mode":"ask","message":"Check evidence","idempotency_key":"pa-check"
+        })).await.unwrap();
+        let status = response.status();
+        let request: Value = response.json().await.unwrap();
+        assert!(status.is_success(), "{request}");
+        let request_id = request["id"].as_str().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while peer.store.get(request_id).unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        let peer_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer_base = format!("http://{}", peer_listener.local_addr().unwrap());
+        let peer_app = peer.router();
+        let peer_server = tokio::spawn(async move { axum::serve(peer_listener, peer_app).await });
+        http.post(format!("{peer_base}/api/v1/messaging/messages"))
+            .bearer_auth(&worker.owner_token)
+            .json(&json!({"target":request["source"],"content":"Verified PA fixture evidence",
+                "idempotency_key":"pa-check-reply","in_reply_to":request_id}))
+            .send().await.unwrap().error_for_status().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let turns = std::fs::read_to_string(dir.path().join("turns")).unwrap_or_default();
+                if turns.contains("Verified PA fixture evidence") { break; }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+
+        bots::change(&hub, bots::Change::SetRoot {
+            root: Some(dir.path().join("pa-bots").to_string_lossy().into_owned()),
+        }).unwrap();
+        let proposal: Value = tool("pa_team_propose", json!({
+            "evolution_action":"create_partner","title":"Add reviewer","evidence":"Reviews need ownership",
+            "idempotency_key":"new-reviewer","name":"Reviewer","backend_key":"codex",
+            "system_prompt":"Check verification evidence."
+        })).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let proposal_id = proposal["task_id"].as_str().unwrap();
+        let pending: Value = http.get(format!("{base}/api/v1/pa/proposals"))
+            .bearer_auth("pa-token").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert!(pending["proposals"].as_array().unwrap().iter().any(|row| row["id"] == proposal_id));
+        http.post(format!("{base}/api/v1/pa/proposals/{proposal_id}/review"))
+            .bearer_auth("pa-token").json(&json!({"action":"approve_once"}))
+            .send().await.unwrap().error_for_status().unwrap();
+        let (_, roster) = bots::roster(&hub).unwrap();
+        let reviewer = roster.bots.iter().find(|bot| bot.name == "Reviewer").unwrap();
+        let rule = "Capture the verification command and its exit status in every review.";
+        let proposal: Value = tool("pa_team_propose", json!({
+            "evolution_action":"evolve_partner_memory","title":"Keep review evidence",
+            "evidence":"Exit status was missing from the handoff","idempotency_key":"review-rule",
+            "bot_id":reviewer.id,"rule":rule
+        })).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let proposal_id = proposal["task_id"].as_str().unwrap();
+        let response = http.post(format!("{bridge_base}/api/v1/pa/proposals/{proposal_id}/review"))
+            .bearer_auth("pa-relay-test").json(&json!({"action":"approve_once"}))
+            .send().await.unwrap();
+        let status = response.status();
+        assert!(status.is_success(), "{}", response.text().await.unwrap());
+        assert!(std::fs::read_to_string(reviewer.workspace(&roster.root()).join("MEMORY.md"))
+            .unwrap().contains(rule));
+        assert_eq!(memory.store.lock().await.fact_counts_in_scope(&reviewer.memory_scope()).unwrap().0, 1);
+
         let axum::Json(profile) = crate::messaging::pa_local::update_profile(
             axum::extract::Extension(ctx.clone()),
             axum::Json(serde_json::from_value(json!({
@@ -4010,6 +4141,10 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                         let value = match command["kind"].as_str().unwrap() {
                             "backends" => json!({"backends": [{"key": "dsh:builtin-antigravity"}]}),
                             "create_session" => {
+                                assert_eq!(command["payload"]["permission_mode"], "default");
+                                let prompt = command["payload"]["system_prompt"].as_str().unwrap();
+                                assert!(prompt.contains("品位卡") && prompt.contains("DoD") && prompt.contains("伙伴花名册"));
+                                assert!(prompt.chars().count() <= 6000);
                                 draft["dto"]["model"] = command["payload"]["model"].clone();
                                 let published = publish(&ctx, json!([draft]));
                                 json!({"id": published["sessions"][0]["id"], "runtime_session_id": "pa-runtime-session"})
@@ -4072,6 +4207,21 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         assert_eq!(post_state["pa_state"]["backend_key"], "pa-fixture");
         assert_eq!(post_state["pa_state"]["model"], "post-model");
         let new_local_id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
+        ctx.bus.emit(crate::EventEnvelope::new(new_local_id, "message", json!({
+            "role":"assistant","text":"Implemented the change. Tests passed."
+        })));
+        let thread: Value = http.post(format!("{base}/api/v1/pa/threads/rotate"))
+            .bearer_auth("pa-token").json(&json!({})).send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(thread["rotated"], true);
+        assert!(thread["archived_episode_id"].is_string(), "{thread}");
+        assert!(thread["active_session_cursor"].is_null());
+        let fresh = send("fresh-thread", "new topic").await;
+        assert_ne!(fresh["session_id"], from_message_id);
+        let fresh_id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
+        crate::kill_session(axum::extract::Extension(ctx.clone()), axum::extract::Path(fresh_id)).await.unwrap();
+        bridge_server.abort();
+        peer_server.abort();
         crate::kill_session(axum::extract::Extension(ctx.clone()), axum::extract::Path(new_local_id)).await.unwrap();
         runtime_host.abort();
 

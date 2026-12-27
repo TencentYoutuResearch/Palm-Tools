@@ -518,6 +518,9 @@ impl Store {
                 || p.idempotency_key != m.idempotency_key
                 || p.in_reply_to != m.in_reply_to
                 || (!default_interrupt && p.interrupt != m.interrupt)
+                || (p.delegation_chain != m.delegation_chain
+                    && !(m.source.node_id != self.node_id && p.id == m.id
+                        && (p.delegation_chain.is_empty() || m.delegation_chain.is_empty())))
                 || p.hop_count != m.hop_count
                 || p.expires_at.saturating_sub(p.created_at)
                     != m.expires_at.saturating_sub(m.created_at)
@@ -810,6 +813,7 @@ mod query_tests {
             in_reply_to: None,
             interrupt: true,
             hop_count: 0,
+            delegation_chain: Vec::new(),
             created_at: now(),
             expires_at: now() + 60_000,
             status,

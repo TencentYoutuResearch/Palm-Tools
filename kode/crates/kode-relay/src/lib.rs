@@ -355,6 +355,7 @@ pub fn build_router(state: RelayState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/v1/pa/state", get(pa::state))
+        .route("/api/v1/pa/threads/rotate", post(pa::rotate))
         .route("/api/v1/pa/runtime", axum::routing::put(pa::runtime))
         .route("/api/v1/pa/messages", post(pa::message))
         .route("/api/v1/pa/proposals", get(pa::proposals))
@@ -499,6 +500,8 @@ async fn healthz(axum::extract::State(state): axum::extract::State<RelayState>) 
     if state.inner.state_db.is_some() {
         capabilities.push(kode_relay_protocol::FEATURE_DEVICE_SUMMARY);
         capabilities.push(kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC);
+        capabilities.push(kode_relay_protocol::FEATURE_PA_SESSION_ROTATE);
+        capabilities.push(kode_relay_protocol::FEATURE_PA_PARTNER_COMMS);
     }
     Json(json!({
         "status": "ok",

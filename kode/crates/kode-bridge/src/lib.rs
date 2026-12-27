@@ -778,6 +778,12 @@ fn build_session_env(
         ));
     }
     env.push(("KODE_SESSION_ID".to_string(), id.to_string()));
+    env.push(("KODE_GUI_PROCESS_ID".into(), std::process::id().to_string()));
+    if std::env::var("KODE_GUI_RUNTIME").as_deref() != Ok("1") {
+        if let Some(origin) = session_mcp::headless_origin(ctx) {
+            env.push(("KODE_SESSION_MCP_ORIGIN".into(), origin));
+        }
+    }
     env.push(("KODE_BACKEND_KEY".to_string(), backend_key.to_string()));
     env.push((
         "KODE_MEMORY_ROOT".to_string(),
@@ -1248,6 +1254,7 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/pa/messages", post(messaging::pa_local::message))
         .route("/api/v1/pa/messages/:id", get(messaging::pa_local::message_state))
         .route("/api/v1/pa/proposals", get(messaging::pa_local::proposals))
+        .route("/api/v1/pa/threads/rotate", post(messaging::pa_local::rotate))
         .route("/api/v1/pa/proposals/:id/review", post(messaging::pa_local::review))
         .route("/api/v1/pa/profile", get(messaging::pa_local::profile).put(messaging::pa_local::update_profile))
         .route("/api/v1/pa/profile/episodes", delete(messaging::pa_local::delete_episodes))
@@ -1765,6 +1772,10 @@ async fn create_session(
             persona,
         ) {
             backend.args = args;
+        } else if req.title.as_deref() == Some("PA") {
+            if let Some(prompt) = req.prompt.as_mut() {
+                *prompt = format!("<pa-brief>\n{persona}\n</pa-brief>\n\n{prompt}");
+            }
         }
     }
     if backend.acp.is_none() && backend.protocol_key(&req.backend_key) == "codebuddy" {

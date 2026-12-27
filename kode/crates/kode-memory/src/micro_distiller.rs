@@ -6,6 +6,35 @@ use kode_relay_protocol::{PaEpisode, PaEpisodePointer, PaEpisodeSource};
 pub struct MicroDistiller;
 
 impl MicroDistiller {
+    pub fn archive(
+        timestamp_ms: i64,
+        workspace: String,
+        pointer: PaEpisodePointer,
+        transcript: &str,
+    ) -> Option<PaEpisode> {
+        if transcript.trim().is_empty() {
+            return None;
+        }
+        if let Some(episode) = Self::distill(
+            timestamp_ms, workspace.clone(), PaEpisodeSource::Session, pointer.clone(), transcript,
+        ) {
+            return Some(episode);
+        }
+        Some(PaEpisode {
+            id: serde_json::to_string(&(
+                &pointer.device_id, &pointer.session_id, pointer.seq_range,
+            )).ok()?,
+            timestamp_ms,
+            workspace,
+            source: PaEpisodeSource::Session,
+            summary: "PA conversation archived".into(),
+            decisions: Vec::new(),
+            signals: Vec::new(),
+            open_loops: Vec::new(),
+            pointer,
+        })
+    }
+
     pub fn distill(
         timestamp_ms: i64,
         workspace: String,

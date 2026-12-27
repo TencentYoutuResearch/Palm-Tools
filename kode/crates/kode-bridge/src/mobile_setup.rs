@@ -291,6 +291,45 @@ fn resolve_backend_route(
 }
 
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
+    if kind == "pa.threads.rotate" {
+        use axum::response::IntoResponse;
+        let input = match serde_json::from_value(payload) {
+            Ok(input) => input,
+            Err(error) => return (400, json!({"error":"bad_request", "detail":error.to_string()})),
+        };
+        return match crate::messaging::pa_local::rotate(
+            axum::extract::Extension(ctx), Some(axum::Json(input)),
+        ).await {
+            Ok(axum::Json(value)) => (200, value),
+            Err(error) => {
+                let response = error.into_response();
+                let status = response.status().as_u16();
+                let body = axum::body::to_bytes(response.into_body(), 4096).await.ok()
+                    .and_then(|body| serde_json::from_slice(&body).ok()).unwrap_or(Value::Null);
+                (status, body)
+            }
+        };
+    }
+    if kind == "pa.team.proposals.list" || kind == "pa.team.proposals.review" {
+        use crate::messaging::pa_local;
+        let result = if kind == "pa.team.proposals.list" {
+            pa_local::team_proposals(&ctx, payload["pending"].as_bool().unwrap_or(true))
+        } else {
+            let Some(id) = payload["id"].as_str().filter(|id| id.starts_with("task-pa-")) else {
+                return (400, json!({"error":"bad_request","detail":"Invalid team proposal ID"}));
+            };
+            let input = match serde_json::from_value(payload["review"].clone()) {
+                Ok(input) => input,
+                Err(error) => return (400, json!({"error":"bad_request","detail":error.to_string()})),
+            };
+            pa_local::review(axum::extract::Extension(ctx), axum::extract::Path(id.into()), axum::Json(input))
+                .await.map(|axum::Json(value)| value)
+        };
+        return match result {
+            Ok(value) => (200, value),
+            Err(error) => (error.0.as_u16(), json!({"error":"team_proposal","detail":error.1})),
+        };
+    }
     if kind == kode_relay_protocol::SETUP_KIND_FILE_PREVIEW {
         return crate::file_preview::remote::file(&ctx, payload).await;
     }

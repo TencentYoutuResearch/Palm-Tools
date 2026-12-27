@@ -393,7 +393,7 @@ async fn open(state: &RelayState, headers: &HeaderMap) -> Result<(Caller, String
 }
 
 /// Read-only desktop request; a missing reply becomes 504.
-async fn request(
+pub(crate) async fn request(
     state: &RelayState,
     caller: &Caller,
     device_id: &str,
@@ -512,7 +512,7 @@ pub(crate) fn complete(
     }
 }
 
-fn response((status, body): Reply) -> Response {
+pub(crate) fn response((status, body): Reply) -> Response {
     (
         StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
         Json(body),

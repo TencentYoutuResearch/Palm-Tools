@@ -103,6 +103,7 @@ mod tests {
                 in_reply_to: None,
                 interrupt: true,
                 hop_count: 2,
+                delegation_chain: Vec::new(),
                 created_at: 1,
                 expires_at: 2,
                 status: Status::Received,

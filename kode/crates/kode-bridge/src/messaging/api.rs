@@ -1021,6 +1021,10 @@ async fn send(
     Json(mut input): Json<serde_json::Value>,
 ) -> Result<Json<Message>> {
     let paths = input.as_object_mut().and_then(|object| object.remove("images"));
+    let delegation_chain = input.as_object_mut().and_then(|object| object.remove("delegation_chain"))
+        .map(serde_json::from_value::<Vec<String>>).transpose()
+        .map_err(|_| Error(StatusCode::BAD_REQUEST, "Invalid delegation chain".into()))?
+        .unwrap_or_default();
     let managed = match input.as_object_mut().and_then(|object| object.remove("managed_assignment")) {
         None => false,
         Some(serde_json::Value::Bool(value)) => value,
@@ -1057,7 +1061,7 @@ async fn send(
     }
     let reply = req.in_reply_to.clone();
     let content = req.content.clone();
-    let sent = hub.send_with_images(&source, req, images, managed, default_interrupt)?;
+    let sent = hub.send_with_lineage(&source, req, images, managed, default_interrupt, delegation_chain)?;
     // A child's "状态：完成" reply is a completion signal: mark it done and
     // let the existing cascade/release chain run immediately.
     let done = super::session_lifecycle::mark_done_on_completion(&hub, &source, &content, reply.as_deref())
@@ -1905,6 +1909,11 @@ struct NativeResolution { native_id:u64, process_id:u64 }
 async fn resolve_native(State(hub):State<Arc<Hub>>,h:HeaderMap,Json(input):Json<NativeResolution>)->Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
     let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
+    if input.process_id == u64::from(std::process::id())
+        && ctx.sessions.lock().contains_key(&input.native_id)
+    {
+        return native_credential(State(hub), h, Path(input.native_id)).await;
+    }
     let id=ctx.runtimes.shared_identities().iter().find(|row|row["dto"]["runtime"]=="gui" && row["dto"]["native_runtime_id"]==input.native_id && row["dto"]["native_process_id"]==input.process_id).and_then(|row|row["local_id"].as_u64()).ok_or_else(||Error(StatusCode::NOT_FOUND,"GUI session has not published yet".into()))?;
     native_credential(State(hub),h,Path(id)).await
 }

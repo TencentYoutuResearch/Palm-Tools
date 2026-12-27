@@ -274,6 +274,143 @@ pub(super) fn create(hub: &Hub, bot: &Bot, args: Value) -> Result<Value> {
     Ok(json!({"task_id": task.id, "task": task}))
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "evolution_action", rename_all = "snake_case")]
+enum Evolution {
+    EvolvePartnerMemory { bot_id: String, rule: String },
+    TunePartnerConfig {
+        bot_id: String,
+        model: Option<String>,
+        backend_key: Option<String>,
+        tagline: Option<String>,
+    },
+    CreatePartner {
+        name: String,
+        backend_key: String,
+        tagline: Option<String>,
+        model: Option<String>,
+        system_prompt: String,
+    },
+}
+
+pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
+    let evolution: Evolution = serde_json::from_value(args.clone()).map_err(|err| denied(err.to_string()))?;
+    let title = args["title"].as_str().filter(|s| !s.trim().is_empty() && s.chars().count() <= 200)
+        .ok_or_else(|| denied("A title of up to 200 characters is required"))?;
+    let key = args["idempotency_key"].as_str().filter(|key| crate::messaging::model::valid_id(key))
+        .ok_or_else(|| denied("Invalid idempotency key"))?;
+    let evidence = args["evidence"].as_str().filter(|s| !s.trim().is_empty() && s.chars().count() <= 4000)
+        .ok_or_else(|| denied("Evidence must contain 1–4000 characters"))?;
+    let bot_id = match &evolution {
+        Evolution::EvolvePartnerMemory { bot_id, rule } => {
+            if rule.trim().is_empty() || rule.chars().count() > 4000 {
+                return Err(denied("Rule must contain 1–4000 characters"));
+            }
+            Some(bot_id)
+        }
+        Evolution::TunePartnerConfig { bot_id, .. } => Some(bot_id),
+        Evolution::CreatePartner { name, backend_key, system_prompt, .. } => {
+            if name.trim().is_empty() || backend_key.trim().is_empty() || system_prompt.trim().is_empty() {
+                return Err(denied("Name, backend key and system prompt are required"));
+            }
+            None
+        }
+    };
+    if let Some(bot_id) = bot_id {
+        bots::resolve(hub, bot_id).map_err(|err| denied(err.to_string()))?;
+    }
+    let id = format!("task-pa-{}", &super::store::digest(key)[..40]);
+    let evolution = json!(evolution);
+    let payload = json!({"proposal":{"category":evolution["evolution_action"], "evolution":evolution}});
+    let _gate = hub.ext.approval_gate.lock();
+    if let Some(task) = hub.ext.store.task(&id)? {
+        if task.title != title || task.detail != evidence
+            || task.payload["proposal"]["evolution"] != evolution
+        {
+            return Err(Error(StatusCode::CONFLICT, "Idempotency key already used".into()));
+        }
+        return Ok(json!({"task_id":task.id,"task":task}));
+    }
+    let now = crate::now_ms();
+    let task = TaskRecord {
+        id, bot: bot_id.map_or_else(|| "pa".into(), |id| id.clone()),
+        kind: "proposal".into(), title: title.into(), detail: evidence.into(),
+        status: "needs_user".into(), reason: String::new(), payload,
+        session_id: None, session_uuid: None, due: None, nudged: 0,
+        last_activity: now, created: now, updated: now, closed: None,
+    };
+    hub.ext.store.save_task(&task)?;
+    Ok(json!({"task_id":task.id,"task":task}))
+}
+
+fn apply_evolution(hub: &Hub, id: &str, evolution: Evolution) -> Result<()> {
+    let apply = |bot| bots::change(hub, bots::Change::Upsert { bot }).map_err(|err| denied(err.to_string()));
+    match evolution {
+        Evolution::CreatePartner { name, backend_key, tagline, model, system_prompt } => {
+            let bot_id = format!("pa-{}", &super::store::digest(id)[..24]);
+            let bot = serde_json::from_value(json!({
+                "name":name, "backend_key":backend_key,
+                "tagline":tagline, "model":model, "persona":system_prompt,
+            })).map_err(|err| denied(err.to_string()))?;
+            bots::create_for_evolution(hub, bot, &bot_id).map_err(|err| denied(err.to_string()))?;
+        }
+        Evolution::TunePartnerConfig { bot_id, model, backend_key, tagline } => {
+            let (mut bot, _) = bots::resolve(hub, &bot_id).map_err(|err| denied(err.to_string()))?;
+            if model.is_some() { bot.model = model; }
+            if tagline.is_some() { bot.tagline = tagline; }
+            if let Some(backend_key) = backend_key { bot.backend_key = backend_key; }
+            apply(bot)?;
+        }
+        Evolution::EvolvePartnerMemory { bot_id, rule } => {
+            use kode_memory::{fact::Scope, store::{ProposeResult, Verdict}};
+            let (bot, root) = bots::resolve(hub, &bot_id).map_err(|err| denied(err.to_string()))?;
+            let workspace = bot.ensure_workspace(&root).map_err(|err| denied(err.to_string()))?;
+            let expected = root.canonicalize().map_err(|err| denied(err.to_string()))?;
+            let workspace = workspace.canonicalize().map_err(|err| denied(err.to_string()))?;
+            if !workspace.starts_with(&expected) {
+                return Err(denied("Partner workspace is outside the partner root"));
+            }
+            let path = workspace.join("MEMORY.md");
+            if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.len() > 1_048_576) {
+                return Err(denied("Partner MEMORY.md exceeds 1 MiB"));
+            }
+            let existing = crate::messaging::bot_prompt::read_safe_rule_file(
+                &workspace, &workspace, "MEMORY.md",
+            ).map_err(|err| denied(err.to_string()))?;
+            let marker = format!("<!-- {id} -->");
+            let memory = hub.ctx.upgrade().and_then(|ctx| ctx.effective_memory())
+                .ok_or_else(|| denied("Memory store is unavailable"))?;
+            let mut memory = memory.store.try_lock().map_err(|_| {
+                Error(StatusCode::SERVICE_UNAVAILABLE, "Memory store busy; retry approval".into())
+            })?;
+            let pending = memory.list_pending().map_err(|err| denied(err.to_string()))?;
+            let result = if let Some(fact) = pending.iter().find(|fact| fact.meta.author == id) {
+                ProposeResult::Accepted { id: fact.meta.id.clone() }
+            } else {
+                memory.propose(id, None, Scope::Bot(bot_id), &rule, vec![], None, None,
+                    None, false, None, None).map_err(|err| denied(err.to_string()))?
+            };
+            match result {
+                ProposeResult::Accepted { id } => {
+                    memory.review(&id, Verdict::Approve).map_err(|err| denied(err.to_string()))?;
+                }
+                ProposeResult::AutoCommitted { .. } | ProposeResult::Promoted { .. }
+                | ProposeResult::Merged { .. } | ProposeResult::Duplicate(_) => {}
+                _ => return Err(denied("Memory store did not admit the rule")),
+            }
+            let before = existing.as_deref().unwrap_or_default();
+            if !before.contains(&marker) {
+                let rule = rule.split_whitespace().collect::<Vec<_>>().join(" ");
+                let next = format!("{before}\n{marker}\n- {rule}\n");
+                crate::messaging::bot_prompt::write_if_changed_atomic(
+                    &workspace, "MEMORY.md", &next, existing.as_deref(),
+                ).map_err(|err| denied(err.to_string()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Review {
     Approve,
@@ -290,6 +427,23 @@ pub(super) fn review(hub: &Hub, id: &str, action: Review) -> Result<TaskRecord> 
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Proposal not found".into()))?;
     if task.kind != "proposal" || task.status != "needs_user" {
         return Err(denied("Proposal is no longer awaiting review"));
+    }
+    if let Some(evolution) = task.payload["proposal"].get("evolution") {
+        let decision = match action {
+            Review::Approve | Review::Trust => {
+                apply_evolution(hub, id, serde_json::from_value(evolution.clone())
+                    .map_err(|err| denied(err.to_string()))?)?;
+                "approve_once"
+            }
+            Review::Ignore => "ignore_demote",
+            Review::Draft => return Err(denied("Team evolution requires an approval decision")),
+        };
+        task.status = if matches!(action, Review::Ignore) { "cancelled" } else { "done" }.into();
+        task.updated = crate::now_ms();
+        task.closed = Some(task.updated);
+        task.payload["proposal"]["action_taken"] = json!(decision);
+        store.save_proposal_decision(&task, &[])?;
+        return Ok(task);
     }
     let (mut bot, root) = bots::resolve(hub, &task.bot).map_err(|err| denied(err.to_string()))?;
     let now = crate::now_ms();
