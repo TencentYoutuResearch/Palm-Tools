@@ -89,17 +89,33 @@ class PaDeviceSummary {
   }
 }
 
+String? _nonEmptyString(Object? raw) {
+  if (raw is! String) return null;
+  final trimmed = raw.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
+int? _parseSessionId(Object? raw) {
+  if (raw is num) return raw.toInt();
+  if (raw is String) return int.tryParse(raw.trim());
+  return null;
+}
+
 class PaStateInfo {
   final String? primaryDeviceId;
   final int paEpoch;
   final int leaseExpiresAtMs;
   final String? activeSessionCursor;
+  final String? backendKey;
+  final String? model;
 
   const PaStateInfo({
     this.primaryDeviceId,
     this.paEpoch = 0,
     this.leaseExpiresAtMs = 0,
     this.activeSessionCursor,
+    this.backendKey,
+    this.model,
   });
 
   factory PaStateInfo.fromJson(Map<String, dynamic> j) => PaStateInfo(
@@ -107,6 +123,24 @@ class PaStateInfo {
     paEpoch: (j['pa_epoch'] as num?)?.toInt() ?? 0,
     leaseExpiresAtMs: (j['lease_expires_at_ms'] as num?)?.toInt() ?? 0,
     activeSessionCursor: j['active_session_cursor'] as String?,
+    backendKey: _nonEmptyString(j['backend_key']),
+    model: _nonEmptyString(j['model']),
+  );
+
+  PaStateInfo copyWith({
+    String? primaryDeviceId,
+    int? paEpoch,
+    int? leaseExpiresAtMs,
+    String? activeSessionCursor,
+    String? backendKey,
+    String? model,
+  }) => PaStateInfo(
+    primaryDeviceId: primaryDeviceId ?? this.primaryDeviceId,
+    paEpoch: paEpoch ?? this.paEpoch,
+    leaseExpiresAtMs: leaseExpiresAtMs ?? this.leaseExpiresAtMs,
+    activeSessionCursor: activeSessionCursor ?? this.activeSessionCursor,
+    backendKey: backendKey ?? this.backendKey,
+    model: model ?? this.model,
   );
 
   /// Parsed persistent PA session ID from `active_session_cursor`.
@@ -114,6 +148,34 @@ class PaStateInfo {
     final raw = activeSessionCursor?.trim();
     if (raw == null || raw.isEmpty) return null;
     return int.tryParse(raw);
+  }
+}
+
+/// Response from `PUT /api/v1/pa/runtime`.
+class PaRuntimeUpdateResponse {
+  final String? backendKey;
+  final String? model;
+  final int? sessionId;
+  final String? rawSessionId;
+  final bool rotated;
+
+  const PaRuntimeUpdateResponse({
+    this.backendKey,
+    this.model,
+    this.sessionId,
+    this.rawSessionId,
+    this.rotated = false,
+  });
+
+  factory PaRuntimeUpdateResponse.fromJson(Map<String, dynamic> j) {
+    final rawSession = j['session_id'];
+    return PaRuntimeUpdateResponse(
+      backendKey: _nonEmptyString(j['backend_key']),
+      model: _nonEmptyString(j['model']),
+      sessionId: _parseSessionId(rawSession),
+      rawSessionId: rawSession == null ? null : '$rawSession',
+      rotated: j['rotated'] as bool? ?? false,
+    );
   }
 }
 
@@ -177,6 +239,20 @@ class PaStateResponse {
 
   int get onlineDeviceCount => devices.where((d) => d.online).length;
   int? get activeSessionId => paState.activeSessionId;
+
+  PaStateResponse copyWith({
+    PaStateInfo? paState,
+    PaSnapshot? snapshot,
+    List<PaDeviceSummary>? devices,
+    int? pendingInboxCount,
+    int? pendingProposalsCount,
+  }) => PaStateResponse(
+    paState: paState ?? this.paState,
+    snapshot: snapshot ?? this.snapshot,
+    devices: devices ?? this.devices,
+    pendingInboxCount: pendingInboxCount ?? this.pendingInboxCount,
+    pendingProposalsCount: pendingProposalsCount ?? this.pendingProposalsCount,
+  );
 }
 
 class PaMessageReceipt {

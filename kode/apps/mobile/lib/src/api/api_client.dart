@@ -1148,6 +1148,33 @@ class ApiClient {
     );
   }
 
+  /// `PUT /api/v1/pa/runtime` — update PA runtime backend and/or model.
+  ///
+  /// When `backend_key` changes, the server rotates to a new PA main session
+  /// (`rotated: true` + new `session_id`) while preserving all PA memory.
+  Future<PaRuntimeUpdateResponse> updatePaRuntime({
+    String? backendKey,
+    String? model,
+  }) async {
+    final trimmedBackend = backendKey?.trim();
+    final trimmedModel = model?.trim();
+    final resp = await _dio.put(
+      '/api/v1/pa/runtime',
+      data: {
+        if (trimmedBackend != null && trimmedBackend.isNotEmpty)
+          'backend_key': trimmedBackend,
+        if (trimmedModel != null && trimmedModel.isNotEmpty)
+          'model': trimmedModel,
+      },
+    );
+    _check(resp);
+    return PaRuntimeUpdateResponse.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
   /// `POST /api/v1/pa/messages` — accepts 200 (dispatched) or 202 (queued_offline).
   Future<PaMessageReceipt> sendPaMessage({
     required String text,
