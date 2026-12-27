@@ -4306,6 +4306,13 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         assert_eq!(thread["rotated"], true);
         assert!(thread["archived_episode_id"].is_string(), "{thread}");
         assert!(thread["active_session_cursor"].is_null());
+        // Rotation updates the desktop immediately. The Relay cursor follows
+        // when the desktop publishes its next PA summary.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !read_state().await["pa_state"]["active_session_cursor"].is_null() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
         let fresh = send("fresh-thread", "new topic").await;
         assert_ne!(fresh["session_id"], from_message_id);
         let fresh_id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
