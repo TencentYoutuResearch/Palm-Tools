@@ -18,8 +18,10 @@ import '../../state/providers.dart';
 import '../bots/bot_tasks_screen.dart';
 import '../glass.dart';
 import '../memory/memory_screen.dart';
+import '../sessions/session_detail_screen.dart';
 import '../theme.dart';
 import 'pa_chat_view.dart';
+import 'pa_dispatches_sheet.dart';
 import 'pa_entry_card.dart';
 import 'pa_memory_screen.dart';
 
@@ -64,6 +66,8 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   PaMentionDraft? _pendingMention;
   int _mentionNonce = 0;
   bool _rotatingTopic = false;
+  ({PaProposal proposal, PaReviewAction action})? _proposalConflict;
+  bool _retryingConflict = false;
   final Set<String> _reviewingIds = <String>{};
   final Set<String> _busyBotTaskIds = <String>{};
 
@@ -81,8 +85,24 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
       ref.read(paStateProvider.notifier).refresh(),
       ref.read(paProposalsProvider.notifier).refresh(),
       ref.read(paProfileProvider.notifier).refresh(),
+      ref.read(paRevisionsProvider.notifier).refresh(),
       ref.read(botTasksProvider.notifier).refresh(),
     ]);
+  }
+
+  void _openSessionById(int sessionId) {
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      unawaited(router.push('/sessions/$sessionId'));
+      return;
+    }
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => SessionDetailScreen(sessionId: sessionId),
+        ),
+      ),
+    );
   }
 
   Future<void> _rotateNewTopic() async {
@@ -207,9 +227,17 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
       await ref
           .read(paProposalsProvider.notifier)
           .review(proposal, action: action);
+      if (mounted && _proposalConflict?.proposal.id == proposal.id) {
+        setState(() => _proposalConflict = null);
+      }
     } on ApiException catch (error) {
       if (!mounted) return;
       final s = AppStrings.of(context);
+      if (error.status == 409) {
+        setState(() {
+          _proposalConflict = (proposal: proposal, action: action);
+        });
+      }
       final msg = error.status == 409
           ? s.paConflictRefreshed
           : (error.detail.isNotEmpty ? error.detail : error.error);
@@ -221,6 +249,39 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
       ).showSnackBar(SnackBar(content: Text('$error')));
     } finally {
       if (mounted) setState(() => _reviewingIds.remove(proposal.id));
+    }
+  }
+
+  Future<void> _retryProposalConflict() async {
+    final conflict = _proposalConflict;
+    if (conflict == null || _retryingConflict) return;
+    setState(() => _retryingConflict = true);
+    try {
+      await ref.read(paProposalsProvider.notifier).refresh();
+      if (!mounted) return;
+      final latestList =
+          ref.read(paProposalsProvider).valueOrNull?.data ??
+          const <PaProposal>[];
+      PaProposal? latest;
+      for (final item in latestList) {
+        if (item.id == conflict.proposal.id) {
+          latest = item;
+          break;
+        }
+      }
+      if (latest == null || !latest.isPending) {
+        setState(() => _proposalConflict = null);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppStrings.of(context).paConflictResolvedElsewhere),
+          ),
+        );
+        return;
+      }
+      setState(() => _proposalConflict = null);
+      await _reviewProposal(latest, conflict.action);
+    } finally {
+      if (mounted) setState(() => _retryingConflict = false);
     }
   }
 
@@ -538,9 +599,38 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     final isInitialLoading =
         (proposalsAsync.isLoading && !paUnsupported && paProposals.isEmpty) &&
         (botTasksAsync.isLoading && allBotTasks.isEmpty);
+    final devices =
+        ref.watch(
+          paStateProvider.select((v) => v.valueOrNull?.data?.devices),
+        ) ??
+        const <PaDeviceSummary>[];
+    final dispatchItems = paDispatchItemsFor(devices: devices);
 
     return Column(
       children: [
+        if (dispatchItems.isNotEmpty)
+          PaActiveDispatchesBar(
+            items: dispatchItems,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            onTap: () => showPaDispatchesSheet(
+              context,
+              items: dispatchItems,
+              onOpenSession: _openSessionById,
+            ),
+          ),
+        if (_proposalConflict != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: _PaCasConflictBanner(
+              bannerKey: const ValueKey('pa-proposal-conflict-banner'),
+              retryKey: const ValueKey('pa-proposal-conflict-retry'),
+              dismissKey: const ValueKey('pa-proposal-conflict-dismiss'),
+              subtitle: _proposalConflict!.proposal.title,
+              busy: _retryingConflict,
+              onRetry: _retryProposalConflict,
+              onDismiss: () => setState(() => _proposalConflict = null),
+            ),
+          ),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
@@ -735,6 +825,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
           return _PaUnsupportedCard(onRetry: _refreshAll);
         }
         final devices = result.data?.devices ?? const <PaDeviceSummary>[];
+        final dispatchItems = paDispatchItemsFor(devices: devices);
         if (devices.isEmpty) {
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
@@ -756,17 +847,33 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
             ],
           );
         }
-        return RefreshIndicator(
-          onRefresh: _refreshAll,
-          child: ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-            itemCount: devices.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (context, index) => _PaDeviceCard(
-              device: devices[index],
-              onSelectPartner: _commandPartnerInChat,
+        return Column(
+          children: [
+            if (dispatchItems.isNotEmpty)
+              PaActiveDispatchesBar(
+                items: dispatchItems,
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                onTap: () => showPaDispatchesSheet(
+                  context,
+                  items: dispatchItems,
+                  onOpenSession: _openSessionById,
+                ),
+              ),
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: _refreshAll,
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                  itemCount: devices.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 10),
+                  itemBuilder: (context, index) => _PaDeviceCard(
+                    device: devices[index],
+                    onSelectPartner: _commandPartnerInChat,
+                  ),
+                ),
+              ),
             ),
-          ),
+          ],
         );
       },
     );
@@ -847,8 +954,10 @@ class _PaProposalCard extends StatelessWidget {
       if (proposal.targetDeviceId != null &&
           proposal.targetDeviceId!.trim().isNotEmpty)
         proposal.targetDeviceId!.trim(),
-      if (proposal.category.isNotEmpty) proposal.category,
+      if (proposal.category.isNotEmpty)
+        s.paProposalCategoryLabel(proposal.category),
     ];
+    final patchSummary = proposal.configPatchSummary;
 
     return GlassSurface(
       key: ValueKey('pa-proposal-card-${proposal.id}'),
@@ -927,6 +1036,37 @@ class _PaProposalCard extends StatelessWidget {
               style: TextStyle(
                 fontSize: 11,
                 color: colors.onSurfaceVariant.withValues(alpha: .82),
+              ),
+            ),
+          ],
+          if (patchSummary != null) ...[
+            const SizedBox(height: 7),
+            Container(
+              key: ValueKey('pa-proposal-patch-${proposal.id}'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: dark
+                    ? Colors.white.withValues(alpha: .04)
+                    : colors.onSurface.withValues(alpha: .035),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: dark
+                      ? Colors.white.withValues(alpha: .07)
+                      : colors.onSurface.withValues(alpha: .07),
+                  width: .6,
+                ),
+              ),
+              child: Text(
+                patchSummary,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: 'Menlo',
+                  fontSize: 11,
+                  height: 1.4,
+                  color: colors.onSurface.withValues(alpha: .84),
+                ),
               ),
             ),
           ],
@@ -1393,6 +1533,116 @@ class _PaUnsupportedCard extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _PaCasConflictBanner extends StatelessWidget {
+  const _PaCasConflictBanner({
+    required this.bannerKey,
+    required this.retryKey,
+    required this.dismissKey,
+    required this.subtitle,
+    required this.busy,
+    required this.onRetry,
+    required this.onDismiss,
+  });
+
+  final Key bannerKey;
+  final Key retryKey;
+  final Key dismissKey;
+  final String subtitle;
+  final bool busy;
+  final VoidCallback onRetry;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final accent = dark ? KillLaColors.warning : KillLaColors.lightWarning;
+
+    return GlassSurface(
+      key: bannerKey,
+      radius: 16,
+      blur: false,
+      borderColor: accent.withValues(alpha: dark ? .42 : .34),
+      padding: const EdgeInsets.fromLTRB(13, 11, 12, 11),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.sync_problem_rounded, size: 16, color: accent),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  s.paConflictTitle,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                  ),
+                ),
+              ),
+              InkWell(
+                key: dismissKey,
+                borderRadius: BorderRadius.circular(10),
+                onTap: busy ? null : onDismiss,
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 16,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (subtitle.trim().isNotEmpty) ...[
+            const SizedBox(height: 3),
+            Text(
+              subtitle.trim(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11.5, color: colors.onSurfaceVariant),
+            ),
+          ],
+          const SizedBox(height: 9),
+          Row(
+            children: [
+              FilledButton.tonal(
+                key: retryKey,
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: busy ? null : onRetry,
+                child: busy
+                    ? const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(strokeWidth: 1.8),
+                      )
+                    : Text(
+                        s.paConflictRefreshRetry,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

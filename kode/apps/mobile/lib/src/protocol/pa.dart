@@ -41,15 +41,117 @@ enum PaReviewAction {
 class PaPartnerTask {
   final String label;
   final bool idle;
+  final String? taskId;
+  final String? botId;
+  final String? botName;
+  final String? deviceId;
+  final String? sessionId;
+  final String? messagingSessionId;
+  final String? status;
+  final String? kind;
+  final int? updatedAtMs;
 
-  const PaPartnerTask({required this.label, required this.idle});
+  const PaPartnerTask({
+    required this.label,
+    required this.idle,
+    this.taskId,
+    this.botId,
+    this.botName,
+    this.deviceId,
+    this.sessionId,
+    this.messagingSessionId,
+    this.status,
+    this.kind,
+    this.updatedAtMs,
+  });
+
+  int? get sessionNumericId => _parseSessionId(sessionId);
+
+  bool get isActive {
+    if (!idle) return true;
+    final s = status?.trim().toLowerCase();
+    return s == 'contacting' ||
+        s == 'in_progress' ||
+        s == 'running' ||
+        s == 'working' ||
+        s == 'busy' ||
+        s == 'queued_offline';
+  }
 
   factory PaPartnerTask.fromJson(Map<String, dynamic> j) => PaPartnerTask(
     label: j['label'] as String? ?? '',
     idle: j['idle'] as bool? ?? false,
+    taskId: _nonEmptyString(j['task_id']),
+    botId: _nonEmptyString(j['bot_id']),
+    botName: _nonEmptyString(j['bot_name']),
+    deviceId: _nonEmptyString(j['device_id']),
+    sessionId: _stringifyId(j['session_id']),
+    messagingSessionId: _stringifyId(j['messaging_session_id']),
+    status: _nonEmptyString(j['status']),
+    kind: _nonEmptyString(j['kind']),
+    updatedAtMs: (j['updated_at_ms'] as num?)?.toInt(),
   );
 
-  Map<String, dynamic> toJson() => {'label': label, 'idle': idle};
+  Map<String, dynamic> toJson() => {
+    'label': label,
+    'idle': idle,
+    if (taskId != null) 'task_id': taskId,
+    if (botId != null) 'bot_id': botId,
+    if (botName != null) 'bot_name': botName,
+    if (deviceId != null) 'device_id': deviceId,
+    if (sessionId != null) 'session_id': sessionId,
+    if (messagingSessionId != null) 'messaging_session_id': messagingSessionId,
+    if (status != null) 'status': status,
+    if (kind != null) 'kind': kind,
+    if (updatedAtMs != null) 'updated_at_ms': updatedAtMs,
+  };
+}
+
+class PaActiveContact {
+  final String dispatchId;
+  final String botId;
+  final String botName;
+  final String deviceId;
+  final String mode; // 'ask' | 'task'
+  final String summary;
+  final String status;
+  final String? targetSessionId;
+  final String? messagingSessionId;
+  final int updatedAtMs;
+
+  const PaActiveContact({
+    required this.dispatchId,
+    required this.botId,
+    required this.botName,
+    required this.deviceId,
+    this.mode = 'task',
+    this.summary = '',
+    this.status = 'contacting',
+    this.targetSessionId,
+    this.messagingSessionId,
+    this.updatedAtMs = 0,
+  });
+
+  int? get targetSessionNumericId => _parseSessionId(targetSessionId);
+
+  bool get isActive {
+    final s = status.trim().toLowerCase();
+    return s == 'contacting' || s == 'queued_offline' || s == 'in_progress';
+  }
+
+  factory PaActiveContact.fromJson(Map<String, dynamic> j) => PaActiveContact(
+    dispatchId: _nonEmptyString(j['dispatch_id']) ?? '',
+    botId: _nonEmptyString(j['bot_id']) ?? '',
+    botName:
+        _nonEmptyString(j['bot_name']) ?? _nonEmptyString(j['bot_id']) ?? '',
+    deviceId: _nonEmptyString(j['device_id']) ?? '',
+    mode: _nonEmptyString(j['mode']) ?? 'task',
+    summary: _nonEmptyString(j['summary']) ?? '',
+    status: _nonEmptyString(j['status']) ?? 'contacting',
+    targetSessionId: _stringifyId(j['target_session_id']),
+    messagingSessionId: _stringifyId(j['messaging_session_id']),
+    updatedAtMs: (j['updated_at_ms'] as num?)?.toInt() ?? 0,
+  );
 }
 
 class PaPartnerSummary {
@@ -121,6 +223,7 @@ class PaDeviceSummary {
   final bool online;
   final List<String> workspaces;
   final List<PaPartnerSummary> partners;
+  final List<PaActiveContact> activeContacts;
   final List<PaPartnerTask> partnerTasks;
   final Object? quotas;
 
@@ -129,6 +232,7 @@ class PaDeviceSummary {
     required this.online,
     this.workspaces = const [],
     this.partners = const [],
+    this.activeContacts = const [],
     this.partnerTasks = const [],
     this.quotas,
   });
@@ -143,6 +247,16 @@ class PaDeviceSummary {
         .whereType<Map>()
         .map((e) => PaPartnerSummary.fromJson(Map<String, dynamic>.from(e)))
         .where((p) => p.name.trim().isNotEmpty || p.botId.trim().isNotEmpty)
+        .toList(growable: false),
+    activeContacts: ((j['active_contacts'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => PaActiveContact.fromJson(Map<String, dynamic>.from(e)))
+        .where(
+          (c) =>
+              c.dispatchId.isNotEmpty ||
+              c.botName.isNotEmpty ||
+              c.summary.isNotEmpty,
+        )
         .toList(growable: false),
     partnerTasks: ((j['partner_tasks'] as List?) ?? const [])
         .whereType<Map>()
@@ -164,6 +278,13 @@ String? _nonEmptyString(Object? raw) {
   if (raw is! String) return null;
   final trimmed = raw.trim();
   return trimmed.isEmpty ? null : trimmed;
+}
+
+String? _stringifyId(Object? raw) {
+  if (raw == null) return null;
+  if (raw is String) return _nonEmptyString(raw);
+  if (raw is num) return '${raw.toInt()}';
+  return _nonEmptyString('$raw');
 }
 
 int? _parseSessionId(Object? raw) {
@@ -467,6 +588,59 @@ class PaProposal {
     return null;
   }
 
+  /// Concise single-block summary of config/patch/rule/route changes carried
+  /// inside evolution & patrol proposals.
+  String? get configPatchSummary {
+    final direct =
+        _nonEmptyString(payload['patch_summary']) ??
+        _nonEmptyString(payload['diff_summary']) ??
+        _nonEmptyString(payload['diff']) ??
+        _nonEmptyString(payload['rule']);
+    if (direct != null) return direct;
+
+    final configLike =
+        payload['config'] ??
+        payload['config_patch'] ??
+        payload['patch'] ??
+        payload['changes'] ??
+        payload['route'] ??
+        payload['dod_rule'] ??
+        payload['memory_patch'];
+    if (configLike is String) return _nonEmptyString(configLike);
+    if (configLike is Map && configLike.isNotEmpty) {
+      final pairs = <String>[];
+      for (final entry in configLike.entries) {
+        final v = entry.value;
+        if (v == null) continue;
+        final text = v is List
+            ? v.take(3).join(', ')
+            : (v is Map ? '{${v.keys.take(3).join(', ')}}' : '$v');
+        if (text.trim().isNotEmpty) {
+          pairs.add('${entry.key}: ${text.trim()}');
+        }
+        if (pairs.length >= 4) break;
+      }
+      if (pairs.isNotEmpty) return pairs.join(' · ');
+    }
+    if (configLike is List && configLike.isNotEmpty) {
+      final items = configLike
+          .map((e) => '$e'.trim())
+          .where((s) => s.isNotEmpty)
+          .take(3)
+          .toList(growable: false);
+      if (items.isNotEmpty) return items.join(' · ');
+    }
+    final targetBot = _nonEmptyString(payload['target_bot_id']);
+    final scope = _nonEmptyString(payload['scope_key']);
+    final revisionId = _nonEmptyString(payload['revision_id']);
+    final fallback = [
+      if (targetBot != null) 'bot: $targetBot',
+      if (scope != null) 'scope: $scope',
+      if (revisionId != null) 'rev: $revisionId',
+    ];
+    return fallback.isEmpty ? null : fallback.join(' · ');
+  }
+
   factory PaProposal.fromJson(Map<String, dynamic> j) {
     final rawPayload = j['payload'];
     return PaProposal(
@@ -739,4 +913,101 @@ class PaProfile {
     privateScopes: privateScopes ?? this.privateScopes,
     version: version ?? this.version,
   );
+}
+
+class PaRevisionMetrics {
+  final int sampleCount;
+  final double? reworkRate;
+  final double? userCorrectionRate;
+  final double? effectiveTokensPerResolved;
+  final double? firstPassApprovalRate;
+
+  const PaRevisionMetrics({
+    this.sampleCount = 0,
+    this.reworkRate,
+    this.userCorrectionRate,
+    this.effectiveTokensPerResolved,
+    this.firstPassApprovalRate,
+  });
+
+  bool get hasAnyMetric =>
+      reworkRate != null ||
+      userCorrectionRate != null ||
+      effectiveTokensPerResolved != null ||
+      firstPassApprovalRate != null;
+
+  factory PaRevisionMetrics.fromJson(Map<String, dynamic> j) =>
+      PaRevisionMetrics(
+        sampleCount: (j['sample_count'] as num?)?.toInt() ?? 0,
+        reworkRate: (j['rework_rate'] as num?)?.toDouble(),
+        userCorrectionRate: (j['user_correction_rate'] as num?)?.toDouble(),
+        effectiveTokensPerResolved:
+            (j['effective_tokens_per_resolved'] as num?)?.toDouble(),
+        firstPassApprovalRate: (j['first_pass_approval_rate'] as num?)
+            ?.toDouble(),
+      );
+}
+
+class PaRevisionRecord {
+  final String revisionId;
+  final String kind;
+  final String scopeKey;
+  final int version;
+  final String? proposalId;
+  final String lifecycle; // 'trial' | 'validated' | 'reverted'
+  final Map<String, dynamic> payload;
+  final PaRevisionMetrics? baselineMetrics;
+  final PaRevisionMetrics? observedMetrics;
+  final int createdAtMs;
+  final int? evaluatedAtMs;
+
+  const PaRevisionRecord({
+    required this.revisionId,
+    required this.kind,
+    required this.scopeKey,
+    required this.version,
+    this.proposalId,
+    this.lifecycle = 'trial',
+    this.payload = const {},
+    this.baselineMetrics,
+    this.observedMetrics,
+    this.createdAtMs = 0,
+    this.evaluatedAtMs,
+  });
+
+  bool get canRevert => lifecycle.trim().toLowerCase() != 'reverted';
+
+  String get displayTitle {
+    final fromPayload =
+        _nonEmptyString(payload['title']) ??
+        _nonEmptyString(payload['summary']);
+    if (fromPayload != null) return fromPayload;
+    if (scopeKey.isNotEmpty) return scopeKey;
+    return kind.isNotEmpty ? kind : revisionId;
+  }
+
+  factory PaRevisionRecord.fromJson(Map<String, dynamic> j) {
+    final rawPayload = j['payload'];
+    final rawBaseline = j['baseline_metrics'];
+    final rawObserved = j['observed_metrics'];
+    return PaRevisionRecord(
+      revisionId: _nonEmptyString(j['revision_id']) ?? '',
+      kind: _nonEmptyString(j['kind']) ?? '',
+      scopeKey: _nonEmptyString(j['scope_key']) ?? '',
+      version: (j['version'] as num?)?.toInt() ?? 0,
+      proposalId: _nonEmptyString(j['proposal_id']),
+      lifecycle: _nonEmptyString(j['lifecycle']) ?? 'trial',
+      payload: rawPayload is Map
+          ? Map<String, dynamic>.from(rawPayload)
+          : const <String, dynamic>{},
+      baselineMetrics: rawBaseline is Map
+          ? PaRevisionMetrics.fromJson(Map<String, dynamic>.from(rawBaseline))
+          : null,
+      observedMetrics: rawObserved is Map
+          ? PaRevisionMetrics.fromJson(Map<String, dynamic>.from(rawObserved))
+          : null,
+      createdAtMs: (j['created_at_ms'] as num?)?.toInt() ?? 0,
+      evaluatedAtMs: (j['evaluated_at_ms'] as num?)?.toInt(),
+    );
+  }
 }

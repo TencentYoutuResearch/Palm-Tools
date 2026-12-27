@@ -14,6 +14,7 @@ import '../../l10n/app_strings.dart';
 import '../../protocol/pa.dart';
 import '../../state/pa_providers.dart';
 import '../glass.dart';
+import '../theme.dart';
 
 class PaMemoryScreen extends ConsumerWidget {
   const PaMemoryScreen({super.key});
@@ -87,6 +88,69 @@ class PaMemoryArchiveBody extends ConsumerStatefulWidget {
 }
 
 class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
+  ({String label, Future<void> Function() retry})? _profileConflict;
+  bool _retryingConflict = false;
+  final Set<String> _revertingRevisionIds = <String>{};
+
+  Future<void> _refreshMemoryArchive() => Future.wait([
+    ref.read(paProfileProvider.notifier).refresh(),
+    ref.read(paRevisionsProvider.notifier).refresh(),
+  ]);
+
+  Future<void> _retryProfileConflict() async {
+    final conflict = _profileConflict;
+    if (conflict == null || _retryingConflict) return;
+    setState(() => _retryingConflict = true);
+    try {
+      await ref.read(paProfileProvider.notifier).refresh();
+      if (!mounted) return;
+      await conflict.retry();
+      if (mounted) {
+        setState(() => _profileConflict = null);
+      }
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      final s = AppStrings.of(context);
+      final msg = error.status == 409
+          ? s.paConflictRefreshed
+          : (error.detail.isNotEmpty ? error.detail : error.error);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    } finally {
+      if (mounted) setState(() => _retryingConflict = false);
+    }
+  }
+
+  Future<void> _revertRevision(PaRevisionRecord rev) async {
+    if (_revertingRevisionIds.contains(rev.revisionId)) return;
+    setState(() => _revertingRevisionIds.add(rev.revisionId));
+    try {
+      await ref.read(paRevisionsProvider.notifier).revert(rev.revisionId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppStrings.of(context).paRevisionRevertedToast)),
+      );
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      final detail = error.detail.isNotEmpty ? error.detail : error.error;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppStrings.of(context).paRevisionRevertFailed(detail)),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppStrings.of(context).paRevisionRevertFailed('$error'),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _revertingRevisionIds.remove(rev.revisionId));
+    }
+  }
+
   Future<void> _editTasteSlot(PaTasteSlot slot, String currentValue) async {
     final s = AppStrings.of(context);
     final saved = await showModalBottomSheet<String>(
@@ -101,8 +165,20 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
     if (saved == null || !mounted) return;
     try {
       await ref.read(paProfileProvider.notifier).saveTasteSlot(slot, saved);
+      if (mounted && _profileConflict != null) {
+        setState(() => _profileConflict = null);
+      }
     } on ApiException catch (error) {
       if (!mounted) return;
+      if (error.status == 409) {
+        setState(() {
+          _profileConflict = (
+            label: s.paTasteSlotLabel(slot.wireKey),
+            retry: () =>
+                ref.read(paProfileProvider.notifier).saveTasteSlot(slot, saved),
+          );
+        });
+      }
       final msg = error.status == 409
           ? s.paConflictRefreshed
           : (error.detail.isNotEmpty ? error.detail : error.error);
@@ -128,15 +204,35 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
       taskType: result.type.isEmpty ? 'general' : result.type,
       rule: result.rule,
     );
-    final nextList = [
-      for (final item in existing)
+    List<PaDodRule> buildNextList(List<PaDodRule> base) => [
+      for (final item in base)
         if (item.id == nextId) updated else item,
-      if (editing == null) updated,
+      if (!base.any((item) => item.id == nextId)) updated,
     ];
     try {
-      await ref.read(paProfileProvider.notifier).saveDodRules(nextList);
+      await ref
+          .read(paProfileProvider.notifier)
+          .saveDodRules(buildNextList(existing));
+      if (mounted && _profileConflict != null) {
+        setState(() => _profileConflict = null);
+      }
     } on ApiException catch (error) {
       if (!mounted) return;
+      if (error.status == 409) {
+        setState(() {
+          _profileConflict = (
+            label: updated.taskType,
+            retry: () {
+              final fresh =
+                  ref.read(paProfileProvider).valueOrNull?.data?.dodRules ??
+                  const <PaDodRule>[];
+              return ref
+                  .read(paProfileProvider.notifier)
+                  .saveDodRules(buildNextList(fresh));
+            },
+          );
+        });
+      }
       final msg = error.status == 409
           ? s.paConflictRefreshed
           : (error.detail.isNotEmpty ? error.detail : error.error);
@@ -145,14 +241,36 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
   }
 
   Future<void> _deleteDodRule(List<PaDodRule> existing, String id) async {
+    final s = AppStrings.of(context);
     final nextList = existing.where((r) => r.id != id).toList(growable: false);
     try {
       await ref.read(paProfileProvider.notifier).saveDodRules(nextList);
+      if (mounted && _profileConflict != null) {
+        setState(() => _profileConflict = null);
+      }
     } on ApiException catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.detail)));
+      if (error.status == 409) {
+        setState(() {
+          _profileConflict = (
+            label: s.paDodRules,
+            retry: () {
+              final fresh =
+                  ref.read(paProfileProvider).valueOrNull?.data?.dodRules ??
+                  const <PaDodRule>[];
+              return ref
+                  .read(paProfileProvider.notifier)
+                  .saveDodRules(
+                    fresh.where((r) => r.id != id).toList(growable: false),
+                  );
+            },
+          );
+        });
+      }
+      final msg = error.status == 409
+          ? s.paConflictRefreshed
+          : (error.detail.isNotEmpty ? error.detail : error.error);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     }
   }
 
@@ -203,6 +321,7 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     final profileAsync = ref.watch(paProfileProvider);
+    final revisionsAsync = ref.watch(paRevisionsProvider);
 
     return profileAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),
@@ -255,24 +374,80 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
                     );
                   }
                   final profile = result.data ?? PaProfile.empty();
+                  final revisionsResult = revisionsAsync.valueOrNull;
+                  final revisions =
+                      revisionsResult?.data ?? const <PaRevisionRecord>[];
+                  final showRevisions =
+                      revisionsResult?.unsupported != true;
                   return RefreshIndicator(
-                    onRefresh: () =>
-                        ref.read(paProfileProvider.notifier).refresh(),
+                    onRefresh: _refreshMemoryArchive,
                     child: ListView(
                       padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
                       children: [
+                        if (_profileConflict != null) ...[
+                          _buildProfileConflictBanner(context, s),
+                          const SizedBox(height: 12),
+                        ],
                         _sectionHeader(
                           context,
                           s.paTasteCards,
-                          trailing: Text(
-                            '8',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: colors.onSurfaceVariant,
-                            ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                key: const ValueKey('pa-profile-version-badge'),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(7),
+                                  color: colors.primary.withValues(
+                                    alpha:
+                                        colors.brightness == Brightness.dark
+                                        ? .16
+                                        : .10,
+                                  ),
+                                ),
+                                child: Text(
+                                  s.paProfileVersionBadge(profile.version),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.primary,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '8',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                         _buildTasteGrid(context, s, profile),
+                        if (showRevisions) ...[
+                          const SizedBox(height: 18),
+                          _sectionHeader(
+                            context,
+                            s.paRevisionsTitle,
+                            trailing: Text(
+                              '${revisions.length}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          _buildRevisionsSection(context, s, revisions),
+                        ],
                         const SizedBox(height: 18),
                         _sectionHeader(
                           context,
@@ -343,6 +518,122 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
                     ),
                   );
                 },
+    );
+  }
+
+  Widget _buildProfileConflictBanner(BuildContext context, AppStrings s) {
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final accent = dark ? KillLaColors.warning : KillLaColors.lightWarning;
+    final conflict = _profileConflict!;
+    return GlassSurface(
+      key: const ValueKey('pa-profile-conflict-banner'),
+      radius: 16,
+      blur: false,
+      borderColor: accent.withValues(alpha: dark ? .42 : .34),
+      padding: const EdgeInsets.fromLTRB(13, 11, 12, 11),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.sync_problem_rounded, size: 16, color: accent),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  s.paConflictTitle,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                  ),
+                ),
+              ),
+              InkWell(
+                key: const ValueKey('pa-profile-conflict-dismiss'),
+                borderRadius: BorderRadius.circular(10),
+                onTap: _retryingConflict
+                    ? null
+                    : () => setState(() => _profileConflict = null),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 16,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (conflict.label.isNotEmpty) ...[
+            const SizedBox(height: 3),
+            Text(
+              conflict.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11.5, color: colors.onSurfaceVariant),
+            ),
+          ],
+          const SizedBox(height: 9),
+          FilledButton.tonal(
+            key: const ValueKey('pa-profile-conflict-retry'),
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: _retryingConflict ? null : _retryProfileConflict,
+            child: _retryingConflict
+                ? const SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(strokeWidth: 1.8),
+                  )
+                : Text(
+                    s.paConflictRefreshRetry,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRevisionsSection(
+    BuildContext context,
+    AppStrings s,
+    List<PaRevisionRecord> revisions,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    if (revisions.isEmpty) {
+      return GlassSurface(
+        key: const ValueKey('pa-revisions-section'),
+        radius: 16,
+        blur: false,
+        padding: const EdgeInsets.all(14),
+        child: Text(
+          s.paRevisionsEmpty,
+          style: TextStyle(fontSize: 12.5, color: colors.onSurfaceVariant),
+        ),
+      );
+    }
+    return Column(
+      key: const ValueKey('pa-revisions-section'),
+      children: [
+        for (var i = 0; i < revisions.length; i++) ...[
+          if (i > 0) const SizedBox(height: 10),
+          _PaRevisionCard(
+            revision: revisions[i],
+            reverting: _revertingRevisionIds.contains(revisions[i].revisionId),
+            onRevert: () => _revertRevision(revisions[i]),
+          ),
+        ],
+      ],
     );
   }
 
@@ -904,6 +1195,305 @@ class _DodRuleEditorSheetState extends State<_DodRuleEditorSheet> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _PaRevisionCard extends StatelessWidget {
+  const _PaRevisionCard({
+    required this.revision,
+    required this.reverting,
+    required this.onRevert,
+  });
+
+  final PaRevisionRecord revision;
+  final bool reverting;
+  final VoidCallback onRevert;
+
+  String _formatPct(double? value) {
+    if (value == null) return '—';
+    final pct = value <= 1.0 && value >= 0 ? value * 100 : value;
+    return '${pct.round()}%';
+  }
+
+  String _formatTokens(double? value) {
+    if (value == null) return '—';
+    if (value >= 1000) {
+      return '${(value / 1000).toStringAsFixed(1)}k';
+    }
+    return '${value.round()}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final lifecycle = revision.lifecycle.trim().toLowerCase();
+    final dotColor = switch (lifecycle) {
+      'validated' => colors.primary,
+      'trial' => dark ? KillLaColors.warning : KillLaColors.lightWarning,
+      'reverted' => colors.onSurfaceVariant.withValues(alpha: .55),
+      _ => colors.onSurfaceVariant,
+    };
+
+    final base = revision.baselineMetrics;
+    final obs = revision.observedMetrics;
+    final hasMetrics =
+        (base != null && base.hasAnyMetric) ||
+        (obs != null && obs.hasAnyMetric);
+
+    return GlassSurface(
+      key: ValueKey('pa-revision-card-${revision.revisionId}'),
+      radius: 18,
+      blur: false,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 6.5,
+                height: 6.5,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: dotColor,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                s.paRevisionLifecycleLabel(revision.lifecycle),
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: lifecycle == 'reverted'
+                      ? colors.onSurfaceVariant
+                      : dotColor,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '· v${revision.version}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: colors.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              if (revision.kind.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '· ${s.paProposalCategoryLabel(revision.kind)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ] else
+                const Spacer(),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            revision.displayTitle,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: colors.onSurface,
+              height: 1.35,
+            ),
+          ),
+          if (hasMetrics) ...[
+            const SizedBox(height: 9),
+            Container(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              decoration: BoxDecoration(
+                color: dark
+                    ? Colors.white.withValues(alpha: .035)
+                    : colors.onSurface.withValues(alpha: .03),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: dark
+                      ? Colors.white.withValues(alpha: .06)
+                      : colors.onSurface.withValues(alpha: .06),
+                  width: .6,
+                ),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _MetricDeltaCell(
+                          label: s.paMetricReworkRate,
+                          baseline: _formatPct(base?.reworkRate),
+                          observed: _formatPct(obs?.reworkRate),
+                          improved:
+                              base?.reworkRate != null &&
+                              obs?.reworkRate != null &&
+                              obs!.reworkRate! < base!.reworkRate!,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _MetricDeltaCell(
+                          label: s.paMetricFirstPass,
+                          baseline: _formatPct(base?.firstPassApprovalRate),
+                          observed: _formatPct(obs?.firstPassApprovalRate),
+                          improved:
+                              base?.firstPassApprovalRate != null &&
+                              obs?.firstPassApprovalRate != null &&
+                              obs!.firstPassApprovalRate! >
+                                  base!.firstPassApprovalRate!,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _MetricDeltaCell(
+                          label: s.paMetricCorrectionRate,
+                          baseline: _formatPct(base?.userCorrectionRate),
+                          observed: _formatPct(obs?.userCorrectionRate),
+                          improved:
+                              base?.userCorrectionRate != null &&
+                              obs?.userCorrectionRate != null &&
+                              obs!.userCorrectionRate! <
+                                  base!.userCorrectionRate!,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _MetricDeltaCell(
+                          label: s.paMetricEffectiveTokens,
+                          baseline: _formatTokens(
+                            base?.effectiveTokensPerResolved,
+                          ),
+                          observed: _formatTokens(
+                            obs?.effectiveTokensPerResolved,
+                          ),
+                          improved:
+                              base?.effectiveTokensPerResolved != null &&
+                              obs?.effectiveTokensPerResolved != null &&
+                              obs!.effectiveTokensPerResolved! <
+                                  base!.effectiveTokensPerResolved!,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 9),
+          Row(
+            children: [
+              if (base != null || obs != null)
+                Text(
+                  s.paMetricSamples(
+                    base?.sampleCount ?? 0,
+                    obs?.sampleCount ?? 0,
+                  ),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: colors.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              const Spacer(),
+              if (revision.canRevert)
+                OutlinedButton(
+                  key: ValueKey('pa-revision-revert-${revision.revisionId}'),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    side: BorderSide(
+                      color: colors.outline.withValues(alpha: .35),
+                      width: .8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                  ),
+                  onPressed: reverting ? null : onRevert,
+                  child: reverting
+                      ? const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 1.8),
+                        )
+                      : Text(
+                          s.paRevisionRevert,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: colors.onSurface,
+                          ),
+                        ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MetricDeltaCell extends StatelessWidget {
+  const _MetricDeltaCell({
+    required this.label,
+    required this.baseline,
+    required this.observed,
+    required this.improved,
+  });
+
+  final String label;
+  final String baseline;
+  final String observed;
+  final bool improved;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 10.5,
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          '$baseline → $observed',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: improved ? colors.primary : colors.onSurface,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
     );
   }
 }

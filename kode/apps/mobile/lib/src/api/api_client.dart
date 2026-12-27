@@ -1318,6 +1318,35 @@ class ApiClient {
         0;
   }
 
+  /// `GET /api/v1/pa/revisions` — evolution revisions & evaluation metrics.
+  Future<List<PaRevisionRecord>> listPaRevisions() async {
+    final resp = await _get('/api/v1/pa/revisions');
+    _check(resp);
+    final raw = resp.data is Map ? resp.data['revisions'] : null;
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => PaRevisionRecord.fromJson(Map<String, dynamic>.from(e)))
+        .where((r) => r.revisionId.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  /// `POST /api/v1/pa/revisions/:id/revert` — one-click rollback of a revision.
+  Future<PaRevisionRecord> revertPaRevision(String revisionId) async {
+    final resp = await _dio.post(
+      '/api/v1/pa/revisions/${Uri.encodeComponent(revisionId)}/revert',
+    );
+    _check(resp);
+    final raw = resp.data is Map ? resp.data['revision'] : null;
+    return PaRevisionRecord.fromJson(
+      raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : (resp.data is Map
+                ? Map<String, dynamic>.from(resp.data as Map)
+                : const <String, dynamic>{}),
+    );
+  }
+
   Future<Response<dynamic>> _get(
     String path, {
     Map<String, dynamic>? queryParameters,
