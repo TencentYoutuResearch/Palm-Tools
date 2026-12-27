@@ -417,6 +417,11 @@ async fn proposals_sync_after_relay_reconnect() {
     let relay = RelayState::new(StaticVerifier::new([("pa-token".into(), "pa-user".into())]),
         RelayTimings::default()).with_state_db(s._root.path().join("relay.db")).unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, build_router(relay)).await.unwrap() });
+    let mut args = submission("pending-relay-dod", "verification_dod");
+    args["proposal"]["config"] = json!([{"id":"relay-pending","task_type":"rust","rule":"Record verification output"}]);
+    let pending = proposals::create(&s.hub, &bot, args).unwrap();
+    let pending_id = pending["task_id"].as_str().unwrap();
+    assert!(!pending_id.starts_with("task-pa-"));
     manager.start_saved();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while !s.hub.ext.store.pending_pa_proposals(&account).unwrap().is_empty() {
@@ -426,6 +431,24 @@ async fn proposals_sync_after_relay_reconnect() {
     let proposals: Value = reqwest::Client::new().get(format!("{url}/api/v1/pa/proposals?status=all"))
         .bearer_auth("pa-token").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(proposals["proposals"].as_array().unwrap().iter().filter(|row| row["id"] == id).count(), 1);
+    let http = reqwest::Client::new();
+    let listed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let result: Value = http.get(format!("{url}/api/v1/pa/proposals?status=pending"))
+                .bearer_auth("pa-token").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            if let Some(row) = result["proposals"].as_array().unwrap().iter().find(|row| row["id"] == pending_id) {
+                break row.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(listed["category"], "verification_dod");
+    let review = |version| http.post(format!("{url}/api/v1/pa/proposals/{pending_id}/review"))
+        .bearer_auth("pa-token").json(&json!({"action":"approve_once","expected_version":version})).send();
+    let version = listed["version"].as_i64().unwrap();
+    assert_eq!(review(version - 1).await.unwrap().status(), 409);
+    review(version).await.unwrap().error_for_status().unwrap();
+    assert_eq!(s.hub.ext.store.task(pending_id).unwrap().unwrap().status, "done");
     server.abort();
 }
 

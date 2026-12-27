@@ -434,6 +434,20 @@ fn handle_frame(
                         summary.active_session = None;
                         None
                     };
+                    let device = tenant.devices.get_mut(device_id).expect("sender device");
+                    if let (Some(boot), Some(sessions)) = (device.boot_id.as_deref(), summary.partner_sessions.take()) {
+                        device.sessions.apply_partner_routes(boot, sessions, device.sync_enabled);
+                    }
+                    for task in &mut summary.partner_tasks {
+                        task.session_id = task.session_id.as_deref()
+                            .and_then(|id| id.parse().ok())
+                            .and_then(|id| device.sessions.cloud_id(device.boot_id.as_deref()?, id))
+                            .map(|id| id.to_string());
+                    }
+                    for contact in &mut summary.active_contacts {
+                        // Contacts are resolved by messaging identity at read time.
+                        contact.target_session_id = None;
+                    }
                     match db.update_pa_summary(&caller.user_id, &summary, now as i64, eligible) {
                         Ok(Some(grant)) => {
                             let _ = tx.send(grant);

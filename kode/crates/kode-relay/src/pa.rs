@@ -25,6 +25,46 @@ pub(crate) async fn state(
             .get(&summary.device_id)
             .is_some_and(|device| device.agent.is_some());
     }
+    for summary in &mut devices {
+        for contact in &mut summary.active_contacts {
+            let target = tenant.devices.iter().find(|(id, device)| {
+                device.messaging_node_id.as_deref() == Some(&contact.device_id)
+                    || id.as_str() == contact.device_id
+            }).or_else(|| {
+                // The reporting device can publish its roster before its peer link connects.
+                summary.partners.iter().any(|partner| {
+                    partner.messaging_node_id.as_deref() == Some(&contact.device_id)
+                }).then(|| tenant.devices.get_key_value(&summary.device_id)).flatten()
+            });
+            if let Some((device_id, device)) = target {
+                contact.device_id.clone_from(device_id);
+                if let Some(session) = contact.messaging_session_id.as_deref() {
+                    contact.target_session_id = device.sessions.messaging_session_cloud_id(session);
+                    if contact.target_session_id.is_none() && contact.status == "in_progress"
+                        && device.sessions.messaging_session_exited(session)
+                    {
+                        contact.status = "completed".into();
+                    }
+                }
+            }
+        }
+        summary.partner_tasks.retain(|task| !summary.active_contacts.iter()
+            .any(|contact| contact.status == "completed" && Some(&contact.dispatch_id) == task.task_id.as_ref()));
+        for task in &mut summary.partner_tasks {
+            if let Some(contact) = summary.active_contacts.iter()
+                .find(|contact| Some(&contact.dispatch_id) == task.task_id.as_ref())
+            {
+                task.session_id.clone_from(&contact.target_session_id);
+                task.device_id = Some(contact.device_id.clone());
+            } else if let Some(device) = tenant.devices.get(&summary.device_id) {
+                task.device_id = Some(summary.device_id.clone());
+                task.session_id = task.messaging_session_id.as_deref()
+                    .and_then(|session| device.sessions.messaging_session_cloud_id(session))
+                    .or_else(|| task.session_id.as_deref().and_then(|id| id.parse().ok())
+                        .filter(|id| device.sessions.live(*id).is_some()).map(|id| id.to_string()));
+            }
+        }
+    }
     let pending_proposals_count = proposals.len();
     let mut snapshot = GlobalPaSnapshot {
         devices: devices.clone(),
@@ -331,21 +371,29 @@ pub(crate) async fn proposals(
         Some("all") => false,
         Some(_) => return Err(ApiError::BadRequest("status must be pending or all".into())),
     };
-    let mut proposals = db.list_pa_proposals(&caller.user_id, pending).map_err(storage_error)?;
-    if let Some(device_id) = primary_for_partner_comms(&caller)? {
-        if let Ok((200, value)) = crate::setup::request(
-            &relay, &caller, &device_id, "pa.team.proposals.list", json!({"pending":pending}),
-        ).await {
-            if let Ok(team) = serde_json::from_value::<Vec<kode_relay_protocol::PaGlobalProposal>>(
+    // Keep reviewed relay rows in the deduplication set so a lagging host
+    // cannot resurface them in the pending view.
+    let mut proposals = db.list_pa_proposals(&caller.user_id, false).map_err(storage_error)?;
+    let devices = proposal_hosts(&caller)?;
+    let responses = futures_util::future::join_all(devices.iter().map(|device_id| {
+        crate::setup::request(&relay, &caller, device_id, "pa.team.proposals.list",
+            json!({"pending":pending}))
+    })).await;
+    for response in responses {
+        if let Ok((200, value)) = response {
+            if let Ok(local) = serde_json::from_value::<Vec<kode_relay_protocol::PaGlobalProposal>>(
                 value["proposals"].clone(),
             ) {
-                for proposal in team {
+                for proposal in local {
                     if !proposals.iter().any(|row| row.id == proposal.id) {
                         proposals.push(proposal);
                     }
                 }
             }
         }
+    }
+    if pending {
+        proposals.retain(|proposal| proposal.status == "pending");
     }
     Ok(Json(
         json!({ "total": proposals.len(), "proposals": proposals }),
@@ -406,6 +454,16 @@ fn primary_for_partner_comms(caller: &crate::Caller) -> Result<Option<String>, A
     }))
 }
 
+fn proposal_hosts(caller: &crate::Caller) -> Result<Vec<String>, ApiError> {
+    let primary = primary_for_partner_comms(caller)?;
+    let mut hosts = caller.tenant.lock().devices.iter().filter(|(_, device)| {
+        device.agent.is_some() && device.capabilities.iter()
+            .any(|cap| cap == kode_relay_protocol::FEATURE_PA_PARTNER_COMMS)
+    }).map(|(id, _)| id.clone()).collect::<Vec<_>>();
+    hosts.sort_by(|a, b| (Some(a) != primary.as_ref(), a).cmp(&(Some(b) != primary.as_ref(), b)));
+    Ok(hosts)
+}
+
 pub(crate) async fn review(
     State(relay): State<RelayState>,
     headers: HeaderMap,
@@ -423,12 +481,17 @@ pub(crate) async fn review(
     let (proposal, patch) = match result {
         ReviewResult::Saved(proposal, patch) => (proposal, patch),
         ReviewResult::Missing => {
-            let Some(device_id) = primary_for_partner_comms(&caller)? else {
-                return Err(ApiError::NotFound("unknown PA proposal".into()));
-            };
-            let reply = crate::setup::request(&relay, &caller, &device_id, "pa.team.proposals.review",
-                json!({"id":id,"review":request})).await?;
-            return Ok(crate::setup::response(reply));
+            for device_id in proposal_hosts(&caller)? {
+                match crate::setup::request(&relay, &caller, &device_id, "pa.team.proposals.review",
+                    json!({"id":id,"review":request})).await
+                {
+                    Ok((404, _)) | Err(ApiError::NotFound(_)) => continue,
+                    Ok(reply) => return Ok(crate::setup::response(reply)),
+                    // A timeout is ambiguous. Avoid replaying a review on another host.
+                    Err(error) => return Err(error),
+                }
+            }
+            return Err(ApiError::NotFound("unknown PA proposal".into()));
         }
 
         ReviewResult::Conflict => return Err(ApiError::Conflict("PA proposal changed".into())),

@@ -815,6 +815,13 @@ async fn session_policy(
             "openTasks": open_tasks,
         });
     }
+    if is_pa(bridge_ctx, caller) {
+        value["delegationAutoTrigger"] = json!(false);
+        value["delegationTrigger"] = json!({
+            "prompt": "Use the bots roster and pa_partner_dispatch to delegate all execution to specialist partners. Never spawn a direct worker."
+        });
+        return value;
+    }
     if !enabled {
         value["delegationAutoTrigger"] = json!(false);
         return value;
@@ -839,6 +846,15 @@ async fn session_policy(
         value["delegationRolesError"] = json!("Cannot read delegation settings from the controlling Kode backend; retry before selecting a role.");
     }
     value
+}
+
+fn require_pa_partner(args: &Value) -> Result<()> {
+    if args["role_id"].as_str().is_some_and(|id| !id.trim().is_empty())
+        || args["bot_id"].as_str().is_none_or(|id| !valid_id(id))
+    {
+        return Err(forbidden("PA sessions cannot spawn direct execution worker sessions or use delegation roles; delegate all execution work to a specialist partner via pa_partner_dispatch (or kode_sessions_create with an explicit partner bot_id)."));
+    }
+    Ok(())
 }
 
 fn is_pa(ctx: &crate::Ctx, caller: &CallerCtx) -> bool {
@@ -1052,12 +1068,27 @@ async fn partner_dispatch(
             content.push_str("\n完成后请用 kode_sessions_send(in_reply_to=...) 将测试与验证证据回传给 PA。");
         }
     }
+    let mut contact = kode_relay_protocol::PaPartnerContact {
+        dispatch_id: String::new(),
+        bot_id: target.bot_id.clone(),
+        bot_name: target.name.clone(),
+        device_id: target.messaging_node_id.clone().ok_or_else(|| bad("missing partner node"))?,
+        mode: mode.into(),
+        summary: message.chars().take(160).collect(),
+        status: "contacting".into(),
+        target_session_id: None,
+        messaging_session_id: None,
+        updated_at_ms: 0,
+    };
     if mode == "task" && local_target {
         let create = pa_child_args(key, &target.bot_id, &target.name, &content, &lineage.chain, worktree);
-        return exec_sessions_create(hub, ctx, caller, owner.as_ref(), &create, Some("default")).await;
-    }
-    if !target_online {
-        return Err(bad("partner device is offline"));
+        let created = exec_sessions_create(hub, ctx, caller, owner.as_ref(), &create, Some("default")).await?;
+        contact.dispatch_id = created["message_id"].as_str().unwrap_or(key).into();
+        contact.target_session_id = created["runtime_session_id"].as_u64().map(|id| id.to_string());
+        contact.messaging_session_id = created["target"]["session_id"].as_str().map(str::to_owned);
+        contact.status = "in_progress".into();
+        pa_local::record_contact(hub, ctx, contact)?;
+        return Ok(created);
     }
     let node_id = target.messaging_node_id.clone().ok_or_else(|| bad("missing partner node"))?;
     let session_id = if local_target {
@@ -1080,6 +1111,12 @@ async fn partner_dispatch(
         interrupt: false,
         ttl_seconds: 86400,
     }, Vec::new(), false, false, lineage.chain, Some(next_depth as u16))?;
+    contact.dispatch_id = sent.id.clone();
+    contact.messaging_session_id = Some(session_id.clone());
+    if !target_online {
+        contact.status = "queued_offline".into();
+    }
+    pa_local::record_contact(hub, ctx, contact)?;
     if local_target {
         record_main_delegation_lineage(hub, &session_keys(hub, &session_id), &sent.id,
             &caller.session_id, &next_chain, next_depth, remaining)?;
@@ -1096,6 +1133,15 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
     let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
     let mut tools = tool_definitions(bot.is_some());
     if is_pa(&bridge_ctx, &caller) {
+        if let Some(create) = tools.iter_mut().find(|tool| tool["name"] == "kode_sessions_create") {
+            create["description"] = json!("Delegate a session to the specialist partner specified by bot_id. Prefer pa_partner_dispatch.");
+            if let Some(properties) = create["inputSchema"]["properties"].as_object_mut() {
+                properties.remove("role_id");
+            }
+            if let Some(required) = create["inputSchema"]["required"].as_array_mut() {
+                required.push(json!("bot_id"));
+            }
+        }
         tools.push(json!({
             "name":"pa_team_propose","description":"Submit a team evolution proposal for user approval.",
             "inputSchema":{"type":"object","properties":{
@@ -1164,13 +1210,15 @@ pub(super) async fn call(
     }
     let bridge_ctx = ctx(&hub)?;
     let bot = owner_bot(&hub, &bridge_ctx, &caller)?;
-    if req.name == "kode_sessions_create" && !delegation_enabled(bot.as_ref()) {
-        return Err(forbidden("Session delegation is disabled for this bot"));
-    }
+    let pa_create = req.name == "kode_sessions_create" && is_pa(&bridge_ctx, &caller);
     let mut args = if req.arguments.is_null() { json!({}) } else { req.arguments };
-    if req.name == "kode_sessions_create" && is_pa(&bridge_ctx, &caller) {
+    if pa_create {
+        require_pa_partner(&args)?;
         let object = args.as_object_mut().ok_or_else(|| bad("arguments must be an object"))?;
         object.insert("delegation_chain".into(), json!(["pa"]));
+    }
+    if req.name == "kode_sessions_create" && !delegation_enabled(bot.as_ref()) {
+        return Err(forbidden("Session delegation is disabled for this bot"));
     }
 
     if req.name == "kode_sessions_create" && args["permission_mode"].as_str()
@@ -1194,19 +1242,12 @@ pub(super) async fn call(
             .or_else(|| args["cwd"].as_str())
             .unwrap_or_default();
         let requested = args["permission_mode"].as_str();
-        let outcome = if req.name == "kode_sessions_create" && is_pa(&bridge_ctx, &caller) {
-            if let Some(target) = args["bot_id"].as_str() {
-                let (target, _) = bots::resolve(&hub, target).map_err(|err| bad(err.to_string()))?;
-                super::orchestration_tools::gate_pa_delegation(
-                    &hub, &target, node, workspace, requested.unwrap_or("default"), args.clone(),
-                )?
-            } else if requested.is_some_and(|mode| permission_rank(mode) > permission_rank("default")) {
-                return Err(forbidden("Elevated PA delegation requires a target partner"));
-            } else {
-                super::orchestration_tools::GateOutcome::Allow {
-                    effective_permission: Some("default".into()),
-                }
-            }
+        let outcome = if pa_create {
+            let target = args["bot_id"].as_str().ok_or_else(|| bad("invalid bot_id"))?;
+            let (target, _) = bots::resolve(&hub, target).map_err(|err| bad(err.to_string()))?;
+            super::orchestration_tools::gate_pa_delegation(
+                &hub, &target, node, workspace, requested.unwrap_or("default"), args.clone(),
+            )?
         } else {
             super::orchestration_tools::gate(
                 &hub, bot.as_ref(), node, workspace, &req.name, requested, args.clone(),
@@ -2660,6 +2701,11 @@ async fn exec_bot_delegation(
         report_node,
         report_session,
     );
+    let core_assignment = if let Some(request) = peer_assignment {
+        format!("{core_assignment} Reply with in_reply_to=\"{}\".", request.id)
+    } else {
+        core_assignment
+    };
     let assignment = if dto["system_prompt"] == "applied" || persona.trim().is_empty() {
         core_assignment
     } else {
@@ -2825,6 +2871,9 @@ async fn exec_sessions_create_inner(
     allow_empty_task: bool,
     peer_assignment: Option<&super::super::Message>,
 ) -> Result<Value> {
+    if is_pa(bridge_ctx, caller) {
+        require_pa_partner(args)?;
+    }
     let title = validate_session_title(args["title"].as_str().unwrap_or_default())?;
     let task_text = args["task"].as_str().unwrap_or_default().trim();
     if task_text.is_empty() && !allow_empty_task {

@@ -1507,6 +1507,25 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     s.hub.store.save_document("pa-local", 0, json!({
         "pa_main_session_id": pa_id.to_string()
     })).unwrap();
+    let client = reqwest::Client::new();
+    let endpoint = format!("{}/api/v1/messaging/session-tools", s.url);
+    for args in [json!({"role_id":"worker"}), json!({}), json!({"bot_id":" "})] {
+        let response = client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
+            .json(&json!({"name":"kode_sessions_create","arguments":args})).send().await.unwrap();
+        assert_eq!(response.status(), 403);
+        assert!(response.text().await.unwrap().contains("PA sessions cannot spawn direct"));
+    }
+    let catalog: Value = client.get(format!("{endpoint}/catalog")).bearer_auth(&pa_token)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(catalog["delegationRoles"], json!([]));
+    assert_eq!(catalog["delegationAutoTrigger"], false);
+    let tools: Value = client.get(&endpoint).bearer_auth(&pa_token)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let create = tools["tools"].as_array().unwrap().iter()
+        .find(|tool| tool["name"] == "kode_sessions_create").unwrap();
+    assert!(create["inputSchema"]["properties"].get("role_id").is_none());
+    assert!(create["inputSchema"]["required"].as_array().unwrap().contains(&json!("bot_id")));
+
     let ask = || reqwest::Client::new()
         .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
         .bearer_auth(&pa_token)
@@ -1521,13 +1540,32 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
         "title":"Live main","backend_key":"claude","status":"idle",
         "bot_id":bot_id,"bot_kind":"main","native_process_id":std::process::id()
     }})]);
-    register(&s, main);
+    let main_token = register(&s, main);
     let sent: Value = ask().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(sent["target"]["session_id"], main);
     assert_eq!(sent["delegation_chain"], json!(["pa"]));
     let (_, roster) = crate::messaging::bots::roster(&s.hub).unwrap();
     assert_eq!(roster.bots[0].main_session.as_ref().unwrap().session_id, main);
     assert!(s.hub.store.inbox(old).unwrap().is_empty());
+    let read_state = || pa_local::state(axum::extract::Extension(s.ctx.clone()));
+    let axum::Json(state) = read_state().await.unwrap();
+    let contact = &state["devices"][0]["active_contacts"][0];
+    assert_eq!(contact["bot_name"], "Dispatch partner");
+    assert_eq!(contact["mode"], "ask");
+    assert_eq!(contact["status"], "contacting");
+    assert!(contact["target_session_id"].as_str().unwrap().parse::<u64>().is_ok());
+    let task = &state["devices"][0]["partner_tasks"][0];
+    assert_eq!(task["task_id"], sent["id"]);
+    assert_eq!(task["bot_id"], bot_id);
+    assert_eq!(task["kind"], "pa_ask");
+    assert_eq!(task["session_id"], contact["target_session_id"]);
+    client.post(format!("{}/api/v1/messaging/messages", s.url)).bearer_auth(&main_token)
+        .json(&json!({
+            "target":{"node_id":s.hub.node_id(),"session_id":pa},"content":"Evidence verified",
+            "in_reply_to":sent["id"],"idempotency_key":"pa-dispatch-reply"
+        })).send().await.unwrap().error_for_status().unwrap();
+    let axum::Json(state) = read_state().await.unwrap();
+    assert_eq!(state["devices"][0]["active_contacts"][0]["status"], "replied");
 
     let now = crate::now_ms();
     let envelope = Message {
@@ -1579,4 +1617,31 @@ async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
     assert_eq!(main_inbox.len(), 1);
     assert_eq!(main_inbox[0].content, "Verify local routing");
     assert_eq!(recorded.lock().creates.len(), 1);
+
+    let explicit: Value = client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
+        .json(&json!({"name":"kode_sessions_create","arguments":{
+            "bot_id":bot_id,"title":"Explicit partner","task":"Review evidence",
+            "idempotency_key":"explicit-partner"
+        }})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(explicit["bot_id"], bot_id);
+
+    pa_local::observe(&s.hub, &s.ctx);
+    let dispatched: Value = client.post(format!("{endpoint}/call")).bearer_auth(&pa_token)
+        .json(&json!({"name":"pa_partner_dispatch","arguments":{
+            "bot_id":bot_id,"mode":"task","message":"Review the change",
+            "inject_taste_dod":false,"idempotency_key":"local-pa-task"
+        }})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let id = dispatched["runtime_session_id"].as_u64().unwrap();
+    let axum::Json(state) = read_state().await.unwrap();
+    let child = &state["devices"][0]["active_contacts"][0];
+    assert_eq!(child["target_session_id"], id.to_string());
+    assert_eq!(child["status"], "in_progress");
+    s.ctx.bus.emit(crate::EventEnvelope::new(id, "session.exited", json!({})));
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let axum::Json(state) = read_state().await.unwrap();
+            if state["devices"][0]["active_contacts"][0]["status"] == "completed" { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
 }

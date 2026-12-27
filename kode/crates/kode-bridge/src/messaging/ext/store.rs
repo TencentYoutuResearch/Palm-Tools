@@ -888,6 +888,16 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub(super) fn proposals(&self, pending: bool) -> Result<Vec<TaskRecord>> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare(&format!(
+            "{TASK_SELECT} WHERE kind='proposal' AND (NOT ?1 OR status='needs_user')
+             ORDER BY updated DESC, id"
+        ))?;
+        let rows = stmt.query_map([pending], task_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn tasks_by_session(&self, session: u64) -> Result<Vec<TaskRecord>> {
         let db = self.db.lock();
         let mut stmt = db.prepare(&format!("{TASK_SELECT} WHERE session_id=?1 AND closed IS NULL"))?;

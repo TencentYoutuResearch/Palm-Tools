@@ -661,11 +661,8 @@ impl Hub {
                 .store
                 .get(reply)?
                 .ok_or_else(|| anyhow::anyhow!("unknown request"))?;
-            if original.target
-                != (Address {
-                    node_id: self.node_id().into(),
-                    session_id: source.into(),
-                })
+            if original.target.node_id != self.node_id()
+                || (original.target.session_id != source && pa_local::accepted_child(&original) != Some(source))
                 || original.source != req.target
             {
                 bail!("reply does not match request participants")
@@ -743,8 +740,18 @@ impl Hub {
                 tracing::debug!(%error, session_id = %target_session, "session lifecycle reactivate skipped");
             }
         }
+        self.notify_pa_reply(&saved);
         Ok(saved)
     }
+
+    fn notify_pa_reply(&self, message: &Message) {
+        if message.status == Status::Received {
+            if let (Some(ctx), Some(id)) = (self.ctx.upgrade(), message.in_reply_to.as_deref()) {
+                pa_local::refresh_contact(self, &ctx, id);
+            }
+        }
+    }
+
     fn receive(&self, peer: &str, mut m: Message) -> Result<Message> {
         let _guard = self.gate.lock();
         if m.source.node_id != peer
@@ -805,6 +812,7 @@ impl Hub {
                 tracing::debug!(%error, session_id = %target_session, "session lifecycle reactivate skipped");
             }
         }
+        self.notify_pa_reply(&saved);
         Ok(saved)
     }
     fn receipt(&self, peer: &str, id: &str, status: Status, detail: Option<String>) -> Result<()> {
@@ -828,6 +836,10 @@ impl Hub {
             m.status = to;
             m.detail = detail;
             self.store.save(&m)?;
+            drop(_guard);
+            if let Some(ctx) = self.ctx.upgrade() {
+                pa_local::refresh_contact(self, &ctx, id);
+            }
         }
         Ok(())
     }

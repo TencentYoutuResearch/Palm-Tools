@@ -65,6 +65,12 @@ pub struct DeviceStateSummary {
     pub workspaces: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub partners: Vec<PaPartnerSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_contacts: Vec<PaPartnerContact>,
+    /// Agent-side snapshots used to register partner links before the phone
+    /// begins watching their devices. Relay consumes this on receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partner_sessions: Option<Vec<crate::AgentSession>>,
     pub partner_tasks: Vec<PaPartnerTask>,
     pub quotas: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,9 +84,44 @@ pub struct DeviceStateSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaPartnerContact {
+    pub dispatch_id: String,
+    pub bot_id: String,
+    pub bot_name: String,
+    pub device_id: String,
+    pub mode: String,
+    pub summary: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messaging_session_id: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PaPartnerTask {
     pub label: String,
     pub idle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messaging_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<i64>,
+
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -93,6 +134,19 @@ impl GlobalPaSnapshot {
     /// A UTF-8 byte budget conservatively bounds byte-based tokenizer output,
     /// including the JSON envelope and escaping.
     pub fn trim_to_budget(&mut self) {
+        if self.serialized_size() > PA_SNAPSHOT_TOKEN_LIMIT {
+            for device in &mut self.devices {
+                device.active_contacts.clear();
+                device.partner_sessions = None;
+                for task in &mut device.partner_tasks {
+                    *task = PaPartnerTask {
+                        label: std::mem::take(&mut task.label),
+                        idle: task.idle,
+                        ..Default::default()
+                    };
+                }
+            }
+        }
         while self.serialized_size() > PA_SNAPSHOT_TOKEN_LIMIT {
             if let Some(device) = self.devices.iter_mut().rev().find(|device| {
                 !device.online
@@ -365,6 +419,7 @@ mod tests {
         let task = PaPartnerTask {
             label: "verify".into(),
             idle: false,
+            ..Default::default()
         };
         let mut snapshot = GlobalPaSnapshot {
             devices: vec![

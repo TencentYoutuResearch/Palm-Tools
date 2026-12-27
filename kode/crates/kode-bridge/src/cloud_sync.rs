@@ -1099,7 +1099,7 @@ impl CloudSyncManager {
         ctx: &crate::Ctx,
         path: &str,
     ) -> Option<(String, T)> {
-        let (device, response) = Self::pa_request(ctx, path, None, None).await?;
+        let (device, response) = Self::pa_request(ctx, reqwest::Method::GET, path, None, None).await?;
         Some((device, response.ok()?))
     }
 
@@ -1119,7 +1119,7 @@ impl CloudSyncManager {
         body: &impl serde::Serialize,
         account: &[String; 3],
     ) -> Option<(String, Result<kode_relay_protocol::PaCognitiveProfile, reqwest::StatusCode>)> {
-        Self::pa_request(ctx, "profile", Some(serde_json::to_value(body).ok()?), Some(account)).await
+        Self::pa_request(ctx, reqwest::Method::PUT, "profile", Some(serde_json::to_value(body).ok()?), Some(account)).await
     }
 
     pub(crate) async fn sync_pa_proposal(
@@ -1128,7 +1128,7 @@ impl CloudSyncManager {
         proposal: &kode_relay_protocol::PaGlobalProposal,
     ) -> bool {
         let result = Self::pa_request::<Value>(
-            ctx, "proposals/sync", serde_json::to_value(proposal).ok(), Some(account),
+            ctx, reqwest::Method::PUT, "proposals/sync", serde_json::to_value(proposal).ok(), Some(account),
         ).await;
         if !matches!(result, Some((_, Ok(_)))) {
             tracing::warn!(proposal = %proposal.id, "Could not sync approved PA proposal");
@@ -1137,8 +1137,17 @@ impl CloudSyncManager {
         true
     }
 
+    pub(crate) async fn review_pa_proposal(
+        ctx: &crate::Ctx, id: &str, body: Value,
+    ) -> Option<Result<Value, reqwest::StatusCode>> {
+        let account = Self::pa_profile_account(ctx)?;
+        Self::pa_request(ctx, reqwest::Method::POST, &format!("proposals/{id}/review"),
+            Some(body), Some(&account)).await.map(|(_, response)| response)
+    }
+
     async fn pa_request<T: serde::de::DeserializeOwned>(
         ctx: &crate::Ctx,
+        method: reqwest::Method,
         path: &str,
         body: Option<Value>,
         expected_account: Option<&[String; 3]>,
@@ -1168,9 +1177,10 @@ impl CloudSyncManager {
             return None;
         }
         let path = format!("{server_url}/api/v1/pa/{path}");
+        let request = manager.inner.client.request(method, path);
         let request = match body {
-            Some(body) => manager.inner.client.put(path).json(&body),
-            None => manager.inner.client.get(path),
+            Some(body) => request.json(&body),
+            None => request,
         };
         let response = request.bearer_auth(session.access_token)
             .timeout(Duration::from_secs(2)).send().await.ok()?;
@@ -2052,7 +2062,9 @@ impl CloudSyncManager {
                                     ).await?;
                                 }
                                 ServerFrame::SetupRequest { request_id, kind, payload, expires_at } => {
-                                    if (!sync_enabled && kind != "worker_inventory")
+                                    let pa_proposal = matches!(kind.as_str(),
+                                        "pa.team.proposals.list" | "pa.team.proposals.review");
+                                    if (!sync_enabled && kind != "worker_inventory" && !pa_proposal)
                                         || expires_at <= now_ms()
                                         || setup_tasks.len() >= MAX_SETUP_TASKS
                                     {
@@ -2093,6 +2105,7 @@ impl CloudSyncManager {
                                                 )
                                             });
                                         let (status, body) = if headless
+                                            && !pa_proposal
                                             && kind != kode_relay_protocol::SETUP_KIND_HISTORY
                                             && (explicit_headless || !(ctx.runtimes.available("dsh")
                                                 || ctx.runtimes.available("gui")))
@@ -2570,13 +2583,25 @@ fn pa_summary_frame(ctx: &crate::Ctx, device_id: &str) -> kode_relay_protocol::A
         let stored = hub.as_ref()?.store.document(&format!("pa-config-version:{device_id}:{kind}")).ok()?;
         Some((kind.to_owned(), stored["value"].as_i64()?))
     }).collect();
+    let summary = crate::messaging::pa_local::device_summary(ctx, device_id);
+    let partner_sessions = session_snapshots(ctx).into_iter().filter_map(|mut row| {
+        let local_id = row["local_id"].as_u64()?;
+        let dto = row["dto"].take();
+        if dto["status"] == "exited" || !summary.partners.iter().any(|partner| {
+            dto["bot_id"].as_str() == Some(&partner.bot_id)
+        }) {
+            return None;
+        }
+        Some(kode_relay_protocol::AgentSession { local_id, dto })
+    }).collect();
     kode_relay_protocol::AgentFrame::DeviceSummary(kode_relay_protocol::DeviceStateSummary {
+        partner_sessions: Some(partner_sessions),
         active_session_id,
         active_session,
         runtime,
         runtime_revision,
         config_versions,
-        ..crate::messaging::pa_local::device_summary(ctx, device_id)
+        ..summary
     })
 }
 
@@ -4154,6 +4179,25 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }).await.unwrap();
+        let find_contact = |state: Value| state["devices"].as_array().unwrap().iter()
+            .flat_map(|device| device["active_contacts"].as_array().into_iter().flatten())
+            .find(|contact| contact["dispatch_id"] == request_id).cloned();
+        let contact = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(contact) = find_contact(read_state().await) {
+                    if contact["target_session_id"].is_string() { break contact; }
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(contact["bot_name"], "Verifier");
+        assert_eq!(contact["device_id"], "pa-other-device");
+        let target_id = contact["target_session_id"].as_str().unwrap();
+        let target: Value = http.get(format!("{base}/api/v1/sessions/{target_id}"))
+            .header("X-Kode-Device", "pa-other-device").bearer_auth("pa-token").send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(target["title"], "Verifier");
+
         let peer_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer_base = format!("http://{}", peer_listener.local_addr().unwrap());
         let peer_app = peer.router();
@@ -4167,6 +4211,15 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             loop {
                 let turns = std::fs::read_to_string(dir.path().join("turns")).unwrap_or_default();
                 if turns.contains("Verified PA fixture evidence") { break; }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if find_contact(read_state().await).is_some_and(|contact| contact["status"] == "replied") {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }).await.unwrap();

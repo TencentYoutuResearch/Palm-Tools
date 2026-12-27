@@ -624,12 +624,26 @@ pub(super) enum Review {
 }
 
 pub(super) fn review(hub: &Hub, id: &str, action: Review) -> Result<TaskRecord> {
+    review_at_version(hub, id, action, None, false)
+}
+
+pub(super) fn review_at_version(
+    hub: &Hub, id: &str, action: Review, expected: Option<i64>, pa_review: bool,
+) -> Result<TaskRecord> {
     let _gate = hub.ext.approval_gate.lock();
     let store = &hub.ext.store;
     let mut task = store
         .task(id)?
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Proposal not found".into()))?;
-    if task.kind != "proposal" || task.status != "needs_user" {
+    if task.kind != "proposal" {
+        return Err(Error(StatusCode::NOT_FOUND, "Proposal not found".into()));
+    }
+    if expected.is_some_and(|version| version != task.updated as i64)
+        || (pa_review && task.status != "needs_user")
+    {
+        return Err(Error(StatusCode::CONFLICT, "PA proposal changed".into()));
+    }
+    if task.status != "needs_user" {
         return Err(denied("Proposal is no longer awaiting review"));
     }
     if task.payload["proposal"]["category"] == "evolution_revert_or_tune" {

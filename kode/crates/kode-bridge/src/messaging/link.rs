@@ -208,6 +208,9 @@ async fn finish_pa_task(hub: &Arc<Hub>, id: &str) -> Result<()> {
     let _gate = hub.gate.lock();
     if hub.store.get(id)?.is_some_and(|current| current.status == Status::Received) {
         hub.store.save(&message)?;
+        if let Some(ctx) = hub.ctx.upgrade() {
+            crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
+        }
     }
     Ok(())
 }

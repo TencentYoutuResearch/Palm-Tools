@@ -221,6 +221,114 @@ pub(super) fn dispatch_main(hub: &super::Hub, ctx: &Ctx, bot_id: &str) -> anyhow
     Ok(session_id.into())
 }
 
+const CONTACTS: &str = "pa-active-contacts";
+const CONTACT_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+static CONTACT_WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+fn contacts(hub: &Hub) -> Vec<kode_relay_protocol::PaPartnerContact> {
+    let cutoff = crate::now_ms() as i64 - CONTACT_TTL_MS;
+    let mut contacts: Vec<kode_relay_protocol::PaPartnerContact> = hub.ext.store.state(CONTACTS)
+        .ok().flatten().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
+    contacts.retain(|contact| contact.updated_at_ms >= cutoff);
+    contacts
+}
+
+pub(super) fn record_contact(
+    hub: &Hub, ctx: &Ctx, mut contact: kode_relay_protocol::PaPartnerContact,
+) -> anyhow::Result<()> {
+    let _guard = CONTACT_WRITES.lock();
+    let mut contacts = contacts(hub);
+    if !contacts.iter().any(|old| old.dispatch_id == contact.dispatch_id) {
+        contact.updated_at_ms = crate::now_ms() as i64;
+        project_contact(hub, &mut contact);
+        contacts.insert(0, contact);
+        contacts.truncate(32);
+        hub.ext.store.set_state(CONTACTS, &json!(contacts))?;
+    }
+    crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
+    Ok(())
+}
+
+fn complete_contact(hub: &Hub, ctx: &Ctx, session_id: u64) -> anyhow::Result<()> {
+    let _guard = CONTACT_WRITES.lock();
+    let mut contacts = contacts(hub);
+    let session_id = session_id.to_string();
+    let mut changed = false;
+    for contact in &mut contacts {
+        if contact.device_id == hub.node_id() && contact.status == "in_progress"
+            && contact.target_session_id.as_deref() == Some(&session_id)
+        {
+            contact.status = "completed".into();
+            contact.target_session_id = None;
+            contact.updated_at_ms = crate::now_ms() as i64;
+            changed = true;
+        }
+    }
+    if changed {
+        hub.ext.store.set_state(CONTACTS, &json!(contacts))?;
+        crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
+    }
+    Ok(())
+}
+
+pub(super) fn accepted_child(message: &super::Message) -> Option<&str> {
+    if message.status != super::Status::Accepted
+        || message.relation.as_deref() != Some(super::ext::session_tools::RELATION_PA_TASK)
+    {
+        return None;
+    }
+    message.detail.as_deref()?.strip_prefix("PA child created: ")
+        .filter(|session| super::valid_id(session))
+}
+
+fn project_contact(hub: &Hub, contact: &mut kode_relay_protocol::PaPartnerContact) {
+    let Ok(Some(original)) = hub.store.get(&contact.dispatch_id) else { return };
+    if contact.device_id != hub.node_id() {
+        if let Some(child) = accepted_child(&original) {
+            contact.messaging_session_id = Some(child.into());
+            if contact.status != "replied" {
+                contact.status = "in_progress".into();
+            }
+        } else if matches!(contact.status.as_str(), "contacting" | "queued_offline") {
+            contact.status = match original.status {
+                super::Status::Queued => return,
+                super::Status::Rejected => "rejected",
+                super::Status::Expired => "expired",
+                _ => "contacting",
+            }.into();
+        }
+    }
+    if let Ok(Some(reply)) = hub.store.reply_to(&contact.dispatch_id) {
+        if reply.source.node_id == original.target.node_id && reply.target == original.source
+            && (reply.source == original.target
+                || accepted_child(&original) == Some(reply.source.session_id.as_str()))
+            && !matches!(reply.status, super::Status::Expired | super::Status::Rejected)
+        {
+            contact.status = "replied".into();
+            contact.updated_at_ms = contact.updated_at_ms.max(reply.created_at as i64);
+        }
+    }
+}
+
+pub(super) fn refresh_contact(hub: &Hub, ctx: &Ctx, id: &str) {
+    let _guard = CONTACT_WRITES.lock();
+    let mut contacts = contacts(hub);
+    let Some(contact) = contacts.iter_mut().find(|contact| contact.dispatch_id == id) else { return };
+    let previous = contact.clone();
+    project_contact(hub, contact);
+    if *contact != previous {
+        contact.updated_at_ms = crate::now_ms() as i64;
+        if let Err(error) = hub.ext.store.set_state(CONTACTS, &json!(contacts)) {
+            tracing::warn!(%error, "could not persist PA contact update");
+        }
+        crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
+    }
+}
+
+fn active_contact(contact: &kode_relay_protocol::PaPartnerContact) -> bool {
+    !matches!(contact.status.as_str(), "completed" | "replied" | "rejected" | "expired")
+}
+
 pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     use kode_relay_protocol::{PaPartnerSummary, PaPartnerTask};
 
@@ -237,7 +345,21 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     let Some(hub) = hub else { return summary };
     let Ok((_, roster)) = super::bots::roster(&hub) else { return summary };
     let sessions = crate::cloud_sync::session_snapshots(ctx);
+    summary.active_contacts = contacts(&hub);
+    for contact in &mut summary.active_contacts {
+        project_contact(&hub, contact);
+        if contact.device_id == hub.node_id() && contact.status != "completed" {
+            contact.target_session_id = sessions.iter().find(|row| {
+                contact.messaging_session_id.as_deref().is_some_and(|id| {
+                    row["dto"]["messaging_session_id"].as_str() == Some(id)
+                }) && row["dto"]["status"] != "exited"
+            }).and_then(|row| row["local_id"].as_u64()).map(|id| id.to_string())
+                .or_else(|| contact.target_session_id.clone());
+        }
+    }
     let tasks = super::ext::pa_open_tasks(&hub);
+    let ids = sessions.iter().filter_map(|row| row["local_id"].as_u64()).collect::<Vec<_>>();
+    let activity = ctx.runtimes.activity(&ids);
     for bot in roster.bots {
         let main_session_id = online_partner_main(&sessions, &bot.id)
             .and_then(|dto| dto["messaging_session_id"].as_str())
@@ -251,15 +373,41 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
         summary.partner_tasks.extend(bot_tasks.iter().map(|task| PaPartnerTask {
             label: task.title.clone(),
             idle: task.status == "needs_user",
+            task_id: Some(task.id.clone()),
+            bot_id: Some(bot.id.clone()),
+            bot_name: Some(bot.name.clone()),
+            device_id: Some(device_id.into()),
+            session_id: task.session_id.map(|id| id.to_string()),
+            messaging_session_id: task.session_uuid.clone(),
+            status: Some(task.status.clone()),
+            kind: Some("partner_task".into()),
+            updated_at_ms: Some(task.updated as i64),
         }));
         for row in active {
             if bot_tasks.iter().any(|task| task.session_id == row["local_id"].as_u64()) {
                 continue;
             }
             busy_tasks += 1;
+            if summary.active_contacts.iter().any(|contact| {
+                contact.device_id == hub.node_id() && active_contact(contact)
+                    && contact.target_session_id.as_deref().and_then(|id| id.parse::<u64>().ok())
+                        == row["local_id"].as_u64()
+            }) {
+                continue;
+            }
             summary.partner_tasks.push(PaPartnerTask {
                 label: row["dto"]["title"].as_str().unwrap_or(&bot.name).into(),
                 idle: false,
+                bot_id: Some(bot.id.clone()),
+                bot_name: Some(bot.name.clone()),
+                device_id: Some(device_id.into()),
+                session_id: row["local_id"].as_u64().map(|id| id.to_string()),
+                messaging_session_id: row["dto"]["messaging_session_id"].as_str().map(str::to_owned),
+                status: Some("busy".into()),
+                kind: Some(if row["dto"]["bot_kind"] == "main" { "partner_task" } else { "child_session" }.into()),
+                updated_at_ms: row["local_id"].as_u64().and_then(|id| activity.get(&id))
+                    .map(|activity| activity.last_active_at as i64),
+                ..Default::default()
             });
         }
         summary.partners.push(PaPartnerSummary {
@@ -274,6 +422,26 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
             busy_tasks,
         });
     }
+    summary.partner_tasks.extend(summary.active_contacts.iter().filter(|contact| {
+        active_contact(contact) && !summary.partner_tasks.iter().any(|task| {
+                contact.target_session_id.is_some() && task.session_id == contact.target_session_id
+                    && contact.device_id == hub.node_id()
+            })
+    }).map(|contact| PaPartnerTask {
+        label: contact.summary.clone(),
+        idle: false,
+        task_id: Some(contact.dispatch_id.clone()),
+        bot_id: Some(contact.bot_id.clone()),
+        bot_name: Some(contact.bot_name.clone()),
+        device_id: Some(if contact.device_id == hub.node_id() { device_id.into() } else { contact.device_id.clone() }),
+        session_id: contact.target_session_id.clone(),
+        messaging_session_id: contact.messaging_session_id.clone(),
+        status: Some(contact.status.clone()),
+        kind: Some(if contact.mode == "ask" { "pa_ask" }
+            else if contact.device_id == hub.node_id() { "child_session" }
+            else { "pa_task" }.into()),
+        updated_at_ms: Some(contact.updated_at_ms),
+    }).collect::<Vec<_>>());
     summary
 }
 
@@ -358,9 +526,18 @@ pub(crate) async fn rotate(
 }
 
 pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value>, ApiError> {
-    if let Some((_, state)) =
+    if let Some((device_id, mut state)) =
         crate::cloud_sync::CloudSyncManager::pa_view::<Value>(&ctx, "state").await
     {
+        let local = device_summary(&ctx, &device_id);
+        if let Some(devices) = state["devices"].as_array_mut() {
+            if let Some(device) = devices.iter_mut().find(|device| device["device_id"] == device_id) {
+                device["active_contacts"] = json!(local.active_contacts);
+                device["partner_tasks"] = json!(local.partner_tasks);
+            } else {
+                devices.push(json!(local));
+            }
+        }
         return Ok(Json(state));
     }
     let local = LocalStore::open(&ctx)?;
@@ -602,6 +779,7 @@ fn pa_cwd(ctx: &Ctx, profile: &PaCognitiveProfile) -> Option<std::path::PathBuf>
 async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> String {
     let mut prompt = String::from(concat!(
         "你是 PA，用户的跨设备私人助手兼伙伴团队幕僚长。重活按专长调度伙伴。\n",
+        "铁律：PA 严禁亲自改写代码、执行构建或自开执行子会话；一切调研、开发、UI（由负责伙伴调度 gemini-4-neon）与修复任务一律经 pa_partner_dispatch 委派专职伙伴，PA 只负责调度、验收与向用户汇报。\n",
         "L1：命中已有品位卡或 DoD 的常规选择直接执行并在汇报留痕。\n",
         "L2：新设计与业务分叉先筛选，在收件箱提交带推荐理由的提案。\n",
         "L3：git push、开 PR、发版、删数据、改线上密钥必须等用户本人确认。\n",
@@ -1233,6 +1411,14 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             let (Some(hub), Some(ctx)) = (hub.upgrade(), ctx.upgrade()) else {
                 break;
             };
+            if matches!(event.r#type.as_str(), "session.created" | "session.exited") {
+                crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
+            }
+            if event.r#type == "session.exited" {
+                if let Err(error) = complete_contact(&hub, &ctx, event.session_id) {
+                    tracing::warn!(%error, "could not complete PA contact");
+                }
+            }
             if !matches!(
                 event.r#type.as_str(),
                 "message"
@@ -1687,7 +1873,7 @@ pub(crate) fn team_proposals(ctx: &Ctx, pending: bool) -> Result<Value, super::e
     Ok(json!({"proposals":proposals}))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct ReviewInput {
     action: String,
     expected_version: Option<i64>,
@@ -1698,17 +1884,36 @@ pub(crate) async fn review(
     Path(id): Path<String>,
     Json(input): Json<ReviewInput>,
 ) -> Result<Json<Value>, super::ext::Error> {
-    let local = LocalStore::open(&ctx).map_err(ext_storage_error)?;
+    match review_local(&ctx, &id, &input).await {
+        Err(error) if error.0 == StatusCode::NOT_FOUND && super::valid_id(&id) => {
+            match crate::cloud_sync::CloudSyncManager::review_pa_proposal(&ctx, &id, json!(input)).await {
+                Some(Ok(value)) => Ok(Json(value)),
+                Some(Err(status)) => Err(super::ext::Error(status, if status == StatusCode::CONFLICT {
+                    "PA proposal changed".into()
+                } else {
+                    "Relay could not review the PA proposal".into()
+                })),
+                None => Err(error),
+            }
+        }
+        result => result,
+    }
+}
+
+pub(crate) async fn review_local(
+    ctx: &Arc<Ctx>, id: &str, input: &ReviewInput,
+) -> Result<Json<Value>, super::ext::Error> {
+    let local = LocalStore::open(ctx).map_err(ext_storage_error)?;
     let hub = local.hub.as_ref().ok_or_else(|| {
         super::ext::Error(StatusCode::NOT_FOUND, "Local proposal not found".into())
     })?;
-    let proposal = super::ext::pa_review(hub, &id, &input.action, input.expected_version)?;
+    let proposal = super::ext::pa_review(hub, id, &input.action, input.expected_version)?;
     if input.action == "discuss_with_pa" {
         let proposed = PaInboxMessage {
             message_id: uuid::Uuid::new_v4().to_string(),
             client_msg_id: uuid::Uuid::new_v4().to_string(),
             text: format!("Discuss proposal {id}. Evidence: {}", proposal.evidence),
-            context_proposal_id: Some(id),
+            context_proposal_id: Some(id.into()),
             target_device_id: None,
             backend_key: None,
             model: None,
@@ -1716,7 +1921,7 @@ pub(crate) async fn review(
         let discuss_message_id = enqueue(&local.store, proposed.clone())
             .await
             .map_err(ext_storage_error)?;
-        let receipt = dispatch(&ctx, hub, &proposed).await.map_err(ext_storage_error)?;
+        let receipt = dispatch(ctx, hub, &proposed).await.map_err(ext_storage_error)?;
         return Ok(Json(json!({
             "proposal": proposal,
             "discuss_message_id": discuss_message_id,

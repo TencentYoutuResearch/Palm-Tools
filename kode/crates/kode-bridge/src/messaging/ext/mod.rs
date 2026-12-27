@@ -1045,8 +1045,7 @@ pub(super) fn pa_proposals(
     hub: &Hub,
     pending: bool,
 ) -> Result<Vec<kode_relay_protocol::PaGlobalProposal>> {
-    Ok(hub.ext.store.tasks(None, 0)?.into_iter()
-        .filter(|row| row.kind == "proposal" && (!pending || row.status == "needs_user"))
+    Ok(hub.ext.store.proposals(pending)?.into_iter()
         .map(pa_proposal)
         .collect())
 }
@@ -1158,7 +1157,7 @@ pub(super) fn pa_review(
         "ignore_demote" => proposals::Review::Ignore,
         _ => return Err(Error(StatusCode::BAD_REQUEST, "Unknown PA review action".into())),
     };
-    proposals::review(hub, id, action).map(pa_proposal)
+    proposals::review_at_version(hub, id, action, expected, true).map(pa_proposal)
 }
 
 pub(super) fn pa_reflect(hub: &Hub, session: &str, evidence: &[String; 2]) -> Result<()> {

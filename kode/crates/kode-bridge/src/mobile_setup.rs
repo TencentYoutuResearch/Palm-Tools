@@ -336,7 +336,7 @@ pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) 
                 Ok(input) => input,
                 Err(error) => return (400, json!({"error":"bad_request","detail":error.to_string()})),
             };
-            pa_local::review(axum::extract::Extension(ctx), axum::extract::Path(id.into()), axum::Json(input))
+            pa_local::review_local(&ctx, id, &input)
                 .await.map(|axum::Json(value)| value)
         };
         return match result {

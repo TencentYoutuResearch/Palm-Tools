@@ -338,7 +338,7 @@ pub enum AgentFrame {
     Heartbeat { seq: u64, ts: u64 },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentSession {
     pub local_id: u64,
     pub dto: Value,

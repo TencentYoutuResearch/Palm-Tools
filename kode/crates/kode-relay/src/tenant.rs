@@ -179,7 +179,7 @@ impl Device {
         if !wanted {
             // A stopped desktop no longer reports changes; the next enable
             // delivers a new authoritative snapshot.
-            self.sessions.mark_stale();
+            self.sessions.mark_stream_stale();
         }
         wanted
     }
@@ -190,6 +190,7 @@ pub(crate) struct SessionIndex {
     next_id: i64,
     by_key: HashMap<(String, u64), i64>,
     entries: HashMap<i64, SessionEntry>,
+    partner_routes: HashSet<i64>,
 }
 
 pub(crate) struct SessionEntry {
@@ -217,6 +218,14 @@ impl SessionIndex {
                 receipt.local_session_id,
             );
             self.by_key.insert(key, receipt.cloud_session_id);
+        }
+    }
+
+    fn mark_stream_stale(&mut self) {
+        for (id, entry) in &mut self.entries {
+            if !self.partner_routes.contains(id) {
+                entry.live = false;
+            }
         }
     }
 
@@ -322,6 +331,41 @@ impl SessionIndex {
         self.entries
             .get(&cloud_id)
             .filter(|entry| entry.live && entry.dto["status"] != "exited")
+    }
+
+    pub(crate) fn apply_partner_routes(
+        &mut self, boot_id: &str, sessions: Vec<AgentSession>, streaming: bool,
+    ) {
+        let mut routes = HashSet::new();
+        for session in sessions {
+            if session.local_id == 0 || !session.dto.is_object() || session.dto["status"] == "exited" {
+                continue;
+            }
+            routes.insert(self.upsert(boot_id, session.local_id, session.dto).0);
+        }
+        if !streaming {
+            for id in self.partner_routes.difference(&routes) {
+                if let Some(entry) = self.entries.get_mut(id) {
+                    entry.dto["status"] = json!("exited");
+                    entry.live = false;
+                }
+            }
+        }
+        self.partner_routes = routes;
+    }
+
+    pub(crate) fn messaging_session_cloud_id(&self, session: &str) -> Option<String> {
+        self.entries.iter().find_map(|(id, entry)| {
+            (entry.dto["messaging_session_id"].as_str() == Some(session) && self.live(*id).is_some())
+                .then(|| id.to_string())
+        })
+    }
+
+    pub(crate) fn messaging_session_exited(&self, session: &str) -> bool {
+        self.entries.values().any(|entry| {
+            entry.dto["messaging_session_id"].as_str() == Some(session)
+                && entry.dto["status"] == "exited"
+        })
     }
 
     pub(crate) fn live_dtos(&self) -> Vec<Value> {
