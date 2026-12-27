@@ -97,6 +97,20 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
     return res;
   }
 
+  /// Clears the cached `activeSessionCursor` optimistically after a thread
+  /// rotation so the chat view immediately returns to the clean welcome state.
+  void clearActiveSessionCursor() {
+    final existing = state.valueOrNull?.data;
+    if (existing == null) return;
+    state = AsyncData(
+      PaLoadResult.ready(
+        existing.copyWith(
+          paState: existing.paState.copyWith(clearActiveSessionCursor: true),
+        ),
+      ),
+    );
+  }
+
   /// Best-effort runtime sync after an in-place model switch. Ignores 404 on
   /// older servers that do not yet expose `PUT /api/v1/pa/runtime`.
   Future<void> syncRuntimeSilently({
@@ -179,6 +193,10 @@ class PaProposalsNotifier extends AsyncNotifier<PaLoadResult<List<PaProposal>>> 
         expectedVersion: proposal.version,
         note: note,
       );
+      if (action == PaReviewAction.discussWithPa && response.sessionId != null) {
+        ref.read(paDiscoveredSessionIdProvider.notifier).state =
+            response.sessionId;
+      }
       await refresh();
       await ref.read(paStateProvider.notifier).refresh();
       return response;
@@ -535,6 +553,25 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
       ];
       rethrow;
     }
+  }
+
+  /// Archives the current PA thread to memory and resets local chat stream
+  /// state so the user starts a clean new topic.
+  Future<PaThreadRotateResponse> rotateThread({String? summaryHint}) async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) {
+      throw ApiException(0, 'offline', 'No active endpoint');
+    }
+    final response = await api.rotatePaThread(summaryHint: summaryHint);
+    _stopSessionPolling();
+    state = const [];
+    ref.read(paDiscoveredSessionIdProvider.notifier).state = null;
+    ref.read(paStateProvider.notifier).clearActiveSessionCursor();
+    await Future.wait([
+      ref.read(paStateProvider.notifier).refresh(),
+      ref.read(paProfileProvider.notifier).refresh(),
+    ]);
+    return response;
   }
 }
 

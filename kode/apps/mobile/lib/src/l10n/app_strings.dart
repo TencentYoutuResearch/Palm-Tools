@@ -152,11 +152,38 @@ class AppStrings {
   String get paActionIgnoreDemote => _zh ? '忽略降权' : 'Ignore';
   String get paActionDiscuss => _zh ? '跟 PA 聊聊' : 'Discuss with PA';
   String get paChatPlaceholder =>
-      _zh ? '直接给 PA 发消息，或讨论待拍板提案…' : 'Message PA or discuss a proposal…';
+      _zh ? '直接给 PA 发消息，或输入 @ 调度伙伴…' : 'Message PA, or type @ to mention a partner…';
   String get paChatEmptyTitle => _zh ? '随时与 PA 对话' : 'Start a conversation with PA';
   String get paChatEmptyBody => _zh
       ? '消息会自动路由至当前在线主设备；主设备离线时会进入离线队列并在上线后派发。'
       : 'Messages route to your primary online device, or queue offline until it reconnects.';
+  String get paNewTopic => _zh ? '新话题' : 'New Topic';
+  String get paNewTopicTooltip =>
+      _zh ? '归档当前对话并开启新话题' : 'Archive thread & start new topic';
+  String get paNewTopicRotated =>
+      _zh ? '已归档至记忆，开启新话题' : 'Archived to memory — new topic started';
+  String get paNewTopicUnsupported => _zh
+      ? '当前服务暂不支持归档轮转，请升级服务端后重试'
+      : 'This server does not support thread rotation yet. Update the server and retry.';
+  String paNewTopicFailed(String error) =>
+      _zh ? '开启新话题失败：$error' : 'Could not start new topic: $error';
+  String get paMentionTriggerTooltip => _zh ? '提及伙伴 (@)' : 'Mention partner (@)';
+  String get paMentionHeader => _zh ? '提及伙伴' : 'Mention a partner';
+  String get paMentionEmpty => _zh ? '暂无可提及的伙伴' : 'No synced partners yet';
+  String paPartnerBusyCount(int count) => _zh ? '$count 项进行中' : '$count active';
+  String get paPartnerIdle => _zh ? '空闲' : 'Available';
+  String get paPartnerTasksHeading => _zh ? '进行中任务' : 'Active tasks';
+  List<String> get paQuickPrompts => _zh
+      ? const [
+          '梳理今天各设备伙伴的进展与阻塞',
+          '汇总待拍板事项并给出优先级建议',
+          '检查近期遗留待办与潜在风险',
+        ]
+      : const [
+          'Summarize partner progress and blockers across devices',
+          'Triage pending proposals with priority recommendations',
+          'Review open loops and upcoming risks',
+        ];
   String get paStatusSending => _zh ? '发送中…' : 'Sending…';
   String get paStatusDispatched => _zh ? '已派发' : 'Dispatched';
   String get paStatusQueuedOffline => _zh ? '离线排队中' : 'Queued offline';

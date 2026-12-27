@@ -61,6 +61,9 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   late PaMemorySubTab _memorySubTab;
   UnifiedTaskFilter _taskFilter = UnifiedTaskFilter.pending;
   PaProposal? _contextProposal;
+  PaMentionDraft? _pendingMention;
+  int _mentionNonce = 0;
+  bool _rotatingTopic = false;
   final Set<String> _reviewingIds = <String>{};
   final Set<String> _busyBotTaskIds = <String>{};
 
@@ -80,6 +83,55 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
       ref.read(paProfileProvider.notifier).refresh(),
       ref.read(botTasksProvider.notifier).refresh(),
     ]);
+  }
+
+  Future<void> _rotateNewTopic() async {
+    if (_rotatingTopic) return;
+    setState(() => _rotatingTopic = true);
+    try {
+      await ref.read(paChatProvider.notifier).rotateThread();
+      if (!mounted) return;
+      final s = AppStrings.of(context);
+      setState(() {
+        _contextProposal = null;
+        _pendingMention = null;
+        _tab = PaCockpitTab.chat;
+      });
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(s.paNewTopicRotated)));
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      final s = AppStrings.of(context);
+      final msg = ApiClient.isPaUnsupportedError(error)
+          ? s.paNewTopicUnsupported
+          : s.paNewTopicFailed(
+              error.detail.isNotEmpty ? error.detail : error.error,
+            );
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    } catch (error) {
+      if (!mounted) return;
+      final s = AppStrings.of(context);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(s.paNewTopicFailed('$error'))));
+    } finally {
+      if (mounted) setState(() => _rotatingTopic = false);
+    }
+  }
+
+  void _commandPartnerInChat(
+    PaDeviceSummary device,
+    PaPartnerSummary partner,
+  ) {
+    setState(() {
+      _pendingMention = PaMentionDraft(
+        nonce: ++_mentionNonce,
+        partnerName: partner.name,
+        deviceId: device.deviceId,
+      );
+      _tab = PaCockpitTab.chat;
+    });
   }
 
   void _selectTaskFilter(UnifiedTaskFilter next) {
@@ -203,7 +255,13 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
         bottom: true,
         child: Column(
           children: [
-            _buildTopBar(context, s, colors, devices),
+            _buildTopBar(
+              context,
+              s,
+              colors,
+              devices,
+              showNewTopic: _tab == PaCockpitTab.chat && !paUnsupported,
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
               child: GlassSegmentedControl<PaCockpitTab>(
@@ -243,6 +301,12 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                           contextProposal: _contextProposal,
                           onClearContextProposal: () =>
                               setState(() => _contextProposal = null),
+                          pendingMention: _pendingMention,
+                          onMentionConsumed: () {
+                            if (mounted && _pendingMention != null) {
+                              setState(() => _pendingMention = null);
+                            }
+                          },
                         ),
                 PaCockpitTab.tasks => _buildTasksTab(
                   context,
@@ -271,8 +335,10 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     BuildContext context,
     AppStrings s,
     ColorScheme colors,
-    List<PaDeviceSummary> devices,
-  ) {
+    List<PaDeviceSummary> devices, {
+    required bool showNewTopic,
+  }) {
+    final dark = colors.brightness == Brightness.dark;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 14, 6),
       child: Row(
@@ -362,17 +428,58 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
             radius: 18,
             blur: true,
             subtle: true,
-            child: IconButton(
-              key: const ValueKey('pa-refresh-button'),
-              tooltip: s.glassLiveSync,
-              constraints: const BoxConstraints.tightFor(width: 36, height: 36),
-              padding: EdgeInsets.zero,
-              onPressed: _refreshAll,
-              icon: Icon(
-                Icons.refresh_rounded,
-                size: 18,
-                color: colors.onSurface,
-              ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (showNewTopic) ...[
+                  IconButton(
+                    key: const ValueKey('pa-new-topic-button'),
+                    tooltip: s.paNewTopicTooltip,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 36,
+                      height: 36,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: _rotatingTopic ? null : _rotateNewTopic,
+                    icon: _rotatingTopic
+                        ? SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: colors.primary,
+                            ),
+                          )
+                        : Icon(
+                            Icons.add_comment_outlined,
+                            size: 17,
+                            color: colors.onSurface,
+                          ),
+                  ),
+                  Container(
+                    width: 0.7,
+                    height: 16,
+                    color: dark
+                        ? Colors.white.withValues(alpha: .12)
+                        : Colors.black.withValues(alpha: .08),
+                  ),
+                ],
+                IconButton(
+                  key: const ValueKey('pa-refresh-button'),
+                  tooltip: s.glassLiveSync,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 36,
+                    height: 36,
+                  ),
+                  padding: EdgeInsets.zero,
+                  onPressed: _refreshAll,
+                  icon: Icon(
+                    Icons.refresh_rounded,
+                    size: 18,
+                    color: colors.onSurface,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -655,8 +762,10 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
             itemCount: devices.length,
             separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (context, index) =>
-                _PaDeviceCard(device: devices[index]),
+            itemBuilder: (context, index) => _PaDeviceCard(
+              device: devices[index],
+              onSelectPartner: _commandPartnerInChat,
+            ),
           ),
         );
       },
@@ -962,14 +1071,20 @@ class _ActionPill extends StatelessWidget {
 }
 
 class _PaDeviceCard extends StatelessWidget {
-  const _PaDeviceCard({required this.device});
+  const _PaDeviceCard({
+    required this.device,
+    required this.onSelectPartner,
+  });
 
   final PaDeviceSummary device;
+  final void Function(PaDeviceSummary device, PaPartnerSummary partner)
+  onSelectPartner;
 
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
 
     return GlassSurface(
       key: ValueKey('pa-device-card-${device.deviceId}'),
@@ -1008,6 +1123,7 @@ class _PaDeviceCard extends StatelessWidget {
                 device.online ? s.paDeviceOnline : s.paDeviceOffline,
                 style: TextStyle(
                   fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
                   color: device.online
                       ? colors.primary
                       : colors.onSurfaceVariant,
@@ -1015,7 +1131,38 @@ class _PaDeviceCard extends StatelessWidget {
               ),
             ],
           ),
+          if (device.partners.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            for (var i = 0; i < device.partners.length; i++) ...[
+              if (i > 0)
+                Divider(
+                  height: 1,
+                  thickness: 0.5,
+                  color: dark
+                      ? Colors.white.withValues(alpha: .06)
+                      : Colors.black.withValues(alpha: .05),
+                ),
+              _PaPartnerRow(
+                key: ValueKey(
+                  'pa-partner-row-${device.deviceId}-${device.partners[i].botId}',
+                ),
+                partner: device.partners[i],
+                deviceOnline: device.online,
+                onTap: () => onSelectPartner(device, device.partners[i]),
+              ),
+            ],
+          ],
           if (device.partnerTasks.isNotEmpty) ...[
+            if (device.partners.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Divider(
+                height: 1,
+                thickness: 0.5,
+                color: dark
+                    ? Colors.white.withValues(alpha: .07)
+                    : Colors.black.withValues(alpha: .06),
+              ),
+            ],
             const SizedBox(height: 8),
             for (final task in device.partnerTasks)
               Padding(
@@ -1044,6 +1191,7 @@ class _PaDeviceCard extends StatelessWidget {
                         ),
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Text(
                       task.idle ? s.paTaskIdle : s.paTaskActive,
                       style: TextStyle(
@@ -1068,6 +1216,132 @@ class _PaDeviceCard extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _PaPartnerRow extends StatelessWidget {
+  const _PaPartnerRow({
+    super.key,
+    required this.partner,
+    required this.deviceOnline,
+    required this.onTap,
+  });
+
+  final PaPartnerSummary partner;
+  final bool deviceOnline;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final subtitle = partner.subtitle;
+    final isBusy = partner.isBusy;
+    final statusText = partner.busyTasks > 0
+        ? s.paPartnerBusyCount(partner.busyTasks)
+        : (isBusy ? s.paTaskActive : s.paPartnerIdle);
+    final dotColor = !deviceOnline
+        ? colors.onSurfaceVariant.withValues(alpha: .40)
+        : (isBusy
+              ? colors.primary
+              : colors.primary.withValues(alpha: .45));
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: colors.primary.withValues(alpha: dark ? .18 : .11),
+                border: Border.all(
+                  color: colors.primary.withValues(alpha: dark ? .30 : .20),
+                  width: .7,
+                ),
+              ),
+              child: Text(
+                partner.initial,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: colors.primary,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          partner.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: colors.onSurface,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      Container(
+                        width: 5.5,
+                        height: 5.5,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: dotColor,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        statusText,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: isBusy ? FontWeight.w600 : FontWeight.w400,
+                          color: isBusy && deviceOnline
+                              ? colors.primary
+                              : colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 18,
+              color: colors.onSurfaceVariant.withValues(alpha: .65),
+            ),
+          ],
+        ),
       ),
     );
   }
