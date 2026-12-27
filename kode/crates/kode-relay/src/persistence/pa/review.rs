@@ -173,6 +173,11 @@ impl StateDb {
             return Ok(ReviewResult::Missing);
         };
         let mut proposal: PaGlobalProposal = serde_json::from_str(&stored)?;
+        // Architecture decisions belong to the workbench that owns the evidence.
+        // Route them through the local review handler, just like unsynced tasks.
+        if proposal.category == "architecture_smell" && proposal.status == "pending" {
+            return Ok(ReviewResult::Missing);
+        }
         if review
             .expected_version
             .is_some_and(|expected| expected != proposal.version)
@@ -251,7 +256,8 @@ impl StateDb {
             "delegation_route_revision" => Some("delegation-roles"),
             _ => None,
         };
-        anyhow::ensure!(matches!(proposal.status.as_str(), "done" | "cancelled")
+        anyhow::ensure!((proposal.category=="architecture_smell" && proposal.status=="pending" && proposal.id.starts_with("task-pa-"))
+            || matches!(proposal.status.as_str(), "done" | "cancelled")
             && proposal.payload["action_taken"].is_string(), "PA proposal is not reviewed");
         let config = kind.filter(|_| proposal.status == "done"
             && proposal.payload["action_taken"] == "approve_once"

@@ -1155,7 +1155,7 @@ impl CloudSyncManager {
             None, Some(&account)).await.map(|(_, response)| response)
     }
 
-    async fn pa_request<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn pa_request<T: serde::de::DeserializeOwned>(
         ctx: &crate::Ctx,
         method: reqwest::Method,
         path: &str,
@@ -2092,7 +2092,7 @@ impl CloudSyncManager {
                                 ServerFrame::SetupRequest { request_id, kind, payload, expires_at } => {
                                     let pa_setup = matches!(kind.as_str(),
                                         "pa.team.proposals.list" | "pa.team.proposals.review"
-                                        | "pa.revisions.list" | "pa.revisions.revert" | "pa.threads.rotate");
+                                        | "pa.documents" | "pa.revisions.list" | "pa.revisions.revert" | "pa.threads.rotate");
                                     if (!sync_enabled && kind != "worker_inventory" && !pa_setup)
                                         || expires_at <= now_ms()
                                         || setup_tasks.len() >= MAX_SETUP_TASKS
@@ -2386,6 +2386,8 @@ impl CloudSyncManager {
             capabilities.push(kode_relay_protocol::FEATURE_DISPATCH_CREATE.into());
             capabilities.push(kode_relay_protocol::FEATURE_PA_HOST.into());
             capabilities.push(kode_relay_protocol::FEATURE_PA_PARTNER_COMMS.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_CONFIG.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_REFLECTIONS.into());
             capabilities.push(kode_relay_protocol::FEATURE_PA_SESSION_ROTATE.into());
         }
         if self.inner.ctx.peer_relay.declaration().is_some() {
@@ -4376,6 +4378,101 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             .any(|row| row["revision_id"] == proposal_id && row["lifecycle"] == "reverted"));
 
 
+        for (url,token) in [(&bridge_base,"pa-relay-test"),(&base,"pa-token")] {
+            let health:Value=http.get(format!("{url}/api/v1/healthz")).bearer_auth(token).send().await.unwrap().json().await.unwrap();
+            for cap in [kode_relay_protocol::FEATURE_PA_CONFIG,kode_relay_protocol::FEATURE_PA_REFLECTIONS] {
+                assert!(health["capabilities"].as_array().unwrap().contains(&json!(cap)));
+            }
+        }
+        for (path, body, field) in [
+            (
+                "config",
+                json!({"auto_drive_level":"observe_only"}),
+                "auto_drive_level",
+            ),
+            ("files/SOP.md", json!({"content":"mobile rule"}), "content"),
+        ] {
+            let updated: Value = http
+                .put(format!("{base}/api/v1/pa/{path}"))
+                .bearer_auth("pa-token")
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(updated[field], body[field]);
+            let local: Value = http
+                .get(format!("{bridge_base}/api/v1/pa/{path}"))
+                .bearer_auth("pa-relay-test")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(local, updated);
+            let conflict = http
+                .put(format!("{base}/api/v1/pa/{path}"))
+                .bearer_auth("pa-token")
+                .json(&json!({"expected_version":0}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(conflict.status(), 409);
+        }
+        use sha2::Digest as _;
+        let content = "newer mobile edit";
+        let remote = json!({"files/SOP.md":{"version":42,"content":content,
+            "sha256":format!("{:x}",sha2::Sha256::digest(content.as_bytes()))}});
+        http.post(format!("{base}/api/v1/pa/document-sync"))
+            .bearer_auth("pa-token")
+            .json(&remote)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        crate::messaging::pa_home::sync(&ctx, &hub).await;
+        let doc: Value = http
+            .get(format!("{bridge_base}/api/v1/pa/files/SOP.md"))
+            .bearer_auth("pa-relay-test")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(doc["version"], 42);
+        assert_eq!(doc["content"], content);
+        let report: Value = http
+            .post(format!("{base}/api/v1/pa/reflections/run"))
+            .bearer_auth("pa-token")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let day = report["date"].as_str().unwrap();
+        for path in ["reflections".to_string(), format!("reflections/{day}")] {
+            http.get(format!("{base}/api/v1/pa/{path}"))
+                .bearer_auth("pa-token")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
         let axum::Json(profile) = crate::messaging::pa_local::update_profile(
             axum::extract::Extension(ctx.clone()),
             axum::Json(serde_json::from_value(json!({

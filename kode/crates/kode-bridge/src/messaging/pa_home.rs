@@ -1,0 +1,387 @@
+//! Local PA documents. All read/modify/write operations use the approval gate,
+//! shared with revision rollback. Never derive a filename from an unchecked URI.
+use super::{
+    bot_prompt,
+    ext::{self, schedule::Cron, Error},
+    Hub,
+};
+use crate::{now_ms, Ctx};
+use axum::{
+    extract::OriginalUri,
+    http::{Method, StatusCode},
+    Extension, Json,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+pub(super) type Result<T> = std::result::Result<T, Error>;
+pub(super) fn bad(s: impl ToString) -> Error {
+    Error(StatusCode::BAD_REQUEST, s.to_string())
+}
+pub(super) fn io(s: impl ToString) -> Error {
+    Error(StatusCode::INTERNAL_SERVER_ERROR, s.to_string())
+}
+pub(super) fn hash(s: &str) -> String {
+    format!("{:x}", Sha256::digest(s.as_bytes()))
+}
+const START: &str = "<!-- kode:pa-persona:start -->";
+const END: &str = "<!-- kode:pa-persona:end -->";
+const RULES: &str = r#"# PA = 用户替身（User Alter-Ego）
+1. 理解每次指挥、取舍与打回背后的 Why。用用户的优先级判断，先写出可验证的完成标准，再以同频思维验收证据。
+2. 幕僚长铁律：严禁亲自改代码，严禁无有效 bot_id 调 kode_sessions_create。所有执行一律走 pa_partner_dispatch 交专职伙伴。推送、PR、发版和破坏性操作必须本人确认。
+3. L1 简单明确的小修补、补测和小功能按 SOP.md 在独立 worktree 派单，核对原始需求、回归测试和 DoD 后初审闭环。
+4. L2 同一问题、文件或模块连续修补 ≥ 2 次或反复改错，禁止第 3 个零碎补丁。诊断底层设计缺陷、模块职责边界不清、自动化回归测试缺失，提交架构重构提案等用户拍板。
+5. 珍惜全链路 Token，复用证据与缓存，合并重复调查，识别空转和返工，以最小必要上下文交接。"#;
+fn managed(text: &str) -> String {
+    let mut rest = text.to_owned();
+    while let Some(i) = rest.find(START) {
+        let end = rest[i..]
+            .find(END)
+            .map_or(i + START.len(), |n| i + n + END.len());
+        rest.replace_range(i..end, "");
+    }
+    format!("{START}\n{RULES}\n{END}\n{}", rest.trim_start_matches('\n'))
+}
+pub(super) fn read(dir: &Path, name: &str) -> Result<String> {
+    bot_prompt::read_safe_rule_file(dir, dir, name)
+        .map_err(io)?
+        .ok_or_else(|| Error(StatusCode::NOT_FOUND, name.into()))
+}
+pub(super) fn write(dir: &Path, name: &str, text: &str) -> Result<()> {
+    bot_prompt::write_if_changed_atomic(dir, name, text, None).map_err(io)?;
+    Ok(())
+}
+fn seed(dir: &Path, name: &str, text: &str) -> Result<()> {
+    if !dir.join(name).try_exists().map_err(io)? {
+        write(dir, name, text)?
+    }
+    Ok(())
+}
+pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
+    let base = hub
+        .config
+        .database
+        .parent()
+        .ok_or_else(|| io("missing workbench directory"))?;
+    let root = std::env::var_os("KODE_PA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            if !cfg!(test)
+                && [dirs::data_dir(), dirs::config_dir()]
+                    .into_iter()
+                    .flatten()
+                    .any(|d| base == d.join("kode"))
+            {
+                if let Some(home) = dirs::home_dir() {
+                    return home.join(".kode/pa");
+                }
+            }
+            base.join("pa")
+        });
+    fs::create_dir_all(&root).map_err(io)?;
+    let dir = root.canonicalize().map_err(io)?;
+    let reports = dir.join("reflections");
+    fs::create_dir_all(&reports).map_err(io)?;
+    if reports.canonicalize().map_err(io)? != reports {
+        return Err(io("unsafe reflections directory"));
+    }
+    seed(&dir,"pa.json",&json!({"home_dir":dir,"reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
+    seed(
+        &dir,
+        "SOP.md",
+        "# 场景 → 用户原因 (Why) → 替身判断与验收 SOP\n",
+    )?;
+    seed(&dir, "MEMORY.md", "# 长期经验与决策偏好索引\n")?;
+    seed(&dir, "signal_queue.jsonl", "")?;
+    seed(&dir, "AGENT.md", &managed(""))?;
+    let agent = read(&dir, "AGENT.md")?;
+    let safe = managed(&agent);
+    if safe != agent {
+        write(&dir, "AGENT.md", &safe)?
+    }
+    seed(&dir, "CLAUDE.md", "@AGENT.md\n")?;
+    let claude = read(&dir, "CLAUDE.md")?;
+    if !claude.lines().any(|l| l.trim() == "@AGENT.md") {
+        write(&dir, "CLAUDE.md", &format!("@AGENT.md\n{claude}"))?
+    }
+    Ok(dir)
+}
+pub(super) fn config(dir: &Path) -> Result<Value> {
+    let mut c: Value = serde_json::from_str(&read(dir, "pa.json")?).map_err(io)?;
+    if !c.is_object() {
+        return Err(io("invalid pa.json"));
+    }
+    c["home_dir"] = json!(dir);
+    Ok(c)
+}
+pub(super) fn save_config(dir: &Path, c: &mut Value) -> Result<()> {
+    c["version"] = json!(c["version"].as_u64().unwrap_or_default().saturating_add(1));
+    c["updated_at_ms"] = json!(now_ms());
+    write(dir, "pa.json", &c.to_string())
+}
+fn cas(old: &Value, input: &Value) -> Result<()> {
+    for (k, expected) in [
+        ("version", "expected_version"),
+        ("sha256", "expected_sha256"),
+    ] {
+        if input.get(expected).is_some_and(|value| value != &old[k]) {
+            return Err(Error(StatusCode::CONFLICT, "PA document changed".into()));
+        }
+    }
+    Ok(())
+}
+pub(super) fn file_name(n: &str) -> Result<&str> {
+    match n {
+        "AGENT.md" | "SOP.md" | "MEMORY.md" => Ok(n),
+        _ => Err(bad("invalid PA file")),
+    }
+}
+fn document(dir: &Path, name: &str) -> Result<Value> {
+    let text = read(dir, file_name(name)?)?;
+    let sha = hash(&text);
+    let meta = format!(".{name}.json");
+    seed(dir, &meta, "{}")?;
+    let mut value: Value = serde_json::from_str(&read(dir, &meta)?).map_err(io)?;
+    if value["sha256"] != sha {
+        value = json!({"name":name,"sha256":sha,"updated_at_ms":now_ms(),"version":value["version"].as_u64().unwrap_or_default().saturating_add(1)});
+        write(dir, &meta, &value.to_string())?;
+    }
+    value["content"] = json!(text);
+    Ok(value)
+}
+pub(super) fn change(
+    hub: &Hub,
+    dir: &Path,
+    name: &str,
+    input: &Value,
+    revision: bool,
+) -> Result<Value> {
+    let old = document(dir, name)?;
+    cas(&old, input)?;
+    let raw = input["content"]
+        .as_str()
+        .filter(|s| s.len() <= 131072)
+        .ok_or_else(|| bad("invalid content"))?;
+    let text = if name == "AGENT.md" {
+        managed(raw)
+    } else {
+        raw.into()
+    };
+    if old["content"] == text {
+        return Ok(old);
+    }
+    write(dir, name, &text)?;
+    if revision && name != "MEMORY.md" {
+        if let Err(error) = ext::file_revision(hub, name, old["content"].clone(), &text) {
+            write(dir, name, old["content"].as_str().unwrap())?;
+            return Err(error);
+        }
+    }
+    document(dir, name)
+}
+pub(super) fn prompt(hub: &Hub) -> String {
+    let _lock = hub.ext.approval_gate.lock();
+    let Ok(dir) = ensure_pa_home(hub) else {
+        return RULES.into();
+    };
+    let mut out = String::new();
+    if let Ok(c) = config(&dir) {
+        out.push_str(&format!(
+            "\n自驱级别 {}，自主补测 {}，小修 {}。observe_only 时仅观察汇报。\n",
+            c["auto_drive_level"], c["allow_auto_fix_tests"], c["allow_auto_small_patch"]
+        ));
+    }
+    for (name, limit) in [("AGENT.md", 800), ("SOP.md", 900), ("MEMORY.md", 250)] {
+        if let Ok(text) = read(&dir, name) {
+            out.push_str(&format!("\n{name}\n"));
+            if text.chars().count() > limit {
+                let front = if name == "SOP.md" {
+                    limit / 4
+                } else {
+                    limit * 3 / 4
+                };
+                out.extend(text.chars().take(front));
+                out.push_str(&format!("…[{}]…", &hash(&text)[..12]));
+                out.extend(
+                    text.chars()
+                        .rev()
+                        .take(limit - front)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev(),
+                );
+            } else {
+                out.push_str(&text)
+            }
+        }
+    }
+    out
+}
+pub(super) fn resource(hub: &Hub, path: &str, body: Option<&Value>) -> Result<Value> {
+    let _lock = hub.ext.approval_gate.lock();
+    resource_locked(hub, path, body)
+}
+fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Result<Value> {
+    let dir = ensure_pa_home(hub)?;
+    if path == "config" {
+        let mut c = config(&dir)?;
+        if let Some(input) = body {
+            cas(&c, input)?;
+            for (k, v) in input.as_object().ok_or_else(|| bad("expected object"))? {
+                match k.as_str() {
+                    "reflection_enabled" | "allow_auto_fix_tests" | "allow_auto_small_patch"
+                        if v.is_boolean() => {}
+                    "auto_drive_level" if v == "l1_safe" || v == "observe_only" => {}
+                    "architecture_smell_fix_threshold" | "signal_batch_threshold"
+                        if v.as_u64().is_some_and(|n| n > 0 && n <= 10000) => {}
+                    "reflection_cron" if Cron::parse(v.as_str().unwrap_or("")).is_ok() => {}
+                    "home_dir"
+                    | "version"
+                    | "expected_version"
+                    | "updated_at_ms"
+                    | "last_reflection_date"
+                    | "last_reflection_at_ms" => continue,
+                    _ => return Err(bad(format!("invalid {k}"))),
+                }
+                c[k] = v.clone();
+            }
+            save_config(&dir, &mut c)?;
+        }
+        return Ok(c);
+    }
+    if let Some(name) = path.strip_prefix("files/") {
+        return match body {
+            Some(v) => change(hub, &dir, name, v, true),
+            None => document(&dir, name),
+        };
+    }
+    super::pa_reflection::get(&dir, path)
+}
+pub(crate) async fn request(ctx: Arc<Ctx>, method: &str, path: &str, body: Value) -> Result<Value> {
+    let hub = ctx.node_hub.lock().upgrade().ok_or_else(|| {
+        Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PA host unavailable".into(),
+        )
+    })?;
+    let value = if method == "POST" && path == "reflections/run" {
+        super::pa_reflection::run(&ctx, &hub, body.clone(), false).await?
+    } else if method == "GET" || method == "PUT" && (path == "config" || path.starts_with("files/"))
+    {
+        resource(&hub, path, (method == "PUT").then_some(&body))?
+    } else {
+        return Err(bad("invalid PA request"));
+    };
+    if method != "GET" && body["dry_run"] != true {
+        tokio::spawn(async move {
+            sync(&ctx, &hub).await;
+        });
+    }
+    Ok(value)
+}
+pub(crate) async fn api(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    OriginalUri(uri): OriginalUri,
+    method: Method,
+    body: Option<Json<Value>>,
+) -> Result<Json<Value>> {
+    request(
+        ctx,
+        method.as_str(),
+        uri.path().trim_start_matches("/api/v1/pa/"),
+        body.map_or(json!({}), |v| v.0),
+    )
+    .await
+    .map(Json)
+}
+
+// Exchange snapshots outside the write gate. Reject stale responses and
+// concurrent local edits, even if the remote clock is ahead.
+pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
+    use crate::cloud_sync::CloudSyncManager as Cloud;
+    let Some(account) = Cloud::pa_profile_account(ctx) else {
+        return;
+    };
+    let mut sent = json!({});
+    for path in [
+        "config",
+        "files/AGENT.md",
+        "files/SOP.md",
+        "files/MEMORY.md",
+        "reflections",
+    ] {
+        if let Ok(mut value) = resource(hub, path, None) {
+            if path == "reflections" {
+                value["version"] =
+                    json!(value["items"][0]["generated_at_ms"].as_u64().unwrap_or(1));
+            }
+            sent[path] = value;
+        }
+    }
+    let Some((_, Ok(remote))) = Cloud::pa_request::<Value>(
+        ctx,
+        reqwest::Method::POST,
+        "document-sync",
+        Some(sent.clone()),
+        Some(&account),
+    )
+    .await
+    else {
+        return;
+    };
+    for path in [
+        "config",
+        "files/AGENT.md",
+        "files/SOP.md",
+        "files/MEMORY.md",
+    ] {
+        let v = &remote[path];
+        let Some(version) = v["version"].as_i64() else {
+            continue;
+        };
+        if version <= sent[path]["version"].as_i64().unwrap_or(i64::MAX) {
+            continue;
+        }
+        if let Err(error) = apply_remote(hub, path, &sent[path], v, version) {
+            tracing::warn!(?error, "PA remote update deferred")
+        }
+    }
+    ext::flush_pa_proposals(ctx).await;
+}
+fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: i64) -> Result<()> {
+    let mut patch = incoming.clone();
+    patch["expected_version"] = sent["version"].clone();
+    if path == "config" {
+        if !patch["reflection_enabled"].is_boolean() || !patch["reflection_cron"].is_string() {
+            return Err(bad("empty remote config"));
+        }
+    } else {
+        let text = patch["content"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| bad("empty remote file"))?;
+        if hash(text) != patch["sha256"] {
+            return Err(bad("invalid remote hash"));
+        }
+    }
+    let _lock = hub.ext.approval_gate.lock();
+    let updated = resource_locked(hub, path, Some(&patch))?;
+    let dir = ensure_pa_home(hub)?;
+    let (file, mut current) = if path == "config" {
+        ("pa.json".into(), config(&dir)?)
+    } else {
+        let name = file_name(path.strip_prefix("files/").unwrap_or(""))?;
+        (format!(".{name}.json"), document(&dir, name)?)
+    };
+    if current == updated {
+        current["version"] = json!(version);
+        current.as_object_mut().unwrap().remove("content");
+        write(&dir, &file, &current.to_string())?;
+    }
+    Ok(())
+}

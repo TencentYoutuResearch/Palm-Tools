@@ -6,7 +6,8 @@ use kode_relay_protocol::{PaRuntimeConfig, PaRuntimeUpdate};
 
 pub(super) fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS pa_profile_versions (
+        "CREATE TABLE IF NOT EXISTS pa_documents(user_id TEXT NOT NULL,path TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(user_id,path));
+         CREATE TABLE IF NOT EXISTS pa_profile_versions (
             user_id TEXT PRIMARY KEY NOT NULL,
             version INTEGER NOT NULL
          );
@@ -777,5 +778,34 @@ mod activity_tests {
         assert!(db.read_pa_profile("a").unwrap().episodes.is_empty());
         db.upsert_pa_activity("b", "desktop-b", vec![episode("public")], vec![], 14).unwrap();
         assert_eq!(db.read_pa_profile("b").unwrap().episodes.len(), 1);
+    }
+}
+
+impl super::StateDb {
+    pub(crate) fn pa_document(
+        &self,
+        user: &str,
+        path: &str,
+        update: Option<&serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>> {
+        let db = self.0.lock();
+        if let Some(value) = update {
+            let version = value["version"].as_i64().unwrap_or_default();
+            anyhow::ensure!(version > 0);
+            db.execute(
+                "INSERT INTO pa_documents(user_id,path,version,body) VALUES(?1,?2,?3,?4)
+                ON CONFLICT(user_id,path) DO UPDATE SET version=excluded.version,body=excluded.body
+                WHERE excluded.version>pa_documents.version",
+                rusqlite::params![user, path, version, value.to_string()],
+            )?;
+        }
+        let row = db
+            .query_row(
+                "SELECT body FROM pa_documents WHERE user_id=?1 AND path=?2",
+                [user, path],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(row.map(|s| serde_json::from_str(&s)).transpose()?)
     }
 }

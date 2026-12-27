@@ -23,6 +23,8 @@ pub(crate) use integrations::{settings as integration_settings, Settings as Inte
 pub mod agents;
 pub(crate) mod delegation_roles;
 pub(crate) mod pa_local;
+pub(crate) mod pa_home;
+mod pa_reflection;
 mod codebuddy_registry;
 mod link;
 mod peers;
@@ -89,6 +91,7 @@ pub struct Peer {
 }
 
 pub struct Hub {
+    reflection_lock: tokio::sync::Mutex<()>,
     ext: ext::Gateway,
     extensions: extensions::Extensions,
     agent_updates: agent_updates::AgentUpdates,
@@ -201,6 +204,7 @@ impl Hub {
         ctx.runtimes.open(&config.database.with_extension("runtime.sqlite"))?;
         let peers = peers::load(&store, &config)?;
         let hub = Arc::new(Self {
+            reflection_lock: Default::default(),
             ext: ext::Gateway::open(&config.database.with_extension("ext.sqlite"))?,
             extensions: extensions::Extensions::new(config.database.with_extension("agent-hub"), home),
             agent_updates: Default::default(),

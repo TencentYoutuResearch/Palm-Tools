@@ -421,7 +421,7 @@ pub(super) fn save_revision(hub: &Hub, revision: &PaRevisionRecord) -> Result<()
     Ok(())
 }
 
-fn trial(hub: &Hub, proposal_id: &str, kind: &str, scope: &str, prior: Value) -> Result<PaRevisionRecord> {
+pub(super) fn trial(hub: &Hub, proposal_id: &str, kind: &str, scope: &str, prior: Value) -> Result<PaRevisionRecord> {
     if let Some(value) = hub.ext.store.state(&format!("{REVISION_PREFIX}{proposal_id}"))? {
         return serde_json::from_value(value).map_err(|error| denied(error.to_string()));
     }
@@ -474,6 +474,19 @@ fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
     }
     let prior = revision.prior_value.clone().unwrap_or_default();
     match revision.kind.as_str() {
+        "pa-file" => {
+            let dir = super::super::pa_home::ensure_pa_home(hub)?;
+            let name = revision.payload["name"]
+                .as_str()
+                .ok_or_else(|| denied("missing name"))?;
+            super::super::pa_home::change(
+                hub,
+                &dir,
+                name,
+                &json!({"content":prior,"expected_sha256":revision.payload["sha256"]}),
+                false,
+            )?;
+        }
         kind @ ("pa-dod" | "delegation-roles") => {
             {
                 let _config_gate = hub.gate.lock();
@@ -645,6 +658,19 @@ pub(super) fn review_at_version(
     }
     if task.status != "needs_user" {
         return Err(denied("Proposal is no longer awaiting review"));
+    }
+    if task.payload["proposal"]["category"] == "architecture_smell" {
+        let ignored = matches!(action, Review::Ignore);
+        task.status = if ignored { "cancelled" } else { "done" }.into();
+        task.updated = crate::now_ms();
+        task.closed = Some(task.updated);
+        task.payload["proposal"]["action_taken"] = json!(if ignored {
+            "ignore_demote"
+        } else {
+            "approve_once"
+        });
+        store.save_proposal_decision(&task, &[])?;
+        return Ok(task);
     }
     if task.payload["proposal"]["category"] == "evolution_revert_or_tune" {
         if matches!(action, Review::Draft) {

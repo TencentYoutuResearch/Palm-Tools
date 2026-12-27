@@ -41,8 +41,15 @@ struct LocalState {
     eval_ledger: std::collections::VecDeque<TokenLedgerEntry>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
 pub(super) struct TokenLedgerEntry {
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+    pub bot_id: String,
+    pub workspace: String,
+    pub rework_count: u64,
     pub session: String,
     #[serde(default)]
     pub runtime_id: Option<u64>,
@@ -60,6 +67,8 @@ pub(super) fn eval_ledger(hub: &Hub) -> anyhow::Result<std::collections::VecDequ
 
 #[derive(Default, Deserialize, Serialize)]
 struct PaProfilePromptSlice {
+    #[serde(default)]
+    documents: String,
     taste_slots: PaTasteProfile,
     dod_rules: Vec<PaDodRule>,
     private_scopes: Vec<PaPrivateScope>,
@@ -73,6 +82,7 @@ impl PaProfilePromptSlice {
             dod_rules.push(rule);
         }
         Self {
+            documents: String::new(),
             taste_slots: profile.taste_slots.clone(),
             dod_rules,
             private_scopes: profile.private_scopes.clone(),
@@ -81,6 +91,9 @@ impl PaProfilePromptSlice {
 
     fn delta(&self, previous: &Self, version: i64) -> Option<String> {
         let mut changes = Vec::new();
+        if self.documents != previous.documents && !self.documents.is_empty() {
+            changes.push(self.documents.clone());
+        }
         for (slot, value) in &self.taste_slots {
             if previous.taste_slots.get(slot) != Some(value) && !value.is_empty() {
                 changes.push(format!("taste.{}: {}", json!(slot).as_str()?, json!(value)));
@@ -854,6 +867,10 @@ async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> St
         "收到 peer_reply 先对照 DoD 初审。漏跑测试、UI 缺真实宿主截图或违反红线时打回返工，达标后精炼汇报。\n"
     ));
     let hub = ctx.node_hub.lock().upgrade();
+    if let Some(hub) = hub.as_ref() {
+        prompt.push_str(&super::pa_home::prompt(hub));
+        prompt.push('\n');
+    }
     let dod_rules = hub.as_ref().map_or_else(
         || profile.dod_rules.clone(),
         |hub| PaProfilePromptSlice::capture(profile, &hub.store).dod_rules,
@@ -879,11 +896,11 @@ async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> St
     threads.sort_by_key(|thread| std::cmp::Reverse(thread.updated_at_ms));
     threads.truncate(5);
     for (heading, data, limit) in [
-        ("品位卡", json!(profile.taste_slots), 1450),
-        ("DoD", json!(dod_rules), 950),
+        ("品位卡", json!(profile.taste_slots), 700),
+        ("DoD", json!(dod_rules), 700),
         ("隐私范围", json!(profile.private_scopes), 450),
-        ("活跃主线", json!(threads), 650),
-        ("设备与伙伴花名册", json!(roster), 2050),
+        ("活跃主线", json!(threads), 350),
+        ("设备与伙伴花名册", json!(roster), 900),
         ("待拍板提案", json!(proposals), 450),
     ] {
         prompt.push_str(heading);
@@ -1001,7 +1018,16 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     } else {
         state
     };
-    let injected = PaProfilePromptSlice::capture(&state.profile, &hub.store);
+    if message.context_proposal_id.is_none() {
+        let session = state.pa_main_session_id.as_deref().unwrap_or("pa");
+        let workspace = pa_cwd(ctx, &state.profile).unwrap_or_default();
+        let workspace = workspace.to_string_lossy();
+        if !private(&state.profile, session, session, &workspace) {
+            super::pa_reflection::signal(hub, &message.text, "", &workspace, "pa");
+        }
+    }
+    let mut injected = PaProfilePromptSlice::capture(&state.profile, &hub.store);
+    injected.documents = super::pa_home::prompt(hub);
     let injected_version = state.profile.version;
     let prompt = match &message.context_proposal_id {
         Some(id) => format!("Proposal context: {id}\n\n{}", message.text),
@@ -1416,7 +1442,12 @@ async fn delete_for(ctx: &Ctx, id: Option<&str>) -> Result<Json<Value>, ApiError
     Ok(Json(json!({"deleted": deleted})))
 }
 
-fn private(profile: &PaCognitiveProfile, session: &str, runtime: &str, workspace: &str) -> bool {
+pub(super) fn private(
+    profile: &PaCognitiveProfile,
+    session: &str,
+    runtime: &str,
+    workspace: &str,
+) -> bool {
     use kode_relay_protocol::PaPrivateScopeKind;
     profile.private_scopes.iter().any(|scope| {
         scope.pa_private
@@ -1450,11 +1481,13 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
     use kode_relay_protocol::{PaEpisode, PaEpisodePointer, PaEpisodeSource};
     use std::collections::HashMap;
 
+    super::pa_reflection::start(ctx, hub);
     let mut events = ctx.bus.subscribe();
     let mut stop = hub.ext.stop_signal();
     let hub = Arc::downgrade(hub);
     let ctx = Arc::downgrade(ctx);
     tokio::spawn(async move {
+        let mut context = HashMap::<crate::SessionId, String>::new();
         let mut user_turns = HashMap::<crate::SessionId, bool>::new();
         let mut pending = HashMap::<crate::SessionId, PaEpisode>::new();
         let mut eval_tick = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -1473,6 +1506,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             let event = match delivery {
                 Ok(event) => event,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    context.clear();
                     pending.clear();
                     user_turns.clear();
                     continue;
@@ -1511,13 +1545,14 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                             session.cwd.to_str()?.to_owned(),
                             session.state.title == "PA",
                             if matches!(event.r#type.as_str(), "session.turn_finished" | "session.exited") {
-                                Some(effective_tokens(&crate::session_to_dto(session).tokens))
+                                Some(crate::session_to_dto(session).tokens)
                             } else {
                                 None
                             },
                         ))
                     })
             else {
+                context.remove(&event.session_id);
                 pending.remove(&event.session_id);
                 user_turns.remove(&event.session_id);
                 continue;
@@ -1531,11 +1566,29 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 || local.pa_main_session_id.as_deref() == Some(runtime.as_str())
                 || private(&local.profile, &session, &runtime, &workspace)
             {
+                context.remove(&event.session_id);
                 pending.remove(&event.session_id);
                 user_turns.remove(&event.session_id);
                 continue;
             }
-            if let Some(tokens) = tokens {
+            let bot_id = if tokens.is_some() || event.payload["role"] == "user" {
+                ctx.runtimes
+                    .snapshot(event.session_id)
+                    .and_then(|dto| dto["bot_id"].as_str().map(str::to_owned))
+                    .or_else(|| {
+                        super::bots::roster(&hub)
+                            .ok()?
+                            .1
+                            .adopted
+                            .get(&runtime)
+                            .cloned()
+                    })
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            if let Some(detail) = tokens {
+                let tokens = effective_tokens(&detail);
                 let user_input = user_turns.remove(&event.session_id);
                 let user_turn = event.r#type == "session.turn_finished" && user_input.is_some();
                 let corrected = user_turn && (user_input.unwrap_or(false)
@@ -1550,6 +1603,12 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                     task_type: workspace_task_type(std::path::Path::new(&workspace)).into(),
                     timestamp_ms: event.ts,
                     tokens,
+                    input_tokens: detail.input,
+                    cached_tokens: detail.cached,
+                    output_tokens: detail.output,
+                    bot_id: bot_id.clone(),
+                    workspace: workspace.clone(),
+                    rework_count: u64::from(corrected),
                     user_turn,
                     corrected,
                 });
@@ -1587,6 +1646,18 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 if event.payload["role"] == "user" {
                     let text = event.payload["text"].as_str()
                         .or_else(|| event.payload["content"].as_str()).unwrap_or_default();
+                    if crate::session_relay::incoming(text.trim_start()).is_some() || text.trim_start().starts_with("<pa-reflection>") {
+                        context.remove(&event.session_id);
+                        continue;
+                    }
+                    let signal = super::pa_reflection::signal(
+                        &hub,
+                        text,
+                        context.get(&event.session_id).map_or("", String::as_str),
+                        &workspace,
+                        &bot_id,
+                    );
+                    *user_turns.entry(event.session_id).or_default() |= signal;
                     let text = text.trim_start().to_lowercase();
                     let redo = ["please redo ", "redo this", "重新做", "请重做", "撤回上一"]
                         .iter().any(|signal| text.starts_with(signal));
@@ -1599,6 +1670,10 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 else {
                     continue;
                 };
+                if context.len() > 128 {
+                    context.clear();
+                }
+                context.insert(event.session_id, text.chars().take(250).collect());
                 if pending.len() >= 128 {
                     pending.clear();
                 }
@@ -1994,6 +2069,9 @@ pub(crate) async fn review_local(
         super::ext::Error(StatusCode::NOT_FOUND, "Local proposal not found".into())
     })?;
     let proposal = super::ext::pa_review(hub, id, &input.action, input.expected_version)?;
+    if input.action == "ignore_demote" {
+        super::pa_reflection::signal(hub, "拒绝提案", &proposal.category, "", "pa");
+    }
     if input.action == "discuss_with_pa" {
         let proposed = PaInboxMessage {
             message_id: uuid::Uuid::new_v4().to_string(),
@@ -2108,3 +2186,10 @@ mod profile_delta_tests {
         assert!(after.delta(&after, 3).is_none());
     }
 }
+
+pub(super) fn reflection_profile(hub: &Hub) -> Option<PaCognitiveProfile> {
+    Some(load(&hub.store).ok()?.1.profile)
+}
+
+#[cfg(test)]
+mod alter_ego_tests;

@@ -12,7 +12,7 @@ pub(super) mod attention;
 mod progress;
 pub(super) mod relay;
 mod role_eval;
-mod schedule;
+pub(super) mod schedule;
 mod scheduler;
 mod remote_watch;
 mod policy;
@@ -101,7 +101,7 @@ pub struct Gateway {
     pub(super) store: store::Store,
     notification_gate: parking_lot::Mutex<()>,
     latest: tokio::sync::watch::Sender<u64>,
-    approval_gate: parking_lot::Mutex<()>,
+    pub(super) approval_gate: parking_lot::Mutex<()>,
     stop_tx: tokio::sync::watch::Sender<bool>,
     stopped: AtomicBool,
     wake: tokio::sync::Notify,
@@ -1270,4 +1270,54 @@ pub(super) fn pa_reflect_rework(hub: &Hub, session: &str, seq: u64, now: u64) ->
         }
     }))?;
     Ok(())
+}
+
+pub(super) fn file_revision(hub: &Hub, name: &str, prior: Value, text: &str) -> Result<()> {
+    let mut record = proposals::trial(
+        hub,
+        &uuid::Uuid::new_v4().to_string(),
+        "pa-file",
+        "*",
+        prior,
+    )?;
+    record.proposal_id = None;
+    record.payload = json!({"name":name,"sha256":super::pa_home::hash(text)});
+    proposals::save_revision(hub, &record)
+}
+
+pub(super) fn architecture_proposal(
+    hub: &Hub,
+    key: &str,
+    detail: &str,
+    payload: Value,
+) -> Result<bool> {
+    let id = format!("task-pa-{}", &store::digest(key)[..40]);
+    let _gate = hub.ext.approval_gate.lock();
+    if hub.ext.store.task(&id)?.is_some() {
+        return Ok(false);
+    }
+    let now = crate::now_ms();
+    let task = store::TaskRecord {
+        id,
+        bot: "pa".into(),
+        kind: "proposal".into(),
+        title: "架构重构提案".into(),
+        detail: detail.into(),
+        status: "needs_user".into(),
+        reason: String::new(),
+        payload: json!({"proposal":payload}),
+        session_id: None,
+        session_uuid: None,
+        due: None,
+        nudged: 0,
+        last_activity: now,
+        created: now,
+        updated: now,
+        closed: None,
+    };
+    hub.ext.store.save_task(&task)?;
+    if let Some(ctx) = hub.ctx.upgrade() {
+        queue_reviewed_pa_proposal(&ctx, hub, &pa_proposal(task))?;
+    }
+    Ok(true)
 }

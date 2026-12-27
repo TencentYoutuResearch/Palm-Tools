@@ -710,3 +710,22 @@ mod effort_tests {
         assert_eq!(serde_json::to_value(new).unwrap()["reasoning_effort"], "high");
     }
 }
+
+pub(crate) async fn pa_documents(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    method: axum::http::Method,
+    body: Option<Json<Value>>,
+) -> Result<Response, ApiError> {
+    dispatch(
+        &state,
+        &headers,
+        "pa.documents",
+        json!({
+            "path":uri.path().trim_start_matches("/api/v1/pa/"),
+            "method":method.as_str(),"body":body.map_or(json!({}),|v|v.0)
+        }),
+    )
+    .await
+}

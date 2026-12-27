@@ -2204,6 +2204,8 @@ async fn pa_summary_capability_requires_an_enabled_state_store() {
         for feature in [
             kode_relay_protocol::FEATURE_DEVICE_SUMMARY,
             kode_relay_protocol::FEATURE_PA_PARTNER_COMMS,
+            kode_relay_protocol::FEATURE_PA_CONFIG,
+            kode_relay_protocol::FEATURE_PA_REFLECTIONS,
             kode_relay_protocol::FEATURE_PA_SESSION_ROTATE,
         ] {
             let advertised = health["capabilities"].as_array().unwrap().iter()
@@ -2264,4 +2266,23 @@ async fn pa_post_waits_for_ack_and_returns_the_routable_session() {
         Some(json!({"text": "Continue", "client_msg_id": "pa-2"}))).await;
     assert_eq!(status, 200);
     assert_eq!(next["session_id"], id);
+}
+
+#[tokio::test]
+async fn pa_document_mirror_is_monotonic_and_account_scoped() {
+    let h = harness_with_db(Some(std::path::Path::new(":memory:"))).await;
+    let url = format!("{}/api/v1/pa/document-sync", h.base);
+    for version in [5, 1] {
+        let row = json!({"config":{"version":version, "reflection_cron":"0 23 * * *","reflection_enabled":true}});
+        let response: Value = h.http.post(&url).bearer_auth(ALICE).json(&row).send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(response["config"]["version"],5);
+    }
+    let get = format!("{}/api/v1/pa/config", h.base);
+    let local:Value = h.http.get(&get).bearer_auth(ALICE_PHONE).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(local["version"],5);
+    assert_eq!(h.http.get(&get).bearer_auth(BOB).send().await.unwrap().status(),503);
+    let invalid = json!({"files/AGENT.md":{"version":6,"content":"","sha256":"bad"}});
+    assert_eq!(h.http.post(&url).bearer_auth(ALICE).json(&invalid).send().await.unwrap().status(),400);
 }

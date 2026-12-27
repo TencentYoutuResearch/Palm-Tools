@@ -629,3 +629,76 @@ fn broadcast_config(caller: &crate::Caller, patch: Option<kode_relay_protocol::P
     })
 
 }
+
+pub(crate) async fn document_sync(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    Json(input): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let mut result = json!({});
+    for path in [
+        "config",
+        "files/SOP.md",
+        "files/AGENT.md",
+        "files/MEMORY.md",
+        "reflections",
+    ] {
+        if let Some(value) = input.get(path) {
+            let valid = match path {
+                "config" => value["reflection_enabled"].is_boolean() && value["reflection_cron"].is_string(),
+                "reflections" => value["items"].is_array(),
+                _ => value["content"].as_str().is_some_and(|text| {
+                    use sha2::Digest;
+                    value["sha256"] == format!("{:x}", sha2::Sha256::digest(text.as_bytes()))
+                }),
+            };
+            if !valid || value["version"].as_i64().unwrap_or_default() <= 0
+                || value.to_string().len() > 512000
+            {
+                return Err(ApiError::BadRequest("invalid document".into()));
+            }
+            result[path] = db
+                .pa_document(&caller.user_id, path, Some(value))
+                .map_err(storage_error)?
+                .unwrap_or_default();
+        }
+    }
+    Ok(Json(result))
+}
+
+pub(crate) async fn documents(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    method: axum::http::Method,
+    body: Option<Json<Value>>,
+) -> Result<axum::response::Response, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    let path = uri.path().trim_start_matches("/api/v1/pa/");
+    let required = if path.starts_with("reflections") {
+        kode_relay_protocol::FEATURE_PA_REFLECTIONS
+    } else {
+        kode_relay_protocol::FEATURE_PA_CONFIG
+    };
+    let primary = primary_for_partner_comms(&caller)?;
+    if let Some(device) = primary.filter(|id| caller.tenant.lock().devices.get(id)
+        .is_some_and(|device|device.capabilities.iter().any(|cap|cap==required))) {
+        let payload =
+            json!({"method":method.as_str(),"path":path,"body":body.map_or(json!({}),|b|b.0)});
+        return Ok(crate::setup::response(
+            crate::setup::request(&relay, &caller, &device, "pa.documents", payload).await?,
+        ));
+    }
+    if method == axum::http::Method::GET {
+        let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+        if let Some(value) = db
+            .pa_document(&caller.user_id, path, None)
+            .map_err(storage_error)?
+        {
+            return Ok(crate::setup::response((200, value)));
+        }
+    }
+    Err(ApiError::Unavailable)
+}

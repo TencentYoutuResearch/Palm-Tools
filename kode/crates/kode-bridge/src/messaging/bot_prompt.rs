@@ -371,7 +371,7 @@ fn is_env_reference_value(value: &str) -> bool {
     false
 }
 
-fn looks_like_secret_token(value: &str) -> bool {
+pub(super) fn looks_like_secret_token(value: &str) -> bool {
     let text = value.trim();
     if text.is_empty() || is_env_reference_value(text) {
         return false;
