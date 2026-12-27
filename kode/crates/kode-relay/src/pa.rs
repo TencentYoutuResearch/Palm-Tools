@@ -339,7 +339,11 @@ pub(crate) async fn proposals(
             if let Ok(team) = serde_json::from_value::<Vec<kode_relay_protocol::PaGlobalProposal>>(
                 value["proposals"].clone(),
             ) {
-                proposals.extend(team);
+                for proposal in team {
+                    if !proposals.iter().any(|row| row.id == proposal.id) {
+                        proposals.push(proposal);
+                    }
+                }
             }
         }
     }
@@ -410,23 +414,23 @@ pub(crate) async fn review(
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;
     use crate::persistence::pa::{ReviewAction, ReviewResult};
-    use kode_relay_protocol::{ServerFrame, FEATURE_DEVICE_SUMMARY};
 
     let caller = relay.authenticate(&headers).await?;
     let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
-    if id.starts_with("task-pa-") {
-        let device_id = primary_for_partner_comms(&caller)?
-            .ok_or_else(|| ApiError::Conflict("PA desktop is offline".into()))?;
-        let reply = crate::setup::request(&relay, &caller, &device_id, "pa.team.proposals.review",
-            json!({"id":id,"review":request})).await?;
-        return Ok(crate::setup::response(reply));
-    }
     let result = db
         .review_pa_proposal(&caller.user_id, &id, &request, now_ms() as i64)
         .map_err(storage_error)?;
     let (proposal, patch) = match result {
         ReviewResult::Saved(proposal, patch) => (proposal, patch),
-        ReviewResult::Missing => return Err(ApiError::NotFound("unknown PA proposal".into())),
+        ReviewResult::Missing => {
+            let Some(device_id) = primary_for_partner_comms(&caller)? else {
+                return Err(ApiError::NotFound("unknown PA proposal".into()));
+            };
+            let reply = crate::setup::request(&relay, &caller, &device_id, "pa.team.proposals.review",
+                json!({"id":id,"review":request})).await?;
+            return Ok(crate::setup::response(reply));
+        }
+
         ReviewResult::Conflict => return Err(ApiError::Conflict("PA proposal changed".into())),
         ReviewResult::Invalid(reason) => return Err(ApiError::BadRequest(reason.into())),
     };
@@ -456,7 +460,33 @@ pub(crate) async fn review(
             "dispatched": message["status"] == "dispatched",
         })).into_response());
     }
-    let config_sync_broadcast = patch.map_or(0, |patch| {
+    let config_sync_broadcast = broadcast_config(&caller, patch);
+    Ok(Json(
+        json!({ "proposal": proposal, "config_sync_broadcast": config_sync_broadcast }),
+    ).into_response())
+}
+
+pub(crate) async fn sync_proposal(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    Json(proposal): Json<kode_relay_protocol::PaGlobalProposal>,
+) -> Result<Json<Value>, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    if !proposal.id.starts_with("task-") || !kode_protocol::valid_id(&proposal.id) {
+        return Err(ApiError::BadRequest("Invalid local proposal ID".into()));
+    }
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let patch = db.sync_reviewed_pa_proposal(&caller.user_id, &proposal, now_ms() as i64)
+        .map_err(|error| {
+            tracing::warn!(%error, "Could not sync approved PA proposal");
+            ApiError::BadRequest("Could not sync approved PA proposal".into())
+        })?;
+    Ok(Json(json!({"config_sync_broadcast": broadcast_config(&caller, patch)})))
+}
+
+fn broadcast_config(caller: &crate::Caller, patch: Option<kode_relay_protocol::PaConfigSyncPatch>) -> usize {
+    use kode_relay_protocol::{ServerFrame, FEATURE_DEVICE_SUMMARY};
+    patch.map_or(0, |patch| {
         caller
             .tenant
             .lock()
@@ -475,8 +505,6 @@ pub(crate) async fn review(
                     })
             })
             .count()
-    });
-    Ok(Json(
-        json!({ "proposal": proposal, "config_sync_broadcast": config_sync_broadcast }),
-    ).into_response())
+    })
+
 }

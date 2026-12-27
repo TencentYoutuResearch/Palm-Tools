@@ -542,6 +542,15 @@ fn replace_awaiting_notice(hub: &Hub, run: &RunRecord, next: Option<String>) {
     }
 }
 
+fn submit_scheduled_proposal(hub: &Hub, run: &RunRecord, text: &str) -> Option<String> {
+    let arguments = serde_json::from_str::<Value>(text.strip_prefix("PA_PROPOSAL\n")?).ok()?;
+    let (bot, _) = crate::messaging::bots::resolve(hub, &run.bot).ok()?;
+    match super::proposals::create(hub, &bot, arguments) {
+        Ok(value) => value["task_id"].as_str().map(|id| format!("巡检提案 {id} 已提交。")),
+        Err(error) => Some(format!("巡检提案未提交。{}", error.1)),
+    }
+}
+
 fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, event: &super::store::Event) {
     if run.finished.is_some() {
         return;
@@ -560,16 +569,20 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, event: &super:
     let outcome = match event.kind.as_str() {
         "session.turn_completed" if payload["outcome"] == "idle" => {
             let text = payload["final_message"]["text"].as_str().unwrap_or_default();
+            let submitted = watch
+                .filter(|w| w.spec.policy.evolution && w.spec.on.topic == "schedule")
+                .and_then(|_| submit_scheduled_proposal(hub, run, text));
+            let text = submitted.as_deref().unwrap_or(text);
             let summary: String = text.chars().take(SUMMARY_CHARS).collect();
             let _ = store.finish_run(&run.id, RUN_COMPLETED, &summary, None);
             if let Some(name) = report.filter(|_| !summary.trim().is_empty()) {
                 report_to_main(hub, run, &name, &summary);
             }
-            Some((RUN_COMPLETED, text))
+            Some((RUN_COMPLETED, text.to_owned()))
         }
         "session.turn_completed" | "session.exited" => {
             let _ = store.finish_run(&run.id, RUN_FAILED, "", Some("运行会话提前结束了"));
-            Some((RUN_FAILED, ""))
+            Some((RUN_FAILED, String::new()))
         }
         "session.awaiting" => {
             let _ = store.set_run_status(&run.id, RUN_NEEDS_USER);
@@ -592,7 +605,7 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, event: &super:
     if let Some((status, summary)) = outcome {
         replace_awaiting_notice(hub, run, None);
         state.settle(&run.bot, run.workspace.as_deref());
-        notify(hub, run, &format!("watch.{}.finished", run.id), status, summary, &policy);
+        notify(hub, run, &format!("watch.{}.finished", run.id), status, &summary, &policy);
         hub.ext.watches.changed(hub);
         // A batch held back while this run worked may go now; in the main
         // conversation that is every watch of the bot.
@@ -757,6 +770,9 @@ fn run_text(spec: &Spec, events: &[(String, Value)], dropped: usize, last: Optio
         text.push_str(&format!("\n上一次运行的结论：\n{}\n", last.chars().take(1500).collect::<String>()));
     }
     text.push_str(&format!("\n你要做的：\n{}\n\n完成后用几句话写清结论；需要人来决定的事单独列出来。", spec.instructions.trim()));
+    if spec.policy.evolution && spec.on.topic == "schedule" {
+        text.push_str("\n发现有证据支持的改进时，先用 bot_proposal_create 提交结构化提案，填写 evidence、dedup_key、risk、cost 和 plan。可执行 DoD 或路由变更填写 config。结论中附返回的提案 ID。若工具不可用，回复首行 PA_PROPOSAL，下一行开始提供同样的 JSON 参数。");
+    }
     if let Some(chat) = &spec.policy.post_to_wecom {
         text.push_str(&format!("\n最后用 wecom_message_send 把这份汇报发到企业微信会话 chat_id={chat}（先结论后细节，适合在手机上读）。"));
     }
@@ -1209,7 +1225,8 @@ mod clock_tests {
     fn scheduled_runs_say_they_are_scheduled_and_where_to_post() {
         let mut spec: Spec = serde_json::from_value(json!({"name":"周报","on":{"topic":"schedule","match":{"cron":"0 17 * * 5"}},"do":"写周报"})).unwrap();
         spec.policy.post_to_wecom = Some("group_1".into());
+        spec.policy.evolution = true;
         let text = run_text(&spec, &[("schedule".into(), json!({"cron":"0 17 * * 5"}))], 0, None);
-        assert!(text.contains("定时自动运行") && text.contains("每周五 17:00") && text.contains("chat_id=group_1"), "{text}");
+        assert!(text.contains("定时自动运行") && text.contains("每周五 17:00") && text.contains("chat_id=group_1") && text.contains("bot_proposal_create"), "{text}");
     }
 }

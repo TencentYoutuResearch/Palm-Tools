@@ -592,7 +592,9 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
                             "risk": {"enum":["low","medium","high"]},
                             "cost": {"type":"object","required":["tokens_est","duration_min","needs_worktree"],"properties":{"tokens_est":{"type":"integer"},"duration_min":{"type":"integer"},"needs_worktree":{"type":"boolean"}}},
                             "dedup_key":{"type":"string"},
-                            "cooldown_ms":{"type":"integer"}
+                            "cooldown_ms":{"type":"integer"},
+                            "config":{"type":"array","items":{"type":"object"}},
+                            "config_mode":{"enum":["merge","replace"]}
                         }}
                     }
                 }
@@ -1043,7 +1045,7 @@ async fn partner_dispatch(
     }
     let mut content = message.to_owned();
     if args["inject_taste_dod"].as_bool().unwrap_or(true) {
-        let brief = pa_local::preference_brief(hub)
+        let brief = pa_local::preference_brief(hub, args["task_type"].as_str())
             .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "PA profile unavailable".into()))?;
         content.push_str(&format!("\n\n{brief}"));
         if mode == "ask" || local_target {
@@ -1101,7 +1103,8 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
                 "title":{"type":"string"},"evidence":{"type":"string"},"idempotency_key":{"type":"string"},
                 "bot_id":{"type":"string"},"rule":{"type":"string"},"name":{"type":"string"},
                 "backend_key":{"type":"string"},"tagline":{"type":"string"},"model":{"type":"string"},
-                "system_prompt":{"type":"string"}
+                "system_prompt":{"type":"string"},
+                "dedup_key":{"type":"string"},"cooldown_ms":{"type":"integer"}
             },"required":["evolution_action","title","evidence","idempotency_key"]}
         }));
         tools.push(json!({
@@ -1109,7 +1112,7 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
             "inputSchema":{"type":"object","properties":{
                 "partner":{"type":"string"},"bot_id":{"type":"string"},"device_id":{"type":"string"},
                 "mode":{"type":"string","enum":["ask","task"]},"message":{"type":"string"},
-                "worktree":{"type":"boolean"},"inject_taste_dod":{"type":"boolean","default":true},
+                "task_type":{"type":"string"},"worktree":{"type":"boolean"},"inject_taste_dod":{"type":"boolean","default":true},
                 "idempotency_key":{"type":"string"}
             },"required":["mode","message","idempotency_key"],
                 "anyOf":[{"required":["partner"]},{"required":["bot_id"]}]}

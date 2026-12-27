@@ -1090,6 +1090,7 @@ pub(super) fn pa_reflect(hub: &Hub, session: &str, evidence: &[String; 2]) -> Re
     let Some(bot) = session_tools::session_owner(hub, session)? else {
         return Ok(());
     };
+    let task_type = super::pa_local::reflection_task_type(hub, evidence);
     let evidence = evidence.iter().map(|id| json!({
         "kind": "pa_episode", "ref": id, "summary": "Token audit: repeated correction consumed additional model turns. Check for missing acceptance criteria or verification evidence."
     })).collect::<Vec<_>>();
@@ -1097,10 +1098,16 @@ pub(super) fn pa_reflect(hub: &Hub, session: &str, evidence: &[String; 2]) -> Re
         "title": "Review verification after repeated corrections",
         "proposal": {
             "category": "verification_dod",
+            "config_mode": "merge",
+            "config": [{
+                "id": format!("pa-verification-{task_type}"),
+                "task_type": task_type,
+                "rule": "Record acceptance criteria before delegating. Before reporting completion, verify each criterion and include the corresponding test or review evidence."
+            }],
             "evidence": evidence,
             "impact": "Repeated corrections indicate a missing verification step",
             "plan": [{"title": "Put the missing verification in the task brief and require evidence before reporting completion"}],
-            "risk": "medium",
+            "risk": "low",
             "cost": {"tokens_est": 800, "duration_min": 5, "needs_worktree": false},
             "dedup_key": format!("pa-verification-{session}")
         }
@@ -1119,17 +1126,32 @@ pub(super) fn pa_reflect_rework(hub: &Hub, session: &str, seq: u64, now: u64) ->
     let Some(bot) = session_tools::session_owner(hub, session)? else {
         return Ok(());
     };
+    let current = &tree["value"]["links"][session];
+    let role_id = current["role_id"].as_str().or_else(|| current["role_key"].as_str());
+    let document = hub.store.document(super::delegation_roles::KEY)?;
+    let roles = super::delegation_roles::all(&document)
+        .map_err(|err| Error(StatusCode::BAD_REQUEST, err.to_string()))?;
+    let Some(mut role) = roles.into_iter().find(|role| {
+        role.enabled && role_id.map_or_else(
+            || role.bot_id.as_deref() == Some(bot.id.as_str()),
+            |id| role.id == id,
+        )
+    }) else {
+        return Ok(());
+    };
+    role.enabled = false;
     proposals::create(hub, &bot, json!({
         "title": "Review delegation routing after repeated rework",
         "proposal": {
             "category": "delegation_route_revision",
+            "config": [role],
             "evidence": [{
                 "kind": "role_eval",
                 "ref": format!("{session}:{seq}"),
                 "summary": format!("Token audit: role evaluation counted {rework} rework attempts. Check role and model fit and inspect omitted verification."),
             }],
             "impact": "Repeated rework warrants reviewing the assigned role and verification brief",
-            "plan": [{"title": "Match the next assignment to the required skills and require test evidence before handoff"}],
+            "plan": [{"title": "Disable the repeatedly reworked route and select a better suited role for the next assignment"}],
             "risk": "medium",
             "cost": {"tokens_est": 800, "duration_min": 5, "needs_worktree": false},
             "dedup_key": format!("pa-route-{task}")

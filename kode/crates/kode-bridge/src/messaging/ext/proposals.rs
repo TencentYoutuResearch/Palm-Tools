@@ -53,6 +53,10 @@ struct Proposal {
     dedup_key: String,
     #[serde(default)]
     cooldown_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    config: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    config_mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -131,16 +135,16 @@ pub(super) fn check_budget(hub: &Hub, bot: &Bot) -> Result<()> {
     )
 }
 
-fn effective_cooldown(proposal: &Proposal, bot: &Bot, history: &[TaskRecord]) -> u64 {
+fn effective_cooldown(category: &str, requested: u64, bot: &Bot, history: &[TaskRecord]) -> u64 {
     let configured = bot
         .evolution
         .as_ref()
-        .and_then(|config| config.category_cooldown_ms.get(&proposal.category))
+        .and_then(|config| config.category_cooldown_ms.get(category))
         .copied()
         .unwrap_or(DAY);
     let feedback = history.iter().rev().find(|task| {
         task.bot == bot.id
-            && task.payload["proposal"]["category"].as_str() == Some(&proposal.category)
+            && task.payload["proposal"]["category"].as_str() == Some(category)
             && task.closed.is_some()
     });
     let strikes = feedback
@@ -151,7 +155,7 @@ fn effective_cooldown(proposal: &Proposal, bot: &Bot, history: &[TaskRecord]) ->
         1 => 2 * DAY,
         _ => WEEK,
     };
-    configured.max(proposal.cooldown_ms).max(backoff).min(WEEK)
+    configured.max(requested).max(backoff).min(WEEK)
 }
 
 fn allows_l3(bot: &Bot, category: &str, risk: &Value) -> bool {
@@ -164,6 +168,28 @@ fn allows_l3(bot: &Bot, category: &str, risk: &Value) -> bool {
             "acceptEdits" | "bypassPermissions"
         )
         && bot.policies.is_empty()
+}
+
+fn admit(history: &[TaskRecord], bot: &Bot, category: &str, dedup_key: &str, cooldown: u64, now: u64) -> Result<()> {
+    if history.iter().any(|task| {
+        let previous = &task.payload["proposal"];
+        let same_key = previous["dedup_key"].as_str() == Some(dedup_key);
+        let demoted_category = previous["category"].as_str() == Some(category)
+            && previous["action_taken"] == "ignore_demote"
+            && previous["strike_pairs"].as_u64().unwrap_or(0) > 0
+            && previous["consecutive_ignores"] == 0;
+        (same_key || demoted_category)
+            && task.bot == bot.id
+            && task
+                .updated
+                .saturating_add(cooldown.max(previous["cooldown_ms"].as_u64().unwrap_or(0)))
+                > now
+    }) {
+        return Err(rate_limited(
+            "Proposal dedup key or dismissed category is still cooling down",
+        ));
+    }
+    budget(history, bot, now)
 }
 
 pub(super) fn create(hub: &Hub, bot: &Bot, args: Value) -> Result<Value> {
@@ -201,26 +227,8 @@ pub(super) fn create(hub: &Hub, bot: &Bot, args: Value) -> Result<Value> {
     let (bot, root) = bots::resolve(hub, &bot.id).map_err(|err| denied(err.to_string()))?;
     let now = crate::now_ms();
     let history = hub.ext.store.proposal_history(now.saturating_sub(WEEK))?;
-    let cooldown = effective_cooldown(proposal, &bot, &history);
-    if history.iter().any(|task| {
-        let previous = &task.payload["proposal"];
-        let same_key = previous["dedup_key"].as_str() == Some(&proposal.dedup_key);
-        let demoted_category = previous["category"].as_str() == Some(&proposal.category)
-            && previous["action_taken"] == "ignore_demote"
-            && previous["strike_pairs"].as_u64().unwrap_or(0) > 0
-            && previous["consecutive_ignores"] == 0;
-        (same_key || demoted_category)
-            && task.bot == bot.id
-            && task
-                .updated
-                .saturating_add(cooldown.max(previous["cooldown_ms"].as_u64().unwrap_or(0)))
-                > now
-    }) {
-        return Err(rate_limited(
-            "Proposal dedup key or dismissed category is still cooling down",
-        ));
-    }
-    budget(&history, &bot, now)?;
+    let cooldown = effective_cooldown(&proposal.category, proposal.cooldown_ms, &bot, &history);
+    admit(&history, &bot, &proposal.category, &proposal.dedup_key, cooldown, now)?;
     let mut payload = serde_json::to_value(proposal).map_err(|err| denied(err.to_string()))?;
     payload["version"] = json!(1);
     payload["cooldown_ms"] = json!(cooldown);
@@ -316,12 +324,9 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
             None
         }
     };
-    if let Some(bot_id) = bot_id {
-        bots::resolve(hub, bot_id).map_err(|err| denied(err.to_string()))?;
-    }
     let id = format!("task-pa-{}", &super::store::digest(key)[..40]);
     let evolution = json!(evolution);
-    let payload = json!({"proposal":{"category":evolution["evolution_action"], "evolution":evolution}});
+
     let _gate = hub.ext.approval_gate.lock();
     if let Some(task) = hub.ext.store.task(&id)? {
         if task.title != title || task.detail != evidence
@@ -332,6 +337,23 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
         return Ok(json!({"task_id":task.id,"task":task}));
     }
     let now = crate::now_ms();
+    let bot = match bot_id {
+        Some(id) => bots::resolve(hub, id).map_err(|err| denied(err.to_string()))?.0,
+        None => serde_json::from_value(json!({"id":"pa","name":"PA","backend_key":""}))
+            .map_err(|err| denied(err.to_string()))?,
+    };
+    let category = evolution["evolution_action"].as_str().unwrap_or_default();
+    let default_key = format!("team-{category}-{}", bot_id.map(String::as_str)
+        .or_else(|| evolution["name"].as_str()).unwrap_or_default());
+    let dedup_key = args["dedup_key"].as_str().unwrap_or(&default_key);
+    if dedup_key.trim().is_empty() || dedup_key.len() > 200 {
+        return Err(denied("Invalid dedup key"));
+    }
+    let history = hub.ext.store.proposal_history(now.saturating_sub(WEEK))?;
+    let cooldown = effective_cooldown(category, args["cooldown_ms"].as_u64().unwrap_or(0), &bot, &history);
+    admit(&history, &bot, category, dedup_key, cooldown, now)?;
+    let payload = json!({"proposal":{"category":category, "evolution":evolution,
+        "dedup_key":dedup_key, "cooldown_ms":cooldown}});
     let task = TaskRecord {
         id, bot: bot_id.map_or_else(|| "pa".into(), |id| id.clone()),
         kind: "proposal".into(), title: title.into(), detail: evidence.into(),
@@ -438,6 +460,24 @@ pub(super) fn review(hub: &Hub, id: &str, action: Review) -> Result<TaskRecord> 
             Review::Ignore => "ignore_demote",
             Review::Draft => return Err(denied("Team evolution requires an approval decision")),
         };
+        if matches!(action, Review::Ignore) {
+            let now = crate::now_ms();
+            let history = store.proposal_history(now.saturating_sub(WEEK))?;
+            let category = task.payload["proposal"]["category"].as_str().unwrap_or_default();
+            let previous = history.iter().rev().find(|row| {
+                row.bot == task.bot && row.closed.is_some()
+                    && row.payload["proposal"]["category"].as_str() == Some(category)
+            });
+            let previous = previous.map(|row| &row.payload["proposal"]);
+            let pairs = previous.and_then(|row| row["strike_pairs"].as_u64()).unwrap_or(0);
+            let consecutive = previous.and_then(|row| row["consecutive_ignores"].as_u64()).unwrap_or(0) + 1;
+            let proposal = &mut task.payload["proposal"];
+            proposal["strike_pairs"] = json!(pairs + consecutive / 2);
+            proposal["consecutive_ignores"] = json!(consecutive % 2);
+            if consecutive == 2 {
+                proposal["cooldown_ms"] = json!(if pairs == 0 { 2 * DAY } else { WEEK });
+            }
+        }
         task.status = if matches!(action, Review::Ignore) { "cancelled" } else { "done" }.into();
         task.updated = crate::now_ms();
         task.closed = Some(task.updated);
@@ -450,6 +490,61 @@ pub(super) fn review(hub: &Hub, id: &str, action: Review) -> Result<TaskRecord> 
     let trace = tasks::trace_id_for(&task);
     let proposal = &mut task.payload["proposal"];
     let category = proposal["category"].as_str().unwrap_or_default().to_owned();
+    let kind = match category.as_str() {
+        "verification_dod" => Some("pa-dod"),
+        "delegation_route_revision" => Some("delegation-roles"),
+        _ => None,
+    };
+    if let Some((kind, config)) = kind.zip(proposal.get("config"))
+        .filter(|_| matches!(action, Review::Approve | Review::Trust))
+    {
+        let replace = match proposal["config_mode"].as_str() {
+            None | Some("merge") => false,
+            Some("replace") => true,
+            Some(_) => return Err(denied("Unknown PA config mode")),
+        };
+        let config = if kind == "delegation-roles" {
+            let document = hub.store.document(kind).map_err(|err| denied(err.to_string()))?;
+            let mut roles = crate::messaging::delegation_roles::all(&document)
+                .map_err(|err| denied(err.to_string()))?;
+            for role in crate::messaging::delegation_roles::validate(config)
+                .map_err(|err| denied(err.to_string()))?
+            {
+                roles.retain(|old| old.id != role.id);
+                roles.push(role);
+            }
+            json!(roles)
+        } else {
+            config.clone()
+        };
+        let applied_config = config.clone();
+        crate::messaging::delegation_roles::apply_pa_config_mode(
+            hub,
+            hub.node_id(),
+            kode_relay_protocol::PaConfigSyncPatch {
+                kind: kind.into(),
+                replace,
+                version: 0,
+                payload: config,
+            },
+        ).map_err(|err| denied(err.to_string()))?;
+        proposal["applied_config"] = applied_config;
+        proposal["action_taken"] = json!("approve_once");
+        task.status = "done".into();
+        task.updated = now;
+        task.closed = Some(now);
+        store.save_proposal_decision(&task, &[])?;
+        hub.ext.watches.changed(hub);
+        if let Some(ctx) = hub.ctx.upgrade() {
+            if let Some(account) = crate::cloud_sync::CloudSyncManager::pa_profile_account(&ctx) {
+                let reviewed = super::pa_proposal(task.clone());
+                tokio::spawn(async move {
+                    crate::cloud_sync::CloudSyncManager::sync_pa_proposal(&ctx, &account, &reviewed).await;
+                });
+            }
+        }
+        return Ok(task);
+    }
     let mut changed = false;
     let mut children = Vec::new();
     let decision = match action {

@@ -48,10 +48,13 @@ impl StateDb {
             let kind: String = row.get(0)?;
             let version: i64 = row.get(1)?;
             if version > versions.get(&kind).copied().unwrap_or(0) {
+                let payload: serde_json::Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+                let (payload, replace) = config_payload(payload);
                 patches.push(PaConfigSyncPatch {
+                    replace,
                     kind,
                     version,
-                    payload: serde_json::from_str(&row.get::<_, String>(2)?)?,
+                    payload,
                 });
             }
         }
@@ -101,49 +104,16 @@ impl StateDb {
         };
         let config = if matches!(review.action, ApproveOnce | TrustCategoryL3) {
             if let Some(kind) = kind {
-                let Some(mut payload) = proposal.payload.get("config").cloned() else {
+                let Some(payload) = proposal.payload.get("config").cloned() else {
                     return Ok(ReviewResult::Invalid(
                         "configuration proposal has no config",
                     ));
                 };
-                if kind == "pa-dod" {
-                    use kode_relay_protocol::PaDodRule;
-                    let Ok(rules) = serde_json::from_value::<Vec<PaDodRule>>(payload) else {
-                        return Ok(ReviewResult::Invalid("invalid PA DoD configuration"));
-                    };
-                    let mut ids = std::collections::HashSet::new();
-                    if rules.iter().any(|rule| {
-                        rule.id.trim().is_empty() || rule.task_type.trim().is_empty()
-                            || rule.rule.trim().is_empty() || !ids.insert(&rule.id)
-                    }) {
-                        return Ok(ReviewResult::Invalid("invalid PA DoD rule"));
-                    }
-                    let previous = tx.query_row(
-                        "SELECT payload_json FROM pa_config_revisions WHERE user_id = ?1 AND kind = ?2",
-                        params![user, kind],
-                        |row| row.get::<_, String>(0),
-                    ).optional()?;
-                    let mut merged: Vec<PaDodRule> = previous.as_deref()
-                        .map(serde_json::from_str).transpose()?.unwrap_or_default();
-                    for rule in rules {
-                        merged.retain(|previous| previous.id != rule.id);
-                        merged.push(rule);
-                    }
-                    payload = serde_json::to_value(merged)?;
-                }
-                let version = tx.query_row(
-                    "INSERT INTO pa_config_revisions (user_id, kind, version, payload_json)
-                     VALUES (?1, ?2, 1, ?3) ON CONFLICT(user_id, kind) DO UPDATE SET
-                      version = version + 1, payload_json = excluded.payload_json
-                     RETURNING version",
-                    params![user, kind, serde_json::to_string(&payload)?],
-                    |row| row.get(0),
-                )?;
-                Some(PaConfigSyncPatch {
-                    kind: kind.into(),
-                    version,
-                    payload,
-                })
+                let replace = proposal.payload["config_mode"] == "replace";
+                let Some(patch) = save_config(&tx, user, kind, payload, replace)? else {
+                    return Ok(ReviewResult::Invalid("invalid PA configuration"));
+                };
+                Some(patch)
             } else {
                 None
             }
@@ -182,12 +152,123 @@ impl StateDb {
         tx.commit()?;
         Ok(ReviewResult::Saved(proposal, config))
     }
+    pub(crate) fn sync_reviewed_pa_proposal(
+        &self, user: &str, proposal: &PaGlobalProposal, now: i64,
+    ) -> Result<Option<PaConfigSyncPatch>> {
+        let kind = match proposal.category.as_str() {
+            "verification_dod" => "pa-dod",
+            "delegation_route_revision" => "delegation-roles",
+            _ => anyhow::bail!("unsupported PA configuration category"),
+        };
+        anyhow::ensure!(proposal.status == "done" && proposal.payload["action_taken"] == "approve_once",
+            "PA proposal is not approved");
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "INSERT INTO global_proposals(user_id, id, updated_at_ms, version, body_json)
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(user_id, id) DO NOTHING",
+            params![user, proposal.id, now, proposal.version, serde_json::to_string(proposal)?],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        let patch = save_config(&tx, user, kind, proposal.payload["applied_config"].clone(),
+            proposal.payload["config_mode"] == "replace")?
+            .ok_or_else(|| anyhow::anyhow!("invalid PA configuration"))?;
+        tx.commit()?;
+        Ok(Some(patch))
+    }
+}
+
+fn config_payload(mut value: serde_json::Value) -> (serde_json::Value, bool) {
+    if value["replace"] == true && value["rules"].is_array() {
+        let replace = value["replace"].as_bool().unwrap_or(false);
+        (value["rules"].take(), replace)
+    } else {
+        (value, false)
+    }
+}
+
+fn save_config(
+    tx: &rusqlite::Transaction<'_>, user: &str, kind: &str,
+    mut payload: serde_json::Value, mut replace: bool,
+) -> Result<Option<PaConfigSyncPatch>> {
+    if kind == "pa-dod" {
+        use kode_relay_protocol::PaDodRule;
+        let Ok(rules) = serde_json::from_value::<Vec<PaDodRule>>(payload) else {
+            return Ok(None);
+        };
+        let mut ids = std::collections::HashSet::new();
+        if rules.iter().any(|rule| {
+            rule.id.trim().is_empty() || rule.task_type.trim().is_empty()
+                || rule.rule.trim().is_empty() || !ids.insert(&rule.id)
+        }) {
+            return Ok(None);
+        }
+        let mut merged = Vec::<PaDodRule>::new();
+        if !replace {
+            let previous = tx.query_row(
+                "SELECT payload_json FROM pa_config_revisions WHERE user_id = ?1 AND kind = ?2",
+                params![user, kind], |row| row.get::<_, String>(0),
+            ).optional()?;
+            if let Some(previous) = previous {
+                let (previous, replaced) = config_payload(serde_json::from_str(&previous)?);
+                replace = replaced;
+                merged = serde_json::from_value(previous)?;
+            }
+        }
+        for rule in rules {
+            merged.retain(|previous| previous.id != rule.id);
+            merged.push(rule);
+        }
+        payload = serde_json::to_value(merged)?;
+    } else if !payload.is_array()
+        && !(payload["version"] == 1 && payload["roles"].is_array())
+    {
+        return Ok(None);
+    }
+    let stored = if kind == "pa-dod" && replace {
+        serde_json::json!({"rules": payload, "replace": true})
+    } else {
+        payload.clone()
+    };
+    let version = tx.query_row(
+        "INSERT INTO pa_config_revisions (user_id, kind, version, payload_json)
+         VALUES (?1, ?2, 1, ?3) ON CONFLICT(user_id, kind) DO UPDATE SET
+          version = version + 1, payload_json = excluded.payload_json RETURNING version",
+        params![user, kind, serde_json::to_string(&stored)?], |row| row.get(0),
+    )?;
+    Ok(Some(PaConfigSyncPatch { kind: kind.into(), version, payload, replace }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn approved_desktop_patches_sync_once_and_stay_account_scoped() {
+        let (db, _) = StateDb::open(std::path::Path::new(":memory:")).unwrap();
+        let proposal = PaGlobalProposal {
+            id: "task-config".into(),
+            category: "verification_dod".into(),
+            status: "done".into(),
+            version: 4,
+            target_device_id: None,
+            evidence: String::new(),
+            payload: json!({
+                "action_taken":"approve_once", "config_mode":"replace",
+                "applied_config":[{"id":"rust","task_type":"rust","rule":"Run tests"}]
+            }),
+        };
+        let patch = db.sync_reviewed_pa_proposal("a", &proposal, 8).unwrap().unwrap();
+        assert!(patch.replace);
+        assert_eq!(patch.version, 1);
+        assert!(db.sync_reviewed_pa_proposal("a", &proposal, 9).unwrap().is_none());
+        assert!(db.pending_pa_configs("b", &Default::default()).unwrap().is_empty());
+        let replay = db.pending_pa_configs("a", &Default::default()).unwrap();
+        assert_eq!(replay, vec![patch]);
+    }
 
     #[test]
     fn configuration_review_versions_are_account_scoped_and_compare_and_swap() {

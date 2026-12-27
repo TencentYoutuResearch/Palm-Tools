@@ -1122,6 +1122,19 @@ impl CloudSyncManager {
         Self::pa_request(ctx, "profile", Some(serde_json::to_value(body).ok()?), Some(account)).await
     }
 
+    pub(crate) async fn sync_pa_proposal(
+        ctx: &crate::Ctx,
+        account: &[String; 3],
+        proposal: &kode_relay_protocol::PaGlobalProposal,
+    ) {
+        let result = Self::pa_request::<Value>(
+            ctx, "proposals/sync", serde_json::to_value(proposal).ok(), Some(account),
+        ).await;
+        if !matches!(result, Some((_, Ok(_)))) {
+            tracing::warn!(proposal = %proposal.id, "Could not sync approved PA proposal");
+        }
+    }
+
     async fn pa_request<T: serde::de::DeserializeOwned>(
         ctx: &crate::Ctx,
         path: &str,

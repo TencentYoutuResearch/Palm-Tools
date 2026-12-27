@@ -244,6 +244,8 @@ impl Default for PaCognitiveProfile {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaConfigSyncPatch {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace: bool,
     pub kind: String,
     pub version: i64,
     pub payload: Value,

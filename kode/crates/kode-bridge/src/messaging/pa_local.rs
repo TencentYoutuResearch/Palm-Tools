@@ -49,13 +49,9 @@ struct PaProfilePromptSlice {
 impl PaProfilePromptSlice {
     fn capture(profile: &PaCognitiveProfile, store: &super::store::Store) -> Self {
         let mut dod_rules = profile.dod_rules.clone();
-        if let Ok(doc) = store.document("pa-dod") {
-            if let Ok(rules) = serde_json::from_value::<Vec<PaDodRule>>(doc["value"].clone()) {
-                for rule in rules {
-                    dod_rules.retain(|old| old.id != rule.id);
-                    dod_rules.push(rule);
-                }
-            }
+        for rule in super::delegation_roles::load_pa_dod(store) {
+            dod_rules.retain(|old| old.id != rule.id);
+            dod_rules.push(rule);
         }
         Self {
             taste_slots: profile.taste_slots.clone(),
@@ -512,12 +508,33 @@ pub(crate) fn runtime_snapshot(ctx: &Ctx) -> (Option<String>, Option<PaRuntimeCo
     }.normalized(), state.runtime_revision)
 }
 
-pub(super) fn preference_brief(hub: &Hub) -> Result<String, ApiError> {
+pub(super) fn reflection_task_type(hub: &Hub, evidence: &[String; 2]) -> &'static str {
+    let Ok((_, state)) = load(&hub.store) else {
+        return "general";
+    };
+    state.profile.episodes.iter().rev().find(|episode| evidence.contains(&episode.id))
+        .map_or("general", |episode| {
+            let workspace = std::path::Path::new(&episode.workspace);
+            if workspace.join("Cargo.toml").is_file() {
+                "rust"
+            } else if workspace.join("package.json").is_file() {
+                "javascript"
+            } else {
+                "general"
+            }
+        })
+}
+
+pub(super) fn preference_brief(hub: &Hub, task_type: Option<&str>) -> Result<String, ApiError> {
     let (_, state) = load(&hub.store)?;
     Ok(format!(
         "<user-taste-and-dod>\n品位卡: {}\nDoD: {}\n</user-taste-and-dod>",
         json!(state.profile.taste_slots).to_string().chars().take(1200).collect::<String>(),
-        json!(state.profile.dod_rules).to_string().chars().take(800).collect::<String>(),
+        json!(PaProfilePromptSlice::capture(&state.profile, &hub.store)
+            .dod_rules.into_iter()
+            .filter(|rule| rule.task_type == "*" || rule.task_type == "general"
+                || task_type == Some(rule.task_type.as_str()))
+            .collect::<Vec<_>>()).to_string().chars().take(800).collect::<String>(),
     ))
 }
 
@@ -573,6 +590,10 @@ async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> St
         "收到 peer_reply 先对照 DoD 初审。漏跑测试、UI 缺真实宿主截图或违反红线时打回返工，达标后精炼汇报。\n"
     ));
     let hub = ctx.node_hub.lock().upgrade();
+    let dod_rules = hub.as_ref().map_or_else(
+        || profile.dod_rules.clone(),
+        |hub| PaProfilePromptSlice::capture(profile, &hub.store).dod_rules,
+    );
     let local = device_summary(ctx, hub.as_ref().map_or("pa-local", |hub| hub.node_id()));
     let cloud = crate::cloud_sync::CloudSyncManager::pa_view::<Value>(ctx, "state").await;
     let mut devices = cloud.as_ref().and_then(|(_, state)| {
@@ -595,7 +616,7 @@ async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> St
     threads.truncate(5);
     for (heading, data, limit) in [
         ("品位卡", json!(profile.taste_slots), 1450),
-        ("DoD", json!(profile.dod_rules), 950),
+        ("DoD", json!(dod_rules), 950),
         ("隐私范围", json!(profile.private_scopes), 450),
         ("活跃主线", json!(threads), 650),
         ("设备与伙伴花名册", json!(roster), 2050),
@@ -1190,7 +1211,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             ) {
                 continue;
             }
-            let Some((session, workspace)) =
+            let Some((session, workspace, is_pa)) =
                 ctx.sessions
                     .lock()
                     .get(&event.session_id)
@@ -1198,6 +1219,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                         Some((
                             session.session_id.clone()?,
                             session.cwd.to_str()?.to_owned(),
+                            session.state.title == "PA",
                         ))
                     })
             else {
@@ -1208,12 +1230,11 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             let Ok((mut revision, mut local)) = load(&hub.store) else {
                 continue;
             };
-            if private(
-                &local.profile,
-                &session,
-                &event.session_id.to_string(),
-                &workspace,
-            ) {
+            let runtime = event.session_id.to_string();
+            if is_pa
+                || local.pa_main_session_id.as_deref() == Some(runtime.as_str())
+                || private(&local.profile, &session, &runtime, &workspace)
+            {
                 pending.remove(&event.session_id);
                 continue;
             }
@@ -1315,6 +1336,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             local.profile.active_threads.push(thread);
             let session_id = episode.pointer.session_id.clone();
             local.profile.episodes.push(episode);
+            local.profile.episodes.sort_by_key(|episode| episode.timestamp_ms);
             let evidence = correction_evidence(&local.profile, &session_id);
             let cutoff = (event.ts as i64).saturating_sub(21 * 24 * 60 * 60 * 1000);
             local
@@ -1427,7 +1449,77 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
         }).await.unwrap();
+        let session_id = id.parse().unwrap();
+        ctx.sessions.lock().get_mut(&session_id).unwrap().session_id = Some("pa-test-session".into());
+        observe(&hub, &ctx);
+        for kind in ["message", "session.turn_finished"] {
+            ctx.bus.emit(serde_json::from_value(json!({
+                "session_id":session_id, "ts":crate::now_ms(), "type":kind,
+                "payload":{"role":"user","text":"Please redo this and run the tests."}
+            })).unwrap());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (_, observed) = load(&hub.store).unwrap();
+        assert!(observed.profile.episodes.is_empty());
+        assert!(observed.ledger.is_empty());
         crate::kill_session(Extension(ctx), Path(id.parse().unwrap())).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pa_dod_is_loaded_in_prompt_and_filtered_for_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(crate::Config::default(), "pa-dod-test".into());
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: "pa-dod-test".into(),
+                database: dir.path().join("pa.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        ).unwrap();
+        let (_, mut state) = load(&hub.store).unwrap();
+        state.profile.dod_rules.push(PaDodRule {
+            id: "rust".into(), task_type: "rust".into(), rule: "Old Rust rule".into(),
+        });
+        save(&hub.store, 0, &state).unwrap();
+        hub.store.save_document("pa-dod", 0, json!([
+            {"id":"rust","task_type":"rust","rule":"Run crate tests"},
+            {"id":"ui","task_type":"ui","rule":"Capture host screenshots"}
+        ])).unwrap();
+        let prompt = compile_pa_system_prompt(&ctx, &state.profile).await;
+        assert!(prompt.contains("Run crate tests"));
+        assert!(!prompt.contains("Old Rust rule"));
+        let brief = preference_brief(&hub, Some("rust")).unwrap();
+        assert!(brief.contains("Run crate tests"));
+        assert!(!brief.contains("Capture host screenshots"));
+    }
+
+    #[test]
+    fn merged_episodes_keep_oldest_first() {
+        let episode = |timestamp_ms, seq| kode_relay_protocol::PaEpisode {
+            id: format!("episode-{seq}"),
+            timestamp_ms,
+            workspace: "work".into(),
+            source: kode_relay_protocol::PaEpisodeSource::Session,
+            summary: String::new(),
+            decisions: Vec::new(),
+            signals: Vec::new(),
+            open_loops: Vec::new(),
+            pointer: kode_relay_protocol::PaEpisodePointer {
+                device_id: "desktop".into(),
+                session_id: "worker".into(),
+                seq_range: [seq, seq],
+            },
+        };
+        let now = crate::now_ms() as i64;
+        let mut profile = PaCognitiveProfile { episodes: vec![episode(now, 3)], ..Default::default() };
+        let remote = PaCognitiveProfile {
+            episodes: vec![episode(now - 1, 2), episode(now - 2, 1)],
+            ..Default::default()
+        };
+        merge_profile(&mut profile, remote, "desktop", "desktop");
+        assert_eq!(profile.episodes.iter().map(|episode| episode.timestamp_ms).collect::<Vec<_>>(),
+            vec![now - 2, now - 1, now]);
     }
 
     #[test]
@@ -1507,9 +1599,7 @@ pub(crate) async fn proposals(
 pub(crate) fn team_proposals(ctx: &Ctx, pending: bool) -> Result<Value, super::ext::Error> {
     let local = LocalStore::open(ctx).map_err(ext_storage_error)?;
     let proposals = match local.hub {
-        Some(hub) => super::ext::pa_proposals(&hub, pending)?.into_iter()
-            .filter(|proposal| proposal.id.starts_with("task-pa-"))
-            .collect::<Vec<_>>(),
+        Some(hub) => super::ext::pa_proposals(&hub, pending)?,
         None => Vec::new(),
     };
     Ok(json!({"proposals":proposals}))

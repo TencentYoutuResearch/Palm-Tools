@@ -315,7 +315,7 @@ pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) 
         let result = if kind == "pa.team.proposals.list" {
             pa_local::team_proposals(&ctx, payload["pending"].as_bool().unwrap_or(true))
         } else {
-            let Some(id) = payload["id"].as_str().filter(|id| id.starts_with("task-pa-")) else {
+            let Some(id) = payload["id"].as_str().filter(|id| crate::messaging::model::valid_id(id)) else {
                 return (400, json!({"error":"bad_request","detail":"Invalid team proposal ID"}));
             };
             let input = match serde_json::from_value(payload["review"].clone()) {

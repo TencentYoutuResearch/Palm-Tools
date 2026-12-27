@@ -144,7 +144,11 @@ fn text_ok(text: &str, max: usize, multiline: bool) -> bool {
 }
 
 pub(super) fn validate(value: &Value) -> Result<Vec<Role>> {
-    let mut doc: Document = serde_json::from_value(value.clone())?;
+    let mut doc: Document = if value.is_array() {
+        Document { version: 1, roles: serde_json::from_value(value.clone())? }
+    } else {
+        serde_json::from_value(value.clone())?
+    };
     ensure!(doc.version == 1, "unsupported delegation roles version");
     for role in &mut doc.roles {
         role.sanitize();
@@ -566,8 +570,32 @@ mod tests {
 }
 
 /// Apply a validated account configuration and its remote version atomically.
+pub(super) fn load_pa_dod(store: &super::store::Store) -> Vec<kode_relay_protocol::PaDodRule> {
+    match store.document("pa-dod").and_then(|doc| {
+        if doc["value"].is_null() {
+            return Ok(Vec::new());
+        }
+        Ok(serde_json::from_value(doc["value"].clone())?)
+    }) {
+        Ok(rules) => rules,
+        Err(error) => {
+            tracing::warn!(%error, "Unable to load PA DoD");
+            Vec::new()
+        }
+    }
+}
+
 pub(crate) fn apply_pa_config(
-    hub: &Arc<Hub>,
+    hub: &Hub,
+    device_id: &str,
+    patch: kode_relay_protocol::PaConfigSyncPatch,
+) -> Result<()> {
+    ensure!(patch.version > 0, "invalid PA configuration version");
+    apply_pa_config_mode(hub, device_id, patch)
+}
+
+pub(super) fn apply_pa_config_mode(
+    hub: &Hub,
     device_id: &str,
     patch: kode_relay_protocol::PaConfigSyncPatch,
 ) -> Result<()> {
@@ -577,10 +605,15 @@ pub(crate) fn apply_pa_config(
         "pa-dod" => "pa-dod",
         _ => anyhow::bail!("unsupported PA configuration kind"),
     };
-    ensure!(patch.version > 0, "invalid PA configuration version");
-    let version_key = format!("pa-config-version:{device_id}:{key}");
+    let local = patch.version == 0;
+    let version_key = if local {
+        format!("pa-local-config-version:{device_id}:{key}")
+    } else {
+        format!("pa-config-version:{device_id}:{key}")
+    };
     let version = hub.store.document(&version_key)?;
-    if version["value"].as_i64().is_some_and(|current| current >= patch.version) {
+    let previous_version = version["value"].as_i64().unwrap_or(0);
+    if !local && previous_version >= patch.version {
         return Ok(());
     }
     let current = hub.store.document(key)?;
@@ -601,7 +634,7 @@ pub(crate) fn apply_pa_config(
                 "invalid PA DoD rule"
             );
         }
-        let mut merged = if current["value"].is_null() {
+        let mut merged = if patch.replace || current["value"].is_null() {
             Vec::new()
         } else {
             serde_json::from_value::<Vec<kode_relay_protocol::PaDodRule>>(current["value"].clone())?
@@ -614,7 +647,7 @@ pub(crate) fn apply_pa_config(
     };
     hub.store.save_documents([
         (key, current["revision"].as_u64().unwrap_or(0), payload),
-        (&version_key, version["revision"].as_u64().unwrap_or(0), json!(patch.version)),
+        (&version_key, version["revision"].as_u64().unwrap_or(0), json!(if local { previous_version + 1 } else { patch.version })),
     ])?;
     Ok(())
 }

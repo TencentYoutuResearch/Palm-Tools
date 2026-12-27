@@ -16,7 +16,7 @@ use axum::{
     extract::DefaultBodyLimit,
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use parking_lot::Mutex;
@@ -359,6 +359,7 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/pa/runtime", axum::routing::put(pa::runtime))
         .route("/api/v1/pa/messages", post(pa::message))
         .route("/api/v1/pa/proposals", get(pa::proposals))
+        .route("/api/v1/pa/proposals/sync", put(pa::sync_proposal))
         .route("/api/v1/pa/proposals/:id/review", post(pa::review))
         .route("/api/v1/pa/profile", get(pa::profile).put(pa::update_profile))
         .route("/api/v1/pa/profile/episodes", delete(pa::delete_episodes))

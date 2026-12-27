@@ -237,6 +237,10 @@ async fn pa_reflection_submits_a_reviewable_route_proposal_after_two_reworks() {
         "action": "set_main_session", "id": bot,
         "session": {"runtime": "dsh", "session_id": "pa-reflection-parent"}
     })).await;
+    s.hub.store.save_document("delegation-roles", 0, json!({"version":1,"roles":[{
+        "id":"verify","name":"Verify","description":"Verify changes",
+        "profileId":"builtin-claude","enabled":true
+    }]})).unwrap();
     let links = json!({"links": {
         "pa-first": {"parent":"pa-reflection-parent","task_id":"task-reflection","role_key":"verify","created":1},
         "pa-second": {"parent":"pa-reflection-parent","task_id":"task-reflection","role_key":"verify","created":2},
@@ -244,9 +248,51 @@ async fn pa_reflection_submits_a_reviewable_route_proposal_after_two_reworks() {
     }});
     s.hub.store.save_document(crate::messaging::session_tree::DOCUMENT, 0, links).unwrap();
     crate::messaging::ext::pa_reflect_rework(&s.hub, "pa-third", 52, crate::now_ms()).unwrap();
+    let listed = crate::messaging::pa_local::team_proposals(&s.ctx, true).unwrap();
+    assert!(listed["proposals"].as_array().unwrap().iter()
+        .any(|proposal| proposal["category"] == "delegation_route_revision"));
     let rows = crate::messaging::ext::pa_proposals(&s.hub, true).unwrap();
     let proposal = rows.iter().find(|row| row.category == "delegation_route_revision").unwrap();
     assert_eq!(proposal.status, "pending");
     assert_eq!(proposal.payload["evidence"][0]["ref"], "pa-third:52");
     assert!(crate::messaging::ext::pa_reflect_rework(&s.hub, "pa-third", 53, crate::now_ms()).is_err());
+    assert_eq!(proposal.payload["config"][0]["enabled"], false);
+    super::super::pa_review(&s.hub, &proposal.id, "approve_once", Some(proposal.version)).unwrap();
+    assert_eq!(s.hub.store.document("delegation-roles").unwrap()["value"]["roles"][0]["enabled"], false);
+}
+
+#[tokio::test]
+async fn verification_proposal_upserts_dod_without_creating_tasks() {
+    let s = server().await;
+    let bot = partner(&s, "plan", 8).await;
+    let (bot, _) = resolve(&s.hub, &bot).unwrap();
+    s.hub.store.save_document("pa-dod", 0, json!([
+        {"id":"manual","task_type":"rust","rule":"Check formatting"},
+        {"id":"tests","task_type":"rust","rule":"Run affected tests"}
+    ])).unwrap();
+    let mut args = submission("verify-tests", "verification_dod");
+    args["proposal"]["config"] = json!([
+        {"id":"tests","task_type":"rust","rule":"Run crate tests"}
+    ]);
+    let submitted = proposals::create(&s.hub, &bot, args).unwrap();
+    let id = submitted["task_id"].as_str().unwrap();
+    super::super::pa_review(&s.hub, id, "approve_once", None).unwrap();
+    let rules = s.hub.store.document("pa-dod").unwrap();
+    assert_eq!(rules["value"][0]["id"], "manual");
+    assert_eq!(rules["value"][1]["rule"], "Run crate tests");
+    assert_eq!(s.hub.ext.store.tasks(Some(&bot.id), 0).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn team_proposals_apply_cooldown_and_daily_cap() {
+    let s = server().await;
+    let bot = partner(&s, "plan", 1).await;
+    let mut args = json!({"title":"Tune partner","evolution_action":"tune_partner_config",
+        "bot_id":bot,"evidence":"Repeated retries","idempotency_key":"first"});
+    let first = proposals::team_propose(&s.hub, args.clone()).unwrap();
+    assert_eq!(proposals::team_propose(&s.hub, args.clone()).unwrap()["task_id"], first["task_id"]);
+    args["idempotency_key"] = json!("second");
+    assert_eq!(proposals::team_propose(&s.hub, args.clone()).unwrap_err().0, axum::http::StatusCode::TOO_MANY_REQUESTS);
+    args["dedup_key"] = json!("different");
+    assert_eq!(proposals::team_propose(&s.hub, args).unwrap_err().0, axum::http::StatusCode::TOO_MANY_REQUESTS);
 }
