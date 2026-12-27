@@ -791,6 +791,7 @@ mod tests {
             managed: bool,
         ) -> Message {
             let request = SendRequest {
+                relation: None,
                 source: None,
                 target: self.address(to),
                 content: content.into(),

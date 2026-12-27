@@ -29,9 +29,68 @@ struct LocalState {
     default_model: Option<String>,
     runtime_revision: Option<String>,
     profile: PaCognitiveProfile,
+    relay_profile_version: Option<i64>,
+    relay_profile_account: Option<[String; 3]>,
+    injected_profile_version: i64,
+    injected_profile_snapshot: Option<PaProfilePromptSlice>,
+    dirty_profile_ops: std::collections::VecDeque<ProfileInput>,
     inbox: Vec<PaInboxMessage>,
     receipts: std::collections::BTreeMap<String, Value>,
     ledger: std::collections::VecDeque<ActivityEntry>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct PaProfilePromptSlice {
+    taste_slots: PaTasteProfile,
+    dod_rules: Vec<PaDodRule>,
+    private_scopes: Vec<PaPrivateScope>,
+}
+
+impl PaProfilePromptSlice {
+    fn capture(profile: &PaCognitiveProfile, store: &super::store::Store) -> Self {
+        let mut dod_rules = profile.dod_rules.clone();
+        if let Ok(doc) = store.document("pa-dod") {
+            if let Ok(rules) = serde_json::from_value::<Vec<PaDodRule>>(doc["value"].clone()) {
+                for rule in rules {
+                    dod_rules.retain(|old| old.id != rule.id);
+                    dod_rules.push(rule);
+                }
+            }
+        }
+        Self {
+            taste_slots: profile.taste_slots.clone(),
+            dod_rules,
+            private_scopes: profile.private_scopes.clone(),
+        }
+    }
+
+    fn delta(&self, previous: &Self, version: i64) -> Option<String> {
+        let mut changes = Vec::new();
+        for (slot, value) in &self.taste_slots {
+            if previous.taste_slots.get(slot) != Some(value) && !value.is_empty() {
+                changes.push(format!("taste.{}: {}", json!(slot).as_str()?, json!(value)));
+            } else if value.is_empty() && previous.taste_slots.get(slot).is_some_and(|old| !old.is_empty()) {
+                changes.push(format!("taste.{}.removed", json!(slot).as_str()?));
+            }
+        }
+        for rule in &self.dod_rules {
+            if !previous.dod_rules.contains(rule) {
+                changes.push(format!("dod.{}.upsert[{}]: {}", rule.task_type, rule.id, json!(rule.rule)));
+            }
+        }
+        for rule in &previous.dod_rules {
+            if !self.dod_rules.iter().any(|new| new.id == rule.id) {
+                changes.push(format!("dod.{}.removed[{}]", rule.task_type, rule.id));
+            }
+        }
+        if self.private_scopes != previous.private_scopes {
+            changes.push(format!("private_scopes: {}", json!(self.private_scopes)));
+        }
+        (!changes.is_empty()).then(|| format!(
+            "<pa-profile-delta version=\"{version}\">\n{}\n</pa-profile-delta>\n\n",
+            changes.join("\n")
+        ))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -219,6 +278,8 @@ pub(crate) async fn rotate(
     let local = LocalStore::open(&ctx)?;
     let (revision, mut state) = load(&local.store)?;
     let previous = state.pa_main_session_id.take();
+    state.injected_profile_snapshot = None;
+    state.injected_profile_version = 0;
     let mut archived_episode_id = None;
     if let Some((previous, id)) = previous.as_deref().and_then(|id| Some((id, id.parse::<u64>().ok()?))) {
         let snapshot = crate::cloud_sync::session_snapshots(&ctx).into_iter()
@@ -256,7 +317,7 @@ pub(crate) async fn rotate(
                             seq_range: [first.0, last.0],
                         },
                         &text,
-                    ) {
+                    ).filter(|episode| !state.profile.episode_deleted(episode)) {
                         let thread_id = format!("session:{session}");
                         state.profile.active_threads.retain(|thread| thread.id != thread_id);
                         state.profile.active_threads.push(PaActiveThread {
@@ -269,7 +330,6 @@ pub(crate) async fn rotate(
                         archived_episode_id = Some(episode.id.clone());
                         state.profile.episodes.retain(|old| old.id != episode.id);
                         state.profile.episodes.push(episode);
-                        state.profile.version += 1;
                     }
                 }
             }
@@ -536,6 +596,7 @@ async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> St
     for (heading, data, limit) in [
         ("品位卡", json!(profile.taste_slots), 1450),
         ("DoD", json!(profile.dod_rules), 950),
+        ("隐私范围", json!(profile.private_scopes), 450),
         ("活跃主线", json!(threads), 650),
         ("设备与伙伴花名册", json!(roster), 2050),
         ("待拍板提案", json!(proposals), 450),
@@ -603,7 +664,12 @@ async fn apply_runtime(
         }
         model = Some(requested);
     }
+    let mut snapshot = None;
     if rotated {
+        let slice = PaProfilePromptSlice::capture(&previous.profile, store);
+        let mut prompt_profile = previous.profile.clone();
+        prompt_profile.dod_rules.clone_from(&slice.dod_rules);
+        snapshot = Some(slice);
         let receipt = hosted::create_dispatched_session(ctx.clone(), json!({
             "idempotency_key": remote_revision.as_ref().map(|revision| format!("pa-runtime-{revision}")),
             "title": "PA",
@@ -612,13 +678,17 @@ async fn apply_runtime(
             "model": model,
             "permission_mode": "default",
             "cwd": pa_cwd(ctx, &previous.profile),
-            "system_prompt": compile_pa_system_prompt(ctx, &previous.profile).await,
+            "system_prompt": compile_pa_system_prompt(ctx, &prompt_profile).await,
         })).await?;
         session_id = Some(receipt["id"].as_u64().ok_or_else(|| fail("missing PA session id"))?.to_string());
     }
     let _write = WRITES.lock().await;
     let (revision, mut state) = load(store)?;
     state.pa_main_session_id = session_id;
+    if let Some(snapshot) = snapshot {
+        state.injected_profile_snapshot = Some(snapshot);
+        state.injected_profile_version = previous.profile.version;
+    }
     state.default_backend_key = backend_key;
     state.default_model = model;
     state.runtime_revision = remote_revision.or(state.runtime_revision);
@@ -629,6 +699,7 @@ async fn apply_runtime(
 async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result<Value, ApiError> {
     use crate::hosted_sessions as hosted;
     let _dispatch = DISPATCH.lock().await;
+    sync_profile(ctx, &hub.store).await?;
     let (_, state) = load(&hub.store)?;
     if let Some(receipt) = state.receipts.get(&message.message_id) {
         return Ok(receipt.clone());
@@ -642,6 +713,8 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     } else {
         state
     };
+    let injected = PaProfilePromptSlice::capture(&state.profile, &hub.store);
+    let injected_version = state.profile.version;
     let prompt = match &message.context_proposal_id {
         Some(id) => format!("Proposal context: {id}\n\n{}", message.text),
         None => message.text.clone(),
@@ -658,6 +731,9 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
         None
     };
     let receipt = if let Some(id) = current {
+        let previous = state.injected_profile_snapshot.unwrap_or_default();
+        let prompt = injected.delta(&previous, injected_version)
+            .map_or_else(|| prompt.clone(), |delta| format!("{delta}{prompt}"));
         let Json(mut session) = hosted::get_session_route(Extension(ctx.clone()), Path(id.clone())).await?;
         hosted::post_input_route(
             Extension(ctx.clone()), Path(id.clone()),
@@ -672,6 +748,8 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
         let (backend, runtime, default_model) =
             crate::mobile_setup::pa_backend(ctx, configured_backend.as_deref()).await?;
         let model = state.default_model.or(default_model);
+        let mut prompt_profile = state.profile.clone();
+        prompt_profile.dod_rules.clone_from(&injected.dod_rules);
         let receipt = hosted::create_dispatched_session(
             ctx.clone(),
             json!({
@@ -683,7 +761,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
                 "model": model,
                 "permission_mode": "default",
                 "cwd": pa_cwd(ctx, &state.profile),
-                "system_prompt": compile_pa_system_prompt(ctx, &state.profile).await,
+                "system_prompt": compile_pa_system_prompt(ctx, &prompt_profile).await,
             }),
         ).await?;
         if receipt["initial_input"] == "unconfirmed" {
@@ -695,6 +773,8 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     let _write = WRITES.lock().await;
     let (revision, mut state) = load(&hub.store)?;
     state.pa_main_session_id = Some(session_id.to_string());
+    state.injected_profile_version = injected_version;
+    state.injected_profile_snapshot = Some(injected);
     if state.default_backend_key.is_none() {
         state.default_backend_key = session_backend(&receipt);
     }
@@ -735,7 +815,7 @@ async fn enqueue(store: &super::store::Store, message: PaInboxMessage) -> Result
     Ok(id)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct ProfileInput {
     #[serde(default, alias = "version")]
     expected_version: Option<i64>,
@@ -748,37 +828,133 @@ pub(crate) async fn profile(
     Extension(ctx): Extension<Arc<Ctx>>,
 ) -> Result<Json<PaCognitiveProfile>, ApiError> {
     let local = LocalStore::open(&ctx)?;
-    let mut profile = load(&local.store)?.1.profile;
-    if let Some((device_id, cloud)) =
-        crate::cloud_sync::CloudSyncManager::pa_view::<PaCognitiveProfile>(&ctx, "profile").await
-    {
-        merge_profile(&mut profile, cloud, &device_id);
-    }
-    Ok(Json(profile))
+    sync_profile(&ctx, &local.store).await.map(Json)
 }
 
-fn merge_profile(local: &mut PaCognitiveProfile, cloud: PaCognitiveProfile, own_device: &str) {
-    for (slot, value) in cloud.taste_slots {
-        if !value.is_empty() {
-            local.taste_slots.insert(slot, value);
+#[cfg(test)]
+pub(crate) fn read_cached_profile(ctx: &Ctx) -> PaCognitiveProfile {
+    let local = LocalStore::open(ctx).unwrap();
+    load(&local.store).unwrap().1.profile
+}
+
+async fn save_profile_memory(ctx: &Ctx, profile: &PaCognitiveProfile) -> Result<(), ApiError> {
+    let Some(memory) = ctx.effective_memory() else { return Ok(()) };
+    let mut memory = memory.store.lock().await;
+    memory.sync_pa_profile(profile).map_err(fail)
+}
+
+async fn sync_profile(ctx: &Ctx, store: &super::store::Store) -> Result<PaCognitiveProfile, ApiError> {
+    use crate::cloud_sync::CloudSyncManager;
+    let _write = WRITES.lock().await;
+    let (mut revision, mut state) = load(store)?;
+    let account = CloudSyncManager::pa_profile_account(ctx);
+    if account.is_some() && state.relay_profile_account.as_ref().is_some_and(|bound| Some(bound) != account.as_ref()) {
+        return Err(ApiError::Conflict("PA profile belongs to another relay account".into()));
+    }
+    let Some((device, cloud)) = CloudSyncManager::pa_view::<PaCognitiveProfile>(ctx, "profile").await else {
+        return Ok(state.profile);
+    };
+    let Some(account) = account.filter(|account| Some(account) == CloudSyncManager::pa_profile_account(ctx).as_ref()) else {
+        return Ok(state.profile);
+    };
+    let newly_bound = state.relay_profile_account.is_none();
+    state.relay_profile_account = Some(account.clone());
+    if cloud.version == 0 && state.relay_profile_version.is_none() && state.dirty_profile_ops.is_empty()
+        && (!state.profile.dod_rules.is_empty() || !state.profile.private_scopes.is_empty()
+            || state.profile.taste_slots.values().any(|text| !text.is_empty()))
+    {
+        state.dirty_profile_ops.push_back(ProfileInput {
+            expected_version: Some(0),
+            taste_slots: Some(state.profile.taste_slots.clone()),
+            dod_rules: Some(state.profile.dod_rules.clone()),
+            private_scopes: Some(state.profile.private_scopes.clone()),
+        });
+        save(store, revision, &state)?;
+        revision += 1;
+    }
+    let mut cloud = cloud;
+    while let Some(op) = state.dirty_profile_ops.front() {
+        if op.expected_version != Some(cloud.version) {
+            tracing::warn!(expected = ?op.expected_version, actual = cloud.version, "PA profile update needs conflict resolution");
+            break;
+        }
+        match CloudSyncManager::pa_profile_put(ctx, op, &account).await {
+            Some((_, Ok(saved))) => {
+                cloud = saved;
+                state.dirty_profile_ops.pop_front();
+                save(store, revision, &state)?;
+                revision += 1;
+            }
+            _ => break,
         }
     }
-    for rule in cloud.dod_rules {
-        local.dod_rules.retain(|old| old.id != rule.id);
-        local.dod_rules.push(rule);
+    let before = state.profile.clone();
+    let old_version = state.relay_profile_version;
+    let can_apply_remote = state.dirty_profile_ops.front()
+        .is_none_or(|op| op.expected_version != Some(cloud.version));
+    if can_apply_remote && old_version.is_none_or(|version| cloud.version >= version) {
+        state.relay_profile_version = Some(cloud.version);
+        state.profile.version = cloud.version;
+        state.profile.taste_slots = cloud.taste_slots.clone();
+        state.profile.dod_rules = cloud.dod_rules.clone();
+        state.profile.private_scopes = cloud.private_scopes.clone();
     }
-    for scope in cloud.private_scopes {
-        if let Some(old) = local
-            .private_scopes
-            .iter_mut()
-            .find(|old| old.scope_kind == scope.scope_kind && old.scope_id == scope.scope_id)
-        {
-            old.pa_private |= scope.pa_private;
-        } else {
-            local.private_scopes.push(scope);
+    merge_profile(&mut state.profile, cloud, &device, &store.node_id);
+    if newly_bound || state.profile != before || old_version != state.relay_profile_version {
+        save_profile_memory(ctx, &state.profile).await?;
+        save(store, revision, &state)?;
+    }
+    Ok(state.profile)
+}
+
+fn merge_profile(
+    local: &mut PaCognitiveProfile,
+    cloud: PaCognitiveProfile,
+    own_device: &str,
+    local_node: &str,
+) {
+    let cutoff = (crate::now_ms() as i64)
+        .saturating_sub(kode_relay_protocol::PA_EPISODE_TOMBSTONE_TTL_MS);
+    local.episode_tombstones.retain(|entry| entry.deleted_at_ms >= cutoff);
+    for entry in cloud.episode_tombstones {
+        if entry.deleted_at_ms < cutoff {
+            continue;
+        }
+        let alias = serde_json::from_str::<(String, String, [u64; 2])>(&entry.episode_id)
+            .ok()
+            .filter(|(device, _, _)| device == own_device && device != local_node)
+            .and_then(|(_, session, range)| serde_json::to_string(&(local_node, session, range)).ok())
+            .map(|episode_id| kode_relay_protocol::PaEpisodeTombstone {
+                episode_id,
+                deleted_at_ms: entry.deleted_at_ms,
+            });
+        for entry in std::iter::once(entry).chain(alias) {
+            if let Some(existing) = local.episode_tombstones.iter_mut()
+                .find(|existing| existing.episode_id == entry.episode_id)
+            {
+                existing.deleted_at_ms = existing.deleted_at_ms.max(entry.deleted_at_ms);
+            } else {
+                local.episode_tombstones.push(entry);
+            }
         }
     }
+    local.episodes_cleared_before_ms =
+        local.episodes_cleared_before_ms.max(cloud.episodes_cleared_before_ms);
+    let mut episodes = std::mem::take(&mut local.episodes);
+    episodes.retain(|episode| {
+        !local.episode_deleted(episode)
+            && !private(local, &episode.pointer.session_id, "", &episode.workspace)
+    });
+    local.episodes = episodes;
+    local.active_threads.retain_mut(|thread| {
+        let had_sources = !thread.episode_ids.is_empty();
+        thread.episode_ids.retain(|id| local.episodes.iter().any(|episode| &episode.id == id));
+        !had_sources || !thread.episode_ids.is_empty()
+    });
     for episode in cloud.episodes {
+        if local.episode_deleted(&episode) {
+            continue;
+        }
         if episode.pointer.device_id == own_device
             && local.episodes.iter().any(|old| {
                 old.pointer.session_id == episode.pointer.session_id
@@ -805,7 +981,7 @@ fn merge_profile(local: &mut PaCognitiveProfile, cloud: PaCognitiveProfile, own_
     }
     local
         .episodes
-        .sort_by_key(|episode| std::cmp::Reverse(episode.timestamp_ms));
+        .sort_by_key(|episode| episode.timestamp_ms);
     local
         .active_threads
         .sort_by_key(|thread| std::cmp::Reverse(thread.updated_at_ms));
@@ -816,14 +992,31 @@ pub(crate) async fn update_profile(
     Json(input): Json<ProfileInput>,
 ) -> Result<Json<PaCognitiveProfile>, ApiError> {
     let local = LocalStore::open(&ctx)?;
+    sync_profile(&ctx, &local.store).await?;
     let _write = WRITES.lock().await;
     let (revision, mut state) = load(&local.store)?;
+    let account = crate::cloud_sync::CloudSyncManager::pa_profile_account(&ctx);
+    if let Some(account) = account {
+        if state.relay_profile_account.as_ref().is_some_and(|bound| bound != &account) {
+            return Err(ApiError::Conflict("PA profile belongs to another relay account".into()));
+        }
+        state.relay_profile_account = Some(account);
+    }
     if input
         .expected_version
         .is_some_and(|expected| expected != state.profile.version)
     {
         return Err(ApiError::Conflict("PA profile version changed".into()));
     }
+    if state.dirty_profile_ops.front().is_some_and(|op| {
+        state.relay_profile_version.is_some_and(|version| op.expected_version != Some(version))
+    }) {
+        return Err(ApiError::Conflict("An offline PA profile edit conflicts with the relay".into()));
+    }
+    let mut op = input.clone();
+    let relay_version = state.dirty_profile_ops.back().and_then(|op| op.expected_version)
+        .map(|version| version + 1).or(state.relay_profile_version).unwrap_or(0);
+    op.expected_version = Some(relay_version);
     let tastes = input.taste_slots.unwrap_or_default();
     state.profile.taste_slots.extend(tastes.clone());
     PaCognitiveProfile::validate_taste_slots(&state.profile.taste_slots)
@@ -860,9 +1053,16 @@ pub(crate) async fn update_profile(
             state.profile.dod_rules.push(rule);
         }
     }
+    if op.dod_rules.is_some() {
+        op.dod_rules = Some(state.profile.dod_rules.clone());
+    }
+    state.dirty_profile_ops.push_back(op);
     state.profile.version += 1;
     save(&local.store, revision, &state)?;
-    Ok(Json(state.profile))
+    drop(_write);
+    let profile = sync_profile(&ctx, &local.store).await?;
+    crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
+    Ok(Json(profile))
 }
 
 pub(crate) async fn delete_episode(
@@ -882,6 +1082,31 @@ async fn delete_for(ctx: &Ctx, id: Option<&str>) -> Result<Json<Value>, ApiError
     let local = LocalStore::open(ctx)?;
     let _write = WRITES.lock().await;
     let (revision, mut state) = load(&local.store)?;
+    let now = crate::now_ms() as i64;
+    if let Some(id) = id {
+        let canonical_id = state.profile.episodes.iter().find(|episode| episode.id == id)
+            .map(|episode| episode.relay_id(&episode.pointer.device_id));
+        state.profile.episode_tombstones.retain(|entry| {
+            entry.deleted_at_ms >= now.saturating_sub(kode_relay_protocol::PA_EPISODE_TOMBSTONE_TTL_MS)
+                && entry.episode_id != id
+                && Some(&entry.episode_id) != canonical_id.as_ref()
+        });
+        for episode_id in std::iter::once(id.to_owned()).chain(canonical_id) {
+            state.profile.episode_tombstones.push(kode_relay_protocol::PaEpisodeTombstone {
+                episode_id,
+                deleted_at_ms: now,
+            });
+        }
+    } else {
+        state.profile.episodes_cleared_before_ms =
+            state.profile.episodes_cleared_before_ms.max(Some(now));
+        state.profile.episode_tombstones.extend(state.profile.episodes.iter().map(|episode| {
+            kode_relay_protocol::PaEpisodeTombstone {
+                episode_id: episode.id.clone(),
+                deleted_at_ms: now,
+            }
+        }));
+    }
     let before = state.profile.episodes.len();
     state
         .profile
@@ -896,9 +1121,9 @@ async fn delete_for(ctx: &Ctx, id: Option<&str>) -> Result<Json<Value>, ApiError
                 .retain(|episode| id.is_some_and(|id| id != episode));
             !had_sources || !thread.episode_ids.is_empty()
         });
-        state.profile.version += 1;
-        save(&local.store, revision, &state)?;
     }
+    state.profile.version += 1;
+    save(&local.store, revision, &state)?;
     Ok(Json(json!({"deleted": deleted})))
 }
 
@@ -1067,7 +1292,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             }) else {
                 continue;
             };
-            if local
+            if local.profile.episode_deleted(&episode) || local
                 .profile
                 .episodes
                 .iter()
@@ -1100,7 +1325,6 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 .profile
                 .active_threads
                 .retain(|thread| thread.updated_at_ms >= cutoff);
-            local.profile.version += 1;
             if save(&hub.store, revision, &local).is_ok() {
                 if let Some(evidence) = evidence {
                     let _ = super::ext::pa_reflect(&hub, &session_id, &evidence);
@@ -1342,10 +1566,23 @@ pub(crate) type ActivityBatch = (
     Vec<kode_relay_protocol::PaActiveThread>,
 );
 
+pub(crate) async fn refresh_cloud_profile(ctx: &Ctx) {
+    if let Ok(local) = LocalStore::open(ctx) {
+        if let Err(error) = sync_profile(ctx, &local.store).await {
+            tracing::warn!(?error, "PA profile synchronization failed");
+        }
+    }
+}
+
 pub(crate) async fn activity_batch(ctx: &Ctx) -> Option<ActivityBatch> {
     let storage = LocalStore::open(ctx).ok()?;
     let _write = WRITES.lock().await;
     let (_, local) = load(&storage.store).ok()?;
+    if local.relay_profile_account.as_ref().is_some_and(|bound| {
+        crate::cloud_sync::CloudSyncManager::pa_profile_account(ctx).as_ref() != Some(bound)
+    }) {
+        return None;
+    }
     let profile = &local.profile;
     let has_private_sessions = profile.private_scopes.iter().any(|scope| {
         scope.pa_private && scope.scope_kind == kode_relay_protocol::PaPrivateScopeKind::Session
@@ -1362,7 +1599,8 @@ pub(crate) async fn activity_batch(ctx: &Ctx) -> Option<ActivityBatch> {
         .rev()
         .filter(|episode| {
             let runtime = runtime_ids.get(&episode.pointer.session_id);
-            episode.pointer.device_id == storage.node_id()
+            !profile.episode_deleted(episode)
+                && episode.pointer.device_id == storage.node_id()
                 && (!has_private_sessions || runtime.is_some())
                 && !private(
                     profile,
@@ -1384,4 +1622,24 @@ pub(crate) async fn activity_batch(ctx: &Ctx) -> Option<ActivityBatch> {
         .cloned()
         .collect();
     Some((episodes, threads))
+}
+
+#[cfg(test)]
+mod profile_delta_tests {
+    use super::*;
+    use kode_relay_protocol::PaTasteSlot;
+
+    #[test]
+    fn emits_changed_rules_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::super::store::Store::open(&dir.path().join("delta.sqlite"), "delta-test").unwrap();
+        let mut profile = PaCognitiveProfile::default();
+        let before = PaProfilePromptSlice::capture(&profile, &store);
+        profile.taste_slots.insert(PaTasteSlot::UiVisual, "Muted".into());
+        let after = PaProfilePromptSlice::capture(&profile, &store);
+        let delta = after.delta(&before, 2).unwrap();
+        assert!(delta.contains("<pa-profile-delta version=\"2\">"));
+        assert!(delta.contains("taste.ui_visual"));
+        assert!(after.delta(&after, 3).is_none());
+    }
 }

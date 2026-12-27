@@ -10,6 +10,13 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             user_id TEXT PRIMARY KEY NOT NULL,
             version INTEGER NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS pa_episode_tombstones (
+            user_id TEXT NOT NULL, episode_id TEXT NOT NULL, deleted_at_ms INTEGER NOT NULL,
+            PRIMARY KEY(user_id, episode_id)
+         );
+         CREATE TABLE IF NOT EXISTS pa_episode_clear_watermarks (
+            user_id TEXT PRIMARY KEY NOT NULL, cleared_before_ms INTEGER NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS pa_config_revisions (
             user_id TEXT NOT NULL, kind TEXT NOT NULL, version INTEGER NOT NULL,
             payload_json TEXT NOT NULL, PRIMARY KEY(user_id, kind)
@@ -594,6 +601,8 @@ impl super::StateDb {
                         || std::path::Path::new(workspace).starts_with(&scope.scope_id))
             })
         };
+        let mut deletions = kode_relay_protocol::PaCognitiveProfile::default();
+        profile::read_episode_deletions(&tx, user, now, &mut deletions)?;
         let mut accepted = std::collections::HashMap::new();
         {
             let mut put = tx.prepare(
@@ -629,11 +638,10 @@ impl super::StateDb {
                     continue;
                 }
                 episode.pointer.device_id = device.to_owned();
-                let id = serde_json::to_string(&(
-                    device,
-                    &episode.pointer.session_id,
-                    episode.pointer.seq_range,
-                ))?;
+                if deletions.episode_deleted(&episode) {
+                    continue;
+                }
+                let id = episode.relay_id(device);
                 accepted.insert(std::mem::replace(&mut episode.id, id.clone()), id);
                 put.execute(rusqlite::params![
                     user,
@@ -685,6 +693,10 @@ impl super::StateDb {
         tx.execute(
             "DELETE FROM pa_episodes WHERE user_id = ?1 AND updated_at_ms < ?2",
             (user, retention),
+        )?;
+        tx.execute(
+            "DELETE FROM pa_episode_tombstones WHERE user_id = ?1 AND deleted_at_ms < ?2",
+            (user, now.saturating_sub(kode_relay_protocol::PA_EPISODE_TOMBSTONE_TTL_MS)),
         )?;
         tx.commit()?;
         Ok(())
@@ -739,5 +751,16 @@ mod activity_tests {
             .all(|item| item.pointer.session_id == "public"
                 && item.pointer.device_id != "claimed-device"));
         assert!(db.read_pa_profile("b").unwrap().episodes.is_empty());
+
+        let id = episode("public").relay_id("desktop-a");
+        assert_eq!(db.delete_pa_episodes("a", Some(&id), 11).unwrap(), 1);
+        db.upsert_pa_activity("a", "desktop-a", vec![episode("public")], vec![], 12).unwrap();
+        assert_eq!(db.read_pa_profile("a").unwrap().episodes.len(), 1);
+
+        assert_eq!(db.delete_pa_episodes("a", None, 13).unwrap(), 1);
+        db.upsert_pa_activity("a", "desktop-b", vec![episode("public")], vec![], 14).unwrap();
+        assert!(db.read_pa_profile("a").unwrap().episodes.is_empty());
+        db.upsert_pa_activity("b", "desktop-b", vec![episode("public")], vec![], 14).unwrap();
+        assert_eq!(db.read_pa_profile("b").unwrap().episodes.len(), 1);
     }
 }

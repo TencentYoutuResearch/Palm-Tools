@@ -72,6 +72,50 @@ impl MemoryStore {
         )
     }
 
+    /// Reconcile owner-approved PA rules with the authoritative account profile.
+    pub fn sync_pa_profile(&mut self, profile: &PaCognitiveProfile) -> Result<()> {
+        PaCognitiveProfile::validate_taste_slots(&profile.taste_slots)
+            .map_err(anyhow::Error::msg)?;
+        for slot in PaTasteSlot::ALL {
+            let value = profile.taste_slots.get(&slot).map(String::as_str).unwrap_or("");
+            if value.is_empty() {
+                let name = serde_json::to_value(slot)?;
+                let name = name.as_str().expect("PA slot name");
+                if let Some((id, _)) = self.current_pa_rule(&format!("pa_taste:{name}"), None)? {
+                    self.deprecate(&id, "Removed from the PA account profile")?;
+                }
+            }
+        }
+        let removed = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, body FROM facts WHERE scope = 'shared'
+                 AND subsystem = 'pa_dod' AND deprecated = 0",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut removed = Vec::<String>::new();
+            while let Some(row) = rows.next()? {
+                let body: String = row.get(1)?;
+                let rule: PaDodRule = serde_json::from_str(&body)?;
+                if !profile.dod_rules.iter().any(|current| current.id == rule.id) {
+                    removed.push(row.get(0)?);
+                }
+            }
+            removed
+        };
+        for id in removed {
+            self.deprecate(&id, "Removed from the PA account profile")?;
+        }
+        for (slot, value) in &profile.taste_slots {
+            if !value.is_empty() {
+                self.save_pa_taste(*slot, value)?;
+            }
+        }
+        for rule in &profile.dod_rules {
+            self.save_pa_dod(rule)?;
+        }
+        Ok(())
+    }
+
     fn current_pa_rule(
         &self,
         subsystem: &str,

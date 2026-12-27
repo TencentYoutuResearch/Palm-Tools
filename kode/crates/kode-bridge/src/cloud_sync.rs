@@ -1099,6 +1099,35 @@ impl CloudSyncManager {
         ctx: &crate::Ctx,
         path: &str,
     ) -> Option<(String, T)> {
+        let (device, response) = Self::pa_request(ctx, path, None, None).await?;
+        Some((device, response.ok()?))
+    }
+
+    pub(crate) fn pa_profile_account(ctx: &crate::Ctx) -> Option<[String; 3]> {
+        let inner = ctx.cloud_sync.lock().upgrade()?;
+        let config = inner.config.lock();
+        let backend = config.active_backend()?;
+        if backend.kind != BackendKind::AccountRelay {
+            return None;
+        }
+        let account = backend.account.as_ref()?;
+        Some([backend.server_url.clone(), account.issuer.clone(), account.user_id.clone()])
+    }
+
+    pub(crate) async fn pa_profile_put(
+        ctx: &crate::Ctx,
+        body: &impl serde::Serialize,
+        account: &[String; 3],
+    ) -> Option<(String, Result<kode_relay_protocol::PaCognitiveProfile, reqwest::StatusCode>)> {
+        Self::pa_request(ctx, "profile", Some(serde_json::to_value(body).ok()?), Some(account)).await
+    }
+
+    async fn pa_request<T: serde::de::DeserializeOwned>(
+        ctx: &crate::Ctx,
+        path: &str,
+        body: Option<Value>,
+        expected_account: Option<&[String; 3]>,
+    ) -> Option<(String, Result<T, reqwest::StatusCode>)> {
         let inner = ctx.cloud_sync.lock().upgrade()?;
         let manager = Self { inner };
         let (backend_id, server_url, device_id, user_id, issuer) = {
@@ -1113,15 +1142,28 @@ impl CloudSyncManager {
                 account.user_id.clone(), account.issuer.clone(),
             )
         };
+        if expected_account.is_some_and(|account| {
+            account[0] != server_url || account[1] != issuer || account[2] != user_id
+        }) {
+            return None;
+        }
         let generation = manager.inner.generation.load(Ordering::SeqCst);
         let session = manager.fresh_session(&backend_id).await.ok()?;
         if session.user_id != user_id || session.issuer != issuer {
             return None;
         }
         let path = format!("{server_url}/api/v1/pa/{path}");
-        let response = manager.inner.client.get(path).bearer_auth(session.access_token)
-            .timeout(Duration::from_secs(2)).send().await.ok()?
-            .error_for_status().ok()?.json::<T>().await.ok()?;
+        let request = match body {
+            Some(body) => manager.inner.client.put(path).json(&body),
+            None => manager.inner.client.get(path),
+        };
+        let response = request.bearer_auth(session.access_token)
+            .timeout(Duration::from_secs(2)).send().await.ok()?;
+        let response = if response.status().is_success() {
+            Ok(response.json::<T>().await.ok()?)
+        } else {
+            Err(response.status())
+        };
         let config = manager.inner.config.lock();
         let still_active = config.active_backend().is_some_and(|backend| {
             backend.id == backend_id && backend.server_url == server_url
@@ -1947,6 +1989,7 @@ impl CloudSyncManager {
                         _ = self.inner.pa_changed.notified() => {}
                     }
                 }, if kind == BackendKind::AccountRelay && supports_pa_summary => {
+                    crate::messaging::pa_local::refresh_cloud_profile(&self.inner.ctx).await;
                     let frame = pa_summary_frame(&self.inner.ctx, &device_id);
                     let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
                     socket.send(Message::Text(raw)).await
@@ -2506,11 +2549,17 @@ fn native_rows(ctx: &crate::Ctx) -> Vec<Value> {
 fn pa_summary_frame(ctx: &crate::Ctx, device_id: &str) -> kode_relay_protocol::AgentFrame {
     let (id, runtime, runtime_revision) = crate::messaging::pa_local::runtime_snapshot(ctx);
     let (active_session_id, active_session) = pa_session_snapshot(ctx, id);
+    let hub = ctx.node_hub.lock().upgrade();
+    let config_versions = ["pa-dod", "delegation-roles"].into_iter().filter_map(|kind| {
+        let stored = hub.as_ref()?.store.document(&format!("pa-config-version:{device_id}:{kind}")).ok()?;
+        Some((kind.to_owned(), stored["value"].as_i64()?))
+    }).collect();
     kode_relay_protocol::AgentFrame::DeviceSummary(kode_relay_protocol::DeviceStateSummary {
         active_session_id,
         active_session,
         runtime,
         runtime_revision,
+        config_versions,
         ..crate::messaging::pa_local::device_summary(ctx, device_id)
     })
 }
@@ -3084,6 +3133,9 @@ mod tests {
         assert_eq!(profile.taste_slots[&kode_relay_protocol::PaTasteSlot::CommunicationTone], "Concise");
         assert_eq!(profile.episodes.len(), 1);
         assert_eq!(profile.episodes[0].pointer.device_id, "second-device");
+        let stored = crate::messaging::pa_local::read_cached_profile(&ctx);
+        assert_eq!(stored, profile);
+
 
         let input = || axum::Json(serde_json::from_value(json!({
             "text": "Review design", "client_msg_id": "local-1"
@@ -3948,8 +4000,19 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         };
         let first = send("first", "first PA turn").await;
         let id = first["session_id"].as_str().expect("first ACK includes the Relay session ID");
+        http.put(format!("{base}/api/v1/pa/profile"))
+            .bearer_auth("pa-token")
+            .json(&json!({
+                "expected_version": 0,
+                "taste_slots": {"communication_tone": "Use a concise tone in PA fixture turns"},
+            }))
+            .send().await.unwrap().error_for_status().unwrap();
         let second = send("second", "second PA turn").await;
         assert_eq!(second["session_id"], id);
+        let third = send("third", "third PA turn").await;
+        assert_eq!(third["session_id"], id);
+        assert!(memory.store.lock().await.pa_dispatch_rules(None).unwrap().iter()
+            .any(|rule| rule.contains("Use a concise tone in PA fixture turns")));
         assert_eq!(read_state().await["pa_state"]["active_session_cursor"], id);
         let session: Value = http.get(format!("{base}/api/v1/sessions/{id}"))
             .header("X-Kode-Device", "pa-desktop").bearer_auth("pa-token").send().await.unwrap()
@@ -3959,7 +4022,10 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let turns = std::fs::read_to_string(dir.path().join("turns")).unwrap_or_default();
-                if turns.contains("first PA turn") && turns.contains("second PA turn") {
+                if turns.contains("first PA turn") && turns.contains("second PA turn")
+                    && turns.contains("third PA turn")
+                {
+                    assert_eq!(turns.matches("<pa-profile-delta version=").count(), 1);
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;

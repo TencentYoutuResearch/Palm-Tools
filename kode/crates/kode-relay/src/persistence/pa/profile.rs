@@ -52,6 +52,29 @@ fn put(
     Ok(())
 }
 
+pub(super) fn read_episode_deletions(
+    db: &Connection,
+    user: &str,
+    now: i64,
+    profile: &mut PaCognitiveProfile,
+) -> Result<()> {
+    use kode_relay_protocol::{PaEpisodeTombstone, PA_EPISODE_TOMBSTONE_TTL_MS};
+    let mut query = db.prepare(
+        "SELECT episode_id, deleted_at_ms FROM pa_episode_tombstones
+         WHERE user_id = ?1 AND deleted_at_ms >= ?2",
+    )?;
+    profile.episode_tombstones = query.query_map(
+        params![user, now.saturating_sub(PA_EPISODE_TOMBSTONE_TTL_MS)],
+        |row| Ok(PaEpisodeTombstone { episode_id: row.get(0)?, deleted_at_ms: row.get(1)? }),
+    )?.collect::<rusqlite::Result<_>>()?;
+    profile.episodes_cleared_before_ms = db.query_row(
+        "SELECT cleared_before_ms FROM pa_episode_clear_watermarks WHERE user_id = ?1",
+        [user],
+        |row| row.get(0),
+    ).optional()?;
+    Ok(())
+}
+
 fn read(db: &Connection, user: &str) -> Result<PaCognitiveProfile> {
     let mut profile = PaCognitiveProfile::default();
     for slots in records::<PaTasteProfile>(db, "pa_taste_slots", user)? {
@@ -61,6 +84,7 @@ fn read(db: &Connection, user: &str) -> Result<PaCognitiveProfile> {
     profile.private_scopes = records(db, "pa_private_scopes", user)?;
     profile.active_threads = records(db, "pa_threads", user)?;
     profile.episodes = records(db, "pa_episodes", user)?;
+    read_episode_deletions(db, user, crate::now_ms() as i64, &mut profile)?;
     profile.version = db
         .query_row(
             "SELECT version FROM pa_profile_versions WHERE user_id = ?1",
@@ -151,6 +175,32 @@ impl StateDb {
     ) -> Result<usize> {
         let mut db = self.0.lock();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(id) = id {
+            tx.execute(
+                "INSERT INTO pa_episode_tombstones VALUES (?1, ?2, ?3)
+                 ON CONFLICT(user_id, episode_id) DO UPDATE SET
+                 deleted_at_ms = MAX(deleted_at_ms, excluded.deleted_at_ms)",
+                params![user, id, now],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO pa_episode_tombstones (user_id, episode_id, deleted_at_ms)
+                 SELECT user_id, id, ?2 FROM pa_episodes WHERE user_id = ?1
+                 ON CONFLICT(user_id, episode_id) DO UPDATE SET
+                 deleted_at_ms = MAX(deleted_at_ms, excluded.deleted_at_ms)",
+                params![user, now],
+            )?;
+            tx.execute(
+                "INSERT INTO pa_episode_clear_watermarks VALUES (?1, ?2)
+                 ON CONFLICT(user_id) DO UPDATE SET
+                 cleared_before_ms = MAX(cleared_before_ms, excluded.cleared_before_ms)",
+                params![user, now],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM pa_episode_tombstones WHERE user_id = ?1 AND deleted_at_ms < ?2",
+            params![user, now.saturating_sub(kode_relay_protocol::PA_EPISODE_TOMBSTONE_TTL_MS)],
+        )?;
         let deleted = tx.execute(
             "DELETE FROM pa_episodes WHERE user_id = ?1 AND (?2 IS NULL OR id = ?2)",
             params![user, id],
@@ -174,8 +224,8 @@ impl StateDb {
                     put(&tx, "pa_threads", user, &thread.id, now, &thread)?;
                 }
             }
-            bump(&tx, user)?;
         }
+        bump(&tx, user)?;
         tx.commit()?;
         Ok(deleted)
     }

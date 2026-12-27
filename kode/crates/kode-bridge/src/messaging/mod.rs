@@ -644,10 +644,13 @@ impl Hub {
         if self.archiving.lock().contains(&req.target) {
             bail!("Target session is being archived; refresh before sending more work")
         }
-        if ext::session_tools::is_pa_dispatch_title(req.title.as_deref())
+        if req.relation.is_some() && !ext::session_tools::is_pa_dispatch_message(req.relation.as_deref(), None) {
+            bail!("unsupported explicit message relation");
+        }
+        if ext::session_tools::is_pa_dispatch_message(req.relation.as_deref(), req.title.as_deref())
             && pa_hops.is_none()
         {
-            bail!("PA dispatch titles require the PA session");
+            bail!("PA dispatch requires the PA session");
         }
         if !valid_delegation_chain(&delegation_chain) {
             bail!("invalid delegation chain");
@@ -703,7 +706,11 @@ impl Hub {
             self.message_relation(source, &req.target, req.in_reply_to.is_some())?
         };
         let m = Message {
-            relation: Some(relation.into()),
+            relation: Some(match ext::session_tools::pa_dispatch_kind(req.relation.as_deref(), req.title.as_deref()) {
+                Some(ext::session_tools::PaDispatchKind::Ask) => ext::session_tools::RELATION_PA_ASK,
+                Some(ext::session_tools::PaDispatchKind::Task) => ext::session_tools::RELATION_PA_TASK,
+                None => relation,
+            }.into()),
             id: uuid::Uuid::new_v4().to_string(),
             source: Address {
                 node_id: self.node_id().into(),
@@ -756,7 +763,8 @@ impl Hub {
                     || image["size"].as_u64().is_none_or(|size| size == 0 || size > kode_relay_protocol::MAX_ATTACHMENT_BYTES)
             })
             || m.relation.as_deref().is_some_and(|relation| !matches!(relation,
-                "child_assignment" | "child_report" | "peer_request" | "peer_reply"))
+                "child_assignment" | "child_report" | "peer_request" | "peer_reply"
+                    | ext::session_tools::RELATION_PA_ASK | ext::session_tools::RELATION_PA_TASK))
             || m.hop_count > MAX_MESSAGE_HOPS
             || !valid_delegation_chain(&m.delegation_chain)
             || m.expires_at.saturating_sub(m.created_at) > 86400 * 1000
@@ -766,7 +774,7 @@ impl Hub {
         if !self.store.sessions()?.iter().any(|s| s.address == m.target) {
             bail!("unknown target session")
         }
-        if m.title.as_deref() == Some(ext::session_tools::PA_ASK_TITLE)
+        if ext::session_tools::pa_dispatch_kind(m.relation.as_deref(), m.title.as_deref()) == Some(ext::session_tools::PaDispatchKind::Ask)
             && m.expires_at > now() && self.store.get(&m.id)?.is_none()
         {
             ext::session_tools::accept_pa_ask(self, &m).map_err(|e| anyhow::anyhow!(e.1))?;
@@ -846,7 +854,7 @@ impl Hub {
                 && m.status == Status::Received
             {
                 if m.source.node_id != self.node_id()
-                    && m.title.as_deref() == Some(ext::session_tools::PA_TASK_TITLE)
+                    && ext::session_tools::pa_dispatch_kind(m.relation.as_deref(), m.title.as_deref()) == Some(ext::session_tools::PaDispatchKind::Task)
                 {
                     continue;
                 }

@@ -33,6 +33,31 @@ pub(crate) enum ReviewResult {
 }
 
 impl StateDb {
+    pub(crate) fn pending_pa_configs(
+        &self,
+        user: &str,
+        versions: &std::collections::BTreeMap<String, i64>,
+    ) -> Result<Vec<PaConfigSyncPatch>> {
+        let db = self.0.lock();
+        let mut stmt = db.prepare(
+            "SELECT kind, version, payload_json FROM pa_config_revisions WHERE user_id = ?1 ORDER BY kind",
+        )?;
+        let mut rows = stmt.query([user])?;
+        let mut patches = Vec::new();
+        while let Some(row) = rows.next()? {
+            let kind: String = row.get(0)?;
+            let version: i64 = row.get(1)?;
+            if version > versions.get(&kind).copied().unwrap_or(0) {
+                patches.push(PaConfigSyncPatch {
+                    kind,
+                    version,
+                    payload: serde_json::from_str(&row.get::<_, String>(2)?)?,
+                });
+            }
+        }
+        Ok(patches)
+    }
+
     pub(crate) fn review_pa_proposal(
         &self,
         user: &str,
@@ -76,11 +101,36 @@ impl StateDb {
         };
         let config = if matches!(review.action, ApproveOnce | TrustCategoryL3) {
             if let Some(kind) = kind {
-                let Some(payload) = proposal.payload.get("config").cloned() else {
+                let Some(mut payload) = proposal.payload.get("config").cloned() else {
                     return Ok(ReviewResult::Invalid(
                         "configuration proposal has no config",
                     ));
                 };
+                if kind == "pa-dod" {
+                    use kode_relay_protocol::PaDodRule;
+                    let Ok(rules) = serde_json::from_value::<Vec<PaDodRule>>(payload) else {
+                        return Ok(ReviewResult::Invalid("invalid PA DoD configuration"));
+                    };
+                    let mut ids = std::collections::HashSet::new();
+                    if rules.iter().any(|rule| {
+                        rule.id.trim().is_empty() || rule.task_type.trim().is_empty()
+                            || rule.rule.trim().is_empty() || !ids.insert(&rule.id)
+                    }) {
+                        return Ok(ReviewResult::Invalid("invalid PA DoD rule"));
+                    }
+                    let previous = tx.query_row(
+                        "SELECT payload_json FROM pa_config_revisions WHERE user_id = ?1 AND kind = ?2",
+                        params![user, kind],
+                        |row| row.get::<_, String>(0),
+                    ).optional()?;
+                    let mut merged: Vec<PaDodRule> = previous.as_deref()
+                        .map(serde_json::from_str).transpose()?.unwrap_or_default();
+                    for rule in rules {
+                        merged.retain(|previous| previous.id != rule.id);
+                        merged.push(rule);
+                    }
+                    payload = serde_json::to_value(merged)?;
+                }
                 let version = tx.query_row(
                     "INSERT INTO pa_config_revisions (user_id, kind, version, payload_json)
                      VALUES (?1, ?2, 1, ?3) ON CONFLICT(user_id, kind) DO UPDATE SET
@@ -181,6 +231,11 @@ mod tests {
         assert_eq!(updated.version, 5);
         assert_eq!(patch.kind, "pa-dod");
         assert_eq!(patch.version, 1);
+        let empty = std::collections::BTreeMap::new();
+        assert_eq!(db.pending_pa_configs("a", &empty).unwrap(), vec![patch]);
+        assert!(db.pending_pa_configs("b", &empty).unwrap().is_empty());
+        let applied = std::collections::BTreeMap::from([("pa-dod".into(), 1)]);
+        assert!(db.pending_pa_configs("a", &applied).unwrap().is_empty());
         assert!(matches!(
             db.review_pa_proposal("a", &proposal.id, &review, 2)
                 .unwrap(),

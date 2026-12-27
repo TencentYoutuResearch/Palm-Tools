@@ -529,6 +529,7 @@ async fn register(s: &Server, id: &str) -> Registration {
 }
 fn request(node: &str, target: &str, key: &str) -> SendRequest {
     SendRequest {
+        relation: None,
         source: None,
         target: Address {
             node_id: node.into(),

@@ -1264,6 +1264,7 @@ async fn watches_and_helpers_reach_the_bot_over_session_messaging() {
 
     // A helper that replied by itself is not echoed.
     s.hub.send(&helper, crate::messaging::model::SendRequest {
+        relation: None,
         source: Some(helper.clone()),
         target: crate::messaging::model::Address { node_id: s.hub.node_id().into(), session_id: main_principal.clone() },
         content: "Warmed the cache; CI takes 4 minutes now.".into(),
@@ -3182,6 +3183,7 @@ async fn publish_runtime(s: &Server, runtime: &str, native: &str, dto: Value, ev
 fn own_report(s: &Server, source: &str, target: &str, key: &str, text: &str) {
     use crate::messaging::model::{Address, SendRequest};
     s.hub.send(source, SendRequest {
+        relation: None,
         source: Some(source.into()),
         target: Address { node_id: s.hub.node_id().into(), session_id: target.into() },
         content: text.into(),

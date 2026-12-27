@@ -58,6 +58,8 @@ pub struct PaPartnerSummary {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceStateSummary {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub config_versions: std::collections::BTreeMap<String, i64>,
     pub device_id: String,
     pub online: bool,
     pub workspaces: Vec<String>,
@@ -200,12 +202,24 @@ pub struct PaPrivateScope {
 
 pub type PaTasteProfile = std::collections::BTreeMap<PaTasteSlot, String>;
 
+pub const PA_EPISODE_TOMBSTONE_TTL_MS: i64 = 30 * 86_400_000;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaEpisodeTombstone {
+    pub episode_id: String,
+    pub deleted_at_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaCognitiveProfile {
     pub taste_slots: PaTasteProfile,
     pub dod_rules: Vec<PaDodRule>,
     pub active_threads: Vec<PaActiveThread>,
     pub episodes: Vec<PaEpisode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub episode_tombstones: Vec<PaEpisodeTombstone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episodes_cleared_before_ms: Option<i64>,
     pub private_scopes: Vec<PaPrivateScope>,
     pub version: i64,
 }
@@ -220,6 +234,8 @@ impl Default for PaCognitiveProfile {
             dod_rules: Vec::new(),
             active_threads: Vec::new(),
             episodes: Vec::new(),
+            episode_tombstones: Vec::new(),
+            episodes_cleared_before_ms: None,
             private_scopes: Vec::new(),
             version: 0,
         }
@@ -292,7 +308,23 @@ impl PaState {
     }
 }
 
+impl PaEpisode {
+    pub fn relay_id(&self, device: &str) -> String {
+        serde_json::to_string(&(device, &self.pointer.session_id, self.pointer.seq_range))
+            .expect("episode identity contains only strings and integers")
+    }
+}
+
 impl PaCognitiveProfile {
+    pub fn episode_deleted(&self, episode: &PaEpisode) -> bool {
+        self.episodes_cleared_before_ms
+            .is_some_and(|cutoff| episode.timestamp_ms <= cutoff)
+            || self.episode_tombstones.iter().any(|entry| {
+                entry.episode_id == episode.id
+                    || entry.episode_id == episode.relay_id(&episode.pointer.device_id)
+            })
+    }
+
     pub fn validate_taste_slots(slots: &PaTasteProfile) -> Result<(), &'static str> {
         if slots
             .values()

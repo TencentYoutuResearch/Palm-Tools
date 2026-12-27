@@ -601,7 +601,16 @@ pub(crate) fn apply_pa_config(
                 "invalid PA DoD rule"
             );
         }
-        serde_json::to_value(rules)?
+        let mut merged = if current["value"].is_null() {
+            Vec::new()
+        } else {
+            serde_json::from_value::<Vec<kode_relay_protocol::PaDodRule>>(current["value"].clone())?
+        };
+        for rule in rules {
+            merged.retain(|old| old.id != rule.id);
+            merged.push(rule);
+        }
+        serde_json::to_value(merged)?
     };
     hub.store.save_documents([
         (key, current["revision"].as_u64().unwrap_or(0), payload),

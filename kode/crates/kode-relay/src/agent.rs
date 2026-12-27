@@ -413,6 +413,15 @@ fn handle_frame(
                     .iter()
                     .any(|cap| cap == kode_relay_protocol::FEATURE_DEVICE_SUMMARY)
                 {
+                    let versions = std::mem::take(&mut summary.config_versions);
+                    match db.pending_pa_configs(&caller.user_id, &versions) {
+                        Ok(patches) => {
+                            for patch in patches {
+                                let _ = tx.send(ServerFrame::ConfigSync(patch));
+                            }
+                        }
+                        Err(error) => tracing::warn!(%error, "could not replay PA configuration"),
+                    }
                     summary.device_id = device_id.to_owned();
                     summary.online = true;
                     let eligible = capabilities

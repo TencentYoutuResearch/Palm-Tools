@@ -896,8 +896,40 @@ fn pa_child_args(key: &str, bot_id: &str, name: &str, content: &str, chain: &[St
 pub(in crate::messaging) const PA_TASK_TITLE: &str = "PA · task";
 pub(in crate::messaging) const PA_ASK_TITLE: &str = "PA · ask";
 
-pub(in crate::messaging) fn is_pa_dispatch_title(title: Option<&str>) -> bool {
+pub(in crate::messaging) const RELATION_PA_ASK: &str = "pa_ask";
+pub(in crate::messaging) const RELATION_PA_TASK: &str = "pa_task";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::messaging) enum PaDispatchKind {
+    Ask,
+    Task,
+}
+
+fn is_pa_dispatch_title(title: Option<&str>) -> bool {
     matches!(title, Some(PA_TASK_TITLE | PA_ASK_TITLE))
+}
+
+pub(in crate::messaging) fn pa_dispatch_kind(
+    relation: Option<&str>,
+    title: Option<&str>,
+) -> Option<PaDispatchKind> {
+    match relation {
+        Some(RELATION_PA_ASK) => Some(PaDispatchKind::Ask),
+        Some(RELATION_PA_TASK) => Some(PaDispatchKind::Task),
+        None if is_pa_dispatch_title(title) => Some(if title == Some(PA_ASK_TITLE) {
+            PaDispatchKind::Ask
+        } else {
+            PaDispatchKind::Task
+        }),
+        _ => None,
+    }
+}
+
+pub(in crate::messaging) fn is_pa_dispatch_message(
+    relation: Option<&str>,
+    title: Option<&str>,
+) -> bool {
+    pa_dispatch_kind(relation, title).is_some()
 }
 
 pub(in crate::messaging) fn accept_pa_ask(hub: &Hub, message: &super::super::Message) -> Result<()> {
@@ -1036,6 +1068,7 @@ async fn partner_dispatch(
             "message":content,"worktree":worktree}).to_string();
     }
     let sent = hub.send_with_lineage(&caller.session_id, SendRequest {
+        relation: Some(if mode == "task" { RELATION_PA_TASK } else { RELATION_PA_ASK }.into()),
         source: None,
         target: Address { node_id, session_id: session_id.clone() },
         content,
@@ -2187,6 +2220,7 @@ async fn exec_bot_delegation(
             let message = hub.send(
                 &caller.session_id,
                 SendRequest {
+                    relation: None,
                     source: Some(caller.session_id.clone()),
                     target: Address {
                         node_id: hub.node_id().to_owned(),
@@ -2633,6 +2667,7 @@ async fn exec_bot_delegation(
         None
     } else {
         let send_req = SendRequest {
+            relation: None,
             source: Some(caller.session_id.clone()),
             target: Address {
                 node_id: hub.node_id().to_owned(),
@@ -3509,6 +3544,7 @@ async fn exec_sessions_create_inner(
         Some(hub.send_assignment(
             &caller.session_id,
             SendRequest {
+                relation: None,
                 source: Some(caller.session_id.clone()),
                 target: Address {
                     node_id: hub.node_id().to_owned(),
@@ -4494,6 +4530,18 @@ mod permission_tests {
 
 #[cfg(test)]
 mod pa_dispatch_tests {
+    #[test]
+    fn dispatch_relation_precedes_title() {
+        for (relation, kind) in [
+            (RELATION_PA_ASK, PaDispatchKind::Ask),
+            (RELATION_PA_TASK, PaDispatchKind::Task),
+        ] {
+            assert_eq!(pa_dispatch_kind(Some(relation), Some("Custom title")), Some(kind));
+        }
+        assert_eq!(pa_dispatch_kind(None, Some(PA_TASK_TITLE)), Some(PaDispatchKind::Task));
+        assert!(!is_pa_dispatch_message(Some("peer"), Some(PA_TASK_TITLE)));
+    }
+
     use super::*;
     use kode_relay_protocol::DeviceStateSummary;
 

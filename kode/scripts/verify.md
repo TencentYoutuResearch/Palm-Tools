@@ -258,3 +258,9 @@ sessions assigned to the same task. Missing repository identity appears as
 
 The evaluator reads files and Git history and prints to stdout. Its proposals
 require human review.
+
+## Relay SQLite persistence
+
+Mount a persistent volume at `/var/lib/kode-relay` in production. Verify that
+`state.db` and the stored PA state survive container replacement with the same
+volume.

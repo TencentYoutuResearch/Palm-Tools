@@ -67,6 +67,8 @@ pub struct Message {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SendRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation: Option<String>,
     /// Administrators select a registered source; session credentials bind it instead.
     pub source: Option<String>,
     pub target: Address,

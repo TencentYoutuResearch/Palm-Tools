@@ -145,6 +145,7 @@ async fn node(node_id: &str, device_id: &str, relay: &str, extra_sessions: usize
 
 fn request(target: &str, key: &str, content: &str, reply: Option<String>) -> SendRequest {
     SendRequest {
+        relation: None,
         source: None,
         target: Address {
             node_id: target.into(),
