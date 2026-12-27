@@ -53,6 +53,7 @@ import 'speech_dictation.dart';
 import 'speech_locale.dart';
 import 'session_send_button.dart';
 import 'session_status.dart';
+import 'visible_clock.dart';
 import 'session_glass_layout.dart';
 import 'session_relay_cards.dart';
 import 'session_subagents_sheet.dart';
@@ -3873,38 +3874,13 @@ class _WaitingTicker extends StatefulWidget {
   State<_WaitingTicker> createState() => _WaitingTickerState();
 }
 
-class _WaitingTickerState extends State<_WaitingTicker> {
-  Timer? _clock;
+class _WaitingTickerState extends State<_WaitingTicker>
+    with WidgetsBindingObserver, VisibleClock<_WaitingTicker> {
+  @override
+  bool get wantsClock => widget.active;
 
   @override
-  void initState() {
-    super.initState();
-    _syncClock();
-  }
-
-  @override
-  void didUpdateWidget(_WaitingTicker oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.active != widget.active) _syncClock();
-  }
-
-  @override
-  void dispose() {
-    _clock?.cancel();
-    super.dispose();
-  }
-
-  void _syncClock() {
-    if (widget.active == (_clock != null)) return;
-    if (widget.active) {
-      _clock = Timer.periodic(const Duration(milliseconds: _tickMs), (_) {
-        if (mounted) setState(() {});
-      });
-    } else {
-      _clock?.cancel();
-      _clock = null;
-    }
-  }
+  Duration get clockInterval => const Duration(milliseconds: _tickMs);
 
   @override
   Widget build(BuildContext context) =>

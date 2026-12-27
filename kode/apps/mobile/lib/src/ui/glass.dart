@@ -2,9 +2,11 @@
 /// Apple-style glass controls.
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'appearance.dart';
@@ -68,8 +70,8 @@ class GlassSurface extends StatelessWidget {
       topAlpha = dark ? .62 : .72;
       bottomAlpha = dark ? .48 : .58;
     } else {
-      topAlpha = dark ? .74 : .82;
-      bottomAlpha = dark ? .60 : .68;
+      topAlpha = blur ? (dark ? .74 : .82) : (dark ? .78 : .85);
+      bottomAlpha = blur ? (dark ? .60 : .68) : (dark ? .64 : .72);
     }
 
     final resolvedBorder = solid
@@ -81,14 +83,18 @@ class GlassSurface extends StatelessWidget {
                           ? .14
                           : floating
                           ? .12
-                          : .09,
+                          : blur
+                          ? .09
+                          : .11,
                     )
                   : Colors.white.withValues(
                       alpha: prominent
                           ? .92
                           : floating
                           ? .88
-                          : .80,
+                          : blur
+                          ? .80
+                          : .84,
                     )));
 
     final content = DecoratedBox(
@@ -158,12 +164,13 @@ class GlassSurface extends StatelessWidget {
             ? content
             : BackdropFilter(
                 enabled: !solid,
-                filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+                filter: ImageFilter.blur(sigmaX: 13, sigmaY: 13),
                 child: content,
               ),
       ),
     );
-    return Padding(padding: margin, child: surface);
+    final padded = Padding(padding: margin, child: surface);
+    return blur ? RepaintBoundary(child: padded) : padded;
   }
 }
 
@@ -422,6 +429,14 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
   }
 }
 
+/// Throttled frame interval for the 30-second ambient orb drift (~18 fps).
+/// Visually indistinguishable from 120Hz for a 30s period while cutting GPU
+/// repaint rate by ~6-7x on ProMotion displays.
+@visibleForTesting
+const Duration glassOrbFrameInterval = Duration(milliseconds: 56);
+
+const double _glassOrbPeriodMs = 30000.0;
+
 class _GlassOrbs extends StatefulWidget {
   const _GlassOrbs({required this.palette, required this.dark});
 
@@ -432,15 +447,57 @@ class _GlassOrbs extends StatefulWidget {
   State<_GlassOrbs> createState() => _GlassOrbsState();
 }
 
-class _GlassOrbsState extends State<_GlassOrbs>
-    with SingleTickerProviderStateMixin {
-  late final _phase = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 30),
-  )..repeat();
+class _GlassOrbsState extends State<_GlassOrbs> with WidgetsBindingObserver {
+  final ValueNotifier<double> _phase = ValueNotifier<double>(0.0);
+  final _OrbPaintCache _paintCache = _OrbPaintCache();
+  Timer? _timer;
+  bool _foreground = true;
+  bool _routeVisible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final state = WidgetsBinding.instance.lifecycleState;
+    _foreground = state == null || state == AppLifecycleState.resumed;
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeVisible =
+        TickerMode.valuesOf(context).enabled &&
+        (ModalRoute.isCurrentOf(context) ?? true);
+    _syncTimer();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _syncTimer();
+  }
+
+  void _syncTimer() {
+    final active = _foreground && _routeVisible;
+    if (active) {
+      _timer ??= Timer.periodic(glassOrbFrameInterval, (_) {
+        if (!mounted) return;
+        _phase.value =
+            (_phase.value +
+                glassOrbFrameInterval.inMilliseconds / _glassOrbPeriodMs) %
+            1.0;
+      });
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
 
   @override
   void dispose() {
+    _timer?.cancel();
+    _timer = null;
+    WidgetsBinding.instance.removeObserver(this);
     _phase.dispose();
     super.dispose();
   }
@@ -449,42 +506,51 @@ class _GlassOrbsState extends State<_GlassOrbs>
   Widget build(BuildContext context) => IgnorePointer(
     child: RepaintBoundary(
       child: CustomPaint(
-        painter: _OrbPainter(_phase, widget.palette, dark: widget.dark),
+        painter: _OrbPainter(
+          _phase,
+          widget.palette,
+          dark: widget.dark,
+          cache: _paintCache,
+        ),
       ),
     ),
   );
 }
 
-class _OrbPainter extends CustomPainter {
-  _OrbPainter(this.phase, this.palette, {required this.dark})
-    : super(repaint: phase);
+const _orbConfigs = [
+  (fx: 1.0, fy: 2.0, ox: .28, oy: .18, ax: .26, ay: .16, scale: 1.05, p: .0),
+  (fx: 2.0, fy: 1.0, ox: .78, oy: .42, ax: .22, ay: .24, scale: .92, p: 1.6),
+  (fx: 1.0, fy: 1.0, ox: .26, oy: .80, ax: .24, ay: .15, scale: 1.0, p: 3.1),
+  (fx: 2.0, fy: 3.0, ox: .68, oy: .84, ax: .20, ay: .12, scale: .78, p: 4.5),
+];
 
-  final Animation<double> phase;
-  final List<Color> palette;
-  final bool dark;
+/// Caches origin-centered radial gradient [Paint]s per (shortestSide, palette,
+/// dark) so animated frames only translate the canvas instead of rebuilding
+/// shaders on every tick.
+class _OrbPaintCache {
+  double? _shortestSide;
+  List<Color>? _palette;
+  bool? _dark;
+  List<Paint> _paints = const [];
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (palette.isEmpty) return;
-    final baseRadius = size.shortestSide * .68;
-    // Four slow Lissajous-curve ambient orbs spanning top-left, mid-right,
-    // bottom-left, and upper-center so translucent glass cards catch soft light.
-    const configs = [
-      (fx: 1.0, fy: 2.0, ox: .28, oy: .18, ax: .26, ay: .16, scale: 1.05, p: .0),
-      (fx: 2.0, fy: 1.0, ox: .78, oy: .42, ax: .22, ay: .24, scale: .92, p: 1.6),
-      (fx: 1.0, fy: 1.0, ox: .26, oy: .80, ax: .24, ay: .15, scale: 1.0, p: 3.1),
-      (fx: 2.0, fy: 3.0, ox: .68, oy: .84, ax: .20, ay: .12, scale: .78, p: 4.5),
-    ];
+  @visibleForTesting
+  int buildCount = 0;
+
+  List<Paint> resolve(double shortestSide, List<Color> palette, bool dark) {
+    if (_shortestSide == shortestSide &&
+        _dark == dark &&
+        listEquals(_palette, palette) &&
+        _paints.length == _orbConfigs.length) {
+      return _paints;
+    }
+    _shortestSide = shortestSide;
+    _palette = List<Color>.of(palette, growable: false);
+    _dark = dark;
+    final baseRadius = shortestSide * .68;
     final peakAlpha = dark ? .23 : .20;
-    for (var i = 0; i < configs.length; i++) {
-      final c = configs[i];
+    _paints = List<Paint>.generate(_orbConfigs.length, (i) {
       final color = palette[i % palette.length];
-      final t = phase.value * 2 * math.pi + c.p;
-      final center = Offset(
-        size.width * (c.ox + c.ax * math.sin(c.fx * t)),
-        size.height * (c.oy + c.ay * math.sin(c.fy * t)),
-      );
-      final radius = baseRadius * c.scale;
+      final radius = baseRadius * _orbConfigs[i].scale;
       final shader = RadialGradient(
         stops: const [0, .55, 1],
         colors: [
@@ -492,12 +558,58 @@ class _OrbPainter extends CustomPainter {
           color.withValues(alpha: peakAlpha * .38),
           color.withValues(alpha: 0),
         ],
-      ).createShader(Rect.fromCircle(center: center, radius: radius));
-      canvas.drawCircle(center, radius, Paint()..shader = shader);
+      ).createShader(Rect.fromCircle(center: Offset.zero, radius: radius));
+      return Paint()..shader = shader;
+    }, growable: false);
+    buildCount++;
+    return _paints;
+  }
+}
+
+class _OrbPainter extends CustomPainter {
+  _OrbPainter(
+    this.phase,
+    this.palette, {
+    required this.dark,
+    required this.cache,
+  }) : super(repaint: phase);
+
+  final ValueListenable<double> phase;
+  final List<Color> palette;
+  final bool dark;
+  final _OrbPaintCache cache;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (palette.isEmpty || size.isEmpty) return;
+    final baseRadius = size.shortestSide * .68;
+    final paints = cache.resolve(size.shortestSide, palette, dark);
+    for (var i = 0; i < _orbConfigs.length; i++) {
+      final c = _orbConfigs[i];
+      final t = phase.value * 2 * math.pi + c.p;
+      final center = Offset(
+        size.width * (c.ox + c.ax * math.sin(c.fx * t)),
+        size.height * (c.oy + c.ay * math.sin(c.fy * t)),
+      );
+      final radius = baseRadius * c.scale;
+      canvas.save();
+      canvas.translate(center.dx, center.dy);
+      canvas.drawCircle(Offset.zero, radius, paints[i]);
+      canvas.restore();
     }
   }
 
   @override
   bool shouldRepaint(_OrbPainter oldDelegate) =>
-      oldDelegate.palette != palette || oldDelegate.dark != dark;
+      !listEquals(oldDelegate.palette, palette) ||
+      oldDelegate.dark != dark ||
+      oldDelegate.phase != phase;
 }
+
+@visibleForTesting
+double? debugGlassOrbPhase(CustomPainter? painter) =>
+    painter is _OrbPainter ? painter.phase.value : null;
+
+@visibleForTesting
+int? debugGlassOrbCacheBuilds(CustomPainter? painter) =>
+    painter is _OrbPainter ? painter.cache.buildCount : null;

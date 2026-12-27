@@ -109,7 +109,7 @@ class PaEntryCard extends ConsumerWidget {
       child: GlassSurface(
         key: const ValueKey('pa-entry-card'),
         radius: 18,
-        blur: true,
+        blur: false,
         borderColor: colors.primary.withValues(alpha: dark ? .30 : .24),
         child: InkWell(
           borderRadius: BorderRadius.circular(18),

@@ -693,12 +693,27 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     final activeSessionId = ref.watch(paActiveSessionIdProvider);
     final localEntries = ref.watch(paChatProvider);
     final preferred = ref.watch(paPreferredModelProvider);
-    final sessionsList =
-        ref.watch(sessionsProvider).valueOrNull ?? const <SessionDto>[];
     final summary = activeSessionId == null
         ? null
-        : sessionsList.where((item) => item.id == activeSessionId).firstOrNull;
-    final effectiveSession = summary ?? _fetchedSession;
+        : ref.watch(
+            sessionsProvider.select((asyncValue) {
+              final rows = asyncValue.valueOrNull;
+              if (rows == null) return null;
+              for (final item in rows) {
+                if (item.id == activeSessionId) {
+                  return (
+                    model: item.model,
+                    reasoningEffort: item.reasoningEffort,
+                    runtimeBackendKey: item.runtimeBackendKey,
+                    backendKey: item.backendKey,
+                    status: item.status,
+                  );
+                }
+              }
+              return null;
+            }),
+          );
+    final fetched = _fetchedSession;
 
     final activity = activeSessionId == null
         ? SessionActivity.idle
@@ -718,13 +733,15 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         activity == SessionActivity.busy || hasStreamingAssistant;
 
     final metaModel = _meta['model'] as String? ?? '';
+    final sessionModel = summary?.model ?? fetched?.model ?? '';
     final model = activeSessionId != null
-        ? (effectiveSession?.model.isNotEmpty == true
-              ? effectiveSession!.model
+        ? (sessionModel.isNotEmpty
+              ? sessionModel
               : (metaModel.isNotEmpty ? metaModel : (preferred?.model ?? '')))
         : (preferred?.model ?? '');
     final effort = activeSessionId != null
-        ? (effectiveSession?.reasoningEffort ??
+        ? (summary?.reasoningEffort ??
+              fetched?.reasoningEffort ??
               _meta['reasoning_effort'] as String? ??
               preferred?.reasoningEffort)
         : preferred?.reasoningEffort;
@@ -734,8 +751,10 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               ? model
               : '$model · ${ReasoningEffortOption.displayLabel(effort)}');
     final resolvedBackendKey = activeSessionId != null
-        ? (effectiveSession?.runtimeBackendKey ??
-              effectiveSession?.backendKey ??
+        ? (summary?.runtimeBackendKey ??
+              summary?.backendKey ??
+              fetched?.runtimeBackendKey ??
+              fetched?.backendKey ??
               _meta['backend_key'] as String? ??
               preferred?.backendKey ??
               _defaultBackendKey)
@@ -766,7 +785,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                   children: [
                     GlassSurface(
                       radius: 18,
-                      blur: true,
+                      blur: false,
                       padding: const EdgeInsets.all(16),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -813,7 +832,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             child: GlassSurface(
               key: const ValueKey('pa-chat-context-bar'),
               radius: 14,
-              blur: true,
+              blur: false,
               borderColor: colors.primary.withValues(alpha: dark ? .32 : .24),
               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
               child: Row(

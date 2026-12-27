@@ -166,6 +166,84 @@ List<_SessionGroup> _buildGroups(List<SessionDto> sessions) {
 
 enum _SessionAction { create, botTasks, memory, search, refresh, devices }
 
+class _PaneSessionActionsMenu extends ConsumerWidget {
+  const _PaneSessionActionsMenu({
+    required this.hasEndpoint,
+    required this.showSearch,
+    required this.searching,
+    required this.onToggleSearch,
+    required this.onRefresh,
+  });
+
+  final bool hasEndpoint;
+  final bool showSearch;
+  final bool searching;
+  final VoidCallback onToggleSearch;
+  final VoidCallback onRefresh;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = AppStrings.of(context);
+    final pendingCount = ref.watch(memoryPendingCountProvider);
+    final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
+
+    return PopupMenuButton<_SessionAction>(
+      tooltip: 'Session actions',
+      icon: Badge(
+        isLabelVisible: pendingCount > 0,
+        label: Text('$pendingCount'),
+        child: const Icon(Icons.more_vert),
+      ),
+      onSelected: (action) {
+        switch (action) {
+          case _SessionAction.create:
+            context.push('/sessions/new');
+          case _SessionAction.botTasks:
+            context.push('/bots/tasks');
+          case _SessionAction.memory:
+            context.push('/memory');
+          case _SessionAction.search:
+            onToggleSearch();
+          case _SessionAction.refresh:
+            onRefresh();
+          case _SessionAction.devices:
+            context.go('/devices');
+        }
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: _SessionAction.create,
+          enabled: hasEndpoint,
+          child: const Text('New session'),
+        ),
+        PopupMenuItem(
+          value: _SessionAction.botTasks,
+          enabled: hasEndpoint,
+          child: Text(s.botTasksMenuLabel(botTaskPendingCount)),
+        ),
+        PopupMenuItem(
+          value: _SessionAction.memory,
+          enabled: hasEndpoint,
+          child: Text(pendingCount > 0 ? 'Memory ($pendingCount)' : 'Memory'),
+        ),
+        if (showSearch)
+          PopupMenuItem(
+            value: _SessionAction.search,
+            child: Text(searching ? 'Close search' : 'Search sessions'),
+          ),
+        const PopupMenuItem(
+          value: _SessionAction.refresh,
+          child: Text('Refresh'),
+        ),
+        const PopupMenuItem(
+          value: _SessionAction.devices,
+          child: Text('Manage devices'),
+        ),
+      ],
+    );
+  }
+}
+
 class SessionsScreen extends ConsumerStatefulWidget {
   const SessionsScreen({super.key, this.inPane = false, this.selectedId});
 
@@ -189,6 +267,12 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
   @override
   void initState() {
     super.initState();
+    // Eagerly attach event-stream notifiers without subscribing the entire
+    // SessionsScreen to every background session update; individual tiles
+    // subscribe via narrow `.select(...)` watches.
+    ref.read(sessionAttentionProvider);
+    ref.read(sessionUnreadCountProvider);
+    ref.read(sessionUnreadProvider);
     if (widget.selectedId == null) {
       _lifecycleListener = AppLifecycleListener(
         onResume: () => unawaited(
@@ -266,20 +350,10 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
         (state) => state.hasError ? state.error.toString() : null,
       ),
     );
-    // 触发 attention notifier 启动监听 — 不读值这里,_SessionTile 自己 watch
-    ref.watch(sessionAttentionProvider);
-    ref.watch(sessionUnreadCountProvider);
-    // One semantic activity index shared with the conversation header.
-    ref.watch(sessionActivityIndexProvider);
-    // kode.json/v1 三游标账本的未读态(news - seen),旧 host 为空表。
-    ref.watch(sessionUnreadProvider);
-
     final colors = Theme.of(context).colorScheme;
     final dark = colors.brightness == Brightness.dark;
     final s = AppStrings.of(context);
     final totalCount = sessions.valueOrNull?.length ?? 0;
-    final pendingCount = ref.watch(memoryPendingCountProvider);
-    final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
     final desktopName =
         endpoint?.activeWorkerName ?? endpoint?.deviceName ?? 'Sessions';
 
@@ -374,63 +448,12 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
               ),
               showBackButton: false,
               actions: [
-                PopupMenuButton<_SessionAction>(
-                  tooltip: 'Session actions',
-                  icon: Badge(
-                    isLabelVisible: pendingCount > 0,
-                    label: Text('$pendingCount'),
-                    child: const Icon(Icons.more_vert),
-                  ),
-                  onSelected: (action) {
-                    switch (action) {
-                      case _SessionAction.create:
-                        context.push('/sessions/new');
-                      case _SessionAction.botTasks:
-                        context.push('/bots/tasks');
-                      case _SessionAction.memory:
-                        context.push('/memory');
-                      case _SessionAction.search:
-                        _toggleSearch();
-                      case _SessionAction.refresh:
-                        unawaited(_refreshSessions());
-                      case _SessionAction.devices:
-                        context.go('/devices');
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    PopupMenuItem(
-                      value: _SessionAction.create,
-                      enabled: endpoint != null,
-                      child: const Text('New session'),
-                    ),
-                    PopupMenuItem(
-                      value: _SessionAction.botTasks,
-                      enabled: endpoint != null,
-                      child: Text(s.botTasksMenuLabel(botTaskPendingCount)),
-                    ),
-                    PopupMenuItem(
-                      value: _SessionAction.memory,
-                      enabled: endpoint != null,
-                      child: Text(
-                        pendingCount > 0 ? 'Memory ($pendingCount)' : 'Memory',
-                      ),
-                    ),
-                    if (totalCount > 3 || _searching)
-                      PopupMenuItem(
-                        value: _SessionAction.search,
-                        child: Text(
-                          _searching ? 'Close search' : 'Search sessions',
-                        ),
-                      ),
-                    const PopupMenuItem(
-                      value: _SessionAction.refresh,
-                      child: Text('Refresh'),
-                    ),
-                    const PopupMenuItem(
-                      value: _SessionAction.devices,
-                      child: Text('Manage devices'),
-                    ),
-                  ],
+                _PaneSessionActionsMenu(
+                  hasEndpoint: endpoint != null,
+                  showSearch: totalCount > 3 || _searching,
+                  searching: _searching,
+                  onToggleSearch: _toggleSearch,
+                  onRefresh: () => unawaited(_refreshSessions()),
                 ),
               ],
             )
@@ -1392,8 +1415,9 @@ class _SessionTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final attention = ref.watch(sessionAttentionProvider);
-    final kind = attention[s.id]; // 'ask' | 'plan' | null
+    final kind = ref.watch(
+      sessionAttentionProvider.select((attention) => attention[s.id]),
+    ); // 'ask' | 'plan' | null
     final unreadCount = ref.watch(
       sessionUnreadCountProvider.select((counts) => counts[s.id] ?? 0),
     );

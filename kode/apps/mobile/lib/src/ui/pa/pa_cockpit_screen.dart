@@ -481,7 +481,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                           children: [
                             GlassSurface(
                               radius: 18,
-                              blur: true,
+                              blur: false,
                               padding: const EdgeInsets.all(18),
                               child: Center(
                                 child: Text(
@@ -634,7 +634,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
             children: [
               GlassSurface(
                 radius: 18,
-                blur: true,
+                blur: false,
                 padding: const EdgeInsets.all(18),
                 child: Center(
                   child: Text(
@@ -744,7 +744,7 @@ class _PaProposalCard extends StatelessWidget {
     return GlassSurface(
       key: ValueKey('pa-proposal-card-${proposal.id}'),
       radius: 18,
-      blur: true,
+      blur: false,
       borderColor: proposal.isPending
           ? colors.primary.withValues(alpha: dark ? .24 : .18)
           : null,
@@ -974,7 +974,7 @@ class _PaDeviceCard extends StatelessWidget {
     return GlassSurface(
       key: ValueKey('pa-device-card-${device.deviceId}'),
       radius: 18,
-      blur: true,
+      blur: false,
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1088,7 +1088,7 @@ class _PaUnsupportedCard extends StatelessWidget {
         GlassSurface(
           key: const ValueKey('pa-unsupported-card'),
           radius: 18,
-          blur: true,
+          blur: false,
           padding: const EdgeInsets.all(18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1138,7 +1138,7 @@ class _PaErrorCard extends StatelessWidget {
       children: [
         GlassSurface(
           radius: 18,
-          blur: true,
+          blur: false,
           padding: const EdgeInsets.all(18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

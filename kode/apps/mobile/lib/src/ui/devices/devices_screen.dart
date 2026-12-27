@@ -361,7 +361,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
       ),
       child: GlassSurface(
         radius: 24,
-        blur: true,
+        blur: false,
         floating: true,
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 48),
@@ -601,7 +601,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                       const SizedBox(height: 16),
                       GlassSurface(
                         radius: 24,
-                        blur: true,
+                        blur: false,
                         floating: true,
                         child: SizedBox(
                           width: double.infinity,

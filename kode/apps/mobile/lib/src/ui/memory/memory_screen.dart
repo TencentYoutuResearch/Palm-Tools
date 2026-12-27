@@ -169,7 +169,7 @@ class _SharedMemoryPendingViewState
           error: (_, _) => [
             GlassSurface(
               radius: 18,
-              blur: true,
+              blur: false,
               child: ListTile(
                 title: Text(s.memoryLoadFailed),
                 trailing: TextButton(
@@ -184,7 +184,7 @@ class _SharedMemoryPendingViewState
             if (items.isEmpty)
               GlassSurface(
                 radius: 18,
-                blur: true,
+                blur: false,
                 padding: const EdgeInsets.all(18),
                 child: Center(
                   child: Text(
@@ -202,7 +202,7 @@ class _SharedMemoryPendingViewState
                 padding: const EdgeInsets.only(bottom: 10),
                 child: GlassSurface(
                   radius: 18,
-                  blur: true,
+                  blur: false,
                   padding: const EdgeInsets.fromLTRB(14, 12, 14, 11),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -414,7 +414,7 @@ class _SharedMemoryLibraryViewState
                 error: (_, _) => [
                   GlassSurface(
                     radius: 18,
-                    blur: true,
+                    blur: false,
                     child: ListTile(
                       title: Text(s.memoryLoadFailed),
                       trailing: TextButton(
@@ -428,7 +428,7 @@ class _SharedMemoryLibraryViewState
                   if (items.isEmpty)
                     GlassSurface(
                       radius: 18,
-                      blur: true,
+                      blur: false,
                       padding: const EdgeInsets.all(18),
                       child: Center(
                         child: Text(
@@ -458,7 +458,7 @@ class _SharedMemoryLibraryViewState
                       padding: const EdgeInsets.only(bottom: 10),
                       child: GlassSurface(
                         radius: 18,
-                        blur: true,
+                        blur: false,
                         child: ExpansionTile(
                           shape: const Border(),
                           collapsedShape: const Border(),

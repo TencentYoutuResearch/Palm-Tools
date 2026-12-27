@@ -322,12 +322,14 @@ class _GlassPickerPopover<T> extends StatelessWidget {
                         ),
                     ],
             ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(20),
-              child: BackdropFilter(
-                enabled: !solid,
-                filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-                child: menuContent,
+            child: RepaintBoundary(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: BackdropFilter(
+                  enabled: !solid,
+                  filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                  child: menuContent,
+                ),
               ),
             ),
           ),

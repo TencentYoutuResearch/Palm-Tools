@@ -141,14 +141,34 @@ void main() {
           ),
         ),
       );
-      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+    }
+
+    CustomPainter? orbPainter() {
+      for (final paint in tester.widgetList<CustomPaint>(
+        find.descendant(
+          of: find.byType(GlassScaffold),
+          matching: find.byType(CustomPaint),
+        ),
+      )) {
+        if (debugGlassOrbPhase(paint.painter) != null) return paint.painter;
+      }
+      return null;
     }
 
     await build(enabled: true, reduced: false);
-    expect(tester.binding.hasScheduledFrame, isTrue);
+    final activePainter = orbPainter();
+    expect(activePainter, isNotNull);
+    final phaseBefore = debugGlassOrbPhase(activePainter)!;
+    await tester.pump(glassOrbFrameInterval);
+    expect(debugGlassOrbPhase(activePainter)!, greaterThan(phaseBefore));
+
     await build(enabled: true, reduced: true);
+    expect(orbPainter(), isNull);
     expect(tester.binding.hasScheduledFrame, isFalse);
+
     await build(enabled: false, reduced: false);
+    expect(orbPainter(), isNull);
     expect(tester.binding.hasScheduledFrame, isFalse);
   });
 

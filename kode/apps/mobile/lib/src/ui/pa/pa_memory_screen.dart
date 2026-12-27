@@ -210,7 +210,7 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
         padding: const EdgeInsets.all(16),
         child: GlassSurface(
           radius: 18,
-          blur: true,
+          blur: false,
           padding: const EdgeInsets.all(16),
           child: Text(
             '$err',
@@ -226,7 +226,7 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
                         GlassSurface(
                           key: const ValueKey('pa-memory-unsupported-card'),
                           radius: 18,
-                          blur: true,
+                          blur: false,
                           padding: const EdgeInsets.all(18),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -394,7 +394,7 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
         return GlassSurface(
           key: ValueKey('pa-taste-slot-${slot.wireKey}'),
           radius: 14,
-          blur: true,
+          blur: false,
           child: InkWell(
             borderRadius: BorderRadius.circular(14),
             onTap: () => _editTasteSlot(slot, value),
@@ -460,7 +460,7 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
     if (rules.isEmpty) {
       return GlassSurface(
         radius: 16,
-        blur: true,
+        blur: false,
         padding: const EdgeInsets.all(14),
         child: Text(
           s.paDodEmpty,
@@ -470,7 +470,7 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
     }
     return GlassSurface(
       radius: 18,
-      blur: true,
+      blur: false,
       child: Column(
         children: [
           for (var i = 0; i < rules.length; i++) ...[
@@ -540,7 +540,7 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
     if (threads.isEmpty) {
       return GlassSurface(
         radius: 16,
-        blur: true,
+        blur: false,
         padding: const EdgeInsets.all(14),
         child: Text(
           s.paThreadsEmpty,
@@ -550,7 +550,7 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
     }
     return GlassSurface(
       radius: 18,
-      blur: true,
+      blur: false,
       child: Column(
         children: [
           for (var i = 0; i < threads.length; i++) ...[
@@ -623,7 +623,7 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
     if (episodes.isEmpty) {
       return GlassSurface(
         radius: 16,
-        blur: true,
+        blur: false,
         padding: const EdgeInsets.all(14),
         child: Text(
           s.paEpisodesEmpty,
@@ -633,7 +633,7 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
     }
     return GlassSurface(
       radius: 18,
-      blur: true,
+      blur: false,
       child: Column(
         children: [
           for (var i = 0; i < episodes.length; i++) ...[
