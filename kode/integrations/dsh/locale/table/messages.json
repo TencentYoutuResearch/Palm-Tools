@@ -26765,6 +26765,39 @@
     },
     "切换私密会话": {
       "en": "Toggle private session"
+    },
+    "持久会话 #{id}": {
+      "en": "Session #{id}"
+    },
+    "PA 会话": {
+      "en": "PA Session"
+    },
+    "正在连接 PA 会话…": {
+      "en": "Connecting to PA session…"
+    },
+    "正在回复…": {
+      "en": "Responding…"
+    },
+    "思考过程": {
+      "en": "Thinking"
+    },
+    "工具调用": {
+      "en": "Tool call"
+    },
+    "停止": {
+      "en": "Stop"
+    },
+    "切换模型": {
+      "en": "Switch model"
+    },
+    "模型已切换为 {model}。": {
+      "en": "Model switched to {model}."
+    },
+    "切换模型失败，请稍后重试。": {
+      "en": "Failed to switch model. Please try again."
+    },
+    "Enter 发送": {
+      "en": "Enter to send"
     }
   }
 }
