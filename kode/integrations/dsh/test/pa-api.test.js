@@ -44,6 +44,15 @@ test('resolvePaBackendRoute maps all PA endpoints and rejects traversal or inval
   assert.deepEqual(resolvePaBackendRoute('DELETE', '/api/kode/pa/profile/episodes/ep-9', new URLSearchParams()), {
     method: 'DELETE', path: '/api/v1/pa/profile/episodes/ep-9', hasBody: false,
   })
+  assert.deepEqual(resolvePaBackendRoute('GET', '/api/kode/pa/revisions', new URLSearchParams()), {
+    method: 'GET', path: '/api/v1/pa/revisions', hasBody: false,
+  })
+  assert.equal(resolvePaBackendRoute('POST', '/api/kode/pa/revisions', new URLSearchParams()), null)
+  assert.deepEqual(resolvePaBackendRoute('POST', '/api/kode/pa/revisions/pa-dod%3A4/revert', new URLSearchParams()), {
+    method: 'POST', path: '/api/v1/pa/revisions/pa-dod%3A4/revert', hasBody: false,
+  })
+  assert.equal(resolvePaBackendRoute('GET', '/api/kode/pa/revisions/pa-dod%3A4/revert', new URLSearchParams()), null)
+  assert.equal(resolvePaBackendRoute('POST', '/api/kode/pa/revisions/../revert', new URLSearchParams()), null)
   assert.equal(resolvePaBackendRoute('GET', '/api/kode/pa/messages/..', new URLSearchParams()), null)
   assert.equal(resolvePaBackendRoute('DELETE', '/api/kode/pa/profile/episodes/a%2Fb', new URLSearchParams()), null)
 })
@@ -80,7 +89,9 @@ test('BackendClient permits /api/v1/pa/* requests and preserves status codes', a
     { status: 409 },
   )
   await client.request('DELETE', '/api/v1/pa/profile/episodes/ep-1')
-  assert.deepEqual(calls.map(c => c.method), ['POST', 'PUT', 'PUT', 'DELETE'])
+  await client.request('GET', '/api/v1/pa/revisions')
+  await client.request('POST', '/api/v1/pa/revisions/pa-dod%3A1/revert')
+  assert.deepEqual(calls.map(c => c.method), ['POST', 'PUT', 'PUT', 'DELETE', 'GET', 'POST'])
 })
 
 test('registerPaApi enforces owner admission and proxies queued_offline as 202', async () => {
@@ -250,4 +261,58 @@ test('registerPaApi forwards model and backend_key on POST /messages and returns
     path: '/api/v1/pa/threads/rotate',
     body: { summary_hint: 'archive sprint sync' },
   })
+})
+
+test('registerPaApi proxies GET /revisions and POST /revisions/:id/revert', async () => {
+  let registered
+  const ctx = {
+    connection: {
+      admit: () => ({ peer: { principal: { kind: 'owner' } } }),
+    },
+    webServer: {
+      register(entry) { registered = entry; return () => {} },
+    },
+  }
+  const seen = []
+  const backend = {
+    async request(method, path, body) {
+      seen.push({ method, path, body })
+      if (path === '/api/v1/pa/revisions') {
+        return { revisions: [{ revision_id: 'pa-dod:2', lifecycle: 'trial', version: 2 }] }
+      }
+      if (path === '/api/v1/pa/revisions/pa-dod%3A2/revert') {
+        return { revision: { revision_id: 'pa-dod:2', lifecycle: 'reverted', version: 2 } }
+      }
+      return {}
+    },
+  }
+  registerPaApi(ctx, backend)
+  const invoke = async (method, url) => {
+    const req = Readable.from([])
+    req.method = method
+    req.url = url
+    req.headers = {}
+    let status = 200
+    let payload = ''
+    const res = {
+      set statusCode(v) { status = v },
+      get statusCode() { return status },
+      setHeader() {},
+      end(chunk) { payload = String(chunk ?? '') },
+    }
+    await registered.handler(req, res, { principal: { kind: 'owner' } })
+    return { status, body: JSON.parse(payload) }
+  }
+
+  const listRes = await invoke('GET', '/api/kode/pa/revisions')
+  assert.equal(listRes.status, 200)
+  assert.equal(listRes.body.revisions.length, 1)
+
+  const revertRes = await invoke('POST', '/api/kode/pa/revisions/pa-dod%3A2/revert')
+  assert.equal(revertRes.status, 200)
+  assert.equal(revertRes.body.revision.lifecycle, 'reverted')
+  assert.deepEqual(seen, [
+    { method: 'GET', path: '/api/v1/pa/revisions', body: undefined },
+    { method: 'POST', path: '/api/v1/pa/revisions/pa-dod%3A2/revert', body: undefined },
+  ])
 })

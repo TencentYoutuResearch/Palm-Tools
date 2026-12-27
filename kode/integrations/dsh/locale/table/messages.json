@@ -27005,6 +27005,144 @@
     },
     "活跃任务": {
       "en": "Active tasks"
+    },
+    "验证规则补丁": {
+      "en": "Verification DoD patch"
+    },
+    "路由规则修订": {
+      "en": "Delegation route revision"
+    },
+    "进化回滚 / 调优": {
+      "en": "Evolution revert / tune"
+    },
+    "巡检提案": {
+      "en": "Inspection proposal"
+    },
+    "返工率": {
+      "en": "Rework rate"
+    },
+    "首次通过率": {
+      "en": "First-pass approval"
+    },
+    "用户纠正率": {
+      "en": "User correction rate"
+    },
+    "每结案有效 Token": {
+      "en": "Effective tokens / resolved"
+    },
+    "持平": {
+      "en": "Unchanged"
+    },
+    "已验证 · Validated": {
+      "en": "Validated"
+    },
+    "已回滚 · Reverted": {
+      "en": "Reverted"
+    },
+    "试用评估 · Trial": {
+      "en": "Trial"
+    },
+    "路由规则": {
+      "en": "Delegation routes"
+    },
+    "进化配置": {
+      "en": "Evolution config"
+    },
+    "进化版本回滚 / 调优预览": {
+      "en": "Evolution rollback / tuning preview"
+    },
+    "验证规则补丁预览": {
+      "en": "Verification DoD patch preview"
+    },
+    "路由规则补丁预览": {
+      "en": "Delegation route patch preview"
+    },
+    "配置补丁预览": {
+      "en": "Config patch preview"
+    },
+    "伙伴进化补丁预览": {
+      "en": "Partner evolution patch preview"
+    },
+    "替换": {
+      "en": "Replace"
+    },
+    "合并": {
+      "en": "Merge"
+    },
+    "联络中": {
+      "en": "Contacting"
+    },
+    "已派单": {
+      "en": "Dispatched"
+    },
+    "排队中": {
+      "en": "Queued"
+    },
+    "派单中": {
+      "en": "Dispatching"
+    },
+    "{n} 条进化记录": {
+      "en": "{n} revisions"
+    },
+    "跨设备同步": {
+      "en": "Synced across devices"
+    },
+    "拉取最新并重试": {
+      "en": "Fetch latest & retry"
+    },
+    "进化版本与效果评估": {
+      "en": "Evolution revisions & evaluation"
+    },
+    "基线 vs 观测对比": {
+      "en": "Baseline vs observed"
+    },
+    "回滚中…": {
+      "en": "Reverting…"
+    },
+    "一键回滚": {
+      "en": "Revert"
+    },
+    "待观测": {
+      "en": "Awaiting samples"
+    },
+    "基线样本 {n}": {
+      "en": "Baseline n={n}"
+    },
+    "观测样本 {n}": {
+      "en": "Observed n={n}"
+    },
+    "暂无进化版本记录，批准验证规则或路由修订提案后会在此追踪效果。": {
+      "en": "No evolution revisions yet. Approved verification or routing patches will be evaluated here."
+    },
+    "该提案已被其他设备更新（版本冲突），请拉取最新状态后重试。": {
+      "en": "This proposal was updated on another device (version conflict). Fetch latest and retry."
+    },
+    "该提案已在其他设备处理完成，已同步最新状态。": {
+      "en": "This proposal was already resolved on another device. Synced latest state."
+    },
+    "记忆档案已被其他设备更新（版本冲突），请拉取最新档案后重试。": {
+      "en": "Memory profile was updated on another device (version conflict). Fetch latest and retry."
+    },
+    "已回滚进化版本 {id}。": {
+      "en": "Reverted evolution revision {id}."
+    },
+    "正在联系 {name} · {status}": {
+      "en": "Contacting {name} · {status}"
+    },
+    "在途派单 · {name} · {status}": {
+      "en": "In-flight dispatch · {name} · {status}"
+    },
+    "· 共 {n} 项在途": {
+      "en": "· {n} in flight"
+    },
+    "查看会话": {
+      "en": "View session"
+    },
+    "在途清单": {
+      "en": "In-flight list"
+    },
+    "另有 {n} 项改动": {
+      "en": "+{n} more changes"
     }
   }
 }

@@ -72,6 +72,7 @@ export class BackendClient {
       // Cold CLI quota probes (codex app-server, agy, OAuth endpoints) take ~8-12s and queue behind each other.
       : path.startsWith('/api/v1/messaging/model-quota') ? 30000
       : path === '/api/v1/pa/threads/rotate' ? 45000
+      : path === '/api/v1/pa/revisions' || /^\/api\/v1\/pa\/revisions\/[^/?#]+\/revert$/.test(path) ? 30000
       // Node history reads only a bounded tail window (see
       // remote-device-conversation.js), so they stay inside the shared budget.
       : 15000
