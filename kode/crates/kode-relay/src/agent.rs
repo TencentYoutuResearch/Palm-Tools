@@ -16,7 +16,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use kode_relay_protocol::{AgentFrame, CloudEnvelope, ServerFrame};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -384,14 +384,25 @@ fn handle_frame(
         AgentFrame::PaInboxAck {
             pa_epoch,
             message_ids,
+            active_session_id,
+            active_session,
         } => {
             handle_pa_fence(caller, tx, |db| {
+                let owns_lease = db.read_pa_state(&caller.user_id, now as i64)?.0
+                    .accepts(device_id, pa_epoch, now as i64);
+                let active_session_id = if owns_lease {
+                    pa_cloud_session(tenant.devices.get_mut(device_id).expect("sender device"),
+                        active_session_id.as_deref(), active_session)
+                } else {
+                    None
+                };
                 db.ack_pa_inbox(
                     &caller.user_id,
                     device_id,
                     pa_epoch,
                     now as i64,
                     &message_ids,
+                    active_session_id.as_deref(),
                 )
             });
         }
@@ -407,6 +418,13 @@ fn handle_frame(
                     let eligible = capabilities
                         .iter()
                         .any(|cap| cap == kode_relay_protocol::FEATURE_PA_HOST);
+                    summary.active_session_id = if eligible {
+                        pa_cloud_session(tenant.devices.get_mut(device_id).expect("sender device"),
+                            summary.active_session_id.as_deref(), summary.active_session.take())
+                    } else {
+                        summary.active_session = None;
+                        None
+                    };
                     match db.update_pa_summary(&caller.user_id, &summary, now as i64, eligible) {
                         Ok(Some(grant)) => {
                             let _ = tx.send(grant);
@@ -439,6 +457,20 @@ fn handle_frame(
             // above, and the mobile heartbeat is driven by StreamTracker.
         }
     }
+}
+
+fn pa_cloud_session(
+    device: &mut crate::tenant::Device,
+    local_id: Option<&str>,
+    dto: Option<Value>,
+) -> Option<String> {
+    let local_id = local_id?.parse::<u64>().ok().filter(|id| *id != 0)?;
+    let boot = device.boot_id.as_deref()?;
+    let cloud_id = match dto {
+        Some(dto) if dto.is_object() => device.sessions.upsert(boot, local_id, dto).0,
+        _ => device.sessions.cloud_id(boot, local_id)?,
+    };
+    Some(cloud_id.to_string())
 }
 
 fn handle_pa_fence(

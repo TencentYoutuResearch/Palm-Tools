@@ -1934,10 +1934,13 @@ impl CloudSyncManager {
                     }
                 }
                 _ = pa_summary.tick(), if kind == BackendKind::AccountRelay && supports_pa_summary => {
+                    let (active_session_id, active_session) = pa_session_snapshot(&self.inner.ctx);
                     let frame = kode_relay_protocol::AgentFrame::DeviceSummary(
                         kode_relay_protocol::DeviceStateSummary {
                             device_id: device_id.clone(),
                             online: true,
+                            active_session_id,
+                            active_session,
                             ..Default::default()
                         },
                     );
@@ -2052,8 +2055,11 @@ impl CloudSyncManager {
                                             &self.inner.ctx, pending_inbox, lease_expires_at_ms,
                                         ).await;
                                         if !message_ids.is_empty() {
+                                            let (active_session_id, active_session) = pa_session_snapshot(&self.inner.ctx);
                                             let frame = kode_relay_protocol::AgentFrame::PaInboxAck {
                                                 pa_epoch: epoch, message_ids,
+                                                active_session_id,
+                                                active_session,
                                             };
                                             let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
                                             socket.send(Message::Text(raw)).await
@@ -2477,6 +2483,17 @@ fn native_rows(ctx: &crate::Ctx) -> Vec<Value> {
 
 /// GUI publication is a source for the shared directory, not a consumer of
 /// its projected identities or of sessions already owned by other runtimes.
+fn pa_session_snapshot(ctx: &crate::Ctx) -> (Option<String>, Option<Value>) {
+    let Some(id) = crate::messaging::pa_local::active_session_id(ctx) else {
+        return (None, None);
+    };
+    let local_id = id.parse::<u64>().ok();
+    let snapshot = session_snapshots(ctx).into_iter().find(|row| {
+        row["local_id"].as_u64() == local_id && row["dto"]["status"] != "exited"
+    }).map(|mut row| row["dto"].take());
+    (Some(id), snapshot)
+}
+
 pub fn native_session_snapshots(ctx: &crate::Ctx) -> Vec<Value> {
     dedupe_session_snapshots(native_rows(ctx))
 }
@@ -3798,6 +3815,128 @@ mod tests {
         assert_eq!(sessions.status(), 200);
         wait_for("syncing").await;
         wait_for("standby").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pa_chat_uses_a_routable_session_across_the_real_bridge_and_relay() {
+        use kode_relay::{build_router, identity::StaticVerifier, RelayState, RelayTimings};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("pa-cli");
+        std::fs::write(&cli, r#"#!/bin/sh
+output="$(dirname "$0")/turns"
+printf '%s\n' "$@" >> "$output"
+while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = kode_core::config::Config::default();
+        let mut backend = config.backends.remove("codex").unwrap();
+        backend.command = cli.to_string_lossy().into_owned();
+        backend.args.clear();
+        backend.default_model = Some("pa-default".into());
+        backend.permission_mode_flag = None;
+        config.backends.clear();
+        config.backends.insert("pa-fixture".into(), backend);
+        let ctx = crate::build_test_ctx(config, "pa-relay-test".into());
+        let _hub = crate::messaging::Hub::open(
+            crate::messaging::Config {
+                node_id: "pa-desktop".into(),
+                database: dir.path().join("bridge.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        ).unwrap();
+
+        let relay = RelayState::new(
+            StaticVerifier::new([("pa-token".into(), "pa-user".into())]),
+            RelayTimings::default(),
+        ).with_state_db(dir.path().join("relay.sqlite")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, build_router(relay)).await });
+
+        let config_path = dir.path().join("cloud-sync.json");
+        std::fs::write(&config_path, json!({
+            "installation_id": "pa-desktop",
+            "active_backend_id": "pa-relay",
+            "backends": [{
+                "id": "pa-relay", "name": "PA relay", "server_url": base, "kind": "account_relay",
+                "account": {
+                    "issuer": "https://id.example.com", "user_id": "pa-user",
+                    "access_token": "pa-token", "refresh_token": "r",
+                    "expires_at": now_ms() + 3_600_000
+                }
+            }]
+        }).to_string()).unwrap();
+        let manager = CloudSyncManager::with_config_path(ctx.clone(), config_path);
+        manager.start_saved();
+        let http = reqwest::Client::new();
+        let state_url = format!("{base}/api/v1/pa/state");
+        let read_state = || async {
+            http.get(&state_url).bearer_auth("pa-token").send().await.unwrap()
+                .error_for_status().unwrap().json::<Value>().await.unwrap()
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while read_state().await["pa_state"]["primary_device_id"] != "pa-desktop" {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.unwrap();
+
+        let send = |client_msg_id, text| {
+            let request = http.post(format!("{base}/api/v1/pa/messages")).bearer_auth("pa-token")
+                .json(&json!({"client_msg_id": client_msg_id, "text": text}));
+            async move { request.send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap() }
+        };
+        let first = send("first", "first PA turn").await;
+        let id = first["session_id"].as_str().expect("first ACK includes the Relay session ID");
+        let second = send("second", "second PA turn").await;
+        assert_eq!(second["session_id"], id);
+        assert_eq!(read_state().await["pa_state"]["active_session_cursor"], id);
+        let session: Value = http.get(format!("{base}/api/v1/sessions/{id}"))
+            .header("X-Kode-Device", "pa-desktop").bearer_auth("pa-token").send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(session["title"], "PA");
+        assert_eq!(session["model"], "pa-default");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let turns = std::fs::read_to_string(dir.path().join("turns")).unwrap_or_default();
+                if turns.contains("first PA turn") && turns.contains("second PA turn") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        let local_id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
+        assert_eq!(ctx.sessions.lock().len(), 1);
+
+        let mut request = format!(
+            "ws://{}/ws?device_id=pa-desktop",
+            base.strip_prefix("http://").unwrap()
+        ).into_client_request().unwrap();
+        request.headers_mut().insert("Authorization", HeaderValue::from_static("Bearer pa-token"));
+        let (mut stream, _) = connect_async(request).await.unwrap();
+        let hello: Value = serde_json::from_str(stream.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(hello["type"], "connection.hello");
+        ctx.bus.emit(crate::EventEnvelope::new(local_id, "message", json!({
+            "role": "assistant", "text": "PA streaming fixture"
+        })));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(frame) = stream.next().await {
+                if let Message::Text(text) = frame.unwrap() {
+                    let event: Value = serde_json::from_str(&text).unwrap();
+                    if event["payload"]["text"] == "PA streaming fixture" {
+                        assert_eq!(event["session_id"].as_u64().unwrap().to_string(), id);
+                        return;
+                    }
+                }
+            }
+            panic!("stream ended before the PA reply");
+        }).await.unwrap();
+
+        crate::kill_session(axum::extract::Extension(ctx), axum::extract::Path(local_id)).await.unwrap();
+        server.abort();
     }
 
     #[tokio::test]
