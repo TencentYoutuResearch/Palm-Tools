@@ -31,6 +31,13 @@ export {
   proposalDisplayTitle,
   proposalDisplayDesc,
   resolvePaProposalCategoryBadge,
+  formatPaEvalMetricValue,
+  buildPaRevisionMetricRows,
+  resolvePaRevisionLifecycleMeta,
+  resolvePaRevisionKindLabel,
+  extractPaProposalPatchPreview,
+  shouldPaAutoScrollToBottom,
+  collectPaInFlightActivity,
   buildPaThreadRotateRequest,
   resolveDiscussSessionReceipt,
   resolveDevicePartnerRoster,
@@ -349,6 +356,15 @@ test('PA thread rotate request, team evolution category badges, and discuss_with
   assert.deepEqual(mod.resolvePaProposalCategoryBadge({
     payload: { proposal: { evolution_action: 'create_partner' } },
   }), { key: 'create_partner', label: '新建伙伴提案', isEvolution: true })
+  assert.deepEqual(mod.resolvePaProposalCategoryBadge({
+    category: 'verification_dod',
+  }), { key: 'verification_dod', label: '验证规则补丁', isEvolution: true })
+  assert.deepEqual(mod.resolvePaProposalCategoryBadge({
+    category: 'delegation_route_revision',
+  }), { key: 'delegation_route_revision', label: '路由规则修订', isEvolution: true })
+  assert.deepEqual(mod.resolvePaProposalCategoryBadge({
+    category: 'evolution_revert_or_tune',
+  }), { key: 'evolution_revert_or_tune', label: '进化回滚 / 调优', isEvolution: true })
 
   assert.deepEqual(mod.resolveDiscussSessionReceipt({
     proposal: { id: 'p1' },
@@ -367,6 +383,114 @@ test('PA thread rotate request, team evolution category badges, and discuss_with
   }), { sessionId: null, discussMessageId: 'dm-3', session: null })
 })
 
+test('PA M3 helpers collect in-flight partner contacts/tasks, extract structured patch previews, and compute 4-metric revision deltas', () => {
+  assert.equal(mod.shouldPaAutoScrollToBottom({ force: true, scrollTop: 0, clientHeight: 400, scrollHeight: 2000 }), true)
+  assert.equal(mod.shouldPaAutoScrollToBottom({ force: false, scrollTop: 1550, clientHeight: 400, scrollHeight: 2000 }), true)
+  assert.equal(mod.shouldPaAutoScrollToBottom({ force: false, scrollTop: 500, clientHeight: 400, scrollHeight: 2000 }), false)
+
+  const inFlight = mod.collectPaInFlightActivity([
+    {
+      device_id: 'Mac-Studio',
+      online: true,
+      active_contacts: [
+        {
+          dispatch_id: 'd-1',
+          bot_id: 'bot-builder',
+          bot_name: 'kode builder',
+          device_id: 'Mac-Studio',
+          mode: 'delegate',
+          summary: '正在构建 DSH 打包产物',
+          status: 'running',
+          target_session_id: '804',
+          updated_at_ms: 2000,
+        },
+        {
+          dispatch_id: 'd-done',
+          bot_id: 'bot-old',
+          bot_name: 'old',
+          device_id: 'Mac-Studio',
+          mode: 'delegate',
+          summary: 'done',
+          status: 'done',
+          target_session_id: '801',
+          updated_at_ms: 1000,
+        },
+      ],
+      partner_tasks: [
+        { label: 'duplicate by session', idle: false, session_id: '804', status: 'running', updated_at_ms: 1900 },
+        { label: 'Rust 单测回归', idle: false, bot_name: 'Rust 引擎师', session_id: '805', status: 'in_progress', updated_at_ms: 1800 },
+        { label: 'idle task', idle: true, session_id: '806', status: 'idle', updated_at_ms: 1700 },
+      ],
+    },
+  ])
+  assert.equal(inFlight.contacts.length, 1)
+  assert.equal(inFlight.tasks.length, 1)
+  assert.equal(inFlight.totalCount, 2)
+  assert.equal(inFlight.primary.botName, 'kode builder')
+  assert.equal(inFlight.primary.sessionId, '804')
+  assert.equal(inFlight.primary.statusLabel, '运行中')
+
+  const dodPatch = mod.extractPaProposalPatchPreview({
+    category: 'verification_dod',
+    payload: {
+      proposal: {
+        category: 'verification_dod',
+        config_mode: 'merge',
+        config: [{ id: 'dod-ui', task_type: 'ui', rule: '真实打包 DSH 宿主 2x 截图目视核验' }],
+      },
+    },
+  })
+  assert.equal(dodPatch.title, '验证规则补丁预览')
+  assert.equal(dodPatch.modeLabel, '合并')
+  assert.equal(dodPatch.rows[0].key, 'ui')
+
+  const routePatch = mod.extractPaProposalPatchPreview({
+    category: 'delegation_route_revision',
+    payload: {
+      config_mode: 'replace',
+      config: [{ id: 'frontend-ui', bot_id: 'bot-fe', model: 'gemini-neon', description: '桌面端 UI 改造优先路由' }],
+    },
+  })
+  assert.equal(routePatch.title, '路由规则补丁预览')
+  assert.equal(routePatch.modeLabel, '替换')
+  assert.match(routePatch.rows[0].value, /bot-fe/)
+
+  const revertPatch = mod.extractPaProposalPatchPreview({
+    category: 'evolution_revert_or_tune',
+    payload: {
+      proposal: {
+        category: 'evolution_revert_or_tune',
+        revision_id: 'pa-dod:7',
+        evidence: {
+          baseline_metrics: { sample_count: 6, rework_rate: 0.25, first_pass_approval_rate: 0.7, user_correction_rate: 0.15, effective_tokens_per_resolved: 10000 },
+          observed_metrics: { sample_count: 5, rework_rate: 0.4, first_pass_approval_rate: 0.55, user_correction_rate: 0.25, effective_tokens_per_resolved: 14500 },
+        },
+      },
+    },
+  })
+  assert.equal(revertPatch.rows[0].value, 'pa-dod:7')
+  assert.equal(revertPatch.rows.length, 4)
+
+  const metrics = mod.buildPaRevisionMetricRows(
+    { sample_count: 10, rework_rate: 0.28, first_pass_approval_rate: 0.64, user_correction_rate: 0.18, effective_tokens_per_resolved: 14200 },
+    { sample_count: 8, rework_rate: 0.125, first_pass_approval_rate: 0.85, user_correction_rate: 0.08, effective_tokens_per_resolved: 11800 },
+  )
+  assert.equal(metrics.length, 4)
+  assert.equal(metrics[0].baseText, '28.0%')
+  assert.equal(metrics[0].obsText, '12.5%')
+  assert.equal(metrics[0].trend, 'improved')
+  assert.equal(metrics[1].trend, 'improved')
+  assert.equal(metrics[3].baseText, '14.2k')
+  assert.equal(metrics[3].obsText, '11.8k')
+  assert.equal(metrics[3].trend, 'improved')
+
+  assert.equal(mod.resolvePaRevisionLifecycleMeta('trial').key, 'trial')
+  assert.equal(mod.resolvePaRevisionLifecycleMeta('validated').key, 'validated')
+  assert.equal(mod.resolvePaRevisionLifecycleMeta('reverted').key, 'reverted')
+  assert.equal(mod.resolvePaRevisionKindLabel('pa-dod'), '验证规则')
+  assert.equal(mod.resolvePaRevisionKindLabel('delegation-roles'), '路由规则')
+})
+
 test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording', () => {
   assert.equal(/全局/.test(source), false, 'pa-cockpit.js must not contain 全局')
   assert.equal(/\bglobal\b/i.test(source), false, 'pa-cockpit.js must not contain Global')
@@ -380,6 +504,9 @@ test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording
     '跟 PA 聊聊', '仅此一次', '草稿试跑', '信任此类', '忽略降权', '本地待处理',
     '新话题', '当前对话已蒸馏归档，已开启新话题', '@ 提及伙伴或工作区',
     '伙伴记忆进化', '伙伴配置调优', '新建伙伴提案', '指挥 →',
+    '验证规则补丁', '路由规则修订', '进化回滚 / 调优', '拉取最新并重试',
+    '进化版本与效果评估', '一键回滚', '返工率', '首次通过率', '用户纠正率', '每结案有效 Token',
+    '正在联系 {name} · {status}', '在途清单', '查看会话',
   ]
   for (const key of paKeys) {
     const row = messagesTable.messages[key]

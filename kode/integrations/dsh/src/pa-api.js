@@ -66,6 +66,13 @@ export function resolvePaBackendRoute(method, pathname, searchParams) {
     const id = segment(parts[2])
     return id ? { method: 'DELETE', path: `/api/v1/pa/profile/episodes/${id}`, hasBody: false } : null
   }
+  if (method === 'GET' && parts.length === 1 && parts[0] === 'revisions') {
+    return { method: 'GET', path: '/api/v1/pa/revisions', hasBody: false }
+  }
+  if (method === 'POST' && parts.length === 3 && parts[0] === 'revisions' && parts[2] === 'revert') {
+    const id = segment(parts[1])
+    return id ? { method: 'POST', path: `/api/v1/pa/revisions/${id}/revert`, hasBody: false } : null
+  }
   return null
 }
 

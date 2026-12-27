@@ -60,6 +60,12 @@
     evolve_partner_memory: '伙伴记忆进化',
     tune_partner_config: '伙伴配置调优',
     create_partner: '新建伙伴提案',
+    verification_dod: '验证规则补丁',
+    delegation_route_revision: '路由规则修订',
+    evolution_revert_or_tune: '进化回滚 / 调优',
+    'pa-dod': '验证规则补丁',
+    'delegation-roles': '路由规则修订',
+    inspection: '巡检提案',
   }
 
   const PA_STYLES = `
@@ -718,6 +724,124 @@
     padding: 8px 24px 18px;
     background: var(--pa-canvas);
   }
+  .kode-pa-inflight-bar {
+    max-width: 760px;
+    width: 100%;
+    margin: 0 auto 8px;
+    border-radius: 10px;
+    background: var(--pa-surface);
+    border: 1px solid var(--pa-border);
+    box-shadow: var(--pa-card-shadow);
+    overflow: hidden;
+  }
+  .kode-pa-inflight-row {
+    min-height: 34px;
+    padding: 6px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--pa-ink-2);
+  }
+  .kode-pa-inflight-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+  }
+  .kode-pa-inflight-text {
+    color: var(--pa-ink);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kode-pa-inflight-count {
+    flex: none;
+    font-size: 11.5px;
+    color: var(--pa-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .kode-pa-inflight-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .kode-pa-inflight-btn {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--pa-border);
+    background: transparent;
+    color: var(--pa-ink-2);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+  .kode-pa-inflight-btn:hover {
+    background: var(--pa-subtle);
+    border-color: var(--pa-border-strong);
+    color: var(--pa-ink);
+  }
+  .kode-pa-inflight-btn.accent {
+    color: var(--pa-accent);
+    border-color: var(--pa-accent-border);
+    background: var(--pa-accent-soft);
+  }
+  .kode-pa-inflight-list {
+    border-top: 1px solid var(--pa-divider);
+    background: var(--pa-subtle);
+    display: flex;
+    flex-direction: column;
+  }
+  .kode-pa-inflight-item {
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--pa-divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .kode-pa-inflight-item:last-child { border-bottom: 0; }
+  .kode-pa-inflight-item-info {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .kode-pa-inflight-item-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--pa-ink);
+    font-weight: 500;
+    min-width: 0;
+  }
+  .kode-pa-inflight-item-sub {
+    font-size: 11.5px;
+    color: var(--pa-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kode-pa-dot.pulse {
+    animation: kode-pa-pulse 1.8s ease-in-out infinite;
+  }
+  @keyframes kode-pa-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
   .kode-pa-composer-shell {
     position: relative;
     max-width: 760px;
@@ -1196,6 +1320,215 @@
     color: var(--pa-ink-2);
     line-height: 1.55;
     overflow-wrap: anywhere;
+  }
+  .kode-pa-patch-box {
+    margin-top: 2px;
+    padding: 9px 11px;
+    border-radius: 9px;
+    background: var(--pa-subtle);
+    border: 1px solid var(--pa-divider);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .kode-pa-patch-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--pa-ink-2);
+  }
+  .kode-pa-patch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .kode-pa-patch-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--pa-ink);
+  }
+  .kode-pa-patch-key {
+    flex: none;
+    font-family: var(--pa-mono);
+    font-size: 11px;
+    color: var(--pa-ink-2);
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--pa-canvas);
+    border: 1px solid var(--pa-border);
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kode-pa-patch-val {
+    min-width: 0;
+    flex: 1;
+    color: var(--pa-ink-2);
+    overflow-wrap: anywhere;
+  }
+  .kode-pa-conflict-bar {
+    width: 100%;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--pa-surface);
+    border: 1px solid var(--pa-border-strong);
+    box-shadow: var(--pa-card-shadow);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--pa-ink);
+  }
+  .kode-pa-conflict-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+  }
+  .kode-pa-conflict-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .kode-pa-version-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--pa-border);
+    background: var(--pa-subtle);
+    color: var(--pa-ink-2);
+    font-family: var(--pa-mono);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .kode-pa-rev-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .kode-pa-rev-card {
+    padding: 13px 15px;
+    border-radius: 12px;
+    background: var(--pa-surface);
+    border: 1px solid var(--pa-border);
+    box-shadow: var(--pa-card-shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .kode-pa-rev-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .kode-pa-rev-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .kode-pa-rev-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--pa-ink);
+  }
+  .kode-pa-rev-lifecycle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--pa-border-strong);
+    background: transparent;
+    color: var(--pa-ink-2);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.45;
+  }
+  .kode-pa-rev-lifecycle[data-state="validated"] {
+    border-color: var(--pa-accent-border);
+    color: var(--pa-accent);
+  }
+  .kode-pa-rev-lifecycle[data-state="reverted"] {
+    border-color: var(--pa-border);
+    color: var(--pa-muted);
+  }
+  .kode-pa-rev-head-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+  .kode-pa-rev-time {
+    font-size: 11.5px;
+    color: var(--pa-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .kode-pa-rev-metrics {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .kode-pa-rev-metric {
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: var(--pa-subtle);
+    border: 1px solid var(--pa-divider);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .kode-pa-rev-metric-label {
+    font-size: 11px;
+    color: var(--pa-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kode-pa-rev-metric-val {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--pa-ink);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kode-pa-rev-metric-delta {
+    font-size: 11px;
+    color: var(--pa-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .kode-pa-rev-metric-delta[data-trend="improved"] {
+    color: var(--pa-accent);
+  }
+  .kode-pa-rev-metric-delta[data-trend="regressed"] {
+    color: var(--pa-dot-amber);
+  }
+  .kode-pa-rev-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--pa-muted);
+    flex-wrap: wrap;
   }
   .kode-pa-prop-actions {
     display: flex;
@@ -1721,6 +2054,7 @@
     .kode-pa-suggestions { grid-template-columns: minmax(0, 1fr); }
     .kode-pa-board-grid { grid-template-columns: minmax(0, 1fr); }
     .kode-pa-taste-grid { grid-template-columns: minmax(0, 1fr); }
+    .kode-pa-rev-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (prefers-reduced-motion: reduce) {
     .kode-pa-page *, .kode-pa-switch, .kode-pa-switch::after { transition: none; animation: none; }
@@ -1798,11 +2132,263 @@
     if (action && Object.hasOwn(PA_EVOLUTION_CATEGORY_LABELS, action)) {
       return { key: action, label: PA_EVOLUTION_CATEGORY_LABELS[action], isEvolution: true }
     }
-    const cat = typeof proposal?.category === 'string' ? proposal.category.trim() : ''
+    const innerCat = typeof p?.proposal?.category === 'string' ? p.proposal.category.trim() : ''
+    const cat = typeof proposal?.category === 'string' && proposal.category.trim() ? proposal.category.trim() : innerCat
     if (cat && Object.hasOwn(PA_EVOLUTION_CATEGORY_LABELS, cat)) {
       return { key: cat, label: PA_EVOLUTION_CATEGORY_LABELS[cat], isEvolution: true }
     }
     return cat ? { key: cat, label: cat, isEvolution: false } : null
+  }
+
+  function formatPaEvalMetricValue(kind, value) {
+    const num = Number(value)
+    if (!Number.isFinite(num)) return '—'
+    if (kind === 'tokens') {
+      if (Math.abs(num) >= 1000) return `${(num / 1000).toFixed(1)}k`
+      return String(Math.round(num))
+    }
+    return `${(num * 100).toFixed(1)}%`
+  }
+
+  function buildPaRevisionMetricRows(baseline, observed) {
+    const defs = [
+      { key: 'rework_rate', label: '返工率', kind: 'rate', lowerBetter: true },
+      { key: 'first_pass_approval_rate', label: '首次通过率', kind: 'rate', lowerBetter: false },
+      { key: 'user_correction_rate', label: '用户纠正率', kind: 'rate', lowerBetter: true },
+      { key: 'effective_tokens_per_resolved', label: '每结案有效 Token', kind: 'tokens', lowerBetter: true },
+    ]
+    return defs.map(def => {
+      const hasBase = baseline && Number.isFinite(Number(baseline[def.key]))
+      const hasObs = observed && Number.isFinite(Number(observed[def.key]))
+      const baseNum = hasBase ? Number(baseline[def.key]) : null
+      const obsNum = hasObs ? Number(observed[def.key]) : null
+      const baseText = hasBase ? formatPaEvalMetricValue(def.kind, baseNum) : '—'
+      const obsText = hasObs ? formatPaEvalMetricValue(def.kind, obsNum) : null
+      let deltaText = ''
+      let trend = 'neutral'
+      if (hasBase && hasObs) {
+        const diff = obsNum - baseNum
+        const eps = def.kind === 'tokens' ? 1 : 0.0005
+        if (Math.abs(diff) >= eps) {
+          const improved = def.lowerBetter ? diff < 0 : diff > 0
+          trend = improved ? 'improved' : 'regressed'
+          const sign = diff > 0 ? '+' : '-'
+          deltaText = `${sign}${formatPaEvalMetricValue(def.kind, Math.abs(diff))}`
+        } else {
+          deltaText = '持平'
+        }
+      }
+      return {
+        key: def.key,
+        label: def.label,
+        baseText,
+        obsText,
+        deltaText,
+        trend,
+      }
+    })
+  }
+
+  function resolvePaRevisionLifecycleMeta(lifecycle) {
+    const key = String(lifecycle ?? 'trial').toLowerCase()
+    if (key === 'validated') return { key: 'validated', label: '已验证 · Validated', dot: 'accent' }
+    if (key === 'reverted') return { key: 'reverted', label: '已回滚 · Reverted', dot: 'offline' }
+    return { key: 'trial', label: '试用评估 · Trial', dot: 'amber' }
+  }
+
+  function resolvePaRevisionKindLabel(kind) {
+    const raw = String(kind ?? '').trim()
+    if (raw === 'pa-dod' || raw === 'verification_dod') return '验证规则'
+    if (raw === 'delegation-roles' || raw === 'delegation_route_revision') return '路由规则'
+    return raw || '进化配置'
+  }
+
+  function extractPaProposalPatchPreview(proposal) {
+    const outer = proposal?.payload && typeof proposal.payload === 'object' ? proposal.payload : {}
+    const inner = outer?.proposal && typeof outer.proposal === 'object' ? outer.proposal : outer
+    const category = String(proposal?.category || inner?.category || '').trim()
+    const config = inner?.config ?? outer?.config
+    const configMode = inner?.config_mode ?? outer?.config_mode
+    const modeLabel = configMode === 'replace' ? '替换' : configMode === 'merge' ? '合并' : ''
+
+    if (category === 'evolution_revert_or_tune' || inner?.revision_id) {
+      const evidence = inner?.evidence && typeof inner.evidence === 'object' ? inner.evidence : {}
+      const rows = []
+      if (inner?.revision_id) rows.push({ key: 'revision', value: String(inner.revision_id) })
+      if (evidence.baseline_metrics || evidence.observed_metrics) {
+        const metrics = buildPaRevisionMetricRows(evidence.baseline_metrics, evidence.observed_metrics)
+        for (const m of metrics.slice(0, 3)) {
+          rows.push({
+            key: m.label,
+            value: m.obsText ? `${m.baseText} → ${m.obsText}${m.deltaText ? ` (${m.deltaText})` : ''}` : m.baseText,
+          })
+        }
+      }
+      return rows.length > 0 ? { title: '进化版本回滚 / 调优预览', modeLabel: '', rows, overflow: 0 } : null
+    }
+
+    if (config !== undefined && config !== null) {
+      const rows = []
+      let overflow = 0
+      if (Array.isArray(config)) {
+        const limit = 5
+        overflow = Math.max(0, config.length - limit)
+        for (const item of config.slice(0, limit)) {
+          if (item && typeof item === 'object') {
+            if (category === 'verification_dod' || item.rule || item.task_type) {
+              rows.push({
+                key: String(item.task_type || item.id || 'rule'),
+                value: String(item.rule || item.description || JSON.stringify(item)),
+              })
+            } else if (category === 'delegation_route_revision' || item.role || item.bot_id || item.keywords) {
+              const parts = [
+                item.bot_id ? `伙伴 ${item.bot_id}` : '',
+                item.model ? `模型 ${item.model}` : '',
+                item.description || item.summary || item.prompt || (Array.isArray(item.keywords) ? item.keywords.join(', ') : ''),
+              ].filter(Boolean)
+              rows.push({
+                key: String(item.name || item.id || item.role || 'route'),
+                value: parts.join(' · ') || JSON.stringify(item),
+              })
+            } else {
+              const label = String(item.id || item.name || item.key || item.task_type || 'item')
+              const summary = item.rule || item.value || item.description || item.summary || JSON.stringify(item)
+              rows.push({ key: label, value: String(summary) })
+            }
+          } else {
+            rows.push({ key: 'item', value: String(item) })
+          }
+        }
+      } else if (typeof config === 'object') {
+        const entries = Object.entries(config)
+        const limit = 6
+        overflow = Math.max(0, entries.length - limit)
+        for (const [k, v] of entries.slice(0, limit)) {
+          rows.push({ key: k, value: typeof v === 'string' ? v : JSON.stringify(v) })
+        }
+      } else {
+        rows.push({ key: 'config', value: String(config) })
+      }
+      const title = category === 'verification_dod'
+        ? '验证规则补丁预览'
+        : category === 'delegation_route_revision'
+          ? '路由规则补丁预览'
+          : '配置补丁预览'
+      return rows.length > 0 ? { title, modeLabel: modeLabel || '合并', rows, overflow } : null
+    }
+
+    const evolution = inner?.evolution && typeof inner.evolution === 'object' ? inner.evolution : null
+    if (evolution) {
+      const rows = []
+      if (evolution.action) rows.push({ key: 'action', value: String(evolution.action) })
+      if (evolution.bot_id || evolution.name) rows.push({ key: 'partner', value: String(evolution.name || evolution.bot_id) })
+      if (evolution.model) rows.push({ key: 'model', value: String(evolution.model) })
+      if (evolution.tagline || evolution.summary) rows.push({ key: 'summary', value: String(evolution.tagline || evolution.summary) })
+      if (Array.isArray(evolution.entries) && evolution.entries.length > 0) {
+        rows.push({ key: 'memory', value: String(evolution.entries[0]?.content || evolution.entries[0] || '') })
+      }
+      return rows.length > 0 ? { title: '伙伴进化补丁预览', modeLabel: '', rows, overflow: 0 } : null
+    }
+
+    return null
+  }
+
+  function shouldPaAutoScrollToBottom({ force = false, scrollTop = 0, clientHeight = 0, scrollHeight = 0, threshold = 96 } = {}) {
+    if (force) return true
+    if (scrollHeight <= clientHeight) return true
+    return (scrollHeight - (scrollTop + clientHeight)) <= threshold
+  }
+
+  function normalizePaActivityStatus(status) {
+    const key = String(status ?? '').trim().toLowerCase()
+    const map = {
+      running: '运行中',
+      in_progress: '进行中',
+      contacting: '联络中',
+      dispatched: '已派单',
+      active: '运行中',
+      working: '运行中',
+      waiting: '等待中',
+      queued: '排队中',
+      pending: '派单中',
+    }
+    return map[key] || (status ? String(status) : '运行中')
+  }
+
+  function collectPaInFlightActivity(devices) {
+    const list = Array.isArray(devices) ? devices : []
+    const terminal = new Set(['done', 'completed', 'cancelled', 'closed', 'failed', 'error', 'idle'])
+    const contacts = []
+    const tasks = []
+    const seenSessions = new Set()
+    const seenIds = new Set()
+
+    for (const device of list) {
+      if (!device || typeof device !== 'object') continue
+      const deviceId = String(device.device_id ?? '').trim()
+      const rawContacts = Array.isArray(device.active_contacts) ? device.active_contacts : []
+      for (const c of rawContacts) {
+        if (!c || typeof c !== 'object') continue
+        const status = String(c.status ?? 'running').trim().toLowerCase()
+        if (terminal.has(status)) continue
+        const sessionId = normalizePaSessionId(c.target_session_id) ?? normalizePaSessionId(c.messaging_session_id)
+        const id = String(c.dispatch_id || `${deviceId}:${c.bot_id || c.bot_name}:${sessionId || contacts.length}`)
+        if (seenIds.has(id)) continue
+        seenIds.add(id)
+        if (sessionId) seenSessions.add(sessionId)
+        contacts.push({
+          id,
+          kind: 'contact',
+          botId: String(c.bot_id ?? ''),
+          botName: String(c.bot_name || c.bot_id || '伙伴'),
+          deviceId: String(c.device_id || deviceId),
+          summary: String(c.summary ?? '').trim(),
+          status,
+          statusLabel: normalizePaActivityStatus(status),
+          sessionId,
+          updatedAtMs: Number(c.updated_at_ms) || 0,
+        })
+      }
+    }
+
+    for (const device of list) {
+      if (!device || typeof device !== 'object') continue
+      const deviceId = String(device.device_id ?? '').trim()
+      const rawTasks = Array.isArray(device.partner_tasks) ? device.partner_tasks : []
+      for (const t of rawTasks) {
+        if (!t || typeof t !== 'object' || t.idle) continue
+        const status = String(t.status ?? 'running').trim().toLowerCase()
+        if (terminal.has(status)) continue
+        const sessionId = normalizePaSessionId(t.session_id) ?? normalizePaSessionId(t.messaging_session_id)
+        if (sessionId && seenSessions.has(sessionId)) continue
+        const id = String(t.task_id || `${deviceId}:${t.label}:${sessionId || tasks.length}`)
+        if (seenIds.has(id)) continue
+        seenIds.add(id)
+        tasks.push({
+          id,
+          kind: 'task',
+          botId: String(t.bot_id ?? ''),
+          botName: String(t.bot_name || t.label || '伙伴'),
+          deviceId: String(t.device_id || deviceId),
+          summary: String(t.label ?? '').trim(),
+          status,
+          statusLabel: normalizePaActivityStatus(status),
+          sessionId,
+          updatedAtMs: Number(t.updated_at_ms) || 0,
+        })
+      }
+    }
+
+    contacts.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+    tasks.sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+    const items = [...contacts, ...tasks]
+    return {
+      contacts,
+      tasks,
+      items,
+      primary: items[0] ?? null,
+      totalCount: items.length,
+    }
   }
 
   function buildPaThreadRotateRequest(summaryHint) {
@@ -2491,7 +3077,21 @@
         (clock || modelLabel) && h('span', null, [clock, modelLabel].filter(Boolean).join(' · '))))
   }
 
-  function PaMemoryPanel({ profile, busy, notice, onSaveTaste, onSaveDod, onDeleteEpisode, onClearEpisodes }) {
+  function PaMemoryPanel({
+    profile,
+    revisions,
+    revertingRevisionId,
+    conflict,
+    busy,
+    notice,
+    onRetryConflict,
+    onDismissConflict,
+    onRevertRevision,
+    onSaveTaste,
+    onSaveDod,
+    onDeleteEpisode,
+    onClearEpisodes,
+  }) {
     const [editingSlot, setEditingSlot] = useState(null)
     const [slotDraft, setSlotDraft] = useState('')
     const [addingDod, setAddingDod] = useState(false)
@@ -2499,10 +3099,12 @@
     const [dodTaskType, setDodTaskType] = useState('')
     const [dodRuleText, setDodRuleText] = useState('')
 
+    const profileVersion = Number.isInteger(profile?.version) ? profile.version : 0
     const tasteSlots = profile?.taste_slots ?? {}
     const dodRules = Array.isArray(profile?.dod_rules) ? profile.dod_rules : []
     const activeThreads = Array.isArray(profile?.active_threads) ? profile.active_threads : []
     const episodes = Array.isArray(profile?.episodes) ? profile.episodes : []
+    const revisionList = Array.isArray(revisions) ? revisions : []
 
     const startEditSlot = key => {
       if (busy) return
@@ -2549,8 +3151,91 @@
 
     return h('div', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('记忆') },
       h('div', { className: 'kode-pa-tab-inner' },
+        h('div', { className: 'kode-pa-pane-head' },
+          h('div', { className: 'kode-pa-pane-title' },
+            kodeT('记忆档案'),
+            h('span', { className: 'kode-pa-version-tag', 'data-pa-profile-version': String(profileVersion) }, `v${profileVersion}`)),
+          h('span', { className: 'kode-pa-pane-sub' },
+            revisionList.length > 0
+              ? kodeT('{n} 条进化记录', { n: revisionList.length })
+              : kodeT('跨设备同步'))),
+
+        conflict && h('div', { className: 'kode-pa-conflict-bar', role: 'alert', 'data-pa-conflict': 'memory' },
+          h('span', { className: 'kode-pa-conflict-main' },
+            h('span', { className: 'kode-pa-dot amber' }),
+            h('span', null, conflict.message)),
+          h('div', { className: 'kode-pa-conflict-actions' },
+            h('button', {
+              type: 'button',
+              className: 'kode-pa-btn-sec',
+              'data-pa-action': 'memory-conflict-retry',
+              disabled: busy,
+              onClick: () => void onRetryConflict?.(),
+            }, kodeT('拉取最新并重试')),
+            h('button', {
+              type: 'button',
+              className: 'kode-pa-btn-txt',
+              'aria-label': kodeT('关闭提示'),
+              onClick: () => onDismissConflict?.(),
+            }, '×'))),
+
         notice && h('div', { className: 'kode-pa-notice', style: { margin: 0, width: '100%' }, 'data-tone': notice.tone || 'info', role: 'status' },
           h('span', null, notice.text)),
+
+        // Stage 3: Evolution Revisions & Metric Evaluation
+        h('section', { className: 'kode-pa-sec', 'data-pa-section': 'revisions' },
+          h('div', { className: 'kode-pa-sec-head' },
+            h('span', null, `${kodeT('进化版本与效果评估')}${revisionList.length > 0 ? ` (${revisionList.length})` : ''}`),
+            h('span', { className: 'kode-pa-pane-sub' }, kodeT('基线 vs 观测对比'))),
+          revisionList.length > 0
+            ? h('div', { className: 'kode-pa-rev-list' },
+                ...revisionList.map(record => {
+                  const lifecycle = resolvePaRevisionLifecycleMeta(record.lifecycle)
+                  const metrics = buildPaRevisionMetricRows(record.baseline_metrics, record.observed_metrics)
+                  const isReverting = revertingRevisionId === record.revision_id
+                  const canRevert = lifecycle.key !== 'reverted'
+                  const baseSamples = Number(record.baseline_metrics?.sample_count)
+                  const obsSamples = Number(record.observed_metrics?.sample_count)
+                  return h('article', {
+                    key: record.revision_id,
+                    className: 'kode-pa-rev-card',
+                    'data-pa-revision': record.revision_id,
+                  },
+                    h('div', { className: 'kode-pa-rev-head' },
+                      h('div', { className: 'kode-pa-rev-title-wrap' },
+                        h('span', { className: `kode-pa-dot ${lifecycle.dot}`.trim() }),
+                        h('span', { className: 'kode-pa-rev-title' }, kodeT(resolvePaRevisionKindLabel(record.kind))),
+                        h('span', { className: 'kode-pa-version-tag' }, `v${record.version ?? 0}`),
+                        record.scope_key && record.scope_key !== '*' && h('span', { className: 'kode-pa-hairline-tag' }, record.scope_key),
+                        h('span', { className: 'kode-pa-rev-lifecycle', 'data-state': lifecycle.key }, kodeT(lifecycle.label))),
+                      h('div', { className: 'kode-pa-rev-head-right' },
+                        h('span', { className: 'kode-pa-rev-time' }, paFormatTime(record.evaluated_at_ms || record.created_at_ms)),
+                        canRevert && h('button', {
+                          type: 'button',
+                          className: 'kode-pa-btn-sec',
+                          'data-pa-revert-revision': record.revision_id,
+                          disabled: busy || Boolean(revertingRevisionId),
+                          onClick: () => void onRevertRevision?.(record.revision_id),
+                        }, isReverting ? kodeT('回滚中…') : kodeT('一键回滚')))),
+                    h('div', { className: 'kode-pa-rev-metrics' },
+                      ...metrics.map(metric => h('div', { key: metric.key, className: 'kode-pa-rev-metric' },
+                        h('span', { className: 'kode-pa-rev-metric-label' }, kodeT(metric.label)),
+                        h('span', { className: 'kode-pa-rev-metric-val' },
+                          metric.obsText ? `${metric.baseText} → ${metric.obsText}` : metric.baseText),
+                        h('span', { className: 'kode-pa-rev-metric-delta', 'data-trend': metric.trend },
+                          metric.deltaText
+                            ? (metric.deltaText === '持平' ? kodeT('持平') : metric.deltaText)
+                            : (metric.obsText ? '' : kodeT('待观测')))))),
+                    h('div', { className: 'kode-pa-rev-foot' },
+                      h('span', null, record.revision_id),
+                      (Number.isFinite(baseSamples) || Number.isFinite(obsSamples)) && h('span', null, [
+                        Number.isFinite(baseSamples) ? kodeT('基线样本 {n}', { n: baseSamples }) : '',
+                        Number.isFinite(obsSamples) ? kodeT('观测样本 {n}', { n: obsSamples }) : '',
+                      ].filter(Boolean).join(' · '))))
+                }))
+            : h('div', { className: 'kode-pa-list-card' },
+                h('div', { className: 'kode-pa-list-row' },
+                  h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无进化版本记录，批准验证规则或路由修订提案后会在此追踪效果。'))))),
 
         // 8-slot Taste Profile
         h('section', { className: 'kode-pa-sec' },
@@ -2675,11 +3360,16 @@
                   h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无蒸馏记录。')))))))
   }
 
-  function KodePaPage() {
+  function KodePaPage({ sessions, openSession } = {}) {
     const [activeTab, setActiveTab] = useState('chat')
     const [paState, setPaState] = useState(null)
     const [proposals, setProposals] = useState([])
     const [profile, setProfile] = useState(null)
+    const [revisions, setRevisions] = useState([])
+    const [revertingRevisionId, setRevertingRevisionId] = useState(null)
+    const [inboxConflict, setInboxConflict] = useState(null)
+    const [memoryConflict, setMemoryConflict] = useState(null)
+    const [inFlightExpanded, setInFlightExpanded] = useState(false)
     const [proposalFilter, setProposalFilter] = useState('pending')
     const [loading, setLoading] = useState(true)
     const [unavailable, setUnavailable] = useState(false)
@@ -2708,6 +3398,8 @@
 
     const textareaRef = useRef(null)
     const chatScrollRef = useRef(null)
+    const chatStickBottomRef = useRef(true)
+    const chatForceScrollRef = useRef(true)
     const wakeStreamRef = useRef(null)
     const voiceRunRef = useRef(null)
     const plusWrapRef = useRef(null)
@@ -2853,12 +3545,37 @@
     const timelineTurns = useMemo(() => groupPaTimelineTurns(timelineRows), [timelineRows])
     const isRunning = streamState.running || streamState.streaming
 
-    // Auto-scroll to bottom when new turns arrive or stream updates.
+    // Force scroll to bottom whenever entering/returning to chat or switching PA session.
+    useEffect(() => {
+      if (activeTab === 'chat') {
+        chatForceScrollRef.current = true
+        chatStickBottomRef.current = true
+      }
+    }, [activeTab, activePaSessionId])
+
+    // Auto-scroll to bottom on initial history load, returning to chat, or streaming updates when pinned.
     useEffect(() => {
       const el = chatScrollRef.current
       if (!el || activeTab !== 'chat') return
-      el.scrollTop = el.scrollHeight
-    }, [timelineTurns.length, streamEvents.length, activeTab])
+      const force = chatForceScrollRef.current || chatStickBottomRef.current
+      if (!shouldPaAutoScrollToBottom({
+        force,
+        scrollTop: el.scrollTop,
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+      })) return
+      const snapToBottom = () => {
+        const node = chatScrollRef.current
+        if (!node) return
+        node.scrollTop = node.scrollHeight
+      }
+      snapToBottom()
+      const frame = requestAnimationFrame(() => {
+        snapToBottom()
+        if (timelineTurns.length > 0) chatForceScrollRef.current = false
+      })
+      return () => cancelAnimationFrame(frame)
+    }, [timelineTurns.length, streamEvents.length, localMessages.length, activeTab, activePaSessionId])
 
     // Auto-resize composer textarea cleanly.
     useEffect(() => {
@@ -2887,16 +3604,21 @@
 
     const loadAll = useCallback(async (status = proposalFilter) => {
       try {
-        const [stateRes, propRes, profRes] = await Promise.all([
+        const [stateRes, propRes, profRes, revRes] = await Promise.all([
           paRequest('/state'),
           paRequest(`/proposals?status=${encodeURIComponent(status)}`),
           paRequest('/profile').catch(() => ({ data: null })),
+          paRequest('/revisions').catch(() => ({ data: null })),
         ])
+        const nextProposals = Array.isArray(propRes.data?.proposals) ? propRes.data.proposals : []
+        const nextRevisions = Array.isArray(revRes?.data?.revisions) ? [...revRes.data.revisions].reverse() : null
         setPaState(stateRes.data)
-        setProposals(Array.isArray(propRes.data?.proposals) ? propRes.data.proposals : [])
+        setProposals(nextProposals)
         if (profRes?.data) setProfile(profRes.data)
+        if (nextRevisions !== null) setRevisions(nextRevisions)
         setUnavailable(false)
         publishPaSummary({ state: stateRes.data, ...(profRes?.data ? { profile: profRes.data } : {}), unavailable: false, loaded: true })
+        return { state: stateRes.data, proposals: nextProposals, profile: profRes?.data ?? null, revisions: nextRevisions ?? [] }
       } catch (error) {
         if (error?.status === 404 || !error?.status) {
           setUnavailable(true)
@@ -2904,6 +3626,7 @@
         } else {
           setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
         }
+        return null
       } finally {
         setLoading(false)
       }
@@ -3208,6 +3931,7 @@
       if (busy) return
       setBusy(true)
       setNotice(null)
+      setInboxConflict(null)
       try {
         const { data } = await paRequest(`/proposals/${encodeURIComponent(proposal.id)}/review`, {
           method: 'POST',
@@ -3242,11 +3966,31 @@
         }
         await loadAll(proposalFilter)
       } catch (error) {
-        setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
-        if (error?.status === 409) await loadAll(proposalFilter)
+        if (error?.status === 409) {
+          setInboxConflict({
+            proposal,
+            action,
+            message: kodeT('该提案已被其他设备更新（版本冲突），请拉取最新状态后重试。'),
+          })
+        } else {
+          setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
+        }
       } finally {
         setBusy(false)
       }
+    }
+
+    const retryInboxConflict = async () => {
+      const pending = inboxConflict
+      if (!pending || busy) return
+      setInboxConflict(null)
+      const fresh = await loadAll(proposalFilter)
+      const latestProposal = fresh?.proposals?.find(item => item.id === pending.proposal.id)
+      if (!latestProposal || latestProposal.status !== 'pending') {
+        setNotice({ tone: 'info', text: kodeT('该提案已在其他设备处理完成，已同步最新状态。') })
+        return
+      }
+      await reviewProposal(latestProposal, pending.action)
     }
 
     const reviewLocalTask = async (task, action) => {
@@ -3273,11 +4017,12 @@
       }
     }
 
-    const saveTasteSlot = async (slotKey, value) => {
+    const saveTasteSlot = async (slotKey, value, overrideProfile = null) => {
       setBusy(true)
       setMemoryNotice(null)
+      setMemoryConflict(null)
       try {
-        const latest = profile ?? (await paRequest('/profile')).data
+        const latest = overrideProfile ?? profile ?? (await paRequest('/profile')).data
         const { data } = await paRequest('/profile', {
           method: 'PUT',
           body: buildTasteSlotUpdate(latest, slotKey, value),
@@ -3287,10 +4032,15 @@
         setMemoryNotice({ tone: 'info', text: kodeT('品位卡已保存。') })
         return true
       } catch (error) {
-        setMemoryNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
         if (error?.status === 409) {
-          const fresh = await paRequest('/profile').catch(() => null)
-          if (fresh?.data) { setProfile(fresh.data); publishPaSummary({ profile: fresh.data }) }
+          setMemoryConflict({
+            kind: 'taste',
+            slotKey,
+            value,
+            message: kodeT('记忆档案已被其他设备更新（版本冲突），请拉取最新档案后重试。'),
+          })
+        } else {
+          setMemoryNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
         }
         return false
       } finally {
@@ -3298,11 +4048,12 @@
       }
     }
 
-    const saveDodRules = async rules => {
+    const saveDodRules = async (rules, overrideProfile = null) => {
       setBusy(true)
       setMemoryNotice(null)
+      setMemoryConflict(null)
       try {
-        const latest = profile ?? (await paRequest('/profile')).data
+        const latest = overrideProfile ?? profile ?? (await paRequest('/profile')).data
         const { data } = await paRequest('/profile', {
           method: 'PUT',
           body: buildDodRulesUpdate(latest, rules),
@@ -3312,15 +4063,70 @@
         setMemoryNotice({ tone: 'info', text: kodeT('验证规则已保存。') })
         return true
       } catch (error) {
-        setMemoryNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
         if (error?.status === 409) {
-          const fresh = await paRequest('/profile').catch(() => null)
-          if (fresh?.data) { setProfile(fresh.data); publishPaSummary({ profile: fresh.data }) }
+          setMemoryConflict({
+            kind: 'dod',
+            rules,
+            message: kodeT('记忆档案已被其他设备更新（版本冲突），请拉取最新档案后重试。'),
+          })
+        } else {
+          setMemoryNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
         }
         return false
       } finally {
         setBusy(false)
       }
+    }
+
+    const retryMemoryConflict = async () => {
+      const pending = memoryConflict
+      if (!pending || busy) return
+      setMemoryConflict(null)
+      setBusy(true)
+      try {
+        const fresh = await paRequest('/profile')
+        if (fresh?.data) {
+          setProfile(fresh.data)
+          publishPaSummary({ profile: fresh.data })
+        }
+        setBusy(false)
+        if (pending.kind === 'taste') {
+          await saveTasteSlot(pending.slotKey, pending.value, fresh?.data ?? null)
+        } else if (pending.kind === 'dod') {
+          await saveDodRules(pending.rules, fresh?.data ?? null)
+        }
+      } catch (error) {
+        setMemoryNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
+        setBusy(false)
+      }
+    }
+
+    const revertRevision = async revisionId => {
+      if (!revisionId || busy || revertingRevisionId) return
+      setRevertingRevisionId(revisionId)
+      setMemoryNotice(null)
+      try {
+        const { data } = await paRequest(`/revisions/${encodeURIComponent(revisionId)}/revert`, {
+          method: 'POST',
+        })
+        const updated = data?.revision
+        if (updated?.revision_id) {
+          setRevisions(prev => prev.map(item => item.revision_id === updated.revision_id ? updated : item))
+        }
+        setMemoryNotice({ tone: 'info', text: kodeT('已回滚进化版本 {id}。', { id: revisionId }) })
+        await loadAll(proposalFilter)
+      } catch (error) {
+        setMemoryNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
+      } finally {
+        setRevertingRevisionId(null)
+      }
+    }
+
+    const openPartnerSession = async sessionId => {
+      const normalized = normalizePaSessionId(sessionId)
+      if (!normalized || typeof openSession !== 'function') return
+      const nativeId = resolveNativePaSessionTarget(sessions?.getSnapshot?.()?.byId, null, normalized)
+      await openSession(nativeId ?? normalized)
     }
 
     const deleteEpisode = async id => {
@@ -3356,6 +4162,7 @@
 
     const devices = Array.isArray(paState?.devices) ? paState.devices : []
     const onlineCount = devices.filter(d => d.online).length
+    const inFlightActivity = useMemo(() => collectPaInFlightActivity(devices), [devices])
     const allMentionItems = useMemo(() => collectPaMentionItems(devices), [devices])
     const mentionTrigger = useMemo(() => findPaMentionTrigger(draft, caretPos), [draft, caretPos])
     const mentionOpen = Boolean(mentionTrigger && mentionTrigger.start !== mentionDismissedStart)
@@ -3470,7 +4277,19 @@
                       h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => void loadAll(proposalFilter) }, kodeT('重新连接'))))),
               },
               h(React.Fragment, null,
-                h('div', { className: 'kode-pa-chat-scroll', ref: chatScrollRef, 'aria-live': 'polite' },
+                h('div', {
+                  className: 'kode-pa-chat-scroll',
+                  ref: chatScrollRef,
+                  'aria-live': 'polite',
+                  onScroll: event => {
+                    const node = event.currentTarget
+                    chatStickBottomRef.current = shouldPaAutoScrollToBottom({
+                      scrollTop: node.scrollTop,
+                      clientHeight: node.clientHeight,
+                      scrollHeight: node.scrollHeight,
+                    })
+                  },
+                },
                   h('div', { className: 'kode-pa-chat-column' },
                     timelineTurns.length > 0
                       ? timelineTurns.map(turn => {
@@ -3512,6 +4331,44 @@
 
                 // Native DSH Composer Dock
                 h('div', { className: 'kode-pa-composer-dock' },
+                  inFlightActivity.primary && h('div', { className: 'kode-pa-inflight-bar', 'data-pa-inflight': 'true', role: 'status' },
+                    h('div', { className: 'kode-pa-inflight-row' },
+                      h('div', { className: 'kode-pa-inflight-main' },
+                        h('span', { className: 'kode-pa-dot accent pulse' }),
+                        h('span', { className: 'kode-pa-inflight-text' },
+                          inFlightActivity.primary.kind === 'contact'
+                            ? kodeT('正在联系 {name} · {status}', { name: inFlightActivity.primary.botName, status: kodeT(inFlightActivity.primary.statusLabel) })
+                            : kodeT('在途派单 · {name} · {status}', { name: inFlightActivity.primary.botName, status: kodeT(inFlightActivity.primary.statusLabel) })),
+                        inFlightActivity.totalCount > 1 && h('span', { className: 'kode-pa-inflight-count' },
+                          kodeT('· 共 {n} 项在途', { n: inFlightActivity.totalCount }))),
+                      h('div', { className: 'kode-pa-inflight-actions' },
+                        inFlightActivity.primary.sessionId && typeof openSession === 'function' && h('button', {
+                          type: 'button',
+                          className: 'kode-pa-inflight-btn accent',
+                          'data-pa-open-session': inFlightActivity.primary.sessionId,
+                          onClick: () => void openPartnerSession(inFlightActivity.primary.sessionId),
+                        }, kodeT('查看会话')),
+                        (inFlightActivity.totalCount > 1 || Boolean(inFlightActivity.primary.summary)) && h('button', {
+                          type: 'button',
+                          className: 'kode-pa-inflight-btn',
+                          'aria-expanded': inFlightExpanded,
+                          onClick: () => setInFlightExpanded(open => !open),
+                        }, inFlightExpanded ? kodeT('收起') : kodeT('在途清单')))),
+                    inFlightExpanded && h('div', { className: 'kode-pa-inflight-list' },
+                      ...inFlightActivity.items.map(item => h('div', { key: item.id, className: 'kode-pa-inflight-item' },
+                        h('div', { className: 'kode-pa-inflight-item-info' },
+                          h('div', { className: 'kode-pa-inflight-item-head' },
+                            h('span', { className: `kode-pa-dot ${item.kind === 'contact' ? 'accent' : 'amber'}` }),
+                            h('span', null, item.botName),
+                            h('span', { className: 'kode-pa-inflight-count' }, `· ${kodeT(item.statusLabel)}`),
+                            devices.length > 1 && item.deviceId && h('span', { className: 'kode-pa-inflight-count' }, `· ${item.deviceId}`)),
+                          item.summary && h('div', { className: 'kode-pa-inflight-item-sub' }, item.summary)),
+                        item.sessionId && typeof openSession === 'function' && h('button', {
+                          type: 'button',
+                          className: 'kode-pa-inflight-btn',
+                          'data-pa-open-session': item.sessionId,
+                          onClick: () => void openPartnerSession(item.sessionId),
+                        }, kodeT('查看会话')))))),
                   h('div', { className: 'kode-pa-composer-shell' },
                     mentionOpen && h('div', {
                       className: 'kode-pa-mention-popover',
@@ -3748,12 +4605,32 @@
                   onClick: () => setProposalFilter('all'),
                 }, kodeT('全部')))),
 
+            inboxConflict && h('div', { className: 'kode-pa-conflict-bar', role: 'alert', 'data-pa-conflict': 'inbox' },
+              h('span', { className: 'kode-pa-conflict-main' },
+                h('span', { className: 'kode-pa-dot amber' }),
+                h('span', null, inboxConflict.message)),
+              h('div', { className: 'kode-pa-conflict-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'kode-pa-btn-sec',
+                  'data-pa-action': 'inbox-conflict-retry',
+                  disabled: busy,
+                  onClick: () => void retryInboxConflict(),
+                }, kodeT('拉取最新并重试')),
+                h('button', {
+                  type: 'button',
+                  className: 'kode-pa-btn-txt',
+                  'aria-label': kodeT('关闭提示'),
+                  onClick: () => setInboxConflict(null),
+                }, '×'))),
+
             (proposals.length > 0 || localInboxTasks.length > 0)
               ? h('div', { className: 'kode-pa-list' },
                   ...proposals.map(proposal => {
                     const isPending = proposal.status === 'pending'
                     const isDiscussing = contextProposal?.id === proposal.id
                     const categoryBadge = resolvePaProposalCategoryBadge(proposal)
+                    const patchPreview = extractPaProposalPatchPreview(proposal)
                     return h('article', {
                       key: `pa:${proposal.id}`,
                       className: `kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
@@ -3766,6 +4643,15 @@
                         h('span', null, isDiscussing ? kodeT('正在讨论') : paStatusText(proposal.status))),
                       h('div', { className: 'kode-pa-prop-title' }, proposalDisplayTitle(proposal)),
                       proposalDisplayDesc(proposal) && h('div', { className: 'kode-pa-prop-desc' }, proposalDisplayDesc(proposal)),
+                      patchPreview && h('div', { className: 'kode-pa-patch-box', 'data-pa-patch-preview': 'true' },
+                        h('div', { className: 'kode-pa-patch-head' },
+                          h('span', null, kodeT(patchPreview.title)),
+                          patchPreview.modeLabel && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(patchPreview.modeLabel))),
+                        h('div', { className: 'kode-pa-patch-list' },
+                          ...patchPreview.rows.map((row, idx) => h('div', { key: `${row.key}-${idx}`, className: 'kode-pa-patch-row' },
+                            h('span', { className: 'kode-pa-patch-key' }, kodeT(row.key)),
+                            h('span', { className: 'kode-pa-patch-val' }, row.value))),
+                          patchPreview.overflow > 0 && h('div', { className: 'kode-pa-lr-sub' }, kodeT('另有 {n} 项改动', { n: patchPreview.overflow })))),
                       isPending && h('div', { className: 'kode-pa-prop-actions' },
                         h('div', { className: 'kode-pa-act-group' },
                           h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy, onClick: () => void reviewProposal(proposal, 'approve_once') }, kodeT('仅此一次')),
@@ -3779,6 +4665,8 @@
                     const localProposal = task.payload?.proposal
                     const approvalVerb = localProposal ? 'approve_once' : task.kind === 'plan' ? 'approve' : 'upsert'
                     const isDiscussing = contextProposal?.id === task.id
+                    const localBadge = localProposal ? resolvePaProposalCategoryBadge({ category: localProposal.category, payload: task.payload }) : null
+                    const localPatchPreview = localProposal ? extractPaProposalPatchPreview({ category: localProposal.category, payload: task.payload }) : null
                     return h('article', {
                       key: `local:${task.id}`,
                       className: `kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
@@ -3786,10 +4674,20 @@
                       h('div', { className: 'kode-pa-prop-meta' },
                         h('span', { className: 'kode-pa-prop-src' },
                           h('span', { className: 'kode-pa-dot accent' }),
-                          h('span', null, [botNameFor(task), localProposal?.category || (task.kind === 'plan' ? kodeT('计划') : kodeT('待办'))].filter(Boolean).join(' · '))),
+                          h('span', null, [botNameFor(task), !localBadge && (task.kind === 'plan' ? kodeT('计划') : kodeT('待办'))].filter(Boolean).join(' · ')),
+                          localBadge && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(localBadge.label))),
                         h('span', null, paFormatTime(task.updated) || kodeT('本地待处理'))),
                       h('div', { className: 'kode-pa-prop-title' }, task.title),
                       (localProposal?.impact || task.detail) && h('div', { className: 'kode-pa-prop-desc' }, localProposal?.impact || task.detail),
+                      localPatchPreview && h('div', { className: 'kode-pa-patch-box', 'data-pa-patch-preview': 'true' },
+                        h('div', { className: 'kode-pa-patch-head' },
+                          h('span', null, kodeT(localPatchPreview.title)),
+                          localPatchPreview.modeLabel && h('span', { className: 'kode-pa-hairline-tag' }, kodeT(localPatchPreview.modeLabel))),
+                        h('div', { className: 'kode-pa-patch-list' },
+                          ...localPatchPreview.rows.map((row, idx) => h('div', { key: `${row.key}-${idx}`, className: 'kode-pa-patch-row' },
+                            h('span', { className: 'kode-pa-patch-key' }, kodeT(row.key)),
+                            h('span', { className: 'kode-pa-patch-val' }, row.value))),
+                          localPatchPreview.overflow > 0 && h('div', { className: 'kode-pa-lr-sub' }, kodeT('另有 {n} 项改动', { n: localPatchPreview.overflow })))),
                       h('div', { className: 'kode-pa-prop-actions' },
                         h('div', { className: 'kode-pa-act-group' },
                           h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy, onClick: () => void reviewLocalTask(task, approvalVerb) }, kodeT('仅此一次')),
@@ -3885,11 +4783,17 @@
                   h('h4', null, kodeT('暂无在线设备')),
                   h('p', null, kodeT('设备上线后，将在此展示伙伴任务与工作区摘要。'))))),
 
-        // Tab 4: Memory (Inline 8-slot Taste Profile, DoD Rules, Active Threads, Distilled Episodes)
+        // Tab 4: Memory (Profile Version, Stage 3 Revisions, 8-slot Taste Profile, DoD Rules, Active Threads, Distilled Episodes)
         activeTab === 'memory' && h(PaMemoryPanel, {
           profile,
+          revisions,
+          revertingRevisionId,
+          conflict: memoryConflict,
           busy,
           notice: memoryNotice,
+          onRetryConflict: retryMemoryConflict,
+          onDismissConflict: () => setMemoryConflict(null),
+          onRevertRevision: revertRevision,
           onSaveTaste: saveTasteSlot,
           onSaveDod: saveDodRules,
           onDeleteEpisode: deleteEpisode,
