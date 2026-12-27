@@ -111,6 +111,8 @@ pub(crate) struct MessageRequest {
     client_msg_id: String,
     context_proposal_id: Option<String>,
     target_device_id: Option<String>,
+    backend_key: Option<String>,
+    model: Option<String>,
 }
 
 pub(crate) async fn message(
@@ -119,12 +121,36 @@ pub(crate) async fn message(
     Json(request): Json<MessageRequest>,
 ) -> Result<(axum::http::StatusCode, Json<Value>), ApiError> {
     let caller = relay.authenticate(&headers).await?;
-    send_message(&caller, request)
+    let (code, Json(mut body)) = send_message(&caller, request, relay.timings().viewer_lease)?;
+    if code == axum::http::StatusCode::OK && body["session_id"].is_null() {
+        body["session_id"] = json!(wait_for_session(&caller, &body).await);
+    }
+    Ok((code, Json(body)))
+}
+
+async fn wait_for_session(caller: &crate::Caller, receipt: &Value) -> Option<String> {
+    let db = caller.state_db.as_ref()?;
+    let message = receipt["message_id"].as_str()?;
+    let device = receipt["primary_device_id"].as_str()?;
+    let epoch = receipt["pa_epoch"].as_u64()?;
+    tokio::time::timeout(std::time::Duration::from_millis(2500), async {
+        loop {
+            match db.acknowledged_pa_session(&caller.user_id, message, device, epoch) {
+                Ok(Some(id)) => return Some(id),
+                Ok(None) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+                Err(error) => {
+                    tracing::warn!(%error, "failed to read PA acknowledgement");
+                    return None;
+                }
+            }
+        }
+    }).await.ok().flatten()
 }
 
 fn send_message(
     caller: &crate::Caller,
     request: MessageRequest,
+    viewer_lease: std::time::Duration,
 ) -> Result<(axum::http::StatusCode, Json<Value>), ApiError> {
     use axum::http::StatusCode;
     use kode_relay_protocol::{PaInboxMessage, ServerFrame};
@@ -139,7 +165,7 @@ fn send_message(
         ));
     }
     let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
-    let tenant = caller.tenant.lock();
+    let mut tenant = caller.tenant.lock();
     if let Some(id) = &request.target_device_id {
         if !tenant.devices.contains_key(id) {
             return Err(ApiError::NotFound("unknown device".into()));
@@ -152,6 +178,8 @@ fn send_message(
         text: request.text,
         context_proposal_id: request.context_proposal_id,
         target_device_id: request.target_device_id,
+        backend_key: request.backend_key,
+        model: request.model,
     };
     let (stored, consumed) = db
         .queue_pa_message(&caller.user_id, &desired, now)
@@ -159,7 +187,9 @@ fn send_message(
     if stored.client_msg_id == desired.client_msg_id
         && (stored.text != desired.text
             || stored.target_device_id != desired.target_device_id
-            || stored.context_proposal_id != desired.context_proposal_id)
+            || stored.context_proposal_id != desired.context_proposal_id
+            || stored.backend_key != desired.backend_key
+            || stored.model != desired.model)
     {
         return Err(ApiError::Conflict(
             "PA client message id was already used".into(),
@@ -169,7 +199,7 @@ fn send_message(
     let (state, devices, proposals, _) = db
         .read_pa_state(&caller.user_id, now)
         .map_err(storage_error)?;
-    let agent = state.primary_device_id.as_ref().and_then(|id| {
+    let device = state.primary_device_id.as_ref().and_then(|id| {
         if stored
             .target_device_id
             .as_ref()
@@ -177,7 +207,18 @@ fn send_message(
         {
             return None;
         }
-        tenant.devices.get(id)?.agent.as_ref()
+        tenant.devices.get_mut(id)
+    });
+    let mut session_id = None;
+    let agent = device.and_then(|device| {
+        session_id = state.active_session_cursor.filter(|id| {
+            id.parse().ok().is_some_and(|id| device.sessions.live(id).is_some())
+        });
+        if device.agent.is_some() {
+            device.lease_until_ms = device.lease_until_ms.max(now as u64 + viewer_lease.as_millis() as u64);
+            device.apply_stream_gate(now as u64);
+        }
+        device.agent.as_ref()
     });
     let dispatched = consumed
         || agent.is_some_and(|agent| {
@@ -208,6 +249,7 @@ fn send_message(
             "status": status,
             "primary_device_id": state.primary_device_id,
             "pa_epoch": state.pa_epoch,
+            "session_id": if dispatched { session_id } else { None },
         })),
     ))
 }
@@ -310,7 +352,10 @@ pub(crate) async fn review(
                 client_msg_id: uuid::Uuid::new_v4().to_string(),
                 context_proposal_id: Some(proposal.id.clone()),
                 target_device_id: None,
+                backend_key: None,
+                model: None,
             },
+            relay.timings().viewer_lease,
         )?;
         return Ok(Json(json!({
             "proposal": proposal,

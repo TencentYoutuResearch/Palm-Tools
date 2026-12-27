@@ -62,7 +62,7 @@ fn api_error_detail(error: ApiError) -> String {
 /// DSH profile prefixes (`kode-`, `builtin-`) and Agent display names are
 /// routing details: the phone shows a single canonical key and never picks a
 /// runtime.
-fn canonical_backend_key(key: &str) -> Option<String> {
+pub(crate) fn canonical_backend_key(key: &str) -> Option<String> {
     let raw = key.trim();
     if raw == "dsh:builtin-antigravity" {
         return Some("antigravity".into());
@@ -184,6 +184,42 @@ async fn backend_routes(
         push_backend_rows(&mut routes, Some("gui"), rows);
     }
     Ok(routes)
+}
+
+pub(crate) async fn pa_backend(
+    ctx: &Arc<Ctx>,
+    requested: Option<&str>,
+) -> Result<(String, Option<&'static str>, Option<String>), ApiError> {
+    let Json(local) = list_backends(Extension(ctx.clone())).await?;
+    let (dsh, gui) = tokio::join!(
+        runtime_backend_rows(ctx, "dsh"),
+        runtime_backend_rows(ctx, "gui"),
+    );
+    let local_rows = local["backends"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut routes = std::collections::BTreeMap::new();
+    push_backend_rows(&mut routes, None, local_rows);
+    push_backend_rows(&mut routes, Some("dsh"), dsh.as_deref().unwrap_or_default());
+    push_backend_rows(&mut routes, Some("gui"), gui.as_deref().unwrap_or_default());
+    let key = match requested {
+        Some(key) => canonical_backend_key(key)
+            .ok_or_else(|| ApiError::BadRequest("Invalid PA backend".into()))?,
+        None => local["default_backend_key"].as_str().and_then(canonical_backend_key)
+            .filter(|key| routes.contains_key(key))
+            .or_else(|| routes.keys().next().cloned())
+            .ok_or_else(|| ApiError::ServiceUnavailable("No available PA backend".into()))?,
+    };
+    let runtime = requested.and_then(|key| key.split_once(':'))
+        .map(|(runtime, _)| runtime);
+    let route = resolve_backend_route(&routes, &key, runtime)?;
+    let rows = match route.runtime {
+        Some("dsh") => dsh.as_deref().unwrap_or_default(),
+        Some("gui") => gui.as_deref().unwrap_or_default(),
+        _ => local_rows,
+    };
+    let model = rows.iter().find(|row| {
+        row["key"].as_str().is_some_and(|key| key.rsplit(':').next() == Some(&route.key))
+    }).and_then(|row| row["default_model"].as_str()).map(str::to_owned);
+    Ok((route.key, route.runtime, model))
 }
 
 pub(crate) async fn runtime_backend_catalog(ctx: &Arc<Ctx>) -> Result<Vec<Value>, ApiError> {

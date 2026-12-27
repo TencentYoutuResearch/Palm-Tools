@@ -44,6 +44,10 @@ pub struct DeviceStateSummary {
     pub workspaces: Vec<String>,
     pub partner_tasks: Vec<PaPartnerTask>,
     pub quotas: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_session: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -205,6 +209,10 @@ pub struct PaInboxMessage {
     pub text: String,
     pub context_proposal_id: Option<String>,
     pub target_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 pub const PA_LEASE_TTL_MS: i64 = 30_000;
@@ -244,6 +252,21 @@ impl PaCognitiveProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_pa_inbox_and_ack_frames_decode_without_session_selection() {
+        let message: PaInboxMessage = serde_json::from_value(serde_json::json!({
+            "message_id": "m", "client_msg_id": "c", "text": "hello"
+        })).unwrap();
+        assert_eq!(message.model, None);
+        assert_eq!(message.backend_key, None);
+        let ack: crate::AgentFrame = serde_json::from_value(serde_json::json!({
+            "type": "pa.inbox_ack", "pa_epoch": 1, "message_ids": ["m"]
+        })).unwrap();
+        assert!(matches!(ack, crate::AgentFrame::PaInboxAck {
+            active_session_id: None, active_session: None, ..
+        }));
+    }
 
     #[test]
     fn snapshot_crops_offline_details_before_online_tasks() {

@@ -2209,3 +2209,50 @@ async fn pa_summary_capability_requires_an_enabled_state_store() {
         assert_eq!(status.as_u16(), if enabled { 200 } else { 503 });
     }
 }
+
+#[tokio::test]
+async fn pa_post_waits_for_ack_and_returns_the_routable_session() {
+    let h = harness_with_db(Some(std::path::Path::new(":memory:"))).await;
+    let mut host = h.agent(ALICE, "desktop").await;
+    host.send(json!({
+        "type": "hello", "boot_id": "pa-boot", "sessions": [],
+        "capabilities": [kode_relay_protocol::FEATURE_DEVICE_SUMMARY, kode_relay_protocol::FEATURE_PA_HOST]
+    })).await;
+    host.send(json!({
+        "type": "pa.device_summary", "device_id": "desktop", "online": true,
+        "workspaces": [], "partner_tasks": []
+    })).await;
+    let lease = host.frame().await;
+    assert_eq!(lease["type"], "pa.lease_granted");
+    let send = h.call(reqwest::Method::POST, "/api/v1/pa/messages", ALICE_PHONE, "desktop",
+        Some(json!({"text": "Start", "client_msg_id": "pa-1", "backend_key": "codex", "model": "test-model"})));
+    let acknowledge = async {
+        let mut grant = host.frame().await;
+        if grant["type"] == "binding.changed" {
+            grant = host.frame().await;
+        }
+        assert_eq!(grant["type"], "pa.lease_granted");
+        let item = &grant["pending_inbox"][0];
+        assert_eq!(item["model"], "test-model");
+        assert_eq!(item["backend_key"], "codex");
+        host.send(json!({
+            "type": "pa.inbox_ack", "pa_epoch": grant["pa_epoch"],
+            "message_ids": [item["message_id"]], "active_session_id": "1099511628000",
+            "active_session": {"id": 1099511628000u64, "status": "busy", "title": "PA"}
+        })).await;
+    };
+    let ((status, receipt), ()) = tokio::join!(send, acknowledge);
+    assert_eq!(status, 200);
+    let id = receipt["session_id"].as_str().expect("Relay session ID");
+    assert_ne!(id, "1099511628000");
+    let (_, state) = h.get("/api/v1/pa/state", ALICE_PHONE, "desktop").await;
+    assert_eq!(state["pa_state"]["active_session_cursor"], id);
+    assert_eq!(state["pending_inbox_count"], 0);
+    let (status, session) = h.get(&format!("/api/v1/sessions/{id}"), ALICE_PHONE, "desktop").await;
+    assert_eq!(status, 200);
+    assert_eq!(session["title"], "PA");
+    let (status, next) = h.call(reqwest::Method::POST, "/api/v1/pa/messages", ALICE_PHONE, "desktop",
+        Some(json!({"text": "Continue", "client_msg_id": "pa-2"}))).await;
+    assert_eq!(status, 200);
+    assert_eq!(next["session_id"], id);
+}

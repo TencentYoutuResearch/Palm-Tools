@@ -107,10 +107,10 @@ mod tests {
             .unwrap();
         let ids = vec!["message".into()];
         assert!(!db.renew_pa_lease("a", "desktop", 1, 10).unwrap());
-        assert!(!db.ack_pa_inbox("a", "desktop", 2, 30_000, &ids).unwrap());
-        assert!(!db.ack_pa_inbox("b", "desktop", 2, 10, &ids).unwrap());
+        assert!(!db.ack_pa_inbox("a", "desktop", 2, 30_000, &ids, Some("1099511628000")).unwrap());
+        assert!(!db.ack_pa_inbox("b", "desktop", 2, 10, &ids, Some("1099511628000")).unwrap());
         assert!(db.renew_pa_lease("a", "desktop", 2, 10).unwrap());
-        assert!(db.ack_pa_inbox("a", "desktop", 2, 30_000, &ids).unwrap());
+        assert!(db.ack_pa_inbox("a", "desktop", 2, 30_000, &ids, Some("1099511628000")).unwrap());
         let consumed: bool =
             db.0.lock()
                 .query_row(
@@ -166,6 +166,7 @@ impl super::StateDb {
         epoch: u64,
         now_ms: i64,
         message_ids: &[String],
+        active_session_id: Option<&str>,
     ) -> Result<bool> {
         let mut db = self.0.lock();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -189,8 +190,28 @@ impl super::StateDb {
                 consume.execute((user_id, id, device_id))?;
             }
         }
+        if let Some(id) = active_session_id.filter(|id| id.parse::<u64>().is_ok()) {
+            tx.execute(
+                "UPDATE pa_state SET active_session_cursor = ?2 WHERE user_id = ?1",
+                (user_id, id),
+            )?;
+        }
         tx.commit()?;
         Ok(true)
+    }
+
+    pub(crate) fn acknowledged_pa_session(
+        &self, user: &str, message: &str, device: &str, epoch: u64,
+    ) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.0.lock().query_row(
+            "SELECT active_session_cursor FROM pa_state
+             WHERE user_id = ?1 AND primary_device_id = ?3 AND pa_epoch = ?4
+               AND EXISTS (SELECT 1 FROM pa_pending_inbox
+                           WHERE user_id = ?1 AND message_id = ?2 AND consumed = 1)",
+            (user, message, device, epoch),
+            |row| row.get::<_, Option<String>>(0),
+        ).optional()?.flatten())
     }
 
     pub(crate) fn pa_epoch(&self, user_id: &str) -> Result<u64> {
@@ -236,15 +257,27 @@ impl super::StateDb {
         let expires = now.saturating_add(PA_LEASE_TTL_MS);
         let elected = eligible
             && tx.execute(
-                "INSERT INTO pa_state(user_id, primary_device_id, pa_epoch, lease_expires_at_ms)
-             VALUES (?1, ?2, 1, ?3)
+                "INSERT INTO pa_state(user_id, primary_device_id, pa_epoch, lease_expires_at_ms, active_session_cursor)
+             VALUES (?1, ?2, 1, ?3, ?5)
              ON CONFLICT(user_id) DO UPDATE SET
+                active_session_cursor = CASE WHEN pa_state.primary_device_id = excluded.primary_device_id
+                    THEN COALESCE(excluded.active_session_cursor, pa_state.active_session_cursor)
+                    ELSE excluded.active_session_cursor END,
                 primary_device_id = excluded.primary_device_id,
                 pa_epoch = pa_state.pa_epoch + 1,
                 lease_expires_at_ms = excluded.lease_expires_at_ms
              WHERE pa_state.lease_expires_at_ms <= ?4",
-                params![user, summary.device_id, expires, now],
+                params![user, summary.device_id, expires, now, summary.active_session_id.as_deref().filter(|id| id.parse::<u64>().is_ok())],
             )? == 1;
+        if eligible {
+            if let Some(id) = summary.active_session_id.as_deref().filter(|id| id.parse::<u64>().is_ok()) {
+                tx.execute(
+                    "UPDATE pa_state SET active_session_cursor = ?4
+                     WHERE user_id = ?1 AND primary_device_id = ?2 AND lease_expires_at_ms > ?3",
+                    params![user, summary.device_id, now, id],
+                )?;
+            }
+        }
         let grant = if elected {
             let epoch = tx.query_row(
                 "SELECT pa_epoch FROM pa_state WHERE user_id = ?1",

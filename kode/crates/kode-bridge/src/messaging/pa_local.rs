@@ -23,6 +23,7 @@ static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct LocalState {
+    pa_main_session_id: Option<String>,
     profile: PaCognitiveProfile,
     inbox: Vec<PaInboxMessage>,
     receipts: std::collections::BTreeMap<String, Value>,
@@ -132,7 +133,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
     Ok(Json(json!({
         "pa_state": {
             "primary_device_id": id, "pa_epoch": 0,
-            "lease_expires_at_ms": null, "active_session_cursor": null
+            "lease_expires_at_ms": null, "active_session_cursor": state.pa_main_session_id
         },
         "snapshot": snapshot, "devices": devices,
         "pending_inbox_count": state.inbox.len().saturating_sub(state.receipts.len()), "pending_proposals_count": pending_proposals_count
@@ -145,6 +146,8 @@ pub(crate) struct MessageRequest {
     client_msg_id: String,
     context_proposal_id: Option<String>,
     target_device_id: Option<String>,
+    backend_key: Option<String>,
+    model: Option<String>,
 }
 
 pub(crate) async fn message(
@@ -165,6 +168,8 @@ pub(crate) async fn message(
         text: input.text,
         target_device_id: input.target_device_id,
         context_proposal_id: input.context_proposal_id,
+        backend_key: input.backend_key,
+        model: input.model,
     };
     let id = enqueue(&local.store, proposed.clone()).await?;
     let mut proposed = proposed;
@@ -183,6 +188,7 @@ pub(crate) async fn message(
         Json(json!({
             "message_id": id, "status": status,
             "primary_device_id": local.node_id(), "pa_epoch": 0,
+            "session_id": receipt.as_ref().and_then(|receipt| receipt["id"].as_u64()).map(|id| id.to_string()),
             "session": receipt,
         })),
     ))
@@ -229,27 +235,82 @@ pub(crate) async fn accept_inbox(
     accepted
 }
 
+pub(crate) fn active_session_id(ctx: &Ctx) -> Option<String> {
+    load(&LocalStore::open(ctx).ok()?.store).ok()?.1.pa_main_session_id
+}
+
 async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result<Value, ApiError> {
-    if let Some(receipt) = load(&hub.store)?.1.receipts.get(&message.message_id) {
+    use crate::hosted_sessions as hosted;
+    static DISPATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _dispatch = DISPATCH.lock().await;
+    let (_, state) = load(&hub.store)?;
+    if let Some(receipt) = state.receipts.get(&message.message_id) {
         return Ok(receipt.clone());
     }
-    use sha2::{Digest, Sha256};
-    let key = format!(
-        "pa-message-{:x}",
-        Sha256::digest(message.message_id.as_bytes())
-    );
-    let receipt = crate::hosted_sessions::create_dispatched_session(
-        ctx.clone(),
-        json!({
-            "idempotency_key": key,
-            "title": "PA",
-            "prompt": message.text,
-            "permission_mode": "plan",
-        }),
-    )
-    .await?;
+    let prompt = match &message.context_proposal_id {
+        Some(id) => format!("Proposal context: {id}\n\n{}", message.text),
+        None => message.text.clone(),
+    };
+    let current = if let Some(id) = state.pa_main_session_id {
+        match hosted::resolve_session_target(ctx, &id, Some("input")).await {
+            Ok(hosted::SessionTarget::Local(local)) if ctx.sessions.lock().get(&local)
+                .is_some_and(|session| matches!(session.state.status, crate::CoreStatus::Exited(_))) => None,
+            Ok(_) => Some(id),
+            Err(ApiError::NotFound(_)) => None,
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
+    let receipt = if let Some(id) = current {
+        let Json(mut session) = hosted::get_session_route(Extension(ctx.clone()), Path(id.clone())).await?;
+        let mut model = message.model.clone();
+        if let Some(requested) = &message.backend_key {
+            let canonical = crate::mobile_setup::canonical_backend_key;
+            if session["backend_key"].as_str().and_then(canonical) != canonical(requested) {
+                return Err(ApiError::BadRequest("The PA session cannot switch execution backends in place".into()));
+            }
+            if model.is_none() {
+                model = crate::mobile_setup::pa_backend(ctx, Some(requested)).await?.2;
+            }
+        }
+        if let Some(model) = model {
+            let _ = hosted::post_model_route(
+                Extension(ctx.clone()), Path(id.clone()),
+                Json(serde_json::from_value(json!({"model": model})).map_err(fail)?),
+            ).await?;
+        }
+        hosted::post_input_route(
+            Extension(ctx.clone()), Path(id.clone()),
+            Json(crate::InputReq { text: Some(prompt), bytes_b64: None, mode: None }),
+        ).await?;
+        session["id"] = json!(id.parse::<u64>().map_err(fail)?);
+        session
+    } else {
+        let (backend, runtime, default_model) =
+            crate::mobile_setup::pa_backend(ctx, message.backend_key.as_deref()).await?;
+        let model = message.model.clone().or(default_model);
+        let receipt = hosted::create_dispatched_session(
+            ctx.clone(),
+            json!({
+                "idempotency_key": format!("pa-message-{}", message.message_id),
+                "title": "PA",
+                "prompt": prompt,
+                "backend_key": runtime.map_or_else(|| backend.clone(), |runtime| format!("{runtime}:{backend}")),
+                "runtime": runtime.unwrap_or("headless"),
+                "model": model,
+                "permission_mode": "plan",
+            }),
+        ).await?;
+        if receipt["initial_input"] == "unconfirmed" {
+            return Err(ApiError::ServiceUnavailable("Initial PA input was not confirmed".into()));
+        }
+        receipt
+    };
+    let session_id = receipt["id"].as_u64().ok_or_else(|| fail("missing PA session id"))?;
     let _write = WRITES.lock().await;
     let (revision, mut state) = load(&hub.store)?;
+    state.pa_main_session_id = Some(session_id.to_string());
     state
         .receipts
         .insert(message.message_id.clone(), receipt.clone());
@@ -268,6 +329,8 @@ async fn enqueue(store: &super::store::Store, message: PaInboxMessage) -> Result
         if old.text != message.text
             || old.target_device_id != message.target_device_id
             || old.context_proposal_id != message.context_proposal_id
+            || old.backend_key != message.backend_key
+            || old.model != message.model
         {
             return Err(ApiError::Conflict(
                 "PA client message id was already used".into(),
@@ -675,6 +738,69 @@ mod tests {
     use super::*;
     use kode_relay_protocol::PaPrivateScopeKind;
 
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn pa_messages_reuse_session_and_submit_both_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("turns");
+        let mut config = crate::Config::default();
+        let mut backend = config.backends["codex"].clone();
+        let cli = dir.path().join("pa-fixture");
+        std::fs::write(&cli, r#"#!/bin/sh
+output="$(dirname "$0")/turns"
+printf '%s\n' "$@" >> "$output"
+while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
+"#).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        backend.command = cli.to_string_lossy().into_owned();
+        backend.args.clear();
+        backend.default_model = Some("configured-model".into());
+        backend.model_flag = Some("--model".into());
+        backend.permission_mode_flag = None;
+        config.backends.clear();
+        config.backends.insert("pa-fixture".into(), backend);
+        let ctx = crate::build_test_ctx(config, "pa-test".into());
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: "pa-test".into(),
+                database: dir.path().join("pa.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        ).unwrap();
+        let (key, _, default) = crate::mobile_setup::pa_backend(&ctx, None).await.unwrap();
+        assert_eq!(key, "pa-fixture");
+        assert_eq!(default.as_deref(), Some("configured-model"));
+
+        let mut messages = Vec::new();
+        for (index, text) in ["first turn", "second turn"].into_iter().enumerate() {
+            let input = serde_json::from_value(json!({
+                "text": text,
+                "client_msg_id": format!("turn-{index}"),
+                "model": if index == 0 { Some("override-model") } else { None },
+            })).unwrap();
+            let (status, Json(receipt)) = message(Extension(ctx.clone()), Json(input)).await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{receipt}");
+            messages.push(receipt);
+        }
+        let id = messages[0]["session_id"].as_str().unwrap();
+        assert_eq!(messages[1]["session_id"], id);
+        assert_eq!(messages[0]["session"]["model"], "override-model");
+        assert_eq!(load(&hub.store).unwrap().1.pa_main_session_id.as_deref(), Some(id));
+        assert_eq!(ctx.sessions.lock().len(), 1);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let turns = std::fs::read_to_string(&output).unwrap_or_default();
+                if turns.contains("first turn") && turns.contains("second turn") {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        crate::kill_session(Extension(ctx), Path(id.parse().unwrap())).await.unwrap();
+    }
+
     #[test]
     fn private_scopes_match_session_and_workspace_before_distillation() {
         let mut profile = PaCognitiveProfile::default();
@@ -774,6 +900,8 @@ pub(crate) async fn review(
                 text: format!("Discuss proposal {id}. Evidence: {}", proposal.evidence),
                 context_proposal_id: Some(id),
                 target_device_id: None,
+                backend_key: None,
+                model: None,
             },
         )
         .await

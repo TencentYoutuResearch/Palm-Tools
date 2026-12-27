@@ -266,6 +266,10 @@ pub enum AgentFrame {
     PaInboxAck {
         pa_epoch: u64,
         message_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_session: Option<Value>,
     },
     #[serde(rename = "pa.episode_upsert")]
     PaEpisodeUpsert {
