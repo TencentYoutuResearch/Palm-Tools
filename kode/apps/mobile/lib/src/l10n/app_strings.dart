@@ -166,10 +166,28 @@ class AppStrings {
   String get paStatusFailed => _zh ? '发送失败' : 'Failed';
   String get paOpenSessionStream => _zh ? '查看 PA 会话流' : 'Open PA session';
   String get paDefaultModel => _zh ? '默认模型' : 'Default model';
-  String get paChooseModelTooltip => _zh ? '切换 PA 模型' : 'Choose PA model';
+  String get paChooseModelTooltip =>
+      _zh ? '切换 PA 运行时与模型' : 'Choose PA runtime & model';
+  String get paRuntimeSheetTitle => _zh ? '运行时与模型' : 'Runtime & Model';
+  String get paRuntimeBackendSection =>
+      _zh ? '运行时 · Agent' : 'Runtime · Agent';
+  String get paRuntimeModelSection => _zh ? '模型' : 'Model';
+  String get paRuntimeRotateHint => _zh
+      ? '切换运行时将开启新对话线程，保留全部 PA 记忆档案'
+      : 'Switching runtime starts a new thread while keeping all PA memory';
+  String paRuntimeRotated(String backend) => _zh
+      ? '已切换至 $backend，开启新对话线程（记忆已保留）'
+      : 'Switched to $backend — new thread started with memory preserved';
+  String get paRuntimeUnsupported => _zh
+      ? '当前服务暂不支持切换 PA 运行时，请升级服务端后重试'
+      : 'This server does not support switching PA runtime yet. Update the server and retry.';
+  String get paRuntimeLoadBackendsFailed =>
+      _zh ? '无法加载可用运行时列表' : 'Could not load available runtimes.';
+  String get paRuntimeNoBackends =>
+      _zh ? '当前设备暂无可用运行时' : 'No runtimes available on this device.';
   String get paStreamingReply => _zh ? '正在回复…' : 'Replying…';
   String paModelSwitchFailed(String error) =>
-      _zh ? '切换模型失败：$error' : 'Model switch failed: $error';
+      _zh ? '切换失败：$error' : 'Switch failed: $error';
   String paContextProposalLabel(String title) =>
       _zh ? '讨论提案：$title' : 'Proposal: $title';
   String get paInboxEmpty => _zh ? '暂无待拍板提案' : 'No proposals waiting';

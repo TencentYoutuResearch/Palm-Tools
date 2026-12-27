@@ -34,14 +34,18 @@ class _FakePaApi extends ApiClient {
       );
 
   final bool unsupported;
+  bool runtimeUpdateUnsupported = false;
   bool conflictOnReview = false;
   bool queueNextMessageOffline = false;
   bool omitSessionIdOnSend = false;
   String? activeSessionCursor;
+  String? paStateBackendKey;
+  String? paStateModel;
   String? delayedCursorOnStatePoll;
   int statePollCount = 0;
 
   final List<Map<String, dynamic>> sentMessages = [];
+  final List<({String? backendKey, String? model})> runtimeUpdates = [];
   final List<({String id, PaReviewAction action, int? version})> reviewCalls =
       [];
   final List<Map<String, dynamic>> profileUpdates = [];
@@ -235,18 +239,85 @@ class _FakePaApi extends ApiClient {
   Future<BackendCatalogue> listBackends() async => BackendCatalogue.fromJson({
     'default_backend': 'claude',
     'backends': [
-      {'key': 'claude', 'label': 'Claude', 'available': true},
+      {'key': 'claude', 'display_name': 'Claude Code', 'available': true},
+      {'key': 'antigravity', 'display_name': 'Antigravity', 'available': true},
+      {'key': 'codex', 'display_name': 'Codex', 'available': true},
     ],
   });
 
   @override
   Future<ModelCatalogue> listModels(String backendKey) async =>
-      ModelCatalogue.fromJson({
-        'models': [
-          {'id': 'claude-sonnet-4', 'label': 'Claude Sonnet 4'},
-          {'id': 'claude-opus-4', 'label': 'Claude Opus 4'},
-        ],
+      switch (backendKey) {
+        'antigravity' => ModelCatalogue.fromJson({
+          'models': [
+            {
+              'id': 'gemini-4-neon',
+              'label': 'Gemini 4 Neon',
+              'is_default': true,
+            },
+            {'id': 'gemini-4-pro', 'label': 'Gemini 4 Pro'},
+          ],
+        }),
+        'codex' => ModelCatalogue.fromJson({
+          'models': [
+            {'id': 'gpt-5.4', 'label': 'GPT-5.4', 'is_default': true},
+          ],
+        }),
+        _ => ModelCatalogue.fromJson({
+          'models': [
+            {
+              'id': 'claude-sonnet-4',
+              'label': 'Claude Sonnet 4',
+              'is_default': true,
+            },
+            {'id': 'claude-opus-4', 'label': 'Claude Opus 4'},
+          ],
+        }),
+      };
+
+  @override
+  Future<PaRuntimeUpdateResponse> updatePaRuntime({
+    String? backendKey,
+    String? model,
+  }) async {
+    _checkSupported();
+    if (runtimeUpdateUnsupported) {
+      throw ApiException(404, 'not_found', 'Not Found');
+    }
+    runtimeUpdates.add((backendKey: backendKey, model: model));
+    final previousBackend =
+        paStateBackendKey ??
+        (activeSessionCursor != null
+            ? sessionsById[int.tryParse(activeSessionCursor!)]?.backendKey
+            : null);
+    final rotated =
+        backendKey != null &&
+        previousBackend != null &&
+        backendKey != previousBackend;
+    if (backendKey != null) paStateBackendKey = backendKey;
+    if (model != null) paStateModel = model;
+    if (rotated) {
+      activeSessionCursor = '88';
+      sessionsById[88] = SessionDto.fromJson({
+        'id': 88,
+        'title': 'PA',
+        'backend_key': backendKey,
+        'model': model ?? 'gemini-4-neon',
+        'status': 'idle',
+        'cwd': '/Users/dev/Palm-Tools',
+        'tokens': {'input': 0, 'output': 0},
       });
+    }
+    return PaRuntimeUpdateResponse(
+      backendKey: paStateBackendKey ?? backendKey,
+      model: paStateModel ?? model,
+      sessionId: activeSessionCursor == null
+          ? null
+          : int.tryParse(activeSessionCursor!),
+      rawSessionId: activeSessionCursor,
+      rotated: rotated,
+    );
+  }
 
   @override
   Future<void> setModel(int id, String model, {String? reasoningEffort}) async {
@@ -276,6 +347,8 @@ class _FakePaApi extends ApiClient {
         primaryDeviceId: 'Mac-Studio',
         paEpoch: 4,
         activeSessionCursor: activeSessionCursor,
+        backendKey: paStateBackendKey,
+        model: paStateModel,
       ),
       snapshot: PaSnapshot(
         devices: const [],
@@ -558,6 +631,8 @@ void main() {
         'pa_epoch': 7,
         'lease_expires_at_ms': 999999,
         'active_session_cursor': '1099511628999',
+        'backend_key': 'antigravity',
+        'model': 'gemini-4-neon',
       },
       'snapshot': {
         'devices': [],
@@ -580,10 +655,23 @@ void main() {
     expect(state.paState.primaryDeviceId, 'Mac-Studio');
     expect(state.paState.paEpoch, 7);
     expect(state.paState.activeSessionId, 1099511628999);
+    expect(state.paState.backendKey, 'antigravity');
+    expect(state.paState.model, 'gemini-4-neon');
     expect(state.activeSessionId, 1099511628999);
     expect(state.onlineDeviceCount, 1);
     expect(state.pendingProposalsCount, 2);
     expect(state.devices.first.partnerTasks.first.label, 'builder');
+
+    final runtimeRes = PaRuntimeUpdateResponse.fromJson({
+      'backend_key': 'antigravity',
+      'model': 'gemini-4-neon',
+      'session_id': '88',
+      'rotated': true,
+    });
+    expect(runtimeRes.backendKey, 'antigravity');
+    expect(runtimeRes.model, 'gemini-4-neon');
+    expect(runtimeRes.sessionId, 88);
+    expect(runtimeRes.rotated, isTrue);
 
     final nonNumericCursor = PaStateInfo.fromJson({
       'active_session_cursor': 'cur-1',
@@ -714,6 +802,14 @@ void main() {
         s.paOpenSessionStream,
         s.paDefaultModel,
         s.paChooseModelTooltip,
+        s.paRuntimeSheetTitle,
+        s.paRuntimeBackendSection,
+        s.paRuntimeModelSection,
+        s.paRuntimeRotateHint,
+        s.paRuntimeRotated('Antigravity'),
+        s.paRuntimeUnsupported,
+        s.paRuntimeLoadBackendsFailed,
+        s.paRuntimeNoBackends,
         s.paStreamingReply,
         s.paModelSwitchFailed('err'),
         s.paContextProposalLabel('test'),
@@ -1250,6 +1346,147 @@ void main() {
       expect(api.sentMessages.first['model'], 'claude-opus-4');
       expect(api.sentMessages.first['backend_key'], 'claude');
       expect(find.text('已成功接上实时 PA 会话流。'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'PA Chat Backend + Model sheet switches runtime via PUT /api/v1/pa/runtime and rotates session seamlessly',
+    (tester) async {
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..paStateBackendKey = 'claude'
+        ..paStateModel = 'claude-sonnet-4'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'a-old',
+                'role': 'assistant',
+                'text': '旧线程回复内容',
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+          ],
+          88: [
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 88,
+              'ts': 1700000009000,
+              'payload': {
+                'id': 'a-new',
+                'role': 'assistant',
+                'text': '新运行时 Antigravity 已就绪，PA 记忆完整保留。',
+                'timestamp_ms': 1700000009000,
+              },
+            }),
+          ],
+        };
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      // Frameless bottom trigger shows Backend · Model.
+      expect(find.text('Claude Code'), findsOneWidget);
+      expect(find.text('claude-sonnet-4'), findsOneWidget);
+      expect(find.text('旧线程回复内容'), findsOneWidget);
+
+      // Open frosted-glass Backend + Model sheet.
+      await tester.tap(find.byKey(const ValueKey('pa-chat-model-button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('pa-runtime-sheet')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('pa-backend-option-claude')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('pa-backend-option-antigravity')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('pa-runtime-rotate-hint')), findsNothing);
+
+      // Select Antigravity backend -> gentle 1-line rotation hint appears and Antigravity models load.
+      await tester.tap(
+        find.byKey(const ValueKey('pa-backend-option-antigravity')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('pa-runtime-rotate-hint')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('切换运行时将开启新对话线程，保留全部 PA 记忆档案'),
+        findsOneWidget,
+      );
+      expect(find.text('Gemini 4 Neon'), findsOneWidget);
+      expect(find.text('Gemini 4 Pro'), findsOneWidget);
+
+      // Apply -> PUT /api/v1/pa/runtime rotates to session 88 seamlessly.
+      await tester.tap(find.byKey(const ValueKey('pa-runtime-apply')));
+      await tester.pumpAndSettle();
+
+      expect(api.runtimeUpdates.length, 1);
+      expect(api.runtimeUpdates.first.backendKey, 'antigravity');
+      expect(api.runtimeUpdates.first.model, 'gemini-4-neon');
+      expect(find.text('Antigravity'), findsOneWidget);
+      expect(find.text('gemini-4-neon'), findsOneWidget);
+      expect(find.text('新运行时 Antigravity 已就绪，PA 记忆完整保留。'), findsOneWidget);
+      expect(find.text('旧线程回复内容'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'PA Chat gracefully degrades when PUT /api/v1/pa/runtime returns 404 on older servers',
+    (tester) async {
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..paStateBackendKey = 'claude'
+        ..paStateModel = 'claude-sonnet-4'
+        ..runtimeUpdateUnsupported = true;
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('pa-chat-model-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('pa-backend-option-antigravity')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-runtime-apply')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('当前服务暂不支持切换 PA 运行时，请升级服务端后重试'),
+        findsOneWidget,
+      );
+      // Session remains on Claude without crashing.
+      expect(find.text('Claude Code'), findsOneWidget);
+      expect(find.text('claude-sonnet-4'), findsOneWidget);
     },
   );
 }

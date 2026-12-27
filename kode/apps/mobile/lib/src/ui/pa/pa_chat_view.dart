@@ -22,14 +22,15 @@ import '../../state/model_quotas.dart';
 import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
+import '../sessions/backend_identity.dart';
 import '../sessions/message_link.dart';
 import '../sessions/message_markdown.dart';
-import '../sessions/session_model_sheet.dart';
 import '../sessions/session_status.dart';
 import '../sessions/transcript_turns.dart';
 import '../sessions/transcript_widgets.dart';
 import '../theme.dart';
 import 'pa_entry_card.dart';
+import 'pa_runtime_sheet.dart';
 
 class _PaTranscriptItem {
   final String key;
@@ -78,6 +79,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   Map<String, dynamic> _meta = const {};
   String? _liveStatus;
   String? _defaultBackendKey;
+  Map<String, String> _backendLabels = const {};
   bool _loadingDefaultBackend = false;
   bool _historyLoaded = false;
   bool _reloadingAfterMiss = false;
@@ -127,8 +129,18 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       final resolved = catalogue.backends.isNotEmpty
           ? catalogue.backends.first.key
           : null;
-      if (resolved != null && resolved.isNotEmpty) {
-        setState(() => _defaultBackendKey = resolved);
+      final labels = <String, String>{
+        for (final backend in catalogue.backends)
+          if (backend.label.trim().isNotEmpty && backend.label != backend.key)
+            backend.key: backend.label.trim(),
+      };
+      if ((resolved != null && resolved.isNotEmpty) || labels.isNotEmpty) {
+        setState(() {
+          if (resolved != null && resolved.isNotEmpty) {
+            _defaultBackendKey = resolved;
+          }
+          if (labels.isNotEmpty) _backendLabels = labels;
+        });
       }
     } catch (_) {
       // Optional best-effort probe for pre-session model selection.
@@ -512,7 +524,17 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     }
   }
 
-  Future<void> _chooseModel({
+  String? _displayBackendLabel(String? backendKey) {
+    final trimmed = backendKey?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final fromCatalogue = _backendLabels[trimmed];
+    if (fromCatalogue != null && fromCatalogue.isNotEmpty) {
+      return fromCatalogue;
+    }
+    return backendIdentity(trimmed).label;
+  }
+
+  Future<void> _chooseRuntime({
     required int? activeSessionId,
     required String? resolvedBackendKey,
     required String currentModel,
@@ -524,19 +546,24 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     unawaited(ref.read(modelQuotasProvider.notifier).load(api));
     _modelSheetOpen = true;
     try {
-      var backendKey = resolvedBackendKey?.trim() ?? '';
-      if (backendKey.isEmpty) {
-        try {
-          final catalogue = await api.listBackends();
-          backendKey = catalogue.backends.isNotEmpty
-              ? catalogue.backends.first.key
-              : 'claude';
-        } catch (_) {
-          backendKey = 'claude';
+      Future<BackendCatalogue> loadBackendsAndCache() async {
+        final catalogue = await api.listBackends();
+        if (mounted && identical(api, ref.read(apiClientProvider))) {
+          final labels = <String, String>{
+            for (final backend in catalogue.backends)
+              if (backend.label.trim().isNotEmpty &&
+                  backend.label != backend.key)
+                backend.key: backend.label.trim(),
+          };
+          if (labels.isNotEmpty) {
+            setState(() => _backendLabels = {..._backendLabels, ...labels});
+          }
         }
+        return catalogue;
       }
+
       if (!mounted || !identical(api, ref.read(apiClientProvider))) return;
-      final selected = await showModalBottomSheet<SessionModelSelection>(
+      final selected = await showModalBottomSheet<PaRuntimeSelection>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
@@ -550,12 +577,14 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               blur: true,
               floating: true,
               prominent: true,
-              child: SessionModelSheet(
-                backendKey: backendKey,
-                currentModel: currentModel,
-                currentReasoningEffort: currentEffort,
-                quota: ref.watch(activeQuotaProvider)?.forBackend(backendKey),
-                load: () => api.listModels(backendKey),
+              child: PaRuntimeSheet(
+                initialBackendKey: resolvedBackendKey,
+                initialModel: currentModel,
+                initialReasoningEffort: currentEffort,
+                loadBackends: loadBackendsAndCache,
+                loadModels: (backendKey) => api.listModels(backendKey),
+                quotaForBackend: (backendKey) =>
+                    ref.watch(activeQuotaProvider)?.forBackend(backendKey),
               ),
             ),
           ),
@@ -566,23 +595,57 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           !identical(api, ref.read(apiClientProvider))) {
         return;
       }
-      if (activeSessionId != null) {
+
+      if (selected.backendChanged) {
+        setState(() => _modelApplying = true);
+        final res = await ref
+            .read(paStateProvider.notifier)
+            .updateRuntime(
+              backendKey: selected.backendKey,
+              model: selected.model,
+              reasoningEffort: selected.reasoningEffort,
+            );
+        if (!mounted || !identical(api, ref.read(apiClientProvider))) return;
+        final nextBackend = res.backendKey ?? selected.backendKey;
+        final nextModel = res.model ?? selected.model ?? '';
+        setState(() {
+          _defaultBackendKey = nextBackend;
+          _meta = {
+            ..._meta,
+            'backend_key': nextBackend,
+            if (nextModel.isNotEmpty) 'model': nextModel,
+            'reasoning_effort': selected.reasoningEffort,
+          };
+        });
+        if (res.sessionId != null) {
+          _bindSession(res.sessionId);
+        }
+        if (res.rotated) {
+          final s = AppStrings.of(context);
+          final label = _displayBackendLabel(nextBackend) ?? nextBackend;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(s.paRuntimeRotated(label))),
+          );
+        }
+      } else if (activeSessionId != null &&
+          selected.model != null &&
+          selected.model!.isNotEmpty) {
         setState(() => _modelApplying = true);
         await api.setModel(
           activeSessionId,
-          selected.model,
+          selected.model!,
           reasoningEffort: selected.reasoningEffort,
         );
         if (!mounted || !identical(api, ref.read(apiClientProvider))) return;
         setState(() {
           _meta = {
             ..._meta,
-            'model': selected.model,
+            'model': selected.model!,
             'reasoning_effort': selected.reasoningEffort,
           };
           if (_fetchedSession != null) {
             _fetchedSession = _fetchedSession!.copyWith(
-              model: selected.model,
+              model: selected.model!,
               reasoningEffort: selected.reasoningEffort,
               clearReasoningEffort: selected.reasoningEffort == null,
             );
@@ -592,22 +655,39 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             .read(sessionsProvider.notifier)
             .confirmModel(
               activeSessionId,
-              selected.model,
+              selected.model!,
               selected.reasoningEffort,
             );
-      } else {
         ref.read(paPreferredModelProvider.notifier).state = (
-          backendKey: backendKey,
-          model: selected.model,
+          backendKey: selected.backendKey,
+          model: selected.model!,
           reasoningEffort: selected.reasoningEffort,
         );
+        unawaited(
+          ref
+              .read(paStateProvider.notifier)
+              .syncRuntimeSilently(
+                backendKey: selected.backendKey,
+                model: selected.model,
+              ),
+        );
+      } else {
+        ref.read(paPreferredModelProvider.notifier).state = (
+          backendKey: selected.backendKey,
+          model: selected.model ?? '',
+          reasoningEffort: selected.reasoningEffort,
+        );
+        setState(() => _defaultBackendKey = selected.backendKey);
       }
     } catch (error) {
       if (mounted && identical(api, ref.read(apiClientProvider))) {
         final s = AppStrings.of(context);
+        final message = ApiClient.isPaUnsupportedError(error)
+            ? s.paRuntimeUnsupported
+            : s.paModelSwitchFailed('$error');
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text(s.paModelSwitchFailed('$error'))));
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
     } finally {
       _modelSheetOpen = false;
@@ -693,6 +773,9 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     final activeSessionId = ref.watch(paActiveSessionIdProvider);
     final localEntries = ref.watch(paChatProvider);
     final preferred = ref.watch(paPreferredModelProvider);
+    final paState = ref.watch(
+      paStateProvider.select((v) => v.valueOrNull?.data?.paState),
+    );
     final summary = activeSessionId == null
         ? null
         : ref.watch(
@@ -734,11 +817,18 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
 
     final metaModel = _meta['model'] as String? ?? '';
     final sessionModel = summary?.model ?? fetched?.model ?? '';
+    final stateModel = paState?.model ?? '';
     final model = activeSessionId != null
         ? (sessionModel.isNotEmpty
               ? sessionModel
-              : (metaModel.isNotEmpty ? metaModel : (preferred?.model ?? '')))
-        : (preferred?.model ?? '');
+              : (metaModel.isNotEmpty
+                    ? metaModel
+                    : (stateModel.isNotEmpty
+                          ? stateModel
+                          : (preferred?.model ?? ''))))
+        : ((preferred?.model ?? '').isNotEmpty
+              ? preferred!.model
+              : stateModel);
     final effort = activeSessionId != null
         ? (summary?.reasoningEffort ??
               fetched?.reasoningEffort ??
@@ -756,9 +846,14 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               fetched?.runtimeBackendKey ??
               fetched?.backendKey ??
               _meta['backend_key'] as String? ??
+              paState?.backendKey ??
               preferred?.backendKey ??
               _defaultBackendKey)
-        : (preferred?.backendKey ?? _defaultBackendKey);
+        : (preferred?.backendKey ?? paState?.backendKey ?? _defaultBackendKey);
+    final backendLabel = _displayBackendLabel(resolvedBackendKey);
+    final runtimeTooltip = backendLabel != null
+        ? '$backendLabel · $modelLabel'
+        : (model.isEmpty ? s.paChooseModelTooltip : modelLabel);
 
     final merged = _mergedItems(localEntries);
     final transcriptEntries = buildTranscript([
@@ -947,15 +1042,13 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                     children: [
                       Flexible(
                         child: Tooltip(
-                          message: model.isEmpty
-                              ? s.paChooseModelTooltip
-                              : modelLabel,
+                          message: runtimeTooltip,
                           child: InkWell(
                             key: const ValueKey('pa-chat-model-button'),
                             borderRadius: BorderRadius.circular(8),
                             onTap: _modelApplying
                                 ? null
-                                : () => _chooseModel(
+                                : () => _chooseRuntime(
                                     activeSessionId: activeSessionId,
                                     resolvedBackendKey: resolvedBackendKey,
                                     currentModel: model,
@@ -969,6 +1062,33 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
+                                  if (backendLabel != null) ...[
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 130,
+                                      ),
+                                      child: Text(
+                                        backendLabel,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: colors.onSurface.withValues(
+                                            alpha: .82,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    Text(
+                                      ' · ',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: colors.onSurfaceVariant
+                                            .withValues(alpha: .72),
+                                      ),
+                                    ),
+                                  ],
                                   Flexible(
                                     child: Text(
                                       modelLabel,

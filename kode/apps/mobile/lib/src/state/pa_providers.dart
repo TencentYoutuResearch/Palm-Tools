@@ -50,6 +50,68 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
     }
     state = await AsyncValue.guard(() => _fetch(api));
   }
+
+  /// Updates PA runtime (`PUT /api/v1/pa/runtime`). When the server rotates to
+  /// a new PA session, immediately updates `paDiscoveredSessionIdProvider` and
+  /// refreshes `paStateProvider` so the chat stream switches seamlessly.
+  Future<PaRuntimeUpdateResponse> updateRuntime({
+    String? backendKey,
+    String? model,
+    String? reasoningEffort,
+  }) async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) {
+      throw ApiException(0, 'offline', 'No active endpoint');
+    }
+    final res = await api.updatePaRuntime(
+      backendKey: backendKey,
+      model: model,
+    );
+    final effectiveBackend = res.backendKey ?? backendKey;
+    final effectiveModel = res.model ?? model ?? '';
+    ref.read(paPreferredModelProvider.notifier).state = (
+      backendKey: effectiveBackend,
+      model: effectiveModel,
+      reasoningEffort: reasoningEffort,
+    );
+    if (res.sessionId != null) {
+      ref.read(paDiscoveredSessionIdProvider.notifier).state = res.sessionId;
+    }
+    final existing = state.valueOrNull?.data;
+    if (existing != null) {
+      state = AsyncData(
+        PaLoadResult.ready(
+          existing.copyWith(
+            paState: existing.paState.copyWith(
+              backendKey: effectiveBackend,
+              model: effectiveModel.isNotEmpty ? effectiveModel : null,
+              activeSessionCursor: res.sessionId != null
+                  ? '${res.sessionId}'
+                  : existing.paState.activeSessionCursor,
+            ),
+          ),
+        ),
+      );
+    }
+    await refresh();
+    return res;
+  }
+
+  /// Best-effort runtime sync after an in-place model switch. Ignores 404 on
+  /// older servers that do not yet expose `PUT /api/v1/pa/runtime`.
+  Future<void> syncRuntimeSilently({
+    String? backendKey,
+    String? model,
+  }) async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) return;
+    try {
+      await api.updatePaRuntime(backendKey: backendKey, model: model);
+      await refresh();
+    } catch (_) {
+      // Optional sync for servers supporting PUT /api/v1/pa/runtime.
+    }
+  }
 }
 
 final paStateProvider =
@@ -306,16 +368,35 @@ class PaChatEntry {
   );
 }
 
-/// Preferred PA model chosen before the persistent PA session exists.
+/// Preferred PA model chosen before the persistent PA session exists or
+/// persisted after a runtime update.
 typedef PaModelPreference = ({
   String? backendKey,
   String model,
   String? reasoningEffort,
 });
 
+/// Effective PA runtime selection (`backendKey` + `model`).
+typedef PaRuntimeState = ({String? backendKey, String? model});
+
 final paPreferredModelProvider = StateProvider<PaModelPreference?>((ref) {
   ref.watch(endpointProvider);
   return null;
+});
+
+/// Current PA runtime backend & model, combining local preference with
+/// authoritative `GET /api/v1/pa/state`.
+final paRuntimeStateProvider = Provider<PaRuntimeState>((ref) {
+  final paState = ref.watch(
+    paStateProvider.select((v) => v.valueOrNull?.data?.paState),
+  );
+  final preferred = ref.watch(paPreferredModelProvider);
+  return (
+    backendKey: preferred?.backendKey ?? paState?.backendKey,
+    model: (preferred != null && preferred.model.isNotEmpty)
+        ? preferred.model
+        : paState?.model,
+  );
 });
 
 /// Session ID discovered immediately from `POST /api/v1/pa/messages` before
