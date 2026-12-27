@@ -5,6 +5,7 @@ use crate::messaging::{
     Hub,
 };
 use axum::http::StatusCode;
+use kode_relay_protocol::{PaRevisionLifecycle, PaRevisionRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -365,6 +366,185 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
     Ok(json!({"task_id":task.id,"task":task}))
 }
 
+const REVISION_PREFIX: &str = "pa_revision_log:";
+
+pub(super) fn revisions(hub: &Hub) -> Result<Vec<PaRevisionRecord>> {
+    let mut records = hub.ext.store.states_with_prefix(REVISION_PREFIX)?
+        .into_iter()
+        .map(|(_, value)| serde_json::from_value::<PaRevisionRecord>(value))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|error| denied(error.to_string()))?;
+    records.sort_by_key(|record| (record.created_at_ms, record.version));
+    Ok(records)
+}
+
+pub(super) fn revision_account(hub: &Hub, id: &str) -> Result<Option<[String; 3]>> {
+    let value = hub.ext.store.state(&format!("{REVISION_PREFIX}{id}"))?.unwrap_or_default();
+    serde_json::from_value(value["account"].clone()).map_err(|error| denied(error.to_string()))
+}
+
+pub(super) fn save_revision(hub: &Hub, revision: &PaRevisionRecord) -> Result<()> {
+    let key = format!("{REVISION_PREFIX}{}", revision.revision_id);
+    let previous = hub.ext.store.state(&key)?;
+    let ctx = hub.ctx.upgrade();
+    let account = if previous.is_some() {
+        revision_account(hub, &revision.revision_id)?
+    } else {
+        ctx.as_deref().and_then(crate::cloud_sync::CloudSyncManager::pa_profile_account)
+    };
+    let mut value = serde_json::to_value(revision).map_err(|error| denied(error.to_string()))?;
+    value["account"] = json!(account);
+    let outgoing = account.as_ref().map(|_| {
+        let mut summary = value.clone();
+        if let Some(fields) = summary.as_object_mut() {
+            fields.remove("account");
+            fields.remove("prior_value");
+            fields.remove("payload");
+        }
+        summary["payload"] = Value::Null;
+        let id = format!("task-pa-summary-{}-{:?}-{}",
+            revision.revision_id, revision.lifecycle, revision.evaluated_at_ms.unwrap_or_default());
+        kode_relay_protocol::PaGlobalProposal {
+            id,
+            category: "pa_revision_summary".into(),
+            status: "done".into(),
+            version: revision.version,
+            target_device_id: None,
+            evidence: String::new(),
+            payload: summary,
+        }
+    });
+    hub.ext.store.save_pa_revision(&key, &value, account.as_ref().zip(outgoing.as_ref()))?;
+    if let Some(ctx) = ctx.filter(|_| outgoing.is_some()) {
+        crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
+    }
+    Ok(())
+}
+
+fn trial(hub: &Hub, proposal_id: &str, kind: &str, scope: &str, prior: Value) -> Result<PaRevisionRecord> {
+    if let Some(value) = hub.ext.store.state(&format!("{REVISION_PREFIX}{proposal_id}"))? {
+        return serde_json::from_value(value).map_err(|error| denied(error.to_string()));
+    }
+    let now = crate::now_ms() as i64;
+    let version = revisions(hub)?.iter().filter(|record| record.kind == kind)
+        .map(|record| record.version).max().unwrap_or_default() + 1;
+    Ok(PaRevisionRecord {
+        revision_id: proposal_id.into(),
+        kind: kind.into(),
+        version,
+        proposal_id: Some(proposal_id.into()),
+        scope_key: scope.into(),
+        lifecycle: PaRevisionLifecycle::Trial,
+        payload: Value::Null,
+        prior_value: Some(prior),
+        baseline_metrics: Some(super::role_eval::compute_eval_metrics(hub, scope, now - WEEK as i64, now - 1)?),
+        observed_metrics: None,
+        created_at_ms: now,
+        evaluated_at_ms: None,
+    })
+}
+
+fn partner_config(bot: &Bot) -> Value {
+    json!({"model": bot.model, "backend_key": bot.backend_key, "tagline": bot.tagline})
+}
+
+fn partner_memory_workspace(bot: &Bot, root: &std::path::Path) -> Result<std::path::PathBuf> {
+    let workspace = bot.ensure_workspace(root).map_err(|err| denied(err.to_string()))?;
+    let expected = root.canonicalize().map_err(|err| denied(err.to_string()))?;
+    let workspace = workspace.canonicalize().map_err(|err| denied(err.to_string()))?;
+    if !workspace.starts_with(&expected) {
+        return Err(denied("Partner workspace is outside the partner root"));
+    }
+    if std::fs::symlink_metadata(workspace.join("MEMORY.md")).is_ok_and(|meta| meta.len() > 1_048_576) {
+        return Err(denied("Partner MEMORY.md exceeds 1 MiB"));
+    }
+    Ok(workspace)
+}
+
+pub(super) fn revert_revision(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
+    let _gate = hub.ext.approval_gate.lock();
+    revert_locked(hub, revision_id)
+}
+
+fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
+    let mut revision = revisions(hub)?.into_iter().find(|record| record.revision_id == revision_id)
+        .ok_or_else(|| Error(StatusCode::NOT_FOUND, "PA revision not found".into()))?;
+    if revision.lifecycle == PaRevisionLifecycle::Reverted {
+        return Ok(revision);
+    }
+    let prior = revision.prior_value.clone().unwrap_or_default();
+    match revision.kind.as_str() {
+        kind @ ("pa-dod" | "delegation-roles") => {
+            {
+                let _config_gate = hub.gate.lock();
+                let current = hub.store.document(kind)?;
+                if current["value"] != revision.payload && current["value"] != prior {
+                    return Err(Error(StatusCode::CONFLICT, "PA configuration changed after this revision".into()));
+                }
+                if current["value"] != prior {
+                    let version_key = format!("pa-local-config-version:{}:{kind}", hub.node_id());
+                    let version = hub.store.document(&version_key)?;
+                    hub.store.save_documents([
+                        (kind, current["revision"].as_u64().unwrap_or_default(), prior.clone()),
+                        (&version_key, version["revision"].as_u64().unwrap_or_default(),
+                            json!(version["value"].as_i64().unwrap_or_default() + 1)),
+                    ])?;
+                }
+            }
+            let payload = if prior.is_null() { json!([]) } else { prior };
+            if let Some(account) = revision_account(hub, revision_id)? {
+                hub.ext.store.queue_pa_proposal(&account, &kode_relay_protocol::PaGlobalProposal {
+                    id: format!("task-pa-rollback-{revision_id}"),
+                    category: if kind == "pa-dod" { "verification_dod" } else { "delegation_route_revision" }.into(),
+                    status: "done".into(),
+                    version: crate::now_ms() as i64,
+                    target_device_id: None,
+                    evidence: String::new(),
+                    payload: json!({"applied_config":payload, "config_mode":"replace",
+                        "action_taken":"approve_once", "reverts_revision_id":revision_id}),
+                })?;
+            }
+        }
+        "tune_partner_config" => {
+            let (mut bot, _) = bots::resolve(hub, &revision.scope_key).map_err(|err| denied(err.to_string()))?;
+            if partner_config(&bot) != revision.payload && partner_config(&bot) != prior {
+                return Err(Error(StatusCode::CONFLICT, "Partner configuration changed after this revision".into()));
+            }
+            bot.model = prior["model"].as_str().map(str::to_owned);
+            bot.tagline = prior["tagline"].as_str().map(str::to_owned);
+            bot.backend_key = prior["backend_key"].as_str().ok_or_else(|| denied("Missing backend snapshot"))?.into();
+            bots::change(hub, bots::Change::Upsert { bot }).map_err(|err| denied(err.to_string()))?;
+        }
+        "evolve_partner_memory" => {
+            let (bot, root) = bots::resolve(hub, &revision.scope_key).map_err(|err| denied(err.to_string()))?;
+            let workspace = partner_memory_workspace(&bot, &root)?;
+            let existing = crate::messaging::bot_prompt::read_safe_rule_file(&workspace, &workspace, "MEMORY.md").map_err(anyhow::Error::from)?;
+            if json!(existing) != revision.payload["memory"] && json!(existing) != prior {
+                return Err(Error(StatusCode::CONFLICT, "Partner memory changed after this revision".into()));
+            }
+            if let Some(fact_id) = revision.payload["fact_id"].as_str() {
+                let memory = hub.ctx.upgrade().and_then(|ctx| ctx.effective_memory())
+                    .ok_or_else(|| denied("Memory store is unavailable"))?;
+                let mut memory = memory.store.try_lock().map_err(|_| {
+                    Error(StatusCode::SERVICE_UNAVAILABLE, "Memory store busy; retry rollback".into())
+                })?;
+                memory.deprecate(fact_id, "PA revision reverted")?;
+            }
+            if let Some(before) = prior.as_str() {
+                crate::messaging::bot_prompt::write_if_changed_atomic(
+                    &workspace, "MEMORY.md", before, existing.as_deref(),
+                ).map_err(anyhow::Error::from)?;
+            } else if existing.is_some() {
+                std::fs::remove_file(workspace.join("MEMORY.md")).map_err(anyhow::Error::from)?;
+            }
+        }
+        _ => return Err(denied("Unsupported PA revision kind")),
+    }
+    revision.lifecycle = PaRevisionLifecycle::Reverted;
+    save_revision(hub, &revision)?;
+    Ok(revision)
+}
+
 fn apply_evolution(hub: &Hub, id: &str, evolution: Evolution) -> Result<()> {
     let apply = |bot| bots::change(hub, bots::Change::Upsert { bot }).map_err(|err| denied(err.to_string()));
     match evolution {
@@ -378,27 +558,22 @@ fn apply_evolution(hub: &Hub, id: &str, evolution: Evolution) -> Result<()> {
         }
         Evolution::TunePartnerConfig { bot_id, model, backend_key, tagline } => {
             let (mut bot, _) = bots::resolve(hub, &bot_id).map_err(|err| denied(err.to_string()))?;
+            let mut revision = trial(hub, id, "tune_partner_config", &bot_id, partner_config(&bot))?;
             if model.is_some() { bot.model = model; }
             if tagline.is_some() { bot.tagline = tagline; }
             if let Some(backend_key) = backend_key { bot.backend_key = backend_key; }
+            revision.payload = partner_config(&bot);
             apply(bot)?;
+            save_revision(hub, &revision)?;
         }
         Evolution::EvolvePartnerMemory { bot_id, rule } => {
             use kode_memory::{fact::Scope, store::{ProposeResult, Verdict}};
             let (bot, root) = bots::resolve(hub, &bot_id).map_err(|err| denied(err.to_string()))?;
-            let workspace = bot.ensure_workspace(&root).map_err(|err| denied(err.to_string()))?;
-            let expected = root.canonicalize().map_err(|err| denied(err.to_string()))?;
-            let workspace = workspace.canonicalize().map_err(|err| denied(err.to_string()))?;
-            if !workspace.starts_with(&expected) {
-                return Err(denied("Partner workspace is outside the partner root"));
-            }
-            let path = workspace.join("MEMORY.md");
-            if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.len() > 1_048_576) {
-                return Err(denied("Partner MEMORY.md exceeds 1 MiB"));
-            }
+            let workspace = partner_memory_workspace(&bot, &root)?;
             let existing = crate::messaging::bot_prompt::read_safe_rule_file(
                 &workspace, &workspace, "MEMORY.md",
             ).map_err(|err| denied(err.to_string()))?;
+            let mut revision = trial(hub, id, "evolve_partner_memory", &bot_id, json!(existing))?;
             let marker = format!("<!-- {id} -->");
             let memory = hub.ctx.upgrade().and_then(|ctx| ctx.effective_memory())
                 .ok_or_else(|| denied("Memory store is unavailable"))?;
@@ -412,22 +587,29 @@ fn apply_evolution(hub: &Hub, id: &str, evolution: Evolution) -> Result<()> {
                 memory.propose(id, None, Scope::Bot(bot_id), &rule, vec![], None, None,
                     None, false, None, None).map_err(|err| denied(err.to_string()))?
             };
-            match result {
+            let fact_id = match result {
                 ProposeResult::Accepted { id } => {
                     memory.review(&id, Verdict::Approve).map_err(|err| denied(err.to_string()))?;
+                    Some(id)
                 }
-                ProposeResult::AutoCommitted { .. } | ProposeResult::Promoted { .. }
-                | ProposeResult::Merged { .. } | ProposeResult::Duplicate(_) => {}
+                ProposeResult::AutoCommitted { id } => Some(id),
+                ProposeResult::Promoted { .. } | ProposeResult::Merged { .. }
+                | ProposeResult::Duplicate(_) => None,
                 _ => return Err(denied("Memory store did not admit the rule")),
-            }
+            };
             let before = existing.as_deref().unwrap_or_default();
+            if !before.contains(&marker) || revision.payload.is_null() {
+                revision.payload = json!({"memory":existing, "fact_id":fact_id});
+            }
             if !before.contains(&marker) {
                 let rule = rule.split_whitespace().collect::<Vec<_>>().join(" ");
                 let next = format!("{before}\n{marker}\n- {rule}\n");
                 crate::messaging::bot_prompt::write_if_changed_atomic(
                     &workspace, "MEMORY.md", &next, existing.as_deref(),
                 ).map_err(|err| denied(err.to_string()))?;
+                revision.payload["memory"] = json!(next);
             }
+            save_revision(hub, &revision)?;
         }
     }
     Ok(())
@@ -449,6 +631,24 @@ pub(super) fn review(hub: &Hub, id: &str, action: Review) -> Result<TaskRecord> 
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Proposal not found".into()))?;
     if task.kind != "proposal" || task.status != "needs_user" {
         return Err(denied("Proposal is no longer awaiting review"));
+    }
+    if task.payload["proposal"]["category"] == "evolution_revert_or_tune" {
+        if matches!(action, Review::Draft) {
+            return Err(denied("Revision recovery requires an approval decision"));
+        }
+        if matches!(action, Review::Approve | Review::Trust) {
+            let revision_id = task.payload["proposal"]["revision_id"].as_str()
+                .ok_or_else(|| denied("Missing PA revision ID"))?;
+            revert_locked(hub, revision_id)?;
+        }
+        let ignored = matches!(action, Review::Ignore);
+        task.status = if ignored { "cancelled" } else { "done" }.into();
+        task.updated = crate::now_ms();
+        task.closed = Some(task.updated);
+        task.payload["proposal"]["action_taken"] = json!(if ignored { "ignore_demote" } else { "approve_once" });
+        store.save_proposal_decision(&task, &[])?;
+        hub.ext.watches.changed(hub);
+        return Ok(task);
     }
     if let Some(evolution) = task.payload["proposal"].get("evolution") {
         let decision = match action {
@@ -517,6 +717,9 @@ pub(super) fn review(hub: &Hub, id: &str, action: Review) -> Result<TaskRecord> 
         } else {
             config.clone()
         };
+        let scope = config.as_array().and_then(|items| items.first())
+            .and_then(|item| item["task_type"].as_str()).unwrap_or("*");
+        let mut revision = trial(hub, id, kind, scope, hub.store.document(kind)?["value"].clone())?;
         let applied_config = config.clone();
         crate::messaging::delegation_roles::apply_pa_config_mode(
             hub,
@@ -528,20 +731,19 @@ pub(super) fn review(hub: &Hub, id: &str, action: Review) -> Result<TaskRecord> 
                 payload: config,
             },
         ).map_err(|err| denied(err.to_string()))?;
+        revision.payload = hub.store.document(kind)?["value"].clone();
+        save_revision(hub, &revision)?;
         proposal["applied_config"] = applied_config;
         proposal["action_taken"] = json!("approve_once");
         task.status = "done".into();
         task.updated = now;
         task.closed = Some(now);
-        store.save_proposal_decision(&task, &[])?;
+        let ctx = hub.ctx.upgrade();
+        let account = ctx.as_deref().and_then(crate::cloud_sync::CloudSyncManager::pa_profile_account);
+        store.save_approved_pa_config(&task, account.as_ref())?;
         hub.ext.watches.changed(hub);
-        if let Some(ctx) = hub.ctx.upgrade() {
-            if let Some(account) = crate::cloud_sync::CloudSyncManager::pa_profile_account(&ctx) {
-                let reviewed = super::pa_proposal(task.clone());
-                tokio::spawn(async move {
-                    crate::cloud_sync::CloudSyncManager::sync_pa_proposal(&ctx, &account, &reviewed).await;
-                });
-            }
+        if let Some(ctx) = ctx {
+            crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
         }
         return Ok(task);
     }

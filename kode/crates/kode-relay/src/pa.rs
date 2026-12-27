@@ -466,6 +466,51 @@ pub(crate) async fn review(
     ).into_response())
 }
 
+pub(crate) async fn revisions(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+) -> Result<axum::response::Response, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let mut revisions = db.list_pa_revisions(&caller.user_id).map_err(storage_error)?;
+    if let Some(device_id) = primary_for_partner_comms(&caller)? {
+        if let Ok((200, value)) = crate::setup::request(
+            &relay, &caller, &device_id, "pa.revisions.list", json!({}),
+        ).await {
+            if let Ok(local) = serde_json::from_value::<Vec<kode_relay_protocol::PaRevisionRecord>>(
+                value["revisions"].clone(),
+            ) {
+                for record in local {
+                    revisions.retain(|previous| previous.revision_id != record.revision_id
+                        && previous.proposal_id.as_deref() != Some(&record.revision_id));
+                    revisions.push(record);
+                }
+            }
+        }
+    }
+    revisions.sort_by_key(|record| (record.created_at_ms, record.version));
+    Ok(axum::response::IntoResponse::into_response(Json(json!({"revisions": revisions}))))
+}
+
+pub(crate) async fn revert_revision(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    if id.starts_with("pa-dod:") || id.starts_with("delegation-roles:") {
+        let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+        let (record, patch) = db.revert_pa_config_revision(&caller.user_id, &id, now_ms() as i64)
+            .map_err(|error| ApiError::Conflict(error.to_string()))?
+            .ok_or_else(|| ApiError::NotFound("Unknown PA revision".into()))?;
+        broadcast_config(&caller, patch);
+        return Ok(axum::response::IntoResponse::into_response(Json(json!({"revision":record}))));
+    }
+    let device_id = primary_for_partner_comms(&caller)?.ok_or(ApiError::Unavailable)?;
+    let reply = crate::setup::request(&relay, &caller, &device_id, "pa.revisions.revert", json!({"id":id})).await?;
+    Ok(crate::setup::response(reply))
+}
+
 pub(crate) async fn sync_proposal(
     State(relay): State<RelayState>,
     headers: HeaderMap,
@@ -476,6 +521,12 @@ pub(crate) async fn sync_proposal(
         return Err(ApiError::BadRequest("Invalid local proposal ID".into()));
     }
     let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    if proposal.category == "pa_revision_summary" {
+        let record = serde_json::from_value(proposal.payload)
+            .map_err(|_| ApiError::BadRequest("Invalid PA revision summary".into()))?;
+        db.sync_pa_revision_summary(&caller.user_id, record).map_err(storage_error)?;
+        return Ok(Json(json!({"synced": true})));
+    }
     let patch = db.sync_reviewed_pa_proposal(&caller.user_id, &proposal, now_ms() as i64)
         .map_err(|error| {
             tracing::warn!(%error, "Could not sync approved PA proposal");

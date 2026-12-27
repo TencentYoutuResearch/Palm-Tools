@@ -21,6 +21,15 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             user_id TEXT NOT NULL, kind TEXT NOT NULL, version INTEGER NOT NULL,
             payload_json TEXT NOT NULL, PRIMARY KEY(user_id, kind)
          );
+         CREATE TABLE IF NOT EXISTS pa_config_revision_log (
+            user_id TEXT NOT NULL, revision_id TEXT NOT NULL, kind TEXT NOT NULL,
+            version INTEGER NOT NULL, lifecycle TEXT NOT NULL, body_json TEXT NOT NULL,
+            PRIMARY KEY(user_id, revision_id)
+         );
+         CREATE INDEX IF NOT EXISTS pa_config_revision_log_version
+            ON pa_config_revision_log(user_id, kind, version);
+         CREATE INDEX IF NOT EXISTS pa_config_revision_log_lifecycle
+            ON pa_config_revision_log(user_id, lifecycle);
          CREATE TABLE IF NOT EXISTS pa_state (
             user_id TEXT PRIMARY KEY NOT NULL,
             primary_device_id TEXT,

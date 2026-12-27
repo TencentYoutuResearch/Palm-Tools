@@ -310,6 +310,20 @@ pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) 
             }
         };
     }
+    if matches!(kind, "pa.revisions.list" | "pa.revisions.revert") {
+        let id = if kind == "pa.revisions.revert" {
+            let Some(id) = payload["id"].as_str().filter(|id| crate::messaging::model::valid_id(id)) else {
+                return (400, json!({"error":"Invalid PA revision ID"}));
+            };
+            Some(id)
+        } else {
+            None
+        };
+        return match crate::messaging::ext::pa_revision_view(&ctx, id, true) {
+            Ok(value) => (200, value),
+            Err(error) => (error.0.as_u16(), json!({"error":error.1})),
+        };
+    }
     if kind == "pa.team.proposals.list" || kind == "pa.team.proposals.review" {
         use crate::messaging::pa_local;
         let result = if kind == "pa.team.proposals.list" {

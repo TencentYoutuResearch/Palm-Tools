@@ -407,3 +407,38 @@ mod tests {
         assert_eq!(json["taste_slots"]["verification_rigor"], "");
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaRevisionLifecycle {
+    Trial,
+    Validated,
+    Reverted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaEvalMetrics {
+    pub sample_count: u32,
+    pub rework_rate: f64,
+    pub user_correction_rate: f64,
+    pub effective_tokens_per_resolved: f64,
+    pub first_pass_approval_rate: f64,
+    pub window_start_ms: i64,
+    pub window_end_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaRevisionRecord {
+    pub revision_id: String,
+    pub kind: String,
+    pub version: i64,
+    pub proposal_id: Option<String>,
+    pub scope_key: String,
+    pub lifecycle: PaRevisionLifecycle,
+    pub payload: Value,
+    pub prior_value: Option<Value>,
+    pub baseline_metrics: Option<PaEvalMetrics>,
+    pub observed_metrics: Option<PaEvalMetrics>,
+    pub created_at_ms: i64,
+    pub evaluated_at_ms: Option<i64>,
+}

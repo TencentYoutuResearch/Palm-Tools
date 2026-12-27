@@ -358,6 +358,8 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/pa/threads/rotate", post(pa::rotate))
         .route("/api/v1/pa/runtime", axum::routing::put(pa::runtime))
         .route("/api/v1/pa/messages", post(pa::message))
+        .route("/api/v1/pa/revisions", get(pa::revisions))
+        .route("/api/v1/pa/revisions/:id/revert", post(pa::revert_revision))
         .route("/api/v1/pa/proposals", get(pa::proposals))
         .route("/api/v1/pa/proposals/sync", put(pa::sync_proposal))
         .route("/api/v1/pa/proposals/:id/review", post(pa::review))

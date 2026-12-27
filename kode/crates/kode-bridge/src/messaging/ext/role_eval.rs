@@ -413,3 +413,215 @@ mod pa_tests {
         assert!(pa_task_rework(&tree, "remote", 12).is_none());
     }
 }
+
+pub(super) fn compute_eval_metrics(
+    hub: &Hub,
+    scope_key: &str,
+    since_ms: i64,
+    until_ms: i64,
+) -> anyhow::Result<kode_relay_protocol::PaEvalMetrics> {
+    let ledger = super::super::pa_local::eval_ledger(hub)?;
+    let tree = hub.store.document(session_tree::DOCUMENT)?;
+    let tasks = hub.ext.store.evaluation_tasks(since_ms, until_ms)?;
+    let (_, roster) = crate::messaging::bots::roster(hub)?;
+    let links = tree["value"]["links"].as_object();
+    let mut start = HashMap::new();
+    let mut histories = HashMap::<&str, Vec<_>>::new();
+    let mut aliases = HashMap::<u64, &str>::new();
+    for entry in &ledger {
+        if let Some(id) = entry.runtime_id {
+            aliases.insert(id, entry.session.as_str());
+        }
+        if (entry.timestamp_ms as i64) < since_ms {
+            start.insert(entry.session.as_str(), entry.tokens);
+        } else if (entry.timestamp_ms as i64) <= until_ms {
+            histories.entry(entry.session.as_str()).or_default().push(entry);
+        }
+    }
+    let mut samples = 0;
+    let mut resolved = 0;
+    let mut reworked = 0;
+    let mut first_pass = 0;
+    let mut tokens = 0u64;
+    let mut corrected = 0;
+    let mut turns = 0;
+    let mut counted_turn_sessions = HashSet::new();
+    for task in &tasks {
+        let mut sessions = HashSet::new();
+        let mut attempts = 0;
+        let mut matches_bot = scope_key == task.bot;
+        if let Some(links) = links {
+            for (key, link) in links.iter().filter(|(_, link)| link["task_id"] == task.id) {
+                attempts += 1;
+                if link["child_node_id"].is_null() {
+                    matches_bot |= roster.adopted.get(key).is_some_and(|id| id == scope_key);
+                    let session = link["child_id"].as_u64().and_then(|id| aliases.get(&id).copied());
+                    sessions.insert(session.unwrap_or(key.as_str()));
+                }
+            }
+        }
+        if task.payload["session_node_id"].is_null() {
+            if let Some(session) = task.session_id.and_then(|id| aliases.get(&id).copied())
+                .or(task.session_uuid.as_deref())
+            {
+                sessions.insert(session);
+            }
+        }
+        if scope_key != "*" && !matches_bot && task.payload["task_type"] != scope_key
+            && !sessions.iter().any(|session| histories.get(session)
+                .is_some_and(|history| history.iter().any(|entry| entry.task_type == scope_key)))
+        {
+            continue;
+        }
+        samples += 1;
+        let rework = attempts >= 2 || task.payload["pa_review_rejected"] == true;
+        reworked += u32::from(rework);
+        let done = matches!(task.status.as_str(), "done" | "completed");
+        resolved += u32::from(done);
+        first_pass += u32::from(done && !rework);
+        for session in sessions {
+            let Some(history) = histories.get(session) else { continue };
+            if done {
+                let before = start.get(session).copied().unwrap_or_default();
+                let last = history.last().map_or(before, |entry| entry.tokens);
+                tokens = tokens.saturating_add(last.saturating_sub(before));
+            }
+            if counted_turn_sessions.insert(session) {
+                for entry in history.iter().filter(|entry| entry.user_turn) {
+                    turns += 1;
+                    corrected += u32::from(entry.corrected);
+                }
+            }
+        }
+    }
+    let rate = |num: f64, denom: u32| if denom == 0 { 0.0 } else { num / f64::from(denom) };
+    Ok(kode_relay_protocol::PaEvalMetrics {
+        sample_count: resolved,
+        rework_rate: rate(f64::from(reworked), samples),
+        user_correction_rate: rate(f64::from(corrected), turns),
+        effective_tokens_per_resolved: rate(tokens as f64, resolved),
+        first_pass_approval_rate: rate(f64::from(first_pass), resolved),
+        window_start_ms: since_ms,
+        window_end_ms: until_ms,
+    })
+}
+
+const EVAL_WINDOW_MS: i64 = 7 * 86_400_000;
+
+#[derive(Debug, PartialEq, Eq)]
+enum TrialOutcome {
+    Promote,
+    Regress,
+    Unchanged,
+}
+
+fn trial_outcome(
+    baseline: &kode_relay_protocol::PaEvalMetrics,
+    observed: &kode_relay_protocol::PaEvalMetrics,
+) -> TrialOutcome {
+    if baseline.sample_count == 0 || observed.sample_count == 0 {
+        return TrialOutcome::Unchanged;
+    }
+    let costly = observed.effective_tokens_per_resolved > baseline.effective_tokens_per_resolved
+        && observed.effective_tokens_per_resolved >= 1.2 * baseline.effective_tokens_per_resolved;
+    if observed.rework_rate > baseline.rework_rate
+        || (costly && observed.rework_rate >= baseline.rework_rate)
+    {
+        return TrialOutcome::Regress;
+    }
+    if observed.rework_rate <= baseline.rework_rate
+        && observed.user_correction_rate <= baseline.user_correction_rate
+        && (observed.rework_rate < baseline.rework_rate
+            || observed.user_correction_rate < baseline.user_correction_rate
+            || observed.first_pass_approval_rate > baseline.first_pass_approval_rate)
+    {
+        return TrialOutcome::Promote;
+    }
+    TrialOutcome::Unchanged
+}
+
+pub(super) fn evaluate_trial_revisions(hub: &Hub, now_ms: i64) -> Result<()> {
+    use kode_relay_protocol::PaRevisionLifecycle;
+    use serde_json::json;
+    let _gate = hub.ext.approval_gate.lock();
+    let mut changed = false;
+    for mut revision in super::proposals::revisions(hub)? {
+        if revision.lifecycle != PaRevisionLifecycle::Trial || revision.evaluated_at_ms.is_some() {
+            continue;
+        }
+        let end = now_ms.min(revision.created_at_ms.saturating_add(EVAL_WINDOW_MS));
+        let observed = compute_eval_metrics(hub, &revision.scope_key, revision.created_at_ms, end)?;
+        if observed.sample_count < 5 && end - revision.created_at_ms < EVAL_WINDOW_MS {
+            continue;
+        }
+        match revision.baseline_metrics.as_ref().map(|baseline| trial_outcome(baseline, &observed)) {
+            Some(TrialOutcome::Promote) => revision.lifecycle = PaRevisionLifecycle::Validated,
+            Some(TrialOutcome::Regress) => {
+                let id = format!("task-pa-revert-{}", revision.revision_id);
+                if hub.ext.store.task(&id)?.is_none() {
+                    let now = now_ms as u64;
+                    hub.ext.store.save_task(&TaskRecord {
+                        id,
+                        bot: "pa".into(),
+                        kind: "proposal".into(),
+                        title: "Review PA revision for rollback or tuning".into(),
+                        detail: "Observed rework or effective token cost exceeded the baseline.".into(),
+                        status: "needs_user".into(),
+                        reason: String::new(),
+                        payload: json!({"proposal": {
+                            "category": "evolution_revert_or_tune",
+                            "revision_id": revision.revision_id,
+                            "evidence": {
+                                "baseline_metrics": revision.baseline_metrics,
+                                "observed_metrics": observed,
+                            },
+                        }}),
+                        session_id: None, session_uuid: None, due: None, nudged: 0,
+                        last_activity: now, created: now, updated: now, closed: None,
+                    })?;
+                    changed = true;
+                }
+            }
+            _ => {}
+        }
+        revision.observed_metrics = Some(observed);
+        revision.evaluated_at_ms = Some(now_ms);
+        super::proposals::save_revision(hub, &revision)?;
+    }
+    if changed {
+        hub.ext.watches.changed(hub);
+        if let Some(ctx) = hub.ctx.upgrade() {
+            crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use super::*;
+    use kode_relay_protocol::PaEvalMetrics;
+
+    #[test]
+    fn role_eval_detects_improvement_and_twenty_percent_token_regression() {
+        let baseline = PaEvalMetrics {
+            sample_count: 5,
+            rework_rate: 0.4,
+            user_correction_rate: 0.2,
+            effective_tokens_per_resolved: 100.0,
+            first_pass_approval_rate: 0.6,
+            window_start_ms: 0,
+            window_end_ms: 1,
+        };
+        let mut observed = baseline.clone();
+        observed.effective_tokens_per_resolved = 119.0;
+        assert_eq!(trial_outcome(&baseline, &observed), TrialOutcome::Unchanged);
+        observed.effective_tokens_per_resolved = 120.0;
+        assert_eq!(trial_outcome(&baseline, &observed), TrialOutcome::Regress);
+        observed.rework_rate = 0.2;
+        observed.first_pass_approval_rate = 0.8;
+        assert_eq!(trial_outcome(&baseline, &observed), TrialOutcome::Promote);
+        observed.sample_count = 0;
+        assert_eq!(trial_outcome(&baseline, &observed), TrialOutcome::Unchanged);
+    }
+}

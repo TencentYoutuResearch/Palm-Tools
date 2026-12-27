@@ -1051,6 +1051,81 @@ pub(super) fn pa_proposals(
         .collect())
 }
 
+pub(super) fn evaluate_pa_revisions(hub: &Hub) {
+    if let Err(error) = role_eval::evaluate_trial_revisions(hub, crate::now_ms() as i64) {
+        tracing::warn!(?error, "Could not evaluate PA revisions");
+    }
+}
+
+pub(crate) fn pa_revision_view(ctx: &crate::Ctx, revert_id: Option<&str>, relay: bool) -> Result<Value> {
+    let hub = ctx.node_hub.lock().upgrade()
+        .ok_or_else(|| Error(StatusCode::SERVICE_UNAVAILABLE, "PA host unavailable".into()))?;
+    let account = if relay {
+        Some(crate::cloud_sync::CloudSyncManager::pa_profile_account(ctx)
+            .ok_or_else(|| Error(StatusCode::SERVICE_UNAVAILABLE, "PA account unavailable".into()))?)
+    } else {
+        None
+    };
+    let visible = |id: &str| -> Result<bool> {
+        Ok(match account.as_ref() {
+            Some(account) => proposals::revision_account(&hub, id)?.as_ref() == Some(account),
+            None => true,
+        })
+    };
+    let summarize = |mut revision: kode_relay_protocol::PaRevisionRecord| {
+        revision.prior_value = None;
+        revision.payload = Value::Null;
+        revision
+    };
+    if let Some(id) = revert_id {
+        if !visible(id)? {
+            return Err(Error(StatusCode::NOT_FOUND, "PA revision not found".into()));
+        }
+        return Ok(json!({"revision": summarize(proposals::revert_revision(&hub, id)?)}));
+    }
+    let mut revisions = Vec::new();
+    for record in proposals::revisions(&hub)? {
+        if visible(&record.revision_id)? {
+            revisions.push(summarize(record));
+        }
+    }
+    Ok(json!({"revisions": revisions}))
+}
+
+pub(crate) async fn pa_revisions(
+    axum::Extension(ctx): axum::Extension<Arc<crate::Ctx>>,
+) -> Result<Json<Value>> {
+    pa_revision_view(&ctx, None, false).map(Json)
+}
+
+pub(crate) async fn pa_revert_revision(
+    axum::Extension(ctx): axum::Extension<Arc<crate::Ctx>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    pa_revision_view(&ctx, Some(&id), false).map(Json)
+}
+
+pub(crate) async fn flush_pa_proposals(ctx: &crate::Ctx) {
+    let Some(account) = crate::cloud_sync::CloudSyncManager::pa_profile_account(ctx) else {
+        return;
+    };
+    let Some(hub) = ctx.node_hub.lock().upgrade() else {
+        return;
+    };
+    let result = async {
+        for proposal in hub.ext.store.pending_pa_proposals(&account)? {
+            if !crate::cloud_sync::CloudSyncManager::sync_pa_proposal(ctx, &account, &proposal).await {
+                break;
+            }
+            hub.ext.store.ack_pa_proposal(&account, &proposal.id)?;
+        }
+        anyhow::Ok(())
+    }.await;
+    if let Err(error) = result {
+        tracing::warn!(%error, "Could not drain PA proposal outbox");
+    }
+}
+
 fn pa_proposal(task: store::TaskRecord) -> kode_relay_protocol::PaGlobalProposal {
     let payload = task.payload["proposal"].clone();
     kode_relay_protocol::PaGlobalProposal {

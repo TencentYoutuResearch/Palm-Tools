@@ -262,7 +262,7 @@ async fn pa_reflection_submits_a_reviewable_route_proposal_after_two_reworks() {
 }
 
 #[tokio::test]
-async fn verification_proposal_upserts_dod_without_creating_tasks() {
+async fn proposals_record_baseline_and_restore_dod_snapshot() {
     let s = server().await;
     let bot = partner(&s, "plan", 8).await;
     let (bot, _) = resolve(&s.hub, &bot).unwrap();
@@ -281,6 +281,16 @@ async fn verification_proposal_upserts_dod_without_creating_tasks() {
     assert_eq!(rules["value"][0]["id"], "manual");
     assert_eq!(rules["value"][1]["rule"], "Run crate tests");
     assert_eq!(s.hub.ext.store.tasks(Some(&bot.id), 0).unwrap().len(), 1);
+    let revisions = proposals::revisions(&s.hub).unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0].lifecycle, kode_relay_protocol::PaRevisionLifecycle::Trial);
+    assert_eq!(revisions[0].baseline_metrics.as_ref().unwrap().sample_count, 0);
+    let prior = revisions[0].prior_value.as_ref().unwrap();
+    assert_eq!(prior[1]["rule"], "Run affected tests");
+    let reverted = proposals::revert_revision(&s.hub, id).unwrap();
+    assert_eq!(reverted.lifecycle, kode_relay_protocol::PaRevisionLifecycle::Reverted);
+    assert_eq!(&s.hub.store.document("pa-dod").unwrap()["value"], prior);
+    assert_eq!(proposals::revert_revision(&s.hub, id).unwrap(), reverted);
 }
 
 #[tokio::test]
@@ -295,4 +305,151 @@ async fn team_proposals_apply_cooldown_and_daily_cap() {
     assert_eq!(proposals::team_propose(&s.hub, args.clone()).unwrap_err().0, axum::http::StatusCode::TOO_MANY_REQUESTS);
     args["dedup_key"] = json!("different");
     assert_eq!(proposals::team_propose(&s.hub, args).unwrap_err().0, axum::http::StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn proposals_evaluate_full_samples_and_offer_manual_rollback() {
+    use kode_relay_protocol::PaRevisionLifecycle;
+    let s = server().await;
+    let now = crate::now_ms();
+    let ledger = (0..5).flat_map(|index| {
+        [(format!("improving-{index}"), 90), (format!("regressing-{index}"), 130)]
+            .map(|(session, tokens)| json!({
+                "session":session, "timestamp_ms":now, "task_type":"rust",
+                "tokens":tokens, "user_turn":true, "corrected":false,
+            }))
+    }).collect::<Vec<_>>();
+    s.hub.store.save_document("pa-local", 0, json!({"eval_ledger":ledger})).unwrap();
+
+    for (scope, baseline_rework) in [("improving", 0.4), ("regressing", 0.0), ("expired", 0.0)] {
+        for index in 0..5 {
+            if scope == "expired" {
+                break;
+            }
+            let id = format!("{scope}-{index}");
+            s.hub.ext.store.save_task(&super::super::store::TaskRecord {
+                id: id.clone(), bot: scope.into(), kind: "task".into(), title: id.clone(),
+                detail: String::new(), status: "done".into(), reason: String::new(),
+                payload: Value::Null, session_id: None, session_uuid: Some(id), due: None,
+                nudged: 0, last_activity: now, created: now, updated: now, closed: Some(now),
+            }).unwrap();
+        }
+        let created = if scope == "expired" { now - 7 * 86_400_000 } else { now - 1 };
+        let record = serde_json::from_value(json!({
+            "revision_id":scope,"kind":"pa-dod","version":1,"scope_key":scope,
+            "lifecycle":"trial","payload":[],"prior_value":[],"created_at_ms":created,
+            "baseline_metrics":{
+                "sample_count":5,"rework_rate":baseline_rework,"user_correction_rate":0.0,
+                "effective_tokens_per_resolved":100.0,"first_pass_approval_rate":1.0 - baseline_rework,
+                "window_start_ms":0,"window_end_ms":created - 1,
+            },
+        })).unwrap();
+        proposals::save_revision(&s.hub, &record).unwrap();
+    }
+    super::super::role_eval::evaluate_trial_revisions(&s.hub, now as i64).unwrap();
+    super::super::role_eval::evaluate_trial_revisions(&s.hub, now as i64).unwrap();
+    let revisions = proposals::revisions(&s.hub).unwrap();
+    let improved = revisions.iter().find(|item| item.revision_id == "improving").unwrap();
+    assert_eq!(improved.lifecycle, PaRevisionLifecycle::Validated);
+    assert_eq!(improved.observed_metrics.as_ref().unwrap().sample_count, 5);
+    let regressed = revisions.iter().find(|item| item.revision_id == "regressing").unwrap();
+    assert_eq!(regressed.lifecycle, PaRevisionLifecycle::Trial);
+    let expired = revisions.iter().find(|item| item.revision_id == "expired").unwrap();
+    assert_eq!(expired.observed_metrics.as_ref().unwrap().sample_count, 0);
+    let cards = super::super::pa_proposals(&s.hub, true).unwrap();
+    let [card] = cards.as_slice() else { panic!("expected one recovery proposal: {cards:?}") };
+    assert_eq!(card.category, "evolution_revert_or_tune");
+    assert_eq!(card.payload["revision_id"], "regressing");
+    assert_eq!(card.payload["evidence"]["observed_metrics"]["effective_tokens_per_resolved"], 130.0);
+}
+
+#[test]
+fn proposals_outbox_retains_unacknowledged_rows_across_reopen() {
+    use super::super::store::Store;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.db");
+    let account = ["relay".into(), "issuer".into(), "user".into()];
+    let other = ["relay".into(), "issuer".into(), "other".into()];
+    let proposal = kode_relay_protocol::PaGlobalProposal {
+        id: "task-test".into(), category: "verification_dod".into(), status: "done".into(),
+        version: 1, target_device_id: None, evidence: String::new(), payload: Value::Null,
+    };
+    let store = Store::open(&path).unwrap();
+    store.queue_pa_proposal(&account, &proposal).unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    store.queue_pa_proposal(&account, &proposal).unwrap();
+    assert!(store.pending_pa_proposals(&other).unwrap().is_empty());
+    assert_eq!(store.pending_pa_proposals(&account).unwrap().len(), 1);
+    assert_eq!(store.pending_pa_proposals(&account).unwrap()[0].id, proposal.id);
+    store.ack_pa_proposal(&account, &proposal.id).unwrap();
+    assert!(store.pending_pa_proposals(&account).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn proposals_sync_after_relay_reconnect() {
+    use kode_relay::{build_router, identity::StaticVerifier, RelayState, RelayTimings};
+    let s = server().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let config = s._root.path().join("cloud.json");
+    std::fs::write(&config, json!({
+        "installation_id":"ext-test", "active_backend_id":"pa-relay",
+        "backends":[{
+            "id":"pa-relay", "name":"PA relay", "server_url":url, "kind":"account_relay",
+            "account":{"issuer":"https://id.example.com", "user_id":"pa-user",
+                "access_token":"pa-token", "refresh_token":"r", "expires_at":crate::now_ms() + 3_600_000}
+        }]
+    }).to_string()).unwrap();
+    let manager = crate::cloud_sync::CloudSyncManager::isolated_for_test(s.ctx.clone(), config);
+    let account = crate::cloud_sync::CloudSyncManager::pa_profile_account(&s.ctx).unwrap();
+    let bot = partner(&s, "plan", 8).await;
+    let (bot, _) = resolve(&s.hub, &bot).unwrap();
+    let mut args = submission("reconnect", "verification_dod");
+    args["proposal"]["config"] = json!([{"id":"offline","task_type":"rust","rule":"Verify changes"}]);
+    let submitted = proposals::create(&s.hub, &bot, args).unwrap();
+    let id = submitted["task_id"].as_str().unwrap();
+    super::super::pa_review(&s.hub, id, "approve_once", None).unwrap();
+    assert_eq!(s.hub.store.document("pa-dod").unwrap()["value"][0]["id"], "offline");
+    super::super::flush_pa_proposals(&s.ctx).await;
+    assert_eq!(s.hub.ext.store.pending_pa_proposals(&account).unwrap().len(), 2);
+
+    let relay = RelayState::new(StaticVerifier::new([("pa-token".into(), "pa-user".into())]),
+        RelayTimings::default()).with_state_db(s._root.path().join("relay.db")).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, build_router(relay)).await.unwrap() });
+    manager.start_saved();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !s.hub.ext.store.pending_pa_proposals(&account).unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+    let proposals: Value = reqwest::Client::new().get(format!("{url}/api/v1/pa/proposals?status=all"))
+        .bearer_auth("pa-token").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(proposals["proposals"].as_array().unwrap().iter().filter(|row| row["id"] == id).count(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn proposals_capture_tune_snapshot_before_applying() {
+    let s = server().await;
+    let bot_id = partner(&s, "plan", 8).await;
+    let (before, _) = resolve(&s.hub, &bot_id).unwrap();
+    let proposal = proposals::team_propose(&s.hub, json!({
+        "title":"Tune partner", "evolution_action":"tune_partner_config",
+        "bot_id":bot_id, "evidence":"Too many retries", "idempotency_key":"tune-snapshot",
+        "model":"trial-model", "tagline":"Trial reviewer",
+    })).unwrap();
+    let id = proposal["task_id"].as_str().unwrap();
+    super::super::pa_review(&s.hub, id, "approve_once", None).unwrap();
+    assert_eq!(resolve(&s.hub, &bot_id).unwrap().0.model.as_deref(), Some("trial-model"));
+    let revisions = proposals::revisions(&s.hub).unwrap();
+    assert_eq!(revisions[0].prior_value, Some(json!({
+        "model":before.model, "backend_key":before.backend_key, "tagline":before.tagline,
+    })));
+    assert!(revisions[0].baseline_metrics.is_some());
+    proposals::revert_revision(&s.hub, id).unwrap();
+    let (restored, _) = resolve(&s.hub, &bot_id).unwrap();
+    assert_eq!(restored.model, before.model);
+    assert_eq!(restored.backend_key, before.backend_key);
+    assert_eq!(restored.tagline, before.tagline);
 }

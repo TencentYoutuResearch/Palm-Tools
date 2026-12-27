@@ -1253,6 +1253,8 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/pa/runtime", axum::routing::put(messaging::pa_local::runtime))
         .route("/api/v1/pa/messages", post(messaging::pa_local::message))
         .route("/api/v1/pa/messages/:id", get(messaging::pa_local::message_state))
+        .route("/api/v1/pa/revisions", get(messaging::ext::pa_revisions))
+        .route("/api/v1/pa/revisions/:id/revert", post(messaging::ext::pa_revert_revision))
         .route("/api/v1/pa/proposals", get(messaging::pa_local::proposals))
         .route("/api/v1/pa/threads/rotate", post(messaging::pa_local::rotate))
         .route("/api/v1/pa/proposals/:id/review", post(messaging::pa_local::review))

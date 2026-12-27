@@ -1126,13 +1126,15 @@ impl CloudSyncManager {
         ctx: &crate::Ctx,
         account: &[String; 3],
         proposal: &kode_relay_protocol::PaGlobalProposal,
-    ) {
+    ) -> bool {
         let result = Self::pa_request::<Value>(
             ctx, "proposals/sync", serde_json::to_value(proposal).ok(), Some(account),
         ).await;
         if !matches!(result, Some((_, Ok(_)))) {
             tracing::warn!(proposal = %proposal.id, "Could not sync approved PA proposal");
+            return false;
         }
+        true
     }
 
     async fn pa_request<T: serde::de::DeserializeOwned>(
@@ -2002,6 +2004,7 @@ impl CloudSyncManager {
                         _ = self.inner.pa_changed.notified() => {}
                     }
                 }, if kind == BackendKind::AccountRelay && supports_pa_summary => {
+                    crate::messaging::ext::flush_pa_proposals(&self.inner.ctx).await;
                     crate::messaging::pa_local::refresh_cloud_profile(&self.inner.ctx).await;
                     let frame = pa_summary_frame(&self.inner.ctx, &device_id);
                     let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;

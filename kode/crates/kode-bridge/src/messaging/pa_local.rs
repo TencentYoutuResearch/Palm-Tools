@@ -37,6 +37,24 @@ struct LocalState {
     inbox: Vec<PaInboxMessage>,
     receipts: std::collections::BTreeMap<String, Value>,
     ledger: std::collections::VecDeque<ActivityEntry>,
+    eval_ledger: std::collections::VecDeque<TokenLedgerEntry>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct TokenLedgerEntry {
+    pub session: String,
+    #[serde(default)]
+    pub runtime_id: Option<u64>,
+    pub task_type: String,
+    pub timestamp_ms: u64,
+    pub tokens: u64,
+    pub user_turn: bool,
+    pub corrected: bool,
+}
+
+pub(super) fn eval_ledger(hub: &Hub) -> anyhow::Result<std::collections::VecDeque<TokenLedgerEntry>> {
+    load(&hub.store).map(|(_, state)| state.eval_ledger)
+        .map_err(|_| anyhow::anyhow!("Could not load PA evaluation ledger"))
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -513,16 +531,17 @@ pub(super) fn reflection_task_type(hub: &Hub, evidence: &[String; 2]) -> &'stati
         return "general";
     };
     state.profile.episodes.iter().rev().find(|episode| evidence.contains(&episode.id))
-        .map_or("general", |episode| {
-            let workspace = std::path::Path::new(&episode.workspace);
-            if workspace.join("Cargo.toml").is_file() {
-                "rust"
-            } else if workspace.join("package.json").is_file() {
-                "javascript"
-            } else {
-                "general"
-            }
-        })
+        .map_or("general", |episode| workspace_task_type(std::path::Path::new(&episode.workspace)))
+}
+
+fn workspace_task_type(workspace: &std::path::Path) -> &'static str {
+    if workspace.join("Cargo.toml").is_file() {
+        "rust"
+    } else if workspace.join("package.json").is_file() {
+        "javascript"
+    } else {
+        "general"
+    }
 }
 
 pub(super) fn preference_brief(hub: &Hub, task_type: Option<&str>) -> Result<String, ApiError> {
@@ -1174,6 +1193,10 @@ fn private(profile: &PaCognitiveProfile, session: &str, runtime: &str, workspace
     })
 }
 
+fn effective_tokens(tokens: &crate::TokensDto) -> u64 {
+    tokens.input.saturating_sub(tokens.cached).saturating_add(tokens.output)
+}
+
 pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
     use kode_relay_protocol::{PaEpisode, PaEpisodePointer, PaEpisodeSource};
     use std::collections::HashMap;
@@ -1183,9 +1206,18 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
     let hub = Arc::downgrade(hub);
     let ctx = Arc::downgrade(ctx);
     tokio::spawn(async move {
+        let mut user_turns = HashMap::<crate::SessionId, bool>::new();
         let mut pending = HashMap::<crate::SessionId, PaEpisode>::new();
+        let mut eval_tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        eval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let delivery = tokio::select! {
+                _ = eval_tick.tick() => {
+                    if let Some(hub) = hub.upgrade() {
+                        super::ext::evaluate_pa_revisions(&hub);
+                    }
+                    continue;
+                }
                 _ = stop.changed() => break,
                 delivery = events.recv() => delivery,
             };
@@ -1193,6 +1225,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 Ok(event) => event,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     pending.clear();
+                    user_turns.clear();
                     continue;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -1211,7 +1244,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             ) {
                 continue;
             }
-            let Some((session, workspace, is_pa)) =
+            let Some((session, workspace, is_pa, tokens)) =
                 ctx.sessions
                     .lock()
                     .get(&event.session_id)
@@ -1220,10 +1253,16 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                             session.session_id.clone()?,
                             session.cwd.to_str()?.to_owned(),
                             session.state.title == "PA",
+                            if matches!(event.r#type.as_str(), "session.turn_finished" | "session.exited") {
+                                Some(effective_tokens(&crate::session_to_dto(session).tokens))
+                            } else {
+                                None
+                            },
                         ))
                     })
             else {
                 pending.remove(&event.session_id);
+                user_turns.remove(&event.session_id);
                 continue;
             };
             let _write = WRITES.lock().await;
@@ -1236,7 +1275,32 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 || private(&local.profile, &session, &runtime, &workspace)
             {
                 pending.remove(&event.session_id);
+                user_turns.remove(&event.session_id);
                 continue;
+            }
+            if let Some(tokens) = tokens {
+                let user_input = user_turns.remove(&event.session_id);
+                let user_turn = event.r#type == "session.turn_finished" && user_input.is_some();
+                let corrected = user_turn && (user_input.unwrap_or(false)
+                    || pending.get(&event.session_id).is_some_and(|episode| !episode.signals.is_empty()));
+                local.eval_ledger.retain(|entry| entry.timestamp_ms >= event.ts.saturating_sub(21 * 86_400_000));
+                while local.eval_ledger.len() >= 32_768 {
+                    local.eval_ledger.pop_front();
+                }
+                local.eval_ledger.push_back(TokenLedgerEntry {
+                    session: session.clone(),
+                    runtime_id: Some(event.session_id),
+                    task_type: workspace_task_type(std::path::Path::new(&workspace)).into(),
+                    timestamp_ms: event.ts,
+                    tokens,
+                    user_turn,
+                    corrected,
+                });
+                if save(&hub.store, revision, &local).is_err() {
+                    continue;
+                }
+                revision += 1;
+                super::ext::evaluate_pa_revisions(&hub);
             }
             if event.r#type != "message" {
                 if let Some(seq) = event.seq {
@@ -1263,6 +1327,14 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 }
             }
             if event.r#type == "message" {
+                if event.payload["role"] == "user" {
+                    let text = event.payload["text"].as_str()
+                        .or_else(|| event.payload["content"].as_str()).unwrap_or_default();
+                    let text = text.trim_start().to_lowercase();
+                    let redo = ["please redo ", "redo this", "重新做", "请重做", "撤回上一"]
+                        .iter().any(|signal| text.starts_with(signal));
+                    *user_turns.entry(event.session_id).or_default() |= redo;
+                }
                 let Some(seq) = event.seq else { continue };
                 let Some(text) = event.payload["text"]
                     .as_str()
@@ -1374,6 +1446,16 @@ fn correction_evidence(profile: &PaCognitiveProfile, session: &str) -> Option<[S
 mod tests {
     use super::*;
     use kode_relay_protocol::PaPrivateScopeKind;
+
+    #[test]
+    fn pa_local_effective_tokens_exclude_cached_input() {
+        assert_eq!(effective_tokens(&crate::TokensDto {
+            total: 140, input: 100, output: 40, cached: 60,
+        }), 80);
+        assert_eq!(effective_tokens(&crate::TokensDto {
+            total: 20, input: 0, output: 20, cached: 30,
+        }), 20);
+    }
 
     #[tokio::test]
     #[cfg(unix)]

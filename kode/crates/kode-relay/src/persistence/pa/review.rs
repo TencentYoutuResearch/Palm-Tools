@@ -33,6 +33,97 @@ pub(crate) enum ReviewResult {
 }
 
 impl StateDb {
+    pub(crate) fn revert_pa_config_revision(
+        &self,
+        user: &str,
+        id: &str,
+        now: i64,
+    ) -> Result<Option<(kode_relay_protocol::PaRevisionRecord, Option<PaConfigSyncPatch>)>> {
+        use kode_relay_protocol::{PaRevisionLifecycle, PaRevisionRecord};
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(body): Option<String> = tx.query_row(
+            "SELECT body_json FROM pa_config_revision_log WHERE user_id=?1 AND revision_id=?2",
+            params![user, id], |row| row.get(0),
+        ).optional()? else {
+            return Ok(None);
+        };
+        let mut record: PaRevisionRecord = serde_json::from_str(&body)?;
+        let patch = if record.lifecycle == PaRevisionLifecycle::Reverted {
+            None
+        } else {
+            let current: i64 = tx.query_row(
+                "SELECT version FROM pa_config_revisions WHERE user_id=?1 AND kind=?2",
+                params![user, record.kind], |row| row.get(0),
+            )?;
+            anyhow::ensure!(record.version == current, "PA configuration changed after this revision");
+            let payload = record.prior_value.clone().unwrap_or_else(|| serde_json::json!([]));
+            let (payload, _) = config_payload(payload);
+            let patch = save_config(&tx, user, &record.kind, payload, true, id, now)?;
+            anyhow::ensure!(patch.is_some(), "invalid PA configuration snapshot");
+            record.lifecycle = PaRevisionLifecycle::Reverted;
+            tx.execute(
+                "UPDATE pa_config_revision_log SET lifecycle='reverted', body_json=?3
+                 WHERE user_id=?1 AND revision_id=?2",
+                params![user, id, serde_json::to_string(&record)?],
+            )?;
+            patch
+        };
+        tx.commit()?;
+        record.prior_value = None;
+        record.payload = serde_json::Value::Null;
+        Ok(Some((record, patch)))
+    }
+
+    pub(crate) fn sync_pa_revision_summary(
+        &self,
+        user: &str,
+        mut record: kode_relay_protocol::PaRevisionRecord,
+    ) -> Result<()> {
+        use kode_relay_protocol::PaRevisionLifecycle;
+        anyhow::ensure!(kode_protocol::valid_id(&record.revision_id), "invalid PA revision ID");
+        record.prior_value = None;
+        record.payload = serde_json::Value::Null;
+        let lifecycle = match record.lifecycle {
+            PaRevisionLifecycle::Trial => "trial",
+            PaRevisionLifecycle::Validated => "validated",
+            PaRevisionLifecycle::Reverted => "reverted",
+        };
+        self.0.lock().execute(
+            "INSERT INTO pa_config_revision_log(user_id, revision_id, kind, version, lifecycle, body_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(user_id, revision_id) DO UPDATE SET
+                lifecycle=excluded.lifecycle, body_json=excluded.body_json
+             WHERE pa_config_revision_log.lifecycle <> 'reverted'
+                AND (excluded.lifecycle='reverted'
+                  OR (pa_config_revision_log.lifecycle='trial'
+                    AND COALESCE(json_extract(excluded.body_json, '$.evaluated_at_ms'), 0)
+                        >= COALESCE(json_extract(pa_config_revision_log.body_json, '$.evaluated_at_ms'), 0)))",
+            params![user, record.revision_id, record.kind, record.version, lifecycle, serde_json::to_string(&record)?],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn list_pa_revisions(&self, user: &str) -> Result<Vec<kode_relay_protocol::PaRevisionRecord>> {
+        let db = self.0.lock();
+        let mut stmt = db.prepare(
+            "SELECT body_json FROM pa_config_revision_log AS log WHERE user_id=?1
+             AND NOT EXISTS (SELECT 1 FROM pa_config_revision_log AS summary
+                 WHERE summary.user_id=log.user_id
+                   AND summary.revision_id=json_extract(log.body_json, '$.proposal_id')
+                   AND summary.revision_id<>log.revision_id
+                   AND summary.revision_id NOT LIKE '%:%')
+             ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([user], |row| row.get::<_, String>(0))?;
+        rows.map(|row| {
+            let mut record: kode_relay_protocol::PaRevisionRecord = serde_json::from_str(&row?)?;
+            record.prior_value = None;
+            record.payload = serde_json::Value::Null;
+            Ok(record)
+        }).collect()
+    }
+
     pub(crate) fn pending_pa_configs(
         &self,
         user: &str,
@@ -110,7 +201,7 @@ impl StateDb {
                     ));
                 };
                 let replace = proposal.payload["config_mode"] == "replace";
-                let Some(patch) = save_config(&tx, user, kind, payload, replace)? else {
+                let Some(patch) = save_config(&tx, user, kind, payload, replace, id, now)? else {
                     return Ok(ReviewResult::Invalid("invalid PA configuration"));
                 };
                 Some(patch)
@@ -173,7 +264,7 @@ impl StateDb {
             return Ok(None);
         }
         let patch = save_config(&tx, user, kind, proposal.payload["applied_config"].clone(),
-            proposal.payload["config_mode"] == "replace")?
+            proposal.payload["config_mode"] == "replace", &proposal.id, now)?
             .ok_or_else(|| anyhow::anyhow!("invalid PA configuration"))?;
         tx.commit()?;
         Ok(Some(patch))
@@ -191,8 +282,12 @@ fn config_payload(mut value: serde_json::Value) -> (serde_json::Value, bool) {
 
 fn save_config(
     tx: &rusqlite::Transaction<'_>, user: &str, kind: &str,
-    mut payload: serde_json::Value, mut replace: bool,
+    mut payload: serde_json::Value, mut replace: bool, proposal_id: &str, now: i64,
 ) -> Result<Option<PaConfigSyncPatch>> {
+    let prior: Option<String> = tx.query_row(
+        "SELECT payload_json FROM pa_config_revisions WHERE user_id=?1 AND kind=?2",
+        params![user, kind], |row| row.get(0),
+    ).optional()?;
     if kind == "pa-dod" {
         use kode_relay_protocol::PaDodRule;
         let Ok(rules) = serde_json::from_value::<Vec<PaDodRule>>(payload) else {
@@ -207,12 +302,8 @@ fn save_config(
         }
         let mut merged = Vec::<PaDodRule>::new();
         if !replace {
-            let previous = tx.query_row(
-                "SELECT payload_json FROM pa_config_revisions WHERE user_id = ?1 AND kind = ?2",
-                params![user, kind], |row| row.get::<_, String>(0),
-            ).optional()?;
-            if let Some(previous) = previous {
-                let (previous, replaced) = config_payload(serde_json::from_str(&previous)?);
+            if let Some(previous) = &prior {
+                let (previous, replaced) = config_payload(serde_json::from_str(previous)?);
                 replace = replaced;
                 merged = serde_json::from_value(previous)?;
             }
@@ -237,6 +328,25 @@ fn save_config(
          VALUES (?1, ?2, 1, ?3) ON CONFLICT(user_id, kind) DO UPDATE SET
           version = version + 1, payload_json = excluded.payload_json RETURNING version",
         params![user, kind, serde_json::to_string(&stored)?], |row| row.get(0),
+    )?;
+    let record = kode_relay_protocol::PaRevisionRecord {
+        revision_id: format!("{kind}:{version}"),
+        kind: kind.into(),
+        version,
+        proposal_id: Some(proposal_id.into()),
+        scope_key: String::new(),
+        lifecycle: kode_relay_protocol::PaRevisionLifecycle::Trial,
+        payload: stored,
+        prior_value: prior.as_deref().map(serde_json::from_str).transpose()?,
+        baseline_metrics: None,
+        observed_metrics: None,
+        created_at_ms: now,
+        evaluated_at_ms: None,
+    };
+    tx.execute(
+        "INSERT INTO pa_config_revision_log(user_id, revision_id, kind, version, lifecycle, body_json)
+         VALUES (?1, ?2, ?3, ?4, 'trial', ?5)",
+        params![user, record.revision_id, kind, version, serde_json::to_string(&record)?],
     )?;
     Ok(Some(PaConfigSyncPatch { kind: kind.into(), version, payload, replace }))
 }
@@ -268,6 +378,18 @@ mod tests {
         assert!(db.pending_pa_configs("b", &Default::default()).unwrap().is_empty());
         let replay = db.pending_pa_configs("a", &Default::default()).unwrap();
         assert_eq!(replay, vec![patch]);
+        let revisions = db.list_pa_revisions("a").unwrap();
+        assert_eq!(revisions.len(), 1);
+        assert!(db.revert_pa_config_revision("b", &revisions[0].revision_id, 10).unwrap().is_none());
+        let (record, restored) = db.revert_pa_config_revision("a", &revisions[0].revision_id, 10)
+            .unwrap().unwrap();
+        assert_eq!(record.lifecycle, kode_relay_protocol::PaRevisionLifecycle::Reverted);
+        let restored = restored.unwrap();
+        assert_eq!(restored.payload, json!([]));
+        assert_eq!(restored.version, 2);
+        assert!(db.revert_pa_config_revision("a", &revisions[0].revision_id, 11)
+            .unwrap().unwrap().1.is_none());
+        assert_eq!(db.list_pa_revisions("a").unwrap().len(), 2);
     }
 
     #[test]

@@ -1015,6 +1015,7 @@ pub(super) async fn change(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(chang
     // cascade and release effects as the background pass handle the rest.
     if matches!(applied["task"]["status"].as_str(), Some("done" | "cancelled")) {
         crate::messaging::session_lifecycle::settle_after_completion(&hub).await;
+        super::evaluate_pa_revisions(&hub);
     }
     Ok(Json(applied))
 }
