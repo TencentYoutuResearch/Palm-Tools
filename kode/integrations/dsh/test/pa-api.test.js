@@ -8,6 +8,10 @@ test('resolvePaBackendRoute maps all PA endpoints and rejects traversal or inval
   assert.deepEqual(resolvePaBackendRoute('GET', '/api/kode/pa/state', new URLSearchParams()), {
     method: 'GET', path: '/api/v1/pa/state', hasBody: false,
   })
+  assert.deepEqual(resolvePaBackendRoute('PUT', '/api/kode/pa/runtime', new URLSearchParams()), {
+    method: 'PUT', path: '/api/v1/pa/runtime', hasBody: true,
+  })
+  assert.equal(resolvePaBackendRoute('GET', '/api/kode/pa/runtime', new URLSearchParams()), null)
   assert.deepEqual(resolvePaBackendRoute('POST', '/api/kode/pa/messages', new URLSearchParams()), {
     method: 'POST', path: '/api/v1/pa/messages', hasBody: true,
   })
@@ -51,17 +55,28 @@ test('BackendClient permits /api/v1/pa/* requests and preserves status codes', a
       if (url.endsWith('/api/v1/pa/profile') && init.method === 'PUT') {
         return Response.json({ error: 'version conflict' }, { status: 409 })
       }
+      if (url.endsWith('/api/v1/pa/runtime') && init.method === 'PUT') {
+        const body = JSON.parse(init.body)
+        return Response.json({
+          backend_key: body.backend_key ?? 'dsh:antigravity',
+          model: body.model ?? 'gemini-neon',
+          session_id: '55',
+          rotated: true,
+        })
+      }
       return Response.json({ ok: true })
     },
   })
   const queued = await client.request('POST', '/api/v1/pa/messages', { text: 'hi', client_msg_id: 'c1' })
   assert.equal(queued.status, 'queued_offline')
+  const runtime = await client.request('PUT', '/api/v1/pa/runtime', { backend_key: 'codex', model: 'gpt-5.4' })
+  assert.deepEqual(runtime, { backend_key: 'codex', model: 'gpt-5.4', session_id: '55', rotated: true })
   await assert.rejects(
     client.request('PUT', '/api/v1/pa/profile', { expected_version: 1, taste_slots: { ui_visual: 'clean' } }),
     { status: 409 },
   )
   await client.request('DELETE', '/api/v1/pa/profile/episodes/ep-1')
-  assert.deepEqual(calls.map(c => c.method), ['POST', 'PUT', 'DELETE'])
+  assert.deepEqual(calls.map(c => c.method), ['POST', 'PUT', 'PUT', 'DELETE'])
 })
 
 test('registerPaApi enforces owner admission and proxies queued_offline as 202', async () => {
@@ -142,7 +157,15 @@ test('registerPaApi forwards model and backend_key on POST /messages and returns
           session: { id: 42, session_uuid: 'uuid-42', model: body.model },
         }
       }
-      return { pa_state: { active_session_cursor: '42' }, devices: [] }
+      if (path === '/api/v1/pa/runtime') {
+        return {
+          backend_key: body.backend_key ?? 'dsh:antigravity',
+          model: body.model ?? 'gemini-neon',
+          session_id: '88',
+          rotated: true,
+        }
+      }
+      return { pa_state: { active_session_cursor: '42', backend_key: 'dsh:antigravity', model: 'gemini-neon' }, devices: [] }
     },
   }
   registerPaApi(ctx, backend)
@@ -187,4 +210,18 @@ test('registerPaApi forwards model and backend_key on POST /messages and returns
   const stateRes = await invoke('GET', '/api/kode/pa/state', null)
   assert.equal(stateRes.status, 200)
   assert.equal(stateRes.body.pa_state.active_session_cursor, '42')
+  assert.equal(stateRes.body.pa_state.backend_key, 'dsh:antigravity')
+  assert.equal(stateRes.body.pa_state.model, 'gemini-neon')
+
+  const runtimeRes = await invoke('PUT', '/api/kode/pa/runtime', {
+    backend_key: 'claude-code',
+    model: 'claude-sonnet-4-6',
+  })
+  assert.equal(runtimeRes.status, 200)
+  assert.deepEqual(runtimeRes.body, {
+    backend_key: 'claude-code',
+    model: 'claude-sonnet-4-6',
+    session_id: '88',
+    rotated: true,
+  })
 })

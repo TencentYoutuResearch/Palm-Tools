@@ -430,13 +430,10 @@
     gap: 8px;
   }
 
-.kode-inbox { flex: none; }
 .kode-inbox-badge { display: inline-flex; align-items: center; flex: none; height: 18px; margin-inline-start: auto; padding: 0 7px; border-radius: 999px; border: 1px solid var(--aui-blue-border); background: var(--aui-blue-soft); color: var(--aui-blue); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.kode-inbox-trigger .kode-inbox-badge { box-shadow: var(--aui-blue-glow); }
-.kode-inbox[data-compact=true] .kode-inbox-badge { width: 7px; height: 7px; padding: 0; font-size: 0; background: var(--aui-blue); border: 0; box-shadow: 0 0 0 2px var(--aui-sidebar); }
 .kode-inbox-drawer { box-sizing: border-box; width: min(860px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; overflow: auto; border: 1px solid var(--aui-border); border-radius: 16px; background: var(--aui-surface); color: var(--aui-ink); box-shadow: var(--aui-shadow-lg); font: 13px/1.5 var(--aui-font); overflow-wrap: anywhere; }
 .kode-inbox-drawer::backdrop { background: rgba(15, 23, 42, .24); backdrop-filter: blur(4px); }
-.kode-inbox-drawer *, .kode-inbox-trigger * { box-sizing: border-box; }
+.kode-inbox-drawer * { box-sizing: border-box; }
 .kode-inbox-drawer button { font-family: inherit; cursor: pointer; }
 .kode-inbox-drawer button:disabled { opacity: .55; cursor: default; }
 .kode-inbox-drawer .drawer-c-top { position: sticky; top: 0; z-index: 1; flex-wrap: wrap; gap: 8px; }
@@ -470,7 +467,7 @@
   .kode-inbox-drawer .deck-shortcuts { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kode-inbox-drawer *, .kode-inbox-trigger { transition: none; animation: none; scroll-behavior: auto; }
+  .kode-inbox-drawer * { transition: none; animation: none; scroll-behavior: auto; }
 }
 `
     document.head.append(style)
@@ -488,175 +485,11 @@
       : { action: 'task_' + action, id: task.id }
   }
 
-  function ProposalInbox({ wide, openSession }) {
-    const { data, error: loadError } = useWatches()
-    const { data: roster } = useBots()
-    const [busy, setBusy] = useState(false)
-    const [feedback, setFeedback] = useState(null)
-    const [reviewed, setReviewed] = useState(null)
-    const drawer = useRef(null)
-    const railAnchor = useRef(null)
-    const [navigation, setNavigation] = useState(null)
-    const queue = useRef(null)
-    const [filter, setFilter] = useState('all')
-    const [selected, setSelected] = useState(null)
-    const title = kodeT('提案与待办收件箱')
-    const tasks = waitingInboxTasks(data?.tasks).filter(task => task !== reviewed)
-
-    function reportError(error) {
-      setFeedback({ error: true, text: /L3 requires/.test(error.message)
-        ? kodeT('放权需要已批准的低风险类别，且伙伴权限上限须允许编辑。')
-        : kodeT('收件箱操作失败：{error}', { error: error.message }) })
-    }
-    async function review(task, action) {
-      setBusy(true)
-      setFeedback(null)
-      try {
-        await taskAct(inboxReviewRequest(task, action))
-        setReviewed(data?.tasks?.find(row => row.id === task.id))
-        setFeedback({ text: kodeT('已处理此待办。') })
-        await refreshInboxBoard()
-      } catch (error) {
-        reportError(error)
-      } finally {
-        setBusy(false)
-      }
-    }
-    async function openPartner(bot) {
-      try {
-        if (bot.main_session_id && !bot.main_session_recoverable) await openSession(bot.main_session_id)
-        else await recoverPartnerConversation(bot, openSession, 'local')
-        drawer.current?.close()
-      } catch (error) { reportError(error) }
-    }
-    const useRailEffect = React.useLayoutEffect ?? useEffect
-    useRailEffect(() => {
-      const sidebar = railAnchor.current?.closest('[class*="root"]:has([data-sidebar-toggle])')
-      if (!sidebar) return
-      // Insert a dialog trigger alongside native panel rows and reuse their CSS module classes.
-      const seat = document.createElement('div')
-      seat.classList.add('kode-inbox')
-      seat.dataset.compact = String(!wide)
-      setNavigation(null)
-      function place() {
-        const peer = sidebar.querySelector('.kode-schedules-marker')?.closest('[class*="panelEntry"]')
-          ?? sidebar.querySelector('nav[class*="panelList"] > [class*="panelEntry"]:not(.kode-inbox)')
-        const row = peer?.querySelector('button[class*="panelRow"]')
-        if (!row) {
-          if (seat.isConnected) seat.remove()
-          return
-        }
-        const entryClasses = [...peer.classList].filter(name => !name.includes('panelEntryActive'))
-        const entryClass = ['kode-inbox', ...entryClasses].join(' ')
-        if (seat.className !== entryClass) seat.className = entryClass
-        if (peer.nextElementSibling !== seat) peer.after(seat)
-        const glyph = row.querySelector('[class*="panelGlyph"]')
-        const trailing = row.querySelector('[class*="panelTrailing"]')
-        const label = row.querySelector('[class*="panelTitle"]')
-        const classes = [row.className, glyph?.className, label?.className, trailing?.className]
-        setNavigation(previous => previous?.seat === seat && classes.every((name, index) => previous.classes[index] === name)
-          ? previous : { seat, classes })
-      }
-      place()
-      const observer = new MutationObserver(place)
-      observer.observe(sidebar, { childList: true, subtree: true })
-      return () => { observer.disconnect(); seat.remove() }
-    }, [wide])
-
-    const visible = tasks.filter(task => filter === 'all' || (task.kind === 'proposal') === (filter === 'proposal'))
-    const active = visible.find(task => task.id === selected) ?? visible[0]
-    const proposal = active?.payload?.proposal
-    const botFor = task => roster?.bots?.find(bot => bot.id === task.bot)
-    const botName = task => botFor(task)?.name ?? task.bot
-    const category = task => task.payload?.proposal?.category ?? (task.kind === 'plan' ? kodeT('计划') : kodeT('待办'))
-    const riskLabel = risk => ({ low: kodeT('低风险'), medium: kodeT('中风险'), high: kodeT('高风险') })[risk] ?? risk
-    const approval = proposal ? 'approve_once' : active?.kind === 'plan' ? 'approve' : 'upsert'
-
-    function toggle() {
-      if (drawer.current.open) {
-        drawer.current.close()
-      } else {
-        drawer.current.showModal()
-        setFeedback(null)
-        void refreshInboxBoard().catch(reportError)
-      }
-    }
-
-    useEffect(() => {
-      function onKey(event) {
-        if (event.defaultPrevented || event.isComposing || event.altKey ||
-            event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable=false]), [role=textbox]')) return
-        const modifier = event.metaKey || event.ctrlKey
-        if (modifier && event.key.toLowerCase() === 'i') {
-          event.preventDefault()
-          if (!event.repeat) toggle()
-          return
-        }
-        if (!drawer.current?.open || !active) return
-        if (!modifier && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
-          event.preventDefault()
-          const next = visible[(visible.indexOf(active) + (event.key === 'ArrowUp' ? -1 : 1) + visible.length) % visible.length]
-          setSelected(next.id)
-          queue.current?.children[visible.indexOf(next) + 1]?.focus()
-        } else if (!busy && !event.repeat && modifier && event.key === 'Enter') {
-          event.preventDefault()
-          void review(active, approval)
-        } else if (!busy && !event.repeat && !modifier && proposal && event.key.toLowerCase() === 'd') {
-          event.preventDefault()
-          void review(active, 'draft_worktree')
-        }
-      }
-      window.addEventListener('keydown', onKey)
-      return () => window.removeEventListener('keydown', onKey)
-    })
-
-    const shortcut = globalThis.navigator?.platform?.includes('Mac') ? '⌘' : 'Ctrl+'
-    const count = tasks.length > 0 && h('span', { className: 'kode-inbox-badge' }, tasks.length)
-    const error = feedback ?? (loadError && { error: true, text: kodeT('收件箱操作失败：{error}', { error: loadError }) })
-    const [rowClass, glyphClass, labelClass, trailingClass] = navigation?.classes ?? []
-    const trigger = navigation && h('button', { type: 'button', className: `kode-inbox-trigger ${rowClass}`, title,
-      'aria-label': tasks.length ? kodeT('提案与待办收件箱（{count} 条待处理）', { count: tasks.length }) : title,
-      'aria-haspopup': 'dialog', 'aria-keyshortcuts': 'Meta+I Control+I', onClick: toggle },
-      h('span', { className: glyphClass, 'aria-hidden': 'true' }, inboxGlyph(sidebarIconSize)),
-      wide && h('span', { className: labelClass }, kodeT('收件箱')),
-      h('span', { className: trailingClass, 'aria-hidden': 'true' }, count))
-    return h(React.Fragment, null, h('span', { ref: railAnchor, hidden: true }),
-      navigation && createPortal(trigger, navigation.seat),
-      h('dialog', { ref: drawer, className: 'kode-inbox-drawer', 'aria-label': title,
-        onClick: event => {
-          if (event.target !== drawer.current) return
-          const rect = drawer.current.getBoundingClientRect()
-          if (event.clientX < rect.left || event.clientX > rect.right ||
-              event.clientY < rect.top || event.clientY > rect.bottom) drawer.current.close()
-        } },
-        h('header', { className: 'drawer-c-top' },
-          h('div', { className: 'drawer-heading' }, inboxGlyph(16), h('strong', null, kodeT('巡检决策台')),
-            tasks.length > 0 && h('span', { className: 'kode-inbox-badge' }, kodeT('{count} 条待批', { count: tasks.length }))),
-          h('div', { className: 'inbox-filters' },
-            ...[['all', kodeT('全部')], ['proposal', kodeT('提案')], ['other', kodeT('计划与待办')]].map(([value, label]) =>
-              h('button', { key: value, type: 'button', 'aria-pressed': filter === value, onClick: () => setFilter(value) }, label))),
-          h('span', { className: 'deck-shortcuts' }, kodeT('↑↓ 切换 · {shortcut}↵ 批准 · Esc 关闭', { shortcut })),
-          h('button', { type: 'button', className: 'aui-icon-btn', 'aria-label': kodeT('关闭'), onClick: () => drawer.current.close() }, '×')),
-        error && h('p', { className: 'inbox-feedback', role: error.error ? 'alert' : 'status' }, error.text),
-        active ? h('div', { className: 'drawer-c-split' },
-          h('div', { className: 'deck-queue', ref: queue },
-            h('div', { className: 'deck-queue-label' }, kodeT('待批队列'), h('span', null, visible.length)),
-            ...visible.map(task => {
-              const risk = task.payload?.proposal?.risk
-              return h('button', { key: task.id, type: 'button', className: 'deck-item' + (task === active ? ' active' : ''),
-                'aria-current': task === active, onClick: () => setSelected(task.id) },
-                h('span', { className: 'deck-item-top' },
-                  h('span', { className: 'deck-risk-dot ' + (risk ?? '') }), h('span', null, botName(task)),
-                  risk && h('span', { className: 'deck-risk-label' }, riskLabel(risk))),
-                h('span', { className: 'deck-item-title' }, task.title),
-                h('span', { className: 'deck-category' }, category(task)))
-            })),
-          h(InboxDecision, { key: active.id, task: active, proposal, bot: botFor(active), name: botName(active),
-            category: category(active), risk: riskLabel(proposal?.risk), shortcut, approval, busy, review, openPartner }))
-          : h('div', { className: 'empty-state' },
-            h('div', { className: 'empty-icon' }, inboxGlyph(20)),
-            h('h4', null, data ? (tasks.length ? kodeT('此筛选下没有待办') : kodeT('收件箱已清空')) : kodeT('正在读取收件箱')),
-            data && !tasks.length && h('p', null, kodeT('所有伙伴目前都没有需要你处理的事项。')))))
+  // Proposal inbox has been consolidated into the native PA cockpit ("收件箱" tab).
+  // Keep ProposalInbox as a lightweight shortcut bridge (Cmd/Ctrl+I -> PA inbox) without
+  // rendering a duplicate sidebar entry.
+  function ProposalInbox() {
+    return null
   }
 
   function inboxGlyph(size) {

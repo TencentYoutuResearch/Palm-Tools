@@ -33,6 +33,9 @@ export function resolvePaBackendRoute(method, pathname, searchParams) {
   if (method === 'GET' && parts.length === 1 && parts[0] === 'state') {
     return { method: 'GET', path: '/api/v1/pa/state', hasBody: false }
   }
+  if (method === 'PUT' && parts.length === 1 && parts[0] === 'runtime') {
+    return { method: 'PUT', path: '/api/v1/pa/runtime', hasBody: true }
+  }
   if (method === 'POST' && parts.length === 1 && parts[0] === 'messages') {
     return { method: 'POST', path: '/api/v1/pa/messages', hasBody: true }
   }

@@ -26798,6 +26798,48 @@
     },
     "Enter 发送": {
       "en": "Enter to send"
+    },
+    "PA 视图": {
+      "en": "PA views"
+    },
+    "运行时与模型设置": {
+      "en": "Runtime and model settings"
+    },
+    "默认运行时": {
+      "en": "Default runtime"
+    },
+    "运行时": {
+      "en": "Runtime"
+    },
+    "切换运行时": {
+      "en": "Switch runtime"
+    },
+    "已连 {n} 台设备": {
+      "en": "{n} devices connected"
+    },
+    "对话": {
+      "en": "Chat"
+    },
+    "请结合这条提案帮我分析风险与执行方案：{title}": {
+      "en": "Please analyze the risks and execution plan for this proposal: {title}"
+    },
+    "带入对话": {
+      "en": "Bring into chat"
+    },
+    "已汇总 {devices} 台在线设备 · {pending} 项待拍板。发送首条消息将自动创建持久 PA 会话并切入原生对话。": {
+      "en": "{devices} online devices · {pending} pending decisions. Send a message to start a persistent PA session in native chat."
+    },
+    "向 PA 下发任务、核对待拍板提案或跨设备协调…": {
+      "en": "Assign tasks to PA, review pending proposals, or coordinate across devices…"
+    },
+    "已切换至新 PA 会话，全部记忆档案已完整保留。": {
+      "en": "Switched to a new PA session with your memory profile preserved."
+    },
+    "运行时配置已更新。": {
+      "en": "Runtime settings updated."
+    },
+    "本地待处理": {
+      "en": "Local pending"
     }
   }
 }

@@ -33,6 +33,15 @@ test('inbox preserves proposal review verbs and routes ordinary task approval th
   assert.equal(inboxReviewRequest({ id: 'x' }, 'upsert').task.status, 'in_progress')
 })
 
+test('standalone sidebar inbox entry is removed and consolidated into PA cockpit', async () => {
+  const sidebarSource = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
+  const paSource = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
+  assert.equal(/h\(ProposalInbox\b/.test(sidebarSource), false, 'workspace-sidebar.js must not render standalone ProposalInbox')
+  assert.equal(/kode-inbox-trigger/.test(source), false, 'proposal-inbox.js must not inject a duplicate sidebar button')
+  assert.match(paSource, /waitingInboxTasks/, 'pa-cockpit.js must absorb local waiting inbox tasks')
+  assert.match(paSource, /inboxReviewRequest/, 'pa-cockpit.js must route local inbox reviews through inboxReviewRequest')
+})
+
 const chrome = resolveChrome()
 test('inbox decision deck fits light, dark, and narrow viewports', { skip: !chrome }, async () => {
   const css = source.match(/style\.textContent = `([\s\S]*?)`/)[1]
