@@ -17,6 +17,7 @@ EXPOSE 8080
 #   https://<env-id>.api.tcloudbasegateway.com
 ENV PORT=8080 \
     RUST_LOG=info,kode_relay=info
+ENV KODE_RELAY_STATE_DB=/tmp/kode-relay-state.db
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${PORT}/api/v1/healthz" || exit 1
 ENTRYPOINT ["/usr/local/bin/kode-relay"]
