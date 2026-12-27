@@ -1,4 +1,10 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart';
+import 'package:kode_mobile/src/ui/glass.dart';
+import 'package:kode_mobile/src/ui/sessions/session_relay_cards.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -21,6 +27,8 @@ import 'package:kode_mobile/src/ui/sessions/session_detail_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/sessions_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/speech_dictation.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
+
+part 'pa_alter_ego_cases.dart';
 
 class _FakePaApi extends ApiClient {
   _FakePaApi({this.unsupported = false})
@@ -711,6 +719,7 @@ Widget _wrapRouter(
       ...extraOverrides,
     ],
     child: MaterialApp.router(
+      debugShowCheckedModeBanner: false,
       locale: locale,
       themeMode: themeMode,
       theme: KillLaTheme.light(),
@@ -732,6 +741,7 @@ Widget _wrapRouter(
 }
 
 void main() {
+  _alterCases();
   test('PA protocol DTOs parse full payloads and all 8 taste slots', () {
     final state = PaStateResponse.fromJson({
       'pa_state': {

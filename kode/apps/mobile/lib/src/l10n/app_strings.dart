@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../../l10n/pa_strings.dart';
 import '../protocol/bot_tasks.dart';
 
 /// Mobile copy selected from the device language.
@@ -42,6 +43,10 @@ class AppStrings {
     final code = raw.toLowerCase().split(RegExp(r'[-_]')).first;
     return languageCodes.contains(code) ? code : 'en';
   }
+
+  static final _paZh = lookupPaStrings(const Locale('zh'));
+  static final _paEn = lookupPaStrings(const Locale('en'));
+  PaStrings get alter => _zh ? _paZh : _paEn;
 
   bool get _zh => languageCode == 'zh';
 
@@ -275,6 +280,8 @@ class AppStrings {
   };
 
   String paProposalCategoryLabel(String category) => switch (category) {
+    'architecture_smell' => alter.architecture,
+    'pa-file' => alter.revision,
     'evolve_partner_memory' => _zh ? '伙伴记忆进化' : 'Partner Memory',
     'tune_partner_config' => _zh ? '伙伴配置调优' : 'Partner Config',
     'create_partner' => _zh ? '新建伙伴' : 'New Partner',

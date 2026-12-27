@@ -639,3 +639,18 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
 final paChatProvider = NotifierProvider<PaChatNotifier, List<PaChatEntry>>(
   PaChatNotifier.new,
 );
+
+final paConfigProvider = FutureProvider.autoDispose(
+  (ref) => ref.watch(apiClientProvider)!.getPaConfig(),
+);
+final paFileProvider = FutureProvider.autoDispose
+    .family<PaFileDocument, String>(
+      (ref, name) => ref.watch(apiClientProvider)!.getPaFile(name),
+    );
+final paReflectionsProvider = FutureProvider.autoDispose(
+  (ref) => ref.watch(apiClientProvider)!.listPaReflections(),
+);
+final paReflectionProvider = FutureProvider.autoDispose
+    .family<PaReflectionDetail, String>(
+      (ref, date) => ref.watch(apiClientProvider)!.getPaReflection(date),
+    );

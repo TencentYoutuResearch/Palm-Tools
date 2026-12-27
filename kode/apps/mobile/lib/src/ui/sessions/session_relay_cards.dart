@@ -16,6 +16,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart';
 
 const unavailableSessionName = 'Session name unavailable';
@@ -24,8 +25,13 @@ const _previewLines = 3;
 
 /// Resolves a messaging address to a session title. Kode-native sessions are
 /// addressed as `kode:<backend>:<uuid>`; the uuid matches this desktop's list.
-String sessionNameFor(String? sessionId, List<SessionDto> sessions) {
-  if (sessionId == null || sessionId.isEmpty) return unavailableSessionName;
+String sessionNameFor(String? address, List<SessionDto> sessions) {
+  final title = relaySession(address, sessions)?.title.trim();
+  return title == null || title.isEmpty ? unavailableSessionName : title;
+}
+
+SessionDto? relaySession(String? sessionId, List<SessionDto> sessions) {
+  if (sessionId == null || sessionId.isEmpty) return null;
   final parts = sessionId.split(':');
   if (parts.length >= 3 && parts.first == 'kode') {
     final backend = parts[1];
@@ -36,11 +42,10 @@ String sessionNameFor(String? sessionId, List<SessionDto> sessions) {
           session.runtimeBackendKey != backend) {
         continue;
       }
-      final title = session.title.trim();
-      if (title.isNotEmpty) return title;
+      return session;
     }
   }
-  return unavailableSessionName;
+  return null;
 }
 
 bool isLongRelayContent(String content) =>
@@ -136,6 +141,7 @@ class RelayMessageCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final copy = AppStrings.of(context).alter;
     final sender = sessionNameFor(relay['from_session'] as String?, sessions);
     final content = relay['content'] as String? ?? '';
     final time = timestamp == null || timestamp! <= 0
@@ -149,15 +155,15 @@ class RelayMessageCard extends StatelessWidget {
     return _CardFrame(
       children: [
         _Heading(
-          from: sender,
-          to: '${currentTitle.isEmpty ? unavailableSessionName : currentTitle} (current)',
+          from: sender == unavailableSessionName ? copy.unknown : sender,
+          to: currentTitle == 'PA'
+              ? currentTitle
+              : '${currentTitle.isEmpty ? unavailableSessionName : currentTitle} (current)',
           trailing: time,
         ),
         const SizedBox(height: 4),
         Text(
-          relay['reply_to'] != null
-              ? 'Replied to this conversation'
-              : 'Sent a message',
+          relay['reply_to'] != null ? copy.reply : copy.received,
           style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
         ),
         const SizedBox(height: 6),
@@ -192,9 +198,20 @@ class _SessionToolCardState extends State<SessionToolCard> {
     final relay = Map<String, dynamic>.from(
       widget.payload['relay_tool'] as Map,
     );
+    final copy = AppStrings.of(context).alter;
+    final dispatch =
+        relay['op'] == 'dispatch' || relay['kind'] == 'pa_partner_dispatch';
     final status = sessionToolStatus(widget.payload);
     final failed = widget.payload['status'] == 'error';
-    final content = relay['content'] as String? ?? '';
+    final content = dispatch
+        ? ((_open ? relay['message'] : null) ??
+                  relay['summary'] ??
+                  relay['message'] ??
+                  relay['task'] ??
+                  relay['content'] ??
+                  '')
+              .toString()
+        : relay['content'] as String? ?? '';
     final target = relay['session_id'] as String?;
     final current = widget.currentTitle.isEmpty
         ? unavailableSessionName
@@ -216,7 +233,9 @@ class _SessionToolCardState extends State<SessionToolCard> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  sessionToolTitle(relay),
+                  dispatch
+                      ? "${relay['mode'] == 'ask' ? copy.ask : copy.task} · ${relay['partner'] ?? relay['bot_name'] ?? relay['name'] ?? copy.unknown}"
+                      : sessionToolTitle(relay),
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -224,7 +243,13 @@ class _SessionToolCardState extends State<SessionToolCard> {
                 ),
               ),
               Text(
-                status,
+                dispatch
+                    ? (failed
+                          ? copy.error
+                          : status == 'In progress'
+                          ? copy.working
+                          : copy.returned)
+                    : status,
                 style: TextStyle(
                   fontSize: 12,
                   color: failed ? colors.error : colors.onSurfaceVariant,

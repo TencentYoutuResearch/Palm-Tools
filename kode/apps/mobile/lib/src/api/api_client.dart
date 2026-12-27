@@ -1132,6 +1132,88 @@ class ApiClient {
     _check(resp);
   }
 
+  static bool isPaConflict(Object error) =>
+      error is ApiException && error.status == 409;
+  Future<Map<String, dynamic>> _paJson(Future<Response> request) async {
+    final response = await request;
+    _check(response);
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<PaConfigInfo> getPaConfig() async =>
+      PaConfigInfo.fromJson(await _paJson(_get('/api/v1/pa/config')));
+  Future<PaConfigInfo> updatePaConfig({
+    required int expectedVersion,
+    required bool enabled,
+    required String cron,
+    required String level,
+    required int threshold,
+  }) async => PaConfigInfo.fromJson(
+    await _paJson(
+      _dio.put(
+        '/api/v1/pa/config',
+        data: {
+          'expected_version': expectedVersion,
+          'reflection_enabled': enabled,
+          'reflection_cron': cron,
+          'auto_drive_level': level,
+          'architecture_smell_fix_threshold': threshold,
+        },
+      ),
+    ),
+  );
+  String _paFilePath(String name) {
+    if (!const ['AGENT.md', 'SOP.md', 'MEMORY.md'].contains(name)) {
+      throw ArgumentError.value(name);
+    }
+    return '/api/v1/pa/files/$name';
+  }
+
+  Future<PaFileDocument> getPaFile(String name) async =>
+      PaFileDocument.fromJson(await _paJson(_get(_paFilePath(name))));
+  Future<PaFileDocument> updatePaFile(
+    String name, {
+    required String content,
+    required String expectedSha256,
+    required int expectedVersion,
+  }) async => PaFileDocument.fromJson(
+    await _paJson(
+      _dio.put(
+        _paFilePath(name),
+        data: {
+          'content': content,
+          'expected_sha256': expectedSha256,
+          'expected_version': expectedVersion,
+        },
+      ),
+    ),
+  );
+  Future<List<PaReflectionSummary>> listPaReflections() async {
+    final data = await _paJson(_get('/api/v1/pa/reflections'));
+    return (data['items'] as List)
+        .cast<Map<String, dynamic>>()
+        .map(PaReflectionSummary.fromJson)
+        .toList();
+  }
+
+  Future<PaReflectionDetail> getPaReflection(String date) async =>
+      PaReflectionDetail.fromJson(
+        await _paJson(
+          _get('/api/v1/pa/reflections/${Uri.encodeComponent(date)}'),
+        ),
+      );
+  Future<PaReflectionDetail> runPaReflection({
+    bool? dryRun,
+    bool? dispatchActions,
+  }) async => PaReflectionDetail.fromJson(
+    await _paJson(
+      _dio.post(
+        '/api/v1/pa/reflections/run',
+        data: {'dry_run': ?dryRun, 'dispatch_actions': ?dispatchActions},
+      ),
+    ),
+  );
+
   /// Whether an error means the connected server predates `/api/v1/pa/*`.
   static bool isPaUnsupportedError(Object error) =>
       error is ApiException &&

@@ -1011,3 +1011,81 @@ class PaRevisionRecord {
     );
   }
 }
+
+class PaConfigInfo {
+  final String homeDir;
+  final bool reflectionEnabled;
+  final String reflectionCron;
+  final String autoDriveLevel;
+  final bool allowAutoFixTests;
+  final bool allowAutoSmallPatch;
+  final int architectureSmellFixThreshold;
+  final int signalBatchThreshold;
+  final String? lastReflectionDate;
+  final int? lastReflectionAtMs;
+  final int version;
+  final int updatedAtMs;
+  PaConfigInfo.fromJson(Map<String, dynamic> j)
+    : homeDir = j['home_dir'] as String,
+      reflectionEnabled = j['reflection_enabled'] as bool,
+      reflectionCron = j['reflection_cron'] as String,
+      autoDriveLevel = j['auto_drive_level'] as String,
+      allowAutoFixTests = j['allow_auto_fix_tests'] as bool,
+      allowAutoSmallPatch = j['allow_auto_small_patch'] as bool,
+      architectureSmellFixThreshold =
+          j['architecture_smell_fix_threshold'] as int,
+      signalBatchThreshold = j['signal_batch_threshold'] as int,
+      lastReflectionDate = j['last_reflection_date'] as String?,
+      lastReflectionAtMs = j['last_reflection_at_ms'] as int?,
+      version = j['version'] as int,
+      updatedAtMs = j['updated_at_ms'] as int;
+}
+
+class PaFileDocument {
+  final String name;
+  final String content;
+  final String sha256;
+  final int version;
+  final int updatedAtMs;
+  PaFileDocument.fromJson(Map<String, dynamic> j)
+    : name = j['name'] as String,
+      content = j['content'] as String,
+      sha256 = j['sha256'] as String,
+      version = j['version'] as int,
+      updatedAtMs = j['updated_at_ms'] as int;
+}
+
+class PaReflectionSummary {
+  final String date;
+  final int generatedAtMs;
+  final String summary;
+  final int architectureSmellsCount;
+  final int sopUpdatesCount;
+  final int autoDispatchesCount;
+  final int proposalsCreatedCount;
+  final int totalEffectiveTokens;
+  final int reworkWastedTokens;
+  PaReflectionSummary.fromJson(Map<String, dynamic> j)
+    : date = j['date'] as String,
+      generatedAtMs = j['generated_at_ms'] as int,
+      summary = j['summary'] as String,
+      architectureSmellsCount = j['architecture_smells_count'] as int,
+      sopUpdatesCount = j['sop_updates_count'] as int,
+      autoDispatchesCount = j['auto_dispatches_count'] as int,
+      proposalsCreatedCount = j['proposals_created_count'] as int,
+      totalEffectiveTokens = j['total_effective_tokens'] as int,
+      reworkWastedTokens = j['rework_wasted_tokens'] as int;
+}
+
+class PaReflectionDetail {
+  final String date, markdown;
+  final Map<String, dynamic> digest;
+  final PaReflectionSummary summary;
+  PaReflectionDetail.fromJson(Map<String, dynamic> j)
+    : date = j['date'] as String,
+      markdown = j['markdown'] as String,
+      digest = j['digest'] as Map<String, dynamic>,
+      summary = PaReflectionSummary.fromJson(
+        j['summary'] as Map<String, dynamic>,
+      );
+}

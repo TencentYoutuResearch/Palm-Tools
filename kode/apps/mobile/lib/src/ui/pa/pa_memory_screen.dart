@@ -1300,7 +1300,9 @@ class _PaRevisionCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            revision.displayTitle,
+            revision.kind == 'pa-file'
+                ? "${revision.payload['name']} · ${s.alter.revision}"
+                : revision.displayTitle,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
@@ -1310,6 +1312,12 @@ class _PaRevisionCard extends StatelessWidget {
               height: 1.35,
             ),
           ),
+          if (revision.payload['sha256'] case final String hash
+              when revision.kind == 'pa-file')
+            Text(
+              'SHA-256 · ${hash.substring(0, hash.length.clamp(0, 12))}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           if (hasMetrics) ...[
             const SizedBox(height: 9),
             Container(
