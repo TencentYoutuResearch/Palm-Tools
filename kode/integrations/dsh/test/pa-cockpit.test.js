@@ -41,6 +41,7 @@ export {
   stripPaProposalPrefix,
   mergePaStreamEvents,
   reconcilePaTimeline,
+  groupPaTimelineTurns,
 }
 `
 const mod = await import('data:text/javascript;base64,' + Buffer.from(moduleSource).toString('base64'))
@@ -219,6 +220,16 @@ test('PA stream event merger and timeline reconciliation support streaming assis
   assert.equal(timeline[0].proposalId, 'prop-1')
   assert.equal(timeline.at(-1).status, 'queued_offline')
 
+  const grouped = mod.groupPaTimelineTurns(timeline)
+  assert.equal(grouped.length, 3)
+  assert.equal(grouped[0].kind, 'user')
+  assert.equal(grouped[1].kind, 'assistant')
+  assert.equal(grouped[1].thinking.length, 1)
+  assert.equal(grouped[1].tools.length, 1)
+  assert.equal(grouped[1].text, '正在整理 **完整回复**')
+  assert.equal(grouped[1].retryPrompt, '检查流式回复')
+  assert.equal(grouped[2].kind, 'notice')
+
   const modelOpts = mod.resolvePaModelOptions({
     selection: { model: 'gemini-neon' },
     models: [
@@ -265,13 +276,17 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
           + '<nav class="kode-pa-tabs"><button class="kode-pa-tab" aria-selected="true">对话</button>'
           + '<button class="kode-pa-tab">收件箱 <span class="kode-pa-tab-count">3</span></button>'
           + '<button class="kode-pa-tab">伙伴</button><button class="kode-pa-tab">记忆</button></nav></div>'
-          + '<div class="kode-pa-topbar-right"><div class="kode-pa-runtime-controls">'
-          + '<label class="kode-pa-picker"><span class="kode-pa-picker-label">运行时</span><select class="kode-pa-picker-select"><option>Antigravity</option></select></label>'
-          + '<label class="kode-pa-picker"><span class="kode-pa-picker-label">模型</span><select class="kode-pa-picker-select"><option>Claude Sonnet 4.5</option></select></label>'
-          + '</div><span class="kode-pa-device-summary">已连 2 台设备</span></div></header>'
+          + '<div class="kode-pa-topbar-right"><span class="kode-pa-device-summary">已连 2 台设备</span></div></header>'
           + '<div class="kode-pa-body"><div class="kode-pa-tab-scroll"><div class="kode-pa-tab-inner">'
           + '<div class="kode-pa-taste-grid"><div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">' + 'longtoken'.repeat(24) + '</div></div>'
           + '<div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">克制极简</div></div></div>'
+          + '</div></div>'
+          + '<div class="kode-pa-composer-dock"><div class="kode-pa-composer-shell">'
+          + '<textarea class="kode-pa-textarea"></textarea>'
+          + '<div class="kode-pa-comp-bar"><div class="kode-pa-comp-left">'
+          + '<label class="kode-pa-chip-picker"><select class="kode-pa-chip-select"><option>Antigravity</option></select></label>'
+          + '<label class="kode-pa-chip-picker ghost"><select class="kode-pa-chip-select"><option>Claude Sonnet 4.5</option></select></label>'
+          + '</div><div class="kode-pa-comp-right"><button class="kode-pa-send-btn">↑</button></div></div>'
           + '</div></div></div></div>'
         const state = [...document.querySelectorAll('iframe')].flatMap(frame => {
           const doc = frame.contentDocument

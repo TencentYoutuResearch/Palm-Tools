@@ -26840,6 +26840,90 @@
     },
     "本地待处理": {
       "en": "Local pending"
+    },
+    "已思考": {
+      "en": "Thought"
+    },
+    "调用 {n} 个工具": {
+      "en": "Used {n} tools"
+    },
+    "思考与工具调用": {
+      "en": "Thinking & tool calls"
+    },
+    "点击单条可编辑": {
+      "en": "Click any item to edit"
+    },
+    "PA 对话视图恢复中": {
+      "en": "Recovering PA chat view"
+    },
+    "对话流渲染遇到异常，请重新加载状态。": {
+      "en": "The conversation stream hit a rendering error. Please reconnect."
+    },
+    "关联提案 #{id}": {
+      "en": "Linked proposal #{id}"
+    },
+    "向 PA 下发任务、核对待拍板提案，或跨设备协调你的伙伴。": {
+      "en": "Assign tasks to PA, review pending proposals, or coordinate partners across devices."
+    },
+    "向 PA 下发任务、核对待拍板提案或跨设备协调，/ 调用指令，@ 文件或伙伴": {
+      "en": "Assign tasks to PA, review proposals, or coordinate across devices, / commands, @ files or partners"
+    },
+    "快捷插入上下文或指令": {
+      "en": "Quick insert context or commands"
+    },
+    "请核对当前 {n} 条待拍板提案并给出建议：": {
+      "en": "Please review the {n} pending proposals and share recommendations:"
+    },
+    "插入待拍板摘要": {
+      "en": "Insert pending proposals summary"
+    },
+    "请同步当前 {n} 台在线设备的伙伴状态：": {
+      "en": "Please sync partner status across {n} online devices:"
+    },
+    "插入设备与伙伴状态": {
+      "en": "Insert device & partner status"
+    },
+    "调用 / 指令": {
+      "en": "Insert / command"
+    },
+    "提及 @ 文件或伙伴": {
+      "en": "Mention @ file or partner"
+    },
+    "停止生成": {
+      "en": "Stop generating"
+    },
+    "跨设备伙伴状态": {
+      "en": "Cross-device partner status"
+    },
+    "同步设备 {device} 上伙伴「{partner}」的最新进展：": {
+      "en": "Sync the latest progress of partner \"{partner}\" on {device}:"
+    },
+    "汇总待拍板提案": {
+      "en": "Summarize pending proposals"
+    },
+    "梳理高优先级改动与风险建议": {
+      "en": "Review high-priority changes and risk notes"
+    },
+    "帮我汇总当前所有待拍板提案，按优先级列出风险评估和推荐动作。": {
+      "en": "Summarize all pending proposals with priority, risk assessment, and recommended actions."
+    },
+    "检查各设备伙伴状态": {
+      "en": "Check partner status"
+    },
+    "同步在线设备与运行中的任务": {
+      "en": "Sync online devices and active tasks"
+    },
+    "帮我检查当前所有在线设备上的伙伴状态与活跃任务进展。": {
+      "en": "Check partner status and active task progress across all online devices."
+    },
+    "核对记忆与品位卡": {
+      "en": "Review memory & taste profile"
+    },
+    "回顾 8 槽位偏好与验证规则": {
+      "en": "Review 8-slot preferences and verification rules"
+    },
+    "帮我回顾当前的品位卡配置与验证规则，看看是否有需要补充或更新的偏好。": {
+      "en": "Review my current taste profile slots and verification rules for any updates."
     }
   }
 }
