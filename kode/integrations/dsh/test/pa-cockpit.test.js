@@ -25,6 +25,15 @@ export {
   proposalDisplayTitle,
   proposalDisplayDesc,
   paErrorMessage,
+  normalizePaSessionId,
+  resolvePaSessionId,
+  resolvePaOpenSessionTarget,
+  buildPaMessageRequest,
+  buildPaModelSwitchRequest,
+  stripPaProposalPrefix,
+  mergePaStreamEvents,
+  reconcilePaTimeline,
+  resolvePaModelOptions,
 }
 `
 const mod = await import('data:text/javascript;base64,' + Buffer.from(moduleSource).toString('base64'))
@@ -86,6 +95,81 @@ test('PA error messages degrade gracefully on 404 and 409 conflicts', () => {
   assert.match(mod.paErrorMessage({ status: 409 }), /自动刷新/)
 })
 
+test('PA session resolution, message payload, and model switch payloads match contract', () => {
+  assert.equal(mod.normalizePaSessionId('42'), '42')
+  assert.equal(mod.normalizePaSessionId(42), '42')
+  assert.equal(mod.normalizePaSessionId('0'), null)
+  assert.equal(mod.normalizePaSessionId('abc'), null)
+
+  assert.equal(mod.resolvePaSessionId({ pa_state: { active_session_cursor: '99' } }, null), '99')
+  assert.equal(mod.resolvePaSessionId({ pa_state: { active_session_cursor: '99' } }, { session_id: '108' }), '108')
+  assert.equal(mod.resolvePaSessionId({ pa_state: { active_session_cursor: null } }, { session: { id: 77 } }), '77')
+  assert.equal(mod.resolvePaOpenSessionTarget({ id: 77, session_uuid: 'uuid-77' }, '77'), 'uuid-77')
+  assert.equal(mod.resolvePaOpenSessionTarget(null, '77'), '77')
+
+  assert.deepEqual(mod.buildPaMessageRequest({
+    text: '  hello PA  ',
+    clientMsgId: 'msg-1',
+    contextProposalId: 'prop-9',
+    targetDeviceId: 'mac-studio',
+    model: 'gemini-neon',
+    backendKey: 'dsh:antigravity',
+  }), {
+    text: 'hello PA',
+    client_msg_id: 'msg-1',
+    context_proposal_id: 'prop-9',
+    target_device_id: 'mac-studio',
+    model: 'gemini-neon',
+    backend_key: 'dsh:antigravity',
+  })
+
+  assert.deepEqual(mod.buildPaModelSwitchRequest('42', 'claude-sonnet-4-6'), {
+    session_id: 42,
+    kind: 'model',
+    payload: { model: 'claude-sonnet-4-6' },
+  })
+})
+
+test('PA stream event merger and timeline reconciliation support streaming assistant replies and dedupe user turns', () => {
+  const merged = mod.mergePaStreamEvents([
+    { seq: 1, ts: 1000, type: 'message', payload: { id: 'u1', role: 'user', text: 'Proposal context: prop-1\n\n检查流式回复' } },
+    { seq: 2, ts: 1010, type: 'status', payload: { status: 'running', model: 'gemini-neon' } },
+    { seq: 3, ts: 1020, type: 'thinking', payload: { id: 't1', text: '分析当前状态…', streaming: true } },
+    { seq: 4, ts: 1030, type: 'tool_use', payload: { tool_use_id: 'tool-1', name: 'kode_sessions_list', status: 'running' } },
+    { seq: 5, ts: 1040, type: 'tool_use', payload: { tool_use_id: 'tool-1', name: 'kode_sessions_list', output: 'ok' } },
+    { seq: 6, ts: 1050, type: 'message', payload: { id: 'a1', role: 'assistant', text: '正在整理', streaming: true } },
+    { seq: 7, ts: 1060, type: 'message', payload: { id: 'a1', role: 'assistant', text: '正在整理 **完整回复**', streaming: true } },
+  ])
+  assert.equal(merged.running, true)
+  assert.equal(merged.streaming, true)
+  assert.equal(merged.latestModel, 'gemini-neon')
+  assert.equal(merged.rows.length, 4)
+  assert.equal(merged.rows[2].kind, 'tool')
+  assert.equal(merged.rows[2].status, 'done')
+  assert.equal(merged.rows[3].text, '正在整理 **完整回复**')
+  assert.equal(merged.rows[3].streaming, true)
+
+  const timeline = mod.reconcilePaTimeline(merged.rows, [
+    { id: 'local-u1', kind: 'message', role: 'user', text: '检查流式回复' },
+    { id: 'local-q1', kind: 'notice', role: 'pa', status: 'queued_offline', text: '离线排队' },
+  ])
+  assert.equal(timeline.filter(row => row.role === 'user').length, 1)
+  assert.equal(timeline[0].text, '检查流式回复')
+  assert.equal(timeline[0].proposalId, 'prop-1')
+  assert.equal(timeline.at(-1).status, 'queued_offline')
+
+  const modelOpts = mod.resolvePaModelOptions({
+    selection: { model: 'gemini-neon' },
+    models: [
+      { id: 'gemini-neon', name: 'Gemini Neon', isDefault: true },
+      { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
+    ],
+  }, 'custom-model')
+  assert.equal(modelOpts.current, 'custom-model')
+  assert.equal(modelOpts.defaultModel, 'gemini-neon')
+  assert.deepEqual(modelOpts.options.map(item => item.id), ['custom-model', 'gemini-neon', 'claude-sonnet-4-6'])
+})
+
 test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording', () => {
   assert.equal(/全局/.test(source), false, 'pa-cockpit.js must not contain 全局')
   assert.equal(/\bglobal\b/i.test(source), false, 'pa-cockpit.js must not contain Global')
@@ -95,6 +179,7 @@ test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording
     'PA 驾驶舱', '待拍板', '品位卡', '验证规则', '记忆档案',
     '活跃主线', '蒸馏记录', '私密会话', '跟 PA 聊聊', '仅此一次',
     '草稿试跑', '信任此类', '忽略降权',
+    '持久会话 #{id}', 'PA 会话', '正在回复…', '切换模型', '思考过程',
   ]
   for (const key of paKeys) {
     const row = messagesTable.messages[key]

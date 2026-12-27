@@ -117,3 +117,74 @@ test('registerPaApi enforces owner admission and proxies queued_offline as 202',
   assert.equal(cleared.body.deleted, 2)
   assert.equal(seen.length, 2)
 })
+
+test('registerPaApi forwards model and backend_key on POST /messages and returns session_id', async () => {
+  let registered
+  const ctx = {
+    connection: {
+      admit: () => ({ peer: { principal: { kind: 'owner' } } }),
+    },
+    webServer: {
+      register(entry) { registered = entry; return () => {} },
+    },
+  }
+  const seen = []
+  const backend = {
+    async request(method, path, body) {
+      seen.push({ method, path, body })
+      if (path === '/api/v1/pa/messages') {
+        return {
+          message_id: 'm3',
+          status: 'dispatched',
+          primary_device_id: 'mac-studio',
+          pa_epoch: 2,
+          session_id: '42',
+          session: { id: 42, session_uuid: 'uuid-42', model: body.model },
+        }
+      }
+      return { pa_state: { active_session_cursor: '42' }, devices: [] }
+    },
+  }
+  registerPaApi(ctx, backend)
+
+  const invoke = async (method, url, body) => {
+    const req = Readable.from(body ? [JSON.stringify(body)] : [])
+    req.method = method
+    req.url = url
+    req.headers = {}
+    let status = 200
+    let payload = ''
+    const res = {
+      set statusCode(v) { status = v },
+      get statusCode() { return status },
+      setHeader() {},
+      end(chunk) { payload = String(chunk ?? '') },
+    }
+    await registered.handler(req, res, { principal: { kind: 'owner' } })
+    return { status, body: JSON.parse(payload) }
+  }
+
+  const dispatched = await invoke('POST', '/api/kode/pa/messages', {
+    text: 'summarize today',
+    client_msg_id: 'id-2',
+    backend_key: 'dsh:antigravity',
+    model: 'gemini-neon',
+  })
+  assert.equal(dispatched.status, 200)
+  assert.equal(dispatched.body.session_id, '42')
+  assert.equal(dispatched.body.session.model, 'gemini-neon')
+  assert.deepEqual(seen[0], {
+    method: 'POST',
+    path: '/api/v1/pa/messages',
+    body: {
+      text: 'summarize today',
+      client_msg_id: 'id-2',
+      backend_key: 'dsh:antigravity',
+      model: 'gemini-neon',
+    },
+  })
+
+  const stateRes = await invoke('GET', '/api/kode/pa/state', null)
+  assert.equal(stateRes.status, 200)
+  assert.equal(stateRes.body.pa_state.active_session_cursor, '42')
+})

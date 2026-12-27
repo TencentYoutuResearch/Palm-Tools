@@ -293,6 +293,50 @@
     gap: 12px;
     padding-right: 2px;
   }
+  .kode-pa-session-bar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px 8px;
+    border-bottom: 1px solid var(--pa-divider);
+    font-size: 11.5px;
+    color: var(--pa-muted);
+  }
+  .kode-pa-session-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .kode-pa-session-label {
+    color: var(--pa-ink-2);
+    font-weight: 550;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kode-pa-state-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--pa-accent-soft);
+    border: 1px solid var(--pa-accent-border);
+    color: var(--pa-accent);
+    font-size: 11px;
+    font-weight: 550;
+    white-space: nowrap;
+  }
+  .kode-pa-dot.pulse {
+    animation: kode-pa-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes kode-pa-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.86); }
+  }
   .kode-pa-msg-pa {
     display: flex;
     flex-direction: column;
@@ -315,6 +359,107 @@
     line-height: 1.55;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .kode-pa-msg-markdown {
+    font-size: 12.5px;
+    color: var(--pa-ink-2);
+    line-height: 1.58;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .kode-pa-msg-markdown p { margin: 0 0 7px; }
+  .kode-pa-msg-markdown p:last-child { margin-bottom: 0; }
+  .kode-pa-msg-markdown ul, .kode-pa-msg-markdown ol { margin: 4px 0 7px; padding-left: 18px; }
+  .kode-pa-msg-markdown li { margin: 2px 0; }
+  .kode-pa-msg-markdown code {
+    font-family: var(--pa-mono);
+    font-size: 11.5px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--pa-subtle);
+    border: 1px solid var(--pa-divider);
+    color: var(--pa-ink);
+  }
+  .kode-pa-msg-markdown pre {
+    margin: 6px 0;
+    padding: 9px 11px;
+    border-radius: 9px;
+    background: var(--pa-subtle);
+    border: 1px solid var(--pa-border);
+    overflow-x: auto;
+    font-family: var(--pa-mono);
+    font-size: 11.5px;
+    line-height: 1.48;
+  }
+  .kode-pa-msg-markdown pre code {
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .kode-pa-thinking {
+    border-radius: 8px;
+    background: var(--pa-subtle);
+    border: 1px solid var(--pa-divider);
+    border-left: 2px solid var(--pa-accent-border);
+    padding: 6px 10px;
+    font-size: 11.5px;
+    color: var(--pa-muted);
+  }
+  .kode-pa-thinking summary {
+    cursor: pointer;
+    font-weight: 550;
+    color: var(--pa-ink-2);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .kode-pa-thinking summary::-webkit-details-marker { display: none; }
+  .kode-pa-thinking-body {
+    margin-top: 6px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+    color: var(--pa-muted);
+  }
+  .kode-pa-tool-chip {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 8px;
+    background: var(--pa-surface);
+    border: 1px solid var(--pa-border);
+    font-size: 11.5px;
+    color: var(--pa-ink-2);
+    max-width: 100%;
+  }
+  .kode-pa-tool-name {
+    font-family: var(--pa-mono);
+    font-size: 11px;
+    color: var(--pa-ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kode-pa-running-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    color: var(--pa-muted);
+    padding: 2px 0;
+  }
+  .kode-pa-stream-caret {
+    display: inline-block;
+    width: 6px;
+    height: 12px;
+    margin-left: 3px;
+    border-radius: 2px;
+    background: var(--pa-accent);
+    vertical-align: -1px;
+    animation: kode-pa-pulse 1s ease-in-out infinite;
   }
   .kode-pa-msg-user {
     align-self: flex-end;
@@ -415,12 +560,92 @@
     gap: 8px;
     font-size: 11.5px;
     color: var(--pa-muted);
+    min-width: 0;
   }
   .kode-pa-comp-left {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
+    flex-wrap: wrap;
+  }
+  .kode-pa-comp-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .kode-pa-model-picker {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 220px;
+    min-width: 0;
+    padding: 3px 7px;
+    border-radius: 7px;
+    border: 0;
+    background: transparent;
+    color: var(--pa-ink-2);
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .kode-pa-model-picker:hover {
+    background: var(--pa-subtle);
+    color: var(--pa-ink);
+  }
+  .kode-pa-model-picker:focus-within {
+    background: var(--pa-subtle);
+    box-shadow: 0 0 0 1.5px var(--pa-accent-border);
+  }
+  .kode-pa-model-select {
+    appearance: none;
+    -webkit-appearance: none;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 11.5px;
+    font-weight: 550;
+    line-height: 1.35;
+    padding: 0 14px 0 0;
+    margin: 0;
+    max-width: 178px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    outline: none;
+    cursor: pointer;
+  }
+  .kode-pa-model-select:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  .kode-pa-model-chevron {
+    position: absolute;
+    right: 6px;
+    pointer-events: none;
+    color: var(--pa-muted);
+  }
+  .kode-pa-comp-hint {
+    color: var(--pa-faint);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .kode-pa-stop-btn {
+    padding: 3px 8px;
+    height: 26px;
+    border-radius: 7px;
+    border: 1px solid var(--pa-border-strong);
+    background: var(--pa-subtle);
+    color: var(--pa-ink-2);
+    font-size: 11.5px;
+    font-weight: 550;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .kode-pa-stop-btn:hover {
+    background: var(--pa-subtle-hover);
+    color: var(--pa-ink);
   }
   .kode-pa-select {
     border: 1px solid var(--pa-border);
@@ -930,6 +1155,185 @@
     return error.message || translate('PA 请求暂时不可用，请稍后重试。')
   }
 
+  function normalizePaSessionId(value) {
+    if (typeof value === 'number') {
+      return Number.isSafeInteger(value) && value > 0 ? String(value) : null
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim()
+      if (!/^\d+$/.test(trimmed)) return null
+      const num = Number(trimmed)
+      return Number.isSafeInteger(num) && num > 0 ? String(num) : null
+    }
+    return null
+  }
+
+  function resolvePaSessionId(paState, receipt) {
+    return normalizePaSessionId(receipt?.session_id)
+      ?? normalizePaSessionId(receipt?.session?.id)
+      ?? normalizePaSessionId(paState?.pa_state?.active_session_cursor)
+      ?? null
+  }
+
+  function resolvePaOpenSessionTarget(sessionDto, paSessionId) {
+    if (sessionDto?.session_uuid) return String(sessionDto.session_uuid)
+    if (sessionDto?.session_id) return String(sessionDto.session_id)
+    if (sessionDto?.id != null) return String(sessionDto.id)
+    return normalizePaSessionId(paSessionId)
+  }
+
+  function buildPaMessageRequest({ text, clientMsgId, contextProposalId, targetDeviceId, model, backendKey }) {
+    const body = {
+      text: String(text ?? '').trim(),
+      client_msg_id: String(clientMsgId ?? '').trim(),
+    }
+    if (contextProposalId) body.context_proposal_id = String(contextProposalId)
+    if (targetDeviceId) body.target_device_id = String(targetDeviceId)
+    if (model) body.model = String(model)
+    if (backendKey) body.backend_key = String(backendKey)
+    return body
+  }
+
+  function buildPaModelSwitchRequest(paSessionId, model) {
+    const normalized = normalizePaSessionId(paSessionId)
+    if (!normalized) throw new Error('PA session id required')
+    return {
+      session_id: Number(normalized),
+      kind: 'model',
+      payload: { model: String(model) },
+    }
+  }
+
+  function stripPaProposalPrefix(text) {
+    const raw = String(text ?? '')
+    const match = /^Proposal context:\s*([^\n]+)\n\n([\s\S]*)$/.exec(raw)
+    return match ? { proposalId: match[1].trim(), text: match[2] } : { proposalId: null, text: raw }
+  }
+
+  function mergePaStreamEvents(events) {
+    const merged = new Map()
+    let running = false
+    let latestModel = null
+    for (const event of Array.isArray(events) ? events : []) {
+      if (!event || typeof event !== 'object') continue
+      const payload = event.payload && typeof event.payload === 'object' ? event.payload : {}
+      if (typeof payload.model === 'string' && payload.model.trim()) {
+        latestModel = payload.model.trim()
+      }
+      if (event.type === 'status') {
+        const state = String(payload.status ?? payload.state ?? '').toLowerCase()
+        if (['busy', 'running', 'thinking', 'streaming', 'working'].includes(state)) running = true
+        else if (['idle', 'done', 'completed', 'ready', 'error', 'exited', 'interrupted'].includes(state)) running = false
+        continue
+      }
+      if (event.type === 'message') {
+        const key = `message:${payload.id ?? event.seq ?? event.ts}`
+        const prior = merged.get(key)
+        const role = payload.role ?? prior?.role ?? 'assistant'
+        const text = payload.text !== undefined ? String(payload.text) : (prior?.text ?? '')
+        const thinking = payload.reasoning ?? payload.thinking ?? prior?.thinking ?? ''
+        const streaming = payload.streaming === true
+        merged.set(key, {
+          key,
+          kind: 'message',
+          id: payload.id ?? key,
+          role: role === 'user' ? 'user' : 'pa',
+          text,
+          thinking: thinking ? String(thinking) : '',
+          streaming,
+          ts: event.ts ?? prior?.ts ?? 0,
+        })
+        if (role !== 'user') running = streaming
+        continue
+      }
+      if (event.type === 'thinking' || event.type === 'reasoning') {
+        const key = `thinking:${payload.id ?? event.seq ?? event.ts}`
+        const prior = merged.get(key)
+        const text = payload.text ?? payload.reasoning ?? payload.thinking ?? prior?.text ?? ''
+        const streaming = payload.streaming === true
+        merged.set(key, {
+          key,
+          kind: 'thinking',
+          id: payload.id ?? key,
+          role: 'pa',
+          text: String(text),
+          streaming,
+          ts: event.ts ?? prior?.ts ?? 0,
+        })
+        if (streaming) running = true
+        continue
+      }
+      if (event.type === 'tool_use') {
+        const key = `tool:${payload.tool_use_id ?? payload.id ?? event.seq ?? event.ts}`
+        const prior = merged.get(key)
+        const status = payload.status ?? (payload.output !== undefined ? 'done' : prior?.status ?? 'running')
+        merged.set(key, {
+          key,
+          kind: 'tool',
+          id: payload.tool_use_id ?? payload.id ?? key,
+          role: 'pa',
+          name: payload.name ?? prior?.name ?? 'tool',
+          status,
+          ts: event.ts ?? prior?.ts ?? 0,
+        })
+        if (status === 'running') running = true
+      }
+    }
+    const rows = [...merged.values()]
+    const hasStreaming = rows.some(row => row.streaming)
+    return { rows, running: running || hasStreaming, streaming: hasStreaming, latestModel }
+  }
+
+  function reconcilePaTimeline(streamRows, localMessages) {
+    const streamUserCounts = new Map()
+    const normalizedStream = (Array.isArray(streamRows) ? streamRows : []).map(row => {
+      if (row.kind === 'message' && row.role === 'user') {
+        const stripped = stripPaProposalPrefix(row.text)
+        const key = stripped.text.trim()
+        streamUserCounts.set(key, (streamUserCounts.get(key) ?? 0) + 1)
+        return { ...row, text: stripped.text, proposalId: stripped.proposalId }
+      }
+      return row
+    })
+    const remainingLocal = []
+    for (const msg of Array.isArray(localMessages) ? localMessages : []) {
+      if (msg.role === 'user') {
+        const key = String(msg.text ?? '').trim()
+        const count = streamUserCounts.get(key) ?? 0
+        if (count > 0) {
+          streamUserCounts.set(key, count - 1)
+          continue
+        }
+      }
+      remainingLocal.push(msg)
+    }
+    return [...normalizedStream, ...remainingLocal]
+  }
+
+  function resolvePaModelOptions(directoryData, currentModel) {
+    const catalog = Array.isArray(directoryData?.models) ? directoryData.models : []
+    const seen = new Set()
+    const options = []
+    for (const item of catalog) {
+      const id = typeof item?.id === 'string' ? item.id.trim() : ''
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      options.push({ id, label: (item.name && String(item.name).trim()) || id })
+    }
+    const selectionModel = typeof directoryData?.selection?.model === 'string' && directoryData.selection.model !== 'default'
+      ? directoryData.selection.model.trim()
+      : ''
+    const defaultModel = selectionModel
+      || catalog.find(item => item?.isDefault && item?.id)?.id
+      || options[0]?.id
+      || ''
+    const effective = (typeof currentModel === 'string' && currentModel.trim()) || defaultModel
+    if (effective && !seen.has(effective)) {
+      options.unshift({ id: effective, label: effective })
+    }
+    return { options, current: effective, defaultModel }
+  }
+
   async function paRequest(path, { method = 'GET', body, signal } = {}) {
     const options = {
       method,
@@ -1241,6 +1645,18 @@
                     h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无蒸馏记录。'))))))))
   }
 
+  function paStreamRenderMarkdown(text, streaming) {
+    if (typeof MarkdownText === 'function') {
+      const content = typeof localMarkdownFileLinks === 'function' ? localMarkdownFileLinks(text) : text
+      return h('div', { className: 'kode-pa-msg-markdown' },
+        h(MarkdownText, { text: content, streaming: Boolean(streaming), labels: typeof markdownLabels !== 'undefined' ? markdownLabels : undefined }),
+        streaming && h('span', { className: 'kode-pa-stream-caret', 'aria-hidden': 'true' }))
+    }
+    return h('div', { className: 'kode-pa-msg-body' },
+      text,
+      streaming && h('span', { className: 'kode-pa-stream-caret', 'aria-hidden': 'true' }))
+  }
+
   function KodePaPage({ openSession }) {
     const [paState, setPaState] = useState(null)
     const [proposals, setProposals] = useState([])
@@ -1256,8 +1672,35 @@
     const [draft, setDraft] = useState('')
     const [targetDevice, setTargetDevice] = useState('')
     const [contextProposal, setContextProposal] = useState(null)
-    const [messages, setMessages] = useState([])
+    const [localMessages, setLocalMessages] = useState([])
+    const [lastReceipt, setLastReceipt] = useState(null)
+    const [streamEvents, setStreamEvents] = useState([])
+    const [awaitingCursor, setAwaitingCursor] = useState(false)
+    const [awaitingReply, setAwaitingReply] = useState(false)
+    const [selectedModel, setSelectedModel] = useState('')
+    const [modelBusy, setModelBusy] = useState(false)
+    const [agentDirData, setAgentDirData] = useState(null)
     const streamRef = useRef(null)
+    const wakeStreamRef = useRef(null)
+    const shouldScrollRef = useRef(true)
+
+    const activePaSessionId = resolvePaSessionId(paState, lastReceipt)
+    const activeSessionDto = lastReceipt?.session ?? null
+    const openSessionTarget = resolvePaOpenSessionTarget(activeSessionDto, activePaSessionId)
+
+    // Subscribe to local agent directory for available models & default model.
+    useEffect(() => {
+      if (typeof directory !== 'function') return
+      const store = directory(undefined, 'local')
+      const sync = () => {
+        const snap = store.getSnapshot?.()
+        if (snap?.data) setAgentDirData(snap.data)
+      }
+      const unsub = store.subscribe(sync)
+      sync()
+      void store.load?.({ silent: true, maxAgeMs: 30000 })
+      return () => { unsub?.() }
+    }, [])
 
     const loadAll = useCallback(async (status = proposalFilter) => {
       try {
@@ -1287,40 +1730,247 @@
       void loadAll(proposalFilter)
     }, [proposalFilter, loadAll])
 
+    // Real-time streaming subscription for the persistent PA session via /api/kode/shared-session.
+    useEffect(() => {
+      if (!activePaSessionId) {
+        setStreamEvents([])
+        wakeStreamRef.current = null
+        return
+      }
+      setAwaitingCursor(false)
+      const stop = new AbortController()
+      let timer, pending = false, cursor = 0, seqCursor, delay = 1000, requested = false, initialized = false
+      setStreamEvents([])
+
+      const readHistory = async (fromTs, waitMs, afterSeq) => {
+        const url = `/api/kode/shared-session?id=${encodeURIComponent(activePaSessionId)}${fromTs ? `&from=${fromTs}` : ''}${waitMs ? `&wait_ms=${waitMs}` : ''}${afterSeq === undefined ? '' : `&after_seq=${afterSeq}`}`
+        const response = await fetchHost(url, { credentials: 'same-origin', cache: 'no-store', signal: stop.signal }, 'local')
+        const value = typeof parseHostJson === 'function' ? await parseHostJson(response) : await response.json()
+        if (!response.ok) throw new Error(value?.error || `HTTP ${response.status}`)
+        return value
+      }
+
+      const scheduleNext = immediate => {
+        if (stop.signal.aborted) return
+        if (immediate) {
+          Promise.resolve().then(() => { if (!stop.signal.aborted) void refresh() })
+        } else {
+          timer = setTimeout(refresh, delay)
+        }
+      }
+
+      const refresh = async () => {
+        if (pending || stop.signal.aborted) return
+        if (globalThis.document?.hidden) {
+          timer = setTimeout(refresh, 8000)
+          return
+        }
+        pending = true
+        clearTimeout(timer)
+        let receivedNew = false
+        try {
+          const started = Date.now()
+          const value = await readHistory(cursor, initialized ? 10000 : 0, seqCursor)
+          if (stop.signal.aborted) return
+          initialized = true
+          const rows = Array.isArray(value?.events) ? value.events : []
+          const hasSeq = event => Number.isSafeInteger(event?.seq) && event.seq >= 0
+          const seqRows = rows.filter(hasSeq)
+          const seqAware = seqCursor !== undefined || seqRows.length > 0
+          const batch = rows.filter(event => hasSeq(event) && seqAware ? event.seq > (seqCursor ?? -1) : (event?.ts ?? 0) >= cursor)
+          if (seqAware) {
+            seqCursor = Math.max(seqCursor ?? 0, ...seqRows.map(event => event.seq))
+            const watermark = Number(value?.cursor_seq)
+            if (Number.isSafeInteger(watermark) && watermark >= 0) seqCursor = Math.max(seqCursor, watermark)
+          }
+          if (batch.length) {
+            receivedNew = true
+            const maxTs = Math.max(...batch.map(event => Number(event?.ts) || 0))
+            cursor = Math.max(cursor, maxTs + 1)
+            setStreamEvents(prev => {
+              const next = [...prev, ...batch]
+              return typeof retainConversation === 'function' ? retainConversation(next) : next.slice(-1200)
+            })
+            if (batch.some(event => event.type === 'message' && event.payload?.role !== 'user')) {
+              setAwaitingReply(false)
+            }
+          }
+          delay = (receivedNew || Date.now() - started >= 9000) ? 1000 : Math.min(8000, delay * 2)
+        } catch {
+          if (!stop.signal.aborted) delay = Math.min(8000, delay * 2)
+        } finally {
+          pending = false
+          if (!stop.signal.aborted) {
+            const immediate = requested || receivedNew
+            requested = false
+            scheduleNext(immediate)
+          }
+        }
+      }
+
+      wakeStreamRef.current = () => {
+        delay = 1000
+        if (pending) requested = true
+        else void refresh()
+      }
+      const onVisible = () => { if (!globalThis.document?.hidden) wakeStreamRef.current?.() }
+      globalThis.document?.addEventListener?.('visibilitychange', onVisible)
+      void refresh()
+      return () => {
+        stop.abort()
+        clearTimeout(timer)
+        wakeStreamRef.current = null
+        globalThis.document?.removeEventListener?.('visibilitychange', onVisible)
+      }
+    }, [activePaSessionId])
+
+    // Lightweight state poll when first message dispatched without session_id yet.
+    useEffect(() => {
+      if (!awaitingCursor || activePaSessionId) return
+      let cancelled = false
+      let attempts = 0
+      let timer
+      const poll = async () => {
+        if (cancelled || attempts >= 20) {
+          if (!cancelled) setAwaitingCursor(false)
+          return
+        }
+        attempts++
+        try {
+          const { data } = await paRequest('/state')
+          if (cancelled) return
+          setPaState(data)
+          publishPaSummary({ state: data, unavailable: false, loaded: true })
+          if (resolvePaSessionId(data, null)) {
+            setAwaitingCursor(false)
+            return
+          }
+        } catch { /* ignore transient poll errors */ }
+        if (!cancelled) timer = setTimeout(poll, 1500)
+      }
+      timer = setTimeout(poll, 1500)
+      return () => { cancelled = true; clearTimeout(timer) }
+    }, [awaitingCursor, activePaSessionId])
+
+    const streamState = useMemo(() => mergePaStreamEvents(streamEvents), [streamEvents])
+    const timeline = useMemo(() => reconcilePaTimeline(streamState.rows, localMessages), [streamState.rows, localMessages])
+    const isPaRunning = streamState.running || awaitingReply || awaitingCursor
+
+    const sessionReportedModel = streamState.latestModel || (typeof activeSessionDto?.model === 'string' ? activeSessionDto.model : '')
+    const modelCatalog = useMemo(
+      () => resolvePaModelOptions(agentDirData, selectedModel || sessionReportedModel),
+      [agentDirData, selectedModel, sessionReportedModel],
+    )
+    const effectiveModel = modelCatalog.current
+
+    // Auto-scroll stream when new messages or streaming tokens arrive.
+    useEffect(() => {
+      const node = streamRef.current
+      if (!node || !shouldScrollRef.current) return
+      node.scrollTop = node.scrollHeight
+    }, [timeline, isPaRunning])
+
+    const handleStreamScroll = () => {
+      const node = streamRef.current
+      if (!node) return
+      shouldScrollRef.current = (node.scrollHeight - node.scrollTop - node.clientHeight) < 64
+    }
+
+    const handleModelChange = async nextModel => {
+      const targetModel = String(nextModel ?? '').trim()
+      if (!targetModel || targetModel === effectiveModel || modelBusy) return
+      const previous = selectedModel
+      setSelectedModel(targetModel)
+      setNotice(null)
+      if (!activePaSessionId) return
+      setModelBusy(true)
+      try {
+        const response = await fetchHost('/api/kode/shared-session', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(buildPaModelSwitchRequest(activePaSessionId, targetModel)),
+        }, 'local')
+        const value = typeof parseHostJson === 'function' ? await parseHostJson(response) : await response.json().catch(() => null)
+        if (!response.ok) throw new Error(value?.error || kodeT('切换模型失败，请稍后重试。'))
+        setNotice({ tone: 'info', text: kodeT('模型已切换为 {model}。', { model: targetModel }) })
+        wakeStreamRef.current?.()
+      } catch (error) {
+        setSelectedModel(previous)
+        setNotice({ tone: 'warn', text: error?.message || kodeT('切换模型失败，请稍后重试。') })
+      } finally {
+        setModelBusy(false)
+      }
+    }
+
+    const interruptPaSession = async () => {
+      if (!activePaSessionId) return
+      try {
+        await fetchHost('/api/kode/shared-session', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session_id: Number(activePaSessionId), kind: 'interrupt', payload: {} }),
+        }, 'local')
+        setAwaitingReply(false)
+        wakeStreamRef.current?.()
+      } catch (error) {
+        setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
+      }
+    }
+
     const sendMessage = async () => {
       const text = draft.trim()
       if (!text || busy) return
       const clientMsgId = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const ctxProp = contextProposal
+      shouldScrollRef.current = true
       setDraft('')
       setBusy(true)
       setNotice(null)
-      setMessages(prev => [...prev, { id: clientMsgId, role: 'user', text, proposal: ctxProp, time: Date.now() }])
+      setLocalMessages(prev => [...prev, { id: clientMsgId, kind: 'message', role: 'user', text, proposal: ctxProp, time: Date.now() }])
       try {
         const { data } = await paRequest('/messages', {
           method: 'POST',
-          body: {
+          body: buildPaMessageRequest({
             text,
-            client_msg_id: clientMsgId,
-            ...(ctxProp?.id ? { context_proposal_id: ctxProp.id } : {}),
-            ...(targetDevice ? { target_device_id: targetDevice } : {}),
-          },
+            clientMsgId,
+            contextProposalId: ctxProp?.id,
+            targetDeviceId: targetDevice,
+            model: (!activePaSessionId ? effectiveModel : selectedModel) || undefined,
+          }),
         })
-        setMessages(prev => [...prev, {
-          id: data.message_id || `${clientMsgId}-reply`,
-          role: 'pa',
-          status: data.status,
-          primaryDevice: data.primary_device_id,
-          session: data.session ?? null,
-          proposal: ctxProp,
-          text: data.status === 'dispatched'
-            ? kodeT('已派发至 {device} 处理。', { device: data.primary_device_id || kodeT('当前设备') })
-            : kodeT('当前主设备暂不可达，消息已进入离线队列，恢复在线后将自动派发。'),
-          time: Date.now(),
-        }])
+        if (data?.session_id || data?.session) {
+          setLastReceipt(data)
+        }
+        const resolvedId = resolvePaSessionId(paState, data)
+        if (data?.status === 'queued_offline') {
+          setLocalMessages(prev => [...prev, {
+            id: data.message_id || `${clientMsgId}-reply`,
+            kind: 'notice',
+            role: 'pa',
+            status: data.status,
+            primaryDevice: data.primary_device_id,
+            session: data.session ?? null,
+            sessionId: data.session_id ?? null,
+            proposal: ctxProp,
+            text: kodeT('当前主设备暂不可达，消息已进入离线队列，恢复在线后将自动派发。'),
+            time: Date.now(),
+          }])
+        } else {
+          setAwaitingReply(true)
+          if (resolvedId) {
+            wakeStreamRef.current?.()
+          } else {
+            setAwaitingCursor(true)
+          }
+        }
         setContextProposal(null)
         void loadAll(proposalFilter)
       } catch (error) {
+        setAwaitingReply(false)
         setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
       } finally {
         setBusy(false)
@@ -1330,16 +1980,24 @@
     const checkQueuedMessage = async messageId => {
       try {
         const { data } = await paRequest(`/messages/${encodeURIComponent(messageId)}`)
-        setMessages(prev => prev.map(row => row.id === messageId
+        if (data?.session_id || data?.session) {
+          setLastReceipt(data)
+        }
+        setLocalMessages(prev => prev.map(row => row.id === messageId
           ? {
               ...row,
               status: data.status,
               session: data.session ?? row.session,
+              sessionId: data.session_id ?? row.sessionId,
               text: data.status === 'dispatched'
                 ? kodeT('消息已派发完成，可打开会话查看详情。')
                 : row.text,
             }
           : row))
+        if (data?.status === 'dispatched') {
+          if (resolvePaSessionId(paState, data)) wakeStreamRef.current?.()
+          else setAwaitingCursor(true)
+        }
       } catch (error) {
         setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
       }
@@ -1356,8 +2014,9 @@
         })
         if (action === 'discuss_with_pa') {
           setContextProposal(data?.proposal ?? proposal)
-          setMessages(prev => [...prev, {
+          setLocalMessages(prev => [...prev, {
             id: data?.discuss_message_id || `discuss-${Date.now()}`,
+            kind: 'notice',
             role: 'pa',
             proposal: data?.proposal ?? proposal,
             text: kodeT('已载入提案上下文，你可以直接提问细节、风险影响或修改建议。'),
@@ -1506,8 +2165,20 @@
         : h('div', { className: 'kode-pa-split' },
             // Left: PA Conversation
             h('section', { className: 'kode-pa-chat-pane', 'aria-label': kodeT('PA 对话') },
-              h('div', { className: 'kode-pa-stream', ref: streamRef },
-                h('div', { className: 'kode-pa-msg-pa' },
+              (activePaSessionId || awaitingCursor || openSessionTarget) && h('div', { className: 'kode-pa-session-bar' },
+                h('div', { className: 'kode-pa-session-meta' },
+                  h('span', { className: `kode-pa-dot ${isPaRunning ? 'pulse' : ''}`.trim() }),
+                  h('span', { className: 'kode-pa-session-label' },
+                    activePaSessionId ? kodeT('持久会话 #{id}', { id: activePaSessionId }) : kodeT('PA 会话')),
+                  isPaRunning && h('span', { className: 'kode-pa-state-pill' },
+                    awaitingCursor ? kodeT('正在连接 PA 会话…') : streamState.streaming ? kodeT('正在回复…') : kodeT('正在思考…'))),
+                openSessionTarget && typeof openSession === 'function' && h('button', {
+                  type: 'button',
+                  className: 'kode-pa-sec-act',
+                  onClick: () => void openSession(openSessionTarget),
+                }, kodeT('打开承接会话'))),
+              h('div', { className: 'kode-pa-stream', ref: streamRef, onScroll: handleStreamScroll, 'aria-live': 'polite' },
+                timeline.length === 0 && h('div', { className: 'kode-pa-msg-pa' },
                   h('div', { className: 'kode-pa-msg-head' },
                     h('strong', null, 'PA'),
                     h('span', null, loading
@@ -1517,31 +2188,58 @@
                     pendingCount > 0
                       ? kodeT('右侧收件箱已整理好当前待拍板事项。你可以直接批复，或点击「跟 PA 聊聊」把提案上下文带入这里核对细节。')
                       : kodeT('目前没有待拍板事项。你可以直接在这里向 PA 下发任务、跨设备协调，或打开右上角「记忆档案」调整品位卡与验证规则。'))),
-                ...messages.map(msg => msg.role === 'user'
-                  ? h('div', { key: msg.id, className: 'kode-pa-msg-user' }, msg.text)
-                  : h('div', { key: msg.id, className: 'kode-pa-msg-pa' },
-                      h('div', { className: 'kode-pa-msg-head' },
-                        h('strong', null, 'PA'),
-                        msg.status && h('span', null, msg.status === 'dispatched' ? kodeT('已派发') : kodeT('离线排队')),
-                        msg.primaryDevice && h('span', null, msg.primaryDevice)),
-                      msg.proposal && h('div', { className: 'kode-pa-evidence-quote' },
-                        h('div', { className: 'kode-pa-eq-top' },
-                          h('span', null, `${kodeT('引用提案')} · ${msg.proposal.target_device_id || msg.proposal.category || ''}`),
-                          h('span', null, paStatusText(msg.proposal.status))),
-                        h('div', { className: 'kode-pa-eq-title' }, proposalDisplayTitle(msg.proposal)),
-                        msg.proposal.evidence && h('div', { className: 'kode-pa-eq-meta' }, msg.proposal.evidence)),
-                      h('div', { className: 'kode-pa-msg-body' }, msg.text),
-                      msg.session && typeof openSession === 'function' && h('button', {
-                        type: 'button',
-                        className: 'kode-pa-session-link',
-                        onClick: () => void openSession(msg.session.session_id || msg.session.id),
-                      }, kodeT('打开承接会话')),
-                      msg.status === 'queued_offline' && h('button', {
-                        type: 'button',
-                        className: 'kode-pa-btn-txt',
-                        style: { alignSelf: 'flex-start' },
-                        onClick: () => void checkQueuedMessage(msg.id),
-                      }, kodeT('刷新派发状态'))))),
+                ...timeline.map(msg => {
+                  if (msg.kind === 'thinking') {
+                    return h('details', { key: msg.key || msg.id, className: 'kode-pa-thinking', open: msg.streaming },
+                      h('summary', null,
+                        h('span', { className: `kode-pa-dot ${msg.streaming ? 'pulse' : 'offline'}`.trim() }),
+                        h('span', null, kodeT('思考过程'))),
+                      msg.text && h('div', { className: 'kode-pa-thinking-body' }, msg.text))
+                  }
+                  if (msg.kind === 'tool') {
+                    const toolRunning = msg.status === 'running'
+                    return h('div', { key: msg.key || msg.id, className: 'kode-pa-tool-chip' },
+                      h('span', { className: `kode-pa-dot ${toolRunning ? 'pulse' : 'offline'}`.trim() }),
+                      h('span', null, kodeT('工具调用')),
+                      h('span', { className: 'kode-pa-tool-name' }, msg.name))
+                  }
+                  if (msg.role === 'user') {
+                    return h('div', { key: msg.key || msg.id, className: 'kode-pa-msg-user' }, msg.text)
+                  }
+                  const msgTarget = resolvePaOpenSessionTarget(msg.session, msg.sessionId)
+                  return h('div', { key: msg.key || msg.id, className: 'kode-pa-msg-pa' },
+                    h('div', { className: 'kode-pa-msg-head' },
+                      h('strong', null, 'PA'),
+                      msg.streaming && h('span', null, kodeT('正在回复…')),
+                      msg.status && h('span', null, msg.status === 'dispatched' ? kodeT('已派发') : kodeT('离线排队')),
+                      msg.primaryDevice && h('span', null, msg.primaryDevice)),
+                    msg.proposal && h('div', { className: 'kode-pa-evidence-quote' },
+                      h('div', { className: 'kode-pa-eq-top' },
+                        h('span', null, `${kodeT('引用提案')} · ${msg.proposal.target_device_id || msg.proposal.category || ''}`),
+                        h('span', null, paStatusText(msg.proposal.status))),
+                      h('div', { className: 'kode-pa-eq-title' }, proposalDisplayTitle(msg.proposal)),
+                      msg.proposal.evidence && h('div', { className: 'kode-pa-eq-meta' }, msg.proposal.evidence)),
+                    msg.thinking && h('details', { className: 'kode-pa-thinking' },
+                      h('summary', null, kodeT('思考过程')),
+                      h('div', { className: 'kode-pa-thinking-body' }, msg.thinking)),
+                    msg.kind === 'notice'
+                      ? h('div', { className: 'kode-pa-msg-body' }, msg.text)
+                      : paStreamRenderMarkdown(msg.text, msg.streaming),
+                    msgTarget && typeof openSession === 'function' && h('button', {
+                      type: 'button',
+                      className: 'kode-pa-session-link',
+                      onClick: () => void openSession(msgTarget),
+                    }, kodeT('打开承接会话')),
+                    msg.status === 'queued_offline' && h('button', {
+                      type: 'button',
+                      className: 'kode-pa-btn-txt',
+                      style: { alignSelf: 'flex-start' },
+                      onClick: () => void checkQueuedMessage(msg.id),
+                    }, kodeT('刷新派发状态')))
+                }),
+                isPaRunning && !streamState.streaming && h('div', { className: 'kode-pa-running-row', role: 'status' },
+                  h('span', { className: 'kode-pa-dot pulse' }),
+                  h('span', null, awaitingCursor ? kodeT('正在连接 PA 会话…') : kodeT('正在思考…')))),
 
               // Composer
               h('div', { className: 'kode-pa-composer' },
@@ -1567,6 +2265,21 @@
                 }),
                 h('div', { className: 'kode-pa-comp-bar' },
                   h('div', { className: 'kode-pa-comp-left' },
+                    h('label', { className: 'kode-pa-model-picker', title: effectiveModel || kodeT('默认模型') },
+                      typeof ModelGlyph === 'function' && h(ModelGlyph, { size: 13 }),
+                      h('select', {
+                        className: 'kode-pa-model-select',
+                        value: effectiveModel,
+                        disabled: modelBusy || (!modelCatalog.options.length && !effectiveModel),
+                        'aria-label': kodeT('切换模型'),
+                        onChange: event => void handleModelChange(event.target.value),
+                      },
+                        modelCatalog.options.length > 0
+                          ? modelCatalog.options.map(item => h('option', { key: item.id, value: item.id }, item.label))
+                          : h('option', { value: '' }, kodeT('默认模型'))),
+                      typeof IconChevronDownOutlineRegular === 'function'
+                        ? h(IconChevronDownOutlineRegular, { size: 11, className: 'kode-pa-model-chevron', 'aria-hidden': true })
+                        : h('span', { className: 'kode-pa-model-chevron', 'aria-hidden': 'true' }, '▾')),
                     devices.length > 1 && h('select', {
                       className: 'kode-pa-select',
                       value: targetDevice,
@@ -1575,14 +2288,20 @@
                     },
                       h('option', { value: '' }, kodeT('自动选择主设备')),
                       ...devices.map(d => h('option', { key: d.device_id, value: d.device_id }, d.device_id))),
-                    h('span', null, kodeT('Enter 发送 · Shift+Enter 换行'))),
-                  h('button', {
-                    type: 'button',
-                    className: 'kode-pa-send-btn',
-                    'aria-label': kodeT('发送'),
-                    disabled: busy || !draft.trim(),
-                    onClick: () => void sendMessage(),
-                  }, '↑')))),
+                    h('span', { className: 'kode-pa-comp-hint' }, kodeT('Enter 发送'))),
+                  h('div', { className: 'kode-pa-comp-right' },
+                    isPaRunning && activePaSessionId && h('button', {
+                      type: 'button',
+                      className: 'kode-pa-stop-btn',
+                      onClick: () => void interruptPaSession(),
+                    }, kodeT('停止')),
+                    h('button', {
+                      type: 'button',
+                      className: 'kode-pa-send-btn',
+                      'aria-label': kodeT('发送'),
+                      disabled: busy || !draft.trim(),
+                      onClick: () => void sendMessage(),
+                    }, '↑'))))),
 
             // Right: Inbox or Partner Board
             h('aside', { className: 'kode-pa-right-pane', 'aria-label': rightTab === 'inbox' ? kodeT('收件箱') : kodeT('伙伴看板') },
