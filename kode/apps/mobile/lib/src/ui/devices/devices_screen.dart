@@ -400,61 +400,78 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                 child: Row(
                   children: [
                     Flexible(
-                      child: Text(
-                        s.glassRemote,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.displayLarge
-                            ?.copyWith(
-                              fontSize: 28,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.6,
-                            ),
+                      flex: 0,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 140),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Text(
+                            s.glassRemote,
+                            key: const ValueKey('remote-tab-title'),
+                            maxLines: 1,
+                            softWrap: false,
+                            style: Theme.of(context).textTheme.displayLarge
+                                ?.copyWith(
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.6,
+                                ),
+                          ),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    const Spacer(),
-                    GlassSurface(
-                      radius: 20,
-                      blur: true,
-                      floating: true,
-                      subtle: true,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: activeEndpoint != null
-                                  ? const Color(0xFF22C55E)
-                                  : colors.onSurfaceVariant,
-                            ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: GlassSurface(
+                          radius: 20,
+                          blur: true,
+                          floating: true,
+                          subtle: true,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 7,
                           ),
-                          const SizedBox(width: 7),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 150),
-                            child: Text(
-                              activeEndpoint != null
-                                  ? activeEndpoint.activeWorkerName
-                                  : (zh
-                                        ? '已配对 $pairedCount 台'
-                                        : '$pairedCount paired'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: colors.onSurface,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: activeEndpoint != null
+                                      ? const Color(0xFF22C55E)
+                                      : colors.onSurfaceVariant,
+                                ),
                               ),
-                            ),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 160,
+                                  ),
+                                  child: Text(
+                                    activeEndpoint != null
+                                        ? activeEndpoint.activeWorkerName
+                                        : (zh
+                                              ? '已配对 $pairedCount 台'
+                                              : '$pairedCount paired'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.onSurface,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),

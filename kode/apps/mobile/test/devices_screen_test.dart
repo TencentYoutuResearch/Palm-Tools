@@ -864,4 +864,56 @@ void main() {
     expect(find.byType(FilledButton), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'remote tab title renders completely without ellipsis or overflow across phone widths and locales',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final longHost = _endpoint(
+        'macbook-pro',
+        'MacBook Pro 16-inch M4 Max Engineering Workstation',
+        'https://workstation.example.com',
+      );
+      final cases = [
+        (size: const Size(390, 844), scale: 1.0, locale: const Locale('en'), expected: 'Remote', active: longHost),
+        (size: const Size(375, 812), scale: 1.0, locale: const Locale('en'), expected: 'Remote', active: longHost),
+        (size: const Size(375, 812), scale: 1.15, locale: const Locale('en'), expected: 'Remote', active: longHost),
+        (size: const Size(390, 844), scale: 1.0, locale: const Locale('zh'), expected: '远程', active: longHost),
+        (size: const Size(375, 812), scale: 1.15, locale: const Locale('zh'), expected: '远程', active: longHost),
+        (size: const Size(375, 812), scale: 1.15, locale: const Locale('zh'), expected: '远程', active: null),
+      ];
+
+      for (final c in cases) {
+        await _show(
+          tester,
+          size: c.size,
+          textScale: c.scale,
+          locale: c.locale,
+          paired: [longHost],
+          active: c.active,
+          home: const DevicesScreen(asRemoteTab: true),
+        );
+
+        final titleFinder = find.byKey(const ValueKey('remote-tab-title'));
+        final refreshFinder = find.byKey(
+          const ValueKey('remote-refresh-button'),
+        );
+        expect(titleFinder, findsOneWidget);
+        expect(find.text(c.expected), findsOneWidget);
+        expect(
+          _isCut(tester, titleFinder),
+          isFalse,
+          reason:
+              '${c.expected} should not be truncated at ${c.size.width}px scale ${c.scale}',
+        );
+        expect(refreshFinder, findsOneWidget);
+
+        final titleRect = tester.getRect(titleFinder);
+        final refreshRect = tester.getRect(refreshFinder);
+        expect(titleRect.right, lessThan(refreshRect.left));
+        expect(refreshRect.right, lessThanOrEqualTo(c.size.width));
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
 }
