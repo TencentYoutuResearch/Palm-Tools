@@ -35,13 +35,36 @@
     { id: 'ignore_demote', label: '忽略降权', tone: 'text' },
   ]
 
+  const PA_QUICK_SUGGESTIONS = [
+    {
+      id: 'inbox',
+      title: '汇总待拍板提案',
+      subtitle: '梳理高优先级改动与风险建议',
+      prompt: '帮我汇总当前所有待拍板提案，按优先级列出风险评估和推荐动作。',
+    },
+    {
+      id: 'partners',
+      title: '检查各设备伙伴状态',
+      subtitle: '同步在线设备与运行中的任务',
+      prompt: '帮我检查当前所有在线设备上的伙伴状态与活跃任务进展。',
+    },
+    {
+      id: 'memory',
+      title: '核对记忆与品位卡',
+      subtitle: '回顾 8 槽位偏好与验证规则',
+      prompt: '帮我回顾当前的品位卡配置与验证规则，看看是否有需要补充或更新的偏好。',
+    },
+  ]
+
   const PA_STYLES = `
   :root {
     --pa-canvas: var(--dsw-alias-bg-canvas, #FFFFFF);
     --pa-sidebar: var(--dsw-alias-bg-sidebar, #F9FAFB);
     --pa-surface: var(--dsw-alias-bg-surface, #FFFFFF);
     --pa-subtle: var(--dsw-alias-bg-surface-l2, #F5F6F8);
-    --pa-subtle-hover: #EDF0F4;
+    --pa-subtle-hover: #ECEFF4;
+    --pa-user-bubble: #EEF3FC;
+    --pa-user-bubble-border: rgba(65, 118, 230, 0.14);
     --pa-ink: var(--dsw-alias-text-primary, #0F1115);
     --pa-ink-2: var(--dsw-alias-text-secondary, #52575E);
     --pa-muted: var(--dsw-alias-text-tertiary, #81858C);
@@ -61,7 +84,9 @@
     --pa-dot-amber: #D97706;
     --pa-dot-neutral: #81858C;
     --pa-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-    --pa-composer-shadow: 0 2px 10px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 17, 21, 0.10);
+    --pa-composer-shadow: 0 2px 12px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 17, 21, 0.10);
+    --pa-composer-focus: 0 4px 18px rgba(65, 118, 230, 0.10), 0 0 0 1.5px rgba(65, 118, 230, 0.34);
+    --pa-popover-shadow: 0 10px 28px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 17, 21, 0.08);
     --pa-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     --pa-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
   }
@@ -69,16 +94,18 @@
   body[data-ds-dark-theme] {
     --pa-canvas: var(--dsw-alias-bg-canvas, #151517);
     --pa-sidebar: var(--dsw-alias-bg-sidebar, #1B1B1C);
-    --pa-surface: var(--dsw-alias-bg-surface, #1F1F21);
-    --pa-subtle: var(--dsw-alias-bg-surface-l2, #232326);
-    --pa-subtle-hover: #2C2C2F;
+    --pa-surface: var(--dsw-alias-bg-surface, #1D1E22);
+    --pa-subtle: var(--dsw-alias-bg-surface-l2, #232428);
+    --pa-subtle-hover: #2B2D33;
+    --pa-user-bubble: #232B3A;
+    --pa-user-bubble-border: rgba(122, 170, 255, 0.18);
     --pa-ink: var(--dsw-alias-text-primary, #F5F6F8);
-    --pa-ink-2: var(--dsw-alias-text-secondary, #A0A6B1);
-    --pa-muted: var(--dsw-alias-text-tertiary, #6E7480);
+    --pa-ink-2: var(--dsw-alias-text-secondary, #A3A9B5);
+    --pa-muted: var(--dsw-alias-text-tertiary, #747B88);
     --pa-faint: #5F687A;
-    --pa-border: rgba(255, 255, 255, 0.075);
+    --pa-border: rgba(255, 255, 255, 0.08);
     --pa-border-strong: rgba(255, 255, 255, 0.14);
-    --pa-divider: rgba(255, 255, 255, 0.065);
+    --pa-divider: rgba(255, 255, 255, 0.07);
     --pa-primary: #F5F6F8;
     --pa-on-primary: #111214;
     --pa-accent: #7AAAFF;
@@ -91,7 +118,9 @@
     --pa-dot-amber: #F5B942;
     --pa-dot-neutral: #6E7480;
     --pa-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.30);
-    --pa-composer-shadow: 0 4px 16px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.12);
+    --pa-composer-shadow: 0 4px 18px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.11);
+    --pa-composer-focus: 0 6px 22px rgba(0, 0, 0, 0.40), 0 0 0 1.5px rgba(122, 170, 255, 0.38);
+    --pa-popover-shadow: 0 12px 32px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.10);
   }
 
   .kode-pa-badge {
@@ -121,8 +150,8 @@
     background: var(--pa-canvas);
     color: var(--pa-ink);
     font-family: var(--pa-font);
-    font-size: 13px;
-    line-height: 1.5;
+    font-size: 13.5px;
+    line-height: 1.55;
     overflow: hidden;
   }
   .kode-pa-page *, .kode-pa-privacy-pill * { box-sizing: border-box; }
@@ -130,25 +159,26 @@
     font-family: inherit;
   }
 
-  /* Plan A: Native Isomorphic Top Header Bar (对话 | 收件箱 (N) | 伙伴 | 记忆) */
+  /* Plan A: Native Isomorphic Top Header Bar (PA | 对话 | 收件箱 (N) | 伙伴 | 记忆 ... 已连 N 台设备) */
   .kode-pa-topbar {
     flex: none;
-    min-height: 46px;
-    padding: 0 18px;
+    height: 48px;
+    padding: 0 20px;
     border-bottom: 1px solid var(--pa-divider);
     background: var(--pa-canvas);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 16px;
     min-width: 0;
   }
   .kode-pa-topbar-left {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 14px;
     min-width: 0;
     flex: 1 1 auto;
+    height: 100%;
   }
   .kode-pa-brand {
     display: inline-flex;
@@ -156,6 +186,7 @@
     gap: 7px;
     font-size: 13.5px;
     font-weight: 600;
+    letter-spacing: -0.01em;
     color: var(--pa-ink);
     white-space: nowrap;
     flex: none;
@@ -169,8 +200,8 @@
   .kode-pa-tabs {
     display: inline-flex;
     align-items: stretch;
-    height: 46px;
-    gap: 4px;
+    height: 100%;
+    gap: 6px;
     min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
@@ -180,11 +211,11 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 0 11px;
+    gap: 6px;
+    padding: 0 10px;
     border: 0;
     background: transparent;
-    color: var(--pa-ink-2);
+    color: var(--pa-muted);
     font-size: 13px;
     font-weight: 450;
     cursor: pointer;
@@ -199,8 +230,8 @@
   .kode-pa-tab[aria-selected="true"]::after {
     content: "";
     position: absolute;
-    left: 10px;
-    right: 10px;
+    left: 8px;
+    right: 8px;
     bottom: 0;
     height: 2px;
     border-radius: 2px 2px 0 0;
@@ -210,8 +241,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 16px;
-    height: 16px;
+    min-width: 17px;
+    height: 17px;
     padding: 0 5px;
     border-radius: 999px;
     background: var(--pa-accent-soft);
@@ -221,94 +252,29 @@
     font-variant-numeric: tabular-nums;
     line-height: 1;
   }
-
   .kode-pa-topbar-right {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     flex: none;
     min-width: 0;
   }
-  .kode-pa-runtime-controls {
+  .kode-pa-device-summary {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-width: 0;
-  }
-  .kode-pa-picker {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 28px;
-    padding: 0 8px;
-    border-radius: 7px;
-    border: 1px solid var(--pa-border);
-    background: var(--pa-subtle);
-    color: var(--pa-ink-2);
-    max-width: 176px;
-    min-width: 0;
-    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-  }
-  .kode-pa-picker:hover {
-    background: var(--pa-subtle-hover);
-    border-color: var(--pa-border-strong);
-    color: var(--pa-ink);
-  }
-  .kode-pa-picker:focus-within {
-    border-color: var(--pa-accent-border);
-    box-shadow: 0 0 0 2px var(--pa-accent-soft);
-  }
-  .kode-pa-picker-label {
-    font-size: 11px;
-    color: var(--pa-muted);
-    flex: none;
-    white-space: nowrap;
-  }
-  .kode-pa-picker-select {
-    appearance: none;
-    -webkit-appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--pa-ink);
-    font-size: 11.5px;
-    font-weight: 550;
-    line-height: 1.3;
-    padding: 0 14px 0 0;
-    margin: 0;
-    max-width: 126px;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    outline: none;
-    cursor: pointer;
-  }
-  .kode-pa-picker-select:disabled {
-    opacity: 0.55;
-    cursor: default;
-  }
-  .kode-pa-picker-chevron {
-    position: absolute;
-    right: 6px;
-    pointer-events: none;
-    color: var(--pa-muted);
-    font-size: 10px;
-    display: inline-flex;
-    align-items: center;
-  }
-  .kode-pa-device-summary {
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--pa-muted);
     white-space: nowrap;
-    padding-left: 2px;
   }
 
   .kode-pa-notice {
     flex: none;
-    margin: 8px 18px 0;
-    padding: 7px 12px;
-    border-radius: 8px;
+    max-width: 760px;
+    width: calc(100% - 36px);
+    margin: 10px auto 0;
+    padding: 8px 13px;
+    border-radius: 10px;
     background: var(--pa-subtle);
     border: 1px solid var(--pa-border);
     color: var(--pa-ink-2);
@@ -334,7 +300,7 @@
     background: var(--pa-canvas);
   }
 
-  /* Tab 1: Native DSH Chat Host */
+  /* Tab 1: Native-Style PA Chat View */
   .kode-pa-chat-panel {
     flex: 1;
     min-height: 0;
@@ -345,9 +311,11 @@
   }
   .kode-pa-context-strip {
     flex: none;
-    margin: 8px 18px 0;
-    padding: 7px 11px;
-    border-radius: 9px;
+    max-width: 760px;
+    width: calc(100% - 36px);
+    margin: 10px auto 0;
+    padding: 8px 12px;
+    border-radius: 10px;
     background: var(--pa-accent-soft);
     border: 1px solid var(--pa-accent-border);
     color: var(--pa-accent);
@@ -363,27 +331,26 @@
     gap: 8px;
     flex: none;
   }
-  .kode-pa-welcome:has(.kode-shared-conversation) {
-    justify-content: flex-end;
-  }
-  .kode-pa-welcome > .kode-shared-conversation {
-    width: 100%;
-    flex: 1;
-    min-height: 0;
-  }
 
-  .kode-pa-welcome {
+  .kode-pa-chat-scroll {
     flex: 1;
     min-height: 0;
+    overflow-y: auto;
+    padding: 24px 24px 16px;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
-    max-width: 780px;
+  }
+  .kode-pa-chat-column {
+    max-width: 760px;
     width: 100%;
     margin: 0 auto;
-    padding: 28px 24px 18px;
-    gap: 16px;
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
   }
+
+  /* Empty State Welcome Hero (Centered, Native DSH Feel) */
   .kode-pa-welcome-hero {
     flex: 1;
     display: flex;
@@ -391,110 +358,601 @@
     align-items: center;
     justify-content: center;
     text-align: center;
-    gap: 10px;
-    padding: 16px 0;
+    padding: 28px 12px 16px;
+    gap: 12px;
   }
   .kode-pa-welcome-mark {
-    width: 44px;
-    height: 44px;
-    border-radius: 13px;
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
     background: var(--pa-accent-soft);
     border: 1px solid var(--pa-accent-border);
     color: var(--pa-accent);
     display: inline-grid;
     place-items: center;
+    margin-bottom: 2px;
   }
   .kode-pa-welcome-title {
     margin: 0;
-    font-size: 18px;
-    font-weight: 650;
+    font-size: 19px;
+    font-weight: 600;
     letter-spacing: -0.02em;
     color: var(--pa-ink);
   }
   .kode-pa-welcome-sub {
     margin: 0;
-    max-width: 440px;
+    max-width: 460px;
     font-size: 13px;
     color: var(--pa-ink-2);
-    line-height: 1.55;
+    line-height: 1.6;
   }
-  .kode-pa-welcome-composer {
+  .kode-pa-suggestions {
+    margin-top: 14px;
+    width: 100%;
+    max-width: 680px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .kode-pa-suggestion-card {
+    padding: 12px 14px;
+    border-radius: 12px;
     background: var(--pa-surface);
-    border-radius: 16px;
-    box-shadow: var(--pa-composer-shadow);
-    padding: 11px 13px 9px;
+    border: 1px solid var(--pa-border);
+    text-align: left;
+    cursor: pointer;
     display: flex;
     flex-direction: column;
-    gap: 9px;
+    gap: 4px;
+    transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+  }
+  .kode-pa-suggestion-card:hover {
+    background: var(--pa-subtle);
+    border-color: var(--pa-border-strong);
+  }
+  .kode-pa-suggestion-card:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .kode-pa-suggestion-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--pa-ink);
+    line-height: 1.4;
+  }
+  .kode-pa-suggestion-sub {
+    font-size: 11.5px;
+    color: var(--pa-muted);
+    line-height: 1.45;
+  }
+
+  /* Message Stream Rows */
+  .kode-pa-turn-user {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 5px;
+  }
+  .kode-pa-user-bubble {
+    max-width: 78%;
+    padding: 10px 15px;
+    border-radius: 16px 16px 4px 16px;
+    background: var(--pa-user-bubble);
+    border: 1px solid var(--pa-user-bubble-border);
+    color: var(--pa-ink);
+    font-size: 13.5px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .kode-pa-user-prop-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--pa-accent-soft);
+    color: var(--pa-accent);
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  .kode-pa-turn-assistant {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* Collapsible Thinking & Tool Call Chip */
+  .kode-pa-trace-wrap {
+    width: 100%;
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .kode-pa-trace-chip {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px;
+    max-width: 100%;
+    padding: 6px 11px;
+    border-radius: 10px;
+    background: var(--pa-subtle);
+    border: 1px solid var(--pa-border);
+    color: var(--pa-ink-2);
+    font-size: 12px;
+    line-height: 1.35;
+    cursor: pointer;
+    text-align: left;
+    align-self: flex-start;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .kode-pa-trace-chip:hover {
+    background: var(--pa-subtle-hover);
+    border-color: var(--pa-border-strong);
+  }
+  .kode-pa-trace-sparkle {
+    color: var(--pa-accent);
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+  }
+  .kode-pa-trace-tool {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--pa-canvas);
+    border: 1px solid var(--pa-border);
+    color: var(--pa-ink-2);
+    font-family: var(--pa-mono);
+    font-size: 11px;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kode-pa-trace-chevron {
+    color: var(--pa-muted);
+    display: inline-flex;
+    align-items: center;
+    transition: transform 140ms ease;
+  }
+  .kode-pa-trace-chip[aria-expanded="true"] .kode-pa-trace-chevron {
+    transform: rotate(180deg);
+  }
+  .kode-pa-trace-drawer {
+    padding: 10px 13px;
+    border-radius: 10px;
+    background: var(--pa-subtle);
+    border: 1px solid var(--pa-border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--pa-ink-2);
+  }
+  .kode-pa-trace-thinking {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.55;
+    color: var(--pa-ink-2);
+  }
+  .kode-pa-trace-tool-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--pa-divider);
+  }
+  .kode-pa-trace-tool-row:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+  .kode-pa-trace-tool-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--pa-mono);
+    font-size: 11.5px;
+    color: var(--pa-ink);
+  }
+  .kode-pa-trace-tool-status {
+    font-family: var(--pa-font);
+    font-size: 11px;
+    color: var(--pa-muted);
+  }
+  .kode-pa-trace-tool-pre {
+    margin: 0;
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: var(--pa-canvas);
+    border: 1px solid var(--pa-divider);
+    font-family: var(--pa-mono);
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--pa-ink-2);
+    max-height: 140px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* Pure Whitespace Assistant Markdown Body */
+  .kode-pa-assistant-body {
+    width: 100%;
+    min-width: 0;
+    color: var(--pa-ink);
+    font-size: 14px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+  .kode-pa-assistant-body p { margin: 0 0 10px; }
+  .kode-pa-assistant-body p:last-child { margin-bottom: 0; }
+  .kode-pa-assistant-body ul, .kode-pa-assistant-body ol {
+    margin: 6px 0 10px;
+    padding-left: 20px;
+  }
+  .kode-pa-assistant-body li { margin: 4px 0; }
+  .kode-pa-assistant-body code {
+    font-family: var(--pa-mono);
+    font-size: 12px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--pa-subtle);
+  }
+  .kode-pa-md-plain {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .kode-pa-streaming-caret {
+    display: inline-block;
+    width: 6px;
+    height: 14px;
+    margin-left: 3px;
+    vertical-align: -2px;
+    border-radius: 2px;
+    background: var(--pa-accent);
+    animation: kode-pa-blink 1s steps(2, start) infinite;
+  }
+  @keyframes kode-pa-blink {
+    0%, 49% { opacity: 1; }
+    50%, 100% { opacity: 0.2; }
+  }
+
+  /* Assistant Footer Metadata & Hover Actions */
+  .kode-pa-assistant-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--pa-muted);
+    min-height: 22px;
+  }
+  .kode-pa-msg-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    opacity: 0.72;
+    transition: opacity 120ms ease;
+  }
+  .kode-pa-turn-assistant:hover .kode-pa-msg-actions,
+  .kode-pa-turn-assistant:focus-within .kode-pa-msg-actions {
+    opacity: 1;
+  }
+  .kode-pa-icon-act {
+    width: 24px;
+    height: 24px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--pa-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .kode-pa-icon-act:hover {
+    background: var(--pa-subtle);
+    color: var(--pa-ink);
+  }
+  .kode-pa-icon-act:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .kode-pa-inline-notice {
+    align-self: flex-start;
+    padding: 7px 12px;
+    border-radius: 9px;
+    background: var(--pa-subtle);
+    border: 1px solid var(--pa-border);
+    color: var(--pa-ink-2);
+    font-size: 12px;
+  }
+
+  /* Native DSH Composer Dock */
+  .kode-pa-composer-dock {
+    flex: none;
+    padding: 8px 24px 18px;
+    background: var(--pa-canvas);
+  }
+  .kode-pa-composer-shell {
+    position: relative;
+    max-width: 760px;
+    width: 100%;
+    margin: 0 auto;
+    border-radius: 18px;
+    background: var(--pa-surface);
+    box-shadow: var(--pa-composer-shadow);
+    padding: 13px 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: box-shadow 140ms ease;
+  }
+  .kode-pa-composer-shell:focus-within {
+    box-shadow: var(--pa-composer-focus);
   }
   .kode-pa-textarea {
     width: 100%;
     min-height: 44px;
-    max-height: 140px;
+    max-height: 180px;
     resize: none;
     border: 0;
     outline: none;
     background: transparent;
     color: var(--pa-ink);
-    font-size: 13px;
-    line-height: 1.5;
+    font-size: 13.5px;
+    line-height: 1.55;
+    padding: 0 2px;
   }
   .kode-pa-textarea::placeholder { color: var(--pa-muted); }
+
   .kode-pa-comp-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 11.5px;
-    color: var(--pa-muted);
+    min-height: 30px;
   }
   .kode-pa-comp-left {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
     flex-wrap: wrap;
   }
-  .kode-pa-select {
+  .kode-pa-comp-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+
+  .kode-pa-plus-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+  .kode-pa-comp-icon-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 1px solid var(--pa-border);
+    background: transparent;
+    color: var(--pa-ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+  .kode-pa-comp-icon-btn:hover {
+    background: var(--pa-subtle);
+    border-color: var(--pa-border-strong);
+    color: var(--pa-ink);
+  }
+  .kode-pa-comp-icon-btn[aria-pressed="true"] {
+    background: var(--pa-accent-soft);
+    border-color: var(--pa-accent-border);
+    color: var(--pa-accent);
+  }
+  .kode-pa-comp-icon-btn.borderless {
+    border-color: transparent;
+  }
+  .kode-pa-comp-icon-btn.borderless:hover {
+    border-color: transparent;
+    background: var(--pa-subtle);
+  }
+
+  .kode-pa-plus-menu {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 8px);
+    min-width: 224px;
+    padding: 6px;
+    border-radius: 12px;
+    background: var(--pa-surface);
+    box-shadow: var(--pa-popover-shadow);
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .kode-pa-plus-item {
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--pa-ink);
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .kode-pa-plus-item:hover {
+    background: var(--pa-subtle);
+  }
+  .kode-pa-plus-divider {
+    height: 1px;
+    background: var(--pa-divider);
+    margin: 4px 6px;
+  }
+  .kode-pa-plus-device {
+    padding: 4px 10px 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--pa-muted);
+  }
+
+  /* Native DSH Composer Runtime & Model Chip Selectors */
+  .kode-pa-chip-picker {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 999px;
     border: 1px solid var(--pa-border);
     background: var(--pa-subtle);
     color: var(--pa-ink-2);
+    max-width: 184px;
+    min-width: 0;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+  .kode-pa-chip-picker:hover {
+    background: var(--pa-subtle-hover);
+    border-color: var(--pa-border-strong);
+    color: var(--pa-ink);
+  }
+  .kode-pa-chip-picker.ghost {
+    border-color: transparent;
+    background: transparent;
+    border-radius: 8px;
+    padding: 0 8px;
+    max-width: 210px;
+  }
+  .kode-pa-chip-picker.ghost:hover {
+    background: var(--pa-subtle);
+    border-color: transparent;
+  }
+  .kode-pa-chip-picker:focus-within {
+    border-color: var(--pa-accent-border);
+    box-shadow: 0 0 0 2px var(--pa-accent-soft);
+  }
+  .kode-pa-chip-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--pa-muted);
+    flex: none;
+  }
+  .kode-pa-chip-select {
+    appearance: none;
+    -webkit-appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--pa-ink);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.3;
+    padding: 0 15px 0 0;
+    margin: 0;
+    max-width: 150px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    outline: none;
+    cursor: pointer;
+  }
+  .kode-pa-chip-select:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  .kode-pa-chip-chevron {
+    position: absolute;
+    right: 7px;
+    pointer-events: none;
+    color: var(--pa-muted);
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .kode-pa-voice-hint {
+    font-size: 11px;
+    color: var(--pa-accent);
+    white-space: nowrap;
+    padding: 0 4px;
+  }
+
+  .kode-pa-select {
+    border: 1px solid var(--pa-border);
+    background: var(--pa-subtle);
+    color: var(--pa-ink);
     border-radius: 7px;
-    padding: 3px 8px;
-    font-size: 11.5px;
+    padding: 4px 8px;
+    font-size: 12px;
     outline: none;
   }
+
   .kode-pa-send-btn {
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     border-radius: 50%;
     border: 0;
     background: var(--pa-primary);
     color: var(--pa-on-primary);
-    font-size: 14px;
-    font-weight: 700;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
     flex: none;
+    transition: opacity 120ms ease, transform 120ms ease, background 120ms ease;
   }
-  .kode-pa-send-btn:disabled { opacity: 0.4; cursor: default; }
+  .kode-pa-send-btn:hover:not(:disabled) {
+    opacity: 0.88;
+  }
+  .kode-pa-send-btn:disabled {
+    opacity: 0.24;
+    cursor: default;
+  }
+  .kode-pa-send-btn.stop {
+    background: var(--pa-primary);
+    color: var(--pa-on-primary);
+    opacity: 1;
+  }
 
   /* Tabs 2, 3, 4: Centered Readable Scroll Container */
   .kode-pa-tab-scroll {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 20px 28px 28px;
+    padding: 22px 28px 32px;
   }
   .kode-pa-tab-inner {
-    max-width: 780px;
+    max-width: 760px;
     width: 100%;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 16px;
   }
 
   .kode-pa-pane-head {
@@ -505,12 +963,16 @@
     flex-wrap: wrap;
   }
   .kode-pa-pane-title {
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--pa-ink);
     display: inline-flex;
     align-items: center;
     gap: 7px;
+  }
+  .kode-pa-pane-sub {
+    font-size: 12px;
+    color: var(--pa-muted);
   }
   .kode-pa-seg {
     display: inline-flex;
@@ -525,9 +987,9 @@
     border: 0;
     background: transparent;
     color: var(--pa-ink-2);
-    padding: 4px 10px;
+    padding: 4px 11px;
     border-radius: 6px;
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
@@ -539,21 +1001,21 @@
     box-shadow: var(--pa-card-shadow);
   }
 
-  /* Proposal Cards */
+  /* Proposal Cards (Plan A Inbox) */
   .kode-pa-list {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
   }
   .kode-pa-prop-card {
-    padding: 13px 15px;
-    border-radius: 12px;
+    padding: 15px 17px;
+    border-radius: 13px;
     background: var(--pa-surface);
     border: 1px solid var(--pa-border);
     box-shadow: var(--pa-card-shadow);
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 8px;
   }
   .kode-pa-prop-card.highlighted {
     border-color: var(--pa-accent-border);
@@ -563,13 +1025,13 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--pa-muted);
   }
   .kode-pa-prop-src {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
   }
   .kode-pa-dot {
@@ -583,61 +1045,69 @@
   .kode-pa-dot.offline { background: var(--pa-dot-neutral); opacity: 0.5; }
   .kode-pa-dot.accent { background: var(--pa-accent); }
   .kode-pa-prop-title {
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--pa-ink);
-    line-height: 1.4;
+    line-height: 1.45;
     overflow-wrap: anywhere;
   }
   .kode-pa-prop-desc {
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--pa-ink-2);
-    line-height: 1.5;
+    line-height: 1.55;
     overflow-wrap: anywhere;
   }
   .kode-pa-prop-actions {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    padding-top: 8px;
+    gap: 8px;
+    padding-top: 10px;
+    margin-top: 2px;
     border-top: 1px solid var(--pa-divider);
     flex-wrap: wrap;
   }
-  .kode-pa-act-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .kode-pa-act-group { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .kode-pa-btn-pri {
-    padding: 5px 11px;
+    padding: 5px 12px;
     border-radius: 7px;
     background: var(--pa-primary);
     color: var(--pa-on-primary);
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 600;
     border: 0;
     cursor: pointer;
+    transition: opacity 120ms ease;
   }
+  .kode-pa-btn-pri:hover:not(:disabled) { opacity: 0.86; }
   .kode-pa-btn-sec {
-    padding: 5px 10px;
+    padding: 5px 11px;
     border-radius: 7px;
     background: var(--pa-subtle);
     color: var(--pa-ink-2);
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 500;
     border: 1px solid var(--pa-border);
     cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .kode-pa-btn-sec:hover:not(:disabled) {
+    background: var(--pa-subtle-hover);
+    color: var(--pa-ink);
   }
   .kode-pa-btn-accent {
-    padding: 5px 10px;
+    padding: 5px 11px;
     border-radius: 7px;
     background: var(--pa-accent-soft);
     color: var(--pa-accent);
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 600;
     border: 1px solid var(--pa-accent-border);
     cursor: pointer;
   }
   .kode-pa-btn-txt {
-    padding: 4px 6px;
-    font-size: 11.5px;
+    padding: 4px 7px;
+    font-size: 12px;
     color: var(--pa-muted);
     background: transparent;
     border: 0;
@@ -646,16 +1116,16 @@
   .kode-pa-btn-txt:hover { color: var(--pa-ink); }
   .kode-pa-prop-actions button:disabled { opacity: 0.45; cursor: default; }
 
-  /* Partner Board */
+  /* Partner Board (Plan A Partners) */
   .kode-pa-board-card {
-    padding: 13px 15px;
-    border-radius: 12px;
+    padding: 15px 17px;
+    border-radius: 13px;
     background: var(--pa-surface);
     border: 1px solid var(--pa-border);
     box-shadow: var(--pa-card-shadow);
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 11px;
   }
   .kode-pa-board-head {
     display: flex;
@@ -667,32 +1137,42 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    font-size: 13px;
+    font-size: 13.5px;
     color: var(--pa-ink);
   }
   .kode-pa-dev-status {
-    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
     font-weight: 500;
     color: var(--pa-muted);
   }
   .kode-pa-dev-status.online { color: var(--pa-green); }
   .kode-pa-board-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
   }
   .kode-pa-task-tile {
-    padding: 9px 11px;
-    border-radius: 9px;
+    padding: 11px 13px;
+    border-radius: 10px;
     background: var(--pa-subtle);
     border: 1px solid var(--pa-divider);
     display: flex;
     flex-direction: column;
     gap: 3px;
     min-width: 0;
+    text-align: left;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .kode-pa-task-tile:hover {
+    background: var(--pa-subtle-hover);
+    border-color: var(--pa-border-strong);
   }
   .kode-pa-task-name {
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--pa-ink);
     white-space: nowrap;
@@ -702,6 +1182,9 @@
   .kode-pa-task-sub {
     font-size: 11.5px;
     color: var(--pa-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .kode-pa-ws-list {
     display: flex;
@@ -722,14 +1205,14 @@
     white-space: nowrap;
   }
 
-  /* Inline Memory Tab */
-  .kode-pa-sec { display: flex; flex-direction: column; gap: 9px; }
+  /* Inline Memory Tab (Plan A Memory) */
+  .kode-pa-sec { display: flex; flex-direction: column; gap: 10px; }
   .kode-pa-sec-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--pa-ink);
   }
@@ -737,19 +1220,19 @@
     border: 0;
     background: transparent;
     color: var(--pa-accent);
-    font-size: 11.5px;
-    font-weight: 550;
+    font-size: 12px;
+    font-weight: 500;
     cursor: pointer;
     padding: 0;
   }
   .kode-pa-taste-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+    gap: 9px;
   }
   .kode-pa-taste-slot {
-    padding: 10px 12px;
-    border-radius: 10px;
+    padding: 11px 13px;
+    border-radius: 11px;
     background: var(--pa-surface);
     border: 1px solid var(--pa-border);
     box-shadow: var(--pa-card-shadow);
@@ -757,6 +1240,25 @@
     flex-direction: column;
     gap: 5px;
     min-width: 0;
+    cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease;
+  }
+  .kode-pa-taste-slot:hover {
+    border-color: var(--pa-border-strong);
+    background: var(--pa-subtle);
+  }
+  .kode-pa-taste-slot.editing {
+    cursor: default;
+    border-color: var(--pa-accent-border);
+    background: var(--pa-surface);
+  }
+  .kode-pa-taste-slot .kode-pa-sec-act {
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  .kode-pa-taste-slot:hover .kode-pa-sec-act,
+  .kode-pa-taste-slot:focus-within .kode-pa-sec-act {
+    opacity: 1;
   }
   .kode-pa-ts-top {
     display: flex;
@@ -764,17 +1266,17 @@
     justify-content: space-between;
     gap: 6px;
   }
-  .kode-pa-ts-label { font-size: 11px; font-weight: 600; color: var(--pa-muted); }
-  .kode-pa-ts-val { font-size: 12.5px; font-weight: 500; color: var(--pa-ink); line-height: 1.45; overflow-wrap: anywhere; }
-  .kode-pa-ts-empty { font-size: 11.5px; color: var(--pa-faint); }
+  .kode-pa-ts-label { font-size: 11.5px; font-weight: 600; color: var(--pa-muted); }
+  .kode-pa-ts-val { font-size: 12.5px; font-weight: 500; color: var(--pa-ink); line-height: 1.5; overflow-wrap: anywhere; }
+  .kode-pa-ts-empty { font-size: 12px; color: var(--pa-faint); }
   .kode-pa-inline-input {
     width: 100%;
-    padding: 6px 8px;
+    padding: 6px 9px;
     border-radius: 7px;
     border: 1px solid var(--pa-border-strong);
     background: var(--pa-canvas);
     color: var(--pa-ink);
-    font-size: 12px;
+    font-size: 12.5px;
     outline: none;
   }
   .kode-pa-inline-input:focus { border-color: var(--pa-accent); }
@@ -787,14 +1289,14 @@
   }
 
   .kode-pa-list-card {
-    border-radius: 11px;
+    border-radius: 12px;
     background: var(--pa-surface);
     border: 1px solid var(--pa-border);
     box-shadow: var(--pa-card-shadow);
     overflow: hidden;
   }
   .kode-pa-list-row {
-    padding: 10px 13px;
+    padding: 11px 14px;
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
@@ -805,10 +1307,11 @@
   .kode-pa-lr-main { min-width: 0; flex: 1; }
   .kode-pa-lr-title {
     font-size: 12.5px;
-    font-weight: 550;
+    font-weight: 500;
     color: var(--pa-ink);
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 7px;
     overflow-wrap: anywhere;
   }
@@ -820,6 +1323,17 @@
     gap: 6px;
     font-size: 11.5px;
     color: var(--pa-muted);
+  }
+  .kode-pa-kind-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 5px;
+    background: var(--pa-accent-soft);
+    color: var(--pa-accent);
+    font-size: 11px;
+    font-weight: 600;
+    flex: none;
   }
   .kode-pa-del-btn {
     padding: 3px 8px;
@@ -834,7 +1348,7 @@
   }
   .kode-pa-del-btn:hover { background: var(--pa-subtle); color: var(--pa-ink); }
   .kode-pa-dod-form {
-    padding: 10px 13px;
+    padding: 11px 14px;
     display: flex;
     flex-direction: column;
     gap: 7px;
@@ -844,9 +1358,9 @@
 
   /* Empty / Degraded State */
   .kode-pa-empty {
-    padding: 32px 20px;
+    padding: 36px 20px;
     text-align: center;
-    border-radius: 12px;
+    border-radius: 13px;
     background: var(--pa-surface);
     border: 1px solid var(--pa-border);
     color: var(--pa-muted);
@@ -857,15 +1371,15 @@
   }
   .kode-pa-empty h4 {
     margin: 0;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--pa-ink);
   }
   .kode-pa-empty p {
     margin: 0;
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--pa-muted);
-    max-width: 340px;
+    max-width: 360px;
   }
 
   /* Session Privacy Switch (Ordinary Session Header & Panel) */
@@ -922,11 +1436,13 @@
   .kode-pa-switch:disabled { opacity: 0.5; cursor: default; }
 
   @media (max-width: 820px) {
-    .kode-pa-topbar { flex-wrap: wrap; padding: 4px 12px; gap: 6px; }
-    .kode-pa-tabs { height: 38px; }
-    .kode-pa-topbar-right { width: 100%; justify-content: flex-end; padding-bottom: 4px; }
+    .kode-pa-topbar { padding: 0 12px; gap: 8px; }
     .kode-pa-device-summary { display: none; }
-    .kode-pa-tab-scroll { padding: 14px 14px 20px; }
+    .kode-pa-chat-scroll { padding: 16px 14px 12px; }
+    .kode-pa-composer-dock { padding: 8px 14px 14px; }
+    .kode-pa-tab-scroll { padding: 16px 14px 22px; }
+    .kode-pa-suggestions { grid-template-columns: minmax(0, 1fr); }
+    .kode-pa-board-grid { grid-template-columns: minmax(0, 1fr); }
     .kode-pa-taste-grid { grid-template-columns: minmax(0, 1fr); }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -1178,6 +1694,7 @@
         const text = payload.text !== undefined ? String(payload.text) : (prior?.text ?? '')
         const thinking = payload.reasoning ?? payload.thinking ?? prior?.thinking ?? ''
         const streaming = payload.streaming === true
+        const model = (typeof payload.model === 'string' && payload.model.trim()) || prior?.model || null
         merged.set(key, {
           key,
           kind: 'message',
@@ -1186,6 +1703,7 @@
           text,
           thinking: thinking ? String(thinking) : '',
           streaming,
+          ...(model ? { model } : {}),
           ts: event.ts ?? prior?.ts ?? 0,
         })
         if (role !== 'user') running = streaming
@@ -1219,6 +1737,8 @@
           role: 'pa',
           name: payload.name ?? prior?.name ?? 'tool',
           status,
+          ...(payload.input !== undefined ? { input: payload.input } : prior?.input !== undefined ? { input: prior.input } : {}),
+          ...(payload.output !== undefined ? { output: payload.output } : prior?.output !== undefined ? { output: prior.output } : {}),
           ts: event.ts ?? prior?.ts ?? 0,
         })
         if (status === 'running') running = true
@@ -1253,6 +1773,64 @@
       remainingLocal.push(msg)
     }
     return [...normalizedStream, ...remainingLocal]
+  }
+
+  // Group consecutive thinking + tool_use + assistant message rows into unified visual turns.
+  function groupPaTimelineTurns(rows) {
+    const turns = []
+    let pendingAssistant = null
+    let lastUserText = ''
+
+    const flushAssistant = () => {
+      if (!pendingAssistant) return
+      turns.push(pendingAssistant)
+      pendingAssistant = null
+    }
+
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (!row) continue
+      if (row.kind === 'message' && row.role === 'user') {
+        flushAssistant()
+        lastUserText = row.text ?? ''
+        turns.push({ kind: 'user', id: row.id ?? row.key, text: row.text ?? '', proposalId: row.proposalId ?? null, ts: row.ts ?? 0 })
+        continue
+      }
+      if (row.kind === 'notice') {
+        flushAssistant()
+        turns.push({ kind: 'notice', id: row.id ?? row.key, text: row.text ?? '', status: row.status ?? '' })
+        continue
+      }
+      if (!pendingAssistant) {
+        pendingAssistant = {
+          kind: 'assistant',
+          id: row.id ?? row.key ?? `a-${turns.length}`,
+          thinking: [],
+          tools: [],
+          text: '',
+          streaming: false,
+          ts: row.ts ?? 0,
+          model: row.model ?? null,
+          retryPrompt: lastUserText,
+        }
+      }
+      if (row.kind === 'thinking') {
+        if (row.text) pendingAssistant.thinking.push(row.text)
+        if (row.streaming) pendingAssistant.streaming = true
+        if (row.ts) pendingAssistant.ts = row.ts
+      } else if (row.kind === 'tool') {
+        pendingAssistant.tools.push(row)
+        if (row.status === 'running') pendingAssistant.streaming = true
+        if (row.ts) pendingAssistant.ts = row.ts
+      } else if (row.kind === 'message') {
+        if (row.thinking) pendingAssistant.thinking.push(row.thinking)
+        pendingAssistant.text = pendingAssistant.text ? `${pendingAssistant.text}\n\n${row.text}` : (row.text ?? '')
+        if (row.streaming) pendingAssistant.streaming = true
+        if (row.model) pendingAssistant.model = row.model
+        if (row.ts) pendingAssistant.ts = row.ts
+      }
+    }
+    flushAssistant()
+    return turns
   }
 
   async function paRequest(path, { method = 'GET', body, signal } = {}) {
@@ -1346,6 +1924,20 @@
   }
   function PaNavIcon({ size = sidebarIconSize } = {}) { return paIcon(size) }
 
+  function paSvgIcon(d, size = 14) {
+    return h('svg', {
+      width: size,
+      height: size,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.8,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': true,
+    }, ...(Array.isArray(d) ? d : [d]).map((path, idx) => h('path', { key: idx, d: path })))
+  }
+
   function PaPendingBadge() {
     const snap = usePaSummary()
     const watchesSnap = typeof useWatches === 'function' ? useWatches() : { data: null }
@@ -1368,6 +1960,15 @@
     } catch { return '' }
   }
 
+  function paFormatClock(ms) {
+    if (!ms) return ''
+    try {
+      const date = new Date(ms)
+      if (Number.isNaN(date.getTime())) return ''
+      return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
+    } catch { return '' }
+  }
+
   function paStatusText(status) {
     const map = {
       pending: '待拍板',
@@ -1381,6 +1982,81 @@
       needs_user: '待拍板',
     }
     return kodeT(map[status] ?? status ?? '待拍板')
+  }
+
+  function PaAssistantTurn({ turn, fallbackModel, busy, onRetry }) {
+    const [traceOpen, setTraceOpen] = useState(false)
+    const [copied, setCopied] = useState(false)
+    const hasTrace = turn.thinking.length > 0 || turn.tools.length > 0
+    const toolCount = turn.tools.length
+    const traceSummary = [
+      turn.thinking.length > 0 ? kodeT('已思考') : '',
+      toolCount > 0 ? kodeT('调用 {n} 个工具', { n: toolCount }) : '',
+    ].filter(Boolean).join(' · ')
+    const clock = paFormatClock(turn.ts)
+    const modelLabel = turn.model || fallbackModel || ''
+
+    const copyText = () => {
+      const content = String(turn.text ?? '').trim()
+      if (!content) return
+      void navigator.clipboard?.writeText(content).then(() => {
+        setCopied(true)
+        setTimeout(() => setCopied(false), 1600)
+      }).catch(() => {})
+    }
+
+    return h('div', { className: 'kode-pa-turn-assistant' },
+      hasTrace && h('div', { className: 'kode-pa-trace-wrap' },
+        h('button', {
+          type: 'button',
+          className: 'kode-pa-trace-chip',
+          'aria-expanded': traceOpen,
+          onClick: () => setTraceOpen(open => !open),
+        },
+          h('span', { className: 'kode-pa-trace-sparkle' }, paSvgIcon('M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z', 13)),
+          h('span', null, traceSummary || kodeT('思考与工具调用')),
+          ...turn.tools.slice(0, 3).map(tool => h('span', { key: tool.id, className: 'kode-pa-trace-tool' }, tool.name)),
+          turn.tools.length > 3 && h('span', { className: 'kode-pa-trace-tool' }, `+${turn.tools.length - 3}`),
+          h('span', { className: 'kode-pa-trace-chevron' }, paSvgIcon('M6 9l6 6 6-6', 12))),
+        traceOpen && h('div', { className: 'kode-pa-trace-drawer' },
+          turn.thinking.length > 0 && h('p', { className: 'kode-pa-trace-thinking' }, turn.thinking.join('\n\n')),
+          ...turn.tools.map(tool => h('div', { key: tool.id, className: 'kode-pa-trace-tool-row' },
+            h('div', { className: 'kode-pa-trace-tool-head' },
+              h('span', null, tool.name),
+              h('span', { className: 'kode-pa-trace-tool-status' }, tool.status === 'running' ? kodeT('运行中') : kodeT('已完成'))),
+            tool.input !== undefined && h('pre', { className: 'kode-pa-trace-tool-pre' },
+              typeof tool.input === 'string' ? tool.input : JSON.stringify(tool.input, null, 2)),
+            tool.output !== undefined && h('pre', { className: 'kode-pa-trace-tool-pre' },
+              typeof tool.output === 'string' ? tool.output : JSON.stringify(tool.output, null, 2)))))),
+
+      (turn.text || turn.streaming) && h('div', { className: 'kode-pa-assistant-body' },
+        turn.text
+          ? (typeof MarkdownText !== 'undefined' && MarkdownText
+              ? h(MarkdownText, { text: turn.text, labels: typeof markdownLabels !== 'undefined' ? markdownLabels : undefined })
+              : h('div', { className: 'kode-pa-md-plain' }, turn.text))
+          : null,
+        turn.streaming && h('span', { className: 'kode-pa-streaming-caret', 'aria-hidden': true })),
+
+      !turn.streaming && turn.text && h('div', { className: 'kode-pa-assistant-meta' },
+        h('span', { className: 'kode-pa-msg-actions' },
+          turn.retryPrompt && h('button', {
+            type: 'button',
+            className: 'kode-pa-icon-act',
+            title: kodeT('重试'),
+            'aria-label': kodeT('重试'),
+            disabled: busy,
+            onClick: () => onRetry(turn.retryPrompt),
+          }, paSvgIcon(['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5h5'], 13)),
+          h('button', {
+            type: 'button',
+            className: 'kode-pa-icon-act',
+            title: copied ? kodeT('已复制') : kodeT('复制'),
+            'aria-label': copied ? kodeT('已复制') : kodeT('复制'),
+            onClick: copyText,
+          }, copied
+            ? paSvgIcon('M5 13l4 4L19 7', 13)
+            : paSvgIcon(['M9 9h10v10H9z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'], 13))),
+        (clock || modelLabel) && h('span', null, [clock, modelLabel].filter(Boolean).join(' · '))))
   }
 
   function PaMemoryPanel({ profile, busy, notice, onSaveTaste, onSaveDod, onDeleteEpisode, onClearEpisodes }) {
@@ -1397,6 +2073,7 @@
     const episodes = Array.isArray(profile?.episodes) ? profile.episodes : []
 
     const startEditSlot = key => {
+      if (busy) return
       setEditingSlot(key)
       setSlotDraft(tasteSlots[key] ?? '')
     }
@@ -1440,26 +2117,31 @@
 
     return h('div', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('记忆') },
       h('div', { className: 'kode-pa-tab-inner' },
-        notice && h('div', { className: 'kode-pa-notice', style: { margin: 0 }, 'data-tone': notice.tone || 'info', role: 'status' },
+        notice && h('div', { className: 'kode-pa-notice', style: { margin: 0, width: '100%' }, 'data-tone': notice.tone || 'info', role: 'status' },
           h('span', null, notice.text)),
 
         // 8-slot Taste Profile
         h('section', { className: 'kode-pa-sec' },
           h('div', { className: 'kode-pa-sec-head' },
-            h('span', null, kodeT('品位卡')),
-            h('span', { className: 'kode-pa-dev-status' }, kodeT('8 槽位'))),
+            h('span', null, `${kodeT('品位卡')} (${kodeT('8 槽位')})`),
+            h('span', { className: 'kode-pa-pane-sub' }, kodeT('点击单条可编辑'))),
           h('div', { className: 'kode-pa-taste-grid' },
             ...PA_TASTE_SLOT_META.map((slot, index) => {
               const value = tasteSlots[slot.key] ?? ''
               const editing = editingSlot === slot.key
-              return h('div', { key: slot.key, className: 'kode-pa-taste-slot', 'data-taste-slot': slot.key },
+              return h('div', {
+                key: slot.key,
+                className: `kode-pa-taste-slot ${editing ? 'editing' : ''}`.trim(),
+                'data-taste-slot': slot.key,
+                onClick: () => { if (!editing) startEditSlot(slot.key) },
+              },
                 h('div', { className: 'kode-pa-ts-top' },
                   h('span', { className: 'kode-pa-ts-label' }, `${index + 1}. ${kodeT(slot.label)}`),
                   !editing && h('button', {
                     type: 'button',
                     className: 'kode-pa-sec-act',
                     disabled: busy,
-                    onClick: () => startEditSlot(slot.key),
+                    onClick: event => { event.stopPropagation(); startEditSlot(slot.key) },
                   }, kodeT('编辑'))),
                 editing
                   ? h(React.Fragment, null,
@@ -1469,13 +2151,14 @@
                         value: slotDraft,
                         placeholder: kodeT(slot.placeholder),
                         autoFocus: true,
+                        onClick: event => event.stopPropagation(),
                         onChange: event => setSlotDraft(event.target.value),
                         onKeyDown: event => {
                           if (event.key === 'Enter') { event.preventDefault(); void commitSlot(slot.key) }
                           if (event.key === 'Escape') setEditingSlot(null)
                         },
                       }),
-                      h('div', { className: 'kode-pa-inline-actions' },
+                      h('div', { className: 'kode-pa-inline-actions', onClick: event => event.stopPropagation() },
                         h('button', { type: 'button', className: 'kode-pa-btn-txt', onClick: () => setEditingSlot(null) }, kodeT('取消')),
                         h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy || !slotDraft.trim(), onClick: () => void commitSlot(slot.key) }, kodeT('保存'))))
                   : value
@@ -1511,31 +2194,29 @@
             dodRules.length > 0
               ? dodRules.map(row => h('div', { key: row.id, className: 'kode-pa-list-row' },
                   h('div', { className: 'kode-pa-lr-main' },
-                    h('div', { className: 'kode-pa-lr-title' }, row.task_type),
-                    h('div', { className: 'kode-pa-lr-sub' }, row.rule)),
+                    h('div', { className: 'kode-pa-lr-title' },
+                      h('span', { className: 'kode-pa-kind-tag' }, row.task_type || kodeT('验证规则')),
+                      h('span', null, row.rule))),
                   h('div', { className: 'kode-pa-lr-right' },
                     h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => startEditDod(row) }, kodeT('编辑')),
                     h('button', { type: 'button', className: 'kode-pa-del-btn', disabled: busy, onClick: () => void removeDod(row.id) }, kodeT('删除')))))
               : h('div', { className: 'kode-pa-list-row' },
                   h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无验证规则，点击右上角可添加。'))))),
 
-        // Active Threads
-        h('section', { className: 'kode-pa-sec' },
+        // Active Threads (shown when populated)
+        activeThreads.length > 0 && h('section', { className: 'kode-pa-sec' },
           h('div', { className: 'kode-pa-sec-head' },
             h('span', null, `${kodeT('活跃主线')} (${activeThreads.length})`),
-            h('span', { className: 'kode-pa-dev-status' }, kodeT('自动汇总'))),
+            h('span', { className: 'kode-pa-pane-sub' }, kodeT('自动汇总'))),
           h('div', { className: 'kode-pa-list-card' },
-            activeThreads.length > 0
-              ? activeThreads.map(thread => h('div', { key: thread.id, className: 'kode-pa-list-row' },
-                  h('div', { className: 'kode-pa-lr-main' },
-                    h('div', { className: 'kode-pa-lr-title' },
-                      h('span', { className: 'kode-pa-dot accent' }),
-                      h('span', null, thread.summary || thread.workspace || thread.id)),
-                    h('div', { className: 'kode-pa-lr-sub' },
-                      [thread.workspace, thread.episode_ids?.length ? kodeT('{n} 条蒸馏记录', { n: thread.episode_ids.length }) : ''].filter(Boolean).join(' · '))),
-                  h('div', { className: 'kode-pa-lr-right' }, paFormatTime(thread.updated_at_ms))))
-              : h('div', { className: 'kode-pa-list-row' },
-                  h('div', { className: 'kode-pa-lr-sub' }, kodeT('当前暂无活跃主线。'))))),
+            ...activeThreads.map(thread => h('div', { key: thread.id, className: 'kode-pa-list-row' },
+              h('div', { className: 'kode-pa-lr-main' },
+                h('div', { className: 'kode-pa-lr-title' },
+                  h('span', { className: 'kode-pa-dot accent' }),
+                  h('span', null, thread.summary || thread.workspace || thread.id)),
+                h('div', { className: 'kode-pa-lr-sub' },
+                  [thread.workspace, thread.episode_ids?.length ? kodeT('{n} 条蒸馏记录', { n: thread.episode_ids.length }) : ''].filter(Boolean).join(' · '))),
+              h('div', { className: 'kode-pa-lr-right' }, paFormatTime(thread.updated_at_ms)))))),
 
         // Recent Distilled Episodes
         h('section', { className: 'kode-pa-sec' },
@@ -1546,7 +2227,9 @@
             episodes.length > 0
               ? episodes.map(ep => h('div', { key: ep.id, className: 'kode-pa-list-row' },
                   h('div', { className: 'kode-pa-lr-main' },
-                    h('div', { className: 'kode-pa-lr-title' }, ep.summary || ep.id),
+                    h('div', { className: 'kode-pa-lr-title' },
+                      h('span', { className: 'kode-pa-kind-tag' }, kodeT('蒸馏记录')),
+                      h('span', null, ep.summary || ep.id)),
                     h('div', { className: 'kode-pa-lr-sub' },
                       [ep.workspace, ep.source, paFormatTime(ep.timestamp_ms)].filter(Boolean).join(' · '))),
                   h('div', { className: 'kode-pa-lr-right' },
@@ -1560,7 +2243,7 @@
                   h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无蒸馏记录。')))))))
   }
 
-  function KodePaPage({ sessions, openSession }) {
+  function KodePaPage() {
     const [activeTab, setActiveTab] = useState('chat')
     const [paState, setPaState] = useState(null)
     const [proposals, setProposals] = useState([])
@@ -1581,14 +2264,22 @@
     const [selectedModel, setSelectedModel] = useState('')
     const [agentDirData, setAgentDirData] = useState(null)
     const [backendModelDirData, setBackendModelDirData] = useState(null)
+    const [streamEvents, setStreamEvents] = useState([])
+    const [localMessages, setLocalMessages] = useState([])
+    const [plusMenuOpen, setPlusMenuOpen] = useState(false)
+    const [voiceActive, setVoiceActive] = useState(false)
+    const [voiceStatus, setVoiceStatus] = useState('')
+
+    const textareaRef = useRef(null)
+    const chatScrollRef = useRef(null)
+    const wakeStreamRef = useRef(null)
+    const voiceRunRef = useRef(null)
+    const plusWrapRef = useRef(null)
 
     const watchesSnap = typeof useWatches === 'function' ? useWatches() : { data: null }
     const botsSnap = typeof useBots === 'function' ? useBots() : { data: null }
-    const catalogById = sessions?.list?.getSnapshot?.()?.byId ?? null
 
     const activePaSessionId = resolvePaSessionId(paState, lastReceipt)
-    const activeSessionDto = lastReceipt?.session ?? null
-    const nativeSessionTarget = resolveNativePaSessionTarget(catalogById, activeSessionDto, activePaSessionId)
 
     // Subscribe to local agent directory for available backends.
     useEffect(() => {
@@ -1636,6 +2327,127 @@
       [backendModelDirData, agentDirData, selectedModel, stateModel],
     )
     const effectiveModel = modelCatalog.current
+
+    // Durable shared-session stream for the persistent PA session.
+    useEffect(() => {
+      if (!activePaSessionId || unavailable) {
+        setStreamEvents([])
+        wakeStreamRef.current = null
+        return
+      }
+      const stop = new AbortController()
+      let timer = 0
+      let pending = false
+      let cursor = 0
+      let seqCursor
+      let delay = 400
+      let requested = false
+      let initialized = false
+      setStreamEvents([])
+
+      const refresh = async () => {
+        if (pending || stop.signal.aborted) return
+        if (globalThis.document?.hidden) {
+          timer = setTimeout(refresh, 8000)
+          return
+        }
+        pending = true
+        clearTimeout(timer)
+        try {
+          const started = Date.now()
+          const query = `/api/kode/shared-session?id=${encodeURIComponent(activePaSessionId)}`
+            + (cursor ? `&from=${cursor}` : '')
+            + (initialized ? '&wait_ms=10000' : '')
+            + (seqCursor === undefined ? '' : `&after_seq=${seqCursor}`)
+          const response = await fetchHost(query, { credentials: 'same-origin', cache: 'no-store', signal: stop.signal }, 'local')
+          const value = typeof parseHostJson === 'function' ? await parseHostJson(response) : await response.json()
+          if (stop.signal.aborted) return
+          if (!response.ok) throw new Error(value?.error || `HTTP ${response.status}`)
+          initialized = true
+          const rows = Array.isArray(value?.events) ? value.events : []
+          const hasSeq = event => Number.isSafeInteger(event?.seq) && event.seq >= 0
+          const seqRows = rows.filter(hasSeq)
+          const seqAware = seqCursor !== undefined || seqRows.length > 0
+          const batch = rows.filter(event => hasSeq(event) && seqAware ? event.seq > (seqCursor ?? -1) : (event?.ts ?? 0) >= cursor)
+          if (seqAware) {
+            seqCursor = Math.max(seqCursor ?? 0, ...seqRows.map(event => event.seq))
+            const watermark = Number(value?.cursor_seq)
+            if (Number.isSafeInteger(watermark) && watermark >= 0) seqCursor = Math.max(seqCursor, watermark)
+          }
+          if (batch.length) {
+            cursor = Math.max(cursor, Math.max(...batch.map(event => Number(event?.ts) || 0)) + 1)
+            setStreamEvents(previous => {
+              const next = [...previous, ...batch]
+              return typeof retainConversation === 'function' ? retainConversation(next) : next.slice(-600)
+            })
+          }
+          delay = batch.length || Date.now() - started >= 9000 ? 120 : Math.min(6000, delay * 2)
+        } catch {
+          if (!stop.signal.aborted) delay = Math.min(6000, delay * 2)
+        } finally {
+          pending = false
+          if (!stop.signal.aborted) {
+            timer = setTimeout(refresh, requested ? 0 : delay)
+            requested = false
+          }
+        }
+      }
+
+      wakeStreamRef.current = () => {
+        delay = 200
+        if (pending) requested = true
+        else void refresh()
+      }
+      const onVisible = () => { if (!globalThis.document?.hidden) wakeStreamRef.current?.() }
+      globalThis.document?.addEventListener?.('visibilitychange', onVisible)
+      void refresh()
+      return () => {
+        stop.abort()
+        clearTimeout(timer)
+        wakeStreamRef.current = null
+        globalThis.document?.removeEventListener?.('visibilitychange', onVisible)
+      }
+    }, [activePaSessionId, unavailable])
+
+    const streamState = useMemo(() => mergePaStreamEvents(streamEvents), [streamEvents])
+    const timelineRows = useMemo(
+      () => reconcilePaTimeline(streamState.rows, localMessages),
+      [streamState.rows, localMessages],
+    )
+    const timelineTurns = useMemo(() => groupPaTimelineTurns(timelineRows), [timelineRows])
+    const isRunning = streamState.running || streamState.streaming
+
+    // Auto-scroll to bottom when new turns arrive or stream updates.
+    useEffect(() => {
+      const el = chatScrollRef.current
+      if (!el || activeTab !== 'chat') return
+      el.scrollTop = el.scrollHeight
+    }, [timelineTurns.length, streamEvents.length, activeTab])
+
+    // Auto-resize composer textarea cleanly.
+    useEffect(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.style.height = 'auto'
+      el.style.height = `${Math.min(180, Math.max(44, el.scrollHeight))}px`
+    }, [draft])
+
+    // Dismiss + popover on outside click.
+    useEffect(() => {
+      if (!plusMenuOpen) return
+      const onPointerDown = event => {
+        if (plusWrapRef.current && !plusWrapRef.current.contains(event.target)) setPlusMenuOpen(false)
+      }
+      document.addEventListener('pointerdown', onPointerDown)
+      return () => document.removeEventListener('pointerdown', onPointerDown)
+    }, [plusMenuOpen])
+
+    // Cleanup voice recognition on unmount.
+    useEffect(() => () => {
+      voiceRunRef.current?.stop?.()
+      voiceRunRef.current?.dispose?.()
+      voiceRunRef.current = null
+    }, [])
 
     const loadAll = useCallback(async (status = proposalFilter) => {
       try {
@@ -1729,7 +2541,7 @@
         })
         if (nextSessionId) {
           setLastReceipt(prev => ({ ...(prev ?? {}), session_id: nextSessionId, session: null }))
-          mountedSessionRef.current = null
+          setLocalMessages([])
         }
         if (data?.rotated && nextSessionId) {
           setNotice({ tone: 'info', text: kodeT('已切换至新 PA 会话，全部记忆档案已完整保留。') })
@@ -1745,12 +2557,20 @@
       }
     }
 
-    const sendFirstMessage = async (overrideText = null) => {
+    const sendMessage = async (overrideText = null) => {
       const text = String(overrideText ?? draft).trim()
       if (!text || busy) return
       const clientMsgId = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const ctxProp = contextProposal
       if (overrideText === null) setDraft('')
+      setLocalMessages(prev => [...prev, {
+        id: clientMsgId,
+        kind: 'message',
+        role: 'user',
+        text,
+        proposalId: ctxProp?.id ?? null,
+        ts: Date.now(),
+      }])
       setBusy(true)
       setNotice(null)
       try {
@@ -1767,13 +2587,20 @@
         })
         if (data?.session_id || data?.session) {
           setLastReceipt(data)
-          mountedSessionRef.current = null
         }
         const resolvedId = resolvePaSessionId(paState, data)
         if (data?.status === 'queued_offline') {
-          setNotice({ tone: 'warn', text: kodeT('当前主设备暂不可达，消息已进入离线队列，恢复在线后将自动派发。') })
+          setLocalMessages(prev => [...prev, {
+            id: `queued-${clientMsgId}`,
+            kind: 'notice',
+            role: 'pa',
+            status: 'queued_offline',
+            text: kodeT('当前主设备暂不可达，消息已进入离线队列，恢复在线后将自动派发。'),
+          }])
         } else if (!resolvedId) {
           setAwaitingCursor(true)
+        } else {
+          wakeStreamRef.current?.()
         }
         setContextProposal(null)
         void loadAll(proposalFilter)
@@ -1782,6 +2609,101 @@
       } finally {
         setBusy(false)
       }
+    }
+
+    const interruptStream = async () => {
+      if (!activePaSessionId) return
+      try {
+        await fetchHost('/api/kode/shared-session', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session_id: activePaSessionId, kind: 'interrupt', payload: {} }),
+        }, 'local')
+        wakeStreamRef.current?.()
+      } catch (error) {
+        setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
+      }
+    }
+
+    const toggleVoiceInput = async () => {
+      if (voiceActive) {
+        voiceRunRef.current?.stop?.()
+        voiceRunRef.current?.dispose?.()
+        voiceRunRef.current = null
+        setVoiceActive(false)
+        setVoiceStatus('')
+        return
+      }
+      const field = textareaRef.current
+      field?.focus()
+      try {
+        if (window.kodeDesktop?.dictate && field) {
+          let timeout = 0
+          const finish = () => {
+            clearTimeout(timeout)
+            field.removeEventListener('input', renew)
+            field.removeEventListener('blur', finish)
+            voiceRunRef.current = null
+            setVoiceActive(false)
+            setVoiceStatus('')
+          }
+          const renew = () => {
+            clearTimeout(timeout)
+            timeout = setTimeout(finish, 8000)
+          }
+          field.addEventListener('input', renew)
+          field.addEventListener('blur', finish)
+          voiceRunRef.current = { dispose: finish }
+          setVoiceActive(true)
+          setVoiceStatus(kodeT('系统听写已激活'))
+          renew()
+          await window.kodeDesktop.dictate()
+          return
+        }
+        const Speech = window.SpeechRecognition ?? window.webkitSpeechRecognition
+        if (!Speech) {
+          setNotice({ tone: 'info', text: kodeT('请在输入框中使用系统听写快捷键') })
+          return
+        }
+        const speech = new Speech()
+        speech.lang = document.documentElement.lang || navigator.language
+        speech.interimResults = true
+        speech.continuous = true
+        speech.onresult = event => {
+          let confirmed = ''
+          for (let index = event.resultIndex; index < event.results.length; index++) {
+            if (event.results[index].isFinal) confirmed += event.results[index][0].transcript
+          }
+          if (confirmed) setDraft(prev => prev ? `${prev}${confirmed}` : confirmed)
+        }
+        speech.onerror = () => {
+          voiceRunRef.current = null
+          setVoiceActive(false)
+          setVoiceStatus('')
+          setNotice({ tone: 'warn', text: kodeT('听写未完成，请检查麦克风权限或使用系统听写快捷键') })
+        }
+        speech.onend = () => {
+          voiceRunRef.current = null
+          setVoiceActive(false)
+          setVoiceStatus('')
+        }
+        voiceRunRef.current = speech
+        setVoiceActive(true)
+        setVoiceStatus(kodeT('正在聆听'))
+        speech.start()
+      } catch {
+        voiceRunRef.current = null
+        setVoiceActive(false)
+        setVoiceStatus('')
+        setNotice({ tone: 'warn', text: kodeT('听写未完成，请检查麦克风权限或使用系统听写快捷键') })
+      }
+    }
+
+    const insertComposerSnippet = snippet => {
+      setDraft(prev => prev ? `${prev}${prev.endsWith(' ') || prev.endsWith('\n') ? '' : ' '}${snippet}` : snippet)
+      setPlusMenuOpen(false)
+      requestAnimationFrame(() => textareaRef.current?.focus())
     }
 
     const reviewProposal = async (proposal, action) => {
@@ -1921,9 +2843,13 @@
       .filter(task => !paProposalIds.has(task.id))
     const totalPendingCount = paMergedPendingTotal(unavailable ? null : paState, localInboxTasks)
     const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? 'PA'
+    const displayModelName = modelCatalog.options.find(opt => opt.id === (streamState.latestModel || effectiveModel))?.label
+      || streamState.latestModel
+      || effectiveModel
+      || ''
 
     return h('div', { className: 'kode-pa-page' },
-      // Plan A Native Isomorphic Top Header Bar
+      // Plan A Native Isomorphic Top Header Bar (clean, zero topbar selects)
       h('header', { className: 'kode-pa-topbar' },
         h('div', { className: 'kode-pa-topbar-left' },
           h('span', { className: 'kode-pa-brand' },
@@ -1943,43 +2869,16 @@
               tab.id === 'inbox' && totalPendingCount > 0 && h('span', { className: 'kode-pa-tab-count' }, totalPendingCount > 99 ? '99+' : totalPendingCount))))),
 
         h('div', { className: 'kode-pa-topbar-right' },
-          h('div', { className: 'kode-pa-runtime-controls', 'aria-label': kodeT('运行时与模型设置') },
-            h('label', { className: 'kode-pa-picker', title: effectiveBackend || kodeT('默认运行时') },
-              h('span', { className: 'kode-pa-picker-label' }, kodeT('运行时')),
-              h('select', {
-                className: 'kode-pa-picker-select',
-                'data-pa-runtime': 'backend',
-                'aria-label': kodeT('切换运行时'),
-                value: effectiveBackend,
-                disabled: runtimeBusy || unavailable || (!backendCatalog.options.length && !effectiveBackend),
-                onChange: event => void applyRuntimeUpdate({ backendKey: event.target.value }),
-              },
-                backendCatalog.options.length > 0
-                  ? backendCatalog.options.map(item => h('option', { key: item.key, value: item.key }, item.label))
-                  : h('option', { value: '' }, kodeT('默认运行时'))),
-              h('span', { className: 'kode-pa-picker-chevron', 'aria-hidden': 'true' }, '▾')),
-            h('label', { className: 'kode-pa-picker', title: effectiveModel || kodeT('默认模型') },
-              h('span', { className: 'kode-pa-picker-label' }, kodeT('模型')),
-              h('select', {
-                className: 'kode-pa-picker-select',
-                'data-pa-runtime': 'model',
-                'aria-label': kodeT('切换模型'),
-                value: effectiveModel,
-                disabled: runtimeBusy || unavailable || (!modelCatalog.options.length && !effectiveModel),
-                onChange: event => void applyRuntimeUpdate({ backendKey: effectiveBackend || undefined, model: event.target.value }),
-              },
-                modelCatalog.options.length > 0
-                  ? modelCatalog.options.map(item => h('option', { key: item.id, value: item.id }, item.label))
-                  : h('option', { value: '' }, kodeT('默认模型'))),
-              h('span', { className: 'kode-pa-picker-chevron', 'aria-hidden': 'true' }, '▾'))),
-          devices.length > 0 && h('span', { className: 'kode-pa-device-summary' }, kodeT('已连 {n} 台设备', { n: onlineCount || devices.length })))),
+          devices.length > 0 && h('span', { className: 'kode-pa-device-summary' },
+            onlineCount > 0 && h('span', { className: 'kode-pa-dot' }),
+            kodeT('已连 {n} 台设备', { n: onlineCount || devices.length })))),
 
       notice && h('div', { className: 'kode-pa-notice', 'data-tone': notice.tone || 'info', role: 'status' },
         h('span', null, notice.text),
         h('button', { type: 'button', className: 'kode-pa-btn-txt', 'aria-label': kodeT('关闭提示'), onClick: () => setNotice(null) }, '×')),
 
       h('div', { className: 'kode-pa-body' },
-        // The host binds native conversation hooks to its own main panel.
+        // Tab 1: Native-Style PA Chat View
         activeTab === 'chat' && h('section', { className: 'kode-pa-chat-panel', role: 'tabpanel', 'aria-label': kodeT('对话') },
           contextProposal && h('div', { className: 'kode-pa-context-strip' },
             h('span', null, kodeT('已关联提案：{title}', { title: proposalDisplayTitle(contextProposal) })),
@@ -1988,7 +2887,7 @@
                 type: 'button',
                 className: 'kode-pa-btn-accent',
                 disabled: busy,
-                onClick: () => void sendFirstMessage(kodeT('请结合这条提案帮我分析风险与执行方案：{title}', { title: proposalDisplayTitle(contextProposal) })),
+                onClick: () => void sendMessage(kodeT('请结合这条提案帮我分析风险与执行方案：{title}', { title: proposalDisplayTitle(contextProposal) })),
               }, kodeT('带入对话')),
               h('button', {
                 type: 'button',
@@ -2004,59 +2903,182 @@
                     h('h4', null, kodeT('PA 服务暂未就绪')),
                     h('p', null, kodeT('当前主机尚未启用 PA 接口，或服务正在启动中。你可以稍后重试。')),
                     h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => void loadAll(proposalFilter) }, kodeT('重新连接')))))
-            : h('div', { className: 'kode-pa-welcome' },
-                    nativeSessionTarget && h('button', {
-                      type: 'button',
-                      className: 'kode-pa-btn-sec',
-                      onClick: () => void openSession(nativeSessionTarget),
-                    }, kodeT('打开承接会话')),
-                    activePaSessionId && h(PaConversationBoundary, {
-                      key: activePaSessionId,
-                      fallback: h('p', { className: 'kode-pa-welcome-sub' }, kodeT('PA 服务暂未就绪')),
-                    }, h(SharedConversation, {
-                      target: { session: { id: activePaSessionId, title: 'PA' }, host: 'local' },
-                      embedded: true,
-                    })),
-                    !activePaSessionId && h('div', { className: 'kode-pa-welcome-hero' },
-                      h('div', { className: 'kode-pa-welcome-mark' }, paIcon(22)),
-                      h('h2', { className: 'kode-pa-welcome-title' }, 'PA'),
-                      h('p', { className: 'kode-pa-welcome-sub' },
-                        loading
-                          ? kodeT('正在同步状态…')
-                          : awaitingCursor
-                            ? kodeT('正在连接 PA 会话…')
-                            : kodeT('已汇总 {devices} 台在线设备 · {pending} 项待拍板。发送首条消息将自动创建持久 PA 会话并切入原生对话。', { devices: onlineCount, pending: totalPendingCount }))),
-                    h('div', { className: 'kode-pa-welcome-composer' },
-                      h('textarea', {
-                        className: 'kode-pa-textarea',
-                        value: draft,
-                        placeholder: kodeT('向 PA 下发任务、核对待拍板提案或跨设备协调…'),
-                        onChange: event => setDraft(event.target.value),
-                        onKeyDown: event => {
-                          if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-                            event.preventDefault()
-                            void sendFirstMessage()
+            : h(PaConversationBoundary, {
+                fallback: h('div', { className: 'kode-pa-tab-scroll' },
+                  h('div', { className: 'kode-pa-tab-inner' },
+                    h('div', { className: 'kode-pa-empty' },
+                      h('h4', null, kodeT('PA 对话视图恢复中')),
+                      h('p', null, kodeT('对话流渲染遇到异常，请重新加载状态。')),
+                      h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => void loadAll(proposalFilter) }, kodeT('重新连接'))))),
+              },
+              h(React.Fragment, null,
+                h('div', { className: 'kode-pa-chat-scroll', ref: chatScrollRef, 'aria-live': 'polite' },
+                  h('div', { className: 'kode-pa-chat-column' },
+                    timelineTurns.length > 0
+                      ? timelineTurns.map(turn => {
+                          if (turn.kind === 'user') {
+                            return h('div', { key: turn.id, className: 'kode-pa-turn-user' },
+                              turn.proposalId && h('span', { className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId })),
+                              h('div', { className: 'kode-pa-user-bubble' }, turn.text))
                           }
-                        },
-                      }),
-                      h('div', { className: 'kode-pa-comp-bar' },
-                        h('div', { className: 'kode-pa-comp-left' },
-                          devices.length > 1 && h('select', {
-                            className: 'kode-pa-select',
-                            value: targetDevice,
-                            'aria-label': kodeT('目标设备'),
-                            onChange: event => setTargetDevice(event.target.value),
+                          if (turn.kind === 'notice') {
+                            return h('div', { key: turn.id, className: 'kode-pa-inline-notice', role: 'status' }, turn.text)
+                          }
+                          return h(PaAssistantTurn, {
+                            key: turn.id,
+                            turn,
+                            fallbackModel: displayModelName,
+                            busy,
+                            onRetry: prompt => void sendMessage(prompt),
+                          })
+                        })
+                      : h('div', { className: 'kode-pa-welcome-hero' },
+                          h('div', { className: 'kode-pa-welcome-mark' }, paIcon(24)),
+                          h('h2', { className: 'kode-pa-welcome-title' }, 'PA'),
+                          h('p', { className: 'kode-pa-welcome-sub' },
+                            loading
+                              ? kodeT('正在同步状态…')
+                              : awaitingCursor
+                                ? kodeT('正在连接 PA 会话…')
+                                : kodeT('向 PA 下发任务、核对待拍板提案，或跨设备协调你的伙伴。')),
+                          h('div', { className: 'kode-pa-suggestions' },
+                            ...PA_QUICK_SUGGESTIONS.map(item => h('button', {
+                              key: item.id,
+                              type: 'button',
+                              className: 'kode-pa-suggestion-card',
+                              disabled: busy,
+                              onClick: () => void sendMessage(kodeT(item.prompt)),
+                            },
+                              h('span', { className: 'kode-pa-suggestion-title' }, kodeT(item.title)),
+                              h('span', { className: 'kode-pa-suggestion-sub' }, kodeT(item.subtitle)))))))),
+
+                // Native DSH Composer Dock
+                h('div', { className: 'kode-pa-composer-dock' },
+                  h('div', { className: 'kode-pa-composer-shell' },
+                    h('textarea', {
+                      ref: textareaRef,
+                      className: 'kode-pa-textarea',
+                      value: draft,
+                      placeholder: kodeT('向 PA 下发任务、核对待拍板提案或跨设备协调，/ 调用指令，@ 文件或伙伴'),
+                      onChange: event => setDraft(event.target.value),
+                      onKeyDown: event => {
+                        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+                          event.preventDefault()
+                          void sendMessage()
+                        }
+                      },
+                    }),
+                    h('div', { className: 'kode-pa-comp-bar' },
+                      h('div', { className: 'kode-pa-comp-left' },
+                        // + quick insert menu
+                        h('div', { className: 'kode-pa-plus-wrap', ref: plusWrapRef },
+                          h('button', {
+                            type: 'button',
+                            className: 'kode-pa-comp-icon-btn',
+                            title: kodeT('快捷插入上下文或指令'),
+                            'aria-label': kodeT('快捷插入上下文或指令'),
+                            'aria-expanded': plusMenuOpen,
+                            onClick: () => setPlusMenuOpen(open => !open),
+                          }, paSvgIcon(['M12 5v14', 'M5 12h14'], 14)),
+                          plusMenuOpen && h('div', { className: 'kode-pa-plus-menu', role: 'menu' },
+                            h('button', {
+                              type: 'button',
+                              role: 'menuitem',
+                              className: 'kode-pa-plus-item',
+                              onClick: () => insertComposerSnippet(kodeT('请核对当前 {n} 条待拍板提案并给出建议：', { n: totalPendingCount })),
+                            }, h('span', null, kodeT('插入待拍板摘要'))),
+                            h('button', {
+                              type: 'button',
+                              role: 'menuitem',
+                              className: 'kode-pa-plus-item',
+                              onClick: () => insertComposerSnippet(kodeT('请同步当前 {n} 台在线设备的伙伴状态：', { n: onlineCount || devices.length })),
+                            }, h('span', null, kodeT('插入设备与伙伴状态'))),
+                            h('button', {
+                              type: 'button',
+                              role: 'menuitem',
+                              className: 'kode-pa-plus-item',
+                              onClick: () => insertComposerSnippet('/'),
+                            }, h('span', null, kodeT('调用 / 指令'))),
+                            h('button', {
+                              type: 'button',
+                              role: 'menuitem',
+                              className: 'kode-pa-plus-item',
+                              onClick: () => insertComposerSnippet('@'),
+                            }, h('span', null, kodeT('提及 @ 文件或伙伴'))),
+                            devices.length > 1 && h(React.Fragment, null,
+                              h('div', { className: 'kode-pa-plus-divider' }),
+                              h('label', { className: 'kode-pa-plus-device' },
+                                h('span', null, kodeT('目标设备')),
+                                h('select', {
+                                  className: 'kode-pa-select',
+                                  value: targetDevice,
+                                  'aria-label': kodeT('目标设备'),
+                                  onChange: event => setTargetDevice(event.target.value),
+                                },
+                                  h('option', { value: '' }, kodeT('自动选择主设备')),
+                                  ...devices.map(d => h('option', { key: d.device_id, value: d.device_id }, d.device_id))))))),
+
+                        // Runtime (Backend) lightweight native chip selector
+                        h('label', { className: 'kode-pa-chip-picker', title: `${kodeT('运行时')} · ${effectiveBackend || kodeT('默认运行时')}` },
+                          h('span', { className: 'kode-pa-chip-icon' }, paSvgIcon(['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z', 'M12 8v4l2.5 2.5'], 13)),
+                          h('select', {
+                            className: 'kode-pa-chip-select',
+                            'data-pa-runtime': 'backend',
+                            'aria-label': kodeT('切换运行时'),
+                            value: effectiveBackend,
+                            disabled: runtimeBusy || unavailable || (!backendCatalog.options.length && !effectiveBackend),
+                            onChange: event => void applyRuntimeUpdate({ backendKey: event.target.value }),
                           },
-                            h('option', { value: '' }, kodeT('自动选择主设备')),
-                            ...devices.map(d => h('option', { key: d.device_id, value: d.device_id }, d.device_id))),
-                          h('span', null, kodeT('Enter 发送'))),
+                            backendCatalog.options.length > 0
+                              ? backendCatalog.options.map(item => h('option', { key: item.key, value: item.key }, item.label))
+                              : h('option', { value: '' }, kodeT('默认运行时'))),
+                          h('span', { className: 'kode-pa-chip-chevron', 'aria-hidden': 'true' }, paSvgIcon('M6 9l6 6 6-6', 11))),
+
+                        // Model lightweight native chip selector
+                        h('label', { className: 'kode-pa-chip-picker ghost', title: `${kodeT('模型')} · ${effectiveModel || kodeT('默认模型')}` },
+                          h('select', {
+                            className: 'kode-pa-chip-select',
+                            'data-pa-runtime': 'model',
+                            'aria-label': kodeT('切换模型'),
+                            value: effectiveModel,
+                            disabled: runtimeBusy || unavailable || (!modelCatalog.options.length && !effectiveModel),
+                            onChange: event => void applyRuntimeUpdate({ backendKey: effectiveBackend || undefined, model: event.target.value }),
+                          },
+                            modelCatalog.options.length > 0
+                              ? modelCatalog.options.map(item => h('option', { key: item.id, value: item.id }, item.label))
+                              : h('option', { value: '' }, kodeT('默认模型'))),
+                          h('span', { className: 'kode-pa-chip-chevron', 'aria-hidden': 'true' }, paSvgIcon('M6 9l6 6 6-6', 11)))),
+
+                      h('div', { className: 'kode-pa-comp-right' },
+                        voiceStatus && h('span', { className: 'kode-pa-voice-hint', role: 'status' }, voiceStatus),
                         h('button', {
                           type: 'button',
-                          className: 'kode-pa-send-btn',
-                          'aria-label': kodeT('发送'),
-                          disabled: busy || !draft.trim(),
-                          onClick: () => void sendFirstMessage(),
-                        }, '↑'))))),
+                          className: 'kode-pa-comp-icon-btn borderless',
+                          title: voiceActive ? kodeT('停止听写') : kodeT('语音输入'),
+                          'aria-label': voiceActive ? kodeT('停止听写') : kodeT('语音输入'),
+                          'aria-pressed': voiceActive,
+                          onMouseDown: event => event.preventDefault(),
+                          onClick: () => void toggleVoiceInput(),
+                        }, typeof IconMicrophoneOutlineRegular !== 'undefined' && IconMicrophoneOutlineRegular
+                          ? h(IconMicrophoneOutlineRegular, { size: 17 })
+                          : paSvgIcon(['M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z', 'M19 10v2a7 7 0 0 1-14 0v-2', 'M12 19v3'], 15)),
+                        isRunning
+                          ? h('button', {
+                              type: 'button',
+                              className: 'kode-pa-send-btn stop',
+                              title: kodeT('停止生成'),
+                              'aria-label': kodeT('停止生成'),
+                              onClick: () => void interruptStream(),
+                            }, h('svg', { width: 12, height: 12, viewBox: '0 0 12 12', fill: 'currentColor', 'aria-hidden': true },
+                              h('rect', { x: 2, y: 2, width: 8, height: 8, rx: 1.5 })))
+                          : h('button', {
+                              type: 'button',
+                              className: 'kode-pa-send-btn',
+                              title: kodeT('发送'),
+                              'aria-label': kodeT('发送'),
+                              disabled: busy || !draft.trim(),
+                              onClick: () => void sendMessage(),
+                            }, paSvgIcon(['M12 19V5', 'M6 11l6-6 6 6'], 15))))))))),
 
         // Tab 2: Inbox (PA Proposals + Local Pending Proposals/Tasks)
         activeTab === 'inbox' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('收件箱') },
@@ -2138,7 +3160,8 @@
             h('div', { className: 'kode-pa-pane-head' },
               h('div', { className: 'kode-pa-pane-title' },
                 kodeT('伙伴看板'),
-                h('span', { className: 'kode-pa-tab-count' }, devices.length))),
+                h('span', { className: 'kode-pa-tab-count' }, devices.length)),
+              h('span', { className: 'kode-pa-pane-sub' }, kodeT('跨设备伙伴状态'))),
             devices.length > 0
               ? h('div', { className: 'kode-pa-list' },
                   ...devices.map(device => {
@@ -2147,14 +3170,24 @@
                     return h('section', { key: device.device_id, className: 'kode-pa-board-card' },
                       h('div', { className: 'kode-pa-board-head' },
                         h('span', { className: 'kode-pa-dev-node' },
-                          h('span', { className: `kode-pa-dot ${device.online ? '' : 'offline'}`.trim() }),
                           h('strong', null, device.device_id)),
-                        h('span', { className: `kode-pa-dev-status ${device.online ? 'online' : ''}`.trim() }, device.online ? kodeT('在线') : kodeT('离线'))),
+                        h('span', { className: `kode-pa-dev-status ${device.online ? 'online' : ''}`.trim() },
+                          h('span', { className: `kode-pa-dot ${device.online ? '' : 'offline'}`.trim() }),
+                          device.online ? kodeT('在线') : kodeT('离线'))),
                       tasks.length > 0
                         ? h('div', { className: 'kode-pa-board-grid' },
-                            ...tasks.map((task, idx) => h('div', { key: `${task.label}-${idx}`, className: 'kode-pa-task-tile' },
+                            ...tasks.map((task, idx) => h('button', {
+                              key: `${task.label}-${idx}`,
+                              type: 'button',
+                              className: 'kode-pa-task-tile',
+                              onClick: () => {
+                                setTargetDevice(device.device_id)
+                                setActiveTab('chat')
+                                insertComposerSnippet(kodeT('同步设备 {device} 上伙伴「{partner}」的最新进展：', { device: device.device_id, partner: task.label }))
+                              },
+                            },
                               h('div', { className: 'kode-pa-task-name' }, task.label),
-                              h('div', { className: 'kode-pa-task-sub' }, task.idle ? kodeT('空闲') : kodeT('运行中')))))
+                              h('div', { className: 'kode-pa-task-sub' }, task.detail || (task.idle ? kodeT('空闲') : kodeT('运行中'))))))
                         : h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无活跃伙伴任务')),
                       workspaces.length > 0 && h('div', { className: 'kode-pa-ws-list' },
                         ...workspaces.map((ws, idx) => h('span', { key: `${ws}-${idx}`, className: 'kode-pa-ws-chip', title: String(ws) }, String(ws)))))
