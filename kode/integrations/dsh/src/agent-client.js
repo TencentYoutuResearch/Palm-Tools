@@ -517,7 +517,13 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       }
       openBotChat = openBotSession
       scope.slots.inject('main', () => {
-        const KodePaMainPage = () => h(KodePaPage, { openSession: openBotSession })
+        const KodePaMainPage = () => h(KodePaPage, {
+          slots: scope.slots,
+          ui: () => scope.get('uiWorkspace'),
+          layout: scope.layout,
+          sessions: scope.sessions,
+          openSession: openBotSession,
+        })
         return scope.slots.register({ name: 'main', key: 'kode-pa' }, KodePaMainPage)
       })
       scope.slots.inject('main', () => {

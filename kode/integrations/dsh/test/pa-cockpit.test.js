@@ -13,10 +13,14 @@ const messagesTable = JSON.parse(await readFile(new URL('../locale/table/message
 
 const moduleSource = source + `
 export {
+  PA_TABS,
+  PA_ICON_PATHS,
+  PA_ICON_DOT,
   PA_TASTE_SLOT_META,
   PA_PROPOSAL_ACTIONS,
   PA_STYLES,
   paPendingTotal,
+  paMergedPendingTotal,
   isSessionPaPrivate,
   buildPrivateScopeUpdate,
   buildTasteSlotUpdate,
@@ -28,17 +32,35 @@ export {
   normalizePaSessionId,
   resolvePaSessionId,
   resolvePaOpenSessionTarget,
+  resolveNativePaSessionTarget,
   buildPaMessageRequest,
+  buildPaRuntimeUpdateRequest,
   buildPaModelSwitchRequest,
+  resolvePaBackendOptions,
+  resolvePaModelOptions,
   stripPaProposalPrefix,
   mergePaStreamEvents,
   reconcilePaTimeline,
-  resolvePaModelOptions,
 }
 `
 const mod = await import('data:text/javascript;base64,' + Buffer.from(moduleSource).toString('base64'))
 
-test('PA taste profile defines the exact 8 fixed slots and all 5 proposal actions', () => {
+test('PA defines Plan A top tabs, Icon 1 starburst double-ring, 8 taste slots, and 5 proposal actions', () => {
+  assert.deepEqual(mod.PA_TABS, [
+    { id: 'chat', label: '对话' },
+    { id: 'inbox', label: '收件箱' },
+    { id: 'partners', label: '伙伴' },
+    { id: 'memory', label: '记忆' },
+  ])
+  assert.deepEqual(mod.PA_ICON_PATHS, [
+    'M4.2 15.6A8.6 8.6 0 0 1 15.6 4.2',
+    'M19.8 8.4A8.6 8.6 0 0 1 8.4 19.8',
+    'M12 7.3C12.4 10.3 13.7 11.6 16.7 12C13.7 12.4 12.4 13.7 12 16.7C11.6 13.7 10.3 12.4 7.3 12C10.3 11.6 11.6 10.3 12 7.3Z',
+  ])
+  assert.deepEqual(mod.PA_ICON_DOT, { cx: 18.2, cy: 5.8, r: 1.15 })
+  assert.match(source, /strokeWidth:\s*1\.5/)
+  assert.match(source, /viewBox:\s*'0 0 24 24'/)
+
   assert.deepEqual(mod.PA_TASTE_SLOT_META.map(slot => slot.key), [
     'ui_visual',
     'layout_alignment',
@@ -58,9 +80,12 @@ test('PA taste profile defines the exact 8 fixed slots and all 5 proposal action
   ])
 })
 
-test('PA pending badge total, taste slot update, DoD update, and review payloads match contract', () => {
+test('PA pending badge total merges PA and local inbox tasks, and profile/review payloads match contract', () => {
   assert.equal(mod.paPendingTotal({ pending_proposals_count: 3, pending_inbox_count: 2 }), 5)
   assert.equal(mod.paPendingTotal(null), 0)
+  assert.equal(mod.paMergedPendingTotal({ pending_proposals_count: 2, pending_inbox_count: 1 }, [{ id: 't1' }, { id: 't2' }]), 5)
+  assert.equal(mod.paMergedPendingTotal(null, [{ id: 't1' }]), 1)
+
   assert.deepEqual(mod.buildTasteSlotUpdate({ version: 7 }, 'ui_visual', '  克制极简  '), {
     expected_version: 7,
     taste_slots: { ui_visual: '克制极简' },
@@ -95,7 +120,7 @@ test('PA error messages degrade gracefully on 404 and 409 conflicts', () => {
   assert.match(mod.paErrorMessage({ status: 409 }), /自动刷新/)
 })
 
-test('PA session resolution, message payload, and model switch payloads match contract', () => {
+test('PA session resolution, runtime update payload, backend/model selectors, and native chat target match contract', () => {
   assert.equal(mod.normalizePaSessionId('42'), '42')
   assert.equal(mod.normalizePaSessionId(42), '42')
   assert.equal(mod.normalizePaSessionId('0'), null)
@@ -106,6 +131,38 @@ test('PA session resolution, message payload, and model switch payloads match co
   assert.equal(mod.resolvePaSessionId({ pa_state: { active_session_cursor: null } }, { session: { id: 77 } }), '77')
   assert.equal(mod.resolvePaOpenSessionTarget({ id: 77, session_uuid: 'uuid-77' }, '77'), 'uuid-77')
   assert.equal(mod.resolvePaOpenSessionTarget(null, '77'), '77')
+  assert.equal(
+    mod.resolveNativePaSessionTarget({ 'dsh-uuid-42': { id: 'dsh-uuid-42', sharedSessionId: '42' } }, null, '42'),
+    'dsh-uuid-42',
+  )
+
+  assert.deepEqual(mod.buildPaRuntimeUpdateRequest({ backendKey: ' claude-code ', model: ' claude-sonnet-4-6 ' }), {
+    backend_key: 'claude-code',
+    model: 'claude-sonnet-4-6',
+  })
+  assert.deepEqual(mod.buildPaRuntimeUpdateRequest({ backendKey: 'codex' }), {
+    backend_key: 'codex',
+  })
+
+  const backends = mod.resolvePaBackendOptions(
+    {
+      defaultProfileId: 'prof-agy',
+      profiles: [
+        { id: 'prof-agy', name: 'Antigravity', type: 'antigravity' },
+        { id: 'prof-codex', name: 'Codex', type: 'codex' },
+      ],
+    },
+    {
+      agents: [
+        { backend_key: 'dsh:antigravity', name: 'Antigravity', profile_id: 'prof-agy' },
+        { backend_key: 'claude-code', name: 'Claude Code', profile_id: 'prof-claude' },
+      ],
+    },
+    'claude-code',
+  )
+  assert.equal(backends.current, 'claude-code')
+  assert.equal(backends.activeProfileId, 'prof-claude')
+  assert.deepEqual(backends.options.map(opt => opt.key), ['dsh:antigravity', 'claude-code', 'prof-codex'])
 
   assert.deepEqual(mod.buildPaMessageRequest({
     text: '  hello PA  ',
@@ -176,10 +233,11 @@ test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording
   assert.equal(/全局/.test(apiSource), false, 'pa-api.js must not contain 全局')
   assert.equal(/\bglobal\b/i.test(apiSource), false, 'pa-api.js must not contain Global')
   const paKeys = [
-    'PA 驾驶舱', '待拍板', '品位卡', '验证规则', '记忆档案',
-    '活跃主线', '蒸馏记录', '私密会话', '跟 PA 聊聊', '仅此一次',
-    '草稿试跑', '信任此类', '忽略降权',
-    '持久会话 #{id}', 'PA 会话', '正在回复…', '切换模型', '思考过程',
+    'PA 视图', '对话', '收件箱', '伙伴', '记忆',
+    '运行时', '模型', '切换运行时', '切换模型', '默认运行时', '默认模型',
+    '已连 {n} 台设备', '已切换至新 PA 会话，全部记忆档案已完整保留。', '运行时配置已更新。',
+    '待拍板', '品位卡', '验证规则', '活跃主线', '蒸馏记录', '私密会话',
+    '跟 PA 聊聊', '仅此一次', '草稿试跑', '信任此类', '忽略降权', '本地待处理',
   ]
   for (const key of paKeys) {
     const row = messagesTable.messages[key]
@@ -190,7 +248,7 @@ test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording
 })
 
 const chrome = resolveChrome()
-test('PA cockpit and memory drawer fit light, dark, and narrow viewports without overflow', { skip: !chrome }, async () => {
+test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit light, dark, and narrow viewports without overflow', { skip: !chrome }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'kode-pa-layout-'))
   try {
     const page = join(dir, 'pa.html')
@@ -198,26 +256,31 @@ test('PA cockpit and memory drawer fit light, dark, and narrow viewports without
       <iframe width="1180" height="720"></iframe><iframe width="680" height="720"></iframe><output></output>
       <script>
         const markup = '<div class="kode-pa-page" style="height:100vh">'
-          + '<header class="kode-pa-strip"><div class="kode-pa-strip-left"><h2 class="kode-pa-title">PA 驾驶舱</h2>'
-          + '<span class="kode-pa-dev-node"><span class="kode-pa-dot"></span>Mac-Studio</span></div>'
-          + '<div class="kode-pa-strip-right"><button class="kode-pa-ghost-btn">记忆档案</button></div></header>'
-          + '<div class="kode-pa-split">'
-          + '<section class="kode-pa-chat-pane"><div class="kode-pa-stream"><div class="kode-pa-msg-pa"><div class="kode-pa-msg-body">' + 'longtoken'.repeat(30) + '</div></div></div></section>'
-          + '<aside class="kode-pa-right-pane"><article class="kode-pa-prop-card"><div class="kode-pa-prop-title">提案标题</div>'
-          + '<div class="kode-pa-prop-actions"><button class="kode-pa-btn-pri">仅此一次</button><button class="kode-pa-btn-sec">草稿试跑</button><button class="kode-pa-btn-accent">跟 PA 聊聊</button></div></article></aside>'
-          + '</div></div>'
+          + '<header class="kode-pa-topbar">'
+          + '<div class="kode-pa-topbar-left"><span class="kode-pa-brand"><span>PA</span></span>'
+          + '<nav class="kode-pa-tabs"><button class="kode-pa-tab" aria-selected="true">对话</button>'
+          + '<button class="kode-pa-tab">收件箱 <span class="kode-pa-tab-count">3</span></button>'
+          + '<button class="kode-pa-tab">伙伴</button><button class="kode-pa-tab">记忆</button></nav></div>'
+          + '<div class="kode-pa-topbar-right"><div class="kode-pa-runtime-controls">'
+          + '<label class="kode-pa-picker"><span class="kode-pa-picker-label">运行时</span><select class="kode-pa-picker-select"><option>Antigravity</option></select></label>'
+          + '<label class="kode-pa-picker"><span class="kode-pa-picker-label">模型</span><select class="kode-pa-picker-select"><option>Claude Sonnet 4.5</option></select></label>'
+          + '</div><span class="kode-pa-device-summary">已连 2 台设备</span></div></header>'
+          + '<div class="kode-pa-body"><div class="kode-pa-tab-scroll"><div class="kode-pa-tab-inner">'
+          + '<div class="kode-pa-taste-grid"><div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">' + 'longtoken'.repeat(24) + '</div></div>'
+          + '<div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">克制极简</div></div></div>'
+          + '</div></div></div></div>'
         const state = [...document.querySelectorAll('iframe')].flatMap(frame => {
           const doc = frame.contentDocument
           const win = frame.contentWindow
           doc.body.style.margin = '0'
           doc.body.innerHTML = '<style>' + ${JSON.stringify(mod.PA_STYLES)} + '</style>' + markup
           const root = doc.querySelector('.kode-pa-page')
-          const split = doc.querySelector('.kode-pa-split')
+          const grid = doc.querySelector('.kode-pa-taste-grid')
           return [false, true].map(dark => {
             doc.body.toggleAttribute('data-ds-dark-theme', dark)
             return [
               root.scrollWidth <= root.clientWidth,
-              win.getComputedStyle(split).gridTemplateColumns.split(' ').length,
+              win.getComputedStyle(grid).gridTemplateColumns.split(' ').length,
               win.getComputedStyle(root).backgroundColor,
               win.getComputedStyle(root).color,
             ]
@@ -227,10 +290,10 @@ test('PA cockpit and memory drawer fit light, dark, and narrow viewports without
       </script>`)
     const { stdout } = await promisify(execFile)(chrome, [...headlessArgs, '--dump-dom', `--user-data-dir=${dir}`, `file://${page}`], { timeout: 15000 })
     assert.deepEqual(JSON.parse(stdout.match(/<output>(.*?)<\/output>/)?.[1] ?? 'null'), [
-      [true, 2, 'rgb(245, 246, 248)', 'rgb(17, 19, 24)'],
-      [true, 2, 'rgb(11, 13, 17)', 'rgb(242, 244, 248)'],
-      [true, 1, 'rgb(245, 246, 248)', 'rgb(17, 19, 24)'],
-      [true, 1, 'rgb(11, 13, 17)', 'rgb(242, 244, 248)'],
+      [true, 2, 'rgb(255, 255, 255)', 'rgb(15, 17, 21)'],
+      [true, 2, 'rgb(21, 21, 23)', 'rgb(245, 246, 248)'],
+      [true, 1, 'rgb(255, 255, 255)', 'rgb(15, 17, 21)'],
+      [true, 1, 'rgb(21, 21, 23)', 'rgb(245, 246, 248)'],
     ])
   } finally {
     await rm(dir, { recursive: true, force: true })
