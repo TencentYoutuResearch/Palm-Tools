@@ -316,3 +316,17 @@ test('registerPaApi proxies GET /revisions and POST /revisions/:id/revert', asyn
     { method: 'POST', path: '/api/v1/pa/revisions/pa-dod%3A2/revert', body: undefined },
   ])
 })
+
+test('PA policy, files and calendar archive accept only supported methods and names', () => {
+  const route = (method, tail) => resolvePaBackendRoute(method, '/api/kode/pa/' + tail, new URLSearchParams())
+  for (const tail of ['config', 'files/AGENT.md', 'files/SOP.md', 'files/MEMORY.md', 'reflections', 'reflections/2024-02-29', 'reflections/run']) {
+    const allowed = tail === 'reflections/run' ? ['POST'] : tail.startsWith('reflections') ? ['GET'] : ['GET', 'PUT']
+    for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
+      assert.deepEqual(route(method, tail), allowed.includes(method)
+        ? { method, path: '/api/v1/pa/' + tail, hasBody: method !== 'GET' } : null)
+    }
+  }
+  for (const tail of ['files/CLAUDE.md', 'files/../AGENT.md', 'files/%2FSOP.md', 'reflections/2025-02-29', 'reflections/2025-1-01']) {
+    assert.equal(route('GET', tail), null)
+  }
+})

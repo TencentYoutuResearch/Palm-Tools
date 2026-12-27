@@ -27,6 +27,20 @@ async function readJsonBody(req, limit = MAX_BODY_BYTES) {
 export function resolvePaBackendRoute(method, pathname, searchParams) {
   if (!pathname.startsWith(PREFIX + '/')) return null
   const tail = pathname.slice(PREFIX.length + 1)
+  if (['GET', 'PUT'].includes(method) && (tail === 'config' || /^files\/(AGENT|SOP|MEMORY)\.md$/.test(tail))) {
+    return { method, path: '/api/v1/pa/' + tail, hasBody: method === 'PUT' }
+  }
+  if (method === 'GET' && /^reflections(?:\/\d{4}-\d{2}-\d{2})?$/.test(tail)) {
+    const date = tail.split('/')[1]
+    if (date) {
+      const parsed = new Date(date)
+      if (!Number.isFinite(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== date) return null
+    }
+    return { method, path: '/api/v1/pa/' + tail, hasBody: false }
+  }
+  if (method === 'POST' && tail === 'reflections/run') {
+    return { method, path: '/api/v1/pa/reflections/run', hasBody: true }
+  }
   const parts = tail.split('/').filter(Boolean)
   if (!parts.length) return null
 

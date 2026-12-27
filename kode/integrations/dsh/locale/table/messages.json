@@ -27143,6 +27143,84 @@
     },
     "另有 {n} 项改动": {
       "en": "+{n} more changes"
+    },
+    "替身": {
+      "en": "Alter-Ego"
+    },
+    "替身准则与配置": {
+      "en": "Guidelines & settings"
+    },
+    "每日深度复盘": {
+      "en": "Daily reflections"
+    },
+    "每日自动复盘": {
+      "en": "Daily reflection"
+    },
+    "复盘 Cron": {
+      "en": "Reflection cron"
+    },
+    "自驱级别": {
+      "en": "Autonomy"
+    },
+    "L1 简单任务直接指导伙伴闭环": {
+      "en": "L1 Guide partners through simple tasks"
+    },
+    "仅观察并生成提案": {
+      "en": "Observe and propose only"
+    },
+    "架构告警阈值（次）": {
+      "en": "Fix threshold"
+    },
+    "保存策略": {
+      "en": "Save policy"
+    },
+    "保存文件": {
+      "en": "Save file"
+    },
+    "策略已保存": {
+      "en": "Policy saved"
+    },
+    "已保存并热同步至在线 PA": {
+      "en": "Saved and synced to the online PA"
+    },
+    "版本已变化，请复制草稿并刷新后重试": {
+      "en": "Version changed. Copy your draft and refresh before retrying."
+    },
+    "最近复盘": {
+      "en": "Last reflection"
+    },
+    "立即深度复盘": {
+      "en": "Run deep reflection"
+    },
+    "暂无复盘记录": {
+      "en": "No reflections yet"
+    },
+    "架构隐患": {
+      "en": "Architecture risks"
+    },
+    "有效 Token": {
+      "en": "Effective tokens"
+    },
+    "返工浪费": {
+      "en": "Rework waste"
+    },
+    "架构重构提案": {
+      "en": "Architecture refactoring"
+    },
+    "替身准则 · AGENT.md": {
+      "en": "Guidelines · AGENT.md"
+    },
+    "操作流程 · SOP.md": {
+      "en": "Procedures · SOP.md"
+    },
+    "派单": {
+      "en": "Assign"
+    },
+    "询问": {
+      "en": "Ask"
+    },
+    "替身档案": {
+      "en": "Alter-Ego file"
     }
   }
 }

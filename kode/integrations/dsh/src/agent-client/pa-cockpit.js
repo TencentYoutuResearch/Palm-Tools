@@ -6,6 +6,7 @@
     { id: 'inbox', label: '收件箱' },
     { id: 'partners', label: '伙伴' },
     { id: 'memory', label: '记忆' },
+    { id: 'alter', label: '替身' },
   ]
 
   // Approved Icon 1 (星芒双环): 18x18, viewBox 0 0 24 24, stroke-width 1.5, round cap/join.
@@ -65,6 +66,7 @@
     evolution_revert_or_tune: '进化回滚 / 调优',
     'pa-dod': '验证规则补丁',
     'delegation-roles': '路由规则修订',
+    architecture_smell: '架构重构提案',
     inspection: '巡检提案',
   }
 
@@ -2045,6 +2047,46 @@
   .kode-pa-switch[aria-checked="true"]::after { left: 16px; }
   .kode-pa-switch:disabled { opacity: 0.5; cursor: default; }
 
+  .kode-pa-alter.kode-pa-tab-inner { max-width: 1160px; font-size: 13px; }
+  .kode-pa-alter .kode-pa-tabs { height: 36px; flex-wrap: wrap; }
+  .kode-pa-section {
+    margin: 0; min-width: 0; padding: 16px 20px; border: 1px solid var(--pa-border);
+    border-radius: 14px; background: color-mix(in srgb, var(--pa-surface) 82%, transparent);
+    backdrop-filter: blur(16px); overflow-wrap: anywhere;
+  }
+  .kode-pa-policy { display: grid; grid-template-columns: 1fr 1.3fr 2fr 1fr; gap: 18px; margin-top: 14px; }
+  .kode-pa-policy label { display: grid; align-items: center; gap: 8px; color: var(--pa-ink-2); min-width: 0; }
+  .kode-pa-policy .kode-pa-inline-input { box-sizing: border-box; height: 32px; }
+  .kode-pa-alter textarea {
+    width: 100%; height: max(280px, calc(100vh - 440px)); margin-top: 12px; padding: 16px 0;
+    background: transparent; color: var(--pa-ink); border: 0; border-top: 1px solid var(--pa-divider);
+    resize: vertical; font: 13px/1.8 ui-monospace, monospace; outline-color: var(--pa-accent);
+  }
+  .kode-pa-reports { display: grid; grid-template-columns: 27% minmax(0,1fr); gap: 24px; margin-top: 18px; }
+  .kode-pa-reports aside { border-right: 1px solid var(--pa-divider); }
+  .kode-pa-reports button {
+    display: grid; gap: 6px; width: 100%; padding: 12px; text-align: left; font: inherit;
+    background: transparent; color: var(--pa-ink-2); border: 0; cursor: pointer;
+  }
+  .kode-pa-reports button span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  .kode-pa-reports button[aria-current=true] { background: var(--pa-accent-soft); }
+  .kode-pa-reports button strong, .kode-pa-communication strong { color: var(--pa-accent); }
+  .kode-pa-alter .kode-pa-report { max-block-size: none; color: var(--pa-ink); line-height: 1.7; overflow-x: auto; }
+  .kode-pa-report [data-markdown-variant] { color: var(--pa-ink-2); font-size: 13px; }
+  .kode-pa-report table { width: 100%; table-layout: auto; font-size: 12px; }
+  .kode-pa-report table :is(th,td) { min-width: 0; width: auto; padding: 5px; white-space: normal; overflow-wrap: anywhere; }
+  .kode-pa-report table :is(th,td):first-child { width: 30%; }
+  .kode-pa-report :is(h1,h2) { color: var(--pa-ink); font-size: 15px; }
+  .kode-pa-alter .kode-pa-btn-pri { background: var(--pa-accent); color: white; }
+  .kode-pa-communication {
+    display: flex; gap: 12px; align-items: baseline; font-size: 13px;
+    padding: 12px 0; border-bottom: 1px solid var(--pa-divider); overflow-wrap: anywhere;
+  }
+  .kode-pa-communication small { margin-left: auto; color: var(--pa-muted); }
+  @media (max-width: 900px) {
+    .kode-pa-policy { grid-template-columns: 1fr 1fr; }
+    .kode-pa-reports { grid-template-columns: minmax(0,1fr); }
+  }
   @media (max-width: 820px) {
     .kode-pa-topbar { padding: 0 12px; gap: 8px; }
     .kode-pa-device-summary { display: none; }
@@ -2118,12 +2160,17 @@
 
   function proposalDisplayTitle(proposal) {
     const p = proposal?.payload
-    return p?.title || p?.proposal?.title || p?.summary || proposal?.title || proposal?.category || proposal?.id || ''
+    return p?.title || p?.proposal?.title || p?.summary || proposal?.title || (proposal?.category === 'architecture_smell' ? kodeT('架构重构提案') : proposal?.category) || proposal?.id || ''
   }
 
   function proposalDisplayDesc(proposal) {
     const p = proposal?.payload
-    return p?.impact || p?.proposal?.impact || p?.description || proposal?.detail || proposal?.evidence || ''
+    const evidence = p?.proposal?.evidence ?? p?.evidence ?? proposal?.evidence
+    if (evidence?.category === 'architecture_smell' && Array.isArray(evidence.commits)) {
+      return [evidence.diagnosis, ...evidence.commits.map(item => item.subject)].filter(Boolean).join(' · ')
+    }
+    const summary = Array.isArray(evidence) ? evidence.map(item => item?.summary || item?.ref || '').filter(Boolean).join(' · ') : evidence?.summary || (typeof evidence === 'string' ? evidence : '')
+    return [p?.impact || p?.proposal?.impact || p?.description || proposal?.detail, summary].filter(Boolean).join(' · ')
   }
 
   function resolvePaProposalCategoryBadge(proposal) {
@@ -2198,8 +2245,11 @@
 
   function resolvePaRevisionKindLabel(kind) {
     const raw = String(kind ?? '').trim()
+    if (raw === 'pa-file') return '替身档案'
     if (raw === 'pa-dod' || raw === 'verification_dod') return '验证规则'
     if (raw === 'delegation-roles' || raw === 'delegation_route_revision') return '路由规则'
+    if (/^(?:pa[-_:])?(?:file[-_:])?agent(?:\.md)?$/i.test(raw)) return '替身准则 · AGENT.md'
+    if (/^(?:pa[-_:])?(?:file[-_:])?sop(?:\.md)?$/i.test(raw)) return '操作流程 · SOP.md'
     return raw || '进化配置'
   }
 
@@ -2646,11 +2696,12 @@
 
     const defaultProfileId = agentDirData?.defaultProfileId || agentDirData?.selectedProfileId || ''
     const defaultMatch = options.find(opt => opt.profileId === defaultProfileId || opt.key === defaultProfileId)
-    const current = (typeof currentBackendKey === 'string' && currentBackendKey.trim())
+    const requested = (typeof currentBackendKey === 'string' && currentBackendKey.trim())
       || defaultMatch?.key
       || options[0]?.key
       || ''
 
+    const current = requested.startsWith('dsh:') && !seen.has(requested) ? requested.slice(4) : requested
     if (current && !seen.has(current)) {
       options.unshift({ key: current, profileId: current, label: current })
     }
@@ -2717,6 +2768,7 @@
           key,
           kind: 'message',
           id: payload.id ?? key,
+          relay: payload.relay ?? prior?.relay ?? null,
           role: role === 'user' ? 'user' : 'pa',
           text,
           thinking: thinking ? String(thinking) : '',
@@ -2753,6 +2805,7 @@
           kind: 'tool',
           id: payload.tool_use_id ?? payload.id ?? key,
           role: 'pa',
+          relayTool: payload.relay_tool ?? prior?.relayTool ?? null,
           name: payload.name ?? prior?.name ?? 'tool',
           status,
           ...(payload.input !== undefined ? { input: payload.input } : prior?.input !== undefined ? { input: prior.input } : {}),
@@ -2798,6 +2851,7 @@
     const turns = []
     let pendingAssistant = null
     let lastUserText = ''
+    let envelope = ''
 
     const flushAssistant = () => {
       if (!pendingAssistant) return
@@ -2809,7 +2863,22 @@
       if (!row) continue
       if (row.kind === 'message' && row.role === 'user') {
         flushAssistant()
+        envelope = ''
         lastUserText = row.text ?? ''
+        let relay = row.relay
+        if (relay?.from_session) {
+          relay = { ...relay, id: relay.message_id, replyTo: relay.reply_to, address: relay.from_node + '/' + relay.from_session }
+        }
+        if (!relay?.address && lastUserText.startsWith('Kode session message ')) {
+          const match = kodeRelayPattern.exec(lastUserText.trim().replace(/\r\n/g, '\n'))
+          if (match) relay = { id: match[1], address: match[2], replyTo: match[3], ...relayTitlePrefix(match[4]) }
+        }
+        if (relay?.address && typeof relay.content === 'string') {
+          envelope = lastUserText
+          lastUserText = ''
+          turns.push({ kind: 'relay', id: row.id ?? row.key, relay, ts: row.ts })
+          continue
+        }
         turns.push({ kind: 'user', id: row.id ?? row.key, text: row.text ?? '', proposalId: row.proposalId ?? null, ts: row.ts ?? 0 })
         continue
       }
@@ -2818,6 +2887,7 @@
         turns.push({ kind: 'notice', id: row.id ?? row.key, text: row.text ?? '', status: row.status ?? '' })
         continue
       }
+      if (envelope && row.kind === 'message' && !row.streaming && !row.thinking && matchesRelayEcho(row.text ?? '', envelope)) continue
       if (!pendingAssistant) {
         pendingAssistant = {
           kind: 'assistant',
@@ -2989,6 +3059,8 @@
 
   function paStatusText(status) {
     const map = {
+      running: '进行中',
+      failed: '失败',
       pending: '待拍板',
       done: '已完成',
       cancelled: '已忽略',
@@ -3005,8 +3077,10 @@
   function PaAssistantTurn({ turn, fallbackModel, busy, onRetry }) {
     const [traceOpen, setTraceOpen] = useState(false)
     const [copied, setCopied] = useState(false)
-    const hasTrace = turn.thinking.length > 0 || turn.tools.length > 0
-    const toolCount = turn.tools.length
+    const tools = turn.tools.filter(tool => !tool.relayTool)
+    const communications = turn.tools.filter(tool => tool.relayTool)
+    const hasTrace = turn.thinking.length > 0 || tools.length > 0
+    const toolCount = tools.length
     const traceSummary = [
       turn.thinking.length > 0 ? kodeT('已思考') : '',
       toolCount > 0 ? kodeT('调用 {n} 个工具', { n: toolCount }) : '',
@@ -3024,6 +3098,11 @@
     }
 
     return h('div', { className: 'kode-pa-turn-assistant' },
+      ...communications.map(({ id, relayTool: step, status }) => h('div', { key: id, className: 'kode-pa-communication' },
+        h('strong', null, step.op === 'dispatch' ? kodeT(step.mode === 'task' ? '派单' : '询问') : kodeT('会话通信')),
+        h('span', null, step.partner || step.bot_id || step.address || step.session_id || step.target),
+        h('span', null, step.summary || step.message || step.title || step.content || step.query),
+        h('small', null, paStatusText(status)))),
       hasTrace && h('div', { className: 'kode-pa-trace-wrap' },
         h('button', {
           type: 'button',
@@ -3033,12 +3112,12 @@
         },
           h('span', { className: 'kode-pa-trace-sparkle' }, paSvgIcon('M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z', 13)),
           h('span', null, traceSummary || kodeT('思考与工具调用')),
-          ...turn.tools.slice(0, 3).map(tool => h('span', { key: tool.id, className: 'kode-pa-trace-tool' }, tool.name)),
-          turn.tools.length > 3 && h('span', { className: 'kode-pa-trace-tool' }, `+${turn.tools.length - 3}`),
+          ...tools.slice(0, 3).map(tool => h('span', { key: tool.id, className: 'kode-pa-trace-tool' }, tool.name)),
+          tools.length > 3 && h('span', { className: 'kode-pa-trace-tool' }, `+${tools.length - 3}`),
           h('span', { className: 'kode-pa-trace-chevron' }, paSvgIcon('M6 9l6 6 6-6', 12))),
         traceOpen && h('div', { className: 'kode-pa-trace-drawer' },
           turn.thinking.length > 0 && h('p', { className: 'kode-pa-trace-thinking' }, turn.thinking.join('\n\n')),
-          ...turn.tools.map(tool => h('div', { key: tool.id, className: 'kode-pa-trace-tool-row' },
+          ...tools.map(tool => h('div', { key: tool.id, className: 'kode-pa-trace-tool-row' },
             h('div', { className: 'kode-pa-trace-tool-head' },
               h('span', null, tool.name),
               h('span', { className: 'kode-pa-trace-tool-status' }, tool.status === 'running' ? kodeT('运行中') : kodeT('已完成'))),
@@ -3358,6 +3437,151 @@
                     }, kodeT('忘掉这条')))))
               : h('div', { className: 'kode-pa-list-row' },
                   h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无蒸馏记录。')))))))
+  }
+
+  function paReportMarkdown(markdown) {
+    return markdown.replace(/^## 架构热点 architecture_smell$/gm, '## 架构热点')
+      .replace(/^- (".*") · (\{.*\})$/gm, (line, text, json) => {
+        try {
+          const rule = JSON.parse(json)
+          if (!rule.alter_ego_sop) return line
+          return [
+            '- **' + rule.trigger_scenario + '** · ' + text,
+            '  - ' + rule.user_why,
+            '  - ' + rule.target_file + ' · ' + rule.alter_ego_sop + ' (' + Math.round(rule.confidence * 100) + '%)',
+          ].join('\n')
+        } catch { return line }
+      })
+  }
+
+  function PaAlterPanel({ refresh }) {
+    const [reports, setReports] = useState(false)
+    const [config, setConfig] = useState(null)
+    const [files, setFiles] = useState({})
+    const [name, setName] = useState('AGENT.md')
+    const [items, setItems] = useState([])
+    const [report, setReport] = useState(null)
+    const [busy, setBusy] = useState('load')
+    const [notice, setNotice] = useState('')
+    const file = files[name]
+    const updateFile = data => setFiles(previous => ({ ...previous, [data.name]: data }))
+    const patch = data => setConfig(previous => ({ ...previous, ...data, edited: true }))
+
+    async function perform(action, work) {
+      setBusy(action)
+      setNotice('')
+      try {
+        await work()
+      } catch (error) {
+        setNotice(error.status === 409 ? kodeT('版本已变化，请复制草稿并刷新后重试') : paErrorMessage(error, kodeT))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    async function load() {
+      const { data } = await paRequest('/config')
+      setConfig(data)
+      updateFile((await paRequest('/files/AGENT.md')).data)
+    }
+    useEffect(() => { void perform('load', load) }, [])
+
+    async function savePolicy() {
+      const { reflection_enabled, reflection_cron, auto_drive_level, architecture_smell_fix_threshold, version } = config
+      const { data } = await paRequest('/config', { method: 'PUT', body: {
+        reflection_enabled, reflection_cron, auto_drive_level,
+        architecture_smell_fix_threshold: Number(architecture_smell_fix_threshold), expected_version: version,
+      } })
+      setConfig(data)
+      setNotice(kodeT('策略已保存'))
+    }
+
+    async function saveFile() {
+      const { data } = await paRequest('/files/' + name, { method: 'PUT', body: {
+        content: file.content, expected_sha256: file.sha256, expected_version: file.version,
+      } })
+      updateFile(data)
+      setNotice(kodeT('已保存并热同步至在线 PA'))
+      void refresh()
+    }
+
+    async function showDate(date) {
+      setReport((await paRequest('/reflections/' + date)).data)
+    }
+    async function archive(run) {
+      const latest = run ? (await paRequest('/reflections/run', { method: 'POST', body: {} })).data : null
+      if (latest) {
+        setReport(latest)
+        void refresh()
+        // A run can advance the config version and rewrite SOP.md. Retain local edits.
+        const { data: next } = await paRequest('/config')
+        if (!config?.edited) setConfig(next)
+        if (files['SOP.md'] && !files['SOP.md'].edited) updateFile((await paRequest('/files/SOP.md')).data)
+      }
+      const { data } = await paRequest('/reflections')
+      setItems(data.items)
+      const date = data.items[0]?.date
+      if (!date) setReport(null)
+      else if (date !== latest?.date) await showDate(date)
+    }
+
+    const tab = (label, selected, onClick) => h('button', {
+      key: label, type: 'button', role: 'tab', className: 'kode-pa-tab', disabled: !!busy,
+      'aria-selected': selected, onClick,
+    }, label)
+    const action = (label, key, work) => h('button', {
+      type: 'button', className: 'kode-pa-btn-pri', disabled: !!busy, onClick: () => perform(key, work),
+    }, busy === key ? kodeT('处理中…') : kodeT(label))
+    const field = (label, control) => h('label', null, kodeT(label), control)
+    const input = (key, type) => h('input', {
+      className: 'kode-pa-inline-input', type, min: type === 'number' ? 1 : undefined,
+      value: config[key] ?? (type === 'number' ? 2 : ''), onChange: event => patch({ [key]: event.target.value }),
+    })
+    const time = ms => ms ? new Date(ms).toLocaleString() : '—'
+    return h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('替身') },
+      h('div', { className: 'kode-pa-tab-inner kode-pa-alter' },
+        h('nav', { className: 'kode-pa-tabs', role: 'tablist' },
+          tab(kodeT('替身准则与配置'), !reports, () => { setReports(false); setNotice('') }),
+          tab(kodeT('每日深度复盘'), reports, () => { setReports(true); void perform('archive', () => archive(false)) })),
+        notice && h('div', { role: 'status' }, notice),
+        !reports && config && h('fieldset', { className: 'kode-pa-section', disabled: !!busy },
+          h('div', { className: 'kode-pa-pane-head' },
+            h('span', { className: 'kode-pa-pane-sub' }, config.home_dir),
+            action('保存策略', 'policy', savePolicy)),
+          h('div', { className: 'kode-pa-policy' },
+            field('每日自动复盘', h('button', { type: 'button', role: 'switch', className: 'kode-pa-switch',
+              'aria-checked': config.reflection_enabled, onClick: () => patch({ reflection_enabled: !config.reflection_enabled }) })),
+            field('复盘 Cron', input('reflection_cron', 'text')),
+            field('自驱级别', h('select', { className: 'kode-pa-inline-input', value: config.auto_drive_level,
+              onChange: event => patch({ auto_drive_level: event.target.value }) },
+              h('option', { value: 'l1_safe' }, kodeT('L1 简单任务直接指导伙伴闭环')),
+              h('option', { value: 'observe_only' }, kodeT('仅观察并生成提案')))),
+            field('架构告警阈值（次）', input('architecture_smell_fix_threshold', 'number')))),
+        !reports && file && h('div', { className: 'kode-pa-section' },
+          h('div', { className: 'kode-pa-pane-head' },
+            h('nav', { className: 'kode-pa-tabs', role: 'tablist' },
+              ...['AGENT.md', 'SOP.md', 'MEMORY.md'].map(key => tab(key, key === name, () => perform('file', async () => {
+                if (!files[key]) updateFile((await paRequest('/files/' + key)).data)
+                setName(key)
+              })))),
+            h('span', { className: 'kode-pa-pane-sub' }, 'v' + file.version + ' · ' + time(file.updated_at_ms)),
+            action('保存文件', 'save', saveFile)),
+          h('textarea', { key: name, 'aria-label': name, disabled: !!busy, value: file.content, spellCheck: false,
+            onChange: event => updateFile({ ...file, content: event.target.value, edited: true }) })),
+        !reports && !file && action('重新连接', 'load', load),
+        reports && h('div', { className: 'kode-pa-section' },
+          h('div', { className: 'kode-pa-pane-head' },
+            h('span', { className: 'kode-pa-pane-sub' }, kodeT('最近复盘') + ' · ' + time(items[0]?.generated_at_ms ?? config?.last_reflection_at_ms)),
+            action('立即深度复盘', 'run', () => archive(true))),
+          !busy && !items.length && !notice && kodeT('暂无复盘记录'),
+          h('div', { className: 'kode-pa-reports' },
+            h('aside', null, ...items.map(item => h('button', {
+              type: 'button', key: item.date, disabled: !!busy, 'aria-current': report?.date === item.date,
+              onClick: () => perform('date', () => showDate(item.date)),
+            }, h('strong', null, item.date), h('span', null, item.summary),
+            h('small', null, kodeT('架构隐患') + ' ' + item.architecture_smells_count + ' · SOP +' + item.sop_updates_count),
+            h('small', null, kodeT('有效 Token') + ' ' + item.total_effective_tokens + ' / ' + kodeT('返工浪费') + ' ' + item.rework_wasted_tokens)))),
+            report && h(PanelMarkdown, { text: paReportMarkdown(report.markdown), className: 'kode-pa-report' })))))
   }
 
   function KodePaPage({ sessions, openSession } = {}) {
@@ -4293,6 +4517,7 @@
                   h('div', { className: 'kode-pa-chat-column' },
                     timelineTurns.length > 0
                       ? timelineTurns.map(turn => {
+                          if (turn.kind === 'relay') return h(HistoricalRelay, { key: turn.id, sessions, allowRemote: true, relay: turn.relay, time: turn.ts })
                           if (turn.kind === 'user') {
                             return h('div', { key: turn.id, className: 'kode-pa-turn-user' },
                               turn.proposalId && h('span', { className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId })),
@@ -4784,6 +5009,7 @@
                   h('p', null, kodeT('设备上线后，将在此展示伙伴任务与工作区摘要。'))))),
 
         // Tab 4: Memory (Profile Version, Stage 3 Revisions, 8-slot Taste Profile, DoD Rules, Active Threads, Distilled Episodes)
+        activeTab === 'alter' && h(PaAlterPanel, { refresh: loadAll }),
         activeTab === 'memory' && h(PaMemoryPanel, {
           profile,
           revisions,

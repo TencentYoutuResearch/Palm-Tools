@@ -441,6 +441,9 @@
   }
   // Presentation only: match the complete authenticated incoming envelope, never
   // strip protocol-looking fragments from a substantive assistant answer.
+  function matchesRelayEcho(text, raw) {
+    return text === raw || (text.endsWith(raw) && /^[^\r\n:]{1,80}: $/.test(text.slice(0, -raw.length)))
+  }
   function RelayEchoVisibility({ node, sessionId, useChat }) {
     const raw = textContent(node.data.content)
     const turn = node.location?.turn?.turn
@@ -452,7 +455,7 @@
         const blocks = candidate.data.blocks
         if (!blocks?.length || blocks.some(block => block.kind !== 'text')) return false
         const text = blocks.map(block => block.text).join('')
-        return text === raw || (text.endsWith(raw) && /^[^\r\n:]{1,80}: $/.test(text.slice(0, -raw.length)))
+        return matchesRelayEcho(text, raw)
       }).join('\n')
     })
     // rc.2's public chat data attributes let this remain a plugin without
@@ -569,9 +572,9 @@
     document.body.append(toast)
     setTimeout(() => toast.remove(), 5000)
   }
-  async function openPeerSession(sessionId, { onError = showPeerNavigationError } = {}) {
+  async function openPeerSession(sessionId, { onError = showPeerNavigationError, host } = {}) {
     try {
-      await switchHost(transport?.current ?? 'local', { sessionId, resume: true })
+      await switchHost(host ?? transport?.current ?? 'local', { sessionId, resume: true })
     } catch (error) {
       onError(error)
     }
@@ -586,7 +589,10 @@
       ? resolvePeerHostScope(peer?.nodeId, { directory: directorySnap, workspaceDirectory: workspaceSnap })
       : { isCurrentHost: !peer?.nodeId || (directorySnap?.nodeId != null && peer.nodeId === directorySnap.nodeId) }
     const peerTitle = peer?.title ?? peer.name
-    const canJump = Boolean(peer?.canJump !== false && peer?.sessionId && !String(peer.sessionId).startsWith('kode:notice:') && peerScope.isCurrentHost)
+    const remote = peer?.allowRemote && !peerScope.isCurrentHost && workspaceSnap?.hosts?.find(host =>
+      host.id !== 'local' && host.online !== false && (host.id === peer.nodeId || host.node_id === peer.nodeId)
+      && host.sessions?.some(session => String(session.id) === peer.sessionId))
+    const canJump = Boolean(peer?.canJump !== false && peer?.sessionId && !String(peer.sessionId).startsWith('kode:notice:') && (peerScope.isCurrentHost || remote))
     const t = typeof kodeT === 'function' ? kodeT : (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m)) : key
     const jumpLabel = canJump ? t('跳转对端会话：{name}', { name: peer.name }) : undefined
     const toggleLabel = open ? t('收起消息：{title}', { title }) : t('展开消息：{title}', { title })
@@ -619,7 +625,7 @@
             'aria-label': jumpLabel,
             onClick: event => {
               event?.stopPropagation?.()
-              void openPeerSession(peer.sessionId)
+              void openPeerSession(peer.sessionId, { host: remote?.id })
             },
           }, ...peerIdentity, h('span', { className: 'kode-relay-peer-ext', 'aria-hidden': true }, '↗'))]
           : peerIdentity),
@@ -627,7 +633,7 @@
       state && h('span', { className: 'kode-sr-only' }, `，${state}`))
   }
   // `time` is node.data.time: when the relay entered this conversation (the envelope carries no sender timestamp).
-  function RelayCard({ relay, time, nameOf, sessionId, node, useChat, useProjection }) {
+  function RelayCard({ relay, time, nameOf, allowRemote, sessionId, node, useChat, useProjection }) {
     const [open, setOpen] = useState(false)
     const relays = useProjection?.('kodeSessionPanel', state => state?.relays)
     const slash = relay.address.indexOf('/'), senderNode = slash >= 0 ? relay.address.slice(0, slash) : '', senderSession = slash >= 0 ? relay.address.slice(slash + 1) : relay.address
@@ -637,7 +643,7 @@
     const relayId = typeof relay?.id === 'string' && relay.id.trim() ? relay.id.trim() : undefined
     return h('section', { className: 'kode-relay', 'aria-label': '会话消息', 'data-kode-relay-id': relayId, 'data-open': open ? '' : undefined },
       useChat && h(RelayEchoVisibility, { node, sessionId, useChat }),
-      h(RelayToggle, { peer: { direction: 'from', name: sender, avatar: senderAvatar, nodeId: senderNode, sessionId: senderSession }, title: relayTitle(relay), time: relayTime(time, '收到于'), open, onToggle: () => setOpen(!open), kind, badge: relayBadge({ direction: 'received' }, kind).badge, state: relayKinds[kind].label }),
+      h(RelayToggle, { peer: { direction: 'from', allowRemote, name: sender, avatar: senderAvatar, nodeId: senderNode, sessionId: senderSession }, title: relayTitle(relay), time: relayTime(time, '收到于'), open, onToggle: () => setOpen(!open), kind, badge: relayBadge({ direction: 'received' }, kind).badge, state: relayKinds[kind].label }),
       open && h('div', { className: 'kode-relay-detail' }, h(PanelMarkdown, { text: relay.content.replace(/^\[Kode image attachments: .+\]$/m, ''), className: 'kode-relay-body' }), relay.images?.length ? h(SessionImages, { images: relay.images }) : null),
     )
   }
