@@ -1,6 +1,6 @@
 //! One authenticated full-duplex link carries both directions, including behind
 //! ssh -L and through the cloud relay (`relay_link.rs`, same loop over `LinkIo`).
-use super::{api::Error, model::*, Hub, Peer};
+use super::{api::Error, ext::session_tools, model::*, Hub, Peer};
 use anyhow::{bail, Result};
 use axum::{
     extract::{
@@ -176,7 +176,43 @@ fn frames(hub: &Hub, peer: &str, sent: &mut HashMap<String, Status>) -> Result<V
     }
     Ok(out)
 }
-async fn incoming(
+// The link remains responsive during runtime startup and worktree creation.
+static PA_TASK_LOCKS: [tokio::sync::Mutex<()>; 64] =
+    [const { tokio::sync::Mutex::const_new(()) }; 64];
+
+async fn finish_pa_task(hub: &Arc<Hub>, id: &str) -> Result<()> {
+    let hash = id.bytes().fold(0usize, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(usize::from(byte))
+    });
+    let bucket = hash % PA_TASK_LOCKS.len();
+    let _guard = PA_TASK_LOCKS[bucket].lock().await;
+    let Some(mut message) = hub.store.get(id)? else { return Ok(()) };
+    if message.status != Status::Received {
+        return Ok(());
+    }
+    if message.expires_at <= now() {
+        message.status = Status::Expired;
+    } else {
+        match session_tools::receive_pa_task(hub, &message).await {
+            Ok(child) => {
+                message.status = Status::Accepted;
+                let session = child["target"]["session_id"].as_str().unwrap_or_default();
+                message.detail = Some(format!("PA child created: {session}"));
+            }
+            Err(error) => {
+                message.status = Status::Rejected;
+                message.detail = Some(error.1.chars().take(256).collect());
+            }
+        }
+    }
+    let _gate = hub.gate.lock();
+    if hub.store.get(id)?.is_some_and(|current| current.status == Status::Received) {
+        hub.store.save(&message)?;
+    }
+    Ok(())
+}
+
+pub(super) async fn incoming(
     hub: &Arc<Hub>,
     peer: &str,
     text: &str,
@@ -277,8 +313,21 @@ async fn incoming(
         }
         Frame::Message { message } => {
             let id = message.id.clone();
+            if session_tools::is_pa_dispatch_title(message.title.as_deref()) && !delivery.pa_dispatch {
+                return Ok(Some(Frame::Receipt { id, status: Status::Rejected,
+                    detail: Some("PA dispatch capability was not negotiated".into()) }));
+            }
             match hub.receive(peer, message) {
                 Ok(m) => {
+                    if m.status == Status::Received && m.title.as_deref() == Some(session_tools::PA_TASK_TITLE) {
+                        let hub = hub.clone();
+                        let id = m.id.clone();
+                        tokio::spawn(async move {
+                            if let Err(error) = finish_pa_task(&hub, &id).await {
+                                tracing::warn!(%error, message_id = %id, "PA task receipt could not be saved");
+                            }
+                        });
+                    }
                     if delivery.session_images && m.status == Status::Received && !m.images.is_empty() {
                         hub.cache_peer_images(&m);
                     }
@@ -325,6 +374,7 @@ const MESSAGE_RELATION_FEATURE: &str = "message_relation_v1";
 const MESSAGE_TITLE_FEATURE: &str = "message_title_v1";
 const AGENT_CONFIGURATION_FEATURE: &str = "agent_configuration_v1";
 const DELEGATION_CONFIGURATION_FEATURE: &str = "delegation_configuration_v1";
+pub(super) const PA_DISPATCH_FEATURE: &str = "pa_dispatch_v1";
 const SESSION_IMAGE_FEATURE: &str = "session_images_v1";
 const SESSION_ARCHIVE_FEATURE: &str = "session_archive_v1";
 #[derive(Default)]
@@ -336,6 +386,7 @@ pub(super) struct DeliveryLink {
     message_titles: bool,
     message_relations: bool,
     session_images: bool,
+    pa_dispatch: bool,
     agent_configuration: bool,
     delegation_configuration: bool,
     session_archive: bool,
@@ -343,12 +394,13 @@ pub(super) struct DeliveryLink {
     heartbeat: bool,
 }
 impl DeliveryLink {
-    fn negotiate(&mut self, features: &[String]) {
+    pub(super) fn negotiate(&mut self, features: &[String]) {
         self.enabled = features.iter().any(|feature| feature == DELIVERY_FEATURE);
         self.cancel_enabled = features.iter().any(|feature| feature == CANCEL_FEATURE);
         self.queued_messages = features.iter().any(|feature| feature == QUEUED_MESSAGE_FEATURE);
         self.agent_configuration = features.iter().any(|feature| feature == AGENT_CONFIGURATION_FEATURE);
         self.delegation_configuration = features.iter().any(|feature| feature == DELEGATION_CONFIGURATION_FEATURE);
+        self.pa_dispatch = features.iter().any(|feature| feature == PA_DISPATCH_FEATURE);
         self.session_images = features.iter().any(|feature| feature == SESSION_IMAGE_FEATURE);
         self.session_archive = features.iter().any(|feature| feature == SESSION_ARCHIVE_FEATURE);
         self.message_relations = features.iter().any(|feature| feature == MESSAGE_RELATION_FEATURE);
@@ -389,6 +441,20 @@ impl DeliveryLink {
             Frame::WorkspaceRequest { command: super::workspaces::Command::SessionImage { .. }, .. } => self.session_images,
             _ => true,
         });
+        if !self.pa_dispatch || !self.message_titles {
+            let mut supported = Vec::with_capacity(frames.len());
+            for frame in frames {
+                if let Frame::Message { message } = &frame {
+                    if session_tools::is_pa_dispatch_title(message.title.as_deref()) {
+                        hub.receipt(peer, &message.id, Status::Rejected,
+                            Some("Update the receiving Kode service for PA dispatch".into()))?;
+                        continue;
+                    }
+                }
+                supported.push(frame);
+            }
+            frames = supported;
+        }
         if !self.queued_messages {
             let mut supported = Vec::with_capacity(frames.len());
             for frame in frames {
@@ -454,7 +520,7 @@ impl DeliveryLink {
 }
 fn capabilities() -> Frame {
     Frame::Capabilities {
-        features: vec![MESSAGE_RELATION_FEATURE.into(), DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), AGENT_CONFIGURATION_FEATURE.into(), SESSION_ARCHIVE_FEATURE.into(), DELEGATION_CONFIGURATION_FEATURE.into(), kode_protocol::FEATURE_STREAM_HEARTBEAT.into()],
+        features: vec![PA_DISPATCH_FEATURE.into(), MESSAGE_RELATION_FEATURE.into(), DELIVERY_FEATURE.into(), CANCEL_FEATURE.into(), MESSAGE_TITLE_FEATURE.into(), QUEUED_MESSAGE_FEATURE.into(), SESSION_IMAGE_FEATURE.into(), AGENT_CONFIGURATION_FEATURE.into(), SESSION_ARCHIVE_FEATURE.into(), DELEGATION_CONFIGURATION_FEATURE.into(), kode_protocol::FEATURE_STREAM_HEARTBEAT.into()],
     }
 }
 fn check_capabilities(text: &str) -> Result<Vec<String>> {
@@ -804,7 +870,7 @@ mod protocol_tests {
         .is_err());
         assert_eq!(
             check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap(),
-            [MESSAGE_RELATION_FEATURE, DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
+            [PA_DISPATCH_FEATURE, MESSAGE_RELATION_FEATURE, DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
         );
         let mut negotiated = DeliveryLink::default();
         negotiated.negotiate(&check_capabilities(&serde_json::to_string(&capabilities()).unwrap()).unwrap());
@@ -1088,7 +1154,7 @@ mod protocol_tests {
                 let caps = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 assert_eq!(
                     check_capabilities(&caps).unwrap(),
-                    [MESSAGE_RELATION_FEATURE, DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
+                    [PA_DISPATCH_FEATURE, MESSAGE_RELATION_FEATURE, DELIVERY_FEATURE, CANCEL_FEATURE, MESSAGE_TITLE_FEATURE, QUEUED_MESSAGE_FEATURE, SESSION_IMAGE_FEATURE, AGENT_CONFIGURATION_FEATURE, SESSION_ARCHIVE_FEATURE, DELEGATION_CONFIGURATION_FEATURE, kode_protocol::FEATURE_STREAM_HEARTBEAT]
                 );
                 assert!(tokio::time::timeout(Duration::from_millis(50), ws.next())
                     .await

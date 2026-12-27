@@ -131,9 +131,11 @@ struct NativeBindings {
     sessions: HashMap<(String, String), agents::Change>,
 }
 
+const MAX_MESSAGE_HOPS: u16 = 8;
+
 fn valid_delegation_chain(chain: &[String]) -> bool {
     let mut seen = HashSet::new();
-    chain.len() <= 8 && chain.iter().all(|id| valid_id(id) && seen.insert(id))
+    chain.len() <= usize::from(MAX_MESSAGE_HOPS) && chain.iter().all(|id| valid_id(id) && seen.insert(id))
 }
 
 fn native_message_input(message: &Message) -> String {
@@ -601,7 +603,7 @@ impl Hub {
     }
 
     fn send_with_images(&self, source: &str, req: SendRequest, images: Vec<serde_json::Value>, managed: bool, default_interrupt: bool) -> Result<Message> {
-        self.send_with_lineage(source, req, images, managed, default_interrupt, Vec::new())
+        self.send_with_lineage(source, req, images, managed, default_interrupt, Vec::new(), None)
     }
 
     fn send_with_lineage(
@@ -612,6 +614,7 @@ impl Hub {
         managed: bool,
         default_interrupt: bool,
         mut delegation_chain: Vec<String>,
+        pa_hops: Option<u16>,
     ) -> Result<Message> {
         if !integrations::settings(self)?.messaging_enabled {bail!("Session communication is disabled in Kode settings")}
         let _guard = self.gate.lock();
@@ -641,10 +644,15 @@ impl Hub {
         if self.archiving.lock().contains(&req.target) {
             bail!("Target session is being archived; refresh before sending more work")
         }
+        if ext::session_tools::is_pa_dispatch_title(req.title.as_deref())
+            && pa_hops.is_none()
+        {
+            bail!("PA dispatch titles require the PA session");
+        }
         if !valid_delegation_chain(&delegation_chain) {
             bail!("invalid delegation chain");
         }
-        let mut hop_count = 0;
+        let mut hop_count = pa_hops.unwrap_or_default();
         if let Some(reply) = &req.in_reply_to {
             let original = self
                 .store
@@ -666,7 +674,7 @@ impl Hub {
                 delegation_chain = original.delegation_chain;
             }
             hop_count = original.hop_count + 1;
-            if hop_count > 8 {
+            if hop_count > MAX_MESSAGE_HOPS {
                 bail!("reply chain limit reached; start a new explicit request")
             }
         }
@@ -749,7 +757,7 @@ impl Hub {
             })
             || m.relation.as_deref().is_some_and(|relation| !matches!(relation,
                 "child_assignment" | "child_report" | "peer_request" | "peer_reply"))
-            || m.hop_count > 8
+            || m.hop_count > MAX_MESSAGE_HOPS
             || !valid_delegation_chain(&m.delegation_chain)
             || m.expires_at.saturating_sub(m.created_at) > 86400 * 1000
         {
@@ -757,6 +765,11 @@ impl Hub {
         }
         if !self.store.sessions()?.iter().any(|s| s.address == m.target) {
             bail!("unknown target session")
+        }
+        if m.title.as_deref() == Some(ext::session_tools::PA_ASK_TITLE)
+            && m.expires_at > now() && self.store.get(&m.id)?.is_none()
+        {
+            ext::session_tools::accept_pa_ask(self, &m).map_err(|e| anyhow::anyhow!(e.1))?;
         }
         if self.archiving.lock().contains(&m.target) {
             bail!("Target session is being archived; refresh before sending more work")
@@ -832,6 +845,11 @@ impl Hub {
                 && m.target.session_id == session
                 && m.status == Status::Received
             {
+                if m.source.node_id != self.node_id()
+                    && m.title.as_deref() == Some(ext::session_tools::PA_TASK_TITLE)
+                {
+                    continue;
+                }
                 if m.expires_at <= now() {
                     if let kode_protocol::TransitionOutcome::Changed { to, detail, .. } =
                         kode_protocol::transition_message(

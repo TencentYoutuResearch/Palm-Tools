@@ -1061,7 +1061,7 @@ async fn send(
     }
     let reply = req.in_reply_to.clone();
     let content = req.content.clone();
-    let sent = hub.send_with_lineage(&source, req, images, managed, default_interrupt, delegation_chain)?;
+    let sent = hub.send_with_lineage(&source, req, images, managed, default_interrupt, delegation_chain, None)?;
     // A child's "状态：完成" reply is a completion signal: mark it done and
     // let the existing cascade/release chain run immediately.
     let done = super::session_lifecycle::mark_done_on_completion(&hub, &source, &content, reply.as_deref())

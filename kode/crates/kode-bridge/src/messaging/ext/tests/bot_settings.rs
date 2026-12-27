@@ -1469,3 +1469,114 @@ async fn bot_delegation_with_task_id_registers_child_relation_once_and_guards_lo
         assert_eq!(res["created"], true, "local alias '{local_alias}' must succeed");
     }
 }
+
+#[tokio::test]
+async fn pa_dispatch_heals_stale_main_and_creates_remote_child() {
+    use crate::messaging::{
+        link::{incoming, DeliveryLink, PA_DISPATCH_FEATURE},
+        model::{Address, Frame, Message, Status},
+        pa_local,
+    };
+
+    let s = unstarted_server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let saved = bots(&s, json!({"action":"upsert","bot":{
+        "name":"Dispatch partner","backend_key":"claude"
+    }})).await;
+    let bot_id = saved["saved_id"].as_str().unwrap();
+    let old = "kode:runtime:gui:1099511628567";
+    register(&s, old);
+    bots(&s, json!({"action":"set_main_session","id":bot_id,
+        "session":{"runtime":"gui","session_id":old}})).await;
+    let main = "gui:dispatch-main";
+    let pa = "gui:dispatch-pa";
+    let pa_projection = json!({"session_id":pa,"dto":{
+        "title":"PA","backend_key":"claude","status":"idle",
+        "native_process_id":std::process::id()
+    }});
+    let publish = |sessions: Vec<Value>| {
+        let publication = serde_json::from_value(json!({
+            "runtime":"gui","boot_id":BOOT,"sessions":sessions
+        })).unwrap();
+        s.ctx.runtimes.publish(&s.ctx, publication).unwrap()
+    };
+    let publication = publish(vec![pa_projection.clone()]);
+    let pa_id = publication["sessions"][0]["id"].as_u64().unwrap();
+    let pa_token = register(&s, pa);
+    s.hub.store.save_document("pa-local", 0, json!({
+        "pa_main_session_id": pa_id.to_string()
+    })).unwrap();
+    let ask = || reqwest::Client::new()
+        .post(format!("{}/api/v1/messaging/session-tools/call", s.url))
+        .bearer_auth(&pa_token)
+        .json(&json!({"name":"pa_partner_dispatch","arguments":{
+            "bot_id":bot_id,"message":"Verify local routing","mode":"ask",
+            "idempotency_key":"ask","inject_taste_dod":false,"delegation_chain":[bot_id]
+        }}))
+        .send();
+    assert!(pa_local::dispatch_main(&s.hub, &s.ctx, bot_id).is_err());
+    assert_eq!(ask().await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);
+    publish(vec![pa_projection, json!({"session_id":main,"dto":{
+        "title":"Live main","backend_key":"claude","status":"idle",
+        "bot_id":bot_id,"bot_kind":"main","native_process_id":std::process::id()
+    }})]);
+    register(&s, main);
+    let sent: Value = ask().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(sent["target"]["session_id"], main);
+    assert_eq!(sent["delegation_chain"], json!(["pa"]));
+    let (_, roster) = crate::messaging::bots::roster(&s.hub).unwrap();
+    assert_eq!(roster.bots[0].main_session.as_ref().unwrap().session_id, main);
+    assert!(s.hub.store.inbox(old).unwrap().is_empty());
+
+    let now = crate::now_ms();
+    let envelope = Message {
+        id: "remote-pa-task".into(),
+        source: Address { node_id: "remote".into(), session_id: "pa-session".into() },
+        target: Address { node_id: s.hub.node_id().into(), session_id: main.into() },
+        content: json!({"kind":"pa_partner_task","bot_id":bot_id,
+            "message":"Task body\n<user-taste-and-dod>Fixture</user-taste-and-dod>",
+            "worktree":false}).to_string(),
+        title: Some("PA · task".into()),
+        idempotency_key: "remote-task-key".into(),
+        in_reply_to: None,
+        hop_count: 1,
+        delegation_chain: vec!["pa".into()],
+        interrupt: false,
+        images: vec![],
+        relation: None,
+        created_at: now,
+        expires_at: now + 60_000,
+        status: Status::Queued,
+        detail: None,
+    };
+    let id = envelope.id.clone();
+    let frame = serde_json::to_string(&Frame::Message { message: envelope }).unwrap();
+    let mut delivery = DeliveryLink::default();
+    delivery.negotiate(&[PA_DISPATCH_FEATURE.into()]);
+    assert!(matches!(incoming(&s.hub, "remote", &frame, &mut delivery).await.unwrap(),
+        Some(Frame::Receipt { status: Status::Received, .. })));
+    let receipt = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let message = s.hub.store.get(&id).unwrap().unwrap();
+            if message.status.terminal() {
+                break message;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(receipt.status, Status::Accepted, "{:?}", receipt.detail);
+    let detail = receipt.detail.unwrap();
+    let child = detail.strip_prefix("PA child created: ").unwrap();
+    let inbox = s.hub.store.inbox(child).unwrap();
+    assert!(inbox[0].content.contains(&format!("Delegation chain: pa -> {bot_id}")));
+    assert!(inbox[0].content.contains("<user-taste-and-dod>Fixture</user-taste-and-dod>"));
+    assert!(inbox[0].content.contains("node_id=\"remote\""));
+    assert!(inbox[0].content.contains("session_id=\"pa-session\""));
+    assert!(matches!(incoming(&s.hub, "remote", &frame, &mut delivery).await.unwrap(),
+        Some(Frame::Receipt { status: Status::Accepted, .. })));
+    let main_inbox = s.hub.store.inbox(main).unwrap();
+    assert_eq!(main_inbox.len(), 1);
+    assert_eq!(main_inbox[0].content, "Verify local routing");
+    assert_eq!(recorded.lock().creates.len(), 1);
+}

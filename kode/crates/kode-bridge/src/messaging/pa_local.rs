@@ -106,6 +106,48 @@ fn save(store: &super::store::Store, revision: u64, state: &LocalState) -> Resul
     Ok(())
 }
 
+fn online_partner_main<'a>(rows: &'a [Value], bot_id: &str) -> Option<&'a Value> {
+    rows.iter().map(|row| &row["dto"]).find(|dto| {
+        dto["bot_id"] == bot_id && dto["bot_kind"] == "main"
+            && dto["runtime_online"] == true && dto["status"] != "exited"
+            && dto["messaging_session_id"].is_string()
+    })
+}
+
+pub(super) fn dispatch_main_owner(ctx: &Ctx, session_id: &str) -> Option<String> {
+    crate::cloud_sync::session_snapshots(ctx).into_iter().find_map(|snapshot| {
+        let dto = &snapshot["dto"];
+        (dto["messaging_session_id"] == session_id && dto["bot_kind"] == "main"
+            && dto["runtime_online"] == true && dto["status"] != "exited")
+            .then(|| dto["bot_id"].as_str().map(str::to_owned))
+            .flatten()
+    })
+}
+
+pub(super) fn dispatch_main(hub: &super::Hub, ctx: &Ctx, bot_id: &str) -> anyhow::Result<String> {
+    let rows = crate::cloud_sync::session_snapshots(ctx);
+    let dto = online_partner_main(&rows, bot_id)
+        .ok_or_else(|| anyhow::anyhow!("partner has no online main messaging session"))?;
+    let session_id = dto["messaging_session_id"].as_str().unwrap();
+    let (_, roster) = super::bots::roster(hub)?;
+    let bot = roster.bots.iter().find(|bot| bot.id == bot_id)
+        .ok_or_else(|| anyhow::anyhow!("partner not found"))?;
+    let main = super::bots::MainSession {
+        runtime: dto["runtime"].as_str().unwrap_or("dsh").into(),
+        session_id: dto["runtime_session_id"].as_str()
+            .filter(|id| !id.is_empty())
+            .or_else(|| dto["session_uuid"].as_str().filter(|id| !id.is_empty()))
+            .unwrap_or(session_id).into(),
+    };
+    if bot.main_session.as_ref() != Some(&main) {
+        super::bots::change(hub, super::bots::Change::SetMainSession {
+            id: bot_id.into(),
+            session: Some(main),
+        })?;
+    }
+    Ok(session_id.into())
+}
+
 pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     use kode_relay_protocol::{PaPartnerSummary, PaPartnerTask};
 
@@ -124,13 +166,9 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     let sessions = crate::cloud_sync::session_snapshots(ctx);
     let tasks = super::ext::pa_open_tasks(&hub);
     for bot in roster.bots {
-        let main_session_id = bot.main_session.map(|main| {
-            let aliases = ctx.runtimes.expand_aliases(&main.session_id, &[]);
-            super::bots::live_main(&sessions, &main, &aliases)
-                .and_then(|row| row["dto"]["messaging_session_id"].as_str())
-                .map(str::to_owned)
-                .unwrap_or(main.session_id)
-        });
+        let main_session_id = online_partner_main(&sessions, &bot.id)
+            .and_then(|dto| dto["messaging_session_id"].as_str())
+            .map(str::to_owned);
         let active = sessions.iter().filter(|row| {
             row["dto"]["bot_id"].as_str() == Some(bot.id.as_str())
                 && matches!(row["dto"]["status"].as_str(), Some("busy" | "starting"))

@@ -4007,7 +4007,15 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         bots::change(&peer, bots::Change::SetRoot {
             root: Some(dir.path().join("peer-bots").to_string_lossy().into_owned()),
         }).unwrap();
-        bots::change(&peer, bots::Change::Upsert { bot }).unwrap();
+        let roster = bots::change(&peer, bots::Change::Upsert { bot }).unwrap();
+        let verifier = roster.bots.iter().find(|bot| bot.name == "Verifier").unwrap();
+        peer_ctx.runtimes.publish(&peer_ctx, serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"pa-peer-test",
+            "sessions":[{"session_id":"worker","dto":{
+                "title":"Verifier","backend_key":"codex","status":"idle",
+                "bot_id":verifier.id,"bot_kind":"main"
+            }}]
+        })).unwrap()).unwrap();
         peer.start();
         let peer_config = dir.path().join("peer-cloud.json");
         std::fs::write(&peer_config, json!({
@@ -4022,7 +4030,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             loop {
                 let state = read_state().await;
                 if state["devices"].as_array().unwrap().iter().any(|device| {
-                    device["device_id"] == "pa-other-device" && device["partners"][0]["name"] == "Verifier"
+                    device["device_id"] == "pa-other-device" && device["partners"][0]["main_session_id"] == "worker"
                 }) && hub.cloud_routes().iter().any(|route| route.node_id == "pa-peer" && route.online) {
                     break;
                 }

@@ -851,6 +851,123 @@ pub(in crate::messaging) fn is_pa_session(hub: &Hub, session_id: &str) -> bool {
     })
 }
 
+fn select_pa_partner(
+    devices: impl IntoIterator<Item = kode_relay_protocol::DeviceStateSummary>,
+    partner: &str,
+    device: Option<&str>,
+) -> Result<(bool, kode_relay_protocol::PaPartnerSummary)> {
+    let mut exact = Vec::new();
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for summary in devices {
+        for row in summary.partners {
+            if !device.map_or(summary.online, |id| {
+                id == summary.device_id || row.messaging_node_id.as_deref() == Some(id)
+            }) {
+                continue;
+            }
+            let node = row.messaging_node_id.as_ref().unwrap_or(&summary.device_id);
+            if !seen.insert((node.clone(), row.bot_id.clone())) {
+                continue;
+            }
+            if row.bot_id == partner {
+                exact.push((summary.online, row));
+            } else if row.name == partner {
+                names.push((summary.online, row));
+            }
+        }
+    }
+    let mut matches = if exact.is_empty() { names } else { exact };
+    match matches.len() {
+        0 => Err(bad("partner not found")),
+        1 => Ok(matches.pop().unwrap()),
+        _ => Err(bad("ambiguous partner; specify bot_id and, if needed, device_id")),
+    }
+}
+
+fn pa_child_args(key: &str, bot_id: &str, name: &str, content: &str, chain: &[String], worktree: &Value) -> Value {
+    json!({
+        "idempotency_key": key, "bot_id": bot_id, "bot_session_mode": "child",
+        "delegation_chain": chain, "title": format!("PA · {name}"), "task": content,
+        "permission_mode": "default", "worktree": worktree,
+    })
+}
+
+pub(in crate::messaging) const PA_TASK_TITLE: &str = "PA · task";
+pub(in crate::messaging) const PA_ASK_TITLE: &str = "PA · ask";
+
+pub(in crate::messaging) fn is_pa_dispatch_title(title: Option<&str>) -> bool {
+    matches!(title, Some(PA_TASK_TITLE | PA_ASK_TITLE))
+}
+
+pub(in crate::messaging) fn accept_pa_ask(hub: &Hub, message: &super::super::Message) -> Result<()> {
+    let ctx = ctx(hub)?;
+    let session = &message.target.session_id;
+    let bot_id = crate::messaging::pa_local::dispatch_main_owner(&ctx, session)
+        .ok_or_else(|| bad("PA ask target has no online main session"))?;
+    if crate::messaging::pa_local::dispatch_main(hub, &ctx, &bot_id)
+        .map_err(|e| bad(e.to_string()))? != *session
+    {
+        return Err(bad("PA ask target changed; refresh and retry"));
+    }
+    if message.delegation_chain.first().map(String::as_str) != Some("pa") {
+        return Err(bad("invalid PA ask lineage"));
+    }
+    let lineage = DelegationLineage {
+        depth: usize::from(message.hop_count.saturating_sub(1)).max(message.delegation_chain.len().saturating_sub(1)),
+        chain: message.delegation_chain.clone(),
+        remaining_depth: None,
+    };
+    let (chain, depth, remaining) = check_delegation_guard(&lineage, None, Some(&bot_id), None)?;
+    if !super::super::valid_delegation_chain(&chain) {
+        return Err(bad("delegation exceeds maximum chain length"));
+    }
+    record_main_delegation_lineage(hub, &session_keys(hub, session), &message.id,
+        &message.source.session_id, &chain, depth, remaining)
+}
+
+#[derive(Deserialize)]
+struct PaTaskEnvelope {
+    kind: String,
+    bot_id: String,
+    message: String,
+    #[serde(default)]
+    worktree: Value,
+}
+
+pub(in crate::messaging) async fn receive_pa_task(
+    hub: &Arc<Hub>, message: &super::super::Message,
+) -> Result<Value> {
+    let envelope: PaTaskEnvelope = serde_json::from_str(&message.content)
+        .map_err(|_| bad("invalid PA task envelope"))?;
+    if envelope.kind != "pa_partner_task" || message.delegation_chain.first().map(String::as_str) != Some("pa")
+        || message.in_reply_to.is_some()
+    {
+        return Err(bad("invalid PA task lineage"));
+    }
+    let mut complete_chain = message.delegation_chain.clone();
+    complete_chain.push(envelope.bot_id.clone());
+    if !super::super::valid_delegation_chain(&complete_chain) {
+        return Err(bad("PA task delegation cycle or maximum chain length exceeded"));
+    }
+    let ctx = ctx(hub)?;
+    let (_, roster) = bots::roster(hub)?;
+    let bot = roster.bots.iter().find(|bot| bot.id == envelope.bot_id)
+        .ok_or_else(|| bad("partner not found"))?;
+    let session_id = crate::messaging::pa_local::dispatch_main(hub, &ctx, &bot.id)
+        .map_err(|e| bad(e.to_string()))?;
+    if session_id != message.target.session_id {
+        return Err(bad("PA task target changed; refresh and retry"));
+    }
+    let mut caller = inspect_session(hub, &ctx, session_id);
+    // The local main anchors the assignment, while the authenticated peer is its origin.
+    caller.runtime_id = None;
+    caller.permission_mode = None;
+    let args = pa_child_args(&message.id, &bot.id, &bot.name, &envelope.message,
+        &message.delegation_chain, &envelope.worktree);
+    exec_sessions_create_inner(hub, &ctx, &caller, None, &args, Some("default"), false, Some(message)).await
+}
+
 async fn partner_dispatch(
     hub: &Arc<Hub>, ctx: &Arc<crate::Ctx>, caller: &CallerCtx, args: &Value,
 ) -> Result<Value> {
@@ -861,7 +978,7 @@ async fn partner_dispatch(
     if args.get("permission_mode").is_some() {
         return Err(bad("pa_partner_dispatch uses the partner's configured permission ceiling"));
     }
-    let partner = args["partner"].as_str().filter(|s| !s.is_empty())
+    let partner = args["bot_id"].as_str().or_else(|| args["partner"].as_str()).filter(|s| !s.is_empty())
         .ok_or_else(|| bad("partner is required"))?;
     let mode = args["mode"].as_str().filter(|mode| matches!(*mode, "ask" | "task"))
         .ok_or_else(|| bad("mode must be ask or task"))?;
@@ -875,86 +992,64 @@ async fn partner_dispatch(
     let remote = cloud.as_ref().and_then(|(_, state)| {
         serde_json::from_value::<Vec<kode_relay_protocol::DeviceStateSummary>>(state["devices"].clone()).ok()
     }).unwrap_or_default();
-    let mut matches = None;
-    for summary in std::iter::once(local).chain(remote) {
-        for row in summary.partners {
-            let matches_device = device.map_or(summary.online, |id| {
-                id == summary.device_id || row.messaging_node_id.as_deref() == Some(id)
-            });
-            if matches_device && (row.bot_id == partner || row.name == partner) {
-                matches = Some((summary.online, row));
-                break;
-            }
-        }
-        if matches.is_some() {
-            break;
-        }
-    }
-    let (target_online, target) = matches.ok_or_else(|| bad("partner not found"))?;
+    let (target_online, target) = select_pa_partner(std::iter::once(local).chain(remote), partner, device)?;
     let local_target = target.messaging_node_id.as_deref() == Some(hub.node_id());
-    let mut dispatch_args = args.clone();
-    let mut chain = args.get("delegation_chain").cloned()
-        .map(serde_json::from_value::<Vec<String>>).transpose()
-        .map_err(|_| bad("invalid delegation chain"))?.unwrap_or_default();
-    if !chain.iter().any(|id| id == "pa") {
-        chain.insert(0, "pa".into());
+    let owner = owner_bot(hub, ctx, caller)?;
+    let mut lineage = read_delegation_lineage(hub, caller, owner.as_ref(), &Value::Null)?;
+    if !lineage.chain.iter().any(|id| id == "pa") {
+        lineage.chain.insert(0, "pa".into());
     }
-    if !super::super::valid_delegation_chain(&chain) {
-        return Err(bad("invalid delegation chain"));
+    let (next_chain, next_depth, remaining) =
+        check_delegation_guard(&lineage, owner.as_ref(), Some(&target.bot_id), None)?;
+    if !super::super::valid_delegation_chain(&next_chain) {
+        return Err(bad("delegation exceeds maximum chain length"));
     }
-    dispatch_args["delegation_chain"] = json!(chain);
-    let lineage = read_delegation_lineage(hub, caller, None, &dispatch_args)?;
-    let (next_chain, _, _) = check_delegation_guard(&lineage, None, Some(&target.bot_id), None)?;
+    let worktree = &args["worktree"];
+    worktree_option(worktree)?;
+    if mode == "ask" && worktree != &Value::Null && worktree != &Value::Bool(false) {
+        return Err(bad("worktree requires task mode"));
+    }
     let mut content = message.to_owned();
     if args["inject_taste_dod"].as_bool().unwrap_or(true) {
         let brief = pa_local::preference_brief(hub)
             .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "PA profile unavailable".into()))?;
-        content.push_str(&format!("\n\n{brief}\n完成后请用 kode_sessions_send(in_reply_to=...) 将测试与验证证据回传给 PA。"));
+        content.push_str(&format!("\n\n{brief}"));
+        if mode == "ask" || local_target {
+            content.push_str("\n完成后请用 kode_sessions_send(in_reply_to=...) 将测试与验证证据回传给 PA。");
+        }
     }
     if mode == "task" && local_target {
-        let mut create = json!({
-            "idempotency_key": key,
-            "bot_id": target.bot_id,
-            "bot_session_mode": "child",
-            "delegation_chain": chain,
-            "title": format!("PA · {}", target.name),
-            "task": content,
-            "permission_mode": "default",
-        });
-        if let Some(worktree) = args["worktree"].as_bool() {
-            create["worktree"] = json!(worktree);
-        }
-        return exec_sessions_create(hub, ctx, caller, None, &create, Some("default")).await;
+        let create = pa_child_args(key, &target.bot_id, &target.name, &content, &lineage.chain, worktree);
+        return exec_sessions_create(hub, ctx, caller, owner.as_ref(), &create, Some("default")).await;
+    }
+    if !target_online {
+        return Err(bad("partner device is offline"));
     }
     let node_id = target.messaging_node_id.clone().ok_or_else(|| bad("missing partner node"))?;
-    let session_id = target.main_session_id.as_ref().ok_or_else(|| bad("partner has no main session"))?;
     let session_id = if local_target {
-        let sessions = hub.store.sessions()?;
-        sessions.into_iter().find(|info| {
-            session_keys(hub, &info.address.session_id).iter().any(|key| key == session_id)
-        }).map_or_else(|| session_id.clone(), |info| info.address.session_id)
+        pa_local::dispatch_main(hub, ctx, &target.bot_id).map_err(|e| bad(e.to_string()))?
     } else {
-        session_id.clone()
+        target.main_session_id.ok_or_else(|| bad("partner has no online main session"))?
     };
     if mode == "task" {
         content = json!({"kind":"pa_partner_task","bot_id":target.bot_id,
-            "message":content,"delegation_chain":next_chain}).to_string();
+            "message":content,"worktree":worktree}).to_string();
     }
     let sent = hub.send_with_lineage(&caller.session_id, SendRequest {
         source: None,
-        target: Address { node_id, session_id },
+        target: Address { node_id, session_id: session_id.clone() },
         content,
-        title: Some(format!("PA · {mode}")),
+        title: Some(if mode == "task" { PA_TASK_TITLE.into() } else { PA_ASK_TITLE.into() }),
         idempotency_key: key.into(),
         in_reply_to: None,
         interrupt: false,
         ttl_seconds: 86400,
-    }, Vec::new(), false, false, lineage.chain)?;
-    let mut result = json!(sent);
-    if !target_online {
-        result["status"] = json!("queued_offline");
+    }, Vec::new(), false, false, lineage.chain, Some(next_depth as u16))?;
+    if local_target {
+        record_main_delegation_lineage(hub, &session_keys(hub, &session_id), &sent.id,
+            &caller.session_id, &next_chain, next_depth, remaining)?;
     }
-    Ok(result)
+    Ok(json!(sent))
 }
 
 /// `GET /api/v1/messaging/session-tools`: dynamic tool descriptors for the caller session.
@@ -979,12 +1074,12 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
         tools.push(json!({
             "name":"pa_partner_dispatch","description":"Ask a partner or delegate a task.",
             "inputSchema":{"type":"object","properties":{
-                "partner":{"type":"string"},"device_id":{"type":"string"},
+                "partner":{"type":"string"},"bot_id":{"type":"string"},"device_id":{"type":"string"},
                 "mode":{"type":"string","enum":["ask","task"]},"message":{"type":"string"},
                 "worktree":{"type":"boolean"},"inject_taste_dod":{"type":"boolean","default":true},
-                "idempotency_key":{"type":"string"},
-                "delegation_chain":{"type":"array","items":{"type":"string"}}
-            },"required":["partner","mode","message","idempotency_key"]}
+                "idempotency_key":{"type":"string"}
+            },"required":["mode","message","idempotency_key"],
+                "anyOf":[{"required":["partner"]},{"required":["bot_id"]}]}
         }));
     }
     let settings = integrations::settings(&hub)?;
@@ -1039,16 +1134,7 @@ pub(super) async fn call(
     let mut args = if req.arguments.is_null() { json!({}) } else { req.arguments };
     if req.name == "kode_sessions_create" && is_pa(&bridge_ctx, &caller) {
         let object = args.as_object_mut().ok_or_else(|| bad("arguments must be an object"))?;
-        let mut chain = object.get("delegation_chain").cloned()
-            .map(serde_json::from_value::<Vec<String>>).transpose()
-            .map_err(|_| bad("invalid delegation chain"))?.unwrap_or_default();
-        if !chain.iter().any(|id| id == "pa") {
-            chain.insert(0, "pa".into());
-        }
-        if !super::super::valid_delegation_chain(&chain) {
-            return Err(bad("invalid delegation chain"));
-        }
-        object.insert("delegation_chain".into(), json!(chain));
+        object.insert("delegation_chain".into(), json!(["pa"]));
     }
 
     if req.name == "kode_sessions_create" && args["permission_mode"].as_str()
@@ -1479,7 +1565,7 @@ fn cached_create(hub: &Hub, state_key: &str, fingerprint: &str) -> Result<Option
     Ok(None)
 }
 
-const MAX_DELEGATION_DEPTH: usize = 8;
+const MAX_DELEGATION_DEPTH: usize = super::super::MAX_MESSAGE_HOPS as usize;
 const MAIN_LINEAGE_PREFIX: &str = "main_lineage:";
 const MAIN_LINEAGE_TTL_MS: u64 = 86_400_000;
 const MAIN_LINEAGE_MAX_PER_KEY: usize = 64;
@@ -1881,6 +1967,7 @@ async fn exec_bot_delegation(
     target_bot_id: &str,
     bot_session_mode: delegation_roles::BotSessionMode,
     saved_route: Option<&Value>,
+    peer_assignment: Option<&super::super::Message>,
 ) -> Result<Value> {
     if let Some(node) = args["node_id"]
         .as_str()
@@ -1915,7 +2002,15 @@ async fn exec_bot_delegation(
             ))
         })?;
 
-    let lineage = read_delegation_lineage(hub, caller, caller_bot, args)?;
+    let lineage = if let Some(message) = peer_assignment {
+        DelegationLineage {
+            chain: message.delegation_chain.clone(),
+            depth: usize::from(message.hop_count.saturating_sub(1)).max(message.delegation_chain.len().saturating_sub(1)),
+            remaining_depth: None,
+        }
+    } else {
+        read_delegation_lineage(hub, caller, caller_bot, args)?
+    };
     let (next_chain, next_depth, next_remaining) = check_delegation_guard(
         &lineage,
         caller_bot,
@@ -2512,18 +2607,21 @@ async fn exec_bot_delegation(
         }
         None => task_body_base,
     };
+    let (report_node, report_session) = peer_assignment
+        .map(|message| (message.source.node_id.as_str(), message.source.session_id.as_str()))
+        .unwrap_or_else(|| (hub.node_id(), caller.session_id.as_str()));
     let core_assignment = format!(
         "Task assigned by `{}` on node `{}`.\nTitle: {}\nWorking directory: {}\nPartner: {} ({})\n{}\n{}\n\nWhen you have questions, progress updates, or your final summary, report back with `kode_sessions_send` to `node_id=\"{}\"`, `session_id=\"{}\"`.",
-        caller.session_id,
-        hub.node_id(),
+        report_session,
+        report_node,
         title,
         cwd_str,
         target_bot.name,
         target_bot.id,
         chain_line,
         task_body,
-        hub.node_id(),
-        caller.session_id,
+        report_node,
+        report_session,
     );
     let assignment = if dto["system_prompt"] == "applied" || persona.trim().is_empty() {
         core_assignment
@@ -2676,7 +2774,7 @@ pub(super) async fn exec_sessions_create(
     args: &Value,
     policy_ceiling: Option<&str>,
 ) -> Result<Value> {
-    exec_sessions_create_inner(hub, bridge_ctx, caller, bot, args, policy_ceiling, false).await
+    exec_sessions_create_inner(hub, bridge_ctx, caller, bot, args, policy_ceiling, false, None).await
 }
 
 async fn exec_sessions_create_inner(
@@ -2687,6 +2785,7 @@ async fn exec_sessions_create_inner(
     args: &Value,
     policy_ceiling: Option<&str>,
     allow_empty_task: bool,
+    peer_assignment: Option<&super::super::Message>,
 ) -> Result<Value> {
     let title = validate_session_title(args["title"].as_str().unwrap_or_default())?;
     let task_text = args["task"].as_str().unwrap_or_default().trim();
@@ -2759,6 +2858,7 @@ async fn exec_sessions_create_inner(
             bot_id,
             explicit_bot_mode.unwrap_or(delegation_roles::BotSessionMode::Child),
             saved.as_ref(),
+            peer_assignment,
         )
         .await;
     }
@@ -2823,6 +2923,7 @@ async fn exec_sessions_create_inner(
                 &target_bot_id,
                 mode,
                 saved.as_ref(),
+                None,
             )
             .await;
         }
@@ -3849,6 +3950,7 @@ pub(crate) async fn create_delegated_session_from_http(
         &args,
         policy_ceiling.as_deref(),
         true,
+        None,
     )
     .await?;
 
@@ -4387,5 +4489,35 @@ mod permission_tests {
             resolve_permission_mode(caller, bypass, bypass, None, Some((false, None))).unwrap_or_else(|Error(status, message)| panic!("{status}: {message}")),
             "default",
         );
+    }
+}
+
+#[cfg(test)]
+mod pa_dispatch_tests {
+    use super::*;
+    use kode_relay_protocol::DeviceStateSummary;
+
+    fn device(node: &str, bot: &str) -> DeviceStateSummary {
+        serde_json::from_value(json!({
+            "device_id":node,"online":true,"workspaces":[],"partner_tasks":[],
+            "partners":[{"bot_id":bot,"name":"Builder","tagline":"","status":"available",
+                "messaging_node_id":node,"busy_tasks":0}]
+        })).unwrap()
+    }
+
+    #[test]
+    fn pa_dispatch_requires_disambiguation_across_devices() {
+        let devices = [device("node-a", "a"), device("node-b", "b")];
+        assert!(select_pa_partner(devices.clone(), "Builder", None).unwrap_err().1.contains("ambiguous"));
+        assert_eq!(select_pa_partner(devices.clone(), "Builder", Some("node-b")).unwrap().1.bot_id, "b");
+        assert_eq!(select_pa_partner(devices, "a", None).unwrap().1.bot_id, "a");
+    }
+
+    #[test]
+    fn pa_dispatch_rejects_cycles_and_exhausted_hops() {
+        let mut lineage = DelegationLineage { chain: vec!["pa".into(), "a".into()], depth: 1, remaining_depth: None };
+        assert!(check_delegation_guard(&lineage, None, Some("a"), None).unwrap_err().1.contains("ERR_DELEGATION_CYCLE"));
+        lineage.depth = MAX_DELEGATION_DEPTH;
+        assert!(check_delegation_guard(&lineage, None, Some("b"), None).unwrap_err().1.contains("ERR_MAX_DEPTH_EXCEEDED"));
     }
 }
