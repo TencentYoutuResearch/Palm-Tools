@@ -21,6 +21,7 @@ import '../memory/memory_screen.dart';
 import '../sessions/session_detail_screen.dart';
 import '../theme.dart';
 import 'pa_chat_view.dart';
+import 'pa_alter_ego_sheet.dart';
 import 'pa_dispatches_sheet.dart';
 import 'pa_entry_card.dart';
 import 'pa_memory_screen.dart';
@@ -435,7 +436,28 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                     letterSpacing: -0.2,
                   ),
                 ),
-                if (devices.isNotEmpty)
+                if (devices.isNotEmpty && MediaQuery.sizeOf(context).width < 480)
+                  Tooltip(
+                    message: devices.map((d) => d.displayName).join(' · '),
+                    child: Row(
+                      children: [
+                        Icon(Icons.circle, size: 6, color: devices.first.online
+                            ? colors.primary : colors.onSurfaceVariant),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(devices.first.displayName,
+                                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant)),
+                          ),
+                        ),
+                        if (devices.length > 1)
+                          Text('  +${devices.length - 1}',
+                              style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant)),
+                      ],
+                    ),
+                  )
+                else if (devices.isNotEmpty)
                   SizedBox(
                     height: 15,
                     child: ListView.separated(
@@ -492,6 +514,19 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                IconButton(
+                  tooltip: s.alter.ego,
+                  icon: Icon(
+                    Icons.tune_rounded,
+                    color: colors.primary,
+                    size: 21,
+                  ),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const PaAlterEgoScreen(),
+                    ),
+                  ),
+                ),
                 if (showNewTopic) ...[
                   IconButton(
                     key: const ValueKey('pa-new-topic-button'),
@@ -1005,7 +1040,9 @@ class _PaProposalCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            proposal.title,
+            proposal.category == 'architecture_smell'
+                ? s.alter.architecture
+                : proposal.title,
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w600,
@@ -1013,6 +1050,24 @@ class _PaProposalCard extends StatelessWidget {
               height: 1.35,
             ),
           ),
+          if (proposal.category == 'architecture_smell' &&
+              proposal.payload['evidence'] is Map)
+            Text(
+              [
+                for (final key in [
+                  'workspace',
+                  'module',
+                  'commits',
+                  'diagnosis',
+                ])
+                  if ((proposal.payload['evidence'] as Map)[key]
+                      case final Object value)
+                    value is List
+                        ? value.whereType<String>().join(' · ')
+                        : value.toString(),
+              ].join('\n'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           if (proposal.detail.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(

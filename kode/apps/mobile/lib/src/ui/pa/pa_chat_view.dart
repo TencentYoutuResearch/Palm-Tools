@@ -28,6 +28,7 @@ import '../sessions/backend_identity.dart';
 import '../sessions/message_link.dart';
 import '../sessions/message_markdown.dart';
 import '../sessions/session_detail_screen.dart';
+import '../sessions/session_relay_cards.dart';
 import '../sessions/session_status.dart';
 import '../sessions/speech_dictation.dart';
 import '../sessions/speech_locale.dart';
@@ -38,6 +39,32 @@ import '../theme.dart';
 import 'pa_dispatches_sheet.dart';
 import 'pa_entry_card.dart';
 import 'pa_runtime_sheet.dart';
+
+Map<String, dynamic> _messagePayload(Map<String, dynamic> source) {
+  final data = Map<String, dynamic>.of(source);
+  if (data['role'] != 'user' || data['relay'] is Map) return data;
+  final text = data['text'] as String? ?? '';
+  if (!text.startsWith('Kode session message ')) return data;
+  final head = RegExp(
+    r'^Kode session message \S+ from (\S+?)(?: \(reply to ([^)]+)\))?:\r?\n',
+  ).firstMatch(text);
+  if (head == null) return data;
+  final body = text
+      .substring(head.end)
+      .split(
+        RegExp(
+          r'\r?\n(?:This is a reply:|If the peer asked for work,|Reply using kode_sessions_send|This is a Kode notice \(|<kode-memory|\[Kode delegation rule)',
+        ),
+      )
+      .first
+      .trim();
+  data['relay'] = {
+    'from_session': head[1]!.split('/').last,
+    'reply_to': head[2],
+    'content': body,
+  };
+  return data;
+}
 
 class _PaTranscriptItem {
   final String key;
@@ -595,7 +622,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           key: 'm-${env.payload['id'] ?? env.ts}',
           type: 'message',
           ts: env.ts,
-          payload: Map<String, dynamic>.from(env.payload),
+          payload: _messagePayload(env.payload),
         );
         _upsert(incoming);
         break;
@@ -1136,7 +1163,24 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         ? '$backendLabel · $modelLabel'
         : (model.isEmpty ? s.paChooseModelTooltip : modelLabel);
 
-    final merged = _mergedItems(localEntries);
+    final incoming = <String>[];
+    final merged = <_PaTranscriptItem>[];
+    for (final item in _mergedItems(localEntries)) {
+      if (item.type == 'message') {
+        final data = item.payload;
+        if (data['relay'] case final Map relay) {
+          incoming.addAll([relay['content'], data['text']].whereType<String>());
+        } else {
+          if (data['role'] == 'assistant' &&
+              incoming.isNotEmpty &&
+              isRelayEcho(data['text'] as String? ?? '', incoming)) {
+            continue;
+          }
+          incoming.clear();
+        }
+      }
+      merged.add(item);
+    }
     final transcriptEntries = buildTranscript([
       for (final item in merged)
         TurnInput(
@@ -1623,6 +1667,30 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   Widget _buildItem(_PaTranscriptItem item, {int? turnDurationMs}) {
     switch (item.type) {
       case 'message':
+        if (item.payload['relay'] case final Map relay) {
+          return Consumer(
+            builder: (context, ref, _) {
+              final sessions =
+                  ref.watch(sessionsProvider).valueOrNull ??
+                  const <SessionDto>[];
+              final target = relaySession(
+                relay['from_session'] as String?,
+                sessions,
+              );
+              return GestureDetector(
+                onTap: target == null
+                    ? null
+                    : () => _openTargetSession(target.id),
+                child: RelayMessageCard(
+                  relay: Map<String, dynamic>.from(relay),
+                  currentTitle: 'PA',
+                  sessions: sessions,
+                  timestamp: item.ts,
+                ),
+              );
+            },
+          );
+        }
         return _PaMessageBubble(
           role: item.payload['role'] as String? ?? 'assistant',
           text: item.payload['text'] as String? ?? '',
@@ -1636,6 +1704,13 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           onOpenLink: _openLink,
         );
       case 'tool_use':
+        if (item.payload['relay_tool'] is Map) {
+          return SessionToolCard(
+            payload: item.payload,
+            currentTitle: 'PA',
+            sessions: ref.read(sessionsProvider).valueOrNull ?? const [],
+          );
+        }
         return ToolStepRow(payload: item.payload);
       case 'task_create':
       case 'task_update':
