@@ -1154,6 +1154,8 @@ class ApiClient {
     required String clientMsgId,
     String? contextProposalId,
     String? targetDeviceId,
+    String? backendKey,
+    String? model,
   }) async {
     final resp = await _dio.post(
       '/api/v1/pa/messages',
@@ -1164,6 +1166,9 @@ class ApiClient {
           'context_proposal_id': contextProposalId,
         if (targetDeviceId != null && targetDeviceId.isNotEmpty)
           'target_device_id': targetDeviceId,
+        if (backendKey != null && backendKey.isNotEmpty)
+          'backend_key': backendKey,
+        if (model != null && model.isNotEmpty) 'model': model,
       },
     );
     _check(resp);

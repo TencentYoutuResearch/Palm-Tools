@@ -1,0 +1,1367 @@
+/// Real-time streaming chat view for the PA Unified Hub `对话` tab.
+///
+/// Reuses the existing session history API (`/api/v1/sessions/:id/events`),
+/// WebSocket `eventStreamProvider`, turn/tool folding (`transcript_turns.dart`,
+/// `transcript_widgets.dart`), Markdown rendering, and frosted glass model
+/// selector (`SessionModelSheet`).
+library;
+
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../api/api_client.dart';
+import '../../l10n/app_strings.dart';
+import '../../protocol/pa.dart';
+import '../../protocol/protocol.dart';
+import '../../protocol/session_setup.dart';
+import '../../state/model_quotas.dart';
+import '../../state/pa_providers.dart';
+import '../../state/providers.dart';
+import '../glass.dart';
+import '../sessions/message_link.dart';
+import '../sessions/message_markdown.dart';
+import '../sessions/session_model_sheet.dart';
+import '../sessions/session_status.dart';
+import '../sessions/transcript_turns.dart';
+import '../sessions/transcript_widgets.dart';
+import '../theme.dart';
+import 'pa_entry_card.dart';
+
+class _PaTranscriptItem {
+  final String key;
+  final String type;
+  final int ts;
+  final Map<String, dynamic> payload;
+
+  const _PaTranscriptItem({
+    required this.key,
+    required this.type,
+    required this.ts,
+    required this.payload,
+  });
+}
+
+class PaChatStreamView extends ConsumerStatefulWidget {
+  const PaChatStreamView({
+    super.key,
+    this.contextProposal,
+    this.onClearContextProposal,
+  });
+
+  final PaProposal? contextProposal;
+  final VoidCallback? onClearContextProposal;
+
+  @override
+  ConsumerState<PaChatStreamView> createState() => _PaChatStreamViewState();
+}
+
+class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
+  static const double _bottomThreshold = 60;
+  static const int _historyLimit = 1000;
+
+  final TextEditingController _chatCtrl = TextEditingController();
+  final FocusNode _chatFocus = FocusNode();
+  final ScrollController _scrollCtrl = ScrollController();
+  final MessageMarkdownCache _markdownCache = MessageMarkdownCache();
+
+  final List<_PaTranscriptItem> _items = <_PaTranscriptItem>[];
+  final Map<String, int> _byKey = <String, int>{};
+  final Set<String> _expanded = <String>{};
+  final List<Envelope> _pendingEvents = <Envelope>[];
+
+  int? _boundSessionId;
+  SessionDto? _fetchedSession;
+  Map<String, dynamic> _meta = const {};
+  String? _liveStatus;
+  String? _defaultBackendKey;
+  bool _loadingDefaultBackend = false;
+  bool _historyLoaded = false;
+  bool _reloadingAfterMiss = false;
+  bool _sending = false;
+  bool _modelSheetOpen = false;
+  bool _modelApplying = false;
+  int _transcriptRevision = 0;
+  int _bindGeneration = 0;
+
+  ProviderSubscription<AsyncValue<Envelope>>? _wsSub;
+  Timer? _liveFlushTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _subscribeLive();
+      final activeId = ref.read(paActiveSessionIdProvider);
+      if (activeId != null) {
+        _bindSession(activeId);
+      } else {
+        unawaited(_probeDefaultBackend());
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _wsSub?.close();
+    _liveFlushTimer?.cancel();
+    _pendingEvents.clear();
+    _chatCtrl.dispose();
+    _chatFocus.dispose();
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _probeDefaultBackend() async {
+    if (_loadingDefaultBackend || _defaultBackendKey != null) return;
+    final api = ref.read(apiClientProvider);
+    if (api == null) return;
+    _loadingDefaultBackend = true;
+    try {
+      final catalogue = await api.listBackends();
+      if (!mounted || !identical(api, ref.read(apiClientProvider))) return;
+      final resolved = catalogue.backends.isNotEmpty
+          ? catalogue.backends.first.key
+          : null;
+      if (resolved != null && resolved.isNotEmpty) {
+        setState(() => _defaultBackendKey = resolved);
+      }
+    } catch (_) {
+      // Optional best-effort probe for pre-session model selection.
+    } finally {
+      _loadingDefaultBackend = false;
+    }
+  }
+
+  void _bindSession(int? sessionId) {
+    if (_boundSessionId == sessionId) return;
+    _bindGeneration++;
+    _liveFlushTimer?.cancel();
+    _liveFlushTimer = null;
+    _pendingEvents.clear();
+    setState(() {
+      _boundSessionId = sessionId;
+      _items.clear();
+      _byKey.clear();
+      _expanded.clear();
+      _meta = const {};
+      _liveStatus = null;
+      _fetchedSession = null;
+      _historyLoaded = false;
+      _transcriptRevision++;
+    });
+    if (sessionId == null) {
+      unawaited(_probeDefaultBackend());
+      return;
+    }
+    unawaited(_loadSessionData(sessionId, _bindGeneration, followLatest: true));
+  }
+
+  Future<void> _loadSessionData(
+    int sessionId,
+    int generation, {
+    bool followLatest = false,
+  }) async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) return;
+
+    Future<void> loadMeta() async {
+      try {
+        final dto = await api.getSession(sessionId);
+        if (!mounted || generation != _bindGeneration) return;
+        setState(() {
+          _fetchedSession = dto;
+          if (dto.model.isNotEmpty) {
+            _meta = {
+              ..._meta,
+              'model': dto.model,
+              if (dto.reasoningEffort != null)
+                'reasoning_effort': dto.reasoningEffort,
+              'backend_key': dto.runtimeBackendKey ?? dto.backendKey,
+            };
+          }
+        });
+      } catch (_) {
+        // Best effort: sessionsProvider or live meta events may supply it.
+      }
+    }
+
+    Future<void> loadHistory() async {
+      try {
+        final events = await api.getHistory(
+          sessionId,
+          fromMs: 0,
+          limit: _historyLimit,
+        );
+        if (!mounted || generation != _bindGeneration) return;
+        for (final env in events) {
+          _ingest(env);
+        }
+      } catch (_) {
+        // Keep streaming live even if history fetch fails transiently.
+      }
+      if (!mounted || generation != _bindGeneration) return;
+      setState(() {
+        _historyLoaded = true;
+      });
+      if (followLatest) {
+        _scrollToBottom(animate: false);
+      }
+    }
+
+    await Future.wait([loadMeta(), loadHistory()]);
+  }
+
+  void _subscribeLive() {
+    _wsSub?.close();
+    _wsSub = ref.listenManual<AsyncValue<Envelope>>(eventStreamProvider, (
+      _,
+      ev,
+    ) {
+      ev.whenData((env) {
+        if (!mounted) return;
+        final sessionId = _boundSessionId;
+        if (sessionId == null) return;
+        if (env.type == 'stream.missed') {
+          unawaited(_reconcileAfterMissedStream(sessionId));
+          return;
+        }
+        if (env.sessionId != sessionId) return;
+        const immediate = {
+          'session.created',
+          'session.updated',
+          'session.status',
+          'session.exited',
+          'session.turn_finished',
+        };
+        const batched = {
+          'message',
+          'tool_use',
+          'task_create',
+          'task_update',
+          'meta',
+        };
+        if (!immediate.contains(env.type) && !batched.contains(env.type)) {
+          return;
+        }
+        _pendingEvents.add(env);
+        if (immediate.contains(env.type) || env.payload['role'] == 'user') {
+          _flushLive();
+        } else {
+          _liveFlushTimer ??= Timer(
+            const Duration(milliseconds: 66),
+            _flushLive,
+          );
+        }
+      });
+    });
+  }
+
+  Future<void> _reconcileAfterMissedStream(int sessionId) async {
+    if (_reloadingAfterMiss || !mounted) return;
+    _reloadingAfterMiss = true;
+    try {
+      await _loadSessionData(sessionId, _bindGeneration);
+    } finally {
+      _reloadingAfterMiss = false;
+    }
+  }
+
+  void _flushLive() {
+    _liveFlushTimer?.cancel();
+    _liveFlushTimer = null;
+    if (!mounted || _pendingEvents.isEmpty) return;
+    final pinned =
+        !_scrollCtrl.hasClients ||
+        _scrollCtrl.position.extentAfter <= _bottomThreshold;
+    final revisionBefore = _transcriptRevision;
+    final statusBefore = _liveStatus;
+    final modelBefore = (_meta['model'], _meta['reasoning_effort']);
+    for (final env in _pendingEvents) {
+      _ingest(env, live: true);
+    }
+    _pendingEvents.clear();
+    if (revisionBefore == _transcriptRevision &&
+        statusBefore == _liveStatus &&
+        modelBefore == (_meta['model'], _meta['reasoning_effort'])) {
+      return;
+    }
+    setState(() {});
+    if (pinned) {
+      _scrollToBottom(animate: false);
+    }
+  }
+
+  void _ingest(Envelope env, {bool live = false}) {
+    switch (env.type) {
+      case 'session.created':
+      case 'session.updated':
+        _meta = {
+          ..._meta,
+          if (env.payload['model'] != null) 'model': env.payload['model'],
+          if (env.payload.containsKey('reasoning_effort'))
+            'reasoning_effort': env.payload['reasoning_effort'],
+          if (env.payload['backend_key'] != null)
+            'backend_key': env.payload['backend_key'],
+        };
+        break;
+      case 'meta':
+        _meta = {
+          ..._meta,
+          for (final entry in env.payload.entries)
+            if (entry.value != null || entry.key == 'reasoning_effort')
+              entry.key: entry.value,
+        };
+        break;
+      case 'message':
+        final incoming = _PaTranscriptItem(
+          key: 'm-${env.payload['id'] ?? env.ts}',
+          type: 'message',
+          ts: env.ts,
+          payload: Map<String, dynamic>.from(env.payload),
+        );
+        _upsert(incoming);
+        break;
+      case 'tool_use':
+        final id =
+            (env.payload['id'] ?? env.payload['tool_use_id']) as String? ??
+            'tu-${env.ts}';
+        final key = 't-$id';
+        final existing = _byKey[key];
+        if (existing != null) {
+          final old = _items[existing];
+          final merged = <String, dynamic>{...old.payload};
+          env.payload.forEach((k, v) {
+            if (v != null) merged[k] = v;
+          });
+          _replaceItem(
+            existing,
+            _PaTranscriptItem(
+              key: old.key,
+              type: old.type,
+              ts: old.ts,
+              payload: merged,
+            ),
+          );
+        } else {
+          _upsert(
+            _PaTranscriptItem(
+              key: key,
+              type: 'tool_use',
+              ts: env.ts,
+              payload: Map<String, dynamic>.from(env.payload),
+            ),
+          );
+        }
+        break;
+      case 'task_create':
+        _upsert(
+          _PaTranscriptItem(
+            key: 'task-${env.payload['id'] ?? env.ts}',
+            type: 'task_create',
+            ts: env.ts,
+            payload: Map<String, dynamic>.from(env.payload),
+          ),
+        );
+        break;
+      case 'task_update':
+        final tid = env.payload['id'];
+        final key = 'task-${tid ?? env.ts}';
+        final at = _byKey[key];
+        if (at != null) {
+          final old = _items[at];
+          final merged = <String, dynamic>{...old.payload};
+          if (env.payload['status'] != null) {
+            merged['status'] = env.payload['status'];
+          }
+          _replaceItem(
+            at,
+            _PaTranscriptItem(
+              key: old.key,
+              type: old.type,
+              ts: old.ts,
+              payload: merged,
+            ),
+          );
+        } else {
+          _upsert(
+            _PaTranscriptItem(
+              key: 'task-update-${tid ?? env.ts}',
+              type: 'task_update',
+              ts: env.ts,
+              payload: Map<String, dynamic>.from(env.payload),
+            ),
+          );
+        }
+        break;
+      case 'session.status':
+        if (live) {
+          final status = env.payload['status'] as String?;
+          if (status != null) _liveStatus = status;
+        }
+        break;
+      case 'session.exited':
+        if (live) _liveStatus = 'exited';
+        break;
+    }
+  }
+
+  void _replaceItem(int index, _PaTranscriptItem item) {
+    final old = _items[index];
+    if (old.key == item.key &&
+        old.type == item.type &&
+        old.ts == item.ts &&
+        protocolValuesEqual(old.payload, item.payload)) {
+      return;
+    }
+    _items[index] = item;
+    _transcriptRevision++;
+  }
+
+  void _upsert(_PaTranscriptItem item) {
+    final at = _byKey[item.key];
+    if (at != null) {
+      _replaceItem(at, item);
+      return;
+    }
+    var i = _items.length;
+    while (i > 0 && _items[i - 1].ts > item.ts) {
+      i--;
+    }
+    if (i == _items.length) {
+      _byKey[item.key] = i;
+      _items.add(item);
+      _transcriptRevision++;
+    } else {
+      _items.insert(i, item);
+      _reindexItems();
+    }
+  }
+
+  void _reindexItems() {
+    _transcriptRevision++;
+    _byKey.clear();
+    for (var i = 0; i < _items.length; i++) {
+      _byKey[_items[i].key] = i;
+    }
+  }
+
+  void _scrollToBottom({bool animate = true}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      final target = _scrollCtrl.position.maxScrollExtent;
+      if (animate) {
+        unawaited(
+          _scrollCtrl.animateTo(
+            target,
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+          ),
+        );
+      } else {
+        _scrollCtrl.jumpTo(target);
+      }
+    });
+  }
+
+  Future<void> _sendMessage() async {
+    final text = _chatCtrl.text.trim();
+    if (text.isEmpty || _sending) return;
+    final contextProposal = widget.contextProposal;
+    final preferred = ref.read(paPreferredModelProvider);
+    setState(() {
+      _sending = true;
+      _chatCtrl.clear();
+    });
+    widget.onClearContextProposal?.call();
+    _scrollToBottom();
+    try {
+      final receipt = await ref
+          .read(paChatProvider.notifier)
+          .send(
+            text: text,
+            contextProposal: contextProposal,
+            backendKey: _boundSessionId == null ? preferred?.backendKey : null,
+            model: _boundSessionId == null ? preferred?.model : null,
+          );
+      if (mounted && receipt?.sessionId != null) {
+        _bindSession(receipt!.sessionId);
+      }
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      final s = AppStrings.of(context);
+      final message = ApiClient.isPaUnsupportedError(error)
+          ? s.paUnsupportedShort
+          : error.detail.isNotEmpty
+          ? error.detail
+          : error.error;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('$error')));
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _chooseModel({
+    required int? activeSessionId,
+    required String? resolvedBackendKey,
+    required String currentModel,
+    required String? currentEffort,
+  }) async {
+    if (_modelSheetOpen || _modelApplying) return;
+    final api = ref.read(apiClientProvider);
+    if (api == null) return;
+    unawaited(ref.read(modelQuotasProvider.notifier).load(api));
+    _modelSheetOpen = true;
+    try {
+      var backendKey = resolvedBackendKey?.trim() ?? '';
+      if (backendKey.isEmpty) {
+        try {
+          final catalogue = await api.listBackends();
+          backendKey = catalogue.backends.isNotEmpty
+              ? catalogue.backends.first.key
+              : 'claude';
+        } catch (_) {
+          backendKey = 'claude';
+        }
+      }
+      if (!mounted || !identical(api, ref.read(apiClientProvider))) return;
+      final selected = await showModalBottomSheet<SessionModelSelection>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: false,
+        backgroundColor: Colors.transparent,
+        builder: (_) => Consumer(
+          builder: (context, ref, _) => Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+            child: GlassSurface(
+              radius: 28,
+              blur: true,
+              floating: true,
+              prominent: true,
+              child: SessionModelSheet(
+                backendKey: backendKey,
+                currentModel: currentModel,
+                currentReasoningEffort: currentEffort,
+                quota: ref.watch(activeQuotaProvider)?.forBackend(backendKey),
+                load: () => api.listModels(backendKey),
+              ),
+            ),
+          ),
+        ),
+      );
+      if (!mounted ||
+          selected == null ||
+          !identical(api, ref.read(apiClientProvider))) {
+        return;
+      }
+      if (activeSessionId != null) {
+        setState(() => _modelApplying = true);
+        await api.setModel(
+          activeSessionId,
+          selected.model,
+          reasoningEffort: selected.reasoningEffort,
+        );
+        if (!mounted || !identical(api, ref.read(apiClientProvider))) return;
+        setState(() {
+          _meta = {
+            ..._meta,
+            'model': selected.model,
+            'reasoning_effort': selected.reasoningEffort,
+          };
+          if (_fetchedSession != null) {
+            _fetchedSession = _fetchedSession!.copyWith(
+              model: selected.model,
+              reasoningEffort: selected.reasoningEffort,
+              clearReasoningEffort: selected.reasoningEffort == null,
+            );
+          }
+        });
+        ref
+            .read(sessionsProvider.notifier)
+            .confirmModel(
+              activeSessionId,
+              selected.model,
+              selected.reasoningEffort,
+            );
+      } else {
+        ref.read(paPreferredModelProvider.notifier).state = (
+          backendKey: backendKey,
+          model: selected.model,
+          reasoningEffort: selected.reasoningEffort,
+        );
+      }
+    } catch (error) {
+      if (mounted && identical(api, ref.read(apiClientProvider))) {
+        final s = AppStrings.of(context);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(s.paModelSwitchFailed('$error'))));
+      }
+    } finally {
+      _modelSheetOpen = false;
+      if (mounted && _modelApplying) setState(() => _modelApplying = false);
+    }
+  }
+
+  /// Merges live session transcript items with local `PaChatEntry` items while
+  /// preventing duplicate user bubbles when the live stream echoes a sent text.
+  List<_PaTranscriptItem> _mergedItems(List<PaChatEntry> localEntries) {
+    if (localEntries.isEmpty) return _items;
+    final echoedUserCounts = <String, int>{};
+    for (final item in _items) {
+      if (item.type == 'message' && item.payload['role'] == 'user') {
+        final normalized = (item.payload['text'] as String? ?? '').trim();
+        if (normalized.isNotEmpty) {
+          echoedUserCounts[normalized] =
+              (echoedUserCounts[normalized] ?? 0) + 1;
+        }
+      }
+    }
+    final remaining = Map<String, int>.from(echoedUserCounts);
+    final pendingLocal = <_PaTranscriptItem>[];
+    for (final entry in localEntries) {
+      final normalized = entry.text.trim();
+      final echoedCount = remaining[normalized] ?? 0;
+      if (echoedCount > 0 &&
+          entry.status != 'queued_offline' &&
+          entry.status != 'failed') {
+        remaining[normalized] = echoedCount - 1;
+        continue;
+      }
+      pendingLocal.add(
+        _PaTranscriptItem(
+          key: 'pa-local-${entry.clientMsgId}',
+          type: 'message',
+          ts: entry.createdAt.millisecondsSinceEpoch,
+          payload: {
+            'role': 'user',
+            'text': entry.text,
+            'timestamp_ms': entry.createdAt.millisecondsSinceEpoch,
+            'pa_local_status': entry.status,
+            if (entry.contextProposalTitle != null)
+              'pa_context_proposal_title': entry.contextProposalTitle,
+            if (entry.errorText != null) 'pa_error_text': entry.errorText,
+          },
+        ),
+      );
+    }
+    if (pendingLocal.isEmpty) return _items;
+    return [..._items, ...pendingLocal];
+  }
+
+  void _toggleExpanded(String key) {
+    setState(() {
+      if (!_expanded.remove(key)) _expanded.add(key);
+    });
+  }
+
+  Future<void> _openLink(String raw) async {
+    try {
+      final link = MessageLink.parse(raw);
+      if (link is WebsiteLink) {
+        await launchUrl(link.uri, mode: LaunchMode.externalApplication);
+      }
+    } catch (_) {
+      // Ignore unlaunchable links inside PA chat.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+
+    ref.listen<int?>(paActiveSessionIdProvider, (_, next) {
+      if (next != _boundSessionId) {
+        _bindSession(next);
+      }
+    });
+
+    final activeSessionId = ref.watch(paActiveSessionIdProvider);
+    final localEntries = ref.watch(paChatProvider);
+    final preferred = ref.watch(paPreferredModelProvider);
+    final sessionsList =
+        ref.watch(sessionsProvider).valueOrNull ?? const <SessionDto>[];
+    final summary = activeSessionId == null
+        ? null
+        : sessionsList.where((item) => item.id == activeSessionId).firstOrNull;
+    final effectiveSession = summary ?? _fetchedSession;
+
+    final activity = activeSessionId == null
+        ? SessionActivity.idle
+        : ref.watch(
+            sessionActivityIndexProvider.select(
+              (index) =>
+                  index.of(activeSessionId, liveStatus: _liveStatus),
+            ),
+          );
+    final hasStreamingAssistant = _items.any(
+      (item) =>
+          item.type == 'message' &&
+          item.payload['role'] != 'user' &&
+          item.payload['streaming'] == true,
+    );
+    final running =
+        activity == SessionActivity.busy || hasStreamingAssistant;
+
+    final metaModel = _meta['model'] as String? ?? '';
+    final model = activeSessionId != null
+        ? (effectiveSession?.model.isNotEmpty == true
+              ? effectiveSession!.model
+              : (metaModel.isNotEmpty ? metaModel : (preferred?.model ?? '')))
+        : (preferred?.model ?? '');
+    final effort = activeSessionId != null
+        ? (effectiveSession?.reasoningEffort ??
+              _meta['reasoning_effort'] as String? ??
+              preferred?.reasoningEffort)
+        : preferred?.reasoningEffort;
+    final modelLabel = model.isEmpty
+        ? s.paDefaultModel
+        : (effort == null || effort.isEmpty
+              ? model
+              : '$model · ${ReasoningEffortOption.displayLabel(effort)}');
+    final resolvedBackendKey = activeSessionId != null
+        ? (effectiveSession?.runtimeBackendKey ??
+              effectiveSession?.backendKey ??
+              _meta['backend_key'] as String? ??
+              preferred?.backendKey ??
+              _defaultBackendKey)
+        : (preferred?.backendKey ?? _defaultBackendKey);
+
+    final merged = _mergedItems(localEntries);
+    final transcriptEntries = buildTranscript([
+      for (final item in merged)
+        TurnInput(
+          key: item.key,
+          type: item.type,
+          ts: item.ts,
+          payload: item.payload,
+        ),
+    ], running: running);
+
+    final showInitialLoader =
+        activeSessionId != null && !_historyLoaded && merged.isEmpty;
+
+    return Column(
+      children: [
+        Expanded(
+          child: showInitialLoader
+              ? const Center(child: CircularProgressIndicator())
+              : transcriptEntries.isEmpty
+              ? ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  children: [
+                    GlassSurface(
+                      radius: 18,
+                      blur: true,
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            s.paChatEmptyTitle,
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w700,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            s.paChatEmptyBody,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.45,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                )
+              : ListView.builder(
+                  key: const ValueKey('pa-chat-transcript'),
+                  controller: _scrollCtrl,
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+                  itemCount: transcriptEntries.length,
+                  itemBuilder: (context, index) {
+                    final entry = transcriptEntries[index];
+                    return KeyedSubtree(
+                      key: ValueKey(entry.key),
+                      child: _buildEntry(entry, merged),
+                    );
+                  },
+                ),
+        ),
+        if (widget.contextProposal != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: GlassSurface(
+              key: const ValueKey('pa-chat-context-bar'),
+              radius: 14,
+              blur: true,
+              borderColor: colors.primary.withValues(alpha: dark ? .32 : .24),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+              child: Row(
+                children: [
+                  Icon(Icons.link_rounded, size: 15, color: colors.primary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      s.paContextProposalLabel(widget.contextProposal!.title),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    key: const ValueKey('pa-chat-context-dismiss'),
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: widget.onClearContextProposal,
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 15,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        // Frameless minimalist glass composer bar with frameless model trigger
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+          child: GlassSurface(
+            key: const ValueKey('pa-chat-composer'),
+            radius: 22,
+            blur: true,
+            floating: true,
+            prominent: true,
+            padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        key: const ValueKey('pa-chat-input'),
+                        controller: _chatCtrl,
+                        focusNode: _chatFocus,
+                        maxLines: 3,
+                        minLines: 1,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => _sendMessage(),
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: colors.onSurface,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: s.paChatPlaceholder,
+                          hintStyle: TextStyle(
+                            fontSize: 13.5,
+                            color: colors.onSurfaceVariant.withValues(
+                              alpha: .75,
+                            ),
+                          ),
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 8,
+                          ),
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 32,
+                      height: 32,
+                      child: FilledButton(
+                        key: const ValueKey('pa-chat-send'),
+                        style: FilledButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          shape: const CircleBorder(),
+                        ),
+                        onPressed: _sending ? null : _sendMessage,
+                        child: _sending
+                            ? SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: colors.onPrimary,
+                                ),
+                              )
+                            : const Icon(Icons.arrow_upward_rounded, size: 17),
+                      ),
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 2, right: 6),
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Tooltip(
+                          message: model.isEmpty
+                              ? s.paChooseModelTooltip
+                              : modelLabel,
+                          child: InkWell(
+                            key: const ValueKey('pa-chat-model-button'),
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: _modelApplying
+                                ? null
+                                : () => _chooseModel(
+                                    activeSessionId: activeSessionId,
+                                    resolvedBackendKey: resolvedBackendKey,
+                                    currentModel: model,
+                                    currentEffort: effort,
+                                  ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 2,
+                                vertical: 3,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      modelLabel,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                        color: colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  if (_modelApplying)
+                                    SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 1.6,
+                                        color: colors.primary,
+                                      ),
+                                    )
+                                  else
+                                    Icon(
+                                      Icons.expand_more_rounded,
+                                      size: 15,
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEntry(
+    TranscriptEntry entry,
+    List<_PaTranscriptItem> merged,
+  ) {
+    switch (entry) {
+      case ItemEntry():
+        final item = merged[entry.index];
+        return _buildItem(item, turnDurationMs: entry.turnDurationMs);
+      case ToolGroupEntry():
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: ToolGroupRow(
+            group: entry,
+            open: _expanded.contains(entry.key),
+            onToggle: () => _toggleExpanded(entry.key),
+          ),
+        );
+      case TurnFoldEntry():
+        final open = _expanded.contains(entry.key);
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: TurnFoldRow(
+            fold: entry,
+            open: open,
+            onToggle: () => _toggleExpanded(entry.key),
+            children: open
+                ? [
+                    for (final child in entry.children)
+                      KeyedSubtree(
+                        key: ValueKey(child.key),
+                        child: _buildEntry(child, merged),
+                      ),
+                  ]
+                : const [],
+          ),
+        );
+      case RunningEntry():
+        return RunningRow(startTs: entry.startTs);
+    }
+  }
+
+  Widget _buildItem(_PaTranscriptItem item, {int? turnDurationMs}) {
+    switch (item.type) {
+      case 'message':
+        return _PaMessageBubble(
+          role: item.payload['role'] as String? ?? 'assistant',
+          text: item.payload['text'] as String? ?? '',
+          streaming: item.payload['streaming'] == true,
+          timestamp: (item.payload['timestamp_ms'] as num?)?.toInt() ?? item.ts,
+          turnDurationMs: turnDurationMs,
+          localStatus: item.payload['pa_local_status'] as String?,
+          contextProposalTitle:
+              item.payload['pa_context_proposal_title'] as String?,
+          markdownCache: _markdownCache,
+          onOpenLink: _openLink,
+        );
+      case 'tool_use':
+        return ToolStepRow(payload: item.payload);
+      case 'task_create':
+      case 'task_update':
+        return TaskStepRow(payload: item.payload);
+      default:
+        return const SizedBox.shrink();
+    }
+  }
+}
+
+class _PaMessageBubble extends StatelessWidget {
+  const _PaMessageBubble({
+    required this.role,
+    required this.text,
+    required this.streaming,
+    required this.timestamp,
+    required this.markdownCache,
+    this.turnDurationMs,
+    this.localStatus,
+    this.contextProposalTitle,
+    this.onOpenLink,
+  });
+
+  final String role;
+  final String text;
+  final bool streaming;
+  final int? timestamp;
+  final int? turnDurationMs;
+  final String? localStatus;
+  final String? contextProposalTitle;
+  final MessageMarkdownCache markdownCache;
+  final ValueChanged<String>? onOpenLink;
+
+  MarkdownStyleSheet _markdown(ColorScheme colors) {
+    final textColor = colors.onSurface;
+    final dark = colors.brightness == Brightness.dark;
+    return MarkdownStyleSheet(
+      p: TextStyle(fontSize: 14.5, color: textColor, height: 1.54),
+      code: TextStyle(
+        fontFamily: 'Menlo',
+        fontSize: 12,
+        color: textColor,
+        backgroundColor: colors.onSurface.withValues(alpha: dark ? 0.10 : 0.06),
+      ),
+      codeblockDecoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(
+          alpha: dark ? .78 : .72,
+        ),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: dark
+              ? Colors.white.withValues(alpha: .08)
+              : Colors.black.withValues(alpha: .06),
+          width: .6,
+        ),
+      ),
+      codeblockPadding: const EdgeInsets.all(12),
+      blockquotePadding: const EdgeInsets.only(left: 12),
+      blockquoteDecoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(
+            color: colors.primary.withValues(alpha: 0.55),
+            width: 2.5,
+          ),
+        ),
+      ),
+      blockquote: TextStyle(color: colors.onSurfaceVariant, height: 1.5),
+      strong: TextStyle(color: textColor, fontWeight: FontWeight.w700),
+      em: TextStyle(color: textColor),
+      listBullet: TextStyle(color: textColor, fontSize: 14.5),
+      h1: TextStyle(
+        color: textColor,
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+      ),
+      h2: TextStyle(
+        color: textColor,
+        fontSize: 16.5,
+        fontWeight: FontWeight.w700,
+      ),
+      h3: TextStyle(
+        color: textColor,
+        fontSize: 15,
+        fontWeight: FontWeight.w700,
+      ),
+      a: TextStyle(
+        color: colors.primary,
+        decoration: TextDecoration.underline,
+        decorationColor: colors.primary,
+      ),
+    );
+  }
+
+  String _time(BuildContext context) => timestamp == null || timestamp! <= 0
+      ? ''
+      : MaterialLocalizations.of(context).formatTimeOfDay(
+          TimeOfDay.fromDateTime(
+            DateTime.fromMillisecondsSinceEpoch(timestamp!),
+          ),
+          alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+        );
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+
+    if (role == 'user') {
+      final isQueuedOffline = localStatus == 'queued_offline';
+      final isFailed = localStatus == 'failed';
+      final statusLabel = switch (localStatus) {
+        'sending' => s.paStatusSending,
+        'dispatched' => s.paStatusDispatched,
+        'queued_offline' => s.paStatusQueuedOfflineDetail,
+        'failed' => s.paStatusFailed,
+        _ => null,
+      };
+      final dotColor = switch (localStatus) {
+        'dispatched' => colors.primary,
+        'queued_offline' =>
+          dark ? KillLaColors.warning : KillLaColors.lightWarning,
+        'failed' => colors.error,
+        _ => colors.onSurfaceVariant,
+      };
+      return Padding(
+        padding: const EdgeInsets.only(top: 10, bottom: 4),
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width * 0.84,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isFailed
+                        ? colors.error.withValues(alpha: 0.12)
+                        : (dark
+                              ? const Color(0xFF1B2436).withValues(alpha: .88)
+                              : const Color(0xFFEAF0FA).withValues(alpha: .94)),
+                    borderRadius: const BorderRadius.only(
+                      topLeft: Radius.circular(18),
+                      topRight: Radius.circular(18),
+                      bottomLeft: Radius.circular(18),
+                      bottomRight: Radius.circular(6),
+                    ),
+                    border: Border.all(
+                      color: isFailed
+                          ? colors.error
+                          : (dark
+                                ? Colors.white.withValues(alpha: .09)
+                                : Colors.white.withValues(alpha: .85)),
+                      width: .8,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (contextProposalTitle != null) ...[
+                        Text(
+                          s.paContextProposalLabel(contextProposalTitle!),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: colors.primary,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                      ],
+                      Text(
+                        text,
+                        style: TextStyle(
+                          fontSize: 14,
+                          height: 1.45,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (statusLabel != null) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 5.5,
+                        height: 5.5,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: dotColor,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          statusLabel,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: isQueuedOffline
+                                ? (dark
+                                      ? KillLaColors.warning
+                                      : KillLaColors.lightWarning)
+                                : colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (role == 'system') {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Center(
+          child: Text(
+            text,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
+          ),
+        ),
+      );
+    }
+
+    // Assistant reply (full-width glass-friendly Markdown)
+    final time = _time(context);
+    final tail = [
+      if (streaming) s.paStreamingReply,
+      if (!streaming && time.isNotEmpty) time,
+      if (!streaming && turnDurationMs != null)
+        'Completed in ${formatDuration(turnDurationMs!)}',
+    ].join(' · ');
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const PaOrbBadge(size: 18, radius: 5),
+                const SizedBox(width: 6),
+                Text(
+                  s.paTitle,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                if (streaming) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: colors.primary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (text.isNotEmpty)
+            MarkdownBody(
+              data: markdownCache.normalize(text),
+              onTapLink: (_, href, _) {
+                if (href != null) onOpenLink?.call(href);
+              },
+              selectable: true,
+              styleSheet: _markdown(colors),
+            ),
+          Row(
+            children: [
+              if (tail.isNotEmpty)
+                Text(
+                  tail,
+                  style: TextStyle(
+                    color: streaming ? colors.primary : colors.onSurfaceVariant,
+                    fontSize: 11.5,
+                    fontWeight: streaming ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              if (!streaming && text.isNotEmpty)
+                CopyFeedbackButton(text: text, tooltip: 'Copy reply'),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -19,6 +19,7 @@ import '../bots/bot_tasks_screen.dart';
 import '../glass.dart';
 import '../memory/memory_screen.dart';
 import '../theme.dart';
+import 'pa_chat_view.dart';
 import 'pa_entry_card.dart';
 import 'pa_memory_screen.dart';
 
@@ -59,25 +60,15 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   late PaCockpitTab _tab;
   late PaMemorySubTab _memorySubTab;
   UnifiedTaskFilter _taskFilter = UnifiedTaskFilter.pending;
-  final TextEditingController _chatCtrl = TextEditingController();
-  final FocusNode _chatFocus = FocusNode();
   PaProposal? _contextProposal;
   final Set<String> _reviewingIds = <String>{};
   final Set<String> _busyBotTaskIds = <String>{};
-  bool _sending = false;
 
   @override
   void initState() {
     super.initState();
     _tab = widget.initialTab;
     _memorySubTab = widget.initialMemorySubTab;
-  }
-
-  @override
-  void dispose() {
-    _chatCtrl.dispose();
-    _chatFocus.dispose();
-    super.dispose();
   }
 
   Future<void> _refreshAll() async {
@@ -136,40 +127,6 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
         builder: (_) => BotTaskDetailScreen(taskId: task.id),
       ),
     );
-  }
-
-  Future<void> _sendMessage() async {
-    final text = _chatCtrl.text.trim();
-    if (text.isEmpty || _sending) return;
-    final contextProposal = _contextProposal;
-    setState(() {
-      _sending = true;
-      _chatCtrl.clear();
-      _contextProposal = null;
-    });
-    try {
-      await ref
-          .read(paChatProvider.notifier)
-          .send(text: text, contextProposal: contextProposal);
-    } on ApiException catch (error) {
-      if (!mounted) return;
-      final s = AppStrings.of(context);
-      final message = ApiClient.isPaUnsupportedError(error)
-          ? s.paUnsupportedShort
-          : error.detail.isNotEmpty
-          ? error.detail
-          : error.error;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('$error')));
-    } finally {
-      if (mounted) setState(() => _sending = false);
-    }
   }
 
   Future<void> _reviewProposal(
@@ -282,7 +239,11 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                 PaCockpitTab.chat =>
                   paUnsupported
                       ? _PaUnsupportedCard(onRetry: _refreshAll)
-                      : _buildChatTab(context, s, colors),
+                      : PaChatStreamView(
+                          contextProposal: _contextProposal,
+                          onClearContextProposal: () =>
+                              setState(() => _contextProposal = null),
+                        ),
                 PaCockpitTab.tasks => _buildTasksTab(
                   context,
                   s,
@@ -416,179 +377,6 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildChatTab(
-    BuildContext context,
-    AppStrings s,
-    ColorScheme colors,
-  ) {
-    final entries = ref.watch(paChatProvider);
-    final dark = colors.brightness == Brightness.dark;
-
-    return Column(
-      children: [
-        Expanded(
-          child: entries.isEmpty
-              ? ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                  children: [
-                    GlassSurface(
-                      radius: 18,
-                      blur: true,
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            s.paChatEmptyTitle,
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
-                              color: colors.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            s.paChatEmptyBody,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              height: 1.45,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
-                  itemCount: entries.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (context, index) {
-                    final entry = entries[index];
-                    return _PaChatBubble(
-                      entry: entry,
-                      onOpenSession: entry.sessionId != null
-                          ? () => context.push('/sessions/${entry.sessionId}')
-                          : null,
-                    );
-                  },
-                ),
-        ),
-        if (_contextProposal != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-            child: GlassSurface(
-              key: const ValueKey('pa-chat-context-bar'),
-              radius: 14,
-              blur: true,
-              borderColor: colors.primary.withValues(alpha: dark ? .32 : .24),
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.link_rounded,
-                    size: 15,
-                    color: colors.primary,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      s.paContextProposalLabel(_contextProposal!.title),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: colors.onSurface,
-                      ),
-                    ),
-                  ),
-                  InkWell(
-                    key: const ValueKey('pa-chat-context-dismiss'),
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => setState(() => _contextProposal = null),
-                    child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: Icon(
-                        Icons.close_rounded,
-                        size: 15,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        // Frameless minimalist glass composer bar
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-          child: GlassSurface(
-            key: const ValueKey('pa-chat-composer'),
-            radius: 22,
-            blur: true,
-            floating: true,
-            prominent: true,
-            padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    key: const ValueKey('pa-chat-input'),
-                    controller: _chatCtrl,
-                    focusNode: _chatFocus,
-                    maxLines: 3,
-                    minLines: 1,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _sendMessage(),
-                    style: TextStyle(fontSize: 14, color: colors.onSurface),
-                    decoration: InputDecoration(
-                      hintText: s.paChatPlaceholder,
-                      hintStyle: TextStyle(
-                        fontSize: 13.5,
-                        color: colors.onSurfaceVariant.withValues(alpha: .75),
-                      ),
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                      filled: false,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 32,
-                  height: 32,
-                  child: FilledButton(
-                    key: const ValueKey('pa-chat-send'),
-                    style: FilledButton.styleFrom(
-                      padding: EdgeInsets.zero,
-                      shape: const CircleBorder(),
-                    ),
-                    onPressed: _sending ? null : _sendMessage,
-                    child: _sending
-                        ? SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: colors.onPrimary,
-                            ),
-                          )
-                        : const Icon(Icons.arrow_upward_rounded, size: 17),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
     );
   }
 
@@ -916,122 +704,6 @@ class _FilterChipButton extends StatelessWidget {
             fontSize: 12,
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             color: selected ? colors.primary : colors.onSurfaceVariant,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PaChatBubble extends StatelessWidget {
-  const _PaChatBubble({required this.entry, this.onOpenSession});
-
-  final PaChatEntry entry;
-  final VoidCallback? onOpenSession;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = AppStrings.of(context);
-    final colors = Theme.of(context).colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-
-    final String statusLabel = switch (entry.status) {
-      'sending' => s.paStatusSending,
-      'dispatched' => s.paStatusDispatched,
-      'queued_offline' => s.paStatusQueuedOffline,
-      _ => s.paStatusFailed,
-    };
-
-    final Color dotColor = switch (entry.status) {
-      'dispatched' => colors.primary,
-      'queued_offline' =>
-        dark ? KillLaColors.warning : KillLaColors.lightWarning,
-      'failed' => colors.error,
-      _ => colors.onSurfaceVariant,
-    };
-
-    return Align(
-      alignment: Alignment.centerRight,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width * 0.86,
-        ),
-        child: GlassSurface(
-          radius: 16,
-          blur: true,
-          padding: const EdgeInsets.fromLTRB(13, 10, 13, 9),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (entry.contextProposalTitle != null) ...[
-                Text(
-                  s.paContextProposalLabel(entry.contextProposalTitle!),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: colors.primary,
-                  ),
-                ),
-                const SizedBox(height: 4),
-              ],
-              Text(
-                entry.text,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  height: 1.45,
-                  color: colors.onSurface,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: dotColor,
-                    ),
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    statusLabel,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                  if (onOpenSession != null) ...[
-                    const SizedBox(width: 10),
-                    InkWell(
-                      key: ValueKey('pa-open-session-${entry.sessionId}'),
-                      onTap: onOpenSession,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            s.paOpenSessionStream,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: colors.primary,
-                            ),
-                          ),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 14,
-                            color: colors.primary,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
           ),
         ),
       ),

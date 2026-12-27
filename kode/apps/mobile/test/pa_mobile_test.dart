@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +11,8 @@ import 'package:kode_mobile/src/protocol/bot_tasks.dart';
 import 'package:kode_mobile/src/protocol/memory.dart';
 import 'package:kode_mobile/src/protocol/pa.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
+import 'package:kode_mobile/src/protocol/session_setup.dart';
+import 'package:kode_mobile/src/state/pa_providers.dart';
 import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/appearance.dart';
 import 'package:kode_mobile/src/ui/pa/pa_cockpit_screen.dart';
@@ -32,13 +36,41 @@ class _FakePaApi extends ApiClient {
   final bool unsupported;
   bool conflictOnReview = false;
   bool queueNextMessageOffline = false;
+  bool omitSessionIdOnSend = false;
+  String? activeSessionCursor;
+  String? delayedCursorOnStatePoll;
+  int statePollCount = 0;
 
   final List<Map<String, dynamic>> sentMessages = [];
   final List<({String id, PaReviewAction action, int? version})> reviewCalls =
       [];
   final List<Map<String, dynamic>> profileUpdates = [];
   final List<String> deletedEpisodeIds = [];
+  final List<({int sessionId, String model, String? effort})> modelSwitches =
+      [];
   int clearEpisodesCalls = 0;
+
+  Map<int, List<Envelope>> historyBySession = {};
+  Map<int, SessionDto> sessionsById = {
+    42: SessionDto.fromJson({
+      'id': 42,
+      'title': '个人财务整理',
+      'backend_key': 'claude',
+      'model': 'claude-sonnet-4',
+      'status': 'idle',
+      'cwd': '/Users/dev/Palm-Tools',
+      'tokens': {'input': 0, 'output': 0},
+    }),
+    77: SessionDto.fromJson({
+      'id': 77,
+      'title': 'PA',
+      'backend_key': 'claude',
+      'model': 'claude-sonnet-4',
+      'status': 'idle',
+      'cwd': '/Users/dev/Palm-Tools',
+      'tokens': {'input': 0, 'output': 0},
+    }),
+  };
 
   List<BotTask> botTasks = [
     BotTask.fromJson({
@@ -183,17 +215,8 @@ class _FakePaApi extends ApiClient {
   }
 
   @override
-  Future<List<SessionDto>> listSessions() async => [
-    SessionDto.fromJson({
-      'id': 42,
-      'title': '个人财务整理',
-      'backend_key': 'claude',
-      'model': 'claude-sonnet-4',
-      'status': 'idle',
-      'cwd': '/Users/dev/Palm-Tools',
-      'tokens': {'input': 0, 'output': 0},
-    }),
-  ];
+  Future<List<SessionDto>> listSessions() async =>
+      sessionsById.values.toList(growable: false);
 
   @override
   Future<List<Envelope>> getHistory(
@@ -202,17 +225,58 @@ class _FakePaApi extends ApiClient {
     int? limit,
     int? afterSeq,
     int? before,
-  }) async => const [];
+  }) async => historyBySession[id] ?? const [];
 
   @override
-  Future<SessionDto> getSession(int id) async => (await listSessions()).first;
+  Future<SessionDto> getSession(int id) async =>
+      sessionsById[id] ?? sessionsById.values.first;
+
+  @override
+  Future<BackendCatalogue> listBackends() async => BackendCatalogue.fromJson({
+    'default_backend': 'claude',
+    'backends': [
+      {'key': 'claude', 'label': 'Claude', 'available': true},
+    ],
+  });
+
+  @override
+  Future<ModelCatalogue> listModels(String backendKey) async =>
+      ModelCatalogue.fromJson({
+        'models': [
+          {'id': 'claude-sonnet-4', 'label': 'Claude Sonnet 4'},
+          {'id': 'claude-opus-4', 'label': 'Claude Opus 4'},
+        ],
+      });
+
+  @override
+  Future<void> setModel(int id, String model, {String? reasoningEffort}) async {
+    modelSwitches.add((sessionId: id, model: model, effort: reasoningEffort));
+    final existing = sessionsById[id];
+    if (existing != null) {
+      sessionsById[id] = existing.copyWith(
+        model: model,
+        reasoningEffort: reasoningEffort,
+        clearReasoningEffort: reasoningEffort == null,
+      );
+    }
+  }
 
   @override
   Future<PaStateResponse> getPaState() async {
     _checkSupported();
+    statePollCount++;
+    if (activeSessionCursor == null &&
+        delayedCursorOnStatePoll != null &&
+        statePollCount >= 2) {
+      activeSessionCursor = delayedCursorOnStatePoll;
+    }
     final pending = proposals.where((p) => p.isPending).toList();
     return PaStateResponse(
-      paState: const PaStateInfo(primaryDeviceId: 'Mac-Studio', paEpoch: 4),
+      paState: PaStateInfo(
+        primaryDeviceId: 'Mac-Studio',
+        paEpoch: 4,
+        activeSessionCursor: activeSessionCursor,
+      ),
       snapshot: PaSnapshot(
         devices: const [],
         pendingProposals: [for (final p in pending) p.id],
@@ -242,6 +306,8 @@ class _FakePaApi extends ApiClient {
     required String clientMsgId,
     String? contextProposalId,
     String? targetDeviceId,
+    String? backendKey,
+    String? model,
   }) async {
     _checkSupported();
     sentMessages.add({
@@ -249,11 +315,21 @@ class _FakePaApi extends ApiClient {
       'client_msg_id': clientMsgId,
       'context_proposal_id': contextProposalId,
       'target_device_id': targetDeviceId,
+      'backend_key': backendKey,
+      'model': model,
     });
     if (queueNextMessageOffline) {
       return const PaMessageReceipt(
         messageId: 'msg-offline-1',
         status: 'queued_offline',
+        primaryDeviceId: 'Mac-Studio',
+        paEpoch: 4,
+      );
+    }
+    if (omitSessionIdOnSend) {
+      return const PaMessageReceipt(
+        messageId: 'msg-delayed-1',
+        status: 'dispatched',
         primaryDeviceId: 'Mac-Studio',
         paEpoch: 4,
       );
@@ -443,12 +519,15 @@ Widget _wrapRouter(
   required GoRouter router,
   Locale locale = const Locale('zh'),
   ThemeMode themeMode = ThemeMode.dark,
+  Stream<Envelope>? events,
 }) {
   return ProviderScope(
     overrides: [
       endpointProvider.overrideWith((ref) => api.endpoint),
       apiClientProvider.overrideWithValue(api),
-      eventStreamProvider.overrideWith((ref) => const Stream<Envelope>.empty()),
+      eventStreamProvider.overrideWith(
+        (ref) => events ?? const Stream<Envelope>.empty(),
+      ),
     ],
     child: MaterialApp.router(
       locale: locale,
@@ -478,7 +557,7 @@ void main() {
         'primary_device_id': 'Mac-Studio',
         'pa_epoch': 7,
         'lease_expires_at_ms': 999999,
-        'active_session_cursor': 'cur-1',
+        'active_session_cursor': '1099511628999',
       },
       'snapshot': {
         'devices': [],
@@ -500,9 +579,27 @@ void main() {
     });
     expect(state.paState.primaryDeviceId, 'Mac-Studio');
     expect(state.paState.paEpoch, 7);
+    expect(state.paState.activeSessionId, 1099511628999);
+    expect(state.activeSessionId, 1099511628999);
     expect(state.onlineDeviceCount, 1);
     expect(state.pendingProposalsCount, 2);
     expect(state.devices.first.partnerTasks.first.label, 'builder');
+
+    final nonNumericCursor = PaStateInfo.fromJson({
+      'active_session_cursor': 'cur-1',
+    });
+    expect(nonNumericCursor.activeSessionId, isNull);
+
+    final receiptTopLevel = PaMessageReceipt.fromJson({
+      'message_id': 'm0',
+      'status': 'dispatched',
+      'primary_device_id': 'Mac-Studio',
+      'pa_epoch': 7,
+      'session_id': '1099511628999',
+      'session': {'id': 123, 'title': 'PA'},
+    });
+    expect(receiptTopLevel.isDispatched, isTrue);
+    expect(receiptTopLevel.sessionId, 1099511628999);
 
     final receipt = PaMessageReceipt.fromJson({
       'message_id': 'm1',
@@ -612,8 +709,13 @@ void main() {
         s.paStatusSending,
         s.paStatusDispatched,
         s.paStatusQueuedOffline,
+        s.paStatusQueuedOfflineDetail,
         s.paStatusFailed,
         s.paOpenSessionStream,
+        s.paDefaultModel,
+        s.paChooseModelTooltip,
+        s.paStreamingReply,
+        s.paModelSwitchFailed('err'),
         s.paContextProposalLabel('test'),
         s.paInboxEmpty,
         s.paInboxAllEmpty,
@@ -778,9 +880,8 @@ void main() {
       expect(api.sentMessages.length, 1);
       expect(api.sentMessages.first['context_proposal_id'], 'prop-2');
       expect(find.text('已派发'), findsOneWidget);
-      expect(find.byKey(const ValueKey('pa-open-session-77')), findsOneWidget);
 
-      // Offline queued message state
+      // Offline queued message state shows clear detail hint
       api.queueNextMessageOffline = true;
       await tester.enterText(
         find.byKey(const ValueKey('pa-chat-input')),
@@ -788,7 +889,7 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('pa-chat-send')));
       await tester.pumpAndSettle();
-      expect(find.text('离线排队中'), findsOneWidget);
+      expect(find.text('离线排队中，主设备上线后自动回复'), findsOneWidget);
 
       // Switch to Partners tab
       await tester.tap(find.byKey(const ValueKey('pa-seg-partners')));
@@ -936,4 +1037,219 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets(
+    'PA Chat renders live streaming assistant replies, deduplicates user echoes, and switches session model',
+    (tester) async {
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'ts': 1700000001000,
+              'payload': {
+                'id': 'u-hist-1',
+                'role': 'user',
+                'text': '帮我看下今天有哪些高优任务',
+                'timestamp_ms': 1700000001000,
+              },
+            }),
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'ts': 1700000002000,
+              'payload': {
+                'id': 'a-hist-1',
+                'role': 'assistant',
+                'text': '今天有 2 个高优待拍板项：清理滞留 worktree 和加固 CDP 竞态。',
+                'timestamp_ms': 1700000002000,
+              },
+            }),
+          ],
+        };
+      final events = StreamController<Envelope>.broadcast();
+      addTearDown(events.close);
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(api, router: router, events: events.stream),
+      );
+      await tester.pumpAndSettle();
+
+      // History turns & current model name rendered immediately.
+      expect(find.text('帮我看下今天有哪些高优任务'), findsOneWidget);
+      expect(find.textContaining('今天有 2 个高优待拍板项'), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-chat-model-button')), findsOneWidget);
+      expect(find.text('claude-sonnet-4'), findsOneWidget);
+
+      // Send a new message and simulate WS user echo + streaming assistant chunks.
+      await tester.enterText(
+        find.byKey(const ValueKey('pa-chat-input')),
+        '先帮我检查移动端测试状态',
+      );
+      await tester.tap(find.byKey(const ValueKey('pa-chat-send')));
+      await tester.pumpAndSettle();
+
+      events.add(
+        Envelope.fromJson({
+          'type': 'message',
+          'session_id': 77,
+          'ts': 1700000003000,
+          'payload': {
+            'id': 'u-live-2',
+            'role': 'user',
+            'text': '先帮我检查移动端测试状态',
+            'timestamp_ms': 1700000003000,
+          },
+        }),
+      );
+      events.add(
+        Envelope.fromJson({
+          'type': 'session.status',
+          'session_id': 77,
+          'ts': 1700000003100,
+          'payload': {'status': 'busy'},
+        }),
+      );
+      events.add(
+        Envelope.fromJson({
+          'type': 'message',
+          'session_id': 77,
+          'ts': 1700000003200,
+          'payload': {
+            'id': 'a-live-2',
+            'role': 'assistant',
+            'streaming': true,
+            'text': '正在检查测试状态…',
+            'timestamp_ms': 1700000003200,
+          },
+        }),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // User message is NOT duplicated after echo arrives.
+      expect(find.text('先帮我检查移动端测试状态'), findsOneWidget);
+      expect(find.text('正在检查测试状态…'), findsOneWidget);
+      expect(find.text('正在回复…'), findsOneWidget);
+
+      // Streaming finishes with final assistant markdown content.
+      events.add(
+        Envelope.fromJson({
+          'type': 'message',
+          'session_id': 77,
+          'ts': 1700000004000,
+          'payload': {
+            'id': 'a-live-2',
+            'role': 'assistant',
+            'streaming': false,
+            'text': '全部 **48** 项移动端测试均已通过。',
+            'timestamp_ms': 1700000004000,
+          },
+        }),
+      );
+      events.add(
+        Envelope.fromJson({
+          'type': 'session.status',
+          'session_id': 77,
+          'ts': 1700000004100,
+          'payload': {'status': 'idle'},
+        }),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('项移动端测试均已通过'), findsOneWidget);
+
+      // Tap frameless model button and switch model on active PA session.
+      await tester.tap(find.byKey(const ValueKey('pa-chat-model-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Claude Opus 4'), findsOneWidget);
+      await tester.tap(find.text('Claude Opus 4'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+
+      expect(api.modelSwitches.length, 1);
+      expect(api.modelSwitches.first.sessionId, 77);
+      expect(api.modelSwitches.first.model, 'claude-opus-4');
+      expect(find.text('claude-opus-4'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'PA Chat stores preferred model before session creation and polls pa/state when first ACK omits session_id',
+    (tester) async {
+      final originalPoll = PaChatNotifier.sessionPollInterval;
+      PaChatNotifier.sessionPollInterval = const Duration(milliseconds: 50);
+      addTearDown(() => PaChatNotifier.sessionPollInterval = originalPoll);
+
+      final api = _FakePaApi()
+        ..omitSessionIdOnSend = true
+        ..delayedCursorOnStatePoll = '77'
+        ..historyBySession = {
+          77: [
+            Envelope.fromJson({
+              'type': 'message',
+              'session_id': 77,
+              'ts': 1700000005000,
+              'payload': {
+                'id': 'a-after-poll',
+                'role': 'assistant',
+                'text': '已成功接上实时 PA 会话流。',
+                'timestamp_ms': 1700000005000,
+              },
+            }),
+          ],
+        };
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      // Before session exists, pick preferred model.
+      expect(find.text('默认模型'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('pa-chat-model-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Claude Opus 4'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+
+      expect(api.modelSwitches, isEmpty);
+      expect(find.text('claude-opus-4'), findsOneWidget);
+
+      // First message carries preferred model & backend_key, and triggers poll.
+      await tester.enterText(
+        find.byKey(const ValueKey('pa-chat-input')),
+        '帮我创建新的 PA 会话',
+      );
+      await tester.tap(find.byKey(const ValueKey('pa-chat-send')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pumpAndSettle();
+
+      expect(api.sentMessages.length, 1);
+      expect(api.sentMessages.first['model'], 'claude-opus-4');
+      expect(api.sentMessages.first['backend_key'], 'claude');
+      expect(find.text('已成功接上实时 PA 会话流。'), findsOneWidget);
+    },
+  );
 }
