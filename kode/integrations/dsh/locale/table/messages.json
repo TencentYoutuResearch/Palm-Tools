@@ -26924,6 +26924,87 @@
     },
     "帮我回顾当前的品位卡配置与验证规则，看看是否有需要补充或更新的偏好。": {
       "en": "Review my current taste profile slots and verification rules for any updates."
+    },
+    "新话题": {
+      "en": "New topic"
+    },
+    "归档中…": {
+      "en": "Archiving…"
+    },
+    "将当前对话蒸馏归档并开启新话题": {
+      "en": "Distill and archive current thread, then start a new topic"
+    },
+    "当前对话已蒸馏归档，已开启新话题": {
+      "en": "Current thread distilled and archived. New topic started."
+    },
+    "调度伙伴同步各项目进展": {
+      "en": "Coordinate partners on project progress"
+    },
+    "跨设备联络伙伴，汇总活跃任务与阻塞": {
+      "en": "Reach partners across devices to summarize active tasks and blockers"
+    },
+    "帮我调度各设备上的伙伴，同步当前各项目的最新进展与待解决阻塞。": {
+      "en": "Coordinate partners across devices and summarize current project progress and blockers."
+    },
+    "汇总待拍板与团队进化提案": {
+      "en": "Review pending & team evolution proposals"
+    },
+    "梳理高优先级改动与伙伴能力进化建议": {
+      "en": "Prioritize high-impact changes and partner evolution suggestions"
+    },
+    "帮我汇总当前所有待拍板提案与团队进化建议，按优先级列出风险评估和推荐动作。": {
+      "en": "Summarize all pending proposals and team evolution suggestions by priority with risk assessment and recommended actions."
+    },
+    "核对记忆与品位偏好": {
+      "en": "Review memory & taste preferences"
+    },
+    "回顾 8 槽位品位卡、验证规则与蒸馏记录": {
+      "en": "Review 8-slot taste profile, verification rules, and distilled episodes"
+    },
+    "帮我回顾当前的品位卡配置、验证规则与近期蒸馏记录，看看是否有需要补充或更新的偏好。": {
+      "en": "Review my taste profile slots, verification rules, and recent distilled episodes for any updates."
+    },
+    "伙伴记忆进化": {
+      "en": "Partner memory evolution"
+    },
+    "伙伴配置调优": {
+      "en": "Partner config tuning"
+    },
+    "新建伙伴提案": {
+      "en": "New partner proposal"
+    },
+    "已发起提案讨论，PA 正在实时分析。": {
+      "en": "Proposal discussion started. PA is analyzing in real time."
+    },
+    "提及伙伴或工作区": {
+      "en": "Mention partner or workspace"
+    },
+    "@ 提及伙伴或工作区": {
+      "en": "@ Mention partner or workspace"
+    },
+    "向 PA 下发任务、核对待拍板提案或跨设备协调，/ 调用指令，@ 伙伴或工作区": {
+      "en": "Assign tasks to PA, review proposals, or coordinate across devices — / for commands, @ for partners or workspaces"
+    },
+    "忙碌 · {n}": {
+      "en": "Busy · {n}"
+    },
+    "待命": {
+      "en": "Ready"
+    },
+    "未找到匹配的伙伴或工作区": {
+      "en": "No matching partners or workspaces"
+    },
+    "{n} 位伙伴": {
+      "en": "{n} partners"
+    },
+    "指挥 →": {
+      "en": "Direct →"
+    },
+    "暂无伙伴与活跃任务": {
+      "en": "No partners or active tasks yet"
+    },
+    "活跃任务": {
+      "en": "Active tasks"
     }
   }
 }

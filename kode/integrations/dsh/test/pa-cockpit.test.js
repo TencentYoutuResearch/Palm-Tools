@@ -18,6 +18,8 @@ export {
   PA_ICON_DOT,
   PA_TASTE_SLOT_META,
   PA_PROPOSAL_ACTIONS,
+  PA_QUICK_SUGGESTIONS,
+  PA_EVOLUTION_CATEGORY_LABELS,
   PA_STYLES,
   paPendingTotal,
   paMergedPendingTotal,
@@ -28,6 +30,14 @@ export {
   paReviewPayload,
   proposalDisplayTitle,
   proposalDisplayDesc,
+  resolvePaProposalCategoryBadge,
+  buildPaThreadRotateRequest,
+  resolveDiscussSessionReceipt,
+  resolveDevicePartnerRoster,
+  collectPaMentionItems,
+  findPaMentionTrigger,
+  filterPaMentionItems,
+  applyPaMentionSelection,
   paErrorMessage,
   normalizePaSessionId,
   resolvePaSessionId,
@@ -242,6 +252,121 @@ test('PA stream event merger and timeline reconciliation support streaming assis
   assert.deepEqual(modelOpts.options.map(item => item.id), ['custom-model', 'gemini-neon', 'claude-sonnet-4-6'])
 })
 
+test('PA @partner mention popover collects deduplicated partners & workspaces, filters, and inserts cleanly', () => {
+  const devices = [
+    {
+      device_id: 'Mac-Studio',
+      online: true,
+      workspaces: ['/Users/dev/Palm-Tools', '/Users/dev/docs'],
+      partners: [
+        {
+          bot_id: 'bot-fe',
+          name: '前端架构师',
+          tagline: '负责 DSH 与移动端高保真视觉实现',
+          backend_key: 'dsh:antigravity',
+          model: 'gemini-neon',
+          status: 'busy',
+          busy_tasks: 2,
+        },
+        {
+          bot_id: 'bot-rust',
+          name: 'Rust 引擎师',
+          tagline: '维护 Bridge 与 Relay 协议层',
+          backend_key: 'codex',
+          model: 'gpt-5.4',
+          status: 'available',
+          busy_tasks: 0,
+        },
+      ],
+      partner_tasks: [{ label: 'DSH PA 联动', idle: false }],
+    },
+    {
+      device_id: 'MacBook-Air',
+      online: false,
+      workspaces: ['/Users/dev/Palm-Tools'],
+      partners: [
+        {
+          bot_id: 'bot-fe',
+          name: '前端架构师',
+          tagline: '离线副本不应覆盖在线设备',
+          status: 'available',
+          busy_tasks: 0,
+        },
+        {
+          bot_id: 'bot-qa',
+          name: '质量验收官',
+          tagline: '自动化回归与视觉核验',
+          status: 'available',
+          busy_tasks: 0,
+        },
+      ],
+      partner_tasks: [],
+    },
+  ]
+
+  const items = mod.collectPaMentionItems(devices)
+  const partners = items.filter(i => i.kind === 'partner')
+  const workspaces = items.filter(i => i.kind === 'workspace')
+  assert.equal(partners.length, 3)
+  assert.equal(partners[0].deviceId, 'Mac-Studio')
+  assert.equal(partners[0].online, true)
+  assert.equal(partners[0].multiDevice, true)
+  assert.equal(workspaces.length, 2)
+
+  assert.deepEqual(mod.findPaMentionTrigger('请 @前端', 5), { start: 2, end: 5, query: '前端' })
+  assert.deepEqual(mod.findPaMentionTrigger('@', 1), { start: 0, end: 1, query: '' })
+  assert.equal(mod.findPaMentionTrigger('email@domain.com', 16), null)
+  assert.equal(mod.findPaMentionTrigger('@前端 已完成', 7), null)
+
+  const filtered = mod.filterPaMentionItems(items, 'rust')
+  assert.equal(filtered.length, 1)
+  assert.equal(filtered[0].label, 'Rust 引擎师')
+
+  const trigger = mod.findPaMentionTrigger('请帮我通知 @ru', 9)
+  const applied = mod.applyPaMentionSelection('请帮我通知 @ru', trigger, filtered[0])
+  assert.equal(applied.nextText, '请帮我通知 @Rust 引擎师 ')
+  assert.equal(applied.nextCaret, applied.nextText.length)
+
+  const roster = mod.resolveDevicePartnerRoster(devices[0])
+  assert.equal(roster.partners.length, 2)
+  assert.equal(roster.partners[0].status, 'busy')
+  assert.equal(roster.partners[0].busy_tasks, 2)
+  assert.equal(roster.tasks.length, 1)
+  assert.equal(roster.workspaces.length, 2)
+})
+
+test('PA thread rotate request, team evolution category badges, and discuss_with_pa session receipt match contract', () => {
+  assert.deepEqual(mod.buildPaThreadRotateRequest(), {})
+  assert.deepEqual(mod.buildPaThreadRotateRequest('  sprint archive  '), { summary_hint: 'sprint archive' })
+
+  assert.deepEqual(mod.resolvePaProposalCategoryBadge({
+    category: 'team_evolution',
+    payload: { evolution_action: 'evolve_partner_memory' },
+  }), { key: 'evolve_partner_memory', label: '伙伴记忆进化', isEvolution: true })
+  assert.deepEqual(mod.resolvePaProposalCategoryBadge({
+    category: 'tune_partner_config',
+  }), { key: 'tune_partner_config', label: '伙伴配置调优', isEvolution: true })
+  assert.deepEqual(mod.resolvePaProposalCategoryBadge({
+    payload: { proposal: { evolution_action: 'create_partner' } },
+  }), { key: 'create_partner', label: '新建伙伴提案', isEvolution: true })
+
+  assert.deepEqual(mod.resolveDiscussSessionReceipt({
+    proposal: { id: 'p1' },
+    discuss_message_id: 'dm-1',
+    session_id: 91,
+  }), { sessionId: '91', discussMessageId: 'dm-1', session: null })
+  assert.deepEqual(mod.resolveDiscussSessionReceipt({
+    proposal: { id: 'p1' },
+    discuss_message_id: 'dm-2',
+    session_id: '92',
+  }), { sessionId: '92', discussMessageId: 'dm-2', session: null })
+  assert.deepEqual(mod.resolveDiscussSessionReceipt({
+    proposal: { id: 'p1' },
+    discuss_message_id: 'dm-3',
+    session_id: null,
+  }), { sessionId: null, discussMessageId: 'dm-3', session: null })
+})
+
 test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording', () => {
   assert.equal(/全局/.test(source), false, 'pa-cockpit.js must not contain 全局')
   assert.equal(/\bglobal\b/i.test(source), false, 'pa-cockpit.js must not contain Global')
@@ -253,6 +378,8 @@ test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording
     '已连 {n} 台设备', '已切换至新 PA 会话，全部记忆档案已完整保留。', '运行时配置已更新。',
     '待拍板', '品位卡', '验证规则', '活跃主线', '蒸馏记录', '私密会话',
     '跟 PA 聊聊', '仅此一次', '草稿试跑', '信任此类', '忽略降权', '本地待处理',
+    '新话题', '当前对话已蒸馏归档，已开启新话题', '@ 提及伙伴或工作区',
+    '伙伴记忆进化', '伙伴配置调优', '新建伙伴提案', '指挥 →',
   ]
   for (const key of paKeys) {
     const row = messagesTable.messages[key]

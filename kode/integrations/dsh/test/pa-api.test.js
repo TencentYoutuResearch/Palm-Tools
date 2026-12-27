@@ -12,6 +12,10 @@ test('resolvePaBackendRoute maps all PA endpoints and rejects traversal or inval
     method: 'PUT', path: '/api/v1/pa/runtime', hasBody: true,
   })
   assert.equal(resolvePaBackendRoute('GET', '/api/kode/pa/runtime', new URLSearchParams()), null)
+  assert.deepEqual(resolvePaBackendRoute('POST', '/api/kode/pa/threads/rotate', new URLSearchParams()), {
+    method: 'POST', path: '/api/v1/pa/threads/rotate', hasBody: true,
+  })
+  assert.equal(resolvePaBackendRoute('GET', '/api/kode/pa/threads/rotate', new URLSearchParams()), null)
   assert.deepEqual(resolvePaBackendRoute('POST', '/api/kode/pa/messages', new URLSearchParams()), {
     method: 'POST', path: '/api/v1/pa/messages', hasBody: true,
   })
@@ -165,6 +169,14 @@ test('registerPaApi forwards model and backend_key on POST /messages and returns
           rotated: true,
         }
       }
+      if (path === '/api/v1/pa/threads/rotate') {
+        return {
+          rotated: true,
+          previous_session_id: '42',
+          archived_episode_id: 'ep-42',
+          active_session_cursor: null,
+        }
+      }
       return { pa_state: { active_session_cursor: '42', backend_key: 'dsh:antigravity', model: 'gemini-neon' }, devices: [] }
     },
   }
@@ -223,5 +235,19 @@ test('registerPaApi forwards model and backend_key on POST /messages and returns
     model: 'claude-sonnet-4-6',
     session_id: '88',
     rotated: true,
+  })
+
+  const rotateRes = await invoke('POST', '/api/kode/pa/threads/rotate', { summary_hint: 'archive sprint sync' })
+  assert.equal(rotateRes.status, 200)
+  assert.deepEqual(rotateRes.body, {
+    rotated: true,
+    previous_session_id: '42',
+    archived_episode_id: 'ep-42',
+    active_session_cursor: null,
+  })
+  assert.deepEqual(seen.at(-1), {
+    method: 'POST',
+    path: '/api/v1/pa/threads/rotate',
+    body: { summary_hint: 'archive sprint sync' },
   })
 })
