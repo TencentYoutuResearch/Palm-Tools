@@ -222,8 +222,8 @@ class GlassSegmentedControl<T> extends StatelessWidget {
                         ? Duration.zero
                         : const Duration(milliseconds: 180),
                     curve: Curves.easeOutCubic,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: segments.length >= 4 ? 4 : 8,
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
@@ -249,19 +249,22 @@ class GlassSegmentedControl<T> extends StatelessWidget {
                             ]
                           : null,
                     ),
-                    child: Text(
-                      segment.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: segment.value == selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                        color: segment.value == selected
-                            ? colors.onSurface
-                            : colors.onSurfaceVariant,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        segment.label,
+                        maxLines: 1,
+                        softWrap: false,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: segments.length >= 4 ? 12.5 : 13,
+                          fontWeight: segment.value == selected
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: segment.value == selected
+                              ? colors.onSurface
+                              : colors.onSurfaceVariant,
+                        ),
                       ),
                     ),
                   ),

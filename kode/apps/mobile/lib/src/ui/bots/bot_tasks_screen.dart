@@ -241,7 +241,7 @@ class _BotTasksScreenState extends ConsumerState<BotTasksScreen> {
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 24),
       itemCount: filtered.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (context, index) => _TaskCard(
+      itemBuilder: (context, index) => BotTaskCard(
         key: ValueKey('task-${filtered[index].id}'),
         task: filtered[index],
         busy: _busyTaskIds.contains(filtered[index].id),
@@ -604,8 +604,8 @@ String _decisionSupport(BotTask task, {bool detail = false}) {
   return '';
 }
 
-class _TaskCard extends StatelessWidget {
-  const _TaskCard({
+class BotTaskCard extends StatelessWidget {
+  const BotTaskCard({
     super.key,
     required this.task,
     required this.busy,

@@ -1,5 +1,6 @@
-/// PA Cockpit screen (Scheme A): Chat / Inbox / Partners segmented glass view
-/// with top-right Memory Archive circular glass button.
+/// PA Unified Hub screen (Plan A): 4-segment frosted glass capsule
+/// (`对话 / 任务 / 伙伴 / 记忆`) consolidating PA chat, PA proposals + Bot Tasks,
+/// synced partners, and shared memory + PA Memory Archive.
 library;
 
 import 'dart:async';
@@ -10,18 +11,45 @@ import 'package:go_router/go_router.dart';
 
 import '../../api/api_client.dart';
 import '../../l10n/app_strings.dart';
+import '../../protocol/bot_tasks.dart';
 import '../../protocol/pa.dart';
 import '../../state/pa_providers.dart';
+import '../../state/providers.dart';
+import '../bots/bot_tasks_screen.dart';
 import '../glass.dart';
+import '../memory/memory_screen.dart';
 import '../theme.dart';
 import 'pa_entry_card.dart';
+import 'pa_memory_screen.dart';
 
-enum PaCockpitTab { chat, inbox, partners }
+enum PaCockpitTab { chat, tasks, partners, memory }
+
+enum PaMemorySubTab { pending, library, archive }
+
+enum UnifiedTaskFilter { pending, inProgress, waiting, all }
+
+PaCockpitTab parsePaCockpitTab(String? raw) => switch (raw?.trim()) {
+  'chat' => PaCockpitTab.chat,
+  'partners' => PaCockpitTab.partners,
+  'memory' => PaCockpitTab.memory,
+  _ => PaCockpitTab.tasks,
+};
+
+PaMemorySubTab parsePaMemorySubTab(String? raw) => switch (raw?.trim()) {
+  'library' => PaMemorySubTab.library,
+  'archive' => PaMemorySubTab.archive,
+  _ => PaMemorySubTab.pending,
+};
 
 class PaCockpitScreen extends ConsumerStatefulWidget {
-  const PaCockpitScreen({super.key, this.initialTab = PaCockpitTab.inbox});
+  const PaCockpitScreen({
+    super.key,
+    this.initialTab = PaCockpitTab.tasks,
+    this.initialMemorySubTab = PaMemorySubTab.pending,
+  });
 
   final PaCockpitTab initialTab;
+  final PaMemorySubTab initialMemorySubTab;
 
   @override
   ConsumerState<PaCockpitScreen> createState() => _PaCockpitScreenState();
@@ -29,16 +57,20 @@ class PaCockpitScreen extends ConsumerStatefulWidget {
 
 class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   late PaCockpitTab _tab;
+  late PaMemorySubTab _memorySubTab;
+  UnifiedTaskFilter _taskFilter = UnifiedTaskFilter.pending;
   final TextEditingController _chatCtrl = TextEditingController();
   final FocusNode _chatFocus = FocusNode();
   PaProposal? _contextProposal;
   final Set<String> _reviewingIds = <String>{};
+  final Set<String> _busyBotTaskIds = <String>{};
   bool _sending = false;
 
   @override
   void initState() {
     super.initState();
     _tab = widget.initialTab;
+    _memorySubTab = widget.initialMemorySubTab;
   }
 
   @override
@@ -49,10 +81,61 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   }
 
   Future<void> _refreshAll() async {
+    ref.invalidate(botRosterProvider);
+    invalidateSharedMemoryProviders(ref);
     await Future.wait([
       ref.read(paStateProvider.notifier).refresh(),
       ref.read(paProposalsProvider.notifier).refresh(),
+      ref.read(paProfileProvider.notifier).refresh(),
+      ref.read(botTasksProvider.notifier).refresh(),
     ]);
+  }
+
+  void _selectTaskFilter(UnifiedTaskFilter next) {
+    setState(() => _taskFilter = next);
+    final desiredPaFilter = next == UnifiedTaskFilter.all
+        ? PaProposalFilter.all
+        : PaProposalFilter.pending;
+    if (ref.read(paProposalFilterProvider) != desiredPaFilter) {
+      ref.read(paProposalFilterProvider.notifier).state = desiredPaFilter;
+    }
+  }
+
+  Future<void> _runBotTaskAction(
+    String taskId,
+    Future<void> Function() action, {
+    required String fallback,
+  }) async {
+    if (_busyBotTaskIds.contains(taskId)) return;
+    setState(() => _busyBotTaskIds.add(taskId));
+    try {
+      await action();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is ApiException
+                ? (error.detail.isNotEmpty ? error.detail : error.error)
+                : fallback,
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _busyBotTaskIds.remove(taskId));
+    }
+  }
+
+  Future<void> _openBotTaskDetail(BotTask task) {
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      return router.push('/bots/tasks/${Uri.encodeComponent(task.id)}');
+    }
+    return Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => BotTaskDetailScreen(taskId: task.id),
+      ),
+    );
   }
 
   Future<void> _sendMessage() async {
@@ -138,20 +221,25 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     final colors = Theme.of(context).colorScheme;
     final stateAsync = ref.watch(paStateProvider);
     final proposalsAsync = ref.watch(paProposalsProvider);
+    final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
+    final memoryPendingCount = ref.watch(memoryPendingCountProvider);
     final stateResult = stateAsync.valueOrNull;
     final stateData = stateResult?.data;
-    final unsupported =
+    final paUnsupported =
         stateResult?.unsupported == true ||
         proposalsAsync.valueOrNull?.unsupported == true;
-    final pendingCount = stateData?.pendingProposalsCount ?? 0;
+    final paPendingCount = paUnsupported
+        ? 0
+        : (stateData?.pendingProposalsCount ?? 0);
+    final tasksPendingCount = paPendingCount + botTaskPendingCount;
     final devices = stateData?.devices ?? const <PaDeviceSummary>[];
 
-    final inboxLabel = pendingCount > 0
-        ? '${s.paTabInbox} $pendingCount'
-        : s.paTabInbox;
-    final partnersLabel = devices.isNotEmpty
-        ? '${s.paTabPartners} ${devices.length}'
-        : s.paTabPartners;
+    final tasksLabel = tasksPendingCount > 0
+        ? '${s.paTabTasks} $tasksPendingCount'
+        : s.paTabTasks;
+    final memoryLabel = memoryPendingCount > 0
+        ? '${s.paTabMemory} $memoryPendingCount'
+        : s.paTabMemory;
 
     return GlassScaffold(
       body: SafeArea(
@@ -172,30 +260,45 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                     key: const ValueKey('pa-seg-chat'),
                   ),
                   (
-                    value: PaCockpitTab.inbox,
-                    label: inboxLabel,
-                    key: const ValueKey('pa-seg-inbox'),
+                    value: PaCockpitTab.tasks,
+                    label: tasksLabel,
+                    key: const ValueKey('pa-seg-tasks'),
                   ),
                   (
                     value: PaCockpitTab.partners,
-                    label: partnersLabel,
+                    label: s.paTabPartners,
                     key: const ValueKey('pa-seg-partners'),
+                  ),
+                  (
+                    value: PaCockpitTab.memory,
+                    label: memoryLabel,
+                    key: const ValueKey('pa-seg-memory'),
                   ),
                 ],
               ),
             ),
             Expanded(
-              child: unsupported
-                  ? _PaUnsupportedCard(onRetry: _refreshAll)
-                  : switch (_tab) {
-                      PaCockpitTab.chat => _buildChatTab(context, s, colors),
-                      PaCockpitTab.inbox => _buildInboxTab(context, s, colors),
-                      PaCockpitTab.partners => _buildPartnersTab(
-                        context,
-                        s,
-                        colors,
-                      ),
-                    },
+              child: switch (_tab) {
+                PaCockpitTab.chat =>
+                  paUnsupported
+                      ? _PaUnsupportedCard(onRetry: _refreshAll)
+                      : _buildChatTab(context, s, colors),
+                PaCockpitTab.tasks => _buildTasksTab(
+                  context,
+                  s,
+                  colors,
+                  paUnsupported: paUnsupported,
+                ),
+                PaCockpitTab.partners =>
+                  paUnsupported
+                      ? _PaUnsupportedCard(onRetry: _refreshAll)
+                      : _buildPartnersTab(context, s, colors),
+                PaCockpitTab.memory => _buildMemoryTab(
+                  context,
+                  s,
+                  memoryPendingCount,
+                ),
+              },
             ),
           ],
         ),
@@ -299,13 +402,13 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
             blur: true,
             subtle: true,
             child: IconButton(
-              key: const ValueKey('pa-memory-archive-button'),
-              tooltip: s.paMemoryArchive,
+              key: const ValueKey('pa-refresh-button'),
+              tooltip: s.glassLiveSync,
               constraints: const BoxConstraints.tightFor(width: 36, height: 36),
               padding: EdgeInsets.zero,
-              onPressed: () => context.push('/pa/memory'),
+              onPressed: _refreshAll,
               icon: Icon(
-                Icons.auto_stories_outlined,
+                Icons.refresh_rounded,
                 size: 18,
                 color: colors.onSurface,
               ),
@@ -489,101 +592,232 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     );
   }
 
-  Widget _buildInboxTab(
+  Widget _buildTasksTab(
     BuildContext context,
     AppStrings s,
-    ColorScheme colors,
-  ) {
-    final filter = ref.watch(paProposalFilterProvider);
+    ColorScheme colors, {
+    required bool paUnsupported,
+  }) {
     final proposalsAsync = ref.watch(paProposalsProvider);
+    final botTasksAsync = ref.watch(botTasksProvider);
+
+    final allBotTasks = botTasksAsync.valueOrNull ?? const <BotTask>[];
+    final paProposals = paUnsupported
+        ? const <PaProposal>[]
+        : (proposalsAsync.valueOrNull?.data ?? const <PaProposal>[]);
+
+    final pendingPa = paProposals
+        .where((p) => p.isPending)
+        .toList(growable: false);
+    final pendingBotTasks = allBotTasks
+        .where((t) => t.status == BotTaskStatus.needsUser)
+        .toList(growable: false);
+    final inProgressBotTasks = allBotTasks
+        .where((t) => t.status == BotTaskStatus.inProgress)
+        .toList(growable: false);
+    final waitingBotTasks = allBotTasks
+        .where((t) => t.status == BotTaskStatus.waiting)
+        .toList(growable: false);
+
+    final pendingTotal = pendingPa.length + pendingBotTasks.length;
+    final inProgressTotal = inProgressBotTasks.length;
+    final waitingTotal = waitingBotTasks.length;
+    final allTotal = paProposals.length + allBotTasks.length;
+
+    final visibleProposals = switch (_taskFilter) {
+      UnifiedTaskFilter.pending => pendingPa,
+      UnifiedTaskFilter.inProgress => const <PaProposal>[],
+      UnifiedTaskFilter.waiting => const <PaProposal>[],
+      UnifiedTaskFilter.all => paProposals,
+    };
+    final visibleBotTasks = switch (_taskFilter) {
+      UnifiedTaskFilter.pending => pendingBotTasks,
+      UnifiedTaskFilter.inProgress => inProgressBotTasks,
+      UnifiedTaskFilter.waiting => waitingBotTasks,
+      UnifiedTaskFilter.all => allBotTasks,
+    };
+
+    String chipLabel(String base, int count) =>
+        count > 0 ? '$base $count' : base;
+
+    final isInitialLoading =
+        (proposalsAsync.isLoading && !paUnsupported && paProposals.isEmpty) &&
+        (botTasksAsync.isLoading && allBotTasks.isEmpty);
 
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
           child: Row(
             children: [
               _FilterChipButton(
-                key: const ValueKey('pa-inbox-filter-pending'),
-                label: s.paFilterPending,
-                selected: filter == PaProposalFilter.pending,
-                onTap: () => ref.read(paProposalFilterProvider.notifier).state =
-                    PaProposalFilter.pending,
+                key: const ValueKey('pa-tasks-filter-pending'),
+                label: chipLabel(s.paTasksFilterPending, pendingTotal),
+                selected: _taskFilter == UnifiedTaskFilter.pending,
+                onTap: () => _selectTaskFilter(UnifiedTaskFilter.pending),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 7),
               _FilterChipButton(
-                key: const ValueKey('pa-inbox-filter-all'),
-                label: s.paFilterAll,
-                selected: filter == PaProposalFilter.all,
-                onTap: () => ref.read(paProposalFilterProvider.notifier).state =
-                    PaProposalFilter.all,
+                key: const ValueKey('pa-tasks-filter-in_progress'),
+                label: chipLabel(s.paTasksFilterInProgress, inProgressTotal),
+                selected: _taskFilter == UnifiedTaskFilter.inProgress,
+                onTap: () => _selectTaskFilter(UnifiedTaskFilter.inProgress),
               ),
-              const Spacer(),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: Icon(
-                  Icons.refresh_rounded,
-                  size: 18,
-                  color: colors.onSurfaceVariant,
-                ),
-                onPressed: _refreshAll,
+              const SizedBox(width: 7),
+              _FilterChipButton(
+                key: const ValueKey('pa-tasks-filter-waiting'),
+                label: chipLabel(s.paTasksFilterWaiting, waitingTotal),
+                selected: _taskFilter == UnifiedTaskFilter.waiting,
+                onTap: () => _selectTaskFilter(UnifiedTaskFilter.waiting),
+              ),
+              const SizedBox(width: 7),
+              _FilterChipButton(
+                key: const ValueKey('pa-tasks-filter-all'),
+                label: chipLabel(s.paFilterAll, allTotal),
+                selected: _taskFilter == UnifiedTaskFilter.all,
+                onTap: () => _selectTaskFilter(UnifiedTaskFilter.all),
               ),
             ],
           ),
         ),
         Expanded(
-          child: proposalsAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (err, _) => _PaErrorCard(
-              message: '$err',
-              onRetry: () => ref.read(paProposalsProvider.notifier).refresh(),
-            ),
-            data: (result) {
-              if (result.unsupported) {
-                return _PaUnsupportedCard(onRetry: _refreshAll);
-              }
-              final items = result.data ?? const <PaProposal>[];
-              if (items.isEmpty) {
-                return ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-                  children: [
-                    GlassSurface(
-                      radius: 18,
-                      blur: true,
-                      padding: const EdgeInsets.all(18),
-                      child: Center(
-                        child: Text(
-                          filter == PaProposalFilter.pending
-                              ? s.paInboxEmpty
-                              : s.paInboxAllEmpty,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            color: colors.onSurfaceVariant,
-                          ),
+          child: isInitialLoading
+              ? const Center(child: CircularProgressIndicator())
+              : RefreshIndicator(
+                  onRefresh: _refreshAll,
+                  child: visibleProposals.isEmpty && visibleBotTasks.isEmpty
+                      ? ListView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                          children: [
+                            GlassSurface(
+                              radius: 18,
+                              blur: true,
+                              padding: const EdgeInsets.all(18),
+                              child: Center(
+                                child: Text(
+                                  _taskFilter == UnifiedTaskFilter.pending
+                                      ? s.paTasksEmptyPending
+                                      : s.paTasksEmptyFiltered,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        )
+                      : ListView.separated(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
+                          itemCount:
+                              visibleProposals.length + visibleBotTasks.length,
+                          separatorBuilder: (_, _) =>
+                              const SizedBox(height: 10),
+                          itemBuilder: (context, index) {
+                            if (index < visibleProposals.length) {
+                              final proposal = visibleProposals[index];
+                              return _PaProposalCard(
+                                proposal: proposal,
+                                busy: _reviewingIds.contains(proposal.id),
+                                onAction: (action) =>
+                                    _reviewProposal(proposal, action),
+                              );
+                            }
+                            final task =
+                                visibleBotTasks[index -
+                                    visibleProposals.length];
+                            return BotTaskCard(
+                              key: ValueKey('task-${task.id}'),
+                              task: task,
+                              busy: _busyBotTaskIds.contains(task.id),
+                              onProposal: (action) => _runBotTaskAction(
+                                task.id,
+                                () => ref
+                                    .read(botTasksProvider.notifier)
+                                    .reviewProposal(task.id, action),
+                                fallback: s.reviewFailed,
+                              ),
+                              onReview: (approve, note) => _runBotTaskAction(
+                                task.id,
+                                () => ref
+                                    .read(botTasksProvider.notifier)
+                                    .review(
+                                      task.id,
+                                      approve: approve,
+                                      note: note,
+                                    ),
+                                fallback: s.reviewFailed,
+                              ),
+                              onStatus: (status, reason) => _runBotTaskAction(
+                                task.id,
+                                () => ref
+                                    .read(botTasksProvider.notifier)
+                                    .updateStatus(
+                                      task.id,
+                                      status,
+                                      reason: reason,
+                                    ),
+                                fallback: s.updateFailed,
+                              ),
+                              onOpen: () => _openBotTaskDetail(task),
+                            );
+                          },
                         ),
-                      ),
-                    ),
-                  ],
-                );
-              }
-              return RefreshIndicator(
-                onRefresh: _refreshAll,
-                child: ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
-                  itemCount: items.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (context, index) {
-                    final proposal = items[index];
-                    return _PaProposalCard(
-                      proposal: proposal,
-                      busy: _reviewingIds.contains(proposal.id),
-                      onAction: (action) => _reviewProposal(proposal, action),
-                    );
-                  },
                 ),
-              );
-            },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMemoryTab(
+    BuildContext context,
+    AppStrings s,
+    int memoryPendingCount,
+  ) {
+    final pendingLabel = memoryPendingCount > 0
+        ? '${s.paMemorySubPending} $memoryPendingCount'
+        : s.paMemorySubPending;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+          child: Row(
+            children: [
+              _FilterChipButton(
+                key: const ValueKey('pa-mem-sub-pending'),
+                label: pendingLabel,
+                selected: _memorySubTab == PaMemorySubTab.pending,
+                onTap: () =>
+                    setState(() => _memorySubTab = PaMemorySubTab.pending),
+              ),
+              const SizedBox(width: 7),
+              _FilterChipButton(
+                key: const ValueKey('pa-mem-sub-library'),
+                label: s.paMemorySubLibrary,
+                selected: _memorySubTab == PaMemorySubTab.library,
+                onTap: () =>
+                    setState(() => _memorySubTab = PaMemorySubTab.library),
+              ),
+              const SizedBox(width: 7),
+              _FilterChipButton(
+                key: const ValueKey('pa-mem-sub-archive'),
+                label: s.paMemoryArchive,
+                selected: _memorySubTab == PaMemorySubTab.archive,
+                onTap: () =>
+                    setState(() => _memorySubTab = PaMemorySubTab.archive),
+              ),
+            ],
           ),
+        ),
+        Expanded(
+          child: switch (_memorySubTab) {
+            PaMemorySubTab.pending => const SharedMemoryPendingView(),
+            PaMemorySubTab.library => const SharedMemoryLibraryView(),
+            PaMemorySubTab.archive => const PaMemoryArchiveBody(),
+          },
         ),
       ],
     );

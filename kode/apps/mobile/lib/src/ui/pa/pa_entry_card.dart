@@ -1,5 +1,5 @@
-/// Compact frosted-glass PA entry card placed above the Partners section in
-/// the Sessions tab (Scheme A).
+/// Compact frosted-glass PA Unified Hub entry card placed above the Partners
+/// section in the Sessions tab (Plan A).
 library;
 
 import 'package:flutter/material.dart';
@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../l10n/app_strings.dart';
 import '../../state/pa_providers.dart';
+import '../../state/providers.dart';
 import '../glass.dart';
 
 /// Signature PA gradient orb badge used in the entry card and cockpit.
@@ -70,29 +71,41 @@ class PaEntryCard extends ConsumerWidget {
 
     final paStateAsync = ref.watch(paStateProvider);
     final paProfileAsync = ref.watch(paProfileProvider);
+    final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
+    final memoryPendingCount = ref.watch(memoryPendingCountProvider);
 
     final stateResult = paStateAsync.valueOrNull;
     final stateData = stateResult?.data;
     final unsupported = stateResult?.unsupported == true;
-    final activeThreads = paProfileAsync.valueOrNull?.data?.activeThreads ?? const [];
+    final activeThreads =
+        paProfileAsync.valueOrNull?.data?.activeThreads ?? const [];
 
-    final pendingCount = stateData?.pendingProposalsCount ?? 0;
+    final paPendingCount = unsupported
+        ? 0
+        : (stateData?.pendingProposalsCount ?? 0);
+    final tasksPendingCount = paPendingCount + botTaskPendingCount;
+    final totalPendingCount = tasksPendingCount + memoryPendingCount;
     final onlineCount = stateData?.onlineDeviceCount ?? 0;
 
     final String summaryLine;
-    if (unsupported) {
-      summaryLine = s.paUnsupportedShort;
-    } else if (activeThreads.isNotEmpty &&
+    if (!unsupported &&
+        activeThreads.isNotEmpty &&
         activeThreads.first.summary.trim().isNotEmpty) {
       summaryLine = activeThreads.first.summary.trim();
-    } else if (onlineCount > 0) {
-      summaryLine = s.paDevicesOnlineCount(onlineCount);
+    } else if (unsupported && totalPendingCount == 0) {
+      summaryLine = s.paUnsupportedShort;
+    } else if (!unsupported && onlineCount > 0) {
+      summaryLine = s.paEntryDefaultSubtitle;
     } else {
       summaryLine = s.paEntryDefaultSubtitle;
     }
 
+    final dividerColor = dark
+        ? Colors.white.withValues(alpha: .08)
+        : colors.onSurface.withValues(alpha: .07);
+
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: 8),
       child: GlassSurface(
         key: const ValueKey('pa-entry-card'),
         radius: 18,
@@ -112,104 +125,165 @@ class PaEntryCard extends ConsumerWidget {
                 ],
               ),
             ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-              child: Row(
-                children: [
-                  const PaOrbBadge(size: 32, radius: 10),
-                  const SizedBox(width: 11),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(13, 11, 13, 10),
+                  child: Row(
+                    children: [
+                      const PaOrbBadge(size: 34, radius: 11),
+                      const SizedBox(width: 11),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              s.paTitle,
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                                color: colors.onSurface,
-                                letterSpacing: -0.2,
-                              ),
-                            ),
-                            if (!unsupported && onlineCount > 0) ...[
-                              const SizedBox(width: 7),
-                              Container(
-                                width: 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: colors.primary,
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: colors.primary.withValues(
-                                        alpha: .45,
-                                      ),
-                                      blurRadius: 6,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  s.paDevicesOnlineCount(onlineCount),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                            Row(
+                              children: [
+                                Text(
+                                  s.paTitle,
                                   style: TextStyle(
-                                    fontSize: 11,
-                                    color: colors.onSurfaceVariant,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: colors.onSurface,
+                                    letterSpacing: -0.2,
                                   ),
                                 ),
+                                if (!unsupported && onlineCount > 0) ...[
+                                  const SizedBox(width: 7),
+                                  Container(
+                                    width: 5.5,
+                                    height: 5.5,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: colors.primary,
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: colors.primary.withValues(
+                                            alpha: .45,
+                                          ),
+                                          blurRadius: 6,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Flexible(
+                                    child: Text(
+                                      s.paDevicesOnlineCount(onlineCount),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              summaryLine,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.onSurfaceVariant,
                               ),
-                            ],
+                            ),
                           ],
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          summaryLine,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: colors.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 8),
+                      if (totalPendingCount > 0) ...[
+                        Container(
+                          key: const ValueKey('pa-entry-pending-badge'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.primary,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            s.paHubPendingCount(totalPendingCount),
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: colors.onPrimary,
+                            ),
                           ),
                         ),
+                        const SizedBox(width: 4),
                       ],
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  key: const ValueKey('pa-entry-hub-strip'),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      top: BorderSide(color: dividerColor, width: 0.5),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  if (!unsupported && pendingCount > 0) ...[
-                    Container(
-                      key: const ValueKey('pa-entry-pending-badge'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.primary,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        s.paPendingCount(pendingCount),
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: colors.onPrimary,
+                  padding: const EdgeInsets.fromLTRB(13, 7, 13, 7),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text.rich(
+                          TextSpan(
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: colors.onSurfaceVariant,
+                            ),
+                            children: [
+                              TextSpan(text: '${s.paTabChat} · ${s.paTabTasks}'),
+                              if (tasksPendingCount > 0)
+                                TextSpan(
+                                  text: ' $tasksPendingCount',
+                                  style: TextStyle(
+                                    color: colors.primary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              TextSpan(
+                                text:
+                                    ' · ${s.paTabPartners} · ${s.paTabMemory}',
+                              ),
+                              if (memoryPendingCount > 0)
+                                TextSpan(
+                                  text: ' $memoryPendingCount',
+                                  style: TextStyle(
+                                    color: colors.primary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 4),
-                  ],
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 18,
-                    color: colors.onSurfaceVariant,
+                      const SizedBox(width: 8),
+                      Text(
+                        s.paHubLabel,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colors.onSurfaceVariant.withValues(alpha: .85),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),

@@ -15,14 +15,78 @@ import '../../protocol/pa.dart';
 import '../../state/pa_providers.dart';
 import '../glass.dart';
 
-class PaMemoryScreen extends ConsumerStatefulWidget {
+class PaMemoryScreen extends ConsumerWidget {
   const PaMemoryScreen({super.key});
 
   @override
-  ConsumerState<PaMemoryScreen> createState() => _PaMemoryScreenState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = AppStrings.of(context);
+    final colors = Theme.of(context).colorScheme;
+
+    return GlassScaffold(
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 6, 12, 6),
+              child: Row(
+                children: [
+                  IconButton(
+                    key: const ValueKey('pa-memory-back-button'),
+                    onPressed: () {
+                      if (context.canPop()) {
+                        context.pop();
+                      } else {
+                        context.go('/pa');
+                      }
+                    },
+                    icon: Icon(
+                      Icons.chevron_left_rounded,
+                      size: 26,
+                      color: colors.onSurface,
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      s.paMemoryArchive,
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () =>
+                        ref.read(paProfileProvider.notifier).refresh(),
+                    icon: Icon(
+                      Icons.refresh_rounded,
+                      size: 19,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Expanded(child: PaMemoryArchiveBody()),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
-class _PaMemoryScreenState extends ConsumerState<PaMemoryScreen> {
+/// Embeddable body for PA Memory Archive (used by both `/pa/memory` and the
+/// PA Unified Hub `记忆 -> 记忆档案` sub-tab).
+class PaMemoryArchiveBody extends ConsumerStatefulWidget {
+  const PaMemoryArchiveBody({super.key});
+
+  @override
+  ConsumerState<PaMemoryArchiveBody> createState() =>
+      _PaMemoryArchiveBodyState();
+}
+
+class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
   Future<void> _editTasteSlot(PaTasteSlot slot, String currentValue) async {
     final s = AppStrings.of(context);
     final saved = await showModalBottomSheet<String>(
@@ -140,67 +204,21 @@ class _PaMemoryScreenState extends ConsumerState<PaMemoryScreen> {
     final colors = Theme.of(context).colorScheme;
     final profileAsync = ref.watch(paProfileProvider);
 
-    return GlassScaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 6, 12, 6),
-              child: Row(
-                children: [
-                  IconButton(
-                    key: const ValueKey('pa-memory-back-button'),
-                    onPressed: () {
-                      if (context.canPop()) {
-                        context.pop();
-                      } else {
-                        context.go('/pa');
-                      }
-                    },
-                    icon: Icon(
-                      Icons.chevron_left_rounded,
-                      size: 26,
-                      color: colors.onSurface,
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      s.paMemoryArchive,
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        color: colors.onSurface,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () =>
-                        ref.read(paProfileProvider.notifier).refresh(),
-                    icon: Icon(
-                      Icons.refresh_rounded,
-                      size: 19,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: profileAsync.when(
-                loading: () => const Center(child: CircularProgressIndicator()),
-                error: (err, _) => Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: GlassSurface(
-                    radius: 18,
-                    blur: true,
-                    padding: const EdgeInsets.all(16),
-                    child: Text(
-                      '$err',
-                      style: TextStyle(color: colors.onSurfaceVariant),
-                    ),
-                  ),
-                ),
-                data: (result) {
+    return profileAsync.when(
+      loading: () => const Center(child: CircularProgressIndicator()),
+      error: (err, _) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: GlassSurface(
+          radius: 18,
+          blur: true,
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            '$err',
+            style: TextStyle(color: colors.onSurfaceVariant),
+          ),
+        ),
+      ),
+      data: (result) {
                   if (result.unsupported) {
                     return ListView(
                       padding: const EdgeInsets.all(16),
@@ -325,11 +343,6 @@ class _PaMemoryScreenState extends ConsumerState<PaMemoryScreen> {
                     ),
                   );
                 },
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 

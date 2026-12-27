@@ -11,6 +11,7 @@ import 'package:kode_mobile/src/protocol/memory.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/memory/memory_screen.dart';
+import 'package:kode_mobile/src/ui/pa/pa_cockpit_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/sessions_screen.dart';
 
 Endpoint endpoint(String url) => Endpoint(
@@ -212,6 +213,7 @@ void main() {
       final router = GoRouter(
         routes: [
           GoRoute(path: '/', builder: (_, _) => const SessionsScreen()),
+          GoRoute(path: '/pa', builder: (_, _) => const PaCockpitScreen()),
           GoRoute(path: '/memory', builder: (_, _) => const MemoryScreen()),
         ],
       );
@@ -226,10 +228,14 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final button = find.byKey(const ValueKey('sessions-memory-button'));
-      Finder badge(String count) =>
-          find.descendant(of: button, matching: find.text(count));
-      expect(badge('1'), findsOneWidget);
+      // Top bar no longer carries a standalone memory icon; PA Hub aggregates it.
+      expect(find.byKey(const ValueKey('sessions-memory-button')), findsNothing);
+      final paEntry = find.byKey(const ValueKey('pa-entry-card'));
+      expect(paEntry, findsOneWidget);
+      expect(
+        find.descendant(of: paEntry, matching: find.text('1 pending')),
+        findsOneWidget,
+      );
       events.add(
         Envelope.fromJson({
           'type': 'memory.pending',
@@ -239,16 +245,20 @@ void main() {
         }),
       );
       await tester.pumpAndSettle();
-      expect(badge('3'), findsOneWidget);
-      await tester.tap(button);
+      expect(
+        find.descendant(of: paEntry, matching: find.text('3 pending')),
+        findsOneWidget,
+      );
+      await tester.tap(paEntry);
       await tester.pumpAndSettle();
-      expect(find.text('Pending Review (3)'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
+      await tester.pumpAndSettle();
+      expect(find.text('Pending 3'), findsOneWidget);
       expect(find.text('Review this fact'), findsOneWidget);
       await tester.tap(find.text('Approve'));
       await tester.pumpAndSettle();
-      expect(find.text('Pending Review (0)'), findsOneWidget);
       expect(find.text('No memories waiting for review'), findsOneWidget);
-      await tester.tap(find.text('Memory Library'));
+      await tester.tap(find.byKey(const ValueKey('pa-mem-sub-library')));
       await tester.pumpAndSettle();
       expect(find.text('Recent fact'), findsOneWidget);
       await tester.enterText(
@@ -263,8 +273,7 @@ void main() {
       expect(find.text('Full fact body', findRichText: true), findsOneWidget);
       router.go('/');
       await tester.pumpAndSettle();
-      expect(badge('3'), findsNothing);
-      expect(badge('0'), findsNothing);
+      expect(find.byKey(const ValueKey('pa-entry-pending-badge')), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );

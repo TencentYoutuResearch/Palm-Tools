@@ -13,6 +13,7 @@ import 'package:kode_mobile/src/protocol/memory.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/bots/bot_tasks_screen.dart';
+import 'package:kode_mobile/src/ui/pa/pa_cockpit_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/sessions_screen.dart';
 
 final _endpoint = Endpoint(
@@ -605,6 +606,7 @@ void main() {
     final router = GoRouter(
       routes: [
         GoRoute(path: '/', builder: (_, _) => const SessionsScreen()),
+        GoRoute(path: '/pa', builder: (_, _) => const PaCockpitScreen()),
         GoRoute(path: '/bots/tasks', builder: (_, _) => const BotTasksScreen()),
       ],
     );
@@ -617,25 +619,22 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final button = find.byKey(const ValueKey('sessions-bot-tasks-button'));
-    expect(button, findsOneWidget);
-    final badge = tester.widget<Badge>(
-      find.descendant(of: button, matching: find.byType(Badge)),
-    );
-    expect(badge.isLabelVisible, isTrue);
     expect(
-      badge.backgroundColor,
-      equals(Theme.of(tester.element(button)).colorScheme.error),
+      find.byKey(const ValueKey('sessions-bot-tasks-button')),
+      findsNothing,
     );
+    final paEntry = find.byKey(const ValueKey('pa-entry-card'));
+    expect(paEntry, findsOneWidget);
     expect(
-      find.descendant(of: button, matching: find.text('2')),
+      find.descendant(of: paEntry, matching: find.text('2 pending')),
       findsOneWidget,
     );
 
-    await tester.tap(button);
+    await tester.tap(paEntry);
     await tester.pumpAndSettle();
-    expect(find.text('2 waiting for your decision'), findsOneWidget);
-    expect(find.text('Needs you 2'), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsOneWidget);
+    expect(find.text('Tasks 2'), findsOneWidget);
+    expect(find.text('Pending 2'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -660,6 +659,7 @@ void main() {
     final router = GoRouter(
       routes: [
         GoRoute(path: '/', builder: (_, _) => const SessionsScreen()),
+        GoRoute(path: '/pa', builder: (_, _) => const PaCockpitScreen()),
         GoRoute(path: '/bots/tasks', builder: (_, _) => const BotTasksScreen()),
       ],
     );
@@ -672,12 +672,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final button = find.byKey(const ValueKey('sessions-bot-tasks-button'));
-    final badge = tester.widget<Badge>(
-      find.descendant(of: button, matching: find.byType(Badge)),
+    expect(
+      find.byKey(const ValueKey('sessions-bot-tasks-button')),
+      findsNothing,
     );
-    expect(badge.isLabelVisible, isFalse);
-    expect(find.descendant(of: button, matching: find.text('0')), findsNothing);
+    expect(find.byKey(const ValueKey('pa-entry-pending-badge')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

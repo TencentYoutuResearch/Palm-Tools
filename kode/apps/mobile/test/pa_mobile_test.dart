@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/l10n/app_strings.dart';
+import 'package:kode_mobile/src/protocol/bot_tasks.dart';
+import 'package:kode_mobile/src/protocol/memory.dart';
 import 'package:kode_mobile/src/protocol/pa.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
 import 'package:kode_mobile/src/state/providers.dart';
@@ -37,6 +39,66 @@ class _FakePaApi extends ApiClient {
   final List<Map<String, dynamic>> profileUpdates = [];
   final List<String> deletedEpisodeIds = [];
   int clearEpisodesCalls = 0;
+
+  List<BotTask> botTasks = [
+    BotTask.fromJson({
+      'id': 'bt-plan-1',
+      'bot': 'bot-k',
+      'title': '重构 SessionsScreen 与统一中枢路由',
+      'kind': BotTaskKind.plan,
+      'status': BotTaskStatus.needsUser,
+      'detail': '收口首页 3 处冗余入口至 PA 统一中枢',
+      'payload': {
+        'steps': [
+          {'title': '精简顶栏按钮并合并未读角标计数'},
+          {'title': '合并 BotTasks 与 PA 提案筛选器'},
+        ],
+      },
+    }),
+    BotTask.fromJson({
+      'id': 'bt-work-1',
+      'bot': 'bot-r',
+      'title': '运行移动端全量 Widget 回归套件',
+      'kind': BotTaskKind.task,
+      'status': BotTaskStatus.inProgress,
+      'detail': 'flutter test 全量验证中',
+    }),
+    BotTask.fromJson({
+      'id': 'bt-wait-1',
+      'bot': 'bot-m',
+      'title': '等待真机构建号核验',
+      'kind': BotTaskKind.task,
+      'status': BotTaskStatus.waiting,
+      'detail': '等待黑钛机覆盖安装完成',
+    }),
+  ];
+
+  List<MemoryItem> pendingMemories = [
+    MemoryItem.fromJson({
+      'id': 'mem-p1',
+      'title': '移动端坚持 Apple 毛玻璃与星云柔蓝',
+      'kind': 'preference',
+      'scope': 'project:Palm-Tools',
+      'author': '小M',
+      'confidence': 0.94,
+      'body': '采用 BackdropFilter + 高光描边，主强调色固定 #3B66F5 / #8AB4F8。',
+    }),
+  ];
+
+  List<MemoryItem> libraryMemories = [
+    MemoryItem.fromJson({
+      'id': 'mem-l1',
+      'title': 'Worktree 清理前需核验会话活跃态',
+      'kind': 'gotcha',
+      'scope': 'project:Palm-Tools',
+      'author': '小R',
+      'body': '在线会话仍持有 worktree 引用时不得清理。',
+    }),
+  ];
+
+  final List<String> reviewedMemoryIds = [];
+  final List<({String id, bool approve})> reviewedBotTasks = [];
+  String lastMemoryQuery = '';
 
   List<PaProposal> proposals = [
     const PaProposal(
@@ -299,6 +361,81 @@ class _FakePaApi extends ApiClient {
     profile = profile.copyWith(episodes: const []);
     return count;
   }
+
+  @override
+  Future<BotBoard> getBotBoard() async =>
+      BotBoard(tasks: botTasks, revision: 1);
+
+  @override
+  Future<List<BotTask>> listBotTasks({String? bot}) async => bot == null
+      ? botTasks
+      : botTasks.where((t) => t.bot == bot).toList(growable: false);
+
+  @override
+  Future<BotTask?> changeBotTask(
+    String id, {
+    required bool approve,
+    String? note,
+  }) async {
+    reviewedBotTasks.add((id: id, approve: approve));
+    botTasks = [
+      for (final t in botTasks)
+        if (t.id == id)
+          BotTask.fromJson({
+            'id': t.id,
+            'bot': t.bot,
+            'title': t.title,
+            'kind': t.kind,
+            'status': approve
+                ? BotTaskStatus.inProgress
+                : BotTaskStatus.cancelled,
+            'detail': t.detail,
+            'payload': t.payload,
+          })
+        else
+          t,
+    ];
+    return botTasks.firstWhere((t) => t.id == id);
+  }
+
+  @override
+  Future<List<MemoryItem>> listPendingMemories() async => pendingMemories;
+
+  @override
+  Future<List<MemoryItem>> listRecentMemories({
+    int? limit,
+    int? sinceHours,
+    String? scope,
+  }) async => libraryMemories;
+
+  @override
+  Future<List<MemoryItem>> searchMemories(
+    String query, {
+    String? scope,
+    int? topK,
+  }) async {
+    lastMemoryQuery = query;
+    return libraryMemories
+        .where((m) => m.title.contains(query) || m.body.contains(query))
+        .toList();
+  }
+
+  @override
+  Future<MemoryReviewResult> reviewMemory(
+    String id,
+    MemoryVerdict verdict, {
+    String? reason,
+    String? title,
+    String? body,
+    String? scope,
+    List<String>? tags,
+  }) async {
+    reviewedMemoryIds.add(id);
+    pendingMemories = pendingMemories.where((m) => m.id != id).toList();
+    return MemoryReviewResult.fromJson({
+      'remaining_pending': pendingMemories.length,
+    });
+  }
 }
 
 Widget _wrapRouter(
@@ -426,8 +563,32 @@ void main() {
         s.paTitle,
         s.paTabChat,
         s.paTabInbox,
+        s.paTabTasks,
         s.paTabPartners,
+        s.paTabMemory,
+        s.paHubLabel,
+        s.paHubPendingCount(5),
+        s.paTasksFilterPending,
+        s.paTasksFilterInProgress,
+        s.paTasksFilterWaiting,
+        s.paTasksEmptyPending,
+        s.paTasksEmptyFiltered,
+        s.paMemorySubPending,
+        s.paMemorySubLibrary,
         s.paMemoryArchive,
+        s.memoryApprove,
+        s.memoryEdit,
+        s.memoryReject,
+        s.memoryBlacklist,
+        s.memorySearchHint,
+        s.memoryNoPending,
+        s.memoryNoRecent,
+        s.memoryNoMatch,
+        s.memoryRecentHeading,
+        s.memoryLoadFailed,
+        s.memoryReviewFailed,
+        s.memoryRationale,
+        s.memoryConfidence(94),
         s.paTasteCards,
         s.paDodRules,
         s.paActiveThreads,
@@ -490,7 +651,7 @@ void main() {
     }
   });
 
-  testWidgets('Scheme A PA entry card appears in Sessions and opens Cockpit', (
+  testWidgets('Plan A single PA Hub entry aggregates counts and opens 4-tab Cockpit', (
     tester,
   ) async {
     final api = _FakePaApi();
@@ -510,15 +671,60 @@ void main() {
     await tester.pumpWidget(_wrapRouter(api, router: router));
     await tester.pumpAndSettle();
 
+    // Redundant home icons and partner task-board link are removed in Plan A.
+    expect(find.byKey(const ValueKey('sessions-bot-tasks-button')), findsNothing);
+    expect(find.byKey(const ValueKey('sessions-memory-button')), findsNothing);
+    expect(find.byKey(const ValueKey('partners-task-board')), findsNothing);
+
+    // PA entry card aggregates 2 PA proposals + 1 BotTask + 1 Shared Memory = 4 待处理.
     expect(find.byKey(const ValueKey('pa-entry-card')), findsOneWidget);
-    expect(find.text('2 待拍板'), findsOneWidget);
+    expect(find.text('4 待处理'), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-entry-hub-strip')), findsOneWidget);
+    expect(find.text('统一中枢'), findsOneWidget);
     expect(find.text('移动端 PA 界面与记忆档案实现'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('pa-entry-card')));
     await tester.pumpAndSettle();
 
+    // 4-segment glass capsule: 对话 / 任务 3 / 伙伴 / 记忆 1
     expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-seg-chat')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-seg-tasks')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-seg-partners')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-seg-memory')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-refresh-button')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-memory-archive-button')), findsNothing);
+
+    // Unified Tasks tab shows BOTH PA proposals and Bot Tasks together.
     expect(find.text('清理 13 个滞留 worktree'), findsOneWidget);
+    expect(find.text('重构 SessionsScreen 与统一中枢路由'), findsOneWidget);
+
+    // Filter chips switch between 进行中, 等待中, 全部.
+    await tester.tap(find.byKey(const ValueKey('pa-tasks-filter-in_progress')));
+    await tester.pumpAndSettle();
+    expect(find.text('运行移动端全量 Widget 回归套件'), findsOneWidget);
+    expect(find.text('清理 13 个滞留 worktree'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('pa-tasks-filter-waiting')));
+    await tester.pumpAndSettle();
+    expect(find.text('等待真机构建号核验'), findsOneWidget);
+
+    // Switch to Memory tab: 待审核 / 记忆库 / 记忆档案 coexist.
+    await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
+    await tester.pumpAndSettle();
+    expect(find.text('移动端坚持 Apple 毛玻璃与星云柔蓝'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('memory-approve-mem-p1')));
+    await tester.pumpAndSettle();
+    expect(api.reviewedMemoryIds, ['mem-p1']);
+
+    await tester.tap(find.byKey(const ValueKey('pa-mem-sub-library')));
+    await tester.pumpAndSettle();
+    expect(find.text('Worktree 清理前需核验会话活跃态'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('pa-mem-sub-archive')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('pa-taste-slot-ui_visual')), findsOneWidget);
+
     expect(find.textContaining('全局'), findsNothing);
     expect(find.textContaining('Global'), findsNothing);
   });
@@ -646,7 +852,7 @@ void main() {
     expect(find.text('暂无蒸馏记录'), findsOneWidget);
   });
 
-  testWidgets('404 unsupported server degrades gracefully without errors', (
+  testWidgets('404 PA-unsupported server still runs Bot Tasks and Shared Memory', (
     tester,
   ) async {
     final api = _FakePaApi(unsupported: true);
@@ -660,10 +866,30 @@ void main() {
     await tester.pumpWidget(_wrapRouter(api, router: router));
     await tester.pumpAndSettle();
 
+    // Tasks tab still shows and operates Bot Tasks even when PA returns 404!
+    expect(find.text('重构 SessionsScreen 与统一中枢路由'), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-unsupported-card')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('bot-task-approve-bt-plan-1')));
+    await tester.pumpAndSettle();
+    expect(api.reviewedBotTasks, [(id: 'bt-plan-1', approve: true)]);
+
+    // Chat tab degrades gracefully with unsupported card.
+    await tester.tap(find.byKey(const ValueKey('pa-seg-chat')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('pa-unsupported-card')), findsOneWidget);
     expect(find.text('当前服务尚未启用 PA'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('pa-memory-archive-button')));
+    // Memory tab: Pending & Library still work on PA-404 servers!
+    await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
+    await tester.pumpAndSettle();
+    expect(find.text('移动端坚持 Apple 毛玻璃与星云柔蓝'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('pa-mem-sub-library')));
+    await tester.pumpAndSettle();
+    expect(find.text('Worktree 清理前需核验会话活跃态'), findsOneWidget);
+
+    // Only Memory Archive sub-tab shows PA unsupported card.
+    await tester.tap(find.byKey(const ValueKey('pa-mem-sub-archive')));
     await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey('pa-memory-unsupported-card')),

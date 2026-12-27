@@ -97,7 +97,12 @@ final _routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/memory', builder: (_, _) => const MemoryScreen()),
       GoRoute(
         path: '/pa',
-        builder: (_, _) => const PaCockpitScreen(),
+        builder: (_, state) => PaCockpitScreen(
+          initialTab: parsePaCockpitTab(state.uri.queryParameters['tab']),
+          initialMemorySubTab: parsePaMemorySubTab(
+            state.uri.queryParameters['sub'],
+          ),
+        ),
         routes: [
           GoRoute(
             path: 'memory',

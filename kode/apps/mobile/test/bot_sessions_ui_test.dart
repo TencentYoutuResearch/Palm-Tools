@@ -9,6 +9,7 @@ import 'package:kode_mobile/src/state/providers.dart';
 import 'package:kode_mobile/src/ui/glass.dart';
 import 'package:kode_mobile/src/ui/sessions/session_appearance.dart';
 import 'package:kode_mobile/src/ui/sessions/session_detail_screen.dart';
+import 'package:kode_mobile/src/ui/pa/pa_cockpit_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/sessions_screen.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
 
@@ -192,6 +193,7 @@ void main() {
         initialLocation: '/sessions',
         routes: [
           GoRoute(path: '/sessions', builder: (_, _) => const SessionsScreen()),
+          GoRoute(path: '/pa', builder: (_, _) => const PaCockpitScreen()),
           GoRoute(
             path: '/sessions/:id',
             builder: (_, state) =>
@@ -229,16 +231,16 @@ void main() {
         lessThan(tester.getTopLeft(find.text('Workspaces')).dy),
       );
 
-      await tester.tap(find.byKey(const ValueKey('partners-task-board')));
+      // Plan A removes the redundant partners-task-board link; tasks open via PA Hub.
+      expect(find.byKey(const ValueKey('partners-task-board')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('pa-entry-card')));
       await tester.pumpAndSettle();
-      expect(find.byType(BottomSheet), findsOneWidget);
-      expect(find.text('Awaiting approval'), findsOneWidget);
-      expect(find.text('In progress'), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsOneWidget);
       expect(find.text('Approve once'), findsOneWidget);
       expect(find.text('Worktree draft'), findsOneWidget);
       expect(find.text('Trust category'), findsOneWidget);
       expect(find.text('Dismiss and lower trust'), findsOneWidget);
-      await tester.tap(find.byType(CloseButton));
+      await tester.tap(find.byKey(const ValueKey('pa-back-button')));
       await tester.pumpAndSettle();
 
       // Partner rows stay compact and do NOT render inline child session

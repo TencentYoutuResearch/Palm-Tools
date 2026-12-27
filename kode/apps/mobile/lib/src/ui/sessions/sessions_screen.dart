@@ -14,7 +14,6 @@ import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
 import '../glass_tabs.dart';
-import '../bots/bot_tasks_screen.dart';
 import '../pa/pa_entry_card.dart';
 import '../theme.dart';
 import 'backend_identity.dart';
@@ -478,62 +477,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    GlassSurface(
-                      radius: 16,
-                      blur: true,
-                      subtle: true,
-                      child: IconButton(
-                        key: const ValueKey('sessions-bot-tasks-button'),
-                        tooltip: s.botTasksTooltip(botTaskPendingCount),
-                        constraints: const BoxConstraints.tightFor(
-                          width: 32,
-                          height: 32,
-                        ),
-                        padding: EdgeInsets.zero,
-                        onPressed: endpoint == null
-                            ? null
-                            : () => context.push('/bots/tasks'),
-                        icon: Badge(
-                          isLabelVisible: botTaskPendingCount > 0,
-                          backgroundColor: colors.error,
-                          label: Text('$botTaskPendingCount'),
-                          child: Icon(
-                            Icons.checklist_rtl_outlined,
-                            size: 16,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    GlassSurface(
-                      radius: 16,
-                      blur: true,
-                      subtle: true,
-                      child: IconButton(
-                        key: const ValueKey('sessions-memory-button'),
-                        tooltip: 'Memory',
-                        constraints: const BoxConstraints.tightFor(
-                          width: 32,
-                          height: 32,
-                        ),
-                        padding: EdgeInsets.zero,
-                        onPressed: endpoint == null
-                            ? null
-                            : () => context.push('/memory'),
-                        icon: Badge(
-                          isLabelVisible: pendingCount > 0,
-                          label: Text('$pendingCount'),
-                          child: Icon(
-                            Icons.auto_stories_outlined,
-                            size: 16,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 8),
                     DecoratedBox(
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
@@ -624,10 +568,20 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
               ),
               data: (list) {
                 if (list.isEmpty) {
-                  return widget.inPane
-                      // The primary action lives in the conversation pane.
-                      ? const SizedBox.shrink()
-                      : const _EmptyView();
+                  if (widget.inPane) {
+                    // The primary action lives in the conversation pane.
+                    return const SizedBox.shrink();
+                  }
+                  return Column(
+                    children: [
+                      if (endpoint != null && _query.trim().isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.fromLTRB(16, 6, 16, 0),
+                          child: PaEntryCard(),
+                        ),
+                      const Expanded(child: _EmptyView()),
+                    ],
+                  );
                 }
                 final filtered = list.where(_matchesQuery).toList();
                 if (filtered.isEmpty) {
@@ -681,43 +635,6 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                       () => _SectionLabel(
                         title: s.partnersSection,
                         count: botGroups.length,
-                        action: widget.inPane
-                            ? null
-                            : TextButton(
-                                key: const ValueKey('partners-task-board'),
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 4,
-                                  ),
-                                  minimumSize: const Size(0, 28),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                                onPressed: endpoint == null
-                                    ? null
-                                    : () => showBotTaskBoard(context),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      s.taskBoardCount(botTaskPendingCount),
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: colors.primary,
-                                      ),
-                                    ),
-                                    Icon(
-                                      Icons.chevron_right_rounded,
-                                      size: 15,
-                                      color: colors.primary,
-                                    ),
-                                  ],
-                                ),
-                              ),
                       ),
                     ),
                     ('bots-gap', () => const SizedBox(height: 5)),
@@ -822,8 +739,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
 class _SectionLabel extends StatelessWidget {
   final String title;
   final int count;
-  final Widget? action;
-  const _SectionLabel({required this.title, required this.count, this.action});
+  const _SectionLabel({required this.title, required this.count});
 
   @override
   Widget build(BuildContext context) {
@@ -832,35 +748,28 @@ class _SectionLabel extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Row(
         children: [
-          Expanded(
-            child: Row(
-              children: [
-                Flexible(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.3,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '· $count',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: colors.onSurfaceVariant.withValues(alpha: 0.7),
-                  ),
-                ),
-              ],
+          Flexible(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.3,
+                color: colors.onSurfaceVariant,
+              ),
             ),
           ),
-          ?action,
+          const SizedBox(width: 6),
+          Text(
+            '· $count',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: colors.onSurfaceVariant.withValues(alpha: 0.7),
+            ),
+          ),
         ],
       ),
     );
