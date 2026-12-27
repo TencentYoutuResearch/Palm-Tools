@@ -9,8 +9,10 @@ library;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/api_client.dart';
@@ -25,10 +27,15 @@ import '../glass.dart';
 import '../sessions/backend_identity.dart';
 import '../sessions/message_link.dart';
 import '../sessions/message_markdown.dart';
+import '../sessions/session_detail_screen.dart';
 import '../sessions/session_status.dart';
+import '../sessions/speech_dictation.dart';
+import '../sessions/speech_locale.dart';
 import '../sessions/transcript_turns.dart';
 import '../sessions/transcript_widgets.dart';
+import '../sessions/voice_input_effects.dart';
 import '../theme.dart';
+import 'pa_dispatches_sheet.dart';
 import 'pa_entry_card.dart';
 import 'pa_runtime_sheet.dart';
 
@@ -90,6 +97,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   final FocusNode _chatFocus = FocusNode();
   final ScrollController _scrollCtrl = ScrollController();
   final MessageMarkdownCache _markdownCache = MessageMarkdownCache();
+  late final SpeechDictationController _dictation;
 
   final List<_PaTranscriptItem> _items = <_PaTranscriptItem>[];
   final Map<String, int> _byKey = <String, int>{};
@@ -108,6 +116,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   bool _sending = false;
   bool _modelSheetOpen = false;
   bool _modelApplying = false;
+  bool _showScrollToBottom = false;
   int _transcriptRevision = 0;
   int _bindGeneration = 0;
   int? _lastConsumedMentionNonce;
@@ -121,10 +130,19 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   ProviderSubscription<AsyncValue<Envelope>>? _wsSub;
   Timer? _liveFlushTimer;
 
+  bool get _listening => _dictation.listening;
+  String? get _speechError => _dictation.error;
+  SpeechInputLanguage get _speechLanguage => _dictation.language;
+
   @override
   void initState() {
     super.initState();
+    _dictation = SpeechDictationController(
+      engine: ref.read(speechDictationEngineProvider)(),
+      onTranscript: _applySpeechTranscript,
+    )..addListener(_onDictationChanged);
     _chatCtrl.addListener(_onComposerChanged);
+    _scrollCtrl.addListener(_handleScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _subscribeLive();
@@ -151,7 +169,10 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
 
   @override
   void dispose() {
+    _dictation.removeListener(_onDictationChanged);
+    _dictation.dispose();
     _chatCtrl.removeListener(_onComposerChanged);
+    _scrollCtrl.removeListener(_handleScroll);
     _wsSub?.close();
     _liveFlushTimer?.cancel();
     _pendingEvents.clear();
@@ -159,6 +180,51 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     _chatFocus.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _onDictationChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _applySpeechTranscript(String text) {
+    if (!mounted) return;
+    _chatCtrl.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  Future<void> _toggleSpeech() async {
+    unawaited(HapticFeedback.selectionClick());
+    await _dictation.toggle(_chatCtrl.text);
+  }
+
+  Future<void> _toggleSpeechLanguage() async {
+    unawaited(HapticFeedback.selectionClick());
+    await _dictation.switchLanguage(_chatCtrl.text);
+  }
+
+  void _handleScroll() {
+    if (!_scrollCtrl.hasClients) return;
+    final shouldShow = _scrollCtrl.position.pixels > _bottomThreshold;
+    if (shouldShow != _showScrollToBottom && mounted) {
+      setState(() => _showScrollToBottom = shouldShow);
+    }
+  }
+
+  void _openTargetSession(int sessionId) {
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      unawaited(router.push('/sessions/$sessionId'));
+      return;
+    }
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => SessionDetailScreen(sessionId: sessionId),
+        ),
+      ),
+    );
   }
 
   void _consumePendingMentionIfNeeded() {
@@ -188,6 +254,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
 
   void _onComposerChanged() {
     final text = _chatCtrl.text;
+    _dictation.onUserTextChanged(text);
     final selection = _chatCtrl.selection;
     final cursor = selection.isValid && selection.isCollapsed
         ? selection.baseOffset
@@ -483,7 +550,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     if (!mounted || _pendingEvents.isEmpty) return;
     final pinned =
         !_scrollCtrl.hasClients ||
-        _scrollCtrl.position.extentAfter <= _bottomThreshold;
+        _scrollCtrl.position.pixels <= _bottomThreshold;
     final revisionBefore = _transcriptRevision;
     final statusBefore = _liveStatus;
     final modelBefore = (_meta['model'], _meta['reasoning_effort']);
@@ -659,7 +726,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   void _scrollToBottom({bool animate = true}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollCtrl.hasClients) return;
-      final target = _scrollCtrl.position.maxScrollExtent;
+      const target = 0.0;
       if (animate) {
         unawaited(
           _scrollCtrl.animateTo(
@@ -675,6 +742,9 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   }
 
   Future<void> _sendMessage() async {
+    if (_listening) {
+      await _dictation.stop();
+    }
     final text = _chatCtrl.text.trim();
     if (text.isEmpty || _sending) return;
     final contextProposal = widget.contextProposal;
@@ -1146,19 +1216,75 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                     ],
                   ],
                 )
-              : ListView.builder(
-                  key: const ValueKey('pa-chat-transcript'),
-                  controller: _scrollCtrl,
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
-                  itemCount: transcriptEntries.length,
-                  itemBuilder: (context, index) {
-                    final entry = transcriptEntries[index];
-                    return KeyedSubtree(
-                      key: ValueKey(entry.key),
-                      child: _buildEntry(entry, merged),
-                    );
-                  },
+              : Stack(
+                  children: [
+                    ListView.builder(
+                      key: const ValueKey('pa-chat-transcript'),
+                      controller: _scrollCtrl,
+                      reverse: true,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+                      itemCount: transcriptEntries.length,
+                      itemBuilder: (context, index) {
+                        final entry =
+                            transcriptEntries[transcriptEntries.length -
+                                1 -
+                                index];
+                        return KeyedSubtree(
+                          key: ValueKey(entry.key),
+                          child: _buildEntry(entry, merged),
+                        );
+                      },
+                    ),
+                    if (_showScrollToBottom)
+                      Positioned(
+                        right: 16,
+                        bottom: 10,
+                        child: GlassSurface(
+                          key: const ValueKey('pa-chat-jump-bottom'),
+                          radius: 999,
+                          blur: false,
+                          floating: true,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () => _scrollToBottom(animate: true),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 6,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.arrow_downward_rounded,
+                                    size: 14,
+                                    color: colors.primary,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    s.paJumpToLatest,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.onSurface,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
+        ),
+        _PaChatDispatchesSlot(
+          devices: devices,
+          activeSessionId: activeSessionId,
+          fetchedSession: fetched,
+          onOpenSession: _openTargetSession,
         ),
         if (widget.contextProposal != null)
           Padding(
@@ -1231,6 +1357,19 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                VoiceFeedbackTransition(
+                  listening: _listening,
+                  hasError: _speechError != null,
+                  child: _PaVoiceInputRail(
+                    listening: _listening,
+                    error: _speechError,
+                    soundLevel: _dictation.soundLevel,
+                    languageLabel: _speechLanguage.localeLabel,
+                    nextLanguageLabel: _speechLanguage.next.compactLabel,
+                    onSwitchLanguage: _toggleSpeechLanguage,
+                    onDismissError: _dictation.dismissError,
+                  ),
+                ),
                 Row(
                   children: [
                     Tooltip(
@@ -1278,7 +1417,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                         key: const ValueKey('pa-chat-input'),
                         controller: _chatCtrl,
                         focusNode: _chatFocus,
-                        maxLines: 3,
+                        maxLines: _listening ? 5 : 3,
                         minLines: 1,
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => _sendMessage(),
@@ -1287,7 +1426,9 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                           color: colors.onSurface,
                         ),
                         decoration: InputDecoration(
-                          hintText: s.paChatPlaceholder,
+                          hintText: _listening
+                              ? s.paVoiceListening
+                              : s.paChatPlaceholder,
                           hintStyle: TextStyle(
                             fontSize: 13.5,
                             color: colors.onSurfaceVariant.withValues(
@@ -1305,7 +1446,17 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 4),
+                    _PaVoiceButton(
+                      listening: _listening,
+                      badge: _speechLanguage.compactLabel,
+                      tooltip: _listening
+                          ? s.paVoiceStopTooltip
+                          : s.paVoiceStartTooltip,
+                      onPressed: _toggleSpeech,
+                      onLongPress: _toggleSpeechLanguage,
+                    ),
+                    const SizedBox(width: 6),
                     SizedBox(
                       width: 32,
                       height: 32,
@@ -1781,12 +1932,18 @@ class _PaMessageBubble extends StatelessWidget {
           Row(
             children: [
               if (tail.isNotEmpty)
-                Text(
-                  tail,
-                  style: TextStyle(
-                    color: streaming ? colors.primary : colors.onSurfaceVariant,
-                    fontSize: 11.5,
-                    fontWeight: streaming ? FontWeight.w600 : FontWeight.w400,
+                Flexible(
+                  child: Text(
+                    tail,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: streaming
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
+                      fontSize: 11.5,
+                      fontWeight: streaming ? FontWeight.w600 : FontWeight.w400,
+                    ),
                   ),
                 ),
               if (!streaming && text.isNotEmpty)
@@ -2063,6 +2220,238 @@ class _PaMentionPickerPanel extends StatelessWidget {
                   );
                 },
               ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Isolated slot that aggregates active partner contacts, partner tasks, and
+/// child sessions / subagents without rebuilding the parent PA transcript on
+/// unrelated session updates.
+class _PaChatDispatchesSlot extends ConsumerWidget {
+  const _PaChatDispatchesSlot({
+    required this.devices,
+    required this.activeSessionId,
+    required this.fetchedSession,
+    required this.onOpenSession,
+  });
+
+  final List<PaDeviceSummary> devices;
+  final int? activeSessionId;
+  final SessionDto? fetchedSession;
+  final ValueChanged<int> onOpenSession;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final sessions = activeSessionId == null
+        ? const <SessionDto>[]
+        : ref.watch(
+            sessionsProvider.select(
+              (asyncValue) => asyncValue.valueOrNull ?? const <SessionDto>[],
+            ),
+          );
+    SessionDto? activeSession = fetchedSession;
+    if (activeSessionId != null) {
+      for (final item in sessions) {
+        if (item.id == activeSessionId) {
+          activeSession = item;
+          break;
+        }
+      }
+    }
+    final items = paDispatchItemsFor(
+      devices: devices,
+      activeSession: activeSession,
+      activeSessionId: activeSessionId,
+      sessions: sessions,
+    );
+    if (items.isEmpty) return const SizedBox.shrink();
+    return PaActiveDispatchesBar(
+      items: items,
+      onTap: () => showPaDispatchesSheet(
+        context,
+        items: items,
+        onOpenSession: onOpenSession,
+      ),
+    );
+  }
+}
+
+class _PaVoiceButton extends StatelessWidget {
+  const _PaVoiceButton({
+    required this.listening,
+    required this.badge,
+    required this.tooltip,
+    required this.onPressed,
+    required this.onLongPress,
+  });
+
+  final bool listening;
+  final String badge;
+  final String tooltip;
+  final VoidCallback onPressed;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    return Semantics(
+      button: true,
+      label: tooltip,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: listening
+              ? colors.primary.withValues(alpha: dark ? .24 : .16)
+              : Colors.transparent,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: const ValueKey('pa-chat-voice-button'),
+            onTap: onPressed,
+            onLongPress: onLongPress,
+            child: SizedBox(
+              width: 34,
+              height: 34,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Icon(
+                    listening ? Icons.stop_rounded : Icons.mic_none_rounded,
+                    size: 19,
+                    color: listening
+                        ? colors.primary
+                        : colors.onSurfaceVariant,
+                  ),
+                  Positioned(
+                    right: 2,
+                    bottom: 2,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 3,
+                        vertical: 0.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: listening
+                            ? colors.primary
+                            : (dark
+                                  ? Colors.white.withValues(alpha: .12)
+                                  : Colors.black.withValues(alpha: .07)),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        badge,
+                        style: TextStyle(
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w700,
+                          color: listening
+                              ? colors.onPrimary
+                              : colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PaVoiceInputRail extends StatelessWidget {
+  const _PaVoiceInputRail({
+    required this.listening,
+    required this.error,
+    required this.soundLevel,
+    required this.languageLabel,
+    required this.nextLanguageLabel,
+    required this.onSwitchLanguage,
+    required this.onDismissError,
+  });
+
+  final bool listening;
+  final String? error;
+  final double soundLevel;
+  final String languageLabel;
+  final String nextLanguageLabel;
+  final VoidCallback onSwitchLanguage;
+  final VoidCallback onDismissError;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final hasError = error != null;
+    final accent = hasError ? colors.error : colors.primary;
+    return Container(
+      key: const ValueKey('pa-voice-rail'),
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.fromLTRB(10, 5, 6, 5),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: accent.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        children: [
+          if (hasError)
+            Icon(Icons.mic_off_outlined, size: 17, color: accent)
+          else ...[
+            VoicePulse(color: accent),
+            const SizedBox(width: 6),
+            VoiceActivityMeter(level: soundLevel, color: accent),
+            const SizedBox(width: 6),
+            const VoiceElapsedTime(),
+          ],
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              error ?? languageLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: hasError ? colors.onSurface : colors.primary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          if (!hasError && listening)
+            InkWell(
+              key: const ValueKey('pa-voice-language-toggle'),
+              borderRadius: BorderRadius.circular(7),
+              onTap: onSwitchLanguage,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.translate_rounded, size: 13, color: accent),
+                    const SizedBox(width: 3),
+                    Text(
+                      nextLanguageLabel,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: accent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (hasError)
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+              padding: EdgeInsets.zero,
+              onPressed: onDismissError,
+              icon: Icon(Icons.close_rounded, size: 15, color: accent),
             ),
         ],
       ),

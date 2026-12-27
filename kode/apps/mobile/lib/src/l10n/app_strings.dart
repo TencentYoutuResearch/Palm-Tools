@@ -274,6 +274,102 @@ class AppStrings {
     _ => status,
   };
 
+  String paProposalCategoryLabel(String category) => switch (category) {
+    'evolve_partner_memory' => _zh ? '伙伴记忆进化' : 'Partner Memory',
+    'tune_partner_config' => _zh ? '伙伴配置调优' : 'Partner Config',
+    'create_partner' => _zh ? '新建伙伴' : 'New Partner',
+    'verification_dod' => _zh ? '验证规范 (DoD)' : 'Verification DoD',
+    'delegation_route_revision' => _zh ? '派单路由修正' : 'Delegation Route',
+    'evolution_revert_or_tune' => _zh ? '进化回滚/微调' : 'Evolution Tune',
+    'morning_patrol' || 'daily_patrol' || 'patrol' =>
+      _zh ? '巡检提案' : 'Patrol Proposal',
+    _ => category,
+  };
+
+  String get paConflictTitle =>
+      _zh ? '检测到其他设备已更新至新版本' : 'Updated to a newer version on another device';
+  String get paConflictRefreshRetry =>
+      _zh ? '拉取最新并重试' : 'Refresh & Retry';
+  String get paConflictResolvedElsewhere =>
+      _zh ? '该条目已在其他设备处理完成' : 'This item was already updated elsewhere';
+  String get paConflictDismiss => _zh ? '知道了' : 'Dismiss';
+  String paProfileVersionBadge(int version) => 'v$version';
+
+  String get paActiveDispatchesTitle =>
+      _zh ? '正在联系的伙伴与在途派单' : 'Active Partner Contacts & Dispatches';
+  String get paActiveDispatchesEmpty =>
+      _zh ? '当前暂无在途派单或伙伴联络' : 'No active partner dispatches right now';
+  String paContactingBanner(String partnerName, String statusLabel, int count) {
+    if (_zh) {
+      return '正在联系 $partnerName · $statusLabel · $count 项派单';
+    }
+    return 'Contacting $partnerName · $statusLabel · $count dispatches';
+  }
+
+  String paDispatchesSummaryBanner(int activeCount, int totalCount) {
+    if (_zh) {
+      return activeCount > 0
+          ? '$activeCount 项在途派单 · 共 $totalCount 项'
+          : '$totalCount 项近期派单与子会话';
+    }
+    return activeCount > 0
+        ? '$activeCount active · $totalCount dispatches'
+        : '$totalCount recent dispatches';
+  }
+
+  String paContactStatusLabel(String status) => switch (status.toLowerCase()) {
+    'contacting' => _zh ? '联络中' : 'Contacting',
+    'queued_offline' => _zh ? '离线排队' : 'Queued offline',
+    'in_progress' || 'running' || 'working' || 'busy' =>
+      _zh ? '运行中' : 'Running',
+    'waiting' => _zh ? '等待中' : 'Waiting',
+    'replied' => _zh ? '已回复' : 'Replied',
+    'completed' => _zh ? '已完成' : 'Completed',
+    'rejected' => _zh ? '已拒绝' : 'Rejected',
+    'expired' => _zh ? '已过期' : 'Expired',
+    'failed' => _zh ? '失败' : 'Failed',
+    _ => status,
+  };
+
+  String paDispatchKindLabel(String kind) => switch (kind.toLowerCase()) {
+    'ask' || 'pa_ask' => _zh ? '向伙伴询问' : 'Ask',
+    'task' || 'pa_task' => _zh ? '派单任务' : 'Task',
+    'child_session' => _zh ? '子会话' : 'Child session',
+    'partner_task' => _zh ? '伙伴任务' : 'Partner task',
+    'subagent' => 'Subagent',
+    _ => kind,
+  };
+
+  String get paOpenTargetSession => _zh ? '查看实时会话' : 'Open live session';
+
+  String get paRevisionsTitle =>
+      _zh ? '进化版本与效果评估' : 'Evolution Revisions & Evaluation';
+  String get paRevisionsEmpty =>
+      _zh ? '暂无进化版本记录' : 'No evolution revisions yet';
+  String paRevisionLifecycleLabel(String lifecycle) =>
+      switch (lifecycle.toLowerCase()) {
+        'trial' => _zh ? '试跑中' : 'Trial',
+        'validated' => _zh ? '已验证有效' : 'Validated',
+        'reverted' => _zh ? '已回滚' : 'Reverted',
+        _ => lifecycle,
+      };
+  String get paRevisionRevert => _zh ? '一键回滚' : 'Revert';
+  String get paRevisionRevertedToast =>
+      _zh ? '已回滚该进化版本' : 'Revision reverted';
+  String paRevisionRevertFailed(String error) =>
+      _zh ? '回滚失败：$error' : 'Revert failed: $error';
+  String get paMetricReworkRate => _zh ? '返工率' : 'Rework';
+  String get paMetricFirstPass => _zh ? '首次通过率' : 'First-Pass';
+  String get paMetricCorrectionRate => _zh ? '纠偏率' : 'Corrections';
+  String get paMetricEffectiveTokens => _zh ? '有效 Token' : 'Eff. Tokens';
+  String paMetricSamples(int baseline, int observed) => _zh
+      ? '样本 $baseline → $observed'
+      : 'Samples $baseline → $observed';
+  String get paVoiceStartTooltip => _zh ? '开始语音输入' : 'Start voice input';
+  String get paVoiceStopTooltip => _zh ? '停止语音输入' : 'Stop voice input';
+  String get paVoiceListening => _zh ? '正在听写…' : 'Listening…';
+  String get paJumpToLatest => _zh ? '回到底部' : 'Jump to latest';
+
   int get _index {
     final index = languageCodes.indexOf(languageCode);
     return index < 0 ? languageCodes.indexOf('en') : index;

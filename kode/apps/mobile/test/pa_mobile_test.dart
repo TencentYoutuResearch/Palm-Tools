@@ -19,6 +19,7 @@ import 'package:kode_mobile/src/ui/pa/pa_cockpit_screen.dart';
 import 'package:kode_mobile/src/ui/pa/pa_memory_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/session_detail_screen.dart';
 import 'package:kode_mobile/src/ui/sessions/sessions_screen.dart';
+import 'package:kode_mobile/src/ui/sessions/speech_dictation.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
 
 class _FakePaApi extends ApiClient {
@@ -36,7 +37,11 @@ class _FakePaApi extends ApiClient {
   final bool unsupported;
   bool runtimeUpdateUnsupported = false;
   bool conflictOnReview = false;
+  bool conflictOnProfile = false;
   bool queueNextMessageOffline = false;
+  List<PaActiveContact> activeContacts = const [];
+  List<PaRevisionRecord> revisions = const [];
+  final List<String> revertCalls = [];
   bool omitSessionIdOnSend = false;
   String? activeSessionCursor;
   String? paStateBackendKey;
@@ -355,12 +360,12 @@ class _FakePaApi extends ApiClient {
         devices: const [],
         pendingProposals: [for (final p in pending) p.id],
       ),
-      devices: const [
+      devices: [
         PaDeviceSummary(
           deviceId: 'Mac-Studio',
           online: true,
-          workspaces: ['Palm-Tools', 'kode'],
-          partners: [
+          workspaces: const ['Palm-Tools', 'kode'],
+          partners: const [
             PaPartnerSummary(
               botId: 'bot-builder',
               name: '小K',
@@ -384,9 +389,12 @@ class _FakePaApi extends ApiClient {
               busyTasks: 0,
             ),
           ],
-          partnerTasks: [PaPartnerTask(label: 'kode builder · 巡检 #14', idle: false)],
+          activeContacts: activeContacts,
+          partnerTasks: const [
+            PaPartnerTask(label: 'kode builder · 巡检 #14', idle: false),
+          ],
         ),
-        PaDeviceSummary(
+        const PaDeviceSummary(
           deviceId: 'MARXWANG-MC3',
           online: false,
           workspaces: ['GameMaster'],
@@ -544,6 +552,11 @@ class _FakePaApi extends ApiClient {
       'dod_rules': dodRules,
       'private_scopes': privateScopes,
     });
+    if (conflictOnProfile) {
+      conflictOnProfile = false;
+      profile = profile.copyWith(version: profile.version + 1);
+      throw ApiException(409, 'conflict', 'PA profile version mismatch');
+    }
     profile = profile.copyWith(
       version: profile.version + 1,
       tasteSlots: tasteSlots ?? profile.tasteSlots,
@@ -570,6 +583,38 @@ class _FakePaApi extends ApiClient {
     final count = profile.episodes.length;
     profile = profile.copyWith(episodes: const []);
     return count;
+  }
+
+  @override
+  Future<List<PaRevisionRecord>> listPaRevisions() async {
+    _checkSupported();
+    return revisions;
+  }
+
+  @override
+  Future<PaRevisionRecord> revertPaRevision(String revisionId) async {
+    _checkSupported();
+    revertCalls.add(revisionId);
+    revisions = [
+      for (final r in revisions)
+        if (r.revisionId == revisionId)
+          PaRevisionRecord(
+            revisionId: r.revisionId,
+            kind: r.kind,
+            scopeKey: r.scopeKey,
+            version: r.version,
+            proposalId: r.proposalId,
+            lifecycle: 'reverted',
+            payload: r.payload,
+            baselineMetrics: r.baselineMetrics,
+            observedMetrics: r.observedMetrics,
+            createdAtMs: r.createdAtMs,
+            evaluatedAtMs: r.evaluatedAtMs,
+          )
+        else
+          r,
+    ];
+    return revisions.firstWhere((r) => r.revisionId == revisionId);
   }
 
   @override
@@ -654,6 +699,7 @@ Widget _wrapRouter(
   Locale locale = const Locale('zh'),
   ThemeMode themeMode = ThemeMode.dark,
   Stream<Envelope>? events,
+  List<Override> extraOverrides = const [],
 }) {
   return ProviderScope(
     overrides: [
@@ -662,6 +708,7 @@ Widget _wrapRouter(
       eventStreamProvider.overrideWith(
         (ref) => events ?? const Stream<Envelope>.empty(),
       ),
+      ...extraOverrides,
     ],
     child: MaterialApp.router(
       locale: locale,
@@ -1792,4 +1839,434 @@ void main() {
       expect(api.sentMessages.first['target_device_id'], 'Mac-Studio');
     },
   );
+
+  testWidgets(
+    'PA Chat opens anchored at the latest bottom message even with long history',
+    (tester) async {
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..historyBySession = {
+          77: [
+            for (var i = 1; i <= 30; i++)
+              Envelope.fromJson({
+                'type': 'message',
+                'session_id': 77,
+                'ts': 1700000000000 + i * 1000,
+                'payload': {
+                  'id': 'hist-$i',
+                  'role': i.isOdd ? 'user' : 'assistant',
+                  'text': '历史消息 #$i — 移动端 PA 同构对话记录',
+                  'timestamp_ms': 1700000000000 + i * 1000,
+                },
+              }),
+          ],
+        };
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      final list = tester.widget<ListView>(
+        find.byKey(const ValueKey('pa-chat-transcript')),
+      );
+      expect(list.reverse, isTrue);
+      expect(list.controller!.offset, 0.0);
+      expect(find.text('历史消息 #30 — 移动端 PA 同构对话记录'), findsOneWidget);
+      expect(find.text('历史消息 #1 — 移动端 PA 同构对话记录'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'PA Chat includes native voice dictation button and streams transcript into composer',
+    (tester) async {
+      final api = _FakePaApi();
+      final fakeSpeech = _FakeSpeechEngine();
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        _wrapRouter(
+          api,
+          router: router,
+          extraOverrides: [
+            speechDictationEngineProvider.overrideWithValue(() => fakeSpeech),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('pa-chat-voice-button')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('pa-chat-voice-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(fakeSpeech.started, isTrue);
+      expect(find.byKey(const ValueKey('pa-voice-rail')), findsOneWidget);
+
+      fakeSpeech.emit(
+        const SpeechSegmentEvent(
+          segmentId: 1,
+          text: '帮我让小K跑全量验收',
+          isFinal: true,
+        ),
+      );
+      await tester.pump();
+
+      final input = tester.widget<TextField>(
+        find.byKey(const ValueKey('pa-chat-input')),
+      );
+      expect(input.controller!.text, '帮我让小K跑全量验收');
+
+      await tester.tap(find.byKey(const ValueKey('pa-chat-voice-button')));
+      await tester.pumpAndSettle();
+      expect(fakeSpeech.stopped, isTrue);
+    },
+  );
+
+  testWidgets(
+    'PA Chat shows active partner contact bar, opens dispatches sheet, and navigates to target session',
+    (tester) async {
+      final api = _FakePaApi()
+        ..activeSessionCursor = '77'
+        ..activeContacts = const [
+          PaActiveContact(
+            dispatchId: 'disp-1',
+            botId: 'bot-builder',
+            botName: 'kode builder',
+            deviceId: 'Mac-Studio',
+            mode: 'task',
+            summary: '执行 M3 移动端验收与构建检查',
+            status: 'in_progress',
+            targetSessionId: '305',
+            updatedAtMs: 1700000100000,
+          ),
+          PaActiveContact(
+            dispatchId: 'disp-2',
+            botId: 'bot-mobile',
+            botName: '小M',
+            deviceId: 'Mac-Studio',
+            mode: 'ask',
+            summary: '确认 4 张高保真截图路径',
+            status: 'contacting',
+            targetSessionId: '306',
+            updatedAtMs: 1700000090000,
+          ),
+        ];
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+          GoRoute(
+            path: '/sessions/:id',
+            builder: (_, state) =>
+                Scaffold(body: Text('Opened Session ${state.pathParameters['id']}')),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('pa-active-dispatches-bar')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('正在联系 kode builder'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('pa-active-dispatches-bar')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('pa-dispatches-sheet')), findsOneWidget);
+      expect(find.text('正在联系的伙伴与在途派单'), findsOneWidget);
+      expect(find.text('执行 M3 移动端验收与构建检查'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('pa-dispatch-row-contact:disp-1')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Opened Session 305'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'PA Proposals & Memory Archive show 409 CAS conflict banner and retry with fresh version',
+    (tester) async {
+      final api = _FakePaApi();
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(path: '/pa', builder: (_, _) => const PaCockpitScreen()),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      // Trigger 409 on proposal review -> inline conflict banner appears.
+      api.conflictOnReview = true;
+      await tester.tap(find.byKey(const ValueKey('pa-act-approve-prop-1')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('pa-proposal-conflict-banner')),
+        findsOneWidget,
+      );
+      expect(find.text('检测到其他设备已更新至新版本'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('pa-proposal-conflict-retry')),
+        findsOneWidget,
+      );
+
+      // Tap "拉取最新并重试" -> retries review and succeeds.
+      await tester.tap(
+        find.byKey(const ValueKey('pa-proposal-conflict-retry')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('pa-proposal-conflict-banner')),
+        findsNothing,
+      );
+      expect(api.reviewCalls.length, 2);
+
+      // Switch to Memory -> Archive, verify v3 badge and 409 conflict retry on taste slot.
+      await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-mem-sub-archive')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('pa-profile-version-badge')),
+        findsOneWidget,
+      );
+      expect(find.text('v3'), findsOneWidget);
+
+      api.conflictOnProfile = true;
+      await tester.tap(find.byKey(const ValueKey('pa-taste-slot-code_style')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('pa-slot-editor-code_style')),
+        '先测后改，严格门禁',
+      );
+      await tester.tap(find.byKey(const ValueKey('pa-slot-save-button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('pa-profile-conflict-banner')),
+        findsOneWidget,
+      );
+      expect(find.text('v4'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('pa-profile-conflict-retry')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('pa-profile-conflict-banner')),
+        findsNothing,
+      );
+      expect(find.text('v5'), findsOneWidget);
+      expect(find.text('先测后改，严格门禁'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'PA renders all evolution proposal types with patch previews and Memory Archive renders Revisions metrics with one-click revert',
+    (tester) async {
+      final api = _FakePaApi()
+        ..proposals = [
+          const PaProposal(
+            id: 'ev-1',
+            category: 'verification_dod',
+            status: 'pending',
+            version: 1,
+            targetDeviceId: 'Mac-Studio',
+            evidence: '近 5 次 UI 改动均需截图核验',
+            payload: {
+              'title': 'UI 改动强制附带 390x844 截图核验',
+              'bot_name': 'PA',
+              'config': {'task_type': 'ui', 'require_screenshot': true},
+            },
+          ),
+          const PaProposal(
+            id: 'ev-2',
+            category: 'delegation_route_revision',
+            status: 'pending',
+            version: 1,
+            targetDeviceId: 'Mac-Studio',
+            payload: {
+              'title': '将移动端发烫优化优先派单至小M',
+              'bot_name': 'PA',
+              'patch_summary': 'route.mobile_perf -> bot-mobile (priority: high)',
+            },
+          ),
+          const PaProposal(
+            id: 'ev-3',
+            category: 'evolution_revert_or_tune',
+            status: 'pending',
+            version: 1,
+            targetDeviceId: 'Mac-Studio',
+            payload: {
+              'title': '微调巡检提案触发阈值',
+              'bot_name': 'PA',
+              'config': {'min_confidence': 0.85},
+            },
+          ),
+        ]
+        ..revisions = const [
+          PaRevisionRecord(
+            revisionId: 'rev-trial-1',
+            kind: 'delegation_route_revision',
+            scopeKey: 'route:mobile_perf',
+            version: 4,
+            proposalId: 'ev-2',
+            lifecycle: 'trial',
+            payload: {'title': '移动端性能派单路由策略 v4'},
+            baselineMetrics: PaRevisionMetrics(
+              sampleCount: 12,
+              reworkRate: 0.25,
+              userCorrectionRate: 0.18,
+              effectiveTokensPerResolved: 14200,
+              firstPassApprovalRate: 0.67,
+            ),
+            observedMetrics: PaRevisionMetrics(
+              sampleCount: 8,
+              reworkRate: 0.12,
+              userCorrectionRate: 0.08,
+              effectiveTokensPerResolved: 9800,
+              firstPassApprovalRate: 0.88,
+            ),
+            createdAtMs: 1700000100000,
+          ),
+          PaRevisionRecord(
+            revisionId: 'rev-val-2',
+            kind: 'verification_dod',
+            scopeKey: 'dod:ui_verify',
+            version: 2,
+            lifecycle: 'validated',
+            payload: {'title': 'UI 截图门禁规则 v2'},
+            baselineMetrics: PaRevisionMetrics(
+              sampleCount: 10,
+              reworkRate: 0.30,
+              userCorrectionRate: 0.20,
+              effectiveTokensPerResolved: 11500,
+              firstPassApprovalRate: 0.70,
+            ),
+            observedMetrics: PaRevisionMetrics(
+              sampleCount: 14,
+              reworkRate: 0.07,
+              userCorrectionRate: 0.05,
+              effectiveTokensPerResolved: 8400,
+              firstPassApprovalRate: 0.93,
+            ),
+            createdAtMs: 1700000050000,
+          ),
+        ];
+
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(path: '/pa', builder: (_, _) => const PaCockpitScreen()),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('验证规范 (DoD)'), findsOneWidget);
+      expect(find.textContaining('派单路由修正'), findsOneWidget);
+      expect(find.textContaining('进化回滚/微调'), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-proposal-patch-ev-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-proposal-patch-ev-2')), findsOneWidget);
+      expect(find.textContaining('全局'), findsNothing);
+      expect(find.textContaining('Global'), findsNothing);
+
+      // Open Memory -> Archive to verify Revisions & one-click revert.
+      await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-mem-sub-archive')));
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('pa-revision-revert-rev-trial-1')),
+        220,
+        scrollable: find
+            .descendant(
+              of: find.byType(PaMemoryArchiveBody),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('pa-revisions-section')), findsOneWidget);
+      expect(find.text('试跑中'), findsOneWidget);
+      expect(find.text('25% → 12%'), findsOneWidget);
+      expect(find.text('67% → 88%'), findsOneWidget);
+      expect(find.text('14.2k → 9.8k'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('pa-revision-revert-rev-trial-1')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(api.revertCalls, ['rev-trial-1']);
+      expect(find.text('已回滚'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('pa-revision-revert-rev-trial-1')),
+        findsNothing,
+      );
+    },
+  );
+}
+
+class _FakeSpeechEngine extends SpeechDictationEngine {
+  bool started = false;
+  bool stopped = false;
+  ValueChanged<SpeechSegmentEvent>? _onSegment;
+
+  void emit(SpeechSegmentEvent event) => _onSegment?.call(event);
+
+  @override
+  Future<List<String>> locales() async => const ['zh_CN', 'en_US'];
+
+  @override
+  Future<void> start({
+    required String localeId,
+    required List<String> contextualStrings,
+    required ValueChanged<SpeechSegmentEvent> onSegment,
+    required ValueChanged<double> onSoundLevel,
+    required ValueChanged<SpeechDictationFailure> onFailure,
+    required VoidCallback onUnexpectedStop,
+  }) async {
+    started = true;
+    _onSegment = onSegment;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopped = true;
+  }
+
+  @override
+  Future<void> cancel() async {
+    stopped = true;
+  }
 }

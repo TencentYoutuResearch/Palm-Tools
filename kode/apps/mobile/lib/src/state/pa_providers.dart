@@ -340,6 +340,67 @@ final paProfileProvider =
       PaProfileNotifier.new,
     );
 
+/// PA evolution revisions (`GET /api/v1/pa/revisions` & `POST .../revert`).
+class PaRevisionsNotifier
+    extends AsyncNotifier<PaLoadResult<List<PaRevisionRecord>>> {
+  @override
+  Future<PaLoadResult<List<PaRevisionRecord>>> build() async {
+    final api = ref.watch(apiClientProvider);
+    if (api == null) return const PaLoadResult.empty();
+    return _fetch(api);
+  }
+
+  Future<PaLoadResult<List<PaRevisionRecord>>> _fetch(ApiClient api) async {
+    try {
+      final items = await api.listPaRevisions();
+      return PaLoadResult.ready(items);
+    } catch (error) {
+      if (ApiClient.isPaUnsupportedError(error)) {
+        return const PaLoadResult.unsupported();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> refresh() async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) {
+      state = const AsyncData(PaLoadResult.empty());
+      return;
+    }
+    state = await AsyncValue.guard(() => _fetch(api));
+  }
+
+  Future<PaRevisionRecord> revert(String revisionId) async {
+    final api = ref.read(apiClientProvider);
+    if (api == null) {
+      throw ApiException(0, 'offline', 'No active endpoint');
+    }
+    final reverted = await api.revertPaRevision(revisionId);
+    final existing = state.valueOrNull?.data;
+    if (existing != null) {
+      state = AsyncData(
+        PaLoadResult.ready([
+          for (final item in existing)
+            if (item.revisionId == reverted.revisionId) reverted else item,
+        ]),
+      );
+    }
+    await Future.wait([
+      refresh(),
+      ref.read(paProfileProvider.notifier).refresh(),
+      ref.read(paStateProvider.notifier).refresh(),
+    ]);
+    return reverted;
+  }
+}
+
+final paRevisionsProvider =
+    AsyncNotifierProvider<
+      PaRevisionsNotifier,
+      PaLoadResult<List<PaRevisionRecord>>
+    >(PaRevisionsNotifier.new);
+
 /// Local log item for messages sent through the PA Cockpit `对话` tab.
 class PaChatEntry {
   final String clientMsgId;
