@@ -1,6 +1,8 @@
 /// Riverpod state for PA cockpit, proposals, cognitive profile, and privacy.
 library;
 
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api_client.dart';
@@ -304,22 +306,103 @@ class PaChatEntry {
   );
 }
 
+/// Preferred PA model chosen before the persistent PA session exists.
+typedef PaModelPreference = ({
+  String? backendKey,
+  String model,
+  String? reasoningEffort,
+});
+
+final paPreferredModelProvider = StateProvider<PaModelPreference?>((ref) {
+  ref.watch(endpointProvider);
+  return null;
+});
+
+/// Session ID discovered immediately from `POST /api/v1/pa/messages` before
+/// `GET /api/v1/pa/state` refreshes.
+final paDiscoveredSessionIdProvider = StateProvider<int?>((ref) {
+  ref.watch(endpointProvider);
+  return null;
+});
+
+/// Active persistent PA session ID, preferring authoritative `pa_state`
+/// cursor and falling back to the fast-path ID returned by `POST /pa/messages`.
+final paActiveSessionIdProvider = Provider<int?>((ref) {
+  final fromState = ref.watch(paStateProvider).valueOrNull?.data?.activeSessionId;
+  if (fromState != null) return fromState;
+  return ref.watch(paDiscoveredSessionIdProvider);
+});
+
 class PaChatNotifier extends Notifier<List<PaChatEntry>> {
+  /// Interval between background `GET /api/v1/pa/state` polls when a first
+  /// message returns `session_id == null` due to a transient ACK timeout.
+  static Duration sessionPollInterval = const Duration(seconds: 1);
+  static const int maxSessionPollAttempts = 5;
+
+  Timer? _sessionPollTimer;
+  int _sessionPollAttempts = 0;
+
   @override
   List<PaChatEntry> build() {
     ref.watch(endpointProvider);
+    ref.onDispose(_stopSessionPolling);
+    _stopSessionPolling();
     return const [];
+  }
+
+  void _stopSessionPolling() {
+    _sessionPollTimer?.cancel();
+    _sessionPollTimer = null;
+    _sessionPollAttempts = 0;
+  }
+
+  void _startSessionPolling(ApiClient api) {
+    _stopSessionPolling();
+    _sessionPollTimer = Timer.periodic(sessionPollInterval, (_) {
+      unawaited(_pollForActiveSession(api));
+    });
+  }
+
+  Future<void> _pollForActiveSession(ApiClient api) async {
+    if (!identical(ref.read(apiClientProvider), api)) {
+      _stopSessionPolling();
+      return;
+    }
+    if (ref.read(paActiveSessionIdProvider) != null) {
+      _stopSessionPolling();
+      return;
+    }
+    _sessionPollAttempts++;
+    try {
+      await ref.read(paStateProvider.notifier).refresh();
+      final discovered = ref.read(paStateProvider).valueOrNull?.data?.activeSessionId;
+      if (discovered != null) {
+        ref.read(paDiscoveredSessionIdProvider.notifier).state = discovered;
+        _stopSessionPolling();
+        return;
+      }
+    } catch (_) {
+      // Transient polling errors should not disrupt the chat UI.
+    }
+    if (_sessionPollAttempts >= maxSessionPollAttempts) {
+      _stopSessionPolling();
+    }
   }
 
   Future<PaMessageReceipt?> send({
     required String text,
     PaProposal? contextProposal,
     String? targetDeviceId,
+    String? backendKey,
+    String? model,
   }) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return null;
     final api = ref.read(apiClientProvider);
     if (api == null) return null;
+    final preferred = ref.read(paPreferredModelProvider);
+    final effectiveBackendKey = backendKey ?? preferred?.backendKey;
+    final effectiveModel = model ?? preferred?.model;
     final clientMsgId = ApiClient.newRequestId();
     final pending = PaChatEntry(
       clientMsgId: clientMsgId,
@@ -336,6 +419,8 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
         clientMsgId: clientMsgId,
         contextProposalId: contextProposal?.id,
         targetDeviceId: targetDeviceId,
+        backendKey: effectiveBackendKey,
+        model: effectiveModel,
       );
       state = [
         for (final entry in state)
@@ -349,6 +434,15 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
           else
             entry,
       ];
+      if (receipt.sessionId != null) {
+        _stopSessionPolling();
+        ref.read(paDiscoveredSessionIdProvider.notifier).state =
+            receipt.sessionId;
+        unawaited(ref.read(paStateProvider.notifier).refresh());
+      } else if (receipt.isDispatched &&
+          ref.read(paActiveSessionIdProvider) == null) {
+        _startSessionPolling(api);
+      }
       return receipt;
     } catch (error) {
       state = [

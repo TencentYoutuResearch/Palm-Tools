@@ -108,6 +108,13 @@ class PaStateInfo {
     leaseExpiresAtMs: (j['lease_expires_at_ms'] as num?)?.toInt() ?? 0,
     activeSessionCursor: j['active_session_cursor'] as String?,
   );
+
+  /// Parsed persistent PA session ID from `active_session_cursor`.
+  int? get activeSessionId {
+    final raw = activeSessionCursor?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return int.tryParse(raw);
+  }
 }
 
 class PaSnapshot {
@@ -169,6 +176,7 @@ class PaStateResponse {
   }
 
   int get onlineDeviceCount => devices.where((d) => d.online).length;
+  int? get activeSessionId => paState.activeSessionId;
 }
 
 class PaMessageReceipt {
@@ -192,17 +200,20 @@ class PaMessageReceipt {
   bool get isQueuedOffline => status == 'queued_offline';
 
   factory PaMessageReceipt.fromJson(Map<String, dynamic> j) {
-    int? sessionId;
+    int? parseSessionId(Object? raw) {
+      if (raw is num) return raw.toInt();
+      if (raw is String) return int.tryParse(raw.trim());
+      return null;
+    }
+
+    int? sessionId = parseSessionId(j['session_id']);
     String? sessionTitle;
     final rawSession = j['session'];
     if (rawSession is Map) {
       final sessionMap = Map<String, dynamic>.from(rawSession);
-      final rawId = sessionMap['id'] ?? sessionMap['session_id'];
-      if (rawId is num) {
-        sessionId = rawId.toInt();
-      } else if (rawId is String) {
-        sessionId = int.tryParse(rawId);
-      }
+      sessionId ??= parseSessionId(
+        sessionMap['id'] ?? sessionMap['session_id'],
+      );
       sessionTitle = sessionMap['title'] as String?;
     }
     return PaMessageReceipt(

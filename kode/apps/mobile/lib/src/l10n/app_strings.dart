@@ -160,8 +160,16 @@ class AppStrings {
   String get paStatusSending => _zh ? '发送中…' : 'Sending…';
   String get paStatusDispatched => _zh ? '已派发' : 'Dispatched';
   String get paStatusQueuedOffline => _zh ? '离线排队中' : 'Queued offline';
+  String get paStatusQueuedOfflineDetail => _zh
+      ? '离线排队中，主设备上线后自动回复'
+      : 'Queued offline — replies automatically once primary device is online';
   String get paStatusFailed => _zh ? '发送失败' : 'Failed';
   String get paOpenSessionStream => _zh ? '查看 PA 会话流' : 'Open PA session';
+  String get paDefaultModel => _zh ? '默认模型' : 'Default model';
+  String get paChooseModelTooltip => _zh ? '切换 PA 模型' : 'Choose PA model';
+  String get paStreamingReply => _zh ? '正在回复…' : 'Replying…';
+  String paModelSwitchFailed(String error) =>
+      _zh ? '切换模型失败：$error' : 'Model switch failed: $error';
   String paContextProposalLabel(String title) =>
       _zh ? '讨论提案：$title' : 'Proposal: $title';
   String get paInboxEmpty => _zh ? '暂无待拍板提案' : 'No proposals waiting';
