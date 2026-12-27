@@ -87,7 +87,7 @@
       h('strong', null, '允许此操作？'), h('pre', null, payload.question),
       h(SharedInteraction, { event: { payload }, operate })))
   }
-  function SharedConversation({ target }) {
+  function SharedConversation({ target, embedded = false }) {
     const { session, host } = target
     const [events, setEvents] = useState([]), [draft, setDraft] = useState(() => sharedDrafts.get(`${host}:${session.id}`) ?? ''), [busy, setBusy] = useState(false), [error, setError] = useState('')
     const composer = React.useRef(null)
@@ -171,7 +171,7 @@
     }
     const preview = file => openConversationPreview({ ...file, addReference, shared: true })
     return h('section', { className: 'kode-shared-conversation', 'aria-label': session.title },
-      h('header', null, h('div', null, h('strong', null, session.title), h('p', { className: 'kode-config-note' }, '由 Kode GUI 持有的会话')), h(Button, { onClick: () => showShared(null) }, '返回 dsh 会话')),
+      !embedded && h('header', null, h('div', null, h('strong', null, session.title), h('p', { className: 'kode-config-note' }, '由 Kode GUI 持有的会话')), h(Button, { onClick: () => showShared(null) }, '返回 dsh 会话')),
       h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' }, !rows.length && h('p', { className: 'kode-config-note' }, '等待会话消息…'), ...rows.map((event, index) => {
         const text = event.payload.text ?? event.payload.question ?? event.payload.plan ?? event.payload.output ?? ''
         const split = splitAttachmentText(text)
@@ -192,7 +192,7 @@
         event.type === 'tool_use' && event.payload.input && h('details', null, h('summary', null, '查看输入'), h('pre', null, typeof event.payload.input === 'string' ? event.payload.input : JSON.stringify(event.payload.input, null, 2))),
         attachments.length > 0 && h(AttachmentPreviews, { attachments, side: event.payload.role }),
       ) })),
-      h('form', { className: 'kode-shared-composer', onSubmit: send }, h(Failure, { text: error }), h('label', { className: 'kode-field' }, '发送消息', h('textarea', { ref: composer, value: draft, rows: 3, disabled: busy, onChange: event => { const text = event.target.value; setDraft(text); sharedDrafts.set(`${host}:${session.id}`, text); requestId.current = null } })), h('div', null, h(Button, { type: 'button', onClick: interrupt }, '中断'), h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.trim() }, busy ? '正在发送…' : '发送'))),
+      embedded ? h(Failure, { text: error }) : h('form', { className: 'kode-shared-composer', onSubmit: send }, h(Failure, { text: error }), h('label', { className: 'kode-field' }, '发送消息', h('textarea', { ref: composer, value: draft, rows: 3, disabled: busy, onChange: event => { const text = event.target.value; setDraft(text); sharedDrafts.set(`${host}:${session.id}`, text); requestId.current = null } })), h('div', null, h(Button, { type: 'button', onClick: interrupt }, '中断'), h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.trim() }, busy ? '正在发送…' : '发送'))),
     )
   }
   // History requests are cursor-based. Keep only the newest cumulative

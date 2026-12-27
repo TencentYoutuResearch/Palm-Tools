@@ -35,6 +35,11 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include bot-connectors.js
   // @include bot-board.js
   // @include proposal-inbox.js
+  const PaConversationBoundary = React.Component ? class extends React.Component {
+    state = { failed: false }
+    static getDerivedStateFromError() { return { failed: true } }
+    render() { return this.state.failed ? this.props.fallback : this.props.children }
+  } : ({ children }) => children
   // @include pa-cockpit.js
   let openHubPage
   // @include bots-page.js
@@ -518,9 +523,6 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       openBotChat = openBotSession
       scope.slots.inject('main', () => {
         const KodePaMainPage = () => h(KodePaPage, {
-          slots: scope.slots,
-          ui: () => scope.get('uiWorkspace'),
-          layout: scope.layout,
           sessions: scope.sessions,
           openSession: openBotSession,
         })

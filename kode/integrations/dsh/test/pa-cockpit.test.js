@@ -136,6 +136,10 @@ test('PA session resolution, runtime update payload, backend/model selectors, an
     'dsh-uuid-42',
   )
 
+  assert.equal(mod.resolveNativePaSessionTarget({}, { session_uuid: 'missing' }, '42'), null)
+  assert.equal(mod.resolveNativePaSessionTarget({ 42: { id: '42' } }, null, '42'), null)
+  assert.equal(mod.resolveNativePaSessionTarget({ existing: {} }, { session_uuid: 'existing' }, '42'), 'existing')
+
   assert.deepEqual(mod.buildPaRuntimeUpdateRequest({ backendKey: ' claude-code ', model: ' claude-sonnet-4-6 ' }), {
     backend_key: 'claude-code',
     model: 'claude-sonnet-4-6',

@@ -363,26 +363,15 @@
     gap: 8px;
     flex: none;
   }
-  .kode-pa-native-chat-host {
+  .kode-pa-welcome:has(.kode-shared-conversation) {
+    justify-content: flex-end;
+  }
+  .kode-pa-welcome > .kode-shared-conversation {
+    width: 100%;
     flex: 1;
     min-height: 0;
-    display: flex;
-    flex-direction: column;
-    position: relative;
-    overflow: hidden;
-  }
-  .kode-pa-native-chat-host > .kode-conversation-navigation {
-    flex: 1;
-    min-height: 0;
-    height: 100%;
-  }
-  /* Avoid a duplicate session header inside the Plan A PA topbar shell. */
-  .kode-pa-native-chat-host header:has([data-slot="conversation.session.header.lineage"]),
-  .kode-pa-native-chat-host [data-slot="conversation.session.header"] {
-    display: none;
   }
 
-  /* Native-styled Welcome / First-Message State (before PA session exists) */
   .kode-pa-welcome {
     flex: 1;
     min-height: 0;
@@ -1049,18 +1038,15 @@
   }
 
   function resolveNativePaSessionTarget(catalogById, sessionDto, paSessionId) {
-    if (sessionDto?.session_uuid) return String(sessionDto.session_uuid)
+    if (!catalogById || typeof catalogById !== 'object') return null
+    const explicit = sessionDto?.session_uuid ?? sessionDto?.session_id
+    if (explicit && Object.hasOwn(catalogById, explicit) && !normalizePaSessionId(explicit)) return String(explicit)
     const normalized = normalizePaSessionId(paSessionId)
-    if (normalized && catalogById && typeof catalogById === 'object') {
-      if (catalogById[normalized]) return normalized
-      for (const row of Object.values(catalogById)) {
-        if (!row) continue
-        if (String(row.sharedSessionId ?? '') === normalized || String(row.shared_session_id ?? '') === normalized || String(row.id ?? '') === normalized) {
-          return String(row.id ?? row.sessionId ?? normalized)
-        }
-      }
+    if (!normalized) return null
+    for (const [id, row] of Object.entries(catalogById)) {
+      if (!normalizePaSessionId(id) && row && String(row.sharedSessionId ?? row.shared_session_id ?? '') === normalized) return id
     }
-    return resolvePaOpenSessionTarget(sessionDto, paSessionId)
+    return null
   }
 
   function buildPaMessageRequest({ text, clientMsgId, contextProposalId, targetDeviceId, model, backendKey }) {
@@ -1574,16 +1560,7 @@
                   h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无蒸馏记录。')))))))
   }
 
-  function useNativeConversationComponent(slots) {
-    const subscribe = useCallback(listener => slots?.subscribe?.('main.conversation', listener) ?? (() => {}), [slots])
-    const getSnapshot = useCallback(() => {
-      const entries = slots?.entries?.('main.conversation') ?? []
-      return entries.find(entry => typeof entry?.component === 'function')?.component ?? null
-    }, [slots])
-    return useSyncExternalStore(subscribe, getSnapshot)
-  }
-
-  function KodePaPage({ slots, ui, layout, sessions, openSession }) {
+  function KodePaPage({ sessions, openSession }) {
     const [activeTab, setActiveTab] = useState('chat')
     const [paState, setPaState] = useState(null)
     const [proposals, setProposals] = useState([])
@@ -1604,11 +1581,9 @@
     const [selectedModel, setSelectedModel] = useState('')
     const [agentDirData, setAgentDirData] = useState(null)
     const [backendModelDirData, setBackendModelDirData] = useState(null)
-    const mountedSessionRef = useRef(null)
 
     const watchesSnap = typeof useWatches === 'function' ? useWatches() : { data: null }
     const botsSnap = typeof useBots === 'function' ? useBots() : { data: null }
-    const nativeConversation = useNativeConversationComponent(slots)
     const catalogById = sessions?.list?.getSnapshot?.()?.byId ?? null
 
     const activePaSessionId = resolvePaSessionId(paState, lastReceipt)
@@ -1689,19 +1664,6 @@
     useEffect(() => {
       void loadAll(proposalFilter)
     }, [proposalFilter, loadAll])
-
-    // Mount / bind the persistent PA session into the native DSH conversation host whenever active on the Chat tab.
-    useEffect(() => {
-      if (activeTab !== 'chat' || !nativeSessionTarget) return
-      if (mountedSessionRef.current === nativeSessionTarget) return
-      mountedSessionRef.current = nativeSessionTarget
-      const uiWs = typeof ui === 'function' ? ui() : ui
-      if (typeof uiWs?.openSession === 'function') {
-        void Promise.resolve(uiWs.openSession(nativeSessionTarget)).catch(() => {
-          mountedSessionRef.current = null
-        })
-      }
-    }, [activeTab, nativeSessionTarget, ui])
 
     // Lightweight state poll when first message dispatched without session_id yet.
     useEffect(() => {
@@ -2017,12 +1979,12 @@
         h('button', { type: 'button', className: 'kode-pa-btn-txt', 'aria-label': kodeT('关闭提示'), onClick: () => setNotice(null) }, '×')),
 
       h('div', { className: 'kode-pa-body' },
-        // Tab 1: Chat (100% Native DSH Conversation Reuse)
+        // The host binds native conversation hooks to its own main panel.
         activeTab === 'chat' && h('section', { className: 'kode-pa-chat-panel', role: 'tabpanel', 'aria-label': kodeT('对话') },
           contextProposal && h('div', { className: 'kode-pa-context-strip' },
             h('span', null, kodeT('已关联提案：{title}', { title: proposalDisplayTitle(contextProposal) })),
             h('div', { className: 'kode-pa-context-strip-actions' },
-              nativeSessionTarget && h('button', {
+              h('button', {
                 type: 'button',
                 className: 'kode-pa-btn-accent',
                 disabled: busy,
@@ -2042,11 +2004,20 @@
                     h('h4', null, kodeT('PA 服务暂未就绪')),
                     h('p', null, kodeT('当前主机尚未启用 PA 接口，或服务正在启动中。你可以稍后重试。')),
                     h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => void loadAll(proposalFilter) }, kodeT('重新连接')))))
-            : (nativeSessionTarget && nativeConversation
-                ? h('div', { className: 'kode-pa-native-chat-host', 'data-pa-session-id': nativeSessionTarget },
-                    h(nativeConversation, {}))
-                : h('div', { className: 'kode-pa-welcome' },
-                    h('div', { className: 'kode-pa-welcome-hero' },
+            : h('div', { className: 'kode-pa-welcome' },
+                    nativeSessionTarget && h('button', {
+                      type: 'button',
+                      className: 'kode-pa-btn-sec',
+                      onClick: () => void openSession(nativeSessionTarget),
+                    }, kodeT('打开承接会话')),
+                    activePaSessionId && h(PaConversationBoundary, {
+                      key: activePaSessionId,
+                      fallback: h('p', { className: 'kode-pa-welcome-sub' }, kodeT('PA 服务暂未就绪')),
+                    }, h(SharedConversation, {
+                      target: { session: { id: activePaSessionId, title: 'PA' }, host: 'local' },
+                      embedded: true,
+                    })),
+                    !activePaSessionId && h('div', { className: 'kode-pa-welcome-hero' },
                       h('div', { className: 'kode-pa-welcome-mark' }, paIcon(22)),
                       h('h2', { className: 'kode-pa-welcome-title' }, 'PA'),
                       h('p', { className: 'kode-pa-welcome-sub' },
@@ -2054,12 +2025,7 @@
                           ? kodeT('正在同步状态…')
                           : awaitingCursor
                             ? kodeT('正在连接 PA 会话…')
-                            : kodeT('已汇总 {devices} 台在线设备 · {pending} 项待拍板。发送首条消息将自动创建持久 PA 会话并切入原生对话。', { devices: onlineCount, pending: totalPendingCount })),
-                      nativeSessionTarget && typeof openSession === 'function' && h('button', {
-                        type: 'button',
-                        className: 'kode-pa-btn-accent',
-                        onClick: () => void openSession(nativeSessionTarget),
-                      }, kodeT('打开承接会话'))),
+                            : kodeT('已汇总 {devices} 台在线设备 · {pending} 项待拍板。发送首条消息将自动创建持久 PA 会话并切入原生对话。', { devices: onlineCount, pending: totalPendingCount }))),
                     h('div', { className: 'kode-pa-welcome-composer' },
                       h('textarea', {
                         className: 'kode-pa-textarea',
@@ -2090,7 +2056,7 @@
                           'aria-label': kodeT('发送'),
                           disabled: busy || !draft.trim(),
                           onClick: () => void sendFirstMessage(),
-                        }, '↑')))))),
+                        }, '↑'))))),
 
         // Tab 2: Inbox (PA Proposals + Local Pending Proposals/Tasks)
         activeTab === 'inbox' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('收件箱') },
