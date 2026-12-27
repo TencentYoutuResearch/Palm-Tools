@@ -40,6 +40,43 @@ pub(crate) async fn state(
     })))
 }
 
+pub(crate) async fn runtime(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    Json(config): Json<kode_relay_protocol::PaRuntimeConfig>,
+) -> Result<Json<Value>, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    let config = config.normalized()
+        .ok_or_else(|| ApiError::BadRequest("backend_key or model is required".into()))?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let tenant = caller.tenant.lock();
+    let (state, devices, proposals, _) = db.read_pa_state(&caller.user_id, now_ms() as i64)
+        .map_err(storage_error)?;
+    let rotated = state.active_session_cursor.is_some() && config.backend_key.as_ref()
+        .is_some_and(|key| Some(key) != state.backend_key.as_ref());
+    let update = db.set_pa_runtime(&caller.user_id, config).map_err(storage_error)?;
+    if let Some(agent) = state.primary_device_id.as_ref()
+        .and_then(|id| tenant.devices.get(id))
+        .and_then(|device| device.agent.as_ref())
+    {
+        let mut snapshot = GlobalPaSnapshot { devices, pending_proposals: proposals };
+        snapshot.trim_to_budget();
+        let _ = agent.tx.send(kode_relay_protocol::ServerFrame::PaLeaseGranted {
+            pa_epoch: state.pa_epoch,
+            lease_expires_at_ms: state.lease_expires_at_ms,
+            snapshot,
+            pending_inbox: Vec::new(),
+            runtime_update: Some(update.clone()),
+        });
+    }
+    Ok(Json(json!({
+        "backend_key": update.config.backend_key,
+        "model": update.config.model,
+        "session_id": state.active_session_cursor.filter(|_| !rotated),
+        "rotated": rotated,
+    })))
+}
+
 use crate::persistence::pa::{ProfilePatch, ProfileUpdate};
 use axum::extract::Path;
 use kode_relay_protocol::PaCognitiveProfile;
@@ -209,9 +246,13 @@ fn send_message(
         }
         tenant.devices.get_mut(id)
     });
+    let runtime_update = db.pending_pa_runtime(&caller.user_id).map_err(storage_error)?;
     let mut session_id = None;
     let agent = device.and_then(|device| {
         session_id = state.active_session_cursor.filter(|id| {
+            if !consumed && (stored.backend_key.is_some() || runtime_update.is_some()) {
+                return false;
+            }
             id.parse().ok().is_some_and(|id| device.sessions.live(id).is_some())
         });
         if device.agent.is_some() {
@@ -234,6 +275,7 @@ fn send_message(
                     lease_expires_at_ms: state.lease_expires_at_ms,
                     snapshot,
                     pending_inbox: vec![stored.clone()],
+                    runtime_update,
                 })
                 .is_ok()
         });

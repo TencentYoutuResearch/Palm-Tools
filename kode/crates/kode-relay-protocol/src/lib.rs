@@ -398,6 +398,8 @@ pub enum ServerFrame {
         lease_expires_at_ms: i64,
         snapshot: GlobalPaSnapshot,
         pending_inbox: Vec<PaInboxMessage>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runtime_update: Option<PaRuntimeUpdate>,
     },
     #[serde(rename = "pa.lease_revoked")]
     PaLeaseRevoked { current_epoch: u64, reason: String },

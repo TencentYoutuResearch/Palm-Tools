@@ -1244,6 +1244,7 @@ pub(crate) fn build_router_with_pairings(
         .merge(node_ws::router(Arc::clone(&ctx)))
         .merge(remote_hosts::api::router(Arc::clone(&ctx), jobs, ops))
         .route("/api/v1/pa/state", get(messaging::pa_local::state))
+        .route("/api/v1/pa/runtime", axum::routing::put(messaging::pa_local::runtime))
         .route("/api/v1/pa/messages", post(messaging::pa_local::message))
         .route("/api/v1/pa/messages/:id", get(messaging::pa_local::message_state))
         .route("/api/v1/pa/proposals", get(messaging::pa_local::proposals))

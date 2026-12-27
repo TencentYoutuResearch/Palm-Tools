@@ -223,6 +223,7 @@ pub struct Inner {
     /// Ticks on every status or config change; status surfaces subscribe
     /// instead of polling.
     status_changes: tokio::sync::watch::Sender<()>,
+    pa_changed: tokio::sync::Notify,
     generation: AtomicU64,
     boot_id: String,
     client: reqwest::Client,
@@ -335,6 +336,7 @@ impl CloudSyncManager {
                 config: Mutex::new(config),
                 status: Mutex::new(status),
                 status_changes: tokio::sync::watch::Sender::new(()),
+                pa_changed: tokio::sync::Notify::new(),
                 generation: AtomicU64::new(0),
                 boot_id: Uuid::new_v4().to_string(),
                 client: reqwest::Client::builder()
@@ -1128,6 +1130,12 @@ impl CloudSyncManager {
                 })
         }) && manager.inner.generation.load(Ordering::SeqCst) == generation;
         still_active.then_some((device_id, response))
+    }
+
+    pub(crate) fn notify_pa_changed(ctx: &crate::Ctx) {
+        if let Some(inner) = ctx.cloud_sync.lock().upgrade() {
+            inner.pa_changed.notify_one();
+        }
     }
 
     pub(crate) fn matches_installation(ctx: &crate::Ctx, node: &str) -> bool {
@@ -1933,17 +1941,13 @@ impl CloudSyncManager {
                         }
                     }
                 }
-                _ = pa_summary.tick(), if kind == BackendKind::AccountRelay && supports_pa_summary => {
-                    let (active_session_id, active_session) = pa_session_snapshot(&self.inner.ctx);
-                    let frame = kode_relay_protocol::AgentFrame::DeviceSummary(
-                        kode_relay_protocol::DeviceStateSummary {
-                            device_id: device_id.clone(),
-                            online: true,
-                            active_session_id,
-                            active_session,
-                            ..Default::default()
-                        },
-                    );
+                _ = async {
+                    tokio::select! {
+                        _ = pa_summary.tick() => {}
+                        _ = self.inner.pa_changed.notified() => {}
+                    }
+                }, if kind == BackendKind::AccountRelay && supports_pa_summary => {
+                    let frame = pa_summary_frame(&self.inner.ctx, &device_id);
                     let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
                     socket.send(Message::Text(raw)).await
                         .map_err(|error| format!("WebSocket send failed: {error}"))?;
@@ -2045,17 +2049,31 @@ impl CloudSyncManager {
                                         })
                                     }));
                                 }
-                                ServerFrame::PaLeaseGranted { pa_epoch: epoch, lease_expires_at_ms, pending_inbox, .. } => {
+                                ServerFrame::PaLeaseGranted { pa_epoch: epoch, lease_expires_at_ms, pending_inbox, runtime_update, .. } => {
                                     if kind == BackendKind::AccountRelay
                                         && lease_expires_at_ms > crate::now_ms() as i64
                                         && pa_epoch.is_none_or(|current| epoch >= current)
                                     {
                                         pa_epoch = Some(epoch);
+                                        let had_runtime_update = runtime_update.is_some();
+                                        if let Some(update) = runtime_update {
+                                            if let Err(error) = crate::messaging::pa_local::accept_runtime(&self.inner.ctx, update).await {
+                                                tracing::warn!(?error, "PA runtime update failed");
+                                                continue;
+                                            }
+                                        }
                                         let message_ids = crate::messaging::pa_local::accept_inbox(
                                             &self.inner.ctx, pending_inbox, lease_expires_at_ms,
                                         ).await;
-                                        if !message_ids.is_empty() {
-                                            let (active_session_id, active_session) = pa_session_snapshot(&self.inner.ctx);
+                                        let had_messages = !message_ids.is_empty();
+                                        if had_runtime_update || had_messages {
+                                            let frame = pa_summary_frame(&self.inner.ctx, &device_id);
+                                            let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                                            socket.send(Message::Text(raw)).await
+                                                .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                                        }
+                                        if had_messages {
+                                            let (active_session_id, active_session) = pa_session_snapshot(&self.inner.ctx, crate::messaging::pa_local::active_session_id(&self.inner.ctx));
                                             let frame = kode_relay_protocol::AgentFrame::PaInboxAck {
                                                 pa_epoch: epoch, message_ids,
                                                 active_session_id,
@@ -2483,14 +2501,33 @@ fn native_rows(ctx: &crate::Ctx) -> Vec<Value> {
 
 /// GUI publication is a source for the shared directory, not a consumer of
 /// its projected identities or of sessions already owned by other runtimes.
-fn pa_session_snapshot(ctx: &crate::Ctx) -> (Option<String>, Option<Value>) {
-    let Some(id) = crate::messaging::pa_local::active_session_id(ctx) else {
+fn pa_summary_frame(ctx: &crate::Ctx, device_id: &str) -> kode_relay_protocol::AgentFrame {
+    let (id, runtime, runtime_revision) = crate::messaging::pa_local::runtime_snapshot(ctx);
+    let (active_session_id, active_session) = pa_session_snapshot(ctx, id);
+    kode_relay_protocol::AgentFrame::DeviceSummary(kode_relay_protocol::DeviceStateSummary {
+        device_id: device_id.to_owned(),
+        online: true,
+        active_session_id,
+        active_session,
+        runtime,
+        runtime_revision,
+        ..Default::default()
+    })
+}
+
+fn pa_session_snapshot(ctx: &crate::Ctx, id: Option<String>) -> (Option<String>, Option<Value>) {
+    let Some(id) = id else {
         return (None, None);
     };
     let local_id = id.parse::<u64>().ok();
     let snapshot = session_snapshots(ctx).into_iter().find(|row| {
         row["local_id"].as_u64() == local_id && row["dto"]["status"] != "exited"
-    }).map(|mut row| row["dto"].take());
+    }).map(|mut row| row["dto"].take()).or_else(|| {
+        let id = local_id?;
+        let mut dto = ctx.runtimes.snapshot(id)?;
+        crate::messaging::pa_local::project_reserved_session(ctx, id, &mut dto);
+        (dto["status"] != "exited").then_some(dto)
+    });
     (Some(id), snapshot)
 }
 
@@ -3884,6 +3921,17 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             }
         }).await.unwrap();
 
+        let put_runtime = |config: Value| {
+            let request = http.put(format!("{base}/api/v1/pa/runtime")).bearer_auth("pa-token")
+                .json(&config);
+            async move { request.send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap() }
+        };
+        let initial = put_runtime(json!({"backend_key": "pa-fixture", "model": "pa-initial"})).await;
+        assert_eq!(initial["rotated"], false);
+        assert!(initial["session_id"].is_null());
+        assert_eq!(read_state().await["pa_state"]["backend_key"], "pa-fixture");
+        assert_eq!(read_state().await["pa_state"]["model"], "pa-initial");
+
         let send = |client_msg_id, text| {
             let request = http.post(format!("{base}/api/v1/pa/messages")).bearer_auth("pa-token")
                 .json(&json!({"client_msg_id": client_msg_id, "text": text}));
@@ -3898,7 +3946,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             .header("X-Kode-Device", "pa-desktop").bearer_auth("pa-token").send().await.unwrap()
             .error_for_status().unwrap().json().await.unwrap();
         assert_eq!(session["title"], "PA");
-        assert_eq!(session["model"], "pa-default");
+        assert_eq!(session["model"], "pa-initial");
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let turns = std::fs::read_to_string(dir.path().join("turns")).unwrap_or_default();
@@ -3934,6 +3982,98 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             }
             panic!("stream ended before the PA reply");
         }).await.unwrap();
+
+        let axum::Json(profile) = crate::messaging::pa_local::update_profile(
+            axum::extract::Extension(ctx.clone()),
+            axum::Json(serde_json::from_value(json!({
+                "private_scopes": [{"scope_kind": "session", "scope_id": "prior-session", "pa_private": true}]
+            })).unwrap()),
+        ).await.unwrap();
+
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let publish = |ctx: &crate::Ctx, sessions: Value| {
+            ctx.runtimes.publish(ctx, serde_json::from_value(json!({
+                "runtime": "dsh", "boot_id": "pa-fixture", "sessions": sessions,
+            })).unwrap()).unwrap()
+        };
+        publish(&ctx, json!([]));
+        let runtime_host = tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                let mut draft = json!({
+                    "session_id": "pa-runtime-session", "events": [],
+                    "dto": {"status": "exited", "backend_key": "builtin-antigravity", "title": "PA", "session_uuid": "pa-runtime-session"}
+                });
+                loop {
+                    let commands = ctx.runtimes.claim_wait("dsh", "pa-fixture", Duration::from_secs(2)).await.unwrap();
+                    for command in commands["commands"].as_array().unwrap() {
+                        let value = match command["kind"].as_str().unwrap() {
+                            "backends" => json!({"backends": [{"key": "dsh:builtin-antigravity"}]}),
+                            "create_session" => {
+                                draft["dto"]["model"] = command["payload"]["model"].clone();
+                                let published = publish(&ctx, json!([draft]));
+                                json!({"id": published["sessions"][0]["id"], "runtime_session_id": "pa-runtime-session"})
+                            }
+                            "model" => {
+                                draft["dto"]["model"] = command["payload"]["model"].clone();
+                                publish(&ctx, json!([draft]));
+                                json!({"accepted": true})
+                            }
+                            kind => panic!("unexpected runtime command {kind}"),
+                        };
+                        ctx.runtimes.settle("dsh", "pa-fixture", command["id"].as_str().unwrap(),
+                            json!({"value": value})).unwrap();
+                    }
+                }
+            }
+        });
+        let rotated = put_runtime(json!({"backend_key": "dsh:builtin-antigravity", "model": "runtime-model"})).await;
+        assert_eq!(rotated["rotated"], true);
+        let rotated_id = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let state = read_state().await;
+                if let Some(cursor) = state["pa_state"]["active_session_cursor"].as_str().filter(|cursor| *cursor != id) {
+                    break cursor.to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap_or_else(|_| panic!(
+            "PA rotation did not reach Relay, local state: {:?}, runtime host stopped: {}",
+            crate::messaging::pa_local::runtime_snapshot(&ctx), runtime_host.is_finished(),
+        ));
+        assert_eq!(read_state().await["pa_state"]["backend_key"], "dsh:builtin-antigravity");
+
+        let switched = put_runtime(json!({"backend_key": "dsh:builtin-antigravity", "model": "another-model"})).await;
+        assert_eq!(switched["rotated"], false);
+        assert_eq!(switched["session_id"], rotated_id);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
+                if ctx.runtimes.snapshot(id).is_some_and(|dto| dto["model"] == "another-model") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(read_state().await["pa_state"]["model"], "another-model");
+        let axum::Json(after) = crate::messaging::pa_local::profile(axum::extract::Extension(ctx.clone())).await.unwrap();
+        assert_eq!(after.private_scopes, profile.private_scopes);
+        let from_message: Value = http.post(format!("{base}/api/v1/pa/messages"))
+            .bearer_auth("pa-token")
+            .json(&json!({
+                "client_msg_id": "rotation-turn", "text": "rotate and send",
+                "backend_key": "pa-fixture", "model": "post-model",
+            }))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let from_message_id = from_message["session_id"].as_str().unwrap();
+        assert_ne!(rotated_id, from_message_id);
+        let post_state = read_state().await;
+        assert_eq!(post_state["pa_state"]["active_session_cursor"], from_message_id);
+        assert_eq!(post_state["pa_state"]["backend_key"], "pa-fixture");
+        assert_eq!(post_state["pa_state"]["model"], "post-model");
+        let new_local_id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
+        crate::kill_session(axum::extract::Extension(ctx.clone()), axum::extract::Path(new_local_id)).await.unwrap();
+        runtime_host.abort();
 
         crate::kill_session(axum::extract::Extension(ctx), axum::extract::Path(local_id)).await.unwrap();
         server.abort();

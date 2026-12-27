@@ -9,7 +9,7 @@ use axum::{
 };
 use kode_relay_protocol::{
     DeviceStateSummary, GlobalPaSnapshot, PaCognitiveProfile, PaDodRule, PaInboxMessage,
-    PaPrivateScope, PaTasteProfile,
+    PaPrivateScope, PaRuntimeConfig, PaRuntimeUpdate, PaTasteProfile,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,12 +18,16 @@ use super::Hub;
 use crate::{ApiError, Ctx};
 
 const DOCUMENT: &str = "pa-local";
+static DISPATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct LocalState {
     pa_main_session_id: Option<String>,
+    default_backend_key: Option<String>,
+    default_model: Option<String>,
+    runtime_revision: Option<String>,
     profile: PaCognitiveProfile,
     inbox: Vec<PaInboxMessage>,
     receipts: std::collections::BTreeMap<String, Value>,
@@ -133,7 +137,8 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
     Ok(Json(json!({
         "pa_state": {
             "primary_device_id": id, "pa_epoch": 0,
-            "lease_expires_at_ms": null, "active_session_cursor": state.pa_main_session_id
+            "lease_expires_at_ms": null, "active_session_cursor": state.pa_main_session_id,
+            "backend_key": state.default_backend_key, "model": state.default_model
         },
         "snapshot": snapshot, "devices": devices,
         "pending_inbox_count": state.inbox.len().saturating_sub(state.receipts.len()), "pending_proposals_count": pending_proposals_count
@@ -239,14 +244,158 @@ pub(crate) fn active_session_id(ctx: &Ctx) -> Option<String> {
     load(&LocalStore::open(ctx).ok()?.store).ok()?.1.pa_main_session_id
 }
 
+pub(crate) async fn runtime(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Json(config): Json<PaRuntimeConfig>,
+) -> Result<Json<Value>, ApiError> {
+    let config = config.normalized()
+        .ok_or_else(|| ApiError::BadRequest("backend_key or model is required".into()))?;
+    let local = LocalStore::open(&ctx)?;
+    let _dispatch = DISPATCH.lock().await;
+    let (state, rotated) = apply_runtime(&ctx, &local.store, config, None).await?;
+    crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
+    Ok(Json(json!({
+        "backend_key": state.default_backend_key,
+        "model": state.default_model,
+        "session_id": state.pa_main_session_id,
+        "rotated": rotated,
+    })))
+}
+
+pub(crate) async fn accept_runtime(ctx: &Arc<Ctx>, update: PaRuntimeUpdate) -> Result<(), ApiError> {
+    let local = LocalStore::open(ctx)?;
+    let _dispatch = DISPATCH.lock().await;
+    apply_runtime(ctx, &local.store, update.config, Some(update.revision)).await?;
+    Ok(())
+}
+
+pub(crate) fn runtime_snapshot(ctx: &Ctx) -> (Option<String>, Option<PaRuntimeConfig>, Option<String>) {
+    let Ok((_, state)) = LocalStore::open(ctx).and_then(|local| load(&local.store)) else {
+        return (None, None, None);
+    };
+    (state.pa_main_session_id, PaRuntimeConfig {
+        backend_key: state.default_backend_key,
+        model: state.default_model,
+    }.normalized(), state.runtime_revision)
+}
+
+fn routed_key(backend: &str, runtime: Option<&str>) -> String {
+    runtime.map_or_else(|| backend.to_owned(), |runtime| format!("{runtime}:{backend}"))
+}
+
+fn session_backend(session: &Value) -> Option<String> {
+    let backend = session["backend_key"].as_str()?;
+    crate::mobile_setup::canonical_backend_key(backend)?;
+    let runtime = backend.split_once(':').map(|(runtime, _)| runtime)
+        .or_else(|| session["runtime"].as_str())
+        .filter(|runtime| matches!(*runtime, "dsh" | "gui"));
+    Some(routed_key(backend.split_once(':').map_or(backend, |(_, key)| key), runtime))
+}
+
+// A DSH session created without a prompt keeps its routing ID while waiting
+// for the first turn. Mirror the runtime resolver's reservation check here.
+pub(crate) fn project_reserved_session(ctx: &Ctx, id: u64, dto: &mut Value) {
+    if dto["runtime"] == "dsh"
+        && dto["runtime_online"] == true
+        && dto["status"] == "exited"
+        && ctx.runtimes.history(id, 0, 1).is_ok_and(|events| events.is_empty())
+    {
+        dto["status"] = json!("idle");
+    }
+}
+
+async fn apply_runtime(
+    ctx: &Arc<Ctx>,
+    store: &super::store::Store,
+    config: PaRuntimeConfig,
+    remote_revision: Option<String>,
+) -> Result<(LocalState, bool), ApiError> {
+    use crate::hosted_sessions as hosted;
+
+    let (_, previous) = load(store)?;
+    if remote_revision.is_some() && previous.runtime_revision == remote_revision {
+        return Ok((previous, false));
+    }
+    let mut session_id = previous.pa_main_session_id;
+    let session = if let Some(id) = &session_id {
+        match hosted::get_session_route(Extension(ctx.clone()), Path(id.clone())).await {
+            Ok(Json(mut session)) => {
+                project_reserved_session(ctx, id.parse().map_err(fail)?, &mut session);
+                (session["status"] != "exited").then_some(session)
+            }
+            Err(ApiError::NotFound(_)) => None,
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
+    let current_backend = previous.default_backend_key.clone().or_else(|| session.as_ref().and_then(session_backend));
+    let mut backend_key = current_backend.clone();
+    let mut model = previous.default_model.or_else(|| {
+        session.as_ref()?.get("model")?.as_str().map(str::to_owned)
+    });
+    let mut rotated = false;
+    if let Some(requested) = config.backend_key.as_deref() {
+        // A bare key already bound locally must stay on that owner even if
+        // a desktop runtime starts advertising the same backend later.
+        let pinned = current_backend.as_deref()
+            .filter(|key| *key == requested && !key.contains(':'))
+            .map(|key| format!("headless:{key}"));
+        let (backend, runtime, default_model) =
+            crate::mobile_setup::pa_backend(ctx, Some(pinned.as_deref().unwrap_or(requested))).await?;
+        let key = routed_key(&backend, runtime);
+        if backend_key.as_deref() != Some(&key) {
+            model = default_model;
+        }
+        rotated = session_id.is_some() && current_backend.as_ref() != Some(&key);
+        backend_key = Some(key);
+    }
+    if let Some(requested) = config.model {
+        if !rotated && session.is_some() && model.as_deref() != Some(&requested) {
+            let _ = hosted::post_model_route(
+                Extension(ctx.clone()), Path(session_id.clone().expect("resolved PA session")),
+                Json(serde_json::from_value(json!({"model": requested})).map_err(fail)?),
+            ).await?;
+        }
+        model = Some(requested);
+    }
+    if rotated {
+        let receipt = hosted::create_dispatched_session(ctx.clone(), json!({
+            "idempotency_key": remote_revision.as_ref().map(|revision| format!("pa-runtime-{revision}")),
+            "title": "PA",
+            "backend_key": backend_key,
+            "runtime": backend_key.as_deref().and_then(|key| key.split_once(':')).map_or("headless", |(runtime, _)| runtime),
+            "model": model,
+            "permission_mode": "plan",
+        })).await?;
+        session_id = Some(receipt["id"].as_u64().ok_or_else(|| fail("missing PA session id"))?.to_string());
+    }
+    let _write = WRITES.lock().await;
+    let (revision, mut state) = load(store)?;
+    state.pa_main_session_id = session_id;
+    state.default_backend_key = backend_key;
+    state.default_model = model;
+    state.runtime_revision = remote_revision.or(state.runtime_revision);
+    save(store, revision, &state)?;
+    Ok((state, rotated))
+}
+
 async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result<Value, ApiError> {
     use crate::hosted_sessions as hosted;
-    static DISPATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _dispatch = DISPATCH.lock().await;
     let (_, state) = load(&hub.store)?;
     if let Some(receipt) = state.receipts.get(&message.message_id) {
         return Ok(receipt.clone());
     }
+    let config = PaRuntimeConfig {
+        backend_key: message.backend_key.clone(),
+        model: message.model.clone(),
+    };
+    let state = if let Some(config) = config.normalized() {
+        apply_runtime(ctx, &hub.store, config, None).await?.0
+    } else {
+        state
+    };
     let prompt = match &message.context_proposal_id {
         Some(id) => format!("Proposal context: {id}\n\n{}", message.text),
         None => message.text.clone(),
@@ -264,22 +413,6 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     };
     let receipt = if let Some(id) = current {
         let Json(mut session) = hosted::get_session_route(Extension(ctx.clone()), Path(id.clone())).await?;
-        let mut model = message.model.clone();
-        if let Some(requested) = &message.backend_key {
-            let canonical = crate::mobile_setup::canonical_backend_key;
-            if session["backend_key"].as_str().and_then(canonical) != canonical(requested) {
-                return Err(ApiError::BadRequest("The PA session cannot switch execution backends in place".into()));
-            }
-            if model.is_none() {
-                model = crate::mobile_setup::pa_backend(ctx, Some(requested)).await?.2;
-            }
-        }
-        if let Some(model) = model {
-            let _ = hosted::post_model_route(
-                Extension(ctx.clone()), Path(id.clone()),
-                Json(serde_json::from_value(json!({"model": model})).map_err(fail)?),
-            ).await?;
-        }
         hosted::post_input_route(
             Extension(ctx.clone()), Path(id.clone()),
             Json(crate::InputReq { text: Some(prompt), bytes_b64: None, mode: None }),
@@ -287,16 +420,19 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
         session["id"] = json!(id.parse::<u64>().map_err(fail)?);
         session
     } else {
+        let configured_backend = state.default_backend_key.as_deref().map(|key| {
+            if key.contains(':') { key.to_owned() } else { format!("headless:{key}") }
+        });
         let (backend, runtime, default_model) =
-            crate::mobile_setup::pa_backend(ctx, message.backend_key.as_deref()).await?;
-        let model = message.model.clone().or(default_model);
+            crate::mobile_setup::pa_backend(ctx, configured_backend.as_deref()).await?;
+        let model = state.default_model.or(default_model);
         let receipt = hosted::create_dispatched_session(
             ctx.clone(),
             json!({
                 "idempotency_key": format!("pa-message-{}", message.message_id),
                 "title": "PA",
                 "prompt": prompt,
-                "backend_key": runtime.map_or_else(|| backend.clone(), |runtime| format!("{runtime}:{backend}")),
+                "backend_key": routed_key(&backend, runtime),
                 "runtime": runtime.unwrap_or("headless"),
                 "model": model,
                 "permission_mode": "plan",
@@ -311,10 +447,17 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     let _write = WRITES.lock().await;
     let (revision, mut state) = load(&hub.store)?;
     state.pa_main_session_id = Some(session_id.to_string());
+    if state.default_backend_key.is_none() {
+        state.default_backend_key = session_backend(&receipt);
+    }
+    if state.default_model.is_none() {
+        state.default_model = receipt["model"].as_str().map(str::to_owned);
+    }
     state
         .receipts
         .insert(message.message_id.clone(), receipt.clone());
     save(&hub.store, revision, &state)?;
+    crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
     Ok(receipt)
 }
 
@@ -773,12 +916,26 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         assert_eq!(key, "pa-fixture");
         assert_eq!(default.as_deref(), Some("configured-model"));
 
+        let invalid = runtime(Extension(ctx.clone()), Json(PaRuntimeConfig {
+            backend_key: Some(" ".into()),
+            model: None,
+        })).await.unwrap_err();
+        assert!(matches!(invalid, ApiError::BadRequest(_)));
+        let Json(configured) = runtime(Extension(ctx.clone()), Json(PaRuntimeConfig {
+            backend_key: Some("pa-fixture".into()),
+            model: Some("override-model".into()),
+        })).await.unwrap();
+        assert_eq!(configured["rotated"], false);
+        assert!(configured["session_id"].is_null());
+        let Json(view) = state(Extension(ctx.clone())).await.unwrap();
+        assert_eq!(view["pa_state"]["backend_key"], "pa-fixture");
+        assert_eq!(view["pa_state"]["model"], "override-model");
+
         let mut messages = Vec::new();
         for (index, text) in ["first turn", "second turn"].into_iter().enumerate() {
             let input = serde_json::from_value(json!({
                 "text": text,
                 "client_msg_id": format!("turn-{index}"),
-                "model": if index == 0 { Some("override-model") } else { None },
             })).unwrap();
             let (status, Json(receipt)) = message(Extension(ctx.clone()), Json(input)).await.unwrap();
             assert_eq!(status, StatusCode::OK, "{receipt}");

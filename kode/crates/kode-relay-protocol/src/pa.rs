@@ -48,6 +48,10 @@ pub struct DeviceStateSummary {
     pub active_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_session: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<PaRuntimeConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -219,11 +223,38 @@ pub const PA_LEASE_TTL_MS: i64 = 30_000;
 pub const PA_LEASE_RENEW_INTERVAL_MS: i64 = 10_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PaState {
     pub primary_device_id: Option<String>,
     pub pa_epoch: u64,
     pub lease_expires_at_ms: i64,
     pub active_session_cursor: Option<String>,
+    pub backend_key: Option<String>,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PaRuntimeConfig {
+    pub backend_key: Option<String>,
+    pub model: Option<String>,
+}
+
+impl PaRuntimeConfig {
+    pub fn normalized(mut self) -> Option<Self> {
+        for field in [&mut self.backend_key, &mut self.model] {
+            *field = field.take().and_then(|value| {
+                let value = value.trim();
+                (!value.is_empty()).then(|| value.to_owned())
+            });
+        }
+        (self.backend_key.is_some() || self.model.is_some()).then_some(self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaRuntimeUpdate {
+    pub revision: String,
+    pub config: PaRuntimeConfig,
 }
 
 impl PaState {

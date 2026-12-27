@@ -1,7 +1,8 @@
 //! Account-scoped durable PA records.
 
 use anyhow::Result;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
+use kode_relay_protocol::{PaRuntimeConfig, PaRuntimeUpdate};
 
 pub(super) fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch(
@@ -19,6 +20,13 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             pa_epoch INTEGER NOT NULL DEFAULT 0,
             lease_expires_at_ms INTEGER NOT NULL DEFAULT 0,
             active_session_cursor TEXT
+         );
+         CREATE TABLE IF NOT EXISTS pa_account_state (
+            user_id TEXT PRIMARY KEY NOT NULL,
+            backend_key TEXT,
+            model TEXT,
+            runtime_revision TEXT,
+            runtime_pending INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE IF NOT EXISTS pa_pending_inbox (
             user_id TEXT NOT NULL,
@@ -62,6 +70,46 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_configuration_survives_reopen_and_requires_matching_primary_ack() {
+        use super::super::StateDb;
+        use kode_relay_protocol::DeviceStateSummary;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pa.sqlite");
+        let (db, _) = StateDb::open(&path).unwrap();
+        db.set_pa_runtime("a", PaRuntimeConfig {
+            backend_key: Some("dsh:claude".into()),
+            model: Some("old-model".into()),
+        }).unwrap();
+        let update = db.set_pa_runtime("a", PaRuntimeConfig {
+            model: Some("new-model".into()),
+            ..Default::default()
+        }).unwrap();
+        drop(db);
+
+        let (db, _) = StateDb::open(&path).unwrap();
+        assert_eq!(db.pending_pa_runtime("a").unwrap(), Some(update.clone()));
+        let mut summary = DeviceStateSummary {
+            device_id: "primary".into(),
+            runtime: Some(PaRuntimeConfig {
+                backend_key: Some("obsolete".into()),
+                model: None,
+            }),
+            ..Default::default()
+        };
+        db.update_pa_summary("a", &summary, 1, true).unwrap();
+        assert_eq!(db.read_pa_state("a", 1).unwrap().0.backend_key.as_deref(), Some("dsh:claude"));
+        summary.runtime = Some(update.config);
+        summary.runtime_revision = Some(update.revision);
+        summary.active_session_id = Some("42".into());
+        db.update_pa_summary("a", &summary, 2, true).unwrap();
+        assert!(db.pending_pa_runtime("a").unwrap().is_none());
+        let state = db.read_pa_state("a", 2).unwrap().0;
+        assert_eq!(state.active_session_cursor.as_deref(), Some("42"));
+        assert_eq!(state.model.as_deref(), Some("new-model"));
+    }
 
     #[test]
     fn election_waits_for_expiry_and_increments_epoch() {
@@ -278,11 +326,34 @@ impl super::StateDb {
                 )?;
             }
         }
-        let grant = if elected {
-            let epoch = tx.query_row(
-                "SELECT pa_epoch FROM pa_state WHERE user_id = ?1",
+        let owns_lease: bool = eligible && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pa_state WHERE user_id = ?1
+             AND primary_device_id = ?2 AND lease_expires_at_ms > ?3)",
+            params![user, summary.device_id, now],
+            |row| row.get(0),
+        )?;
+        if let Some(runtime) = summary.runtime.as_ref().filter(|_| owns_lease) {
+            let saved = tx.execute(
+                "INSERT INTO pa_account_state(user_id, backend_key, model)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(user_id) DO UPDATE SET backend_key = excluded.backend_key,
+                    model = excluded.model, runtime_pending = 0
+                 WHERE runtime_pending = 0 OR runtime_revision = ?4",
+                params![user, runtime.backend_key, runtime.model, summary.runtime_revision],
+            )?;
+            if saved != 0 {
+                tx.execute(
+                    "UPDATE pa_state SET active_session_cursor = ?2 WHERE user_id = ?1",
+                    (user, &summary.active_session_id),
+                )?;
+            }
+        }
+        let runtime_update = if owns_lease { pending_runtime(&tx, user)? } else { None };
+        let grant = if elected || runtime_update.is_some() {
+            let (epoch, lease_expires_at_ms) = tx.query_row(
+                "SELECT pa_epoch, lease_expires_at_ms FROM pa_state WHERE user_id = ?1",
                 [user],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             let mut devices = tx.prepare(
                 "SELECT body_json FROM device_summaries WHERE user_id = ?1
@@ -306,15 +377,53 @@ impl super::StateDb {
             }
             Some(ServerFrame::PaLeaseGranted {
                 pa_epoch: epoch,
-                lease_expires_at_ms: expires,
+                lease_expires_at_ms,
                 snapshot,
                 pending_inbox,
+                runtime_update,
             })
         } else {
             None
         };
         tx.commit()?;
         Ok(grant)
+    }
+}
+
+fn pending_runtime(db: &Connection, user: &str) -> Result<Option<PaRuntimeUpdate>> {
+    Ok(db.query_row(
+        "SELECT runtime_revision, backend_key, model FROM pa_account_state
+         WHERE user_id = ?1 AND runtime_pending = 1",
+        [user],
+        |row| Ok(PaRuntimeUpdate {
+            revision: row.get(0)?,
+            config: PaRuntimeConfig { backend_key: row.get(1)?, model: row.get(2)? },
+        }),
+    ).optional()?)
+}
+
+impl super::StateDb {
+    pub(crate) fn pending_pa_runtime(&self, user: &str) -> Result<Option<PaRuntimeUpdate>> {
+        pending_runtime(&self.0.lock(), user)
+    }
+
+    pub(crate) fn set_pa_runtime(&self, user: &str, config: PaRuntimeConfig) -> Result<PaRuntimeUpdate> {
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO pa_account_state(user_id, backend_key, model, runtime_revision, runtime_pending)
+             VALUES (?1, ?2, ?3, ?4, 1)
+             ON CONFLICT(user_id) DO UPDATE SET
+                 model = CASE WHEN excluded.backend_key IS NOT NULL
+                               AND excluded.backend_key IS NOT pa_account_state.backend_key
+                              THEN excluded.model ELSE COALESCE(excluded.model, pa_account_state.model) END,
+                 backend_key = COALESCE(excluded.backend_key, pa_account_state.backend_key),
+                 runtime_revision = excluded.runtime_revision, runtime_pending = 1",
+            rusqlite::params![user, config.backend_key, config.model, uuid::Uuid::new_v4().to_string()],
+        )?;
+        let update = pending_runtime(&tx, user)?.expect("runtime update was just stored");
+        tx.commit()?;
+        Ok(update)
     }
 }
 
@@ -340,11 +449,20 @@ impl super::StateDb {
                         pa_epoch: row.get(1)?,
                         lease_expires_at_ms: row.get(2)?,
                         active_session_cursor: row.get(3)?,
+                        ..Default::default()
                     })
                 },
             )
             .optional()?
             .unwrap_or_default();
+        if let Some((backend_key, model)) = db.query_row(
+            "SELECT backend_key, model FROM pa_account_state WHERE user_id = ?1",
+            [user],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()? {
+            state.backend_key = backend_key;
+            state.model = model;
+        }
         if state.lease_expires_at_ms <= now {
             state.primary_device_id = None;
         }

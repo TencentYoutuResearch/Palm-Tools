@@ -355,6 +355,7 @@ pub fn build_router(state: RelayState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/v1/pa/state", get(pa::state))
+        .route("/api/v1/pa/runtime", axum::routing::put(pa::runtime))
         .route("/api/v1/pa/messages", post(pa::message))
         .route("/api/v1/pa/proposals", get(pa::proposals))
         .route("/api/v1/pa/proposals/:id/review", post(pa::review))

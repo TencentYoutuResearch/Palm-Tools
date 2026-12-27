@@ -201,7 +201,7 @@ pub(crate) async fn pa_backend(
     push_backend_rows(&mut routes, Some("dsh"), dsh.as_deref().unwrap_or_default());
     push_backend_rows(&mut routes, Some("gui"), gui.as_deref().unwrap_or_default());
     let key = match requested {
-        Some(key) => canonical_backend_key(key)
+        Some(key) => canonical_backend_key(key.strip_prefix("headless:").unwrap_or(key))
             .ok_or_else(|| ApiError::BadRequest("Invalid PA backend".into()))?,
         None => local["default_backend_key"].as_str().and_then(canonical_backend_key)
             .filter(|key| routes.contains_key(key))
@@ -210,7 +210,17 @@ pub(crate) async fn pa_backend(
     };
     let runtime = requested.and_then(|key| key.split_once(':'))
         .map(|(runtime, _)| runtime);
-    let route = resolve_backend_route(&routes, &key, runtime)?;
+    let route = requested.and_then(|requested| {
+        let (runtime, backend) = requested.split_once(':')?;
+        routes.get(&key)?.iter().find(|route| {
+            route.runtime == Some(runtime) && route.key == backend
+        }).cloned()
+    }).map_or_else(|| resolve_backend_route(&routes, &key, runtime), Ok)?;
+    if runtime == Some("gui") && route.runtime != Some("gui") {
+        return Err(ApiError::ServiceUnavailable(format!(
+            "The GUI runtime does not provide backend '{key}'"
+        )));
+    }
     let rows = match route.runtime {
         Some("dsh") => dsh.as_deref().unwrap_or_default(),
         Some("gui") => gui.as_deref().unwrap_or_default(),
