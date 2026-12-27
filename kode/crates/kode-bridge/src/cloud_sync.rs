@@ -4390,7 +4390,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                 json!({"auto_drive_level":"observe_only"}),
                 "auto_drive_level",
             ),
-            ("files/SOP.md", json!({"content":"mobile rule"}), "content"),
+            ("files/SOP.md", json!({"content":"mobile rule","expected_version":1}), "content"),
         ] {
             let updated: Value = http
                 .put(format!("{base}/api/v1/pa/{path}"))
@@ -4420,7 +4420,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             let conflict = http
                 .put(format!("{base}/api/v1/pa/{path}"))
                 .bearer_auth("pa-token")
-                .json(&json!({"expected_version":0}))
+                .json(&if path.starts_with("files/"){json!({"expected_version":0,"content":"stale"})}else{json!({"expected_version":0})})
                 .send()
                 .await
                 .unwrap();
@@ -4428,7 +4428,8 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         }
         use sha2::Digest as _;
         let content = "newer mobile edit";
-        let remote = json!({"files/SOP.md":{"version":42,"content":content,
+        crate::messaging::pa_home::sync(&ctx, &hub).await;
+        let remote = json!({"files/SOP.md":{"base_version":2,"version":42,"content":content,
             "sha256":format!("{:x}",sha2::Sha256::digest(content.as_bytes()))}});
         http.post(format!("{base}/api/v1/pa/document-sync"))
             .bearer_auth("pa-token")
@@ -4452,6 +4453,21 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
             .unwrap();
         assert_eq!(doc["version"], 42);
         assert_eq!(doc["content"], content);
+        // An offline local edit and a different remote edit share the same baseline.
+        let view: Value = http.get(format!("{bridge_base}/api/v1/pa/config"))
+            .bearer_auth("pa-relay-test").send().await.unwrap().json().await.unwrap();
+        let home = std::path::Path::new(view["home_dir"].as_str().unwrap());
+        std::fs::write(home.join("SOP.md"), "local only").unwrap();
+        let clear = json!({"files/SOP.md":{"base_version":42,"version":43,"content":"",
+            "sha256":format!("{:x}",sha2::Sha256::digest(b""))}});
+        http.post(format!("{base}/api/v1/pa/document-sync")).bearer_auth("pa-token")
+            .json(&clear).send().await.unwrap().error_for_status().unwrap();
+        crate::messaging::pa_home::sync(&ctx, &hub).await;
+        assert_eq!(std::fs::read_to_string(home.join("SOP.md")).unwrap(), "local only");
+        assert!(std::fs::read_dir(home).unwrap().flatten().any(|file| {
+            file.file_name().to_string_lossy().starts_with(".conflict-") &&
+                serde_json::from_slice::<Value>(&std::fs::read(file.path()).unwrap()).unwrap()["remote"]["content"] == ""
+        }));
         let report: Value = http
             .post(format!("{base}/api/v1/pa/reflections/run"))
             .bearer_auth("pa-token")

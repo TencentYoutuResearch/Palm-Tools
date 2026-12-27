@@ -92,7 +92,12 @@ impl PaProfilePromptSlice {
     fn delta(&self, previous: &Self, version: i64) -> Option<String> {
         let mut changes = Vec::new();
         if self.documents != previous.documents && !self.documents.is_empty() {
-            changes.push(self.documents.clone());
+            let mut old = previous.documents.split('\0');
+            for part in self.documents.split('\0') {
+                if old.next() != Some(part) {
+                    changes.push(part.to_owned());
+                }
+            }
         }
         for (slot, value) in &self.taste_slots {
             if previous.taste_slots.get(slot) != Some(value) && !value.is_empty() {
@@ -269,7 +274,7 @@ fn complete_contact(hub: &Hub, ctx: &Ctx, session_id: u64) -> anyhow::Result<()>
     let session_id = session_id.to_string();
     let mut changed = false;
     for contact in &mut contacts {
-        if contact.device_id == hub.node_id() && contact.status == "in_progress"
+        if hub.is_local_node(Some(&contact.device_id)) && contact.status == "in_progress"
             && contact.target_session_id.as_deref() == Some(&session_id)
         {
             contact.status = "completed".into();
@@ -297,7 +302,7 @@ pub(super) fn accepted_child(message: &super::Message) -> Option<&str> {
 
 fn project_contact(hub: &Hub, contact: &mut kode_relay_protocol::PaPartnerContact) {
     let Ok(Some(original)) = hub.store.get(&contact.dispatch_id) else { return };
-    if contact.device_id != hub.node_id() {
+    if !hub.is_local_node(Some(&contact.device_id)) {
         if let Some(child) = accepted_child(&original) {
             contact.messaging_session_id = Some(child.into());
             if contact.status != "replied" {
@@ -362,7 +367,7 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     summary.active_contacts = contacts(&hub);
     for contact in &mut summary.active_contacts {
         project_contact(&hub, contact);
-        if contact.device_id == hub.node_id() && contact.status != "completed" {
+        if hub.is_local_node(Some(&contact.device_id)) && contact.status != "completed" {
             contact.target_session_id = sessions.iter().find(|row| {
                 contact.messaging_session_id.as_deref().is_some_and(|id| {
                     row["dto"]["messaging_session_id"].as_str() == Some(id)
@@ -403,7 +408,7 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
             }
             busy_tasks += 1;
             if summary.active_contacts.iter().any(|contact| {
-                contact.device_id == hub.node_id() && active_contact(contact)
+                hub.is_local_node(Some(&contact.device_id)) && active_contact(contact)
                     && contact.target_session_id.as_deref().and_then(|id| id.parse::<u64>().ok())
                         == row["local_id"].as_u64()
             }) {
@@ -439,7 +444,7 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     summary.partner_tasks.extend(summary.active_contacts.iter().filter(|contact| {
         active_contact(contact) && !summary.partner_tasks.iter().any(|task| {
                 contact.target_session_id.is_some() && task.session_id == contact.target_session_id
-                    && contact.device_id == hub.node_id()
+                    && hub.is_local_node(Some(&contact.device_id))
             })
     }).map(|contact| PaPartnerTask {
         label: contact.summary.clone(),
@@ -447,12 +452,12 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
         task_id: Some(contact.dispatch_id.clone()),
         bot_id: Some(contact.bot_id.clone()),
         bot_name: Some(contact.bot_name.clone()),
-        device_id: Some(if contact.device_id == hub.node_id() { device_id.into() } else { contact.device_id.clone() }),
+        device_id: Some(if hub.is_local_node(Some(&contact.device_id)) { device_id.into() } else { contact.device_id.clone() }),
         session_id: contact.target_session_id.clone(),
         messaging_session_id: contact.messaging_session_id.clone(),
         status: Some(contact.status.clone()),
         kind: Some(if contact.mode == "ask" { "pa_ask" }
-            else if contact.device_id == hub.node_id() { "child_session" }
+            else if hub.is_local_node(Some(&contact.device_id)) { "child_session" }
             else { "pa_task" }.into()),
         updated_at_ms: Some(contact.updated_at_ms),
     }).collect::<Vec<_>>());
@@ -868,7 +873,7 @@ async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> St
     ));
     let hub = ctx.node_hub.lock().upgrade();
     if let Some(hub) = hub.as_ref() {
-        prompt.push_str(&super::pa_home::prompt(hub));
+        prompt.push_str(&super::pa_home::prompt(hub).replace('\0', ""));
         prompt.push('\n');
     }
     let dod_rules = hub.as_ref().map_or_else(
@@ -1018,14 +1023,6 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     } else {
         state
     };
-    if message.context_proposal_id.is_none() {
-        let session = state.pa_main_session_id.as_deref().unwrap_or("pa");
-        let workspace = pa_cwd(ctx, &state.profile).unwrap_or_default();
-        let workspace = workspace.to_string_lossy();
-        if !private(&state.profile, session, session, &workspace) {
-            super::pa_reflection::signal(hub, &message.text, "", &workspace, "pa");
-        }
-    }
     let mut injected = PaProfilePromptSlice::capture(&state.profile, &hub.store);
     injected.documents = super::pa_home::prompt(hub);
     let injected_version = state.profile.version;
@@ -1100,6 +1097,18 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
         .receipts
         .insert(message.message_id.clone(), receipt.clone());
     save(&hub.store, revision, &state)?;
+    if message.context_proposal_id.is_none() {
+        let runtime = session_id.to_string();
+        let (session, workspace) = ctx.sessions.lock().get(&session_id)
+            .map(|s| (s.session_id.clone().unwrap_or_default(), s.cwd.clone()))
+            .unwrap_or_else(|| (
+                receipt["session_id"].as_str().unwrap_or_default().to_owned(),
+                pa_cwd(ctx, &state.profile).unwrap_or_default(),
+            ));
+        if let Some(path) = workspace.to_str() {
+            super::pa_reflection::scoped_signal(hub, &message.text, "", path, "pa", &session, &runtime);
+        }
+    }
     crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
     Ok(receipt)
 }
@@ -1218,6 +1227,11 @@ async fn sync_profile(ctx: &Ctx, store: &super::store::Store) -> Result<PaCognit
     if newly_bound || state.profile != before || old_version != state.relay_profile_version {
         save_profile_memory(ctx, &state.profile).await?;
         save(store, revision, &state)?;
+        if before.private_scopes != state.profile.private_scopes {
+            if let Some(hub) = ctx.node_hub.lock().upgrade() {
+                super::pa_reflection::purge(&hub).map_err(|e| ApiError::BadRequest(e.1))?;
+            }
+        }
     }
     Ok(state.profile)
 }
@@ -1375,6 +1389,9 @@ pub(crate) async fn update_profile(
     state.profile.version += 1;
     save(&local.store, revision, &state)?;
     drop(_write);
+    if let Some(hub) = ctx.node_hub.lock().upgrade() {
+        super::pa_reflection::purge(&hub).map_err(|e| ApiError::BadRequest(e.1))?;
+    }
     let profile = sync_profile(&ctx, &local.store).await?;
     crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
     Ok(Json(profile))
@@ -1562,7 +1579,9 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 continue;
             };
             let runtime = event.session_id.to_string();
-            if is_pa
+            if is_pa || event.payload.get("relay").is_some()
+                || ["system","injected","reflection","is_system","is_injected","system_injected","pa_reflection"].iter().any(|k|event.payload.get(k).is_some_and(|v| !v.is_null() && v!=false))
+                || matches!(event.payload["source"].as_str(),Some("system"|"relay"|"reflection"|"pa-reflection"))
                 || local.pa_main_session_id.as_deref() == Some(runtime.as_str())
                 || private(&local.profile, &session, &runtime, &workspace)
             {
@@ -1650,12 +1669,14 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                         context.remove(&event.session_id);
                         continue;
                     }
-                    let signal = super::pa_reflection::signal(
+                    let signal = super::pa_reflection::scoped_signal(
                         &hub,
                         text,
                         context.get(&event.session_id).map_or("", String::as_str),
                         &workspace,
                         &bot_id,
+                        &session,
+                        &runtime,
                     );
                     *user_turns.entry(event.session_id).or_default() |= signal;
                     let text = text.trim_start().to_lowercase();

@@ -401,7 +401,7 @@ pub(super) fn save_revision(hub: &Hub, revision: &PaRevisionRecord) -> Result<()
             fields.remove("prior_value");
             fields.remove("payload");
         }
-        summary["payload"] = Value::Null;
+        summary["payload"] = revision.public_payload();
         let id = format!("task-pa-summary-{}-{:?}-{}",
             revision.revision_id, revision.lifecycle, revision.evaluated_at_ms.unwrap_or_default());
         kode_relay_protocol::PaGlobalProposal {
@@ -479,13 +479,15 @@ fn revert_locked(hub: &Hub, revision_id: &str) -> Result<PaRevisionRecord> {
             let name = revision.payload["name"]
                 .as_str()
                 .ok_or_else(|| denied("missing name"))?;
-            super::super::pa_home::change(
-                hub,
-                &dir,
-                name,
-                &json!({"content":prior,"expected_sha256":revision.payload["sha256"]}),
-                false,
-            )?;
+            if super::super::pa_home::read(&dir,super::super::pa_home::file_name(name)?)? != prior {
+                super::super::pa_home::change(
+                    hub,
+                    &dir,
+                    name,
+                    &json!({"content":prior,"expected_sha256":revision.payload["sha256"]}),
+                    false,
+                )?;
+            }
         }
         kind @ ("pa-dod" | "delegation-roles") => {
             {

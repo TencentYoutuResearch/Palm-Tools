@@ -71,7 +71,7 @@ impl StateDb {
         };
         tx.commit()?;
         record.prior_value = None;
-        record.payload = serde_json::Value::Null;
+        record.payload = record.public_payload();
         Ok(Some((record, patch)))
     }
 
@@ -83,7 +83,7 @@ impl StateDb {
         use kode_relay_protocol::PaRevisionLifecycle;
         anyhow::ensure!(kode_protocol::valid_id(&record.revision_id), "invalid PA revision ID");
         record.prior_value = None;
-        record.payload = serde_json::Value::Null;
+        record.payload = record.public_payload();
         let lifecycle = match record.lifecycle {
             PaRevisionLifecycle::Trial => "trial",
             PaRevisionLifecycle::Validated => "validated",
@@ -119,7 +119,7 @@ impl StateDb {
         rows.map(|row| {
             let mut record: kode_relay_protocol::PaRevisionRecord = serde_json::from_str(&row?)?;
             record.prior_value = None;
-            record.payload = serde_json::Value::Null;
+            record.payload = record.public_payload();
             Ok(record)
         }).collect()
     }

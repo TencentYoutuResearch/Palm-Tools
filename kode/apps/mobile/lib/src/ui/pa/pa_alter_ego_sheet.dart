@@ -435,6 +435,8 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
                       'architecture_smell',
                       s.smell,
                     ),
+                    imageBuilder: (uri, title, alt) =>
+                        Text(alt ?? title ?? uri.host),
                     selectable: true,
                     styleSheet: MarkdownStyleSheet(
                       h1: theme.textTheme.titleMedium,

@@ -246,7 +246,9 @@ async fn pa_reflection_submits_a_reviewable_route_proposal_after_two_reworks() {
         "pa-second": {"parent":"pa-reflection-parent","task_id":"task-reflection","role_key":"verify","created":2},
         "pa-third": {"parent":"pa-reflection-parent","task_id":"task-reflection","role_key":"verify","created":3}
     }});
-    s.hub.store.save_document(crate::messaging::session_tree::DOCUMENT, 0, links).unwrap();
+    use crate::messaging::session_tree::{link, Link, edit_links};
+    link(&s.hub.store,Link { child:"pa-first",child_id:None,child_node_id:None,parent:"pa-reflection-parent",parent_id:None,kind:"subtask",title:"Verify",agent:None,model:None });
+    assert!(edit_links(&s.hub.store,|rows|{rows.extend(links["links"].as_object().unwrap().clone());true}));
     crate::messaging::ext::pa_reflect_rework(&s.hub, "pa-third", 52, crate::now_ms()).unwrap();
     let listed = crate::messaging::pa_local::team_proposals(&s.ctx, true).unwrap();
     assert!(listed["proposals"].as_array().unwrap().iter()

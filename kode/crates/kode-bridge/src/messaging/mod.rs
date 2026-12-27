@@ -91,7 +91,8 @@ pub struct Peer {
 }
 
 pub struct Hub {
-    reflection_lock: tokio::sync::Mutex<()>,
+    document_sync: tokio::sync::Mutex<()>,
+    reflection_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     ext: ext::Gateway,
     extensions: extensions::Extensions,
     agent_updates: agent_updates::AgentUpdates,
@@ -204,6 +205,7 @@ impl Hub {
         ctx.runtimes.open(&config.database.with_extension("runtime.sqlite"))?;
         let peers = peers::load(&store, &config)?;
         let hub = Arc::new(Self {
+            document_sync: Default::default(),
             reflection_lock: Default::default(),
             ext: ext::Gateway::open(&config.database.with_extension("ext.sqlite"))?,
             extensions: extensions::Extensions::new(config.database.with_extension("agent-hub"), home),

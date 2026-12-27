@@ -103,6 +103,8 @@ class _AlterApi extends _FakePaApi {
 
 优先解决手机端发热，保留语音和模型切换。
 
+![外部图片占位](https://example.invalid/tracker.png)
+
 ## 架构隐患
 
 会话状态重复订阅，已提交重构提案。
@@ -272,6 +274,7 @@ void _alterCases() {
     expect(api.loads, 2);
     await tester.pump(const Duration(seconds: 5));
     await settle();
+    expect(find.text('外部图片占位'), findsOneWidget);
     await capture('03-mobile-pa-alter-ego-reflections');
     expect(find.textContaining('用户意图', findRichText: true), findsWidgets);
     await tester.tap(find.byType(Switch));

@@ -2769,6 +2769,8 @@
           kind: 'message',
           id: payload.id ?? key,
           relay: payload.relay ?? prior?.relay ?? null,
+          ...(prior?.hasExtras || payload.tool_use || payload.attachments?.length || payload.tools?.length ||
+            Array.isArray(payload.content) ? { hasExtras: true } : {}),
           role: role === 'user' ? 'user' : 'pa',
           text,
           thinking: thinking ? String(thinking) : '',
@@ -2851,7 +2853,7 @@
     const turns = []
     let pendingAssistant = null
     let lastUserText = ''
-    let envelope = ''
+    const envelopes = []
 
     const flushAssistant = () => {
       if (!pendingAssistant) return
@@ -2863,7 +2865,6 @@
       if (!row) continue
       if (row.kind === 'message' && row.role === 'user') {
         flushAssistant()
-        envelope = ''
         lastUserText = row.text ?? ''
         let relay = row.relay
         if (relay?.from_session) {
@@ -2874,20 +2875,30 @@
           if (match) relay = { id: match[1], address: match[2], replyTo: match[3], ...relayTitlePrefix(match[4]) }
         }
         if (relay?.address && typeof relay.content === 'string') {
-          envelope = lastUserText
+          envelopes.push([lastUserText, relay.content])
           lastUserText = ''
           turns.push({ kind: 'relay', id: row.id ?? row.key, relay, ts: row.ts })
           continue
         }
+        envelopes.length = 0
         turns.push({ kind: 'user', id: row.id ?? row.key, text: row.text ?? '', proposalId: row.proposalId ?? null, ts: row.ts ?? 0 })
         continue
       }
+      if (envelopes.length && row.kind === 'message' && ['pa', 'assistant'].includes(row.role) && !row.hasExtras &&
+          !row.streaming && !row.thinking && !row.reasoning && !row.tool_use &&
+          !row.tools?.length && !row.attachments?.length && !Array.isArray(row.content)) {
+        const index = envelopes.findIndex(values => values.some(text => text && matchesRelayEcho(row.text ?? '', text)))
+        if (index >= 0) {
+          envelopes.splice(index, 1)
+          continue
+        }
+      }
+      envelopes.length = 0
       if (row.kind === 'notice') {
         flushAssistant()
         turns.push({ kind: 'notice', id: row.id ?? row.key, text: row.text ?? '', status: row.status ?? '' })
         continue
       }
-      if (envelope && row.kind === 'message' && !row.streaming && !row.thinking && matchesRelayEcho(row.text ?? '', envelope)) continue
       if (!pendingAssistant) {
         pendingAssistant = {
           kind: 'assistant',
@@ -3283,7 +3294,7 @@
                     h('div', { className: 'kode-pa-rev-head' },
                       h('div', { className: 'kode-pa-rev-title-wrap' },
                         h('span', { className: `kode-pa-dot ${lifecycle.dot}`.trim() }),
-                        h('span', { className: 'kode-pa-rev-title' }, kodeT(resolvePaRevisionKindLabel(record.kind))),
+                        h('span', { className: 'kode-pa-rev-title' }, kodeT(resolvePaRevisionKindLabel(record.kind)) + (record.kind === 'pa-file' && record.payload?.name ? ' · ' + record.payload.name : '')),
                         h('span', { className: 'kode-pa-version-tag' }, `v${record.version ?? 0}`),
                         record.scope_key && record.scope_key !== '*' && h('span', { className: 'kode-pa-hairline-tag' }, record.scope_key),
                         h('span', { className: 'kode-pa-rev-lifecycle', 'data-state': lifecycle.key }, kodeT(lifecycle.label))),

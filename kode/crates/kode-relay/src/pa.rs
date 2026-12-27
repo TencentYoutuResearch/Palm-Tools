@@ -230,6 +230,7 @@ pub(crate) async fn message(
     Ok((code, Json(body)))
 }
 
+pub(crate) static ACK: tokio::sync::Notify = tokio::sync::Notify::const_new();
 async fn wait_for_session(caller: &crate::Caller, receipt: &Value) -> Option<String> {
     let db = caller.state_db.as_ref()?;
     let message = receipt["message_id"].as_str()?;
@@ -237,16 +238,20 @@ async fn wait_for_session(caller: &crate::Caller, receipt: &Value) -> Option<Str
     let epoch = receipt["pa_epoch"].as_u64()?;
     tokio::time::timeout(std::time::Duration::from_millis(2500), async {
         loop {
+            let notified = ACK.notified();
             match db.acknowledged_pa_session(&caller.user_id, message, device, epoch) {
                 Ok(Some(id)) => return Some(id),
-                Ok(None) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+                Ok(None) => notified.await,
                 Err(error) => {
                     tracing::warn!(%error, "failed to read PA acknowledgement");
                     return None;
                 }
             }
         }
-    }).await.ok().flatten()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn send_message(
@@ -651,7 +656,7 @@ pub(crate) async fn document_sync(
                 "reflections" => value["items"].is_array(),
                 _ => value["content"].as_str().is_some_and(|text| {
                     use sha2::Digest;
-                    value["sha256"] == format!("{:x}", sha2::Sha256::digest(text.as_bytes()))
+                    kode_relay_protocol::valid_pa_content(path.trim_start_matches("files/"),text) && value["sha256"] == format!("{:x}", sha2::Sha256::digest(text.as_bytes()))
                 }),
             };
             if !valid || value["version"].as_i64().unwrap_or_default() <= 0
@@ -677,14 +682,39 @@ pub(crate) async fn documents(
 ) -> Result<axum::response::Response, ApiError> {
     let caller = relay.authenticate(&headers).await?;
     let path = uri.path().trim_start_matches("/api/v1/pa/");
+    if let Some(name) = path.strip_prefix("files/") {
+        if !matches!(name, "AGENT.md" | "SOP.md" | "MEMORY.md")
+            || (method == axum::http::Method::PUT
+                && !body.as_ref().is_some_and(|b| {
+                    b.0["content"]
+                        .as_str()
+                        .is_some_and(|s| kode_relay_protocol::valid_pa_content(name, s))
+                        && (b.0["expected_version"].is_number()
+                            || b.0["expected_sha256"].is_string())
+                }))
+        {
+            return Err(ApiError::BadRequest("invalid PA file".into()));
+        }
+    }
+    if let Some(day) = path.strip_prefix("reflections/") {
+        if !(day == "run" && method == axum::http::Method::POST) && !valid_day(day) {
+            return Err(ApiError::BadRequest("invalid reflection date".into()));
+        }
+    }
     let required = if path.starts_with("reflections") {
         kode_relay_protocol::FEATURE_PA_REFLECTIONS
     } else {
         kode_relay_protocol::FEATURE_PA_CONFIG
     };
     let primary = primary_for_partner_comms(&caller)?;
-    if let Some(device) = primary.filter(|id| caller.tenant.lock().devices.get(id)
-        .is_some_and(|device|device.capabilities.iter().any(|cap|cap==required))) {
+    if let Some(device) = primary.filter(|id| {
+        caller
+            .tenant
+            .lock()
+            .devices
+            .get(id)
+            .is_some_and(|device| device.capabilities.iter().any(|cap| cap == required))
+    }) {
         let payload =
             json!({"method":method.as_str(),"path":path,"body":body.map_or(json!({}),|b|b.0)});
         return Ok(crate::setup::response(
@@ -701,4 +731,46 @@ pub(crate) async fn documents(
         }
     }
     Err(ApiError::Unavailable)
+}
+
+fn valid_day(day: &str) -> bool {
+    let parts: Vec<_> = day.split('-').collect();
+    if parts.iter().map(|s| s.len()).collect::<Vec<_>>() != [4, 2, 2]
+        || !parts.iter().all(|s| s.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    let y = parts[0].parse::<u32>().unwrap();
+    let m = parts[1].parse::<usize>().unwrap();
+    let d = parts[2].parse::<u32>().unwrap();
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    d > 0
+        && d <= [
+            0,
+            31,
+            28 + u32::from(leap),
+            31,
+            30,
+            31,
+            30,
+            31,
+            31,
+            30,
+            31,
+            30,
+            31,
+        ]
+        .get(m)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn ack_wakes_registered_waiters() {
+    let notified = ACK.notified();
+    ACK.notify_waiters();
+    tokio::time::timeout(std::time::Duration::from_secs(1), notified)
+        .await
+        .unwrap();
+    assert!(valid_day("2024-02-29") && !valid_day("2026-02-29"));
 }

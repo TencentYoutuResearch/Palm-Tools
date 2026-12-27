@@ -1073,7 +1073,7 @@ pub(crate) fn pa_revision_view(ctx: &crate::Ctx, revert_id: Option<&str>, relay:
     };
     let summarize = |mut revision: kode_relay_protocol::PaRevisionRecord| {
         revision.prior_value = None;
-        revision.payload = Value::Null;
+        revision.payload = revision.public_payload();
         revision
     };
     if let Some(id) = revert_id {
@@ -1293,7 +1293,16 @@ pub(super) fn architecture_proposal(
 ) -> Result<bool> {
     let id = format!("task-pa-{}", &store::digest(key)[..40]);
     let _gate = hub.ext.approval_gate.lock();
-    if hub.ext.store.task(&id)?.is_some() {
+    if let Some(mut task) = hub.ext.store.task(&id)? {
+        if task.status == "needs_user" && task.payload["proposal"] != payload {
+            task.detail = detail.to_owned();
+            task.payload["proposal"] = payload;
+            task.updated = crate::now_ms();
+            hub.ext.store.save_task(&task)?;
+            if let Some(ctx) = hub.ctx.upgrade() {
+                queue_reviewed_pa_proposal(&ctx, hub, &pa_proposal(task))?;
+            }
+        }
         return Ok(false);
     }
     let now = crate::now_ms();

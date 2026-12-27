@@ -502,3 +502,53 @@ pub struct PaRevisionRecord {
     pub created_at_ms: i64,
     pub evaluated_at_ms: Option<i64>,
 }
+
+pub const PERSONA_START: &str = "<!-- kode:pa-persona:start -->";
+pub const PERSONA_END: &str = "<!-- kode:pa-persona:end -->";
+pub const PERSONA_RULES: &str = r#"# PA = 用户替身（User Alter-Ego）
+1. 理解每次指挥、取舍与打回背后的 Why。用用户的优先级判断，先写出可验证的完成标准，再以同频思维验收证据。
+2. 幕僚长铁律：严禁亲自改代码，严禁无有效 bot_id 调 kode_sessions_create。所有执行一律走 pa_partner_dispatch 交专职伙伴。推送、PR、发版和破坏性操作必须本人确认。
+3. L1 简单明确的小修补、补测和小功能按 SOP.md 在独立 worktree 派单，核对原始需求、回归测试和 DoD 后初审闭环。
+4. L2 同一问题、文件或模块连续修补 ≥ 2 次或反复改错，禁止第 3 个零碎补丁。诊断底层设计缺陷、模块职责边界不清、自动化回归测试缺失，提交架构重构提案等用户拍板。
+5. 珍惜全链路 Token，复用证据与缓存，合并重复调查，识别空转和返工，以最小必要上下文交接。"#;
+
+pub fn valid_pa_content(name: &str, text: &str) -> bool {
+    const LIMIT: usize = 128 * 1024;
+    matches!(name, "SOP.md" | "AGENT.md" | "MEMORY.md")
+        && (text.len() <= LIMIT
+            || name == "AGENT.md"
+                && text
+                    .strip_prefix(&format!(
+                        "{PERSONA_START}\n{PERSONA_RULES}\n{PERSONA_END}\n"
+                    ))
+                    .is_some_and(|body| body.len() <= LIMIT))
+}
+
+impl PaRevisionRecord {
+    /// Only document identity and its digest may leave the host.
+    pub fn public_payload(&self) -> Value {
+        if self.kind == "pa-file"
+            && matches!(
+                self.payload["name"].as_str(),
+                Some("AGENT.md" | "MEMORY.md" | "SOP.md")
+            )
+        {
+            let digest = self.payload["sha256"]
+                .as_str()
+                .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()));
+            serde_json::json!({"name":self.payload["name"], "sha256":digest})
+        } else {
+            Value::Null
+        }
+    }
+}
+
+#[test]
+fn pa_file_limits_exclude_only_the_canonical_persona() {
+    let full = "x".repeat(128 * 1024);
+    let agent = format!("{PERSONA_START}\n{PERSONA_RULES}\n{PERSONA_END}\n{full}");
+    assert!(valid_pa_content("MEMORY.md", ""));
+    assert!(valid_pa_content("AGENT.md", &agent));
+    assert!(!valid_pa_content("SOP.md", &agent));
+    assert!(!valid_pa_content("AGENT.md", &(agent + "x")));
+}

@@ -28,21 +28,21 @@ pub(super) fn io(s: impl ToString) -> Error {
 pub(super) fn hash(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))
 }
-const START: &str = "<!-- kode:pa-persona:start -->";
-const END: &str = "<!-- kode:pa-persona:end -->";
-const RULES: &str = r#"# PA = 用户替身（User Alter-Ego）
-1. 理解每次指挥、取舍与打回背后的 Why。用用户的优先级判断，先写出可验证的完成标准，再以同频思维验收证据。
-2. 幕僚长铁律：严禁亲自改代码，严禁无有效 bot_id 调 kode_sessions_create。所有执行一律走 pa_partner_dispatch 交专职伙伴。推送、PR、发版和破坏性操作必须本人确认。
-3. L1 简单明确的小修补、补测和小功能按 SOP.md 在独立 worktree 派单，核对原始需求、回归测试和 DoD 后初审闭环。
-4. L2 同一问题、文件或模块连续修补 ≥ 2 次或反复改错，禁止第 3 个零碎补丁。诊断底层设计缺陷、模块职责边界不清、自动化回归测试缺失，提交架构重构提案等用户拍板。
-5. 珍惜全链路 Token，复用证据与缓存，合并重复调查，识别空转和返工，以最小必要上下文交接。"#;
+use kode_relay_protocol::{PERSONA_END as END, PERSONA_RULES as RULES, PERSONA_START as START};
 fn managed(text: &str) -> String {
     let mut rest = text.to_owned();
-    while let Some(i) = rest.find(START) {
-        let end = rest[i..]
-            .find(END)
-            .map_or(i + START.len(), |n| i + n + END.len());
-        rest.replace_range(i..end, "");
+    let markers: Vec<_> = text
+        .match_indices("<!-- kode:pa-persona:")
+        .filter(|(i, _)| *i == 0 || text.as_bytes()[i - 1] == b'\n')
+        .filter_map(|(i, _)| {
+            let l = text[i..].lines().next()?;
+            matches!(l, START | END).then_some((i, l))
+        })
+        .collect();
+    if let [(i, START), (j, END)] = markers.as_slice() {
+        rest.replace_range(*i..*j + END.len(), "");
+    } else if text.starts_with(&format!("{START}\n{RULES}\n{END}\n")) {
+        return text.to_owned();
     }
     format!("{START}\n{RULES}\n{END}\n{}", rest.trim_start_matches('\n'))
 }
@@ -83,6 +83,9 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
             }
             base.join("pa")
         });
+    if fs::symlink_metadata(&root).is_ok_and(|m| m.is_symlink()) {
+        return Err(io("unsafe PA root"));
+    }
     fs::create_dir_all(&root).map_err(io)?;
     let dir = root.canonicalize().map_err(io)?;
     let reports = dir.join("reflections");
@@ -99,16 +102,7 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     seed(&dir, "MEMORY.md", "# 长期经验与决策偏好索引\n")?;
     seed(&dir, "signal_queue.jsonl", "")?;
     seed(&dir, "AGENT.md", &managed(""))?;
-    let agent = read(&dir, "AGENT.md")?;
-    let safe = managed(&agent);
-    if safe != agent {
-        write(&dir, "AGENT.md", &safe)?
-    }
     seed(&dir, "CLAUDE.md", "@AGENT.md\n")?;
-    let claude = read(&dir, "CLAUDE.md")?;
-    if !claude.lines().any(|l| l.trim() == "@AGENT.md") {
-        write(&dir, "CLAUDE.md", &format!("@AGENT.md\n{claude}"))?
-    }
     Ok(dir)
 }
 pub(super) fn config(dir: &Path) -> Result<Value> {
@@ -165,7 +159,7 @@ pub(super) fn change(
     cas(&old, input)?;
     let raw = input["content"]
         .as_str()
-        .filter(|s| s.len() <= 131072)
+        .filter(|s| kode_relay_protocol::valid_pa_content(name, s))
         .ok_or_else(|| bad("invalid content"))?;
     let text = if name == "AGENT.md" {
         managed(raw)
@@ -176,7 +170,7 @@ pub(super) fn change(
         return Ok(old);
     }
     write(dir, name, &text)?;
-    if revision && name != "MEMORY.md" {
+    if revision {
         if let Err(error) = ext::file_revision(hub, name, old["content"].clone(), &text) {
             write(dir, name, old["content"].as_str().unwrap())?;
             return Err(error);
@@ -193,12 +187,19 @@ pub(super) fn prompt(hub: &Hub) -> String {
     if let Ok(c) = config(&dir) {
         out.push_str(&format!(
             "\n自驱级别 {}，自主补测 {}，小修 {}。observe_only 时仅观察汇报。\n",
-            c["auto_drive_level"], c["allow_auto_fix_tests"], c["allow_auto_small_patch"]
+            c["auto_drive_level"].as_str().unwrap_or_default(),
+            c["allow_auto_fix_tests"],
+            c["allow_auto_small_patch"]
         ));
     }
     for (name, limit) in [("AGENT.md", 800), ("SOP.md", 900), ("MEMORY.md", 250)] {
         if let Ok(text) = read(&dir, name) {
-            out.push_str(&format!("\n{name}\n"));
+            let text = if name == "AGENT.md" {
+                managed(&text)
+            } else {
+                text
+            };
+            out.push_str(&format!("\0\n{name}\n"));
             if text.chars().count() > limit {
                 let front = if name == "SOP.md" {
                     limit / 4
@@ -244,6 +245,7 @@ fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Result<Value>
                     | "version"
                     | "expected_version"
                     | "updated_at_ms"
+                    | "brief_claim_date"
                     | "last_reflection_date"
                     | "last_reflection_at_ms" => continue,
                     _ => return Err(bad(format!("invalid {k}"))),
@@ -269,6 +271,13 @@ pub(crate) async fn request(ctx: Arc<Ctx>, method: &str, path: &str, body: Value
             "PA host unavailable".into(),
         )
     })?;
+    if method == "PUT"
+        && path.starts_with("files/")
+        && body.get("expected_version").is_none()
+        && body.get("expected_sha256").is_none()
+    {
+        return Err(bad("missing file precondition"));
+    }
     let value = if method == "POST" && path == "reflections/run" {
         super::pa_reflection::run(&ctx, &hub, body.clone(), false).await?
     } else if method == "GET" || method == "PUT" && (path == "config" || path.starts_with("files/"))
@@ -304,9 +313,25 @@ pub(crate) async fn api(
 // concurrent local edits, even if the remote clock is ahead.
 pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
     use crate::cloud_sync::CloudSyncManager as Cloud;
+    let _sync = hub.document_sync.lock().await;
     let Some(account) = Cloud::pa_profile_account(ctx) else {
         return;
     };
+    let Ok(dir) = ({
+        let _gate = hub.ext.approval_gate.lock();
+        ensure_pa_home(hub)
+    }) else {
+        return;
+    };
+    let index = format!(".sync-{}.json", hash(&account.join("|")));
+    let Ok(mut bases) = ({
+        let _lock = hub.ext.approval_gate.lock();
+        seed(&dir, &index, "{}")
+            .and_then(|_| serde_json::from_str::<Value>(&read(&dir, &index)?).map_err(io))
+    }) else {
+        return;
+    };
+    let original = bases.clone();
     let mut sent = json!({});
     for path in [
         "config",
@@ -315,10 +340,28 @@ pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
         "files/MEMORY.md",
         "reflections",
     ] {
+        if path == "reflections"
+            && bases[path]["stamp"].as_u64() == report_stamp(&dir)
+            && bases[path]["stamp"].is_number()
+        {
+            continue;
+        }
         if let Ok(mut value) = resource(hub, path, None) {
             if path == "reflections" {
+                value["stamp"] = json!(report_stamp(&dir));
                 value["version"] =
                     json!(value["items"][0]["generated_at_ms"].as_u64().unwrap_or(1));
+            }
+            if path == "config" {
+                value.as_object_mut().unwrap().remove("brief_claim_date");
+            }
+            if path != "reflections" {
+                let changed = bases[path]["local"] != fingerprint(&value);
+                value["base_version"] = if changed {
+                    bases[path]["remote"].clone()
+                } else {
+                    Value::Null
+                };
             }
             sent[path] = value;
         }
@@ -334,27 +377,101 @@ pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
     else {
         return;
     };
-    for path in [
-        "config",
-        "files/AGENT.md",
-        "files/SOP.md",
-        "files/MEMORY.md",
-    ] {
+    for (path, local) in sent.as_object().unwrap() {
         let v = &remote[path];
         let Some(version) = v["version"].as_i64() else {
             continue;
         };
-        if version <= sent[path]["version"].as_i64().unwrap_or(i64::MAX) {
+        if path == "reflections" {
+            if v == local {
+                bases[path] = json!({"stamp":local["stamp"]})
+            }
             continue;
         }
-        if let Err(error) = apply_remote(hub, path, &sent[path], v, version) {
-            tracing::warn!(?error, "PA remote update deferred")
+        let mut current = fingerprint(local);
+        let other = fingerprint(v);
+        if other != current {
+            if bases[path]["local"] != current && !(bases[path].is_null() && pristine(path, local))
+            {
+                let snapshot = format!(".conflict-{}-{}.json", hash(path), other);
+                if seed(
+                    &dir,
+                    &snapshot,
+                    &json!({"path":path,"remote":v,"local":local}).to_string(),
+                )
+                .is_err()
+                {
+                    continue;
+                }
+                tracing::warn!(%path,%snapshot,"PA sync conflict; retained local document");
+                continue;
+            }
+            if let Err(error) = apply_remote(hub, path, local, v, version) {
+                tracing::warn!(?error, "PA remote update deferred");
+                continue;
+            }
+            current = other;
         }
+        bases[path] = json!({"local":current,"remote":version});
     }
+    let _gate = hub.ext.approval_gate.lock();
+    if read(&dir, &index).ok().as_deref() == Some(&original.to_string()) {
+        let _ = write(&dir, &index, &bases.to_string());
+    }
+    drop(_gate);
     ext::flush_pa_proposals(ctx).await;
+}
+fn pristine(path: &str, v: &Value) -> bool {
+    if v["version"] != 1 {
+        return false;
+    }
+    match path {
+        "config" => {
+            v["reflection_enabled"] == true
+                && v["reflection_cron"] == "0 23 * * *"
+                && v["auto_drive_level"] == "l1_safe"
+                && v["allow_auto_fix_tests"] == true
+                && v["allow_auto_small_patch"] == true
+                && v["signal_batch_threshold"] == 5
+                && v["architecture_smell_fix_threshold"] == 2
+        }
+        "files/SOP.md" => v["content"] == "# 场景 → 用户原因 (Why) → 替身判断与验收 SOP\n",
+        "files/MEMORY.md" => v["content"] == "# 长期经验与决策偏好索引\n",
+        "files/AGENT.md" => v["content"] == managed(""),
+        _ => false,
+    }
+}
+fn report_stamp(dir: &Path) -> Option<u64> {
+    Some(
+        fs::metadata(dir.join("reflections"))
+            .ok()?
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos() as u64,
+    )
+}
+fn fingerprint(v: &Value) -> String {
+    if let Some(s) = v["content"].as_str() {
+        return hash(s);
+    }
+    hash(
+        &json!([
+            v["reflection_enabled"],
+            v["reflection_cron"],
+            v["auto_drive_level"],
+            v["allow_auto_fix_tests"],
+            v["allow_auto_small_patch"],
+            v["architecture_smell_fix_threshold"],
+            v["signal_batch_threshold"]
+        ])
+        .to_string(),
+    )
 }
 fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: i64) -> Result<()> {
     let mut patch = incoming.clone();
+    patch.as_object_mut().unwrap().remove("base_version");
     patch["expected_version"] = sent["version"].clone();
     if path == "config" {
         if !patch["reflection_enabled"].is_boolean() || !patch["reflection_cron"].is_string() {
@@ -363,7 +480,6 @@ fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: 
     } else {
         let text = patch["content"]
             .as_str()
-            .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| bad("empty remote file"))?;
         if hash(text) != patch["sha256"] {
             return Err(bad("invalid remote hash"));
@@ -379,9 +495,27 @@ fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: 
         (format!(".{name}.json"), document(&dir, name)?)
     };
     if current == updated {
-        current["version"] = json!(version);
+        current["version"] = json!(version.max(current["version"].as_i64().unwrap_or_default()));
         current.as_object_mut().unwrap().remove("content");
         write(&dir, &file, &current.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn malformed_blocks_preserve_handwritten_content() {
+        for raw in [
+            format!("text {START} note {END}"),
+            format!("{START}\nnotes"),
+            format!("{START}\n{START}\nnotes\n{END}"),
+        ] {
+            let fixed = managed(&raw);
+            assert!(fixed.ends_with(&raw));
+            assert_eq!(managed(&fixed), fixed);
+        }
+        assert!(!managed(&format!("{START}\nobsolete\n{END}")).contains("obsolete"));
+    }
 }

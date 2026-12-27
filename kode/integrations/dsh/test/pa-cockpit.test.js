@@ -612,3 +612,14 @@ test('PA archive formats known SOP evidence and preserves unexpected Markdown', 
   assert.equal(mod.proposalDisplayDesc({ payload: { evidence } }), 'Router · fix retry')
   assert.equal(mod.resolvePaBackendOptions({ profiles: [{ id: 'codex' }] }, {}, 'dsh:codex').activeProfileId, 'codex')
 })
+
+test('PA consumes adjacent relay echoes once and preserves tool and attachment turns', () => {
+  const relay = id => ({ kind: 'message', role: 'user', text: 'envelope ' + id, relay: { address: 'a/b', content: id } })
+  const answer = (text, extras) => ({ kind: 'message', role: 'pa', text, ...extras })
+  const turns = mod.groupPaTimelineTurns([relay('a'), relay('b'), answer('a'), answer('b'), answer('a')])
+  assert.deepEqual(turns.map(t => t.kind), ['relay', 'relay', 'assistant'])
+  assert.equal(turns.at(-1).text, 'a')
+  for (const extra of [{ attachments: ['image'] }, { tool_use: {} }, { thinking: 'why' }]) {
+    assert.equal(mod.groupPaTimelineTurns([relay('a'), answer('a', extra)]).at(-1).kind, 'assistant')
+  }
+})

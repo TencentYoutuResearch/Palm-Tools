@@ -119,7 +119,7 @@ test('registerPaApi enforces owner admission and proxies queued_offline as 202',
   assert.equal(registered.path, '/api/kode/pa')
 
   const invoke = async (method, url, body, peer = { principal: { kind: 'owner' } }) => {
-    const req = Readable.from(body ? [JSON.stringify(body)] : [])
+    const req = Readable.from(Array.isArray(body) ? body : body ? [JSON.stringify(body)] : [])
     req.method = method
     req.url = url
     req.headers = {}
@@ -146,6 +146,15 @@ test('registerPaApi enforces owner admission and proxies queued_offline as 202',
   assert.equal(cleared.status, 200)
   assert.equal(cleared.body.deleted, 2)
   assert.equal(seen.length, 2)
+
+  const file = { content: '中' + 'x'.repeat(128 * 1024 - 3), expected_version: 1 }
+  const bytes = Buffer.from(JSON.stringify(file))
+  const split = bytes.indexOf('中') + 1
+  const save = await invoke('PUT', '/api/kode/pa/files/SOP.md', [bytes.subarray(0, split), bytes.subarray(split)])
+  assert.equal(save.status, 200)
+  assert.deepEqual(seen.at(-1).body, file)
+  assert.equal((await invoke('PUT', '/api/kode/pa/files/SOP.md', [Buffer.alloc(256 * 1024 + 1)])).status, 413)
+
 })
 
 test('registerPaApi forwards model and backend_key on POST /messages and returns session_id', async () => {

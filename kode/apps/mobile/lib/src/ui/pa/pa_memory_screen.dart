@@ -1300,8 +1300,8 @@ class _PaRevisionCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            revision.kind == 'pa-file'
-                ? "${revision.payload['name']} · ${s.alter.revision}"
+            revision.kind == 'pa-file' && revision.payload['name'] is String
+                ? "${s.alter.revision} · ${revision.payload['name']}"
                 : revision.displayTitle,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,

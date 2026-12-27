@@ -1,7 +1,7 @@
 import { admitHostRequest } from './host-admission.js'
 
 const PREFIX = '/api/kode/pa'
-const MAX_BODY_BYTES = 128 * 1024
+const MAX_BODY_BYTES = 256 * 1024
 
 function segment(raw) {
   let value
@@ -11,11 +11,14 @@ function segment(raw) {
 }
 
 async function readJsonBody(req, limit = MAX_BODY_BYTES) {
-  let body = ''
+  const chunks = []
+  let bytes = 0
   for await (const chunk of req) {
-    body += chunk
-    if (Buffer.byteLength(body) > limit) throw Object.assign(new Error('Request too large'), { status: 413 })
+    bytes += Buffer.byteLength(chunk)
+    chunks.push(Buffer.from(chunk))
+    if (bytes > limit) throw Object.assign(new Error('Request too large'), { status: 413 })
   }
+  const body = Buffer.concat(chunks).toString('utf8')
   if (!body.trim()) return {}
   try {
     return JSON.parse(body)

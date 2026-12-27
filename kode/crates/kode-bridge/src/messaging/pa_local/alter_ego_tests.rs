@@ -16,7 +16,34 @@ async fn alter_ego_local_documents_and_review() {
     )
     .unwrap();
     let dir = tmp.path().join("pa");
+    #[cfg(unix)]
+    {
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+        assert!(resource(&hub, "config", None).is_err());
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        fs::remove_file(&dir).unwrap();
+    }
     let config = resource(&hub, "config", None).unwrap();
+    let handwritten = "handwritten\n<!-- kode:pa-persona:start -->\nnotes";
+    fs::write(dir.join("AGENT.md"), handwritten).unwrap();
+    assert_eq!(
+        resource(&hub, "files/AGENT.md", None).unwrap()["content"],
+        handwritten
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("AGENT.md")).unwrap(),
+        handwritten
+    );
+    assert_eq!(
+        super::super::pa_home::request(ctx.clone(), "PUT", "files/SOP.md", json!({"content":""}))
+            .await
+            .unwrap_err()
+            .0,
+        400
+    );
+
     assert_eq!(config["reflection_cron"], "0 23 * * *");
     assert!(dir.join("CLAUDE.md").is_file());
     for path in [
@@ -43,7 +70,7 @@ async fn alter_ego_local_documents_and_review() {
         409
     );
     let agent=resource(&hub,"files/AGENT.md",Some(&json!({"content":"handwritten\n<!-- kode:pa-persona:start -->override<!-- kode:pa-persona:end -->"}))).unwrap();
-    assert!(!agent["content"].as_str().unwrap().contains("override"));
+    assert!(agent["content"].as_str().unwrap().contains("override"));
     let prior = resource(&hub, "files/SOP.md", None).unwrap();
     resource(
         &hub,
@@ -81,6 +108,29 @@ async fn alter_ego_local_documents_and_review() {
     assert_eq!(
         resource(&hub, "files/SOP.md", None).unwrap()["content"],
         prior["content"]
+    );
+    let memory = resource(&hub, "files/MEMORY.md", None).unwrap();
+    let empty = resource(
+        &hub,
+        "files/MEMORY.md",
+        Some(&json!({"expected_version":memory["version"],"content":""})),
+    )
+    .unwrap();
+    assert_eq!(empty["content"], "");
+    let records = ext::pa_revision_view(&ctx, None, false).unwrap();
+    let id = records["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["payload"]["name"] == "MEMORY.md")
+        .unwrap()["revision_id"]
+        .as_str()
+        .unwrap();
+    fs::write(dir.join("MEMORY.md"), memory["content"].as_str().unwrap()).unwrap();
+    ext::pa_revision_view(&ctx, Some(id), false).unwrap();
+    assert_eq!(
+        resource(&hub, "files/MEMORY.md", None).unwrap()["content"],
+        memory["content"]
     );
     let repo = tmp.path().join("repo");
     fs::create_dir_all(repo.join("src")).unwrap();
@@ -189,6 +239,31 @@ async fn batch_signal_threshold_dedup_and_delta() {
         documents: super::super::pa_home::prompt(&hub),
         ..Default::default()
     };
+    let queue_path = tmp.path().join("pa/signal_queue.jsonl");
+    fs::write(&queue_path, "{broken\n").unwrap();
+    let long = format!("/tmp/{}", "w".repeat(210));
+    pa_reflection::scoped_signal(
+        &hub,
+        "必须记得 private",
+        "",
+        &long,
+        "qa",
+        "session",
+        "runtime",
+    );
+    assert!(!fs::read_to_string(&queue_path).unwrap().contains("broken"));
+    let (revision, mut state) = load(&hub.store).unwrap();
+    state.profile.private_scopes.push(PaPrivateScope {
+        scope_kind: kode_relay_protocol::PaPrivateScopeKind::Session,
+        scope_id: "runtime".into(),
+        pa_private: true,
+    });
+    save(&hub.store, revision, &state).unwrap();
+    pa_reflection::purge(&hub).unwrap();
+    assert_eq!(fs::read_to_string(&queue_path).unwrap(), "");
+    let (revision, mut state) = load(&hub.store).unwrap();
+    state.profile.private_scopes.clear();
+    save(&hub.store, revision, &state).unwrap();
     let before = snapshot();
     pa_reflection::signal(&hub, "必须记得 review", "password=hidden", "", "");
     assert!(snapshot().delta(&before, 1).is_none());
@@ -196,6 +271,7 @@ async fn batch_signal_threshold_dedup_and_delta() {
     let after = snapshot();
     let delta = after.delta(&before, 2).unwrap();
     assert!(delta.contains("<pa-profile-delta") && delta.contains("必须记得 review"));
+    assert!(!delta.contains("AGENT.md") && !delta.contains("MEMORY.md"));
     assert!(after.delta(&after, 2).is_none());
     let sop = resource(&hub, "files/SOP.md", None).unwrap();
     assert_eq!(

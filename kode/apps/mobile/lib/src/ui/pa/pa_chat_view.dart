@@ -922,9 +922,9 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         if (res.rotated) {
           final s = AppStrings.of(context);
           final label = _displayBackendLabel(nextBackend) ?? nextBackend;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(s.paRuntimeRotated(label))),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(s.paRuntimeRotated(label))));
         }
       } else if (activeSessionId != null &&
           selected.model != null &&
@@ -1110,8 +1110,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         ? SessionActivity.idle
         : ref.watch(
             sessionActivityIndexProvider.select(
-              (index) =>
-                  index.of(activeSessionId, liveStatus: _liveStatus),
+              (index) => index.of(activeSessionId, liveStatus: _liveStatus),
             ),
           );
     final hasStreamingAssistant = _items.any(
@@ -1120,8 +1119,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           item.payload['role'] != 'user' &&
           item.payload['streaming'] == true,
     );
-    final running =
-        activity == SessionActivity.busy || hasStreamingAssistant;
+    final running = activity == SessionActivity.busy || hasStreamingAssistant;
 
     final metaModel = _meta['model'] as String? ?? '';
     final sessionModel = summary?.model ?? fetched?.model ?? '';
@@ -1134,9 +1132,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                     : (stateModel.isNotEmpty
                           ? stateModel
                           : (preferred?.model ?? ''))))
-        : ((preferred?.model ?? '').isNotEmpty
-              ? preferred!.model
-              : stateModel);
+        : ((preferred?.model ?? '').isNotEmpty ? preferred!.model : stateModel);
     final effort = activeSessionId != null
         ? (summary?.reasoningEffort ??
               fetched?.reasoningEffort ??
@@ -1163,21 +1159,45 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
         ? '$backendLabel · $modelLabel'
         : (model.isEmpty ? s.paChooseModelTooltip : modelLabel);
 
-    final incoming = <String>[];
+    final incoming = <List<String>>[];
     final merged = <_PaTranscriptItem>[];
     for (final item in _mergedItems(localEntries)) {
       if (item.type == 'message') {
         final data = item.payload;
         if (data['relay'] case final Map relay) {
-          incoming.addAll([relay['content'], data['text']].whereType<String>());
+          final text = data['text'];
+          incoming.add([text, relay['content']].whereType<String>().toList());
         } else {
-          if (data['role'] == 'assistant' &&
-              incoming.isNotEmpty &&
-              isRelayEcho(data['text'] as String? ?? '', incoming)) {
-            continue;
+          final pure =
+              data['role'] == 'assistant' &&
+              data['streaming'] != true &&
+              data['content'] is! List &&
+              ![
+                'tool_use',
+                'tools',
+                'attachments',
+                'thinking',
+                'reasoning',
+              ].any(
+                (key) =>
+                    data[key] != null &&
+                    data[key] != '' &&
+                    data[key] != false &&
+                    !(data[key] is List && (data[key] as List).isEmpty),
+              );
+          if (pure) {
+            final index = incoming.indexWhere(
+              (raw) => isRelayEcho(data['text'] as String? ?? '', raw),
+            );
+            if (index >= 0) {
+              incoming.removeAt(index);
+              continue;
+            }
           }
           incoming.clear();
         }
+      } else {
+        incoming.clear();
       }
       merged.add(item);
     }
@@ -1465,10 +1485,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                         minLines: 1,
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => _sendMessage(),
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: colors.onSurface,
-                        ),
+                        style: TextStyle(fontSize: 14, color: colors.onSurface),
                         decoration: InputDecoration(
                           hintText: _listening
                               ? s.paVoiceListening
@@ -1623,10 +1640,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     );
   }
 
-  Widget _buildEntry(
-    TranscriptEntry entry,
-    List<_PaTranscriptItem> merged,
-  ) {
+  Widget _buildEntry(TranscriptEntry entry, List<_PaTranscriptItem> merged) {
     switch (entry) {
       case ItemEntry():
         final item = merged[entry.index];
@@ -2397,9 +2411,7 @@ class _PaVoiceButton extends StatelessWidget {
                   Icon(
                     listening ? Icons.stop_rounded : Icons.mic_none_rounded,
                     size: 19,
-                    color: listening
-                        ? colors.primary
-                        : colors.onSurfaceVariant,
+                    color: listening ? colors.primary : colors.onSurfaceVariant,
                   ),
                   Positioned(
                     right: 2,

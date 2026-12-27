@@ -129,6 +129,15 @@ mod tests {
     }
 
     #[test]
+    fn document_cas_keeps_the_winner_even_against_a_higher_stale_version(){
+        let (db,_) = super::super::StateDb::open(std::path::Path::new(":memory:")).unwrap();
+        let put=|version,base,content:&str| db.pa_document("a","files/SOP.md",Some(&serde_json::json!({"version":version,"base_version":base,"content":content}))).unwrap().unwrap();
+        put(1,0,"first");
+        assert_eq!(put(2,1,"")["content"],"");
+        assert_eq!(put(88,1,"stale")["content"],"");
+    }
+
+    #[test]
     fn election_waits_for_expiry_and_increments_epoch() {
         use super::super::StateDb;
         use kode_relay_protocol::{DeviceStateSummary, ServerFrame};
@@ -262,6 +271,7 @@ impl super::StateDb {
             )?;
         }
         tx.commit()?;
+        crate::pa::ACK.notify_waiters();
         Ok(true)
     }
 
@@ -790,13 +800,23 @@ impl super::StateDb {
     ) -> Result<Option<serde_json::Value>> {
         let db = self.0.lock();
         if let Some(value) = update {
-            let version = value["version"].as_i64().unwrap_or_default();
+            let mut value = value.clone();
+            let base = value
+                .as_object_mut()
+                .unwrap()
+                .remove("base_version")
+                .and_then(|v| v.as_i64());
+            let mut version = value["version"].as_i64().unwrap_or_default();
+            if let Some(n) = base {
+                version = version.max(n.saturating_add(1));
+                value["version"] = version.into();
+            }
             anyhow::ensure!(version > 0);
             db.execute(
                 "INSERT INTO pa_documents(user_id,path,version,body) VALUES(?1,?2,?3,?4)
                 ON CONFLICT(user_id,path) DO UPDATE SET version=excluded.version,body=excluded.body
-                WHERE excluded.version>pa_documents.version",
-                rusqlite::params![user, path, version, value.to_string()],
+                WHERE excluded.version>pa_documents.version AND (pa_documents.version=?5 OR excluded.path='reflections')",
+                rusqlite::params![user, path, version, value.to_string(),base],
             )?;
         }
         let row = db
