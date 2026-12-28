@@ -1,7 +1,8 @@
 /** Resolve Agent CLIs and launch Windows batch shims through cmd.exe without a shell. */
+import { homedir } from 'node:os'
 import { spawn } from 'node:child_process'
 import { realpathSync, statSync } from 'node:fs'
-import { delimiter, extname, isAbsolute, resolve } from 'node:path'
+import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 
 export const WINDOWS_EXECUTABLE_SUFFIXES = ['.exe', '.com', '.cmd', '.bat']
 const BATCH_EXTENSION = /\.(?:bat|cmd)$/i
@@ -119,6 +120,15 @@ export function isGrokExecutable(command, env = process.env) {
     : process.platform === 'win32' ? resolveWindowsExecutable(command, env.PATH)
       : (env.PATH ?? '').split(delimiter).filter(Boolean).map(dir => resolve(dir, command))
         .find(file => { try { return statSync(file).isFile() && Boolean(statSync(file).mode & 0o111) } catch { return false } })
-  try { return /[\\/](?:downloads[\\/]agent-host-2\.|bin[\\/]agent-host\.exe$)/.test(realpathSync(executable)) }
-  catch { return false }
+  try {
+    if (!executable) return false
+    const target = realpathSync(executable)
+    const directory = dirname(target)
+    const file = basename(target).toLowerCase()
+    if (basename(directory) === 'downloads' && file.startsWith('agent-host-2.')) return true
+    if (basename(directory) === 'bin' && file === 'agent-host.exe') return true
+    if (!['grok.exe', 'agent.exe', 'gork.exe'].includes(file)) return false
+    const home = env.GROK_HOME || join(env.HOME || env.USERPROFILE || homedir(), '.grok')
+    return directory === realpathSync(join(home, 'bin'))
+  } catch { return false }
 }

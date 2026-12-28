@@ -200,8 +200,7 @@ fn claude_status(text: &str) -> &'static str {
 }
 
 fn is_grok(profile: &Value) -> bool {
-    profile["executable"].as_str()
-        .is_some_and(|exe| kode_core::pty::is_grok_command(Path::new(exe)))
+    extension_targets::is_grok_profile(profile)
 }
 
 fn grok_mcp_registered(config: &str, list: &[Value], name: &str, url: &str) -> bool {

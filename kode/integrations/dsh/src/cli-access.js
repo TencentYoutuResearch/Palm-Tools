@@ -65,7 +65,7 @@ function loginCode(value, agy) {
 // Use each CLI's own credential store. A timeout, incompatible CLI or network error
 // is unknown; only explicit provider output may mark the account as signed out.
 async function readLogin(profile, executable, launch) {
-  const name = isGrokExecutable(executable) ? 'grok' : executableName(profile.executable)
+  const name = isGrokExecutable(executable, { ...process.env, ...profile.env }) ? 'grok' : executableName(profile.executable)
   if (name === 'codebuddy') return readCodeBuddyLogin(profile, executable, launch)
   const isCursor = isGrokExecutable(name) || name === 'cursor-agent'
   let args
@@ -108,10 +108,11 @@ async function readLogin(profile, executable, launch) {
 // profile fails discovery, never while browsing the catalog or on a timer.
 export async function loginBlocksSelection(error, profile) {
   if (requiresCliLogin(error, profile)) return true
-  if (!profile.executable || !recipes.has(executableName(profile.executable))) return false
+  if (!profile.executable) return false
   try {
     const executable = await findExecutable(profile.executable, profile.env?.PATH, undefined, { ...process.env, ...profile.env })
-    return Boolean(executable && await readLogin(profile, executable, spawnAgent) === 'signed-out')
+    const name = isGrokExecutable(executable, { ...process.env, ...profile.env }) ? 'grok' : executableName(profile.executable)
+    return Boolean(executable && recipes.has(name) && await readLogin(profile, executable, spawnAgent) === 'signed-out')
   } catch { return false }
 }
 
@@ -123,7 +124,7 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
     const executable = profile.executable
     if (!executable) throw new Error('该 Agent 不使用独立 CLI。')
     const resolved = await locate(executable, env.PATH, undefined, { ...process.env, ...env })
-    const name = isGrokExecutable(resolved || executable) ? 'grok' : executableName(executable)
+    const name = isGrokExecutable(resolved || executable, { ...process.env, ...env }) ? 'grok' : executableName(executable)
     const recipe = recipes.get(name)
     const automaticInstall = !isAbsolute(executable) && (process.platform === 'win32' ? Boolean(recipe?.windowsInstaller) : Boolean(recipe?.pkg || recipe?.installer))
     const info = {

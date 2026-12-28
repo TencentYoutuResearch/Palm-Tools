@@ -2,8 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { targetFor } from '../src/native-extensions.js'
+import { isGrokExecutable } from '../src/spawn-command.js'
 import { tmpdir } from 'node:os'
-import { createCliAccess, requiresCliLogin } from '../src/cli-access.js'
+import { createCliAccess, loginBlocksSelection, requiresCliLogin } from '../src/cli-access.js'
 import { unifiedCliPrefix } from '../src/agent-defaults.js'
 
 test('login uses the selected profile, deduplicates and clears the challenge on exit', async () => {
@@ -254,4 +258,43 @@ test('Grok browser login publishes an authorization URL without a matching code'
     assert.equal(job.url, 'https://accounts.spacexsi.com/login?surface=grok-build')
     assert.equal(job.matchingCode, undefined)
   } finally { access.close() }
+})
+
+
+test('Grok Windows agent.exe is recognized only under the configured bin', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-grok-win-'))
+  try {
+    const bin = join(root, 'bin')
+    await mkdir(bin)
+    const agent = join(bin, 'agent.exe')
+    await writeFile(agent, '')
+    assert.equal(isGrokExecutable(agent, { GROK_HOME: root }), true)
+    assert.equal(isGrokExecutable(agent, { GROK_HOME: bin }), false)
+    assert.equal(isGrokExecutable(join(bin, 'cursor-agent.exe'), { GROK_HOME: root }), false)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('login preflight and native targets resolve agent with the profile PATH', { skip: process.platform === 'win32' }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-grok-preflight-'))
+  try {
+    const downloads = join(root, 'downloads'), grokBin = join(root, 'bin'), legacyBin = join(root, 'legacy')
+    await Promise.all([mkdir(downloads), mkdir(grokBin), mkdir(legacyBin)])
+    const script = `#!/bin/sh\necho '{"isAuthenticated":false}'\n`
+    const grok = join(downloads, 'agent-host-2.0.25-test')
+    await writeFile(grok, script, { mode: 0o700 })
+    await symlink(grok, join(grokBin, 'agent'))
+    await writeFile(join(legacyBin, 'agent'), script, { mode: 0o700 })
+    const profile = { id: 'cursor', type: 'cursor', executable: 'agent', env: { HOME: root, PATH: grokBin, GROK_HOME: root } }
+    assert.equal(await loginBlocksSelection(new Error('probe failed'), profile), true)
+    assert.equal(await loginBlocksSelection(new Error('probe failed'), { ...profile, env: { ...profile.env, PATH: legacyBin } }), false)
+    const targets = { 'directory-fixture': join(root, 'skills') }
+    const profiles = { cursor: 'directory-fixture' }
+    assert.equal(targetFor(profile, profiles, targets), 'directory-fixture')
+    const prior = process.env.GROK_HOME
+    process.env.GROK_HOME = root
+    t.after(() => { if (prior === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = prior })
+    delete profile.env.GROK_HOME
+    assert.equal(targetFor(profile, profiles, targets), 'directory-fixture')
+    assert.equal(targetFor({ ...profile, env: { ...profile.env, PATH: legacyBin } }, profiles, targets), undefined)
+  } finally { await rm(root, { recursive: true, force: true }) }
 })

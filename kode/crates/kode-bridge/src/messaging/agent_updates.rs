@@ -201,6 +201,9 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
         return None;
     }
     let canonical = fs::canonicalize(&command).ok()?;
+    let grok_home = profile.env.get("GROK_HOME").map(Path::new);
+    let client_home = profile.env.get("HOME").map(Path::new).unwrap_or(home);
+    let grok = kode_core::pty::is_grok_command_in(&command, None, grok_home, Some(client_home));
     let installer = npm_installation(&command, &canonical, &path)
         .or_else(|| brew_installation(&canonical))
         .or_else(|| {
@@ -212,8 +215,7 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
                 && canonical.starts_with(home.join(".local/share/claude/versions"))
             {
                 Some(Installer::Claude)
-            } else if kode_core::pty::is_grok_command(&command)
-                && kode_core::pty::is_grok_install(&canonical)
+            } else if grok && kode_core::pty::is_grok_install(&canonical, grok_home, Some(client_home))
             {
                 Some(Installer::Grok)
             } else if ["agent", "cursor-agent"]
@@ -226,7 +228,7 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
                 None
             }
         });
-    let env = if kode_core::pty::is_grok_command(&command) {
+    let env = if grok {
         kode_core::pty::grok_launch_env(
             profile.env.get("HOME").map(Path::new).unwrap_or(home),
             profile.env.get("GROK_HOME").map(std::ffi::OsStr::new),
@@ -767,6 +769,28 @@ mod tests {
             &previous,
             &Installer::Cursor
         ));
+    }
+
+    #[test]
+    fn grok_windows_copies_use_the_unified_updater() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        for name in ["agent.exe", "grok.exe", "gork.exe", "agent-host.exe"] {
+            let command = bin.join(name);
+            fs::write(&command, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&command, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let profile = Profile {
+                id: "grok".into(),
+                executable: Some(command.to_string_lossy().into_owned()),
+                env: HashMap::from([("GROK_HOME".into(), root.path().to_string_lossy().into_owned())]),
+            };
+            assert!(matches!(resolve(&profile, root.path()).unwrap().installer, Some(Installer::Grok)));
+        }
     }
 
     #[cfg(unix)]

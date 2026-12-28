@@ -53,6 +53,16 @@ pub(super) fn catalog(hub: &Hub, document: Option<&Value>) -> Result<Targets> {
     })
 }
 
+pub(super) fn is_grok_profile(profile: &Value) -> bool {
+    let env = &profile["env"];
+    profile["executable"].as_str().is_some_and(|exe| {
+        kode_core::pty::is_grok_command_in(
+            Path::new(exe), env["PATH"].as_str().map(std::ffi::OsStr::new),
+            env["GROK_HOME"].as_str().map(Path::new), env["HOME"].as_str().map(Path::new),
+        )
+    })
+}
+
 fn configured_path(profile: &Value, key: &str, append_skills: bool) -> Option<String> {
     let value = profile["env"][key].as_str()?;
     let path = Path::new(value);
@@ -82,8 +92,7 @@ pub(super) fn for_profile(profile: &Value) -> Option<(String, String)> {
         .and_then(|name| Path::new(name).file_stem())
         .and_then(|name| name.to_str());
     let family = match (kind, executable) {
-        ("cursor", _) if profile["executable"].as_str()
-            .is_some_and(|exe| kode_core::pty::is_grok_command(Path::new(exe))) => "grok",
+        ("cursor", _) if is_grok_profile(profile) => "grok",
         ("codex" | "custom", Some("tcodex")) => "tcodex",
         ("claude" | "custom", Some("tclaude")) => "tclaude",
         ("custom", Some("codex" | "claude" | "codebuddy" | "cursor-agent")) => {
@@ -146,4 +155,25 @@ pub(super) fn launch_kind_for_profile(profile: &Value) -> Option<&'static str> {
         // A generic adapter owns its own argv contract.
         _ => None,
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn grok_target_uses_profile_path_and_home() {
+    use std::{fs, os::unix::fs::{symlink, PermissionsExt}};
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    let downloads = root.path().join("downloads");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&downloads).unwrap();
+    let executable = downloads.join("agent-host-2.0.25-fixture");
+    fs::write(&executable, "").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(executable, bin.join("agent")).unwrap();
+    let mut profile = json!({"type":"cursor","executable":"agent","env":{"PATH":bin,"GROK_HOME":root.path()}});
+    let (target, directory) = for_profile(&profile).unwrap();
+    assert!(target.starts_with("directory-"));
+    assert_eq!(Path::new(&directory), root.path().join("skills"));
+    profile["env"]["PATH"] = json!(root.path().join("missing"));
+    assert_eq!(for_profile(&profile).unwrap().0, "cursor");
 }
