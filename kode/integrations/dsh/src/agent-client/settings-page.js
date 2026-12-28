@@ -477,6 +477,7 @@
       } finally { setPending(undefined) }
     }
     return { versions, dshVersion, desktopStatus, desktopUpdates, error, pending, operate, outcomes,
+      refresh: () => { if (cliProfiles.length) void hubCall({ action: 'agent-versions', profileIds, refresh: true }, host).then(receive).catch(() => {}) },
       openDesktop: () => Promise.resolve(desktopUpdates.open()).catch(error => setError(error.message)) }
   }
   function AgentVersionIdentity({ profile, state, type, access = null }) {
@@ -551,6 +552,11 @@
     const updateButton = profile => h(AgentUpdateButton, { profile, state: versionState })
     const updateStatus = profile => h(AgentUpdateStatus, { profile, state: versionState })
     const accessButton = profile => h(CliAccessRowAction, { profile, info: cliAccess.states[profile.id], onOpen: intent => setAccessTarget({ host: cliHost, profileId: profile.id, intent }), onRetry: cliAccess.refresh })
+    const installOnly = profile => {
+      if (profile.type === 'dsh') return false
+      const access = cliAccess.states[profile.id]
+      return Boolean(access && !access.error && access.installed === false && access.canInstall === true)
+    }
     const edit = profile => { setEditing(true); setSaved(false); setFormError(''); setDraft({ ...profile, argsText: JSON.stringify(profile.args ?? []), envText: JSON.stringify(profile.env ?? {}, null, 2) }) }
     const closeProfileSettings = () => { setSettingsProfileId(undefined); setEditing(false); setFormError(''); setIsolationError('') }
     const openProfileSettings = profile => {
@@ -573,6 +579,9 @@
       'aria-expanded': settingsProfileId === profile.id,
       onClick: () => toggleProfileSettings(profile),
     }, settingsProfileId === profile.id ? '收起' : '设置')
+    const cliRowActions = profile => installOnly(profile)
+      ? h('div', { className: 'kode-agent-row-actions' }, accessButton(profile))
+      : h('div', { className: 'kode-agent-row-actions' }, settingsButton(profile), updateButton(profile), accessButton(profile))
     const isolationMeta = profile => {
       const kind = profile.type === 'custom' && profile.protocol === 'codex' ? 'codex' : profile.type
       const specs = {
@@ -615,10 +624,15 @@
         }))
     }
     useEffect(() => {
+      if (!settingsProfileId) return
+      const current = data?.profiles?.find(p => p.id === settingsProfileId)
+      if (current && installOnly(current)) closeProfileSettings()
+    }, [settingsProfileId, data, cliAccess.states])
+    useEffect(() => {
       const applyRequested = () => {
         if (!requestedProfile || !data) return
         const profile = data.profiles.find(p => p.id === requestedProfile)
-        if (profile) openProfileSettings(profile)
+        if (profile && !installOnly(profile)) openProfileSettings(profile)
         requestedProfile = undefined
       }
       applyRequested()
@@ -647,7 +661,7 @@
         ),
       h('div', { className: 'kode-settings-footer' }, draft.id && customProfiles.some(p => p.id === draft.id) && h(Button, { type: 'button', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: () => setDeleting(true) }, '删除配置'), h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: closeProfileSettings }, '取消'), h(Button, { variant: 'primary', type: 'submit', form: 'kode-agent-form', disabled: busy }, busy ? '保存中…' : '保存配置')))
     const agentSettingsPanel = profile => {
-      if (settingsProfileId !== profile.id) return null
+      if (settingsProfileId !== profile.id || installOnly(profile)) return null
       const custom = isCustomProfile(profile)
       return h('div', {
         className: 'kode-agent-settings-panel',
@@ -707,7 +721,7 @@
         ...(data?.profiles ?? []).filter(profile => profile.origin === 'builtin' && profile.type !== 'dsh').map(profile => h('li', { className: 'kode-agent-row', key: profile.id },
           h('div', { className: 'kode-agent-row-head' },
             readonlyAvatar(profile),
-            identity(profile), h('div', { className: 'kode-agent-row-actions' }, settingsButton(profile), updateButton(profile), accessButton(profile))), updateStatus(profile), agentSettingsPanel(profile))),
+            identity(profile), cliRowActions(profile)), !installOnly(profile) && updateStatus(profile), agentSettingsPanel(profile))),
         harness && h('li', { className: 'kode-agent-row' },
           h('div', { className: 'kode-agent-row-head' },
             readonlyAvatar(harness),
@@ -719,12 +733,22 @@
         ...customProfiles.map(p => h('li', { className: 'kode-agent-row', key: p.id },
           h('div', { className: 'kode-agent-row-head' },
             readonlyAvatar(p),
-            identity(p, '自定义'), h('div', { className: 'kode-agent-row-actions' }, settingsButton(p), updateButton(p), accessButton(p))),
-          updateStatus(p), agentSettingsPanel(p))),
+            identity(p, '自定义'), cliRowActions(p)),
+          !installOnly(p) && updateStatus(p), agentSettingsPanel(p))),
       ))),
       h(SettingsAddButton, { disabled: busy || !data || Boolean(data?.authorityNodeId), onClick: () => { setSettingsProfileId(undefined); setIsolationError(''); edit(newDraft(data?.types)) } }, '添加 Agent'),
       editing && !draft.id && h('div', { className: 'kode-agent-editor' }, editor),
-      accessProfile && h(CliAuthorizationDialog, { key: `${accessTarget.host}:${accessTarget.profileId}`, target: accessTarget, profile: accessProfile, onClose: () => setAccessTarget(null), onUpdate: cliAccess.update }),
+      accessProfile && h(CliAuthorizationDialog, {
+        key: `${accessTarget.host}:${accessTarget.profileId}`,
+        target: accessTarget,
+        profile: accessProfile,
+        onClose: () => setAccessTarget(null),
+        onUpdate: (profileId, value) => {
+          const wasUninstalled = cliAccess.states[profileId]?.installed === false
+          cliAccess.update?.(profileId, value)
+          if (wasUninstalled && value?.installed) versionState.refresh?.()
+        },
+      }),
       h(Modal, { open: deleting, title: kodeT('删除 {name}？', { name: draft.name }), className: 'kode-confirm-dialog', closeLabel: '关闭', onClose: () => setDeleting(false), description: '已有会话不受影响。', footer: h(React.Fragment, null, h(Button, { variant: 'outline', onClick: () => setDeleting(false) }, '取消'), h(Button, { variant: 'primary', disabled: busy, onClick: () => { void store.operate({ action: 'remove', profileId: draft.id }).then(async result => { if (result) { if (data?.selection?.provider === `kode-agent-${draft.id}`) await saveDefaultAgent(settingsHost, null); await store.load(); setDeleting(false); setEditing(false); setSettingsProfileId(undefined); setSaved(false) } }).catch(error => setFormError(error.message)) } }, '删除配置')) }, h(Failure, { text: error })),
     )
   }

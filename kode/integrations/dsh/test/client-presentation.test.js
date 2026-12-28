@@ -5955,3 +5955,166 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
 
   for (const dispose of c.disposers) dispose()
 })
+
+test('Agent settings rows render only the install action for auto-installable missing CLIs while preserving settings on non-installable, checking, error, installed, and DSH rows', async () => {
+  const profiles = [
+    { id: 'builtin-codex', name: 'Codex', type: 'codex', origin: 'builtin', executable: 'codex', args: [], env: {} },
+    { id: 'builtin-claude', name: 'Claude Code', type: 'claude', origin: 'builtin', executable: 'claude', args: [], env: {} },
+    { id: 'builtin-agy', name: 'Antigravity', type: 'antigravity', origin: 'builtin', executable: 'agy', args: [], env: {} },
+    { id: 'builtin-cursor', name: 'Cursor', type: 'cursor', origin: 'builtin', executable: 'agent', args: [], env: {} },
+    { id: 'builtin-dsh', name: 'DeepSeek Harness', type: 'dsh', origin: 'builtin' },
+    { id: 'custom-claude', name: 'Custom Claude', type: 'claude', origin: 'custom', executable: 'claude', args: [], env: {} },
+    { id: 'custom-manual', name: 'Manual Wrapper', type: 'custom', origin: 'custom', executable: 'my-wrapper', args: [], env: {} },
+  ]
+  const agentDirectory = {
+    profiles,
+    currentProfile: profiles[0],
+    selectedProfileId: 'builtin-codex',
+    configuredDefaultProfileId: 'builtin-codex',
+    supportedTypes: ['dsh', 'codex', 'claude', 'antigravity', 'cursor', 'custom'],
+    types: {
+      dsh: { name: 'DeepSeek Harness' },
+      codex: { name: 'Codex', executable: 'codex' },
+      claude: { name: 'Claude Code', executable: 'claude' },
+      antigravity: { name: 'Antigravity', executable: 'agy' },
+      cursor: { name: 'Cursor', executable: 'agent' },
+      custom: { name: 'Custom', executable: '' },
+    },
+    sessionIsolation: {},
+  }
+  let holdPending
+  const pendingStatus = new Promise(resolve => { holdPending = resolve })
+  const instances = new Map()
+  let activeInstance = null
+  const effects = []
+  const c = client(undefined, { agentDirectory }, { layout: { selectPanel() {} } }, {
+    fetch: async (url, options) => {
+      const target = String(url)
+      if (target.includes('/api/kode/agents')) return { ok: true, json: async () => agentDirectory }
+      if (target.includes('/api/kode/agent-hub') && options?.body) {
+        const body = JSON.parse(options.body)
+        if (body.action === 'agent-versions') {
+          return {
+            ok: true,
+            json: async () => ({
+              dshVersion: '0.2.3',
+              versions: {
+                'builtin-codex': { issue: 'missing' },
+                'builtin-claude': { current: '2.1.0', latest: '2.2.0', updateAvailable: true },
+                'builtin-agy': { issue: 'missing' },
+                'builtin-cursor': { current: '2026.12.01' },
+                'custom-claude': { issue: 'missing' },
+                'custom-manual': { issue: 'missing' },
+              },
+            }),
+          }
+        }
+        if (body.action === 'cli-auth-status') {
+          if (body.profileId === 'builtin-codex' || body.profileId === 'custom-claude') {
+            return { ok: true, json: async () => ({ installed: false, canInstall: true, canLogin: false, login: 'unknown' }) }
+          }
+          if (body.profileId === 'custom-manual') {
+            return { ok: true, json: async () => ({ installed: false, canInstall: false, canLogin: false, login: 'unknown' }) }
+          }
+          if (body.profileId === 'builtin-claude') {
+            return { ok: true, json: async () => ({ installed: true, canInstall: false, canLogin: true, login: 'signed-out', authMode: 'browser' }) }
+          }
+          if (body.profileId === 'builtin-agy') return pendingStatus
+          if (body.profileId === 'builtin-cursor') return { ok: false, status: 500, json: async () => ({ error: 'status unavailable' }) }
+        }
+      }
+      return { ok: true, json: async () => ({ hosts: [] }) }
+    },
+  }, {
+    useState(initial) {
+      const box = activeInstance
+      const idx = box.cursor++
+      if (!(idx in box.slots)) box.slots[idx] = typeof initial === 'function' ? initial() : initial
+      return [box.slots[idx], next => { box.slots[idx] = typeof next === 'function' ? next(box.slots[idx]) : next }]
+    },
+    useRef(initial) {
+      const box = activeInstance
+      const idx = box.cursor++
+      return box.slots[idx] ??= { current: initial }
+    },
+    useEffect(fn, deps) {
+      const box = activeInstance
+      const idx = box.cursor++
+      const prev = box.slots[idx]
+      const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((v, i) => !Object.is(v, prev.deps[i]))
+      if (!changed) return
+      prev?.cleanup?.()
+      const record = { deps }
+      box.slots[idx] = record
+      effects.push(() => { record.cleanup = fn() })
+    },
+  })
+
+  const renderNode = (node, path, seen) => {
+    if (node == null || typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map((child, i) => renderNode(child, `${path}/${i}`, seen))
+    const keyPart = node.props?.key != null ? `:${node.props.key}` : ''
+    if (typeof node.type === 'function') {
+      const id = `${path}/${node.type.name || 'fn'}${keyPart}`
+      seen.add(id)
+      let box = instances.get(id)
+      if (!box) { box = { slots: [], cursor: 0 }; instances.set(id, box) }
+      box.cursor = 0
+      const prev = activeInstance
+      activeInstance = box
+      try { return renderNode(node.type(node.props), id, seen) }
+      finally { activeInstance = prev }
+    }
+    return { ...node, children: (node.children ?? []).map((child, i) => renderNode(child, `${path}${keyPart}/${i}`, seen)) }
+  }
+  const AgentsSection = c.entryById('kode-agents')
+  const mount = () => {
+    const seen = new Set()
+    const tree = renderNode({ type: AgentsSection, props: { sessions: c.ctx.sessions, slots: c.ctx.slots }, children: [] }, 'root', seen)
+    for (const fn of effects.splice(0)) fn()
+    return tree
+  }
+  const collect = (node, pred, out = []) => {
+    if (node == null || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const item of node) collect(item, pred, out); return out }
+    if (pred(node)) out.push(node)
+    for (const child of node.children ?? []) collect(child, pred, out)
+    return out
+  }
+  const buttonLabelsInRow = (tree, agentName) => {
+    const row = collect(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row')
+      .find(li => collect(li, n => n.props?.className === 'kode-agent-name').some(nameEl => visibleText(nameEl).includes(agentName)))
+    assert.ok(row, `row for ${agentName}`)
+    const actions = collect(row, n => n.props?.className === 'kode-agent-row-actions')[0]
+    return collect(actions, n => n.type === 'Button').map(btn => visibleText(btn).trim())
+  }
+
+  mount()
+  await new Promise(resolve => setImmediate(resolve))
+  mount()
+  await new Promise(resolve => setImmediate(resolve))
+  const tree = mount()
+
+  // Uninstalled & canInstall:true (builtin Codex + custom Custom Claude): ONLY 安装 CLI
+  assert.deepEqual(buttonLabelsInRow(tree, 'Codex'), ['安装 CLI'])
+  assert.deepEqual(buttonLabelsInRow(tree, 'Custom Claude'), ['安装 CLI'])
+
+  // Uninstalled & canInstall:false custom Agent: retains 设置 (plus 检查更新), never locks out editing
+  assert.ok(buttonLabelsInRow(tree, 'Manual Wrapper').includes('设置'))
+  assert.equal(buttonLabelsInRow(tree, 'Manual Wrapper').includes('安装 CLI'), false)
+
+  // Installed Agent (Claude Code): 设置 + 更新 + 登录
+  assert.deepEqual(buttonLabelsInRow(tree, 'Claude Code'), ['设置', '更新', '登录'])
+
+  // Still checking (Antigravity): retains 设置 + 检查更新 without flickering away
+  assert.deepEqual(buttonLabelsInRow(tree, 'Antigravity'), ['设置', '检查更新'])
+
+  // Error probing CLI status (Cursor): retains 设置 + 更新 + 重试
+  assert.deepEqual(buttonLabelsInRow(tree, 'Cursor'), ['设置', '更新', '重试'])
+
+  // DeepSeek Harness (dsh): retains 设置 + 模型设置 + 更新
+  assert.deepEqual(buttonLabelsInRow(tree, 'DeepSeek Harness'), ['设置', '模型设置', '更新'])
+
+  holdPending({ ok: true, json: async () => ({ installed: true, canInstall: false, canLogin: true, login: 'signed-in' }) })
+  for (const dispose of c.disposers) dispose()
+})

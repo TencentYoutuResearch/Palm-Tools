@@ -12,8 +12,8 @@ import { executableName } from './spawn-command.js'
 const cursor = { installer: 'https://cursor.com/install', login: ['login'], hosts: ['cursor.com', 'www.cursor.com', 'cursor.sh'] }
 const tencent = { registry: 'https://mirrors.tencent.com/npm', login: ['login'], hosts: ['copilot.tencent.com', 'tencent.sso.copilot.tencent.com', 'tencent.sso.codebuddy.cn'] }
 const recipes = new Map([
-  ['codex', { pkg: '@openai/codex', login: ['login', '--device-auth'], hosts: ['auth.openai.com'] }],
-  ['claude', { pkg: '@anthropic-ai/claude-code', login: ['auth', 'login'], hosts: ['claude.com', 'claude.ai', 'platform.claude.com', 'console.anthropic.com'], paste: true }],
+  ['codex', { installer: 'https://chatgpt.com/codex/install.sh', login: ['login', '--device-auth'], hosts: ['auth.openai.com'], deviceCode: true }],
+  ['claude', { installer: 'https://claude.ai/install.sh', login: ['auth', 'login'], hosts: ['claude.com', 'claude.ai', 'platform.claude.com', 'console.anthropic.com'], paste: true }],
   ['agent', cursor],
   ['cursor-agent', cursor],
   ['codebuddy', { pkg: '@tencent-ai/codebuddy-code', login: [] }],
@@ -40,7 +40,7 @@ function challenge(output, recipe) {
     if (!recipe.hosts?.includes(url.hostname) || url.port || url.username || url.password || url.hash) continue
     if (Array.from(url.searchParams.keys()).some(key => /^(?:code|access_token|refresh_token|id_token|client_secret|token)$/i.test(key))) continue
     if (!recipe.registry && !/(?:auth|login|device|activate|verify)/i.test(url.hostname + url.pathname)) continue
-    const code = recipe.pkg === '@openai/codex' && clean.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/)?.[0]
+    const code = recipe.deviceCode && clean.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/)?.[0]
     const matching = recipe === cursor && clean.match(/Matching code:\s*(\d{3} \d{3})\b/i)?.[1]
     return { url: url.href, ...(matching && { matchingCode: matching }), ...(recipe.paste && { needsCode: true }), ...(code ? { deviceCode: code } : {}) }
   }
