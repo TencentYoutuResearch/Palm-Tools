@@ -84,13 +84,29 @@
         void release()
       }
     }, [host, id])
-    return h(Modal, { open: true, title: 'Antigravity MCP 授权', className: 'kode-agy-mcp-dialog', closeLabel: '关闭', onClose },
-      h('p', { className: 'kode-config-note' }, `${hostName} · ${plugin} · ${name}`),
-      h('p', { className: 'kode-config-note' }, '若 agy 询问是否信任目录，可确认这次授权的临时空目录。在 /plugin 的 Installed 列表中展开插件，选择 Sign in。若未进入列表，输入 /plugin。'),
+    const stateTone = error ? 'error' : ended ? 'idle' : ready ? 'ok' : 'syncing'
+    const stateLabel = error ? '连接异常' : ended ? '已结束' : ready ? '终端运行中' : '正在连接…'
+    return h(Modal, {
+      open: true,
+      title: 'Antigravity MCP 授权',
+      description: `${hostName} · ${plugin} · ${name}`,
+      className: 'kode-agy-mcp-dialog',
+      closeLabel: '关闭',
+      onClose,
+      footer: h('div', { className: 'kode-hub-dialog-footer' },
+        h('span', { className: 'kode-config-note kode-agy-mcp-foot-note', role: ended ? 'status' : undefined },
+          ended ? '授权终端已结束，关闭后将自动刷新状态。' : '完成授权后关闭窗口，系统将自动刷新 MCP 状态。'),
+        h(Button, { type: 'button', size: 'sm', variant: ended ? 'primary' : 'outline', onClick: onClose }, '关闭')),
+    },
+      h('div', { className: 'kode-agy-mcp-banner', 'data-state': stateTone },
+        h('div', { className: 'kode-agy-mcp-status-row' },
+          h('span', { className: 'kode-memory-status-dot', 'data-tone': stateTone, 'aria-hidden': true }),
+          h('strong', null, stateLabel),
+          h('span', { className: 'kode-hub-mono-pill is-muted' }, `${plugin} / ${name}`)),
+        h('p', { className: 'kode-config-note' }, '若 agy 询问是否信任目录，可确认这次授权的临时空目录。在 /plugin 的 Installed 列表中展开插件，选择 Sign in。若未进入列表，输入 /plugin。')),
       !ready && !error && h(LoadingStatus, { label: '正在打开 agy 授权终端…' }),
-      h('div', { className: 'kode-agy-mcp-terminal', ref: element, 'aria-label': 'Antigravity 授权终端' }),
-      h('p', { className: 'kode-config-note' }, '若授权链接没有自动打开，可点击链接，或复制到本机浏览器。完成后按 agy 提示粘贴授权码。'),
-      ended && h('p', { className: 'kode-config-note', role: 'status' }, '授权终端已结束。'),
-      h(Failure, { text: error }),
-      h('div', { className: 'kode-agy-mcp-actions' }, h(Button, { variant: 'outline', onClick: onClose }, '关闭')))
+      h('div', { className: 'kode-agy-mcp-terminal-frame' },
+        h('div', { className: 'kode-agy-mcp-terminal', ref: element, 'aria-label': 'Antigravity 授权终端' })),
+      h('p', { className: 'kode-config-note kode-agy-mcp-tip' }, '若授权链接没有自动打开，可点击链接，或复制到本机浏览器。完成后按 agy 提示粘贴授权码。'),
+      h(Failure, { text: error }))
   }
