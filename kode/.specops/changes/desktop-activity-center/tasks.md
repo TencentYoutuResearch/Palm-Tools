@@ -3,6 +3,10 @@
 > Apply note (2026-12-28): 用户确认 v2 设计稿，并要求「同步 upstream/main 最新，
 > 开始 spec first 落地」。本轮先更新 SpecOps 到 v2，再实现 `kode/integrations/dsh`
 > 与 `dsh-plugin-wecom-chat` 插件侧；不修改移动端/TUI，不 push、不 merge。
+>
+> Closure note (2026-12-28): 用户确认完成闭环验证（含 Mobile 模拟器）后提交 Kode PR；
+> 插件侧改动已直接合入 `dsh-plugin-wecom-chat` `origin/main`（`c452de1`、`b3d5800`）。
+> Kode 分支已合入最新 `upstream/main`（`062345d7`），移动端/TUI 源码保持未改。
 
 ## 0. 基线、设计与 Spec
 
@@ -148,3 +152,16 @@
   发送到已处理、阻塞项回源会话、空态、窄屏单列；DOM 断言无横向溢出、无卡片重叠、同行顶部
   对齐、按钮 28px、文字无裁切。截图位于
   `.agent/activity-center-v2-verification/`。
+- Mobile 隔离进程：在 `/tmp` 复制 `apps/mobile`（不改仓库 mobile 源码），改独立
+  applicationId `dev.kode.kode_mobile.isolated` 构建 debug APK，装到本地 Android 模拟器
+  `emulator-5554`，通过 `adb reverse tcp:18789 -> 隔离 Kode workbench` 直连配对；真实
+  Flutter App 的 Bot tasks 列表与详情均正常显示 WeCom 草稿任务（问题、回复、目标群、
+  Reject/Approve、背景折叠），无截断/溢出。实测移动端拒绝后桌面活动角标从 6 降为 5，
+  桌面端拒绝任务后移动端通过 `bot.board.updated` 实时刷新。截图：
+  `.agent/activity-center-v2-verification/09-mobile-tasks.png`、
+  `10-mobile-wecom-detail.png`、`11-mobile-after-desktop-sync.png`。
+  相关 Flutter 测试 `bot_tasks_board_ui_test` / `bot_tasks_screen_test` /
+  `bot_tasks_api_test` / `bot_main_session_kind_test` 23/23 通过。
+- 插件侧已推送 `origin/main`（`b3d5800`）；全量测试 `295/303`，8 项失败与 `17e5c39`
+  基线一致。Kode 合入最新 `upstream/main` 后全量 `npm test` 2139 通过 / 0 失败 / 45 skipped，
+  `i18n:check` 3241 行 8 语言通过。
