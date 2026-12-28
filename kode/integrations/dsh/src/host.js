@@ -883,6 +883,8 @@ export async function apply(ctx, config = {}) {
     if (wecom) {
       for (const tool of wecomTools) add(tool.name, tool.description, tool.parameters, async (args, signal) => {
         if (tool.name === 'wecom_message_send') {
+          const checkTurn = wecom.replyStreams.sendGuard(agent.id)
+          checkTurn()
           const rawAttachments = Array.isArray(args?.attachments) ? args.attachments : []
           const cwd = String(agent.session?.header?.cwd ?? '').trim()
           const resolvedArgs = rawAttachments.length && cwd
@@ -898,7 +900,9 @@ export async function apply(ctx, config = {}) {
               }
             : args
           const owner = await sessionBot(admin, agent, signal)
+          checkTurn()
           const draft = await draftOutbound(admin, agent, resolvedArgs, signal, owner)
+          checkTurn()
           if (draft) {
             await wecom.replyStreams.drafted(agent.id, String(args.chat_id ?? '')).catch(() => {})
             return draft
@@ -1030,6 +1034,7 @@ export async function apply(ctx, config = {}) {
             const inputId = entry.delivery ? deliveryInputId(message.id) : randomUUID()
             if (effectiveMessage.in_reply_to) entry.queuedReplies.set(message.id, inputId)
             const input = relayInput(effectiveMessage, inputId)
+            wecom?.replyStreams.bindInput(agent.id, effectiveMessage, inputId)
             const unarchiving = ensureUnarchivedForWake(agent.id)
             if (unarchiving) {
               await unarchiving

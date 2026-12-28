@@ -579,8 +579,8 @@ export function buildWatchSpecForConnector(connector) {
     return {
       name,
       on: { topic: 'wecom/mention', match: { bot_id: cfg.bot_id } },
-      do: `这条消息来自允许的成员：在企微单聊了你绑定的机器人，或在群里 @ 了它。把给对方的回复直接写成本轮的最终回答，它会边写边流式显示在企微里，不用再调用 wecom_message_send 发同一条内容。不要读取群历史。\n\n${cfg.instructions}`,
-      policy: { ...basePolicy, coalesce_secs: 0 },
+      do: `这条消息来自允许的成员：在企微单聊了你绑定的机器人，或在群里 @ 了它。仅回答当前企微消息，不要夹带主会话的其他任务、进度或通知。把给对方的回复直接写成本轮的最终回答，它会边写边流式显示在企微里，不用再调用 wecom_message_send 发同一条内容。不要读取群历史。\n\n${cfg.instructions}`,
+      policy: { ...basePolicy, carry_last_summary: false, coalesce_secs: 0 },
     }
   }
   if (connector.type === 'wecom') {
