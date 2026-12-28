@@ -1705,3 +1705,68 @@ test('inline section split handles CJK punctuation before **Why:**/Why:/Reason:,
   const elapsed = performance.now() - t0
   assert.ok(elapsed < 200, `expected linear O(n) scan < 200ms on 32KiB punctuation inputs, got ${elapsed.toFixed(1)}ms`)
 })
+
+test('P3-4: batch_reject reason form clears automatically when energy filter or deselection reduces activeSelectedIds to 0', () => {
+  const summary = {
+    max_energy: 15,
+    stats: { pending: 2, active_facts: 0 },
+    energy_by_author: [
+      { author: 'bot:alpha', energy: 12.0, max: 15, subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' } },
+      { author: 'bot:beta', energy: 10.0, max: 15, subject: { type: 'bot', bot_id: 'beta', bot_name: 'Beta' } },
+    ],
+    pending: [
+      { id: 'p-alpha', title: 'Alpha proposal', kind: 'invariant', scope: 'project:kode', author: 'bot:alpha', subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' }, body: 'Rule A' },
+      { id: 'p-beta', title: 'Beta proposal', kind: 'recipe', scope: 'project:kode', author: 'bot:beta', subject: { type: 'bot', bot_id: 'beta', bot_name: 'Beta' }, body: 'Rule B' },
+    ],
+  }
+
+  const harness = createMemoryHarness({
+    summary,
+    runEffects: true,
+    trackEffectDeps: true,
+  })
+
+  // 1) Select only p-alpha, open batch_reject reason form -> shows "批量拒绝 1 条提议的理由"
+  let tree = harness.render()
+  const firstCheck = findAll(tree, n => n.type === 'input' && n.props?.className === 'kode-memory-card-check')[0]
+  firstCheck.props.onChange()
+  tree = harness.render()
+  const batchBar = findAll(tree, n => n.props?.className === 'kode-memory-batch-bar is-floating')[0]
+  const batchRejectBtn = findAll(batchBar, n => n.type === 'Button' && visibleText(n).includes('批量拒绝'))[0]
+  batchRejectBtn.props.onClick()
+  tree = harness.render()
+
+  let batchForm = findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-batch-reason'))
+  assert.equal(batchForm.length, 1)
+  assert.match(visibleText(batchForm[0]), /批量拒绝 1 条提议的理由/)
+
+  // 2) Click energy filter for bot:beta (which has p-beta, NOT selected p-alpha) -> activeSelectedIds drops to 0!
+  // The batch_reject form must vanish immediately and clear reasonTarget state (never leaving "批量拒绝 0 条提议")
+  const betaPill = findAll(tree, n => n.props?.className === 'kode-memory-energy-pill' && n.props['data-key'] === 'bot:beta')[0]
+  betaPill.props.onClick()
+  tree = harness.render()
+  assert.equal(findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-batch-reason')).length, 0)
+  assert.doesNotMatch(visibleText(tree), /批量拒绝 0 条提议/)
+
+  // Clear filter and select p-beta -> stale batch_reject form must NOT reappear because reasonTarget was cleared
+  findAll(tree, n => n.props?.className === 'kode-memory-filter-clear')[0].props.onClick()
+  tree = harness.render()
+  findAll(tree, n => n.type === 'input' && n.props?.className === 'kode-memory-card-check')[1].props.onChange()
+  tree = harness.render()
+  assert.equal(findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-batch-reason')).length, 0)
+
+  // 3) Re-open batch_reject form on p-beta, then uncheck p-beta -> batch_reject form also clears cleanly
+  const batchBar2 = findAll(tree, n => n.props?.className === 'kode-memory-batch-bar is-floating')[0]
+  findAll(batchBar2, n => n.type === 'Button' && visibleText(n).includes('批量拒绝'))[0].props.onClick()
+  tree = harness.render()
+  assert.equal(findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-batch-reason')).length, 1)
+  findAll(tree, n => n.type === 'input' && n.props?.className === 'kode-memory-card-check')[1].props.onChange()
+  tree = harness.render()
+  assert.equal(findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-batch-reason')).length, 0)
+
+  // 4) Single-item reject reasonTarget is unaffected when activeSelectedIds is 0
+  const singleRejectBtn = findAll(tree, n => n.type === 'Button' && visibleText(n) === '拒绝')[0]
+  singleRejectBtn.props.onClick()
+  tree = harness.render()
+  assert.equal(findAll(tree, n => n.props?.className === 'kode-memory-reason-form').length, 1)
+})

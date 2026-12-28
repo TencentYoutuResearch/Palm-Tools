@@ -261,12 +261,21 @@ export function createDelegationRolesProposalKit() {
       const mapped = mapAliasedObject(rawOp, OP_ALIASES, `第 ${index + 1} 项操作`)
       const op = typeof mapped.op === 'string' ? mapped.op.trim().toLowerCase() : ''
       if (!VALID_OPS.has(op)) throw new Error(`第 ${index + 1} 项操作类型无效：${String(mapped.op ?? '')}`)
-      const outerId = typeof mapped.roleId === 'string' && mapped.roleId.trim() ? mapped.roleId.trim() : ''
-      if (outerId && !VALID_ID.test(outerId)) throw new Error(`第 ${index + 1} 项操作的 roleId 格式无效。`)
+      let outerId = ''
+      if (Object.hasOwn(mapped, 'roleId') && mapped.roleId !== undefined && mapped.roleId !== null) {
+        if (typeof mapped.roleId !== 'string' || !VALID_ID.test(mapped.roleId.trim())) {
+          throw new Error(`第 ${index + 1} 项操作的 roleId 格式无效。`)
+        }
+        outerId = mapped.roleId.trim()
+      }
 
       if (op === 'create') {
+        if (Object.hasOwn(mapped, 'patch')) throw new Error(`第 ${index + 1} 项新增操作不允许包含 patch 字段。`)
         if (!isPlainObject(mapped.role)) throw new Error(`第 ${index + 1} 项新增操作缺少 role 对象。`)
         const role = normalizeRoleFields(mapped.role, { isPatch: false })
+        if (outerId && role.id && outerId !== role.id) {
+          throw new Error(`第 ${index + 1} 项新增操作的外层 roleId「${outerId}」与 role.id「${role.id}」不一致。`)
+        }
         const roleId = role.id || outerId
         if (!roleId) throw new Error(`第 ${index + 1} 项新增操作缺少职责标识（id）。`)
         role.id = roleId
@@ -288,6 +297,7 @@ export function createDelegationRolesProposalKit() {
       }
 
       if (op === 'update') {
+        if (Object.hasOwn(mapped, 'role')) throw new Error(`第 ${index + 1} 项修改操作不允许包含 role 字段。`)
         if (!outerId) throw new Error(`第 ${index + 1} 项修改操作缺少 roleId。`)
         if (!isPlainObject(mapped.patch)) throw new Error(`修改职责「${outerId}」缺少 patch 对象。`)
         const patch = normalizeRoleFields(mapped.patch, { isPatch: true })
@@ -302,6 +312,9 @@ export function createDelegationRolesProposalKit() {
       }
 
       // delete
+      if (Object.hasOwn(mapped, 'role') || Object.hasOwn(mapped, 'patch')) {
+        throw new Error(`第 ${index + 1} 项删除操作不允许包含 role 或 patch 字段。`)
+      }
       if (!outerId) throw new Error(`第 ${index + 1} 项删除操作缺少 roleId。`)
       return {
         key: `${index}:delete:${outerId}`,
@@ -475,19 +488,25 @@ export function createDelegationRolesProposalKit() {
     const profileMap = new Map(profiles.map(p => [p.id, p]))
     const botMap = new Map(bots.map(b => [b.id, b]))
     const existingById = new Map((Array.isArray(serverRoles) ? serverRoles : []).map(r => [r.id, r]))
-    const createdIdsSeen = new Set()
+    const roleIdCounts = new Map()
+    for (const op of proposal.operations) {
+      roleIdCounts.set(op.roleId, (roleIdCounts.get(op.roleId) || 0) + 1)
+    }
 
     const entries = proposal.operations.map(op => {
+      const duplicateInProposal = (roleIdCounts.get(op.roleId) || 0) > 1
+      const duplicateError = duplicateInProposal
+        ? `提案中对同一职责「${op.roleId}」包含多条重复或互斥操作，请合并后重新生成。`
+        : null
+
       if (op.op === 'create') {
         const role = op.role
         const duplicateInServer = existingById.has(op.roleId)
-        const duplicateInBatch = createdIdsSeen.has(op.roleId)
-        createdIdsSeen.add(op.roleId)
         let validationError = null
-        if (duplicateInServer) {
+        if (duplicateError) {
+          validationError = duplicateError
+        } else if (duplicateInServer) {
           validationError = `职责标识「${op.roleId}」已存在，请更换标识或改为修改操作。`
-        } else if (duplicateInBatch) {
-          validationError = `提案中存在重复的新增职责标识「${op.roleId}」。`
         } else {
           validationError = validateRoleObject(role, { profileMap, profilesLoaded, botMap, botsLoaded, isBotUnavailable })
         }
@@ -522,7 +541,7 @@ export function createDelegationRolesProposalKit() {
             diffs: [],
             descChanged: false,
             noOp: false,
-            validationError: `目标职责「${op.roleId}」不存在，可能已被删除。`,
+            validationError: duplicateError || `目标职责「${op.roleId}」不存在，可能已被删除。`,
           }
         }
         const after = applyPatchToRole(before, op.patch)
@@ -611,7 +630,10 @@ export function createDelegationRolesProposalKit() {
           diffs.push({ field: 'maxChildren', label: 'maxChildren', old: before.maxChildren != null ? String(before.maxChildren) : '默认', next: after.maxChildren != null ? String(after.maxChildren) : '默认' })
         }
         const descChanged = (before.description || '') !== (after.description || '')
-        const validationError = validateRoleObject(after, { profileMap, profilesLoaded, botMap, botsLoaded, isBotUnavailable })
+        const validationError = duplicateError || validateRoleObject(after, { profileMap, profilesLoaded, botMap, botsLoaded, isBotUnavailable })
+        const noOp = diffs.length === 0
+          && !descChanged
+          && stableJson(cleanRoleForSubmit(before)) === stableJson(cleanRoleForSubmit(after))
         return {
           key: op.key,
           index: op.index,
@@ -623,7 +645,7 @@ export function createDelegationRolesProposalKit() {
           targetKind: nextKind,
           diffs,
           descChanged,
-          noOp: diffs.length === 0 && !descChanged,
+          noOp,
           validationError,
         }
       }
@@ -642,7 +664,7 @@ export function createDelegationRolesProposalKit() {
         diffs: [],
         descChanged: false,
         noOp: false,
-        validationError: before ? null : `目标职责「${op.roleId}」不存在，可能已被删除。`,
+        validationError: duplicateError || (before ? null : `目标职责「${op.roleId}」不存在，可能已被删除。`),
       }
     })
 
@@ -664,12 +686,23 @@ export function createDelegationRolesProposalKit() {
     const selectedSet = selectedKeys instanceof Set
       ? selectedKeys
       : (Array.isArray(selectedKeys) ? new Set(selectedKeys) : new Set(proposal.operations.map(o => o.key)))
+    const proposalRoleCounts = new Map()
+    for (const op of proposal.operations) {
+      proposalRoleCounts.set(op.roleId, (proposalRoleCounts.get(op.roleId) || 0) + 1)
+    }
+    const seenSelectedRoleIds = new Set()
     const next = (Array.isArray(serverRoles) ? serverRoles : []).map(role => cleanRoleForSubmit(role))
+    let selectedCount = 0
     let applied = 0
     const appliedCounts = { create: 0, update: 0, delete: 0 }
 
     for (const op of proposal.operations) {
       if (!selectedSet.has(op.key)) continue
+      selectedCount++
+      if ((proposalRoleCounts.get(op.roleId) || 0) > 1 || seenSelectedRoleIds.has(op.roleId)) {
+        throw new Error(`职责「${op.roleId}」存在重复或互斥操作，无法合并应用。`)
+      }
+      seenSelectedRoleIds.add(op.roleId)
       if (op.op === 'create') {
         if (next.some(r => r.id === op.roleId)) {
           throw new Error(`职责标识「${op.roleId}」已存在，无法重复创建。`)
@@ -680,7 +713,9 @@ export function createDelegationRolesProposalKit() {
       } else if (op.op === 'update') {
         const idx = next.findIndex(r => r.id === op.roleId)
         if (idx < 0) throw new Error(`目标职责「${op.roleId}」不存在，无法修改。`)
-        next[idx] = cleanRoleForSubmit(applyPatchToRole(next[idx], op.patch))
+        const updated = cleanRoleForSubmit(applyPatchToRole(next[idx], op.patch))
+        if (stableJson(next[idx]) === stableJson(updated)) continue
+        next[idx] = updated
         applied++
         appliedCounts.update++
       } else if (op.op === 'delete') {
@@ -691,22 +726,56 @@ export function createDelegationRolesProposalKit() {
         appliedCounts.delete++
       }
     }
-    if (applied === 0) throw new Error('请至少勾选 1 项变更后再应用。')
+    if (selectedCount === 0) throw new Error('请至少勾选 1 项变更后再应用。')
+    if (applied === 0) throw new Error('与当前服务端配置一致（无字段变化）')
     if (next.length > MAX_ROLES) throw new Error(`生效后职责总数超过上限（最多 ${MAX_ROLES} 项）。`)
     return { roles: next, applied, appliedCounts }
   }
 
-  function matchServerErrorToEntry(message, entries, checkedKeys) {
-    const text = String(message || '')
-    if (!text) return null
+  function matchServerErrorToEntry(errorOrPayload, entries, checkedKeys, extraPayload = null) {
     const checked = entries.filter(e => checkedKeys.has(e.key))
-    for (const entry of checked) {
-      const target = entry.after || entry.before
-      if (target?.botId && text.includes(target.botId)) return entry.key
-      if (entry.roleId && text.includes(entry.roleId)) return entry.key
-      if (target?.profileId && text.includes(target.profileId)) return entry.key
-      if (target?.model && text.includes(target.model)) return entry.key
+    if (checked.length === 0) return null
+
+    const payload = isPlainObject(extraPayload)
+      ? extraPayload
+      : (isPlainObject(errorOrPayload) ? errorOrPayload : null)
+    const rawRoleId = payload?.role_id ?? payload?.roleId ?? payload?.details?.role_id ?? payload?.details?.roleId
+    const structuredRoleId = typeof rawRoleId === 'string' && rawRoleId.trim() ? rawRoleId.trim() : ''
+    if (structuredRoleId) {
+      const byStructured = checked.filter(e => e.roleId === structuredRoleId)
+      return byStructured.length === 1 ? byStructured[0].key : null
     }
+
+    const text = typeof errorOrPayload === 'string'
+      ? errorOrPayload
+      : String(payload?.error ?? payload?.message ?? '')
+    if (!text) return null
+
+    const byRoleId = checked.filter(e => e.roleId && text.includes(e.roleId))
+    if (byRoleId.length === 1) return byRoleId[0].key
+    if (byRoleId.length > 1) return null
+
+    const byBotId = checked.filter(e => {
+      const target = e.after || e.before
+      return Boolean(target?.botId && text.includes(target.botId))
+    })
+    if (byBotId.length === 1) return byBotId[0].key
+    if (byBotId.length > 1) return null
+
+    const byModel = checked.filter(e => {
+      const target = e.after || e.before
+      return Boolean(target?.model && text.includes(target.model))
+    })
+    if (byModel.length === 1) return byModel[0].key
+    if (byModel.length > 1) return null
+
+    const byProfileId = checked.filter(e => {
+      const target = e.after || e.before
+      return Boolean(target?.profileId && text.includes(target.profileId))
+    })
+    if (byProfileId.length === 1) return byProfileId[0].key
+    if (byProfileId.length > 1) return null
+
     if (checked.length === 1) return checked[0].key
     return null
   }
@@ -769,8 +838,31 @@ export function createDelegationRolesProposalKit() {
       const abortRef = useRef(null)
       const applyGuardRef = useRef(false)
 
+      const isCurrent = (targetCode = trackerRef.current.code) => (
+        Boolean(trackerRef.current.mounted) && trackerRef.current.code === targetCode
+      )
+      const ensureSignal = () => {
+        if (!trackerRef.current.mounted) return null
+        if (!abortRef.current || abortRef.current.signal.aborted) {
+          abortRef.current = new AbortController()
+        }
+        return abortRef.current.signal
+      }
+      const dropTransientApplyingRun = targetCode => {
+        if (proposalRuns.get(targetCode)?.state?.phase === 'applying') {
+          proposalRuns.delete(targetCode)
+        }
+      }
+
       // Reset component state cleanly whenever `code` prop switches on the same mounted card
       useEffect(() => {
+        const prevCode = trackerRef.current.code
+        if (prevCode !== code) {
+          abortRef.current?.abort()
+          abortRef.current = null
+          applyGuardRef.current = false
+          dropTransientApplyingRun(prevCode)
+        }
         trackerRef.current.code = code
         const cached = proposalRuns.get(code)
         setRunState(cached?.state ?? { phase: 'pending' })
@@ -780,13 +872,16 @@ export function createDelegationRolesProposalKit() {
         setReloadingConflict(false)
         if (!cached) return undefined
         const listener = next => {
-          if (trackerRef.current.code === code) setRunState(next)
+          if (trackerRef.current.mounted && trackerRef.current.code === code) setRunState(next)
         }
         cached.listeners.add(listener)
         return () => { cached.listeners.delete(listener) }
       }, [code, parsed.proposal])
 
-      const loadServerState = useCallback(async ({ signal } = {}) => {
+      const loadServerState = useCallback(async ({ signal, targetCode } = {}) => {
+        const activeCode = targetCode ?? trackerRef.current.code
+        const activeSignal = signal ?? ensureSignal()
+        if (!trackerRef.current.mounted || trackerRef.current.code !== activeCode) return null
         if (typeof fetchHost !== 'function') {
           setServerState(prev => ({ ...prev, loading: false }))
           return null
@@ -795,10 +890,11 @@ export function createDelegationRolesProposalKit() {
         try {
           const res = await fetchHost('/api/kode/delegation-roles', {
             method: 'GET', credentials: 'same-origin', cache: 'no-store',
-            ...(signal ? { signal } : {}),
+            ...(activeSignal ? { signal: activeSignal } : {}),
           }, 'local')
+          if (activeSignal?.aborted || !trackerRef.current.mounted || trackerRef.current.code !== activeCode) return null
           const data = await parseHostJson(res)
-          if (signal?.aborted) return null
+          if (activeSignal?.aborted || !trackerRef.current.mounted || trackerRef.current.code !== activeCode) return null
           if (!res.ok) throw new Error(data?.error || '读取委派职责失败，请重试。')
           if (!Number.isSafeInteger(data?.revision) || !Array.isArray(data?.roles)) {
             throw new Error('职责配置响应格式无效，请重试。')
@@ -814,7 +910,7 @@ export function createDelegationRolesProposalKit() {
           setServerState(next)
           return next
         } catch (err) {
-          if (signal?.aborted) return null
+          if (activeSignal?.aborted || !trackerRef.current.mounted || trackerRef.current.code !== activeCode) return null
           setServerState(prev => ({ ...prev, loading: false, error: err?.message || String(err) }))
           return null
         }
@@ -822,18 +918,33 @@ export function createDelegationRolesProposalKit() {
 
       useEffect(() => {
         trackerRef.current.mounted = true
-        if (streaming || !parsed.proposal) return undefined
+        const effectCode = code
+        if (streaming || !parsed.proposal) {
+          return () => {
+            trackerRef.current.mounted = false
+            applyGuardRef.current = false
+            abortRef.current?.abort()
+            abortRef.current = null
+            dropTransientApplyingRun(effectCode)
+          }
+        }
         const controller = new AbortController()
         abortRef.current?.abort()
         abortRef.current = controller
         if (dirStore && typeof dirStore.load === 'function') void dirStore.load()
         if (typeof deps.refreshBots === 'function') void deps.refreshBots({ minIntervalMs: 30000 })
-        void loadServerState({ signal: controller.signal })
+        void loadServerState({ signal: controller.signal, targetCode: effectCode })
         return () => {
           trackerRef.current.mounted = false
+          applyGuardRef.current = false
           controller.abort()
+          if (abortRef.current && abortRef.current !== controller) {
+            abortRef.current.abort()
+          }
+          abortRef.current = null
+          dropTransientApplyingRun(effectCode)
         }
-      }, [streaming, parsed.proposal, dirStore, loadServerState])
+      }, [streaming, parsed.proposal, dirStore, loadServerState, code])
 
       const profiles = useMemo(
         () => (Array.isArray(dirSnap?.data?.profiles) && dirSnap.data.profiles.length > 0
@@ -862,6 +973,7 @@ export function createDelegationRolesProposalKit() {
       }, [parsed.proposal, serverState.roles, profiles, profilesLoaded, bots, botsLoaded])
 
       const publishRun = useCallback((next, targetCode = code) => {
+        if (!trackerRef.current.mounted || trackerRef.current.code !== targetCode) return
         let entry = proposalRuns.get(targetCode)
         if (!entry) {
           entry = { state: next, listeners: new Set() }
@@ -869,7 +981,7 @@ export function createDelegationRolesProposalKit() {
         } else {
           entry.state = next
         }
-        if (trackerRef.current.code === targetCode) setRunState(next)
+        setRunState(next)
         for (const fn of entry.listeners) fn(next)
       }, [code])
 
@@ -943,8 +1055,10 @@ export function createDelegationRolesProposalKit() {
       const effectiveEntryError = entry => (isApplied ? null : (entry.validationError || serverRowErrors[entry.key] || null))
       const checkedEntries = isSingleCreate ? entries : entries.filter(e => checkedKeys.has(e.key))
       const checkedInvalidEntries = checkedEntries.filter(e => Boolean(effectiveEntryError(e)))
-      const validUncheckedOrChecked = entries.filter(e => !effectiveEntryError(e))
+      const checkedActionableEntries = checkedEntries.filter(e => !effectiveEntryError(e) && !e.noOp)
+      const validUncheckedOrChecked = entries.filter(e => !effectiveEntryError(e) && !e.noOp)
       const hasAnyCheckedError = checkedInvalidEntries.length > 0
+      const allCheckedNoOp = checkedEntries.length > 0 && !hasAnyCheckedError && checkedActionableEntries.length === 0
       const hasSubmitError = Boolean(runState.submitError)
       const hasLoadError = Boolean(serverState.error)
       const showErrorVisual = !isApplied && !isConflict && !isDismissed && (hasAnyCheckedError || hasSubmitError || hasLoadError)
@@ -975,27 +1089,34 @@ export function createDelegationRolesProposalKit() {
       }
 
       const executeApply = async keysToApply => {
-        if (applyGuardRef.current || isApplying || isApplied) return
+        const runCode = code
+        if (!isCurrent(runCode) || applyGuardRef.current || isApplying || isApplied) return
         if (serverState.revision === null) {
-          publishRun({ phase: 'pending', submitError: '尚未读取到最新配置版本，请先重新加载。' })
+          publishRun({ phase: 'pending', submitError: '尚未读取到最新配置版本，请先重新加载。' }, runCode)
           return
         }
         const applySet = keysToApply instanceof Set ? keysToApply : new Set(checkedEntries.map(e => e.key))
         const targetEntries = entries.filter(e => applySet.has(e.key))
         const blocking = targetEntries.filter(e => Boolean(e.validationError))
         if (blocking.length > 0) {
-          publishRun({ phase: 'pending', submitError: '所选变更中存在校验未通过项，请取消勾选异常项后再应用。' })
+          publishRun({ phase: 'pending', submitError: '所选变更中存在校验未通过项，请取消勾选异常项后再应用。' }, runCode)
+          return
+        }
+        const actionableTargetEntries = targetEntries.filter(e => !e.noOp)
+        if (actionableTargetEntries.length === 0) {
+          publishRun({ phase: 'pending', submitError: '与当前服务端配置一致（无字段变化）' }, runCode)
           return
         }
         let merged
         try {
           merged = mergeSelectedDelegationOperations(proposal, serverState.roles, applySet)
         } catch (err) {
-          publishRun({ phase: 'pending', submitError: err?.message || String(err) })
+          publishRun({ phase: 'pending', submitError: err?.message || String(err) }, runCode)
           return
         }
 
-        const runCode = code
+        const signal = ensureSignal()
+        if (!signal || signal.aborted || !isCurrent(runCode)) return
         const beforeRevision = serverState.revision
         applyGuardRef.current = true
         setServerRowErrors({})
@@ -1007,12 +1128,21 @@ export function createDelegationRolesProposalKit() {
             credentials: 'same-origin',
             cache: 'no-store',
             headers: { 'content-type': 'application/json' },
+            signal,
             body: JSON.stringify({
               expectedRevision: beforeRevision,
               roles: merged.roles,
             }),
           }, 'local')
+          if (signal.aborted || !isCurrent(runCode)) {
+            dropTransientApplyingRun(runCode)
+            return
+          }
           const result = await parseHostJson(res)
+          if (signal.aborted || !isCurrent(runCode)) {
+            dropTransientApplyingRun(runCode)
+            return
+          }
           if (res.status === 409) {
             publishRun({
               phase: 'conflict',
@@ -1024,8 +1154,8 @@ export function createDelegationRolesProposalKit() {
           }
           if (!res.ok) {
             const msg = result?.error || '保存委派职责失败，请重试。'
-            const matchedKey = matchServerErrorToEntry(msg, entries, applySet)
-            if (matchedKey && trackerRef.current.code === runCode) {
+            const matchedKey = matchServerErrorToEntry(msg, entries, applySet, result)
+            if (matchedKey && isCurrent(runCode)) {
               setServerRowErrors({ [matchedKey]: msg })
             }
             publishRun({ phase: 'pending', submitError: msg }, runCode)
@@ -1034,7 +1164,7 @@ export function createDelegationRolesProposalKit() {
 
           const afterRevision = Number.isSafeInteger(result?.revision) ? result.revision : beforeRevision + 1
           const savedRoles = Array.isArray(result?.roles) ? result.roles : merged.roles
-          if (trackerRef.current.code === runCode) {
+          if (isCurrent(runCode)) {
             setServerState(prev => ({ ...prev, loading: false, revision: afterRevision, roles: savedRoles, error: '' }))
           }
 
@@ -1042,13 +1172,20 @@ export function createDelegationRolesProposalKit() {
           let auditIssues = null
           try {
             const auditRes = await fetchHost('/api/kode/delegation-roles/audit', {
-              method: 'POST', credentials: 'same-origin', cache: 'no-store',
+              method: 'POST', credentials: 'same-origin', cache: 'no-store', signal,
             }, 'local')
-            if (auditRes?.ok) {
+            if (!signal.aborted && isCurrent(runCode) && auditRes?.ok) {
               const auditBody = await parseHostJson(auditRes)
-              if (Array.isArray(auditBody?.issues)) auditIssues = auditBody.issues.length
+              if (!signal.aborted && isCurrent(runCode) && Array.isArray(auditBody?.issues)) {
+                auditIssues = auditBody.issues.length
+              }
             }
           } catch { /* non-blocking */ }
+
+          if (signal.aborted || !isCurrent(runCode)) {
+            dropTransientApplyingRun(runCode)
+            return
+          }
 
           publishRun({
             phase: 'applied',
@@ -1056,26 +1193,36 @@ export function createDelegationRolesProposalKit() {
             afterRevision,
             appliedCount: merged.applied,
             appliedCounts: merged.appliedCounts,
-            appliedEntries: targetEntries.map(e => ({ ...e, validationError: null, noOp: false })),
+            appliedEntries: actionableTargetEntries.map(e => ({ ...e, validationError: null, noOp: false })),
             enabledTotal: savedRoles.filter(r => r.enabled !== false).length,
             auditIssues,
           }, runCode)
         } catch (err) {
+          if (signal.aborted || !isCurrent(runCode)) {
+            dropTransientApplyingRun(runCode)
+            return
+          }
           const msg = err?.message || String(err)
           publishRun({ phase: 'pending', submitError: msg }, runCode)
         } finally {
-          applyGuardRef.current = false
+          if (trackerRef.current.code === runCode) {
+            applyGuardRef.current = false
+          }
         }
       }
 
       const recomputeFromLatest = async () => {
-        if (reloadingConflict) return
+        const runCode = code
+        if (!isCurrent(runCode) || reloadingConflict) return
+        const signal = ensureSignal()
+        if (!signal) return
         setReloadingConflict(true)
         setServerRowErrors({})
-        const latest = await loadServerState()
+        const latest = await loadServerState({ signal, targetCode: runCode })
+        if (signal.aborted || !isCurrent(runCode)) return
         setReloadingConflict(false)
         if (latest) {
-          publishRun({ phase: 'pending', recomputedRevision: latest.revision })
+          publishRun({ phase: 'pending', recomputedRevision: latest.revision }, runCode)
         }
       }
 
@@ -1384,10 +1531,12 @@ export function createDelegationRolesProposalKit() {
             : showErrorVisual
               ? h('span', { className: 'kode-dr-footer-note is-err' },
                 entries.length > 1 ? '存在校验异常项：可取消勾选异常项后应用有效项' : '校验失败 · 未写入配置')
-              : h('span', { className: 'kode-dr-footer-note' },
-                isSingleCreate
-                  ? kodeT('写入 /api/kode/delegation-roles（基于 {rev}）', { rev: revLabel })
-                  : kodeT('已选 {selected}/{total} 项 · 原子写入（基于 {rev}）', { selected: checkedEntries.length, total: entries.length, rev: revLabel }))
+              : allCheckedNoOp
+                ? h('span', { className: 'kode-dr-footer-note' }, '与当前服务端配置一致（无字段变化）')
+                : h('span', { className: 'kode-dr-footer-note' },
+                  isSingleCreate
+                    ? kodeT('写入 /api/kode/delegation-roles（基于 {rev}）', { rev: revLabel })
+                    : kodeT('已选 {selected}/{total} 项 · 原子写入（基于 {rev}）', { selected: checkedEntries.length, total: entries.length, rev: revLabel }))
 
       const footerActions = isApplied
         ? h('div', { className: 'kode-dr-footer-actions' },
@@ -1412,7 +1561,7 @@ export function createDelegationRolesProposalKit() {
             h(Button, {
               variant: 'primary',
               size: 'sm',
-              disabled: isApplying || serverState.revision === null || checkedEntries.length === 0 || hasAnyCheckedError,
+              disabled: isApplying || serverState.revision === null || checkedEntries.length === 0 || hasAnyCheckedError || allCheckedNoOp,
               onClick: () => void executeApply(),
             }, isApplying
               ? '应用中…'
@@ -1484,6 +1633,7 @@ export function createDelegationRolesProposalKit() {
     return {
       DelegationRolesProposalCard,
       clearProposalRuns: () => proposalRuns.clear(),
+      getProposalRun: targetCode => proposalRuns.get(targetCode)?.state ?? null,
     }
   }
 
@@ -1491,6 +1641,7 @@ export function createDelegationRolesProposalKit() {
     parseDelegationRolesProposal,
     computeDelegationRolesDiff,
     mergeSelectedDelegationOperations,
+    matchServerErrorToEntry,
     cleanRoleForSubmit,
     applyPatchToRole,
     buildDelegationRolesCardComponent,
@@ -1502,6 +1653,7 @@ export const {
   parseDelegationRolesProposal,
   computeDelegationRolesDiff,
   mergeSelectedDelegationOperations,
+  matchServerErrorToEntry,
   cleanRoleForSubmit,
   applyPatchToRole,
   buildDelegationRolesCardComponent,

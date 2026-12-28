@@ -981,7 +981,14 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     if (!runtime || !creator) throw new Error('dsh 还在启动，请稍后再试')
     const [roster, currentRoles] = await Promise.all([
       backend.call(BOTS),
-      readDelegationRoles(backend).catch(() => ({ revision: 0, roles: [] })),
+      readDelegationRoles(backend).catch(error => {
+        if (error?.status === 404 || /unknown workbench document/.test(String(error?.message || ''))) {
+          throw Object.assign(new Error(error?.message || '请更新 Kode 服务以使用委派职责。'), { status: 404 })
+        }
+        throw Object.assign(new Error(error?.message || '无法读取职责配置。'), {
+          status: error?.status >= 400 && error?.status <= 599 ? error.status : 502,
+        })
+      }),
     ])
     const agents = offered(runtime)
     const agent = agents.find(row => row.id === input.agent_id) ?? agents.find(row => row.id === runtime.profiles.defaultProfileId) ?? agents[0]
@@ -1001,7 +1008,7 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     })
     const created = await creator.create({
       title: '配置委派职责', task, agent: agent.id, workspace,
-      permission: 'plan',
+      permission: 'read-only',
       idempotency_key: String(input.idempotency_key ?? '').slice(0, 160) || `delegation-editor-${Date.now()}`,
       initial_message_source: 'kode-bootstrap',
     })
@@ -1314,7 +1321,16 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
         }))
       }
       if (input?.action === 'builder') return send(res, 200, await builder(input))
-      if (input?.action === 'delegation_editor') return send(res, 200, await delegationEditor(input))
+      if (input?.action === 'delegation_editor') {
+        try {
+          return send(res, 200, await delegationEditor(input))
+        } catch (error) {
+          if (error?.status && error.status !== 404 && error.status >= 400 && error.status <= 599) {
+            return send(res, error.status, { error: error.message })
+          }
+          throw error
+        }
+      }
       if (input?.action === 'skill_install') {
         const skipped = await installSkill(input)
         return send(res, 200, { ...await viewAfterWrite(), ...(skipped.length ? { skipped } : {}) })

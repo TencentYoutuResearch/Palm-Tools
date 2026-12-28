@@ -1712,6 +1712,7 @@
     useEffect(() => {
       if (display === 'list' && selectedFact) listTarget.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
     }, [display, selectedFact, highlightFactId])
+    const clearBatchRejectReason = () => setReasonTarget(curr => (curr?.kind === 'batch_reject' ? null : curr))
     useEffect(() => () => { if (highlightTimer.current) clearTimeout(highlightTimer.current) }, [])
     useEffect(() => {
       setSelectedIds(prev => {
@@ -1724,7 +1725,8 @@
         }
         return changed ? next : prev
       })
-    }, [visiblePendingIds])
+      if (activeSelectedIds.size === 0) clearBatchRejectReason()
+    }, [visiblePendingIds, activeSelectedIds.size])
     const chooseTab = next => {
       tabChosen.current = true
       setTab(next)
@@ -1745,6 +1747,11 @@
       setEnergyFilter(nextFilter)
       if (nextFilter) {
         const allowed = new Set(pending.filter(item => canonicalMemoryItemKey(item, authorSubjectMap) === nextFilter).map(item => item.id))
+        let remaining = 0
+        if (selectedIds && typeof selectedIds[Symbol.iterator] === 'function') {
+          for (const id of selectedIds) if (allowed.has(id)) remaining++
+        }
+        if (remaining === 0) clearBatchRejectReason()
         setSelectedIds(prev => {
           if (!prev.size) return prev
           let changed = false
@@ -1875,7 +1882,10 @@
     }
     const batchReview = async (kind, reason = '') => {
       const items = visiblePending.filter(item => activeSelectedIds.has(item.id))
-      if (!items.length) return
+      if (!items.length) {
+        clearBatchRejectReason()
+        return
+      }
       setBusy(true); setActionError(''); setNotice('')
       let okCount = 0
       try {
@@ -1934,11 +1944,14 @@
         confidence: String(item.confidence ?? 0.8),
       })
     }
-    const toggleSelect = id => setSelectedIds(prev => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id); else next.add(id)
-      return next
-    })
+    const toggleSelect = id => {
+      if (activeSelectedIds.size === 1 && activeSelectedIds.has(id)) clearBatchRejectReason()
+      setSelectedIds(prev => {
+        const next = new Set(prev)
+        if (next.has(id)) next.delete(id); else next.add(id)
+        return next
+      })
+    }
     const refMap = useMemo(() => {
       const map = new Map()
       for (const item of pending) if (item?.id) map.set(item.id, item)
@@ -2235,9 +2248,12 @@
             visiblePending.length > 0 && h(Button, {
               type: 'button', variant: 'outline', size: 'sm', className: 'kode-memory-select-all',
               'aria-pressed': allSelected,
-              onClick: () => setSelectedIds(allSelected ? new Set() : new Set(visiblePending.map(p => p.id))),
+              onClick: () => {
+                if (allSelected) clearBatchRejectReason()
+                setSelectedIds(allSelected ? new Set() : new Set(visiblePending.map(p => p.id)))
+              },
             }, allSelected ? '取消全选' : kodeT('全选 ({n})', { n: visiblePending.length })))),
-        reasonTarget?.kind === 'batch_reject' && h('form', {
+        reasonTarget?.kind === 'batch_reject' && activeSelectedIds.size > 0 && h('form', {
           className: 'kode-agent-row kode-memory-reason-form kode-memory-batch-reason',
           onSubmit: event => { event.preventDefault(); void batchReview('reject', reasonTarget.reason.trim()) },
         },
@@ -2400,12 +2416,15 @@
           'aria-label': '批量审批',
         },
           h('label', { className: 'kode-memory-check' },
-            h('input', { type: 'checkbox', checked: allSelected, onChange: () => setSelectedIds(allSelected ? new Set() : new Set(visiblePending.map(p => p.id))) }),
+            h('input', { type: 'checkbox', checked: allSelected, onChange: () => {
+              if (allSelected) clearBatchRejectReason()
+              setSelectedIds(allSelected ? new Set() : new Set(visiblePending.map(p => p.id)))
+            } }),
             h('span', null, kodeT('已选中 {n} 条', { n: activeSelectedIds.size }))),
           h('div', { className: 'kode-memory-batch-actions' },
             h(Button, { type: 'button', variant: 'primary', size: 'sm', disabled: busy, onClick: () => void batchReview('approve') }, kodeT('批量批准 ({n})', { n: activeSelectedIds.size })),
             h(Button, { type: 'button', variant: 'outline', size: 'sm', className: 'kode-delete', disabled: busy, onClick: () => setReasonTarget({ id: '__batch__', kind: 'batch_reject', reason: '' }) }, kodeT('批量拒绝 ({n})', { n: activeSelectedIds.size })),
-            h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => setSelectedIds(new Set()) }, '取消')))),
+            h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => { setSelectedIds(new Set()); clearBatchRejectReason() } }, '取消')))),
 
       tab === 'audit' && h(MemoryAuditPanel, { key: host, host, hostLabel: hostOptions.find(option => option.value === host)?.label ?? host,
         refresh: auditRefresh.n, resolvedId: auditRefresh.id, busy, setBusy, reloadPending, factParts }),

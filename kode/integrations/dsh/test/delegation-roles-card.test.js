@@ -8,6 +8,7 @@ import {
   parseDelegationRolesProposal,
   computeDelegationRolesDiff,
   mergeSelectedDelegationOperations,
+  matchServerErrorToEntry,
   buildDelegationRolesCardComponent,
 } from '../src/delegation-roles-card.js'
 import { delegationEditorPrompt } from '../src/delegation-editor-prompt.js'
@@ -335,6 +336,14 @@ test('diff & merge engine computes Before/After diffs, flags inline errors, and 
       profileId: 'builtin-cursor',
       enabled: true,
     },
+    {
+      id: 'existing-doc',
+      name: '既有文档助手',
+      description: '已存在于服务端。',
+      targetKind: 'agent',
+      profileId: 'builtin-claude',
+      enabled: true,
+    },
   ]
   const catalog = {
     profiles: [
@@ -401,7 +410,7 @@ test('diff & merge engine computes Before/After diffs, flags inline errors, and 
       {
         op: 'create',
         role: {
-          id: 'code-review',
+          id: 'existing-doc',
           name: '重复 ID',
           description: '重复 ID 应报错。',
           profileId: 'builtin-claude',
@@ -435,7 +444,7 @@ test('diff & merge engine computes Before/After diffs, flags inline errors, and 
   // Check inline validation errors
   assert.match(diff.entries.find(e => e.roleId === 'ui-qa').validationError, /ERR_BOT_UNAVAILABLE/)
   assert.match(diff.entries.find(e => e.roleId === 'bad-profile-role').validationError, /builtin-missing/)
-  assert.match(diff.entries.find(e => e.roleId === 'code-review' && e.op === 'create').validationError, /已存在/)
+  assert.match(diff.entries.find(e => e.roleId === 'existing-doc' && e.op === 'create').validationError, /已存在/)
   assert.match(diff.entries.find(e => e.roleId === 'nonexistent-role').validationError, /不存在/)
 
   // Partial selection merge: only valid entries
@@ -443,7 +452,7 @@ test('diff & merge engine computes Before/After diffs, flags inline errors, and 
   const merged = mergeSelectedDelegationOperations(proposal, serverRoles, validKeys)
   assert.equal(merged.applied, 3)
   assert.deepEqual(merged.appliedCounts, { create: 1, update: 1, delete: 1 })
-  assert.deepEqual(merged.roles.map(r => r.id), ['code-review', 'ui-qa', 'security-audit'])
+  assert.deepEqual(merged.roles.map(r => r.id), ['code-review', 'ui-qa', 'existing-doc', 'security-audit'])
   assert.equal(merged.roles.find(r => r.id === 'code-review').model, 'deepseek-v4.1-flash')
   assert.equal(merged.roles.find(r => r.id === 'ui-qa').profileId, 'builtin-codex', 'unchecked ui-qa stays untouched')
   for (const r of merged.roles) assert.equal('fallback' in r, false)
@@ -796,6 +805,522 @@ test('client wiring, skill rules, delegationEditorPrompt, CSS token safety, and 
       assert.ok(i18nTable.messages[key][lang], `missing ${lang} translation for: ${key}`)
     }
   }
+})
+
+test('P2-2: strict per-op field whitelist, outer/inner create roleId consistency, and cross-operation roleId uniqueness/mutual exclusion', () => {
+  // 1) create with matching outer roleId and inner role.id passes
+  const consistentCreate = parseDelegationRolesProposal(JSON.stringify({
+    version: 1,
+    operations: [{
+      op: 'create',
+      roleId: 'same-id',
+      role: { id: 'same-id', name: '一致 ID', description: '内外一致允许通过', profileId: 'builtin-claude' },
+    }],
+  }))
+  assert.equal(consistentCreate.operations[0].roleId, 'same-id')
+  assert.equal(consistentCreate.operations[0].role.id, 'same-id')
+
+  // 2) create with mismatched outer roleId vs inner role.id fails parsing
+  assert.throws(
+    () => parseDelegationRolesProposal(JSON.stringify({
+      version: 1,
+      operations: [{
+        op: 'create',
+        roleId: 'outer-id',
+        role: { id: 'inner-id', name: '冲突 ID', description: '内外不一致报错', profileId: 'builtin-claude' },
+      }],
+    })),
+    /不一致/,
+  )
+
+  // 3) Per-op forbidden redundant fields: create+patch, update+role, delete+patch, delete+role
+  assert.throws(
+    () => parseDelegationRolesProposal(JSON.stringify({
+      version: 1,
+      operations: [{
+        op: 'create',
+        role: { id: 'r1', name: 'A', description: 'D', profileId: 'p1' },
+        patch: { name: 'B' },
+      }],
+    })),
+    /不允许包含 patch/,
+  )
+  assert.throws(
+    () => parseDelegationRolesProposal(JSON.stringify({
+      version: 1,
+      operations: [{
+        op: 'update',
+        roleId: 'r1',
+        patch: { name: 'B' },
+        role: { id: 'r1', name: 'B', description: 'D', profileId: 'p1' },
+      }],
+    })),
+    /不允许包含 role/,
+  )
+  assert.throws(
+    () => parseDelegationRolesProposal(JSON.stringify({
+      version: 1,
+      operations: [{
+        op: 'delete',
+        roleId: 'r1',
+        patch: { enabled: false },
+      }],
+    })),
+    /不允许包含 role 或 patch/,
+  )
+  assert.throws(
+    () => parseDelegationRolesProposal(JSON.stringify({
+      version: 1,
+      operations: [{
+        op: 'delete',
+        roleId: 'r1',
+        role: { id: 'r1', name: 'A', description: 'D', profileId: 'p1' },
+      }],
+    })),
+    /不允许包含 role 或 patch/,
+  )
+
+  // 4) Cross-operation uniqueness & mutual exclusion on roleId: update+update, delete+update, create+create
+  const serverRoles = [
+    { id: 'r-upd', name: '审查', description: '旧描述', targetKind: 'agent', profileId: 'p1', model: 'm1', enabled: true },
+    { id: 'r-del', name: '旧职责', description: '待删除', targetKind: 'agent', profileId: 'p1', enabled: true },
+    { id: 'r-clean', name: '独立职责', description: '正常删除', targetKind: 'agent', profileId: 'p1', enabled: true },
+  ]
+  const catalog = { profiles: [{ id: 'p1', name: 'Claude', type: 'claude' }], bots: [] }
+
+  // update + update on r-upd
+  const updUpd = parseDelegationRolesProposal(JSON.stringify({
+    version: 1,
+    operations: [
+      { op: 'update', roleId: 'r-upd', patch: { model: 'm2' } },
+      { op: 'update', roleId: 'r-upd', patch: { model: 'm3' } },
+      { op: 'delete', roleId: 'r-clean' },
+    ],
+  }))
+  const updUpdDiff = computeDelegationRolesDiff(updUpd, serverRoles, catalog)
+  assert.match(updUpdDiff.entries[0].validationError, /重复或互斥/)
+  assert.match(updUpdDiff.entries[1].validationError, /重复或互斥/)
+  assert.equal(updUpdDiff.entries[2].validationError, null)
+  assert.throws(() => mergeSelectedDelegationOperations(updUpd, serverRoles), /重复或互斥/)
+  assert.throws(() => mergeSelectedDelegationOperations(updUpd, serverRoles, [updUpd.operations[0].key]), /重复或互斥/)
+  const cleanSubset = mergeSelectedDelegationOperations(updUpd, serverRoles, [updUpd.operations[2].key])
+  assert.equal(cleanSubset.applied, 1)
+  assert.deepEqual(cleanSubset.roles.map(r => r.id), ['r-upd', 'r-del'])
+
+  // delete + update on r-del
+  const delUpd = parseDelegationRolesProposal(JSON.stringify({
+    version: 1,
+    operations: [
+      { op: 'delete', roleId: 'r-del' },
+      { op: 'update', roleId: 'r-del', patch: { name: '冲突改名' } },
+    ],
+  }))
+  const delUpdDiff = computeDelegationRolesDiff(delUpd, serverRoles, catalog)
+  assert.match(delUpdDiff.entries[0].validationError, /重复或互斥/)
+  assert.match(delUpdDiff.entries[1].validationError, /重复或互斥/)
+  assert.throws(() => mergeSelectedDelegationOperations(delUpd, serverRoles), /重复或互斥/)
+
+  // create + create on r-new
+  const createCreate = parseDelegationRolesProposal(JSON.stringify({
+    version: 1,
+    operations: [
+      { op: 'create', role: { id: 'r-new', name: '新增 A', description: 'A', profileId: 'p1' } },
+      { op: 'create', role: { id: 'r-new', name: '新增 B', description: 'B', profileId: 'p1' } },
+    ],
+  }))
+  const createCreateDiff = computeDelegationRolesDiff(createCreate, serverRoles, catalog)
+  assert.match(createCreateDiff.entries[0].validationError, /重复或互斥/)
+  assert.match(createCreateDiff.entries[1].validationError, /重复或互斥/)
+  assert.throws(() => mergeSelectedDelegationOperations(createCreate, serverRoles), /重复或互斥/)
+})
+
+test('P3-1: noOp update disables confirm button and intercepts before merge/POST without bumping revision', async () => {
+  const profiles = [{ id: 'builtin-dsh', name: 'DeepSeek Harness', type: 'dsh' }]
+  let serverDoc = {
+    revision: 14,
+    roles: [
+      {
+        id: 'code-review',
+        name: '代码审查',
+        description: '现有描述',
+        targetKind: 'agent',
+        profileId: 'builtin-dsh',
+        model: 'gpt-6.2-sol',
+        reasoningEffort: 'high',
+        fast: false,
+        enabled: true,
+      },
+    ],
+  }
+  const postCalls = []
+  const harness = createStrictReactHarness()
+  const { DelegationRolesProposalCard } = buildDelegationRolesCardComponent({
+    React: harness.React,
+    h,
+    kodeT,
+    Button: 'Button',
+    Failure: 'Failure',
+    IconLoadingOutlineRegular: 'IconLoading',
+    directory: () => ({ subscribe: () => () => {}, getSnapshot: () => ({ data: { profiles }, busy: false, error: '' }), load: async () => {} }),
+    useBotsData: () => ({ bots: [] }),
+    parseHostJson: res => res.json(),
+    fetchHost: async (path, init) => {
+      if (init?.method === 'POST') {
+        postCalls.push({ path, body: init?.body ? JSON.parse(init.body) : null })
+        serverDoc = { revision: serverDoc.revision + 1, roles: JSON.parse(init.body).roles }
+      }
+      return { ok: true, status: 200, json: async () => structuredClone(serverDoc) }
+    },
+  })
+
+  // Single noOp update proposal (patched values are identical to serverDoc)
+  const singleNoOpCode = JSON.stringify({
+    version: 1,
+    scope: 'global',
+    baseRevision: 14,
+    operations: [{
+      op: 'update',
+      roleId: 'code-review',
+      patch: { model: 'gpt-6.2-sol', reasoningEffort: 'high', fast: false },
+    }],
+  })
+  const parsedNoOp = parseDelegationRolesProposal(singleNoOpCode)
+  assert.throws(
+    () => mergeSelectedDelegationOperations(parsedNoOp, serverDoc.roles),
+    /无字段变化/,
+  )
+
+  harness.render(DelegationRolesProposalCard, { code: singleNoOpCode, streaming: false })
+  await flush()
+  const tree = harness.render(DelegationRolesProposalCard, { code: singleNoOpCode, streaming: false })
+  const primaryBtn = collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0]
+  assert.equal(primaryBtn.props.disabled, true, 'confirm button must be disabled when all selected ops are noOp')
+  assert.match(textOf(tree), /无字段变化/)
+
+  // Even if onClick is invoked programmatically, executeApply intercepts before POST and does not bump revision
+  await primaryBtn.props.onClick()
+  await flush()
+  assert.equal(postCalls.length, 0)
+  assert.equal(serverDoc.revision, 14)
+
+  // Batch with 1 noOp update + 1 real create: unchecking the real create disables confirm and blocks POST
+  const mixedNoOpCode = JSON.stringify({
+    version: 1,
+    scope: 'global',
+    baseRevision: 14,
+    operations: [
+      { op: 'update', roleId: 'code-review', patch: { model: 'gpt-6.2-sol' } },
+      { op: 'create', role: { id: 'real-new', name: '真实新增', description: '有效变更', profileId: 'builtin-dsh' } },
+    ],
+  })
+  harness.render(DelegationRolesProposalCard, { code: mixedNoOpCode, streaming: false })
+  await flush()
+  let mixedTree = harness.render(DelegationRolesProposalCard, { code: mixedNoOpCode, streaming: false })
+  assert.equal(collectNodes(mixedTree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.disabled, false)
+  // Uncheck index 1 ('real-new'), leaving only index 0 (noOp update) checked
+  collectNodes(mixedTree, n => n.type === 'input' && n.props?.type === 'checkbox')[1].props.onChange()
+  mixedTree = harness.render(DelegationRolesProposalCard, { code: mixedNoOpCode, streaming: false })
+  const disabledBatchBtn = collectNodes(mixedTree, n => n.type === 'Button' && n.props?.variant === 'primary')[0]
+  assert.equal(disabledBatchBtn.props.disabled, true)
+  await disabledBatchBtn.props.onClick()
+  await flush()
+  assert.equal(postCalls.length, 0)
+  assert.equal(serverDoc.revision, 14)
+  harness.unmount()
+})
+
+test('P3-2: apply POST, audit POST, and 409 recompute GET wire AbortSignal and suppress late proposalRuns/state writes after unmount or code switch', async () => {
+  const profiles = [{ id: 'builtin-claude', name: 'Claude Code', type: 'claude' }]
+  const serverDoc = {
+    revision: 10,
+    roles: [{ id: 'r1', name: '既有职责', description: '描述', targetKind: 'agent', profileId: 'builtin-claude', enabled: true }],
+  }
+  const codeA = JSON.stringify({
+    version: 1,
+    operations: [{ op: 'create', role: { id: 'new-a', name: '新增 A', description: '描述 A', profileId: 'builtin-claude' } }],
+  })
+  const codeB = JSON.stringify({
+    version: 1,
+    operations: [{ op: 'create', role: { id: 'new-b', name: '新增 B', description: '描述 B', profileId: 'builtin-claude' } }],
+  })
+
+  // 1) Unmount while apply POST is in flight -> signal aborted, late 200 response never writes proposalRuns
+  {
+    let deferredPost
+    const signals = []
+    const harness = createStrictReactHarness()
+    const kit = buildDelegationRolesCardComponent({
+      React: harness.React,
+      h,
+      kodeT,
+      Button: 'Button',
+      Failure: 'Failure',
+      IconLoadingOutlineRegular: 'IconLoading',
+      directory: () => ({ subscribe: () => () => {}, getSnapshot: () => ({ data: { profiles }, busy: false, error: '' }), load: async () => {} }),
+      useBotsData: () => ({ bots: [] }),
+      parseHostJson: res => res.json(),
+      fetchHost: (path, init) => {
+        signals.push({ path, method: init?.method || 'GET', signal: init?.signal })
+        if (path === '/api/kode/delegation-roles' && init?.method === 'POST') {
+          return new Promise(resolve => { deferredPost = resolve })
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => structuredClone(serverDoc) })
+      },
+    })
+    harness.render(kit.DelegationRolesProposalCard, { code: codeA, streaming: false })
+    await flush()
+    const tree = harness.render(kit.DelegationRolesProposalCard, { code: codeA, streaming: false })
+    collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+    await flush()
+    const postEntry = signals.find(s => s.path === '/api/kode/delegation-roles' && s.method === 'POST')
+    assert.ok(postEntry?.signal, 'apply POST receives AbortSignal')
+    assert.equal(postEntry.signal.aborted, false)
+
+    harness.unmount()
+    assert.equal(postEntry.signal.aborted, true, 'unmount aborts in-flight apply POST signal')
+    assert.equal(kit.getProposalRun(codeA), null, 'transient applying state cleared on unmount')
+
+    // Late server response resolves after unmount
+    deferredPost({ ok: true, status: 200, json: async () => ({ revision: 11, roles: [] }) })
+    await flush()
+    assert.equal(kit.getProposalRun(codeA), null, 'late apply POST response after unmount must not write proposalRuns')
+  }
+
+  // 2) Unmount while audit POST is in flight -> audit signal aborted, late audit completion never writes proposalRuns
+  {
+    let deferredAudit
+    const signals = []
+    const harness = createStrictReactHarness()
+    const kit = buildDelegationRolesCardComponent({
+      React: harness.React,
+      h,
+      kodeT,
+      Button: 'Button',
+      Failure: 'Failure',
+      IconLoadingOutlineRegular: 'IconLoading',
+      directory: () => ({ subscribe: () => () => {}, getSnapshot: () => ({ data: { profiles }, busy: false, error: '' }), load: async () => {} }),
+      useBotsData: () => ({ bots: [] }),
+      parseHostJson: res => res.json(),
+      fetchHost: (path, init) => {
+        signals.push({ path, method: init?.method || 'GET', signal: init?.signal })
+        if (path === '/api/kode/delegation-roles' && init?.method === 'POST') {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ revision: 11, roles: JSON.parse(init.body).roles }) })
+        }
+        if (path === '/api/kode/delegation-roles/audit') {
+          return new Promise(resolve => { deferredAudit = resolve })
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => structuredClone(serverDoc) })
+      },
+    })
+    harness.render(kit.DelegationRolesProposalCard, { code: codeA, streaming: false })
+    await flush()
+    const tree = harness.render(kit.DelegationRolesProposalCard, { code: codeA, streaming: false })
+    collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+    await flush()
+    const auditEntry = signals.find(s => s.path === '/api/kode/delegation-roles/audit')
+    assert.ok(auditEntry?.signal, 'audit POST receives AbortSignal')
+    assert.equal(auditEntry.signal.aborted, false)
+
+    harness.unmount()
+    assert.equal(auditEntry.signal.aborted, true, 'unmount aborts in-flight audit POST signal')
+    deferredAudit({ ok: true, status: 200, json: async () => ({ checkedAt: Date.now(), routes: 2, issues: [] }) })
+    await flush()
+    assert.equal(kit.getProposalRun(codeA), null, 'late audit response after unmount must not write proposalRuns')
+  }
+
+  // 3) Unmount during 409 recompute loadServerState() -> GET signal aborted and late GET does not overwrite conflict run in proposalRuns
+  {
+    let getCount = 0
+    let deferredRecomputeGet
+    const signals = []
+    const harness = createStrictReactHarness()
+    const kit = buildDelegationRolesCardComponent({
+      React: harness.React,
+      h,
+      kodeT,
+      Button: 'Button',
+      Failure: 'Failure',
+      IconLoadingOutlineRegular: 'IconLoading',
+      directory: () => ({ subscribe: () => () => {}, getSnapshot: () => ({ data: { profiles }, busy: false, error: '' }), load: async () => {} }),
+      useBotsData: () => ({ bots: [] }),
+      parseHostJson: res => res.json(),
+      fetchHost: (path, init) => {
+        signals.push({ path, method: init?.method || 'GET', signal: init?.signal })
+        if (path === '/api/kode/delegation-roles' && (!init?.method || init.method === 'GET')) {
+          getCount++
+          if (getCount === 2) return new Promise(resolve => { deferredRecomputeGet = resolve })
+          return Promise.resolve({ ok: true, status: 200, json: async () => structuredClone(serverDoc) })
+        }
+        if (path === '/api/kode/delegation-roles' && init?.method === 'POST') {
+          return Promise.resolve({ ok: false, status: 409, json: async () => ({ revision: 12, error: '版本冲突' }) })
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ issues: [] }) })
+      },
+    })
+    harness.render(kit.DelegationRolesProposalCard, { code: codeA, streaming: false })
+    await flush()
+    let tree = harness.render(kit.DelegationRolesProposalCard, { code: codeA, streaming: false })
+    collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+    await flush()
+    tree = harness.render(kit.DelegationRolesProposalCard, { code: codeA, streaming: false })
+    assert.equal(tree.props['data-phase'], 'conflict')
+    assert.equal(kit.getProposalRun(codeA)?.phase, 'conflict')
+
+    const recomputeBtn = collectNodes(tree, n => n.type === 'Button' && textOf(n) === '基于最新 revision 重算 Diff')[0]
+    recomputeBtn.props.onClick()
+    await flush()
+    const recomputeSignal = signals.at(-1)?.signal
+    assert.ok(recomputeSignal, '409 recompute GET receives AbortSignal')
+    assert.equal(recomputeSignal.aborted, false)
+
+    harness.unmount()
+    assert.equal(recomputeSignal.aborted, true, 'unmount aborts 409 recompute GET signal')
+    deferredRecomputeGet({ ok: true, status: 200, json: async () => ({ revision: 12, roles: serverDoc.roles }) })
+    await flush()
+    assert.equal(kit.getProposalRun(codeA)?.phase, 'conflict', 'late recompute GET after unmount must not overwrite proposalRuns')
+  }
+
+  // 4) Switching code prop (codeA -> codeB) on mounted card aborts codeA POST and blocks late proposalRuns write
+  {
+    let deferredPostA
+    let postASignal
+    const harness = createStrictReactHarness()
+    const kit = buildDelegationRolesCardComponent({
+      React: harness.React,
+      h,
+      kodeT,
+      Button: 'Button',
+      Failure: 'Failure',
+      IconLoadingOutlineRegular: 'IconLoading',
+      directory: () => ({ subscribe: () => () => {}, getSnapshot: () => ({ data: { profiles }, busy: false, error: '' }), load: async () => {} }),
+      useBotsData: () => ({ bots: [] }),
+      parseHostJson: res => res.json(),
+      fetchHost: (path, init) => {
+        if (path === '/api/kode/delegation-roles' && init?.method === 'POST') {
+          postASignal = init?.signal
+          return new Promise(resolve => { deferredPostA = resolve })
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => structuredClone(serverDoc) })
+      },
+    })
+    harness.render(kit.DelegationRolesProposalCard, { code: codeA, streaming: false })
+    await flush()
+    const treeA = harness.render(kit.DelegationRolesProposalCard, { code: codeA, streaming: false })
+    collectNodes(treeA, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+    await flush()
+    assert.equal(postASignal.aborted, false)
+
+    // Switch same mounted card to codeB while codeA's apply POST is still pending
+    harness.render(kit.DelegationRolesProposalCard, { code: codeB, streaming: false })
+    assert.equal(postASignal.aborted, true, 'code switch aborts previous code in-flight POST')
+    deferredPostA({ ok: true, status: 200, json: async () => ({ revision: 11, roles: [] }) })
+    await flush()
+    assert.equal(kit.getProposalRun(codeA), null, 'late codeA response after code switch must not write proposalRuns')
+    const treeB = harness.render(kit.DelegationRolesProposalCard, { code: codeB, streaming: false })
+    assert.equal(treeB.props['data-phase'], 'pending')
+    harness.unmount()
+  }
+})
+
+test('P3-3: matchServerErrorToEntry prioritizes structured role_id/roleId and keeps ambiguous multi-row model/profile errors at card level', async () => {
+  const profiles = [{ id: 'builtin-claude', name: 'Claude Code', type: 'claude' }]
+  const sharedModelProposal = parseDelegationRolesProposal(JSON.stringify({
+    version: 1,
+    operations: [
+      {
+        op: 'create',
+        role: { id: 'audit-a', name: '审计 A', description: 'A', profileId: 'builtin-claude', model: 'claude-sonnet-4.6' },
+      },
+      {
+        op: 'create',
+        role: { id: 'audit-b', name: '审计 B', description: 'B', profileId: 'builtin-claude', model: 'claude-sonnet-4.6' },
+      },
+    ],
+  }))
+  const diff = computeDelegationRolesDiff(sharedModelProposal, [], { profiles, bots: [] })
+  const allChecked = new Set(diff.entries.map(e => e.key))
+
+  // Ambiguous pure-text error mentioning shared model & profileId -> returns null (never misattributed to row 0!)
+  assert.equal(
+    matchServerErrorToEntry('Agent「builtin-claude」当前未公布模型 claude-sonnet-4.6。', diff.entries, allChecked),
+    null,
+  )
+  // Structured role_id / roleId resolves exact entry even when model & profileId are identical
+  assert.equal(
+    matchServerErrorToEntry(
+      'Agent「builtin-claude」当前未公布模型 claude-sonnet-4.6。',
+      diff.entries,
+      allChecked,
+      { error: 'Agent「builtin-claude」当前未公布模型 claude-sonnet-4.6。', role_id: 'audit-b' },
+    ),
+    diff.entries[1].key,
+  )
+  assert.equal(
+    matchServerErrorToEntry(
+      { error: '模型参数不可用', roleId: 'audit-a' },
+      diff.entries,
+      allChecked,
+    ),
+    diff.entries[0].key,
+  )
+  // Structured role_id pointing to an unchecked role must not fall back to text matching a checked sibling
+  assert.equal(
+    matchServerErrorToEntry(
+      'Agent「builtin-claude」当前未公布模型 claude-sonnet-4.6。',
+      diff.entries,
+      allChecked,
+      { error: 'Agent「builtin-claude」当前未公布模型 claude-sonnet-4.6。', role_id: 'unrelated-role' },
+    ),
+    null,
+  )
+
+  // UI integration: ambiguous server error stays on card-level notice with zero row-level .kode-dr-item-err-msg
+  let serverReply = { ok: false, status: 400, body: { error: 'Agent「builtin-claude」当前未公布模型 claude-sonnet-4.6。' } }
+  const harness = createStrictReactHarness()
+  const { DelegationRolesProposalCard } = buildDelegationRolesCardComponent({
+    React: harness.React,
+    h,
+    kodeT,
+    Button: 'Button',
+    Failure: 'Failure',
+    IconLoadingOutlineRegular: 'IconLoading',
+    directory: () => ({ subscribe: () => () => {}, getSnapshot: () => ({ data: { profiles }, busy: false, error: '' }), load: async () => {} }),
+    useBotsData: () => ({ bots: [] }),
+    parseHostJson: res => res.json(),
+    fetchHost: async (path, init) => {
+      if (path === '/api/kode/delegation-roles' && init?.method === 'POST') {
+        return { ok: serverReply.ok, status: serverReply.status, json: async () => serverReply.body }
+      }
+      return { ok: true, status: 200, json: async () => ({ revision: 3, roles: [] }) }
+    },
+  })
+  const code = JSON.stringify({
+    version: 1,
+    operations: [
+      { op: 'create', role: { id: 'audit-a', name: '审计 A', description: 'A', profileId: 'builtin-claude', model: 'claude-sonnet-4.6' } },
+      { op: 'create', role: { id: 'audit-b', name: '审计 B', description: 'B', profileId: 'builtin-claude', model: 'claude-sonnet-4.6' } },
+    ],
+  })
+  harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  await flush()
+  let tree = harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  assert.equal(collectNodes(tree, n => String(n.props?.className ?? '').includes('kode-dr-item-err-msg')).length, 0, 'ambiguous error must not bind to any single row')
+  const cardNotices = collectNodes(tree, n => String(n.props?.className ?? '').includes('kode-dr-notice is-err'))
+  assert.equal(cardNotices.length, 1, 'ambiguous error renders in card-level error notice')
+  assert.match(textOf(cardNotices[0]), /未公布模型 claude-sonnet-4\.6/)
+
+  // Now return structured role_id: 'audit-b' -> binds specifically to second row
+  serverReply = { ok: false, status: 400, body: { error: '职责 audit-b 模型校验失败', role_id: 'audit-b' } }
+  collectNodes(tree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+  await flush()
+  tree = harness.render(DelegationRolesProposalCard, { code, streaming: false })
+  const errItems = collectNodes(tree, n => String(n.props?.className ?? '').includes('is-item-err'))
+  assert.equal(errItems.length, 1)
+  assert.equal(errItems[0].props['data-role-id'], 'audit-b')
+  harness.unmount()
 })
 
 test('Headless Chrome: R1 card zero horizontal overflow across 720/520/360px and 100% opaque backgrounds in dark & light themes over wallpaper', async t => {

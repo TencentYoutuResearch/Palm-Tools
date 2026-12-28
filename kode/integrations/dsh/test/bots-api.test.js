@@ -7,6 +7,7 @@ import { agentFor, botAgentTypes, botRoutines, botsView, botWorkspaceCandidates,
 import { tonePrompt } from '../src/bot-voice.js'
 import { botMainPromptProjection } from '../src/bot-main-prompt.js'
 import { invalidateSessionList } from '../src/session-list-read.js'
+import { installSessionCreator } from '../src/session-create.js'
 import { createTestSession } from './session-fixture.js'
 
 test('partner workspace candidates exclude canonical descendants of an aliased internal root', async t => {
@@ -1566,4 +1567,146 @@ test('saving a partner refuses a role route its Agent does not advertise, before
   await request({ action: 'upsert', bot: { ...bot, name: 'Renamed' } })
   assert.equal(upserts.length, 1, 'the save reaches the Kode service')
   assert.deepEqual(probes, [])
+})
+
+test('delegation_editor uses valid read-only permission across real session-create boundary and fails closed when readDelegationRoles rejects', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-delegation-editor-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const builderDir = join(root, '.builder')
+
+  const ALLOWED_PERMISSIONS = ['read-only', 'workspace-write', 'danger-full-access']
+  let indexState = null
+  let indexRevision = 0
+  let rolesMode = 'ok'
+  const creatorInputs = []
+  const appliedPermissions = []
+  const bootMessages = []
+  const registeredWorkspaces = []
+
+  const profile = { id: 'p-claude', name: 'Claude Code', type: 'claude', executable: process.execPath }
+  const bindings = {}
+  const createdIds = []
+  const agent = {
+    id: '',
+    session: { header: { cwd: builderDir } },
+    selectModel() {},
+    followup: msg => bootMessages.push(msg),
+    ctx: { sessions: { flush: async () => {} } },
+  }
+
+  const services = {
+    agents: { get: id => (createdIds.includes(id) ? agent : undefined) },
+    kodeAgents: {
+      hasRuntime: () => true,
+      recordBinding() {},
+      profiles: {
+        defaultProfileId: 'p-claude',
+        list: () => [profile],
+        sharedState: { desktop_ids: { 'p-claude': 'claude' } },
+        binding: id => bindings[id],
+        bind: async id => { bindings[id] = { profile }; return bindings[id] },
+      },
+      adapter: {
+        listModels: async () => [{ id: 'claude-sonnet-4.6', isDefault: true }],
+      },
+    },
+    workspaceRegistry: {
+      list: () => registeredWorkspaces,
+      resolveByPath: async path => registeredWorkspaces.find(row => row.path === path),
+      create: async (path, title) => {
+        const entry = { id: `ws-${registeredWorkspaces.length + 1}`, path, title }
+        registeredWorkspaces.push(entry)
+        return entry
+      },
+    },
+    sessionController: {
+      create: async req => {
+        createdIds.push(req.sessionId)
+        agent.id = req.sessionId
+        agent.session = { header: { cwd: builderDir } }
+        return { sessionId: req.sessionId }
+      },
+      resolveAgent: async () => ({ agent }),
+      rename: async () => {},
+    },
+    permissionPresets: {
+      set: (_session, mode) => appliedPermissions.push(mode),
+    },
+  }
+
+  const backend = {
+    call: async (path, update) => {
+      if (path === '/api/v1/messaging/workbench/bots') {
+        return { bots: [{ id: 'b1', name: 'Kit', backend_key: 'claude' }], root, workspaces: {} }
+      }
+      if (path === '/api/v1/messaging/workbench/documents/delegation-roles') {
+        if (rolesMode === 'reject') throw new Error('delegation-roles backend read failed')
+        if (rolesMode === 'corrupt') return { revision: 3, value: { version: 99 } }
+        if (rolesMode === '404') throw Object.assign(new Error('unknown workbench document'), { status: 404 })
+        return {
+          revision: 9,
+          value: {
+            version: 1,
+            roles: [{ id: 'sec-audit', name: '安全审计', description: '只读审计', profileId: 'p-claude', enabled: true }],
+          },
+        }
+      }
+      if (path === '/api/v1/messaging/workbench/documents/session-index') {
+        if (!update) return { value: indexState && structuredClone(indexState), revision: indexRevision }
+        indexState = structuredClone(update.value)
+        return { value: indexState, revision: ++indexRevision }
+      }
+      return {}
+    },
+  }
+
+  installSessionCreator({
+    get: name => services[name],
+    provide: (name, value) => {
+      const realCreate = value.create.bind(value)
+      services[name] = {
+        ...value,
+        create: input => {
+          creatorInputs.push(input)
+          return realCreate(input)
+        },
+      }
+    },
+    effect() {},
+  }, backend, 'local.node')
+
+  const request = botsRequest(services, backend)
+
+  // P2-1: readDelegationRoles failures must fail closed and never invoke creator.create
+  rolesMode = 'reject'
+  const rejected = await request({ action: 'delegation_editor', idempotency_key: 'de-fail-1' })
+  assert.equal(rejected.statusCode, 502)
+  assert.match(rejected.body.error, /delegation-roles backend read failed/)
+  assert.equal(creatorInputs.length, 0)
+  assert.equal(createdIds.length, 0)
+
+  rolesMode = 'corrupt'
+  const corrupted = await request({ action: 'delegation_editor', idempotency_key: 'de-fail-2' })
+  assert.equal(corrupted.statusCode, 502)
+  assert.match(corrupted.body.error, /无法读取职责配置/)
+  assert.equal(creatorInputs.length, 0)
+
+  rolesMode = '404'
+  const outdated = await request({ action: 'delegation_editor', idempotency_key: 'de-fail-3' })
+  assert.equal(outdated.statusCode, 503)
+  assert.equal(outdated.body.code, 'KODE_SERVICE_UPDATE_REQUIRED')
+  assert.equal(creatorInputs.length, 0)
+
+  // P1-1: delegation_editor passes 'read-only' through real installSessionCreator permission validation
+  rolesMode = 'ok'
+  const okRes = await request({ action: 'delegation_editor', idempotency_key: 'de-ok-1' })
+  assert.equal(okRes.statusCode, 200, okRes.body?.error)
+  assert.match(okRes.body.sessionId, /^session-/)
+  assert.equal(creatorInputs.length, 1)
+  assert.ok(ALLOWED_PERMISSIONS.includes(creatorInputs[0].permission))
+  assert.equal(creatorInputs[0].permission, 'read-only')
+  assert.deepEqual(appliedPermissions, ['read-only'])
+  assert.equal(bootMessages.length, 1)
+  assert.match(bootMessages[0].content[0].text, /"revision":\s*9/)
+  assert.match(bootMessages[0].content[0].text, /"id":\s*"sec-audit"/)
 })
