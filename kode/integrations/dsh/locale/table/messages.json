@@ -29459,6 +29459,1212 @@
       "de": "Anhänge erfordern ein verbundenes Hauptgerät",
       "ru": "Основное устройство не в сети. Отправка файлов недоступна",
       "pt": "Não é possível anexar arquivos com o dispositivo principal offline"
+    },
+    " · {percent} 剩余": {
+      "en": " · {percent} left",
+      "ja": " · 残り {percent}",
+      "es": " · queda {percent}",
+      "fr": " · {percent} restant",
+      "de": " · {percent} übrig",
+      "ru": " · осталось {percent}",
+      "pt": " · restam {percent}"
+    },
+    " · 已用 {used} / {limit}": {
+      "en": " · used {used} / {limit}",
+      "ja": " · 使用 {used} / {limit}",
+      "es": " · usado {used} / {limit}",
+      "fr": " · utilisé {used} / {limit}",
+      "de": " · verbraucht {used} / {limit}",
+      "ru": " · использовано {used} / {limit}",
+      "pt": " · usado {used} / {limit}"
+    },
+    " · 预估费用 {cost}": {
+      "en": " · estimated cost {cost}",
+      "ja": " · 推定費用 {cost}",
+      "es": " · coste estimado {cost}",
+      "fr": " · coût estimé {cost}",
+      "de": " · geschätzte Kosten {cost}",
+      "ru": " · оценочная стоимость {cost}",
+      "pt": " · custo estimado {cost}"
+    },
+    "Kode 用量": {
+      "en": "Kode usage",
+      "ja": "Kode 使用量",
+      "es": "Uso de Kode",
+      "fr": "Utilisation de Kode",
+      "de": "Kode-Nutzung",
+      "ru": "Использование Kode",
+      "pt": "Uso do Kode"
+    },
+    "{count} 条提示": {
+      "en": "{count} notes",
+      "ja": "{count} 件のヒント",
+      "es": "{count} avisos",
+      "fr": "{count} remarques",
+      "de": "{count} Hinweise",
+      "ru": "{count} примечаний",
+      "pt": "{count} avisos"
+    },
+    "{dimension} · {count} 项": {
+      "en": "{dimension} · {count} items",
+      "ja": "{dimension} · {count} 件",
+      "es": "{dimension} · {count} elementos",
+      "fr": "{dimension} · {count} éléments",
+      "de": "{dimension} · {count} Einträge",
+      "ru": "{dimension} · {count} elem.",
+      "pt": "{dimension} · {count} itens"
+    },
+    "{key} · 合计 {total} tokens": {
+      "en": "{key} · {total} tokens total",
+      "ja": "{key} · 合計 {total} tokens",
+      "es": "{key} · {total} tokens en total",
+      "fr": "{key} · {total} tokens au total",
+      "de": "{key} · {total} Token gesamt",
+      "ru": "{key} · всего {total} токенов",
+      "pt": "{key} · {total} tokens no total"
+    },
+    "{label} 周": {
+      "en": "{label} week",
+      "ja": "{label} 週",
+      "es": "Semana de {label}",
+      "fr": "Semaine {label}",
+      "de": "{label} Woche",
+      "ru": "Неделя {label}",
+      "pt": "Semana {label}"
+    },
+    "{label} · {count} 次请求": {
+      "en": "{label} · {count} requests",
+      "ja": "{label} · {count} 回のリクエスト",
+      "es": "{label} · {count} solicitudes",
+      "fr": "{label} · {count} requêtes",
+      "de": "{label} · {count} Anfragen",
+      "ru": "{label} · {count} запросов",
+      "pt": "{label} · {count} solicitações"
+    },
+    "{label} · 占比 {share}": {
+      "en": "{label} · {share} share",
+      "ja": "{label} · 割合 {share}",
+      "es": "{label} · {share} del total",
+      "fr": "{label} · part {share}",
+      "de": "{label} · Anteil {share}",
+      "ru": "{label} · доля {share}",
+      "pt": "{label} · participação {share}"
+    },
+    "{name} · 未读取到额度": {
+      "en": "{name} · no quota read",
+      "ja": "{name} · 残量を読み取れません",
+      "es": "{name} · sin cuota leída",
+      "fr": "{name} · aucun quota lu",
+      "de": "{name} · kein Kontingent gelesen",
+      "ru": "{name} · квота не прочитана",
+      "pt": "{name} · nenhuma cota lida"
+    },
+    "{name} 双圈解剖": {
+      "en": "{name} two-ring anatomy",
+      "ja": "{name} 二重リングの内訳",
+      "es": "Anatomía de los dos anillos de {name}",
+      "fr": "Anatomie des deux anneaux de {name}",
+      "de": "Aufbau der zwei Ringe von {name}",
+      "ru": "Строение двух колец {name}",
+      "pt": "Anatomia dos dois anéis de {name}"
+    },
+    "{name} 双圈解剖（{count} 选 1~2）": {
+      "en": "{name} two-ring anatomy (pick 1–2 of {count})",
+      "ja": "{name} 二重リングの内訳（{count} 件から 1〜2 件）",
+      "es": "Anatomía de los dos anillos de {name} (elige 1–2 de {count})",
+      "fr": "Anatomie des deux anneaux de {name} (choisissez 1 à 2 sur {count})",
+      "de": "Aufbau der zwei Ringe von {name} (1–2 von {count} wählen)",
+      "ru": "Строение двух колец {name} (выберите 1–2 из {count})",
+      "pt": "Anatomia dos dois anéis de {name} (escolha 1–2 de {count})"
+    },
+    "{name} 暂无订阅额度": {
+      "en": "{name} has no subscription quota",
+      "ja": "{name} にサブスク残量はありません",
+      "es": "{name} no tiene cuota de suscripción",
+      "fr": "{name} n’a pas de quota d’abonnement",
+      "de": "{name} hat kein Abo-Kontingent",
+      "ru": "У {name} нет квоты подписки",
+      "pt": "{name} não tem cota de assinatura"
+    },
+    "{name}：本机额度接口未返回额度；请确认本机 CLI 已登录且当前账号支持额度查询。": {
+      "en": "{name}: the local quota API returned no quota. Check that the local CLI is signed in and the account supports quota lookup.",
+      "ja": "{name}：ローカルの残量 API が残量を返しませんでした。ローカル CLI がログイン済みで、アカウントが残量照会に対応しているか確認してください。",
+      "es": "{name}: la API local de cuotas no devolvió ninguna cuota. Comprueba que la CLI local haya iniciado sesión y que la cuenta admita la consulta de cuotas.",
+      "fr": "{name} : l’API de quota locale n’a renvoyé aucun quota. Vérifiez que la CLI locale est connectée et que le compte prend en charge la consultation des quotas.",
+      "de": "{name}: Die lokale Quota-API hat kein Kontingent geliefert. Prüfen Sie, ob die lokale CLI angemeldet ist und das Konto Quota-Abfragen unterstützt.",
+      "ru": "{name}: локальный API квот не вернул данные. Убедитесь, что локальный CLI авторизован и аккаунт поддерживает запрос квот.",
+      "pt": "{name}: a API local de cotas não retornou nenhuma cota. Verifique se a CLI local está conectada e se a conta oferece consulta de cotas."
+    },
+    "{percent} 剩余{counts}": {
+      "en": "{percent} left{counts}",
+      "ja": "残り {percent}{counts}",
+      "es": "Queda {percent}{counts}",
+      "fr": "{percent} restant{counts}",
+      "de": "{percent} übrig{counts}",
+      "ru": "Осталось {percent}{counts}",
+      "pt": "Restam {percent}{counts}"
+    },
+    "{range}，按{dimension}堆积面积折线用量": {
+      "en": "{range}, stacked area usage by {dimension}",
+      "ja": "{range}、{dimension}別の積み上げ面グラフ使用量",
+      "es": "{range}, uso en área apilada por {dimension}",
+      "fr": "{range}, utilisation en aires empilées par {dimension}",
+      "de": "{range}, gestapelter Flächenverbrauch nach {dimension}",
+      "ru": "{range}, использование в виде стековой диаграммы по {dimension}",
+      "pt": "{range}, uso em área empilhada por {dimension}"
+    },
+    "{period}预估 API 折算费用（本机 + SSH）": {
+      "en": "{period} estimated API-equivalent cost (local + SSH)",
+      "ja": "{period} の API 換算推定費用（ローカル + SSH）",
+      "es": "Coste estimado equivalente a API de {period} (local + SSH)",
+      "fr": "Coût estimé équivalent API de {period} (local + SSH)",
+      "de": "Geschätzte API-äquivalente Kosten für {period} (lokal + SSH)",
+      "ru": "Оценочная стоимость в эквиваленте API за {period} (локально + SSH)",
+      "pt": "Custo estimado equivalente à API de {period} (local + SSH)"
+    },
+    "{period} Token 汇总（本机 + SSH）": {
+      "en": "{period} Token summary (local + SSH)",
+      "ja": "{period} の Token 集計（ローカル + SSH）",
+      "es": "Resumen de Token de {period} (local + SSH)",
+      "fr": "Résumé Token de {period} (local + SSH)",
+      "de": "{period} Token-Zusammenfassung (lokal + SSH)",
+      "ru": "Сводка Token за {period} (локально + SSH)",
+      "pt": "Resumo de Token de {period} (local + SSH)"
+    },
+    "{period}费用": {
+      "en": "{period} cost",
+      "ja": "{period} 費用",
+      "es": "Coste de {period}",
+      "fr": "Coût de {period}",
+      "de": "Kosten {period}",
+      "ru": "Стоимость за {period}",
+      "pt": "Custo de {period}"
+    },
+    "{start} — {end} · 按{unit}": {
+      "en": "{start} — {end} · by {unit}",
+      "ja": "{start} — {end} · {unit}別",
+      "es": "{start} — {end} · por {unit}",
+      "fr": "{start} — {end} · par {unit}",
+      "de": "{start} — {end} · nach {unit}",
+      "ru": "{start} — {end} · по {unit}",
+      "pt": "{start} — {end} · por {unit}"
+    },
+    "{status} · 本机和 SSH 设备的{period} CLI 用量{warning}": {
+      "en": "{status} · {period} CLI usage on this machine and SSH devices{warning}",
+      "ja": "{status} · ローカルと SSH デバイスの{period} CLI 使用量{warning}",
+      "es": "{status} · uso de CLI de {period} en este equipo y dispositivos SSH{warning}",
+      "fr": "{status} · utilisation des CLI de {period} sur cette machine et les appareils SSH{warning}",
+      "de": "{status} · {period} CLI-Nutzung auf diesem Rechner und SSH-Geräten{warning}",
+      "ru": "{status} · использование CLI за {period} на этом компьютере и SSH-устройствах{warning}",
+      "pt": "{status} · uso de CLI de {period} nesta máquina e em dispositivos SSH{warning}"
+    },
+    "{status}；{period} Token 用量：{total}{cost}{quota}": {
+      "en": "{status}; {period} tokens: {total}{cost}{quota}",
+      "ja": "{status}；{period} の Token 使用量：{total}{cost}{quota}",
+      "es": "{status}; tokens de {period}: {total}{cost}{quota}",
+      "fr": "{status} ; tokens de {period} : {total}{cost}{quota}",
+      "de": "{status}; {period} Token: {total}{cost}{quota}",
+      "ru": "{status}; токены за {period}: {total}{cost}{quota}",
+      "pt": "{status}; tokens de {period}: {total}{cost}{quota}"
+    },
+    "{title}：剩 {rem}%{reset}": {
+      "en": "{title}: {rem}% left{reset}",
+      "ja": "{title}：残り {rem}%{reset}",
+      "es": "{title}: queda {rem}%{reset}",
+      "fr": "{title} : {rem}% restant{reset}",
+      "de": "{title}: {rem}% übrig{reset}",
+      "ru": "{title}: осталось {rem}%{reset}",
+      "pt": "{title}: restam {rem}%{reset}"
+    },
+    "{title}剩余 {rem}%": {
+      "en": "{title}: {rem}% left",
+      "ja": "{title} 残り {rem}%",
+      "es": "{title} queda {rem}%",
+      "fr": "{title} : {rem}% restant",
+      "de": "{title}: {rem}% übrig",
+      "ru": "{title}: осталось {rem}%",
+      "pt": "{title}: restam {rem}%"
+    },
+    "{title} · 剩 {percent}": {
+      "en": "{title} · {percent} left",
+      "ja": "{title} · 残り {percent}",
+      "es": "{title} · queda {percent}",
+      "fr": "{title} · {percent} restant",
+      "de": "{title} · {percent} übrig",
+      "ru": "{title} · осталось {percent}",
+      "pt": "{title} · restam {percent}"
+    },
+    "{time} 更新": {
+      "en": "Updated {time}",
+      "ja": "{time} 更新",
+      "es": "Actualizado {time}",
+      "fr": "Mis à jour {time}",
+      "de": "Aktualisiert {time}",
+      "ru": "Обновлено {time}",
+      "pt": "Atualizado {time}"
+    },
+    "{title}（剩 {rem}%）": {
+      "en": "{title} ({rem}% left)",
+      "ja": "{title}（残り {rem}%）",
+      "es": "{title} (queda {rem}%)",
+      "fr": "{title} ({rem}% restant)",
+      "de": "{title} ({rem}% übrig)",
+      "ru": "{title} (осталось {rem}%)",
+      "pt": "{title} (restam {rem}%)"
+    },
+    "· 本机订阅：余量越用越少（>35% 绿，16%–35% 黄，≤15% 红）": {
+      "en": "· Local subscriptions: quota falls as you use it (>35% green, 16%–35% yellow, ≤15% red)",
+      "ja": "· ローカルサブスク：使うほど残量が減少（>35% 緑、16%–35% 黄、≤15% 赤）",
+      "es": "· Suscripciones locales: la cuota baja con el uso (>35% verde, 16%–35% amarillo, ≤15% rojo)",
+      "fr": "· Abonnements locaux : le quota baisse à mesure de l’usage (>35 % vert, 16–35 % jaune, ≤15 % rouge)",
+      "de": "· Lokale Abos: Kontingent sinkt mit der Nutzung (>35 % grün, 16–35 % gelb, ≤15 % rot)",
+      "ru": "· Локальные подписки: квота убывает по мере использования (>35 % зелёный, 16–35 % жёлтый, ≤15 % красный)",
+      "pt": "· Assinaturas locais: a cota diminui com o uso (>35% verde, 16%–35% amarelo, ≤15% vermelho)"
+    },
+    "· Token 用量：聚合本机与 SSH 设备 CLI 历史记录": {
+      "en": "· Token usage: aggregates CLI history from this machine and SSH devices",
+      "ja": "· Token 使用量：ローカルと SSH デバイスの CLI 履歴を集計",
+      "es": "· Uso de Token: agrega el historial de CLI de este equipo y de dispositivos SSH",
+      "fr": "· Utilisation des tokens : agrège l’historique des CLI de cette machine et des appareils SSH",
+      "de": "· Token-Nutzung: fasst die CLI-Verläufe dieses Rechners und der SSH-Geräte zusammen",
+      "ru": "· Использование токенов: объединяет историю CLI этого компьютера и SSH-устройств",
+      "pt": "· Uso de Token: agrega o histórico de CLI desta máquina e de dispositivos SSH"
+    },
+    "· 每 30 秒自动刷新，不等同于当前对话上下文窗口占用": {
+      "en": "· Refreshes every 30 seconds; this is not the current conversation’s context-window usage",
+      "ja": "· 30 秒ごとに自動更新。現在の会話のコンテキストウィンドウ使用量ではありません",
+      "es": "· Se actualiza cada 30 segundos; no equivale al uso de la ventana de contexto de la conversación actual",
+      "fr": "· Actualisation toutes les 30 secondes ; cela ne correspond pas à l’occupation de la fenêtre de contexte de la conversation en cours",
+      "de": "· Alle 30 Sekunden aktualisiert; entspricht nicht der Kontextfenster-Nutzung des aktuellen Gesprächs",
+      "ru": "· Обновляется каждые 30 секунд; это не занятость окна контекста текущего диалога",
+      "pt": "· Atualiza a cada 30 segundos; não equivale ao uso da janela de contexto da conversa atual"
+    },
+    "· 提示：{warning}": {
+      "en": "· Note: {warning}",
+      "ja": "· ヒント：{warning}",
+      "es": "· Aviso: {warning}",
+      "fr": "· Remarque : {warning}",
+      "de": "· Hinweis: {warning}",
+      "ru": "· Примечание: {warning}",
+      "pt": "· Aviso: {warning}"
+    },
+    "不限额": {
+      "en": "Unlimited",
+      "ja": "無制限",
+      "es": "Sin límite",
+      "fr": "Sans limite",
+      "de": "Unbegrenzt",
+      "ru": "Без лимита",
+      "pt": "Sem limite"
+    },
+    "中心图标 · {name}": {
+      "en": "Center icon · {name}",
+      "ja": "中央アイコン · {name}",
+      "es": "Icono central · {name}",
+      "fr": "Icône centrale · {name}",
+      "de": "Mittleres Symbol · {name}",
+      "ru": "Центральный значок · {name}",
+      "pt": "Ícone central · {name}"
+    },
+    "今日": {
+      "en": "Today",
+      "ja": "今日",
+      "es": "Hoy",
+      "fr": "Aujourd’hui",
+      "de": "Heute",
+      "ru": "Сегодня",
+      "pt": "Hoje"
+    },
+    "今天": {
+      "en": "Today",
+      "ja": "今日",
+      "es": "Hoy",
+      "fr": "Aujourd’hui",
+      "de": "Heute",
+      "ru": "Сегодня",
+      "pt": "Hoje"
+    },
+    "从 {name} 的 {count} 项额度中选择 1~2 项上圆环": {
+      "en": "Pick 1–2 of {count} {name} quotas for the rings",
+      "ja": "{name} の {count} 件の残量から 1〜2 件をリングに選択",
+      "es": "Elige 1–2 de las {count} cuotas de {name} para los anillos",
+      "fr": "Choisissez 1 à 2 des {count} quotas de {name} pour les anneaux",
+      "de": "1–2 der {count} {name}-Kontingente für die Ringe wählen",
+      "ru": "Выберите 1–2 из {count} квот {name} для колец",
+      "pt": "Escolha 1–2 das {count} cotas de {name} para os anéis"
+    },
+    "余额 {balance}": {
+      "en": "Balance {balance}",
+      "ja": "残高 {balance}",
+      "es": "Saldo {balance}",
+      "fr": "Solde {balance}",
+      "de": "Guthaben {balance}",
+      "ru": "Баланс {balance}",
+      "pt": "Saldo {balance}"
+    },
+    "全选当前维度下的全部筛选项": {
+      "en": "Select every filter in the current dimension",
+      "ja": "現在のディメンションの全フィルターを選択",
+      "es": "Seleccionar todos los filtros de la dimensión actual",
+      "fr": "Sélectionner tous les filtres de la dimension actuelle",
+      "de": "Alle Filter der aktuellen Dimension auswählen",
+      "ru": "Выбрать все фильтры текущего измерения",
+      "pt": "Selecionar todos os filtros da dimensão atual"
+    },
+    "全部并排": {
+      "en": "All side by side",
+      "ja": "すべて並べて表示",
+      "es": "Todos en paralelo",
+      "fr": "Tout côte à côte",
+      "de": "Alle nebeneinander",
+      "ru": "Все рядом",
+      "pt": "Todos lado a lado"
+    },
+    "共 {days} 天 · 活跃 {active} 天 · 峰值 {peak}": {
+      "en": "{days} days · {active} active · peak {peak}",
+      "ja": "全 {days} 日 · アクティブ {active} 日 · ピーク {peak}",
+      "es": "{days} días · {active} activos · pico {peak}",
+      "fr": "{days} jours · {active} actifs · pic {peak}",
+      "de": "{days} Tage · {active} aktiv · Spitze {peak}",
+      "ru": "{days} дн. · активных {active} · пик {peak}",
+      "pt": "{days} dias · {active} ativos · pico {peak}"
+    },
+    "内圈": {
+      "en": "Inner ring",
+      "ja": "内側のリング",
+      "es": "Anillo interior",
+      "fr": "Anneau intérieur",
+      "de": "Innerer Ring",
+      "ru": "Внутреннее кольцо",
+      "pt": "Anel interno"
+    },
+    "刷新受限": {
+      "en": "Refresh rate-limited",
+      "ja": "更新が制限されています",
+      "es": "Actualización limitada",
+      "fr": "Actualisation limitée",
+      "de": "Aktualisierung gedrosselt",
+      "ru": "Обновление ограничено",
+      "pt": "Atualização limitada"
+    },
+    "刷新数据": {
+      "en": "Refresh data",
+      "ja": "データを更新",
+      "es": "Actualizar datos",
+      "fr": "Actualiser les données",
+      "de": "Daten aktualisieren",
+      "ru": "Обновить данные",
+      "pt": "Atualizar dados"
+    },
+    "剩 {percent}": {
+      "en": "{percent} left",
+      "ja": "残り {percent}",
+      "es": "Queda {percent}",
+      "fr": "{percent} restant",
+      "de": "{percent} übrig",
+      "ru": "Осталось {percent}",
+      "pt": "Restam {percent}"
+    },
+    "同时对比查看全部本机订阅额度": {
+      "en": "Compare every local subscription quota side by side",
+      "ja": "すべてのローカルサブスク残量を並べて比較",
+      "es": "Compara todas las cuotas de suscripción locales en paralelo",
+      "fr": "Comparez tous les quotas d’abonnement locaux côte à côte",
+      "de": "Alle lokalen Abo-Kontingente nebeneinander vergleichen",
+      "ru": "Сравнить все локальные квоты подписки рядом",
+      "pt": "Compare todas as cotas de assinatura locais lado a lado"
+    },
+    "周期剩余时间基准：{pace}%": {
+      "en": "Cycle time remaining baseline: {pace}%",
+      "ja": "周期残り時間の基準：{pace}%",
+      "es": "Referencia de tiempo restante del ciclo: {pace}%",
+      "fr": "Référence du temps restant du cycle : {pace}%",
+      "de": "Referenz der verbleibenden Zykluszeit: {pace}%",
+      "ru": "Базис оставшегося времени цикла: {pace}%",
+      "pt": "Referência de tempo restante do ciclo: {pace}%"
+    },
+    "周期剩余时间 {pace}%": {
+      "en": "Cycle time remaining {pace}%",
+      "ja": "周期残り時間 {pace}%",
+      "es": "Tiempo restante del ciclo {pace}%",
+      "fr": "Temps restant du cycle {pace}%",
+      "de": "Verbleibende Zykluszeit {pace}%",
+      "ru": "Осталось времени цикла {pace}%",
+      "pt": "Tempo restante do ciclo {pace}%"
+    },
+    "图表视图": {
+      "en": "Chart view",
+      "ja": "グラフ表示",
+      "es": "Vista de gráfico",
+      "fr": "Vue graphique",
+      "de": "Diagrammansicht",
+      "ru": "Вид диаграммы",
+      "pt": "Visualização do gráfico"
+    },
+    "外圈": {
+      "en": "Outer ring",
+      "ja": "外側のリング",
+      "es": "Anillo exterior",
+      "fr": "Anneau extérieur",
+      "de": "Äußerer Ring",
+      "ru": "Внешнее кольцо",
+      "pt": "Anel externo"
+    },
+    "小时": {
+      "en": "hour",
+      "ja": "時間",
+      "es": "hora",
+      "fr": "heure",
+      "de": "Stunde",
+      "ru": "час",
+      "pt": "hora"
+    },
+    "峰值 {peak} · 按{unit}": {
+      "en": "Peak {peak} · by {unit}",
+      "ja": "ピーク {peak} · {unit}別",
+      "es": "Pico {peak} · por {unit}",
+      "fr": "Pic {peak} · par {unit}",
+      "de": "Spitze {peak} · nach {unit}",
+      "ru": "Пик {peak} · по {unit}",
+      "pt": "Pico {peak} · por {unit}"
+    },
+    "已筛 {name}": {
+      "en": "Filtered {name}",
+      "ja": "{name} で絞り込み",
+      "es": "Filtrado {name}",
+      "fr": "Filtré {name}",
+      "de": "Gefiltert {name}",
+      "ru": "Фильтр {name}",
+      "pt": "Filtrado {name}"
+    },
+    "已锁定不可改": {
+      "en": "Locked and cannot be changed",
+      "ja": "ロック済みで変更できません",
+      "es": "Bloqueado, no se puede cambiar",
+      "fr": "Verrouillé, non modifiable",
+      "de": "Gesperrt, nicht änderbar",
+      "ru": "Заблокировано, изменение недоступно",
+      "pt": "Bloqueado, não é possível alterar"
+    },
+    "已隐藏全部订阅额度项": {
+      "en": "All subscription quota items are hidden",
+      "ja": "サブスク残量項目はすべて非表示です",
+      "es": "Todos los elementos de cuota están ocultos",
+      "fr": "Tous les éléments de quota sont masqués",
+      "de": "Alle Abo-Kontingente sind ausgeblendet",
+      "ru": "Все элементы квот скрыты",
+      "pt": "Todos os itens de cota estão ocultos"
+    },
+    "并排查看全部本机订阅": {
+      "en": "View all local subscriptions side by side",
+      "ja": "すべてのローカルサブスクを並べて表示",
+      "es": "Ver todas las suscripciones locales en paralelo",
+      "fr": "Voir tous les abonnements locaux côte à côte",
+      "de": "Alle lokalen Abos nebeneinander anzeigen",
+      "ru": "Показать все локальные подписки рядом",
+      "pt": "Ver todas as assinaturas locais lado a lado"
+    },
+    "开始时间": {
+      "en": "Start time",
+      "ja": "開始時刻",
+      "es": "Hora de inicio",
+      "fr": "Heure de début",
+      "de": "Startzeit",
+      "ru": "Время начала",
+      "pt": "Hora de início"
+    },
+    "开始时间不能晚于结束时间，结束时间不能晚于当前时间。": {
+      "en": "The start time cannot be later than the end time, and the end time cannot be in the future.",
+      "ja": "開始時刻は終了時刻より後にできず、終了時刻は現在時刻より後にできません。",
+      "es": "La hora de inicio no puede ser posterior a la de fin, y la de fin no puede ser futura.",
+      "fr": "L’heure de début ne peut pas dépasser l’heure de fin, et l’heure de fin ne peut pas être dans le futur.",
+      "de": "Die Startzeit darf nicht nach der Endzeit liegen und die Endzeit nicht in der Zukunft.",
+      "ru": "Время начала не может быть позже времени окончания, а время окончания — позже текущего.",
+      "pt": "O início não pode ser depois do fim, e o fim não pode estar no futuro."
+    },
+    "待刷新": {
+      "en": "Refresh pending",
+      "ja": "更新待ち",
+      "es": "Actualización pendiente",
+      "fr": "Actualisation en attente",
+      "de": "Aktualisierung ausstehend",
+      "ru": "Ожидает обновления",
+      "pt": "Atualização pendente"
+    },
+    "总计：{total}（{requests} 次请求）{cost}": {
+      "en": "Total: {total} ({requests} requests){cost}",
+      "ja": "合計：{total}（{requests} 回のリクエスト）{cost}",
+      "es": "Total: {total} ({requests} solicitudes){cost}",
+      "fr": "Total : {total} ({requests} requêtes){cost}",
+      "de": "Gesamt: {total} ({requests} Anfragen){cost}",
+      "ru": "Всего: {total} ({requests} запросов){cost}",
+      "pt": "Total: {total} ({requests} solicitações){cost}"
+    },
+    "总计 {total} · 输入 {input} · 输出 {output} · 缓存 {cached}": {
+      "en": "Total {total} · input {input} · output {output} · cached {cached}",
+      "ja": "合計 {total} · 入力 {input} · 出力 {output} · キャッシュ {cached}",
+      "es": "Total {total} · entrada {input} · salida {output} · caché {cached}",
+      "fr": "Total {total} · entrée {input} · sortie {output} · cache {cached}",
+      "de": "Gesamt {total} · Eingabe {input} · Ausgabe {output} · Cache {cached}",
+      "ru": "Всего {total} · ввод {input} · вывод {output} · кэш {cached}",
+      "pt": "Total {total} · entrada {input} · saída {output} · cache {cached}"
+    },
+    "总计": {
+      "en": "Total",
+      "ja": "合計",
+      "es": "Total",
+      "fr": "Total",
+      "de": "Gesamt",
+      "ru": "Всего",
+      "pt": "Total"
+    },
+    "总计 {total} tokens{cost}": {
+      "en": "Total {total} tokens{cost}",
+      "ja": "合計 {total} tokens{cost}",
+      "es": "Total {total} tokens{cost}",
+      "fr": "Total {total} tokens{cost}",
+      "de": "Gesamt {total} Token{cost}",
+      "ru": "Всего {total} токенов{cost}",
+      "pt": "Total {total} tokens{cost}"
+    },
+    "所选范围": {
+      "en": "Selected range",
+      "ja": "選択範囲",
+      "es": "Rango seleccionado",
+      "fr": "Plage sélectionnée",
+      "de": "Ausgewählter Bereich",
+      "ru": "Выбранный диапазон",
+      "pt": "Intervalo selecionado"
+    },
+    "收起 token 统计": {
+      "en": "Collapse Token statistics",
+      "ja": "Token 統計を折りたたむ",
+      "es": "Contraer estadísticas de Token",
+      "fr": "Réduire les statistiques Token",
+      "de": "Token-Statistik einklappen",
+      "ru": "Свернуть статистику Token",
+      "pt": "Recolher estatísticas de Token"
+    },
+    "收起编辑": {
+      "en": "Close editor",
+      "ja": "編集を閉じる",
+      "es": "Cerrar editor",
+      "fr": "Fermer l’éditeur",
+      "de": "Editor schließen",
+      "ru": "Закрыть редактор",
+      "pt": "Fechar editor"
+    },
+    "收起用量为刘海胶囊": {
+      "en": "Collapse usage into the notch pill",
+      "ja": "使用量をノッチのカプセルに折りたたむ",
+      "es": "Contraer el uso en la píldora de la notch",
+      "fr": "Réduire l’utilisation dans la pilule de la notch",
+      "de": "Nutzung zur Notch-Kapsel einklappen",
+      "ru": "Свернуть использование в капсулу «чёлки»",
+      "pt": "Recolher o uso na pílula da notch"
+    },
+    "收起面板 (Esc)": {
+      "en": "Collapse panel (Esc)",
+      "ja": "パネルを折りたたむ (Esc)",
+      "es": "Contraer panel (Esc)",
+      "fr": "Réduire le panneau (Esc)",
+      "de": "Panel einklappen (Esc)",
+      "ru": "Свернуть панель (Esc)",
+      "pt": "Recolher painel (Esc)"
+    },
+    "数据待更新": {
+      "en": "Data needs refresh",
+      "ja": "データ更新待ち",
+      "es": "Datos por actualizar",
+      "fr": "Données à actualiser",
+      "de": "Daten veraltet",
+      "ru": "Данные требуют обновления",
+      "pt": "Dados desatualizados"
+    },
+    "无额度窗口": {
+      "en": "No quota window",
+      "ja": "残量ウィンドウなし",
+      "es": "Sin ventana de cuota",
+      "fr": "Aucune fenêtre de quota",
+      "de": "Kein Kontingentfenster",
+      "ru": "Нет окна квоты",
+      "pt": "Sem janela de cota"
+    },
+    "显示项": {
+      "en": "Shown items",
+      "ja": "表示項目",
+      "es": "Elementos mostrados",
+      "fr": "Éléments affichés",
+      "de": "Angezeigte Elemente",
+      "ru": "Отображаемые элементы",
+      "pt": "Itens exibidos"
+    },
+    "显示项（已隐藏 {count} 项）": {
+      "en": "Shown items ({count} hidden)",
+      "ja": "表示項目（{count} 件非表示）",
+      "es": "Elementos mostrados ({count} ocultos)",
+      "fr": "Éléments affichés ({count} masqués)",
+      "de": "Angezeigte Elemente ({count} ausgeblendet)",
+      "ru": "Отображаемые элементы (скрыто: {count})",
+      "pt": "Itens exibidos ({count} ocultos)"
+    },
+    "显示项设置": {
+      "en": "Shown item settings",
+      "ja": "表示項目の設定",
+      "es": "Configuración de elementos mostrados",
+      "fr": "Réglages des éléments affichés",
+      "de": "Einstellungen angezeigter Elemente",
+      "ru": "Настройки отображаемых элементов",
+      "pt": "Configurações dos itens exibidos"
+    },
+    "显示项设置（已隐藏 {count} 项）": {
+      "en": "Shown item settings ({count} hidden)",
+      "ja": "表示項目の設定（{count} 件非表示）",
+      "es": "Configuración de elementos mostrados ({count} ocultos)",
+      "fr": "Réglages des éléments affichés ({count} masqués)",
+      "de": "Einstellungen angezeigter Elemente ({count} ausgeblendet)",
+      "ru": "Настройки отображаемых элементов (скрыто: {count})",
+      "pt": "Configurações dos itens exibidos ({count} ocultos)"
+    },
+    "显示项·{count}": {
+      "en": "Shown items · {count}",
+      "ja": "表示項目 · {count}",
+      "es": "Elementos mostrados · {count}",
+      "fr": "Éléments affichés · {count}",
+      "de": "Angezeigte Elemente · {count}",
+      "ru": "Отображаемые элементы · {count}",
+      "pt": "Itens exibidos · {count}"
+    },
+    "暂无可读取的订阅额度。": {
+      "en": "No subscription quota available to read.",
+      "ja": "読み取れるサブスク残量がありません。",
+      "es": "No hay cuotas de suscripción disponibles.",
+      "fr": "Aucun quota d’abonnement disponible.",
+      "de": "Keine lesbaren Abo-Kontingente vorhanden.",
+      "ru": "Нет доступных квот подписки.",
+      "pt": "Nenhuma cota de assinatura disponível."
+    },
+    "暂无重置时间": {
+      "en": "No reset time",
+      "ja": "リセット時刻なし",
+      "es": "Sin hora de reinicio",
+      "fr": "Aucune heure de réinitialisation",
+      "de": "Keine Reset-Zeit",
+      "ru": "Время сброса неизвестно",
+      "pt": "Sem horário de redefinição"
+    },
+    "暂时无法刷新额度。": {
+      "en": "Could not refresh the quota for now.",
+      "ja": "現在残量を更新できません。",
+      "es": "No se puede actualizar la cuota por ahora.",
+      "fr": "Impossible d’actualiser le quota pour le moment.",
+      "de": "Das Kontingent kann derzeit nicht aktualisiert werden.",
+      "ru": "Сейчас не удаётся обновить квоту.",
+      "pt": "Não foi possível atualizar a cota agora."
+    },
+    "暂时无法更新订阅额度。": {
+      "en": "Could not update the subscription quota for now.",
+      "ja": "現在サブスク残量を更新できません。",
+      "es": "No se puede actualizar la cuota de suscripción por ahora.",
+      "fr": "Impossible de mettre à jour le quota d’abonnement pour le moment.",
+      "de": "Das Abo-Kontingent kann derzeit nicht aktualisiert werden.",
+      "ru": "Сейчас не удаётся обновить квоту подписки.",
+      "pt": "Não foi possível atualizar a cota de assinatura agora."
+    },
+    "月度": {
+      "en": "Monthly",
+      "ja": "月次",
+      "es": "Mensual",
+      "fr": "Mensuel",
+      "de": "Monatlich",
+      "ru": "Ежемесячно",
+      "pt": "Mensal"
+    },
+    "月": {
+      "en": "month",
+      "ja": "月",
+      "es": "mes",
+      "fr": "mois",
+      "de": "Monat",
+      "ru": "месяц",
+      "pt": "mês"
+    },
+    "未知": {
+      "en": "Unknown",
+      "ja": "不明",
+      "es": "Desconocido",
+      "fr": "Inconnu",
+      "de": "Unbekannt",
+      "ru": "Неизвестно",
+      "pt": "Desconhecido"
+    },
+    "本月": {
+      "en": "This month",
+      "ja": "今月",
+      "es": "Este mes",
+      "fr": "Ce mois",
+      "de": "Dieser Monat",
+      "ru": "Этот месяц",
+      "pt": "Este mês"
+    },
+    "本月 {days} 天（已过 {elapsed} 天 · 活跃 {active} 天） · 峰值 {peak}": {
+      "en": "This month: {days} days ({elapsed} elapsed · {active} active) · peak {peak}",
+      "ja": "今月 {days} 日（経過 {elapsed} 日 · アクティブ {active} 日） · ピーク {peak}",
+      "es": "Este mes: {days} días ({elapsed} transcurridos · {active} activos) · pico {peak}",
+      "fr": "Ce mois : {days} jours ({elapsed} écoulés · {active} actifs) · pic {peak}",
+      "de": "Dieser Monat: {days} Tage ({elapsed} vergangen · {active} aktiv) · Spitze {peak}",
+      "ru": "Этот месяц: {days} дн. (прошло {elapsed} · активных {active}) · пик {peak}",
+      "pt": "Este mês: {days} dias ({elapsed} decorridos · {active} ativos) · pico {peak}"
+    },
+    "本机订阅额度概览": {
+      "en": "Local subscription quota overview",
+      "ja": "ローカルサブスク残量の概要",
+      "es": "Resumen de cuotas de suscripción locales",
+      "fr": "Aperçu des quotas d’abonnement locaux",
+      "de": "Übersicht der lokalen Abo-Kontingente",
+      "ru": "Обзор локальных квот подписки",
+      "pt": "Visão geral das cotas de assinatura locais"
+    },
+    "本机订阅 CLI": {
+      "en": "Local subscription CLIs",
+      "ja": "ローカルサブスク CLI",
+      "es": "CLI de suscripción locales",
+      "fr": "CLI d’abonnement locales",
+      "de": "Lokale Abo-CLIs",
+      "ru": "Локальные CLI подписки",
+      "pt": "CLI de assinatura locais"
+    },
+    "本机订阅额度": {
+      "en": "Local subscription quota",
+      "ja": "ローカルサブスク残量",
+      "es": "Cuota de suscripción local",
+      "fr": "Quota d’abonnement local",
+      "de": "Lokales Abo-Kontingent",
+      "ru": "Локальная квота подписки",
+      "pt": "Cota de assinatura local"
+    },
+    "查询受限，5 分钟后可重试。": {
+      "en": "Rate limited; retry in 5 minutes.",
+      "ja": "照会が制限されています。5 分後に再試行してください。",
+      "es": "Consulta limitada; vuelve a intentarlo en 5 minutos.",
+      "fr": "Requête limitée ; réessayez dans 5 minutes.",
+      "de": "Abfrage gedrosselt; in 5 Minuten erneut versuchen.",
+      "ru": "Лимит запросов; повторите через 5 минут.",
+      "pt": "Consulta limitada; tente novamente em 5 minutos."
+    },
+    "正在刷新数据": {
+      "en": "Refreshing data",
+      "ja": "データを更新中",
+      "es": "Actualizando datos",
+      "fr": "Actualisation des données",
+      "de": "Daten werden aktualisiert",
+      "ru": "Обновление данных",
+      "pt": "Atualizando dados"
+    },
+    "正在读取 CLI 历史…": {
+      "en": "Reading CLI history…",
+      "ja": "CLI 履歴を読み込み中…",
+      "es": "Leyendo el historial de CLI…",
+      "fr": "Lecture de l’historique des CLI…",
+      "de": "CLI-Verlauf wird gelesen…",
+      "ru": "Чтение истории CLI…",
+      "pt": "Lendo o histórico de CLI…"
+    },
+    "正在读取本机订阅额度…": {
+      "en": "Reading local subscription quotas…",
+      "ja": "ローカルサブスク残量を読み込み中…",
+      "es": "Leyendo cuotas de suscripción locales…",
+      "fr": "Lecture des quotas d’abonnement locaux…",
+      "de": "Lokale Abo-Kontingente werden gelesen…",
+      "ru": "Чтение локальных квот подписки…",
+      "pt": "Lendo cotas de assinatura locais…"
+    },
+    "此主机需更新 Kode 服务后才能显示分维度堆积统计。": {
+      "en": "Update the Kode service on this host to show stacked statistics by dimension.",
+      "ja": "ディメンション別の積み上げ統計を表示するには、このホストの Kode サービスを更新してください。",
+      "es": "Actualiza el servicio Kode de este host para mostrar estadísticas apiladas por dimensión.",
+      "fr": "Mettez à jour le service Kode de cet hôte pour afficher les statistiques empilées par dimension.",
+      "de": "Aktualisieren Sie den Kode-Dienst auf diesem Host, um gestapelte Statistiken nach Dimension anzuzeigen.",
+      "ru": "Обновите службу Kode на этом узле, чтобы показывать стековую статистику по измерениям.",
+      "pt": "Atualize o serviço Kode neste host para exibir estatísticas empilhadas por dimensão."
+    },
+    "此主机需更新 Kode 服务后才能显示历史点阵。": {
+      "en": "Update the Kode service on this host to show the historical dot matrix.",
+      "ja": "履歴ドットマトリクスを表示するには、このホストの Kode サービスを更新してください。",
+      "es": "Actualiza el servicio Kode de este host para mostrar la matriz de puntos histórica.",
+      "fr": "Mettez à jour le service Kode de cet hôte pour afficher la matrice de points historique.",
+      "de": "Aktualisieren Sie den Kode-Dienst auf diesem Host, um die historische Punktmatrix anzuzeigen.",
+      "ru": "Обновите службу Kode на этом узле, чтобы показывать историческую точечную матрицу.",
+      "pt": "Atualize o serviço Kode neste host para exibir a matriz de pontos histórica."
+    },
+    "点阵": {
+      "en": "Dot matrix",
+      "ja": "ドットマトリクス",
+      "es": "Matriz de puntos",
+      "fr": "Matrice de points",
+      "de": "Punktmatrix",
+      "ru": "Точечная матрица",
+      "pt": "Matriz de pontos"
+    },
+    "用量趋势图例": {
+      "en": "Usage trend legend",
+      "ja": "使用量トレンドの凡例",
+      "es": "Leyenda de tendencia de uso",
+      "fr": "Légende de la tendance d’utilisation",
+      "de": "Legende des Nutzungstrends",
+      "ru": "Легенда тренда использования",
+      "pt": "Legenda da tendência de uso"
+    },
+    "用量明细表": {
+      "en": "Usage details",
+      "ja": "使用量の明細",
+      "es": "Detalles de uso",
+      "fr": "Détails de l’utilisation",
+      "de": "Nutzungsdetails",
+      "ru": "Подробности использования",
+      "pt": "Detalhes de uso"
+    },
+    "积分 {used} / {limit}": {
+      "en": "Credits {used} / {limit}",
+      "ja": "クレジット {used} / {limit}",
+      "es": "Créditos {used} / {limit}",
+      "fr": "Crédits {used} / {limit}",
+      "de": "Credits {used} / {limit}",
+      "ru": "Кредиты {used} / {limit}",
+      "pt": "Créditos {used} / {limit}"
+    },
+    "立即拉取最新订阅额度与 Token 用量": {
+      "en": "Fetch the latest subscription quotas and Token usage now",
+      "ja": "最新のサブスク残量と Token 使用量をすぐに取得",
+      "es": "Obtener ahora las últimas cuotas de suscripción y el uso de Token",
+      "fr": "Récupérer immédiatement les derniers quotas d’abonnement et l’utilisation des tokens",
+      "de": "Neueste Abo-Kontingente und Token-Nutzung jetzt abrufen",
+      "ru": "Немедленно получить последние квоты подписки и использование токенов",
+      "pt": "Buscar agora as últimas cotas de assinatura e o uso de Token"
+    },
+    "筛选 {name} 的 token 用量": {
+      "en": "Filter {name} token usage",
+      "ja": "{name} の token 使用量を絞り込む",
+      "es": "Filtrar el uso de tokens de {name}",
+      "fr": "Filtrer l’utilisation des tokens de {name}",
+      "de": "Token-Nutzung von {name} filtern",
+      "ru": "Фильтровать использование токенов {name}",
+      "pt": "Filtrar o uso de tokens de {name}"
+    },
+    "筛选用量": {
+      "en": "Filter usage",
+      "ja": "使用量を絞り込む",
+      "es": "Filtrar uso",
+      "fr": "Filtrer l’utilisation",
+      "de": "Nutzung filtern",
+      "ru": "Фильтровать использование",
+      "pt": "Filtrar uso"
+    },
+    "精确 Token 统计（本机 + SSH）": {
+      "en": "Exact Token statistics (local + SSH)",
+      "ja": "正確な Token 統計（ローカル + SSH）",
+      "es": "Estadísticas exactas de Token (local + SSH)",
+      "fr": "Statistiques Token exactes (local + SSH)",
+      "de": "Exakte Token-Statistik (lokal + SSH)",
+      "ru": "Точная статистика Token (локально + SSH)",
+      "pt": "Estatísticas exatas de Token (local + SSH)"
+    },
+    "累积图": {
+      "en": "Area chart",
+      "ja": "積み上げ面グラフ",
+      "es": "Gráfico de área",
+      "fr": "Graphique en aires",
+      "de": "Flächendiagramm",
+      "ru": "Диаграмма с областями",
+      "pt": "Gráfico de área"
+    },
+    "结束时间": {
+      "en": "End time",
+      "ja": "終了時刻",
+      "es": "Hora de fin",
+      "fr": "Heure de fin",
+      "de": "Endzeit",
+      "ru": "Время окончания",
+      "pt": "Hora de término"
+    },
+    "统计与额度说明": {
+      "en": "Usage and quota notes",
+      "ja": "統計と残量の説明",
+      "es": "Notas de estadísticas y cuotas",
+      "fr": "Notes sur les statistiques et les quotas",
+      "de": "Hinweise zu Statistik und Kontingenten",
+      "ru": "Примечания к статистике и квотам",
+      "pt": "Notas sobre estatísticas e cotas"
+    },
+    "统计范围": {
+      "en": "Statistics range",
+      "ja": "統計範囲",
+      "es": "Rango de estadísticas",
+      "fr": "Plage des statistiques",
+      "de": "Statistikbereich",
+      "ru": "Диапазон статистики",
+      "pt": "Intervalo das estatísticas"
+    },
+    "统计说明": {
+      "en": "Statistics notes",
+      "ja": "統計の説明",
+      "es": "Notas de estadísticas",
+      "fr": "Notes sur les statistiques",
+      "de": "Statistik-Hinweise",
+      "ru": "Примечания к статистике",
+      "pt": "Notas sobre estatísticas"
+    },
+    "统计时间范围": {
+      "en": "Statistics time range",
+      "ja": "統計の時間範囲",
+      "es": "Rango temporal de estadísticas",
+      "fr": "Plage temporelle des statistiques",
+      "de": "Zeitraum der Statistik",
+      "ru": "Временной диапазон статистики",
+      "pt": "Intervalo de tempo das estatísticas"
+    },
+    "统计状态": {
+      "en": "Statistics status",
+      "ja": "統計の状態",
+      "es": "Estado de las estadísticas",
+      "fr": "État des statistiques",
+      "de": "Statistikstatus",
+      "ru": "Состояние статистики",
+      "pt": "Estado das estatísticas"
+    },
+    "统计维度": {
+      "en": "Statistics dimension",
+      "ja": "統計のディメンション",
+      "es": "Dimensión de estadísticas",
+      "fr": "Dimension des statistiques",
+      "de": "Statistikdimension",
+      "ru": "Измерение статистики",
+      "pt": "Dimensão das estatísticas"
+    },
+    "缓存": {
+      "en": "Cached",
+      "ja": "キャッシュ",
+      "es": "Caché",
+      "fr": "Cache",
+      "de": "Cache",
+      "ru": "Кэш",
+      "pt": "Cache"
+    },
+    "编辑 {name} 圆环显示": {
+      "en": "Edit ring display for {name}",
+      "ja": "{name} のリング表示を編集",
+      "es": "Editar la visualización de anillos de {name}",
+      "fr": "Modifier l’affichage des anneaux de {name}",
+      "de": "Ringanzeige für {name} bearbeiten",
+      "ru": "Изменить отображение колец {name}",
+      "pt": "Editar a exibição dos anéis de {name}"
+    },
+    "编辑圆环": {
+      "en": "Edit rings",
+      "ja": "リングを編集",
+      "es": "Editar anillos",
+      "fr": "Modifier les anneaux",
+      "de": "Ringe bearbeiten",
+      "ru": "Изменить кольца",
+      "pt": "Editar anéis"
+    },
+    "订阅额度": {
+      "en": "Subscription quota",
+      "ja": "サブスク残量",
+      "es": "Cuota de suscripción",
+      "fr": "Quota d’abonnement",
+      "de": "Abo-Kontingent",
+      "ru": "Квота подписки",
+      "pt": "Cota de assinatura"
+    },
+    "请求": {
+      "en": "Requests",
+      "ja": "リクエスト",
+      "es": "Solicitudes",
+      "fr": "Requêtes",
+      "de": "Anfragen",
+      "ru": "Запросы",
+      "pt": "Solicitações"
+    },
+    "请选择要统计的{dimension}。": {
+      "en": "Select the {dimension} to include in the statistics.",
+      "ja": "統計する{dimension}を選択してください。",
+      "es": "Selecciona los {dimension} que quieres incluir en las estadísticas.",
+      "fr": "Sélectionnez les {dimension} à inclure dans les statistiques.",
+      "de": "Wählen Sie die {dimension} für die Statistik aus.",
+      "ru": "Выберите {dimension} для статистики.",
+      "pt": "Selecione os {dimension} a incluir nas estatísticas."
+    },
+    "费用": {
+      "en": "Cost",
+      "ja": "費用",
+      "es": "Coste",
+      "fr": "Coût",
+      "de": "Kosten",
+      "ru": "Стоимость",
+      "pt": "Custo"
+    },
+    "费用：{cost}（共 {total} tokens）": {
+      "en": "Cost: {cost} ({total} tokens in total)",
+      "ja": "費用：{cost}（合計 {total} tokens）",
+      "es": "Coste: {cost} ({total} tokens en total)",
+      "fr": "Coût : {cost} ({total} tokens au total)",
+      "de": "Kosten: {cost} ({total} Token gesamt)",
+      "ru": "Стоимость: {cost} (всего {total} токенов)",
+      "pt": "Custo: {cost} ({total} tokens no total)"
+    },
+    "输入": {
+      "en": "Input",
+      "ja": "入力",
+      "es": "Entrada",
+      "fr": "Entrée",
+      "de": "Eingabe",
+      "ru": "Ввод",
+      "pt": "Entrada"
+    },
+    "输入 {input} · 输出 {output} · 缓存 {cached}": {
+      "en": "Input {input} · output {output} · cached {cached}",
+      "ja": "入力 {input} · 出力 {output} · キャッシュ {cached}",
+      "es": "Entrada {input} · salida {output} · caché {cached}",
+      "fr": "Entrée {input} · sortie {output} · cache {cached}",
+      "de": "Eingabe {input} · Ausgabe {output} · Cache {cached}",
+      "ru": "Ввод {input} · вывод {output} · кэш {cached}",
+      "pt": "Entrada {input} · saída {output} · cache {cached}"
+    },
+    "近 {weeks} 周 · 活跃 {active} 天 · 峰值 {peak}": {
+      "en": "Last {weeks} weeks · {active} active days · peak {peak}",
+      "ja": "直近 {weeks} 週 · アクティブ {active} 日 · ピーク {peak}",
+      "es": "Últimas {weeks} semanas · {active} días activos · pico {peak}",
+      "fr": "{weeks} dernières semaines · {active} jours actifs · pic {peak}",
+      "de": "Letzte {weeks} Wochen · {active} aktive Tage · Spitze {peak}",
+      "ru": "Последние {weeks} нед. · активных {active} дн. · пик {peak}",
+      "pt": "Últimas {weeks} semanas · {active} dias ativos · pico {peak}"
+    },
+    "这个时间段暂无 CLI 用量记录。": {
+      "en": "No CLI usage recorded for this period.",
+      "ja": "この期間の CLI 使用量はありません。",
+      "es": "No hay registros de uso de CLI en este periodo.",
+      "fr": "Aucune utilisation de CLI enregistrée sur cette période.",
+      "de": "Für diesen Zeitraum ist keine CLI-Nutzung verzeichnet.",
+      "ru": "За этот период нет данных об использовании CLI.",
+      "pt": "Não há uso de CLI registrado neste período."
+    },
+    "选择{dimension}，支持多选": {
+      "en": "Choose {dimension}; multiple selection supported",
+      "ja": "{dimension} を選択（複数選択可）",
+      "es": "Elige {dimension}; se admite selección múltiple",
+      "fr": "Choisissez {dimension} ; sélection multiple possible",
+      "de": "{dimension} auswählen; Mehrfachauswahl möglich",
+      "ru": "Выберите {dimension}; доступен множественный выбор",
+      "pt": "Escolha {dimension}; seleção múltipla permitida"
+    },
+    "选择在刘海和此处显示的本机订阅 CLI": {
+      "en": "Choose the local subscription CLIs shown in the notch and here",
+      "ja": "ノッチとここに表示するローカルサブスク CLI を選択",
+      "es": "Elige las CLI de suscripción locales que se muestran en la notch y aquí",
+      "fr": "Choisissez les CLI d’abonnement locales affichées dans la notch et ici",
+      "de": "Lokale Abo-CLIs für die Notch und hier auswählen",
+      "ru": "Выберите локальные CLI подписки для «чёлки» и этого раздела",
+      "pt": "Escolha as CLI de assinatura locais exibidas na notch e aqui"
+    },
+    "选择在刘海和此处显示的本机订阅 CLI（已隐藏 {count} 项）": {
+      "en": "Choose the local subscription CLIs shown in the notch and here ({count} hidden)",
+      "ja": "ノッチとここに表示するローカルサブスク CLI を選択（{count} 件非表示）",
+      "es": "Elige las CLI de suscripción locales que se muestran en la notch y aquí ({count} ocultos)",
+      "fr": "Choisissez les CLI d’abonnement locales affichées dans la notch et ici ({count} masqués)",
+      "de": "Lokale Abo-CLIs für die Notch und hier auswählen ({count} ausgeblendet)",
+      "ru": "Выберите локальные CLI подписки для «чёлки» и этого раздела (скрыто: {count})",
+      "pt": "Escolha as CLI de assinatura locais exibidas na notch e aqui ({count} ocultos)"
+    },
+    "通用": {
+      "en": "General",
+      "ja": "一般",
+      "es": "General",
+      "fr": "Général",
+      "de": "Allgemein",
+      "ru": "Общее",
+      "pt": "Geral"
+    },
+    "重置时间 {time}": {
+      "en": "Reset at {time}",
+      "ja": "リセット時刻 {time}",
+      "es": "Se reinicia a las {time}",
+      "fr": "Réinitialisation à {time}",
+      "de": "Zurücksetzen um {time}",
+      "ru": "Сброс в {time}",
+      "pt": "Redefinição às {time}"
+    },
+    "预估 API 折算费用 {cost}": {
+      "en": "Estimated API-equivalent cost {cost}",
+      "ja": "API 換算の推定費用 {cost}",
+      "es": "Coste estimado equivalente a API {cost}",
+      "fr": "Coût estimé équivalent API {cost}",
+      "de": "Geschätzte API-äquivalente Kosten {cost}",
+      "ru": "Оценочная стоимость в эквиваленте API {cost}",
+      "pt": "Custo estimado equivalente à API {cost}"
+    },
+    "（{time} 重置）": {
+      "en": " (resets {time})",
+      "ja": "（{time} リセット）",
+      "es": " (se reinicia {time})",
+      "fr": " (réinitialisation {time})",
+      "de": " (Reset {time})",
+      "ru": " (сброс {time})",
+      "pt": " (redefine {time})"
+    },
+    "（留空 · 仅显示单圈）": {
+      "en": "(Empty · single ring only)",
+      "ja": "（空欄 · 単一リングのみ）",
+      "es": "(Vacío · solo un anillo)",
+      "fr": "(Vide · un seul anneau)",
+      "de": "(Leer · nur ein Ring)",
+      "ru": "(Пусто · только одно кольцо)",
+      "pt": "(Vazio · apenas um anel)"
+    },
+    "（部分统计不可用）": {
+      "en": " (some statistics unavailable)",
+      "ja": "（一部の統計は利用不可）",
+      "es": " (algunas estadísticas no disponibles)",
+      "fr": " (certaines statistiques indisponibles)",
+      "de": " (einige Statistiken nicht verfügbar)",
+      "ru": " (часть статистики недоступна)",
+      "pt": " (algumas estatísticas indisponíveis)"
+    },
+    "，预估费用：{cost}": {
+      "en": ", estimated cost: {cost}",
+      "ja": "、推定費用：{cost}",
+      "es": ", coste estimado: {cost}",
+      "fr": ", coût estimé : {cost}",
+      "de": ", geschätzte Kosten: {cost}",
+      "ru": ", оценочная стоимость: {cost}",
+      "pt": ", custo estimado: {cost}"
+    },
+    "；本机订阅最低剩余 {rem}%": {
+      "en": "; lowest local subscription quota {rem}%",
+      "ja": "；ローカルサブスク最低残り {rem}%",
+      "es": "; cuota de suscripción local más baja {rem}%",
+      "fr": " ; quota d’abonnement local le plus bas {rem}%",
+      "de": "; niedrigstes lokales Abo-Kontingent {rem}%",
+      "ru": "; минимальная локальная квота подписки {rem}%",
+      "pt": "; menor cota de assinatura local {rem}%"
+    },
+    "全不选": {
+      "en": "Deselect all",
+      "ja": "すべて解除",
+      "es": "Deseleccionar todo",
+      "fr": "Tout désélectionner",
+      "de": "Alle abwählen",
+      "ru": "Снять выделение",
+      "pt": "Desmarcar todos"
+    },
+    "取消全选当前维度下的全部筛选项": {
+      "en": "Clear every filter in the current dimension",
+      "ja": "現在のディメンションの全フィルターを解除",
+      "es": "Quitar todos los filtros de la dimensión actual",
+      "fr": "Désélectionner tous les filtres de la dimension actuelle",
+      "de": "Alle Filter der aktuellen Dimension abwählen",
+      "ru": "Снять все фильтры текущего измерения",
+      "pt": "Limpar todos os filtros da dimensão atual"
     }
   }
 }

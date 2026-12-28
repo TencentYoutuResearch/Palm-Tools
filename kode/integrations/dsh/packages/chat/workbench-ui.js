@@ -1,6 +1,16 @@
 /** Chat host bindings for the shared usage island and legacy header jobs. */
 const KodeTokenIsland = (...args) => renderUsageIsland(react, react_dom, _deepseek_ai_dsh_client_ui_primitives, ...args)
 
+/** The island is inlined beside plain React.createElement, so bind the `kode`
+ * dictionaries the Client registers (src/agent-client/locale.js) at this seat.
+ * bind() is stable and resolves the active language at call time; the revision
+ * subscription also picks up dictionaries registered after this activation. */
+function kodeIslandLocale(ctx) {
+  const locale = ctx?.locale
+  if (!locale || typeof locale.bind !== 'function' || typeof locale.subscribe !== 'function') return null
+  return { t: locale.bind('kode'), subscribe: locale.subscribe.bind(locale), revision: () => locale.getSnapshot?.().revision ?? 0 }
+}
+
 function placeWorkbenchJobs(ctx) {
   const actions = 'conversation.session.header.actions'
   const targets = new Map()
@@ -45,11 +55,12 @@ function placeWorkbenchJobs(ctx) {
 }
 function installWorkbenchUi(ctx) {
   placeWorkbenchJobs(ctx)
+  const islandLocale = kodeIslandLocale(ctx)
   // Tauri has a separate monitor window. Electron leaves this component in
   // DSH, which can host it in a native popup when the platform supports one.
   const embedded = typeof document !== 'undefined' && document.documentElement?.hasAttribute('data-kode-embed')
   if (!embedded || globalThis.kodeDesktop) {
-    ctx.inject(['kodeActivity', 'kodeInterface'], scope => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'kode-token-island', order: 10, inject: () => ({ activity: scope.get('kodeActivity'), appearance: scope.get('kodeInterface') }) }, KodeTokenIsland)))
+    ctx.inject(['kodeActivity', 'kodeInterface'], scope => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'kode-token-island', order: 10, inject: () => ({ activity: scope.get('kodeActivity'), appearance: scope.get('kodeInterface'), locale: islandLocale }) }, KodeTokenIsland)))
   }
   ctx.effect(() => {
     const style = document.createElement('style')
