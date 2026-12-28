@@ -233,7 +233,10 @@ void main() {
       final paEntry = find.byKey(const ValueKey('pa-entry-card'));
       expect(paEntry, findsOneWidget);
       expect(
-        find.descendant(of: paEntry, matching: find.text('1 pending')),
+        find.descendant(
+          of: find.byKey(const ValueKey('pa-entry-pending-badge')),
+          matching: find.text('1'),
+        ),
         findsOneWidget,
       );
       events.add(
@@ -246,7 +249,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        find.descendant(of: paEntry, matching: find.text('3 pending')),
+        find.descendant(
+          of: find.byKey(const ValueKey('pa-entry-pending-badge')),
+          matching: find.text('3'),
+        ),
         findsOneWidget,
       );
       await tester.tap(paEntry);

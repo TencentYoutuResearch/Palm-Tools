@@ -626,7 +626,10 @@ void main() {
     final paEntry = find.byKey(const ValueKey('pa-entry-card'));
     expect(paEntry, findsOneWidget);
     expect(
-      find.descendant(of: paEntry, matching: find.text('2 pending')),
+      find.descendant(
+        of: find.byKey(const ValueKey('pa-entry-pending-badge')),
+        matching: find.text('2'),
+      ),
       findsOneWidget,
     );
 

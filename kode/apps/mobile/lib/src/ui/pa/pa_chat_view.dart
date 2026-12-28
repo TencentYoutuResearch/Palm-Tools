@@ -1231,21 +1231,33 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              const PaOrbBadge(size: 28, radius: 9),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  s.paChatEmptyTitle,
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
-                                    color: colors.onSurface,
+                          Builder(
+                            builder: (context) {
+                              final identity = ref.watch(paIdentityProvider);
+                              return Row(
+                                children: [
+                                  PaOrbBadge(
+                                    size: 28,
+                                    radius: 9,
+                                    avatarImage: identity.avatarImage,
+                                    retryToken: identity.avatar,
                                   ),
-                                ),
-                              ),
-                            ],
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      s.paChatEmptyTitleWithName(identity.name),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w700,
+                                        color: colors.onSurface,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                           const SizedBox(height: 8),
                           Text(
@@ -1982,31 +1994,45 @@ class _PaMessageBubble extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const PaOrbBadge(size: 18, radius: 5),
-                const SizedBox(width: 6),
-                Text(
-                  s.paTitle,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-                if (streaming) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: colors.primary,
+            child: Consumer(
+              builder: (context, ref, _) {
+                final identity = ref.watch(paIdentityProvider);
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    PaOrbBadge(
+                      size: 18,
+                      radius: 5,
+                      avatarImage: identity.avatarImage,
+                      retryToken: identity.avatar,
                     ),
-                  ),
-                ],
-              ],
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        identity.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    if (streaming) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+              },
             ),
           ),
           if (text.isNotEmpty)

@@ -1066,12 +1066,18 @@ void main() {
     expect(find.byKey(const ValueKey('sessions-memory-button')), findsNothing);
     expect(find.byKey(const ValueKey('partners-task-board')), findsNothing);
 
-    // PA entry card aggregates 2 PA proposals + 1 BotTask + 1 Shared Memory = 4 待处理.
+    // PA entry card aggregates 2 PA proposals + 1 BotTask + 1 Shared Memory = 4.
     expect(find.byKey(const ValueKey('pa-entry-card')), findsOneWidget);
-    expect(find.text('4 待处理'), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-entry-hub-strip')), findsOneWidget);
-    expect(find.text('统一中枢'), findsOneWidget);
-    expect(find.text('移动端 PA 界面与记忆档案实现'), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-entry-pending-badge')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('pa-entry-pending-badge')),
+        matching: find.text('4'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('pa-entry-hub-strip')), findsNothing);
+    expect(find.text('已沉淀 0 条 SOP · 4 项提案待审'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('pa-entry-card')));
     await tester.pumpAndSettle();

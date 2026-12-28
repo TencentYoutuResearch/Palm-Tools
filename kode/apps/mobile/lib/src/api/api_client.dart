@@ -1144,23 +1144,54 @@ class ApiClient {
       PaConfigInfo.fromJson(await _paJson(_get('/api/v1/pa/config')));
   Future<PaConfigInfo> updatePaConfig({
     required int expectedVersion,
-    required bool enabled,
-    required String cron,
-    required String level,
-    required int threshold,
+    bool? enabled,
+    String? cron,
+    String? level,
+    int? threshold,
+    String? name,
+    String? avatar,
+    bool clearAvatar = false,
   }) async => PaConfigInfo.fromJson(
     await _paJson(
       _dio.put(
         '/api/v1/pa/config',
         data: {
           'expected_version': expectedVersion,
-          'reflection_enabled': enabled,
-          'reflection_cron': cron,
-          'auto_drive_level': level,
-          'architecture_smell_fix_threshold': threshold,
+          'reflection_enabled': ?enabled,
+          'reflection_cron': ?cron,
+          'auto_drive_level': ?level,
+          'architecture_smell_fix_threshold': ?threshold,
+          'name': ?name,
+          if (clearAvatar) 'avatar': null else 'avatar': ?avatar,
         },
       ),
     ),
+  );
+  Future<PaGitSyncInfo> getPaGitConfig() async =>
+      PaGitSyncInfo.fromJson(await _paJson(_get('/api/v1/pa/git')));
+  Future<PaGitSyncInfo> updatePaGitConfig({
+    bool? inheritMemoryRemote,
+    String? remote,
+    bool clearRemote = false,
+    String? branch,
+    bool? autoSync,
+    bool? autoPush,
+  }) async => PaGitSyncInfo.fromJson(
+    await _paJson(
+      _dio.put(
+        '/api/v1/pa/git',
+        data: {
+          'inherit_memory_remote': ?inheritMemoryRemote,
+          if (clearRemote) 'remote': null else 'remote': ?remote,
+          'branch': ?branch,
+          'auto_sync': ?autoSync,
+          'auto_push': ?autoPush,
+        },
+      ),
+    ),
+  );
+  Future<PaGitSyncInfo> runPaGitSync() async => PaGitSyncInfo.fromJson(
+    await _paJson(_dio.post('/api/v1/pa/git/sync', data: const {})),
   );
   String _paFilePath(String name) {
     if (!const ['AGENT.md', 'SOP.md', 'MEMORY.md'].contains(name)) {
