@@ -59,6 +59,8 @@ test('settings navigation: seven Kode rows with whole-number orders of their own
     ['kode-sessions', 'sessions', 6, '会话'],
     ['kode-personalization', 'personalization', 7, '个性化'],
   ])
+  const sessionsRow = rows.find(row => row.id === 'kode-sessions')
+  assert.equal(sessionsRow.labelKey, '会话（设置导航）', 'kode-sessions uses dedicated plural nav key without polluting singular 会话')
   const orders = Array.from(rows, row => row.order)
   for (const order of orders) assert.ok(Number.isInteger(order), `order ${order} is a whole number`)
   assert.deepEqual([...orders].sort((a, b) => a - b), orders, 'rows are listed in ascending order')
@@ -108,12 +110,22 @@ test('the copy of the split sections, and the account device heading, reads in e
     'Agent 与模型': { en: 'Agents', de: 'Agents', fr: 'Agents', es: 'Agentes', pt: 'Agentes', ru: 'Агенты', ja: 'Agent' },
     '委派': { en: 'Delegation', de: 'Delegation', fr: 'Délégation', es: 'Delegación', pt: 'Delegação', ru: 'Делегирование', ja: '委任' },
     '记忆': { en: 'Memory', de: 'Speicher', fr: 'Mémoire', es: 'Memoria', pt: 'Memória', ru: 'Память', ja: 'メモリ' },
-    '会话': { en: 'Sessions', de: 'Sitzungen', fr: 'Sessions', es: 'Sesiones', pt: 'Sessões', ru: 'Сессии', ja: 'セッション' },
+    '会话（设置导航）': { en: 'Sessions', de: 'Sitzungen', fr: 'Sessions', es: 'Sesiones', pt: 'Sessões', ru: 'Сессии', ja: 'セッション' },
     '个性化': { en: 'Personalization', de: 'Personalisierung', fr: 'Personnalisation', es: 'Personalización', pt: 'Personalização', ru: 'Персонализация', ja: 'パーソナライズ' },
   }
   for (const [key, langs] of Object.entries(expectedNavCopy)) {
     assert.deepEqual(table.messages[key], langs, `8-language nav label for ${key}`)
   }
+  // Shared dictionary key "会话" stays singular for single-session buttons and tags (bot-board, session-panel).
+  assert.deepEqual(table.messages['会话'], {
+    en: 'Session',
+    de: 'Sitzung',
+    fr: 'Session',
+    es: 'Sesión',
+    pt: 'Sessão',
+    ru: 'Сессия',
+    ja: 'セッション',
+  })
   // A heading is translated only when the dictionary has its row: the account device heading used to be bare Chinese in English.
   const account = read('account-devices.js')
   assert.equal(account.split("kodeT('关联设备')").length - 1, 2, 'both Linked device headings go through kodeT')

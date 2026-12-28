@@ -217,10 +217,16 @@ test('cross-section navigation preserves requestedServiceHost when another Kode 
 test('notifications deep links open upstream general settings and scroll/focus the system notifications block without kode-sessions swallowing the target', () => {
   const opened = []
   const actions = []
+  const cancelledFrames = []
+  const cleanups = []
+  let nextFrame = 10
+  let pendingReveal = null
   let mountedTarget = null
   const { scope, slots } = fixture(id => opened.push(id))
+  scope.useEffect = fn => { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.push(cleanup) }
   scope.React.useRef = () => ({ get current() { return mountedTarget }, set current(v) { mountedTarget = v } })
-  scope.requestAnimationFrame = fn => fn()
+  scope.requestAnimationFrame = fn => { const id = ++nextFrame; pendingReveal = fn; return id }
+  scope.cancelAnimationFrame = id => { cancelledFrames.push(id); pendingReveal = null }
   // Mount KodeSessionsSettings first to ensure its listener does not clear requestedSettingsSection='notifications'.
   const sessionsPage = scope.KodeSessionsSettings({ slots })
   assert.equal(nodes(sessionsPage).some(node => node.type === 'notifications'), false, 'KodeSessionsSettings no longer renders notifications')
@@ -236,17 +242,25 @@ test('notifications deep links open upstream general settings and scroll/focus t
   const generalTree = scope.GeneralNotificationSettings()
   assert.equal(generalTree.props.id, 'kode-general-notifications')
   assert.equal(scope.requestedSettingsSection, undefined, 'GeneralNotificationSettings consumes notifications target on mount')
+  assert.equal(typeof pendingReveal, 'function', 'reveal is scheduled on requestAnimationFrame')
+  pendingReveal()
   assert.equal(actions.length, 2)
   assert.equal(actions[0][0], 'scroll')
   assert.deepEqual([actions[1][0], { ...actions[1][1] }], ['focus', { preventScroll: true }])
 
-  // 2. While GeneralNotificationSettings is already mounted, 'kode-notifications' re-triggers scroll & focus via kode-settings-navigate.
+  // 2. While GeneralNotificationSettings is already mounted, 'kode-notifications' schedules rAF; unmount before rAF fires cancels frameId.
   scope.openSettings(slots, 'kode-notifications')
   assert.equal(opened.at(-1), 'general')
   assert.equal(scope.requestedSettingsSection, undefined)
-  assert.equal(actions.length, 4)
-  assert.equal(actions[2][0], 'scroll')
-  assert.deepEqual([actions[3][0], { ...actions[3][1] }], ['focus', { preventScroll: true }])
+  assert.equal(typeof pendingReveal, 'function')
+  // Unmount GeneralNotificationSettings (last registered effect cleanup) before the frame fires.
+  const unmountGeneral = cleanups.pop()
+  scope.requestedSettingsSection = 'notifications'
+  unmountGeneral()
+  assert.deepEqual(cancelledFrames, [12], 'unmount cancels pending requestAnimationFrame id')
+  assert.equal(pendingReveal, null)
+  assert.equal(scope.requestedSettingsSection, undefined, 'unmount clears unconsumed notifications target')
+  assert.equal(actions.length, 2, 'cancelled frame never scrolls or focuses after unmount')
 })
 
 test('failed navigation cannot leave a stale service Host for a later settings visit', () => {

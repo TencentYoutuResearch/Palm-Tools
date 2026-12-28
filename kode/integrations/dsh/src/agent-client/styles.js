@@ -1936,14 +1936,14 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-session-naming[data-editing]>.kode-field>.kode-session-naming-title{margin-bottom:2px}
 .kode-session-naming[data-editing] textarea{font:12px/18px var(--dsw-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace)}
 .kode-session-naming-reset{margin-right:auto}
-.kode-settings-page .kode-notification-permission,.kode-general-notifications>.kode-notification-permission{align-items:center;flex-wrap:wrap;gap:8px 20px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
 .kode-general-notifications{display:flex;flex-direction:column;min-width:0}
 .kode-general-notifications:focus{outline:none}
 .kode-general-notifications:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:4px;border-radius:var(--dsw-radius-md)}
 .kode-general-notifications>.kode-integration-row{padding:16px 0;border-bottom:0;font-size:14px;line-height:20px;color:var(--dsw-alias-label-primary);gap:24px}
 .kode-general-notifications>.kode-integration-row+.kode-integration-row{border-top:.5px solid var(--dsw-alias-border-l2)}
 .kode-general-notifications>.kode-integration-row>span{gap:4px}
-.kode-general-notifications>.kode-integration-row strong{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 6px;font-size:14px;font-weight:400;line-height:20px;color:var(--dsw-alias-label-primary)}
+.kode-general-notifications>.kode-integration-row:not(.kode-notification-permission) strong{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 6px;font-size:14px;font-weight:400;line-height:20px;color:var(--dsw-alias-label-primary)}
+.kode-settings-page .kode-notification-permission,.kode-general-notifications>.kode-notification-permission{align-items:center;flex-wrap:wrap;gap:8px 20px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
 .kode-general-notifications .kode-config-note{font-size:12px;font-weight:400;line-height:18px;color:var(--dsw-alias-label-secondary);margin:0}
 .kode-general-notifications-error{padding:0 0 12px}
 .kode-general-notifications-error>.kode-error{margin:0}

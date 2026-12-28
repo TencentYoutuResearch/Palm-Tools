@@ -2464,6 +2464,35 @@ test('Kode configuration splits settings into seven flat top-level sections with
   assert.equal(findNode(generalNotifTree, node => node.props?.className === 'kode-settings-card'), undefined, 'bare General rows avoid double card borders inside GeneralSection')
   assert.equal(findNode(generalNotifTree, node => node.type?.name === 'SettingsTitle'), undefined, 'GeneralSection owns the Notifications group heading')
   assert.match(visibleText(generalNotifTree), /系统通知.*会话完成.*等待操作.*子会话静默通知/s)
+  // Permission row CSS overrides follow generic .kode-integration-row and exclude permission strong from font-weight:400.
+  const genericRowIdx = source.indexOf('.kode-general-notifications>.kode-integration-row{')
+  const permRowIdx = source.indexOf('.kode-settings-page .kode-notification-permission,.kode-general-notifications>.kode-notification-permission{')
+  assert.ok(genericRowIdx >= 0 && permRowIdx > genericRowIdx, 'permission row rule follows generic .kode-integration-row so gap/font-size/color are not overwritten')
+  assert.ok(source.includes('.kode-general-notifications>.kode-integration-row:not(.kode-notification-permission) strong{'), 'permission strong keeps font-weight:500')
+
+  // Locale resolution: kode-sessions nav & section heading render plural Sessions/Sitzungen/会话 while shared "会话" stays singular.
+  const dicts = {}
+  let activeLang = 'zh', rev = 0
+  const localeMock = {
+    register(_ns, id, dict) { dicts[id] = dict; rev++; return () => {} },
+    bind: () => key => dicts[activeLang]?.[key] ?? dicts.en?.[key] ?? key,
+    getSnapshot: () => ({ active: activeLang, revision: rev }),
+    subscribe: () => () => {},
+  }
+  const localized = client(undefined, { dispatchEvent() {} }, { locale: localeMock, layout: { selectPanel() {} } })
+  const sessionsSlot = localized.ctx.slots.entries('settings.section').find(row => row.options.id === 'kode-sessions')
+  for (const [lang, expectedNav, expectedSingular] of [
+    ['zh', '会话', '会话'],
+    ['en', 'Sessions', 'Session'],
+    ['de', 'Sitzungen', 'Sitzung'],
+  ]) {
+    activeLang = lang; rev++
+    assert.equal(sessionsSlot.options.label(), expectedNav, `kode-sessions nav label in ${lang}`)
+    const renderedSessions = sessionsSlot.component({ sessions: localized.ctx.sessions, slots: localized.ctx.slots })
+    const h2 = findNode(renderedSessions, node => node.type === 'h2' && node.props?.className === 'kode-settings-section-title')
+    assert.equal(h2?.children?.[0], expectedNav, `kode-sessions h2 heading in ${lang}`)
+    assert.equal(dicts[lang]['会话'], expectedSingular, `shared dictionary key 会话 in ${lang}`)
+  }
   // Each new section's heading carries one light action that opens its management page.
   const sectionBody = (id, name) => findNode(section(id), node => node.type?.name === name)
   for (const [id, name, label, panel] of [

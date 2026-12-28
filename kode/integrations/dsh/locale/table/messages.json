@@ -3845,13 +3845,13 @@
       "pt": "Parceiro: {name} (indisponível) · ERR_BOT_UNAVAILABLE"
     },
     "会话": {
-      "en": "Sessions",
+      "en": "Session",
       "ja": "セッション",
-      "es": "Sesiones",
-      "fr": "Sessions",
-      "de": "Sitzungen",
-      "ru": "Сессии",
-      "pt": "Sessões"
+      "es": "Sesión",
+      "fr": "Session",
+      "de": "Sitzung",
+      "ru": "Сессия",
+      "pt": "Sessão"
     },
     "会话 Agent": {
       "en": "Session Agent",
@@ -4125,6 +4125,15 @@
       "ja": "セッション通知",
       "pt": "Notificações da sessão",
       "ru": "Уведомления сессии"
+    },
+    "会话（设置导航）": {
+      "en": "Sessions",
+      "ja": "セッション",
+      "es": "Sesiones",
+      "fr": "Sessions",
+      "de": "Sitzungen",
+      "ru": "Сессии",
+      "pt": "Sessões"
     },
     "低延迟执行档位（支持的模型生效）": {
       "en": "Low-latency tier (effective on supported models)",

@@ -447,6 +447,9 @@
     const dshAccount = props.useAccount?.(state => state)
     const otherDevices = devicesSnap.devices.filter(d => d.device_id !== devicesSnap.selfDeviceId)
     const onlineOthers = otherDevices.filter(d => d.online).length
+    useEffect(() => {
+      if (props.settingsOpen === false) requestedSettingsSection = undefined
+    }, [props.settingsOpen])
 
     const items = [
       { id: 'settings', label: '设置', icon: h(IconSettingsOutlineRegular, { size: 14 }) },

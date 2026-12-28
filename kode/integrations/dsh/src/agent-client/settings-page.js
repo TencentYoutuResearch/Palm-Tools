@@ -300,9 +300,14 @@
     ['worktrees', 'Worktree'],
     // i18n-allow-next-line: dictionary key; the heading and the nav label both resolve it through kodeT when rendered
     ['memory', '记忆'],
-    ['sessions', '会话'],
+    ['sessions', '会话', '会话（设置导航）'],
     ['personalization', '个性化'],
   ]
+  function resolveSettingsLabel(label, labelKey) {
+    if (!labelKey) return kodeT(label)
+    const translated = kodeT(labelKey)
+    return translated === labelKey ? kodeT(label) : translated
+  }
   function isNotificationSettingsTarget(section) {
     return section === 'notifications' || section === 'kode-notifications'
   }
@@ -392,7 +397,8 @@
           h(SettingsTitle, { icon: IconPersonalizationOutlineRegular, note: '设置全局会话背景展示偏好，或为当前会话单独覆盖头像与背景。' }, '头像与会话背景'),
           h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(PersonalizationSettings, { sessions, close })))),
     }
-    const title = settingsSections.find(([id]) => id === active)?.[1]
+    const sectionEntry = settingsSections.find(([id]) => id === active)
+    const title = sectionEntry && resolveSettingsLabel(sectionEntry[1], sectionEntry[2])
     return h('div', { ref: root, className: 'kode-settings-page kode-agent-settings kode-settings-flat' },
       h('section', { id: `kode-settings-${active}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': title },
         title && h('h2', { className: 'kode-settings-section-title' }, title),
@@ -408,22 +414,38 @@
   function GeneralNotificationSettings() {
     const root = React.useRef ? React.useRef(null) : { current: null }
     useEffect(() => {
+      let frameId
+      const cancelFrame = () => {
+        if (frameId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(frameId)
+          frameId = undefined
+        }
+      }
       const focusNotifications = () => {
         if (requestedSettingsSection !== 'notifications') return
         requestedSettingsSection = undefined
         const target = root.current
         if (!target) return
         const reveal = () => {
+          frameId = undefined
           target.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
           target.focus?.({ preventScroll: true })
         }
-        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(reveal)
+        cancelFrame()
+        if (typeof requestAnimationFrame === 'function') frameId = requestAnimationFrame(reveal)
         else reveal()
       }
       focusNotifications()
-      if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+      const cleanup = () => {
+        cancelFrame()
+        if (requestedSettingsSection === 'notifications') requestedSettingsSection = undefined
+      }
+      if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return cleanup
       window.addEventListener('kode-settings-navigate', focusNotifications)
-      return () => window.removeEventListener('kode-settings-navigate', focusNotifications)
+      return () => {
+        cleanup()
+        window.removeEventListener('kode-settings-navigate', focusNotifications)
+      }
     }, [])
     return h('div', {
       ref: root,
@@ -443,7 +465,7 @@
     { id: 'kode-worktrees', section: 'worktrees', order: 4, label: 'Worktree', component: KodeWorktreesSettings, icon: ({ size = 16 } = {}) => h(IconBranchOutlineMedium, { size }) },
     // i18n-allow-next-line: dictionary key; the nav label resolves it through kodeT(section.label) when rendered
     { id: 'kode-memory', section: 'memory', order: 5, label: '记忆', component: KodeMemorySettings, icon: ({ size = 16 } = {}) => memoryIcon(size) },
-    { id: 'kode-sessions', section: 'sessions', order: 6, label: '会话', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
+    { id: 'kode-sessions', section: 'sessions', order: 6, label: '会话', labelKey: '会话（设置导航）', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
     { id: 'kode-personalization', section: 'personalization', order: 7, label: '个性化', component: KodePersonalizationSettings, icon: ({ size = 16 } = {}) => h(IconSparkleMedium, { size }) },
   ]
   function DefaultModelSettings({ data, disabled, onChange, note = true }) {

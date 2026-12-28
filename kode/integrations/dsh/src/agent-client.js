@@ -493,7 +493,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         name: 'settings.section',
         id: section.id,
         order: section.order,
-        label: () => kodeT(section.label),
+        label: () => resolveSettingsLabel(section.label, section.labelKey),
         inject: () => ({ sessions: ctx.sessions, slots: ctx.slots }),
       }, section.component))
       ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
