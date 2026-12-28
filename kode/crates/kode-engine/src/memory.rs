@@ -641,18 +641,13 @@ fn default_top_k() -> usize {
     20
 }
 
-pub async fn memory_search(
-    handle: State<Arc<MemoryHandle>>,
-    args: SearchArgs,
-) -> Result<Vec<SearchHitDto>, String> {
-    let h = handle.inner().clone();
+fn browse_search_opts(args: &SearchArgs) -> SearchOpts<'_> {
     let kinds: Vec<Kind> = args
         .kinds
         .iter()
         .filter_map(|s| Kind::parse(s).ok())
         .collect();
-    let store = h.store.lock().await;
-    let opts = SearchOpts {
+    SearchOpts {
         query: &args.query,
         top_k: args.top_k.max(1),
         scope: args.scope.as_deref(),
@@ -662,7 +657,17 @@ pub async fn memory_search(
         current_path: args.current_path.as_deref(),
         // The owner browser lists admitted notes; observations have their own view.
         include_staged: false,
-    };
+        exclude_pa_mirrors: true,
+    }
+}
+
+pub async fn memory_search(
+    handle: State<Arc<MemoryHandle>>,
+    args: SearchArgs,
+) -> Result<Vec<SearchHitDto>, String> {
+    let h = handle.inner().clone();
+    let opts = browse_search_opts(&args);
+    let store = h.store.lock().await;
     let hits = store.search_with_opts(&opts).map_err(err_to_string)?;
     Ok(hits
         .into_iter()
@@ -1113,6 +1118,12 @@ pub async fn memory_list_recent_remote(
 mod tests {
     use super::{remote_review_body, VerdictDto};
     use serde_json::json;
+
+    #[test]
+    fn browse_search_excludes_pa_mirrors() {
+        let args = serde_json::from_value(json!({ "query": "example" })).unwrap();
+        assert!(super::browse_search_opts(&args).exclude_pa_mirrors);
+    }
 
     #[test]
     fn remote_review_wraps_verdict_for_bridge_contract() {
