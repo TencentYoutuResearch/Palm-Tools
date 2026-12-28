@@ -601,7 +601,7 @@ fn tool_definitions(has_bot: bool) -> Vec<Value> {
             }),
             json!({
                 "name": "bot_task_update",
-                "description": "Create or update a board task and return its task_id for kode_sessions_create. Give a reason for waiting or needs_user. Use link_session to bind an existing conversation.",
+                "description": "Create or update a board task and return its task_id for kode_sessions_create. Give a reason for waiting or needs_user. Before moving tested code to needs_user for manual review, run git push and gh pr create --draft --base main (or reuse the existing PR), then record its URL in the task and worktree checkpoint. Use link_session to bind an existing conversation.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

@@ -75,6 +75,22 @@ fn head(dir: &Path) -> String {
 }
 
 #[tokio::test]
+async fn drift_reports_clean_and_conflicting_commits_without_switching_branches() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let child = f.create(&repo, "feat/topic");
+    assert!(main_drift(&repo).is_none());
+    assert!(main_drift(&child).unwrap().contains("behind by 0"));
+    write(&repo, "README.md", "main");
+    commit_all(&repo, "main");
+    assert!(main_drift(&child).unwrap().contains("behind by 1, merge: clean"));
+    write(&child, "README.md", "topic");
+    let before = commit_all(&child, "topic");
+    assert!(main_drift(&child).unwrap().contains("merge: conflicts"));
+    assert_eq!(head(&child), before);
+}
+
+#[tokio::test]
 async fn a_fresh_worktree_without_commits_is_clean_not_unmerged() {
     let f = Fixture::new();
     let repo = f.repo("app");
