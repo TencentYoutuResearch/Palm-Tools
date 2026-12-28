@@ -43,7 +43,10 @@ import 'pa_runtime_sheet.dart';
 Map<String, dynamic> _messagePayload(Map<String, dynamic> source) {
   final data = Map<String, dynamic>.of(source);
   if (data['role'] != 'user' || data['relay'] is Map) return data;
-  final text = data['text'] as String? ?? '';
+  final text = (data['text'] as String? ?? '')
+      .replaceAll(RegExp(r'<(pa-profile-delta|pa-profile-full|pa-task-reconcile|pa-reflection)\b[^>]*>[\s\S]*?</\1>\s*'), '')
+      .replaceFirst(RegExp(r'^Proposal context:[^\r\n]*(?:\r?\n\s*|$)'), '');
+  data['text'] = text;
   if (!text.startsWith('Kode session message ')) return data;
   final head = RegExp(
     r'^Kode session message \S+ from (\S+?)(?: \(reply to ([^)]+)\))?:\r?\n',
@@ -101,12 +104,16 @@ typedef _PaMentionCandidate = ({
 class PaChatStreamView extends ConsumerStatefulWidget {
   const PaChatStreamView({
     super.key,
+    this.reviewCount = 0,
+    this.onReview,
     this.contextProposal,
     this.onClearContextProposal,
     this.pendingMention,
     this.onMentionConsumed,
   });
 
+  final int reviewCount;
+  final VoidCallback? onReview;
   final PaProposal? contextProposal;
   final VoidCallback? onClearContextProposal;
   final PaMentionDraft? pendingMention;
@@ -651,6 +658,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           ts: env.ts,
           payload: _messagePayload(env.payload),
         );
+        if (incoming.payload['role'] == 'user' &&
+            incoming.payload['text'] == '' && incoming.payload['relay'] == null) break;
         _upsert(incoming);
         break;
       case 'tool_use':
@@ -1568,6 +1577,12 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             fetchedSession: fetched,
             onOpenSession: _openTargetSession,
           ),
+        if (privateId == null && widget.contextProposal == null && widget.reviewCount > 0)
+          Center(child: GlassSurface(radius: 999, blur: false, subtle: true,
+            child: SizedBox(height: 30, child: TextButton(
+              style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12)),
+              onPressed: widget.onReview, child: Text(s.paReviewInbox(widget.reviewCount)),
+            )))),
         if (privateId == null && widget.contextProposal != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
@@ -2609,7 +2624,7 @@ class _PaChatDispatchesSlot extends ConsumerWidget {
       activeSessionId: activeSessionId,
       sessions: sessions,
     );
-    if (items.isEmpty) return const SizedBox.shrink();
+    if (!items.any((item) => item.active)) return const SizedBox.shrink();
     return PaActiveDispatchesBar(
       items: items,
       onTap: () => showPaDispatchesSheet(

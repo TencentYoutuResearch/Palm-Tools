@@ -27,8 +27,8 @@ export {
   PA_QUICK_SUGGESTIONS,
   PA_EVOLUTION_CATEGORY_LABELS,
   PA_STYLES,
-  paPendingTotal,
-  paMergedPendingTotal,
+  paPendingTotal, paOfflineQueueCount,
+  paInboxReviewCount,
   isSessionPaPrivate,
   buildPrivateScopeUpdate,
   buildTasteSlotUpdate,
@@ -112,10 +112,12 @@ test('PA defines Plan A top tabs, Icon 1 starburst double-ring, 8 taste slots, a
 })
 
 test('PA pending badge total merges PA and local inbox tasks, and profile/review payloads match contract', () => {
-  assert.equal(mod.paPendingTotal({ pending_proposals_count: 3, pending_inbox_count: 2 }), 5)
+  assert.equal(mod.paPendingTotal({ pending_proposals_count: 3, pending_inbox_count: 2 }), 3)
+  assert.equal(mod.paOfflineQueueCount({pending_inbox_count: 2}), 2)
+  assert.equal(mod.stripPaProposalPrefix('<pa-profile-full id="x">hidden</pa-profile-full>Proposal context: p\n\nhello').text, 'hello')
   assert.equal(mod.paPendingTotal(null), 0)
-  assert.equal(mod.paMergedPendingTotal({ pending_proposals_count: 2, pending_inbox_count: 1 }, [{ id: 't1' }, { id: 't2' }]), 5)
-  assert.equal(mod.paMergedPendingTotal(null, [{ id: 't1' }]), 1)
+  assert.equal(mod.paInboxReviewCount({ pending_proposals_count: 2, pending_inbox_count: 1 }, [{ id: 't1' }, { id: 't2' }, { id: 't2' }]), 4)
+  assert.equal(mod.paInboxReviewCount(null, [{ id: 't1' }]), 1)
 
   assert.deepEqual(mod.buildTasteSlotUpdate({ version: 7 }, 'ui_visual', '  克制极简  '), {
     expected_version: 7,

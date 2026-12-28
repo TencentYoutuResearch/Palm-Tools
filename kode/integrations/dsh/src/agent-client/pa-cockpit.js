@@ -2423,6 +2423,7 @@
   .kode-pa-compact-row summary {cursor:pointer;text-align:center}
   .kode-pa-compact-row[data-phase=degraded] {background:var(--pa-amber-soft);border:1px solid var(--pa-amber-border)}
   .kode-pa-compact-row[data-phase=reinjected] summary {color:var(--pa-ok);background:var(--pa-ok-soft)}
+  .kode-pa-inbox-pill {height:30px;border:0;border-radius:999px;background:#8882;color:inherit;cursor:pointer;padding:0 12px;align-self:center}
   .kode-pa-action-card {border:1px solid var(--pa-incognito-border);border-radius:12px;padding:10px 12px;margin:6px 0;overflow-wrap:anywhere}
   .kode-pa-trace-chip {box-sizing:border-box;height:30px;white-space:nowrap;overflow:hidden;flex-wrap:nowrap}
   .kode-pa-trace-drawer {border-left:2px solid var(--pa-incognito-border);padding-left:14px}
@@ -2445,14 +2446,16 @@
 
   function paPendingTotal(state) {
     const proposals = Number(state?.pending_proposals_count ?? 0)
-    const inbox = Number(state?.pending_inbox_count ?? 0)
-    return Math.max(0, (Number.isFinite(proposals) ? proposals : 0) + (Number.isFinite(inbox) ? inbox : 0))
+    return Number.isFinite(proposals) ? Math.max(0, proposals) : 0
   }
 
-  function paMergedPendingTotal(state, localTasks) {
-    const paTotal = paPendingTotal(state)
-    const localCount = Array.isArray(localTasks) ? localTasks.length : 0
-    return Math.max(0, paTotal + localCount)
+  function paOfflineQueueCount(state) {
+    const n = Number(state?.pending_inbox_count)
+    return Number.isFinite(n) ? Math.max(0, n) : 0
+  }
+
+  function paInboxReviewCount(state, localTasks) {
+    return paPendingTotal(state) + new Set((localTasks ?? []).map(task => task.id)).size
   }
 
   function isSessionPaPrivate(profile, sessionId) {
@@ -2701,7 +2704,7 @@
 
   function collectPaInFlightActivity(devices) {
     const list = Array.isArray(devices) ? devices : []
-    const terminal = new Set(['done', 'completed', 'cancelled', 'closed', 'failed', 'error', 'idle'])
+    const terminal = new Set(['done', 'completed', 'cancelled', 'closed', 'failed', 'error', 'idle', 'replied', 'rejected', 'expired'])
     const contacts = []
     const tasks = []
     const seenSessions = new Set()
@@ -3112,8 +3115,8 @@
   }
 
   function stripPaProposalPrefix(text) {
-    const raw = String(text ?? '')
-    const match = /^Proposal context:\s*([^\n]+)\n\n([\s\S]*)$/.exec(raw)
+    const raw = String(text ?? '').replace(/<(pa-profile-delta|pa-profile-full|pa-task-reconcile|pa-reflection)\b[^>]*>[\s\S]*?<\/\1>\s*/g, '')
+    const match = /^Proposal context:[ \t]*([^\r\n]+)(?:\r?\n\s*|$)([\s\S]*)$/.exec(raw)
     return match ? { proposalId: match[1].trim(), text: match[2] } : { proposalId: null, text: raw }
   }
 
@@ -3209,7 +3212,7 @@
         return { ...row, text: stripped.text, proposalId: stripped.proposalId }
       }
       return row
-    })
+    }).filter(row => row.role !== 'user' || row.kind !== 'message' || row.text.trim())
     const remainingLocal = []
     for (const msg of Array.isArray(localMessages) ? localMessages : []) {
       if (msg.role === 'user') {
@@ -3555,7 +3558,7 @@
     const state = snap.unavailable ? null : snap.state
     const identity = resolvePaIdentity(state, snap.config)
     if (typeof useAvatarLibrary === 'function') useAvatarLibrary(Boolean(identity.avatar))
-    const pendingCount = paMergedPendingTotal(state, localTasks)
+    const pendingCount = paInboxReviewCount(state, localTasks)
     const selected = usePaPanelSelected()
     const openPa = () => {
       if (typeof openPaPage === 'function') openPaPage()
@@ -3615,7 +3618,7 @@
     const snap = usePaSummary()
     const watchesSnap = typeof useWatches === 'function' ? useWatches() : { data: null }
     const localTasks = typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : []
-    const count = paMergedPendingTotal(snap.unavailable ? null : snap.state, localTasks)
+    const count = paInboxReviewCount(snap.unavailable ? null : snap.state, localTasks)
     if (!count) return null
     return h('span', {
       className: 'kode-pa-badge',
@@ -5253,7 +5256,7 @@
     const paProposalIds = new Set(proposals.map(row => row.id))
     const localInboxTasks = (typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : [])
       .filter(task => !paProposalIds.has(task.id))
-    const totalPendingCount = paMergedPendingTotal(unavailable ? null : paState, localInboxTasks)
+    const totalPendingCount = paInboxReviewCount(unavailable ? null : paState, localInboxTasks)
     const paSummary = usePaSummary()
     const paIdentity = resolvePaIdentity(paState ?? paSummary.state, paSummary.config)
     if (typeof useAvatarLibrary === 'function') useAvatarLibrary(Boolean(paIdentity.avatar))
@@ -5346,7 +5349,7 @@
                   'aria-live': 'polite',
                   onScroll: event => {
                     const node = event.currentTarget
-                    const card = Array.from(node.querySelectorAll('.kode-pa-action-card')).at(-1)
+                    const card = Array.from(node.querySelectorAll('.kode-pa-communication')).at(-1)
                     setOffscreen(Boolean(card && card.getBoundingClientRect().bottom < node.getBoundingClientRect().top))
                     chatStickBottomRef.current = shouldPaAutoScrollToBottom({
                       scrollTop: node.scrollTop,
@@ -5398,16 +5401,16 @@
                     compact && h('div', { className: 'kode-pa-compact-row', 'data-phase': compact.phase },
                       h('details', null, h('summary', null, compact.phase === 'reinjected' ? kodeT('已恢复上下文') : compact.phase === 'degraded' ? kodeT('恢复失败') : kodeT('正在整理上下文')),
                         h('small', null, paFormatClock(compact.at_ms), ' · ', compact.summary)),
-                      compact.phase === 'degraded' && h('button', { className: 'kode-pa-btn-sec', onClick: () => void paRequest('/reconcile', { method: 'POST' }).then(() => loadAll(proposalFilter)).catch(error => setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })) }, kodeT('重试重注'))),
-                    !incognito && timelineTurns.length > 0 && [
-                      ...proposals.filter(p => p.status === 'pending').map(p => ({ id: p.id, title: proposalDisplayTitle(p), kind: p.category })),
-                      ...localInboxTasks.map(t => ({ id: t.id, title: t.title, kind: t.kind })),
-                    ].map(item => h('article', { key: item.id, className: 'kode-pa-action-card', 'data-kind': item.kind },
-                      h('strong', null, item.title),
-                      h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => setActiveTab('inbox') }, kodeT('收件箱')))))),
+                      compact.phase === 'degraded' && h('button', { className: 'kode-pa-btn-sec', onClick: () => void paRequest('/reconcile', { method: 'POST' }).then(() => loadAll(proposalFilter)).catch(error => setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })) }, kodeT('重试重注'))))),
 
                 // Native DSH Composer Dock
                 h('div', { className: 'kode-pa-composer-dock' },
+                  !incognito && !contextProposal && totalPendingCount > 0 && h('button', {
+                    type: 'button', className: 'kode-pa-inbox-pill',
+                    onClick: () => { setProposalFilter('pending'); setActiveTab('inbox') },
+                  }, kodeT('收件箱有 {n} 条待处理 · 去处理 →', { n: totalPendingCount })),
+                  !incognito && paOfflineQueueCount(paState) > 0 && h('small', { role: 'status' },
+                    kodeT('{n} 条消息离线排队中，主设备恢复在线后自动派发', { n: paOfflineQueueCount(paState) })),
                   ...queue.map(item => h('div', { key: item.id ?? item.item_id, className: 'kode-pa-queue-dock' },
                     h('span', null, item.text),
                     ...[['edit', kodeT('编辑')], ['steer', kodeT('插话')], ['remove', kodeT('撤回')]].map(([action, label]) =>

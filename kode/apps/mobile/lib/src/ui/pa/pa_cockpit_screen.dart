@@ -364,6 +364,11 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                         child: paUnsupported
                       ? _PaUnsupportedCard(onRetry: _refreshAll)
                       : PaChatStreamView(
+                          reviewCount: tasksPendingCount,
+                          onReview: () => setState(() {
+                            _taskFilter = UnifiedTaskFilter.pending;
+                            _tab = PaCockpitTab.tasks;
+                          }),
                           contextProposal: _contextProposal,
                           onClearContextProposal: () =>
                               setState(() => _contextProposal = null),
