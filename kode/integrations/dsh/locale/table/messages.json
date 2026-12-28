@@ -26588,6 +26588,780 @@
       "de": "Keine gespeicherten Erinnerungen für den aktuellen Filter",
       "ru": "Нет сохранённых записей по текущему фильтру",
       "pt": "Nenhuma memória salva corresponde ao filtro atual"
+    },
+    "{n} 项校验未通过": {
+      "en": "{n} validation issues",
+      "ja": "{n} 件の検証エラー",
+      "es": "{n} errores de validación",
+      "fr": "{n} erreurs de validation",
+      "de": "{n} Validierungsfehler",
+      "ru": "{n} ошибок проверки",
+      "pt": "{n} erros de validação"
+    },
+    "权限上限：{label}": {
+      "en": "Permission ceiling: {label}",
+      "ja": "権限上限: {label}",
+      "es": "Límite de permisos: {label}",
+      "fr": "Plafond de permissions : {label}",
+      "de": "Berechtigungslimit: {label}",
+      "ru": "Предел прав: {label}",
+      "pt": "Limite de permissão: {label}"
+    },
+    "旧：{text}": {
+      "en": "Old: {text}",
+      "ja": "旧: {text}",
+      "es": "Antes: {text}",
+      "fr": "Avant : {text}",
+      "de": "Alt: {text}",
+      "ru": "Было: {text}",
+      "pt": "Antes: {text}"
+    },
+    "新：{text}": {
+      "en": "New: {text}",
+      "ja": "新: {text}",
+      "es": "Ahora: {text}",
+      "fr": "Après : {text}",
+      "de": "Neu: {text}",
+      "ru": "Стало: {text}",
+      "pt": "Depois: {text}"
+    },
+    "选择应用 {name}": {
+      "en": "Select to apply {name}",
+      "ja": "{name} の適用を選択",
+      "es": "Seleccionar para aplicar {name}",
+      "fr": "Sélectionner pour appliquer {name}",
+      "de": "Zum Anwenden auswählen: {name}",
+      "ru": "Выбрать для применения: {name}",
+      "pt": "Selecionar para aplicar {name}"
+    },
+    "已写入全局委派职责（r{from} → r{to}）· 共应用 {n} 项变更": {
+      "en": "Saved to global delegation roles (r{from} → r{to}) · {n} changes applied",
+      "ja": "グローバル委任ロールに保存済み（r{from} → r{to}）・{n} 件の変更を適用",
+      "es": "Guardado en roles de delegación globales (r{from} → r{to}) · {n} cambios aplicados",
+      "fr": "Enregistré dans les rôles de délégation globaux (r{from} → r{to}) · {n} modifications appliquées",
+      "de": "In globalen Delegationsrollen gespeichert (r{from} → r{to}) · {n} Änderungen angewendet",
+      "ru": "Сохранено в глобальные роли делегирования (r{from} → r{to}) · применено изменений: {n}",
+      "pt": "Salvo nas funções globais de delegação (r{from} → r{to}) · {n} alterações aplicadas"
+    },
+    "提案基于 r{rev}，但委派设置已在别处更新，请重算 Diff 后确认": {
+      "en": "Proposal was based on r{rev}, but delegation settings changed elsewhere. Recompute diff before confirming.",
+      "ja": "提案は r{rev} に基づいていますが、委任設定が他所で更新されました。Diff を再計算して確認してください。",
+      "es": "La propuesta se basó en r{rev}, pero la configuración de delegación cambió en otro lugar. Recalcula el diff antes de confirmar.",
+      "fr": "La proposition reposait sur r{rev}, mais les paramètres de délégation ont été modifiés ailleurs. Recalculez le diff avant de confirmer.",
+      "de": "Der Vorschlag basiert auf r{rev}, aber die Delegationseinstellungen wurden anderweitig aktualisiert. Diff vor dem Bestätigen neu berechnen.",
+      "ru": "Предложение основано на r{rev}, но настройки делегирования были изменены в другом месте. Пересчитайте diff перед подтверждением.",
+      "pt": "A proposta foi baseada em r{rev}, mas as configurações de delegação foram alteradas em outro lugar. Recalcule o diff antes de confirmar."
+    },
+    "将新增至全局委派职责 · role_id: {id}": {
+      "en": "Will be added to global delegation roles · role_id: {id}",
+      "ja": "グローバル委任ロールに追加されます · role_id: {id}",
+      "es": "Se añadirá a los roles de delegación globales · role_id: {id}",
+      "fr": "Sera ajouté aux rôles de délégation globaux · role_id : {id}",
+      "de": "Wird zu globalen Delegationsrollen hinzugefügt · role_id: {id}",
+      "ru": "Будет добавлено в глобальные роли делегирования · role_id: {id}",
+      "pt": "Será adicionado às funções globais de delegação · role_id: {id}"
+    },
+    "作用域：全局委派职责 · 当前基准 {rev}": {
+      "en": "Scope: global delegation roles · base {rev}",
+      "ja": "スコープ: グローバル委任ロール · 基準 {rev}",
+      "es": "Ámbito: roles de delegación globales · base {rev}",
+      "fr": "Portée : rôles de délégation globaux · base {rev}",
+      "de": "Bereich: globale Delegationsrollen · Basis {rev}",
+      "ru": "Область: глобальные роли делегирования · база {rev}",
+      "pt": "Escopo: funções globais de delegação · base {rev}"
+    },
+    "+{n} 新增": {
+      "en": "+{n} add",
+      "ja": "+{n} 追加",
+      "es": "+{n} añadir",
+      "fr": "+{n} ajout",
+      "de": "+{n} neu",
+      "ru": "+{n} доб.",
+      "pt": "+{n} novo"
+    },
+    "~{n} 修改": {
+      "en": "~{n} edit",
+      "ja": "~{n} 変更",
+      "es": "~{n} editar",
+      "fr": "~{n} modif.",
+      "de": "~{n} ändern",
+      "ru": "~{n} изм.",
+      "pt": "~{n} editar"
+    },
+    "-{n} 删除": {
+      "en": "-{n} remove",
+      "ja": "-{n} 削除",
+      "es": "-{n} eliminar",
+      "fr": "-{n} suppr.",
+      "de": "-{n} entf.",
+      "ru": "-{n} удал.",
+      "pt": "-{n} remover"
+    },
+    "✓ 职责列表已更新（r{rev}）": {
+      "en": "✓ Roles updated (r{rev})",
+      "ja": "✓ ロール一覧を更新しました（r{rev}）",
+      "es": "✓ Lista de roles actualizada (r{rev})",
+      "fr": "✓ Liste des rôles mise à jour (r{rev})",
+      "de": "✓ Rollenliste aktualisiert (r{rev})",
+      "ru": "✓ Список ролей обновлён (r{rev})",
+      "pt": "✓ Lista de funções atualizada (r{rev})"
+    },
+    "正在校验并写入 {rev}…": {
+      "en": "Validating and writing {rev}…",
+      "ja": "{rev} を検証して書き込み中…",
+      "es": "Validando y escribiendo {rev}…",
+      "fr": "Validation et écriture de {rev}…",
+      "de": "{rev} wird geprüft und geschrieben…",
+      "ru": "Проверка и запись {rev}…",
+      "pt": "Validando e gravando {rev}…"
+    },
+    "写入 /api/kode/delegation-roles（基于 {rev}）": {
+      "en": "Writes to /api/kode/delegation-roles (based on {rev})",
+      "ja": "/api/kode/delegation-roles に書き込み（{rev} 基準）",
+      "es": "Escribe en /api/kode/delegation-roles (basado en {rev})",
+      "fr": "Écrit dans /api/kode/delegation-roles (basé sur {rev})",
+      "de": "Schreibt nach /api/kode/delegation-roles (Basis {rev})",
+      "ru": "Запись в /api/kode/delegation-roles (на основе {rev})",
+      "pt": "Grava em /api/kode/delegation-roles (com base em {rev})"
+    },
+    "已选 {selected}/{total} 项 · 原子写入（基于 {rev}）": {
+      "en": "Selected {selected}/{total} · atomic write (based on {rev})",
+      "ja": "{selected}/{total} 件選択 · アトミック書き込み（{rev} 基準）",
+      "es": "Seleccionados {selected}/{total} · escritura atómica (basada en {rev})",
+      "fr": "{selected}/{total} sélectionnés · écriture atomique (basée sur {rev})",
+      "de": "{selected}/{total} ausgewählt · atomares Schreiben (Basis {rev})",
+      "ru": "Выбрано {selected}/{total} · атомарная запись (на основе {rev})",
+      "pt": "{selected}/{total} selecionados · gravação atômica (com base em {rev})"
+    },
+    "仅应用有效项 ({n})": {
+      "en": "Apply valid only ({n})",
+      "ja": "有効な項目のみ適用 ({n})",
+      "es": "Aplicar solo válidos ({n})",
+      "fr": "Appliquer les valides ({n})",
+      "de": "Nur gültige anwenden ({n})",
+      "ru": "Применить только валидные ({n})",
+      "pt": "Aplicar apenas válidos ({n})"
+    },
+    "应用已选 ({n})": {
+      "en": "Apply selected ({n})",
+      "ja": "選択項目を適用 ({n})",
+      "es": "Aplicar seleccionados ({n})",
+      "fr": "Appliquer la sélection ({n})",
+      "de": "Auswahl anwenden ({n})",
+      "ru": "Применить выбранные ({n})",
+      "pt": "Aplicar selecionados ({n})"
+    },
+    "已基于服务端最新 r{rev} 重算 Diff，确认无误后即可应用。": {
+      "en": "Recomputed diff against latest server revision r{rev}. Review and apply when ready.",
+      "ja": "サーバーの最新 r{rev} に基づき Diff を再計算しました。確認後に適用できます。",
+      "es": "Diff recalculado según la última revisión del servidor r{rev}. Revísalo y aplícalo cuando estés listo.",
+      "fr": "Diff recalculé à partir de la dernière révision r{rev}. Vérifiez puis appliquez.",
+      "de": "Diff anhand der neuesten Serverversion r{rev} neu berechnet. Nach Prüfung anwendbar.",
+      "ru": "Diff пересчитан по последней серверной версии r{rev}. Проверьте и примените.",
+      "pt": "Diff recalculado com base na revisão mais recente r{rev}. Revise e aplique quando estiver pronto."
+    },
+    "提示：提案原基于 r{from}，当前已基于服务端最新 r{to} 重新比对 Diff。": {
+      "en": "Note: proposal was based on r{from}; diff has been re-evaluated against latest server r{to}.",
+      "ja": "注意: 提案は元々 r{from} 基準でしたが、サーバーの最新 r{to} で Diff を再比較しています。",
+      "es": "Nota: la propuesta se basó en r{from}; el diff se recalculó con la última r{to} del servidor.",
+      "fr": "Remarque : la proposition reposait sur r{from} ; le diff a été recalculé sur la dernière r{to}.",
+      "de": "Hinweis: Der Vorschlag basierte auf r{from}; der Diff wurde mit der aktuellen Serverversion r{to} abgeglichen.",
+      "ru": "Примечание: предложение основано на r{from}; diff пересчитан по текущей версии r{to}.",
+      "pt": "Aviso: a proposta baseava-se em r{from}; o diff foi recalculado com a versão mais recente r{to}."
+    },
+    "已原子写入最新职责配置，当前共 {n} 条启用职责，路由体检全部健康。": {
+      "en": "Atomically saved latest roles ({n} enabled). Route health audit passed.",
+      "ja": "最新のロール設定をアトミックに保存しました（有効 {n} 件）。ルート健全性チェックはすべて正常です。",
+      "es": "Configuración guardada atómicamente ({n} roles activos). Auditoría de rutas saludable.",
+      "fr": "Configuration enregistrée atomiquement ({n} rôles actifs). Audit des routes sain.",
+      "de": "Rollen atomar gespeichert ({n} aktiv). Routenprüfung ohne Probleme.",
+      "ru": "Роли атомарно сохранены (активных: {n}). Проверка маршрутов пройдена успешно.",
+      "pt": "Funções salvas atomicamente ({n} ativas). Auditoria de rotas saudável."
+    },
+    "已原子写入最新职责配置，但路由体检发现 {n} 项告警，建议前往设置页查看。": {
+      "en": "Atomically saved latest roles, but route audit found {n} warnings. Check Delegation Settings.",
+      "ja": "最新のロール設定を保存しましたが、ルートチェックで {n} 件の警告が見つかりました。設定画面で確認してください。",
+      "es": "Configuración guardada, pero la auditoría detectó {n} advertencias. Revisa los ajustes.",
+      "fr": "Configuration enregistrée, mais l’audit des routes a signalé {n} avertissements. Vérifiez les paramètres.",
+      "de": "Rollen gespeichert, aber die Routenprüfung meldete {n} Warnungen. Bitte in den Einstellungen prüfen.",
+      "ru": "Роли сохранены, но проверка маршрутов нашла {n} предупреждений. Проверьте настройки.",
+      "pt": "Funções salvas, mas a auditoria encontrou {n} alertas. Verifique nas configurações."
+    },
+    "已原子写入最新职责配置，当前共 {n} 条启用职责，后续新委派即时生效。": {
+      "en": "Atomically saved latest roles ({n} enabled). Active immediately for new delegations.",
+      "ja": "最新のロール設定をアトミックに保存しました（有効 {n} 件）。以降の新規委任から即時反映されます。",
+      "es": "Configuración guardada atómicamente ({n} roles activos). Efectiva de inmediato para nuevas delegaciones.",
+      "fr": "Configuration enregistrée atomiquement ({n} rôles actifs). Effet immédiat pour les nouvelles délégations.",
+      "de": "Rollen atomar gespeichert ({n} aktiv). Gilt sofort für neue Delegationen.",
+      "ru": "Роли атомарно сохранены (активных: {n}). Применяется сразу для новых делегирований.",
+      "pt": "Funções salvas atomicamente ({n} ativas). Válido imediatamente para novas delegações."
+    },
+    "变更明细（已选 {selected}/{total}）": {
+      "en": "Changes ({selected}/{total} selected)",
+      "ja": "変更明細（{selected}/{total} 件選択）",
+      "es": "Cambios ({selected}/{total} seleccionados)",
+      "fr": "Modifications ({selected}/{total} sélectionnées)",
+      "de": "Änderungen ({selected}/{total} ausgewählt)",
+      "ru": "Изменения (выбрано {selected}/{total})",
+      "pt": "Alterações ({selected}/{total} selecionadas)"
+    },
+    "用对话配置职责": {
+      "en": "Configure roles via chat",
+      "ja": "チャットでロールを設定",
+      "es": "Configurar roles por chat",
+      "fr": "Configurer les rôles par chat",
+      "de": "Rollen per Chat konfigurieren",
+      "ru": "Настроить роли в чате",
+      "pt": "Configurar funções por chat"
+    },
+    "正在打开对话…": {
+      "en": "Opening chat…",
+      "ja": "チャットを開いています…",
+      "es": "Abriendo chat…",
+      "fr": "Ouverture du chat…",
+      "de": "Chat wird geöffnet…",
+      "ru": "Открытие чата…",
+      "pt": "Abrindo chat…"
+    },
+    "正在解析委派职责提案…": {
+      "en": "Parsing delegation role proposal…",
+      "ja": "委任ロール提案を解析中…",
+      "es": "Analizando propuesta de roles de delegación…",
+      "fr": "Analyse de la proposition de rôles de délégation…",
+      "de": "Delegationsrollen-Vorschlag wird analysiert…",
+      "ru": "Разбор предложения ролей делегирования…",
+      "pt": "Analisando proposta de funções de delegação…"
+    },
+    "正在核对当前委派职责…": {
+      "en": "Checking current delegation roles…",
+      "ja": "現在の委任ロールを確認中…",
+      "es": "Verificando roles de delegación actuales…",
+      "fr": "Vérification des rôles de délégation actuels…",
+      "de": "Aktuelle Delegationsrollen werden geprüft…",
+      "ru": "Проверка текущих ролей делегирования…",
+      "pt": "Verificando funções de delegação atuais…"
+    },
+    "同步配置中": {
+      "en": "Syncing",
+      "ja": "同期中",
+      "es": "Sincronizando",
+      "fr": "Synchronisation",
+      "de": "Wird synchronisiert",
+      "ru": "Синхронизация",
+      "pt": "Sincronizando"
+    },
+    "正在等待完整提案并比对当前配置…": {
+      "en": "Waiting for complete proposal and comparing with current config…",
+      "ja": "提案の完了を待ち、現在の設定と比較しています…",
+      "es": "Esperando la propuesta completa y comparando con la configuración actual…",
+      "fr": "En attente de la proposition complète et comparaison avec la configuration actuelle…",
+      "de": "Warte auf vollständigen Vorschlag und vergleiche mit aktueller Konfiguration…",
+      "ru": "Ожидание полного предложения и сравнение с текущей конфигурацией…",
+      "pt": "Aguardando a proposta completa e comparando com a configuração atual…"
+    },
+    "正在拉取最新职责列表与版本…": {
+      "en": "Fetching latest roles and revision…",
+      "ja": "最新のロール一覧とリビジョンを取得中…",
+      "es": "Obteniendo los últimos roles y revisión…",
+      "fr": "Récupération des derniers rôles et de la révision…",
+      "de": "Neueste Rollen und Version werden geladen…",
+      "ru": "Загрузка актуального списка ролей и версии…",
+      "pt": "Buscando funções e revisão mais recentes…"
+    },
+    "解析中…": {
+      "en": "Parsing…",
+      "ja": "解析中…",
+      "es": "Analizando…",
+      "fr": "Analyse…",
+      "de": "Analysiere…",
+      "ru": "Разбор…",
+      "pt": "Analisando…"
+    },
+    "核对中…": {
+      "en": "Checking…",
+      "ja": "確認中…",
+      "es": "Verificando…",
+      "fr": "Vérification…",
+      "de": "Prüfe…",
+      "ru": "Проверка…",
+      "pt": "Verificando…"
+    },
+    "委派职责提案校验未通过": {
+      "en": "Delegation role proposal validation failed",
+      "ja": "委任ロール提案の検証に失敗しました",
+      "es": "Error de validación de la propuesta de roles",
+      "fr": "Échec de la validation de la proposition de rôles",
+      "de": "Validierung des Delegationsrollen-Vorschlags fehlgeschlagen",
+      "ru": "Ошибка проверки предложения ролей делегирования",
+      "pt": "Falha na validação da proposta de funções"
+    },
+    "格式需修正": {
+      "en": "Invalid format",
+      "ja": "形式エラー",
+      "es": "Formato inválido",
+      "fr": "Format invalide",
+      "de": "Ungültiges Format",
+      "ru": "Неверный формат",
+      "pt": "Formato inválido"
+    },
+    "请让对话修正后重新输出委派职责提案卡。": {
+      "en": "Ask the chat to fix the proposal and output a new delegation roles card.",
+      "ja": "チャットに修正を依頼し、委任ロール提案カードを再出力してください。",
+      "es": "Pide al chat que corrija la propuesta y vuelva a emitir la tarjeta.",
+      "fr": "Demandez au chat de corriger la proposition et de réémettre la carte.",
+      "de": "Bitte den Chat um Korrektur und erneute Ausgabe der Vorschlagskarte.",
+      "ru": "Попросите чат исправить предложение и вывести карточку заново.",
+      "pt": "Peça ao chat para corrigir a proposta e emitir um novo cartão."
+    },
+    "批量更新委派职责列表": {
+      "en": "Batch update delegation roles",
+      "ja": "委任ロールの一括更新",
+      "es": "Actualización por lotes de roles de delegación",
+      "fr": "Mise à jour groupée des rôles de délégation",
+      "de": "Stapelaktualisierung der Delegationsrollen",
+      "ru": "Пакетное обновление ролей делегирования",
+      "pt": "Atualização em lote das funções de delegação"
+    },
+    "已暂不应用": {
+      "en": "Dismissed",
+      "ja": "適用見送り",
+      "es": "Descartado",
+      "fr": "Ignoré",
+      "de": "Verworfen",
+      "ru": "Отложено",
+      "pt": "Ignorado"
+    },
+    "未写入任何变更 · 如需微调可直接告诉对话重新生成": {
+      "en": "No changes written · tell the chat if you want a revised proposal",
+      "ja": "変更は書き込まれていません · 調整が必要ならチャットで再生成を依頼してください",
+      "es": "Sin cambios escritos · indica en el chat si deseas regenerar la propuesta",
+      "fr": "Aucune modification écrite · demandez au chat de régénérer si besoin",
+      "de": "Keine Änderungen gespeichert · bei Anpassungen einfach im Chat neu anfordern",
+      "ru": "Изменения не записаны · попросите чат пересоздать предложение при необходимости",
+      "pt": "Nenhuma alteração gravada · peça ao chat para regenerar se precisar ajustar"
+    },
+    "重新展开": {
+      "en": "Reopen",
+      "ja": "再展開",
+      "es": "Reabrir",
+      "fr": "Rouvrir",
+      "de": "Wieder öffnen",
+      "ru": "Развернуть снова",
+      "pt": "Reabrir"
+    },
+    "应用中": {
+      "en": "Applying",
+      "ja": "適用中",
+      "es": "Aplicando",
+      "fr": "Application",
+      "de": "Wird angewendet",
+      "ru": "Применение",
+      "pt": "Aplicando"
+    },
+    "✓ 已应用": {
+      "en": "✓ Applied",
+      "ja": "✓ 適用済み",
+      "es": "✓ Aplicado",
+      "fr": "✓ Appliqué",
+      "de": "✓ Angewendet",
+      "ru": "✓ Применено",
+      "pt": "✓ Aplicado"
+    },
+    "版本冲突 · 需重算": {
+      "en": "Revision conflict · recompute",
+      "ja": "バージョン競合 · 再計算が必要",
+      "es": "Conflicto de versión · recalcular",
+      "fr": "Conflit de version · recalculer",
+      "de": "Versionskonflikt · neu berechnen",
+      "ru": "Конфликт версий · пересчитать",
+      "pt": "Conflito de versão · recalcular"
+    },
+    "校验未通过": {
+      "en": "Validation failed",
+      "ja": "検証エラー",
+      "es": "Validación fallida",
+      "fr": "Validation échouée",
+      "de": "Validierung fehlgeschlagen",
+      "ru": "Ошибка проверки",
+      "pt": "Validação falhou"
+    },
+    "+ 新增": {
+      "en": "+ Add",
+      "ja": "+ 追加",
+      "es": "+ Añadir",
+      "fr": "+ Ajouter",
+      "de": "+ Neu",
+      "ru": "+ Доб.",
+      "pt": "+ Novo"
+    },
+    "~ 修改": {
+      "en": "~ Edit",
+      "ja": "~ 変更",
+      "es": "~ Editar",
+      "fr": "~ Modifier",
+      "de": "~ Ändern",
+      "ru": "~ Изм.",
+      "pt": "~ Editar"
+    },
+    "- 删除": {
+      "en": "- Remove",
+      "ja": "- 削除",
+      "es": "- Eliminar",
+      "fr": "- Suppr.",
+      "de": "- Entf.",
+      "ru": "- Удал.",
+      "pt": "- Remover"
+    },
+    "只读模式：开启": {
+      "en": "Read-only: On",
+      "ja": "読み取り専用: オン",
+      "es": "Solo lectura: Activado",
+      "fr": "Lecture seule : Activé",
+      "de": "Schreibgeschützt: Ein",
+      "ru": "Только чтение: Вкл",
+      "pt": "Somente leitura: Ativado"
+    },
+    "只读模式：关闭": {
+      "en": "Read-only: Off",
+      "ja": "読み取り専用: オフ",
+      "es": "Solo lectura: Desactivado",
+      "fr": "Lecture seule : Désactivé",
+      "de": "Schreibgeschützt: Aus",
+      "ru": "Только чтение: Выкл",
+      "pt": "Somente leitura: Desativado"
+    },
+    "权限与深度：继承默认": {
+      "en": "Governance: Inherit defaults",
+      "ja": "権限・深度: デフォルトを継承",
+      "es": "Gobernanza: Heredar valores por defecto",
+      "fr": "Gouvernance : Hériter par défaut",
+      "de": "Grenzen: Standard erben",
+      "ru": "Ограничения: по умолчанию",
+      "pt": "Governança: Herdar padrões"
+    },
+    "目标伙伴（bot_id）": {
+      "en": "Target partner (bot_id)",
+      "ja": "対象パートナー（bot_id）",
+      "es": "Compañero objetivo (bot_id)",
+      "fr": "Partenaire cible (bot_id)",
+      "de": "Ziel-Partner (bot_id)",
+      "ru": "Целевой партнёр (bot_id)",
+      "pt": "Parceiro de destino (bot_id)"
+    },
+    "绑定 Agent 与模型": {
+      "en": "Bound Agent & model",
+      "ja": "バインド Agent・モデル",
+      "es": "Agent y modelo vinculados",
+      "fr": "Agent et modèle liés",
+      "de": "Gebundener Agent & Modell",
+      "ru": "Привязанный Agent и модель",
+      "pt": "Agent e modelo vinculados"
+    },
+    "精确路由 · 无静默降级": {
+      "en": "Exact routing · no silent fallback",
+      "ja": "厳密ルーティング · サイレント降格なし",
+      "es": "Enrutamiento exacto · sin degradación silenciosa",
+      "fr": "Routage exact · sans repli silencieux",
+      "de": "Exaktes Routing · kein stilles Fallback",
+      "ru": "Точная маршрутизация · без тихого отката",
+      "pt": "Roteamento exato · sem fallback silencioso"
+    },
+    "Fast: 开启": {
+      "en": "Fast: On",
+      "ja": "Fast: オン",
+      "es": "Fast: Activado",
+      "fr": "Fast : Activé",
+      "de": "Fast: Ein",
+      "ru": "Fast: Вкл",
+      "pt": "Fast: Ativado"
+    },
+    "Fast: 关闭": {
+      "en": "Fast: Off",
+      "ja": "Fast: オフ",
+      "es": "Fast: Desactivado",
+      "fr": "Fast : Désactivé",
+      "de": "Fast: Aus",
+      "ru": "Fast: Выкл",
+      "pt": "Fast: Desativado"
+    },
+    "治理与边界": {
+      "en": "Governance & limits",
+      "ja": "ガバナンスと上限",
+      "es": "Gobernanza y límites",
+      "fr": "Gouvernance et limites",
+      "de": "Governance & Grenzen",
+      "ru": "Ограничения и права",
+      "pt": "Governança e limites"
+    },
+    "展开全部 ▾": {
+      "en": "Expand all ▾",
+      "ja": "すべて展開 ▾",
+      "es": "Expandir todo ▾",
+      "fr": "Tout afficher ▾",
+      "de": "Alles anzeigen ▾",
+      "ru": "Развернуть ▾",
+      "pt": "Expandir tudo ▾"
+    },
+    "收起描述 ▴": {
+      "en": "Hide description ▴",
+      "ja": "説明を折りたたむ ▴",
+      "es": "Ocultar descripción ▴",
+      "fr": "Masquer la description ▴",
+      "de": "Beschreibung ausblenden ▴",
+      "ru": "Скрыть описание ▴",
+      "pt": "Ocultar descrição ▴"
+    },
+    "展开描述 ▾": {
+      "en": "Show description ▾",
+      "ja": "説明を展開 ▾",
+      "es": "Mostrar descripción ▾",
+      "fr": "Afficher la description ▾",
+      "de": "Beschreibung anzeigen ▾",
+      "ru": "Показать описание ▾",
+      "pt": "Mostrar descrição ▾"
+    },
+    "与当前服务端配置一致（无字段变化）": {
+      "en": "Matches current server config (no field changes)",
+      "ja": "現在のサーバー設定と一致（フィールド変更なし）",
+      "es": "Coincide con la configuración actual (sin cambios)",
+      "fr": "Identique à la configuration actuelle (aucun changement)",
+      "de": "Entspricht der aktuellen Serverkonfiguration (keine Änderungen)",
+      "ru": "Совпадает с текущей конфигурацией сервера (без изменений)",
+      "pt": "Igual à configuração atual do servidor (sem alterações)"
+    },
+    "收起描述变更 ▴": {
+      "en": "Hide description diff ▴",
+      "ja": "説明の差分を折りたたむ ▴",
+      "es": "Ocultar diff de descripción ▴",
+      "fr": "Masquer le diff de description ▴",
+      "de": "Beschreibungs-Diff ausblenden ▴",
+      "ru": "Скрыть diff описания ▴",
+      "pt": "Ocultar diff da descrição ▴"
+    },
+    "展开描述变更 Diff ▾": {
+      "en": "Show description diff ▾",
+      "ja": "説明の差分を展開 ▾",
+      "es": "Ver diff de descripción ▾",
+      "fr": "Voir le diff de description ▾",
+      "de": "Beschreibungs-Diff anzeigen ▾",
+      "ru": "Показать diff описания ▾",
+      "pt": "Ver diff da descrição ▾"
+    },
+    "确认后将从职责列表移除": {
+      "en": "Will be removed from delegation roles upon confirmation",
+      "ja": "確認後に委任ロール一覧から削除されます",
+      "es": "Se eliminará de la lista de roles al confirmar",
+      "fr": "Sera supprimé de la liste des rôles après confirmation",
+      "de": "Wird nach Bestätigung aus der Rollenliste entfernt",
+      "ru": "Будет удалено из списка ролей после подтверждения",
+      "pt": "Será removido da lista de funções após confirmação"
+    },
+    "默认启用": {
+      "en": "Enabled by default",
+      "ja": "デフォルトで有効",
+      "es": "Activado por defecto",
+      "fr": "Activé par défaut",
+      "de": "Standardmäßig aktiv",
+      "ru": "Включено по умолчанию",
+      "pt": "Ativado por padrão"
+    },
+    "默认停用": {
+      "en": "Disabled by default",
+      "ja": "デフォルトで無効",
+      "es": "Desactivado por defecto",
+      "fr": "Désactivé par défaut",
+      "de": "Standardmäßig deaktiviert",
+      "ru": "Отключено по умолчанию",
+      "pt": "Desativado por padrão"
+    },
+    "HTTP 409 · 乐观锁保护，未覆盖最新保存": {
+      "en": "HTTP 409 · Optimistic lock prevented overwriting newer changes",
+      "ja": "HTTP 409 · 楽観ロックにより最新の保存を上書きせず保護しました",
+      "es": "HTTP 409 · Bloqueo optimista: no se sobrescribieron cambios recientes",
+      "fr": "HTTP 409 · Verrou optimiste : aucune modification récente écrasée",
+      "de": "HTTP 409 · Optimistische Sperre verhindert Überschreiben neuer Änderungen",
+      "ru": "HTTP 409 · Оптимистичная блокировка защитила более новые изменения",
+      "pt": "HTTP 409 · Bloqueio otimista impediu sobrescrever alterações recentes"
+    },
+    "存在校验异常项：可取消勾选异常项后应用有效项": {
+      "en": "Some items failed validation: uncheck invalid items to apply valid ones",
+      "ja": "検証エラーの項目があります。異常項目のチェックを外して有効な項目のみ適用できます",
+      "es": "Hay elementos con errores: desmárcalos para aplicar el resto",
+      "fr": "Certains éléments ont échoué : décochez-les pour appliquer les valides",
+      "de": "Einige Einträge sind ungültig: abwählen, um gültige Einträge anzuwenden",
+      "ru": "Есть ошибки проверки: снимите отметки с проблемных пунктов, чтобы применить остальные",
+      "pt": "Há itens com erro: desmarque os inválidos para aplicar os válidos"
+    },
+    "校验失败 · 未写入配置": {
+      "en": "Validation failed · nothing written",
+      "ja": "検証失敗 · 設定は未変更",
+      "es": "Validación fallida · sin cambios guardados",
+      "fr": "Validation échouée · aucune écriture",
+      "de": "Validierung fehlgeschlagen · nichts gespeichert",
+      "ru": "Ошибка проверки · конфигурация не изменена",
+      "pt": "Validação falhou · nada gravado"
+    },
+    "去设置查看 ↗": {
+      "en": "View in Settings ↗",
+      "ja": "設定で確認 ↗",
+      "es": "Ver en Configuración ↗",
+      "fr": "Voir dans les paramètres ↗",
+      "de": "In Einstellungen ansehen ↗",
+      "ru": "Открыть в настройках ↗",
+      "pt": "Ver nas Configurações ↗"
+    },
+    "去设置查看": {
+      "en": "View in Settings",
+      "ja": "設定で確認",
+      "es": "Ver en Configuración",
+      "fr": "Voir dans les paramètres",
+      "de": "In Einstellungen ansehen",
+      "ru": "Открыть в настройках",
+      "pt": "Ver nas Configurações"
+    },
+    "正在拉取…": {
+      "en": "Fetching…",
+      "ja": "取得中…",
+      "es": "Obteniendo…",
+      "fr": "Récupération…",
+      "de": "Wird geladen…",
+      "ru": "Загрузка…",
+      "pt": "Buscando…"
+    },
+    "基于最新 revision 重算 Diff": {
+      "en": "Recompute diff from latest revision",
+      "ja": "最新リビジョンで Diff を再計算",
+      "es": "Recalcular diff desde la última revisión",
+      "fr": "Recalculer le diff sur la dernière révision",
+      "de": "Diff mit neuester Version neu berechnen",
+      "ru": "Пересчитать diff по последней версии",
+      "pt": "Recalcular diff da revisão mais recente"
+    },
+    "暂不应用": {
+      "en": "Not now",
+      "ja": "今は適用しない",
+      "es": "Ahora no",
+      "fr": "Pas maintenant",
+      "de": "Nicht jetzt",
+      "ru": "Не сейчас",
+      "pt": "Agora não"
+    },
+    "确认添加职责": {
+      "en": "Confirm & add role",
+      "ja": "ロールの追加を確認",
+      "es": "Confirmar y añadir rol",
+      "fr": "Confirmer et ajouter le rôle",
+      "de": "Rolle bestätigen & hinzufügen",
+      "ru": "Подтвердить и добавить роль",
+      "pt": "Confirmar e adicionar função"
+    },
+    "版本冲突（409）：": {
+      "en": "Revision conflict (409): ",
+      "ja": "バージョン競合（409）: ",
+      "es": "Conflicto de versión (409): ",
+      "fr": "Conflit de version (409) : ",
+      "de": "Versionskonflikt (409): ",
+      "ru": "Конфликт версий (409): ",
+      "pt": "Conflito de versão (409): "
+    },
+    "职责配置已更新，未覆盖最新保存。点击下方按钮将拉取最新职责列表并重新计算 Diff。": {
+      "en": "Delegation roles were updated elsewhere; newer changes were not overwritten. Click below to fetch the latest list and recompute the diff.",
+      "ja": "委任ロール設定が他所で更新されたため上書きしませんでした。下のボタンで最新一覧を取得し Diff を再計算してください。",
+      "es": "La configuración de roles se actualizó en otro lugar; no se sobrescribió. Pulsa abajo para obtener la última lista y recalcular el diff.",
+      "fr": "La configuration des rôles a été modifiée ailleurs sans écrasement. Cliquez ci-dessous pour charger la dernière liste et recalculer le diff.",
+      "de": "Die Delegationsrollen wurden anderweitig aktualisiert und nicht überschrieben. Klicken Sie unten, um die neueste Liste zu laden und den Diff neu zu berechnen.",
+      "ru": "Настройки ролей были обновлены в другом месте и не перезаписаны. Нажмите кнопку ниже, чтобы загрузить актуальный список и пересчитать diff.",
+      "pt": "As funções de delegação foram atualizadas em outro lugar e não foram sobrescritas. Clique abaixo para buscar a lista mais recente e recalcular o diff."
+    },
+    "全部取消勾选": {
+      "en": "Unselect all",
+      "ja": "すべて選択解除",
+      "es": "Desmarcar todo",
+      "fr": "Tout désélectionner",
+      "de": "Alle abwählen",
+      "ru": "Снять все отметки",
+      "pt": "Desmarcar tudo"
+    },
+    "全选全部变更": {
+      "en": "Select all changes",
+      "ja": "すべての変更を選択",
+      "es": "Seleccionar todos los cambios",
+      "fr": "Tout sélectionner",
+      "de": "Alle Änderungen auswählen",
+      "ru": "Выбрать все изменения",
+      "pt": "Selecionar todas as alterações"
+    },
+    "主会话 (main)": {
+      "en": "Main session (main)",
+      "ja": "メインセッション (main)",
+      "es": "Sesión principal (main)",
+      "fr": "Session principale (main)",
+      "de": "Hauptsitzung (main)",
+      "ru": "Основная сессия (main)",
+      "pt": "Sessão principal (main)"
+    },
+    "子会话 (child)": {
+      "en": "Child session (child)",
+      "ja": "子セッション (child)",
+      "es": "Subsesión (child)",
+      "fr": "Sous-session (child)",
+      "de": "Untersitzung (child)",
+      "ru": "Дочерняя сессия (child)",
+      "pt": "Subsessão (child)"
+    },
+    "发到伙伴主会话 (main)": {
+      "en": "Send to partner main session (main)",
+      "ja": "パートナーのメインセッションへ送信 (main)",
+      "es": "Enviar a la sesión principal del compañero (main)",
+      "fr": "Envoyer à la session principale du partenaire (main)",
+      "de": "An Hauptsitzung des Partners senden (main)",
+      "ru": "В основную сессию партнёра (main)",
+      "pt": "Enviar para sessão principal do parceiro (main)"
+    },
+    "开新子会话 (child)": {
+      "en": "Open new child session (child)",
+      "ja": "新しい子セッションを開く (child)",
+      "es": "Abrir nueva subsesión (child)",
+      "fr": "Ouvrir une nouvelle sous-session (child)",
+      "de": "Neue Untersitzung öffnen (child)",
+      "ru": "Новая дочерняя сессия (child)",
+      "pt": "Abrir nova subsessão (child)"
+    },
+    "投递模式": {
+      "en": "Delivery mode",
+      "ja": "配信モード",
+      "es": "Modo de entrega",
+      "fr": "Mode de livraison",
+      "de": "Zustellmodus",
+      "ru": "Режим доставки",
+      "pt": "Modo de entrega"
+    },
+    "目标伙伴": {
+      "en": "Target partner",
+      "ja": "対象パートナー",
+      "es": "Compañero objetivo",
+      "fr": "Partenaire cible",
+      "de": "Ziel-Partner",
+      "ru": "Целевой партнёр",
+      "pt": "Parceiro de destino"
+    },
+    "模型参数": {
+      "en": "Model params",
+      "ja": "モデル引数",
+      "es": "Parámetros del modelo",
+      "fr": "Paramètres du modèle",
+      "de": "Modellparameter",
+      "ru": "Параметры модели",
+      "pt": "Parâmetros do modelo"
+    },
+    "启用状态": {
+      "en": "Enabled",
+      "ja": "有効状態",
+      "es": "Estado",
+      "fr": "Statut",
+      "de": "Status",
+      "ru": "Статус",
+      "pt": "Status"
     }
   }
 }

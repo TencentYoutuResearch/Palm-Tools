@@ -47,6 +47,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include memory-page.js
   // @include desktop-panels.js
   // @include delegation-settings.js
+  // @include delegation-roles-card.js
   // @include settings-page.js
   // @include agent-appearance-and-model.js
   // @include session-lifecycle-tree.js
@@ -503,6 +504,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-bots' }, ({ renderFactorySlot } = {}) => h(KodeBotsPage, { slots: scope.slots, renderFactorySlot, ui: () => scope.get('uiWorkspace'), leave: () => scope.layout.selectPanel(null) })))
       // A 创建伙伴 conversation ends with a kode-bot block: show it as a card to confirm.
       scope.slots.inject('conversation.chat.markdown.fence', () => scope.slots.register({ name: 'conversation.chat.markdown.fence', key: 'kode-bot', id: 'kode-bot-proposal' }, BotProposalCard))
+      // A delegation-roles edit/create proposal ends with a kode-delegation-roles block: show R1 ledger card to confirm.
+      scope.slots.inject('conversation.chat.markdown.fence', () => scope.slots.register({ name: 'conversation.chat.markdown.fence', key: 'kode-delegation-roles', id: 'kode-delegation-roles-proposal' }, DelegationRolesProposalCard))
       const openBotSession = async id => {
         scope.layout.selectPanel(null)
         if ((transport?.current ?? 'local') !== 'local') {

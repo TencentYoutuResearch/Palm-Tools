@@ -1449,6 +1449,7 @@
     const [editing, setEditing] = useState(null)
     const [draft, setDraft] = useState(null)
     const [filter, setFilter] = useState('all')
+    const [editorBusy, setEditorBusy] = useState(false)
     const guard = useRef(false)
     const rev = useRef(null)
     const active = useRef(null)
@@ -1554,6 +1555,19 @@
       onCancel: () => setEditing(null),
     })
     const canAdd = !loading && !blocked && !draft && (profiles.length > 0 || bots.some(b => b && !isBotRecordUnavailable(b))) && roles.length < 64
+    const openDelegationEditor = async () => {
+      if (editorBusy || typeof botsCall !== 'function') return
+      setEditorBusy(true)
+      setSt((s) => ({ ...s, error: '' }))
+      try {
+        const result = await botsCall({ action: 'delegation_editor', idempotency_key: `delegation-editor-${Date.now()}` })
+        if (result?.sessionId && typeof openBotChat === 'function') await openBotChat(result.sessionId)
+      } catch (e) {
+        setSt((s) => ({ ...s, error: String((e && e.message) || e) }))
+      } finally {
+        setEditorBusy(false)
+      }
+    }
     return h('section', { className: 'kode-agent-settings', 'aria-label': '会话委派' },
       h('div', { className: 'kode-settings-group', 'aria-label': '委派触发与职责' },
         h(SettingsTitle, { icon: IconHubOutlineRegular, note: '为每类职责指定 Agent / 模型直跑，或直接委派给已配置的伙伴。' }, '委派触发与职责'),
@@ -1571,7 +1585,13 @@
         h(SettingsAddButton, {
           disabled: !canAdd,
           onClick: () => { setEditing(null); setDraft({ id: crypto.randomUUID(), name: '', description: '', targetKind: 'agent', profileId: profiles[0]?.id || '', botSessionMode: 'child', enabled: true }) },
-        }, '添加职责')),
+        }, '添加职责'),
+        typeof botsCall === 'function' && typeof openBotChat === 'function' && h(Button, {
+          variant: 'outline',
+          className: 'kode-agent-add',
+          disabled: editorBusy || loading,
+          onClick: () => { void openDelegationEditor() },
+        }, editorBusy ? '正在打开对话…' : '用对话配置职责')),
       draft && h('div', { className: 'kode-settings-group' },
         h('div', { className: 'kode-agent-row-head' }, h('strong', { className: 'kode-agent-version-identity' }, '新职责'),
           h(DelegationRoleToggle, { label: '启用新职责', checked: draft.enabled, disabled: blocked,

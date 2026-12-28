@@ -613,7 +613,7 @@ export async function apply(ctx, config = {}) {
         },
       }))
     }
-    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session.', sessionListParameters, async (args, signal, settings) => {
+    add('kode_sessions_list', 'Find local and SSH-connected conversations by human-readable title. Read saved execution Hosts, enabled delegationRoles, and the current delegationTrigger and sessionNaming rules before creating a helper. Inspect matches and disambiguate duplicate names before sending; never guess addresses. Use the address returned with the selected session. When the user asks to create, edit, or delete delegationRoles, inspect delegationRoles, agentConfigurations, and bots first, do not write config files directly, and reply with a single ```kode-delegation-roles JSON proposal block ({ version: 1, scope: "global", operations }) for the user to confirm.', sessionListParameters, async (args, signal, settings) => {
       const sessionCatalog = await readSessionCatalog(agent.id, signal).catch(() => null)
       const delegationTrigger = delegationTriggerPolicy(settings, sessionCatalog)
       const catalog = {
