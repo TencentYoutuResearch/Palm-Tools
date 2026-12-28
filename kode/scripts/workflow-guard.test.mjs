@@ -93,7 +93,8 @@ test('verify-plan reuses a run only by jobs that ci.yml runs on the scarce runne
 
 test('cargo test reports every failing binary', () => {
   const problems = changed('ci', ci => {
-    ci.jobs.headless.steps = ci.jobs.headless.steps.map(step => ({ ...step, run: step.run?.replace(' --no-fail-fast', '') }));
+    const step = ci.jobs.headless.steps.find(step => step.run?.includes(' --no-fail-fast'));
+    step.run = step.run.replace(' --no-fail-fast', '');
   });
   assert.deepEqual(problems, ['.github/workflows/ci.yml: headless runs cargo test without --no-fail-fast; a failing binary hides the ones after it']);
 });
@@ -220,4 +221,15 @@ test('workflow YAML keeps the on key', () => {
   assert.deepEqual(parseYaml('on:\n  push: [main]\njobs:\n  a:\n    if: ${{ always() }}\n    runs-on: ubuntu-latest\n'),
     { on: { push: ['main'] }, jobs: { a: { if: '${{ always() }}', 'runs-on': 'ubuntu-latest' } } });
   assert.throws(() => parseYaml('jobs: [unclosed'), /needs Ruby/);
+});
+
+test('Rust workspace gate rejects narrower paths, features and conditions', () => {
+  for (const token of ['kode/vendor/', '--all-features', 'outputs.rust']) {
+    const errors = changed('checks', workflow => {
+      for (const step of workflow.jobs['session-contracts'].steps) {
+        for (const key of ['run', 'if']) if (step[key]) step[key] = step[key].replaceAll(token, '');
+      }
+    });
+    assert.ok(errors.some(error => error.includes('Rust workspace gate')), token);
+  }
 });

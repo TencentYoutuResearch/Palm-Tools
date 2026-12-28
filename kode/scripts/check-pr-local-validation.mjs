@@ -8,7 +8,7 @@
  * The check reads the pull_request event payload locally (no network, no gh
  * call), so it adds seconds to the lightweight PR job rather than queueing an
  * extra runner. Missing fields are reported as ::warning:: annotations and a
- * step-summary record. Fix/refactor titles and --strict make missing fields fatal.
+ * step-summary record. Ready PRs fail on missing fields. Drafts only warn.
  *
  * Before a merge, `--main <ref>` also requires the base_sha of the block to be
  * the commit that ref names: a validation run on an older main says nothing
@@ -67,7 +67,7 @@ function readCommands(text) {
 }
 
 /** Machine-checkable existence check for the block and its required fields. */
-export function evaluateBody(body, title = '') {
+export function evaluateBody(body, title = '', paths = []) {
   const section = validationBlock(body);
   const fields = { base_sha: null, commands: [], passed: null, failed: null, skipped: null };
   if (!section) return { heading: null, fields, missing: [...FIELD_NAMES], ok: false };
@@ -78,14 +78,21 @@ export function evaluateBody(body, title = '') {
     const value = fields[name];
     return Array.isArray(value) ? value.length === 0 : value === null;
   });
-  if (fixOrRefactor(title)) {
-    const declaration = name => new RegExp(
-      `^[ \\t]*(?:[-*][ \\t]+)?${name}[ \\t]*:[ \\t]*(\\S[^\\r\\n]*)`, 'im',
-    ).exec(section.text)?.[1].trim();
-    for (const label of ['write source', 'read source', 'consumers']) {
-      fields[label] = declaration(label) ?? null;
-      if (!fields[label]) missing.push(label);
-    }
+  const shared = paths.some(path => /^kode\/crates\/kode-(memory|core|protocol|relay-protocol)\//.test(path));
+  const rust = paths.some(path => /^kode\/(crates\/|vendor\/|apps\/gui\/src-tauri\/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)|\.rs$/.test(path));
+  if (rust && !fields.commands.some(command => /(?:^|[\s/])verify\.mjs\b|(?:^|\s)--workspace\b|\bdesktop-engine\b/.test(command))) {
+    missing.push('Rust commands (verify.mjs, --workspace or desktop-engine)');
+  }
+  const declaration = name => new RegExp(
+    `^[ \\t]*(?:[-*][ \\t]+)?${name}[ \\t]*:[ \\t]*(\\S[^\\r\\n]*)`, 'im',
+  ).exec(section.text)?.[1].trim();
+  const impact = fixOrRefactor(title);
+  const labels = impact ? ['write source', 'read source', 'consumers'] : shared ? ['consumers'] : [];
+  for (const label of labels) {
+    fields[label] = declaration(label) ?? null;
+    if (!fields[label]) missing.push(label);
+  }
+  if (impact) {
     fields['fallback or guard removed'] = declaration('fallback or guard removed')?.toLowerCase() ?? null;
     if (!['yes', 'no'].includes(fields['fallback or guard removed'])) {
       missing.push('fallback or guard removed (yes/no)');
@@ -143,13 +150,16 @@ export function main(argv = process.argv.slice(2), env = process.env, { cwd } = 
     options: {
       event: { type: 'string' }, body: { type: 'string' }, 'body-file': { type: 'string' },
       title: { type: 'string' }, strict: { type: 'boolean' }, json: { type: 'boolean' },
-      main: { type: 'string' },
+      main: { type: 'string' }, 'diff-base': { type: 'string' },
     },
   });
   const pr = readPullRequest(values, env);
   const title = values.title ?? pr.title ?? '';
-  const strict = values.strict || fixOrRefactor(title);
-  const result = evaluateBody(pr.body ?? '', title);
+  const strict = pr.draft !== true && (values.strict || pr.draft === false || fixOrRefactor(title));
+  const paths = values['diff-base'] ? execFileSync('git',
+    ['diff', '--name-only', '--no-renames', '-z', values['diff-base'], 'HEAD', '--'],
+    { cwd, encoding: 'utf8' }).split('\0').filter(Boolean) : [];
+  const result = evaluateBody(pr.body ?? '', title, paths);
   // A base that is not the current main fails whatever --strict says: the
   // caller asked for the comparison in order to gate a merge on it.
   const stale = values.main ? staleBase(pr.body ?? '', values.main, cwd === undefined ? {} : { cwd }) : null;

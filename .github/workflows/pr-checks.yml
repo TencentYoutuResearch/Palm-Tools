@@ -2,7 +2,7 @@ name: PR checks
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
 
       - name: Check PR local validation block
         # Reads the event payload locally; no API call and no extra runner.
-        run: node kode/scripts/check-pr-local-validation.mjs --event "$GITHUB_EVENT_PATH"
+        run: node kode/scripts/check-pr-local-validation.mjs --strict --diff-base HEAD^1 --event "$GITHUB_EVENT_PATH"
 
       - name: Enforce invariant ratchet
         env:
@@ -121,10 +121,9 @@ jobs:
             shift
             if changed "$@"; then echo "$name=true" >> "$GITHUB_OUTPUT"; fi
           }
-          select_check session .github/workflows/pr-checks.yml kode/Cargo.toml kode/Cargo.lock \
-            kode/crates/kode-bridge/src/messaging/ kode/crates/kode-bridge/src/{cloud_sync,hosted_sessions,runtime,session_mcp}.rs \
-            kode/apps/gui/src-tauri/src/model_monitor.rs kode/integrations/dsh/
-          select_check gui kode/apps/gui/src-tauri/src/model_monitor.rs
+          select_check rust .github/workflows/pr-checks.yml kode/Cargo.toml kode/Cargo.lock kode/rust-toolchain.toml kode/crates/ kode/apps/gui/src-tauri/ kode/vendor/
+          select_check protocol kode/crates/kode-protocol/
+          select_check gui kode/apps/gui/src-tauri/
           # A package that changed runs its whole suite. The hand-picked test
           # files this replaces let #280, #301 and #303 reach main with red tests.
           select_check dsh .github/workflows/pr-checks.yml kode/integrations/dsh/ kode/crates/kode-bridge/src/
@@ -165,17 +164,21 @@ jobs:
         if: steps.changes.outputs.timers == 'true'
         run: node --test kode/integrations/dsh/test/subsecond-timers.test.js
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.changes.outputs.session == 'true' || steps.changes.outputs.bridge == 'true'
+        if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.bridge == 'true'
         with:
           toolchain: '1.89'
       - uses: Swatinem/rust-cache@v2
-        if: steps.changes.outputs.session == 'true' || steps.changes.outputs.bridge == 'true'
+        if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.bridge == 'true'
         with:
           workspaces: kode
-      - name: Compile Bridge production targets
-        if: steps.changes.outputs.session == 'true'
+      - name: Compile Rust workspace with every feature
+        if: steps.changes.outputs.rust == 'true'
         working-directory: kode
-        run: cargo check --locked -p kode-bridge --lib --bins
+        run: cargo check --locked --workspace --exclude kode-gui --all-features --all-targets
+      - name: Test protocol compatibility and guardrails
+        if: steps.changes.outputs.protocol == 'true'
+        working-directory: kode
+        run: cargo test --locked -p kode-protocol
       - name: Install Linux GUI build dependencies
         if: steps.changes.outputs.gui == 'true'
         run: |
@@ -187,7 +190,7 @@ jobs:
         env:
           # Compile-only check: the release job supplies the actual sidecars.
           TAURI_CONFIG: '{"bundle":{"externalBin":null}}'
-        run: cargo check --locked -p kode-gui
+        run: cargo check --locked -p kode-gui --all-features --all-targets
       - name: Test the Bridge library
         if: steps.changes.outputs.bridge == 'true'
         working-directory: kode

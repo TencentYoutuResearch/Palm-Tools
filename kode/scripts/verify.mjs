@@ -10,6 +10,8 @@ const tiers = ['lint', 'unit', 'contract', 'integration', 'e2e', 'formal'];
 
 export function rustEnvironment(environment) {
   const env = { ...environment, KODE_WORKBENCH_CONNECTION: '' };
+  delete env.KODE_ENGINE_LOG_DIR;
+  delete env.KODE_ENGINE_RESOURCES;
   delete env.KODE_GUI_RUNTIME;
   delete env.KODE_SPECOPS_BIN;
   return env;
@@ -94,14 +96,23 @@ export function planVerification(paths, tier, crateName) {
   ))].sort();
   const workspace = paths.some((path) => /^kode\/(Cargo\.toml|rust-toolchain\.toml)$/.test(path))
     || (!crates.length && paths.includes("kode/Cargo.lock"));
-  if (workspace || crates.length) {
-    const selection = workspace
-      ? ['--workspace']
-      : [...new Set(crates.map(crateName).filter(Boolean))].flatMap((name) => ['-p', name]);
+  if (workspace || crates.length || changed('kode/vendor/')) {
+    const targets = ['--all-features', '--all-targets'];
+    add('lint', 'kode', 'cargo', ['check', '--locked', '--workspace', '--exclude', 'kode-gui', ...targets], 'rust');
+    if (crates.includes('apps/gui/src-tauri')) {
+      add('lint', 'kode', 'cargo', ['check', '--locked', '-p', 'kode-gui', ...targets], 'rust');
+    }
+    const names = new Set(crates.map(crateName).filter(Boolean));
+    const desktop = workspace || names.has('kode-cli') || names.has('kode-engine');
+    if (desktop) names.add('kode-cli');
+    const selection = workspace ? ['--workspace'] : [...names].flatMap(name => ['-p', name]);
     if (selection.length) {
-      add('lint', 'kode', 'cargo', ['check', ...selection], 'rust');
-      add('unit', 'kode', 'cargo', ['test', '--lib', ...selection, '--', '--test-threads=1'], 'rust');
-      if (tier !== 'auto' || paths.some((path) => /^kode\/crates\/[^/]+\/tests\//.test(path))) {
+      if (desktop) selection.push('--features', 'kode-cli/desktop-engine');
+      const suites = !workspace && names.size === 1 && names.has('kode-cli') ? [] : ['--lib'];
+      if (desktop) suites.push('--bins');
+      if (workspace || names.has('kode-protocol')) suites.push('--tests');
+      add('unit', 'kode', 'cargo', ['test', ...suites, ...selection, '--', '--test-threads=1'], 'rust');
+      if ((tier === 'integration' || !suites.includes('--tests')) && (tier !== 'auto' || paths.some((path) => /^kode\/crates\/[^/]+\/tests\//.test(path)))) {
         add('integration', 'kode', 'cargo', ['test', '--tests', ...selection, '--', '--test-threads=1'], 'rust');
       }
     }
@@ -168,7 +179,7 @@ function main() {
   }
   if (values['body-file']) {
     checks.push({ tier: 'ratchet', cwd: 'kode', command: 'node', environment: 'inherit',
-      args: ['scripts/check-pr-local-validation.mjs', '--body-file', resolve(root, values['body-file']),
+      args: ['scripts/check-pr-local-validation.mjs', '--body-file', resolve(root, values['body-file']), '--diff-base', base,
         ...(values.strict ? ['--strict'] : []), ...(gate === 'pre-merge' ? ['--main', values.main] : [])] });
   }
   const results = [];
