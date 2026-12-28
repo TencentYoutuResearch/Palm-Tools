@@ -210,7 +210,7 @@ impl Default for UiConfig {
 }
 
 /// Match DSH's executable order, including installations exposing only the old name.
-pub const CURSOR_COMMANDS: [&str; 2] = ["agent", "cursor-agent"];
+pub const CURSOR_COMMANDS: [&str; 2] = ["grok", "cursor-agent"];
 
 fn cursor_command(mut installed: impl FnMut(&str) -> bool) -> &'static str {
     CURSOR_COMMANDS
@@ -450,7 +450,8 @@ impl Config {
                             }
                             if existing.command == v.command
                                 || (k == "cursor"
-                                    && CURSOR_COMMANDS.contains(&existing.command.as_str()))
+                                    && (CURSOR_COMMANDS.contains(&existing.command.as_str())
+                                        || existing.command == "agent"))
                             {
                                 if existing.mcp_setup.is_none() {
                                     existing.mcp_setup = v.mcp_setup;
@@ -757,10 +758,13 @@ permission_mode_flag = "--custom-permission"
     }
 
     #[test]
-    fn cursor_prefers_agent_and_supports_legacy_installs() {
-        assert_eq!(cursor_command(|_| true), "agent");
-        assert_eq!(cursor_command(|name| name == "cursor-agent"), "cursor-agent");
-        assert_eq!(cursor_command(|_| false), "agent");
+    fn cursor_prefers_grok_and_supports_legacy_installs() {
+        assert_eq!(cursor_command(|_| true), "grok");
+        assert_eq!(
+            cursor_command(|name| name == "cursor-agent"),
+            "cursor-agent"
+        );
+        assert_eq!(cursor_command(|_| false), "grok");
     }
 
     /// 回归:2026-06 预置的一批常见 AI CLI 都在默认列表里,且出厂 enabled == None

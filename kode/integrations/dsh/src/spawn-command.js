@@ -110,3 +110,7 @@ export function terminateProcessTree(child, { platform = process.platform } = {}
     killer.once('exit', () => resolveTermination())
   })
 }
+
+export function isGrokExecutable(command) {
+  return ['grok', 'agent-host', 'gork'].includes(executableName(command ?? ''))
+}

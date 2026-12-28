@@ -1,4 +1,6 @@
 /** Resolve defaults on the executing Host; never use a GUI launcher as a CLI. */
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { readdirSync } from 'node:fs'
 import { access, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
@@ -55,33 +57,41 @@ export function effectiveCliPath(path, { home = homedir() } = {}) {
   return dirs.join(delimiter)
 }
 
-export async function findExecutable(command, path = undefined, cwd = process.cwd()) {
+export async function findExecutable(command, path = undefined, cwd = process.cwd(), env = process.env) {
   if (!command) return
   const explicitPath = command.includes('/') || command.includes(sep)
   const searchPath = effectiveCliPath(path)
-  const directories = explicitPath ? [''] : searchPath.split(delimiter).filter(Boolean)
+  const grok = command === 'grok'
+  const home = env.HOME || homedir()
+  const preferred = grok ? [join(env.GROK_HOME || join(home, '.grok'), 'bin'), join(home, '.local', 'bin')] : []
+  const directories = explicitPath ? [''] : [...new Set([...preferred, ...searchPath.split(delimiter).filter(Boolean)])]
   const suffixes = process.platform === 'win32' && !extname(command) ? WINDOWS_EXECUTABLE_SUFFIXES : ['']
   for (const directory of directories) {
     for (const suffix of suffixes) {
       const candidate = resolve(cwd, directory, command + suffix)
       try {
         await access(candidate, constants.X_OK)
-        if ((await stat(candidate)).isFile()) return candidate
+        if (!(await stat(candidate)).isFile()) continue
+        if (grok && !preferred.includes(directory)) {
+          const { stdout } = await promisify(execFile)(candidate, ['--version'], { timeout: 3000, windowsHide: true, env })
+          if (!/\bv?2\.\d+\.\d+\b/.test(stdout)) continue
+        }
+        return candidate
       } catch { /* try the next candidate */ }
     }
   }
 }
 export async function requireProfileExecutable(profile, cwd) {
-  if (profile.type !== 'dsh' && !await findExecutable(profile.executable, profile.env?.PATH, cwd)) {
+  if (profile.type !== 'dsh' && !await findExecutable(profile.executable, profile.env?.PATH, cwd, { ...process.env, ...profile.env })) {
     throw new Error(`所选执行主机未找到 ${profile.name} 的 CLI，请先在该主机安装或更新 Agent 配置。`)
   }
 }
 
-export async function agentDefaults(path = undefined) {
+export async function agentDefaults(path = undefined, env = process.env) {
   const types = structuredClone(AGENT_TYPES)
-  await Promise.all(Object.entries({ codex: ['codex'], claude: ['claude'], codebuddy:['codebuddy'], cursor: ['agent', 'cursor-agent'], antigravity: ['agy'] }).map(async ([type, commands]) => {
+  await Promise.all(Object.entries({ codex: ['codex'], claude: ['claude'], codebuddy:['codebuddy'], cursor: ['grok', 'cursor-agent'], antigravity: ['agy'] }).map(async ([type, commands]) => {
     let resolved
-    for (const command of commands) { resolved = await findExecutable(command, path); if (resolved) break }
+    for (const command of commands) { resolved = await findExecutable(command, path, undefined, env); if (resolved) break }
     types[type] = { ...types[type], executable: resolved ?? commands[0], available: Boolean(resolved) }
   }))
   return types

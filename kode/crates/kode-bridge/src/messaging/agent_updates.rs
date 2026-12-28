@@ -69,6 +69,7 @@ enum Installer {
     Codex,
     Claude,
     Cursor,
+    Grok,
     Brew {
         brew: PathBuf,
         kind: &'static str,
@@ -182,6 +183,13 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
     };
     let command = if name.is_absolute() {
         name.to_owned()
+    } else if name == Path::new("grok") {
+        let grok_home = profile
+            .env
+            .get("GROK_HOME")
+            .map(OsString::from)
+            .or_else(|| std::env::var_os("GROK_HOME"));
+        kode_core::pty::find_grok(Some(home), grok_home.as_deref(), Some(&path))?
     } else {
         if name.components().count() != 1 {
             return None;
@@ -203,6 +211,18 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
                 && canonical.starts_with(home.join(".local/share/claude/versions"))
             {
                 Some(Installer::Claude)
+            } else if ["grok", "agent-host", "gork"]
+                .iter()
+                .any(|name| command.file_stem().is_some_and(|stem| stem == *name))
+                && canonical
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|name| name == "downloads")
+                && canonical
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("agent-host-2."))
+            {
+                Some(Installer::Grok)
             } else if ["agent", "cursor-agent"]
                 .iter()
                 .any(|file| command == home.join(".local/bin").join(file))
@@ -434,6 +454,8 @@ impl Installation {
                 let url = format!("https://downloads.claude.ai/claude-code-releases/{channel}");
                 Version::parse(download(&url).await?.trim()).ok()
             }
+            Installer::Grok => parse_version(&download("https://x.ai/cli/unified/latest").await?)
+                .filter(|version| version.major == 2),
             Installer::Cursor => cursor_version(&download("https://cursor.com/install").await?),
         }
     }
@@ -484,7 +506,7 @@ impl Installation {
                 brew,
                 vec!["upgrade".into(), (*kind).into(), (*token).into()],
             ),
-            Installer::Codex | Installer::Claude | Installer::Cursor => {
+            Installer::Codex | Installer::Claude | Installer::Cursor | Installer::Grok => {
                 (&self.command, vec!["update".into()])
             }
         };

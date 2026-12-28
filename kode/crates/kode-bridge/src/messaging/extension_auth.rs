@@ -74,7 +74,31 @@ async fn claude_browser_login(mut command: Command, seconds: u64) -> Result<Stri
 
 async fn cli(profile: &Value, args: &[String], seconds: u64, capture: bool) -> Result<String> {
     let exe = profile["executable"].as_str().context("CLI 未配置")?;
-    let mut command = Command::new(exe).hide_console();
+    let resolved;
+    let mut command = if exe == "grok" {
+        let env = &profile["env"];
+        let home = env["HOME"]
+            .as_str()
+            .map(std::path::PathBuf::from)
+            .or_else(dirs::home_dir);
+        let grok_home = env["GROK_HOME"]
+            .as_str()
+            .map(std::ffi::OsString::from)
+            .or_else(|| std::env::var_os("GROK_HOME"));
+        let path = env["PATH"]
+            .as_str()
+            .map(std::ffi::OsString::from)
+            .or_else(|| std::env::var_os("PATH"));
+        resolved =
+            kode_core::pty::find_grok(home.as_deref(), grok_home.as_deref(), path.as_deref())
+                .context("Grok Build 2.x executable not found")?;
+        Command::new(&resolved).hide_console()
+    } else {
+        Command::new(exe).hide_console()
+    };
+    if is_grok(profile) {
+        command.arg("--no-auto-update");
+    }
     #[cfg(target_os = "macos")]
     let browser_login = !capture
         && profile["type"] == "claude"
@@ -159,6 +183,33 @@ fn claude_status(text: &str) -> &'static str {
     } else {
         "unknown"
     }
+}
+
+fn is_grok(profile: &Value) -> bool {
+    profile["executable"]
+        .as_str()
+        .and_then(|exe| Path::new(exe).file_stem())
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| matches!(stem, "grok" | "agent-host" | "gork"))
+}
+
+fn grok_mcp_registered(config: &str, list: &[Value], name: &str, url: &str) -> bool {
+    let Ok(config) = config.parse::<toml_edit::DocumentMut>() else {
+        return false;
+    };
+    let configured = config
+        .get("mcp_servers")
+        .and_then(|servers| servers.get(name))
+        .and_then(|server| server.get("url"))
+        .and_then(|value| value.as_str());
+    configured == Some(url)
+        && list.iter().filter(|row| row["name"] == name).count() == 1
+        && list.iter().any(|row| {
+            row["name"] == name
+                && row["url"] == url
+                && row["scope"] == "user"
+                && row["enabled"] == true
+        })
 }
 
 fn cursor_status(text: &str, name: &str) -> &'static str {
@@ -417,6 +468,7 @@ async fn query(
     let mut rows = vec![];
     let single = login || (input["action"] == "mcp-login" && input["partial"] == true);
     let mut matched = false;
+    let grok = kind == "cursor" && is_grok(profile);
     for pkg in source["packages"].as_array().into_iter().flatten() {
         let key = &pkg["path"];
         if pkg["enabled"] == false || single && input["packageKey"] != *key {
@@ -439,6 +491,7 @@ async fn query(
             let mut args = vec![];
             let mut identifier = name.to_owned();
             let mut status = "manual";
+            let mut grok_login = false;
             if server["type"] == "stdio" {
                 status = "not-required";
             } else if let Some(plugin) = plugin {
@@ -471,6 +524,41 @@ async fn query(
                 } else if kind == "cursor" {
                     // Cursor's headless login only handles servers in its MCP config.
                     // Match the actual endpoint before opening a same-named server.
+                } else if grok {
+                    let home = profile["env"]["HOME"]
+                        .as_str()
+                        .map(Path::new)
+                        .unwrap_or(&hub.extensions.home);
+                    let dir = profile["env"]["GROK_HOME"]
+                        .as_str()
+                        .map(std::path::PathBuf::from)
+                        .or_else(|| std::env::var_os("GROK_HOME").map(Into::into))
+                        .unwrap_or_else(|| home.join(".grok"));
+                    let endpoint = extension_files::mcp_endpoint(Path::new(path), kind, name);
+                    if let (Some(url), Ok(config)) =
+                        (endpoint, std::fs::read_to_string(dir.join("config.toml")))
+                    {
+                        let entries = match &catalog {
+                            Some(items) => items,
+                            None => catalog.insert(
+                                cli(
+                                    profile,
+                                    &["mcp".into(), "list".into(), "--json".into()],
+                                    25,
+                                    true,
+                                )
+                                .await
+                                .ok()
+                                .and_then(|text| serde_json::from_str(&text).ok())
+                                .unwrap_or_default(),
+                            ),
+                        };
+                        if grok_mcp_registered(&config, entries, name, &url) {
+                            // The list identifies the server but carries no OAuth status.
+                            status = "unknown";
+                            grok_login = true;
+                        }
+                    }
                     let home = profile["env"]["HOME"]
                         .as_str()
                         .map(Path::new)
@@ -534,14 +622,18 @@ async fn query(
             }
             if login {
                 matched = true;
-                if status == "login-required" {
+                if status == "login-required" || grok_login {
                     args.extend(["mcp".into(), "login".into(), "--".into(), identifier]);
                     cli(profile, &args, 120, false).await?;
                 } else if !matches!(status, "authorized" | "connected" | "not-required") {
                     bail!("请在该 CLI 内检查 MCP 授权");
                 }
             }
-            rows.push(json!({"packageKey":key,"name":name,"status":status}));
+            let mut row = json!({"packageKey":key,"name":name,"status":status});
+            if grok_login {
+                row["canLogin"] = json!(true);
+            }
+            rows.push(row);
         }
     }
     if login && !matched {
@@ -553,6 +645,35 @@ async fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grok_mcp_matches_an_enabled_user_endpoint() {
+        let config = "[mcp_servers.demo]\nurl = \"https://example.invalid/mcp\"";
+        let mut rows = vec![
+            json!({"name":"demo","url":"https://example.invalid/mcp","scope":"user","enabled":true}),
+        ];
+        assert!(grok_mcp_registered(
+            config,
+            &rows,
+            "demo",
+            "https://example.invalid/mcp"
+        ));
+        rows.push(json!({"name":"demo","scope":"project","enabled":true}));
+        assert!(!grok_mcp_registered(
+            config,
+            &rows,
+            "demo",
+            "https://example.invalid/mcp"
+        ));
+        rows.pop();
+        rows[0]["enabled"] = json!(false);
+        assert!(!grok_mcp_registered(
+            config,
+            &rows,
+            "demo",
+            "https://example.invalid/mcp"
+        ));
+    }
 
     #[test]
     fn shared_profile_uses_effective_package_grants() {

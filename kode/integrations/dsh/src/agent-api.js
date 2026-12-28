@@ -37,14 +37,14 @@ export function registerAgentApi(ctx, service) {
   const installedProfile = async (profile, cwd) => {
     if (profile.type === 'dsh') return profile
     const path = profile.env?.PATH
-    const key = JSON.stringify([profile.executable, path ?? process.env.PATH ?? '', cwd ?? process.cwd()])
+    const key = JSON.stringify([profile.executable, path ?? process.env.PATH ?? '', cwd ?? process.cwd(), profile.env?.HOME, profile.env?.GROK_HOME])
     const cached = executables.get(key)
     if (cached) {
       const pathFound = await cached
       if (pathFound && await findExecutable(pathFound)) return profile
       if (executables.get(key) === cached) executables.delete(key)
     }
-    const lookup = executables.get(key) ?? findExecutable(profile.executable, path, cwd)
+    const lookup = executables.get(key) ?? findExecutable(profile.executable, path, cwd, { ...process.env, ...profile.env })
     executables.set(key, lookup)
     let found
     try {

@@ -62,7 +62,10 @@ fn unix_recipes(key: &str) -> &'static [InstallRecipe] {
             r!("npm", "npm install -g opencode-ai"),
         ],
         "amp" => &[r!("npm", "npm install -g @sourcegraph/amp")],
-        "cursor" => &[r!("curl", "curl https://cursor.com/install -fsS | bash")],
+        "cursor" => &[r!(
+            "curl",
+            "curl https://x.ai/cli/unified/install.sh -fsS | bash"
+        )],
         "copilot" => &[r!("npm", "npm install -g @github/copilot")],
         "antigravity" => &[r!(
             "curl",
@@ -91,7 +94,7 @@ fn windows_recipes(key: &str) -> &'static [InstallRecipe] {
         "amp" => &[r!("npm", "npm install -g @sourcegraph/amp")],
         "cursor" => &[r!(
             "powershell",
-            "irm 'https://cursor.com/install?win32=true' | iex",
+            "irm 'https://x.ai/cli/unified/install.ps1' | iex",
         )],
         "copilot" => &[r!("npm", "npm install -g @github/copilot")],
         "antigravity" => &[r!(
@@ -569,6 +572,12 @@ mod tests {
             windows[0].script,
             "irm https://code.kimi.com/kimi-code/install.ps1 | iex"
         );
+    }
+
+    #[test]
+    fn cursor_installs_the_unified_grok_cli() {
+        assert!(unix_recipes("cursor")[0].script.contains("https://x.ai/cli/unified/install.sh"));
+        assert!(windows_recipes("cursor")[0].script.contains("https://x.ai/cli/unified/install.ps1"));
     }
 
     #[test]

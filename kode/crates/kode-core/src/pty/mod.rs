@@ -53,6 +53,9 @@ impl PtyHost {
         let pair = pty_system.openpty(size).context("openpty failed")?;
 
         let command_to_spawn = resolve_spawn_command(command);
+        if command == "grok" && command_to_spawn == command {
+            anyhow::bail!("Grok Build 2.x executable not found");
+        }
         let mut cmd = CommandBuilder::new(command_to_spawn.as_str());
         for a in args {
             cmd.arg(a);
@@ -320,6 +323,14 @@ pub fn resolve_spawn_command(command: &str) -> String {
     if command.contains('/') || command.contains('\\') {
         return command.to_string();
     }
+    if command == "grok" {
+        return find_grok(
+            home_dir_for_resolution().as_deref(),
+            std::env::var_os("GROK_HOME").as_deref(),
+            std::env::var_os("PATH").as_deref(),
+        )
+        .map_or_else(|| command.to_owned(), |path| path.display().to_string());
+    }
     if let Some(path) = which(command) {
         return path.display().to_string();
     }
@@ -401,6 +412,51 @@ fn home_dir_for_resolution() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .or_else(dirs::home_dir)
+}
+
+pub fn find_grok(
+    home: Option<&Path>,
+    grok_home: Option<&std::ffi::OsStr>,
+    path: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let grok_home = grok_home
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|dir| dir.join(".grok")));
+    let preferred = grok_home
+        .map(|dir| dir.join("bin"))
+        .into_iter()
+        .chain(home.map(|dir| dir.join(".local/bin")));
+    for candidate in preferred.flat_map(|dir| command_candidates(&dir, "grok")) {
+        if is_executable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .flat_map(|dir| command_candidates(&dir, "grok"))
+        .find(|candidate| {
+            is_executable(candidate)
+                && std::process::Command::new(candidate)
+                    .arg("--version")
+                    .stderr(std::process::Stdio::null())
+                    .output()
+                    .is_ok_and(|result| {
+                        result.status.success()
+                            && String::from_utf8_lossy(&result.stdout)
+                                .split_whitespace()
+                                .any(|word| {
+                                    word.trim_start_matches('v').strip_prefix("2.").is_some_and(
+                                        |rest| {
+                                            rest.split_once('.').is_some_and(|(minor, patch)| {
+                                                minor.parse::<u32>().is_ok()
+                                                    && patch.parse::<u32>().is_ok()
+                                            })
+                                        },
+                                    )
+                                })
+                    })
+        })
 }
 
 fn which(name: &str) -> Option<PathBuf> {
@@ -1035,4 +1091,29 @@ mod tests {
         let s = String::from_utf8_lossy(&got);
         assert!(s.contains("GOT:WORLD"), "got: {:?}", s);
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn grok_discovery_avoids_the_npm_1_x_shim() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = std::env::temp_dir().join(format!("kode-grok-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&fixture).unwrap();
+    let home = fixture.as_path();
+    let shim = home.join("grok");
+    std::fs::write(&shim, "#!/bin/sh\necho grok 1.0.13\n").unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(find_grok(Some(home), None, Some(home.as_os_str())), None);
+
+    let bin = home.join(".grok/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let unified = bin.join("grok");
+    std::fs::write(&unified, "#!/bin/sh\necho grok 2.0.25\n").unwrap();
+    std::fs::set_permissions(&unified, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        find_grok(Some(home), None, Some(home.as_os_str())),
+        Some(unified)
+    );
+    std::fs::remove_dir_all(fixture).unwrap();
 }

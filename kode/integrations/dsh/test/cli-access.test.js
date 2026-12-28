@@ -55,9 +55,9 @@ test('wrapper auth status is read-only and returns only a tri-state', async () =
   }
 })
 
-test('both Cursor status commands allow a slow cold start', async t => {
+test('Grok and legacy Cursor status commands allow a slow cold start', async t => {
   const timer = t.mock.method(globalThis, 'setTimeout')
-  for (const executable of ['agent', 'cursor-agent']) {
+  for (const executable of ['grok', 'agent-host', 'gork', 'cursor-agent']) {
     const access = createCliAccess({ locate: async name => name, launch(command, args) {
       assert.deepEqual(args, ['status', '--format', 'json'])
       const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
@@ -236,4 +236,22 @@ test('owner HTTP requests complete a CLI login on the originating Host only', { 
   assert.equal((await remote('cli-login-code', input)).status, 200)
   assert.equal((await phase('completed')).url, undefined)
   assert.equal((await local('cli-access')).value.job, undefined)
+})
+
+
+test('Grok browser login publishes an authorization URL without a matching code', async () => {
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
+  const access = createCliAccess({ locate: async name => name, launch(command, args) {
+    assert.equal(command, 'grok')
+    assert.deepEqual(args, ['login'])
+    return { child, async close() { child.emit('close', null) } }
+  } })
+  const profile = { id: 'grok', executable: 'grok' }
+  try {
+    await access.run(profile, 'cli-login')
+    child.stdout.write('https://accounts.spacexsi.com/login?surface=grok-build')
+    const { job } = await access.run(profile, 'cli-access')
+    assert.equal(job.url, 'https://accounts.spacexsi.com/login?surface=grok-build')
+    assert.equal(job.matchingCode, undefined)
+  } finally { access.close() }
 })

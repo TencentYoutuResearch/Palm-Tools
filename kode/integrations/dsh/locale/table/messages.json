@@ -14142,6 +14142,15 @@
       "ru": "Новые сессии хранятся в ~/.kode/cursor-home отдельно от истории cursor-agent CLI; настройки общие.",
       "pt": "Novas sessões ficam em ~/.kode/cursor-home, separadas do histórico do cursor-agent CLI; configurações compartilhadas."
     },
+    "新会话保存在 ~/.kode/grok-home，共享登录与配置。": {
+      "en": "New sessions are stored in ~/.kode/grok-home with shared sign-in and configuration.",
+      "ja": "新しいセッションは ~/.kode/grok-home に保存され、ログインと設定は共有されます。",
+      "es": "Las nuevas sesiones se guardan en ~/.kode/grok-home y comparten el inicio de sesión y la configuración.",
+      "fr": "Les nouvelles sessions sont enregistrées dans ~/.kode/grok-home et partagent la connexion et la configuration.",
+      "de": "Neue Sitzungen werden in ~/.kode/grok-home gespeichert und nutzen dieselbe Anmeldung und Konfiguration.",
+      "ru": "Новые сессии сохраняются в ~/.kode/grok-home и используют общую авторизацию и настройки.",
+      "pt": "Novas sessões são armazenadas em ~/.kode/grok-home e compartilham o login e a configuração."
+    },
     "新会话：{name}{host}": {
       "en": "New session: {name}{host}",
       "ja": "新規セッション：{name}{host}",

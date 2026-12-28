@@ -1,3 +1,4 @@
+import { isGrokExecutable } from './spawn-command.js'
 /** ACP v1 native conversations using the official SDK, shared by Cursor, Claude and custom Agents. */
 import { z } from 'zod'
 import { acpSubagents, acpTaskSubagents, isActiveSubagent, subagentStatus } from './native-subagents.js'
@@ -97,11 +98,15 @@ export class AcpSession {
         ? ['acp', ...(this.profile.geminiDir ? ['--gemini-dir', this.profile.geminiDir] : []),
           ...(this.profile.isolatedAppDataDir ? ['--app-data-dir', this.profile.isolatedAppDataDir] : [])]
         : this.profile.type === 'cursor'
-          ? ['acp']
+          ? (isGrokExecutable(this.profile.executable) ? ['--no-auto-update', 'agent', 'stdio'] : ['acp'])
           : this.profile.type === 'codebuddy'
             ? ['--acp']
             : []
-      this.process = spawnAgent(this.profile.executable, [...(this.profile.args ?? []), ...subcommandArgs], this.cwd, this.profile.env)
+      const executable = this.profile.executable === 'grok'
+        ? await findExecutable('grok', this.profile.env?.PATH, this.cwd, { ...process.env, ...this.profile.env })
+        : this.profile.executable
+      if (!executable) throw new Error('Executable not found: grok')
+      this.process = spawnAgent(executable, [...(this.profile.args ?? []), ...subcommandArgs], this.cwd, this.profile.env)
     }
     const app = client({ name: 'kode-dsh' })
     // Preserve native extension updates alongside the standard ACP updates.
@@ -213,7 +218,7 @@ export class AcpSession {
       }
     } }
     try {
-      if (this.profile.type === 'cursor') await ensureCursorAcpSession(threadId, this.cwd, { ...process.env, ...this.profile.env })
+      if (this.profile.type === 'cursor' && !isGrokExecutable(this.profile.executable)) await ensureCursorAcpSession(threadId, this.cwd, { ...process.env, ...this.profile.env })
       await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: acpPluginServers(this.profile, this.info.agentCapabilities?.mcpCapabilities) }, signal)
       const timeline = messages.map(row => row.role === 'user' ? { ...row, text: stripTaskBoardInput(row.text) } : row).filter(row => row.text)
       return { available: true, timeline, history_window: { count: timeline.length, truncated } }
@@ -399,7 +404,7 @@ export class AcpSession {
       const resume = this.info.agentCapabilities?.sessionCapabilities?.resume
       if (!this.info.agentCapabilities?.loadSession && !resume) throw new Error('This ACP Agent cannot restore saved conversations; it will not silently start a new one')
       this.threadId = binding.threadId
-      if (this.profile.type === 'cursor') await ensureCursorAcpSession(this.threadId, this.cwd, { ...process.env, ...this.profile.env })
+      if (this.profile.type === 'cursor' && !isGrokExecutable(this.profile.executable)) await ensureCursorAcpSession(this.threadId, this.cwd, { ...process.env, ...this.profile.env })
       const params = { sessionId: this.threadId, cwd: this.cwd, mcpServers, ...settings }
       try {
         this.state = await this.request(resume ? 'session/resume' : 'session/load', params, signal) ?? {}
@@ -445,7 +450,7 @@ export class AcpSession {
       if (!this.threadId) {
         // Legacy Cursor needs a temporary session. Only retire the returned ID
         // if it wasn't already present; never sweep concurrent conversations.
-        const root = cursor && join(cursorConfigDir({ ...process.env, ...this.profile.env }), 'acp-sessions')
+        const root = cursor && !isGrokExecutable(this.profile.executable) && join(cursorConfigDir({ ...process.env, ...this.profile.env }), 'acp-sessions')
         const existing = root && await readdir(root).catch(error => error.code === 'ENOENT' ? [] : null)
         await this.open({}, [], signal)
         if (existing && /^[\w-]+$/.test(this.threadId) && !existing.includes(this.threadId)) {
@@ -793,7 +798,7 @@ export class AcpSession {
       yield { method: 'turn/completed', params: { threadId: this.threadId, turn: { id: active.turnId, status: 'completed' } } }
     } finally {
       abortSignal.removeEventListener('abort', abort)
-      if (this.profile.type === 'cursor' && this.threadId) {
+      if (this.profile.type === 'cursor' && !isGrokExecutable(this.profile.executable) && this.threadId) {
         await ensureCursorCliChat(this.threadId, this.cwd, { ...process.env, ...this.profile.env }).catch(() => {})
       }
       if (!completed) await this.close()

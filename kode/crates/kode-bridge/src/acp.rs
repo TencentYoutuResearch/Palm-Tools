@@ -156,13 +156,27 @@ impl Client {
             );
         }
         // Preserve configured agent arguments; only the ACP spec supplies the transport entry.
-        let spec = backend
+        let mut spec = backend
             .acp
             .clone()
             .unwrap_or_else(kode_core::config::AcpSpec::flag);
         let model = model.or(backend.default_model.as_deref());
-        let mut command =
-            Command::new(kode_core::pty::resolve_spawn_command(&backend.command)).hide_console();
+        let executable = kode_core::pty::resolve_spawn_command(&backend.command);
+        if backend.command == "grok" && executable == backend.command {
+            return Err("Grok Build 2.x executable not found".into());
+        }
+        if backend.acp.is_none()
+            && std::path::Path::new(&backend.command)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| matches!(stem, "grok" | "agent-host" | "gork"))
+        {
+            spec.args = ["--no-auto-update", "agent", "stdio"]
+                .map(str::to_owned)
+                .to_vec();
+            spec.model_flag = None;
+        }
+        let mut command = Command::new(executable).hide_console();
         command
             .args(&backend.args)
             .args(&spec.args)

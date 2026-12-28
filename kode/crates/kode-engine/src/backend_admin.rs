@@ -547,6 +547,13 @@ fn upsert_backend_table(doc: &mut DocumentMut, key: &str, backend: &BackendConfi
 /// memory_mcp 是独立关注点(MCP setup),将来可能加 `KODE_MCP_BIN_OVERRIDE` env 之类
 /// 的搜索增强而不影响这里。复制一份函数体可以接受。
 pub fn which(name: &str) -> Option<PathBuf> {
+    if name == "grok" {
+        return kode_core::pty::find_grok(
+            dirs::home_dir().as_deref(),
+            std::env::var_os("GROK_HOME").as_deref(),
+            std::env::var_os("PATH").as_deref(),
+        );
+    }
     let path = std::env::var_os("PATH")?;
     let path_ext = std::env::var_os("PATHEXT");
     which_in(name, &path, path_ext.as_deref())
@@ -611,8 +618,8 @@ mod tests {
             .iter()
             .find(|candidate| candidate.key == "cursor")
             .expect("cursor candidate");
-        assert_eq!(cursor.command, "agent");
-        assert_eq!(cursor.detect(|name| Some(name.into())).unwrap().0, "agent");
+        assert_eq!(cursor.command, "grok");
+        assert_eq!(cursor.detect(|name| Some(name.into())).unwrap().0, "grok");
         let legacy = cursor.detect(|name| (name == "cursor-agent").then(|| name.into()));
         assert_eq!(legacy.unwrap().0, "cursor-agent");
         assert_eq!(cursor.suggested_setup_style, "json-merge");
