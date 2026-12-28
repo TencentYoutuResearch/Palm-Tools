@@ -324,10 +324,11 @@ export class DigestQueue {
   // Settle the user statements a conversation is still holding. A flush must
   // still reach the host when the conversation is closing and its lifetime
   // has already ended.
-  async norm(job, window, closing = false) {
+  async norm(job, window, flushTrigger = null) {
     const timeout = AbortSignal.timeout(15000)
+    const closing = Boolean(flushTrigger)
     const signal = closing ? timeout : AbortSignal.any([job.lifetime, timeout])
-    const request = { session: job.id, backend: job.profile.type, ...(window ? { norm: window } : { norm_flush: 'idle' }) }
+    const request = { session: job.id, backend: job.profile.type, ...(window ? { norm: window } : { norm_flush: flushTrigger ?? 'idle' }) }
     const kind = window ? 'norm' : 'norm_flush'
     try {
       const call = job.service.norm ?? job.service.digest
@@ -346,7 +347,7 @@ export class DigestQueue {
     }
   }
   flush(job, trigger) {
-    void this.norm(job, undefined, true)
+    void this.norm(job, undefined, trigger)
     if (job.seq <= job.lastDigestedEventSeq) return
     job.lastDigestedEventSeq = job.seq
     const turns = job.turns
