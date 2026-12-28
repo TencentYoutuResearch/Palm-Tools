@@ -541,22 +541,93 @@
           onLoad: () => setImageLoaded(true), onError: failed }))
       : video ? h('video', { ...mediaTrigger, src: url, controls: true, playsInline: true, preload: 'metadata', className: 'kode-file-media', onError: failed })
       : content === null ? h('p', { role: 'status' }, '正在读取…')
-      : html ? h('iframe', { key: `${file.path}:${jsEnabled ? 'js' : 'safe'}`, sandbox: jsEnabled ? 'allow-scripts' : '',
-          title: file.path, style: { width: '100%', height: '100%', border: 0 }, srcDoc: htmlPreviewDocument(content, jsEnabled) })
+      : html ? h('iframe', { key: `${file.path}:${jsEnabled ? 'js' : 'safe'}`, sandbox: jsEnabled ? 'allow-scripts allow-forms' : '',
+          title: file.path, style: { width: '100%', height: '100%', border: 0 }, srcDoc: buildSandboxedHtmlPreviewDoc(content, jsEnabled) })
       : /^(md|markdown)$/.test(ext) ? (typeof MarkdownDelegateProvider !== 'undefined'
           ? h(MarkdownDelegateProvider, { ...markdownDelegate, openFile: openPreviewMarkdownFile },
               h(MarkdownText, { text: markdownContent, labels: markdownLabels, omitHtml: true }))
           : h(MarkdownText, { text: markdownContent, labels: markdownLabels, omitHtml: true }))
       : h('pre', { className: 'kode-file-code' }, content))
   }
-  function htmlPreviewDocument(content, jsEnabled) {
-    const policy = jsEnabled
-      ? "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none';"
-      : "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
-    const meta = `<meta http-equiv="Content-Security-Policy" content="${policy}">`
-    // Match only leading markup so a later or commented-out head cannot delay enforcement.
-    const prologue = /^(?:[\s\uFEFF]|<!--[\s\S]*?-->)*(?:<!doctype html\s*>)?(?:\s|<!--[\s\S]*?-->)*(?:<html(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>)?(?:\s|<!--[\s\S]*?-->)*(?:<head(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>)?/i
-    return content.replace(prologue, opening => opening + meta)
+  // Security boundary: Chromium does not support CSP `navigate-to`, so under `sandbox="allow-scripts allow-forms"`
+  // an `srcdoc` preview may still trigger self-frame GET navigations (e.g. `location.href` or `<meta refresh>`),
+  // while staying in an opaque `null` origin without response read access, `allow-same-origin`, or `allow-top-navigation`.
+  const HTML_PREVIEW_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src \'none\'; frame-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">'
+  const HTML_PREVIEW_SAFE_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; frame-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">'
+  function skipHtmlPreviewTrivia(html, index) {
+    let pos = index
+    while (pos < html.length) {
+      const ch = html.charCodeAt(pos)
+      if (ch === 9 || ch === 10 || ch === 12 || ch === 13 || ch === 32) { pos += 1; continue }
+      if (html.startsWith('<!--', pos)) {
+        if (html[pos + 4] === '>') { pos += 5; continue }
+        if (html.startsWith('->', pos + 4)) { pos += 6; continue }
+        const close = /--!?>/.exec(html.slice(pos + 4))
+        if (!close) return html.length
+        pos += 4 + close.index + close[0].length
+        continue
+      }
+      break
+    }
+    return pos
+  }
+  function matchHtmlPreviewStartTag(html, index, tagName) {
+    if (html[index] !== '<') return -1
+    const afterName = index + 1 + tagName.length
+    if (html.slice(index + 1, afterName).toLowerCase() !== tagName) return -1
+    const isSpace = ch => ch === 9 || ch === 10 || ch === 12 || ch === 13 || ch === 32
+    const boundary = html.charCodeAt(afterName)
+    if (!isSpace(boundary) && boundary !== 47 && boundary !== 62) return -1
+    let i = afterName
+    while (i < html.length) {
+      while (i < html.length && isSpace(html.charCodeAt(i))) i += 1
+      if (i >= html.length) return -1
+      if (html[i] === '>') return i + 1
+      if (html[i] === '/') {
+        i += 1
+        if (html[i] === '>') return i + 1
+        continue
+      }
+      i += 1
+      while (i < html.length && !isSpace(html.charCodeAt(i)) && html[i] !== '/' && html[i] !== '>' && html[i] !== '=') i += 1
+      while (i < html.length && isSpace(html.charCodeAt(i))) i += 1
+      if (html[i] !== '=') continue
+      i += 1
+      while (i < html.length && isSpace(html.charCodeAt(i))) i += 1
+      if (i >= html.length) return -1
+      if (html[i] === '"' || html[i] === "'") {
+        const close = html.indexOf(html[i], i + 1)
+        if (close < 0) return -1
+        i = close + 1
+      } else if (html[i] === '>') {
+        return i + 1
+      } else {
+        while (i < html.length && !isSpace(html.charCodeAt(i)) && html[i] !== '>') i += 1
+      }
+    }
+    return -1
+  }
+  function buildSandboxedHtmlPreviewDoc(content, jsEnabled = true) {
+    const meta = jsEnabled ? HTML_PREVIEW_CSP_META : HTML_PREVIEW_SAFE_CSP_META
+    const html = String(content ?? '').replace(/^\uFEFF/, '')
+    const pos = skipHtmlPreviewTrivia(html, 0)
+    let afterDoctype = 0
+    if (/^<!doctype/i.test(html.slice(pos))) {
+      const close = html.indexOf('>', pos + 9)
+      if (close < 0) return `<head>${meta}</head>${html}`
+      afterDoctype = close + 1
+    }
+    const cursor = afterDoctype ? skipHtmlPreviewTrivia(html, afterDoctype) : pos
+    const htmlEnd = matchHtmlPreviewStartTag(html, cursor, 'html')
+    if (htmlEnd >= 0) {
+      const headEnd = matchHtmlPreviewStartTag(html, skipHtmlPreviewTrivia(html, htmlEnd), 'head')
+      if (headEnd >= 0) return `${html.slice(0, headEnd)}${meta}${html.slice(headEnd)}`
+      return `${html.slice(0, htmlEnd)}<head>${meta}</head>${html.slice(htmlEnd)}`
+    }
+    const headEnd = matchHtmlPreviewStartTag(html, cursor, 'head')
+    if (headEnd >= 0) return `${html.slice(0, headEnd)}${meta}${html.slice(headEnd)}`
+    if (afterDoctype) return `${html.slice(0, afterDoctype)}<head>${meta}</head>${html.slice(afterDoctype)}`
+    return `<head>${meta}</head>${html}`
   }
   function InlineFileChat({native,...props}) {
     const target = useSyncExternalStore(sharedStore.subscribe, sharedStore.getSnapshot)

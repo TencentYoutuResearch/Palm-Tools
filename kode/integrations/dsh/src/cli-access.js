@@ -1,20 +1,23 @@
+import { grokProfileEnv } from './agent-session-isolation.js'
 /** Host-local CLI operations. The web client supplies a profile ID, never a command. */
 import { randomUUID } from 'node:crypto'
 import { readCodeBuddyLogin, startCodeBuddyLogin } from './cli-access-codebuddy.js'
-import { isAbsolute } from 'node:path'
+import { delimiter, isAbsolute, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { stripVTControlCharacters } from 'node:util'
 import { mkdir } from 'node:fs/promises'
-import { findExecutable, unifiedCliPrefix } from './agent-defaults.js'
+import { effectiveCliPath, findExecutable, unifiedCliPrefix } from './agent-defaults.js'
 import { spawnAgent } from './managed-agent-process.js'
-import { executableName } from './spawn-command.js'
+import { executableName, isGrokExecutable } from './spawn-command.js'
 
-const cursor = { installer: 'https://cursor.com/install', login: ['login'], hosts: ['cursor.com', 'www.cursor.com', 'cursor.sh'] }
+const cursor = { windowsInstaller: 'https://x.ai/cli/unified/install.ps1', installer: 'https://x.ai/cli/unified/install.sh', login: ['login'], hosts: ['cursor.com', 'www.cursor.com', 'cursor.sh', 'auth.x.ai', 'accounts.x.ai', 'accounts.spacexsi.com'] }
 const tencent = { registry: 'https://mirrors.tencent.com/npm', login: ['login'], hosts: ['copilot.tencent.com', 'tencent.sso.copilot.tencent.com', 'tencent.sso.codebuddy.cn'] }
 const recipes = new Map([
-  ['codex', { pkg: '@openai/codex', login: ['login', '--device-auth'], hosts: ['auth.openai.com'] }],
-  ['claude', { pkg: '@anthropic-ai/claude-code', login: ['auth', 'login'], hosts: ['claude.com', 'claude.ai', 'platform.claude.com', 'console.anthropic.com'], paste: true }],
-  ['agent', cursor],
+  ['codex', { installer: 'https://chatgpt.com/codex/install.sh', login: ['login', '--device-auth'], hosts: ['auth.openai.com'], deviceCode: true }],
+  ['claude', { installer: 'https://claude.ai/install.sh', login: ['auth', 'login'], hosts: ['claude.com', 'claude.ai', 'platform.claude.com', 'console.anthropic.com'], paste: true }],
+  ['grok', cursor],
+  ['agent-host', cursor],
+  ['gork', cursor],
   ['cursor-agent', cursor],
   ['codebuddy', { pkg: '@tencent-ai/codebuddy-code', login: [] }],
   ['agy', { installer: 'https://antigravity.google/cli/install.sh', login: ['acp', '--login'], hosts: ['accounts.google.com'], paste: true }],
@@ -33,14 +36,14 @@ export function requiresCliLogin(error, profile) {
 // Publish only the authorization link and device code, never CLI stdout or tokens.
 function challenge(output, recipe) {
   const clean = stripVTControlCharacters(output)
-  const candidates = clean.match(/https:\/\/[^\s<>"']+(?=[\s<>"'])/g) ?? []
+  const candidates = clean.match(/https:\/\/[^\s<>"']+(?=$|[\s<>"'])/g) ?? []
   for (const candidate of candidates) {
     let url
     try { url = new URL(candidate.replace(/[).,]+$/, '')) } catch { continue }
     if (!recipe.hosts?.includes(url.hostname) || url.port || url.username || url.password || url.hash) continue
     if (Array.from(url.searchParams.keys()).some(key => /^(?:code|access_token|refresh_token|id_token|client_secret|token)$/i.test(key))) continue
     if (!recipe.registry && !/(?:auth|login|device|activate|verify)/i.test(url.hostname + url.pathname)) continue
-    const code = recipe.pkg === '@openai/codex' && clean.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/)?.[0]
+    const code = recipe.deviceCode && clean.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/)?.[0]
     const matching = recipe === cursor && clean.match(/Matching code:\s*(\d{3} \d{3})\b/i)?.[1]
     return { url: url.href, ...(matching && { matchingCode: matching }), ...(recipe.paste && { needsCode: true }), ...(code ? { deviceCode: code } : {}) }
   }
@@ -62,16 +65,16 @@ function loginCode(value, agy) {
 // Use each CLI's own credential store. A timeout, incompatible CLI or network error
 // is unknown; only explicit provider output may mark the account as signed out.
 async function readLogin(profile, executable, launch) {
-  const name = executableName(profile.executable)
+  const name = isGrokExecutable(executable, profile.env) ? 'grok' : executableName(profile.executable)
   if (name === 'codebuddy') return readCodeBuddyLogin(profile, executable, launch)
-  const isCursor = ['agent', 'cursor-agent'].includes(name)
+  const isCursor = isGrokExecutable(name) || name === 'cursor-agent'
   let args
   if (['claude', 'tclaude', 'tcodex'].includes(name)) args = ['auth', 'status']
   else if (isCursor) args = ['status', '--format', 'json']
   else if (name === 'codex') args = ['login', 'status']
   else if (name === 'agy') args = ['usage', '--json']
   else return 'unknown'
-  const proc = launch(executable, args, name === 'agy' ? tmpdir() : homedir(), profile.env)
+  const proc = launch(executable, args, name === 'agy' ? tmpdir() : homedir(), grokProfileEnv({ ...profile, executable }))
   let stdout = '', stderr = ''
   proc.child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-16384) })
   proc.child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192) })
@@ -105,24 +108,46 @@ async function readLogin(profile, executable, launch) {
 // profile fails discovery, never while browsing the catalog or on a timer.
 export async function loginBlocksSelection(error, profile) {
   if (requiresCliLogin(error, profile)) return true
-  if (!profile.executable || !recipes.has(executableName(profile.executable))) return false
+  if (!profile.executable) return false
   try {
-    const executable = await findExecutable(profile.executable, profile.env?.PATH)
-    return Boolean(executable && await readLogin(profile, executable, spawnAgent) === 'signed-out')
+    const executable = await findExecutable(profile.executable, profile.env?.PATH, undefined, { ...process.env, ...profile.env })
+    const name = isGrokExecutable(executable, profile.env) ? 'grok' : executableName(profile.executable)
+    return Boolean(executable && recipes.has(name) && await readLogin(profile, executable, spawnAgent) === 'signed-out')
   } catch { return false }
 }
 
-export function createCliAccess({ locate = findExecutable, launch = spawnAgent, timeout = 600000 } = {}) {
+function isBareExecutableCommand(executable) {
+  if (typeof executable !== 'string') return false
+  const trimmed = executable.trim()
+  if (!trimmed || /[\\/]/.test(trimmed) || isAbsolute(trimmed)) return false
+  return executableName(executable) === trimmed
+}
+
+function nativeInstallerInPath(recipe, env, hostHome) {
+  if (!recipe?.installer) return true
+  const targetHome = env.HOME?.trim() || hostHome
+  const targetBin = resolve(targetHome, '.local', 'bin')
+  const searchPath = effectiveCliPath(env.PATH, { home: hostHome })
+  return searchPath.split(delimiter).filter(Boolean).some(dir => resolve(dir) === targetBin)
+}
+
+export function createCliAccess({ locate = findExecutable, launch = spawnAgent, timeout = 600000, home = homedir() } = {}) {
   const jobs = new Map()
   let closed = false
   async function run(profile, operation, input = {}) {
-    const env = profile.env ?? {}
-    const executable = profile.executable
+    const env = grokProfileEnv(profile) ?? profile.env ?? {}
+    const rawExecutable = profile.executable
+    const executable = typeof rawExecutable === 'string' ? rawExecutable.trim() : rawExecutable
     if (!executable) throw new Error('该 Agent 不使用独立 CLI。')
-    const name = executableName(executable)
+    const resolved = await locate(executable, env.PATH, undefined, { ...process.env, ...env })
+    const name = isGrokExecutable(resolved || executable, env) ? 'grok' : executableName(executable)
     const recipe = recipes.get(name)
-    const resolved = await locate(executable, env.PATH)
-    const automaticInstall = !isAbsolute(executable) && process.platform !== 'win32' && Boolean(recipe?.pkg || recipe?.installer)
+    const automaticInstall = isBareExecutableCommand(rawExecutable)
+      && (process.platform === 'win32'
+        ? Boolean(recipe?.windowsInstaller)
+        : Boolean(recipe?.pkg || recipe?.installer)
+          && (env.PATH === undefined || Boolean(String(env.PATH).trim()))
+          && nativeInstallerInPath(recipe, env, home))
     const info = {
       installed: Boolean(resolved),
       canInstall: !resolved && automaticInstall,
@@ -168,13 +193,19 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
       if (recipe.pkg) {
         command = await locate('npm', env.PATH)
         if (!command) throw new Error('目标主机缺少 npm。')
-        const prefix = !env.PATH ? unifiedCliPrefix() : undefined
+        const prefix = !env.PATH ? unifiedCliPrefix(home) : undefined
         if (prefix) await mkdir(prefix, { recursive: true })
         args = ['install', '--global', ...(prefix ? ['--prefix', prefix] : []), ...(recipe.registry ? ['--@tencent:registry=' + recipe.registry] : []), recipe.pkg]
+      } else if (process.platform === 'win32') {
+        command = await locate('powershell.exe', env.PATH)
+        if (!command) throw new Error('目标主机缺少 PowerShell。')
+        args = ['-NoProfile', '-NonInteractive', '-Command', `irm '${recipe.windowsInstaller}' | iex`]
       } else {
         // Only the fixed vendor recipe may select the downloaded script.
         command = await locate('bash', env.PATH)
         if (!command) throw new Error('目标主机缺少 bash。')
+        // i18n-allow-next-line: Host API error message (not Client UI bundle)
+        if (!await locate('curl', env.PATH)) throw new Error('目标主机缺少 curl。')
         args = ['-o', 'pipefail', '-c', 'curl --proto "=https" --proto-redir "=https" -fsSL "$1" | bash', 'install-cli', recipe.installer]
       }
     }
@@ -191,8 +222,8 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
       close = () => login.close()
       exit = login.finished.then(ok => ok ? 0 : 1)
     } else {
-      const proc = launch(command, args, name === 'agy' && operation === 'cli-login' ? tmpdir() : homedir(), {
-        ...env, NO_COLOR: '1', NO_OPEN_BROWSER: '1',
+      const proc = launch(command, args, name === 'agy' && operation === 'cli-login' ? tmpdir() : home, {
+        ...grokProfileEnv({ ...profile, executable: resolved || executable, env }), NO_COLOR: '1', NO_OPEN_BROWSER: '1',
         ...(name === 'claude' && { CLAUDE_CODE_FULL_SIGN_IN_LINK: '1' }),
       })
       close = () => proc.close()
@@ -221,7 +252,7 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
     timer.unref?.()
     job.finished = exit.then(async code => {
       let phase = job.stopped ?? (code === 0 ? 'completed' : 'failed')
-      if (phase === 'completed' && operation === 'cli-install' && !await locate(executable, env.PATH).catch(() => undefined)) phase = 'missing-after-install'
+      if (phase === 'completed' && operation === 'cli-install' && !await locate(executable, env.PATH, undefined, { ...process.env, ...env }).catch(() => undefined)) phase = 'missing-after-install'
       job.view = { operation, id, phase, ...(Number.isInteger(code) ? { exitCode: code } : {}) }
     }, error => {
       job.view = { operation, id, phase: job.stopped ?? (error?.code === 'MANUAL_AUTH' ? 'manual' : 'failed') }

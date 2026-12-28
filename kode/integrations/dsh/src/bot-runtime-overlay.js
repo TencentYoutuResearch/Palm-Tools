@@ -178,7 +178,7 @@ function legacyTargetsFor(kind, profile) {
 export function withLegacyBotRuntime(profile, context, threadId, home = homedir()) {
   if (!context?.botId || !component(context.botId) || !threadKey(threadId)) return profile
   const spec = isolationSpecFor(profile)
-  if (!spec) return profile
+  if (!spec || spec.kind === 'grok') return profile
   const kodeDir = join(home, '.kode')
   const baseDir = join(kodeDir, 'bots-runtime')
   const botDir = join(baseDir, context.botId)

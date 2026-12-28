@@ -530,10 +530,25 @@
       try {
         const next = await hubCall(body, host)
         if (body.action === 'sync-source' || (body.action === 'set-package-enabled' && body.enabled)) await completeMcpLogins(next, body)
-        setData(next); return true
+        setData(next)
+        if (body.action === 'remove-source' && body.id) {
+          setDraft(cur => cur?.id === body.id ? null : cur)
+          setPreviewId(cur => cur === body.id ? null : cur)
+          if (previewId === body.id) setPreviewPackagePath(null)
+          setConfirmRemoveId(cur => cur === body.id ? null : cur)
+        }
+        return true
       } catch (error) { setError(error.message); return false }
       finally { setBusy(false) }
     }
+    useEffect(() => {
+      if (confirmRemoveId && !sources.some(row => row.id === confirmRemoveId)) setConfirmRemoveId(null)
+      if (draft?.editing && !sources.some(row => row.id === draft.id)) setDraft(null)
+      if (previewId && !sources.some(row => row.id === previewId)) {
+        setPreviewId(null)
+        setPreviewPackagePath(null)
+      }
+    }, [confirmRemoveId, draft?.editing, draft?.id, previewId, sources])
     // The hub list is polled every 5 seconds; re-read MCP status only when what it depends on changes,
     // so a slow CLI (TClaude starts every server) is not cancelled and restarted on each poll.
     const mcpPlan = data && agents ? sources.flatMap(source => sourceMcpReadEntries(source, data, choices, effectiveBots ?? [], effectiveBotAgents ?? []).map(({ profile, botId }) => [source.id, profile.id, botId ?? '',
@@ -551,9 +566,15 @@
     const previewSource = sources.find(source => source.id === previewId)
     const previewProfiles = previewSource ? sourceMcpProfiles(previewSource, data, choices) : []
     const openPreview = id => { setPreviewPackagePath(null); setPreviewId(id) }
-    const edit = source => setDraft({ id: source.id, kind: source.kind, location: source.location, subdir: source.subdir ?? '.',
-      targets: source.targets, expectedTargets: source.targets, editing: true })
-    const add = () => setDraft({ id: '', kind: 'git', location: '', subdir: '.', targets: preferred ? [preferred] : options.size === 1 ? [...options.keys()] : [] })
+    const edit = source => {
+      setConfirmRemoveId(null)
+      setDraft({ id: source.id, kind: source.kind, location: source.location, subdir: source.subdir ?? '.',
+        targets: source.targets, expectedTargets: source.targets, editing: true })
+    }
+    const add = () => {
+      setConfirmRemoveId(null)
+      setDraft({ id: '', kind: 'git', location: '', subdir: '.', targets: preferred ? [preferred] : options.size === 1 ? [...options.keys()] : [] })
+    }
     const toggle = target => setDraft(value => ({ ...value, targets: value.targets.includes(target)
       ? value.targets.filter(row => row !== target) : [...value.targets, target] }))
     const packageToggle = Boolean(data?.capabilities?.packageToggle)
@@ -608,10 +629,38 @@
       h('div', { className: 'kode-source-editor-actions' },
         h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setDraft(null) }, '取消'),
         h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.targets.length }, busy ? '保存中…' : draft.editing ? '保存修改' : '添加来源')))
-    const hostTag = host !== 'local' && h(SettingsTag, { 'aria-label': kodeT('配置主机 {name}', { name: hosts.find(row => row.id === host)?.name ?? host }) }, hosts.find(row => row.id === host)?.name ?? host)
+    const hostName = host === 'local' ? kodeT('此计算机') : (hosts.find(row => row.id === host)?.name ?? host)
+    const hostTag = host !== 'local' && h(SettingsTag, { 'aria-label': kodeT('配置主机 {name}', { name: hostName }) }, hostName)
+    const errorSourceCount = sources.filter(source => {
+      const failed = Object.values(source.nativeStatus ?? {}).some(status => typeof status === 'string' && status.startsWith('failed:'))
+      const mcpFailed = Object.keys(mcpErrors).some(key => key.startsWith(source.id + '\0'))
+      return Boolean(source.error || failed || mcpFailed)
+    }).length
+    const previewDesc = previewSource
+      ? [
+          previewSource.kind === 'git' ? kodeT('Git 仓库') : kodeT('本地目录'),
+          hostName,
+          previewSource.updatedAt ? kodeT('{n} 个插件', { n: Array.isArray(previewSource.packages) ? previewSource.packages.length : 0 }) : kodeT('待同步'),
+        ].filter(Boolean).join(' · ')
+      : ''
     return h('div', { className: embedded ? 'kode-hub-settings kode-hub-embedded' : 'kode-settings-group kode-hub-settings' },
       embedded
-        ? h('div', { className: 'kode-settings-subhead' }, h('strong', null, '插件与技能来源'), hostTag)
+        ? h('div', { className: 'kode-memory-queue-bar kode-hub-context-bar kode-hub-sources-bar' },
+            h('div', { className: 'kode-memory-queue-left' },
+              h('span', { className: 'kode-memory-queue-title' }, '插件与技能来源'),
+              hostTag,
+              data && h('span', { className: 'kode-memory-queue-metrics kode-hub-context-metrics' },
+                h('span', { className: 'kode-memory-queue-metric' }, kodeT('共 {n} 个来源', { n: sources.length })),
+                errorSourceCount > 0 && h('span', { className: 'kode-memory-queue-metric', 'data-err': 'true' },
+                  '异常 ', h('strong', null, String(errorSourceCount))))),
+            h('div', { className: 'kode-memory-queue-right' },
+              (data && agents || !error && !agentError) && h(Button, {
+                type: 'button',
+                size: 'sm',
+                variant: 'primary',
+                disabled: !data || !agents || busy || Boolean(draft) || !options.size,
+                onClick: add,
+              }, h(IconPlusOutlineRegular, { size: 14, 'aria-hidden': true }), '添加来源')))
         : h(SettingsTitle, { icon: IconPluginPinwheelOutlineRegular }, '插件与技能来源', hostTag),
       h(Failure, { text: error || agentError }),
       (!data || !agents) && !error && !agentError && h('div', { className: 'kode-settings-card kode-agent-list-card kode-hub-sources-card kode-skeleton', 'aria-busy': true },
@@ -624,7 +673,7 @@
                 h('span', { className: 'kode-agent-name' }, h(SkeletonBar, { width: index ? '52%' : '64%' })),
                 h('span', { className: 'kode-agent-version-line kode-source-meta' }, h(SkeletonBar, { width: '40%' })))),
             h('div', { className: 'kode-agent-row-actions kode-source-actions' },
-              ...['详情', '编辑', '同步', '移除'].map(label => h(Button, { key: label, size: 'sm', variant: label === '移除' ? 'primary' : 'outline', className: label === '移除' ? 'kode-source-remove' : undefined, disabled: true, tabIndex: -1 }, label)))))))),
+              ...['详情', '编辑', '同步', '移除'].map(label => h(Button, { key: label, size: 'sm', variant: 'outline', className: label === '移除' ? 'kode-source-remove' : undefined, disabled: true, tabIndex: -1 }, label)))))))),
       data && agents && sources.length > 0 && h('div', { className: 'kode-settings-card kode-agent-list-card kode-hub-sources-card' },
         h('ul', { className: 'kode-agent-rows' }, ...sources.map(source => {
           const packages = Array.isArray(source.packages) ? source.packages : []
@@ -632,6 +681,7 @@
             (source.syncedTargets.length !== source.targets.length || source.targets.some(target => !source.syncedTargets.includes(target))))
           const failed = Object.values(source.nativeStatus ?? {}).some(status => typeof status === 'string' && status.startsWith('failed:'))
           const mcpFailed = Object.keys(mcpErrors).some(key => key.startsWith(source.id + '\0'))
+          const sourceState = (source.error || failed || mcpFailed) ? 'error' : needsSync ? 'warn' : 'synced'
           const editing = Boolean(draft?.editing && draft.id === source.id)
           const meta = [source.kind === 'git' ? 'Git 仓库' : '本地目录',
             source.updatedAt || packages.length ? kodeT('{n} 个插件', { n: packages.length }) : null,
@@ -646,41 +696,78 @@
               }))]
             : []
           const confirmingRemove = confirmRemoveId === source.id
-          return h('li', { className: 'kode-agent-row kode-source-card', key: source.id },
+          return h('li', { className: 'kode-agent-row kode-source-card', key: source.id, 'data-state': sourceState },
             h('div', { className: 'kode-agent-row-head' },
               h('button', { type: 'button', className: 'kode-source-summary', 'aria-label': kodeT('查看 {name} 详情', { name: source.id }), 'aria-haspopup': 'dialog', 'aria-expanded': previewId === source.id, onClick: () => openPreview(source.id) },
                 h('span', { className: 'kode-source-avatar', 'aria-hidden': true }, h(IconPluginPinwheelOutlineRegular, { size: 18 })),
                 h('span', { className: 'kode-source-copy' },
-                  h('span', { className: 'kode-agent-name' }, source.id),
-                  h('span', { className: 'kode-agent-version-line kode-source-meta' }, meta.map(item => kodeT(item)).join(' · ')))),
+                  h('span', { className: 'kode-agent-name kode-source-name-row' },
+                    source.id,
+                    embedded && h(SettingsTag, { tone: 'kind' }, source.kind === 'git' ? 'Git 仓库' : '本地目录'),
+                    embedded && h(SettingsTag, { tone: sourceState === 'error' ? 'error' : sourceState === 'warn' ? 'warning' : 'success' },
+                      sourceState === 'error' ? (failed ? '原生插件同步失败' : mcpFailed ? 'MCP 登录失败' : '同步异常') : sourceState === 'warn' ? '待同步' : '已同步')),
+                  embedded
+                    ? h('span', { className: 'kode-agent-version-line kode-source-meta kode-source-meta-rich' },
+                        source.location && h('span', { className: 'kode-hub-mono-pill is-muted', title: source.location }, source.location),
+                        h('span', null, kodeT('{n} 个插件', { n: packages.length })),
+                        source.targets?.length > 0 && h('span', null, '· ', source.targets.map(t => sourceTargetLabel(t, options)).join(' / ')))
+                    : h('span', { className: 'kode-agent-version-line kode-source-meta' }, meta.map(item => kodeT(item)).join(' · ')))),
               h('div', { className: 'kode-agent-row-actions kode-source-actions' },
                 h(Button, { size: 'sm', variant: 'outline', 'aria-label': kodeT('查看 {name} 详情', { name: source.id }), onClick: () => openPreview(source.id) }, '详情'),
                 h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft && !editing), 'aria-label': kodeT('编辑 {name}', { name: source.id }), 'aria-expanded': editing,
                   onClick: () => editing ? setDraft(null) : edit(source) }, editing ? '收起' : '编辑'),
                 h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft), 'aria-label': kodeT('更新并同步 {name}', { name: source.id }), onClick: () => void operate({ action: 'sync-source', id: source.id }) }, '同步'),
-                h(Button, { size: 'sm', variant: 'primary', className: 'kode-source-remove', disabled: busy || Boolean(draft), 'aria-label': kodeT('移除 {name}', { name: source.id }),
+                h(Button, { size: 'sm', variant: 'outline', className: 'kode-source-remove', disabled: busy || Boolean(draft), 'aria-label': kodeT('移除 {name}', { name: source.id }),
+                  'aria-expanded': (embedded || impactedBotNames.length > 0) ? confirmingRemove : undefined,
                   onClick: () => {
-                    if (impactedBotNames.length > 0 && !confirmingRemove) { setConfirmRemoveId(source.id); return }
+                    if (embedded || impactedBotNames.length > 0) {
+                      setConfirmRemoveId(confirmingRemove ? null : source.id)
+                      return
+                    }
                     setConfirmRemoveId(null)
-                    void operate({ action: 'remove-source', id: source.id }).then(ok => { if (ok && previewId === source.id) setPreviewId(null) })
+                    void operate({ action: 'remove-source', id: source.id })
                   } },
                 '移除'))),
             confirmingRemove && h('div', { className: 'kode-inline-confirm kode-hub-inline-confirm', role: 'alert' },
-              h('span', null, kodeT('移除后将从「{names}」卸载此来源的插件，确认？', { names: impactedBotNames.join('、') })),
-              h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick: () => setConfirmRemoveId(null) }, '取消'),
-              h(Button, { type: 'button', size: 'sm', variant: 'primary', className: 'kode-source-remove', disabled: busy, onClick: () => {
-                setConfirmRemoveId(null)
-                void operate({ action: 'remove-source', id: source.id }).then(ok => { if (ok && previewId === source.id) setPreviewId(null) })
-              } }, '确认移除')),
+              h('span', null, impactedBotNames.length > 0
+                ? kodeT('移除后将从「{names}」卸载此来源的插件，确认？', { names: impactedBotNames.join('、') })
+                : kodeT('移除来源「{name}」后将卸载其下插件，确认？', { name: source.id })),
+              h('div', { className: 'kode-inline-confirm-actions' },
+                h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || Boolean(draft), onClick: () => setConfirmRemoveId(null) }, '取消'),
+                h(Button, { type: 'button', size: 'sm', variant: 'primary', className: 'kode-source-remove is-confirm', disabled: busy || Boolean(draft), onClick: () => {
+                  setConfirmRemoveId(null)
+                  void operate({ action: 'remove-source', id: source.id })
+                } }, '确认移除'))),
             h(Failure, { text: source.error }),
             editing && form)
         }))),
-      data && agents && !sources.length && !draft && h('p', { className: 'kode-config-note' }, options.size
-        ? '尚未添加来源。可添加 Git 仓库或本地目录。' : '此主机暂无可同步的 Agent。'),
-      data && agents && !draft && !options.size && unavailable.length > 0 && h('p', { className: 'kode-config-note' }, targetHelp),
-      (data && agents || !error && !agentError) && h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: !data || !agents || busy || Boolean(draft) || !options.size, onClick: add }, h(IconPlusOutlineRegular, { size: 16 }), '添加来源'),
+      data && agents && !sources.length && !draft && (embedded
+        ? h('div', { className: 'kode-hub-empty-state' },
+            h('strong', null, options.size ? '尚未添加插件来源' : '此主机暂无可同步的 Agent。'),
+            h('p', { className: 'kode-config-note' }, options.size
+              ? '可添加 Git 仓库或本地目录，同步后即可按全局或指定伙伴分配插件。' : targetHelp))
+        : h('p', { className: 'kode-config-note' }, options.size
+            ? '尚未添加来源。可添加 Git 仓库或本地目录。' : '此主机暂无可同步的 Agent。')),
+      data && agents && !draft && !options.size && unavailable.length > 0 && !embedded && h('p', { className: 'kode-config-note' }, targetHelp),
+      !embedded && (data && agents || !error && !agentError) && h(Button, { variant: 'outline', className: 'kode-agent-add', disabled: !data || !agents || busy || Boolean(draft) || !options.size, onClick: add }, h(IconPlusOutlineRegular, { size: 16 }), '添加来源'),
       draft && !draft.editing && form,
-      h(Modal, { open: Boolean(previewSource) && !agyTerminal, title: previewSource?.id ?? '来源详情', className: 'kode-source-dialog', closeLabel: '关闭', onClose: () => setPreviewId(null) },
+      h(Modal, {
+        open: Boolean(previewSource) && !agyTerminal,
+        title: previewSource?.id ?? '来源详情',
+        description: previewDesc || undefined,
+        className: 'kode-source-dialog',
+        closeLabel: '关闭',
+        onClose: () => setPreviewId(null),
+        footer: previewSource && h('div', { className: 'kode-hub-dialog-footer' },
+          h(Button, {
+            type: 'button',
+            size: 'sm',
+            variant: 'outline',
+            disabled: busy || Boolean(draft),
+            onClick: () => void operate({ action: 'sync-source', id: previewSource.id }),
+          }, busy ? '同步中…' : '更新并同步'),
+          h(Button, { type: 'button', size: 'sm', variant: 'primary', onClick: () => setPreviewId(null) }, '完成')),
+      },
         previewSource && h(Failure, { text: error }),
         previewSource && h(SourcePreview, {
           source: previewSource, packagePath: previewPackagePath, onPackageChange: setPreviewPackagePath, host, targetOptions: options,
@@ -689,7 +776,7 @@
           onSyncSource: () => void operate({ action: 'sync-source', id: previewSource.id }),
           syncBusy: busy || Boolean(draft),
           onAuthorizePackage: (source, packageKey, scopedProfiles) => authorizeMcp(source, scopedProfiles ?? previewProfiles.filter(row => !row.syncState), packageKey),
-          mcpHostName: hosts.find(row => row.id === host)?.name ?? host,
+          mcpHostName: hostName,
           onRefreshMcp: readMcpStatus, onRetryMcp: loginMcp,
         })),
       agyTerminal && h(AgyMcpTerminal, { key: agyTerminal.id, target: agyTerminal, onClose: () => {
@@ -718,7 +805,7 @@
     if (!row) return state?.busy ? 'reading' : state?.error ? 'read-failed' : 'unreported'
     if (row.status === 'authorized' || row.status === 'connected') return 'ok'
     if (row.status === 'interactive') return 'interactive'
-    if (row.status === 'login-required') return host === 'local' ? 'login' : 'manual'
+    if (row.status === 'login-required' || row.canLogin === true) return host === 'local' ? 'login' : 'manual'
     return row.status === 'not-required' || row.status === 'manual' ? row.status : 'unknown'
   }
   const MCP_TAG_ACTIONS = { reading: '读取中…', unreported: '未报告', 'not-required': '无需授权', manual: '需手动配置', unknown: '状态未知',
@@ -893,7 +980,13 @@
       h('div', { className: 'kode-source-preview-detail' },
         h('div', { className: 'kode-source-preview-header' },
           h(SourceLogo, { source, packageIndex: selectedIndex, host, name: current.displayName || current.name }),
-          h('div', null, h('strong', null, current.displayName || current.name || source.id),
+          h('div', { className: 'kode-source-preview-header-copy' },
+            h('div', { className: 'kode-source-preview-title-row' },
+              h('strong', null, current.displayName || current.name || source.id),
+              current.version && h(SettingsTag, { tone: 'version' }, /^v/i.test(current.version) ? current.version : `v${current.version}`),
+              (botScopedPlugins || currentScope.scope === 'bots') && h(SettingsTag, {
+                tone: currentScope.scope === 'global' ? 'success' : currentScope.scope === 'bots' ? 'info' : 'kind',
+              }, currentScope.scope === 'global' ? '全局生效' : currentScope.scope === 'bots' ? kodeT('仅 {n} 位伙伴', { n: currentScope.botIds.length }) : '已停用')),
             (current.longDescription || current.description) && h('p', null, current.longDescription || current.description))),
         (botScopedPlugins || currentScope.scope === 'bots') && h('section', { className: 'kode-source-preview-section kode-source-scope-summary' },
           h('h3', null, '生效边界与子会话继承'),

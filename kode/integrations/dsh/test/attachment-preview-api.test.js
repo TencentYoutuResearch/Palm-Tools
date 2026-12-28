@@ -230,47 +230,86 @@ test('owner can probe and open local HTML artifacts without granting general fil
     const dir = join(home, root, 'brain')
     await mkdir(dir, { recursive: true })
     const file = join(dir, '设计稿.HTM')
-    await writeFile(file, '')
+    await writeFile(file, `<h1>${root}</h1>`)
     const canonical = await realpath(file)
     for (const [path, id] of [[`~/${root}/brain/设计稿.HTM`, 'test-session'], [file, 'archived']]) {
       const probe = await request('GET', statUrl(path, id))
       assert.equal(probe.status, 200, path)
       assert.equal(JSON.parse(probe.body).absolutePath, canonical)
+      const download = await request('GET', statUrl(path, id).replace('/stat?', '/download?'), { 'sec-fetch-site': 'same-origin' })
+      assert.equal(download.status, 200, `download ${path}`)
+      assert.equal(download.headers['content-type'], 'application/octet-stream')
+      assert.equal(download.headers['x-content-type-options'], 'nosniff')
+      assert.match(download.headers['content-disposition'], /^attachment;/)
+      assert.equal(download.body.toString('utf8'), `<h1>${root}</h1>`)
       assert.equal((await post(path, id)).status, 200, path)
       assert.deepEqual(openBrowser.mock.calls.at(-1).arguments, [canonical])
     }
   }
   const file = join(home, '.gemini', 'brain', 'design.html')
-  await writeFile(file, '')
+  await writeFile(file, '<!doctype html><p>artifact</p>')
   assert.equal((await post('~/.gemini/brain/design.html', 'archived')).status, 200)
   const backend = { call: t.mock.fn(async () => { throw Object.assign(new Error(), { status: 404 }) }) }
   const native = serve(cwd, true, [], { home, backend, openBrowser })
   assert.equal((await native.request('GET', statUrl('~/.gemini/brain/design.html', '123'))).status, 200)
+  const nativeDownload = await native.request('GET', statUrl('~/.gemini/brain/design.html', '123').replace('/stat?', '/download?'))
+  assert.equal(nativeDownload.status, 200)
+  assert.equal(nativeDownload.body.toString('utf8'), '<!doctype html><p>artifact</p>')
   assert.equal((await native.request('GET', statUrl('other.txt', '123'))).status, 404)
   assert.equal(backend.call.mock.callCount(), 1)
-  for (const action of ['media', 'download', 'list', 'archive']) {
+  for (const action of ['media', 'list', 'archive']) {
     assert.equal((await request('GET', statUrl(file).replace('/stat?', `/${action}?`))).status, 403)
+  }
+  // Cross-origin requests for out-of-workspace HTML artifacts are rejected on both stat and download
+  for (const crossHeaders of [
+    { 'sec-fetch-site': 'cross-site' },
+    { origin: 'https://other.example', host: 'localhost' },
+  ]) {
+    assert.equal((await request('GET', statUrl(file), crossHeaders)).status, 403)
+    assert.equal((await request('GET', statUrl(file, 'archived'), crossHeaders)).status, 403)
+    assert.equal((await request('GET', statUrl('~/.gemini/brain/missing.html'), crossHeaders)).status, 403)
+    assert.equal((await request('GET', statUrl(file).replace('/stat?', '/download?'), crossHeaders)).status, 403)
+  }
+  for (const traversalPath of [
+    '~/.gemini/brain/../brain/design.html',
+    `${home}/.gemini/brain/../brain/design.html`,
+    '../.gemini/brain/design.html',
+  ]) {
+    assert.equal((await request('GET', statUrl(traversalPath).replace('/stat?', '/download?'))).status, 403, traversalPath)
   }
   const privateFile = join(home, '.gemini', 'settings.json')
   await writeFile(privateFile, '{}')
   assert.equal((await request('GET', statUrl(privateFile))).status, 403)
+  assert.equal((await request('GET', statUrl(privateFile).replace('/stat?', '/download?'))).status, 403)
   await mkdir(join(home, '.gemini', 'folder.html'))
   assert.equal((await request('GET', statUrl('~/.gemini/folder.html'))).status, 404)
+  assert.equal((await request('GET', statUrl('~/.gemini/folder.html').replace('/stat?', '/download?'))).status, 404)
   assertOpenError(await post('brain/设计稿.HTM', 'archived'), 404)
   assert.equal((await request('GET', statUrl('brain/设计稿.HTM', 'archived'))).status, 404)
+  assert.equal((await request('GET', statUrl('brain/设计稿.HTM', 'archived').replace('/stat?', '/download?'))).status, 404)
   const outside = join(home, 'outside.html')
-  await writeFile(outside, '')
+  await writeFile(outside, '<p>outside</p>')
   assertOpenError(await post(outside, 'test-session'), 403)
   assert.equal((await request('GET', statUrl(outside))).status, 403)
+  assert.equal((await request('GET', statUrl(outside).replace('/stat?', '/download?'))).status, 403)
   const broad = serve(cwd, true, { worktreeRoot: tmpdir() }, { home, openBrowser })
   assert.equal((await broad.request('GET', statUrl(outside))).status, 403)
+  assert.equal((await broad.request('GET', statUrl(outside).replace('/stat?', '/download?'))).status, 403)
   if (process.platform !== 'win32') {
     for (const [name, target, status] of [['escape.html', outside, 403], ['fake.html', privateFile, 415]]) {
       const link = join(home, '.gemini', name)
       await symlink(target, link)
       assert.equal((await request('GET', statUrl(link))).status, status)
+      assert.equal((await request('GET', statUrl(link).replace('/stat?', '/download?'))).status, status)
       assertOpenError(await post(link, 'test-session'), status)
     }
+    const outsideDir = join(home, 'outside-dir')
+    await mkdir(outsideDir)
+    await writeFile(join(outsideDir, 'page.html'), '<p>escaped</p>')
+    await rm(join(home, '.codex'), { recursive: true, force: true })
+    await symlink(outsideDir, join(home, '.codex'))
+    assert.equal((await request('GET', statUrl('~/.codex/page.html'))).status, 403)
+    assert.equal((await request('GET', statUrl('~/.codex/page.html').replace('/stat?', '/download?'))).status, 403)
   }
   assert.equal(openBrowser.mock.callCount(), roots.length * 2 + 1)
 })
@@ -296,6 +335,7 @@ test('local partners can open unregistered HTML but sensitive and remote targets
   for (const path of paths) {
     assertOpenError(await post(path), 403)
     assert.equal((await request('GET', statUrl(path))).status, 403)
+    assert.equal((await request('GET', statUrl(path).replace('/stat?', '/download?'))).status, 403)
   }
   const archived = serve(null, true, [home], { home, openBrowser })
   assertOpenError(await archived.request('POST', openUrl, {}, JSON.stringify({ path: secret, session_id: 'archived' })), 403)

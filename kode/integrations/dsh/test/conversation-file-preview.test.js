@@ -97,7 +97,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     section('  async function readWorkspaceText', '  function mediaMention'),
     section('  function ConversationFilePreview', '  function InlineFileChat'),
     source.slice(source.indexOf('  function InlineFileChat'), source.indexOf('  function InlineFileChat') + source.slice(source.indexOf('  function InlineFileChat')).indexOf('\n  }') + 4),
-    '({ AssistantMediaReferences, ConversationPreviewTab, InlineFileChat, NativeMediaReference, workspaceFileUrl, readWorkspaceText })',
+    '({ AssistantMediaReferences, ConversationPreviewTab, InlineFileChat, NativeMediaReference, workspaceFileUrl, readWorkspaceText, buildSandboxedHtmlPreviewDoc })',
   ].filter(Boolean).join('\n'), scope)
   for (const [name, directory, expected] of fixtures) {
     const messagePath = directory === project ? join(project, name) : name
@@ -163,14 +163,16 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
       assert.equal(body.type, name.endsWith('.html') ? 'iframe' : 'pre')
       if (body.type === 'iframe') {
         assert.equal(body.props.sandbox, '')
-        assert.match(body.props.srcDoc, /^<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy"/)
+        assert.match(body.props.srcDoc, /^<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">/)
         assert.equal(toggle(tree).props['aria-pressed'], false)
         toggle(tree).props.onClick()
         const enabled = render()
         const frame = enabled.children.at(-1)
-        assert.equal(frame.props.sandbox, 'allow-scripts')
-        assert.doesNotMatch(frame.props.sandbox, /allow-same-origin/)
-        assert.match(frame.props.srcDoc, /script-src 'unsafe-inline';.*connect-src 'none'/)
+        assert.equal(frame.props.sandbox, 'allow-scripts allow-forms')
+        for (const forbidden of ['allow-same-origin', 'allow-top-navigation', 'allow-modals']) {
+          assert.equal(frame.props.sandbox.includes(forbidden), false, `sandbox must not include ${forbidden}`)
+        }
+        assert.match(frame.props.srcDoc, /^<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="[^"]*script-src 'unsafe-inline'[^"]*connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">/)
         assert.notEqual(frame.props.key, body.props.key)
         toggle(enabled).props.onClick()
         assert.equal(render().children.at(-1).props.sandbox, '')
@@ -182,10 +184,10 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
         assert.equal(render().children.at(-1).props.sandbox, '')
         scope.window.kodeDesktop = {}
         scope.window.kodeHost = { version: 1 }
-        assert.equal(render().children.at(-1).props.sandbox, 'allow-scripts')
+        assert.equal(render().children.at(-1).props.sandbox, 'allow-scripts allow-forms')
         toggle(render()).props.onClick()
         assert.equal(render().children.at(-1).props.sandbox, '')
-        assert.equal(render({ ...props, file: { ...props.file, path: 'next.htm' } }).children.at(-1).props.sandbox, 'allow-scripts')
+        assert.equal(render({ ...props, file: { ...props.file, path: 'next.htm' } }).children.at(-1).props.sandbox, 'allow-scripts allow-forms')
         scope.window = {}
       } else {
         assert.ok(!toggle(tree))
@@ -294,7 +296,7 @@ function buildPreviewActionTrees() {
   }
   const ui = runInNewContext([
     section('  function ConversationDirectoryPreview', '  function InlineFileChat'),
-    '({ ConversationDirectoryPreview, ConversationFilePreview })',
+    '({ ConversationDirectoryPreview, ConversationFilePreview, buildSandboxedHtmlPreviewDoc })',
   ].join('\n'), scope)
 
   const fileTree = ui.ConversationFilePreview({
@@ -322,8 +324,87 @@ function buildPreviewActionTrees() {
       trail: ['/workspace', `/workspace/${'long-directory-segment-'.repeat(8)}end`],
     },
   })
-  return { fileTree, dirTree }
+  return { fileTree, dirTree, ui }
 }
+
+test('buildSandboxedHtmlPreviewDoc preserves leading DOCTYPE, injects strict CSP inside <head>, and handles BOM, casing, missing tags, and adversarial markup', () => {
+  const { ui } = buildPreviewActionTrees()
+  const { buildSandboxedHtmlPreviewDoc } = ui
+  const expectedCsp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src \'none\'; frame-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">'
+  assert.ok(expectedCsp.includes("form-action 'none'"))
+
+  // 1) Standard HTML5 document: <!doctype html> stays first, CSP (including form-action 'none') is first child inside <head>
+  const standard = buildSandboxedHtmlPreviewDoc('<!doctype html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8">\n</head>\n<body><button onclick="ok()">Click</button></body>\n</html>')
+  assert.ok(standard.includes("form-action 'none'"))
+  assert.ok(standard.startsWith('<!doctype html>\n<html lang="zh-CN">\n<head>' + expectedCsp + '\n  <meta charset="utf-8">'))
+
+  // 2) UTF-8 BOM + leading whitespace/comments + uppercase <!DOCTYPE HTML> / <HTML> / <HEAD>
+  const bomUpper = buildSandboxedHtmlPreviewDoc('\uFEFF  \n<!-- header -->\n<!DOCTYPE HTML>\n<HTML>\n<HEAD data-note="a>b"><TITLE>Demo</TITLE></HEAD><BODY></BODY></HTML>')
+  assert.equal(bomUpper.includes('\uFEFF'), false, 'strips leading UTF-8 BOM')
+  assert.match(bomUpper, /^\s*<!-- header -->\n<!DOCTYPE HTML>\n<HTML>\n<HEAD data-note="a>b">/)
+  assert.ok(bomUpper.includes('<HEAD data-note="a>b">' + expectedCsp + '<TITLE>Demo</TITLE>'))
+
+  // 3) Has <!doctype html> + <html>, but no <head>
+  const noHeadWithHtml = buildSandboxedHtmlPreviewDoc('<!doctype html><html class="dark"><body><p>Hi</p></body></html>')
+  assert.equal(noHeadWithHtml, `<!doctype html><html class="dark"><head>${expectedCsp}</head><body><p>Hi</p></body></html>`)
+
+  // 4) Has <html> without <!doctype> and without <head>
+  const htmlOnly = buildSandboxedHtmlPreviewDoc('<html><body><p>Hi</p></body></html>')
+  assert.equal(htmlOnly, `<html><head>${expectedCsp}</head><body><p>Hi</p></body></html>`)
+
+  // 5) Has <!doctype html> + <head>, but no <html>
+  const headWithoutHtml = buildSandboxedHtmlPreviewDoc('<!DOCTYPE html><HEAD><style>body{margin:0}</style></HEAD><body>Hi</body>')
+  assert.equal(headWithoutHtml, `<!DOCTYPE html><HEAD>${expectedCsp}<style>body{margin:0}</style></HEAD><body>Hi</body>`)
+
+  // 6) Has <!doctype html> without <html> or <head>
+  const doctypeFragment = buildSandboxedHtmlPreviewDoc('<!doctype html><main><button>Run</button></main>')
+  assert.equal(doctypeFragment, `<!doctype html><head>${expectedCsp}</head><main><button>Run</button></main>`)
+
+  // 7) Pure HTML fragment (no <!doctype>, no <html>, no <head>)
+  const fragment = buildSandboxedHtmlPreviewDoc('<div><span>Fragment</span></div>')
+  assert.equal(fragment, `<head>${expectedCsp}</head><div><span>Fragment</span></div>`)
+
+  // 8) Author HTML with permissive CSP meta: strict CSP meta precedes author meta so intersection keeps strict policy
+  const authorCsp = '<meta http-equiv="Content-Security-Policy" content="default-src * \'unsafe-inline\'; connect-src *">'
+  const withAuthorCsp = buildSandboxedHtmlPreviewDoc(`<!doctype html><html><head>${authorCsp}</head><body></body></html>`)
+  const strictIdx = withAuthorCsp.indexOf(expectedCsp)
+  const authorIdx = withAuthorCsp.indexOf(authorCsp)
+  assert.ok(strictIdx > 0 && strictIdx < authorIdx, 'strict CSP meta is injected before author CSP meta')
+
+  // 9) Adversarial comment/attribute traps must not trick injector into placing CSP inside comments or after scripts
+  const fakeHeadInComment = buildSandboxedHtmlPreviewDoc('<!doctype html><!-- <head> --><body><script>window.ran=1</script><head></head></body>')
+  assert.ok(fakeHeadInComment.startsWith(`<!doctype html><head>${expectedCsp}</head><!-- <head> --><body><script>`))
+
+  const abruptEmptyComment = buildSandboxedHtmlPreviewDoc('<!doctype html><!--><script>window.ran=1</script><head></head><!-- -->')
+  assert.ok(abruptEmptyComment.startsWith(`<!doctype html><head>${expectedCsp}</head><!--><script>`))
+
+  const bangEndComment = buildSandboxedHtmlPreviewDoc('<!doctype html><!-- x --!><script>window.ran=1</script><head></head><!-- -->')
+  assert.ok(bangEndComment.startsWith(`<!doctype html><head>${expectedCsp}</head><!-- x --!><script>`))
+
+  const unquotedQuoteAttr = buildSandboxedHtmlPreviewDoc('<!doctype html><head data-x=1"2><script>window.ran=1</script><div a="></head>')
+  assert.ok(unquotedQuoteAttr.startsWith(`<!doctype html><head data-x=1"2>${expectedCsp}<script>`))
+
+  // 10) Whitespace-free <!doctypehtml> / <!doctype/foo>, '>' inside doctype quotes, and <svg>/<math> root fragments
+  const tightDoctype = buildSandboxedHtmlPreviewDoc('<!doctypehtml><p>tight</p>')
+  assert.equal(tightDoctype, `<!doctypehtml><head>${expectedCsp}</head><p>tight</p>`)
+
+  const slashDoctype = buildSandboxedHtmlPreviewDoc('<!doctype/foo><html><head><title>x</title></head></html>')
+  assert.equal(slashDoctype, `<!doctype/foo><html><head>${expectedCsp}<title>x</title></head></html>`)
+
+  const gtInDoctypeQuote = buildSandboxedHtmlPreviewDoc('<!DOCTYPE html SYSTEM "a>b"><script>window.ran=1</script><head></head>')
+  assert.equal(gtInDoctypeQuote, `<!DOCTYPE html SYSTEM "a><head>${expectedCsp}</head>b"><script>window.ran=1</script><head></head>`)
+
+  const svgRoot = buildSandboxedHtmlPreviewDoc('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>')
+  assert.equal(svgRoot, `<head>${expectedCsp}</head><svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>`)
+
+  const doctypeMathRoot = buildSandboxedHtmlPreviewDoc('<!doctype html><math><mi>x</mi></math>')
+  assert.equal(doctypeMathRoot, `<!doctype html><head>${expectedCsp}</head><math><mi>x</mi></math>`)
+
+  for (const cssSource of [stylesSource, source]) {
+    assert.match(cssSource, /\.kode-file-preview\{display:flex;flex-direction:column\}/)
+    assert.match(cssSource, /\.kode-file-preview iframe\{[^}]*flex:1 1 auto;min-height:0;width:100%;border:0\}/)
+  }
+})
 
 test('ConversationFilePreview and ConversationDirectoryPreview render unified .kode-preview-actions controls and box-model CSS contract', () => {
   const { fileTree, dirTree } = buildPreviewActionTrees()
@@ -736,7 +817,7 @@ test('headless Chromium box-model: .kode-preview-actions <a> and <button> match 
         await writeFile(artifact + '-' + name + '.png', Buffer.from(frame.data, 'base64'))
       }
     }
-    assert.equal(await evalJs("document.querySelector('iframe').getAttribute('sandbox')"), 'allow-scripts')
+    assert.equal(await evalJs("document.querySelector('iframe').getAttribute('sandbox')"), 'allow-scripts allow-forms')
     const initialTop = await bodyTop()
     assert.equal(initialTop, await evalJs("document.querySelector('[role=tab]').getBoundingClientRect().bottom"))
     for (const theme of ['light', 'dark']) {
@@ -767,6 +848,393 @@ test('headless Chromium box-model: .kode-preview-actions <a> and <button> match 
     await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' })
     assert.equal(await hidden(), true)
     assert.equal(await evalJs("document.activeElement.getAttribute('role')"), 'tab')
+  } finally {
+    try { ws?.close() } catch {}
+    await chrome.close()
+  }
+})
+
+test('headless Chromium HTML preview: interactive onclick, addEventListener, form submit, CSS1Compat, zero double scrollbar, and strict sandbox + CSP isolation', { skip: !CHROME_PATH }, async t => {
+  const { ui } = buildPreviewActionTrees()
+  const css = extractPreviewCss(stylesSource)
+  let secretHits = 0
+  let formHits = 0
+  let pageBody = ''
+
+  const server = createServer((req, res) => {
+    if (req.url?.startsWith('/api/secret')) {
+      secretHits += 1
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'access-control-allow-origin': '*',
+      }).end(JSON.stringify({ secret: 'leaked' }))
+      return
+    }
+    if (req.url?.startsWith('/form-hit')) {
+      formHits += 1
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end('form-received')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(pageBody)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+
+  const previewHtmlSource = `\uFEFF<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline'; connect-src *; form-action *">
+  <style>
+    body { margin: 0; padding: 12px; font-family: sans-serif; }
+    .tall-spacer { height: 1800px; background: linear-gradient(#222, #444); }
+    button { height: 32px; padding: 0 12px; margin-right: 8px; }
+  </style>
+</head>
+<body>
+  <div id="controls">
+    <button id="btn-onclick" type="button" onclick="document.getElementById('onclick-out').textContent = 'onclick-ok'">Inline Click</button>
+    <button id="btn-listener" type="button">Listener Click</button>
+    <form id="demo-form">
+      <input id="demo-input" name="topic" value="sidebar-html" />
+      <button id="btn-submit" type="submit">Submit Form</button>
+    </form>
+    <form id="post-form" method="POST" action="${baseUrl}/form-hit">
+      <input name="exfil" value="blocked" />
+      <button id="btn-post-submit" type="submit">POST External</button>
+    </form>
+  </div>
+  <output id="onclick-out">idle</output>
+  <output id="listener-out">idle</output>
+  <output id="form-out">idle</output>
+  <output id="post-form-out">idle</output>
+  <div class="tall-spacer">Tall scrollable body</div>
+  <script>
+    window.__probe = { cspBlocked: [] }
+    document.addEventListener('securitypolicyviolation', e => {
+      window.__probe.cspBlocked.push(e.effectiveDirective + ':' + e.violatedDirective)
+    })
+    document.getElementById('btn-listener').addEventListener('click', () => {
+      document.getElementById('listener-out').textContent = 'listener-ok'
+    })
+    document.getElementById('demo-form').addEventListener('submit', e => {
+      e.preventDefault()
+      document.getElementById('form-out').textContent = 'form-ok:' + new FormData(e.target).get('topic')
+    })
+    document.getElementById('post-form').addEventListener('submit', () => {
+      document.getElementById('post-form-out').textContent = 'post-submit-fired'
+    })
+    window.__runSecurityChecks = async (secretUrl) => {
+      const report = {
+        compatMode: document.compatMode,
+        origin: window.origin,
+        parentDocError: null,
+        localStorageError: null,
+        fetchError: null,
+      }
+      try {
+        void window.parent.document.body
+        report.parentDocError = 'ALLOWED'
+      } catch (err) {
+        report.parentDocError = err?.name || String(err)
+      }
+      try {
+        void window.localStorage.getItem('dsh_secret')
+        report.localStorageError = 'ALLOWED'
+      } catch (err) {
+        report.localStorageError = err?.name || String(err)
+      }
+      try {
+        await fetch(secretUrl)
+        report.fetchError = 'ALLOWED'
+      } catch (err) {
+        report.fetchError = err?.name || String(err)
+      }
+      await new Promise(resolve => setTimeout(resolve, 0))
+      report.cspBlocked = [...window.__probe.cspBlocked]
+      return report
+    }
+    window.addEventListener('message', async event => {
+      const { id, cmd, payload } = event.data || {}
+      if (!id) return
+      if (cmd === 'rect') {
+        const r = document.querySelector(payload).getBoundingClientRect()
+        parent.postMessage({ id, value: { x: r.left + r.width / 2, y: r.top + r.height / 2 } }, '*')
+      } else if (cmd === 'state') {
+        parent.postMessage({
+          id,
+          value: {
+            clientHeight: document.documentElement.clientHeight,
+            scrollHeight: document.documentElement.scrollHeight,
+            onclick: document.getElementById('onclick-out').textContent,
+            listener: document.getElementById('listener-out').textContent,
+            form: document.getElementById('form-out').textContent,
+            postForm: document.getElementById('post-form-out').textContent,
+          },
+        }, '*')
+      } else if (cmd === 'security') {
+        parent.postMessage({ id, value: await window.__runSecurityChecks(payload) }, '*')
+      }
+    })
+    parent.postMessage({ type: 'iframe-ready' }, '*')
+  </script>
+</body>
+</html>`
+
+  let previewVdom
+  {
+    const states = [previewHtmlSource, '', false, null, false]
+    let idx = 0
+    const htmlScope = {
+      h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+      React: { Fragment: Symbol('Fragment') },
+      useState: initial => [idx < states.length ? states[idx++] : initial, () => {}],
+      useEffect: () => {},
+      workspaceFileUrl: (file, action) => `/api/kode/fs/${action}?path=${encodeURIComponent(file.path)}`,
+      openConversationPreview: () => {},
+      previewReferenceAction: () => () => {},
+      previewMediaTrigger: () => ({}),
+      Failure: ({ text }) => ({ type: 'div', props: { role: 'alert' }, children: [text] }),
+      attachmentKind: () => 'file',
+      conversationMediaSource: file => `/api/kode/fs/media?path=${encodeURIComponent(file.path)}`,
+      transport: null,
+      navigator: { clipboard: { writeText: async () => {} } },
+      window: { kodeDesktop: {}, kodeHost: { version: 1 } },
+      kodeT: text => text,
+      useMarkdownDelegate: () => ({}),
+    }
+    const htmlUi = runInNewContext([
+      section('  function ConversationFilePreview', '  function InlineFileChat'),
+      '({ ConversationFilePreview })',
+    ].join('\n'), htmlScope)
+    previewVdom = htmlUi.ConversationFilePreview({
+      file: { path: '/workspace/demo/interactive.html', sessionId: 's-1', host: 'local' },
+    })
+  }
+
+  const iframeNode = findNode(previewVdom, node => node.type === 'iframe')
+  assert.ok(iframeNode, 'renders iframe for .html file')
+  assert.equal(iframeNode.props.sandbox, 'allow-scripts allow-forms')
+  assert.equal(iframeNode.props.srcDoc, ui.buildSandboxedHtmlPreviewDoc(previewHtmlSource))
+
+  pageBody = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; background: #141518; color: #eef0f2; font-family: sans-serif; }
+  #sidebar-pane { width: 520px; height: 480px; overflow: hidden; }
+  ${css}
+</style>
+<script>
+  localStorage.setItem('dsh_secret', 'super-secret-token')
+  window.__iframeReady = false
+  window.__iframeMessageOrigin = null
+  window.__rpcSeq = 1
+  window.__rpcPending = new Map()
+  window.addEventListener('message', event => {
+    const iframe = document.querySelector('.kode-file-preview iframe')
+    if (!iframe || event.source !== iframe.contentWindow) return
+    window.__iframeMessageOrigin = event.origin
+    if (event.data?.type === 'iframe-ready') {
+      window.__iframeReady = true
+      return
+    }
+    const done = window.__rpcPending.get(event.data?.id)
+    if (done) {
+      window.__rpcPending.delete(event.data.id)
+      done(event.data.value)
+    }
+  })
+  window.__askIframe = (cmd, payload) => new Promise((resolve, reject) => {
+    const iframe = document.querySelector('.kode-file-preview iframe')
+    const id = window.__rpcSeq++
+    const timer = setTimeout(() => {
+      window.__rpcPending.delete(id)
+      reject(new Error('iframe rpc timeout: ' + cmd))
+    }, 3000)
+    window.__rpcPending.set(id, value => {
+      clearTimeout(timer)
+      resolve(value)
+    })
+    iframe.contentWindow.postMessage({ id, cmd, payload }, '*')
+  })
+</script>
+</head>
+<body>
+  <div id="parent-secret" data-secret="classified" hidden>classified</div>
+  <div id="sidebar-pane">${renderVdomToHtml(previewVdom)}</div>
+</body>
+</html>`
+
+  const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-preview-html-chrome-' })
+  let ws
+  try {
+    const targets = await fetch(`http://127.0.0.1:${chrome.port}/json/list`).then(res => res.json())
+    const pageTarget = targets.find(target => target.type === 'page') ?? targets[0]
+    assert.ok(pageTarget?.webSocketDebuggerUrl)
+
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true })
+      ws.addEventListener('error', reject, { once: true })
+    })
+
+    let nextId = 1
+    const pending = new Map()
+    const cdpViolations = []
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data))
+      if (msg.method === 'Log.entryAdded' && msg.params?.entry?.text) {
+        cdpViolations.push(msg.params.entry.text)
+      }
+      if (msg.method === 'Audits.issueAdded') {
+        const directive = msg.params?.issue?.details?.contentSecurityPolicyIssueDetails?.violatedDirective
+        if (directive) cdpViolations.push(directive)
+      }
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id)
+        pending.delete(msg.id)
+        if (msg.error) reject(new Error(msg.error.message))
+        else resolve(msg.result)
+      }
+    })
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+
+    await cdp('Page.enable')
+    await cdp('Runtime.enable')
+    await cdp('Log.enable')
+    await cdp('Audits.enable')
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 960, height: 720, deviceScaleFactor: 1, mobile: false })
+
+    const loaded = new Promise(resolve => {
+      const onMsg = event => {
+        const msg = JSON.parse(String(event.data))
+        if (msg.method === 'Page.loadEventFired') {
+          ws.removeEventListener('message', onMsg)
+          resolve()
+        }
+      }
+      ws.addEventListener('message', onMsg)
+    })
+    await cdp('Page.navigate', { url: baseUrl + '/' })
+    await loaded
+
+    const evalParent = async expression => {
+      const res = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      assert.equal(res.exceptionDetails, undefined, JSON.stringify(res.exceptionDetails))
+      return res.result.value
+    }
+
+    for (let i = 0; i < 100; i++) {
+      if (await evalParent('window.__iframeReady === true')) break
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.equal(await evalParent('window.__iframeReady'), true, 'sandboxed srcdoc iframe executed inline script')
+    assert.equal(await evalParent('window.__iframeMessageOrigin'), 'null', 'parent observes opaque null origin from sandboxed iframe')
+
+    // 1) Verify flex layout eliminates double scrollbar while iframe scrolls internally
+    const layout = await evalParent(`(() => {
+      const preview = document.querySelector('.kode-file-preview')
+      const header = preview.querySelector('.kode-preview-header')
+      const iframe = preview.querySelector('iframe')
+      const pr = preview.getBoundingClientRect()
+      const hr = header.getBoundingClientRect()
+      const ir = iframe.getBoundingClientRect()
+      const cs = getComputedStyle(preview)
+      const ics = getComputedStyle(iframe)
+      return {
+        previewDisplay: cs.display,
+        previewFlexDirection: cs.flexDirection,
+        previewClientHeight: preview.clientHeight,
+        previewScrollHeight: preview.scrollHeight,
+        iframeWidth: ir.width,
+        iframeHeight: ir.height,
+        headerBottom: hr.bottom,
+        iframeTop: ir.top,
+        iframeBottom: ir.bottom,
+        previewBottom: pr.bottom,
+        iframeBorderTopWidth: ics.borderTopWidth,
+        sandboxAttr: iframe.getAttribute('sandbox'),
+      }
+    })()`)
+
+    assert.equal(layout.previewDisplay, 'flex')
+    assert.equal(layout.previewFlexDirection, 'column')
+    assert.equal(layout.previewScrollHeight, layout.previewClientHeight, 'outer .kode-file-preview has zero vertical overflow (no double scrollbar)')
+    assert.ok(layout.iframeHeight > 300, `iframe fills remaining height (${layout.iframeHeight}px)`)
+    assert.ok(layout.iframeBottom <= layout.previewBottom, 'iframe stays inside .kode-file-preview padding box')
+    assert.equal(layout.iframeBorderTopWidth, '0px')
+    assert.equal(layout.sandboxAttr, 'allow-scripts allow-forms')
+
+    const initialState = await evalParent(`window.__askIframe('state')`)
+    assert.ok(initialState.scrollHeight > initialState.clientHeight + 1000, 'tall HTML content scrolls inside the iframe itself')
+
+    // 2) Dispatch real mouse clicks inside the iframe for onclick, addEventListener, and form submit
+    const iframeOffset = await evalParent(`(() => {
+      const r = document.querySelector('.kode-file-preview iframe').getBoundingClientRect()
+      return { x: r.left, y: r.top }
+    })()`)
+    // Allow compositor hit-test regions for the cross-origin sandboxed iframe to commit
+    await evalParent('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+
+    const clickInIframe = async selector => {
+      const pt = await evalParent(`window.__askIframe('rect', ${JSON.stringify(selector)})`)
+      const x = iframeOffset.x + pt.x
+      const y = iframeOffset.y + pt.y
+      await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+    }
+
+    await clickInIframe('#btn-onclick')
+    await clickInIframe('#btn-listener')
+    await clickInIframe('#btn-submit')
+    await clickInIframe('#btn-post-submit')
+
+    let afterClickState
+    for (let i = 0; i < 30; i++) {
+      afterClickState = await evalParent(`window.__askIframe('state')`)
+      if (afterClickState.onclick === 'onclick-ok' && afterClickState.listener === 'listener-ok'
+        && afterClickState.form === 'form-ok:sidebar-html' && afterClickState.postForm === 'post-submit-fired') break
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.deepEqual(
+      {
+        onclick: afterClickState.onclick,
+        listener: afterClickState.listener,
+        form: afterClickState.form,
+        postForm: afterClickState.postForm,
+      },
+      {
+        onclick: 'onclick-ok',
+        listener: 'listener-ok',
+        form: 'form-ok:sidebar-html',
+        postForm: 'post-submit-fired',
+      },
+    )
+
+    // 3) Verify CSS1Compat, opaque origin ('null'), SecurityError on parent.document & localStorage, and CSP block on fetch + external form POST
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const security = await evalParent(`window.__askIframe('security', ${JSON.stringify(baseUrl + '/api/secret')})`)
+    assert.equal(security.compatMode, 'CSS1Compat')
+    assert.equal(security.origin, 'null')
+    assert.equal(security.parentDocError, 'SecurityError')
+    assert.equal(security.localStorageError, 'SecurityError')
+    assert.equal(security.fetchError, 'TypeError')
+    assert.ok(security.cspBlocked.some(item => item.startsWith('connect-src:')), `CSP reported connect-src violation: ${JSON.stringify(security.cspBlocked)}`)
+    assert.ok(
+      security.cspBlocked.some(item => item.startsWith('form-action:'))
+        || cdpViolations.some(item => item.includes('form-action')),
+      `CSP reported form-action block: dom=${JSON.stringify(security.cspBlocked)} cdp=${JSON.stringify(cdpViolations)}`,
+    )
+    assert.equal(secretHits, 0, 'CSP blocked fetch before any HTTP request reached /api/secret')
+    assert.equal(formHits, 0, 'CSP form-action none blocked form POST before any HTTP request reached /form-hit')
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()

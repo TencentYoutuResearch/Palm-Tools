@@ -460,12 +460,14 @@ test('Agent settings renders read-only native avatars without openAvatarDialog o
 })
 
 test('Agent settings tucks default model and session isolation into each Agent settings panel and preserves requestedProfile deep-link', async () => {
-  const makeHarness = ({ profiles, sessionIsolation = {}, loaded = true, initialRequestedProfile = undefined, operateImpl } = {}) => {
+  const makeHarness = ({ profiles, sessionIsolation = {}, cliAccessStates = {}, loaded = true, initialRequestedProfile = undefined, operateImpl } = {}) => {
     const state = []
     let cursor = 0
     const effects = []
     const operations = []
     const navigated = []
+    const versionRefreshes = []
+    let accessStates = { ...cliAccessStates }
     const data = loaded ? {
       profiles,
       configuredDefaultProfileId: profiles[0]?.id ?? '',
@@ -500,8 +502,12 @@ test('Agent settings tucks default model and session isolation into each Agent s
           return { profile: body.profile }
         },
       }),
-      useAgentVersions: () => ({ versions: {}, outcomes: {} }),
-      useCliAccessStates: () => ({ states: {}, refresh: () => {} }),
+      useAgentVersions: () => ({ versions: {}, outcomes: {}, refresh: () => versionRefreshes.push(true) }),
+      useCliAccessStates: () => ({
+        states: accessStates,
+        refresh: () => {},
+        update: (profileId, value) => { accessStates = { ...accessStates, [profileId]: value } },
+      }),
       AgentAvatar: 'AgentAvatar',
       AgentVersionIdentity: 'AgentVersionIdentity',
       AgentUpdateButton: 'AgentUpdateButton',
@@ -536,7 +542,14 @@ test('Agent settings tucks default model and session isolation into each Agent s
       for (const fn of effects.splice(0)) fn()
       return tree
     }
-    return { render, operations, navigated, scope }
+    return {
+      render,
+      operations,
+      navigated,
+      versionRefreshes,
+      scope,
+      setAccessState: (profileId, value) => { accessStates = { ...accessStates, [profileId]: value } },
+    }
   }
 
   const profiles = [
@@ -670,6 +683,91 @@ test('Agent settings tucks default model and session isolation into each Agent s
     assert.equal(panel.props['aria-label'], 'Codex 设置')
     assert.ok(nodes(panel).find(n => n.type === 'AgentModelDefaults' && n.props.profile.id === 'codex'))
     assert.ok(nodes(panel).find(n => n.type === 'FastSwitch'))
+  }
+
+  // 4. Uninstalled & canInstall: true rows render only CliAccessRowAction, collapse open drawers, and restore full actions after install
+  {
+    const rowProfiles = [
+      { id: 'codex', name: 'Codex', type: 'codex', origin: 'builtin', executable: 'codex', args: [], env: {} },
+      { id: 'claude', name: 'Claude Code', type: 'claude', origin: 'builtin', executable: 'claude', args: [], env: {} },
+      { id: 'agy', name: 'Antigravity', type: 'antigravity', origin: 'builtin', executable: 'agy', args: [], env: {} },
+      { id: 'cursor', name: 'Cursor', type: 'cursor', origin: 'builtin', executable: 'agent', args: [], env: {} },
+      { id: 'dsh', name: 'DeepSeek Harness', type: 'dsh', origin: 'builtin' },
+      { id: 'custom-installable', name: 'Custom Codex', type: 'codex', origin: 'custom', executable: 'codex', args: [], env: {} },
+      { id: 'custom-manual', name: 'Broken Custom', type: 'custom', origin: 'custom', executable: '/bad/path/cli', args: [], env: {} },
+    ]
+    const { render, setAccessState, versionRefreshes } = makeHarness({
+      profiles: rowProfiles,
+      cliAccessStates: {
+        codex: { installed: false, canInstall: true, login: 'unknown' },
+        claude: { installed: true, canInstall: false, canLogin: true, login: 'signed-in' },
+        // agy left undefined (checking)
+        cursor: { error: 'probe failed' },
+        'custom-installable': { installed: false, canInstall: true, login: 'unknown' },
+        'custom-manual': { installed: false, canInstall: false, login: 'unknown' },
+      },
+    })
+
+    const rowOf = (tree, profileName) => nodes(tree).find(n =>
+      n.type === 'li' && n.props?.className === 'kode-agent-row' &&
+      nodes(n).some(c => c.type === 'AgentVersionIdentity' && c.props?.profile?.name === profileName))
+    const actionsOf = (tree, profileName) => nodes(rowOf(tree, profileName)).find(n => n.props?.className === 'kode-agent-row-actions')
+
+    let tree = render()
+
+    // Uninstalled + canInstall:true (builtin & custom): only CliAccessRowAction, no 设置 or AgentUpdateButton
+    for (const name of ['Codex', 'Custom Codex']) {
+      const actions = actionsOf(tree, name)
+      assert.equal(actions.children.length, 1, `${name} renders single action`)
+      assert.equal(actions.children[0].type, 'CliAccessRowAction', `${name} renders only CliAccessRowAction`)
+      assert.equal(nodes(actions).some(n => n.type === 'Button' || n.type === 'AgentUpdateButton'), false, `${name} hides 设置 and 更新`)
+    }
+
+    // Uninstalled + canInstall:false custom Agent: keeps 设置 so user can fix executable path or delete
+    {
+      const actions = actionsOf(tree, 'Broken Custom')
+      assert.ok(nodes(actions).find(n => n.type === 'Button' && n.props['aria-label'] === '设置 Broken Custom'), 'canInstall:false custom Agent retains 设置')
+    }
+
+    // Installed / checking (undefined) / error rows keep 设置 + AgentUpdateButton + CliAccessRowAction
+    for (const name of ['Claude Code', 'Antigravity', 'Cursor']) {
+      const actions = actionsOf(tree, name)
+      assert.ok(nodes(actions).find(n => n.type === 'Button' && n.props['aria-label'] === `设置 ${name}`), `${name} keeps 设置`)
+      assert.ok(nodes(actions).find(n => n.type === 'AgentUpdateButton'), `${name} keeps AgentUpdateButton`)
+      assert.ok(nodes(actions).find(n => n.type === 'CliAccessRowAction'), `${name} keeps CliAccessRowAction`)
+    }
+
+    // DSH row remains untouched (设置 + 模型设置 + AgentUpdateButton)
+    {
+      const dshActions = actionsOf(tree, 'DeepSeek Harness')
+      assert.ok(nodes(dshActions).find(n => n.type === 'Button' && n.props['aria-label'] === '设置 DeepSeek Harness'))
+      assert.ok(nodes(dshActions).find(n => n.type === 'Button' && n.props['aria-label'] === '编辑 DeepSeek Harness'))
+      assert.ok(nodes(dshActions).find(n => n.type === 'AgentUpdateButton'))
+    }
+
+    // Open Antigravity settings while checking (undefined), then resolve as uninstalled+canInstall:true -> drawer closes cleanly
+    nodes(actionsOf(tree, 'Antigravity')).find(n => n.type === 'Button' && n.props['aria-label'] === '设置 Antigravity').props.onClick()
+    tree = render()
+    assert.ok(nodes(rowOf(tree, 'Antigravity')).find(n => n.props?.className === 'kode-agent-settings-panel'))
+    setAccessState('agy', { installed: false, canInstall: true, login: 'unknown' })
+    tree = render()
+    assert.equal(nodes(tree).some(n => n.props?.className === 'kode-agent-settings-panel'), false, 'drawer hides immediately when row becomes install-only')
+    tree = render() // flush closeProfileSettings effect state
+
+    // Completing install via CliAuthorizationDialog onUpdate restores full button group without reopening stale drawer
+    actionsOf(tree, 'Antigravity').children[0].props.onOpen('install')
+    tree = render()
+    const dialog = nodes(tree).find(n => n.type === 'CliAuthorizationDialog')
+    assert.ok(dialog)
+    assert.equal(dialog.props.profile.id, 'agy')
+    dialog.props.onUpdate('agy', { installed: true, canInstall: false, canLogin: true, login: 'signed-out' })
+    tree = render()
+    const restoredActions = actionsOf(tree, 'Antigravity')
+    assert.ok(nodes(restoredActions).find(n => n.type === 'Button' && n.props['aria-label'] === '设置 Antigravity'))
+    assert.ok(nodes(restoredActions).find(n => n.type === 'AgentUpdateButton'))
+    assert.ok(nodes(restoredActions).find(n => n.type === 'CliAccessRowAction'))
+    assert.equal(nodes(rowOf(tree, 'Antigravity')).some(n => n.props?.className === 'kode-agent-settings-panel'), false, 'closed drawer stays closed after install')
+    assert.equal(versionRefreshes.length, 1, 'transitioning from uninstalled to installed refreshes version state')
   }
 })
 

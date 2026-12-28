@@ -354,13 +354,27 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
   const hubRequests = []
   const botRequests = []
 
+  const intervalCallbacks = []
+  const docListeners = new Map()
+  const emitDoc = (type, event) => {
+    for (const fn of [...(docListeners.get(type) ?? [])]) fn(event)
+  }
   const scope = {
     React: { Fragment: 'fragment', ...hooks },
     ...hooks,
     h, kodeT,
-    AbortController, AbortSignal, URLSearchParams, setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    AbortController, AbortSignal, URLSearchParams, setTimeout: () => 1, clearTimeout: () => {}, setInterval: fn => { intervalCallbacks.push(fn); return intervalCallbacks.length }, clearInterval: () => {},
     window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
-    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    document: {
+      hidden: false,
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set())
+        docListeners.get(type).add(fn)
+      },
+      removeEventListener(type, fn) {
+        docListeners.get(type)?.delete(fn)
+      },
+    },
     localStorage: { getItem: () => null, setItem() {} },
     transport: { current: 'local', path: p => p },
     parseHostJson: res => res.json(),
@@ -399,7 +413,7 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
       load: async () => {},
     }),
     openSettings: () => {},
-    Button: 'Button', Modal: ({ open, children }) => (open ? h('div', { className: 'test-modal' }, children) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
+    Button: 'Button', Modal: ({ open, title, description, footer, className, children }) => (open ? h('div', { className: `test-modal ${className || ''}`.trim(), 'data-title': title, 'data-description': description }, title && h('span', { className: 'test-modal-title' }, title), description && h('span', { className: 'test-modal-desc' }, description), children, footer && h('div', { className: 'test-modal-footer' }, footer)) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
     LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows', BotAvatar: 'BotAvatar',
     IconCheckOutlineRegular: 'IconCheck', IconPlusOutlineRegular: 'IconPlus', IconLoadingOutlineRegular: 'IconSpin',
     IconWarningOutlineRegular: 'IconWarn', IconInfoOutlineRegular: 'IconInfo', IconSearchOutlineRegular: 'IconSearch',
@@ -429,15 +443,64 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
   assert.deepEqual(trimmedMcp.map(row => row.profile.id), ['p_agy', 'p_claude'], 'MCP checks trim to authorized partner CLIs only')
   assert.deepEqual(trimmedMcp[0].matchedBots.map(b => b.id), ['violet'])
 
-  // 2. Render KodeHubPage: verify isolation strip, 3 tabs, inheritToChildren default OFF, conflict banner
+  // 2. Render KodeHubPage: verify Proposal B TopBar (sources capsule + rules popover), 3 tabs, partner filter strip, inline scope disclosure, inheritToChildren default OFF, conflict banner
   const renderPage = () => expand(h(scope.KodeHubPage, { slots: {}, sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } } }))
   let tree = renderPage()
   const pageText = textOf(tree)
-  assert.match(pageText, /普通工作区只加载全局能力，不加载伙伴专属插件/)
+  assert.match(pageText, /隔离规则/)
+  assert.match(pageText, /1 来源 · 已同步/)
   assert.match(pageText, /已安装与分配/)
   assert.match(pageText, /SkillHub 市场/)
   assert.match(pageText, /插件来源/)
   assert.match(pageText, /同名技能冲突/)
+
+  // Open ⓘ 隔离规则 popover and verify rule copy (replaces permanent 44px strip)
+  const rulesBtn = findAll(tree, n => n.type === 'Button' && n.props?.className === 'kode-hub-rules-btn')[0]
+  assert.ok(rulesBtn, 'rules popover trigger exists in Row 1 TopBar')
+  rulesBtn.props.onClick()
+  tree = renderPage()
+  assert.match(textOf(tree), /普通工作区只加载全局能力，不加载伙伴专属插件/)
+  assert.match(textOf(tree), /伙伴插件 > 伙伴独立技能 > 全局技能/)
+  // Close rules popover
+  rulesBtn.props.onClick()
+  tree = renderPage()
+
+  // Open sources sync capsule popover
+  const syncCapsuleBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-hub-sync-capsule-main')[0]
+  assert.ok(syncCapsuleBtn, 'sources sync capsule exists in Row 1 TopBar')
+  syncCapsuleBtn.props.onClick()
+  tree = renderPage()
+  assert.match(textOf(tree), /插件来源状态（1）/)
+  syncCapsuleBtn.props.onClick()
+  tree = renderPage()
+
+  // Partner avatar filter strip: click filters and shows 筛选：X (n/m) × 清除, click again clears
+  const fernFilterBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-hub-partner-pill' && textOf(n).includes('菲伦'))[0]
+  assert.ok(fernFilterBtn, 'partner avatar filter chip renders in Row 2')
+  fernFilterBtn.props.onClick()
+  tree = renderPage()
+  assert.match(textOf(tree), /筛选：菲伦 \(1\/2\)/)
+  const fernFilterActive = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-hub-partner-pill' && textOf(n).includes('菲伦'))[0]
+  fernFilterActive.props.onClick()
+  tree = renderPage()
+  assert.doesNotMatch(textOf(tree), /筛选：菲伦/)
+
+  // Toggle 展开详情 ▾ on palm-device-plugin card
+  const expandDetailBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-hub-rail-toggle')[0]
+  assert.ok(expandDetailBtn, 'rail detail toggle exists')
+  expandDetailBtn.props.onClick()
+  tree = renderPage()
+  assert.match(textOf(tree), /包含能力（2）/)
+  expandDetailBtn.props.onClick()
+  tree = renderPage()
+
+  // Open inline scope editor via 调整分配 on palm-device-plugin card
+  const editScopeBtn = findAll(tree, n => n.type === 'Button' && textOf(n) === '调整分配')[0]
+  assert.ok(editScopeBtn, '调整分配 button exists on resting card')
+  editScopeBtn.props.onClick()
+  tree = renderPage()
+  const expandedPluginCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('palm-device-plugin'))[0]
+  assert.equal(expandedPluginCard.props['data-span'], 'true', 'editing card spans full 2-column width')
 
   // Verify inheritToChildren switch defaults to false (aria-checked=false) and toggles to true
   const inheritSwitch = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && /子会话与定时 Watch 继承/.test(n.props['aria-label'] || ''))[0]
@@ -724,13 +787,27 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     { id: 'p_claude', name: 'Claude Code', type: 'claude' },
     { id: 'p_codex', name: 'Codex', type: 'codex' },
   ]
+  const intervalCallbacks = []
+  const docListeners = new Map()
+  const emitDoc = (type, event) => {
+    for (const fn of [...(docListeners.get(type) ?? [])]) fn(event)
+  }
   const scope = {
     React: { Fragment: 'fragment', ...hooks },
     ...hooks,
     h, kodeT,
-    AbortController, AbortSignal, URLSearchParams, setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    AbortController, AbortSignal, URLSearchParams, setTimeout: () => 1, clearTimeout: () => {}, setInterval: fn => { intervalCallbacks.push(fn); return intervalCallbacks.length }, clearInterval: () => {},
     window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
-    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    document: {
+      hidden: false,
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set())
+        docListeners.get(type).add(fn)
+      },
+      removeEventListener(type, fn) {
+        docListeners.get(type)?.delete(fn)
+      },
+    },
     localStorage: { getItem: () => null, setItem() {} },
     kodeEmbedded: () => false,
     avatarContext: null,
@@ -769,6 +846,9 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
           // Backend preserves installScope when toggling enabled!
           pkg.scope = !pkg.enabled ? 'disabled' : (pkg.installScope?.mode === 'all' ? 'global' : (pkg.installScope?.botIds?.length ? 'bots' : 'disabled'))
           pkg.botIds = pkg.scope === 'bots' ? [...(pkg.installScope?.botIds ?? [])] : []
+        }
+        if (body?.action === 'remove-source') {
+          state.sources = state.sources.filter(s => s.id !== body.id)
         }
         return { ok: true, status: 200, json: async () => structuredClone(state) }
       }
@@ -811,7 +891,7 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     openHubPage: () => {},
     openSettings: () => {},
     useWatches: () => ({ data: { tasks: [] } }),
-    Button: 'Button', Modal: ({ open, children }) => (open ? h('div', { className: 'test-modal' }, children) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
+    Button: 'Button', Modal: ({ open, title, description, footer, className, children }) => (open ? h('div', { className: `test-modal ${className || ''}`.trim(), 'data-title': title, 'data-description': description }, title && h('span', { className: 'test-modal-title' }, title), description && h('span', { className: 'test-modal-desc' }, description), children, footer && h('div', { className: 'test-modal-footer' }, footer)) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
     LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows', BotAvatar: 'BotAvatar', AgentAvatar: 'AgentAvatar', SkillGlyph: 'SkillGlyph',
     IconCheckOutlineRegular: 'IconCheck', IconPlusOutlineRegular: 'IconPlus', IconLoadingOutlineRegular: 'IconSpin',
     IconWarningOutlineRegular: 'IconWarn', IconInfoOutlineRegular: 'IconInfo', IconSearchOutlineRegular: 'IconSearch',
@@ -820,12 +900,14 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     IconSkillOutlineRegular: 'IconSkill', IconChevronDownOutlineRegular: 'IconChevron',
     navigationStrokeWidth: 1.5, sidebarIconSize: 18,
   }
+  const agyMcpSrc = readFileSync(new URL('../src/agent-client/agy-mcp-terminal.js', import.meta.url), 'utf8')
   vm.runInNewContext([
     botStatusSrc,
     botProfileSrc,
     integrationHubSrc,
+    agyMcpSrc,
     capabilityHubSrc,
-    'Object.assign(globalThis, { publishHubData, updateMcpStatusCache, publishBots, botsCall, botsQuery, useBots, sourceMcpProfilesForScope, computePendingMcpCount, mergeMcpLoginRows, mcpRowKey, mcpStatusKey, buildHubCapabilities, KodeHubPage, HubSettings, SourcePreview, BotCapabilitiesPanel, rememberedScopeBots })',
+    'Object.assign(globalThis, { publishHubData, updateMcpStatusCache, publishBots, botsCall, botsQuery, useBots, sourceMcpProfilesForScope, computePendingMcpCount, mergeMcpLoginRows, mcpRowKey, mcpStatusKey, buildHubCapabilities, KodeHubPage, HubSettings, SourcePreview, AgyMcpTerminal, BotCapabilitiesPanel, HubSourcesCapsule, HubRulesPopover, ScopeInstallPopover, rememberedScopeBots })',
   ].join('\n'), scope)
 
   scope.publishHubData('local', structuredClone(hubByHost.local))
@@ -887,8 +969,14 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   assert.match(textOf(secondCard), /MCP: 1 项待授权/, 'shows real pending MCP login count across shared-profile bots')
 
   // 3. P1 #1: First-time global -> bots switch (Card view AND Matrix view)
-  // Card view: click 仅指定伙伴 on GlobalFirstPkg (which has no remembered bots) -> draftSelecting -> click 薇尔莉特 -> persists scope='bots', botIds=['violet']
-  const firstBotsRadio = findAll(firstCard, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
+  // Card view: click 调整分配 -> click 仅指定伙伴 on GlobalFirstPkg (no remembered bots) -> draftSelecting -> click 薇尔莉特 -> persists scope='bots', botIds=['violet']
+  const firstEditBtn = findAll(firstCard, n => n.type === 'Button' && textOf(n) === '调整分配')[0]
+  assert.ok(firstEditBtn, 'resting GlobalFirstPkg card exposes 调整分配')
+  firstEditBtn.props.onClick()
+  tree = renderHub()
+  const firstCardOpen = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('GlobalFirstPkg'))[0]
+  assert.equal(firstCardOpen.props['data-span'], 'true', 'editing GlobalFirstPkg spans full width')
+  const firstBotsRadio = findAll(firstCardOpen, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
   const callsBeforeDraft = fetchCalls.length
   await firstBotsRadio.props.onClick()
   assert.equal(fetchCalls.length, callsBeforeDraft, 'entering draft selection does not issue premature write')
@@ -939,6 +1027,10 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   const detailBtn = findAll(secondCardFresh, n => n.type === 'Button' && textOf(n) === '详情')[0]
   detailBtn.props.onClick()
   tree = renderHub()
+  const hubDetailModal = findAll(tree, n => String(n.props?.className || '').includes('kode-source-dialog'))[0]
+  assert.ok(hubDetailModal, 'KodeHubPage opens unified kode-source-dialog modal')
+  assert.match(hubDetailModal.props['data-description'] || '', /来源 global-first-src/, 'modal renders unified subtitle description')
+  assert.match(textOf(hubDetailModal), /更新并同步/, 'modal renders unified footer sync action')
   const detailSwitches = findAll(tree, n => n.type === 'input' && n.props?.role === 'switch' && /SecondPkg/.test(n.props['aria-label'] || ''))
   assert.equal(detailSwitches.length, 1)
   await detailSwitches[0].props.onChange({ target: { checked: false } })
@@ -959,14 +1051,19 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   tree = renderHub()
   const skillCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('daily-brief'))[0]
   assert.ok(skillCard)
-  const skillGlobalRadio = findAll(skillCard, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '全局')[0]
+  const skillEditBtn = findAll(skillCard, n => n.type === 'Button' && textOf(n) === '调整分配')[0]
+  skillEditBtn.props.onClick()
+  tree = renderHub()
+  const skillCardOpen = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('daily-brief'))[0]
+  const skillGlobalRadio = findAll(skillCardOpen, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '全局')[0]
   await skillGlobalRadio.props.onClick()
   const skillInstallGlobal = fetchCalls.findLast(c => c.path === '/api/kode/bots' && c.body?.action === 'skill_install')
   assert.equal(skillInstallGlobal.body.scope, 'global', 'single skill global switch persists scope: global')
   tree = renderHub()
   const skillGlobalCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('daily-brief'))[0]
   assert.equal(skillGlobalCard.props['data-scope'], 'global', 'single skill projects back as global scope')
-  assert.match(textOf(skillGlobalCard), /全局生效 · 含普通工作区/)
+  assert.match(textOf(skillGlobalCard), /全局生效/)
+  assert.match(textOf(skillGlobalCard), /普通工作区 \+ 全部 2 位伙伴/)
 
   // Switch global skill back to bots -> removes global copy and restores remembered violet
   const skillBotsRadio = findAll(skillGlobalCard, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
@@ -1119,6 +1216,381 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   settingsTree = renderSettings()
   const postLoginTags = findAll(settingsTree, n => String(n.props?.className || '').split(/\s+/).includes('kode-mcp-agent'))
   assert.deepEqual(postLoginTags.map(t => t.props['data-status']), ['ok', 'ok'], 'partial login merges into unscoped status map without clobbering sibling bot')
+
+  // 9. Embedded HubSettings soft-danger remove button, P2-1/P2-2 confirm & edit safety, P2-3 capsule parity,
+  //    P3-1 partner pill count parity, P3-2 rules detail chips, P3-4 popover Esc/outside-click/focus, P3-5 MCP data-warn
+  const renderEmbedded = () => expand(h(scope.HubSettings, {
+    host: 'local',
+    hosts: [{ id: 'local', name: '此计算机' }],
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    slots: {},
+    embedded: true,
+    bots: localBots,
+    botAgents: agentsList,
+  }), 'hub-settings-embedded')
+  let embTree = renderEmbedded()
+  const removeBtn = findAll(embTree, n => n.type === 'Button' && textOf(n) === '移除')[0]
+  assert.ok(removeBtn, 'embedded HubSettings renders remove button')
+  assert.equal(removeBtn.props.variant, 'outline', 'remove button is soft-danger outline instead of solid primary')
+  assert.equal(removeBtn.props.className, 'kode-source-remove')
+  const callsBeforeRemove = fetchCalls.length
+  removeBtn.props.onClick()
+  assert.equal(fetchCalls.length, callsBeforeRemove, 'first click opens inline confirmation without deleting')
+  embTree = renderEmbedded()
+  assert.match(textOf(embTree), /卸载此来源的插件，确认？/)
+
+  // P2-1: Second click on top 移除 button MUST NOT bypass confirmation to send remove-source (toggles confirmation off)
+  const removeBtnAgain = findAll(embTree, n => n.type === 'Button' && textOf(n) === '移除')[0]
+  removeBtnAgain.props.onClick()
+  assert.equal(fetchCalls.length, callsBeforeRemove, 'second click on top 移除 never sends remove-source')
+  embTree = renderEmbedded()
+  assert.doesNotMatch(textOf(embTree), /卸载此来源的插件，确认？/, 'second click on top 移除 closes inline confirmation')
+
+  // Clicking 取消 closes confirmation without deleting
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '移除')[0].props.onClick()
+  embTree = renderEmbedded()
+  assert.match(textOf(embTree), /卸载此来源的插件，确认？/)
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '取消')[0].props.onClick()
+  embTree = renderEmbedded()
+  assert.doesNotMatch(textOf(embTree), /卸载此来源的插件，确认？/)
+
+  // P2-2a: Entering edit while confirmRemoveId is open clears confirmRemoveId cleanly
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '移除')[0].props.onClick()
+  embTree = renderEmbedded()
+  assert.match(textOf(embTree), /卸载此来源的插件，确认？/)
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '编辑')[0].props.onClick()
+  embTree = renderEmbedded()
+  assert.doesNotMatch(textOf(embTree), /卸载此来源的插件，确认？/, 'entering edit clears pending inline confirmation')
+  assert.ok(findAll(embTree, n => n.type === 'form').length === 1, 'edit form opens cleanly')
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '收起')[0].props.onClick()
+  embTree = renderEmbedded()
+
+  // P2-2b: If confirmed/edited/previewed source disappears externally (poll returns empty list),
+  //        confirmRemoveId, draft, previewId, and previewPackagePath ALL auto-reset, 添加来源 unlocks,
+  //        and re-appearing with the same ID does not resurrect edit form or preview modal!
+  await flushEffects()
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '详情')[0].props.onClick()
+  embTree = renderEmbedded()
+  findAll(embTree, n => n.type === 'button' && n.props?.className === 'kode-package-select' && textOf(n).includes('SecondPkg'))[0].props.onClick()
+  embTree = renderEmbedded()
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '编辑')[0].props.onClick()
+  embTree = renderEmbedded()
+  assert.ok(findAll(embTree, n => n.type === 'form').length === 1, 'edit form is open before external disappearance')
+  assert.ok(findAll(embTree, n => String(n.props?.className || '').includes('kode-source-dialog')).length === 1, 'preview modal is open before external disappearance')
+  assert.equal(findAll(embTree, n => n.type === 'Button' && textOf(n).includes('添加来源'))[0].props.disabled, true, '添加来源 disabled while editing')
+  const savedLocalHub = structuredClone(hubByHost.local)
+  hubByHost.local.sources = []
+  const pollTick = intervalCallbacks.at(-1)
+  assert.equal(typeof pollTick, 'function', 'HubSettings registers background poll tick')
+  pollTick()
+  await new Promise(r => setImmediate(r))
+  embTree = renderEmbedded()
+  await flushEffects()
+  embTree = renderEmbedded()
+  assert.equal(findAll(embTree, n => n.type === 'form').length, 0, 'disappeared source clears editing draft')
+  assert.equal(findAll(embTree, n => String(n.props?.className || '').includes('kode-source-dialog')).length, 0, 'disappeared source clears previewId')
+  assert.equal(findAll(embTree, n => n.type === 'Button' && textOf(n).includes('添加来源'))[0].props.disabled, false, '添加来源 unlocks after disappeared source clears draft')
+  // Re-appearing with the same ID must NOT resurrect edit form, preview modal, or stale previewPackagePath
+  hubByHost.local = structuredClone(savedLocalHub)
+  pollTick()
+  await new Promise(r => setImmediate(r))
+  embTree = renderEmbedded()
+  assert.equal(findAll(embTree, n => n.type === 'form').length, 0, 're-appearing source does not resurrect edit form')
+  assert.equal(findAll(embTree, n => String(n.props?.className || '').includes('kode-source-dialog')).length, 0, 're-appearing source does not resurrect preview modal')
+  // Confirming removal + external disappearance also resets confirmRemoveId
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '移除')[0].props.onClick()
+  embTree = renderEmbedded()
+  assert.match(textOf(embTree), /卸载此来源的插件，确认？/)
+  hubByHost.local.sources = []
+  pollTick()
+  await new Promise(r => setImmediate(r))
+  embTree = renderEmbedded()
+  await flushEffects()
+  hubByHost.local = structuredClone(savedLocalHub)
+  pollTick()
+  await new Promise(r => setImmediate(r))
+  embTree = renderEmbedded()
+  assert.doesNotMatch(textOf(embTree), /卸载此来源的插件，确认？/, 'disappeared source resets confirmRemoveId')
+  // Opening preview fresh starts at default first package (stale previewPackagePath was cleared)
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '详情')[0].props.onClick()
+  embTree = renderEmbedded()
+  const pkgBtnsAfterReset = findAll(embTree, n => n.type === 'button' && n.props?.className === 'kode-package-select')
+  assert.equal(pkgBtnsAfterReset[0].props['aria-pressed'], true, 'previewPackagePath reset to default first package')
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '完成')[0].props.onClick()
+  embTree = renderEmbedded()
+
+  // P2-1 + P2-2c: Only clicking 确认移除 sends remove-source and cleans up previewId
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '详情')[0].props.onClick()
+  embTree = renderEmbedded()
+  assert.ok(findAll(embTree, n => String(n.props?.className || '').includes('kode-source-dialog')).length === 1)
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '移除')[0].props.onClick()
+  embTree = renderEmbedded()
+  const confirmRemoveBtn = findAll(embTree, n => n.type === 'Button' && textOf(n) === '确认移除')[0]
+  assert.ok(confirmRemoveBtn, 'inline confirm renders 确认移除 button')
+  assert.equal(confirmRemoveBtn.props.variant, 'primary')
+  await confirmRemoveBtn.props.onClick()
+  await new Promise(r => setImmediate(r))
+  const removeCall = fetchCalls.findLast(c => c.path.startsWith('/api/kode/agent-hub') && c.body?.action === 'remove-source')
+  assert.equal(removeCall?.body?.id, 'global-first-src', '确认移除 sends remove-source')
+  embTree = renderEmbedded()
+  assert.equal(findAll(embTree, n => String(n.props?.className || '').includes('kode-source-dialog')).length, 0, 'remove-source closes preview modal')
+
+  // Restore local hub data with mixed global + bot-exclusive + package-level botSyncStatus.error + rules-only pkg
+  hubByHost.local = structuredClone(savedLocalHub)
+  hubByHost.local.sources[0].packages[0].scope = 'global'
+  hubByHost.local.sources[0].packages[0].botIds = []
+  hubByHost.local.sources[0].packages[1].scope = 'bots'
+  hubByHost.local.sources[0].packages[1].botIds = ['violet', 'iris']
+  hubByHost.local.sources[0].packages[1].botSyncStatus = { violet: { state: 'error', error: 'dir read-only' } }
+  hubByHost.local.sources[0].packages.push({
+    key: 'pkg-rules-only',
+    path: 'pkg-rules-only',
+    name: 'pkg-rules-only',
+    displayName: 'RulesOnlyPkg',
+    enabled: true,
+    scope: 'bots',
+    botIds: ['violet'],
+    inheritToChildren: false,
+    skills: [],
+    agents: [],
+    hooks: [],
+    commands: [],
+    rules: [{ name: 'no-force-push' }],
+    mcp: [],
+  })
+  scope.publishHubData('local', structuredClone(hubByHost.local))
+
+  // Render a fresh KodeHubPage on local host to verify P2-3, P3-1, P3-2
+  const renderParityHub = () => expand(h(scope.KodeHubPage, { slots: {}, sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } } }), 'hub-parity')
+  let parityTree = renderParityHub()
+  // P2-3: Package-level botSyncStatus.error reflects in HubSourcesCapsule (data-state=error, 1 项同步失败) & syncErrorTotal
+  const capsule = findAll(parityTree, n => n.props?.className === 'kode-hub-sync-capsule')[0]
+  assert.equal(capsule?.props['data-state'], 'error', 'capsule reflects package-level botSyncStatus error')
+  assert.match(textOf(capsule), /1 项同步失败/, 'capsule failed count matches syncErrorTotal')
+  assert.match(textOf(parityTree), /同步异常 1/, 'sub-bar syncErrorTotal matches capsule count')
+
+  // P2-3 edge (a): non-empty packages with pkg.botSyncStatus={} & updatedAt>0, while source.botSyncStatus has error
+  //   -> cards & syncErrorTotal treat pkg.botSyncStatus as authoritative, so capsule & popover row MUST match (synced, 0 errors)!
+  const edgeSrcA = structuredClone(savedLocalHub)
+  edgeSrcA.sources[0].updatedAt = 2000
+  edgeSrcA.sources[0].botSyncStatus = { violet: { state: 'error', error: 'stale source err' } }
+  edgeSrcA.sources[0].packages[0].botSyncStatus = {}
+  edgeSrcA.sources[0].packages[0].mcp = []
+  edgeSrcA.sources[0].packages[1].botSyncStatus = {}
+  edgeSrcA.sources[0].packages[1].mcp = []
+  scope.publishHubData('local', edgeSrcA)
+  const renderEdgeA = () => expand(h(scope.KodeHubPage, { slots: {}, sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } } }), 'hub-parity-edge-a')
+  let edgeTreeA = renderEdgeA()
+  const edgeCapsuleA = findAll(edgeTreeA, n => n.props?.className === 'kode-hub-sync-capsule')[0]
+  assert.equal(edgeCapsuleA?.props['data-state'], 'synced', 'non-empty packages do not fall back to stale source.botSyncStatus')
+  assert.doesNotMatch(textOf(edgeTreeA), /同步异常/, 'syncErrorTotal is 0 when packages have empty botSyncStatus')
+  for (const card of findAll(edgeTreeA, n => n.type === 'article' && n.props?.className === 'kode-cap-card')) {
+    assert.notEqual(card.props['data-accent'], 'error', 'no card shows error accent when pkg.botSyncStatus is empty')
+  }
+  // Open capsule popover to verify sourceAggregateSyncState row also reports synced (not stale source error)
+  findAll(edgeCapsuleA, n => n.type === 'button' && n.props?.className === 'kode-hub-sync-capsule-main')[0].props.onClick()
+  edgeTreeA = renderEdgeA()
+  const edgePopoverA = findAll(edgeTreeA, n => n.props?.id === 'kode-hub-sources-popover')[0]
+  assert.ok(edgePopoverA, 'sources capsule popover opens for edge (a)')
+  assert.match(textOf(edgePopoverA), /已同步/, 'popover source row agrees with synced state')
+  assert.doesNotMatch(textOf(edgePopoverA), /同步失败|stale source err/, 'popover source row ignores stale source.botSyncStatus')
+
+  // P2-3 edge (b): non-empty packages ALL disabled + updatedAt=0 -> capsule, syncErrorTotal, syncPendingTotal & cards all agree (no pending/error)
+  const edgeSrcB = structuredClone(savedLocalHub)
+  edgeSrcB.sources[0].updatedAt = 0
+  for (const pkg of edgeSrcB.sources[0].packages) {
+    pkg.scope = 'disabled'
+    pkg.enabled = false
+    pkg.botIds = []
+    pkg.mcp = []
+  }
+  scope.publishHubData('local', edgeSrcB)
+  const renderEdgeB = () => expand(h(scope.KodeHubPage, { slots: {}, sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } } }), 'hub-parity-edge-b')
+  let edgeTreeB = renderEdgeB()
+  const edgeCapsuleB = findAll(edgeTreeB, n => n.props?.className === 'kode-hub-sync-capsule')[0]
+  assert.equal(edgeCapsuleB?.props['data-state'], 'synced', 'all-disabled packages with updatedAt=0 do not mark capsule warn/error')
+  assert.doesNotMatch(textOf(edgeCapsuleB), /待同步|同步失败/)
+  for (const card of findAll(edgeTreeB, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && n.props['data-kind'] === 'plugin')) {
+    assert.equal(card.props['data-accent'], 'disabled', 'all disabled plugin cards carry disabled accent')
+  }
+  findAll(edgeCapsuleB, n => n.type === 'button' && n.props?.className === 'kode-hub-sync-capsule-main')[0].props.onClick()
+  edgeTreeB = renderEdgeB()
+  const edgePopoverB = findAll(edgeTreeB, n => n.props?.id === 'kode-hub-sources-popover')[0]
+  assert.ok(edgePopoverB, 'sources capsule popover opens for edge (b)')
+  assert.doesNotMatch(textOf(edgePopoverB), /待同步|同步失败/, 'popover source row agrees with all-disabled synced state')
+
+  // Restore parity fixture for P3-1 / P3-2 assertions
+  scope.publishHubData('local', structuredClone(hubByHost.local))
+  parityTree = renderParityHub()
+
+  // P3-1: Mixed global (GlobalFirstPkg=1) + exclusive (violet has SecondPkg + RulesOnlyPkg + daily-brief = 3 -> covered = 4)
+  //       Inline partner pill count strictly equals n in 筛选：薇尔莉特 (n/m)
+  const violetInlinePill = findAll(parityTree, n => n.type === 'button' && n.props?.className === 'kode-hub-partner-pill' && textOf(n).includes('薇尔莉特'))[0]
+  assert.ok(violetInlinePill, 'violet inline filter pill exists')
+  const pillCountText = textOf(findAll(violetInlinePill, n => n.props?.className === 'kode-hub-chip-count')[0])
+  violetInlinePill.props.onClick()
+  parityTree = renderParityHub()
+  assert.match(textOf(parityTree), new RegExp(`筛选：薇尔莉特 \\(${pillCountText}/4\\)`), 'inline partner pill count strictly matches filtered (n/m)')
+  // Clear filter
+  findAll(parityTree, n => n.type === 'button' && n.props?.className === 'kode-memory-filter-clear')[0].props.onClick()
+  parityTree = renderParityHub()
+
+  // P3-2: Rules-only plugin renders 1 Rules in rail and shows 包含能力（1） + no-force-push chip when expanded
+  const rulesCard = findAll(parityTree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('RulesOnlyPkg'))[0]
+  assert.match(textOf(rulesCard), /1 Rules/)
+  findAll(rulesCard, n => n.type === 'button' && n.props?.className === 'kode-hub-rail-toggle')[0].props.onClick()
+  parityTree = renderParityHub()
+  const rulesCardExpanded = findAll(parityTree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('RulesOnlyPkg'))[0]
+  assert.match(textOf(rulesCardExpanded), /包含能力（1）/)
+  assert.match(textOf(rulesCardExpanded), /no-force-push/)
+  assert.doesNotMatch(textOf(rulesCardExpanded), /未声明技能或子任务/)
+
+  // P3-4: HubSourcesCapsule, HubRulesPopover, and ScopeInstallPopover close on Escape & outside pointerdown + manage focus
+  let focusLog = []
+  const makeFakeEl = (name, insideSet = new Set()) => {
+    const el = {
+      focus() { focusLog.push(name) },
+      contains(target) { return target === el || insideSet.has(target) },
+      querySelector() { return null },
+    }
+    return el
+  }
+  const insideNode = { id: 'inside' }
+  const outsideNode = { id: 'outside' }
+
+  // (a) HubRulesPopover Esc & outside pointerdown
+  let rulesTree = expand(h(scope.HubRulesPopover, {}), 'pop-rules-test')
+  findAll(rulesTree, n => n.type === 'Button' && n.props?.className === 'kode-hub-rules-btn')[0].props.onClick()
+  rulesTree = expand(h(scope.HubRulesPopover, {}), 'pop-rules-test')
+  const rulesAnchorRef = findAll(rulesTree, n => n.props?.className?.includes('kode-hub-pop-anchor'))[0].props.ref
+  const rulesPopRef = findAll(rulesTree, n => n.props?.id === 'kode-hub-rules-popover')[0].props.ref
+  const rulesTriggerEl = makeFakeEl('rules-trigger')
+  const rulesPanelEl = makeFakeEl('rules-panel', new Set([insideNode]))
+  rulesAnchorRef.current = { contains: t => t === insideNode, querySelector: () => rulesTriggerEl }
+  rulesPopRef.current = rulesPanelEl
+  await flushEffects()
+  assert.equal(focusLog.at(-1), 'rules-panel', 'HubRulesPopover moves focus into panel on open')
+  emitDoc('pointerdown', { target: insideNode })
+  rulesTree = expand(h(scope.HubRulesPopover, {}), 'pop-rules-test')
+  assert.equal(findAll(rulesTree, n => n.props?.id === 'kode-hub-rules-popover').length, 1, 'inside pointerdown keeps HubRulesPopover open')
+  emitDoc('pointerdown', { target: outsideNode })
+  rulesTree = expand(h(scope.HubRulesPopover, {}), 'pop-rules-test')
+  await flushEffects()
+  assert.equal(findAll(rulesTree, n => n.props?.id === 'kode-hub-rules-popover').length, 0, 'outside pointerdown closes HubRulesPopover')
+  assert.equal(focusLog.at(-1), 'rules-trigger', 'HubRulesPopover restores focus to trigger on close')
+
+  // (b) HubSourcesCapsule Escape close
+  let capTree = expand(h(scope.HubSourcesCapsule, { sources: hubByHost.local.sources, onSyncAll() {}, onOpenSources() {} }), 'pop-capsule-test')
+  findAll(capTree, n => n.props?.className === 'kode-hub-sync-capsule-main')[0].props.onClick()
+  capTree = expand(h(scope.HubSourcesCapsule, { sources: hubByHost.local.sources, onSyncAll() {}, onOpenSources() {} }), 'pop-capsule-test')
+  await flushEffects()
+  assert.equal(findAll(capTree, n => n.props?.id === 'kode-hub-sources-popover').length, 1)
+  emitDoc('keydown', { key: 'Escape', stopPropagation() {} })
+  capTree = expand(h(scope.HubSourcesCapsule, { sources: hubByHost.local.sources, onSyncAll() {}, onOpenSources() {} }), 'pop-capsule-test')
+  assert.equal(findAll(capTree, n => n.props?.id === 'kode-hub-sources-popover').length, 0, 'Escape closes HubSourcesCapsule popover')
+
+  // (c) ScopeInstallPopover Escape & outside pointerdown + focus restore
+  let scopePopClosed = 0
+  const renderScopePop = isOpen => expand(h(scope.ScopeInstallPopover, {
+    skill: { slug: 'demo-skill', name: 'Demo Skill' },
+    bots: localBots,
+    open: isOpen,
+    onClose: () => { scopePopClosed++ },
+    onConfirm() {},
+  }), 'pop-scope-install-test')
+  let scopePopTree = renderScopePop(true)
+  const scopePopRef = findAll(scopePopTree, n => String(n.props?.className || '').includes('kode-hub-install-popover'))[0].props.ref
+  const scopeTriggerEl = makeFakeEl('scope-trigger')
+  const scopeAnchorEl = { contains: t => t === insideNode, querySelector: () => scopeTriggerEl }
+  const scopePanelEl = makeFakeEl('scope-panel', new Set([insideNode]))
+  scopePanelEl.parentElement = scopeAnchorEl
+  scopePopRef.current = scopePanelEl
+  await flushEffects()
+  assert.equal(focusLog.at(-1), 'scope-panel', 'ScopeInstallPopover moves focus into panel on open')
+  emitDoc('pointerdown', { target: insideNode })
+  assert.equal(scopePopClosed, 0, 'inside pointerdown does not close ScopeInstallPopover')
+  emitDoc('pointerdown', { target: outsideNode })
+  assert.equal(scopePopClosed, 1, 'outside pointerdown closes ScopeInstallPopover')
+  emitDoc('keydown', { key: 'Escape', stopPropagation() {} })
+  assert.equal(scopePopClosed, 2, 'Escape closes ScopeInstallPopover')
+  renderScopePop(false)
+  await flushEffects()
+  assert.equal(focusLog.at(-1), 'scope-trigger', 'ScopeInstallPopover restores focus to trigger on close')
+
+  // P3-5: BotCapabilitiesPanel MCP stat tile sets data-warn ONLY when login-required / error exists
+  scope.updateMcpStatusCache('local', {
+    [scope.mcpStatusKey('global-first-src', 'p_claude')]: {
+      busy: false,
+      error: '',
+      rows: [
+        { packageKey: 'pkg-global', name: 'gongfeng', status: 'connected' },
+        { packageKey: 'pkg-second', name: 'tapd', botId: 'violet', status: 'authorized' },
+      ],
+    },
+  })
+  const botCapAllOk = expand(h(scope.BotCapabilitiesPanel, {
+    bot: localBots[0],
+    data: { bots: localBots, agents: agentsList },
+    slots: {},
+  }), 'bot-cap-warn-check')
+  const mcpStatOk = findAll(botCapAllOk, n => n.props?.className === 'kode-bot-memory-stat' && textOf(n).includes('MCP 授权'))[0]
+  assert.equal(mcpStatOk?.props['data-warn'], undefined, 'all-authorized MCPs must NOT carry data-warn')
+
+  scope.updateMcpStatusCache('local', {
+    [scope.mcpStatusKey('global-first-src', 'p_claude')]: {
+      busy: false,
+      error: '',
+      rows: [
+        { packageKey: 'pkg-global', name: 'gongfeng', status: 'connected' },
+        { packageKey: 'pkg-second', name: 'tapd', botId: 'violet', status: 'login-required' },
+      ],
+    },
+  })
+  const botCapPending = expand(h(scope.BotCapabilitiesPanel, {
+    bot: localBots[0],
+    data: { bots: localBots, agents: agentsList },
+    slots: {},
+  }), 'bot-cap-warn-check')
+  const mcpStatWarn = findAll(botCapPending, n => n.props?.className === 'kode-bot-memory-stat' && textOf(n).includes('MCP 授权'))[0]
+  assert.equal(mcpStatWarn?.props['data-warn'], 'true', 'login-required MCP sets data-warn=true')
+  assert.match(textOf(mcpStatWarn), /1 项待授权/)
+
+  // P3-5 dedupe: same MCP present in BOTH unscoped and bot-scoped cache keys must count ONCE (1 项待授权, never 2)
+  scope.updateMcpStatusCache('local', {
+    [scope.mcpStatusKey('global-first-src', 'p_claude')]: {
+      busy: false,
+      error: '',
+      rows: [
+        { packageKey: 'pkg-global', name: 'gongfeng', status: 'connected' },
+        { packageKey: 'pkg-second', name: 'tapd', botId: 'violet', status: 'login-required' },
+      ],
+    },
+    [scope.mcpStatusKey('global-first-src', 'p_claude', 'violet')]: {
+      busy: false,
+      error: '',
+      rows: [
+        { packageKey: 'pkg-second', name: 'tapd', status: 'login-required' },
+      ],
+    },
+  })
+  const botCapDedup = expand(h(scope.BotCapabilitiesPanel, {
+    bot: localBots[0],
+    data: { bots: localBots, agents: agentsList },
+    slots: {},
+  }), 'bot-cap-warn-check')
+  const mcpStatDedup = findAll(botCapDedup, n => n.props?.className === 'kode-bot-memory-stat' && textOf(n).includes('MCP 授权'))[0]
+  assert.equal(mcpStatDedup?.props['data-warn'], 'true')
+  assert.match(textOf(mcpStatDedup), /1 项待授权/, 'unscoped + bot-scoped cache entries for the same MCP count only once')
+
+  const agyTree = expand(h(scope.AgyMcpTerminal, {
+    target: { id: 'term-1', host: 'local', plugin: 'team-workflow', name: 'tapd-mcp', hostName: '此计算机' },
+    onClose() {},
+  }), 'agy-mcp-terminal')
+  const agyModal = findAll(agyTree, n => String(n.props?.className || '').includes('kode-agy-mcp-dialog'))[0]
+  assert.ok(agyModal, 'AgyMcpTerminal renders unified kode-agy-mcp-dialog modal')
+  assert.equal(agyModal.props['data-description'], '此计算机 · team-workflow · tapd-mcp')
+  assert.ok(findAll(agyTree, n => n.props?.className === 'kode-agy-mcp-banner').length === 1, 'AgyMcpTerminal renders structured status banner')
+  assert.ok(findAll(agyTree, n => n.props?.className === 'kode-hub-dialog-footer').length === 1, 'AgyMcpTerminal renders unified modal footer')
 })
 
 test('real Bridge releases mount partner capabilities without a native plugin registry', { skip: !process.env.KODE_TEST_BACKEND_URL }, async t => {

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, stat, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, stat, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -391,4 +391,35 @@ test('Antigravity reconnects once before prompt when the model fetch fails, with
       ...(restored ? [['session/set_model', 'saved', 'picked'], ['session/prompt', 'saved', undefined]] : [])])
     await session.close()
   }
+})
+
+
+test('Cursor profiles dispatch Grok and legacy ACP arguments by executable', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-grok-acp-'))
+  try {
+    for (const [name, args] of [['grok', ['--no-auto-update', 'agent', 'stdio']], ['cursor-agent', ['acp']]]) {
+      const executable = join(root, name), log = join(root, name + '.args')
+      await writeFile(executable, '#!/bin/sh\nprintf "%s\\n" "$@" > "$ACP_ARG_LOG"\nexec "$ACP_NODE" "$ACP_FIXTURE"\n', { mode: 0o700 })
+      const session = new AcpSession({ type: 'cursor', executable, env: { ACP_ARG_LOG: log, ACP_NODE: process.execPath, ACP_FIXTURE: fixture } }, root)
+      try {
+        await session.initialize()
+        assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), args)
+      } finally { await session.close() }
+    }
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+
+test('a unified installer agent alias is classified by its symlink target', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-grok-alias-'))
+  try {
+    const downloads = join(root, 'downloads')
+    const target = join(downloads, 'agent-host-2.0.25-test')
+    const alias = join(root, 'agent')
+    await mkdir(downloads)
+    await writeFile(target, '#!/bin/sh\ntest "$*" = "--no-auto-update agent stdio" || exit 2\nexec "$ACP_NODE" "$ACP_FIXTURE"\n', { mode: 0o700 })
+    await symlink(target, alias)
+    const session = new AcpSession({ type: 'cursor', executable: alias, env: { HOME: root, ACP_NODE: process.execPath, ACP_FIXTURE: fixture } }, root)
+    try { await session.initialize() } finally { await session.close() }
+  } finally { await rm(root, { recursive: true, force: true }) }
 })

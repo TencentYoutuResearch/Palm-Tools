@@ -11,9 +11,9 @@ export const SKILLHUB = 'https://lightmake.site'
 // SkillHub hands downloads to its object storage.
 const DOWNLOAD_HOSTS = /^(lightmake\.site|skillhub-[a-z0-9-]+\.cos\.(accelerate|[a-z0-9-]+)\.myqcloud\.com)$/
 /** Where each Agent family looks for project skills, relative to its working directory. */
-export const SKILL_DIRS = ['.claude/skills', '.agents/skills', '.codebuddy/skills', '.cursor/skills']
+export const SKILL_DIRS = ['.claude/skills', '.agents/skills', '.codebuddy/skills', '.cursor/skills', '.grok/skills']
 /** Where each Agent family looks for user-global skills, relative to the user's home directory. */
-export const GLOBAL_SKILL_DIRS = ['.claude/skills', '.agents/skills', '.codex/skills', '.codebuddy/skills', '.cursor/skills', '.tclaude/skills', '.tcodex/skills', '.gemini/config/skills']
+export const GLOBAL_SKILL_DIRS = ['.claude/skills', '.agents/skills', '.codex/skills', '.codebuddy/skills', '.cursor/skills', '.grok/skills', '.tclaude/skills', '.tcodex/skills', '.gemini/config/skills']
 const STORE = '.kode/skills'
 export const GLOBAL_SKILL_STORE = '.kode/global-skills'
 const GLOBAL_SKILLS_DOC = 'global-skills'
@@ -167,9 +167,10 @@ function frontmatter(text) {
 
 /** Skills already on this computer, in the user-wide folders each Agent reads. */
 export async function localSkills({ home = homedir() } = {}) {
-  const roots = ['.claude', '.agents', '.codex', '.codebuddy', '.tclaude', '.tcodex', '.cursor', '.gemini/config'].map(name => join(home, name, 'skills'))
+  const roots = ['.claude', '.agents', '.codex', '.codebuddy', '.tclaude', '.tcodex', '.cursor', '.grok', '.gemini/config'].map(name => join(home, name, 'skills'))
+  if (process.env.GROK_HOME && home === homedir()) roots.push(join(process.env.GROK_HOME, 'skills'))
   const found = []
-  for (const root of roots) {
+  for (const root of new Set(roots)) {
     let entries
     try { entries = await readdir(root, { withFileTypes: true }) } catch { continue }
     for (const entry of entries.slice(0, 400)) {

@@ -141,7 +141,6 @@ test('service recovery navigation selects the failing Host without switching the
     ['digest', scope.KodeMemorySettings, scope.SharedMemorySettingsBody, 'local'],
     ['mobile', scope.KodeAccountSettings, scope.MobileSettingsBody, 'local'],
     ['behavior', scope.KodeSessionsSettings, scope.SessionBehaviorSettings, 'local'],
-    ['notifications', scope.KodeSessionsSettings, 'notifications', undefined],
     ['personalization', scope.KodePersonalizationSettings, 'personalization', undefined],
     ['appearance', scope.KodePersonalizationSettings, 'personalization', undefined],
   ]) {
@@ -171,8 +170,8 @@ test('service recovery navigation selects the failing Host without switching the
     ['kode-collab', 'collab'], ['kode-delegation', 'collab'], ['kode-integrations', 'collab'], ['kode-messaging', 'collab'],
     ['worktrees', 'worktrees'], ['worktree', 'worktrees'], ['kode-worktrees', 'worktrees'], ['kode-worktree', 'worktrees'],
     ['memory', 'memory'], ['digest', 'memory'], ['kode-memory', 'memory'], ['kode-digest', 'memory'],
-    ['sessions', 'sessions'], ['behavior', 'sessions'], ['notifications', 'sessions'],
-    ['kode-sessions', 'sessions'], ['kode-behavior', 'sessions'], ['kode-notifications', 'sessions'],
+    ['sessions', 'sessions'], ['behavior', 'sessions'], ['notifications', 'general'],
+    ['kode-sessions', 'sessions'], ['kode-behavior', 'sessions'], ['kode-notifications', 'general'],
     ['personalization', 'personalization'], ['appearance', 'personalization'],
     ['kode-personalization', 'personalization'], ['kode-appearance', 'personalization'],
   ]) {
@@ -187,7 +186,7 @@ test('service recovery navigation selects the failing Host without switching the
     ['kode-collab', 'kode-collab'], ['kode-delegation', 'kode-collab'], ['kode-integrations', 'kode-collab'], ['kode-messaging', 'kode-collab'],
     ['kode-worktrees', 'kode-worktrees'], ['kode-worktree', 'kode-worktrees'],
     ['kode-memory', 'kode-memory'], ['kode-digest', 'kode-memory'],
-    ['kode-sessions', 'kode-sessions'], ['kode-behavior', 'kode-sessions'], ['kode-notifications', 'kode-sessions'],
+    ['kode-sessions', 'kode-sessions'], ['kode-behavior', 'kode-sessions'], ['kode-notifications', 'general'], ['notifications', 'general'],
     ['kode-personalization', 'kode-personalization'], ['kode-appearance', 'kode-personalization'],
     ['general', 'general'], ['models', 'models'],
   ]) {
@@ -213,6 +212,55 @@ test('cross-section navigation preserves requestedServiceHost when another Kode 
   const accountPage = scope.KodeAccountSettings({ slots })
   assert.equal(nodes(accountPage).find(node => node.type === scope.SshSettings).props.host, 'worker')
   assert.equal(scope.requestedServiceHost, undefined, 'kode-account consumes requestedServiceHost on mount')
+})
+
+test('notifications deep links open upstream general settings and scroll/focus the system notifications block without kode-sessions swallowing the target', () => {
+  const opened = []
+  const actions = []
+  const cancelledFrames = []
+  const cleanups = []
+  let nextFrame = 10
+  let pendingReveal = null
+  let mountedTarget = null
+  const { scope, slots } = fixture(id => opened.push(id))
+  scope.useEffect = fn => { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.push(cleanup) }
+  scope.React.useRef = () => ({ get current() { return mountedTarget }, set current(v) { mountedTarget = v } })
+  scope.requestAnimationFrame = fn => { const id = ++nextFrame; pendingReveal = fn; return id }
+  scope.cancelAnimationFrame = id => { cancelledFrames.push(id); pendingReveal = null }
+  // Mount KodeSessionsSettings first to ensure its listener does not clear requestedSettingsSection='notifications'.
+  const sessionsPage = scope.KodeSessionsSettings({ slots })
+  assert.equal(nodes(sessionsPage).some(node => node.type === 'notifications'), false, 'KodeSessionsSettings no longer renders notifications')
+
+  mountedTarget = {
+    scrollIntoView: opts => actions.push(['scroll', opts]),
+    focus: opts => actions.push(['focus', opts]),
+  }
+  // 1. Opening 'notifications' before GeneralNotificationSettings mounts sets target and opens 'general'.
+  scope.openSettings(slots, 'notifications')
+  assert.equal(opened.at(-1), 'general')
+  assert.equal(scope.requestedSettingsSection, 'notifications', 'KodeSessionsSettings listener leaves notifications target intact for General')
+  const generalTree = scope.GeneralNotificationSettings()
+  assert.equal(generalTree.props.id, 'kode-general-notifications')
+  assert.equal(scope.requestedSettingsSection, undefined, 'GeneralNotificationSettings consumes notifications target on mount')
+  assert.equal(typeof pendingReveal, 'function', 'reveal is scheduled on requestAnimationFrame')
+  pendingReveal()
+  assert.equal(actions.length, 2)
+  assert.equal(actions[0][0], 'scroll')
+  assert.deepEqual([actions[1][0], { ...actions[1][1] }], ['focus', { preventScroll: true }])
+
+  // 2. While GeneralNotificationSettings is already mounted, 'kode-notifications' schedules rAF; unmount before rAF fires cancels frameId.
+  scope.openSettings(slots, 'kode-notifications')
+  assert.equal(opened.at(-1), 'general')
+  assert.equal(scope.requestedSettingsSection, undefined)
+  assert.equal(typeof pendingReveal, 'function')
+  // Unmount GeneralNotificationSettings (last registered effect cleanup) before the frame fires.
+  const unmountGeneral = cleanups.pop()
+  scope.requestedSettingsSection = 'notifications'
+  unmountGeneral()
+  assert.deepEqual(cancelledFrames, [12], 'unmount cancels pending requestAnimationFrame id')
+  assert.equal(pendingReveal, null)
+  assert.equal(scope.requestedSettingsSection, undefined, 'unmount clears unconsumed notifications target')
+  assert.equal(actions.length, 2, 'cancelled frame never scrolls or focuses after unmount')
 })
 
 test('failed navigation cannot leave a stale service Host for a later settings visit', () => {

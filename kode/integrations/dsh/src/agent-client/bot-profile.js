@@ -2238,6 +2238,41 @@
       item.scope === 'disabled' || (item.scope === 'bots' && !item.botIds.includes(bot.id)))
     const skillCount = bot.skills?.length ?? 0
     const mcpCount = eff.all.reduce((sum, item) => sum + (item.mcp?.length ?? 0), 0)
+    const mcpStatuses = typeof useMcpStatuses === 'function' ? useMcpStatuses('local') : null
+    const mcpNeedsAuthCount = (() => {
+      if (!mcpStatuses || !eff.all.length) return 0
+      const seen = new Set()
+      for (const entry of eff.all) {
+        if (!(entry.mcp?.length)) continue
+        const prefix = `${entry.source.id}\0`
+        const profileIds = new Set()
+        for (const key of Object.keys(mcpStatuses)) {
+          if (!key.startsWith(prefix)) continue
+          const parts = key.split('\0')
+          const profileId = parts[1]
+          const keyBotId = parts.length >= 3 ? parts[2] : ''
+          if (!profileId || (keyBotId && keyBotId !== bot.id)) continue
+          profileIds.add(profileId)
+        }
+        const effectiveBotId = entry.scope === 'bots' ? bot.id : undefined
+        for (const profileId of profileIds) {
+          const { state, direct } = typeof resolveMcpStatusEntry === 'function'
+            ? resolveMcpStatusEntry(mcpStatuses, entry.source.id, profileId, effectiveBotId)
+            : { state: mcpStatuses[effectiveBotId ? `${entry.source.id}\0${profileId}\0${effectiveBotId}` : `${entry.source.id}\0${profileId}`] ?? mcpStatuses[`${entry.source.id}\0${profileId}`], direct: Boolean(effectiveBotId && mcpStatuses[`${entry.source.id}\0${profileId}\0${effectiveBotId}`]) }
+          if (!state) continue
+          if (state.error) { seen.add(`${entry.source.id}\0${entry.packageKey}\0__err__\0${profileId}`); continue }
+          const rows = typeof filterMcpStatusRows === 'function'
+            ? filterMcpStatusRows(state.rows ?? [], { packageKey: entry.packageKey, botId: effectiveBotId, direct })
+            : (state.rows ?? []).filter(row => row.packageKey === entry.packageKey && (effectiveBotId ? (direct ? (!row.botId || row.botId === effectiveBotId) : row.botId === effectiveBotId) : !row.botId))
+          for (const row of rows) {
+            if (row.status === 'login-required' || row.status === 'interactive') {
+              seen.add(`${entry.source.id}\0${entry.packageKey}\0${row.name}`)
+            }
+          }
+        }
+      }
+      return seen.size
+    })()
     const agentLabel = agents.find(row => row.backend_key === bot.backend_key)?.name ?? bot.agent ?? bot.backend_key ?? 'Agent'
     const botName = id => bots.find(b => b.id === id)?.name || id
     const renderSwitch = (checked, label, disabled, onChange) => typeof HubSwitch === 'function'
@@ -2391,15 +2426,15 @@
     }
 
     return h(React.Fragment, null,
-      h('div', { className: 'kode-settings-group' },
+      h('div', { className: 'kode-settings-group kode-bot-cap-overview-group' },
         h('div', { className: 'kode-settings-group-head' },
           h('div', { className: 'kode-settings-group-head-main' },
-            h('h3', { className: 'kode-settings-group-title' }, '本伙伴能力概览', h(SettingsTag, { tone: 'kind' }, `bot:${bot.id}`)),
+            h('h3', { className: 'kode-settings-group-title' }, '本伙伴能力概览', h('span', { className: 'kode-hub-mono-pill is-muted' }, `bot:${bot.id}`)),
             h('p', { className: 'kode-config-note kode-settings-group-note' },
               `仅对「${bot.name}」生效；普通工作区只加载全局能力，不加载伙伴专属插件。`)),
           typeof openHubPage === 'function' && h('div', { className: 'kode-settings-group-head-action' },
             h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => openHubPage({ tab: 'installed', botId: bot.id }) }, '在插件与技能中心管理 →'))),
-        h('div', { className: 'kode-settings-card kode-settings-card-padded kode-bot-memory-overview' },
+        h('div', { className: 'kode-settings-card kode-settings-card-padded kode-bot-memory-overview kode-bot-cap-overview-card' },
           h('div', { className: 'kode-bot-memory-stats' },
             h('div', { className: 'kode-bot-memory-stat' },
               h('span', { className: 'kode-config-note' }, '专属插件'),
@@ -2410,10 +2445,10 @@
             h('div', { className: 'kode-bot-memory-stat' },
               h('span', { className: 'kode-config-note' }, '单体技能'),
               h('strong', { className: 'kode-bot-memory-stat-val' }, String(skillCount))),
-            h('div', { className: 'kode-bot-memory-stat' },
+            h('div', { className: 'kode-bot-memory-stat', 'data-warn': mcpNeedsAuthCount > 0 ? 'true' : undefined },
               h('span', { className: 'kode-config-note' }, `MCP 授权（${agentLabel}）`),
               h('strong', { className: 'kode-bot-memory-stat-val kode-bot-cap-mcp-val' },
-                !hubData ? '—' : mcpCount > 0 ? `${mcpCount} 项关联` : '全部已就绪'))),
+                !hubData ? '—' : mcpNeedsAuthCount > 0 ? `${mcpNeedsAuthCount} 项待授权` : mcpCount > 0 ? `${mcpCount} 项关联` : '全部已就绪'))),
           h(Failure, { text: error || hubSnap?.error }))),
 
       hubData && !botScopedPlugins && h('div', { className: 'kode-inline-alert kode-inline-alert-warn kode-hub-legacy-banner', role: 'status' },
@@ -2537,9 +2572,24 @@
       typeof Modal === 'function' && typeof SourcePreview === 'function' && h(Modal, {
         open: Boolean(detailSource),
         title: detailPkg?.displayName || detailPkg?.name || detailSource?.id || '插件详情',
+        description: detailSource
+          ? [
+              detailSource.kind === 'git' ? kodeT('Git 仓库') : kodeT('本地目录'),
+              kodeT('来源 {name}', { name: detailSource.id }),
+              bot.name,
+            ].filter(Boolean).join(' · ')
+          : undefined,
         className: 'kode-source-dialog',
         closeLabel: '关闭',
         onClose: () => setDetailTarget(null),
+        footer: detailSource && h('div', { className: 'kode-hub-dialog-footer' },
+          typeof openHubPage === 'function' && h(Button, {
+            type: 'button',
+            size: 'sm',
+            variant: 'outline',
+            onClick: () => { setDetailTarget(null); openHubPage({ tab: 'installed', botId: bot.id }) },
+          }, '在插件与技能中心管理 →'),
+          h(Button, { type: 'button', size: 'sm', variant: 'primary', onClick: () => setDetailTarget(null) }, '完成')),
       },
         detailSource && h(SourcePreview, {
           source: detailSource,

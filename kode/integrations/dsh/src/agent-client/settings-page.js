@@ -240,7 +240,7 @@
     if (snapshot.permission === 'denied') return { tone: 'error', tag: '已阻止', title: '通知已被阻止', detail: '请在浏览器网站设置或 macOS 系统设置 → 通知中允许 DeepSeek Harness，然后返回此页。' }
     return { tone: snapshot.deliveryError ? 'error' : 'on', tag: snapshot.deliveryError ? '未能显示' : '已允许', title: snapshot.deliveryError ? '系统未能显示通知' : '已允许通知', detail: snapshot.deliveryError ? '请检查浏览器与系统的通知设置。' : undefined }
   }
-  function NotificationSettingsBody() {
+  function NotificationSettingsBody({ bare = false } = {}) {
     const service = avatarContext?.get('kodeNotifications')
     const subscribe = React.useCallback(fn => service?.subscribe(fn) ?? (() => {}), [service])
     const empty = React.useMemo(() => ({ permission: 'loading', completed: true, waiting: true, silentSubsessions: true }), [])
@@ -249,21 +249,32 @@
     const state = notificationState(snapshot)
     const run = async action => { setBusy(true); setError(''); try { await action() } catch (error) { setError(error.message || '无法打开通知设置，请手动前往系统设置。') } finally { setBusy(false) } }
     const tagTone = { on: 'success', system: 'success', error: 'error', checking: 'kind', off: 'kind' }[state.tone]
+    const rows = [
+      h('div', { className: 'kode-integration-row kode-notification-permission', 'data-tone': state.tone },
+        h('span', { className: 'kode-notification-state' },
+          h('strong', null, '系统通知', h(SettingsTag, { tone: tagTone, role: 'status', title: state.title, 'aria-label': state.title }, state.tag)),
+          state.detail && h('span', { className: 'kode-config-note' }, state.detail)),
+        (state.enable || state.system) && h('span', { className: 'kode-notification-actions' },
+          h(Button, { size: 'sm', variant: state.enable ? 'primary' : 'outline', disabled: busy, onClick: () => void run(() => state.enable ? service.enable() : service.openSettings()) },
+            busy ? '正在打开…' : state.enable ? '允许通知' : '前往系统设置'))),
+      ...[
+        { key: 'completed', label: '会话完成', detail: '主动停止和执行失败不提醒' },
+        { key: 'waiting', label: '等待操作', detail: '请求回答、计划确认或操作审批时提醒' },
+        { key: 'silentSubsessions', label: '子会话静默通知', detail: '子会话的完成与等待操作提醒不播放提示音，主会话不受影响' },
+      ].map(item => h('label', { className: 'kode-integration-row', key: item.key, title: item.detail },
+        h('span', null,
+          h('strong', null, item.label),
+          bare && h('span', { className: 'kode-config-note' }, item.detail)),
+        h('input', { type: 'checkbox', role: 'switch', checked: item.key === 'silentSubsessions' ? snapshot[item.key] !== false : snapshot[item.key], disabled: !service, onChange: event => service.update({ [item.key]: event.target.checked }) }))),
+    ]
+    if (bare) {
+      return h(React.Fragment, null,
+        ...rows,
+        error && h('div', { className: 'kode-general-notifications-error' }, h(Failure, { text: error })))
+    }
     return h(React.Fragment, null,
       h(SettingsTitle, { icon: IconInfoOutlineRegular, note: '管理 macOS 通知授权以及完成或等待操作时的提醒。' }, '系统通知'),
-      h('div', { className: 'kode-settings-card' },
-        h('div', { className: 'kode-integration-row kode-notification-permission', 'data-tone': state.tone },
-          h('span', { className: 'kode-notification-state' },
-            h('strong', null, '系统通知', h(SettingsTag, { tone: tagTone, role: 'status', title: state.title, 'aria-label': state.title }, state.tag)),
-            state.detail && h('span', { className: 'kode-config-note' }, state.detail)),
-          (state.enable || state.system) && h('span', { className: 'kode-notification-actions' },
-            h(Button, { size: 'sm', variant: state.enable ? 'primary' : 'outline', disabled: busy, onClick: () => void run(() => state.enable ? service.enable() : service.openSettings()) },
-              busy ? '正在打开…' : state.enable ? '允许通知' : '前往系统设置'))),
-        ...[
-          { key: 'completed', label: '会话完成', detail: '主动停止和执行失败不提醒' },
-          { key: 'waiting', label: '等待操作', detail: '请求回答、计划确认或操作审批时提醒' },
-          { key: 'silentSubsessions', label: '子会话静默通知', detail: '子会话的完成与等待操作提醒不播放提示音，主会话不受影响' },
-        ].map(item => h('label', { className: 'kode-integration-row', key: item.key, title: item.detail }, h('span', null, h('strong', null, item.label)), h('input', { type: 'checkbox', role: 'switch', checked: item.key === 'silentSubsessions' ? snapshot[item.key] !== false : snapshot[item.key], disabled: !service, onChange: event => service.update({ [item.key]: event.target.checked }) })))),
+      h('div', { className: 'kode-settings-card' }, ...rows),
       h(Failure, { text: error }))
   }
   function SidebarLayoutSettingsBody() {
@@ -283,33 +294,45 @@
           }))))
   }
   const settingsSections = [
-    ['account', '账号与设备'],
+    ['account', '设备与账号'],
     ['agents', 'Agent 与模型'],
-    ['collab', '协作与委派'],
+    ['collab', '委派'],
     ['worktrees', 'Worktree'],
     // i18n-allow-next-line: dictionary key; the heading and the nav label both resolve it through kodeT when rendered
-    ['memory', '共享记忆'],
-    ['sessions', '会话与通知'],
+    ['memory', '记忆'],
+    ['sessions', '会话', '会话（设置导航）'],
     ['personalization', '个性化'],
   ]
+  function resolveSettingsLabel(label, labelKey) {
+    if (!labelKey) return kodeT(label)
+    const translated = kodeT(labelKey)
+    return translated === labelKey ? kodeT(label) : translated
+  }
+  function isNotificationSettingsTarget(section) {
+    return section === 'notifications' || section === 'kode-notifications'
+  }
   function resolveSettingsSection(section) {
     const normalized = typeof section === 'string' && section.startsWith('kode-') ? section.slice(5) : section
+    if (normalized === 'notifications') return 'general'
     if (!normalized || ['account', 'devices', 'mobile', 'ssh'].includes(normalized)) return 'account'
     if (['agents', 'interface'].includes(normalized)) return 'agents'
     if (['collab', 'delegation', 'integrations', 'messaging'].includes(normalized)) return 'collab'
     if (['worktrees', 'worktree'].includes(normalized)) return 'worktrees'
     if (['memory', 'digest'].includes(normalized)) return 'memory'
-    if (['sessions', 'behavior', 'notifications'].includes(normalized)) return 'sessions'
+    if (['sessions', 'behavior'].includes(normalized)) return 'sessions'
     if (['personalization', 'appearance'].includes(normalized)) return 'personalization'
     return 'account'
   }
   function resolveExternalSettingsSection(section) {
     if (typeof section !== 'string' || !section || section === 'agent-presets') return 'kode-agents'
+    if (isNotificationSettingsTarget(section)) return 'general'
     if (!section.startsWith('kode-')) return section
-    return `kode-${resolveSettingsSection(section)}`
+    const resolved = resolveSettingsSection(section)
+    return resolved === 'general' ? 'general' : `kode-${resolved}`
   }
   function KodeSettings({ section, sessions, slots, close }) {
-    const active = section ? resolveSettingsSection(section) : resolveSettingsSection(requestedSettingsSection)
+    const resolvedSection = section ? resolveSettingsSection(section) : resolveSettingsSection(requestedSettingsSection)
+    const active = resolvedSection === 'general' ? 'account' : resolvedSection
     const { data: hosts } = useProjectHosts()
     const [serviceHost, setServiceHost] = useState(() => (active === 'account' && requestedServiceHost ? requestedServiceHost : 'local'))
     const [serviceBusy, setServiceBusy] = useState(false)
@@ -365,9 +388,8 @@
       memory: () => h('div', { className: 'kode-settings-group', 'aria-label': kodeT('共享记忆') },
         h(SharedMemorySettingsBody, { host: 'local', slots,
           action: typeof openMemoryPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openMemoryPage({ host: 'local', tab: 'facts' }) }, kodeT('打开共享记忆 ↗')) })),
-      sessions: () => h(React.Fragment, null,
-        h('div', { className: 'kode-settings-group', 'aria-label': '会话生命周期' }, h(SessionBehaviorSettings, { host: 'local', slots })),
-        h('div', { className: 'kode-settings-group', 'aria-label': '系统通知' }, h(NotificationSettingsBody))),
+      sessions: () => h('div', { className: 'kode-settings-group', 'aria-label': '会话生命周期' },
+        h(SessionBehaviorSettings, { host: 'local', slots })),
       personalization: () => h(React.Fragment, null,
         typeof SidebarLayoutSettingsBody === 'function' && h('div', { className: 'kode-settings-group', 'aria-label': '侧边栏布局' }, h(SidebarLayoutSettingsBody)),
         typeof AvatarRulesSettings === 'function' && h('div', { className: 'kode-settings-group', 'aria-label': '会话头像规则' }, h(AvatarRulesSettings, { host: 'local' })),
@@ -375,7 +397,8 @@
           h(SettingsTitle, { icon: IconPersonalizationOutlineRegular, note: '设置全局会话背景展示偏好，或为当前会话单独覆盖头像与背景。' }, '头像与会话背景'),
           h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(PersonalizationSettings, { sessions, close })))),
     }
-    const title = settingsSections.find(([id]) => id === active)?.[1]
+    const sectionEntry = settingsSections.find(([id]) => id === active)
+    const title = sectionEntry && resolveSettingsLabel(sectionEntry[1], sectionEntry[2])
     return h('div', { ref: root, className: 'kode-settings-page kode-agent-settings kode-settings-flat' },
       h('section', { id: `kode-settings-${active}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': title },
         title && h('h2', { className: 'kode-settings-section-title' }, title),
@@ -388,15 +411,61 @@
   function KodeMemorySettings(props) { return KodeSettings({ ...props, section: 'memory' }) }
   function KodeSessionsSettings(props) { return KodeSettings({ ...props, section: 'sessions' }) }
   function KodePersonalizationSettings(props) { return KodeSettings({ ...props, section: 'personalization' }) }
+  function GeneralNotificationSettings() {
+    const root = React.useRef ? React.useRef(null) : { current: null }
+    useEffect(() => {
+      let frameId
+      const cancelFrame = () => {
+        if (frameId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(frameId)
+          frameId = undefined
+        }
+      }
+      const focusNotifications = () => {
+        if (requestedSettingsSection !== 'notifications') return
+        requestedSettingsSection = undefined
+        const target = root.current
+        if (!target) return
+        const reveal = () => {
+          frameId = undefined
+          target.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+          target.focus?.({ preventScroll: true })
+        }
+        cancelFrame()
+        if (typeof requestAnimationFrame === 'function') frameId = requestAnimationFrame(reveal)
+        else reveal()
+      }
+      focusNotifications()
+      const cleanup = () => {
+        cancelFrame()
+        if (requestedSettingsSection === 'notifications') requestedSettingsSection = undefined
+      }
+      if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return cleanup
+      window.addEventListener('kode-settings-navigate', focusNotifications)
+      return () => {
+        cleanup()
+        window.removeEventListener('kode-settings-navigate', focusNotifications)
+      }
+    }, [])
+    return h('div', {
+      ref: root,
+      id: 'kode-general-notifications',
+      className: 'kode-general-notifications',
+      'data-kode-general-notifications': 'true',
+      role: 'group',
+      'aria-label': kodeT('系统通知'),
+      tabIndex: -1,
+    }, h(NotificationSettingsBody, { bare: true }))
+  }
   // Whole-number orders 1..7 sit between the shell's own sections (general 0, models 10), so no row shares an order.
   const kodeSettingsSections = [
-    { id: 'kode-account', section: 'account', order: 1, label: '账号与设备', component: KodeAccountSettings, icon: ({ size = 16 } = {}) => h(IconShieldOutlineMedium, { size }) },
+    { id: 'kode-account', section: 'account', order: 1, label: '设备与账号', component: KodeAccountSettings, icon: ({ size = 16 } = {}) => h(IconShieldOutlineMedium, { size }) },
     { id: 'kode-agents', section: 'agents', order: 2, label: 'Agent 与模型', component: KodeAgentsSettings, icon: ({ size = 16 } = {}) => h(IconAgentPresetOutlineMedium, { size }) },
-    { id: 'kode-collab', section: 'collab', order: 3, label: '协作与委派', component: KodeCollabSettings, icon: ({ size = 16 } = {}) => h(IconHubOutlineMedium, { size }) },
+    { id: 'kode-collab', section: 'collab', order: 3, label: '委派', component: KodeCollabSettings, icon: ({ size = 16 } = {}) => h(IconHubOutlineMedium, { size }) },
     { id: 'kode-worktrees', section: 'worktrees', order: 4, label: 'Worktree', component: KodeWorktreesSettings, icon: ({ size = 16 } = {}) => h(IconBranchOutlineMedium, { size }) },
     // i18n-allow-next-line: dictionary key; the nav label resolves it through kodeT(section.label) when rendered
-    { id: 'kode-memory', section: 'memory', order: 5, label: '共享记忆', component: KodeMemorySettings, icon: ({ size = 16 } = {}) => memoryIcon(size) },
-    { id: 'kode-sessions', section: 'sessions', order: 6, label: '会话与通知', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
+    { id: 'kode-memory', section: 'memory', order: 5, label: '记忆', component: KodeMemorySettings, icon: ({ size = 16 } = {}) => memoryIcon(size) },
+    { id: 'kode-sessions', section: 'sessions', order: 6, label: '会话', labelKey: '会话（设置导航）', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
     { id: 'kode-personalization', section: 'personalization', order: 7, label: '个性化', component: KodePersonalizationSettings, icon: ({ size = 16 } = {}) => h(IconSparkleMedium, { size }) },
   ]
   function DefaultModelSettings({ data, disabled, onChange, note = true }) {
@@ -433,11 +502,12 @@
   function useAgentVersions(profiles, host) {
     const cliProfiles = profiles.filter(profile => profile.type !== 'dsh')
     const profileIds = cliProfiles.map(profile => profile.id)
-    const profileKey = JSON.stringify(cliProfiles.map(profile => [profile.id, profile.executable, profile.env?.PATH]))
+    const profileKey = JSON.stringify(cliProfiles.map(profile => [profile.id, profile.executable, profile.env?.PATH, profile.env?.CODEX_HOME]))
     const [versions, setVersions] = useState(null), [dshVersion, setDshVersion] = useState()
     const [error, setError] = useState(''), [pending, setPending] = useState()
     const desktopUpdates = host === 'local' ? window.dshDesktop?.updates : undefined
     const [desktopStatus, setDesktopStatus] = useState()
+    const requestRef = (typeof useRef === 'function' ? useRef : React.useRef)({ generation: 0, controller: null })
     useEffect(() => {
       if (!desktopUpdates) return
       let active = true
@@ -451,32 +521,101 @@
       setError(value.versionError ?? '')
       if (value.dshVersion) setDshVersion(value.dshVersion)
     }
-    useEffect(() => {
-      if (!profiles.length) return
-      setVersions(null)
-      setError('')
-      const stop = new AbortController()
-      void hubCall({ action: 'agent-versions', profileIds }, host, undefined, stop.signal)
-        .then(value => { if (!stop.signal.aborted) receive(value) })
-        .catch(error => { if (!stop.signal.aborted) { setVersions({}); setError(error.message || '暂时无法检查 Agent 版本。') } })
-      return () => stop.abort()
-    }, [host, profileKey, Boolean(profiles.length)])
+    const clearLoadingVersions = current => {
+      if (!current) return {}
+      if (!Object.values(current).some(row => row?.loading)) return current
+      return Object.fromEntries(Object.entries(current).filter(([, row]) => !row?.loading))
+    }
+    const clearTransientOutcomes = rows => {
+      if (!Object.values(rows).some(row => row?.phase === 'checking' || row?.phase === 'updating')) return rows
+      return Object.fromEntries(Object.entries(rows).filter(([, row]) => row?.phase !== 'checking' && row?.phase !== 'updating'))
+    }
     // Each row keeps the outcome of its own last check or update, so a failure stays beside the Agent it belongs to.
     const [outcomes, setOutcomes] = useState({})
+    const beginRequest = () => {
+      requestRef.current.controller?.abort()
+      const generation = ++requestRef.current.generation
+      const controller = new AbortController()
+      requestRef.current.controller = controller
+      return { generation, controller, isCurrent: () => !controller.signal.aborted && requestRef.current.generation === generation }
+    }
+    const load = (refresh = false) => {
+      const req = beginRequest()
+      setPending(undefined)
+      setOutcomes(clearTransientOutcomes)
+      if (!refresh) setVersions(null)
+      setError('')
+      return hubCall({ action: 'agent-versions', profileIds, ...(refresh ? { refresh: true } : {}) }, host, undefined, req.controller.signal)
+        .then(value => {
+          if (!req.isCurrent()) return undefined
+          receive(value)
+          return value
+        })
+        .catch(err => {
+          if (!req.isCurrent()) return undefined
+          setVersions(clearLoadingVersions)
+          setError(err.message || kodeT('暂时无法检查 Agent 版本。'))
+          return undefined
+        })
+    }
+    useEffect(() => {
+      setOutcomes({})
+      setPending(undefined)
+      if (!profiles.length) {
+        requestRef.current.controller?.abort()
+        requestRef.current.generation++
+        return
+      }
+      void load(false)
+      return () => {
+        requestRef.current.controller?.abort()
+        requestRef.current.generation++
+      }
+    }, [host, profileKey, Boolean(profiles.length)])
+    const issueMessage = issue => ({
+      registry: kodeT('无法检查更新'),
+      version: kodeT('无法读取版本'),
+      missing: kodeT('未安装'),
+      manual: kodeT('请通过此 Agent 的安装工具更新'),
+    }[issue] || kodeT('暂时无法检查 Agent 版本。'))
     const operate = async (id, update) => {
       const before = versions?.[id]?.current
-      setPending(id); setError(''); setOutcomes(rows => ({ ...rows, [id]: { phase: update ? 'updating' : 'checking' } }))
+      const hadLoading = Boolean(versions && Object.values(versions).some(row => row?.loading))
+      const req = beginRequest()
+      setPending(id); setError('')
+      setOutcomes(rows => ({ ...clearTransientOutcomes(rows), [id]: { phase: update ? 'updating' : 'checking' } }))
       try {
-        if (update) await hubCall({ action: 'update-agent', profileId: id }, host)
-        const value = await hubCall({ action: 'agent-versions', profileIds, refresh: !update }, host)
+        if (update) await hubCall({ action: 'update-agent', profileId: id }, host, undefined, req.controller.signal)
+        if (!req.isCurrent()) return
+        const value = await hubCall({ action: 'agent-versions', profileIds, refresh: !update || hadLoading }, host, undefined, req.controller.signal)
+        if (!req.isCurrent()) return
         receive(value)
         const after = value.versions?.[id]
-        setOutcomes(rows => ({ ...rows, [id]: update ? { phase: 'updated', from: before, to: after?.current } : { phase: 'checked', latest: after?.updateAvailable ? after.latest : undefined } }))
+        if (!update && (!after || after.issue)) {
+          setOutcomes(rows => ({ ...rows, [id]: { phase: 'failed', update: false, message: issueMessage(after?.issue) } }))
+        } else {
+          setOutcomes(rows => ({ ...rows, [id]: update ? { phase: 'updated', from: before, to: after?.current } : { phase: 'checked', latest: after?.updateAvailable ? after.latest : undefined } }))
+        }
       } catch (error) {
-        setOutcomes(rows => ({ ...rows, [id]: { phase: 'failed', update, message: String(error.message ?? '').replace(/^kode backend \(\d+\): /, '') || '操作失败，请重试。' } }))
-      } finally { setPending(undefined) }
+        if (!req.isCurrent()) return
+        setVersions(clearLoadingVersions)
+        setOutcomes(rows => ({ ...rows, [id]: { phase: 'failed', update, message: String(error.message ?? '').replace(/^kode backend \(\d+\): /, '') || kodeT('操作失败，请重试。') } }))
+      } finally { if (requestRef.current.generation === req.generation) setPending(undefined) }
     }
-    return { versions, dshVersion, desktopStatus, desktopUpdates, error, pending, operate, outcomes,
+    const refresh = installedProfileId => {
+      if (installedProfileId) {
+        setVersions(current => current && current[installedProfileId]?.issue === 'missing' ? { ...current, [installedProfileId]: { loading: true } } : current)
+        setOutcomes(rows => {
+          if (!(installedProfileId in rows)) return rows
+          const next = { ...rows }
+          delete next[installedProfileId]
+          return next
+        })
+      }
+      if (!profiles.length) return Promise.resolve(undefined)
+      return load(true)
+    }
+    return { versions, dshVersion, desktopStatus, desktopUpdates, error, pending, operate, outcomes, refresh,
       openDesktop: () => Promise.resolve(desktopUpdates.open()).catch(error => setError(error.message)) }
   }
   function AgentVersionIdentity({ profile, state, type, access = null }) {
@@ -485,11 +624,13 @@
     const current = desktop ? state.dshVersion : status?.current
     const latest = desktop && ['available', 'downloading', 'ready'].includes(state.desktopStatus?.phase)
       ? state.desktopStatus.version : status?.updateAvailable ? status.latest : undefined
-    const issue = { missing: '未安装', version: '无法读取版本', manual: '由安装工具管理', registry: '无法检查更新' }[status?.issue]
+    const staleMissing = Boolean(access?.installed && status?.issue === 'missing')
+    const loadingVersion = !state.versions || Boolean(status?.loading) || staleMissing
+    const issue = { missing: '未安装', version: '无法读取版本', manual: '由安装工具管理', registry: '无法检查更新' }[staleMissing ? undefined : status?.issue]
     return h('span', { className: 'kode-agent-version-identity' },
       h('span', { className: 'kode-agent-name' }, profile.name, type && h(SettingsTag, { tone: type === '自定义' ? 'custom' : 'kind' }, type)),
       h('span', { className: 'kode-agent-version-line' },
-        current ? h(SettingsTag, { tone: 'version', 'aria-label': kodeT('已安装 {version}', { version: current }) }, `v${current}`) : h('span', null, state.versions ? issue ?? '版本未知' : '正在读取版本…'),
+        current ? h(SettingsTag, { tone: 'version', 'aria-label': kodeT('已安装 {version}', { version: current }) }, `v${current}`) : h('span', null, loadingVersion ? '正在读取版本…' : issue ?? '版本未知'),
         latest ? h(SettingsTag, { tone: 'update', 'aria-label': kodeT('可更新到 {version}', { version: latest }) }, `↑ ${latest}`) : current && issue && h('span', null, issue),
         access !== null && h(CliAccessStatusTag, { info: access })))
   }
@@ -551,6 +692,11 @@
     const updateButton = profile => h(AgentUpdateButton, { profile, state: versionState })
     const updateStatus = profile => h(AgentUpdateStatus, { profile, state: versionState })
     const accessButton = profile => h(CliAccessRowAction, { profile, info: cliAccess.states[profile.id], onOpen: intent => setAccessTarget({ host: cliHost, profileId: profile.id, intent }), onRetry: cliAccess.refresh })
+    const installOnly = profile => {
+      if (profile.type === 'dsh') return false
+      const access = cliAccess.states[profile.id]
+      return Boolean(access && !access.error && access.installed === false && access.canInstall === true)
+    }
     const edit = profile => { setEditing(true); setSaved(false); setFormError(''); setDraft({ ...profile, argsText: JSON.stringify(profile.args ?? []), envText: JSON.stringify(profile.env ?? {}, null, 2) }) }
     const closeProfileSettings = () => { setSettingsProfileId(undefined); setEditing(false); setFormError(''); setIsolationError('') }
     const openProfileSettings = profile => {
@@ -573,12 +719,17 @@
       'aria-expanded': settingsProfileId === profile.id,
       onClick: () => toggleProfileSettings(profile),
     }, settingsProfileId === profile.id ? '收起' : '设置')
+    const cliRowActions = profile => installOnly(profile)
+      ? h('div', { className: 'kode-agent-row-actions' }, accessButton(profile))
+      : h('div', { className: 'kode-agent-row-actions' }, settingsButton(profile), updateButton(profile), accessButton(profile))
     const isolationMeta = profile => {
-      const kind = profile.type === 'custom' && profile.protocol === 'codex' ? 'codex' : profile.type
+      const grok = profile.type === 'cursor' && (profile.executableFamily === 'grok' || /(?:^|[\\/])(?:grok|agent-host|gork)(?:\.(?:exe|cmd|bat))?$/i.test(profile.executable ?? ''))
+      const kind = grok ? 'grok' : profile.type === 'custom' && profile.protocol === 'codex' ? 'codex' : profile.type
       const specs = {
         codex: { envVar: 'CODEX_HOME', note: '新会话保存在 ~/.kode/codex-home，不在 Codex 桌面端显示，共享登录与配置。' },
         codebuddy: { envVar: 'CODEBUDDY_CONFIG_DIR', note: '新会话保存在 ~/.kode/codebuddy-home，不在 CodeBuddy 中显示，共享登录与配置。' },
         claude: { envVar: 'CLAUDE_CONFIG_DIR', note: '新会话保存在 ~/.kode/claude-home，与 Claude Code 原生历史隔离（macOS 首次可能需重新登录）。' },
+        grok: { envVar: 'GROK_HOME', note: kodeT('新会话保存在 ~/.kode/grok-home，共享登录与配置。') },
         cursor: { envVar: 'CURSOR_CONFIG_DIR', note: '新会话保存在 ~/.kode/cursor-home，与 cursor-agent CLI 历史隔离，共享配置。' },
         antigravity: { argFlag: '--app-data-dir', note: '新会话保存在 ~/.gemini/kode-antigravity，与 agy CLI 历史隔离，共享登录与配置。' },
       }
@@ -615,10 +766,15 @@
         }))
     }
     useEffect(() => {
+      if (!settingsProfileId) return
+      const current = data?.profiles?.find(p => p.id === settingsProfileId)
+      if (current && installOnly(current)) closeProfileSettings()
+    }, [settingsProfileId, data, cliAccess.states])
+    useEffect(() => {
       const applyRequested = () => {
         if (!requestedProfile || !data) return
         const profile = data.profiles.find(p => p.id === requestedProfile)
-        if (profile) openProfileSettings(profile)
+        if (profile && !installOnly(profile)) openProfileSettings(profile)
         requestedProfile = undefined
       }
       applyRequested()
@@ -647,7 +803,7 @@
         ),
       h('div', { className: 'kode-settings-footer' }, draft.id && customProfiles.some(p => p.id === draft.id) && h(Button, { type: 'button', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: () => setDeleting(true) }, '删除配置'), h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: closeProfileSettings }, '取消'), h(Button, { variant: 'primary', type: 'submit', form: 'kode-agent-form', disabled: busy }, busy ? '保存中…' : '保存配置')))
     const agentSettingsPanel = profile => {
-      if (settingsProfileId !== profile.id) return null
+      if (settingsProfileId !== profile.id || installOnly(profile)) return null
       const custom = isCustomProfile(profile)
       return h('div', {
         className: 'kode-agent-settings-panel',
@@ -707,7 +863,7 @@
         ...(data?.profiles ?? []).filter(profile => profile.origin === 'builtin' && profile.type !== 'dsh').map(profile => h('li', { className: 'kode-agent-row', key: profile.id },
           h('div', { className: 'kode-agent-row-head' },
             readonlyAvatar(profile),
-            identity(profile), h('div', { className: 'kode-agent-row-actions' }, settingsButton(profile), updateButton(profile), accessButton(profile))), updateStatus(profile), agentSettingsPanel(profile))),
+            identity(profile), cliRowActions(profile)), !installOnly(profile) && updateStatus(profile), agentSettingsPanel(profile))),
         harness && h('li', { className: 'kode-agent-row' },
           h('div', { className: 'kode-agent-row-head' },
             readonlyAvatar(harness),
@@ -719,12 +875,22 @@
         ...customProfiles.map(p => h('li', { className: 'kode-agent-row', key: p.id },
           h('div', { className: 'kode-agent-row-head' },
             readonlyAvatar(p),
-            identity(p, '自定义'), h('div', { className: 'kode-agent-row-actions' }, settingsButton(p), updateButton(p), accessButton(p))),
-          updateStatus(p), agentSettingsPanel(p))),
+            identity(p, '自定义'), cliRowActions(p)),
+          !installOnly(p) && updateStatus(p), agentSettingsPanel(p))),
       ))),
       h(SettingsAddButton, { disabled: busy || !data || Boolean(data?.authorityNodeId), onClick: () => { setSettingsProfileId(undefined); setIsolationError(''); edit(newDraft(data?.types)) } }, '添加 Agent'),
       editing && !draft.id && h('div', { className: 'kode-agent-editor' }, editor),
-      accessProfile && h(CliAuthorizationDialog, { key: `${accessTarget.host}:${accessTarget.profileId}`, target: accessTarget, profile: accessProfile, onClose: () => setAccessTarget(null), onUpdate: cliAccess.update }),
+      accessProfile && h(CliAuthorizationDialog, {
+        key: `${accessTarget.host}:${accessTarget.profileId}`,
+        target: accessTarget,
+        profile: accessProfile,
+        onClose: () => setAccessTarget(null),
+        onUpdate: (profileId, value) => {
+          const wasUninstalled = cliAccess.states[profileId]?.installed === false
+          cliAccess.update?.(profileId, value)
+          if (wasUninstalled && value?.installed) void versionState.refresh?.(profileId)
+        },
+      }),
       h(Modal, { open: deleting, title: kodeT('删除 {name}？', { name: draft.name }), className: 'kode-confirm-dialog', closeLabel: '关闭', onClose: () => setDeleting(false), description: '已有会话不受影响。', footer: h(React.Fragment, null, h(Button, { variant: 'outline', onClick: () => setDeleting(false) }, '取消'), h(Button, { variant: 'primary', disabled: busy, onClick: () => { void store.operate({ action: 'remove', profileId: draft.id }).then(async result => { if (result) { if (data?.selection?.provider === `kode-agent-${draft.id}`) await saveDefaultAgent(settingsHost, null); await store.load(); setDeleting(false); setEditing(false); setSettingsProfileId(undefined); setSaved(false) } }).catch(error => setFormError(error.message)) } }, '删除配置')) }, h(Failure, { text: error })),
     )
   }

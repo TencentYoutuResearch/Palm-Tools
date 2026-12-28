@@ -9,6 +9,7 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
+import { isGrokExecutable } from './spawn-command.js'
 import { join, resolve } from 'node:path'
 
 /// Set on DSH/ACP managed agent processes: the `kode` aggregate MCP already
@@ -21,6 +22,7 @@ export const AGGREGATED_MEMORY_ENV = 'KODE_AGGREGATED_MEMORY_MCP'
 /// the user's global configuration is never modified.
 const MCP_CONFIG_ENTRIES = Object.freeze({
   codex: Object.freeze(['config.toml']),
+  grok: Object.freeze(['config.toml']),
   codebuddy: Object.freeze(['.codebuddy.json', 'mcp.json']),
   claude: Object.freeze(['.claude.json', 'mcp.json']),
   cursor: Object.freeze(['mcp.json']),
@@ -97,6 +99,15 @@ export const ISOLATION_SPECS = Object.freeze({
       'rules',
     ]),
   }),
+  grok: Object.freeze({
+    kind: 'grok',
+    mode: 'env',
+    envVar: 'GROK_HOME',
+    overrideEnvVar: 'KODE_GROK_ISOLATED_HOME',
+    defaultSourceSubdir: '.grok',
+    defaultIsolatedSubdir: join('.kode', 'grok-home'),
+    sharedEntries: ['auth.json', 'mcp_credentials.json', 'config.toml', 'skills'],
+  }),
   cursor: Object.freeze({
     kind: 'cursor',
     mode: 'env',
@@ -142,6 +153,7 @@ export const ISOLATION_SPECS = Object.freeze({
 
 export function isolationKindFor(profile) {
   if (!profile || typeof profile !== 'object') return null
+  if (profile.type === 'cursor' && isGrokExecutable(profile.executable, profile.env)) return 'grok'
   if (Object.hasOwn(ISOLATION_SPECS, profile.type)) return profile.type
   if (profile.type === 'custom' && profile.protocol === 'codex') return 'codex'
   return null
@@ -371,10 +383,13 @@ export function applySessionIsolation(profile, enabled, options = {}) {
   if (aggregate) cloned.env = { ...(cloned.env ?? {}), [AGGREGATED_MEMORY_ENV]: '1' }
   // Preserve an explicit user choice to disable session isolation; the env
   // signal still prevents the legacy sidecar from activating.
-  if (!enabled || !spec || hasCustomIsolationOverride(cloned)) return cloned
-  const isolatedHome = ensureIsolatedAgentHome(cloned, { ...options, aggregateMemoryMcp: aggregate })
+  if (!enabled || !spec) return cloned
+  const custom = hasCustomIsolationOverride(cloned)
+  if (custom && spec.kind !== 'grok') return cloned
+  const isolatedHome = custom ? cloned.env.GROK_HOME : ensureIsolatedAgentHome(cloned, { ...options, aggregateMemoryMcp: aggregate })
   if (spec.mode === 'env') {
     cloned.env = { ...(cloned.env ?? {}), [spec.envVar]: isolatedHome }
+    if (spec.kind === 'grok') cloned.env.GROK_AGENT_HOST_RUNTIME_DIR ||= join(isolatedHome, 'runtime')
   } else if (spec.mode === 'arg') {
     cloned.isolatedAppDataDir = options.appDataDirName ?? spec.appDataDirName
   }
@@ -396,4 +411,11 @@ export function refreshIsolatedAgentHomeIfActive(profile, options = {}) {
     return true
   }
   return false
+}
+
+export function grokProfileEnv(profile) {
+  if (profile.type !== 'cursor' || !isGrokExecutable(profile.executable, profile.env)) return profile.env
+  const env = profile.env ?? {}
+  const home = env.GROK_HOME || process.env.GROK_HOME || join(env.HOME || homedir(), '.grok')
+  return { ...env, GROK_HOME: home, GROK_AGENT_HOST_RUNTIME_DIR: env.GROK_AGENT_HOST_RUNTIME_DIR || (env.GROK_HOME ? undefined : process.env.GROK_AGENT_HOST_RUNTIME_DIR) || join(home, 'runtime') }
 }
