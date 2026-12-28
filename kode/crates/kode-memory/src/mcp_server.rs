@@ -546,12 +546,90 @@ fn settle(budget: &mut BudgetStore, author: &str, outcome: &ProposeResult) -> Re
     budget.add(author, adjustment)
 }
 
+fn normalize_memory_newlines(raw: &str) -> String {
+    if raw.contains('\r') {
+        raw.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn parse_memory_fence_open(line: &str) -> Option<(char, usize)> {
+    let rest = line.trim_start_matches([' ', '\t']);
+    let fence_char = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let fence_len = rest.chars().take_while(|&c| c == fence_char).count();
+    if fence_len < 3 {
+        return None;
+    }
+    let after_fence = &rest[fence_len..];
+    let info = after_fence.trim_end_matches(char::is_whitespace);
+    info.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-'))
+        .then_some((fence_char, fence_len))
+}
+
+fn is_memory_fence_close(line: &str, fence_char: char, fence_len: usize) -> bool {
+    let trimmed = line.trim();
+    trimmed.len() >= fence_len && trimmed.chars().all(|c| c == fence_char)
+}
+
+fn validate_structured_memory_field(field: &str, raw: &str) -> Result<()> {
+    let normalized = normalize_memory_newlines(raw);
+    let trimmed = normalized.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let mut active_fence: Option<(char, usize)> = None;
+    for line in trimmed.split('\n') {
+        if let Some((fence_char, fence_len)) = active_fence {
+            if is_memory_fence_close(line, fence_char, fence_len) {
+                active_fence = None;
+            }
+            continue;
+        }
+        if let Some(open) = parse_memory_fence_open(line) {
+            active_fence = Some(open);
+            continue;
+        }
+        if line.starts_with("**Rule:**")
+            || line.starts_with("**Why:**")
+            || line.starts_with("**How:**")
+        {
+            bail!(
+                "Invalid {field}: line-start **Rule:**, **Why:**, or **How:** headings are not allowed outside fenced code blocks; pass each section in its own rule/why/how field."
+            );
+        }
+    }
+    if active_fence.is_some() {
+        bail!(
+            "Invalid {field}: unclosed Markdown code fence; close every ``` or ~~~ block within the same field."
+        );
+    }
+    Ok(())
+}
+
+/// Validate that `rule`, `why`, and optional `how` contain paired code fences
+/// and no bare line-start canonical section headers outside code fences.
+pub fn validate_structured_memory_fields(rule: &str, why: &str, how: Option<&str>) -> Result<()> {
+    validate_structured_memory_field("rule", rule)?;
+    validate_structured_memory_field("why", why)?;
+    if let Some(how) = how {
+        validate_structured_memory_field("how", how)?;
+    }
+    Ok(())
+}
+
 /// Render the canonical Markdown for a structured proposal.
 pub fn format_structured_memory_body(rule: &str, why: &str, how: Option<&str>) -> String {
+    let rule = normalize_memory_newlines(rule);
+    let why = normalize_memory_newlines(why);
     let mut body = format!("**Rule:**\n{}\n\n**Why:**\n{}", rule.trim(), why.trim());
-    if let Some(how) = how.map(str::trim).filter(|how| !how.is_empty()) {
-        body.push_str("\n\n**How:**\n");
-        body.push_str(how);
+    if let Some(how) = how.map(normalize_memory_newlines) {
+        let how = how.trim();
+        if !how.is_empty() {
+            body.push_str("\n\n**How:**\n");
+            body.push_str(how);
+        }
     }
     body
 }
@@ -583,8 +661,10 @@ pub async fn agent_propose(
     }
     let how = args
         .get("how")
+        .filter(|value| !value.is_null())
         .map(|value| value.as_str().context("how must be a string"))
         .transpose()?;
+    validate_structured_memory_fields(rule, why, how)?;
     let body = format_structured_memory_body(rule, why, how);
     let mut args = args.clone();
     if args["title"].as_str().is_none_or(|title| title.trim().is_empty()) {
@@ -900,8 +980,16 @@ mod tests {
                 "**Rule:**\nRefresh before reading.\n\n**Why:**\nPrevent stale reads.",
             ),
             (
-                json!({"rule":"Lock the writer.", "why":"Prevent lost updates.", "how":"  1. Lock.\n2. Update.\n\n```sh\nsave\n```  "}),
-                "**Rule:**\nLock the writer.\n\n**Why:**\nPrevent lost updates.\n\n**How:**\n1. Lock.\n2. Update.\n\n```sh\nsave\n```",
+                json!({"rule":"Explicit null how is omitted.", "why":"Match optional title/supersedes.", "how": null}),
+                "**Rule:**\nExplicit null how is omitted.\n\n**Why:**\nMatch optional title/supersedes.",
+            ),
+            (
+                json!({"rule":"Blank how is omitted.", "why":"Trim empty optional section.", "how":"   \n\t "}),
+                "**Rule:**\nBlank how is omitted.\n\n**Why:**\nTrim empty optional section.",
+            ),
+            (
+                json!({"rule":"Keep inline **Why:** mentions literal.", "why":"Closed fences may include canonical markers:\n```md\n**Rule:**\nexample\n**How:**\n1. step\n```", "how":"  1. Lock.\n2. Update.\n\n~~~sh\nsave\n~~~  "}),
+                "**Rule:**\nKeep inline **Why:** mentions literal.\n\n**Why:**\nClosed fences may include canonical markers:\n```md\n**Rule:**\nexample\n**How:**\n1. step\n```\n\n**How:**\n1. Lock.\n2. Update.\n\n~~~sh\nsave\n~~~",
             ),
         ] {
             let result = invoke(args).await.unwrap().unwrap();
@@ -909,6 +997,56 @@ mod tests {
             let fact = state.store.lock().await.read(data["id"].as_str().unwrap()).unwrap();
             assert_eq!(fact.body, expected);
         }
+
+        let before_count = state.store.lock().await.list_staged().unwrap().len();
+        let before_energy = state.budget.lock().await.peek_energy(&state.identity.author);
+        for (invalid_args, needle) in [
+            (
+                json!({"rule":"Valid rule.", "why":"Valid why.", "how": 42}),
+                "how must be a string",
+            ),
+            (
+                json!({"rule":"**Rule:** duplicate heading", "why":"Valid why."}),
+                "Invalid rule: line-start",
+            ),
+            (
+                json!({"rule":"First line.\n**Why:** smuggled section", "why":"Valid why."}),
+                "Invalid rule: line-start",
+            ),
+            (
+                json!({"rule":"   **How:** leading spaces trimmed to column zero", "why":"Valid why."}),
+                "Invalid rule: line-start",
+            ),
+            (
+                json!({"rule":"Carriage return\r**Why:** split", "why":"Valid why."}),
+                "Invalid rule: line-start",
+            ),
+            (
+                json!({"rule":"Valid rule.", "why":"Reason.\n**How:** smuggled how"}),
+                "Invalid why: line-start",
+            ),
+            (
+                json!({"rule":"Valid rule.", "why":"Valid why.", "how":"1. Step\n**Rule:** smuggled rule"}),
+                "Invalid how: line-start",
+            ),
+            (
+                json!({"rule":"Unclosed fence:\n```rust\nlet x = 1;", "why":"Valid why."}),
+                "Invalid rule: unclosed Markdown code fence",
+            ),
+            (
+                json!({"rule":"Valid rule.", "why":"Mismatched fence:\n````md\n**How:** inside\n```"}),
+                "Invalid why: unclosed Markdown code fence",
+            ),
+            (
+                json!({"rule":"Valid rule.", "why":"Valid why.", "how":"~~~sh\necho hi\n```"}),
+                "Invalid how: unclosed Markdown code fence",
+            ),
+        ] {
+            let err = invoke(invalid_args).await.unwrap_err();
+            assert!(err.to_string().contains(needle), "expected '{needle}', got: {err}");
+        }
+        assert_eq!(state.store.lock().await.list_staged().unwrap().len(), before_count);
+        assert_eq!(state.budget.lock().await.peek_energy(&state.identity.author), before_energy);
     }
 
     #[test]

@@ -814,6 +814,228 @@ fn related_and_contradicts_built_via_edit_then_approve() {
 }
 
 #[test]
+fn proposal_relations_validate_scope_active_conflicts_dispute_and_supersedes() {
+    let tmp = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(tmp.path()).unwrap();
+    let project = Scope::Project("desk".into());
+    let foreign = Scope::Project("other".into());
+
+    let active_peer = store
+        .write_for_test(
+            "owner",
+            None,
+            project.clone(),
+            "Always flush terminal buffer before window resize.",
+            vec![],
+            Some(0.9),
+        )
+        .unwrap();
+    let second_peer = store
+        .write_for_test(
+            "owner",
+            None,
+            project.clone(),
+            "Defer terminal buffer flush during rapid resize drag.",
+            vec![],
+            Some(0.9),
+        )
+        .unwrap();
+    let deprecated_peer = store
+        .write_for_test(
+            "owner",
+            None,
+            project.clone(),
+            "Deprecated legacy terminal rule.",
+            vec![],
+            Some(0.9),
+        )
+        .unwrap();
+    store.deprecate(&deprecated_peer, "obsolete").unwrap();
+    let foreign_peer = store
+        .write_for_test(
+            "owner",
+            None,
+            foreign,
+            "Foreign scope terminal rule.",
+            vec![],
+            Some(0.9),
+        )
+        .unwrap();
+
+    let submit = |store: &mut MemoryStore,
+                  body: &str,
+                  supersedes: Option<String>,
+                  related: Vec<String>,
+                  contradicts: Vec<String>,
+                  trigger: Trigger| {
+        let quote = trigger.user_sourced().then(|| body.to_owned());
+        let topic_key = trigger.user_sourced().then(|| "resize-flush".to_owned());
+        store.propose_with_signal(
+            "bot:helper",
+            Some("session-rel"),
+            project.clone(),
+            body,
+            vec![],
+            supersedes,
+            Some(0.9),
+            None,
+            false,
+            Some(Kind::Invariant),
+            None,
+            ProposalDetails {
+                related,
+                contradicts,
+                ..Default::default()
+            },
+            Signal {
+                trigger,
+                topic_key,
+                quote,
+                ..Default::default()
+            },
+        )
+    };
+
+    // 1) Cross-scope, deprecated, or non-existent relation target is rejected.
+    for bad_target in [
+        foreign_peer,
+        deprecated_peer,
+        "01NONEXISTENT1234567890123".to_owned(),
+    ] {
+        let err_rel = submit(
+            &mut store,
+            "Distinct proposal checking related target.",
+            None,
+            vec![bad_target.clone()],
+            vec![],
+            Trigger::Agent,
+        )
+        .unwrap_err();
+        assert!(
+            err_rel
+                .to_string()
+                .contains("must be an active fact in the proposal scope"),
+            "{err_rel}"
+        );
+        let err_con = submit(
+            &mut store,
+            "Distinct proposal checking contradicts target.",
+            None,
+            vec![],
+            vec![bad_target],
+            Trigger::Agent,
+        )
+        .unwrap_err();
+        assert!(
+            err_con
+                .to_string()
+                .contains("must be an active fact in the proposal scope"),
+            "{err_con}"
+        );
+    }
+
+    // 2) Same ID in both related and contradicts is rejected.
+    let both_err = submit(
+        &mut store,
+        "Proposal listing peer as both related and contradicting.",
+        None,
+        vec![active_peer.clone()],
+        vec![active_peer.clone()],
+        Trigger::Agent,
+    )
+    .unwrap_err();
+    assert!(
+        both_err
+            .to_string()
+            .contains("cannot be both related and contradicting"),
+        "{both_err}"
+    );
+
+    // 3) Explicit related or contradicts overlapping supersedes is rejected.
+    for (related, contradicts) in [
+        (vec![active_peer.clone()], vec![]),
+        (vec![], vec![active_peer.clone()]),
+    ] {
+        let overlap_err = submit(
+            &mut store,
+            "Replacement overlapping supersedes with relation.",
+            Some(active_peer.clone()),
+            related,
+            contradicts,
+            Trigger::Agent,
+        )
+        .unwrap_err();
+        assert!(
+            overlap_err
+                .to_string()
+                .contains("cannot reference the supersedes target"),
+            "{overlap_err}"
+        );
+    }
+    assert!(store.list_pending().unwrap().is_empty());
+    assert!(store.list_staged().unwrap().is_empty());
+
+    // 4) Valid active same-scope `related` without dispute stages normally for an agent proposal,
+    //    whereas `contradicts` triggers `dispute` and forces Tier::Review (`pending`), even for user norms!
+    let staged = submit(
+        &mut store,
+        "Coalesce resize frames at 16ms intervals when flushing terminal output.",
+        None,
+        vec![active_peer.clone()],
+        vec![],
+        Trigger::Agent,
+    )
+    .unwrap();
+    let ProposeResult::Staged { id: staged_id } = staged else {
+        panic!("expected Staged for non-disputed agent proposal, got {staged:?}");
+    };
+    assert!(store
+        .read(&staged_id)
+        .unwrap()
+        .meta
+        .related
+        .contains(&active_peer));
+
+    let disputed_agent = submit(
+        &mut store,
+        "Never flush terminal output synchronously before resize completes.",
+        None,
+        vec![second_peer.clone()],
+        vec![active_peer.clone()],
+        Trigger::Agent,
+    )
+    .unwrap();
+    let ProposeResult::Accepted { id: pending_id } = disputed_agent else {
+        panic!("expected Accepted (pending review) when contradicts is non-empty, got {disputed_agent:?}");
+    };
+    let pending = store.read_pending(&pending_id).unwrap();
+    assert_eq!(pending.meta.contradicts, vec![active_peer.clone()]);
+    assert!(pending.meta.related.contains(&second_peer));
+    assert!(!pending.meta.related.contains(&active_peer));
+
+    let disputed_norm = submit(
+        &mut store,
+        "以后缩放窗口时禁止同步刷终端缓冲区",
+        None,
+        vec![],
+        vec![active_peer.clone()],
+        Trigger::ExplicitNorm,
+    )
+    .unwrap();
+    assert!(
+        matches!(disputed_norm, ProposeResult::Accepted { .. }),
+        "contradicts must route even user-sourced norms to owner review"
+    );
+
+    // Approving the disputed proposal commits symmetric contradicts + related links.
+    store.review(&pending_id, Verdict::Approve).unwrap();
+    let peer_relations = store.relations(&active_peer, 10).unwrap();
+    assert!(peer_relations.iter().any(|r| {
+        r.id == pending_id && r.kind == "contradicts" && r.direction == "symmetric"
+    }));
+}
+
+#[test]
 fn read_with_backlinks_returns_both() {
     let tmp = TempDir::new().unwrap();
     let mut store = MemoryStore::open(tmp.path()).unwrap();

@@ -27362,6 +27362,33 @@
       "de": "Status",
       "ru": "Статус",
       "pt": "Status"
+    },
+    "冲突 ({n})": {
+      "en": "Conflicts ({n})",
+      "ja": "矛盾 ({n})",
+      "es": "Conflictos ({n})",
+      "fr": "Conflits ({n})",
+      "de": "Konflikte ({n})",
+      "ru": "Конфликты ({n})",
+      "pt": "Conflitos ({n})"
+    },
+    "冲突记忆": {
+      "en": "Conflicting memories",
+      "ja": "矛盾するメモリ",
+      "es": "Memorias en conflicto",
+      "fr": "Mémoires contradictoires",
+      "de": "Widersprüchliche Erinnerungen",
+      "ru": "Противоречащие записи",
+      "pt": "Memórias conflitantes"
+    },
+    "关联记忆": {
+      "en": "Linked memories",
+      "ja": "関連メモリ",
+      "es": "Memorias vinculadas",
+      "fr": "Mémoires liées",
+      "de": "Verknüpfte Erinnerungen",
+      "ru": "Связанные записи",
+      "pt": "Memórias vinculadas"
     }
   }
 }

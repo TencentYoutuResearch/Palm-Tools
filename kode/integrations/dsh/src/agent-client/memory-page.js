@@ -110,16 +110,22 @@
   }
 
   // `differ` names the fields whose values differ between the entries an audit finding compares.
-  function MemorySources({ item, host = 'local', openSession, differ, health, rationale }) {
+  function MemorySources({ item, host = 'local', openSession, differ, health, rationale, onRefClick, refMap }) {
     const sessionRaw = typeof item.session === 'string' ? item.session.trim() : ''
     const sessionTarget = memorySessionTarget(sessionRaw)
     const canOpenSession = host === 'local' && Boolean(sessionTarget) && typeof openSession === 'function'
     const appliesTo = Array.isArray(item.applies_to) ? item.applies_to.filter(Boolean) : []
     const evidence = Array.isArray(item.evidence) ? item.evidence.filter(Boolean) : []
     const contributors = Array.isArray(item.contributors) ? item.contributors.filter(Boolean) : []
+    const contradicts = Array.isArray(item.contradicts)
+      ? [...new Set(item.contradicts.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))]
+      : []
+    const related = Array.isArray(item.related)
+      ? [...new Set(item.related.map(id => (typeof id === 'string' ? id.trim() : '')).filter(id => id && !contradicts.includes(id)))]
+      : []
     const rationaleText = typeof rationale === 'string' ? rationale.trim() : ''
     const hasHealth = Boolean(health)
-    const detailCount = (sessionRaw ? 1 : 0) + appliesTo.length + evidence.length + contributors.length + (item.ttl_days ? 1 : 0)
+    const detailCount = (sessionRaw ? 1 : 0) + appliesTo.length + evidence.length + contributors.length + (item.ttl_days ? 1 : 0) + related.length + contradicts.length
     const hasDetails = detailCount > 0 || Boolean(health?.last_verified_at || health?.last_used_at || health?.needs_review)
     const hasSourceRow = Boolean(sessionRaw || detailCount || hasHealth)
     const [open, setOpen] = useState(() => Boolean(differ && differ.size > 0))
@@ -138,6 +144,12 @@
           h('div', { className: 'kode-memory-meta-row-main' },
             hasHealth && h('span', { className: 'kode-memory-health-summary', 'data-warn': health.needs_review ? 'true' : undefined },
               kodeT('采用 {used} · 存疑 {flagged}', { used: health.useful_count ?? 0, flagged: health.invalid_count ?? 0 })),
+            contradicts.length > 0 && h('button', {
+              type: 'button',
+              className: 'kode-memory-conflict-pill',
+              'aria-expanded': open,
+              onClick: () => setOpen(value => !value),
+            }, '⚠ ', kodeT('冲突 ({n})', { n: contradicts.length })),
             sessionRaw && (canOpenSession
               ? h('button', {
                   type: 'button',
@@ -159,6 +171,14 @@
               ? (open ? kodeT('收起详情') : kodeT('详情与复核记录'))
               : (open ? kodeT('收起溯源') : kodeT('溯源与依据 ({n})', { n: detailCount })))))),
       open && hasDetails && h('div', { className: 'kode-memory-detail-box' },
+        contradicts.length > 0 && h('div', { className: 'kode-memory-detail-kv', 'data-diff': differ?.has('contradicts') || undefined },
+          h('span', { className: 'kode-memory-detail-k is-conflict' }, kodeT('冲突记忆')),
+          h('span', { className: 'kode-memory-detail-refs' },
+            ...contradicts.map(refId => h(MemoryRefChip, { key: `con-${refId}`, id: refId, relation: 'contradicts', onRefClick, refMap })))),
+        related.length > 0 && h('div', { className: 'kode-memory-detail-kv', 'data-diff': differ?.has('related') || undefined },
+          h('span', { className: 'kode-memory-detail-k' }, kodeT('关联记忆')),
+          h('span', { className: 'kode-memory-detail-refs' },
+            ...related.map(refId => h(MemoryRefChip, { key: `rel-${refId}`, id: refId, relation: 'related', onRefClick, refMap })))),
         sessionRaw && h('div', { className: 'kode-memory-detail-kv' },
           h('span', { className: 'kode-memory-detail-k' }, kodeT('来源会话')),
           canOpenSession
@@ -359,36 +379,47 @@
     pushText(textStart, len)
     return nodes
   }
-  function renderMemoryRefNode(node, opts, key) {
-    const refId = node.id
-    const rawLabel = node.label
-    const resolvedTitle = rawLabel || (opts?.refMap?.get?.(refId)?.title ? shortMemoryTitle(opts.refMap.get(refId).title).slice(0, 24) : '')
+  function MemoryRefChip({ id, label = '', relation, onRefClick, refMap }) {
+    const refId = String(id ?? '').trim()
+    const rawLabel = String(label ?? '').trim()
+    const resolvedTitle = rawLabel || (refMap?.get?.(refId)?.title ? shortMemoryTitle(refMap.get(refId).title).slice(0, 24) : '')
     const shortTag = memoryRefShortId(refId)
     const displayLabel = resolvedTitle || shortTag
     const showCodeTail = Boolean(resolvedTitle && resolvedTitle !== shortTag)
     const refTitle = rawLabel ? `${rawLabel} (${refId})` : refId
+    const chipClass = relation === 'contradicts' ? 'kode-mem-ref-chip is-contradicts' : 'kode-mem-ref-chip'
     const chipChildren = [
       h(MemoryText, { key: 'a', value: '↗ ' + displayLabel }),
       showCodeTail ? h('code', { key: 'c' }, h(MemoryText, { value: shortTag })) : null,
     ].filter(Boolean)
-    return typeof opts?.onRefClick === 'function'
+    return typeof onRefClick === 'function'
       ? h('button', {
-          key,
           type: 'button',
-          className: 'kode-mem-ref-chip',
+          className: chipClass,
           'data-ref-id': refId,
+          'data-relation': relation || undefined,
           title: refTitle,
           onClick: event => {
             event?.stopPropagation?.()
-            return opts.onRefClick({ id: refId, label: rawLabel, opener: event?.currentTarget ?? null })
+            return onRefClick({ id: refId, label: rawLabel, opener: event?.currentTarget ?? null })
           },
         }, ...chipChildren)
       : h('span', {
-          key,
-          className: 'kode-mem-ref-chip is-static',
+          className: `${chipClass} is-static`,
           'data-ref-id': refId,
+          'data-relation': relation || undefined,
           title: refTitle,
         }, ...chipChildren)
+  }
+  function renderMemoryRefNode(node, opts, key) {
+    return h(MemoryRefChip, {
+      key,
+      id: node.id,
+      label: node.label,
+      relation: node.relation,
+      onRefClick: opts?.onRefClick,
+      refMap: opts?.refMap,
+    })
   }
   function renderMemoryInlineAst(ast, opts, keyPrefix = 'i') {
     const out = []
@@ -541,6 +572,7 @@
   }
   const MEMORY_FENCE_OPEN = /^(\s*)(`{3,}|~{3,})([A-Za-z0-9_+-]*)\s*$/
   const MEMORY_SECTION_HEAD = /^\*\*(Rule|Why|How):\*\*[ \t]*(.*)$/
+  const MEMORY_SECTION_ORDER = { Rule: 0, Why: 1, How: 2 }
   const MEMORY_UL_ITEM = /^(\s*)([-*+]\s+)(.*)$/
   const MEMORY_OL_ITEM = /^(\s*)(\d+\.\s+)(.*)$/
   function leadingSpaces(line) {
@@ -687,6 +719,7 @@
     const sections = []
     let current = null
     let activeFence = null
+    let maxSectionRank = -1
     for (const line of rawLines) {
       if (activeFence) {
         ;(current ? current.lines : preambleLines).push(line)
@@ -700,7 +733,8 @@
         continue
       }
       const headMatch = line.match(MEMORY_SECTION_HEAD)
-      if (headMatch) {
+      if (headMatch && MEMORY_SECTION_ORDER[headMatch[1]] > maxSectionRank) {
+        maxSectionRank = MEMORY_SECTION_ORDER[headMatch[1]]
         const rest = headMatch[2].trim()
         current = { key: headMatch[1], lines: rest ? [rest] : [] }
         sections.push(current)
@@ -2013,7 +2047,7 @@
           (fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) &&
             h('strong', { className: 'kode-memory-title' }, h(MemoryText, { value: shortMemoryTitle(fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) })),
           h(MemoryBody, { text: fact.body || fact.snippet || '', nodes: body, clamp: shouldClamp, onRefClick: handleRefClick, refMap }),
-          h(MemorySources, { item: fact, host, openSession, differ, health: fact.health })),
+          h(MemorySources, { item: fact, host, openSession, differ, health: fact.health, onRefClick: handleRefClick, refMap })),
         h('div', { key: 'footer', className: 'kode-memory-card-footer' },
           Array.isArray(fact.tags) && fact.tags.length > 0 && h('div', { className: 'kode-memory-tags' },
             ...fact.tags.map(tag => h('span', { key: tag, className: 'kode-agent-tag kode-memory-tag' }, `#${tag}`))),
@@ -2264,7 +2298,7 @@
                         refMap,
                       })
                     : h(MemoryBody, { text: item.body, clamp: true, onRefClick: handleRefClick, refMap })),
-                  !isEditing && h(MemorySources, { item, host, openSession, rationale: item.rationale })),
+                  !isEditing && h(MemorySources, { item, host, openSession, rationale: item.rationale, onRefClick: handleRefClick, refMap })),
                 !isEditing && h('div', { className: 'kode-memory-card-footer' },
                   Array.isArray(item.tags) && item.tags.length > 0 && h('div', { className: 'kode-memory-tags' },
                     ...item.tags.map(tag => h('span', { key: tag, className: 'kode-agent-tag kode-memory-tag' }, `#${tag}`))),

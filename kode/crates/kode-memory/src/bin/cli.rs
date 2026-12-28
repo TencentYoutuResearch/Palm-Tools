@@ -298,6 +298,7 @@ fn main() -> Result<()> {
         } => {
             anyhow::ensure!(!rule.trim().is_empty() && !why.trim().is_empty(),
                 "Pass non-empty --rule and --why, with optional --how.");
+            kode_memory::mcp_server::validate_structured_memory_fields(&rule, &why, how.as_deref())?;
             let body = kode_memory::mcp_server::format_structured_memory_body(&rule, &why, how.as_deref());
             cmd_propose(
                 &root,

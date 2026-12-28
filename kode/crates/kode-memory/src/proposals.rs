@@ -128,6 +128,13 @@ impl MemoryStore {
         }
         details.validate(signal.workspace.as_deref())?;
         crate::fact::validate_verified_by(&details.verified_by)?;
+        if let Some(target) = supersedes.as_deref() {
+            anyhow::ensure!(
+                !details.related.iter().any(|peer| peer == target)
+                    && !details.contradicts.iter().any(|peer| peer == target),
+                "related or contradicts cannot reference the supersedes target {target}"
+            );
+        }
         // Tier 0 comes first: excluded text is never written anywhere.
         if let Some(excluded) = exclusion::exclude(
             body,
@@ -268,6 +275,7 @@ impl MemoryStore {
                     // unless the owner approved that rule as a core invariant.
                     if let Some(core) = self.replacement_target(&top.id, &scope_str)? {
                         replaces_approved_core = core;
+                        related.retain(|peer| peer != &top.id);
                         supersedes = Some(top.id.clone());
                     }
                 } else if same_rule {
@@ -641,7 +649,9 @@ impl MemoryStore {
         }
         for id in m.related.iter().chain(&m.contradicts) {
             anyhow::ensure!(
-                id != &m.id && !(m.related.contains(id) && m.contradicts.contains(id)),
+                id != &m.id
+                    && m.supersedes.as_deref() != Some(id.as_str())
+                    && !(m.related.contains(id) && m.contradicts.contains(id)),
                 "invalid or conflicting memory relation"
             );
             self.read(id).context("missing relation target")?;

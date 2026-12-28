@@ -631,28 +631,51 @@ pub fn compose(slot: &Slot) -> Composed {
                     _ => (quote.to_owned(), String::new()),
                 },
             };
+            let rule = if conclusion.is_empty() {
+                quote
+            } else {
+                conclusion.as_str()
+            };
             let why = if reason.is_empty() {
-                format!("回答伙伴的决策请求「{context}」。")
+                if context.is_empty() {
+                    "用户在对话中明确拍板的决策结论。".to_owned()
+                } else {
+                    format!("回答伙伴的决策请求「{context}」。")
+                }
             } else {
                 reason
             };
+            let how = (!context.is_empty())
+                .then(|| format!("再遇到「{context}」时按此结论执行，除非用户明确改口。"));
             Composed {
-                body: format!(
-                    "**决策：**{conclusion}\n**Why:** {why}\n**How to apply:** 再遇到「{context}」时按此结论执行，除非用户明确改口。"
+                body: crate::mcp_server::format_structured_memory_body(
+                    rule,
+                    &why,
+                    how.as_deref(),
                 ),
                 kind,
-                title: format!("决策：{}", clip(&slot.context, 40)),
+                title: if context.is_empty() {
+                    clip(rule, 48)
+                } else {
+                    format!("决策：{}", clip(&slot.context, 40))
+                },
             }
         }
         Trigger::Correction => {
-            let mut body = slot.quote.trim().to_owned();
-            if !slot.context.is_empty() {
-                body.push_str(&format!(
-                    "\n\n**How to apply:** 按用户纠正后的做法执行，不再采用「{context}」。"
-                ));
-            }
+            let rule = slot.quote.trim();
+            let why = if context.is_empty() {
+                "按用户纠正后的做法执行。".to_owned()
+            } else {
+                format!("用户纠正了此前做法「{context}」。")
+            };
+            let how = (!context.is_empty())
+                .then(|| format!("按用户纠正后的做法执行，不再采用「{context}」。"));
             Composed {
-                body,
+                body: crate::mcp_server::format_structured_memory_body(
+                    rule,
+                    &why,
+                    how.as_deref(),
+                ),
                 kind,
                 title: clip(&slot.quote, 48),
             }
@@ -1058,15 +1081,8 @@ mod tests {
         assert_eq!(settled[0].quote, "选方案 B，A 会让旧索引失效");
         assert_eq!(settled[0].message_ids, ["m1"]);
         let composed = compose(&settled[0]);
-        assert!(composed.body.contains("**决策：**选方案 B"));
-        assert!(
-            composed.body.contains("**Why:** A 会让旧索引失效"),
-            "{}",
-            composed.body
-        );
-        assert!(composed
-            .body
-            .contains("**How to apply:** 再遇到「方案 A 是冻结旧索引"));
+        assert!(composed.body.starts_with("**Rule:**\n选方案 B\n\n**Why:**\nA 会让旧索引失效\n\n**How:**\n再遇到「方案 A 是冻结旧索引"), "{}", composed.body);
+        assert!(!composed.body.contains("**决策：**") && !composed.body.contains("**How to apply:**"));
         assert_eq!(composed.kind, Kind::Preference);
         assert_eq!(settled[0].flips, 0);
     }
@@ -1228,11 +1244,24 @@ mod tests {
         assert_eq!(settled[0].trigger, Trigger::Correction);
         assert!(settled[0].context.contains("marxwang"));
         let composed = compose(&settled[0]);
-        assert!(composed.body.starts_with("不要用 marxwang 作 author"));
+        assert!(composed.body.starts_with("**Rule:**\n不要用 marxwang 作 author，统一用 gnoxia\n\n**Why:**\n用户纠正了此前做法「"), "{}", composed.body);
         assert!(composed
             .body
-            .contains("**How to apply:** 按用户纠正后的做法执行"));
+            .contains("\n\n**How:**\n按用户纠正后的做法执行，不再采用「"));
+        assert!(!composed.body.contains("**决策：**") && !composed.body.contains("**How to apply:**"));
         assert_eq!(composed.kind, Kind::Invariant);
+        let standalone = compose(&Slot {
+            trigger: Trigger::Correction,
+            topic_key: "author".into(),
+            quote: "不要用 marxwang 作 author，统一用 gnoxia".into(),
+            context: String::new(),
+            message_ids: vec!["m3".into()],
+            flips: 0,
+        });
+        assert_eq!(
+            standalone.body,
+            "**Rule:**\n不要用 marxwang 作 author，统一用 gnoxia\n\n**Why:**\n按用户纠正后的做法执行。"
+        );
         let signal = signal(&settled[0]);
         assert_eq!(signal.trigger, Trigger::Correction);
         assert_eq!(signal.quote.as_deref(), Some(settled[0].quote.as_str()));

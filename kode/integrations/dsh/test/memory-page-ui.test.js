@@ -159,7 +159,7 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     mountMemorySphere: () => ({ configure() {}, aim() {}, zoom() {}, reset() {}, destroy() {} }),
   }
   vm.runInNewContext(
-    `${botProfileSlice}\n${memoryGraphModelSrc}\n${memoryGraphSrc}\n${memoryGitSrc}\n${memoryAuditSrc}\n${memoryPageSrc}\nthis.exports = { KodeMemoryPage, MemoryGraph, MemoryGit, MemoryGitCapsule, MemoryGitAlertBanner, MemorySources, MemoryBody, MemorySupersedesDiff, MemoryPendingMoreMenu, MemoryRefPreview, MemoryCodeBlock, MemoryIdChip, MemorySubject, memorySubjectLabel, canonicalEnergyKey, normalizeEnergyAuthors, shouldShowAuthorChip, parseMemorySections, memoryInline, publishMemory };`,
+    `${botProfileSlice}\n${memoryGraphModelSrc}\n${memoryGraphSrc}\n${memoryGitSrc}\n${memoryAuditSrc}\n${memoryPageSrc}\nthis.exports = { KodeMemoryPage, MemoryGraph, MemoryGit, MemoryGitCapsule, MemoryGitAlertBanner, MemorySources, MemoryRefChip, MemoryBody, MemorySupersedesDiff, MemoryPendingMoreMenu, MemoryRefPreview, MemoryCodeBlock, MemoryIdChip, MemorySubject, memorySubjectLabel, canonicalEnergyKey, normalizeEnergyAuthors, shouldShowAuthorChip, parseMemorySections, memoryInline, publishMemory };`,
     scope,
   )
   if (summary) scope.exports.publishMemory({ data: summary, error: '', recoveryNeeded: false, loaded: true })
@@ -1996,4 +1996,165 @@ test('P3-4: batch_reject reason form clears automatically when energy filter or 
   singleRejectBtn.props.onClick()
   tree = harness.render()
   assert.equal(findAll(tree, n => n.props?.className === 'kode-memory-reason-form').length, 1)
+})
+
+test('MemorySources surfaces contradicts alert pill and clickable related/contradicts ref chips with preview & locate', async () => {
+  assert.match(stylesSrc, /\.kode-mem-ref-chip\.is-contradicts\{[^}]*--dsw-alias-state-error-primary,var\(--kode-mem-amber\)/)
+  assert.match(stylesSrc, /\.kode-memory-conflict-pill\{[^}]*--kode-mem-amber/)
+
+  const factsPayload = {
+    scopes: ['project:kode'],
+    scope_subjects: { 'project:kode': { type: 'project', project_name: 'kode' } },
+    edges: [],
+    facts: [
+      {
+        id: '01CONFLICT0000000000000001',
+        title: '缩放窗口时立即同步刷新终端缓冲区',
+        kind: 'invariant',
+        scope: 'project:kode',
+        author: 'bot:alpha',
+        created: '2026-12-20T08:00:00Z',
+        body: '**Rule:**\n缩放时立即刷缓冲区。\n\n**Why:**\n保持帧同步。',
+        health: { needs_review: false, expired: false, useful_count: 3, invalid_count: 0 },
+      },
+      {
+        id: '01RELATED00000000000000002',
+        title: '终端帧攒批 16ms 节流约定',
+        kind: 'recipe',
+        scope: 'project:kode',
+        author: 'bot:alpha',
+        created: '2026-12-21T08:00:00Z',
+        body: '**Rule:**\n16ms 节流攒批。\n\n**Why:**\n降低渲染压力。',
+        health: { needs_review: false, expired: false, useful_count: 1, invalid_count: 0 },
+      },
+    ],
+  }
+
+  const summary = {
+    max_energy: 15,
+    stats: { pending: 2, active_facts: 2 },
+    energy_by_author: [],
+    pending: [
+      {
+        id: '01PENDCONFLICT000000000001',
+        title: '快速拖拽缩放期间延后终端缓冲区刷新',
+        kind: 'invariant',
+        scope: 'project:kode',
+        author: 'bot:helper',
+        confidence: 0.91,
+        created: '2026-12-28T05:00:00Z',
+        // No session/evidence/applies_to: relations alone must still render MemorySources & count in detailCount!
+        contradicts: ['01CONFLICT0000000000000001'],
+        related: ['01RELATED00000000000000002', '01CONFLICT0000000000000001'],
+        body: '**Rule:**\n拖拽缩放时延后刷新。\n\n**Why:**\n避免主线程抖动。',
+      },
+      {
+        id: '01PENDRELATED0000000000002',
+        title: '仅含关联记忆的普通待审卡',
+        kind: 'recipe',
+        scope: 'project:kode',
+        author: 'bot:helper',
+        confidence: 0.86,
+        created: '2026-12-28T05:05:00Z',
+        session: 'dsh-local/session-rel',
+        related: ['01RELATED00000000000000002'],
+        body: '**Rule:**\n复用节流计时器。\n\n**Why:**\n统一调度。',
+      },
+    ],
+  }
+
+  const harness = createMemoryHarness({
+    summary,
+    runEffects: true,
+    fetchResponse: url => (url.includes('view=facts') ? factsPayload : url.includes('view=') ? {} : summary),
+  })
+
+  // 1) Collapsed state: conflict card shows restrained visible conflict pill + detailCount (1 contradicts + 1 deduplicated related = 2)
+  let tree = harness.render()
+  let cards = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  assert.equal(cards.length, 2)
+
+  const conflictPillsCard0 = findAll(cards[0], n => n.props?.className === 'kode-memory-conflict-pill')
+  assert.equal(conflictPillsCard0.length, 1, 'card with contradicts renders visible warning pill in summary row')
+  assert.match(visibleText(conflictPillsCard0[0]), /冲突 \(1\)/)
+  const toggleCard0 = findAll(cards[0], n => n.props?.className === 'kode-memory-detail-toggle')[0]
+  assert.equal(visibleText(toggleCard0), '溯源与依据 (2)')
+
+  // Card 1 has only session + 1 related (no contradicts): no conflict pill, detailCount = 2
+  assert.equal(findAll(cards[1], n => n.props?.className === 'kode-memory-conflict-pill').length, 0)
+  const toggleCard1 = findAll(cards[1], n => n.props?.className === 'kode-memory-detail-toggle')[0]
+  assert.equal(visibleText(toggleCard1), '溯源与依据 (2)')
+
+  // 2) Clicking conflict pill expands detail box revealing 冲突记忆 (is-contradicts) and 关联记忆 chips
+  conflictPillsCard0[0].props.onClick()
+  tree = harness.render()
+  cards = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  const detailBox = findAll(cards[0], n => n.props?.className === 'kode-memory-detail-box')[0]
+  assert.ok(detailBox, 'clicking conflict pill opens detail box')
+  assert.match(visibleText(detailBox), /冲突记忆/)
+  assert.match(visibleText(detailBox), /关联记忆/)
+
+  const conflictChips = findAll(detailBox, n => n.props?.className === 'kode-mem-ref-chip is-contradicts')
+  const relatedChips = findAll(detailBox, n => n.props?.className === 'kode-mem-ref-chip' && n.props?.['data-relation'] === 'related')
+  assert.equal(conflictChips.length, 1)
+  assert.equal(conflictChips[0].props['data-ref-id'], '01CONFLICT0000000000000001')
+  assert.equal(conflictChips[0].props['data-relation'], 'contradicts')
+  assert.equal(relatedChips.length, 1, 'duplicate ID already in contradicts is not repeated in related')
+  assert.equal(relatedChips[0].props['data-ref-id'], '01RELATED00000000000000002')
+
+  // 3) Clicking the conflict chip fetches facts, resolves both chips' titles from refMap, and opens floating preview
+  await conflictChips[0].props.onClick({ stopPropagation() {} })
+  tree = harness.render()
+  const preview = findAll(tree, n => n.props?.className === 'kode-memory-ref-preview')[0]
+  assert.ok(preview, 'clicking contradicts chip opens MemoryRefPreview')
+  assert.match(visibleText(preview), /缩放窗口时立即同步刷新终端缓冲区/)
+
+  const updatedCards = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  const updatedConflictChip = findAll(updatedCards[0], n => n.props?.className === 'kode-mem-ref-chip is-contradicts')[0]
+  const updatedRelatedChip = findAll(updatedCards[0], n => n.props?.className === 'kode-mem-ref-chip' && n.props?.['data-relation'] === 'related')[0]
+  assert.match(visibleText(updatedConflictChip), /缩放窗口时立即同步刷新终端缓冲区/)
+  assert.match(visibleText(updatedRelatedChip), /终端帧攒批 16ms 节流约定/)
+
+  // 4) Clicking "在已入库中查看" inside the preview locates and highlights the conflicting fact in the facts list
+  const openInFactsBtn = findAll(preview, n => n.type === 'Button' && visibleText(n) === '在已入库中查看')[0]
+  openInFactsBtn.props.onClick()
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  harness.render()
+  tree = harness.render()
+  const factCards = findAll(tree, n => n.type === 'li' && n.props?.['data-fact'] === 'true')
+  assert.equal(factCards[0].props['data-highlighted'], 'true', 'conflicting target fact is highlighted in facts tab')
+})
+
+test('parseMemorySections enforces strict monotonic Rule -> Why -> How order without scrambling on duplicate or out-of-order headings', () => {
+  const harness = createMemoryHarness()
+
+  // 1) Duplicate **Rule:** or **Why:** or **How:** stays verbatim inside the active section
+  const dupRule = harness.parseMemorySections('**Rule:**\nPrimary rule.\n**Rule:**\nNested literal rule.\n\n**Why:**\nReason.')
+  assert.deepEqual(Array.from(dupRule.sections, s => s.key), ['Rule', 'Why'])
+  assert.equal(dupRule.sections[0].raw.trim(), 'Primary rule.\n**Rule:**\nNested literal rule.')
+  assert.equal(dupRule.sections[1].raw, 'Reason.')
+
+  // 2) Backwards **Rule:** inside **Why:** or **Why:** after **How:** never creates out-of-order section pills
+  const backwards = harness.parseMemorySections([
+    '**Rule:**',
+    'Main rule.',
+    '**Why:**',
+    'Primary reason.',
+    '**Rule:**',
+    'Repeated rule heading inside Why.',
+    '**How:**',
+    '1. First step.',
+    '**Why:**',
+    'Out-of-order Why after How.',
+    '**How:**',
+    'Duplicate How after How.',
+  ].join('\n'))
+  assert.deepEqual(Array.from(backwards.sections, s => s.key), ['Rule', 'Why', 'How'])
+  assert.match(backwards.sections[1].raw, /Primary reason\.\n\*\*Rule:\*\*\nRepeated rule heading inside Why\./)
+  assert.match(backwards.sections[2].raw, /1\. First step\.\n\*\*Why:\*\*\nOut-of-order Why after How\.\n\*\*How:\*\*\nDuplicate How after How\./)
+
+  // 3) Valid monotonic subsets (Rule -> How without Why) continue to split cleanly
+  const ruleHow = harness.parseMemorySections('**Rule:**\nDirect rule.\n\n**How:**\n1. Apply.')
+  assert.deepEqual(Array.from(ruleHow.sections, s => s.key), ['Rule', 'How'])
 })

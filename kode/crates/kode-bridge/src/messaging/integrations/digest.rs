@@ -275,13 +275,21 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
             "local_report_session": (input.report_task.is_none() && remote_node.is_none() && sources.len() == 1).then_some(&identity.session),
         }));
     };
-    let (Some(rule), Some(_)) = (
+    let (Some(rule), Some(why)) = (
         draft.rule.as_deref().filter(|text| !text.trim().is_empty()),
         draft.why.as_deref().filter(|text| !text.trim().is_empty()),
     ) else {
         tracing::warn!("Skipping auto_digest draft with missing or blank rule or why");
         return Ok(json!({"reason":"invalid_schema"}));
     };
+    if let Err(error) = kode_memory::mcp_server::validate_structured_memory_fields(
+        rule,
+        why,
+        draft.how.as_deref(),
+    ) {
+        tracing::warn!(%error, "Skipping auto_digest draft with invalid structured markdown");
+        return Ok(json!({"reason":"invalid_schema"}));
+    }
     if !(0.8..=1.0).contains(&draft.confidence)
         || draft.evidence.is_empty()
         || draft.evidence.iter().any(|e| e.trim().is_empty())
@@ -473,6 +481,8 @@ mod tests {
             json!({"why":"Missing rule", "evidence":["fixture"], "confidence":0.95}),
             json!({"rule":"Missing why", "evidence":["fixture"], "confidence":0.95}),
             json!({"rule":"Valid rule", "why":"   ", "evidence":["fixture"], "confidence":0.95}),
+            json!({"rule":"Line one\n**Why:** nested heading", "why":"Valid why", "evidence":["fixture"], "confidence":0.95}),
+            json!({"rule":"Valid rule", "why":"Unclosed\n```sh\necho 1", "evidence":["fixture"], "confidence":0.95}),
         ] {
             let mut input = request();
             input.draft = Some(serde_json::from_value(invalid).unwrap());
@@ -800,7 +810,11 @@ mod tests {
             .unwrap();
         assert_eq!(admitted.len(), 1);
         let fact = mem.store.lock().await.read(&admitted[0].id).unwrap();
-        assert!(fact.body.contains("**决策：**选方案 B"));
+        assert_eq!(
+            fact.body,
+            "**Rule:**\n选方案 B\n\n**Why:**\n能自动就自动\n\n**How:**\n再遇到「方案 A 是冻结旧索引，方案 B 是保持双写。请选择 A 还是 B？」时按此结论执行，除非用户明确改口。"
+        );
+        assert!(!fact.body.contains("**决策：**") && !fact.body.contains("**How to apply:**"));
         assert_eq!(fact.meta.scope, scope);
         assert_eq!(fact.meta.evidence[0], "session:norm-session");
         assert_eq!(fact.meta.evidence[1], "message:a1");
