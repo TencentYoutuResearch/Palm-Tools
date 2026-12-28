@@ -33,7 +33,6 @@ import '../../l10n/app_strings.dart';
 import '../../platform/app_version.dart';
 import '../../protocol/attachments.dart';
 import '../../protocol/protocol.dart';
-import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../theme.dart';
 import '../glass.dart';
@@ -1797,7 +1796,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
   ) async {
     final s = AppStrings.of(context);
     final statusLabel = s.sessionStatusLabel(activity.key);
-    final sessionIdStr = '${widget.sessionId}';
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -1806,59 +1804,6 @@ class _SessionDetailScreenState extends ConsumerState<SessionDetailScreen>
           shrinkWrap: true,
           children: [
             ListTile(title: Text(title), subtitle: Text(statusLabel)),
-            Consumer(
-              builder: (context, sheetRef, _) {
-                final profileAsync = sheetRef.watch(paProfileProvider);
-                final result = profileAsync.valueOrNull;
-                final unsupported = result?.unsupported == true;
-                final isPrivate =
-                    result?.data?.isSessionPrivate(sessionIdStr) ?? false;
-                return SwitchListTile.adaptive(
-                  key: const ValueKey('session-private-switch'),
-                  secondary: const Icon(Icons.lock_outline_rounded, size: 20),
-                  title: Text(s.paPrivateSession),
-                  subtitle: Text(
-                    unsupported
-                        ? s.paUnsupportedShort
-                        : s.paPrivateSessionSubtitle,
-                  ),
-                  value: isPrivate,
-                  onChanged: unsupported || profileAsync.isLoading
-                      ? null
-                      : (next) async {
-                          try {
-                            await sheetRef
-                                .read(paProfileProvider.notifier)
-                                .setSessionPrivate(
-                                  sessionIdStr,
-                                  isPrivate: next,
-                                );
-                            if (mounted) {
-                              ScaffoldMessenger.of(this.context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    next ? s.paPrivateOnHint : s.paPrivateOffHint,
-                                  ),
-                                ),
-                              );
-                            }
-                          } on ApiException catch (error) {
-                            if (!mounted) return;
-                            final msg = ApiClient.isPaUnsupportedError(error)
-                                ? s.paUnsupportedShort
-                                : error.status == 409
-                                ? s.paConflictRefreshed
-                                : (error.detail.isNotEmpty
-                                      ? error.detail
-                                      : error.error);
-                            ScaffoldMessenger.of(
-                              this.context,
-                            ).showSnackBar(SnackBar(content: Text(msg)));
-                          }
-                        },
-                );
-              },
-            ),
             if (cwd != null && cwd.isNotEmpty)
               ListTile(
                 title: Text(cwd),

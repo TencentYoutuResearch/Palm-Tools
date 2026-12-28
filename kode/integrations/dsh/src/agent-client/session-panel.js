@@ -1366,7 +1366,6 @@
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-child-agents', order: 200, label: () => 'Subagent', inject: session },
         props => h(FallbackPanelSection, { ...props, nativeId: 'subagents', component: NativeSubagentRows }))
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-shared-memory', order: 240, label: () => kodeT('共享记忆'), inject: session }, SessionSharedMemorySection)
-      yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-pa-privacy', order: 245, label: () => kodeT('私密会话'), inject: session }, SessionPaPrivacySection)
       yield ctx.slots.register({ name: CARD_SECTIONS, id: 'kode-communication', order: 250, label: () => kodeT('会话通信'), inject: session }, KodeCommunication)
     })
     wrapSlot(ctx, CARD_SECTIONS, entry => entry.options.id === 'change-requests', native => props => h(React.Fragment, null,
@@ -1388,7 +1387,6 @@
     ctx.slots.inject('conversation.session.header.actions', function* () {
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-native-subagents', order: -110, inject: session }, legacyHeader(NativeSubagentActivity))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-agent-identity', order: -100, inject: session }, legacyHeader(AgentIdentity))
-      yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-pa-privacy', order: 95, inject: session }, legacyHeader(SessionPaPrivacyAction))
       yield ctx.slots.register({ name: 'conversation.session.header.actions', id: 'kode-handoff', order: 100, inject: session }, legacyHeader(HandoffAction))
     })
   }

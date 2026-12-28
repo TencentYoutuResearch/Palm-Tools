@@ -29,8 +29,6 @@ export {
   PA_STYLES,
   paPendingTotal, paOfflineQueueCount,
   paInboxReviewCount,
-  isSessionPaPrivate,
-  buildPrivateScopeUpdate,
   buildTasteSlotUpdate,
   buildDodRulesUpdate,
   paReviewPayload,
@@ -130,21 +128,10 @@ test('PA pending badge total merges PA and local inbox tasks, and profile/review
   assert.deepEqual(mod.paReviewPayload('approve_once'), { action: 'approve_once' })
 })
 
-test('private session switch reads private_scopes and emits exact expected_version payload', () => {
-  const profile = {
-    version: 12,
-    private_scopes: [
-      { scope_kind: 'session', scope_id: 'sess-1', pa_private: true },
-      { scope_kind: 'session', scope_id: 'sess-2', pa_private: false },
-    ],
-  }
-  assert.equal(mod.isSessionPaPrivate(profile, 'sess-1'), true)
-  assert.equal(mod.isSessionPaPrivate(profile, 'sess-2'), false)
-  assert.equal(mod.isSessionPaPrivate(profile, 'sess-3'), false)
-  assert.deepEqual(mod.buildPrivateScopeUpdate(profile, 'sess-3', true), {
-    expected_version: 12,
-    private_scopes: [{ scope_kind: 'session', scope_id: 'sess-3', pa_private: true }],
-  })
+test('ordinary and bot sessions have no privacy controls while PA retains incognito', async () => {
+  const panel = await readFile(new URL('../src/agent-client/session-panel.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(panel + source, /kode-pa-privacy|SessionPaPrivacy|私密会话|private_scopes/)
+  assert.match(source, /'aria-pressed': Boolean\(incognito\)/)
 })
 
 test('PA error messages degrade gracefully on 404 and 409 conflicts', () => {
@@ -734,16 +721,6 @@ test('PA memory unification keeps taste/DoD primary, folds activity, and retires
   assert.equal(mod.hasPaLegacyMemoryContent('- 手写内容'), true)
   assert.equal((await import('../src/pa-api.js')).resolvePaBackendRoute('GET', '/api/kode/pa/files/MEMORY.md', new URLSearchParams()).hasBody, false)
   assert.equal((await import('../src/pa-api.js')).resolvePaBackendRoute('PUT', '/api/kode/pa/files/MEMORY.md', new URLSearchParams()), null)
-
-  // P0-3: one unified private-session explanation across every privacy affordance.
-  const privacy = '私密会话（不参与记忆提炼与 PA 活动记录）'
-  assert.equal((source.match(new RegExp(`kodeT\\('${privacy}'\\)`, 'g')) ?? []).length, 3)
-  assert.match(source, /title: kodeT\('私密会话（不参与记忆提炼与 PA 活动记录）'\)/)
-  assert.match(source, /'aria-label': kodeT\('私密会话（不参与记忆提炼与 PA 活动记录）'\)/)
-  assert.match(source, /detailTitle: kodeT\('私密会话（不参与记忆提炼与 PA 活动记录）'\)/)
-  assert.match(source, /label: kodeT\('私密会话'\)/)
-  assert.doesNotMatch(source, /kodeT\('开启后，本会话不参与 PA 蒸馏'\)/)
-  assert.doesNotMatch(source, /kodeT\('私密会话（不参与 PA 蒸馏）'\)/)
 
   const digestSource = await readFile(new URL('../src/auto-digest.js', import.meta.url), 'utf8')
   assert.match(digestSource, /schedule\(turn\) \{[\s\S]{0,400}?config\.pa_private_sessions\.includes\(String\(agent\.id\)\)\) return this\.drop\(agent\.id\)/)
