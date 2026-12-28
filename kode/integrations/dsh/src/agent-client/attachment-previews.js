@@ -31,6 +31,10 @@
     return { text: kept.join('\n').trimRight(), attachments }
   }
   function openAttachmentPreview(item) {
+    if (item.kind === 'image') {
+      openKodeImageViewer({ src: item.src, alt: item.name, name: item.name })
+      return
+    }
     const dialog = document.createElement('dialog')
     dialog.setAttribute('aria-label', '附件预览')
     Object.assign(dialog.style, { width: '100vw', height: '100vh', maxWidth: 'none', maxHeight: 'none', margin: 0, background: 'rgba(0,0,0,.9)', color: 'white', border: 0, textAlign: 'center' })
@@ -78,7 +82,7 @@
             h('button', { ...trigger, type: 'button', onClick: preview ?? (() => openAttachmentPreview(item)), title: item.name }, item.name))
         }
         return h('button', { ...trigger, key, type: 'button', className: 'kode-attachment-image', 'aria-label': `查看 ${item.name}`,
-          onClick: preview ?? (() => openAttachmentPreview(item)) },
+          onClick: () => openKodeImageViewer({ src: item.src, alt: item.name, name: item.name }) },
           h('img', { src: item.src, alt: item.name, loading: 'lazy', width: 112, height: 80,
             style: { objectFit: 'cover' } }))
       }))

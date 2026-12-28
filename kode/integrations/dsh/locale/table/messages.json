@@ -13896,6 +13896,15 @@
       "ru": "Развернуть граф",
       "pt": "Expandir grafo"
     },
+    "适应窗口": {
+      "en": "Fit to window",
+      "ja": "ウィンドウに合わせる",
+      "es": "Ajustar a la ventana",
+      "fr": "Ajuster à la fenêtre",
+      "de": "An Fenster anpassen",
+      "ru": "Вписать в окно",
+      "pt": "Ajustar à janela"
+    },
     "放弃更改": {
       "en": "Discard changes",
       "de": "Änderungen verwerfen",
