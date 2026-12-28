@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use kode_bridge::avatar_assets::{avatar_root_dir, bundled_avatar_dir, model_gallery_id, MODEL_ARTWORK};
+use kode_bridge::avatar_assets::{avatar_root_dir, bundled_avatar_dir, bundled_gallery_id, BUNDLED_ARTWORK, MODEL_ARTWORK};
 use kode_core::{config::BackendConfig, EndpointId, SessionId, SessionTransport, SpawnSpec};
 use kode_core::process::HideConsole;
 use serde::{Deserialize, Serialize};
@@ -386,7 +386,7 @@ fn notification_avatar_from(avatar: &str, root: Option<&Path>, bundled: Option<&
     if hidden.contains(id) {
         return None;
     }
-    let fallback = bundled.filter(|_| model_gallery_id(id));
+    let fallback = bundled.filter(|_| bundled_gallery_id(id));
     root.into_iter().chain(fallback).find_map(|root| {
         let dir = root.join(id);
         if root.join("gallery").is_symlink() || dir.is_symlink() || !dir.is_dir() {
@@ -429,7 +429,11 @@ fn avatar_library_from(root: Option<&Path>, bundled: Option<&Path>) -> AvatarLib
         }
     }
     if let Some(root) = bundled {
-        for (_, name) in MODEL_ARTWORK {
+        for name in MODEL_ARTWORK
+            .iter()
+            .map(|(_, name)| *name)
+            .chain(BUNDLED_ARTWORK.iter().copied())
+        {
             let id = format!("gallery/{name}");
             let dir = root.join(&id);
             if dir.is_dir() && !dir.is_symlink() && !renamed.contains_key(&id) {
@@ -2061,10 +2065,14 @@ mod avatar_generation_tests {
         let load = || avatar_library_from(Some(root.path()), Some(&bundled));
         let library = load();
         assert!(serde_json::to_vec(&library).unwrap().len() < 8 * 1024 * 1024);
-        assert_eq!(library.gallery.len(), 11);
+        assert_eq!(library.gallery.len(), 12);
         for sets in [&library.gallery, &library.running, &library.awaiting, &library.idle, &library.error] {
-            assert_eq!(sets.len(), 11);
-            for (_, name) in super::MODEL_ARTWORK {
+            assert_eq!(sets.len(), 12);
+            for name in super::MODEL_ARTWORK
+                .iter()
+                .map(|(_, name)| *name)
+                .chain(super::BUNDLED_ARTWORK.iter().copied())
+            {
                 let set = sets.iter().find(|s| s.name == format!("gallery/{name}")).unwrap();
                 assert_eq!(set.frames.len(), 4);
                 assert!(set.frames.iter().all(|f| f.starts_with("data:image/webp;base64,UklGR")));
@@ -2083,7 +2091,7 @@ mod avatar_generation_tests {
         std::fs::write(dir.join("frame-01.svg"), b"<svg/>").unwrap();
         std::fs::write(dir.join("background.jpg"), b"poster").unwrap();
         let library = load();
-        assert_eq!(library.gallery.len(), 11);
+        assert_eq!(library.gallery.len(), 12);
         let gpt = library.gallery.iter().find(|s| s.name == "gallery/GPT娘").unwrap();
         assert!(gpt.frames[0].starts_with("data:image/svg+xml;"));
         assert!(gpt.background.as_deref().unwrap().starts_with("data:image/jpeg;"));
@@ -2093,7 +2101,7 @@ mod avatar_generation_tests {
         assert!(running.iter().all(|s| s.frames[0].starts_with("data:image/png;")));
         assert!(library.awaiting.iter().any(|s| s.name == gpt.name));
         std::fs::write(root.path().join(".dsh-gallery.json"), r#"{"hidden":["gallery/GPT娘"]}"#).unwrap();
-        assert_eq!(load().gallery.len(), 10);
+        assert_eq!(load().gallery.len(), 11);
     }
 
     #[test]

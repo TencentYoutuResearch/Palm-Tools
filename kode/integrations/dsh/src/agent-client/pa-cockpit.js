@@ -1,5 +1,6 @@
   // PA Native Cockpit & Cognitive Profile (Plan A — Native Top Tabs + 100% Native DSH Chat).
   const PA_API_BASE = '/api/kode/pa'
+  const DEFAULT_PA_AVATAR = 'gallery/Kode娘'
 
   const PA_TABS = [
     { id: 'chat', label: '对话' },
@@ -2431,6 +2432,34 @@
   @media (prefers-reduced-motion: no-preference) {
     .kode-pa-trace-chip[data-live=true] .kode-pa-trace-sparkle {animation:pa-breathe 1.6s ease-in-out infinite}
   }
+  .kode-pa-chat-panel[data-kode-scene] {
+    position: relative;
+    isolation: isolate;
+    --kode-scene-opacity: 24%;
+    --kode-scene-video-opacity: .56;
+    --kode-scene-scrim: color-mix(in srgb, var(--pa-canvas), transparent var(--kode-scene-opacity));
+    background-image: linear-gradient(var(--kode-scene-scrim), var(--kode-scene-scrim)), var(--kode-scene-image, none);
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+  }
+  body[data-ds-dark-theme] .kode-pa-chat-panel[data-kode-scene] {
+    --kode-scene-video-opacity: .62;
+  }
+  .kode-pa-chat-panel[data-kode-scene] > :not(.kode-pa-scene-video) {
+    position: relative;
+    z-index: 1;
+  }
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-scene-video {
+    z-index: 0;
+  }
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-suggestion-card,
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-action-card,
+  .kode-pa-chat-panel[data-kode-scene] .kode-pa-composer-shell {
+    background: color-mix(in srgb, var(--pa-surface) 90%, transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
   @media (prefers-reduced-motion: reduce) {
     .kode-pa-page *, .kode-pa-switch, .kode-pa-switch::after { transition: none; animation: none; }
   }
@@ -3362,11 +3391,16 @@
   function resolvePaIdentity(state, config) {
     const rawName = config?.name ?? state?.name ?? state?.pa_state?.name ?? ''
     const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : 'PA'
-    const rawAvatar = config && Object.prototype.hasOwnProperty.call(config, 'avatar')
+    const hasConfigAvatar = Boolean(config && Object.prototype.hasOwnProperty.call(config, 'avatar'))
+    const hasStateAvatar = Boolean(state && Object.prototype.hasOwnProperty.call(state, 'avatar'))
+    const hasNestedAvatar = Boolean(state?.pa_state && Object.prototype.hasOwnProperty.call(state.pa_state, 'avatar'))
+    const rawAvatar = hasConfigAvatar
       ? config.avatar
-      : (state && Object.prototype.hasOwnProperty.call(state, 'avatar')
+      : hasStateAvatar
         ? state.avatar
-        : state?.pa_state?.avatar)
+        : hasNestedAvatar
+          ? state.pa_state.avatar
+          : DEFAULT_PA_AVATAR
     const avatar = typeof rawAvatar === 'string' && rawAvatar.trim() ? rawAvatar.trim() : null
     const avatarImage = (config && Object.prototype.hasOwnProperty.call(config, 'avatar_image')
       ? config.avatar_image
@@ -5256,7 +5290,15 @@
     const totalPendingCount = paMergedPendingTotal(unavailable ? null : paState, localInboxTasks)
     const paSummary = usePaSummary()
     const paIdentity = resolvePaIdentity(paState ?? paSummary.state, paSummary.config)
-    if (typeof useAvatarLibrary === 'function') useAvatarLibrary(Boolean(paIdentity.avatar))
+    const paAvatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(paIdentity.avatar)) : { avatars: [], loaded: false }
+    const [paBgDisplay] = typeof useBackgroundPreference === 'function' ? useBackgroundPreference() : ['still']
+    const paArtwork = paBgDisplay !== 'off' && paIdentity.avatar
+      ? (paAvatarLibrary?.avatars?.find?.(item => item.id === paIdentity.avatar || item.aliases?.includes(paIdentity.avatar)) ?? null)
+      : null
+    const paBgImage = typeof localArtworkUrl === 'function' ? localArtworkUrl(paArtwork?.background) : (paArtwork?.background ?? null)
+    const paBgVideo = typeof localArtworkUrl === 'function' ? localArtworkUrl(paArtwork?.backgroundVideo) : (paArtwork?.backgroundVideo ?? null)
+    const paHasScene = Boolean(!incognito && (paBgImage || paBgVideo))
+    const paShowVideo = Boolean(paHasScene && paBgVideo && (paBgDisplay === 'motion' || !paBgImage))
     const totalPartnerCount = devices.reduce((sum, device) => sum + resolveDevicePartnerRoster(device).partners.length, 0)
     const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? paIdentity.name
     const displayModelName = modelCatalog.options.find(opt => opt.id === (streamState.latestModel || effectiveModel))?.label
@@ -5307,7 +5349,18 @@
 
       h('div', { className: 'kode-pa-body' },
         // Tab 1: Native-Style PA Chat View
-        activeTab === 'chat' && h('section', { className: 'kode-pa-chat-panel', role: 'tabpanel', 'aria-label': kodeT('对话') },
+        activeTab === 'chat' && h('section', {
+          className: 'kode-pa-chat-panel',
+          role: 'tabpanel',
+          'aria-label': kodeT('对话'),
+          'data-kode-scene': paHasScene ? '' : undefined,
+          style: paHasScene && paBgImage ? { '--kode-scene-image': `url(${JSON.stringify(paBgImage)})` } : undefined,
+        },
+          paShowVideo && typeof BackgroundVideo === 'function' && h('div', {
+            className: 'kode-scene-video kode-pa-scene-video',
+            'data-scene-mode': paBgDisplay === 'motion' ? 'motion' : 'still',
+            'aria-hidden': true,
+          }, h(BackgroundVideo, { key: paBgVideo, src: paBgVideo, poster: paBgImage, animate: paBgDisplay === 'motion' })),
           contextProposal && h('div', { className: 'kode-pa-context-strip' },
             h('span', null, kodeT('已关联提案：{title}', { title: proposalDisplayTitle(contextProposal) })),
             h('div', { className: 'kode-pa-context-strip-actions' },

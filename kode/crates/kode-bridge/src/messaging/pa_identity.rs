@@ -16,10 +16,11 @@ pub(super) fn normalize(c: &mut Value) -> Result<()> {
         return Err(bad("name exceeds 80 characters"));
     }
     c["name"] = json!(if name.is_empty() { "PA" } else { name });
-    let avatar = match &c["avatar"] {
-        Value::Null => "",
-        Value::String(s) => s.trim(),
-        _ => return Err(bad("invalid avatar")),
+    let avatar = match c.get("avatar") {
+        None => crate::avatar_assets::DEFAULT_PA_AVATAR,
+        Some(Value::Null) => "",
+        Some(Value::String(s)) => s.trim(),
+        Some(_) => return Err(bad("invalid avatar")),
     };
     if !avatar.is_empty()
         && (avatar.len() > 256 || !valid_gallery_id(avatar) || avatar.chars().any(char::is_control))
@@ -103,7 +104,9 @@ pub(super) fn name(ctx: &crate::Ctx) -> String {
 pub(super) fn project(hub: Option<&Hub>, out: &mut Value) {
     let c = hub
         .and_then(|h| super::pa_home::resource(h, "config", None).ok())
-        .unwrap_or_else(|| json!({"name":"PA","sop_rules_count":0}));
+        .unwrap_or_else(|| {
+            json!({"name":"PA","avatar":crate::avatar_assets::DEFAULT_PA_AVATAR,"sop_rules_count":0})
+        });
     for k in ["name", "avatar", "avatar_image", "sop_rules_count"] {
         out[k] = c[k].clone();
         out["pa_state"][k] = c[k].clone();

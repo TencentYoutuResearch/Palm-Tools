@@ -50,7 +50,9 @@ test('bundled gallery serves all states, posters and ranged video without popula
   t.after(() => server.close())
   const get = (path, options) => fetch(`http://127.0.0.1:${server.address().port}${path}`, options)
   const { avatars } = await (await get('/api/kode/avatars')).json()
-  assert.equal(avatars.length, 11)
+  assert.equal(avatars.length, 12)
+  assert.ok(avatars.some(row => row.id === 'gallery/Kode娘' && row.readOnly === true))
+  assert.equal((await appearance.modelSeed()).length, 11, 'Kode娘 is not seeded as an LLM model-family rule')
   assert.equal(requests.length, 0, 'catalog reads do not start speculative thumbnail jobs')
   for (const row of avatars) {
     assert.equal(row.readOnly, true)
@@ -90,7 +92,7 @@ test('bundled gallery serves all states, posters and ranged video without popula
   assert.deepEqual(Buffer.from(await (await get(rows[0].backgroundVideo)).arrayBuffer()), upload)
   assert.equal(rows[0].animations.running.length, 4)
   await writeFile(join(root, '.dsh-gallery.json'), JSON.stringify({ hidden: [id] }))
-  assert.equal((await appearance.gallery()).length, 10)
+  assert.equal((await appearance.gallery()).length, 11)
   assert.equal((await appearance.modelSeed()).length, 10)
 })
 

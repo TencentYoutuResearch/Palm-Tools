@@ -5,7 +5,7 @@ use super::{
     ext::{self, schedule::Cron, Error},
     Hub,
 };
-use crate::{now_ms, Ctx};
+use crate::{avatar_assets::DEFAULT_PA_AVATAR, now_ms, Ctx};
 use axum::{
     extract::OriginalUri,
     http::{Method, StatusCode},
@@ -93,7 +93,7 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     if reports.canonicalize().map_err(io)? != reports {
         return Err(io("unsafe reflections directory"));
     }
-    seed(&dir,"pa.json",&json!({"name":"PA","avatar":null,"reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
+    seed(&dir,"pa.json",&json!({"name":"PA","avatar":DEFAULT_PA_AVATAR,"reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
     seed(
         &dir,
         "SOP.md",
@@ -529,7 +529,7 @@ pub(super) fn pristine(path: &str, v: &Value) -> bool {
     match path {
         "config" => {
             v["name"] == "PA"
-                && v["avatar"].is_null()
+                && (v["avatar"].is_null() || v["avatar"] == DEFAULT_PA_AVATAR)
                 && v["reflection_enabled"] == true
                 && v["reflection_cron"] == "0 23 * * *"
                 && v["auto_drive_level"] == "l1_safe"
@@ -631,5 +631,26 @@ mod tests {
             assert_eq!(managed(&fixed), fixed);
         }
         assert!(!managed(&format!("{START}\nobsolete\n{END}")).contains("obsolete"));
+    }
+
+    #[test]
+    fn default_config_uses_kode_mascot_and_pristine_accepts_legacy_null() {
+        let mut seeded = json!({
+            "name": "PA",
+            "avatar": DEFAULT_PA_AVATAR,
+            "reflection_enabled": true,
+            "reflection_cron": "0 23 * * *",
+            "auto_drive_level": "l1_safe",
+            "allow_auto_fix_tests": true,
+            "allow_auto_small_patch": true,
+            "signal_batch_threshold": 5,
+            "architecture_smell_fix_threshold": 2,
+            "version": 1,
+        });
+        assert!(pristine("config", &seeded));
+        seeded["avatar"] = Value::Null;
+        assert!(pristine("config", &seeded));
+        seeded["avatar"] = json!("gallery/custom");
+        assert!(!pristine("config", &seeded));
     }
 }
