@@ -82,7 +82,7 @@ fn apply_projects(snapshots: &mut [Value], projects: &Projects) {
     }
 }
 
-fn valid_gallery_id(id: &str) -> bool {
+pub(super) fn valid_gallery_id(id: &str) -> bool {
     let Some(rest) = id.strip_prefix("gallery/") else {
         return false;
     };

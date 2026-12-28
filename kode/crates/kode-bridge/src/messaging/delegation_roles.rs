@@ -144,7 +144,11 @@ fn text_ok(text: &str, max: usize, multiline: bool) -> bool {
 }
 
 pub(super) fn validate(value: &Value) -> Result<Vec<Role>> {
-    let mut doc: Document = serde_json::from_value(value.clone())?;
+    let mut doc: Document = if value.is_array() {
+        Document { version: 1, roles: serde_json::from_value(value.clone())? }
+    } else {
+        serde_json::from_value(value.clone())?
+    };
     ensure!(doc.version == 1, "unsupported delegation roles version");
     for role in &mut doc.roles {
         role.sanitize();
@@ -563,4 +567,87 @@ mod tests {
                 .contains("ERR_BOT_UNAVAILABLE")
         );
     }
+}
+
+/// Apply a validated account configuration and its remote version atomically.
+pub(super) fn load_pa_dod(store: &super::store::Store) -> Vec<kode_relay_protocol::PaDodRule> {
+    match store.document("pa-dod").and_then(|doc| {
+        if doc["value"].is_null() {
+            return Ok(Vec::new());
+        }
+        Ok(serde_json::from_value(doc["value"].clone())?)
+    }) {
+        Ok(rules) => rules,
+        Err(error) => {
+            tracing::warn!(%error, "Unable to load PA DoD");
+            Vec::new()
+        }
+    }
+}
+
+pub(crate) fn apply_pa_config(
+    hub: &Hub,
+    device_id: &str,
+    patch: kode_relay_protocol::PaConfigSyncPatch,
+) -> Result<()> {
+    ensure!(patch.version > 0, "invalid PA configuration version");
+    apply_pa_config_mode(hub, device_id, patch)
+}
+
+pub(super) fn apply_pa_config_mode(
+    hub: &Hub,
+    device_id: &str,
+    patch: kode_relay_protocol::PaConfigSyncPatch,
+) -> Result<()> {
+    let _guard = hub.gate.lock();
+    let key = match patch.kind.as_str() {
+        "delegation-roles" => KEY,
+        "pa-dod" => "pa-dod",
+        _ => anyhow::bail!("unsupported PA configuration kind"),
+    };
+    let local = patch.version == 0;
+    let version_key = if local {
+        format!("pa-local-config-version:{device_id}:{key}")
+    } else {
+        format!("pa-config-version:{device_id}:{key}")
+    };
+    let version = hub.store.document(&version_key)?;
+    let previous_version = version["value"].as_i64().unwrap_or(0);
+    if !local && previous_version >= patch.version {
+        return Ok(());
+    }
+    let current = hub.store.document(key)?;
+    let payload = if key == KEY {
+        agent_authority::require_local_owner(hub)?;
+        let roles = validate(&patch.payload)?;
+        let (_, roster) = super::bots::roster(hub)?;
+        let previous = all(&current)?;
+        validate_bot_references(&roles, &roster, None, Some(&previous))?;
+        json!({"version": 1, "roles": roles})
+    } else {
+        let rules: Vec<kode_relay_protocol::PaDodRule> = serde_json::from_value(patch.payload)?;
+        let mut ids = std::collections::HashSet::new();
+        for rule in &rules {
+            ensure!(
+                !rule.id.trim().is_empty() && ids.insert(&rule.id)
+                    && !rule.task_type.trim().is_empty() && !rule.rule.trim().is_empty(),
+                "invalid PA DoD rule"
+            );
+        }
+        let mut merged = if patch.replace || current["value"].is_null() {
+            Vec::new()
+        } else {
+            serde_json::from_value::<Vec<kode_relay_protocol::PaDodRule>>(current["value"].clone())?
+        };
+        for rule in rules {
+            merged.retain(|old| old.id != rule.id);
+            merged.push(rule);
+        }
+        serde_json::to_value(merged)?
+    };
+    hub.store.save_documents([
+        (key, current["revision"].as_u64().unwrap_or(0), payload),
+        (&version_key, version["revision"].as_u64().unwrap_or(0), json!(if local { previous_version + 1 } else { patch.version })),
+    ])?;
+    Ok(())
 }

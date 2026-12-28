@@ -17,10 +17,12 @@ import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'package:web_socket_channel/io.dart';
 
+import '../protocol/model_quota.dart';
 import '../protocol/attachments.dart';
 import '../protocol/bot_tasks.dart';
 import '../protocol/bot_roster.dart';
 import '../protocol/memory.dart';
+import '../protocol/pa.dart';
 import '../protocol/protocol.dart';
 import '../protocol/session_setup.dart';
 import 'gateway_session.dart';
@@ -958,6 +960,16 @@ class ApiClient {
         : const [];
   }
 
+  Future<ModelQuotaSnapshot?> modelQuota({bool force = false}) async {
+    final response = await _get(
+      '/api/v1/model-quota',
+      queryParameters: {if (force) 'force': 1},
+    );
+    if (response.statusCode == 404) return null;
+    _check(response);
+    return ModelQuotaSnapshot.fromJson(response.data as Map<String, dynamic>);
+  }
+
   Options get _memoryRouting =>
       Options(headers: {'X-Kode-Device-Id': endpoint.deviceId});
 
@@ -1065,12 +1077,21 @@ class ApiClient {
     String id, {
     required bool approve,
     String? note,
-  }) async {
+  }) => _submitBotTaskReview(id, approve ? 'approve' : 'reject', note);
+
+  Future<BotTask?> reviewBotProposal(String id, String action) =>
+      _submitBotTaskReview(id, action, null);
+
+  Future<BotTask?> _submitBotTaskReview(
+    String id,
+    String action,
+    String? note,
+  ) async {
     final noteText = note?.trim() ?? '';
     final resp = await _dio.post(
       '/api/v1/messaging/workbench/bot-tasks',
       data: {
-        'action': approve ? 'approve' : 'reject',
+        'action': action,
         'id': id,
         if (noteText.isNotEmpty) 'note': noteText,
       },
@@ -1109,6 +1130,377 @@ class ApiClient {
       data: {'action': 'delete', 'id': id},
     );
     _check(resp);
+  }
+
+  static bool isPaConflict(Object error) =>
+      error is ApiException && error.status == 409;
+  Future<Map<String, dynamic>> _paJson(Future<Response> request) async {
+    final response = await request;
+    _check(response);
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<PaConfigInfo> getPaConfig() async =>
+      PaConfigInfo.fromJson(await _paJson(_get('/api/v1/pa/config')));
+  Future<PaConfigInfo> updatePaConfig({
+    required int expectedVersion,
+    bool? enabled,
+    String? cron,
+    String? level,
+    int? threshold,
+    String? name,
+    String? avatar,
+    bool clearAvatar = false,
+  }) async => PaConfigInfo.fromJson(
+    await _paJson(
+      _dio.put(
+        '/api/v1/pa/config',
+        data: {
+          'expected_version': expectedVersion,
+          'reflection_enabled': ?enabled,
+          'reflection_cron': ?cron,
+          'auto_drive_level': ?level,
+          'architecture_smell_fix_threshold': ?threshold,
+          'name': ?name,
+          if (clearAvatar) 'avatar': null else 'avatar': ?avatar,
+        },
+      ),
+    ),
+  );
+  Future<PaGitSyncInfo> getPaGitConfig() async =>
+      PaGitSyncInfo.fromJson(await _paJson(_get('/api/v1/pa/git')));
+  Future<PaGitSyncInfo> updatePaGitConfig({
+    bool? inheritMemoryRemote,
+    String? remote,
+    bool clearRemote = false,
+    String? branch,
+    bool? autoSync,
+    bool? autoPush,
+  }) async => PaGitSyncInfo.fromJson(
+    await _paJson(
+      _dio.put(
+        '/api/v1/pa/git',
+        data: {
+          'inherit_memory_remote': ?inheritMemoryRemote,
+          if (clearRemote) 'remote': null else 'remote': ?remote,
+          'branch': ?branch,
+          'auto_sync': ?autoSync,
+          'auto_push': ?autoPush,
+        },
+      ),
+    ),
+  );
+  Future<PaGitSyncInfo> runPaGitSync() async => PaGitSyncInfo.fromJson(
+    await _paJson(_dio.post('/api/v1/pa/git/sync', data: const {})),
+  );
+  String _paFilePath(String name) {
+    if (!const ['AGENT.md', 'SOP.md', 'MEMORY.md'].contains(name)) {
+      throw ArgumentError.value(name);
+    }
+    return '/api/v1/pa/files/$name';
+  }
+
+  Future<PaFileDocument> getPaFile(String name) async =>
+      PaFileDocument.fromJson(await _paJson(_get(_paFilePath(name))));
+  Future<PaFileDocument> updatePaFile(
+    String name, {
+    required String content,
+    required String expectedSha256,
+    required int expectedVersion,
+  }) async => PaFileDocument.fromJson(
+    await _paJson(
+      _dio.put(
+        _paFilePath(name),
+        data: {
+          'content': content,
+          'expected_sha256': expectedSha256,
+          'expected_version': expectedVersion,
+        },
+      ),
+    ),
+  );
+  Future<List<PaReflectionSummary>> listPaReflections() async {
+    final data = await _paJson(_get('/api/v1/pa/reflections'));
+    return (data['items'] as List)
+        .cast<Map<String, dynamic>>()
+        .map(PaReflectionSummary.fromJson)
+        .toList();
+  }
+
+  Future<PaReflectionDetail> getPaReflection(String date) async =>
+      PaReflectionDetail.fromJson(
+        await _paJson(
+          _get('/api/v1/pa/reflections/${Uri.encodeComponent(date)}'),
+        ),
+      );
+  Future<PaReflectionDetail> runPaReflection({
+    bool? dryRun,
+    bool? dispatchActions,
+  }) async => PaReflectionDetail.fromJson(
+    await _paJson(
+      _dio.post(
+        '/api/v1/pa/reflections/run',
+        data: {'dry_run': ?dryRun, 'dispatch_actions': ?dispatchActions},
+      ),
+    ),
+  );
+
+  /// Whether an error means the connected server predates `/api/v1/pa/*`.
+  static bool isPaUnsupportedError(Object error) =>
+      error is ApiException &&
+      (error.status == 404 || error.status == 405 || error.status == 501);
+
+  /// `GET /api/v1/pa/state` — PA lease state, devices, and pending counts.
+  Future<PaStateResponse> getPaState() async {
+    final resp = await _get('/api/v1/pa/state');
+    _check(resp);
+    return PaStateResponse.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `PUT /api/v1/pa/runtime` — update PA runtime backend, model and reasoning
+  /// effort.
+  ///
+  /// When `backend_key` changes, the server rotates to a new PA main session
+  /// (`rotated: true` + new `session_id`) while preserving all PA memory.
+  Future<PaRuntimeUpdateResponse> updatePaRuntime({
+    String? backendKey,
+    String? model,
+    String? reasoningEffort,
+  }) async {
+    final trimmedBackend = backendKey?.trim();
+    final trimmedModel = model?.trim();
+    final trimmedEffort = reasoningEffort?.trim();
+    final resp = await _dio.put(
+      '/api/v1/pa/runtime',
+      data: {
+        if (trimmedBackend != null && trimmedBackend.isNotEmpty)
+          'backend_key': trimmedBackend,
+        if (trimmedModel != null && trimmedModel.isNotEmpty)
+          'model': trimmedModel,
+        if (trimmedEffort != null && trimmedEffort.isNotEmpty)
+          'reasoning_effort': trimmedEffort,
+      },
+    );
+    _check(resp);
+    return PaRuntimeUpdateResponse.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `POST /api/v1/pa/threads/rotate` — archives the current PA thread to
+  /// memory and resets the active session cursor for a fresh topic.
+  Future<int> startPaIncognito() async {
+    final r = await _dio.post('/api/v1/pa/incognito');
+    _check(r);
+    return int.parse(r.data['incognito_session_id'].toString());
+  }
+
+  Future<void> endPaIncognito(int id) async {
+    final r = await _dio.delete('/api/v1/pa/incognito/$id');
+    _check(r);
+  }
+
+  Future<PaMessageReceipt> sendIncognito(
+    int id,
+    String text,
+    String? mode,
+  ) async {
+    final r = await _dio.post(
+      '/api/v1/pa/incognito/$id/messages',
+      data: {'text': text, 'mode': ?mode},
+    );
+    _check(r);
+    return PaMessageReceipt.fromJson(Map<String, dynamic>.from(r.data));
+  }
+
+  Future<void> reconcilePa() async {
+    final r = await _dio.post('/api/v1/pa/reconcile');
+    _check(r);
+  }
+
+  Future<PaThreadRotateResponse> rotatePaThread({String? summaryHint}) async {
+    final trimmed = summaryHint?.trim();
+    final resp = await _dio.post(
+      '/api/v1/pa/threads/rotate',
+      data: {
+        if (trimmed != null && trimmed.isNotEmpty) 'summary_hint': trimmed,
+      },
+    );
+    _check(resp);
+    return PaThreadRotateResponse.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `POST /api/v1/pa/messages` — accepts 200 (dispatched) or 202 (queued_offline).
+  Future<PaMessageReceipt> sendPaMessage({
+    String? mode,
+    required String text,
+    required String clientMsgId,
+    String? contextProposalId,
+    String? targetDeviceId,
+    String? backendKey,
+    String? model,
+    String? reasoningEffort,
+  }) async {
+    final resp = await _dio.post(
+      '/api/v1/pa/messages',
+      data: {
+        'text': text,
+        'client_msg_id': clientMsgId,
+        'mode': ?mode,
+        if (contextProposalId != null && contextProposalId.isNotEmpty)
+          'context_proposal_id': contextProposalId,
+        if (targetDeviceId != null && targetDeviceId.isNotEmpty)
+          'target_device_id': targetDeviceId,
+        if (backendKey != null && backendKey.isNotEmpty)
+          'backend_key': backendKey,
+        if (model != null && model.isNotEmpty) 'model': model,
+        if (reasoningEffort != null && reasoningEffort.isNotEmpty)
+          'reasoning_effort': reasoningEffort,
+      },
+    );
+    _check(resp);
+    return PaMessageReceipt.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `GET /api/v1/pa/proposals?status=pending|all`.
+  Future<List<PaProposal>> listPaProposals({String status = 'pending'}) async {
+    final resp = await _get(
+      '/api/v1/pa/proposals',
+      queryParameters: {'status': status},
+    );
+    _check(resp);
+    final raw = resp.data is Map ? resp.data['proposals'] : null;
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => PaProposal.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+  }
+
+  /// `POST /api/v1/pa/proposals/:id/review`.
+  Future<PaReviewResponse> reviewPaProposal(
+    String id, {
+    required PaReviewAction action,
+    int? expectedVersion,
+    String? note,
+  }) async {
+    final noteText = note?.trim() ?? '';
+    final resp = await _dio.post(
+      '/api/v1/pa/proposals/${Uri.encodeComponent(id)}/review',
+      data: {
+        'action': action.wireValue,
+        'expected_version': ?expectedVersion,
+        if (noteText.isNotEmpty) 'note': noteText,
+      },
+    );
+    _check(resp);
+    return PaReviewResponse.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `GET /api/v1/pa/profile`.
+  Future<PaProfile> getPaProfile() async {
+    final resp = await _get('/api/v1/pa/profile');
+    _check(resp);
+    return PaProfile.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `PUT /api/v1/pa/profile`.
+  Future<PaProfile> updatePaProfile({
+    Map<String, PaRuleMeta>? tasteMeta,
+    int? expectedVersion,
+    Map<String, String>? tasteSlots,
+    List<PaDodRule>? dodRules,
+    List<PaPrivateScope>? privateScopes,
+  }) async {
+    final resp = await _dio.put(
+      '/api/v1/pa/profile',
+      data: {
+        'expected_version': ?expectedVersion,
+        'taste_slots': ?tasteSlots,
+        if (tasteMeta != null)
+          'taste_meta': tasteMeta.map((k, v) => MapEntry(k, v.toJson())),
+        if (dodRules != null) 'replace_dod': true,
+        if (dodRules != null)
+          'dod_rules': [for (final rule in dodRules) rule.toJson()],
+        if (privateScopes != null)
+          'private_scopes': [for (final scope in privateScopes) scope.toJson()],
+      },
+    );
+    _check(resp);
+    return PaProfile.fromJson(
+      resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : const <String, dynamic>{},
+    );
+  }
+
+  /// `DELETE /api/v1/pa/profile/episodes/:id`.
+  Future<int> deletePaEpisode(String id) async {
+    final resp = await _dio.delete(
+      '/api/v1/pa/profile/episodes/${Uri.encodeComponent(id)}',
+    );
+    _check(resp);
+    return (resp.data is Map ? (resp.data['deleted'] as num?)?.toInt() : null) ??
+        0;
+  }
+
+  /// `DELETE /api/v1/pa/profile/episodes`.
+  Future<int> deleteAllPaEpisodes() async {
+    final resp = await _dio.delete('/api/v1/pa/profile/episodes');
+    _check(resp);
+    return (resp.data is Map ? (resp.data['deleted'] as num?)?.toInt() : null) ??
+        0;
+  }
+
+  /// `GET /api/v1/pa/revisions` — evolution revisions & evaluation metrics.
+  Future<List<PaRevisionRecord>> listPaRevisions() async {
+    final resp = await _get('/api/v1/pa/revisions');
+    _check(resp);
+    final raw = resp.data is Map ? resp.data['revisions'] : null;
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => PaRevisionRecord.fromJson(Map<String, dynamic>.from(e)))
+        .where((r) => r.revisionId.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  /// `POST /api/v1/pa/revisions/:id/revert` — one-click rollback of a revision.
+  Future<PaRevisionRecord> revertPaRevision(String revisionId) async {
+    final resp = await _dio.post(
+      '/api/v1/pa/revisions/${Uri.encodeComponent(revisionId)}/revert',
+    );
+    _check(resp);
+    final raw = resp.data is Map ? resp.data['revision'] : null;
+    return PaRevisionRecord.fromJson(
+      raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : (resp.data is Map
+                ? Map<String, dynamic>.from(resp.data as Map)
+                : const <String, dynamic>{}),
+    );
   }
 
   Future<Response<dynamic>> _get(

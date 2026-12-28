@@ -393,7 +393,7 @@ async fn open(state: &RelayState, headers: &HeaderMap) -> Result<(Caller, String
 }
 
 /// Read-only desktop request; a missing reply becomes 504.
-async fn request(
+pub(crate) async fn request(
     state: &RelayState,
     caller: &Caller,
     device_id: &str,
@@ -512,12 +512,23 @@ pub(crate) fn complete(
     }
 }
 
-fn response((status, body): Reply) -> Response {
+pub(crate) fn response((status, body): Reply) -> Response {
     (
         StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
         Json(body),
     )
         .into_response()
+}
+
+pub(crate) async fn model_quota(
+    axum::extract::State(state): axum::extract::State<RelayState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<kode_relay_protocol::ModelQuotaQuery>,
+) -> Result<Response, ApiError> {
+    let kind = kode_relay_protocol::SETUP_KIND_MODEL_QUOTA;
+    let (caller, device) = open(&state, &headers).await?;
+    let (status, body) = request(&state, &caller, &device, kind, json!(query)).await?;
+    Ok(response(kode_relay_protocol::model_quota_reply(status, body)))
 }
 
 pub(crate) async fn memory_pending(

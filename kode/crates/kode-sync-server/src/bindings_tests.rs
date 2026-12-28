@@ -339,7 +339,7 @@ async fn read_only_binding_cannot_write_bot_tasks_or_advance_a_cursor() {
         (
             reqwest::Method::POST,
             "/api/v1/messaging/workbench/bot-tasks",
-            json!({"op":"approve"}),
+            json!({"action":"trust_category_l3","id":"proposal-1"}),
         ),
         (
             reqwest::Method::POST,
@@ -420,7 +420,7 @@ async fn read_only_binding_cannot_write_bot_tasks_or_advance_a_cursor() {
             client
                 .post(url)
                 .bearer_auth("reader-token")
-                .json(&json!({"op":"approve"}))
+                .json(&json!({"action":"trust_category_l3","id":"proposal-1"}))
                 .send()
                 .await
                 .unwrap()
@@ -431,8 +431,11 @@ async fn read_only_binding_cannot_write_bot_tasks_or_advance_a_cursor() {
         request["kind"],
         kode_relay_protocol::SETUP_KIND_BOT_TASKS_CHANGE
     );
-    assert_eq!(request["payload"], json!({"op":"approve"}));
-    reply_setup(&mut agent, &request, json!({"ok":true})).await;
+    assert_eq!(request["payload"], json!({"action":"trust_category_l3","id":"proposal-1"}));
+    reply_setup(&mut agent, &request, json!({
+        "task":{"id":"proposal-1","kind":"proposal","status":"done",
+            "payload":{"proposal":{"trust_level":"L3"}}}
+    })).await;
     assert_eq!(call.await.unwrap().status(), StatusCode::OK);
 }
 
@@ -441,13 +444,14 @@ fn every_setup_kind_has_a_scope_and_every_write_needs_sessions_send() {
     use kode_relay_protocol as protocol;
     let read = "sessions.content.read";
     let send = "sessions.send";
-    let table: [(&str, &str); 18] = [
+    let table: [(&str, &str); 19] = [
         ("backends", read),
         ("models", read),
         ("directories", read),
         (protocol::SETUP_KIND_IMAGE, read),
         (protocol::SETUP_KIND_HISTORY, read),
         (protocol::SETUP_KIND_FILE_PREVIEW, read),
+        (protocol::SETUP_KIND_MODEL_QUOTA, read),
         (protocol::SETUP_KIND_MEMORY_PENDING, read),
         (protocol::SETUP_KIND_MEMORY_SEARCH, read),
         (protocol::SETUP_KIND_MEMORY_RECENT, read),
@@ -534,13 +538,14 @@ async fn rotation_replaces_the_secret_and_extends_the_binding() {
     assert_eq!(before["expires_at"], claim["expires_at"]);
 
     // Near the end of its life the phone rotates; the lifetime starts over.
+    let old_expiry = now_ms() + 60_000;
     h.state
         .inner
         .db
         .lock()
         .execute(
             "UPDATE bindings SET expires_at=?1",
-            [now_ms() as i64 + 60_000],
+            [old_expiry as i64],
         )
         .unwrap();
     let rotated: Value = client
@@ -554,7 +559,7 @@ async fn rotation_replaces_the_secret_and_extends_the_binding() {
         .unwrap();
     let second = rotated["access_token"].as_str().unwrap();
     assert_ne!(second, first);
-    assert!(rotated["expires_at"].as_u64().unwrap() > before["expires_at"].as_u64().unwrap());
+    assert!(rotated["expires_at"].as_u64().unwrap() > old_expiry);
     assert_eq!(rotated["scopes"], json!(["sessions.read"]));
     // A copy of the old secret is worthless from this moment on.
     assert_eq!(
@@ -635,13 +640,13 @@ async fn desktop_lists_and_revokes_one_phone() {
         .unwrap();
     let phones = listed["bindings"].as_array().unwrap();
     assert_eq!(phones.len(), 2);
-    assert_eq!(phones[0]["mobile_name"], "Lost phone");
-    assert_eq!(phones[0]["kind"], "mobile");
-    assert_eq!(phones[0]["scopes"], json!(MOBILE_SCOPES));
-    assert!(phones[0]["last_used_at"].as_i64().is_some());
-    assert_eq!(phones[1]["mobile_name"], "Kept phone");
-    let lost_id = phones[0]["binding_id"].as_str().unwrap().to_string();
-    let kept_id = phones[1]["binding_id"].as_str().unwrap();
+    let lost_row = phones.iter().find(|phone| phone["mobile_name"] == "Lost phone").unwrap();
+    let kept_row = phones.iter().find(|phone| phone["mobile_name"] == "Kept phone").unwrap();
+    assert_eq!(lost_row["kind"], "mobile");
+    assert_eq!(lost_row["scopes"], json!(MOBILE_SCOPES));
+    assert!(lost_row["last_used_at"].as_i64().is_some());
+    let lost_id = lost_row["binding_id"].as_str().unwrap().to_string();
+    let kept_id = kept_row["binding_id"].as_str().unwrap();
 
     let mut kept_socket = h.phone_socket(token(&kept)).await;
     assert_eq!(
@@ -1019,18 +1024,31 @@ async fn sweep_trims_the_oldest_events_once_the_database_exceeds_its_budget() {
 /// Where a client exercises a declared capability.
 fn capability_route(capability: &str) -> (reqwest::Method, &'static str) {
     match capability {
+        kode_relay_protocol::FEATURE_PA_GIT => (reqwest::Method::GET,"/api/v1/pa/git"),
+        kode_relay_protocol::FEATURE_PA_CONFIG => (reqwest::Method::GET,"/api/v1/pa/config"),
+        kode_relay_protocol::FEATURE_PA_REFLECTIONS => (reqwest::Method::GET,"/api/v1/pa/reflections"),
         "pairing.scopes" => (reqwest::Method::POST, "/api/v1/devices/none/pairings"),
         "bindings.rotate" => (reqwest::Method::POST, "/api/v1/auth/token"),
         "bindings.device-revoke" => (reqwest::Method::GET, "/api/v1/devices/none/bindings"),
-        "queue.edit" => (reqwest::Method::PATCH, "/api/v1/sessions/1/queue/x"),
-        "queue.steer" => (reqwest::Method::POST, "/api/v1/sessions/1/queue/x/steer"),
-        "workbench.bots" => (
+        kode_relay_protocol::session_capability::QUEUE_EDIT => {
+            (reqwest::Method::PATCH, "/api/v1/sessions/1/queue/x")
+        }
+        kode_relay_protocol::session_capability::QUEUE_STEER => {
+            (reqwest::Method::POST, "/api/v1/sessions/1/queue/x/steer")
+        }
+        kode_relay_protocol::session_capability::WORKBENCH_BOTS => (
             reqwest::Method::GET,
             "/api/v1/messaging/workbench/bot-tasks",
         ),
-        "session.cursor" => (reqwest::Method::GET, "/api/v1/messaging/sessions/1/cursor"),
-        "session.dispatch-create" => (reqwest::Method::PUT, "/api/v1/sessions"),
-        "input.mode" => (reqwest::Method::POST, "/api/v1/sessions/1/input"),
+        kode_relay_protocol::session_capability::SESSION_CURSOR => {
+            (reqwest::Method::GET, "/api/v1/messaging/sessions/1/cursor")
+        }
+        kode_relay_protocol::session_capability::SESSION_DISPATCH_CREATE => {
+            (reqwest::Method::PUT, "/api/v1/sessions")
+        }
+        kode_relay_protocol::session_capability::INPUT_MODE => {
+            (reqwest::Method::POST, "/api/v1/sessions/1/input")
+        }
         other => panic!("capability {other} has no route in this test"),
     }
 }

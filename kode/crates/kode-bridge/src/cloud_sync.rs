@@ -223,6 +223,8 @@ pub struct Inner {
     /// Ticks on every status or config change; status surfaces subscribe
     /// instead of polling.
     status_changes: tokio::sync::watch::Sender<()>,
+    pa_changed: tokio::sync::Notify,
+    pa_claim_primary: std::sync::atomic::AtomicBool,
     generation: AtomicU64,
     boot_id: String,
     client: reqwest::Client,
@@ -335,6 +337,8 @@ impl CloudSyncManager {
                 config: Mutex::new(config),
                 status: Mutex::new(status),
                 status_changes: tokio::sync::watch::Sender::new(()),
+                pa_changed: tokio::sync::Notify::new(),
+                pa_claim_primary: Default::default(),
                 generation: AtomicU64::new(0),
                 boot_id: Uuid::new_v4().to_string(),
                 client: reqwest::Client::builder()
@@ -1084,6 +1088,146 @@ impl CloudSyncManager {
         Ok((backend.server_url, session.access_token))
     }
 
+    pub(crate) fn pa_storage_path(ctx: &crate::Ctx) -> PathBuf {
+        ctx.cloud_sync.lock().upgrade()
+            .map(|inner| inner.config_path.clone())
+            .unwrap_or_else(config_path)
+            .with_file_name("pa-local.sqlite3")
+    }
+
+    /// Fetch the active account's PA view without retaining another account's
+    /// data after the selected relay changes.
+    pub(crate) async fn pa_view<T: serde::de::DeserializeOwned>(
+        ctx: &crate::Ctx,
+        path: &str,
+    ) -> Option<(String, T)> {
+        let (device, response) = Self::pa_request(ctx, reqwest::Method::GET, path, None, None).await?;
+        Some((device, response.ok()?))
+    }
+
+    pub(crate) fn pa_profile_account(ctx: &crate::Ctx) -> Option<[String; 3]> {
+        let inner = ctx.cloud_sync.lock().upgrade()?;
+        let config = inner.config.lock();
+        let backend = config.active_backend()?;
+        if backend.kind != BackendKind::AccountRelay {
+            return None;
+        }
+        let account = backend.account.as_ref()?;
+        Some([backend.server_url.clone(), account.issuer.clone(), account.user_id.clone()])
+    }
+
+    pub(crate) async fn pa_profile_put(
+        ctx: &crate::Ctx,
+        body: &impl serde::Serialize,
+        account: &[String; 3],
+    ) -> Option<(String, Result<kode_relay_protocol::PaCognitiveProfile, reqwest::StatusCode>)> {
+        Self::pa_request(ctx, reqwest::Method::PUT, "profile", Some(serde_json::to_value(body).ok()?), Some(account)).await
+    }
+
+    pub(crate) async fn sync_pa_proposal(
+        ctx: &crate::Ctx,
+        account: &[String; 3],
+        proposal: &kode_relay_protocol::PaGlobalProposal,
+    ) -> bool {
+        let result = Self::pa_request::<Value>(
+            ctx, reqwest::Method::PUT, "proposals/sync", serde_json::to_value(proposal).ok(), Some(account),
+        ).await;
+        if !matches!(result, Some((_, Ok(_)))) {
+            tracing::warn!(proposal = %proposal.id, "Could not sync approved PA proposal");
+            return false;
+        }
+        true
+    }
+
+    pub(crate) async fn review_pa_proposal(
+        ctx: &crate::Ctx, id: &str, body: Value,
+    ) -> Option<Result<Value, reqwest::StatusCode>> {
+        let account = Self::pa_profile_account(ctx)?;
+        Self::pa_request(ctx, reqwest::Method::POST, &format!("proposals/{id}/review"),
+            Some(body), Some(&account)).await.map(|(_, response)| response)
+    }
+
+    pub(crate) async fn revert_pa_revision(
+        ctx: &crate::Ctx, id: &str,
+    ) -> Option<Result<Value, reqwest::StatusCode>> {
+        let account = Self::pa_profile_account(ctx)?;
+        Self::pa_request(ctx, reqwest::Method::POST, &format!("revisions/{id}/revert"),
+            None, Some(&account)).await.map(|(_, response)| response)
+    }
+
+    pub(crate) async fn pa_request<T: serde::de::DeserializeOwned>(
+        ctx: &crate::Ctx,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+        expected_account: Option<&[String; 3]>,
+    ) -> Option<(String, Result<T, reqwest::StatusCode>)> {
+        let inner = ctx.cloud_sync.lock().upgrade()?;
+        let manager = Self { inner };
+        let (backend_id, server_url, device_id, user_id, issuer) = {
+            let config = manager.inner.config.lock();
+            let backend = config.active_backend()?;
+            if backend.kind != BackendKind::AccountRelay {
+                return None;
+            }
+            let account = backend.account.as_ref()?;
+            (
+                backend.id.clone(), backend.server_url.clone(), config.installation_id.clone(),
+                account.user_id.clone(), account.issuer.clone(),
+            )
+        };
+        if expected_account.is_some_and(|account| {
+            account[0] != server_url || account[1] != issuer || account[2] != user_id
+        }) {
+            return None;
+        }
+        let generation = manager.inner.generation.load(Ordering::SeqCst);
+        let session = manager.fresh_session(&backend_id).await.ok()?;
+        if session.user_id != user_id || session.issuer != issuer {
+            return None;
+        }
+        let path = format!("{server_url}/api/v1/pa/{path}");
+        let request = manager.inner.client.request(method, path);
+        let request = match body {
+            Some(body) => request.json(&body),
+            None => request,
+        };
+        let response = request.bearer_auth(session.access_token)
+            .timeout(Duration::from_secs(2)).send().await.ok()?;
+        let response = if response.status().is_success() {
+            Ok(response.json::<T>().await.ok()?)
+        } else {
+            Err(response.status())
+        };
+        let config = manager.inner.config.lock();
+        let still_active = config.active_backend().is_some_and(|backend| {
+            backend.id == backend_id && backend.server_url == server_url
+                && backend.account.as_ref().is_some_and(|account| {
+                    account.user_id == user_id && account.issuer == issuer
+                })
+        }) && manager.inner.generation.load(Ordering::SeqCst) == generation;
+        still_active.then_some((device_id, response))
+    }
+
+    pub(crate) fn pa_device_id(ctx: &crate::Ctx) -> Option<String> {
+        let manager = ctx.cloud_sync.lock().upgrade()?;
+        let id = manager.config.lock().installation_id.clone();
+        Some(id)
+    }
+
+    pub(crate) fn claim_pa_primary(ctx: &crate::Ctx) {
+        if let Some(inner) = ctx.cloud_sync.lock().upgrade() {
+            inner.pa_claim_primary.store(true, Ordering::SeqCst);
+            inner.pa_changed.notify_one();
+        }
+    }
+
+    pub(crate) fn notify_pa_changed(ctx: &crate::Ctx) {
+        if let Some(inner) = ctx.cloud_sync.lock().upgrade() {
+            inner.pa_changed.notify_one();
+        }
+    }
+
     pub(crate) fn matches_installation(ctx: &crate::Ctx, node: &str) -> bool {
         let manager = ctx.cloud_sync.lock().upgrade();
         manager.is_some_and(|inner| inner.config.lock().installation_id == node)
@@ -1786,7 +1930,24 @@ impl CloudSyncManager {
         let (socket, _) = connect_async(request)
             .await
             .map_err(|error| format!("WebSocket connect failed: {error}"))?;
-        self.run_agent_socket(socket, generation, device_id, kind).await
+        let health = if kind == BackendKind::AccountRelay {
+            self.inner.client.get(format!("{server_url}/healthz"))
+                .timeout(Duration::from_secs(2)).send().await.ok()
+        } else {
+            None
+        };
+        let health = match health.and_then(|response| response.error_for_status().ok()) {
+            Some(response) => response.json::<Value>().await.ok(),
+            None => None,
+        };
+        let supports = |feature: &str| health.as_ref()
+            .and_then(|health| health["capabilities"].as_array())
+            .is_some_and(|capabilities| capabilities.iter().any(|cap| cap == feature));
+        self.run_agent_socket(
+            socket, generation, device_id, kind,
+            supports(kode_relay_protocol::FEATURE_DEVICE_SUMMARY),
+            supports(kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC),
+        ).await
     }
 
     async fn run_agent_socket<S>(
@@ -1795,6 +1956,8 @@ impl CloudSyncManager {
         generation: u64,
         device_id: String,
         kind: BackendKind,
+        supports_pa_summary: bool,
+        supports_pa_activity: bool,
     ) -> Result<(), String>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -1831,6 +1994,23 @@ impl CloudSyncManager {
             .map(|store| store.subscribe_workspace_revision());
         let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        if kind==BackendKind::AccountRelay && supports_pa_summary {
+            let ctx=self.inner.ctx.clone();
+            let hub=ctx.node_hub.lock().upgrade();
+            if let Some(hub)=hub{
+                tokio::spawn(async move{crate::messaging::pa_home::exchange(&ctx,&hub,true).await;});
+            }
+        }
+        let mut pa_epoch = None;
+        let mut pa_renew = tokio::time::interval(Duration::from_millis(
+            kode_relay_protocol::PA_LEASE_RENEW_INTERVAL_MS as u64,
+        ));
+        pa_renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pa_activity = tokio::time::interval(Duration::from_secs(2));
+        pa_activity.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut sent_activity = None;
+        let mut pa_summary = tokio::time::interval(Duration::from_secs(60));
+        pa_summary.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             if self.inner.generation.load(Ordering::SeqCst) != generation {
@@ -1838,6 +2018,44 @@ impl CloudSyncManager {
                 return Ok(());
             }
             tokio::select! {
+                _ = pa_renew.tick(), if pa_epoch.is_some() => {
+                    let frame = kode_relay_protocol::AgentFrame::PaLeaseRenew {
+                        pa_epoch: pa_epoch.expect("PA lease renewal requires an epoch"),
+                    };
+                    let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                    socket.send(Message::Text(raw)).await
+                        .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                }
+                _ = pa_activity.tick(), if supports_pa_activity => {
+                    if let Some(batch) = crate::messaging::pa_local::activity_batch(&self.inner.ctx).await {
+                        if !batch.0.is_empty() && sent_activity.as_ref() != Some(&batch) {
+                            let (episodes, threads) = batch.clone();
+                            let frame = kode_relay_protocol::AgentFrame::PaEpisodeUpsert { episodes, threads };
+                            let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                            socket.send(Message::Text(raw)).await
+                                .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                            sent_activity = Some(batch);
+                        }
+                    }
+                }
+                _ = async {
+                    tokio::select! {
+                        _ = pa_summary.tick() => {}
+                        _ = self.inner.pa_changed.notified() => {}
+                    }
+                }, if kind == BackendKind::AccountRelay && supports_pa_summary => {
+                    crate::messaging::ext::flush_pa_proposals(&self.inner.ctx).await;
+                    crate::messaging::pa_local::refresh_cloud_profile(&self.inner.ctx).await;
+                    let claim = self.inner.pa_claim_primary.swap(false, Ordering::SeqCst);
+                    let frame = pa_summary_frame(&self.inner.ctx, &device_id, claim);
+                    let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                    if let Err(error) = socket.send(Message::Text(raw)).await {
+                        if claim && self.inner.generation.load(Ordering::SeqCst) == generation {
+                            self.inner.pa_claim_primary.store(true, Ordering::SeqCst);
+                        }
+                        return Err(format!("WebSocket send failed: {error}"));
+                    }
+                }
                 Some(result) = setup_tasks.next(), if !setup_tasks.is_empty() => {
                     let raw = result
                         .map_err(|error| format!("Desktop setup task failed: {error}"))?
@@ -1879,7 +2097,10 @@ impl CloudSyncManager {
                                     ).await?;
                                 }
                                 ServerFrame::SetupRequest { request_id, kind, payload, expires_at } => {
-                                    if (!sync_enabled && kind != "worker_inventory")
+                                    let pa_setup = matches!(kind.as_str(),
+                                        "pa.team.proposals.list" | "pa.team.proposals.review"
+                                        | "pa.documents" | "pa.revisions.list" | "pa.revisions.revert" | "pa.threads.rotate");
+                                    if (!sync_enabled && kind != "worker_inventory" && !pa_setup)
                                         || expires_at <= now_ms()
                                         || setup_tasks.len() >= MAX_SETUP_TASKS
                                     {
@@ -1920,6 +2141,7 @@ impl CloudSyncManager {
                                                 )
                                             });
                                         let (status, body) = if headless
+                                            && !pa_setup
                                             && kind != kode_relay_protocol::SETUP_KIND_HISTORY
                                             && (explicit_headless || !(ctx.runtimes.available("dsh")
                                                 || ctx.runtimes.available("gui")))
@@ -1934,6 +2156,60 @@ impl CloudSyncManager {
                                             request_id, boot_id, status, body,
                                         })
                                     }));
+                                }
+                                ServerFrame::PaLeaseGranted { pa_epoch: epoch, lease_expires_at_ms, pending_inbox, runtime_update, .. } => {
+                                    if kind == BackendKind::AccountRelay
+                                        && lease_expires_at_ms > crate::now_ms() as i64
+                                        && pa_epoch.is_none_or(|current| epoch >= current)
+                                    {
+                                        pa_epoch = Some(epoch);
+                                        let had_runtime_update = runtime_update.is_some();
+                                        if let Some(update) = runtime_update {
+                                            if let Err(error) = crate::messaging::pa_local::accept_runtime(&self.inner.ctx, update).await {
+                                                tracing::warn!(?error, "PA runtime update failed");
+                                                continue;
+                                            }
+                                        }
+                                        let message_ids = crate::messaging::pa_local::accept_inbox(
+                                            &self.inner.ctx, pending_inbox, lease_expires_at_ms,
+                                        ).await;
+                                        let had_messages = !message_ids.is_empty();
+                                        if had_runtime_update || had_messages {
+                                            let frame = pa_summary_frame(&self.inner.ctx, &device_id, false);
+                                            let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                                            socket.send(Message::Text(raw)).await
+                                                .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                                        }
+                                        if had_messages {
+                                            let (active_session_id, active_session) = pa_session_snapshot(&self.inner.ctx, crate::messaging::pa_local::active_session_id(&self.inner.ctx));
+                                            let frame = kode_relay_protocol::AgentFrame::PaInboxAck {
+                                                pa_epoch: epoch, message_ids,
+                                                active_session_id,
+                                                active_session,
+                                            };
+                                            let raw = serde_json::to_string(&frame).map_err(|error| error.to_string())?;
+                                            socket.send(Message::Text(raw)).await
+                                                .map_err(|error| format!("WebSocket send failed: {error}"))?;
+                                        }
+                                    }
+                                }
+                                ServerFrame::PaLeaseRevoked { current_epoch, .. } => {
+                                    if pa_epoch.is_some_and(|epoch| current_epoch >= epoch) {
+                                        pa_epoch = None;
+                                    }
+                                }
+                                ServerFrame::GlobalSnapshotUpdated { .. } => {}
+                                ServerFrame::ConfigSync(patch) => {
+                                    if kind == BackendKind::AccountRelay {
+                                        let hub = self.inner.ctx.node_hub.lock().upgrade();
+                                        if let Some(hub) = hub {
+                                            if let Err(error) = crate::messaging::delegation_roles::apply_pa_config(
+                                                &hub, &device_id, patch,
+                                            ) {
+                                                tracing::warn!(%error, "PA configuration rejected");
+                                            }
+                                        }
+                                    }
                                 }
                                 ServerFrame::Pong => {}
                                 // Optional stream heartbeat (`stream.heartbeat`
@@ -1984,6 +2260,21 @@ impl CloudSyncManager {
                                 snapshotted_session_ids = self.send_snapshot(&mut socket).await?;
                             }
                             if snapshotted_session_ids.contains(&event.session_id) {
+                                let mut event = event;
+                                if matches!(event.r#type.as_str(), "session.status" | "session.updated" | "session.created")
+                                    && event.payload["status"] == "exited"
+                                    && crate::messaging::pa_local::active_session_id(&self.inner.ctx)
+                                        .as_deref() == Some(event.session_id.to_string().as_str())
+                                {
+                                    if let Some(mut dto) = self.inner.ctx.runtimes.snapshot(event.session_id) {
+                                        crate::messaging::pa_local::project_reserved_session(
+                                            &self.inner.ctx, event.session_id, &mut dto,
+                                        );
+                                        if dto["status"] != "exited" {
+                                            event.payload["status"] = dto["status"].take();
+                                        }
+                                    }
+                                }
                                 self.send_event(&mut socket, event).await?;
                             } else {
                                 tracing::debug!(
@@ -2056,7 +2347,21 @@ impl CloudSyncManager {
         S: SinkExt<Message> + Unpin,
         S::Error: std::fmt::Display,
     {
-        let sessions = session_snapshots(&self.inner.ctx);
+        let ctx = &self.inner.ctx;
+        let mut sessions = session_snapshots(ctx);
+        // Preserve a DSH PA reservation across directory refreshes while
+        // its runtime still reports the pre-first-turn status as exited.
+        if let Some(id) = crate::messaging::pa_local::active_session_id(ctx)
+            .and_then(|id| id.parse::<u64>().ok())
+            .filter(|id| !sessions.iter().any(|row| row["local_id"] == *id))
+        {
+            if let Some(mut dto) = ctx.runtimes.snapshot(id) {
+                crate::messaging::pa_local::project_reserved_session(ctx, id, &mut dto);
+                if dto["status"] != "exited" && dto["runtime_online"] == true && dto["archived"] != true {
+                    sessions.push(json!({"local_id": id, "dto": dto}));
+                }
+            }
+        }
         let session_ids = snapshot_session_ids(&sessions);
         send_json(
             socket,
@@ -2086,6 +2391,12 @@ impl CloudSyncManager {
         capabilities.push(kode_relay_protocol::FEATURE_SETUP_HISTORY.into());
         if self.inner.ctx.node_hub.lock().upgrade().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_DISPATCH_CREATE.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_HOST.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_PARTNER_COMMS.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_GIT.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_CONFIG.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_REFLECTIONS.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_SESSION_ROTATE.into());
         }
         if self.inner.ctx.peer_relay.declaration().is_some() {
             capabilities.push(kode_relay_protocol::FEATURE_PEER_LINK.into());
@@ -2122,6 +2433,7 @@ impl CloudSyncManager {
         S: SinkExt<Message> + Unpin,
         S::Error: std::fmt::Display,
     {
+        if crate::messaging::pa_local::is_incognito(&event.session_id.to_string()) { return Ok(()); }
         // Raw terminal frames are high-volume transport data and are not part
         // of the mobile semantic timeline. Sending them can crowd real
         // messages out of bounded history pages and overload the mobile WS.
@@ -2285,7 +2597,8 @@ fn native_rows(ctx: &crate::Ctx) -> Vec<Value> {
         .lock()
         .values()
         .filter(|session| {
-            (session.pty.as_ref().is_some_and(|pty| pty.is_alive())
+            !crate::messaging::pa_local::is_incognito(&session.id.to_string())
+                && (session.pty.as_ref().is_some_and(|pty| pty.is_alive())
                 || ctx.acp.get(session.id).is_some()
                 || session.args.iter().any(|arg| arg == "--acp"))
                 && !matches!(
@@ -2332,6 +2645,58 @@ fn native_rows(ctx: &crate::Ctx) -> Vec<Value> {
 
 /// GUI publication is a source for the shared directory, not a consumer of
 /// its projected identities or of sessions already owned by other runtimes.
+fn pa_summary_frame(ctx: &crate::Ctx, device_id: &str, claim_primary: bool) -> kode_relay_protocol::AgentFrame {
+    let (id, runtime, runtime_revision) = crate::messaging::pa_local::runtime_snapshot(ctx);
+    let (active_session_id, active_session) = pa_session_snapshot(ctx, id);
+    let hub = ctx.node_hub.lock().upgrade();
+    let config_versions = ["pa-dod", "delegation-roles"].into_iter().filter_map(|kind| {
+        let stored = hub.as_ref()?.store.document(&format!("pa-config-version:{device_id}:{kind}")).ok()?;
+        Some((kind.to_owned(), stored["value"].as_i64()?))
+    }).collect();
+    let summary = crate::messaging::pa_local::device_summary(ctx, device_id);
+    let mut partner_sessions: Vec<_> = session_snapshots(ctx).into_iter().filter_map(|mut row| {
+        let local_id = row["local_id"].as_u64()?;
+        let dto = row["dto"].take();
+        if dto["status"] == "exited" || !summary.partners.iter().any(|partner| {
+            dto["bot_id"].as_str() == Some(&partner.bot_id)
+        }) {
+            return None;
+        }
+        Some(kode_relay_protocol::AgentSession { local_id, dto })
+    }).collect();
+    if let Some((local_id, dto)) = active_session_id.as_deref()
+        .and_then(|id| id.parse().ok()).zip(active_session.as_ref())
+    {
+        partner_sessions.push(kode_relay_protocol::AgentSession { local_id, dto: dto.clone() });
+    }
+    kode_relay_protocol::AgentFrame::DeviceSummary(kode_relay_protocol::DeviceStateSummary {
+        claim_primary,
+        partner_sessions: Some(partner_sessions),
+        active_session_id,
+        active_session,
+        runtime,
+        runtime_revision,
+        config_versions,
+        ..summary
+    })
+}
+
+fn pa_session_snapshot(ctx: &crate::Ctx, id: Option<String>) -> (Option<String>, Option<Value>) {
+    let Some(id) = id else {
+        return (None, None);
+    };
+    let local_id = id.parse::<u64>().ok();
+    let snapshot = session_snapshots(ctx).into_iter().find(|row| {
+        row["local_id"].as_u64() == local_id && row["dto"]["status"] != "exited"
+    }).map(|mut row| row["dto"].take()).or_else(|| {
+        let id = local_id?;
+        let mut dto = ctx.runtimes.snapshot(id)?;
+        crate::messaging::pa_local::project_reserved_session(ctx, id, &mut dto);
+        (dto["status"] != "exited").then_some(dto)
+    });
+    (snapshot.as_ref().map(|_| id), snapshot)
+}
+
 pub fn native_session_snapshots(ctx: &crate::Ctx) -> Vec<Value> {
     dedupe_session_snapshots(native_rows(ctx))
 }
@@ -2637,6 +3002,8 @@ pub(crate) fn node_os_arch() -> String {
 
 pub(crate) fn machine_capabilities() -> Vec<String> {
     let mut capabilities = crate::worker_inventory::worker_capabilities();
+    capabilities.push(kode_relay_protocol::FEATURE_DEVICE_SUMMARY.into());
+    capabilities.push(kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC.into());
     capabilities.extend(
         ["git", "docker", "xcodebuild", "cargo", "node"]
             .into_iter()
@@ -2810,6 +3177,101 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pa_views_pull_the_active_account_and_persist_inbox_without_a_hub() {
+        use kode_relay::{build_router, identity::StaticVerifier, RelayState, RelayTimings};
+
+        let verifier = StaticVerifier::new([
+            ("tok-alice".to_string(), "alice".to_string()),
+            ("tok-bob".to_string(), "bob".to_string()),
+        ]);
+        let relay = RelayState::new(verifier, RelayTimings::default())
+            .with_state_db(std::path::Path::new(":memory:")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, build_router(relay)).await });
+        let http = reqwest::Client::new();
+        for (token, tone) in [("tok-alice", "Concise"), ("tok-bob", "Detailed")] {
+            http.put(format!("{base}/api/v1/pa/profile")).bearer_auth(token)
+                .json(&json!({"taste_slots":{"communication_tone":tone}}))
+                .send().await.unwrap().error_for_status().unwrap();
+        }
+
+        let mut request = format!(
+            "{}/api/v1/agent/ws?device_id=second-device",
+            base.replacen("http", "ws", 1)
+        ).into_client_request().unwrap();
+        request.headers_mut().insert("Authorization", HeaderValue::from_static("Bearer tok-alice"));
+        let (mut desktop, _) = connect_async(request).await.unwrap();
+        desktop.send(Message::Text(json!({
+            "type": "hello", "boot_id": "fixture", "sessions": [],
+            "capabilities": [kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC]
+        }).to_string())).await.unwrap();
+        desktop.send(Message::Text(json!({
+            "type": "pa.episode_upsert",
+            "episodes": [{
+                "id":"activity", "timestamp_ms": now_ms(), "workspace": "/example",
+                "source":"session","summary":"Verified a change", "decisions":[],
+                "signals":[], "open_loops":[],
+                "pointer":{"device_id":"second-device","session_id":"session-1","seq_range":[1,2]}
+            }],
+            "threads": []
+        }).to_string())).await.unwrap();
+        desktop.send(Message::Text(json!({"type":"ping"}).to_string())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(Ok(Message::Text(raw))) = desktop.next().await {
+                if serde_json::from_str::<Value>(&raw).unwrap()["type"] == "pong" {
+                    return;
+                }
+            }
+            panic!("relay disconnected before processing the activity batch");
+        }).await.unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("cloud-sync.json");
+        std::fs::write(&config_path, json!({
+            "installation_id": "pa-test",
+            "active_backend_id": "acct",
+            "backends": [{
+                "id": "acct", "name": "Account", "server_url": base,
+                "kind": "account_relay",
+                "account": {
+                    "issuer": "https://id.example.com", "user_id": "alice",
+                    "access_token": "tok-alice", "refresh_token": "fixture",
+                    "expires_at": now_ms() + 3_600_000, "relay": base,
+                }
+            }]
+        }).to_string()).unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "pa-view-fixture".into());
+        let manager = CloudSyncManager::isolated_for_test(ctx.clone(), config_path);
+        let axum::Json(profile) = crate::messaging::pa_local::profile(axum::Extension(ctx.clone()))
+            .await.unwrap();
+        assert_eq!(profile.taste_slots[&kode_relay_protocol::PaTasteSlot::CommunicationTone], "Concise");
+        assert_eq!(profile.episodes.len(), 1);
+        assert_eq!(profile.episodes[0].pointer.device_id, "second-device");
+        let stored = crate::messaging::pa_local::read_cached_profile(&ctx);
+        assert_eq!(stored, profile);
+
+
+        let input = || axum::Json(serde_json::from_value(json!({
+            "text": "Review design", "client_msg_id": "local-1"
+        })).unwrap());
+        let (code, axum::Json(first)) = crate::messaging::pa_local::message(
+            axum::Extension(ctx.clone()), input(),
+        ).await.unwrap();
+        assert_eq!(code, axum::http::StatusCode::ACCEPTED);
+        let (_, axum::Json(replay)) = crate::messaging::pa_local::message(
+            axum::Extension(ctx.clone()), input(),
+        ).await.unwrap();
+        assert_eq!(replay["message_id"], first["message_id"]);
+        let axum::Json(receipt) = crate::messaging::pa_local::message_state(
+            axum::Extension(ctx), axum::extract::Path(first["message_id"].as_str().unwrap().into()),
+        ).await.unwrap();
+        assert_eq!(receipt["status"], "queued_offline");
+        drop(manager);
+        server.abort();
+    }
 
     #[test]
     fn headless_adopts_the_legacy_home_config_only_while_the_shared_one_is_missing() {
@@ -3561,6 +4023,614 @@ mod tests {
         wait_for("standby").await;
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pa_chat_uses_a_routable_session_across_the_real_bridge_and_relay() {
+        use kode_relay::{build_router, identity::StaticVerifier, RelayState, RelayTimings};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("pa-cli");
+        std::fs::write(&cli, r#"#!/bin/sh
+output="$(dirname "$0")/turns"
+printf '%s\n' "$@" >> "$output"
+while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = kode_core::config::Config::default();
+        let mut backend = config.backends.remove("codex").unwrap();
+        backend.command = cli.to_string_lossy().into_owned();
+        backend.args.clear();
+        backend.default_model = Some("pa-default".into());
+        backend.permission_mode_flag = None;
+        config.backends.clear();
+        config.backends.insert("pa-fixture".into(), backend);
+        let ctx = crate::build_test_ctx(config, "pa-relay-test".into());
+        let previous_vault = std::env::var_os("KODE_MEMORY_ROOT");
+        std::env::set_var("KODE_MEMORY_ROOT", dir.path().join("memory"));
+        let memory = ctx.effective_memory().unwrap();
+        if let Some(previous_vault) = previous_vault {
+            std::env::set_var("KODE_MEMORY_ROOT", previous_vault);
+        } else {
+            std::env::remove_var("KODE_MEMORY_ROOT");
+        }
+        let hub = crate::messaging::Hub::open(
+            crate::messaging::Config {
+                node_id: "pa-desktop".into(),
+                database: dir.path().join("bridge.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        ).unwrap();
+
+        hub.start();
+        let relay = RelayState::new(
+            StaticVerifier::new([("pa-token".into(), "pa-user".into())]),
+            RelayTimings::default(),
+        ).with_state_db(dir.path().join("relay.sqlite")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, build_router(relay)).await });
+
+        let config_path = dir.path().join("cloud-sync.json");
+        std::fs::write(&config_path, json!({
+            "installation_id": "pa-desktop",
+            "active_backend_id": "pa-relay",
+            "backends": [{
+                "id": "pa-relay", "name": "PA relay", "server_url": base, "kind": "account_relay",
+                "account": {
+                    "issuer": "https://id.example.com", "user_id": "pa-user",
+                    "access_token": "pa-token", "refresh_token": "r",
+                    "expires_at": now_ms() + 3_600_000
+                }
+            }]
+        }).to_string()).unwrap();
+        let manager = CloudSyncManager::with_config_path(ctx.clone(), config_path);
+        manager.start_saved();
+        let http = reqwest::Client::new();
+        let state_url = format!("{base}/api/v1/pa/state");
+        let read_state = || async {
+            http.get(&state_url).bearer_auth("pa-token").send().await.unwrap()
+                .error_for_status().unwrap().json::<Value>().await.unwrap()
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while read_state().await["pa_state"]["primary_device_id"] != "pa-desktop" {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.unwrap();
+
+        let put_runtime = |config: Value| {
+            let request = http.put(format!("{base}/api/v1/pa/runtime")).bearer_auth("pa-token")
+                .json(&config);
+            async move { request.send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap() }
+        };
+        let initial = put_runtime(json!({"backend_key": "pa-fixture", "model": "pa-initial"})).await;
+        assert_eq!(initial["rotated"], false);
+        assert!(initial["session_id"].is_null());
+        assert_eq!(read_state().await["pa_state"]["backend_key"], "pa-fixture");
+        assert_eq!(read_state().await["pa_state"]["model"], "pa-initial");
+
+        let send = |client_msg_id, text| {
+            let request = http.post(format!("{base}/api/v1/pa/messages")).bearer_auth("pa-token")
+                .json(&json!({"client_msg_id": client_msg_id, "text": text}));
+            async move { request.send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap() }
+        };
+        let first = send("first", "first PA turn").await;
+        let id = first["session_id"].as_str().expect("first ACK includes the Relay session ID");
+        http.put(format!("{base}/api/v1/pa/profile"))
+            .bearer_auth("pa-token")
+            .json(&json!({
+                "expected_version": 0,
+                "taste_slots": {"communication_tone": "Use a concise tone in PA fixture turns"},
+            }))
+            .send().await.unwrap().error_for_status().unwrap();
+        let second = send("second", "second PA turn").await;
+        assert_eq!(second["session_id"], id);
+        let third = send("third", "third PA turn").await;
+        assert_eq!(third["session_id"], id);
+        assert_eq!(read_state().await["pa_state"]["active_session_cursor"], id);
+        let session: Value = http.get(format!("{base}/api/v1/sessions/{id}"))
+            .header("X-Kode-Device", "pa-desktop").bearer_auth("pa-token").send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(session["title"], "PA");
+        assert_eq!(session["model"], "pa-initial");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let turns = std::fs::read_to_string(dir.path().join("turns")).unwrap_or_default();
+                if turns.contains("first PA turn") && turns.contains("second PA turn")
+                    && turns.contains("third PA turn")
+                {
+                    assert_eq!(turns.matches("<pa-profile-delta version=").count(), 1);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        // PA preferences live in the authoritative account profile, not in
+        // read-only kode-memory mirror facts.
+        let cached = crate::messaging::pa_local::read_cached_profile(&ctx);
+        assert!(cached.taste_slots.values().any(|text|
+            text.contains("Use a concise tone in PA fixture turns")));
+        let local_id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
+        assert_eq!(ctx.sessions.lock().len(), 1);
+
+        let mut request = format!(
+            "ws://{}/ws?device_id=pa-desktop",
+            base.strip_prefix("http://").unwrap()
+        ).into_client_request().unwrap();
+        request.headers_mut().insert("Authorization", HeaderValue::from_static("Bearer pa-token"));
+        let (mut stream, _) = connect_async(request).await.unwrap();
+        let hello: Value = serde_json::from_str(stream.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(hello["type"], "connection.hello");
+        ctx.bus.emit(crate::EventEnvelope::new(local_id, "message", json!({
+            "role": "assistant", "text": "PA streaming fixture"
+        })));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(frame) = stream.next().await {
+                if let Message::Text(text) = frame.unwrap() {
+                    let event: Value = serde_json::from_str(&text).unwrap();
+                    if event["payload"]["text"] == "PA streaming fixture" {
+                        assert_eq!(event["session_id"].as_u64().unwrap().to_string(), id);
+                        return;
+                    }
+                }
+            }
+            panic!("stream ended before the PA reply");
+        }).await.unwrap();
+
+        use crate::messaging::{bots, model::RegisterRequest};
+        let peer_ctx = crate::build_test_ctx(Default::default(), "peer-admin".into());
+        let peer = crate::messaging::Hub::open(crate::messaging::Config {
+            node_id: "pa-peer".into(), database: dir.path().join("peer.sqlite"), peers: vec![],
+        }, &peer_ctx).unwrap();
+        let worker = peer.store.register(RegisterRequest {
+            session_id: "worker".into(), title: "Verifier".into(), runtime: "dsh".into(), owner_token: None,
+        }).unwrap();
+        let bot = serde_json::from_value(json!({
+            "name":"Verifier","backend_key":"codex","tagline":"Checks evidence",
+            "main_session":{"runtime":"dsh","session_id":"worker"}
+        })).unwrap();
+        bots::change(&peer, bots::Change::SetRoot {
+            root: Some(dir.path().join("peer-bots").to_string_lossy().into_owned()),
+        }).unwrap();
+        let roster = bots::change(&peer, bots::Change::Upsert { bot }).unwrap();
+        let verifier = roster.bots.iter().find(|bot| bot.name == "Verifier").unwrap();
+        peer_ctx.runtimes.publish(&peer_ctx, serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"pa-peer-test",
+            "sessions":[{"session_id":"worker","dto":{
+                "title":"Verifier","backend_key":"codex","status":"idle",
+                "bot_id":verifier.id,"bot_kind":"main"
+            }}]
+        })).unwrap()).unwrap();
+        peer.start();
+        let peer_config = dir.path().join("peer-cloud.json");
+        std::fs::write(&peer_config, json!({
+            "installation_id":"pa-a-other-device","active_backend_id":"pa-relay",
+            "backends":[{"id":"pa-relay","name":"PA relay","server_url":base,"kind":"account_relay",
+                "account":{"issuer":"https://id.example.com","user_id":"pa-user",
+                    "access_token":"pa-token","refresh_token":"r","expires_at":now_ms()+3_600_000}}]
+        }).to_string()).unwrap();
+        let peer_manager = CloudSyncManager::with_config_path(peer_ctx.clone(), peer_config);
+        peer_manager.start_saved();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let state = read_state().await;
+                if state["devices"].as_array().unwrap().iter().any(|device| {
+                    device["device_id"] == "pa-a-other-device" && device["partners"][0]["main_session_id"] == "worker"
+                }) && hub.cloud_routes().iter().any(|route| route.node_id == "pa-peer" && route.online) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bridge_base = format!("http://{}", bridge_listener.local_addr().unwrap());
+        let app = crate::build_router_with_pairings(
+            ctx.clone(), crate::direct_pairing::DirectPairings::default(), hub.router(),
+        );
+        let bridge_server = tokio::spawn(async move { axum::serve(bridge_listener, app).await });
+        let auth: Value = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let response = http.post(format!("{bridge_base}/api/v1/messaging/native/resolve"))
+                    .bearer_auth("pa-relay-test")
+                    .json(&json!({"native_id":local_id,"process_id":std::process::id()}))
+                    .send().await.unwrap();
+                if response.status().is_success() {
+                    break response.json().await.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        CloudSyncManager::claim_pa_primary(&peer_ctx);
+        let peer_state = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let state = read_state().await;
+                if state["pa_state"]["primary_device_id"] == "pa-a-other-device" {
+                    break state;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        assert!(peer_state["pa_state"]["active_session_cursor"].is_null());
+        let state: Value = http.get(format!("{bridge_base}/api/v1/pa/state"))
+            .bearer_auth("pa-relay-test").send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(state["pa_state"]["active_session_cursor"], local_id.to_string());
+        assert!(state["devices"].as_array().unwrap().iter()
+            .any(|device| device["device_id"] == "pa-a-other-device"));
+        http.post(format!("{bridge_base}/api/v1/pa/messages")).bearer_auth("pa-relay-test")
+            .json(&json!({"text":"Continue on this desktop","client_msg_id":"local-takeover"}))
+            .send().await.unwrap().error_for_status().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let state = read_state().await;
+                if state["pa_state"]["primary_device_id"] == "pa-desktop" {
+                    assert_eq!(state["pa_state"]["active_session_cursor"], id);
+                    assert!(state["pa_state"]["pa_epoch"].as_u64() > peer_state["pa_state"]["pa_epoch"].as_u64());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        let pa_token = auth["token"].as_str().unwrap();
+        let tool = |name, args| {
+            http.post(format!("{bridge_base}/api/v1/messaging/session-tools/call"))
+                .bearer_auth(pa_token).json(&json!({"name":name,"arguments":args})).send()
+        };
+        let response = tool("pa_partner_dispatch", json!({
+            "partner":"Verifier","mode":"ask","message":"Check evidence","idempotency_key":"pa-check"
+        })).await.unwrap();
+        let status = response.status();
+        let request: Value = response.json().await.unwrap();
+        assert!(status.is_success(), "{request}");
+        let request_id = request["id"].as_str().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while peer.store.get(request_id).unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        let find_contact = |state: Value| state["devices"].as_array().unwrap().iter()
+            .flat_map(|device| device["active_contacts"].as_array().into_iter().flatten())
+            .find(|contact| contact["dispatch_id"] == request_id).cloned();
+        let contact = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(contact) = find_contact(read_state().await) {
+                    if contact["target_session_id"].is_string() { break contact; }
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(contact["bot_name"], "Verifier");
+        assert_eq!(contact["device_id"], "pa-a-other-device");
+        let target_id = contact["target_session_id"].as_str().unwrap();
+        let target: Value = http.get(format!("{base}/api/v1/sessions/{target_id}"))
+            .header("X-Kode-Device", "pa-a-other-device").bearer_auth("pa-token").send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(target["title"], "Verifier");
+
+        let peer_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer_base = format!("http://{}", peer_listener.local_addr().unwrap());
+        let peer_app = peer.router();
+        let peer_server = tokio::spawn(async move { axum::serve(peer_listener, peer_app).await });
+        http.post(format!("{peer_base}/api/v1/messaging/messages"))
+            .bearer_auth(&worker.owner_token)
+            .json(&json!({"target":request["source"],"content":"Verified PA fixture evidence",
+                "idempotency_key":"pa-check-reply","in_reply_to":request_id}))
+            .send().await.unwrap().error_for_status().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let turns = std::fs::read_to_string(dir.path().join("turns")).unwrap_or_default();
+                if turns.contains("Verified PA fixture evidence") { break; }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+
+        let history: Value = http.get(format!("{base}/api/v1/sessions/{id}/history"))
+            .header("X-Kode-Device", "pa-desktop").bearer_auth("pa-token").send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert!(history["events"].as_array().unwrap().iter().any(|event| {
+            event["payload"]["text"].as_str().is_some_and(|text| text.contains("Verified PA fixture evidence"))
+        }), "{history}");
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if find_contact(read_state().await).is_some_and(|contact| contact["status"] == "replied") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+
+        bots::change(&hub, bots::Change::SetRoot {
+            root: Some(dir.path().join("pa-bots").to_string_lossy().into_owned()),
+        }).unwrap();
+        let proposal: Value = tool("pa_team_propose", json!({
+            "evolution_action":"create_partner","title":"Add reviewer","evidence":"Reviews need ownership",
+            "idempotency_key":"new-reviewer","name":"Reviewer","backend_key":"codex",
+            "system_prompt":"Check verification evidence."
+        })).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let proposal_id = proposal["task_id"].as_str().unwrap();
+        let pending: Value = http.get(format!("{base}/api/v1/pa/proposals"))
+            .bearer_auth("pa-token").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert!(pending["proposals"].as_array().unwrap().iter().any(|row| row["id"] == proposal_id));
+        http.post(format!("{base}/api/v1/pa/proposals/{proposal_id}/review"))
+            .bearer_auth("pa-token").json(&json!({"action":"approve_once"}))
+            .send().await.unwrap().error_for_status().unwrap();
+        let (_, roster) = bots::roster(&hub).unwrap();
+        let reviewer = roster.bots.iter().find(|bot| bot.name == "Reviewer").unwrap();
+        let rule = "Capture the verification command and its exit status in every review.";
+        let proposal: Value = tool("pa_team_propose", json!({
+            "evolution_action":"evolve_partner_memory","title":"Keep review evidence",
+            "evidence":"Exit status was missing from the handoff","idempotency_key":"review-rule",
+            "bot_id":reviewer.id,"rule":rule
+        })).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let proposal_id = proposal["task_id"].as_str().unwrap();
+        let response = http.post(format!("{bridge_base}/api/v1/pa/proposals/{proposal_id}/review"))
+            .bearer_auth("pa-relay-test").json(&json!({"action":"approve_once"}))
+            .send().await.unwrap();
+        let status = response.status();
+        assert!(status.is_success(), "{}", response.text().await.unwrap());
+        let reviewed: Value = http.get(format!("{base}/api/v1/pa/proposals?status=all"))
+            .bearer_auth("pa-token").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert!(reviewed["proposals"].as_array().unwrap().iter()
+            .any(|row| row["id"] == proposal_id && row["status"] == "done"));
+        assert!(std::fs::read_to_string(reviewer.workspace(&roster.root()).join("MEMORY.md"))
+            .unwrap().contains(rule));
+        assert_eq!(memory.store.lock().await.fact_counts_in_scope(&reviewer.memory_scope()).unwrap().0, 1);
+        for (url, token) in [(&bridge_base, "pa-relay-test"), (&base, "pa-token")] {
+            let revisions: Value = http.get(format!("{url}/api/v1/pa/revisions"))
+                .bearer_auth(token).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            assert!(revisions["revisions"].as_array().unwrap().iter()
+                .any(|row| row["revision_id"] == proposal_id && row["lifecycle"] == "trial"));
+        }
+        http.post(format!("{bridge_base}/api/v1/pa/revisions/{proposal_id}/revert"))
+            .bearer_auth("pa-relay-test").send().await.unwrap().error_for_status().unwrap();
+        let revisions: Value = http.get(format!("{base}/api/v1/pa/revisions"))
+            .bearer_auth("pa-token").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert!(revisions["revisions"].as_array().unwrap().iter()
+            .any(|row| row["revision_id"] == proposal_id && row["lifecycle"] == "reverted"));
+
+
+        for (url,token) in [(&bridge_base,"pa-relay-test"),(&base,"pa-token")] {
+            let health:Value=http.get(format!("{url}/api/v1/healthz")).bearer_auth(token).send().await.unwrap().json().await.unwrap();
+            for cap in [kode_relay_protocol::FEATURE_PA_GIT,kode_relay_protocol::FEATURE_PA_CONFIG,kode_relay_protocol::FEATURE_PA_REFLECTIONS] {
+                assert!(health["capabilities"].as_array().unwrap().contains(&json!(cap)));
+            }
+        }
+        for (path, body, field) in [
+            (
+                "config",
+                json!({"auto_drive_level":"observe_only"}),
+                "auto_drive_level",
+            ),
+            ("files/SOP.md", json!({"content":"mobile rule","expected_version":1}), "content"),
+        ] {
+            let updated: Value = http
+                .put(format!("{base}/api/v1/pa/{path}"))
+                .bearer_auth("pa-token")
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(updated[field], body[field]);
+            let local: Value = http
+                .get(format!("{bridge_base}/api/v1/pa/{path}"))
+                .bearer_auth("pa-relay-test")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(local, updated);
+            let conflict = http
+                .put(format!("{base}/api/v1/pa/{path}"))
+                .bearer_auth("pa-token")
+                .json(&if path.starts_with("files/"){json!({"expected_version":0,"content":"stale"})}else{json!({"expected_version":0})})
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(conflict.status(), 409);
+        }
+        use sha2::Digest as _;
+        let content = "newer mobile edit";
+        crate::messaging::pa_home::sync(&ctx, &hub).await;
+        let remote = json!({"files/SOP.md":{"base_version":2,"version":42,"content":content,
+            "sha256":format!("{:x}",sha2::Sha256::digest(content.as_bytes()))}});
+        http.post(format!("{base}/api/v1/pa/document-sync"))
+            .bearer_auth("pa-token")
+            .json(&remote)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        crate::messaging::pa_home::sync(&ctx, &hub).await;
+        let doc: Value = http
+            .get(format!("{bridge_base}/api/v1/pa/files/SOP.md"))
+            .bearer_auth("pa-relay-test")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(doc["version"], 42);
+        assert_eq!(doc["content"], content);
+        // An offline local edit and a different remote edit share the same baseline.
+        let view: Value = http.get(format!("{bridge_base}/api/v1/pa/config"))
+            .bearer_auth("pa-relay-test").send().await.unwrap().json().await.unwrap();
+        let home = std::path::Path::new(view["home_dir"].as_str().unwrap());
+        std::fs::write(home.join("SOP.md"), "local only").unwrap();
+        let clear = json!({"files/SOP.md":{"base_version":42,"version":43,"content":"",
+            "sha256":format!("{:x}",sha2::Sha256::digest(b""))}});
+        http.post(format!("{base}/api/v1/pa/document-sync")).bearer_auth("pa-token")
+            .json(&clear).send().await.unwrap().error_for_status().unwrap();
+        crate::messaging::pa_home::sync(&ctx, &hub).await;
+        assert_eq!(std::fs::read_to_string(home.join("SOP.md")).unwrap(), "local only");
+        assert!(std::fs::read_dir(home).unwrap().flatten().any(|file| {
+            file.file_name().to_string_lossy().starts_with(".conflict-") &&
+                serde_json::from_slice::<Value>(&std::fs::read(file.path()).unwrap()).unwrap()["remote"]["content"] == ""
+        }));
+        let report: Value = http
+            .post(format!("{base}/api/v1/pa/reflections/run"))
+            .bearer_auth("pa-token")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let day = report["date"].as_str().unwrap();
+        for path in ["reflections".to_string(), format!("reflections/{day}")] {
+            http.get(format!("{base}/api/v1/pa/{path}"))
+                .bearer_auth("pa-token")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+        let axum::Json(profile) = crate::messaging::pa_local::update_profile(
+            axum::extract::Extension(ctx.clone()),
+            axum::Json(serde_json::from_value(json!({
+                "private_scopes": [{"scope_kind": "session", "scope_id": "prior-session", "pa_private": true}]
+            })).unwrap()),
+        ).await.unwrap();
+
+        ctx.runtimes.open(&dir.path().join("runtime.sqlite")).unwrap();
+        let publish = |ctx: &crate::Ctx, sessions: Value| {
+            ctx.runtimes.publish(ctx, serde_json::from_value(json!({
+                "runtime": "dsh", "boot_id": "pa-fixture", "sessions": sessions,
+            })).unwrap()).unwrap()
+        };
+        publish(&ctx, json!([]));
+        let runtime_host = tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                let mut draft = json!({
+                    "session_id": "pa-runtime-session", "events": [],
+                    "dto": {"status": "exited", "backend_key": "builtin-antigravity", "title": "PA", "session_uuid": "pa-runtime-session"}
+                });
+                loop {
+                    let commands = ctx.runtimes.claim_wait("dsh", "pa-fixture", Duration::from_secs(2)).await.unwrap();
+                    for command in commands["commands"].as_array().unwrap() {
+                        let value = match command["kind"].as_str().unwrap() {
+                            "backends" => json!({"backends": [{"key": "dsh:builtin-antigravity"}]}),
+                            "create_session" => {
+                                assert_eq!(command["payload"]["permission_mode"], crate::messaging::pa_local::PA_SESSION_PERMISSION_MODE);
+                                let prompt = command["payload"]["system_prompt"].as_str().unwrap();
+                                assert!(prompt.contains("品位卡") && prompt.contains("DoD") && prompt.contains("伙伴花名册"));
+                                assert!(prompt.chars().count() <= 6000);
+                                draft["dto"]["model"] = command["payload"]["model"].clone();
+                                let published = publish(&ctx, json!([draft]));
+                                json!({"id": published["sessions"][0]["id"], "runtime_session_id": "pa-runtime-session"})
+                            }
+                            "model" => {
+                                draft["dto"]["model"] = command["payload"]["model"].clone();
+                                publish(&ctx, json!([draft]));
+                                json!({"accepted": true})
+                            }
+                            kind => panic!("unexpected runtime command {kind}"),
+                        };
+                        ctx.runtimes.settle("dsh", "pa-fixture", command["id"].as_str().unwrap(),
+                            json!({"value": value})).unwrap();
+                    }
+                }
+            }
+        });
+        let rotated = put_runtime(json!({"backend_key": "dsh:builtin-antigravity", "model": "runtime-model"})).await;
+        assert_eq!(rotated["rotated"], true);
+        let rotated_id = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let state = read_state().await;
+                if let Some(cursor) = state["pa_state"]["active_session_cursor"].as_str().filter(|cursor| *cursor != id) {
+                    break cursor.to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await;
+        let rotated_id = match rotated_id {
+            Ok(id) => id,
+            Err(_) => {
+                let (local, config, revision) = crate::messaging::pa_local::runtime_snapshot(&ctx);
+                let id = local.as_deref().and_then(|id| id.parse().ok()).unwrap_or_default();
+                panic!("PA rotation did not reach Relay. Local {local:?} {config:?} {revision:?}, runtime {:?}, history {:?}, Relay {}, host stopped {}",
+                    ctx.runtimes.snapshot(id), ctx.runtimes.history(id, 0, 1),
+                    read_state().await, runtime_host.is_finished());
+            }
+        };
+        assert_eq!(read_state().await["pa_state"]["backend_key"], "dsh:builtin-antigravity");
+
+        let switched = put_runtime(json!({"backend_key": "dsh:builtin-antigravity", "model": "another-model"})).await;
+        assert_eq!(switched["rotated"], false);
+        assert_eq!(switched["session_id"], rotated_id);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
+                if ctx.runtimes.snapshot(id).is_some_and(|dto| dto["model"] == "another-model") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(read_state().await["pa_state"]["model"], "another-model");
+        let axum::Json(after) = crate::messaging::pa_local::profile(axum::extract::Extension(ctx.clone())).await.unwrap();
+        assert_eq!(after.private_scopes, profile.private_scopes);
+        let from_message: Value = http.post(format!("{base}/api/v1/pa/messages"))
+            .bearer_auth("pa-token")
+            .json(&json!({
+                "client_msg_id": "rotation-turn", "text": "rotate and send",
+                "backend_key": "pa-fixture", "model": "post-model",
+            }))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let from_message_id = from_message["session_id"].as_str().unwrap();
+        assert_ne!(rotated_id, from_message_id);
+        let post_state = read_state().await;
+        assert_eq!(post_state["pa_state"]["active_session_cursor"], from_message_id);
+        assert_eq!(post_state["pa_state"]["backend_key"], "pa-fixture");
+        assert_eq!(post_state["pa_state"]["model"], "post-model");
+        let new_local_id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
+        ctx.bus.emit(crate::EventEnvelope::new(new_local_id, "message", json!({
+            "role":"assistant","text":"Implemented the change. Tests passed."
+        })));
+        let thread: Value = http.post(format!("{base}/api/v1/pa/threads/rotate"))
+            .bearer_auth("pa-token").json(&json!({})).send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(thread["rotated"], true);
+        assert!(thread["archived_episode_id"].is_string(), "{thread}");
+        assert!(thread["active_session_cursor"].is_null());
+        // Rotation updates the desktop immediately. The Relay cursor follows
+        // when the desktop publishes its next PA summary.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !read_state().await["pa_state"]["active_session_cursor"].is_null() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        let fresh = send("fresh-thread", "new topic").await;
+        assert_ne!(fresh["session_id"], from_message_id);
+        let fresh_id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
+        crate::kill_session(axum::extract::Extension(ctx.clone()), axum::extract::Path(fresh_id)).await.unwrap();
+        bridge_server.abort();
+        peer_server.abort();
+        crate::kill_session(axum::extract::Extension(ctx.clone()), axum::extract::Path(new_local_id)).await.unwrap();
+        runtime_host.abort();
+
+        crate::kill_session(axum::extract::Extension(ctx), axum::extract::Path(local_id)).await.unwrap();
+        server.abort();
+    }
+
     #[tokio::test]
     async fn binding_snapshots_never_queue_history_ahead_of_setup_or_commands() {
         use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
@@ -3610,7 +4680,7 @@ mod tests {
             }
             let agent = manager.clone();
             let task = tokio::spawn(async move {
-                agent.run_agent_socket(socket, 0, "fixture".into(), kind).await
+                agent.run_agent_socket(socket, 0, "fixture".into(), kind, false, false).await
             });
             tokio::time::timeout(Duration::from_secs(3), async {
                 let mut snapshots = 0;

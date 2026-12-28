@@ -22,6 +22,42 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "查看共享记忆库": {
+      "en": "Open shared memory",
+      "ja": "共有メモリを開く",
+      "es": "Abrir memoria compartida",
+      "fr": "Ouvrir la mémoire partagée",
+      "de": "Gemeinsamen Speicher öffnen",
+      "ru": "Открыть общую память",
+      "pt": "Abrir memória compartilhada"
+    },
+    "打开共享记忆设置": {
+      "en": "Open shared memory settings",
+      "ja": "共有メモリ設定を開く",
+      "es": "Abrir ajustes de memoria compartida",
+      "fr": "Ouvrir les réglages de la mémoire partagée",
+      "de": "Einstellungen für gemeinsamen Speicher öffnen",
+      "ru": "Открыть настройки общей памяти",
+      "pt": "Abrir configurações da memória compartilhada"
+    },
+    "已切换至新 PA 会话，偏好与标准已保留。": {
+      "en": "Switched to a new PA session. Your preferences and standards were preserved.",
+      "ja": "新しい PA セッションに切り替えました。設定と基準は保持されます。",
+      "es": "Nueva sesión de PA. Se conservaron las preferencias y los criterios.",
+      "fr": "Nouvelle session PA. Préférences et critères conservés.",
+      "de": "Neue PA-Sitzung. Einstellungen und Standards wurden beibehalten.",
+      "ru": "Новый сеанс PA. Настройки и критерии сохранены.",
+      "pt": "Nova sessão de PA. Preferências e critérios preservados."
+    },
+    "偏好与标准已被其他设备更新，请刷新后重试。": {
+      "en": "Preferences and standards changed on another device. Refresh and try again.",
+      "ja": "他の端末で設定と基準が変更されました。更新して再試行してください。",
+      "es": "Otro dispositivo cambió las preferencias y los criterios. Actualiza y reintenta.",
+      "fr": "Préférences et critères modifiés sur un autre appareil. Actualisez et réessayez.",
+      "de": "Einstellungen und Standards auf anderem Gerät geändert. Aktualisieren und erneut versuchen.",
+      "ru": "Настройки и критерии изменены на другом устройстве. Обновите и повторите.",
+      "pt": "Outro dispositivo alterou preferências e critérios. Atualize e tente novamente."
+    },
     " · 伙伴设置": {
       "en": " · partner settings",
       "ja": " · パートナー設定",
@@ -27398,6 +27434,1266 @@
       "de": "Verknüpfte Erinnerungen",
       "ru": "Связанные записи",
       "pt": "Memórias vinculadas"
+    },
+    "启用 JS": {
+      "en": "Enable JS"
+    },
+    "JS 已开启": {
+      "en": "JS enabled"
+    },
+    "收件箱": {
+      "en": "Inbox"
+    },
+    "巡检决策台": {
+      "en": "Review desk"
+    },
+    "{count} 条待批": {
+      "en": "{count} pending"
+    },
+    "计划与待办": {
+      "en": "Plans and tasks"
+    },
+    "待批队列": {
+      "en": "Pending queue"
+    },
+    "此筛选下没有待办": {
+      "en": "No pending items match this filter"
+    },
+    "收件箱已清空": {
+      "en": "Inbox cleared"
+    },
+    "证据路径（{count}）": {
+      "en": "Evidence ({count})"
+    },
+    "计划步骤（{count}）": {
+      "en": "Plan steps ({count})"
+    },
+    "开草稿": {
+      "en": "Create draft"
+    },
+    "放权此类": {
+      "en": "Trust category"
+    },
+    "↑↓ 切换 · {shortcut}↵ 批准 · Esc 关闭": {
+      "en": "↑↓ Select · {shortcut}↵ Approve · Esc Close"
+    },
+    "低风险": {
+      "en": "Low risk"
+    },
+    "中风险": {
+      "en": "Medium risk"
+    },
+    "高风险": {
+      "en": "High risk"
+    },
+    "预期收益": {
+      "en": "Expected benefit"
+    },
+    "提案": {
+      "en": "Proposals"
+    },
+    "待办": {
+      "en": "Task"
+    },
+    "提案与待办收件箱（{count} 条待处理）": {
+      "en": "Proposal and task inbox ({count} pending)"
+    },
+    "提案与待办收件箱": {
+      "en": "Proposal and task inbox"
+    },
+    "批准本次": {
+      "en": "Approve once"
+    },
+    "开 worktree 草稿": {
+      "en": "Create worktree draft"
+    },
+    "放权此类自动做": {
+      "en": "Trust this category to run automatically"
+    },
+    "忽略并降权": {
+      "en": "Dismiss and lower trust"
+    },
+    "放权需要已批准的低风险类别，且伙伴权限上限须允许编辑。": {
+      "en": "Trust requires an approved low-risk category and a partner permission ceiling that allows edits."
+    },
+    "收件箱操作失败：{error}": {
+      "en": "Inbox action failed: {error}"
+    },
+    "已处理此待办。": {
+      "en": "Item handled."
+    },
+    "所有伙伴目前都没有需要你处理的事项。": {
+      "en": "No items need your attention across your partners."
+    },
+    "正在读取收件箱": {
+      "en": "Loading inbox"
+    },
+    "类别：{category}": {
+      "en": "Category: {category}"
+    },
+    "风险：{risk}": {
+      "en": "Risk: {risk}"
+    },
+    "预期收益：{impact}": {
+      "en": "Expected benefit: {impact}"
+    },
+    "证据": {
+      "en": "Evidence"
+    },
+    "计划步骤": {
+      "en": "Plan steps"
+    },
+    "进入伙伴工作台": {
+      "en": "Open partner workspace"
+    },
+    "视觉审美": {
+      "en": "Visual taste"
+    },
+    "例如：克制色彩、玻璃浮层、拒绝杂乱彩色胶囊": {
+      "en": "e.g., restrained palette, glass overlays, no cluttered color pills"
+    },
+    "布局对齐": {
+      "en": "Layout alignment"
+    },
+    "例如：侧栏像素对齐、发丝线分层、无溢出": {
+      "en": "e.g., pixel-aligned sidebar, hairline dividers, no overflow"
+    },
+    "代码风格": {
+      "en": "Code style"
+    },
+    "例如：小步提交、纯函数易测、无多余依赖": {
+      "en": "e.g., small commits, testable pure helpers, minimal dependencies"
+    },
+    "验证标准": {
+      "en": "Verification rigor"
+    },
+    "例如：单测全绿 + 真实渲染截图目视核验": {
+      "en": "e.g., green unit tests + visual check of rendered screenshots"
+    },
+    "沟通风格": {
+      "en": "Communication tone"
+    },
+    "例如：结论先行、精炼对比、附文件路径": {
+      "en": "e.g., lead with conclusions, concise comparisons, include file paths"
+    },
+    "工具偏好": {
+      "en": "Tool preference"
+    },
+    "例如：优先独立 worktree、避免污染主分支": {
+      "en": "e.g., prefer isolated worktrees and keep main branch clean"
+    },
+    "安全边界": {
+      "en": "Safety boundary"
+    },
+    "例如：高风险操作先确认、不擅自推送远端": {
+      "en": "e.g., confirm risky actions first, never push unasked"
+    },
+    "架构倾向": {
+      "en": "Architecture bias"
+    },
+    "例如：复用既有契约、优雅降级、零侵入": {
+      "en": "e.g., reuse existing contracts, graceful degradation, minimal intrusion"
+    },
+    "仅此一次": {
+      "en": "Approve once"
+    },
+    "草稿试跑": {
+      "en": "Draft worktree"
+    },
+    "跟 PA 聊聊": {
+      "en": "Discuss with PA"
+    },
+    "信任此类": {
+      "en": "Trust category"
+    },
+    "忽略降权": {
+      "en": "Ignore & demote"
+    },
+    "PA 服务尚未启用，当前处于离线展示态。": {
+      "en": "PA service is not enabled yet; showing offline state."
+    },
+    "内容已被其他设备更新，已自动刷新最新状态。": {
+      "en": "Updated from another device; refreshed to the latest state."
+    },
+    "PA 请求暂时不可用，请稍后重试。": {
+      "en": "PA request is temporarily unavailable. Please try again."
+    },
+    "{n} 条待处理事项": {
+      "en": "{n} pending items"
+    },
+    "待拍板": {
+      "en": "Pending"
+    },
+    "已忽略": {
+      "en": "Ignored"
+    },
+    "已规划": {
+      "en": "Planned"
+    },
+    "已批准": {
+      "en": "Approved"
+    },
+    "记忆档案": {
+      "en": "Memory Profile"
+    },
+    "品位卡、验证规则与近期蒸馏记录，每条均可编辑或删除": {
+      "en": "Taste cards, verification rules, and distilled episodes — editable and removable"
+    },
+    "品位卡": {
+      "en": "Taste Cards"
+    },
+    "8 槽位": {
+      "en": "8 slots"
+    },
+    "尚未设置": {
+      "en": "Not set"
+    },
+    "验证规则": {
+      "en": "Verification Rules"
+    },
+    "任务类型（例如：ui、rust、test）": {
+      "en": "Task type (e.g., ui, rust, test)"
+    },
+    "验收规则说明": {
+      "en": "Verification rule description"
+    },
+    "暂无验证规则，点击右上角可添加。": {
+      "en": "No verification rules yet. Click Add Rule above."
+    },
+    "活跃主线": {
+      "en": "Active Threads",
+      "ja": "アクティブなスレッド",
+      "es": "Hilos activos",
+      "fr": "Fils actifs",
+      "de": "Aktive Threads",
+      "ru": "Активные треды",
+      "pt": "Threads ativos"
+    },
+    "自动汇总": {
+      "en": "Auto-summarized",
+      "ja": "自動集約",
+      "es": "Resumen automático",
+      "fr": "Résumé automatique",
+      "de": "Automatisch zusammengefasst",
+      "ru": "Автосводка",
+      "pt": "Resumo automático"
+    },
+    "{n} 条蒸馏记录": {
+      "en": "{n} distilled episodes",
+      "ja": "{n} 件の蒸留記録",
+      "es": "{n} episodios destilados",
+      "fr": "{n} épisodes distillés",
+      "de": "{n} destillierte Episoden",
+      "ru": "{n} выделенных эпизодов",
+      "pt": "{n} episódios destilados"
+    },
+    "当前暂无活跃主线。": {
+      "en": "No active threads right now."
+    },
+    "蒸馏记录": {
+      "en": "Distilled Episodes",
+      "ja": "蒸留記録",
+      "es": "Episodios destilados",
+      "fr": "Épisodes distillés",
+      "de": "Destillierte Episoden",
+      "ru": "Выделенные эпизоды",
+      "pt": "Episódios destilados"
+    },
+    "清空记录": {
+      "en": "Clear all",
+      "ja": "すべて消去",
+      "es": "Borrar todo",
+      "fr": "Tout effacer",
+      "de": "Alle löschen",
+      "ru": "Очистить всё",
+      "pt": "Limpar tudo"
+    },
+    "忘掉这条": {
+      "en": "Forget",
+      "ja": "忘れる",
+      "es": "Olvidar",
+      "fr": "Oublier",
+      "de": "Vergessen",
+      "ru": "Забыть",
+      "pt": "Esquecer"
+    },
+    "暂无蒸馏记录。": {
+      "en": "No distilled episodes yet.",
+      "ja": "蒸留記録はまだありません。",
+      "es": "Aún no hay episodios destilados.",
+      "fr": "Aucun épisode distillé pour l'instant.",
+      "de": "Noch keine destillierten Episoden.",
+      "ru": "Выделенных эпизодов пока нет.",
+      "pt": "Ainda não há episódios destilados."
+    },
+    "已派发至 {device} 处理。": {
+      "en": "Dispatched to {device}."
+    },
+    "当前设备": {
+      "en": "this device"
+    },
+    "当前主设备暂不可达，消息已进入离线队列，恢复在线后将自动派发。": {
+      "en": "Primary device is currently unreachable; message is queued and will dispatch once back online."
+    },
+    "消息已派发完成，可打开会话查看详情。": {
+      "en": "Message dispatched. Open the session to inspect details."
+    },
+    "已载入提案上下文，你可以直接提问细节、风险影响或修改建议。": {
+      "en": "Proposal context loaded. Ask about details, risks, or suggested edits."
+    },
+    "已提交处理决策。": {
+      "en": "Decision submitted."
+    },
+    "品位卡已保存。": {
+      "en": "Taste card saved."
+    },
+    "验证规则已保存。": {
+      "en": "Verification rules saved."
+    },
+    "蒸馏记录已清空。": {
+      "en": "Distilled episodes cleared."
+    },
+    "PA 驾驶舱": {
+      "en": "PA Cockpit"
+    },
+    "视图切换": {
+      "en": "Switch view"
+    },
+    "PA 服务暂未就绪": {
+      "en": "PA service unavailable"
+    },
+    "当前主机尚未启用 PA 接口，或服务正在启动中。你可以稍后重试。": {
+      "en": "This host has not enabled PA endpoints yet, or the service is still starting. Please retry later."
+    },
+    "PA 对话": {
+      "en": "PA Conversation"
+    },
+    "正在同步状态…": {
+      "en": "Syncing status..."
+    },
+    "已汇总 {devices} 台在线设备 · {pending} 项待拍板": {
+      "en": "{devices} online devices · {pending} pending proposals"
+    },
+    "右侧收件箱已整理好当前待拍板事项。你可以直接批复，或点击「跟 PA 聊聊」把提案上下文带入这里核对细节。": {
+      "en": "Pending proposals are ready in the Inbox on the right. Review them directly or click Discuss with PA to inspect details here."
+    },
+    "目前没有待拍板事项。你可以直接在这里向 PA 下发任务、跨设备协调，或打开右上角「记忆档案」调整品位卡与验证规则。": {
+      "en": "No pending proposals right now. Send tasks to PA here, coordinate across devices, or open Memory Profile above to edit taste cards and rules."
+    },
+    "已派发": {
+      "en": "Dispatched"
+    },
+    "离线排队": {
+      "en": "Queued offline"
+    },
+    "引用提案": {
+      "en": "Referenced proposal"
+    },
+    "打开承接会话": {
+      "en": "Open session"
+    },
+    "刷新派发状态": {
+      "en": "Refresh dispatch status"
+    },
+    "已关联提案：{title}": {
+      "en": "Linked proposal: {title}"
+    },
+    "移除提案关联": {
+      "en": "Remove linked proposal"
+    },
+    "和 PA 讨论提案、分派任务，或调整记忆档案…": {
+      "en": "Discuss proposals, dispatch tasks, or update your memory profile..."
+    },
+    "目标设备": {
+      "en": "Target device"
+    },
+    "自动选择主设备": {
+      "en": "Auto-select primary device"
+    },
+    "Enter 发送 · Shift+Enter 换行": {
+      "en": "Enter to send · Shift+Enter for newline"
+    },
+    "提案筛选": {
+      "en": "Filter proposals"
+    },
+    "正在讨论": {
+      "en": "Discussing"
+    },
+    "当前无待拍板提案": {
+      "en": "No pending proposals"
+    },
+    "暂无提案记录": {
+      "en": "No proposals yet"
+    },
+    "当伙伴巡检发现需要确认的改动时，会按优先级汇入这里。": {
+      "en": "Proposals surfaced by partner patrols will appear here by priority."
+    },
+    "暂无活跃伙伴任务": {
+      "en": "No active partner tasks"
+    },
+    "暂无在线设备": {
+      "en": "No online devices"
+    },
+    "设备上线后，将在此展示伙伴任务与工作区摘要。": {
+      "en": "Partner tasks and workspace summaries will appear once devices come online."
+    },
+    "开启后，本会话不参与 PA 蒸馏": {
+      "en": "When enabled, this session is excluded from PA distillation"
+    },
+    "私密已开启": {
+      "en": "Private on",
+      "ja": "プライベート有効",
+      "es": "Privado activado",
+      "fr": "Privé activé",
+      "de": "Privat aktiviert",
+      "ru": "Приватно включено",
+      "pt": "Privado ativado"
+    },
+    "私密会话": {
+      "en": "Private Session",
+      "ja": "プライベートセッション",
+      "es": "Sesión privada",
+      "fr": "Session privée",
+      "de": "Private Sitzung",
+      "ru": "Приватная сессия",
+      "pt": "Sessão privada"
+    },
+    "私密会话（不参与 PA 蒸馏）": {
+      "en": "Private Session (excluded from PA distillation)"
+    },
+    "切换私密会话": {
+      "en": "Toggle private session",
+      "ja": "プライベートセッションを切り替える",
+      "es": "Alternar sesión privada",
+      "fr": "Basculer la session privée",
+      "de": "Private Sitzung umschalten",
+      "ru": "Переключить приватную сессию",
+      "pt": "Alternar sessão privada"
+    },
+    "持久会话 #{id}": {
+      "en": "Session #{id}"
+    },
+    "PA 会话": {
+      "en": "PA Session"
+    },
+    "正在连接 PA 会话…": {
+      "en": "Connecting to PA session…"
+    },
+    "正在回复…": {
+      "en": "Responding…"
+    },
+    "思考过程": {
+      "en": "Thinking"
+    },
+    "工具调用": {
+      "en": "Tool call"
+    },
+    "停止": {
+      "en": "Stop"
+    },
+    "切换模型": {
+      "en": "Switch model"
+    },
+    "模型已切换为 {model}。": {
+      "en": "Model switched to {model}."
+    },
+    "切换模型失败，请稍后重试。": {
+      "en": "Failed to switch model. Please try again."
+    },
+    "Enter 发送": {
+      "en": "Enter to send"
+    },
+    "PA 视图": {
+      "en": "PA views"
+    },
+    "运行时与模型设置": {
+      "en": "Runtime and model settings"
+    },
+    "默认运行时": {
+      "en": "Default runtime"
+    },
+    "运行时": {
+      "en": "Runtime"
+    },
+    "切换运行时": {
+      "en": "Switch runtime"
+    },
+    "已连 {n} 台设备": {
+      "en": "{n} devices connected"
+    },
+    "对话": {
+      "en": "Chat"
+    },
+    "请结合这条提案帮我分析风险与执行方案：{title}": {
+      "en": "Please analyze the risks and execution plan for this proposal: {title}"
+    },
+    "带入对话": {
+      "en": "Bring into chat"
+    },
+    "已汇总 {devices} 台在线设备 · {pending} 项待拍板。发送首条消息将自动创建持久 PA 会话并切入原生对话。": {
+      "en": "{devices} online devices · {pending} pending decisions. Send a message to start a persistent PA session in native chat."
+    },
+    "向 PA 下发任务、核对待拍板提案或跨设备协调…": {
+      "en": "Assign tasks to PA, review pending proposals, or coordinate across devices…"
+    },
+    "已切换至新 PA 会话，全部记忆档案已完整保留。": {
+      "en": "Switched to a new PA session with your memory profile preserved."
+    },
+    "运行时配置已更新。": {
+      "en": "Runtime settings updated."
+    },
+    "本地待处理": {
+      "en": "Local pending"
+    },
+    "已思考": {
+      "en": "Thought"
+    },
+    "调用 {n} 个工具": {
+      "en": "Used {n} tools"
+    },
+    "思考与工具调用": {
+      "en": "Thinking & tool calls"
+    },
+    "点击单条可编辑": {
+      "en": "Click any item to edit"
+    },
+    "PA 对话视图恢复中": {
+      "en": "Recovering PA chat view"
+    },
+    "对话流渲染遇到异常，请重新加载状态。": {
+      "en": "The conversation stream hit a rendering error. Please reconnect."
+    },
+    "关联提案 #{id}": {
+      "en": "Linked proposal #{id}"
+    },
+    "向 PA 下发任务、核对待拍板提案，或跨设备协调你的伙伴。": {
+      "en": "Assign tasks to PA, review pending proposals, or coordinate partners across devices."
+    },
+    "向 PA 下发任务、核对待拍板提案或跨设备协调，/ 调用指令，@ 文件或伙伴": {
+      "en": "Assign tasks to PA, review proposals, or coordinate across devices, / commands, @ files or partners"
+    },
+    "快捷插入上下文或指令": {
+      "en": "Quick insert context or commands"
+    },
+    "请核对当前 {n} 条待拍板提案并给出建议：": {
+      "en": "Please review the {n} pending proposals and share recommendations:"
+    },
+    "插入待拍板摘要": {
+      "en": "Insert pending proposals summary"
+    },
+    "请同步当前 {n} 台在线设备的伙伴状态：": {
+      "en": "Please sync partner status across {n} online devices:"
+    },
+    "插入设备与伙伴状态": {
+      "en": "Insert device & partner status"
+    },
+    "调用 / 指令": {
+      "en": "Insert / command"
+    },
+    "提及 @ 文件或伙伴": {
+      "en": "Mention @ file or partner"
+    },
+    "停止生成": {
+      "en": "Stop generating"
+    },
+    "跨设备伙伴状态": {
+      "en": "Cross-device partner status"
+    },
+    "同步设备 {device} 上伙伴「{partner}」的最新进展：": {
+      "en": "Sync the latest progress of partner \"{partner}\" on {device}:"
+    },
+    "汇总待拍板提案": {
+      "en": "Summarize pending proposals"
+    },
+    "梳理高优先级改动与风险建议": {
+      "en": "Review high-priority changes and risk notes"
+    },
+    "帮我汇总当前所有待拍板提案，按优先级列出风险评估和推荐动作。": {
+      "en": "Summarize all pending proposals with priority, risk assessment, and recommended actions."
+    },
+    "检查各设备伙伴状态": {
+      "en": "Check partner status"
+    },
+    "同步在线设备与运行中的任务": {
+      "en": "Sync online devices and active tasks"
+    },
+    "帮我检查当前所有在线设备上的伙伴状态与活跃任务进展。": {
+      "en": "Check partner status and active task progress across all online devices."
+    },
+    "核对记忆与品位卡": {
+      "en": "Review memory & taste profile"
+    },
+    "回顾 8 槽位偏好与验证规则": {
+      "en": "Review 8-slot preferences and verification rules"
+    },
+    "帮我回顾当前的品位卡配置与验证规则，看看是否有需要补充或更新的偏好。": {
+      "en": "Review my current taste profile slots and verification rules for any updates."
+    },
+    "新话题": {
+      "en": "New topic"
+    },
+    "归档中…": {
+      "en": "Archiving…"
+    },
+    "将当前对话蒸馏归档并开启新话题": {
+      "en": "Distill and archive current thread, then start a new topic"
+    },
+    "当前对话已蒸馏归档，已开启新话题": {
+      "en": "Current thread distilled and archived. New topic started."
+    },
+    "调度伙伴同步各项目进展": {
+      "en": "Coordinate partners on project progress"
+    },
+    "跨设备联络伙伴，汇总活跃任务与阻塞": {
+      "en": "Reach partners across devices to summarize active tasks and blockers"
+    },
+    "帮我调度各设备上的伙伴，同步当前各项目的最新进展与待解决阻塞。": {
+      "en": "Coordinate partners across devices and summarize current project progress and blockers."
+    },
+    "汇总待拍板与团队进化提案": {
+      "en": "Review pending & team evolution proposals"
+    },
+    "梳理高优先级改动与伙伴能力进化建议": {
+      "en": "Prioritize high-impact changes and partner evolution suggestions"
+    },
+    "帮我汇总当前所有待拍板提案与团队进化建议，按优先级列出风险评估和推荐动作。": {
+      "en": "Summarize all pending proposals and team evolution suggestions by priority with risk assessment and recommended actions."
+    },
+    "核对记忆与品位偏好": {
+      "en": "Review memory & taste preferences"
+    },
+    "回顾 8 槽位品位卡、验证规则与蒸馏记录": {
+      "en": "Review 8-slot taste profile, verification rules, and distilled episodes"
+    },
+    "帮我回顾当前的品位卡配置、验证规则与近期蒸馏记录，看看是否有需要补充或更新的偏好。": {
+      "en": "Review my taste profile slots, verification rules, and recent distilled episodes for any updates."
+    },
+    "伙伴记忆进化": {
+      "en": "Partner memory evolution"
+    },
+    "伙伴配置调优": {
+      "en": "Partner config tuning"
+    },
+    "新建伙伴提案": {
+      "en": "New partner proposal"
+    },
+    "已发起提案讨论，PA 正在实时分析。": {
+      "en": "Proposal discussion started. PA is analyzing in real time."
+    },
+    "提及伙伴或工作区": {
+      "en": "Mention partner or workspace"
+    },
+    "@ 提及伙伴或工作区": {
+      "en": "@ Mention partner or workspace"
+    },
+    "向 PA 下发任务、核对待拍板提案或跨设备协调，/ 调用指令，@ 伙伴或工作区": {
+      "en": "Assign tasks to PA, review proposals, or coordinate across devices — / for commands, @ for partners or workspaces"
+    },
+    "忙碌 · {n}": {
+      "en": "Busy · {n}"
+    },
+    "待命": {
+      "en": "Ready"
+    },
+    "未找到匹配的伙伴或工作区": {
+      "en": "No matching partners or workspaces"
+    },
+    "{n} 位伙伴": {
+      "en": "{n} partners"
+    },
+    "指挥 →": {
+      "en": "Direct →"
+    },
+    "暂无伙伴与活跃任务": {
+      "en": "No partners or active tasks yet"
+    },
+    "活跃任务": {
+      "en": "Active tasks"
+    },
+    "验证规则补丁": {
+      "en": "Verification DoD patch"
+    },
+    "路由规则修订": {
+      "en": "Delegation route revision"
+    },
+    "进化回滚 / 调优": {
+      "en": "Evolution revert / tune"
+    },
+    "巡检提案": {
+      "en": "Inspection proposal"
+    },
+    "返工率": {
+      "en": "Rework rate"
+    },
+    "首次通过率": {
+      "en": "First-pass approval"
+    },
+    "用户纠正率": {
+      "en": "User correction rate"
+    },
+    "每结案有效 Token": {
+      "en": "Effective tokens / resolved"
+    },
+    "持平": {
+      "en": "Unchanged"
+    },
+    "已验证 · Validated": {
+      "en": "Validated"
+    },
+    "已回滚 · Reverted": {
+      "en": "Reverted"
+    },
+    "试用评估 · Trial": {
+      "en": "Trial"
+    },
+    "路由规则": {
+      "en": "Delegation routes"
+    },
+    "进化配置": {
+      "en": "Evolution config"
+    },
+    "进化版本回滚 / 调优预览": {
+      "en": "Evolution rollback / tuning preview"
+    },
+    "验证规则补丁预览": {
+      "en": "Verification DoD patch preview"
+    },
+    "路由规则补丁预览": {
+      "en": "Delegation route patch preview"
+    },
+    "配置补丁预览": {
+      "en": "Config patch preview"
+    },
+    "伙伴进化补丁预览": {
+      "en": "Partner evolution patch preview"
+    },
+    "替换": {
+      "en": "Replace"
+    },
+    "合并": {
+      "en": "Merge"
+    },
+    "联络中": {
+      "en": "Contacting"
+    },
+    "已派单": {
+      "en": "Dispatched"
+    },
+    "排队中": {
+      "en": "Queued"
+    },
+    "派单中": {
+      "en": "Dispatching"
+    },
+    "{n} 条进化记录": {
+      "en": "{n} revisions"
+    },
+    "跨设备同步": {
+      "en": "Synced across devices"
+    },
+    "拉取最新并重试": {
+      "en": "Fetch latest & retry"
+    },
+    "进化版本与效果评估": {
+      "en": "Evolution revisions & evaluation"
+    },
+    "基线 vs 观测对比": {
+      "en": "Baseline vs observed"
+    },
+    "回滚中…": {
+      "en": "Reverting…"
+    },
+    "一键回滚": {
+      "en": "Revert"
+    },
+    "待观测": {
+      "en": "Awaiting samples"
+    },
+    "基线样本 {n}": {
+      "en": "Baseline n={n}"
+    },
+    "观测样本 {n}": {
+      "en": "Observed n={n}"
+    },
+    "暂无进化版本记录，批准验证规则或路由修订提案后会在此追踪效果。": {
+      "en": "No evolution revisions yet. Approved verification or routing patches will be evaluated here."
+    },
+    "该提案已被其他设备更新（版本冲突），请拉取最新状态后重试。": {
+      "en": "This proposal was updated on another device (version conflict). Fetch latest and retry."
+    },
+    "该提案已在其他设备处理完成，已同步最新状态。": {
+      "en": "This proposal was already resolved on another device. Synced latest state."
+    },
+    "记忆档案已被其他设备更新（版本冲突），请拉取最新档案后重试。": {
+      "en": "Memory profile was updated on another device (version conflict). Fetch latest and retry."
+    },
+    "已回滚进化版本 {id}。": {
+      "en": "Reverted evolution revision {id}."
+    },
+    "正在联系 {name} · {status}": {
+      "en": "Contacting {name} · {status}"
+    },
+    "在途派单 · {name} · {status}": {
+      "en": "In-flight dispatch · {name} · {status}"
+    },
+    "· 共 {n} 项在途": {
+      "en": "· {n} in flight"
+    },
+    "查看会话": {
+      "en": "View session"
+    },
+    "在途清单": {
+      "en": "In-flight list"
+    },
+    "另有 {n} 项改动": {
+      "en": "+{n} more changes"
+    },
+    "替身": {
+      "en": "Alter-Ego"
+    },
+    "替身准则与配置": {
+      "en": "Guidelines & settings"
+    },
+    "每日深度复盘": {
+      "en": "Daily reflections"
+    },
+    "每日自动复盘": {
+      "en": "Daily reflection"
+    },
+    "复盘 Cron": {
+      "en": "Reflection cron"
+    },
+    "自驱级别": {
+      "en": "Autonomy"
+    },
+    "L1 简单任务直接指导伙伴闭环": {
+      "en": "L1 Guide partners through simple tasks"
+    },
+    "仅观察并生成提案": {
+      "en": "Observe and propose only"
+    },
+    "架构告警阈值（次）": {
+      "en": "Fix threshold"
+    },
+    "保存策略": {
+      "en": "Save policy"
+    },
+    "保存文件": {
+      "en": "Save file"
+    },
+    "策略已保存": {
+      "en": "Policy saved"
+    },
+    "已保存并热同步至在线 PA": {
+      "en": "Saved and synced to the online PA"
+    },
+    "版本已变化，请复制草稿并刷新后重试": {
+      "en": "Version changed. Copy your draft and refresh before retrying."
+    },
+    "最近复盘": {
+      "en": "Last reflection"
+    },
+    "立即深度复盘": {
+      "en": "Run deep reflection"
+    },
+    "暂无复盘记录": {
+      "en": "No reflections yet"
+    },
+    "架构隐患": {
+      "en": "Architecture risks"
+    },
+    "有效 Token": {
+      "en": "Effective tokens"
+    },
+    "返工浪费": {
+      "en": "Rework waste"
+    },
+    "架构重构提案": {
+      "en": "Architecture refactoring"
+    },
+    "替身准则 · AGENT.md": {
+      "en": "Guidelines · AGENT.md"
+    },
+    "操作流程 · SOP.md": {
+      "en": "Procedures · SOP.md"
+    },
+    "派单": {
+      "en": "Assign"
+    },
+    "询问": {
+      "en": "Ask"
+    },
+    "替身档案": {
+      "en": "Alter-Ego file"
+    },
+    "已沉淀 {sop} 条 SOP · {pending} 项提案待审": {
+      "en": "{sop} SOPs · {pending} proposals pending"
+    },
+    "已沉淀 {sop} 条 SOP · 运行就绪": {
+      "en": "{sop} SOPs · Ready"
+    },
+    "正在读取 Git 同步状态…": {
+      "en": "Loading Git sync status…"
+    },
+    "尚未提交": {
+      "en": "No commits yet"
+    },
+    "最近同步 {time}": {
+      "en": "Last synced {time}"
+    },
+    "有未提交变更": {
+      "en": "Uncommitted changes"
+    },
+    "版本已变化，已自动刷新最新配置，请确认后重试": {
+      "en": "Config version changed; refreshed to latest, please review and retry"
+    },
+    "替身形象已保存": {
+      "en": "Identity saved"
+    },
+    "Git 同步已完成": {
+      "en": "Git sync completed",
+      "ja": "Git 同期が完了しました",
+      "es": "Sincronización Git completada",
+      "fr": "Synchronisation Git terminée",
+      "de": "Git-Synchronisierung abgeschlossen",
+      "ru": "Синхронизация Git завершена",
+      "pt": "Sincronização Git concluída"
+    },
+    "同步完成但存在提示：{error}": {
+      "en": "Synced with notice: {error}",
+      "ja": "同期しましたが通知があります：{error}",
+      "es": "Sincronizado con aviso: {error}",
+      "fr": "Synchronisé avec un avis : {error}",
+      "de": "Synchronisiert mit Hinweis: {error}",
+      "ru": "Синхронизировано с уведомлением: {error}",
+      "pt": "Sincronizado com aviso: {error}"
+    },
+    "替身形象": {
+      "en": "Identity"
+    },
+    "自定义名称与头像将即时同步到侧边栏置顶卡与对话视图": {
+      "en": "Custom name and avatar sync immediately to the sidebar card and chat view"
+    },
+    "保存形象": {
+      "en": "Save identity"
+    },
+    "替身名称": {
+      "en": "Name"
+    },
+    "1–80 字符，留空保存将恢复默认名称 PA": {
+      "en": "1–80 characters; leave blank to reset to PA"
+    },
+    "替身头像选择": {
+      "en": "Avatar selection"
+    },
+    "默认星芒图标": {
+      "en": "Default starburst"
+    },
+    "前往个性化创建头像 ↗": {
+      "en": "Create avatar in Personalization ↗"
+    },
+    "刷新头像库": {
+      "en": "Refresh library"
+    },
+    "Git 版本同步": {
+      "en": "Git version sync",
+      "ja": "Git バージョン同期",
+      "es": "Sincronización de versiones Git",
+      "fr": "Sync des versions Git",
+      "de": "Git-Versionssynchronisierung",
+      "ru": "Синхронизация версий Git",
+      "pt": "Sincronização de versões Git"
+    },
+    "保存 Git 设置": {
+      "en": "Save Git settings"
+    },
+    "立即同步": {
+      "en": "Sync now",
+      "ja": "今すぐ同期",
+      "es": "Sincronizar ahora",
+      "fr": "Synchroniser maintenant",
+      "de": "Jetzt synchronisieren",
+      "ru": "Синхронизировать сейчас",
+      "pt": "Sincronizar agora"
+    },
+    "自动复用共享记忆 Git 远端": {
+      "en": "Reuse Shared Memory Git remote"
+    },
+    "当前复用远端": {
+      "en": "Inherited remote"
+    },
+    "尚未配置共享记忆远端": {
+      "en": "No Shared Memory remote configured"
+    },
+    "同步分支": {
+      "en": "Sync branch"
+    },
+    "共享记忆尚未配置 Git 远端，可前往共享记忆配置，或关闭复用后单独填写远端地址。": {
+      "en": "Shared Memory has no Git remote yet. Configure it in Shared Memory or turn off reuse to set a custom remote."
+    },
+    "前往共享记忆配置 ↗": {
+      "en": "Configure in Shared Memory ↗"
+    },
+    "最近同步提示：{error}": {
+      "en": "Last sync notice: {error}",
+      "ja": "前回の同期通知：{error}",
+      "es": "Último aviso de sincronización: {error}",
+      "fr": "Dernier avis de synchronisation : {error}",
+      "de": "Letzter Sync-Hinweis: {error}",
+      "ru": "Последнее уведомление синхронизации: {error}",
+      "pt": "Último aviso de sincronização: {error}"
+    },
+    "偏好与标准": {
+      "en": "Preferences & Standards",
+      "ja": "好みと基準",
+      "es": "Preferencias y estándares",
+      "fr": "Préférences et normes",
+      "de": "Präferenzen und Standards",
+      "ru": "Предпочтения и стандарты",
+      "pt": "Preferências e padrões"
+    },
+    "近期活动轨迹": {
+      "en": "Recent Activity",
+      "ja": "最近のアクティビティ",
+      "es": "Actividad reciente",
+      "fr": "Activité récente",
+      "de": "Letzte Aktivitäten",
+      "ru": "Недавняя активность",
+      "pt": "Atividade recente"
+    },
+    "同步开关已归口至共享记忆 → Git 设置": {
+      "en": "Sync settings now live in Shared memory → Git settings",
+      "ja": "同期設定は共有メモリ → Git 設定に集約されました",
+      "es": "Los ajustes de sincronización ahora están en Memoria compartida → Ajustes de Git",
+      "fr": "Les réglages de synchronisation sont désormais dans Mémoire partagée → Paramètres Git",
+      "de": "Die Sync-Einstellungen liegen jetzt unter Gemeinsames Gedächtnis → Git-Einstellungen",
+      "ru": "Настройки синхронизации теперь в разделе Общая память → Настройки Git",
+      "pt": "As opções de sincronização agora ficam em Memória compartilhada → Configurações do Git"
+    },
+    "同时备份 PA 替身配置与复盘（kode-pa 分支）": {
+      "en": "Also back up PA identity config and reviews (kode-pa branch)",
+      "ja": "PA のペルソナ設定と振り返りもバックアップする（kode-pa ブランチ）",
+      "es": "Respaldar también la configuración y los informes del alter ego de PA (rama kode-pa)",
+      "fr": "Sauvegarder aussi la configuration et les revues de l'alter ego PA (branche kode-pa)",
+      "de": "PA-Persona-Konfiguration und Reviews ebenfalls sichern (Branch kode-pa)",
+      "ru": "Также сохранять конфигурацию PA-персоны и обзоры (ветка kode-pa)",
+      "pt": "Fazer backup também da configuração e das revisões da persona do PA (branch kode-pa)"
+    },
+    "私密会话（不参与记忆提炼与 PA 活动记录）": {
+      "en": "Private session (excluded from memory distillation and PA activity logs)",
+      "ja": "プライベートセッション（記憶の抽出と PA の活動記録には含まれません）",
+      "es": "Sesión privada (excluida de la destilación de memoria y del registro de actividad de PA)",
+      "fr": "Session privée (exclue de la distillation de la mémoire et du journal d'activité PA)",
+      "de": "Private Sitzung (ausgeschlossen von der Speicher-Destillation und dem PA-Aktivitätsprotokoll)",
+      "ru": "Приватная сессия (не участвует в извлечении памяти и журнале активности PA)",
+      "pt": "Sessão privada (excluída da destilação de memória e do registro de atividades do PA)"
+    },
+    "旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。": {
+      "en": "The legacy PA memory index is read-only. Move its content into Shared memory.",
+      "ja": "従来の PA メモリインデックスは編集できません。内容を共有メモリへ移行してください。",
+      "es": "El índice de memoria antiguo de PA es de solo lectura. Mueve su contenido a Memoria compartida.",
+      "fr": "L'ancien index de mémoire PA est en lecture seule. Déplacez son contenu vers Mémoire partagée.",
+      "de": "Der alte PA-Speicherindex ist schreibgeschützt. Verschieben Sie seinen Inhalt in Gemeinsames Gedächtnis.",
+      "ru": "Устаревший индекс памяти PA доступен только для чтения. Перенесите его содержимое в Общую память.",
+      "pt": "O índice de memória antigo do PA é somente leitura. Mova o conteúdo para Memória compartilhada."
+    },
+    "解锁": {
+      "en": "Unlock",
+      "ja": "ロック解除",
+      "es": "Desbloquear",
+      "fr": "Déverrouiller",
+      "de": "Entsperren",
+      "ru": "Разблокировать",
+      "pt": "Desbloquear"
+    },
+    "已恢复上下文": {
+      "en": "Context restored",
+      "ja": "コンテキストを復元しました",
+      "es": "Contexto restaurado",
+      "fr": "Contexte restauré",
+      "de": "Kontext wiederhergestellt",
+      "ru": "Контекст восстановлен",
+      "pt": "Contexto restaurado"
+    },
+    "恢复失败": {
+      "en": "Restore failed",
+      "ja": "復元失敗",
+      "es": "Error al restaurar",
+      "fr": "Échec de la restauration",
+      "de": "Wiederherstellung fehlgeschlagen",
+      "ru": "Сбой восстановления",
+      "pt": "Falha ao restaurar"
+    },
+    "撤销": {
+      "en": "Undo",
+      "ja": "元に戻す",
+      "es": "Deshacer",
+      "fr": "Annuler",
+      "de": "Rückgängig",
+      "ru": "Отменить",
+      "pt": "Desfazer"
+    },
+    "插话": {
+      "en": "Steer",
+      "ja": "割り込む",
+      "es": "Intervenir",
+      "fr": "Intervenir",
+      "de": "Eingreifen",
+      "ru": "Вмешаться",
+      "pt": "Intervir"
+    },
+    "回到主线": {
+      "en": "Return to main chat",
+      "ja": "メインに戻る",
+      "es": "Volver al chat principal",
+      "fr": "Retour au chat principal",
+      "de": "Zurück zum Hauptchat",
+      "ru": "Вернуться в основной чат",
+      "pt": "Voltar ao chat principal"
+    },
+    "审批": {
+      "en": "Approved",
+      "ja": "承認済み",
+      "es": "Aprobado",
+      "fr": "Approuvé",
+      "de": "Genehmigt",
+      "ru": "Одобрено",
+      "pt": "Aprovado"
+    },
+    "不支持插话，已排队": {
+      "en": "Steering unavailable. Message queued.",
+      "ja": "割り込み非対応のため待機中です",
+      "es": "Intervención no disponible. Mensaje en cola.",
+      "fr": "Intervention indisponible. Message en attente.",
+      "de": "Eingreifen nicht verfügbar. Nachricht eingereiht.",
+      "ru": "Вмешательство недоступно. Сообщение в очереди.",
+      "pt": "Intervenção indisponível. Mensagem na fila."
+    },
+    "正在整理上下文": {
+      "en": "Compacting context",
+      "ja": "コンテキストを整理中",
+      "es": "Compactando contexto",
+      "fr": "Compression du contexte",
+      "de": "Kontext wird komprimiert",
+      "ru": "Сжатие контекста",
+      "pt": "Compactando contexto"
+    },
+    "使用中自动沉淀，无需手动填写": {
+      "en": "Preferences are learned as you work. No setup needed.",
+      "ja": "使用中に自動学習します。入力は不要です。",
+      "es": "Se aprende con el uso. No hace falta configurar nada.",
+      "fr": "Apprentissage automatique au fil de votre travail, sans configuration.",
+      "de": "Wird bei der Nutzung gelernt. Keine Eingabe nötig.",
+      "ru": "Настройки запоминаются автоматически. Заполнять не нужно.",
+      "pt": "Aprende com o uso. Não é preciso configurar."
+    },
+    "无痕": {
+      "en": "Incognito",
+      "ja": "シークレット",
+      "es": "Incógnito",
+      "fr": "Privé",
+      "de": "Inkognito",
+      "ru": "Инкогнито",
+      "pt": "Anônimo"
+    },
+    "锁定": {
+      "en": "Lock",
+      "ja": "ロック",
+      "es": "Bloquear",
+      "fr": "Verrouiller",
+      "de": "Sperren",
+      "ru": "Заблокировать",
+      "pt": "Bloquear"
+    },
+    "不参与记忆提炼与 PA 活动记录": {
+      "en": "Excluded from memory extraction and PA activity logs",
+      "ja": "メモリ抽出と PA 活動記録の対象外",
+      "es": "Se excluye de la memoria y del registro de actividad de PA",
+      "fr": "Exclu de la mémoire et du journal d’activité PA",
+      "de": "Keine Speicherung in Gedächtnis oder PA-Aktivitätsprotokoll",
+      "ru": "Исключено из памяти и журнала действий PA",
+      "pt": "Excluído da memória e do registro de atividades de PA"
+    },
+    "手动": {
+      "en": "Manual",
+      "ja": "手動",
+      "es": "Manual",
+      "fr": "Manuel",
+      "de": "Manuell",
+      "ru": "Вручную",
+      "pt": "Manual"
+    },
+    "无痕会话": {
+      "en": "Incognito chat",
+      "ja": "シークレットチャット",
+      "es": "Chat de incógnito",
+      "fr": "Discussion privée",
+      "de": "Inkognito-Chat",
+      "ru": "Чат инкогнито",
+      "pt": "Chat anônimo"
+    },
+    "手动补充偏好": {
+      "en": "Add preferences manually",
+      "ja": "設定を手動で追加",
+      "es": "Añadir preferencias manualmente",
+      "fr": "Ajouter des préférences manuellement",
+      "de": "Einstellungen manuell ergänzen",
+      "ru": "Добавить настройки вручную",
+      "pt": "Adicionar preferências manualmente"
+    },
+    "撤回": {
+      "en": "Withdraw",
+      "ja": "取り消す",
+      "es": "Retirar",
+      "fr": "Retirer",
+      "de": "Zurückziehen",
+      "ru": "Отозвать",
+      "pt": "Retirar"
+    },
+    "排队发送": {
+      "en": "Queue message",
+      "ja": "送信待ちに追加",
+      "es": "Poner en cola",
+      "fr": "Mettre en file",
+      "de": "Einreihen",
+      "ru": "В очередь",
+      "pt": "Colocar na fila"
+    },
+    "重试重注": {
+      "en": "Retry restore",
+      "ja": "復元を再試行",
+      "es": "Reintentar restauración",
+      "fr": "Réessayer la restauration",
+      "de": "Erneut wiederherstellen",
+      "ru": "Повторить восстановление",
+      "pt": "Tentar restaurar novamente"
+    },
+    "服务暂不可用": {
+      "en": "Service unavailable",
+      "ja": "サービスを利用できません",
+      "es": "Servicio no disponible",
+      "fr": "Service indisponible",
+      "de": "Dienst nicht verfügbar",
+      "ru": "Сервис недоступен",
+      "pt": "Serviço indisponível"
+    },
+    "第 {n} 步": {
+      "en": "Step {n}",
+      "ja": "手順 {n}",
+      "es": "Paso {n}",
+      "fr": "Étape {n}",
+      "de": "Schritt {n}",
+      "ru": "Шаг {n}",
+      "pt": "Etapa {n}"
+    },
+    "自动沉淀": {
+      "en": "Learned",
+      "ja": "自動学習",
+      "es": "Aprendido",
+      "fr": "Appris",
+      "de": "Erlernt",
+      "ru": "Автоматически",
+      "pt": "Aprendido"
     }
   }
 }

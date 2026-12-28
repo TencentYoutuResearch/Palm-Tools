@@ -54,8 +54,8 @@ test('unused docked-panel reserve is dropped while real panels keep the upstream
   const css = runtimeCss()
   // Static contract: only the unused --dsh-chat-end-reserve changes, gated on
   // the actual panel DOM. Full-bleed wallpaper and macOS surface stay intact.
-  const rule = css.match(/html:not\(:has\(\[data-sidebar-right-panel\]\[data-sidebar-right-open\]\)\) \[data-conversation-content\]:has\(\[data-chat-aside\] \[data-session-panel-probe\]\[data-session-panel-reserve\]\):not\(:has\(\[data-chat-aside\] \[data-session-panel\]\)\)\{--dsh-chat-end-reserve:0px\}/)
-  assert.ok(rule, 'found the empty-reserve override with both real-panel guards')
+  const rule = css.match(/^\[data-conversation-content\]:has\(\[data-chat-aside\] \[data-session-panel-probe\]\[data-session-panel-reserve\]\):not\(:has\(\[data-chat-aside\] \[data-session-panel\]\)\)\{--dsh-chat-end-reserve:0px\}/m)
+  assert.ok(rule, 'found the empty-reserve override with the docked-panel guard')
   assert.doesNotMatch(css, /--kode-scene-width|--kode-scene-feather/)
   assert.match(css, /background-color:\s*var\(--dsw-alias-bg-base\)/)
 
@@ -111,8 +111,10 @@ test('unused docked-panel reserve is dropped while real panels keep the upstream
     panel.remove()
     document.getElementById('sidebar').setAttribute('data-sidebar-right-open', '')
     const withOpenSidebar = read()
+    document.querySelector('[data-chat-aside]').append(panel)
+    const withBoth = read()
     document.getElementById('sidebar').removeAttribute('data-sidebar-right-open')
-    document.getElementById('out').textContent = JSON.stringify({ withFix, withoutFix, withPanel, withOpenSidebar })
+    document.getElementById('out').textContent = JSON.stringify({ withFix, withoutFix, withPanel, withOpenSidebar, withBoth })
   </script>
 </body>
 </html>`
@@ -150,9 +152,8 @@ test('unused docked-panel reserve is dropped while real panels keep the upstream
       'scene wallpaper is full-bleed on root rather than confined to a ::before column')
     assert.equal(result.withFix.rootWidth, 1079)
 
-    // A real docked session panel or an opened right sidebar keeps the exact
-    // upstream reserve/inset geometry.
-    for (const name of ['withPanel', 'withOpenSidebar']) {
+    assert.deepEqual(result.withOpenSidebar, result.withFix)
+    for (const name of ['withPanel', 'withBoth']) {
       const state = result[name]
       assert.equal(state.reserve, result.withoutFix.reserve, `${name} keeps the reserve`)
       assert.equal(state.inset, result.withoutFix.inset, `${name} keeps the inset`)

@@ -101,12 +101,14 @@ export function registerMemoryApi(ctx, backend, { localBackend = false } = {}) {
         return send(200, await backend.call(DIGEST_PATH, settings))
       }
       if (input.action === 'git-configure') {
-        const { remote, branch, auto_sync, auto_push, sync_pending } = input
-        if (typeof remote !== 'string' || (branch !== undefined && typeof branch !== 'string') || [auto_sync, auto_push, sync_pending].some(value => typeof value !== 'boolean')) {
+        const { remote, branch, auto_sync, auto_push, sync_pending, backup_pa } = input
+        if (typeof remote !== 'string' || (branch !== undefined && typeof branch !== 'string') || [auto_sync, auto_push, sync_pending].some(value => typeof value !== 'boolean')
+          || (backup_pa !== undefined && typeof backup_pa !== 'boolean')) {
           return send(400, { error: 'Invalid Git sync configuration' })
         }
         gitRequest = true
-        return send(200, await backend.call(GIT_PATH, { remote, ...(branch === undefined ? {} : { branch }), auto_sync, auto_push, sync_pending }))
+        return send(200, await backend.call(GIT_PATH, { remote, ...(branch === undefined ? {} : { branch }), auto_sync, auto_push, sync_pending,
+          ...(backup_pa === undefined ? {} : { backup_pa }) }))
       }
       if (input.action === 'git-sync') {
         if (typeof input.pull_only !== 'boolean') return send(400, { error: 'Invalid Git sync mode' })

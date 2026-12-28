@@ -39,37 +39,23 @@ impl Client {
         };
         Ok(value)
     }
-    async fn owner() -> Result<Self> {
-        let path = std::env::var_os("KODE_WORKBENCH_CONNECTION")
-            .map(PathBuf::from)
-            .or_else(|| dirs::config_dir().map(|p| p.join("kode/workbench-connection.json")))
-            .context("Kode backend connection unavailable")?;
-        let connection: Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
-        let origin = connection["url"]
-            .as_str()
-            .context("Missing backend URL")?
-            .trim_end_matches('/')
-            .to_owned();
+    fn client(origin: String, token: String) -> Result<Self> {
+        let origin = origin.trim_end_matches('/').to_owned();
         let url = url::Url::parse(&origin)?;
-        if url.scheme() != "http"
-            || !matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"))
-            || url.username() != ""
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
+        let loopback = match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(url::Host::Domain(domain)) => domain == "localhost",
+            None => false,
+        };
+        if url.scheme() != "http" || !loopback || url.username() != ""
+            || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
             || url.path() != "/"
         {
-            bail!("Shared session MCP requires an authenticated loopback backend")
+            bail!("Shared session MCP requires an authenticated loopback backend");
         }
-        let owner = tokio::fs::read_to_string(
-            connection["token_file"]
-                .as_str()
-                .context("Missing backend credential file")?,
-        )
-        .await?;
-        let client = Self {
+        Ok(Self {
             http: reqwest::Client::builder()
-                // Only authenticated HTTP loopback URLs pass validation.
                 .no_proxy()
                 .tls_built_in_root_certs(false)
                 .timeout(Duration::from_secs(35))
@@ -77,12 +63,30 @@ impl Client {
                 .build()?,
             origin,
             catalog: None,
-            token: owner.trim().into(),
-        };
-        Ok(client)
+            token,
+        })
+    }
+
+    async fn owner() -> Result<Self> {
+        let path = std::env::var_os("KODE_WORKBENCH_CONNECTION")
+            .map(PathBuf::from)
+            .or_else(|| dirs::config_dir().map(|p| p.join("kode/workbench-connection.json")))
+            .context("Kode backend connection unavailable")?;
+        let connection: Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+        let origin = connection["url"].as_str().context("Missing backend URL")?;
+        let owner = tokio::fs::read_to_string(
+            connection["token_file"].as_str().context("Missing backend credential file")?,
+        ).await?;
+        Self::client(origin.into(), owner.trim().into())
     }
     async fn bootstrap() -> Result<Self> {
-        let mut client = Self::owner().await?;
+        let mut client = if let Ok(origin) = std::env::var("KODE_SESSION_MCP_ORIGIN") {
+            let token = crate::saved_bridge_token(&crate::state_path()?)
+                .context("Missing headless bridge credential")?;
+            Self::client(origin, token)?
+        } else {
+            Self::owner().await?
+        };
         let native_id: u64 = std::env::var("KODE_SESSION_ID")?.parse()?;
         let process_id: u64 = std::env::var("KODE_GUI_PROCESS_ID")?.parse()?;
         let mut last = None;
@@ -214,6 +218,7 @@ impl Client {
                     "target":{"node_id":args["node_id"],"session_id":args["session_id"]},
                     "content":args["content"],"idempotency_key":args["idempotency_key"],"in_reply_to":args["in_reply_to"]
                 });
+                if let Some(chain) = args.get("delegation_chain") { body["delegation_chain"] = chain.clone(); }
                 if let Some(images) = args.get("images") { body["images"] = images.clone(); }
                 if let Some(interrupt) = args.get("interrupt") { body["interrupt"] = interrupt.clone(); }
                 if let Some(title) = args.get("title").filter(|_| tool["inputSchema"]["properties"].get("title").is_some()) {
@@ -266,6 +271,7 @@ fn tool_definitions(message_titles: bool, queued_messages: bool) -> Vec<Value> {
     let mut send_properties = json!({
         "node_id":{"type":"string"},"session_id":{"type":"string"},"content":{"type":"string"},
         "idempotency_key":{"type":"string"},"in_reply_to":{"type":"string"},
+        "delegation_chain":{"type":"array","items":{"type":"string"}},
         "images":{"type":"array","items":{"type":"string"},"description":"Local image paths relative to the sending session workspace."}
     });
     let mut send_description = "Send a request or reply to another conversation. Delivery is not task completion. For long tasks, ask the peer to send the result and end your turn when your own work is done. Its reply wakes your idle session. Reuse idempotency_key only for a retry; reply with in_reply_to. Start the final reply with “状态：完成” or “Status: complete” only when the requested work is finished.".to_owned();
@@ -346,10 +352,35 @@ async fn dispatch(slot: &mut Option<Client>, method: &str, name: &str, args: &Va
     }
 }
 
+pub(crate) fn headless_origin(ctx: &crate::Ctx) -> Option<String> {
+    let addr = (*ctx.listen_addr.lock())?;
+    let ip = if addr.is_ipv4() {
+        std::net::Ipv4Addr::LOCALHOST.into()
+    } else {
+        std::net::Ipv6Addr::LOCALHOST.into()
+    };
+    Some(format!("http://{}", std::net::SocketAddr::new(ip, addr.port())))
+}
+
+pub(crate) fn session_mcp_command() -> Option<(PathBuf, Vec<&'static str>)> {
+    if let Ok(binary) = std::env::current_exe() {
+        if binary.file_stem().is_some_and(|name| name == "kode") {
+            return Some((binary, vec!["--kode-session-mcp"]));
+        }
+    }
+    let root = runtime::runtime_dir()?;
+    let (name, args) = if cfg!(windows) {
+        ("shared-session-mcp.exe", vec!["--kode-session-mcp"])
+    } else {
+        ("shared-session-mcp", Vec::new())
+    };
+    let launcher = root.join(name);
+    launcher.is_file().then_some((launcher, args))
+}
+
 pub async fn run() -> Result<()> {
     let active = kode_memory::runtime_context::is_active(None)
-        && std::env::var_os("KODE_GUI_PROCESS_ID").is_some()
-        && std::env::var("KODE_BACKEND_KEY").is_ok_and(|key| kode_memory::runtime_context::uses_shared_services(&key));
+        && std::env::var_os("KODE_GUI_PROCESS_ID").is_some();
     let backend = std::env::var("KODE_BACKEND_KEY").unwrap_or_default();
     let enrolled = active && runtime::shared_defaults().contains(&backend);
     let shadow = active && runtime::shadow_enabled(&backend);
@@ -372,7 +403,7 @@ pub async fn run() -> Result<()> {
         let response=async {
             if method=="initialize" {return Ok(json!({"protocolVersion":request["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),"capabilities":{"tools":{}},"serverInfo":{"name":"kode-shared-services","version":env!("CARGO_PKG_VERSION")}}))}
             if method=="ping" {return Ok(json!({}))}
-            if !active {return if method=="tools/list"{Ok(json!({"tools":[]}))}else{bail!("Session tools require a Kode-owned GUI session")}}
+            if !active {return if method=="tools/list"{Ok(json!({"tools":[]}))}else{bail!("Session tools require a Kode-owned session")}}
             let name = request["params"]["name"].as_str().unwrap_or_default();
             let args = &request["params"]["arguments"];
             let started = std::time::Instant::now();

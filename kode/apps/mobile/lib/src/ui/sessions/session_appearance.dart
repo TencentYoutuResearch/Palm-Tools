@@ -68,6 +68,7 @@ class SessionStatusAvatar extends ConsumerWidget {
   final SessionActivity activity;
   final double size;
   final SessionImageRef? avatarImage;
+  final String? partnerName;
 
   const SessionStatusAvatar({
     super.key,
@@ -76,6 +77,7 @@ class SessionStatusAvatar extends ConsumerWidget {
     required this.activity,
     this.size = 38,
     this.avatarImage,
+    this.partnerName,
   });
 
   @override
@@ -89,7 +91,8 @@ class SessionStatusAvatar extends ConsumerWidget {
         ? ref.watch(botAvatarImagesProvider)
         : null;
     final avatarRef = avatarImage ?? session?.avatarImage ?? botImages?[botId];
-    if (avatarRef == null) {
+    final name = partnerName;
+    if (avatarRef == null && name == null) {
       return BackendStatusAvatar(
         backendKey: backendKey,
         activity: activity,
@@ -100,7 +103,20 @@ class SessionStatusAvatar extends ConsumerWidget {
     final colors = Theme.of(context).colorScheme;
     final strings = AppStrings.of(context);
     final badgeSize = (size * 0.30).clamp(9.0, 12.0);
-    final radius = BorderRadius.circular(size * 0.32);
+    final radius = BorderRadius.circular(size * (name == null ? .32 : .5));
+    final fallback = name == null || name.isEmpty
+        ? BackendAvatar(backendKey: backendKey, size: size)
+        : CircleAvatar(
+            backgroundColor: colors.primaryContainer,
+            foregroundColor: colors.onPrimaryContainer,
+            child: Text(
+              String.fromCharCode(name.runes.first).toUpperCase(),
+              style: TextStyle(
+                fontSize: size * .38,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          );
 
     return Semantics(
       label: activity.semantics(strings),
@@ -116,12 +132,13 @@ class SessionStatusAvatar extends ConsumerWidget {
                 Positioned.fill(
                   child: ClipRRect(
                     borderRadius: radius,
-                    child: SyncedImage(
-                      imageRef: avatarRef,
-                      fit: BoxFit.cover,
-                      fallback: (_) =>
-                          BackendAvatar(backendKey: backendKey, size: size),
-                    ),
+                    child: avatarRef == null
+                        ? fallback
+                        : SyncedImage(
+                            imageRef: avatarRef,
+                            fit: BoxFit.cover,
+                            fallback: (_) => fallback,
+                          ),
                   ),
                 ),
                 if (activity.hasStatusDot)
@@ -183,10 +200,10 @@ class SessionBackgroundLayer extends StatelessWidget {
           color.withValues(alpha: color.a * opacity),
       ],
     );
-    final imageOpacity = compact ? (dark ? 0.38 : 0.28) : (dark ? 0.24 : 0.16);
+    final imageOpacity = compact ? (dark ? 0.38 : 0.28) : (dark ? 0.45 : 0.34);
     final gradientOpacity = compact
         ? (dark ? 0.34 : 0.22)
-        : (dark ? 0.20 : 0.12);
+        : (dark ? 0.32 : 0.22);
     return RepaintBoundary(
       child: IgnorePointer(
         child: Stack(
@@ -223,8 +240,8 @@ class SessionBackgroundLayer extends StatelessWidget {
                           base.withValues(alpha: dark ? 0.24 : 0.38),
                         ]
                       : [
-                          base.withValues(alpha: dark ? 0.72 : 0.78),
-                          base.withValues(alpha: dark ? 0.86 : 0.88),
+                          base.withValues(alpha: dark ? 0.38 : 0.48),
+                          base.withValues(alpha: dark ? 0.58 : 0.66),
                         ],
                 ),
               ),

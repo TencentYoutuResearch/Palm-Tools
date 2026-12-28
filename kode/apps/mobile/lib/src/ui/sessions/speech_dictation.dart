@@ -83,7 +83,7 @@ class SpeechDictationController extends ChangeNotifier {
   bool _permissionDenied = false;
   double _soundLevel = 0;
   String _latestSegmentText = '';
-  SpeechInputLanguage _language = SpeechInputLanguage.mandarin;
+  SpeechInputLanguage _language;
 
   int _generation = 0;
   String _basePrefix = '';
@@ -91,7 +91,11 @@ class SpeechDictationController extends ChangeNotifier {
   final SplayTreeMap<int, String> _segments = SplayTreeMap<int, String>();
   final Map<int, String> _rebaseCutoffs = <int, String>{};
 
-  SpeechDictationController({required this.engine, required this.onTranscript});
+  SpeechDictationController({
+    required this.engine,
+    required this.onTranscript,
+    this._language = SpeechInputLanguage.mandarin,
+  });
 
   bool get listening => _listening;
   bool get starting => _starting;

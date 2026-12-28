@@ -23,7 +23,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
   await Promise.all([mkdir(home), mkdir(project), mkdir(child)])
   const fixtures = [
     ['tests.js', project, 'export const ok = true'],
-    ['talk.html', child, '<h1>Code review</h1>'],
+    ['talk.html', child, '<!DOCTYPE html><html><head><title>Review</title></head><body><h1>Code review</h1></body></html>'],
     ['pond.png', project, png],
   ]
   for (const [name, directory, contents] of fixtures) await writeFile(join(directory, name), contents)
@@ -81,6 +81,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     attachmentKind: path => path.endsWith('.png') ? 'image' : 'file', Failure: 'failure',
     openKodeImageViewer: image => { openedImages.push(image) },
     fetchHost, AbortController, TextDecoder, URLSearchParams, kodeT: text => text,
+    CSS: { escape: value => value }, clearTimeout, document: { addEventListener() {} },
     useState(initial) {
       const index = cursor++
       if (!(index in hookSlots)) hookSlots[index] = initial
@@ -120,7 +121,8 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     const { type: Preview, props } = ui.ConversationPreviewTab({ useTabInfo: () => ({ tab }) })
     hookSlots = []; cursor = 0; effects = []
     const first = Preview(props)
-    for (const effect of effects) effect()
+    const cleanups = effects.map(effect => effect())
+    t.after(() => cleanups.forEach(cleanup => cleanup?.()))
     effects = null
     if (name.endsWith('.png')) {
       const [loading, button] = first.children.slice(-2)
@@ -153,12 +155,42 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     } else {
       for (let i = 0; hookSlots[0] === null && !hookSlots[1] && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 10))
       cursor = 0
-      const body = Preview(props).children.at(-1)
+      const render = (previewProps = props) => { cursor = 0; return Preview(previewProps) }
+      const toggle = tree => findNode(tree, node => typeof node.props?.['aria-pressed'] === 'boolean')
+      const tree = render()
+      assert.equal(tree.children[0].props.inert, true)
+      const body = tree.children.at(-1)
       assert.equal(body.type, name.endsWith('.html') ? 'iframe' : 'pre')
       if (body.type === 'iframe') {
         assert.equal(body.props.sandbox, '')
-        assert.ok(body.props.srcDoc.endsWith(expected))
-      } else assert.equal(body.children[0], expected)
+        assert.match(body.props.srcDoc, /^<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy"/)
+        assert.equal(toggle(tree).props['aria-pressed'], false)
+        toggle(tree).props.onClick()
+        const enabled = render()
+        const frame = enabled.children.at(-1)
+        assert.equal(frame.props.sandbox, 'allow-scripts')
+        assert.doesNotMatch(frame.props.sandbox, /allow-same-origin/)
+        assert.match(frame.props.srcDoc, /script-src 'unsafe-inline';.*connect-src 'none'/)
+        assert.notEqual(frame.props.key, body.props.key)
+        toggle(enabled).props.onClick()
+        assert.equal(render().children.at(-1).props.sandbox, '')
+        toggle(render()).props.onClick()
+        assert.equal(render({ ...props, file: { ...props.file, path: 'next.HTML' } }).children.at(-1).props.sandbox, '')
+        assert.equal(render().children.at(-1).props.sandbox, '')
+        toggle(render()).props.onClick()
+        hookSlots[0] += '\n'
+        assert.equal(render().children.at(-1).props.sandbox, '')
+        scope.window.kodeDesktop = {}
+        scope.window.kodeHost = { version: 1 }
+        assert.equal(render().children.at(-1).props.sandbox, 'allow-scripts')
+        toggle(render()).props.onClick()
+        assert.equal(render().children.at(-1).props.sandbox, '')
+        assert.equal(render({ ...props, file: { ...props.file, path: 'next.htm' } }).children.at(-1).props.sandbox, 'allow-scripts')
+        scope.window = {}
+      } else {
+        assert.ok(!toggle(tree))
+        assert.equal(body.children[0], expected)
+      }
     }
   }
   // The native mention seat says "missing" for paths outside its workspace.
@@ -358,9 +390,13 @@ test('headless Chromium box-model: .kode-preview-actions <a> and <button> match 
         else resolve(msg.result)
       }
     })
+    ws.addEventListener('close', event => {
+      for (const { reject, method } of pending.values()) reject(new Error(`CDP closed (${event.code}) during ${method}`))
+      pending.clear()
+    })
     const cdp = (method, params = {}) => new Promise((resolve, reject) => {
       const id = nextId++
-      pending.set(id, { resolve, reject })
+      pending.set(id, { resolve, reject, method: method + ' ' + params.expression?.slice(0, 90) })
       ws.send(JSON.stringify({ id, method, params }))
     })
 
@@ -606,6 +642,131 @@ test('headless Chromium box-model: .kode-preview-actions <a> and <button> match 
         borderTopColor: buttonFocus.borderTopColor,
       },
     )
+    const artifact = process.env.KODE_PREVIEW_CHROME_ARTIFACT
+    const mobile = artifact ? readFileSync('/tmp/kode-ui-mockups/mobile-affectui/preview.html', 'utf8')
+      : '<html><body><main></main><script>document.querySelector("main").textContent = "Script rendered"</script></body></html>'
+    const identity = JSON.stringify(['/tmp/mobile-affectui/preview.html', 'local', undefined, 's'])
+    const fixtureHtml = `<!doctype html>
+      <style>${css}
+        body{margin:0;background:#f4f5f7;color:#252830;font:14px system-ui;
+          --dsw-alias-label-primary:#252830;--dsw-alias-label-secondary:#535968;
+          --dsw-alias-bg-module-platform:#fff;--dsw-alias-border-l:#aab0bd}
+        body.dark{background:#15171c;color:#f5f6f8;
+          --dsw-alias-label-primary:#f5f6f8;--dsw-alias-label-secondary:#acb3c2;
+          --dsw-alias-bg-module-platform:#262933;--dsw-alias-border-l:#686e7e}
+        [role=tab]{width:max-content;padding:10px 16px} .kode-preview-tab{height:675px}
+      </style><div role="tab" tabindex="0" aria-selected="true"><span>preview.html</span></div><div id="fixture"></div>`
+    const fixtureScript = `(() => {
+      const path = '/tmp/mobile-affectui/preview.html'
+      const identity = ${JSON.stringify(identity)}
+      window.kodeDesktop = { revealPath: async () => {} }
+      window.kodeHost = { version: 1 }
+      document.querySelector('[role=tab] span').dataset.kodePreviewTitle = identity
+      const render = (tag, props, ...children) => {
+        const el = document.createElement(tag)
+        for (const [key, value] of Object.entries(props ?? {})) {
+          if (value == null || key === 'key') continue
+          if (key === 'className') el.className = value
+          else if (key === 'style') Object.assign(el.style, { ...value, left: value.left + 'px' })
+          else if (typeof value === 'function') el.addEventListener(key.slice(2).toLowerCase(), value)
+          else if (key === 'inert') el.inert = value
+          else el.setAttribute(key === 'srcDoc' ? 'srcdoc' : key, value)
+        }
+        for (const child of children) if (child != null && child !== false) el.append(child)
+        return el
+      }
+      const h = render
+      const values = [${JSON.stringify(mobile)}]
+      const effects = []
+      let cursor = 0
+      const useState = initial => {
+        const index = cursor++
+        if (!(index in values)) values[index] = initial
+        return [values[index], value => {
+          values[index] = value
+          const card = document.querySelector('.kode-preview-glass')
+          card.inert = value === null
+          card.style.left = (value ?? 8) + 'px'
+        }]
+      }
+      const useEffect = effect => effects.push(effect)
+      const attachmentKind = () => 'file', conversationMediaSource = () => '', transport = null
+      const previewReferenceAction = () => () => {}, previewMediaTrigger = () => ({})
+      const workspaceFileUrl = () => '#', kodeT = text => text
+      const useMarkdownDelegate = () => ({})
+      ${section('  function ConversationFilePreview', '  function InlineFileChat')}
+      document.querySelector('#fixture').append(ConversationFilePreview({ file: { path, host: 'local', sessionId: 's' }, tabPreview: true }))
+      effects[0]()
+    })()`
+    const fixtureServer = createServer((req, res) => {
+      if (req.url === '/fixture.js') {
+        res.setHeader('Content-Type', 'application/javascript')
+        res.end(fixtureScript)
+      } else {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8')
+        res.end(fixtureHtml + '<script src="/fixture.js"></script>')
+      }
+    })
+    fixtureServer.listen(0, '127.0.0.1')
+    await once(fixtureServer, 'listening')
+    try {
+      const loading = new Promise(resolve => {
+        const listener = event => {
+          if (JSON.parse(String(event.data)).method !== 'Page.loadEventFired') return
+          ws.removeEventListener('message', listener)
+          resolve()
+        }
+        ws.addEventListener('message', listener)
+      })
+      await cdp('Page.navigate', { url: `http://127.0.0.1:${fixtureServer.address().port}/` })
+      await Promise.race([loading, new Promise(resolve => setTimeout(resolve, 2000))])
+    } finally {
+      fixtureServer.close()
+    }
+    const point = selector => evalJs(`(() => {
+      const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    })()`)
+    const move = async selector => cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await point(selector) })
+    const hidden = () => evalJs("document.querySelector('.kode-preview-glass').inert")
+    const bodyTop = () => evalJs("document.querySelector('iframe').getBoundingClientRect().top")
+    const capture = async name => {
+      if (artifact) {
+        const frame = await cdp('Page.captureScreenshot', { format: 'png' })
+        await writeFile(artifact + '-' + name + '.png', Buffer.from(frame.data, 'base64'))
+      }
+    }
+    assert.equal(await evalJs("document.querySelector('iframe').getAttribute('sandbox')"), 'allow-scripts')
+    const initialTop = await bodyTop()
+    assert.equal(initialTop, await evalJs("document.querySelector('[role=tab]').getBoundingClientRect().bottom"))
+    for (const theme of ['light', 'dark']) {
+      await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 800, y: 12 })
+      await evalJs(`document.body.className = '${theme}'`)
+      assert.equal(await hidden(), true)
+      await capture(theme + '-hidden')
+      await move('[role=tab] span')
+      assert.equal(await hidden(), false)
+      assert.equal(await bodyTop(), initialTop)
+      await move('.kode-preview-glass a')
+      await new Promise(resolve => setTimeout(resolve, 180))
+      assert.equal(await hidden(), false)
+      assert.ok(await evalJs(`(() => {
+        const card = document.querySelector('.kode-preview-glass')
+        const bounds = card.getBoundingClientRect()
+        const actions = card.querySelector('.kode-preview-actions')
+        return bounds.left >= 0 && bounds.right <= innerWidth && actions.scrollWidth === actions.clientWidth
+      })()`))
+      await capture(theme + '-hover')
+      await evalJs("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+      assert.equal(await hidden(), true)
+    }
+    await evalJs("document.querySelector('[role=tab]').focus()")
+    assert.equal(await hidden(), false)
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown' })
+    assert.equal(await evalJs("document.activeElement.tagName"), 'A')
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' })
+    assert.equal(await hidden(), true)
+    assert.equal(await evalJs("document.activeElement.getAttribute('role')"), 'tab')
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()

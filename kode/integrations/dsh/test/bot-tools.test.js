@@ -284,3 +284,24 @@ test('tui-originated bot main sessions and adopted subtasks are recognized seaml
   assert.equal(listRes.bot, 'Kit')
 })
 
+
+test('partner proposals forward evidence using the session-scoped Bridge tool', async () => {
+  const calls = []
+  const signal = new AbortController().signal
+  const args = { title: 'Review coverage', proposal: {
+    category: 'test_gap',
+    evidence: [{ kind: 'test', ref: 'test/example.test.js', summary: 'A branch has no coverage' }],
+    impact: 'Cover the regression',
+    plan: [{ title: 'Add coverage' }],
+    risk: 'low',
+    cost: { tokens_est: 200, duration_min: 5, needs_worktree: true },
+    dedup_key: 'example-branch',
+  } }
+  const client = { call: async (...request) => { calls.push(request); return { task_id: 'proposal-1' } } }
+  const [, , , run] = botTools({}, agent('main-1'), client, async signal => { calls.push(['lineage', signal]) })
+    .find(([name]) => name === 'bot_proposal_create')
+  assert.equal((await run(args, signal)).task_id, 'proposal-1')
+  assert.deepEqual(calls, [['lineage', signal], ['/api/v1/messaging/session-tools/call',
+    { name: 'bot_proposal_create', arguments: args }, signal]])
+  assert.equal(scheduleSpec({ name: 'Inspection', instructions: 'Check coverage', evolution: true }).policy.evolution, true)
+})

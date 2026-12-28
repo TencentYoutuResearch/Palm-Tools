@@ -89,7 +89,11 @@ impl Store {
                 session_id INTEGER, session_uuid TEXT, workspace TEXT, summary TEXT NOT NULL DEFAULT '', error TEXT, seen INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL, finished INTEGER);
             CREATE INDEX IF NOT EXISTS bot_watch_runs_watch ON bot_watch_runs(watch_id, started);
             CREATE INDEX IF NOT EXISTS bot_watch_runs_session ON bot_watch_runs(session_id);
-            CREATE TABLE IF NOT EXISTS bot_tasks(id TEXT PRIMARY KEY, bot TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, status TEXT NOT NULL,
+            CREATE TABLE IF NOT EXISTS pa_proposal_outbox (
+                account TEXT NOT NULL, id TEXT NOT NULL, proposal TEXT NOT NULL,
+                PRIMARY KEY(account, id)
+             );
+             CREATE TABLE IF NOT EXISTS bot_tasks(id TEXT PRIMARY KEY, bot TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, status TEXT NOT NULL,
                 reason TEXT NOT NULL, payload TEXT NOT NULL, session_id INTEGER, session_uuid TEXT, due INTEGER, nudged INTEGER NOT NULL, last_activity INTEGER NOT NULL,
                 created INTEGER NOT NULL, updated INTEGER NOT NULL, closed INTEGER);
             CREATE INDEX IF NOT EXISTS bot_tasks_bot ON bot_tasks(bot, closed);
@@ -724,8 +728,99 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRecord> {
 }
 
 impl Store {
-    pub fn save_task(&self, t: &TaskRecord) -> Result<()> {
+    pub fn save_task(&self, task: &TaskRecord) -> Result<()> {
+        Self::write_task(&self.db.lock(), task)
+    }
+
+    pub(super) fn save_proposal_decision(&self, proposal: &TaskRecord, children: &[TaskRecord]) -> Result<()> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for child in children {
+            Self::write_task(&tx, child)?;
+        }
+        Self::write_task(&tx, proposal)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn save_approved_pa_config(
+        &self,
+        task: &TaskRecord,
+        account: Option<&[String; 3]>,
+    ) -> Result<()> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        Self::write_task(&tx, task)?;
+        if let Some(account) = account {
+            Self::write_pa_outbox(&tx, account, &super::pa_proposal(task.clone()))?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn save_pa_revision(
+        &self,
+        key: &str,
+        value: &Value,
+        outgoing: Option<(&[String; 3], &kode_relay_protocol::PaGlobalProposal)>,
+    ) -> Result<()> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO ext_state VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, serde_json::to_string(value)?],
+        )?;
+        if let Some((account, proposal)) = outgoing {
+            Self::write_pa_outbox(&tx, account, proposal)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn queue_pa_proposal(
+        &self,
+        account: &[String; 3],
+        proposal: &kode_relay_protocol::PaGlobalProposal,
+    ) -> Result<()> {
+        Self::write_pa_outbox(&self.db.lock(), account, proposal)
+    }
+
+    fn write_pa_outbox(
+        db: &rusqlite::Connection,
+        account: &[String; 3],
+        proposal: &kode_relay_protocol::PaGlobalProposal,
+    ) -> Result<()> {
+        db.execute(
+            "INSERT INTO pa_proposal_outbox(account, id, proposal) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account, id) DO NOTHING",
+            params![serde_json::to_string(account)?, proposal.id, serde_json::to_string(proposal)?],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn pending_pa_proposals(
+        &self,
+        account: &[String; 3],
+    ) -> Result<Vec<kode_relay_protocol::PaGlobalProposal>> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare(
+            "SELECT proposal FROM pa_proposal_outbox WHERE account=?1
+             ORDER BY (json_extract(proposal, '$.category') = 'pa_revision_summary'), rowid LIMIT 16",
+        )?;
+        let rows = stmt.query_map([serde_json::to_string(account)?], |row| row.get::<_, String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
+    pub(super) fn ack_pa_proposal(&self, account: &[String; 3], id: &str) -> Result<()> {
         self.db.lock().execute(
+            "DELETE FROM pa_proposal_outbox WHERE account=?1 AND id=?2",
+            params![serde_json::to_string(account)?, id],
+        )?;
+        Ok(())
+    }
+
+    fn write_task(db: &rusqlite::Connection, t: &TaskRecord) -> Result<()> {
+        db.execute(
             "INSERT INTO bot_tasks VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(id) DO UPDATE SET
              kind=excluded.kind,title=excluded.title,detail=excluded.detail,status=excluded.status,reason=excluded.reason,payload=excluded.payload,
              session_id=excluded.session_id,session_uuid=excluded.session_uuid,due=excluded.due,nudged=excluded.nudged,last_activity=excluded.last_activity,
@@ -766,11 +861,40 @@ impl Store {
     }
 
     /// Open tasks, and ones closed since `closed_since`, newest first.
+    pub(super) fn proposal_history(&self, since: u64) -> Result<Vec<TaskRecord>> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare(&format!(
+            "{TASK_SELECT} WHERE kind='proposal' AND (created>=?1 OR updated>=?1) ORDER BY updated, id"
+        ))?;
+        let rows = stmt.query_map(params![since], task_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn evaluation_tasks(&self, since: i64, until: i64) -> Result<Vec<TaskRecord>> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare(&format!(
+            "{TASK_SELECT} WHERE kind='task' AND COALESCE(closed, created) BETWEEN ?1 AND ?2
+             ORDER BY COALESCE(closed, created), id",
+        ))?;
+        let rows = stmt.query_map(params![since, until], task_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn tasks(&self, bot: Option<&str>, closed_since: u64) -> Result<Vec<TaskRecord>> {
         let db = self.db.lock();
         let mut stmt = db.prepare(&format!("{TASK_SELECT} WHERE (?1 IS NULL OR bot=?1) AND (closed IS NULL OR closed>=?2) ORDER BY updated DESC LIMIT 500"))?;
         // u64::MAX means open tasks only; SQLite integers are signed.
         let rows = stmt.query_map(params![bot, closed_since.min(i64::MAX as u64)], task_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn proposals(&self, pending: bool) -> Result<Vec<TaskRecord>> {
+        let db = self.db.lock();
+        let mut stmt = db.prepare(&format!(
+            "{TASK_SELECT} WHERE kind='proposal' AND (NOT ?1 OR status='needs_user')
+             ORDER BY updated DESC, id"
+        ))?;
+        let rows = stmt.query_map([pending], task_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

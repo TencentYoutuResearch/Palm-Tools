@@ -16,7 +16,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use kode_relay_protocol::{AgentFrame, CloudEnvelope, ServerFrame};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -157,6 +157,14 @@ async fn run(
             // Waiters learn the desktop is gone instead of timing out.
             device.setup_pending.clear();
             let _ = caller.persist_device(&device_id, device, epoch);
+            if let Some(db) = &caller.state_db {
+                let now = now_ms() as i64;
+                if let Err(error) = db.expire_pa_lease(&caller.user_id, &device_id, now)
+                    .and_then(|()| crate::pa::elect_online(db, &caller.user_id, &tenant, now))
+                {
+                    tracing::warn!(%error, "PA disconnect failover failed");
+                }
+            }
         }
     }
     crate::peer::announce(&tenant, &device_id, false);
@@ -368,6 +376,102 @@ fn handle_frame(
                 tracing::debug!(%device_id, ?reason, %detail, "peer frame dropped");
             }
         }
+        AgentFrame::PaLeaseRenew { pa_epoch } => {
+            handle_pa_fence(caller, tx, |db| {
+                db.renew_pa_lease(&caller.user_id, device_id, pa_epoch, now as i64)
+            });
+        }
+        AgentFrame::PaInboxAck {
+            pa_epoch,
+            message_ids,
+            active_session_id,
+            active_session,
+        } => {
+            handle_pa_fence(caller, tx, |db| {
+                let owns_lease = db.read_pa_state(&caller.user_id, now as i64)?.0
+                    .accepts(device_id, pa_epoch, now as i64);
+                let active_session_id = if owns_lease {
+                    pa_cloud_session(tenant.devices.get_mut(device_id).expect("sender device"),
+                        active_session_id.as_deref(), active_session)
+                } else {
+                    None
+                };
+                db.ack_pa_inbox(
+                    &caller.user_id,
+                    device_id,
+                    pa_epoch,
+                    now as i64,
+                    &message_ids,
+                    active_session_id.as_deref(),
+                )
+            });
+        }
+        AgentFrame::DeviceSummary(mut summary) => {
+            if let Some(db) = &caller.state_db {
+                let capabilities = &tenant.devices[device_id].capabilities;
+                if capabilities
+                    .iter()
+                    .any(|cap| cap == kode_relay_protocol::FEATURE_DEVICE_SUMMARY)
+                {
+                    let versions = std::mem::take(&mut summary.config_versions);
+                    match db.pending_pa_configs(&caller.user_id, &versions) {
+                        Ok(patches) => {
+                            for patch in patches {
+                                let _ = tx.send(ServerFrame::ConfigSync(patch));
+                            }
+                        }
+                        Err(error) => tracing::warn!(%error, "could not replay PA configuration"),
+                    }
+                    summary.device_id = device_id.to_owned();
+                    summary.online = true;
+                    let eligible = capabilities
+                        .iter()
+                        .any(|cap| cap == kode_relay_protocol::FEATURE_PA_HOST);
+                    summary.active_session_id = if eligible {
+                        pa_cloud_session(tenant.devices.get_mut(device_id).expect("sender device"),
+                            summary.active_session_id.as_deref(), summary.active_session.take())
+                    } else {
+                        summary.active_session = None;
+                        None
+                    };
+                    let device = tenant.devices.get_mut(device_id).expect("sender device");
+                    if let (Some(boot), Some(sessions)) = (device.boot_id.as_deref(), summary.partner_sessions.take()) {
+                        device.sessions.apply_partner_routes(boot, sessions, device.sync_enabled);
+                    }
+                    for task in &mut summary.partner_tasks {
+                        task.session_id = task.session_id.as_deref()
+                            .and_then(|id| id.parse().ok())
+                            .and_then(|id| device.sessions.cloud_id(device.boot_id.as_deref()?, id))
+                            .map(|id| id.to_string());
+                    }
+                    for contact in &mut summary.active_contacts {
+                        // Contacts are resolved by messaging identity at read time.
+                        contact.target_session_id = None;
+                    }
+                    match db.update_pa_summary(&caller.user_id, &summary, now as i64, eligible) {
+                        Ok(Some(grant)) => {
+                            let _ = tx.send(grant);
+                        }
+                        Ok(None) => {}
+                        Err(error) => tracing::warn!(%error, "could not write PA summary"),
+                    }
+                }
+            }
+        }
+        AgentFrame::PaEpisodeUpsert { episodes, threads } => {
+            if let Some(db) = &caller.state_db {
+                if tenant.devices[device_id].capabilities.iter()
+                    .any(|cap| cap == kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC)
+                {
+                    if let Err(error) = db.upsert_pa_activity(
+                        &caller.user_id, device_id, episodes, threads, now as i64,
+                    ) {
+                        tracing::warn!(%error, "PA activity batch rejected");
+                    }
+                }
+            }
+        }
+        AgentFrame::PaMemorySync { .. } => {}
         AgentFrame::Ping => {
             let _ = tx.send(ServerFrame::Pong);
         }
@@ -375,5 +479,42 @@ fn handle_frame(
             // Optional desktop liveness watermark: last_seen_ms was refreshed
             // above, and the mobile heartbeat is driven by StreamTracker.
         }
+    }
+}
+
+fn pa_cloud_session(
+    device: &mut crate::tenant::Device,
+    local_id: Option<&str>,
+    dto: Option<Value>,
+) -> Option<String> {
+    let local_id = local_id?.parse::<u64>().ok().filter(|id| *id != 0)?;
+    let boot = device.boot_id.as_deref()?;
+    let cloud_id = match dto {
+        Some(dto) if dto.is_object() => device.sessions.upsert(boot, local_id, dto).0,
+        _ => device.sessions.cloud_id(boot, local_id)?,
+    };
+    Some(cloud_id.to_string())
+}
+
+fn handle_pa_fence(
+    caller: &Caller,
+    tx: &mpsc::UnboundedSender<ServerFrame>,
+    apply: impl FnOnce(&crate::persistence::StateDb) -> anyhow::Result<bool>,
+) {
+    let Some(db) = &caller.state_db else {
+        return;
+    };
+    match apply(db) {
+        Ok(true) => {}
+        Ok(false) => match db.pa_epoch(&caller.user_id) {
+            Ok(current_epoch) => {
+                let _ = tx.send(ServerFrame::PaLeaseRevoked {
+                    current_epoch,
+                    reason: "stale_or_expired_lease".into(),
+                });
+            }
+            Err(error) => tracing::warn!(%error, "could not load PA epoch"),
+        },
+        Err(error) => tracing::warn!(%error, "could not write PA lease or inbox"),
     }
 }

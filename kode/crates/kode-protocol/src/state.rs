@@ -323,16 +323,18 @@ pub enum BotTaskKind {
     Task,
     Plan,
     Outbound,
+    Proposal,
 }
 
 impl BotTaskKind {
-    pub const ALL: [Self; 3] = [Self::Task, Self::Plan, Self::Outbound];
+    pub const ALL: [Self; 4] = [Self::Task, Self::Plan, Self::Outbound, Self::Proposal];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Task => "task",
             Self::Plan => "plan",
             Self::Outbound => "outbound",
+            Self::Proposal => "proposal",
         }
     }
 
@@ -765,7 +767,7 @@ mod tests {
         );
         assert_eq!(
             BotTaskKind::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
-            ["task", "plan", "outbound"]
+            ["task", "plan", "outbound", "proposal"]
         );
         assert_eq!(
             BotWatchRunStatus::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(),

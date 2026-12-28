@@ -377,7 +377,15 @@ fn memory_git_snapshot(root: &std::path::Path) -> Result<Value> {
 
 pub async fn memory_git_status(hub: &Hub) -> Result<Value> {
     let root = memory_vault(hub)?.root.clone();
-    tokio::task::spawn_blocking(move || memory_git_snapshot(&root)).await?
+    let mut status =
+        tokio::task::spawn_blocking(move || memory_git_snapshot(&root)).await??;
+    status["backup_pa"] = json!(super::pa_git_sync::backup_enabled(hub));
+    Ok(status)
+}
+
+/// The strong `Arc<Hub>` the PA Git worker needs, without changing its API.
+fn pa_hub(hub: &Hub) -> Option<Arc<Hub>> {
+    hub.ctx.upgrade()?.node_hub.lock().upgrade()
 }
 
 #[derive(Deserialize)]
@@ -388,11 +396,15 @@ pub struct MemoryGitOptions {
     auto_push: bool,
     auto_sync: bool,
     sync_pending: bool,
+    /// Owner switch in Shared memory → Git settings: back up PA alter-ego
+    /// config and reflections on the `kode-pa` branch.
+    backup_pa: Option<bool>,
 }
 
 pub async fn memory_git_configure(hub: &Hub, input: MemoryGitOptions) -> Result<Value> {
     let root = memory_vault(hub)?.root.clone();
-    tokio::task::spawn_blocking(move || {
+    let backup_pa = input.backup_pa;
+    let mut status = tokio::task::spawn_blocking(move || {
         let remote = input.remote.trim();
         // Git's helper::address syntax can invoke an external remote helper.
         anyhow::ensure!(
@@ -413,12 +425,29 @@ pub async fn memory_git_configure(hub: &Hub, input: MemoryGitOptions) -> Result<
         )?;
         memory_git_snapshot(&root)
     })
-    .await?
+    .await??;
+    if let Some(backup_pa) = backup_pa {
+        if let Some(pa) = pa_hub(hub) {
+            // Reuse the existing PA Git API so the switch stays compatible
+            // with older hosts; the PA page only shows status and Sync now.
+            let result = super::pa_git_sync::request(
+                &pa,
+                "PUT",
+                json!({"backup_pa": backup_pa}),
+            )
+            .await;
+            if let Err(error) = result {
+                anyhow::bail!("PA Git backup setting failed: {}", error.1);
+            }
+        }
+    }
+    status["backup_pa"] = json!(super::pa_git_sync::backup_enabled(hub));
+    Ok(status)
 }
 
 pub async fn memory_git_sync(hub: &Hub, pull_only: bool) -> Result<kode_memory::SyncReport> {
     let root = memory_vault(hub)?.root.clone();
-    tokio::task::spawn_blocking(move || {
+    let report = tokio::task::spawn_blocking(move || {
         kode_memory::git_sync::sync_background(
             &root,
             &kode_memory::git_sync::SyncOpts {
@@ -430,7 +459,17 @@ pub async fn memory_git_sync(hub: &Hub, pull_only: bool) -> Result<kode_memory::
             None,
         )
     })
-    .await?
+    .await??;
+    // One entry point owns both histories: a push of shared memory also backs
+    // up PA's alter-ego documents and reflections on the `kode-pa` branch.
+    if !pull_only && super::pa_git_sync::backup_enabled(hub) {
+        if let Some(pa) = pa_hub(hub) {
+            if let Err(error) = super::pa_git_sync::request(&pa, "POST", json!({})).await {
+                tracing::warn!(error = %error.1, "PA Git backup sync failed");
+            }
+        }
+    }
+    Ok(report)
 }
 
 #[derive(Deserialize)]
@@ -962,13 +1001,14 @@ mod tests {
     async fn memory_uses_backend_vault_binds_author_and_requires_review() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = crate::build_test_ctx(Default::default(), "test".into());
-        let hub = Hub::open(
+        let hub = Hub::open_with_agent_home(
             super::super::Config {
                 node_id: "memory-test".into(),
                 database: dir.path().join("backend.sqlite"),
                 peers: vec![],
             },
             &ctx,
+            dir.path().join("agent-home"),
         )
         .unwrap();
         let root = dir.path().join("memory");
@@ -1015,13 +1055,14 @@ mod tests {
                 .contains("disabled")
         );
         drop(hub);
-        let reopened = Hub::open(
+        let reopened = Hub::open_with_agent_home(
             super::super::Config {
                 node_id: "memory-test".into(),
                 database: dir.path().join("backend.sqlite"),
                 peers: vec![],
             },
             &ctx,
+            dir.path().join("agent-home"),
         )
         .unwrap();
         assert!(!settings(&reopened).unwrap().memory_enabled);

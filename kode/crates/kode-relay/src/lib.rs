@@ -16,7 +16,7 @@ use axum::{
     extract::DefaultBodyLimit,
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use parking_lot::Mutex;
@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use tower_http::trace::TraceLayer;
 
 mod agent;
+mod pa;
 pub mod identity;
 mod mobile;
 pub mod palm;
@@ -276,6 +277,11 @@ impl RelayState {
             // that device in a tenant no later request can reach.
             let in_use = Arc::strong_count(shared) > 1;
             let mut tenant = shared.lock();
+            if let Some(db) = self.inner.state_db.as_deref() {
+                if let Err(error) = pa::elect_online(db, user, &tenant, now as i64) {
+                    tracing::warn!(%error, "PA timeout failover failed");
+                }
+            }
             tenant.devices.retain(|id, device| {
                 device.apply_stream_gate(now);
                 device.creates.retain(|_, receipt| receipt.created_ms + create_ttl > now);
@@ -348,6 +354,27 @@ impl RelayState {
 pub fn build_router(state: RelayState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/api/v1/pa/state", get(pa::state))
+        .route("/api/v1/pa/threads/rotate", post(pa::rotate))
+        .route("/api/v1/pa/runtime", axum::routing::put(pa::runtime))
+        .route("/api/v1/pa/messages", post(pa::message))
+        .route("/api/v1/pa/git", get(pa::documents).put(pa::documents))
+        .route("/api/v1/pa/git/sync", post(pa::documents))
+        .route("/api/v1/pa/config", get(pa::documents).put(pa::documents))
+        .route("/api/v1/pa/files/:name", get(pa::documents).put(pa::documents))
+        .route("/api/v1/pa/reflections", get(pa::documents))
+        .route("/api/v1/pa/reflections/run", post(pa::documents))
+        .route("/api/v1/pa/reflections/:date", get(pa::documents))
+        .route("/api/v1/pa/document-sync", post(pa::document_sync).get(pa::document_versions))
+        .route("/api/v1/pa/rehydrate",post(pa::restore))
+        .route("/api/v1/pa/revisions", get(pa::revisions))
+        .route("/api/v1/pa/revisions/:id/revert", post(pa::revert_revision))
+        .route("/api/v1/pa/proposals", get(pa::proposals))
+        .route("/api/v1/pa/proposals/sync", put(pa::sync_proposal))
+        .route("/api/v1/pa/proposals/:id/review", post(pa::review))
+        .route("/api/v1/pa/profile", get(pa::profile).put(pa::update_profile))
+        .route("/api/v1/pa/profile/episodes", delete(pa::delete_episodes))
+        .route("/api/v1/pa/profile/episodes/:id", delete(pa::delete_episode))
         .route("/api/v1/healthz", get(healthz))
         .route("/api/v1/agent/ws", get(agent::upgrade))
         .route("/api/v1/account/devices", get(mobile::devices))
@@ -394,6 +421,7 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/auth/qr/handoff/:id", get(qr::poll))
         .route("/api/v1/auth/qr/handoff/:id/approve", post(qr::approve))
         .route("/api/v1/fs/list", get(setup::directories))
+        .route("/api/v1/model-quota", get(setup::model_quota))
         .route("/api/v1/memory/pending", get(setup::memory_pending))
         .route("/api/v1/memory/pending/:id/review", post(setup::memory_review))
         .route("/api/v1/memory/search", get(setup::memory_search))
@@ -453,6 +481,18 @@ pub fn build_router(state: RelayState) -> Router {
         .with_state(state)
 }
 
+const MOBILE_SESSION_CAPABILITIES: &[&str] = {
+    use kode_relay_protocol::session_capability::*;
+    &[
+        QUEUE_EDIT,
+        QUEUE_STEER,
+        WORKBENCH_BOTS,
+        SESSION_CURSOR,
+        SESSION_DISPATCH_CREATE,
+        INPUT_MODE,
+    ]
+};
+
 async fn healthz(axum::extract::State(state): axum::extract::State<RelayState>) -> Json<Value> {
     // Clients show only the sign-in methods listed here, in this order, and
     // ignore ids they do not know, so new methods need no client release.
@@ -465,6 +505,17 @@ async fn healthz(axum::extract::State(state): axum::extract::State<RelayState>) 
             .push(json!({"id": "palmx", "app_id": palmx.app_id, "base_url": palmx.base_url}));
     }
     login_methods.push(json!({"id": "email"}));
+    let mut capabilities = vec![kode_relay_protocol::FEATURE_PEER_LINK];
+    if state.sessions().is_some() {
+        capabilities.extend_from_slice(MOBILE_SESSION_CAPABILITIES);
+    }
+    if state.inner.state_db.is_some() {
+        capabilities.push(kode_relay_protocol::FEATURE_DEVICE_SUMMARY);
+        capabilities.push(kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC);
+        capabilities.push(kode_relay_protocol::FEATURE_PA_SESSION_ROTATE);
+        capabilities.push(kode_relay_protocol::FEATURE_PA_PARTNER_COMMS);
+        capabilities.extend([kode_relay_protocol::FEATURE_PA_GIT, kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS]);
+    }
     Json(json!({
         "status": "ok",
         "server_kind": "kode-relay",
@@ -472,8 +523,7 @@ async fn healthz(axum::extract::State(state): axum::extract::State<RelayState>) 
         "login_methods": login_methods,
         // Clients that see this ask sign-ins for relay sessions.
         "sessions": state.sessions().is_some(),
-        // Agent capabilities the relay forwards; desktops need no probe.
-        "capabilities": [kode_relay_protocol::FEATURE_PEER_LINK],
+        "capabilities": capabilities,
         "version": env!("CARGO_PKG_VERSION"),
         "deployment_id": std::env::var("KODE_RELAY_DEPLOYMENT_ID").ok(),
     }))

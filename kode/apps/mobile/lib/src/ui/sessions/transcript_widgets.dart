@@ -59,6 +59,7 @@ class _DisclosureHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
     final muted = colors.onSurfaceVariant;
     return Semantics(
       button: true,
@@ -66,20 +67,26 @@ class _DisclosureHeader extends StatelessWidget {
       label: semanticsLabel,
       excludeSemantics: true,
       child: InkWell(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(14),
         onTap: onTap,
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: colors.surfaceContainerHighest.withValues(alpha: .35),
-            borderRadius: BorderRadius.circular(12),
+            color: colors.surface.withValues(alpha: dark ? .52 : .64),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: dark
+                  ? Colors.white.withValues(alpha: .08)
+                  : Colors.white.withValues(alpha: .72),
+              width: .7,
+            ),
           ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 36),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
               child: Row(
                 children: [
-                  Icon(icon, size: 16, color: iconColor ?? muted),
+                  Icon(icon, size: 15, color: iconColor ?? muted),
                   const SizedBox(width: 8),
                   Flexible(
                     child: PulseText(
@@ -92,7 +99,7 @@ class _DisclosureHeader extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 2),
+                  const SizedBox(width: 4),
                   Icon(
                     open
                         ? Icons.keyboard_arrow_up_rounded
@@ -320,12 +327,21 @@ class _OutputBlockState extends State<OutputBlock> {
       height: 1.45,
       color: colors.onSurfaceVariant,
     );
+    final dark = colors.brightness == Brightness.dark;
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 6),
       decoration: BoxDecoration(
-        color: colors.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(10),
+        color: colors.surfaceContainerHighest.withValues(
+          alpha: dark ? .78 : .74,
+        ),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: dark
+              ? Colors.white.withValues(alpha: .08)
+              : Colors.black.withValues(alpha: .06),
+          width: .6,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

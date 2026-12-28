@@ -34,6 +34,13 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   // @include bot-watches.js
   // @include bot-connectors.js
   // @include bot-board.js
+  // @include proposal-inbox.js
+  const PaConversationBoundary = React.Component ? class extends React.Component {
+    state = { failed: false }
+    static getDerivedStateFromError() { return { failed: true } }
+    render() { return this.state.failed ? this.props.fallback : this.props.children }
+  } : ({ children }) => children
+  // @include pa-cockpit.js
   let openHubPage
   // @include bots-page.js
   // @include capability-hub.js
@@ -483,6 +490,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       }
     }, 'kode.session-names')
     // @include styles.js
+    installProposalInboxStyles(ctx)
+    installPaCockpitStyles(ctx)
     // @include memory-graph-styles.js
     ctx.slots.inject('conversation.hero.agentPreset', () => ctx.slots.register({ name: 'conversation.hero.agentPreset', id: 'kode-agent', inject: sessionId => ({ sessionId, sessions: ctx.sessions, remote: ctx.remote, slots: ctx.slots }) }, AgentControl))
     ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, HeroBrandMark))
@@ -517,6 +526,13 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         await scope.get('uiWorkspace')?.openSession(id)
       }
       openBotChat = openBotSession
+      scope.slots.inject('main', () => {
+        const KodePaMainPage = () => h(KodePaPage, {
+          sessions: scope.sessions,
+          openSession: openBotSession,
+        })
+        return scope.slots.register({ name: 'main', key: 'kode-pa' }, KodePaMainPage)
+      })
       scope.slots.inject('main', () => {
         const KodeMemoryMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeMemoryPage, { slots: scope.slots, openSession: openBotSession }))
         return scope.slots.register({ name: 'main', key: 'kode-memory' }, KodeMemoryMainPage)
@@ -598,6 +614,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         return () => { offPanel?.(); offDevices?.(); offTransport?.() }
       }, 'kode.device-panel-scope')
       closeKodePanel = () => { scope.layout.selectPanel(null) }
+      openPaPage = () => { scope.layout.selectPanel('kode-pa') }
       openBotsPage = () => { scope.layout.selectPanel('kode-bots') }
       openMemoryPage = target => {
         if (target && typeof requestMemoryPageTarget === 'function') requestMemoryPageTarget(target)
@@ -617,6 +634,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       window.addEventListener?.('keydown', onMemoryShortcut)
       scope.effect(() => () => {
         closeKodePanel = undefined
+        openPaPage = undefined
         openBotsPage = undefined
         openMemoryPage = undefined
         openHubPage = undefined

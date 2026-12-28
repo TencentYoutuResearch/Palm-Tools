@@ -1,4 +1,4 @@
-import { previewAllowed } from './web-policy.mjs'
+import { guardSubframeNavigation, previewAllowed } from './web-policy.mjs'
 import { BrowserWindow, powerMonitor, WebContentsView, app, session, shell } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -146,7 +146,7 @@ export class Views {
     if (config.localDsh) {
       const configDir = process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support')
         : process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
-      const connection = process.env.KODE_WORKBENCH_CONNECTION ?? (configDir && join(configDir, 'kode', 'workbench-connection.json'))
+      const connection = process.env.KODE_WORKBENCH_CONNECTION || (configDir && join(configDir, 'kode', 'workbench-connection.json'))
       const owner = connection && await readFile(connection + '.dsh-view.json', 'utf8').then(JSON.parse).catch(() => null)
       if (this.isCreateAborted(id)) return null
       try {
@@ -227,7 +227,11 @@ export class Views {
     })
     const allowed = candidate => { try { return new URL(candidate).origin === url.origin } catch { return false } }
     contents.on('will-navigate', (event, candidate) => { if (!allowed(event.url ?? candidate)) event.preventDefault() })
-    contents.on('will-redirect', (event, candidate) => { if (!allowed(event.url ?? candidate)) event.preventDefault() })
+    if (config.localDsh) guardSubframeNavigation(contents, url.origin)
+    contents.on('will-redirect', (event, candidate) => {
+      if (config.localDsh && event.isMainFrame === false) return
+      if (!allowed(event.url ?? candidate)) event.preventDefault()
+    })
     contents.setWindowOpenHandler(details => {
       const island = this.desktop.windowOpen(current, details)
       if (island) return island

@@ -1477,6 +1477,13 @@ export class RuntimeBridge {
         if (!mode || !presets?.names.includes(mode)) throw new Error('Unsupported delegation role permission')
         presets.set(agent.session, mode)
         appendPluginRecord(agent.session, rolePermissionEvent, { permissionCeiling: roleCeiling, roleReadOnly: payload.roleReadOnly === true })
+      } else if (typeof payload.permission_mode === 'string') {
+        // Hosted creations (for example a PA main session) name the requested
+        // permission in the DSH/Kode enum, not the sandbox preset vocabulary.
+        const presets = this.service('permissionPresets')
+        const mode = rolePermissionModes[payload.permission_mode]
+        if (!mode || !presets?.names.includes(mode)) throw new Error('Unsupported session permission mode')
+        presets.set(agent.session, mode)
       }
       await agent.ctx.sessions.flush(agent.session)
       let publicId = this.ids.get(created.sessionId)

@@ -1,3 +1,4 @@
+import { guardSubframeNavigation } from './web-policy.mjs'
 import { app, autoUpdater, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, net, Notification, protocol, session, shell } from 'electron'
 import { existsSync } from 'node:fs'
 import { createUpdater } from './updates.mjs'
@@ -174,6 +175,7 @@ async function loadGui(engineReady, guiReady, renderAvatar, botNotices, register
   const contents = window.webContents
   if (process.env.KODE_ELECTRON_SMOKE === '1') contents.on('console-message', (_event, details) => { if (details?.level === 'error') console.error('renderer:', details.message) })
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  guardSubframeNavigation(contents)
   contents.on('will-navigate', event => event.preventDefault())
   window.on('resize', () => send('window-resized', { width: window.getBounds().width, height: window.getBounds().height }))
   window.on('focus', () => send('window-focused', true))

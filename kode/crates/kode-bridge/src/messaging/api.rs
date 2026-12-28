@@ -1021,6 +1021,10 @@ async fn send(
     Json(mut input): Json<serde_json::Value>,
 ) -> Result<Json<Message>> {
     let paths = input.as_object_mut().and_then(|object| object.remove("images"));
+    let delegation_chain = input.as_object_mut().and_then(|object| object.remove("delegation_chain"))
+        .map(serde_json::from_value::<Vec<String>>).transpose()
+        .map_err(|_| Error(StatusCode::BAD_REQUEST, "Invalid delegation chain".into()))?
+        .unwrap_or_default();
     let managed = match input.as_object_mut().and_then(|object| object.remove("managed_assignment")) {
         None => false,
         Some(serde_json::Value::Bool(value)) => value,
@@ -1057,7 +1061,7 @@ async fn send(
     }
     let reply = req.in_reply_to.clone();
     let content = req.content.clone();
-    let sent = hub.send_with_images(&source, req, images, managed, default_interrupt)?;
+    let sent = hub.send_with_lineage(&source, req, images, managed, default_interrupt, delegation_chain, None)?;
     // A child's "状态：完成" reply is a completion signal: mark it done and
     // let the existing cascade/release chain run immediately.
     let done = super::session_lifecycle::mark_done_on_completion(&hub, &source, &content, reply.as_deref())
@@ -1311,6 +1315,10 @@ async fn runtime_resume_failed(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(i
 struct RuntimeCommand { session_id:u64, kind:String, payload:serde_json::Value, request_id:String }
 async fn runtime_command(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<RuntimeCommand>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?; let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
+    if input.kind == "interrupt" && ctx.sessions.lock().contains_key(&input.session_id) {
+        crate::interrupt_session(&ctx, input.session_id).map_err(|_| Error(StatusCode::CONFLICT, "Session unavailable".into()))?;
+        return Ok(Json(json!({"status":"interrupted"})));
+    }
     let reactivate_input = input.kind == "input" && input.payload["only_if_blank"] != true;
     let result = ctx.runtimes.command(input.session_id,&input.kind,input.payload,&input.request_id).await?;
     if reactivate_input {
@@ -1424,7 +1432,7 @@ async fn cloud_pair(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json
 }
 
 #[derive(Deserialize)]
-struct RuntimeHistory { id:u64, from:Option<u64>, limit:Option<usize>, wait_ms:Option<u64> }
+struct RuntimeHistory { after_seq: Option<u64>, id:u64, from:Option<u64>, limit:Option<usize>, wait_ms:Option<u64> }
 async fn runtime_history(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<RuntimeHistory>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(query.wait_ms.unwrap_or(0).min(10_000));
@@ -1432,15 +1440,28 @@ async fn runtime_history(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query)
     // A lagged subscriber rereads the cursor rather than dropping messages.
     let mut wake = ctx.bus.subscribe();
     loop {
-        let events = ctx.runtimes.history(query.id,query.from.unwrap_or(0),query.limit.unwrap_or(10000))?;
-        if !events.is_empty() || tokio::time::Instant::now() >= deadline {
-            return Ok(Json(json!({"events":events})));
+        let native = ctx.sessions.lock().contains_key(&query.id);
+        let from = query.from.unwrap_or(0);
+        let limit = query.limit.unwrap_or(10000);
+        let events = if native {
+            json!(ctx.bus.history_for(query.id, from, limit, query.after_seq))
+        } else {
+            json!(ctx.runtimes.history(query.id, from, limit)?)
+        };
+        if events.as_array().is_some_and(|rows| !rows.is_empty()) || tokio::time::Instant::now() >= deadline {
+            let mut result = json!({"events":events});
+            if let Some(dto) = ctx.runtimes.snapshot(query.id) {
+                result["queued_inputs"] = dto["queued_inputs"].clone();
+            }
+            if let Some(status) = super::pa_local::compact_status(&hub, query.id) {
+                result["compact_status"] = status;
+            }
+            return Ok(Json(result));
         }
         loop {
             match tokio::time::timeout_at(deadline, wake.recv()).await {
                 Ok(Ok(event)) if event.session_id != query.id => continue,
-                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => break,
-                _ => return Ok(Json(json!({"events":ctx.runtimes.history(query.id,query.from.unwrap_or(0),query.limit.unwrap_or(10000))?}))),
+                _ => break,
             }
         }
     }
@@ -1905,6 +1926,11 @@ struct NativeResolution { native_id:u64, process_id:u64 }
 async fn resolve_native(State(hub):State<Arc<Hub>>,h:HeaderMap,Json(input):Json<NativeResolution>)->Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;
     let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
+    if input.process_id == u64::from(std::process::id())
+        && ctx.sessions.lock().contains_key(&input.native_id)
+    {
+        return native_credential(State(hub), h, Path(input.native_id)).await;
+    }
     let id=ctx.runtimes.shared_identities().iter().find(|row|row["dto"]["runtime"]=="gui" && row["dto"]["native_runtime_id"]==input.native_id && row["dto"]["native_process_id"]==input.process_id).and_then(|row|row["local_id"].as_u64()).ok_or_else(||Error(StatusCode::NOT_FOUND,"GUI session has not published yet".into()))?;
     native_credential(State(hub),h,Path(id)).await
 }
@@ -2110,9 +2136,10 @@ async fn pending_cancellations(
 
 use kode_memory::runtime_context::{AutoDigest, kode_locale, normalize_locale, save_kode_locale};
 
-fn digest_config_view() -> serde_json::Value {
+fn digest_config_view(hub: &Hub) -> serde_json::Value {
     let config = AutoDigest::load();
     let mut view = json!(config);
+    view["pa_private_sessions"] = json!(super::pa_local::private_session_ids(hub));
     view["effective_content_locale"] = json!(config.content_locale());
     view["kode_locale"] = json!(kode_locale());
     view
@@ -2120,19 +2147,20 @@ fn digest_config_view() -> serde_json::Value {
 
 async fn digest_config(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
-    Ok(Json(digest_config_view()))
+    Ok(Json(digest_config_view(&hub)))
 }
 
 async fn save_digest(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(mut input): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
     if let Some(fields) = input.as_object_mut() {
+        fields.remove("pa_private_sessions");
         fields.remove("effective_content_locale");
         fields.remove("kode_locale");
     }
     let input: AutoDigest = serde_json::from_value(input)
         .map_err(|error| Error(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
     tokio::task::spawn_blocking(move || input.save()).await.map_err(anyhow::Error::from)??;
-    Ok(Json(digest_config_view()))
+    Ok(Json(digest_config_view(&hub)))
 }
 
 async fn save_memory_locale(

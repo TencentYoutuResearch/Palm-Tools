@@ -13,6 +13,8 @@ import 'src/state/providers.dart';
 import 'src/ui/login/login_screen.dart';
 import 'src/ui/bots/bot_tasks_screen.dart';
 import 'src/ui/memory/memory_screen.dart';
+import 'src/ui/pa/pa_cockpit_screen.dart';
+import 'src/ui/pa/pa_memory_screen.dart';
 import 'src/ui/pair/pair_screen.dart';
 import 'src/ui/devices/account_sessions_screen.dart';
 import 'src/ui/devices/bindings_screen.dart';
@@ -20,6 +22,9 @@ import 'src/ui/devices/devices_screen.dart';
 import 'src/ui/devices/workers_screen.dart';
 import 'src/ui/sessions/session_workspace.dart';
 import 'src/ui/theme.dart';
+import 'src/ui/appearance.dart';
+import 'src/ui/glass_tabs.dart';
+import 'src/ui/settings_screen.dart';
 import 'src/ui/glass.dart';
 
 void main() {
@@ -46,7 +51,7 @@ final _routerProvider = Provider<GoRouter>((ref) {
         if (loc == '/devices/sessions' || loc == '/devices/bindings') {
           return null;
         }
-        if (loc == '/devices' && signedIn) return null;
+        if ((loc == '/devices' || loc == '/remote') && signedIn) return null;
         return signedIn ? '/devices' : '/pair';
       }
       if (loc == '/devices/sessions' || loc == '/devices/bindings') {
@@ -80,7 +85,6 @@ final _routerProvider = Provider<GoRouter>((ref) {
               : null,
         ),
       ),
-      GoRoute(path: '/devices', builder: (_, _) => const DevicesScreen()),
       GoRoute(
         path: '/devices/sessions',
         builder: (_, _) => const AccountSessionsScreen(),
@@ -91,6 +95,21 @@ final _routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(path: '/workers', builder: (_, _) => const WorkersScreen()),
       GoRoute(path: '/memory', builder: (_, _) => const MemoryScreen()),
+      GoRoute(
+        path: '/pa',
+        builder: (_, state) => PaCockpitScreen(
+          initialTab: parsePaCockpitTab(state.uri.queryParameters['tab']),
+          initialMemorySubTab: parsePaMemorySubTab(
+            state.uri.queryParameters['sub'],
+          ),
+        ),
+        routes: [
+          GoRoute(
+            path: 'memory',
+            builder: (_, _) => const PaMemoryScreen(),
+          ),
+        ],
+      ),
       GoRoute(
         path: '/bots/tasks',
         builder: (_, _) => const BotTasksScreen(),
@@ -103,7 +122,32 @@ final _routerProvider = Provider<GoRouter>((ref) {
           ),
         ],
       ),
-      sessionWorkspaceRoute(),
+      ShellRoute(
+        builder: (context, state, child) => ref.read(endpointProvider) == null
+            ? child
+            : GlassTabs(path: state.uri.path, child: child),
+        routes: [
+          sessionWorkspaceRoute(),
+          GoRoute(
+            path: '/devices',
+            pageBuilder: (_, state) => NoTransitionPage(
+              key: state.pageKey,
+              child: const DevicesScreen(asRemoteTab: true),
+            ),
+          ),
+          GoRoute(
+            path: '/settings',
+            pageBuilder: (_, state) => NoTransitionPage(
+              key: state.pageKey,
+              child: const SettingsScreen(),
+            ),
+          ),
+          // Legacy route compatibility: quotas now sit at the top of Settings,
+          // and /remote aliases the Remote devices tab.
+          GoRoute(path: '/quotas', redirect: (_, _) => '/settings'),
+          GoRoute(path: '/remote', redirect: (_, _) => '/devices'),
+        ],
+      ),
     ],
   );
 });
@@ -193,12 +237,17 @@ class _KodeAppState extends ConsumerState<KodeApp> {
     ref.watch(watchLinkProvider);
     final router = ref.watch(_routerProvider);
 
+    final appearance = ref.watch(appearanceProvider);
     return MaterialApp.router(
       title: 'kode',
-      // Same green-neutral token family as the Kode desktop GUI.
-      themeMode: ThemeMode.system,
-      theme: KillLaTheme.light(),
-      darkTheme: KillLaTheme.dark(),
+      themeMode: appearance.mode,
+      theme: KillLaTheme.light(appearance.accent),
+      darkTheme: KillLaTheme.dark(appearance.darkAccent),
+      builder: (context, child) => GlassMotion(
+        enabled: appearance.animate,
+        palette: appearance.orbPalette,
+        child: child!,
+      ),
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,

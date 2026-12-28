@@ -20,12 +20,15 @@ pub(super) struct Directory {
 }
 
 type Scopes = HashMap<String, Option<String>>;
-type Revision = (u64, u64, [u64; 6]);
+type Revision = (u64, u64, [u64; 7]);
 
 #[derive(Default)]
 pub(super) struct Routing {
     directory: Arc<Directory>,
     root: PathBuf,
+    /// The PA main session keeps a fixed `bot:pa` memory identity instead of
+    /// inheriting a project scope from whichever `pa_cwd` is active.
+    pa_main_session: Option<String>,
     projects: parking_lot::Mutex<HashMap<String, Option<String>>>,
     scopes: OnceLock<Scopes>,
     migration: OnceLock<u64>,
@@ -48,9 +51,9 @@ impl std::ops::Deref for Routing {
 
 fn revision(hub: &Hub) -> Option<Revision> {
     let ctx = hub.ctx.upgrade()?;
-    let mut revisions = [0; 6];
+    let mut revisions = [0; 7];
     for (slot, key) in revisions.iter_mut().zip([
-        "bots", "agents", "session-index", "workspaces", super::session_tree::DOCUMENT, "worktree-ledger",
+        "bots", "agents", "session-index", "workspaces", super::session_tree::DOCUMENT, "worktree-ledger", "pa-local",
     ]) {
         *slot = hub.store.document_revision(key).ok()?;
     }
@@ -137,6 +140,9 @@ impl Directory {
                     fields.retain(|key, _| matches!(key.as_str(),
                         "id" | "runtime_session_id" | "bot_id" | "bot_kind" | "cwd" | "execution_cwd" | "status" | "last_active_at" | "updated_at" | "dsh_activity"));
                 }
+                if dto["id"].is_null() && snapshot["local_id"].is_u64() {
+                    dto["id"] = snapshot["local_id"].clone();
+                }
                 let dto = Arc::new(dto);
                 if let Some(id) = dto["id"].as_u64().or_else(|| snapshot["local_id"].as_u64()) {
                     direct.insert(id.to_string(), Arc::clone(&dto));
@@ -208,7 +214,20 @@ impl Routing {
         };
         // Agent requests must see new .kode-memory-scope and git boundaries
         // immediately, even without a publication. Cache only within a request.
-        Self { directory, root: root.to_owned(), ..Default::default() }
+        Self {
+            directory,
+            root: root.to_owned(),
+            pa_main_session: hub.ctx.upgrade().and_then(|ctx| super::pa_local::active_session_id(&ctx)),
+            ..Default::default()
+        }
+    }
+
+    /// PA's own conversation is not a project session. Its session id may be
+    /// a local id or a runtime alias, so compare the canonical form too.
+    fn is_pa_main(&self, source: &str) -> bool {
+        self.pa_main_session.as_deref().is_some_and(|id| {
+            id == source || self.canonical_session(id) == self.canonical_session(source)
+        })
     }
 
     pub fn for_owner(hub: &Hub, root: &Path) -> Arc<Self> {
@@ -456,11 +475,22 @@ impl Routing {
                 authorized_scopes.push(scope);
             }
         }
-        kode_memory::mcp_server::AgentIdentity {
+        let mut identity = kode_memory::mcp_server::AgentIdentity {
             authorized_scopes,
             author, default_scope, project_scope, bot_scope, session: source.into(), usage_session: None,
             record_usage: source != "owner",
+        };
+        if self.is_pa_main(source) {
+            // The alter ego's habits belong to the PA partner, not to the
+            // project directory that happened to be active when PA spoke.
+            // `shared` stays in read/write scopes, so recall is cross-project.
+            identity.author = "bot:pa".into();
+            identity.default_scope = Some("bot:pa".into());
+            identity.project_scope = None;
+            identity.bot_scope = None;
+            identity.authorized_scopes.clear();
         }
+        identity
     }
 
     pub fn session_bot(&self, source: &str) -> Option<&bots::Bot> {
@@ -494,7 +524,20 @@ impl Routing {
             .or_insert(Some(scope));
     }
 
-    fn canonical_session<'a>(&'a self, key: &'a str) -> &'a str {
+    pub fn session_aliases(&self, key: &str) -> Vec<String> {
+        let canonical = self.canonical_session(key);
+        let mut aliases = vec![key.to_owned(), canonical.to_owned()];
+        if let Some(row) = self.sessions.get(key).or_else(|| self.sessions.get(canonical)) {
+            if let Some(id) = row["id"].as_u64() {
+                aliases.extend([id.to_string(), format!("kode:runtime:gui:{id}")]);
+            }
+        }
+        aliases.sort();
+        aliases.dedup();
+        aliases
+    }
+
+    pub fn canonical_session<'a>(&'a self, key: &'a str) -> &'a str {
         self.sessions.get(key).and_then(|row| row["runtime_session_id"].as_str()).unwrap_or(key)
     }
 
@@ -527,6 +570,9 @@ impl Routing {
     }
 
     pub fn resolve(&self, source: &str) -> (String, Option<String>) {
+        if self.is_pa_main(source) {
+            return ("bot:pa".into(), Some("bot:pa".into()));
+        }
         if source.starts_with("project:") {
             let scope = self.scope(source);
             return (scope.clone(), Some(scope));
@@ -644,8 +690,10 @@ impl Routing {
         let key = key.strip_prefix("auto_digest:").unwrap_or(key);
         if let Some(id) = key.strip_prefix("bot:") {
             let bot = self.bot(id);
+            // `bot:pa` is the fixed PA partner identity, not a roster bot.
+            let name = if id == "pa" { "PA" } else { bot.map(|b| b.name.as_str()).unwrap_or(id) };
             return json!({"type":"bot", "bot_id": id,
-                "bot_name": bot.map(|b| b.name.as_str()).unwrap_or(id),
+                "bot_name": name,
                 "bot_avatar": bot.and_then(|b| b.avatar.as_deref()),
                 "bot_agent_type": bot.and_then(|b| bots::agent_type(self.agent_catalog(), &b.backend_key))});
         }
@@ -877,6 +925,32 @@ mod tests {
         let dismissed = routing.identity_with_inheritance("session-main", Some(&bot), false);
         assert!(dismissed.authorized_scopes.is_empty());
         assert!(dismissed.project_scope.is_none());
+    }
+
+    #[test]
+    fn pa_main_session_uses_a_fixed_partner_identity() {
+        let row = Arc::new(json!({"id":42,"cwd":"/repos/drifted","runtime_session_id":"pa-runtime"}));
+        let directory = Directory {
+            sessions: ["42", "kode:runtime:gui:42", "pa-runtime"].into_iter()
+                .map(|key| (key.to_owned(), row.clone())).collect(),
+            ..Default::default()
+        };
+        let routing = Routing {
+            directory: Arc::new(directory),
+            pa_main_session: Some("42".into()),
+            ..Default::default()
+        };
+        for source in ["42", "pa-runtime", "kode:runtime:gui:42"] {
+            assert_eq!(routing.session_aliases(source), ["42", "kode:runtime:gui:42", "pa-runtime"]);
+            assert_eq!(routing.resolve(source), ("bot:pa".into(), Some("bot:pa".into())));
+            let identity = routing.identity(source, None);
+            assert_eq!(identity.author, "bot:pa");
+            assert_eq!(identity.default_scope.as_deref(), Some("bot:pa"));
+            assert!(identity.project_scope.is_none());
+            assert_eq!(identity.scopes(), vec!["bot:pa".to_owned(), "shared".to_owned()]);
+        }
+        assert_eq!(routing.presentation("bot:pa")["bot_name"], "PA");
+        assert_ne!(routing.resolve("unrelated"), ("bot:pa".into(), Some("bot:pa".into())));
     }
 
     #[test]

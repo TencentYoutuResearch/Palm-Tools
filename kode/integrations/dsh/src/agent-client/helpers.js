@@ -218,6 +218,40 @@ function stripComposerControlChars(text) {
   COMPOSER_CONTROL_OR_FUNCTION_KEY_RE.lastIndex = 0
   return COMPOSER_CONTROL_OR_FUNCTION_KEY_RE.test(text) ? text.replace(COMPOSER_CONTROL_OR_FUNCTION_KEY_RE, '') : text
 }
+// Composer Enter/IME contract, shared by the PA cockpit and the remote-device
+// textarea. Mirrors the shipped Lexical keymap: `isComposing`, the legacy
+// `keyCode === 229` signal, and a short settle window after `compositionend`
+// for Safari's late candidate-confirm keydown. A composing Enter must reach the
+// IME untouched (no preventDefault), while Shift+Enter reaches the textarea for
+// a native newline.
+var COMPOSER_COMPOSITION_SETTLE_MS = 10
+function composerEnterGuard() {
+  let composing = false
+  let settlingUntil = 0
+  return {
+    onCompositionStart(event) {
+      composing = true
+      event?.currentTarget?.setAttribute?.('data-composer-composing', '')
+    },
+    onCompositionEnd(event) {
+      composing = false
+      settlingUntil = Date.now() + COMPOSER_COMPOSITION_SETTLE_MS
+      event?.currentTarget?.removeAttribute?.('data-composer-composing')
+    },
+    isComposing(event) {
+      return Boolean(event?.isComposing || event?.nativeEvent?.isComposing || event?.keyCode === 229
+        || composing || settlingUntil > Date.now()
+        || event?.currentTarget?.hasAttribute?.('data-composer-composing'))
+    },
+  }
+}
+function composerShouldSubmitOnEnter(event, guard) {
+  if (!event || event.key !== 'Enter') return false
+  if (event.shiftKey || event.altKey || event.getModifierState?.('AltGraph')) return false
+  if (event.ctrlKey && event.metaKey) return false
+  if (event.repeat === true) return false
+  return !guard?.isComposing?.(event)
+}
 var directoryBindingCache = new WeakMap()
 function stableDirectoryBindings(entry, host) {
   const cached = directoryBindingCache.get(entry)

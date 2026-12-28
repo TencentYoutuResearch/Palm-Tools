@@ -87,6 +87,31 @@ fn default_auto_workspace_binding() -> bool {
     true
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum TrustLevel {
+    L1,
+    #[default]
+    L2,
+    L3,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SignalSpec {
+    pub kind: String,
+    pub reference: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BotEvolutionConfig {
+    pub charter: String,
+    pub signals: Vec<SignalSpec>,
+    pub trust_overrides: std::collections::BTreeMap<String, TrustLevel>,
+    pub daily_attention_cap: Option<u8>,
+    pub category_cooldown_ms: std::collections::BTreeMap<String, u64>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Bot {
@@ -145,6 +170,8 @@ pub struct Bot {
     pub delegation: Option<BotDelegation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<BotMemoryConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolution: Option<BotEvolutionConfig>,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -413,6 +440,9 @@ impl Bot {
         if self.persona.len() > MAX_PERSONA_BYTES {
             bail!("persona must stay under 16 KiB")
         }
+        if self.evolution.as_ref().is_some_and(|config| config.charter.len() > 2048) {
+            bail!("evolution charter exceeds 2048 bytes")
+        }
         if !valid_id(&self.backend_key) {
             bail!("invalid backend_key")
         }
@@ -655,7 +685,7 @@ pub fn follow_main_sessions(hub: &Hub) -> Result<Vec<String>> {
 }
 
 pub fn change(hub: &Hub, change: Change) -> Result<Roster> {
-    change_with_saved_id(hub, change, None, None, None).map(|result| result.roster)
+    change_with_saved_id(hub, change, None, None, None, None).map(|result| result.roster)
 }
 
 pub struct ChangeResult {
@@ -693,10 +723,16 @@ pub async fn change_request(hub: &std::sync::Arc<Hub>, mut body: Value) -> Resul
             bot.delegation = Some(BotDelegation::snapshot(&document, policy.prompt)?);
         }
     }
-    change_with_saved_id(hub, change, Some(&body["bot"]), expected, pinned)
+    change_with_saved_id(hub, change, Some(&body["bot"]), expected, pinned, None)
 }
 
-fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, expected: Option<u64>, pinned: Option<bool>) -> Result<ChangeResult> {
+pub(super) fn create_for_evolution(hub: &Hub, bot: Bot, id: &str) -> Result<()> {
+    require_explicit_id(id)?;
+    change_with_saved_id(hub, Change::Upsert { bot }, None, None, None, Some(id))?;
+    Ok(())
+}
+
+fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, expected: Option<u64>, pinned: Option<bool>, create_id: Option<&str>) -> Result<ChangeResult> {
     if let Change::MarkNotificationsRead { id } = change {
         let roster = super::ext::attention::mark_read(hub, &id)?;
         return Ok(ChangeResult { roster, saved_id: None, warnings: vec![] });
@@ -708,6 +744,11 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
     let (revision, mut roster) = roster(hub)?;
     if expected.is_some_and(|expected| expected != revision) {
         return Err(RevisionConflict.into());
+    }
+    if let Some(id) = create_id {
+        if roster.bots.iter().any(|bot| bot.id == id) {
+            return Ok(ChangeResult { roster, saved_id: Some(id.into()), warnings: vec![] });
+        }
     }
     let mut delegation_explicit = false;
     if let Change::Upsert { bot } = &mut change {
@@ -750,7 +791,13 @@ fn change_with_saved_id(hub: &Hub, mut change: Change, payload: Option<&Value>, 
     }
     let prepare_only = match &change { Change::PrepareHome { id } => Some(id.clone()), _ => None };
     let upsert = matches!(&change, Change::Upsert { .. });
-    let saved_id = apply_with_options(&mut roster, change, crate::now_ms(), delegation_explicit)?;
+    let mut saved_id = apply_with_options(&mut roster, change, crate::now_ms(), delegation_explicit)?;
+    if let (Some(id), Some(generated)) = (create_id, saved_id.as_deref()) {
+        if let Some(bot) = roster.bots.iter_mut().find(|bot| bot.id == generated) {
+            bot.id = id.into();
+            saved_id = Some(id.into());
+        }
+    }
     if let Some(id) = prepare_only {
         if let Some(bot) = roster.bots.iter().find(|b| b.id == id) {
             super::bot_prompt::prepare_bot_home(hub, bot, &roster.root())?;

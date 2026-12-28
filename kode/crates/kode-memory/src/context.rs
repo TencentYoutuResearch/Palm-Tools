@@ -277,6 +277,7 @@ impl MemoryStore {
                 // Startup candidates must be admitted already. A search may
                 // surface an observation so the agent can confirm it.
                 include_staged: !preload,
+                exclude_pa_mirrors: true,
                 kinds: if preload {
                     vec![Kind::Gotcha, Kind::Invariant]
                 } else {
@@ -395,14 +396,14 @@ impl MemoryStore {
         // number of eligible rows, so unrelated globs or disputed rules never
         // displace useful startup context before filtering.
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id,author,scope,created,confidence,tags,body,kind,subsystem,title,recall_count_30d,applies_to
-             FROM facts WHERE scope IN (SELECT value FROM json_each(?1)) AND deprecated=0
+            &format!("SELECT id,author,scope,created,confidence,tags,body,kind,subsystem,title,recall_count_30d,applies_to
+             FROM facts f WHERE 1=1 {PA_MIRROR_EXCLUSION} AND scope IN (SELECT value FROM json_each(?1)) AND deprecated=0
                 AND (ttl_days IS NULL OR coalesce(last_verified_ts,created_ts)+ttl_days*86400>unixepoch())
                 AND review_mode <> 'staged'
                 AND ((?2 AND applies_to <> '[]') OR (NOT ?2 AND (applies_to = '[]' OR paths_inferred)))
                 AND (kind = 'invariant') = ?3
              ORDER BY CASE kind WHEN 'invariant' THEN 0 WHEN 'preference' THEN 1 ELSE 2 END,
-                confidence DESC,created_ts DESC,id DESC",
+                confidence DESC,created_ts DESC,id DESC"),
         )?;
         let domain = serde_json::to_string(scopes)?;
         let priorities: HashMap<_, _> = scopes

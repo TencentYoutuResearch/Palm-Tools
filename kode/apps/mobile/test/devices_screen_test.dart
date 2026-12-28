@@ -12,6 +12,8 @@ import 'package:kode_mobile/src/storage/account_signout_log.dart';
 import 'package:kode_mobile/src/storage/endpoint_storage.dart';
 import 'package:kode_mobile/src/ui/devices/devices_screen.dart';
 import 'package:kode_mobile/src/ui/dsh_vector_icon.dart';
+import 'package:kode_mobile/src/ui/glass_picker.dart';
+import 'package:kode_mobile/src/ui/settings_screen.dart';
 import 'package:kode_mobile/src/ui/theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -133,6 +135,7 @@ Future<void> _show(
   AccountNotifier Function()? account,
   AccountClient? relay,
   EndpointStorage? endpoints,
+  Widget home = const DevicesScreen(),
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -165,7 +168,7 @@ Future<void> _show(
           ).copyWith(textScaler: TextScaler.linear(textScale)),
           child: child!,
         ),
-        home: const DevicesScreen(),
+        home: home,
       ),
     ),
   );
@@ -199,10 +202,10 @@ Map<String, Object> _chosen(String mode) => {
   'busy_send_mode_legacy_choice_dropped': true,
 };
 
-/// The preference card's own menu; device rows have menus of their own.
+/// The preference card's own glass picker; device rows have menus of their own.
 Finder get _preferenceMenu => find.descendant(
   of: find.byKey(const ValueKey('devices-busy-send-preference')),
-  matching: find.byType(PopupMenuButton<String>),
+  matching: find.byType(GlassPicker<String>),
 );
 
 /// One paired device's card.
@@ -268,7 +271,6 @@ void main() {
     expect(find.text('设置与设备'), findsOneWidget);
     expect(find.text('已配对设备'), findsOneWidget);
     expect(find.text('当前'), findsOneWidget);
-    expect(find.text('偏好设置'), findsOneWidget);
     expect(find.text('扫码添加设备'), findsOneWidget);
     expect(find.text('登录 Kode 账号'), findsOneWidget);
     expect(find.text('还没有已配对的设备'), findsNothing);
@@ -443,11 +445,6 @@ void main() {
         active: office,
       );
       expect(tester.takeException(), isNull);
-      await _scrollTo(
-        tester,
-        find.byKey(const ValueKey('devices-app-version')),
-      );
-      expect(tester.takeException(), isNull);
 
       // Account desktops, signed in.
       await _show(
@@ -531,7 +528,7 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    await _show(tester);
+    await _show(tester, home: const SettingsScreen());
     final preferences = await SharedPreferences.getInstance();
 
     expect(find.text('Preferences'), findsOneWidget);
@@ -539,6 +536,7 @@ void main() {
     expect(find.text('Follow desktop'), findsOneWidget);
     expect(preferences.containsKey('busy_send_mode'), isFalse);
 
+    await _scrollTo(tester, _preferenceMenu);
     await tester.tap(_preferenceMenu);
     await tester.pumpAndSettle();
     expect(find.text('Queue'), findsOneWidget);
@@ -564,11 +562,11 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues(_chosen('queue'));
-    await _show(tester);
+    await _show(tester, home: const SettingsScreen());
     expect(find.text('Queue'), findsOneWidget);
 
     SharedPreferences.setMockInitialValues({..._chosen('bogus')});
-    await _show(tester);
+    await _show(tester, home: const SettingsScreen());
     expect(find.text('Follow desktop'), findsOneWidget);
   });
 
@@ -577,7 +575,7 @@ void main() {
   ) async {
     // A build before #332 stored the pick without the marker of today.
     SharedPreferences.setMockInitialValues({'busy_send_mode': 'queue'});
-    await _show(tester);
+    await _show(tester, home: const SettingsScreen());
     expect(find.text('Follow desktop'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('devices-busy-send-preference')),
@@ -588,6 +586,7 @@ void main() {
     expect(preferences.getBool('busy_send_mode_legacy_choice_dropped'), isTrue);
 
     // It is dropped once: a choice made since is still the phone's own.
+    await _scrollTo(tester, _preferenceMenu);
     await tester.tap(_preferenceMenu);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Insert now'));
@@ -595,13 +594,13 @@ void main() {
     expect(preferences.getString('busy_send_mode'), 'steer');
 
     SharedPreferences.setMockInitialValues({..._chosen('steer')});
-    await _show(tester);
+    await _show(tester, home: const SettingsScreen());
     expect(find.text('Insert now'), findsOneWidget);
   });
 
   testWidgets('a new phone is marked without a stored choice', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    await _show(tester);
+    await _show(tester, home: const SettingsScreen());
     expect(find.text('Follow desktop'), findsOneWidget);
     final preferences = await SharedPreferences.getInstance();
     // Without the marker the first choice would be dropped on the next start.
@@ -614,7 +613,8 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({});
     _answerAppVersion('0.3.1-rc.2', '1798114457');
-    await _show(tester);
+    await _show(tester, home: const SettingsScreen());
+    await _scrollTo(tester, find.byKey(const ValueKey('devices-app-version')));
     expect(find.text('Version'), findsOneWidget);
     expect(find.text('0.3.1-rc.2 (build 1798114457)'), findsOneWidget);
     final built = DateTime.fromMillisecondsSinceEpoch(1798114457 * 1000);
@@ -636,7 +636,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     // A number pinned by hand names no moment, so none is shown.
     _answerAppVersion('0.3.1-rc.2', '42');
-    await _show(tester);
+    await _show(tester, home: const SettingsScreen());
+    await _scrollTo(tester, find.byKey(const ValueKey('devices-app-version')));
     expect(find.text('0.3.1-rc.2 (build 42)'), findsOneWidget);
     expect(find.textContaining('Built'), findsNothing);
   });
@@ -645,7 +646,7 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    await _show(tester);
+    await _show(tester, home: const SettingsScreen());
     expect(find.text('Preferences'), findsOneWidget);
     expect(find.byKey(const ValueKey('devices-app-version')), findsNothing);
   });
@@ -653,7 +654,12 @@ void main() {
   testWidgets('the version reads in the device language', (tester) async {
     SharedPreferences.setMockInitialValues({});
     _answerAppVersion('0.3.1-rc.2', '1798114457');
-    await _show(tester, locale: const Locale('zh'));
+    await _show(
+      tester,
+      locale: const Locale('zh'),
+      home: const SettingsScreen(),
+    );
+    await _scrollTo(tester, find.byKey(const ValueKey('devices-app-version')));
     expect(find.text('版本'), findsOneWidget);
     expect(find.text('0.3.1-rc.2（构建 1798114457）'), findsOneWidget);
     final built = DateTime.fromMillisecondsSinceEpoch(1798114457 * 1000);
@@ -671,6 +677,7 @@ void main() {
         theme: theme,
         size: const Size(320, 640),
         textScale: 1.6,
+        home: const SettingsScreen(),
       );
       expect(tester.takeException(), isNull);
       await tester.scrollUntilVisible(
@@ -686,14 +693,16 @@ void main() {
   testWidgets('the preference menu keeps the theme text color', (tester) async {
     SharedPreferences.setMockInitialValues({});
     for (final theme in [KillLaTheme.light(), KillLaTheme.dark()]) {
-      await _show(tester, theme: theme);
+      await _show(tester, theme: theme, home: const SettingsScreen());
+      await _scrollTo(tester, _preferenceMenu);
       await tester.tap(_preferenceMenu);
       await tester.pumpAndSettle();
-      final items = find.byType(PopupMenuItem<String>);
-      expect(items, findsNWidgets(3));
-      for (final element in items.evaluate()) {
-        final row = (element.widget as PopupMenuItem<String>).child as Row;
-        final label = (row.children.last as Expanded).child as Text;
+      final menu = find.byKey(const ValueKey('settings-busy-send-picker-menu'));
+      expect(menu, findsOneWidget);
+      final labels = find.descendant(of: menu, matching: find.byType(Text));
+      expect(labels, findsNWidgets(3));
+      for (final element in labels.evaluate()) {
+        final label = element.widget as Text;
         expect(label.style?.color, theme.colorScheme.onSurface);
       }
       await tester.tapAt(const Offset(5, 5));
@@ -711,6 +720,7 @@ void main() {
         theme: theme,
         size: const Size(320, 640),
         textScale: 1.6,
+        home: const SettingsScreen(),
       );
       expect(tester.takeException(), isNull);
 
@@ -718,7 +728,12 @@ void main() {
       await _scrollTo(tester, _preferenceMenu);
       await tester.tap(_preferenceMenu);
       await tester.pumpAndSettle();
-      expect(find.byType(PopupMenuItem<String>), findsNWidgets(3));
+      final menu = find.byKey(const ValueKey('settings-busy-send-picker-menu'));
+      expect(menu, findsOneWidget);
+      expect(
+        find.descendant(of: menu, matching: find.byType(Text)),
+        findsNWidgets(3),
+      );
       expect(tester.takeException(), isNull);
       await tester.tapAt(const Offset(5, 5));
       await tester.pumpAndSettle();
@@ -849,4 +864,56 @@ void main() {
     expect(find.byType(FilledButton), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'remote tab title renders completely without ellipsis or overflow across phone widths and locales',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final longHost = _endpoint(
+        'macbook-pro',
+        'MacBook Pro 16-inch M4 Max Engineering Workstation',
+        'https://workstation.example.com',
+      );
+      final cases = [
+        (size: const Size(390, 844), scale: 1.0, locale: const Locale('en'), expected: 'Remote', active: longHost),
+        (size: const Size(375, 812), scale: 1.0, locale: const Locale('en'), expected: 'Remote', active: longHost),
+        (size: const Size(375, 812), scale: 1.15, locale: const Locale('en'), expected: 'Remote', active: longHost),
+        (size: const Size(390, 844), scale: 1.0, locale: const Locale('zh'), expected: '远程', active: longHost),
+        (size: const Size(375, 812), scale: 1.15, locale: const Locale('zh'), expected: '远程', active: longHost),
+        (size: const Size(375, 812), scale: 1.15, locale: const Locale('zh'), expected: '远程', active: null),
+      ];
+
+      for (final c in cases) {
+        await _show(
+          tester,
+          size: c.size,
+          textScale: c.scale,
+          locale: c.locale,
+          paired: [longHost],
+          active: c.active,
+          home: const DevicesScreen(asRemoteTab: true),
+        );
+
+        final titleFinder = find.byKey(const ValueKey('remote-tab-title'));
+        final refreshFinder = find.byKey(
+          const ValueKey('remote-refresh-button'),
+        );
+        expect(titleFinder, findsOneWidget);
+        expect(find.text(c.expected), findsOneWidget);
+        expect(
+          _isCut(tester, titleFinder),
+          isFalse,
+          reason:
+              '${c.expected} should not be truncated at ${c.size.width}px scale ${c.scale}',
+        );
+        expect(refreshFinder, findsOneWidget);
+
+        final titleRect = tester.getRect(titleFinder);
+        final refreshRect = tester.getRect(refreshFinder);
+        expect(titleRect.right, lessThan(refreshRect.left));
+        expect(refreshRect.right, lessThanOrEqualTo(c.size.width));
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
 }

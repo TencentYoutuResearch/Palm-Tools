@@ -10,6 +10,7 @@ mixin VisibleClock<T extends StatefulWidget>
   bool _foreground = true;
   bool _routeVisible = false;
   bool get wantsClock;
+  Duration get clockInterval => const Duration(seconds: 1);
 
   @override
   void initState() {
@@ -43,7 +44,7 @@ mixin VisibleClock<T extends StatefulWidget>
 
   void syncClock() {
     if (_foreground && _routeVisible && wantsClock) {
-      _clock ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      _clock ??= Timer.periodic(clockInterval, (_) {
         if (mounted) setState(() {});
       });
     } else {

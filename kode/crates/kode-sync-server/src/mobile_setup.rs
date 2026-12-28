@@ -33,6 +33,7 @@ pub(super) fn setup_scope(kind: &str) -> &'static str {
         | kode_relay_protocol::SETUP_KIND_IMAGE
         | kode_relay_protocol::SETUP_KIND_HISTORY
         | kode_relay_protocol::SETUP_KIND_FILE_PREVIEW
+        | kode_relay_protocol::SETUP_KIND_MODEL_QUOTA
         | kode_relay_protocol::SETUP_KIND_MEMORY_PENDING
         | kode_relay_protocol::SETUP_KIND_MEMORY_SEARCH
         | kode_relay_protocol::SETUP_KIND_MEMORY_RECENT
@@ -550,6 +551,16 @@ pub(super) fn complete(
     Ok(())
 }
 
+pub(crate) async fn model_quota(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<kode_relay_protocol::ModelQuotaQuery>,
+) -> Result<Response, ApiError> {
+    let kind = kode_relay_protocol::SETUP_KIND_MODEL_QUOTA;
+    let (status, body) = dispatch_reply(&state, &headers, kind, json!(query)).await?;
+    Ok(response(kode_relay_protocol::model_quota_reply(status, body)))
+}
+
 pub(crate) async fn memory_pending(
     axum::extract::State(state): axum::extract::State<ServerState>,
     headers: HeaderMap,
@@ -698,4 +709,23 @@ mod effort_tests {
         let new = serde_json::from_value::<CreateRequest>(payload).unwrap();
         assert_eq!(serde_json::to_value(new).unwrap()["reasoning_effort"], "high");
     }
+}
+
+pub(crate) async fn pa_documents(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    headers: HeaderMap,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    method: axum::http::Method,
+    body: Option<Json<Value>>,
+) -> Result<Response, ApiError> {
+    dispatch(
+        &state,
+        &headers,
+        "pa.documents",
+        json!({
+            "path":uri.path().trim_start_matches("/api/v1/pa/"),
+            "method":method.as_str(),"body":body.map_or(json!({}),|v|v.0)
+        }),
+    )
+    .await
 }

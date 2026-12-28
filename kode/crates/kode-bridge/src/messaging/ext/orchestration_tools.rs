@@ -83,6 +83,7 @@ pub(super) fn definitions(has_bot: bool) -> Vec<Value> {
                     "properties": {
                         "title": {"type": "string"},
                         "task": {"type": "string", "description": "Initial assignment text"},
+                        "task_type": {"type": "string", "description": "Task type for applicable verification rules"},
                         "idempotency_key": {"type": "string", "description": "Reuse this key to check or retry the same dispatch. Supply a key when dispatching without a task_id if the call may need to be retried."},
                         "task_id": {"type": "string", "description": "Existing or new board task id to bind"},
                         "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Task ids that must be done first"},
@@ -173,6 +174,54 @@ pub(super) enum GateOutcome {
 }
 
 /// Evaluate `(node, workspace, op)` policies before any mutating tool runs.
+pub(super) fn gate_pa_delegation(
+    hub: &Hub,
+    bot: &bots::Bot,
+    node: &str,
+    workspace: &str,
+    requested: &str,
+    pending: Value,
+) -> Result<GateOutcome> {
+    let op = "kode_sessions_create";
+    let mut decision = policy::evaluate(bot, node, workspace, op, requested).map_err(forbidden)?;
+    let rank = |mode: &str| bots::PERMISSION_MODES.iter().position(|candidate| *candidate == mode);
+    let requested = if requested == "bypass" { "bypassPermissions" } else { requested };
+    if requested == "bypassPermissions" || rank(requested) > rank(&decision.effective_permission) {
+        decision.approval_required = true;
+        decision.step_up = Some("user_approval".into());
+        decision.reason = format!(
+            "PA requested {requested}; this partner can run at {}",
+            decision.effective_permission
+        );
+        if let Some(id) = pending["approval_id"].as_str() {
+            let _review = hub.ext.approval_gate.lock();
+            let mut ticket = hub.ext.store.task(id)?
+                .ok_or_else(|| forbidden("Unknown PA approval ticket"))?;
+            let saved = &ticket.payload["pending_action"];
+            let mut request = pending.clone();
+            request.as_object_mut().map(|fields| fields.remove("approval_id"));
+            if ticket.bot != bot.id || saved["approved"] != true || saved["consumed"] == true
+                || saved["op"] != op || saved["node_id"] != node || saved["workspace"] != workspace
+                || saved["request"] != request
+            {
+                return Err(forbidden("PA approval does not match this request"));
+            }
+            ticket.payload["pending_action"]["consumed"] = json!(true);
+            hub.ext.store.save_task(&ticket)?;
+            return Ok(GateOutcome::Allow {
+                effective_permission: Some(decision.effective_permission),
+            });
+        }
+        let id = policy::create_approval(hub, bot, &decision, op, node, workspace, pending)
+            .map_err(forbidden)?;
+        return Ok(GateOutcome::Ticket(json!({
+            "status":"approval_required", "approval_id":id,
+            "effective_permission":decision.effective_permission, "reason":decision.reason
+        })));
+    }
+    gate(hub, Some(bot), node, workspace, op, Some(requested), pending)
+}
+
 pub(super) fn gate(
     hub: &Hub,
     bot: Option<&bots::Bot>,
@@ -926,9 +975,21 @@ async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Valu
         format!("task-dispatch-{}", store::digest(&format!("{bot_id}\n{key}")))
     }).unwrap_or_else(fresh_id));
     let key = format!("{}{}", kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX, store::digest(&format!("{}\n{id}\n{}", hub.node_id(), supplied_key.unwrap_or_default())));
+    let mut brief = args["task"].as_str()
+        .unwrap_or(args["title"].as_str().unwrap_or_default()).to_owned();
+    // The PA account profile is authoritative. `pa_partner_dispatch` uses the
+    // same brief so every dispatch path reads the same taste/DoD source.
+    match crate::messaging::pa_local::preference_brief(hub, args["task_type"].as_str()) {
+        Ok(preferences) if preferences.is_empty() => {}
+        Ok(preferences) => {
+            brief.push_str("\n\nPA preferences and verification requirements\n");
+            brief.push_str(&preferences);
+        }
+        Err(error) => tracing::warn!(?error, "could not load PA preferences"),
+    }
     let request = json!({
         "title": args["title"].as_str().unwrap_or("Unified Dispatch"),
-        "task": args["task"].as_str().unwrap_or(args["title"].as_str().unwrap_or_default()),
+        "task": brief,
         "backend": constraints.backend,
         "workspace": constraints.workspace,
         "permission_mode": effective_permission.as_deref().or_else(|| args["permission_mode"].as_str()),

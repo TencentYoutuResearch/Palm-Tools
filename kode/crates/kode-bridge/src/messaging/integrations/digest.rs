@@ -156,10 +156,33 @@ fn with_norms<T>(update: impl FnOnce(&mut NormTracker) -> T) -> T {
     update(&mut NORMS.lock().unwrap_or_else(|error| error.into_inner()))
 }
 
+pub(in crate::messaging) fn forget_sessions(aliases: &[String]) {
+    with_norms(|tracker| {
+        for alias in aliases {
+            tracker.forget(alias);
+        }
+    });
+}
+
+pub(in crate::messaging) async fn flush(hub: &Hub, session: &str) -> Result<Value> {
+    run_with_config(hub, serde_json::from_value(json!({"session":session,"backend":"pa","norm_flush":"compact_boundary"}))?, AutoDigest::load()).await
+}
+
 pub async fn run(hub: &Hub, input: Request) -> Result<Value> {
+    if super::super::pa_local::is_incognito(&input.session) {
+        return Ok(json!({"reason":"pa_private"}));
+    }
+    let compact = (input.norm_flush.as_deref() == Some("compact_boundary")).then(|| input.session.clone());
     static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _writer = WRITER.lock().await;
-    run_with_config(hub, input, AutoDigest::load()).await
+    let result = run_with_config(hub, input, AutoDigest::load()).await;
+    if let (Some(session), Some(ctx)) = (compact, hub.ctx.upgrade()) {
+        let routing = Routing::new(hub, &crate::resolve_memory_root());
+        if let Some(id) = routing.session_aliases(&session).iter().find_map(|s| s.parse::<u64>().ok()) {
+            ctx.bus.emit(crate::EventEnvelope::new(id, "compact_boundary", json!({"settled":true})));
+        }
+    }
+    result
 }
 
 async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Result<Value> {
@@ -222,6 +245,19 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     let workspace = routing
         .session_workspace(&input.session)
         .and_then(|cwd| std::fs::canonicalize(cwd).ok());
+    // A private PA session is excluded before any sampling or Tier 1 norm
+    // admission. DSH also drops the request client-side, so private text
+    // never leaves the conversation. Workspace-scoped privacy is covered too.
+    let aliases = routing.session_aliases(&input.session);
+    if crate::messaging::pa_local::private_host_session(
+        hub,
+        &aliases,
+        workspace.as_deref().and_then(|path| path.to_str()).unwrap_or(""),
+    ) {
+        // Drop any draft statements still held for this conversation.
+        forget_sessions(&aliases);
+        return Ok(json!({"reason":"pa_private"}));
+    }
     let mut identity = routing.identity(&input.session, bot);
     identity.author = format!("auto_digest:{}", identity.author);
     identity.record_usage = false;
@@ -237,7 +273,7 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
         if input.norm_flush.as_deref() == Some("close") {
             with_norms(|tracker| tracker.forget(&input.session));
         }
-        let outcomes = commit_norms(&memory, &identity, &input.session, &workspace, settled).await;
+        let outcomes = commit_norms(hub, &memory, &identity, &input.session, &workspace, settled).await;
         let held = with_norms(|tracker| tracker.held(&input.session));
         return Ok(json!({
             "reason": if outcomes.is_empty() { "norm_held" } else { "norm_committed" },
@@ -360,6 +396,7 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
 /// Admit the user's settled statements. Each becomes one note whose body keeps
 /// the user's words and whose evidence names the conversation and messages.
 async fn commit_norms(
+    hub: &Hub,
     memory: &Arc<MemoryHandle>,
     identity: &AgentIdentity,
     session: &str,
@@ -379,6 +416,11 @@ async fn commit_norms(
             "evidence": signals::evidence(session, &slot, &scope),
         });
         let result = propose_host_observation(&memory.store, &memory.budget, identity, &args, &composed.body, signal).await;
+        if let Ok(value) = &result {
+            if value["status"] == "auto_committed" {
+                super::super::pa_local::learn(hub, session, &slot.quote, value["id"].as_str().unwrap_or("")).await;
+            }
+        }
         outcomes.push(match result {
             Ok(ref value) => json!({
                 "trigger": slot.trigger.as_str(), "flips": slot.flips,
@@ -1067,5 +1109,74 @@ mod tests {
             check(&[("blacklist", 100, None)], 101, 4).unwrap()["reason"],
             "cooldown"
         );
+    }
+
+    #[tokio::test]
+    async fn pa_private_session_skips_digest_and_user_norms() {
+        use kode_memory::signals::{UserText, Window};
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = Hub::open(
+            crate::messaging::Config {
+                node_id: "test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let root = dir.path().join("memory");
+        let mem = Arc::new(crate::MemoryHandle {
+            root: root.clone(),
+            store: tokio::sync::Mutex::new(kode_memory::MemoryStore::open(&root).unwrap()),
+            budget: tokio::sync::Mutex::new(kode_memory::budget::BudgetStore::open(&root).unwrap()),
+        });
+        *hub.memory.lock() = Some(mem.clone());
+        ctx.runtimes.publish(&ctx, serde_json::from_value(json!({
+            "runtime":"dsh","boot_id":"boot-1","sessions":[
+                {"session_id":"private-session","dto":{"runtime_session_id":"private-session","cwd":dir.path()},"events":[]}
+            ]
+        })).unwrap()).unwrap();
+        let local_id = ctx.runtimes.resolve_any("dsh", "private-session", &[]).unwrap().to_string();
+        with_norms(|tracker| {
+            tracker.ingest("private-session", &Window {
+                user: vec![UserText { id: "before".into(), text: "以后都从 github 远端推送代码".into() }],
+                ..Default::default()
+            });
+            assert_eq!(tracker.held("private-session"), 1);
+        });
+        let _ = crate::messaging::pa_local::update_profile(
+            axum::extract::Extension(ctx.clone()),
+            axum::Json(serde_json::from_value(json!({
+                "private_scopes": [{"scope_kind":"session","scope_id":local_id,"pa_private":true}]
+            })).unwrap()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(with_norms(|tracker| tracker.held("private-session")), 0);
+        let aliases = crate::messaging::pa_local::private_session_ids(&hub);
+        assert!(aliases.contains(&local_id));
+        assert!(aliases.contains(&format!("kode:runtime:gui:{local_id}")));
+        assert!(aliases.contains(&"private-session".to_owned()));
+        let request = Request {
+            session: "private-session".into(),
+            backend: "claude".into(),
+            report_sources: vec![],
+            report_node: None,
+            report_task: None,
+            draft: None,
+            norm: Some(Window {
+                user: vec![UserText { id: "m1".into(), text: "记住以后都用方案 B".into() }],
+                ..Default::default()
+            }),
+            norm_flush: None,
+        };
+        let config = AutoDigest { enabled: true, ..Default::default() };
+        assert_eq!(
+            run_with_config(&hub, request, config).await.unwrap()["reason"],
+            "pa_private"
+        );
+        assert!(mem.store.lock().await.auto_committed_since(None, 24).unwrap().is_empty());
+        assert_eq!(with_norms(|tracker| tracker.held("private-session")), 0);
     }
 }

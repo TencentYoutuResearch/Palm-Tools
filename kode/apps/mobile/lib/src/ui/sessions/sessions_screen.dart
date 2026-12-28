@@ -9,8 +9,12 @@ import 'package:go_router/go_router.dart';
 import '../../api/api_client.dart';
 import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart';
+import '../../protocol/bot_tasks.dart';
+import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
+import '../glass_tabs.dart';
+import '../pa/pa_entry_card.dart';
 import '../theme.dart';
 import 'backend_identity.dart';
 import 'session_appearance.dart';
@@ -162,6 +166,84 @@ List<_SessionGroup> _buildGroups(List<SessionDto> sessions) {
 
 enum _SessionAction { create, botTasks, memory, search, refresh, devices }
 
+class _PaneSessionActionsMenu extends ConsumerWidget {
+  const _PaneSessionActionsMenu({
+    required this.hasEndpoint,
+    required this.showSearch,
+    required this.searching,
+    required this.onToggleSearch,
+    required this.onRefresh,
+  });
+
+  final bool hasEndpoint;
+  final bool showSearch;
+  final bool searching;
+  final VoidCallback onToggleSearch;
+  final VoidCallback onRefresh;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = AppStrings.of(context);
+    final pendingCount = ref.watch(memoryPendingCountProvider);
+    final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
+
+    return PopupMenuButton<_SessionAction>(
+      tooltip: 'Session actions',
+      icon: Badge(
+        isLabelVisible: pendingCount > 0,
+        label: Text('$pendingCount'),
+        child: const Icon(Icons.more_vert),
+      ),
+      onSelected: (action) {
+        switch (action) {
+          case _SessionAction.create:
+            context.push('/sessions/new');
+          case _SessionAction.botTasks:
+            context.push('/bots/tasks');
+          case _SessionAction.memory:
+            context.push('/memory');
+          case _SessionAction.search:
+            onToggleSearch();
+          case _SessionAction.refresh:
+            onRefresh();
+          case _SessionAction.devices:
+            context.go('/devices');
+        }
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: _SessionAction.create,
+          enabled: hasEndpoint,
+          child: const Text('New session'),
+        ),
+        PopupMenuItem(
+          value: _SessionAction.botTasks,
+          enabled: hasEndpoint,
+          child: Text(s.botTasksMenuLabel(botTaskPendingCount)),
+        ),
+        PopupMenuItem(
+          value: _SessionAction.memory,
+          enabled: hasEndpoint,
+          child: Text(pendingCount > 0 ? 'Memory ($pendingCount)' : 'Memory'),
+        ),
+        if (showSearch)
+          PopupMenuItem(
+            value: _SessionAction.search,
+            child: Text(searching ? 'Close search' : 'Search sessions'),
+          ),
+        const PopupMenuItem(
+          value: _SessionAction.refresh,
+          child: Text('Refresh'),
+        ),
+        const PopupMenuItem(
+          value: _SessionAction.devices,
+          child: Text('Manage devices'),
+        ),
+      ],
+    );
+  }
+}
+
 class SessionsScreen extends ConsumerStatefulWidget {
   const SessionsScreen({super.key, this.inPane = false, this.selectedId});
 
@@ -178,7 +260,6 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
   bool _searching = false;
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
-  int _filter = 0;
 
   AppLifecycleListener? _lifecycleListener;
   bool? _wasCurrent;
@@ -186,6 +267,12 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
   @override
   void initState() {
     super.initState();
+    // Eagerly attach event-stream notifiers without subscribing the entire
+    // SessionsScreen to every background session update; individual tiles
+    // subscribe via narrow `.select(...)` watches.
+    ref.read(sessionAttentionProvider);
+    ref.read(sessionUnreadCountProvider);
+    ref.read(sessionUnreadProvider);
     if (widget.selectedId == null) {
       _lifecycleListener = AppLifecycleListener(
         onResume: () => unawaited(
@@ -233,6 +320,7 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
   Future<void> _refreshSessions() async {
     ref.invalidate(botRosterProvider);
     ref.read(syncedImageRetryEpochProvider.notifier).state++;
+    unawaited(ref.read(paStateProvider.notifier).refresh());
     await ref.read(sessionsProvider.notifier).refresh();
   }
 
@@ -262,45 +350,40 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
         (state) => state.hasError ? state.error.toString() : null,
       ),
     );
-    // 触发 attention notifier 启动监听 — 不读值这里,_SessionTile 自己 watch
-    final attention = ref.watch(sessionAttentionProvider);
-    final unread = ref.watch(sessionUnreadCountProvider);
-    // One semantic activity index shared with the conversation header.
-    final activityIndex = ref.watch(sessionActivityIndexProvider);
-    // kode.json/v1 三游标账本的未读态(news - seen),旧 host 为空表。
-    final ledgerUnread = ref.watch(sessionUnreadProvider);
-    bool needsAttention(SessionDto s) =>
-        attention.containsKey(s.id) ||
-        (unread[s.id] ?? 0) > 0 ||
-        (ledgerUnread[s.id.toString()] ?? 0) > 0;
-    final rows = sessions.valueOrNull ?? <SessionDto>[];
-
     final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
     final s = AppStrings.of(context);
     final totalCount = sessions.valueOrNull?.length ?? 0;
-    final pendingCount = ref.watch(memoryPendingCountProvider);
-    final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
     final desktopName =
         endpoint?.activeWorkerName ?? endpoint?.deviceName ?? 'Sessions';
 
     void chooseDesktop() {
-      // Account relays and direct bridge bindings manage hosts on /devices;
-      // only self-hosted sync servers expose multi-worker switching.
-      context.push(
-        (endpoint?.isRelay ?? false) || endpoint?.serverKind == 'kode-bridge'
-            ? '/devices'
-            : '/workers',
-      );
+      // On phone, tapping the top device capsule switches straight to the
+      // dedicated Remote tab. In split-pane mode, keep multi-worker switching
+      // for self-hosted sync servers.
+      if (!widget.inPane) {
+        context.go('/devices');
+        return;
+      }
+      if ((endpoint?.isRelay ?? false) ||
+          endpoint?.serverKind == 'kode-bridge') {
+        context.go('/devices');
+      } else {
+        context.push('/workers');
+      }
     }
 
     final desktopTitle = InkWell(
-      borderRadius: BorderRadius.circular(widget.inPane ? 8 : 12),
+      borderRadius: BorderRadius.circular(widget.inPane ? 8 : 20),
       onTap: chooseDesktop,
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: widget.inPane ? 48 : 0),
+        constraints: BoxConstraints(
+          minHeight: widget.inPane ? 48 : 34,
+          maxWidth: widget.inPane ? double.infinity : 148,
+        ),
         child: Padding(
           padding: EdgeInsets.symmetric(
-            horizontal: widget.inPane ? 4 : 6,
+            horizontal: widget.inPane ? 4 : 11,
             vertical: 6,
           ),
           child: Row(
@@ -312,11 +395,11 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: wsError != null
-                      ? KillLaColors.busy
-                      : KillLaColors.accent,
+                      ? KillLaColors.warning
+                      : const Color(0xFF22C55E),
                 ),
               ),
-              SizedBox(width: widget.inPane ? 6 : 8),
+              SizedBox(width: widget.inPane ? 6 : 7),
               Flexible(
                 child: Text(
                   desktopName,
@@ -328,204 +411,173 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                           fontWeight: FontWeight.w600,
                           letterSpacing: 0,
                         )
-                      : const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.2,
+                      : TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurface,
                         ),
                 ),
               ),
-              const SizedBox(width: 2),
-              Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: widget.inPane ? 16 : 18,
-                color: colors.onSurfaceVariant,
-              ),
+              if (widget.inPane) ...[
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: colors.onSurfaceVariant,
+                ),
+              ],
             ],
           ),
         ),
       ),
     );
 
+    final bottomClearance = widget.inPane
+        ? 32.0
+        : GlassTabs.bottomClearance(context) + 24;
+
     return GlassScaffold(
-      appBar: GlassAppBar(
-        title: widget.inPane
-            ? Semantics(
+      appBar: widget.inPane
+          ? GlassAppBar(
+              title: Semantics(
                 button: true,
                 label: 'Choose desktop: $desktopName',
                 onTap: chooseDesktop,
                 excludeSemantics: true,
                 child: Tooltip(message: desktopName, child: desktopTitle),
-              )
-            : desktopTitle,
-        showBackButton: !widget.inPane,
-        actions: widget.inPane
-            ? [
-                PopupMenuButton<_SessionAction>(
-                  tooltip: 'Session actions',
-                  icon: Badge(
-                    isLabelVisible: pendingCount > 0,
-                    label: Text('$pendingCount'),
-                    child: const Icon(Icons.more_vert),
-                  ),
-                  onSelected: (action) {
-                    switch (action) {
-                      case _SessionAction.create:
-                        context.push('/sessions/new');
-                      case _SessionAction.botTasks:
-                        context.push('/bots/tasks');
-                      case _SessionAction.memory:
-                        context.push('/memory');
-                      case _SessionAction.search:
-                        _toggleSearch();
-                      case _SessionAction.refresh:
-                        unawaited(_refreshSessions());
-                      case _SessionAction.devices:
-                        context.push('/devices');
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    PopupMenuItem(
-                      value: _SessionAction.create,
-                      enabled: endpoint != null,
-                      child: const Text('New session'),
-                    ),
-                    PopupMenuItem(
-                      value: _SessionAction.botTasks,
-                      enabled: endpoint != null,
-                      child: Text(s.botTasksMenuLabel(botTaskPendingCount)),
-                    ),
-                    PopupMenuItem(
-                      value: _SessionAction.memory,
-                      enabled: endpoint != null,
-                      child: Text(
-                        pendingCount > 0 ? 'Memory ($pendingCount)' : 'Memory',
-                      ),
-                    ),
-                    if (totalCount > 3 || _searching)
-                      PopupMenuItem(
-                        value: _SessionAction.search,
-                        child: Text(
-                          _searching ? 'Close search' : 'Search sessions',
+              ),
+              showBackButton: false,
+              actions: [
+                _PaneSessionActionsMenu(
+                  hasEndpoint: endpoint != null,
+                  showSearch: totalCount > 3 || _searching,
+                  searching: _searching,
+                  onToggleSearch: _toggleSearch,
+                  onRefresh: () => unawaited(_refreshSessions()),
+                ),
+              ],
+            )
+          : null,
+      body: Column(
+        children: [
+          if (!widget.inPane)
+            SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 10, 14, 6),
+                child: Row(
+                  children: [
+                    Flexible(
+                      flex: 0,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 112),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Text(
+                            s.glassSessions,
+                            maxLines: 1,
+                            style: Theme.of(context).textTheme.displayLarge
+                                ?.copyWith(
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.6,
+                                ),
+                          ),
                         ),
                       ),
-                    const PopupMenuItem(
-                      value: _SessionAction.refresh,
-                      child: Text('Refresh'),
                     ),
-                    const PopupMenuItem(
-                      value: _SessionAction.devices,
-                      child: Text('Manage devices'),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: GlassSurface(
+                          radius: 20,
+                          blur: true,
+                          floating: true,
+                          subtle: true,
+                          child: desktopTitle,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: colors.primary.withValues(
+                              alpha: dark ? .35 : .28,
+                            ),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Tooltip(
+                        message: 'New session',
+                        child: SizedBox(
+                          width: 36,
+                          height: 36,
+                          child: FilledButton(
+                            style: FilledButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              shape: const CircleBorder(),
+                            ),
+                            onPressed: endpoint == null
+                                ? null
+                                : () => context.push('/sessions/new'),
+                            child: const Icon(Icons.add_rounded, size: 20),
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
-              ]
-            : [
-                IconButton(
-                  key: const ValueKey('sessions-bot-tasks-button'),
-                  tooltip: s.botTasksTooltip(botTaskPendingCount),
-                  onPressed: endpoint == null
-                      ? null
-                      : () => context.push('/bots/tasks'),
-                  icon: Badge(
-                    isLabelVisible: botTaskPendingCount > 0,
-                    backgroundColor: colors.error,
-                    label: Text('$botTaskPendingCount'),
-                    child: const Icon(Icons.checklist_rtl_outlined),
-                  ),
-                ),
-                IconButton(
-                  key: const ValueKey('sessions-memory-button'),
-                  tooltip: 'Memory',
-                  onPressed: endpoint == null
-                      ? null
-                      : () => context.push('/memory'),
-                  icon: Badge(
-                    isLabelVisible: pendingCount > 0,
-                    label: Text('$pendingCount'),
-                    child: const Icon(Icons.auto_stories_outlined),
-                  ),
-                ),
-                if (totalCount > 3 || _searching)
-                  IconButton(
-                    tooltip: _searching ? 'Close search' : 'Search sessions',
-                    icon: Icon(
-                      _searching ? Icons.close_rounded : Icons.search_rounded,
-                    ),
-                    onPressed: _toggleSearch,
-                  ),
-                IconButton(
-                  tooltip: 'New session',
-                  icon: const Icon(Icons.add_rounded),
-                  onPressed: endpoint == null
-                      ? null
-                      : () => context.push('/sessions/new'),
-                ),
-              ],
-      ),
-      body: Column(
-        children: [
-          _ConnBanner(error: wsError),
-          if (rows.isNotEmpty)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: EdgeInsets.symmetric(horizontal: widget.inPane ? 8 : 12),
-              child: Row(
-                children: [
-                  for (final (i, label) in [
-                    'All',
-                    'Running (${rows.where((s) => activityIndex.of(s.id).isRunning).length})',
-                    'Attention (${rows.where(needsAttention).length})',
-                  ].indexed)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(label),
-                        selected: _filter == i,
-                        onSelected: (_) => setState(() => _filter = i),
-                      ),
-                    ),
-                ],
               ),
             ),
-
-          if (_searching)
+          _ConnBanner(error: wsError),
+          if (!widget.inPane || _searching)
             Padding(
               padding: EdgeInsets.fromLTRB(
                 widget.inPane ? 8 : 16,
-                4,
+                6,
                 widget.inPane ? 8 : 16,
                 8,
               ),
-              child: TextField(
-                controller: _searchCtrl,
-                autofocus: true,
-                onChanged: (v) => setState(() => _query = v),
-                style: const TextStyle(fontSize: 14),
-                decoration: InputDecoration(
-                  hintText: 'Search sessions, bots, workspaces…',
-                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                  suffixIcon: _query.isEmpty
-                      ? null
-                      : IconButton(
-                          icon: const Icon(Icons.clear_rounded, size: 16),
-                          onPressed: () {
-                            _searchCtrl.clear();
-                            setState(() => _query = '');
-                          },
-                        ),
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  filled: true,
-                  fillColor: colors.surfaceContainerHighest.withValues(
-                    alpha: 0.45,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
+              child: GlassSurface(
+                radius: 16,
+                subtle: true,
+                child: TextField(
+                  controller: _searchCtrl,
+                  autofocus: widget.inPane && _searching,
+                  onChanged: (v) => setState(() => _query = v),
+                  style: const TextStyle(fontSize: 14),
+                  decoration: InputDecoration(
+                    hintText: s.sessionSearchHint,
+                    prefixIcon: Icon(
+                      Icons.search_rounded,
+                      size: 18,
+                      color: colors.onSurfaceVariant,
+                    ),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.clear_rounded, size: 16),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _query = '');
+                            },
+                          ),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 11,
+                    ),
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
                   ),
                 ),
               ),
@@ -539,21 +591,22 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
               ),
               data: (list) {
                 if (list.isEmpty) {
-                  return widget.inPane
-                      // The primary action lives in the conversation pane.
-                      ? const SizedBox.shrink()
-                      : const _EmptyView();
+                  if (widget.inPane) {
+                    // The primary action lives in the conversation pane.
+                    return const SizedBox.shrink();
+                  }
+                  return Column(
+                    children: [
+                      if (endpoint != null && _query.trim().isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.fromLTRB(16, 6, 16, 0),
+                          child: PaEntryCard(),
+                        ),
+                      const Expanded(child: _EmptyView()),
+                    ],
+                  );
                 }
-                final filtered = list
-                    .where(
-                      (s) =>
-                          _matchesQuery(s) &&
-                          (_filter == 0 ||
-                              (_filter == 1
-                                  ? activityIndex.of(s.id).isRunning
-                                  : needsAttention(s))),
-                    )
-                    .toList();
+                final filtered = list.where(_matchesQuery).toList();
                 if (filtered.isEmpty) {
                   return Center(
                     child: Text(
@@ -597,6 +650,8 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                 }
 
                 final rowBuilders = <(String, Widget Function())>[
+                  if (endpoint != null && _query.trim().isEmpty)
+                    ('pa-entry', () => const PaEntryCard()),
                   if (botGroups.isNotEmpty) ...[
                     (
                       'bots-label',
@@ -605,24 +660,37 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                         count: botGroups.length,
                       ),
                     ),
-                    ('bots-gap', () => const SizedBox(height: 8)),
-                    for (var i = 0; i < botGroups.length; i++) ...[
-                      (
-                        'bot:${botGroups[i].botId}',
-                        () => _BotSessionCard(
-                          bot: botGroups[i],
-                          selectedId: widget.selectedId,
-                          inPane: widget.inPane,
+                    ('bots-gap', () => const SizedBox(height: 5)),
+                    (
+                      'partners-card',
+                      () => GlassSurface(
+                        radius: 20,
+                        child: Column(
+                          children: [
+                            for (final (i, bot) in botGroups.indexed) ...[
+                              if (i > 0)
+                                Divider(
+                                  height: 1,
+                                  thickness: 0.5,
+                                  indent: widget.inPane ? 44 : 57,
+                                  endIndent: 12,
+                                  color: colors.outlineVariant.withValues(
+                                    alpha: 0.24,
+                                  ),
+                                ),
+                              _PartnerTree(
+                                key: ValueKey(bot.botId),
+                                bot: bot,
+                                selectedId: widget.selectedId,
+                                inPane: widget.inPane,
+                              ),
+                            ],
+                          ],
                         ),
                       ),
-                      if (i != botGroups.length - 1)
-                        (
-                          'bot-gap:${botGroups[i].botId}',
-                          () => const SizedBox(height: 8),
-                        ),
-                    ],
+                    ),
                     if (groups.isNotEmpty)
-                      ('sections-gap', () => const SizedBox(height: 20)),
+                      ('sections-gap', () => const SizedBox(height: 14)),
                   ],
                   if (groups.isNotEmpty) ...[
                     if (botGroups.isNotEmpty) ...[
@@ -669,9 +737,9 @@ class _SessionsScreenState extends ConsumerState<SessionsScreen> {
                   child: ListView.builder(
                     padding: EdgeInsets.fromLTRB(
                       widget.inPane ? 8 : 16,
-                      8,
+                      6,
                       widget.inPane ? 8 : 16,
-                      32,
+                      bottomClearance,
                     ),
                     itemCount: rowBuilders.length,
                     findChildIndexCallback: (key) =>
@@ -703,18 +771,22 @@ class _SectionLabel extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Row(
         children: [
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.3,
-              color: colors.onSurfaceVariant,
+          Flexible(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.3,
+                color: colors.onSurfaceVariant,
+              ),
             ),
           ),
           const SizedBox(width: 6),
           Text(
-            '$count',
+            '· $count',
             style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w600,
@@ -727,289 +799,202 @@ class _SectionLabel extends StatelessWidget {
   }
 }
 
-class _BotSessionCard extends ConsumerWidget {
-  final _BotGroup bot;
-  final int? selectedId;
-  final bool inPane;
-  const _BotSessionCard({
+class _PartnerTree extends ConsumerWidget {
+  const _PartnerTree({
+    super.key,
     required this.bot,
     required this.selectedId,
     required this.inPane,
   });
 
-  void _openSession(BuildContext context, int sessionId) {
-    context.go('/sessions/$sessionId');
-  }
-
-  void _showAllSessions(
-    BuildContext context,
-    SessionActivityIndex activityIndex,
-  ) {
-    final colors = Theme.of(context).colorScheme;
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetCtx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
-                child: Text(
-                  '${bot.name} · ${bot.sessions.length} sessions',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: colors.onSurface,
-                  ),
-                ),
-              ),
-              Flexible(
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: bot.sessions.length,
-                  separatorBuilder: (_, _) => Divider(
-                    height: 1,
-                    color: colors.outlineVariant.withValues(alpha: 0.3),
-                  ),
-                  itemBuilder: (_, index) {
-                    final row = bot.sessions[index];
-                    final rowSelected = selectedId == row.id;
-                    final kindLabel = switch (row.botKind) {
-                      'main' => '主会话',
-                      'subtask' => '子任务',
-                      'adopted' => '归入会话',
-                      _ => row.parentSessionId != null ? '子会话' : '会话',
-                    };
-                    final title = row.title.trim().isNotEmpty
-                        ? row.title.trim()
-                        : bot.name;
-                    return ListTile(
-                      selected: rowSelected,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-                      leading: SessionStatusAvatar(
-                        session: row,
-                        backendKey: row.backendKey,
-                        activity: activityIndex.of(row.id),
-                        size: 34,
-                      ),
-                      title: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      subtitle: Text(
-                        '$kindLabel · ${row.model}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                      trailing: const Icon(
-                        Icons.chevron_right_rounded,
-                        size: 18,
-                      ),
-                      onTap: () {
-                        Navigator.of(sheetCtx).pop();
-                        if (!rowSelected) _openSession(context, row.id);
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  final _BotGroup bot;
+  final int? selectedId;
+  final bool inPane;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final s = bot.primary;
-    final selected =
-        selectedId != null && bot.sessions.any((row) => row.id == selectedId);
-    final attention = ref.watch(sessionAttentionProvider);
-    final kind = attention[s.id];
-    final unreadCount = ref.watch(
-      sessionUnreadCountProvider.select(
-        (counts) =>
-            bot.sessions.fold<int>(0, (sum, r) => sum + (counts[r.id] ?? 0)),
-      ),
-    );
-    final activity = ref.watch(
-      sessionActivityIndexProvider.select((index) => index.bot(bot.sessions)),
-    );
-    final activityIndex = ref.watch(sessionActivityIndexProvider);
+    final primary = bot.primary;
+    final strings = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
-    final subtitle = (bot.tagline != null && bot.tagline!.isNotEmpty)
-        ? bot.tagline!
-        : _sessionMetaLine(s, activityIndex.of(s.id), AppStrings.of(context));
+    final activity = ref.watch(sessionActivityIndexProvider);
+    final unread = ref.watch(sessionUnreadCountProvider);
+    final tasks = (ref.watch(botTasksProvider).valueOrNull ?? const <BotTask>[])
+        .where((task) => task.bot == bot.botId);
+    final pending = tasks
+        .where((task) => task.status == BotTaskStatus.needsUser)
+        .length;
+    final latest = tasks.fold<BotTask?>(
+      null,
+      (latest, task) =>
+          latest == null || (task.updated ?? 0) > (latest.updated ?? 0)
+          ? task
+          : latest,
+    );
+    final running = bot.sessions
+        .where((s) => s.id != primary.id && activity.of(s.id).isRunning)
+        .length;
+    final unreadCount = bot.sessions.fold(
+      0,
+      (sum, session) => sum + (unread[session.id] ?? 0),
+    );
+    final status = [
+      if (pending > 0) strings.partnerPending(pending),
+      if (running > 0) strings.partnerRunning(running),
+      if (unreadCount > 0) strings.partnerUnread(unreadCount),
+    ].join(' · ');
+    final avatar =
+        primary.avatarImage ?? ref.watch(botAvatarImagesProvider)[bot.botId];
+    final preview = latest?.title.trim();
+    final caption = preview != null && preview.isNotEmpty
+        ? preview
+        : bot.tagline ??
+              _sessionMetaLine(primary, activity.of(primary.id), strings);
 
-    final botAvatarImage =
-        s.avatarImage ?? ref.watch(botAvatarImagesProvider)[bot.botId];
-    final content = Semantics(
+    final selected = primary.id == selectedId;
+    final tile = Semantics(
       selected: selected,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: GlassSurface(
-          radius: 18,
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: SessionBackgroundLayer(session: s, compact: true),
-              ),
-              Material(
-                type: MaterialType.transparency,
-                child: Ink(
-                  color: selected
-                      ? colors.primary.withValues(alpha: .12)
-                      : null,
-                  child: InkWell(
-                    onTap: selectedId == s.id
-                        ? null
-                        : () => _openSession(context, s.id),
-                    onLongPress: bot.sessions.length > 1
-                        ? () => _showAllSessions(context, activityIndex)
-                        : null,
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: inPane ? 8 : 14,
-                        vertical: inPane ? 10 : 12,
-                      ),
-                      child: Row(
-                        children: [
-                          SessionStatusAvatar(
-                            session: s,
-                            avatarImage: botAvatarImage,
-                            backendKey: s.backendKey,
-                            activity: activity,
-                            size: inPane ? 30 : 42,
-                          ),
-                          SizedBox(width: inPane ? 7 : 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        bot.name,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w600,
-                                          color: colors.onSurface,
-                                        ),
+      child: ClipRect(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: SessionBackgroundLayer(session: primary, compact: true),
+            ),
+            Material(
+              type: MaterialType.transparency,
+              child: Ink(
+                color: selected ? colors.primary.withValues(alpha: .12) : null,
+                child: InkWell(
+                  onTap: selected
+                      ? null
+                      : () => context.go('/sessions/${primary.id}'),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: inPane ? 10 : 12,
+                      vertical: inPane ? 7 : 8,
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        SessionStatusAvatar(
+                          session: primary,
+                          avatarImage: avatar,
+                          partnerName: bot.name,
+                          backendKey: primary.backendKey,
+                          activity: activity.bot(bot.sessions),
+                          size: inPane ? 30 : 35,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      bot.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 14.5,
+                                        height: 1.2,
+                                        fontWeight: FontWeight.w600,
+                                        color: colors.onSurface,
                                       ),
                                     ),
-                                    if (bot.sessions.length > 1) ...[
-                                      const SizedBox(width: 6),
-                                      GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: () => _showAllSessions(
-                                          context,
-                                          activityIndex,
-                                        ),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 7,
-                                            vertical: 2,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: colors.onSurface.withValues(
-                                              alpha: 0.10,
-                                            ),
-                                            borderRadius: BorderRadius.circular(
-                                              999,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            '${bot.sessions.length}',
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w600,
-                                              color: colors.onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                    if (kind != null) ...[
-                                      const SizedBox(width: 8),
-                                      _AttentionBadge(kind: kind),
-                                    ],
-                                    if (unreadCount > 0) ...[
-                                      const SizedBox(width: 8),
-                                      _UnreadBadge(count: unreadCount),
-                                    ],
+                                  ),
+                                  if (latest?.updated != null &&
+                                      latest!.updated! > 0) ...[
+                                    const SizedBox(width: 8),
+                                    _ActivityTime(latest.updated),
                                   ],
-                                ),
-                                if (subtitle.isNotEmpty) ...[
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    subtitle,
+                                ],
+                              ),
+                              if (caption.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    caption,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 12.5,
+                                      fontSize: 12,
+                                      height: 1.25,
                                       color: colors.onSurfaceVariant,
                                     ),
                                   ),
-                                ],
-                              ],
-                            ),
+                                ),
+                              if (status.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    status,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      height: 1.2,
+                                      fontWeight: (pending > 0 || running > 0)
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                      color: (pending > 0 || running > 0)
+                                          ? colors.primary
+                                          : colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
-                          if (!inPane) ...[
-                            const SizedBox(width: 4),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 18,
-                              color: colors.onSurfaceVariant.withValues(
-                                alpha: 0.6,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
-
-    final wrapped = kind == null
-        ? content
-        : _AttentionWrap(kind: kind, child: content);
-    if (bot.sessions.length > 1) return wrapped;
+    if (bot.sessions.length > 1) return tile;
     return Dismissible(
-      key: ValueKey('bot-session-${s.id}'),
+      key: ValueKey('bot-session-${primary.id}'),
       direction: DismissDirection.endToStart,
-      confirmDismiss: (_) => _confirmDelete(context, s),
+      confirmDismiss: (_) => _confirmDelete(context, primary),
       background: const SizedBox.shrink(),
-      secondaryBackground: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: const _DeleteBackground(),
+      secondaryBackground: const _DeleteBackground(),
+      onDismissed: (_) => _handleDismissed(
+        context,
+        ref,
+        primary,
+        selected: selectedId == primary.id,
       ),
-      onDismissed: (_) =>
-          _handleDismissed(context, ref, s, selected: selectedId == s.id),
-      child: wrapped,
+      child: tile,
     );
+  }
+}
+
+class _ActivityTime extends StatelessWidget {
+  const _ActivityTime(this.timestamp);
+  final int? timestamp;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = timestamp;
+    if (value == null || value <= 0) return const SizedBox.shrink();
+    final date = DateTime.fromMillisecondsSinceEpoch(
+      value < 100000000000 ? value * 1000 : value,
+    );
+    final elapsed = DateTime.now().difference(date);
+    final label = elapsed.inMinutes < 1
+        ? AppStrings.of(context).activityJustNow
+        : elapsed.inHours < 1
+        ? '${elapsed.inMinutes}m'
+        : elapsed.inDays < 1
+        ? '${elapsed.inHours}h'
+        : MaterialLocalizations.of(context).formatShortDate(date);
+    return Text(label, style: Theme.of(context).textTheme.labelSmall);
   }
 }
 
@@ -1067,7 +1052,7 @@ class _PathGroupCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return GlassSurface(
-      radius: 18,
+      radius: 22,
       child: Column(
         children: [
           Tooltip(
@@ -1076,8 +1061,8 @@ class _PathGroupCard extends StatelessWidget {
                 : group.key,
             child: InkWell(
               borderRadius: BorderRadius.vertical(
-                top: const Radius.circular(18),
-                bottom: Radius.circular(expanded ? 0 : 18),
+                top: const Radius.circular(22),
+                bottom: Radius.circular(expanded ? 0 : 22),
               ),
               onTap: onToggle,
               child: Padding(
@@ -1176,6 +1161,7 @@ class _PathGroupCard extends StatelessWidget {
             ),
             for (var i = 0; i < group.sessions.length; i++) ...[
               _SessionTreeTile(
+                key: ValueKey(group.sessions[i].id),
                 session: group.sessions[i],
                 childrenByParent: childrenByParent,
                 selectedId: selectedId,
@@ -1231,13 +1217,14 @@ class _SessionTreeTile extends ConsumerStatefulWidget {
   final Map<int, List<SessionDto>> childrenByParent;
   final int? selectedId;
   final bool inPane;
-  final int depth;
+  final bool isChild;
   const _SessionTreeTile({
+    super.key,
     required this.session,
     required this.childrenByParent,
     required this.selectedId,
     required this.inPane,
-    this.depth = 0,
+    this.isChild = false,
   });
 
   @override
@@ -1257,74 +1244,104 @@ class _SessionTreeTileState extends ConsumerState<_SessionTreeTile> {
         (index) => children.where((s) => index.of(s.id).isRunning).length,
       ),
     );
-    final step = widget.inPane ? 12.0 : 18.0;
-    final indent = (widget.inPane ? 8.0 : 14.0) + step * widget.depth;
+    final indent = widget.inPane ? 8.0 : 14.0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: EdgeInsets.only(left: step * widget.depth),
-          child: _SessionTile(
-            s: widget.session,
-            selected: widget.selectedId == widget.session.id,
-            inPane: widget.inPane,
-          ),
+        _SessionTile(
+          s: widget.session,
+          selected: widget.selectedId == widget.session.id,
+          inPane: widget.inPane,
+          compact: widget.isChild,
         ),
         if (children.isNotEmpty) ...[
-          InkWell(
-            key: ValueKey('session-children-${widget.session.id}'),
-            onTap: () => setState(() => _open = !_open),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                indent + (widget.inPane ? 37 : 48),
-                0,
-                widget.inPane ? 8 : 14,
-                10,
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.subdirectory_arrow_right_rounded,
-                    size: 15,
-                    color: colors.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      running > 0
-                          ? '${children.length} 个子会话 · $running 个运行中'
-                          : '${children.length} 个子会话',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: running > 0
-                            ? colors.primary
-                            : colors.onSurfaceVariant,
+          Semantics(
+            button: true,
+            expanded: _open,
+            child: InkWell(
+              key: ValueKey('session-children-${widget.session.id}'),
+              onTap: () => setState(() => _open = !_open),
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  indent + 14.0,
+                  2,
+                  widget.inPane ? 8 : 12,
+                  _open ? 4 : 7,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.subdirectory_arrow_right_rounded,
+                      size: 14,
+                      color: colors.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        running > 0
+                            ? '${children.length} 个子会话 · $running 个运行中'
+                            : '${children.length} 个子会话',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.2,
+                          fontWeight: FontWeight.w600,
+                          color: running > 0
+                              ? colors.primary
+                              : colors.onSurfaceVariant,
+                        ),
                       ),
                     ),
-                  ),
-                  Icon(
-                    _open
-                        ? Icons.keyboard_arrow_up_rounded
-                        : Icons.keyboard_arrow_down_rounded,
-                    size: 16,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ],
+                    const SizedBox(width: 2),
+                    Icon(
+                      _open
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      size: 15,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
           if (_open)
-            for (final child in children)
-              _SessionTreeTile(
-                session: child,
-                childrenByParent: widget.childrenByParent,
-                selectedId: widget.selectedId,
-                inPane: widget.inPane,
-                depth: widget.depth + 1,
+            Padding(
+              padding: EdgeInsets.fromLTRB(indent, 0, 0, 4),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: BorderDirectional(
+                    start: BorderSide(
+                      color: colors.outlineVariant.withValues(alpha: 0.28),
+                      width: 1,
+                    ),
+                  ),
+                ),
+                child: Column(
+                  children: [
+                    for (var i = 0; i < children.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                          height: 1,
+                          thickness: 0.5,
+                          indent: 24,
+                          endIndent: 12,
+                          color: colors.outlineVariant.withValues(alpha: 0.18),
+                        ),
+                      _SessionTreeTile(
+                        key: ValueKey(children[i].id),
+                        session: children[i],
+                        childrenByParent: widget.childrenByParent,
+                        selectedId: widget.selectedId,
+                        inPane: widget.inPane,
+                        isChild: true,
+                      ),
+                    ],
+                  ],
+                ),
               ),
+            ),
         ],
       ],
     );
@@ -1388,16 +1405,19 @@ class _SessionTile extends ConsumerWidget {
   final SessionDto s;
   final bool selected;
   final bool inPane;
+  final bool compact;
   const _SessionTile({
     required this.s,
     required this.selected,
     required this.inPane,
+    this.compact = false,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final attention = ref.watch(sessionAttentionProvider);
-    final kind = attention[s.id]; // 'ask' | 'plan' | null
+    final kind = ref.watch(
+      sessionAttentionProvider.select((attention) => attention[s.id]),
+    ); // 'ask' | 'plan' | null
     final unreadCount = ref.watch(
       sessionUnreadCountProvider.select((counts) => counts[s.id] ?? 0),
     );
@@ -1417,19 +1437,22 @@ class _SessionTile extends ConsumerWidget {
           onTap: selected ? null : () => context.go('/sessions/${s.id}'),
           child: Padding(
             padding: EdgeInsets.symmetric(
-              horizontal: inPane ? 8 : 14,
-              vertical: inPane ? 10 : 11,
+              horizontal: inPane ? 8 : (compact ? 12 : 14),
+              vertical: compact ? (inPane ? 5 : 6) : (inPane ? 9 : 10),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                SessionStatusAvatar(
-                  session: s,
-                  backendKey: s.backendKey,
-                  activity: activity,
-                  size: inPane ? 30 : 36,
+                SizedBox(
+                  width: 8,
+                  child: SessionStatusDot(
+                    activity: activity,
+                    size: 6,
+                    borderColor: Colors.transparent,
+                    borderWidth: 0,
+                  ),
                 ),
-                SizedBox(width: inPane ? 7 : 12),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1445,7 +1468,8 @@ class _SessionTile extends ConsumerWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 14.5,
+                                fontSize: compact ? 13.5 : 14.5,
+                                height: 1.2,
                                 fontWeight: FontWeight.w600,
                                 color: colors.onSurface,
                               ),
@@ -1462,13 +1486,14 @@ class _SessionTile extends ConsumerWidget {
                         ],
                       ),
                       if (metaLine.isNotEmpty) ...[
-                        const SizedBox(height: 3),
+                        SizedBox(height: compact ? 2 : 3),
                         Text(
                           metaLine,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: compact ? 11.5 : 12,
+                            height: 1.2,
                             color: activity.hasStatusDot
                                 ? activity.color(Theme.of(context).brightness)
                                 : colors.onSurfaceVariant.withValues(
@@ -1480,6 +1505,10 @@ class _SessionTile extends ConsumerWidget {
                     ],
                   ),
                 ),
+                if (s.childLastActiveAt != null) ...[
+                  const SizedBox(width: 8),
+                  _ActivityTime(s.childLastActiveAt),
+                ],
               ],
             ),
           ),

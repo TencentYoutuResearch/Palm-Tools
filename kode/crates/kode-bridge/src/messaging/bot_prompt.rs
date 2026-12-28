@@ -137,7 +137,7 @@ fn assert_strictly_inside_home(canon_home: &Path, canon_file: &Path) -> std::io:
     Ok(())
 }
 
-fn read_safe_rule_file(home: &Path, canon_home: &Path, name: &str) -> std::io::Result<Option<String>> {
+pub(super) fn read_safe_rule_file(home: &Path, canon_home: &Path, name: &str) -> std::io::Result<Option<String>> {
     let path = home.join(name);
     verify_parent_inside_home(canon_home, &path)?;
     let meta = match std::fs::symlink_metadata(&path) {
@@ -176,7 +176,7 @@ fn read_safe_rule_file(home: &Path, canon_home: &Path, name: &str) -> std::io::R
     Ok(Some(text))
 }
 
-fn write_if_changed_atomic(
+pub(super) fn write_if_changed_atomic(
     canon_home: &Path,
     name: &str,
     next: &str,
@@ -371,7 +371,7 @@ fn is_env_reference_value(value: &str) -> bool {
     false
 }
 
-fn looks_like_secret_token(value: &str) -> bool {
+pub(super) fn looks_like_secret_token(value: &str) -> bool {
     let text = value.trim();
     if text.is_empty() || is_env_reference_value(text) {
         return false;
@@ -762,6 +762,13 @@ pub fn effective_prompt_from_docs(bot: &Bot, voices_doc: &Value, connectors_doc:
     let tone_note = voice_entry.and_then(|v| v["tone_note"].as_str());
     let parts = [
         bot.persona_prompt(),
+        bot.evolution.as_ref().filter(|config| !config.charter.trim().is_empty())
+            .map(|config| {
+                let end = (0..=config.charter.len().min(2048)).rev()
+                    .find(|&index| config.charter.is_char_boundary(index)).unwrap_or(0);
+                format!("伙伴责任契约：{}", &config.charter[..end])
+            })
+            .unwrap_or_default(),
         bot.tagline.as_ref().map(|line| format!("伙伴定位：{line}")).unwrap_or_default(),
         tone_prompt(tone, tone_note),
         connectors_prompt(connectors_doc, &bot.id, &bot.name),

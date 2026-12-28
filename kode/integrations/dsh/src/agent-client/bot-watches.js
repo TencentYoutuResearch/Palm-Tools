@@ -147,6 +147,13 @@
     getSnapshot: () => watchesSnapshot,
   }
   function useWatches() { return useSyncExternalStore(watchesStore.subscribe, watchesStore.getSnapshot) }
+  async function refreshInboxBoard() {
+    const previous = watchesSnapshot
+    const data = await watchesCall()
+    if (watchesSnapshot === previous || data.revision >= watchesSnapshot.data?.revision) {
+      publishWatches({ data, error: '' })
+    }
+  }
   async function watchAct(body) { const data = await watchesCall(body); publishWatches({ data, error: '' }); watchesWake?.(); return data }
   function watchSource(topic) { return WATCH_SOURCES.find(row => row.topic === topic) ?? WATCH_SOURCES.at(-1) }
   const SCHEDULE_PRESETS = [

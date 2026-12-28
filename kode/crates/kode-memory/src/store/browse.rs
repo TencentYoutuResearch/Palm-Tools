@@ -50,12 +50,13 @@ impl MemoryStore {
                     query,
                     scope,
                     top_k: limit + 1,
+                    exclude_pa_mirrors: true,
                     ..Default::default()
                 },
                 false,
             )?
         } else {
-            self.recent(scope, u64::MAX, false, limit + 1)?
+            self.recent(scope, u64::MAX, false, true, limit + 1)?
         };
         let truncated = hits.len() > limit;
         hits.truncate(limit);
@@ -63,8 +64,8 @@ impl MemoryStore {
         let ids = serde_json::to_string(&hits.iter().map(|h| &h.id).collect::<Vec<_>>())?;
         let edges = self.visible_edges(&ids)?;
         let mut facts = self.owner_details(hits, &ids)?;
-        let scopes = self.distinct_scopes()?;
-        let total = self.count()?;
+        let scopes = self.browse_scopes()?;
+        let total = self.browse_total()?;
         snapshot.commit()?;
         if query.is_some() {
             add_search_summaries(&mut facts, &edges);
@@ -77,6 +78,27 @@ impl MemoryStore {
             total,
             truncated,
         })
+    }
+
+    /// The owner's page never counts the hidden PA profile mirrors. Older
+    /// vaults keep those rows read-only; they can still be reached by ID.
+    fn browse_scopes(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT DISTINCT scope FROM facts f WHERE deprecated = 0
+             AND review_mode <> 'staged' {PA_MIRROR_EXCLUSION} ORDER BY scope"
+        ))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    fn browse_total(&self) -> Result<i64> {
+        Ok(self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM facts f WHERE 1 = 1 {PA_MIRROR_EXCLUSION}"),
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     fn owner_details(&self, hits: Vec<SearchHit>, ids: &str) -> Result<Vec<OwnerFact>> {
@@ -193,6 +215,57 @@ mod tests {
         store
             .write_for_test("owner", None, Scope::Shared, body, vec![], None)
             .unwrap()
+    }
+
+    fn seed_mirror(
+        store: &mut MemoryStore,
+        body: &str,
+        subsystem: Option<&str>,
+    ) -> String {
+        store
+            .write_for_test_full(
+                "pa-profile",
+                None,
+                Scope::Shared,
+                body,
+                vec![],
+                None,
+                Kind::Preference,
+                subsystem.map(str::to_owned),
+                vec![],
+                vec![],
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn owner_page_hides_legacy_pa_profile_mirrors() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = MemoryStore::open(dir.path())?;
+        let visible = seed(&mut store, "Reply in a concise tone");
+        let mirror = seed_mirror(&mut store, "Use a pale blue background", Some("pa_taste:ui_visual"));
+        seed_mirror(&mut store, "{\"id\":\"dod\",\"rule\":\"verify\"}", Some("pa_dod"));
+        seed_mirror(&mut store, "Legacy mirror without a subsystem", None);
+        for query in [None, Some("background")] {
+            let page = store.browse_facts(query, None, 100)?;
+            assert_eq!(page.facts.len(), if query.is_some() { 0 } else { 1 });
+            assert_eq!(page.total, 1);
+            assert_eq!(page.scopes, vec!["shared".to_owned()]);
+            assert!(page.edges.is_empty());
+            if query.is_none() {
+                assert_eq!(page.facts[0].hit.id, visible);
+            }
+        }
+        let scopes = ["shared".to_owned()];
+        assert!(store.scoped_hits(&scopes, "background", None, 10)?.is_empty());
+        assert_eq!(store.agent_recent(&scopes, 24, 10)?.len(), 1);
+        assert_eq!(store.list_recent(None, 24)?.len(), 1);
+        assert_eq!(store.memory_context(&scopes, None, None, 8)?.len(), 1);
+        assert_eq!(store.read(&mirror)?.body, "Use a pale blue background");
+        // The row is still readable by ID; nothing in the vault was rewritten.
+        assert!(!store.read(&visible)?.body.is_empty());
+        assert_eq!(store.count()?, 4);
+        Ok(())
     }
 
     #[test]

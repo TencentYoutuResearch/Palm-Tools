@@ -32,13 +32,21 @@ export async function listReleaseTags(fetchRelease, { beta }) {
   if (!beta) {
     const latest = `https://github.com/${repository}/releases/latest`
     const response = await fetchRelease(latest, {
-      method: 'HEAD', signal: AbortSignal.timeout(15_000),
+      method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(15_000),
     })
     if (response.status === 404) return []
-    if (!response.ok) throw new Error(`GitHub release check failed (HTTP ${response.status})`)
-    const location = new URL(response.url || latest)
+    let destination
+    if ([301, 302, 307, 308].includes(response.status)) {
+      destination = response.headers.get('location')
+    } else if (response.status === 200) {
+      destination = response.url
+    } else {
+      throw new Error(`GitHub release check failed (HTTP ${response.status})`)
+    }
+    const location = destination && URL.parse(destination, latest)
     const prefix = `/${repository}/releases/tag/`
-    if (location.origin !== 'https://github.com' || !location.pathname.startsWith(prefix)) {
+    if (!location || location.origin !== 'https://github.com' ||
+        !location.pathname.startsWith(prefix) || location.pathname === prefix) {
       throw new Error('Invalid GitHub latest release redirect')
     }
     return [{ tag_name: decodeURIComponent(location.pathname.slice(prefix.length)) }]

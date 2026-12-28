@@ -1919,3 +1919,47 @@ async fn preview_linked_roots_accepts_only_current_managed_checkouts() {
     sh(&worktree, &["config", "--worktree", "kode.instanceId", "reused"]);
     assert!(preview_linked_roots(&f.hub, &[repo.canonicalize().unwrap()]).is_empty());
 }
+
+#[tokio::test]
+async fn child_merged_into_separate_base_is_cleanable_without_advancing_main() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let main = head(&repo);
+    let base = f.create(&repo, "dev/feature");
+    let created = create(&f.hub, CreateInput {
+        repo_path: key(&repo), branch: Some("feat/child".into()),
+        base_ref: Some("dev/feature".into()), ..Default::default()
+    }).unwrap();
+    let path = PathBuf::from(created["path"].as_str().unwrap());
+    write(&path, "child", "new");
+    commit_all(&path, "child");
+    sh(&base, &["merge", "--ff-only", "feat/child"]);
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["merge_policy"], "sync_primary");
+    assert_eq!(w["lifecycle"], "synced", "{w}");
+    assert_eq!(w["primary_synced"], false);
+    assert_eq!(w["orphan_attention"], false);
+    assert_eq!(w["cleanable"], true);
+    cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&path)), ..Default::default() }).unwrap();
+    assert!(!path.exists());
+    assert_eq!(head(&repo), main);
+    assert!(sh(&repo, &["status", "--porcelain"]).is_empty());
+    assert!(base.join("child").exists());
+}
+
+#[tokio::test]
+async fn ref_only_main_update_with_conflicting_checkout_blocks_cleanup() {
+    let f = Fixture::new();
+    let repo = f.repo("app");
+    let path = f.create(&repo, "feat/conflict");
+    write(&path, "README.md", "incoming");
+    let tip = commit_all(&path, "incoming");
+    write(&repo, "README.md", "local");
+    sh(&repo, &["update-ref", "refs/heads/main", &tip]);
+    let w = f.worktree(&repo, &path);
+    assert_eq!(w["lifecycle"], "merged_pending_sync", "{w}");
+    assert_eq!(w["cleanable"], false);
+    let result = cleanup(&f.hub, CleanupInput { worktree_path: Some(key(&path)), ..Default::default() }).unwrap();
+    assert!(result.to_string().contains("not_merged:merged_pending_sync"), "{result}");
+    assert!(path.exists());
+}

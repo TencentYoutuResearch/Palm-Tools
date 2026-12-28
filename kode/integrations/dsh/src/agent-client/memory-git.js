@@ -90,6 +90,7 @@
         auto_sync: status.auto_sync,
         auto_push: status.auto_push,
         sync_pending: status.sync_pending,
+        backup_pa: status.backup_pa !== false,
       })
     }
     const update = (key, value) => setDraft(current => ({ ...current, [key]: value }))
@@ -115,7 +116,8 @@
       setResult('')
       try {
         if (kind === 'save') {
-          const next = await memoryCall('', { action: 'git-configure', ...draft, remote: draft.remote.trim(), branch: draft.branch.trim() }, targetHost)
+          const next = await memoryCall('', { action: 'git-configure', ...draft, remote: draft.remote.trim(), branch: draft.branch.trim(),
+            backup_pa: draft.backup_pa !== false }, targetHost)
           if (hostRef.current === targetHost) {
             setStatus(next)
             setOpen(false)
@@ -125,7 +127,8 @@
           // Preserve the host's automatic options during first-time initialization.
           if (!status.configured) {
             await memoryCall('', { action: 'git-configure', remote: status.remote ?? '',
-              auto_sync: status.auto_sync, auto_push: status.auto_push, sync_pending: status.sync_pending }, targetHost)
+              auto_sync: status.auto_sync, auto_push: status.auto_push, sync_pending: status.sync_pending,
+              backup_pa: status.backup_pa !== false }, targetHost)
           }
           const report = await memoryCall('', { action: 'git-sync', pull_only: kind === 'pull' }, targetHost)
           if (hostRef.current === targetHost) {
@@ -246,6 +249,7 @@
             ...[
               ['auto_sync', kodeT('自动同步')],
               ['auto_push', kodeT('自动推送')],
+              ['backup_pa', kodeT('同时备份 PA 替身配置与复盘（kode-pa 分支）')],
               ['sync_pending', kodeT('将待审批记忆纳入 Git 历史')],
             ].map(([key, label]) => h('label', { key, className: 'kode-memory-git-check' },
               h('input', { type: 'checkbox', checked: draft[key], onChange: event => update(key, event.target.checked) }), label)),

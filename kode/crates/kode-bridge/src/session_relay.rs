@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 use crate::EventEnvelope;
 
 const CONTENT_CAP: usize = 16 * 1024;
-const DSH_TAILS: [&str; 2] = ["\n\nThis is a reply: ", "\n\nIf the peer asked for work, "];
+const DSH_TAILS: &[&str] = &["\n\nReply using kode_sessions_send","\n\nThis is a Kode notice (","Write memory titles, rules, reasons and evidence in locale zh. Preserve identifiers and links.","<kode-memory-auto-recall>","[Kode delegation rule for this turn]","<kode-memory>","\n\nThis is a reply: ", "\n\nIf the peer asked for work, "];
 
 /// Attach `relay` to a user message that is an incoming session message.
 pub(crate) fn annotate(env: &mut EventEnvelope) {
@@ -48,8 +48,8 @@ pub(crate) fn incoming(text: &str) -> Option<Value> {
     // The dsh form appends model-facing instructions after the content.
     let content = DSH_TAILS
         .iter()
-        .filter_map(|tail| body.rfind(tail))
-        .max()
+        .filter_map(|tail| body.find(tail))
+        .min()
         .map_or(body, |end| &body[..end]);
     relay(id, address, reply_to, content)
 }
@@ -65,7 +65,9 @@ fn relay(id: &str, address: &str, reply_to: Option<&str>, content: &str) -> Opti
     let (title, content) = content
         .split_once('\n')
         .and_then(|(line, rest)| {
-            let encoded = line.strip_prefix("[Kode message title: ")?.strip_suffix(']')?;
+            let encoded = line
+                .strip_prefix("[Kode message title: ")?
+                .strip_suffix(']')?;
             let title: String = serde_json::from_str(encoded).ok()?;
             crate::messaging::model::valid_message_title(&title).then_some((title, rest))
         })
@@ -85,6 +87,40 @@ fn relay(id: &str, address: &str, reply_to: Option<&str>, content: &str) -> Opti
 
 /// `relay_tool` for a `kode_sessions_*` call (any MCP prefix), from its input.
 pub(crate) fn tool(name: &str, input: &Value) -> Option<Value> {
+    if name.ends_with("pa_partner_dispatch") {
+        let mut row = json!({"op":"dispatch","kind":"pa_partner_dispatch","action":"dispatch"});
+        for key in [
+            "bot_id",
+            "bot_name",
+            "partner",
+            "message",
+            "device_id",
+            "name",
+            "mode",
+            "title",
+            "summary",
+            "task",
+            "content",
+            "workspace",
+        ] {
+            if let Some(value) = input[key].as_str() {
+                row[key] = json!(cap(value));
+            }
+        }
+        if row["summary"].is_null() {
+            row["summary"] = row.get("message").unwrap_or(&row["task"]).clone();
+        }
+        if row["bot_name"].is_null() {
+            row["bot_name"] = row["partner"].clone();
+        }
+        if row["content"].is_null() {
+            row["content"] = row["message"].clone();
+        }
+        if let Some(flag) = input["worktree"].as_bool() {
+            row["worktree"] = json!(flag);
+        }
+        return Some(row);
+    }
     let op = name.rsplit_once("kode_sessions_").map(|(_, op)| op)?;
     if !matches!(op, "list" | "send" | "read" | "wait" | "create") {
         return None;
@@ -197,4 +233,24 @@ mod tests {
         attach_tool(&mut payload, "Bash", &input);
         assert!(payload.get("relay_tool").is_none());
     }
+}
+
+#[test]
+fn dispatch_and_suffixes() {
+    for tail in DSH_TAILS {
+        assert_eq!(
+            incoming(&format!(
+                "Kode session message x from n/s:\nbody{tail}extra\n\nThis is a reply: x"
+            ))
+            .unwrap()["content"],
+            "body"
+        );
+    }
+    let mut p = json!({});
+    attach_tool(
+        &mut p,
+        "mcp__pa_partner_dispatch",
+        &json!({"bot_id":"b","mode":"task","task":"test"}),
+    );
+    assert_eq!(p["relay_tool"]["summary"], "test");
 }

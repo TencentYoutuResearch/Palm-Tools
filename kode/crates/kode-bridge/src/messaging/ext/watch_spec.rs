@@ -44,6 +44,8 @@ pub struct Policy {
     pub notify: String,
     /// Also post the conclusion into the bot's main conversation.
     pub report_to_main: bool,
+    /// Apply the proposal admission budget before launching a scheduled inspection.
+    pub evolution: bool,
     /// Also send the report to this WeCom chat (through the bot's WeCom tool,
     /// so a bot that drafts outbound messages drafts this one too).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,7 +54,7 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { coalesce_secs: 30, max_runs_per_hour: 6, permission: "plan".into(), workspace: None, carry_last_summary: true, notify: "attention".into(), report_to_main: true, post_to_wecom: None }
+        Self { coalesce_secs: 30, max_runs_per_hour: 6, permission: "plan".into(), workspace: None, carry_last_summary: true, notify: "attention".into(), report_to_main: true, evolution: false, post_to_wecom: None }
     }
 }
 

@@ -12,12 +12,13 @@ pub(super) mod attention;
 mod progress;
 pub(super) mod relay;
 mod role_eval;
-mod schedule;
+pub(super) mod schedule;
 mod scheduler;
 mod remote_watch;
 mod policy;
 mod orchestration_tools;
 pub(crate) mod session_tools;
+mod proposals;
 pub(crate) mod tasks;
 mod watch_spec;
 pub(crate) mod watches;
@@ -100,7 +101,7 @@ pub struct Gateway {
     pub(super) store: store::Store,
     notification_gate: parking_lot::Mutex<()>,
     latest: tokio::sync::watch::Sender<u64>,
-    approval_gate: parking_lot::Mutex<()>,
+    pub(super) approval_gate: parking_lot::Mutex<()>,
     stop_tx: tokio::sync::watch::Sender<bool>,
     stopped: AtomicBool,
     wake: tokio::sync::Notify,
@@ -160,6 +161,7 @@ impl Gateway {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Error(pub(crate) StatusCode, pub(crate) String);
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -1031,3 +1033,352 @@ fn project(
 }
 
 mod workspace_clone;
+
+pub(super) fn pa_open_tasks(hub: &Hub) -> Vec<store::TaskRecord> {
+    hub.ext.store.tasks(None, u64::MAX).unwrap_or_default()
+        .into_iter()
+        .filter(|task| matches!(task.status.as_str(), "in_progress" | "needs_user"))
+        .collect()
+}
+
+pub(super) fn pa_proposals(
+    hub: &Hub,
+    pending: bool,
+) -> Result<Vec<kode_relay_protocol::PaGlobalProposal>> {
+    Ok(hub.ext.store.proposals(pending)?.into_iter()
+        .map(pa_proposal)
+        .collect())
+}
+
+pub(super) fn evaluate_pa_revisions(hub: &Hub) {
+    if let Err(error) = role_eval::evaluate_trial_revisions(hub, crate::now_ms() as i64) {
+        tracing::warn!(?error, "Could not evaluate PA revisions");
+    }
+}
+
+pub(crate) fn pa_revision_view(ctx: &crate::Ctx, revert_id: Option<&str>, relay: bool) -> Result<Value> {
+    let hub = ctx.node_hub.lock().upgrade()
+        .ok_or_else(|| Error(StatusCode::SERVICE_UNAVAILABLE, "PA host unavailable".into()))?;
+    let account = if relay {
+        Some(crate::cloud_sync::CloudSyncManager::pa_profile_account(ctx)
+            .ok_or_else(|| Error(StatusCode::SERVICE_UNAVAILABLE, "PA account unavailable".into()))?)
+    } else {
+        None
+    };
+    let visible = |id: &str| -> Result<bool> {
+        Ok(match account.as_ref() {
+            Some(account) => proposals::revision_account(&hub, id)?.as_ref() == Some(account),
+            None => true,
+        })
+    };
+    let summarize = |mut revision: kode_relay_protocol::PaRevisionRecord| {
+        revision.prior_value = None;
+        revision.payload = revision.public_payload();
+        revision
+    };
+    if let Some(id) = revert_id {
+        if !visible(id)? {
+            return Err(Error(StatusCode::NOT_FOUND, "PA revision not found".into()));
+        }
+        return Ok(json!({"revision": summarize(proposals::revert_revision(&hub, id)?)}));
+    }
+    let mut revisions = Vec::new();
+    for record in proposals::revisions(&hub)? {
+        if visible(&record.revision_id)? {
+            revisions.push(summarize(record));
+        }
+    }
+    Ok(json!({"revisions": revisions}))
+}
+
+pub(crate) async fn pa_revisions(
+    axum::Extension(ctx): axum::Extension<Arc<crate::Ctx>>,
+) -> Result<Json<Value>> {
+    let mut local = pa_revision_view(&ctx, None, false)?;
+    if let Some((_, remote)) = crate::cloud_sync::CloudSyncManager::pa_view::<Value>(
+        &ctx, "revisions",
+    ).await {
+        let revisions = local["revisions"].as_array_mut().expect("local revisions array");
+        for record in remote["revisions"].as_array().into_iter().flatten() {
+            if !revisions.iter().any(|row| row["revision_id"] == record["revision_id"]
+                || record["proposal_id"].as_str().is_some_and(|id| row["revision_id"] == id))
+            {
+                revisions.push(record.clone());
+            }
+        }
+        revisions.sort_by_key(|row| (row["created_at_ms"].as_i64(), row["version"].as_i64()));
+    }
+    Ok(Json(local))
+}
+
+pub(crate) async fn pa_revert_revision(
+    axum::Extension(ctx): axum::Extension<Arc<crate::Ctx>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    match pa_revision_view(&ctx, Some(&id), false) {
+        Ok(result) => {
+            flush_pa_proposals(&ctx).await;
+            Ok(Json(result))
+        }
+        Err(error) if error.0 == StatusCode::NOT_FOUND && super::valid_id(&id) => {
+            match crate::cloud_sync::CloudSyncManager::revert_pa_revision(&ctx, &id).await {
+                Some(Ok(result)) => Ok(Json(result)),
+                Some(Err(status)) if status != StatusCode::NOT_FOUND => {
+                    Err(Error(status, "Relay could not revert the PA revision".into()))
+                }
+                _ => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn queue_reviewed_pa_proposal(
+    ctx: &crate::Ctx, hub: &Hub, proposal: &kode_relay_protocol::PaGlobalProposal,
+) -> Result<()> {
+    if let Some(account) = crate::cloud_sync::CloudSyncManager::pa_profile_account(ctx) {
+        hub.ext.store.queue_pa_proposal(&account, proposal)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn flush_pa_proposals(ctx: &crate::Ctx) {
+    let Some(account) = crate::cloud_sync::CloudSyncManager::pa_profile_account(ctx) else {
+        return;
+    };
+    let Some(hub) = ctx.node_hub.lock().upgrade() else {
+        return;
+    };
+    let result = async {
+        for proposal in hub.ext.store.pending_pa_proposals(&account)? {
+            if !crate::cloud_sync::CloudSyncManager::sync_pa_proposal(ctx, &account, &proposal).await {
+                break;
+            }
+            hub.ext.store.ack_pa_proposal(&account, &proposal.id)?;
+        }
+        anyhow::Ok(())
+    }.await;
+    if let Err(error) = result {
+        tracing::warn!(%error, "Could not drain PA proposal outbox");
+    }
+}
+
+fn pa_proposal(task: store::TaskRecord) -> kode_relay_protocol::PaGlobalProposal {
+    let payload = task.payload["proposal"].clone();
+    kode_relay_protocol::PaGlobalProposal {
+        id: task.id,
+        category: payload["category"].as_str().unwrap_or_default().into(),
+        status: if task.status == "needs_user" { "pending".into() } else { task.status },
+        version: task.updated as i64,
+        target_device_id: None,
+        evidence: task.detail,
+        payload,
+    }
+}
+
+pub(super) fn pa_review(
+    hub: &Hub,
+    id: &str,
+    action: &str,
+    expected: Option<i64>,
+) -> Result<kode_relay_protocol::PaGlobalProposal> {
+    let task = hub.ext.store.task(id)?.filter(|row| row.kind == "proposal")
+        .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Proposal not found".into()))?;
+    if expected.is_some_and(|version| version != task.updated as i64) {
+        return Err(Error(StatusCode::CONFLICT, "PA proposal changed".into()));
+    }
+    let action = match action {
+        "discuss_with_pa" => return Ok(pa_proposal(task)),
+        "approve_once" => proposals::Review::Approve,
+        "draft_worktree" => proposals::Review::Draft,
+        "trust_category_l3" | "trust_kind" => proposals::Review::Trust,
+        "ignore_demote" => proposals::Review::Ignore,
+        _ => return Err(Error(StatusCode::BAD_REQUEST, "Unknown PA review action".into())),
+    };
+    proposals::review_at_version(hub, id, action, expected, true).map(pa_proposal)
+}
+
+pub(super) fn pa_reflect(hub: &Hub, session: &str, evidence: &[String; 2]) -> Result<()> {
+    let Some(bot) = session_tools::session_owner(hub, session)? else {
+        return Ok(());
+    };
+    let task_type = super::pa_local::reflection_task_type(hub, evidence);
+    let evidence = evidence.iter().map(|id| json!({
+        "kind": "pa_episode", "ref": id, "summary": "Token audit: repeated correction consumed additional model turns. Check for missing acceptance criteria or verification evidence."
+    })).collect::<Vec<_>>();
+    proposals::create(hub, &bot, json!({
+        "title": "Review verification after repeated corrections",
+        "proposal": {
+            "category": "verification_dod",
+            "config_mode": "merge",
+            "config": [{
+                "id": format!("pa-verification-{task_type}"),
+                "task_type": task_type,
+                "rule": "Record acceptance criteria before delegating. Before reporting completion, verify each criterion and include the corresponding test or review evidence."
+            }],
+            "evidence": evidence,
+            "impact": "Repeated corrections indicate a missing verification step",
+            "plan": [{"title": "Put the missing verification in the task brief and require evidence before reporting completion"}],
+            "risk": "low",
+            "cost": {"tokens_est": 800, "duration_min": 5, "needs_worktree": false},
+            "dedup_key": format!("pa-verification-{session}")
+        }
+    }))?;
+    Ok(())
+}
+
+pub(super) fn pa_reflect_rework(hub: &Hub, session: &str, seq: u64, now: u64) -> Result<()> {
+    let tree = hub.store.document(super::session_tree::DOCUMENT)?;
+    let Some((task, rework)) = role_eval::pa_task_rework(&tree, session, now) else {
+        return Ok(());
+    };
+    if rework < 2 {
+        return Ok(());
+    }
+    let Some(bot) = session_tools::session_owner(hub, session)? else {
+        return Ok(());
+    };
+    let current = &tree["value"]["links"][session];
+    let role_id = current["role_id"].as_str().or_else(|| current["role_key"].as_str());
+    let document = hub.store.document(super::delegation_roles::KEY)?;
+    let roles = super::delegation_roles::all(&document)
+        .map_err(|err| Error(StatusCode::BAD_REQUEST, err.to_string()))?;
+    let Some(mut role) = roles.into_iter().find(|role| {
+        role.enabled && role_id.map_or_else(
+            || role.bot_id.as_deref() == Some(bot.id.as_str()),
+            |id| role.id == id,
+        )
+    }) else {
+        return Ok(());
+    };
+    role.enabled = false;
+    proposals::create(hub, &bot, json!({
+        "title": "Review delegation routing after repeated rework",
+        "proposal": {
+            "category": "delegation_route_revision",
+            "config": [role],
+            "evidence": [{
+                "kind": "role_eval",
+                "ref": format!("{session}:{seq}"),
+                "summary": format!("Token audit: role evaluation counted {rework} rework attempts. Check role and model fit and inspect omitted verification."),
+            }],
+            "impact": "Repeated rework warrants reviewing the assigned role and verification brief",
+            "plan": [{"title": "Disable the repeatedly reworked route and select a better suited role for the next assignment"}],
+            "risk": "medium",
+            "cost": {"tokens_est": 800, "duration_min": 5, "needs_worktree": false},
+            "dedup_key": format!("pa-route-{task}")
+        }
+    }))?;
+    Ok(())
+}
+
+pub(super) fn file_revision(hub: &Hub, name: &str, prior: Value, text: &str) -> Result<()> {
+    let mut record = proposals::trial(
+        hub,
+        &uuid::Uuid::new_v4().to_string(),
+        "pa-file",
+        "*",
+        prior,
+    )?;
+    record.proposal_id = None;
+    record.payload = json!({"name":name,"sha256":super::pa_home::hash(text)});
+    proposals::save_revision(hub, &record)
+}
+
+pub(super) fn architecture_proposal(
+    hub: &Hub,
+    key: &str,
+    detail: &str,
+    payload: Value,
+) -> Result<bool> {
+    let id = format!("task-pa-{}", &store::digest(key)[..40]);
+    let _gate = hub.ext.approval_gate.lock();
+    if let Some(mut task) = hub.ext.store.task(&id)? {
+        if task.status == "needs_user" && task.payload["proposal"] != payload {
+            task.title = payload["title"].as_str().unwrap_or("架构重构提案").into();
+            task.detail = detail.to_owned();
+            task.payload["proposal"] = payload;
+            task.updated = crate::now_ms();
+            hub.ext.store.save_task(&task)?;
+            if let Some(ctx) = hub.ctx.upgrade() {
+                queue_reviewed_pa_proposal(&ctx, hub, &pa_proposal(task))?;
+            }
+        }
+        return Ok(false);
+    }
+    let now = crate::now_ms();
+    let task = store::TaskRecord {
+        id,
+        bot: "pa".into(),
+        kind: "proposal".into(),
+        title: payload["title"].as_str().unwrap_or("架构重构提案").into(),
+        detail: detail.into(),
+        status: "needs_user".into(),
+        reason: String::new(),
+        payload: json!({"proposal":payload}),
+        session_id: None,
+        session_uuid: None,
+        due: None,
+        nudged: 0,
+        last_activity: now,
+        created: now,
+        updated: now,
+        closed: None,
+    };
+    hub.ext.store.save_task(&task)?;
+    if let Some(ctx) = hub.ctx.upgrade() {
+        queue_reviewed_pa_proposal(&ctx, hub, &pa_proposal(task))?;
+    }
+    Ok(true)
+}
+
+pub(super) fn git_records(hub: &Hub) -> Result<(Value, Value)> {
+    let tasks = hub
+        .ext
+        .store
+        .proposals(false)?
+        .into_iter()
+        .map(|task| {
+            let mut value = json!(pa_proposal(task.clone()));
+            value["task"] = json!(task);
+            value
+        })
+        .collect::<Vec<_>>();
+    Ok((json!(tasks), json!(proposals::revisions(hub)?)))
+}
+pub(super) fn restore_git_records(hub: &Hub, tasks: Value, records: Value) -> Result<()> {
+    let invalid = |_| Error(StatusCode::BAD_REQUEST, "invalid PA Git records".into());
+    let tasks = tasks
+        .as_array()
+        .ok_or_else(|| Error(StatusCode::BAD_REQUEST, "invalid proposals".into()))?
+        .iter()
+        .map(|v| serde_json::from_value::<store::TaskRecord>(v["task"].clone()))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(invalid)?;
+    let records: Vec<kode_relay_protocol::PaRevisionRecord> =
+        serde_json::from_value(records).map_err(invalid)?;
+    for task in tasks {
+        if task.kind == "proposal"
+            && task.id.starts_with("task-")
+            && kode_protocol::valid_id(&task.id)
+            && hub
+                .ext
+                .store
+                .task(&task.id)?
+                .is_none_or(|old| old.kind == "proposal" && old.updated < task.updated)
+        {
+            hub.ext.store.save_task(&task)?;
+        }
+    }
+    let local = proposals::revisions(hub)?;
+    for record in records {
+        if local
+            .iter()
+            .find(|r| r.revision_id == record.revision_id)
+            .is_none_or(|old| old != &record && old.version <= record.version)
+        {
+            proposals::save_revision(hub, &record)?;
+        }
+    }
+    Ok(())
+}

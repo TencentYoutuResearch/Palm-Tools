@@ -1,8 +1,17 @@
 # Kode account relay
 
-`kode-relay` connects signed-in desktops with their owners' phones. It keeps
-everything in memory: there is no database and no volume. See
+`kode-relay` connects signed-in desktops with their owners' phones. It stores PA
+state in SQLite. See
 `.specops/specs/account-relay-protocol.md` for the contract.
+
+## Persistent state
+
+Mount a named volume at `/var/lib/kode-relay` in production, for example
+`--mount source=kode-relay-state,target=/var/lib/kode-relay`. The default
+database path is `/var/lib/kode-relay/state.db`. For a bind mount, make the
+directory writable by container UID 10001. Back up the existing SQLite
+database and restore it to the mounted directory before replacing a container
+that uses the old `/tmp/kode-relay-state.db` path.
 
 ## Configuration
 

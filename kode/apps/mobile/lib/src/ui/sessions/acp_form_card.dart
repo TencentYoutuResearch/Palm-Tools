@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../glass.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../state/providers.dart';
 
@@ -241,14 +242,10 @@ class _AcpFormCardState extends ConsumerState<AcpFormCard> {
     final colors = Theme.of(context).colorScheme;
     final locked =
         _sending || _action != null || widget.payload['resolved'] == true;
-    return Container(
+    return GlassSurface(
+      subtle: true,
       margin: const EdgeInsets.symmetric(vertical: 8),
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: colors.outlineVariant),
-      ),
       child: Form(
         key: _form,
         child: Column(

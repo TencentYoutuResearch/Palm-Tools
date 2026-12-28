@@ -54,7 +54,8 @@ use bindings::{
 /// an old deployment from a broken route before it sends a request. A client
 /// treats a missing name as "not available" and an absent list as an older
 /// server it must probe as before.
-pub const CAPABILITIES: [&str; 9] = [
+pub const CAPABILITIES: [&str; 12] = [
+    kode_relay_protocol::FEATURE_PA_GIT, kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS,
     // A pairing claim issues exactly the scopes the pairing requested.
     "pairing.scopes",
     // Phone tokens expire and `POST /api/v1/auth/token` rotates one.
@@ -62,13 +63,13 @@ pub const CAPABILITIES: [&str; 9] = [
     // A desktop lists and revokes its own bindings through
     // `/api/v1/devices/:id/bindings`.
     "bindings.device-revoke",
-    "queue.edit",
-    "queue.steer",
+    kode_relay_protocol::session_capability::QUEUE_EDIT,
+    kode_relay_protocol::session_capability::QUEUE_STEER,
     // Workbench roster, watches and task board.
-    "workbench.bots",
-    "session.cursor",
-    "session.dispatch-create",
-    "input.mode",
+    kode_relay_protocol::session_capability::WORKBENCH_BOTS,
+    kode_relay_protocol::session_capability::SESSION_CURSOR,
+    kode_relay_protocol::session_capability::SESSION_DISPATCH_CREATE,
+    kode_relay_protocol::session_capability::INPUT_MODE,
 ];
 
 pub async fn run_from_env() -> anyhow::Result<()> {
@@ -574,9 +575,17 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/v1/sessions",
             get(list_sessions).post(mobile_setup::create).put(mobile_setup::create),
         )
+        .route("/api/v1/pa/git", get(mobile_setup::pa_documents).put(mobile_setup::pa_documents))
+        .route("/api/v1/pa/git/sync", post(mobile_setup::pa_documents))
+        .route("/api/v1/pa/config", get(mobile_setup::pa_documents).put(mobile_setup::pa_documents))
+        .route("/api/v1/pa/files/:name", get(mobile_setup::pa_documents).put(mobile_setup::pa_documents))
+        .route("/api/v1/pa/reflections", get(mobile_setup::pa_documents))
+        .route("/api/v1/pa/reflections/run", post(mobile_setup::pa_documents))
+        .route("/api/v1/pa/reflections/:date", get(mobile_setup::pa_documents))
         .route("/api/v1/backends", get(mobile_setup::backends))
         .route("/api/v1/backends/:key/models", get(mobile_setup::models))
         .route("/api/v1/fs/list", get(mobile_setup::directories))
+        .route("/api/v1/model-quota", get(mobile_setup::model_quota))
         .route("/api/v1/memory/pending", get(mobile_setup::memory_pending))
         .route("/api/v1/memory/pending/:id/review", post(mobile_setup::memory_review))
         .route("/api/v1/memory/search", get(mobile_setup::memory_search))

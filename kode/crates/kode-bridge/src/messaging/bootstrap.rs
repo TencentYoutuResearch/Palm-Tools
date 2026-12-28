@@ -566,8 +566,22 @@ async fn start_or_connect(client: &reqwest::Client, connection: &Connection) -> 
     bail!("shared Kode workbench startup timed out")
 }
 
+fn connection_override(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+#[cfg(test)]
+#[test]
+fn empty_connection_override_is_ignored() {
+    assert_eq!(connection_override(Some("".into())), None);
+    assert_eq!(
+        connection_override(Some("connection.json".into())),
+        Some(PathBuf::from("connection.json"))
+    );
+}
+
 pub async fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let mut connection_file = std::env::var_os("KODE_WORKBENCH_CONNECTION").map(PathBuf::from);
+    let mut connection_file = connection_override(std::env::var_os("KODE_WORKBENCH_CONNECTION"));
     let mut legacy = dirs::home_dir()
         .context("home directory unavailable")?
         .join(".local/share/kode/dsh-host/deployment.json");

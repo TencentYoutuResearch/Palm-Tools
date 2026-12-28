@@ -163,7 +163,7 @@ mod tests {
             database: root.path().join("control.sqlite"),
             peers: vec![],
         };
-        let hub = Hub::open(config(), &ctx).unwrap();
+        let hub = Hub::open_with_agent_home(config(), &ctx, root.path().join("agent-home")).unwrap();
         hub.store
             .insert(Message {
                 relation: None,
@@ -183,6 +183,7 @@ mod tests {
                 in_reply_to: None,
                 interrupt: true,
                 hop_count: 0,
+                delegation_chain: Vec::new(),
                 created_at: now(),
                 expires_at: now() + 60_000,
                 status: Status::Delivering,
@@ -223,7 +224,7 @@ mod tests {
         );
         hub.request_cancellation("message").unwrap();
         drop(hub);
-        let hub = Hub::open(config(), &ctx).unwrap();
+        let hub = Hub::open_with_agent_home(config(), &ctx, root.path().join("agent-home")).unwrap();
         let pending = hub.pending_cancellations("worker", "").unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].input_id, "input");
@@ -238,7 +239,7 @@ mod tests {
         )
         .unwrap();
         drop(hub);
-        let hub = Hub::open(config(), &ctx).unwrap();
+        let hub = Hub::open_with_agent_home(config(), &ctx, root.path().join("agent-home")).unwrap();
         assert!(hub.pending_cancellations("worker", "").unwrap().is_empty());
         assert_eq!(
             hub.request_cancellation("message").unwrap().state,
@@ -276,7 +277,7 @@ mod tests {
         .unwrap();
         hub.request_cancellation("remote-message").unwrap();
         drop(hub);
-        let hub = Hub::open(config(), &ctx).unwrap();
+        let hub = Hub::open_with_agent_home(config(), &ctx, root.path().join("agent-home")).unwrap();
         assert_eq!(hub.outgoing_cancellations("executor", "").unwrap().len(), 1);
         assert!(hub.pending_cancellations("worker", "").unwrap().is_empty());
         hub.remember_cancel_peer("executor", false).unwrap();

@@ -542,6 +542,15 @@ fn replace_awaiting_notice(hub: &Hub, run: &RunRecord, next: Option<String>) {
     }
 }
 
+fn submit_scheduled_proposal(hub: &Hub, run: &RunRecord, text: &str) -> Option<String> {
+    let arguments = serde_json::from_str::<Value>(text.strip_prefix("PA_PROPOSAL\n")?).ok()?;
+    let (bot, _) = crate::messaging::bots::resolve(hub, &run.bot).ok()?;
+    match super::proposals::create(hub, &bot, arguments) {
+        Ok(value) => value["task_id"].as_str().map(|id| format!("巡检提案 {id} 已提交。")),
+        Err(error) => Some(format!("巡检提案未提交。{}", error.1)),
+    }
+}
+
 fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, event: &super::store::Event) {
     if run.finished.is_some() {
         return;
@@ -560,16 +569,20 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, event: &super:
     let outcome = match event.kind.as_str() {
         "session.turn_completed" if payload["outcome"] == "idle" => {
             let text = payload["final_message"]["text"].as_str().unwrap_or_default();
+            let submitted = watch
+                .filter(|w| w.spec.policy.evolution && w.spec.on.topic == "schedule")
+                .and_then(|_| submit_scheduled_proposal(hub, run, text));
+            let text = submitted.as_deref().unwrap_or(text);
             let summary: String = text.chars().take(SUMMARY_CHARS).collect();
             let _ = store.finish_run(&run.id, RUN_COMPLETED, &summary, None);
             if let Some(name) = report.filter(|_| !summary.trim().is_empty()) {
                 report_to_main(hub, run, &name, &summary);
             }
-            Some((RUN_COMPLETED, text))
+            Some((RUN_COMPLETED, text.to_owned()))
         }
         "session.turn_completed" | "session.exited" => {
             let _ = store.finish_run(&run.id, RUN_FAILED, "", Some("运行会话提前结束了"));
-            Some((RUN_FAILED, ""))
+            Some((RUN_FAILED, String::new()))
         }
         "session.awaiting" => {
             let _ = store.set_run_status(&run.id, RUN_NEEDS_USER);
@@ -592,7 +605,7 @@ fn follow_run(hub: &Hub, state: &mut Dispatcher, run: &RunRecord, event: &super:
     if let Some((status, summary)) = outcome {
         replace_awaiting_notice(hub, run, None);
         state.settle(&run.bot, run.workspace.as_deref());
-        notify(hub, run, &format!("watch.{}.finished", run.id), status, summary, &policy);
+        notify(hub, run, &format!("watch.{}.finished", run.id), status, &summary, &policy);
         hub.ext.watches.changed(hub);
         // A batch held back while this run worked may go now; in the main
         // conversation that is every watch of the bot.
@@ -709,12 +722,39 @@ async fn fire(hub: &Arc<Hub>, state: &mut Dispatcher) {
         filter_exits(&mut batch.events, |id| ctx.as_ref()?.runtimes.snapshot(id));
         if batch.events.is_empty() { continue; }
         let (bot, spec) = (watch.bot.clone(), watch.spec.clone());
+        if let Err(reason) = evolution_admission(hub, &bot, &spec) {
+            tracing::debug!(watch = %id, %reason, "skipped evolution watch before session dispatch");
+            continue;
+        }
         match start(hub, &id, &bot, &spec, batch.events, batch.dropped).await {
             Ok(workspace) => state.busy.entry(bot).or_default().push((workspace, None)),
             Err(e) => tracing::warn!(error=%e, watch=%id, "bot watch run did not start"),
         }
         hub.ext.watches.changed(hub);
     }
+}
+
+fn evolution_admission(hub: &Hub, bot_id: &str, spec: &Spec) -> anyhow::Result<()> {
+    if spec.policy.evolution && spec.on.topic == "schedule" {
+        let (bot, _) = crate::messaging::bots::resolve(hub, bot_id)?;
+        super::proposals::check_budget(hub, &bot).map_err(|err| anyhow::anyhow!(err.1))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) async fn test_evolution_filter(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot) {
+    let spec = serde_json::from_value(json!({
+        "name":"Inspection", "on":{"topic":"schedule","match":{"cron":"0 9 * * *"}},
+        "do":"Inspect repository", "policy":{"evolution":true}
+    })).unwrap();
+    let mut state = Dispatcher::default();
+    state.watches.push(Watch { id: "proposal-test".into(), bot: bot.id.clone(), spec });
+    state.pending.insert("proposal-test".into(), Batch {
+        due: Instant::now(), events: vec![("schedule".into(), json!({}))], dropped: 0,
+    });
+    fire(hub, &mut state).await;
+    assert!(hub.ext.store.open_runs().unwrap().is_empty());
 }
 
 fn run_text(spec: &Spec, events: &[(String, Value)], dropped: usize, last: Option<String>) -> String {
@@ -730,6 +770,9 @@ fn run_text(spec: &Spec, events: &[(String, Value)], dropped: usize, last: Optio
         text.push_str(&format!("\n上一次运行的结论：\n{}\n", last.chars().take(1500).collect::<String>()));
     }
     text.push_str(&format!("\n你要做的：\n{}\n\n完成后用几句话写清结论；需要人来决定的事单独列出来。", spec.instructions.trim()));
+    if spec.policy.evolution && spec.on.topic == "schedule" {
+        text.push_str("\n发现有证据支持的改进时，先用 bot_proposal_create 提交结构化提案，填写 evidence、dedup_key、risk、cost 和 plan。可执行 DoD 或路由变更填写 config。结论中附返回的提案 ID。若工具不可用，回复首行 PA_PROPOSAL，下一行开始提供同样的 JSON 参数。");
+    }
     if let Some(chat) = &spec.policy.post_to_wecom {
         text.push_str(&format!("\n最后用 wecom_message_send 把这份汇报发到企业微信会话 chat_id={chat}（先结论后细节，适合在手机上读）。"));
     }
@@ -812,7 +855,7 @@ async fn start(hub: &Arc<Hub>, watch: &str, bot_id: &str, spec: &Spec, events: V
             // Never above the bot's ceiling: a lower ceiling wins.
             let permission = crate::messaging::bots::effective_permission(Some(&spec.policy.permission), &bot.permission_ceiling).unwrap_or_else(|_| bot.permission_ceiling.clone());
             let title = format!("{} · {}", bot.name, spec.name);
-            launch(hub, &bot, &workspace, &permission, &title, text, &run_id).await
+            launch(hub, &bot, &workspace, &permission, &title, text, &run_id, false).await
         }
     };
     match launched {
@@ -887,12 +930,12 @@ async fn resume(hub: &Arc<Hub>, (id, uuid): (u64, Option<String>), text: String,
 
 /// A fresh session for the run: dsh when it is running (where bots live),
 /// else the GUI runtime.
-async fn launch(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot, workspace: &Path, permission: &str, title: &str, text: String, run: &str) -> anyhow::Result<(u64, Option<String>)> {
+pub(super) async fn launch(hub: &Arc<Hub>, bot: &crate::messaging::bots::Bot, workspace: &Path, permission: &str, title: &str, text: String, run: &str, force_isolated: bool) -> anyhow::Result<(u64, Option<String>)> {
     let ctx = hub.ctx.upgrade().ok_or_else(|| anyhow::anyhow!("Kode is stopping"))?;
     let rid = format!("watch.{run}");
     let cwd = workspace.to_string_lossy();
     if ctx.runtimes.available("dsh") {
-        let isolated = crate::messaging::extensions::scope::watch_needs_overlay(hub, &bot.id)?;
+        let isolated = force_isolated || crate::messaging::extensions::scope::watch_needs_overlay(hub, &bot.id)?;
         let payload = json!({"bot_id":bot.id,"task":text,"workspace":cwd,"permission":permission,"title":title,"isolated_watch":isolated});
         let value = request_patiently(&ctx, "dsh", "bot_run", payload, &rid).await?;
         let id = value["id"].as_u64().ok_or_else(|| anyhow::anyhow!("dsh did not return the run session"))?;
@@ -1182,7 +1225,8 @@ mod clock_tests {
     fn scheduled_runs_say_they_are_scheduled_and_where_to_post() {
         let mut spec: Spec = serde_json::from_value(json!({"name":"周报","on":{"topic":"schedule","match":{"cron":"0 17 * * 5"}},"do":"写周报"})).unwrap();
         spec.policy.post_to_wecom = Some("group_1".into());
+        spec.policy.evolution = true;
         let text = run_text(&spec, &[("schedule".into(), json!({"cron":"0 17 * * 5"}))], 0, None);
-        assert!(text.contains("定时自动运行") && text.contains("每周五 17:00") && text.contains("chat_id=group_1"), "{text}");
+        assert!(text.contains("定时自动运行") && text.contains("每周五 17:00") && text.contains("chat_id=group_1") && text.contains("bot_proposal_create"), "{text}");
     }
 }

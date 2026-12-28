@@ -811,18 +811,41 @@ class PairingInvite {
 /// What the sync server reports about itself before any token is sent.
 class ServerHealth {
   final String? version;
+  final String? serverKind;
+  final bool sessions;
 
   /// Features the server offers. Empty for a server that predates the list.
   final Set<String> capabilities;
 
-  const ServerHealth({this.version, this.capabilities = const {}});
+  const ServerHealth({
+    this.version,
+    this.serverKind,
+    this.sessions = false,
+    this.capabilities = const {},
+  });
 
   /// Whether the server names [capability]. A server that reports no list
   /// names none: the caller probes it as it did before the list existed.
-  bool supports(String capability) => capabilities.contains(capability);
+  ///
+  /// Targeted compatibility: production `kode-relay` exposes the session queue
+  /// edit/steer routes whenever `sessions: true`, even when `/healthz` only
+  /// advertises `["peer.link.v1"]` without any `queue.*` capability.
+  bool supports(String capability) {
+    if (capabilities.contains(capability)) return true;
+    if ((capability == ServerCapability.queueSteer ||
+            capability == ServerCapability.queueEdit) &&
+        serverKind == 'kode-relay' &&
+        sessions &&
+        !capabilities.any((c) => c.startsWith('queue.'))) {
+      return true;
+    }
+    return false;
+  }
 
   factory ServerHealth.fromJson(Map<String, dynamic> json) => ServerHealth(
     version: json['version'] as String?,
+    serverKind: json['server_kind'] as String?,
+    sessions: json['sessions'] == true,
     capabilities: {
       for (final capability in json['capabilities'] as List<dynamic>? ?? const [])
         if (capability is String) capability,

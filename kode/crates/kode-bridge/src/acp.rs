@@ -182,9 +182,13 @@ impl Client {
             .env("KODE_MEMORY_ENABLED", u8::from(memory_enabled).to_string())
             .env("KODE_MEMORY_PROMPT_ENABLED", u8::from(memory_enabled && prompt_enabled).to_string())
             .env_remove("KODE_HOOK_SOCK")
-            .env_remove("KODE_SESSION_ID");
-        if std::env::var("KODE_GUI_RUNTIME").as_deref()==Ok("1") {
-            command.env("KODE_GUI_PROCESS_ID",std::process::id().to_string()).env("KODE_SESSION_ID",id.to_string()).env("KODE_BACKEND_KEY",backend_key);
+            .env("KODE_GUI_PROCESS_ID", std::process::id().to_string())
+            .env("KODE_SESSION_ID", id.to_string())
+            .env("KODE_BACKEND_KEY", backend_key);
+        if std::env::var("KODE_GUI_RUNTIME").as_deref() != Ok("1") {
+            if let Some(origin) = crate::session_mcp::headless_origin(&ctx) {
+                command.env("KODE_SESSION_MCP_ORIGIN", origin);
+            }
         }
         let mut child = command
             .spawn()
@@ -236,11 +240,15 @@ impl Client {
         });
         let setup = async {
             let initialized = client.request("initialize", json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"elicitation":{"form":{}}},"clientInfo":{"name":"kode-mobile-bridge","version":"0.1.0"}}), Some(Duration::from_secs(30))).await?;
+            let servers = crate::session_mcp::session_mcp_command().map_or_else(
+                || json!([]),
+                |(command, args)| json!([{"name":"kode","command":command,"args":args,"env":[]}]),
+            );
             let result = if let Some(sid) = resume {
                 *client.native_id.lock() = sid.to_string();
                 if initialized["agentCapabilities"]["loadSession"] != true { return Err("Agent does not support ACP session/load".into()); }
-                client.request("session/load", json!({"sessionId":sid,"cwd":cwd,"mcpServers":[]}), Some(Duration::from_secs(30))).await?
-            } else { client.request("session/new", json!({"cwd":cwd,"mcpServers":[]}), Some(Duration::from_secs(30))).await? };
+                client.request("session/load", json!({"sessionId":sid,"cwd":cwd,"mcpServers":servers}), Some(Duration::from_secs(30))).await?
+            } else { client.request("session/new", json!({"cwd":cwd,"mcpServers":servers}), Some(Duration::from_secs(30))).await? };
             let sid = result["sessionId"].as_str().or(resume).filter(|s| !s.is_empty()).ok_or("ACP session id missing")?.to_string();
             *client.native_id.lock() = sid.clone();
             client.legacy_models.store(result["models"].is_object(), Ordering::Release);

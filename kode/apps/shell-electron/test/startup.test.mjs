@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
+import { guardSubframeNavigation } from '../web-policy.mjs'
 import { compileFunction } from 'node:vm'
 
 // Exercise the actual startup functions without importing Electron or opening
@@ -23,6 +24,7 @@ function fixture() {
     send(channel, event, payload) { sent.push([channel, event, payload]) },
   }
   const mocks = {
+    guardSubframeNavigation,
     app: { getPath: () => '.', getVersion: () => 'test' },
     paths: { shell: '.' }, root: '.', join, existsSync: () => false,
     walkthrough: false,

@@ -13,7 +13,10 @@ import 'sessions_screen.dart';
 /// route also gives deep links and a new session the same Back behavior.
 GoRoute sessionWorkspaceRoute() => GoRoute(
   path: '/sessions',
-  builder: (_, _) => const _SessionWorkspace(),
+  pageBuilder: (_, state) => NoTransitionPage(
+    key: state.pageKey,
+    child: const _SessionWorkspace(),
+  ),
   routes: [
     GoRoute(
       path: 'new',

@@ -176,6 +176,7 @@ fn idempotency(key: &str) -> String {
 
 fn send(hub: &Hub, source: &str, target: &str, title: String, content: &str, key: &str, in_reply_to: Option<String>) -> Option<Message> {
     let request = SendRequest {
+        relation: None,
         source: Some(source.into()),
         target: Address { node_id: hub.node_id().into(), session_id: target.into() },
         content: clip(content),

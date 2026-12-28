@@ -2,7 +2,7 @@
 //! phrases. A literal scan handles terms shorter than SQLite's tokenizer accepts.
 //! Keep candidate selection separate from logging, deduplication and actual use.
 
-use super::{now_secs, snippet_of, MemoryStore, SearchHit, SearchOpts, STAGED_RANK_FACTOR};
+use super::{now_secs, snippet_of, MemoryStore, SearchHit, SearchOpts, PA_MIRROR_EXCLUSION, STAGED_RANK_FACTOR};
 use anyhow::Result;
 use rusqlite::{params_from_iter, types::Value, Row};
 use std::collections::HashSet;
@@ -531,6 +531,9 @@ impl MemoryStore {
         }
         if !opts.include_staged {
             sql.push_str(" AND f.review_mode <> 'staged'");
+        }
+        if opts.exclude_pa_mirrors {
+            sql.push_str(PA_MIRROR_EXCLUSION);
         }
         if active_only {
             sql.push_str(ACTIVE_TTL);

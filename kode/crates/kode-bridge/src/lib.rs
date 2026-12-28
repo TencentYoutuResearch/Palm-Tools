@@ -778,6 +778,12 @@ fn build_session_env(
         ));
     }
     env.push(("KODE_SESSION_ID".to_string(), id.to_string()));
+    env.push(("KODE_GUI_PROCESS_ID".into(), std::process::id().to_string()));
+    if std::env::var("KODE_GUI_RUNTIME").as_deref() != Ok("1") {
+        if let Some(origin) = session_mcp::headless_origin(ctx) {
+            env.push(("KODE_SESSION_MCP_ORIGIN".into(), origin));
+        }
+    }
     env.push(("KODE_BACKEND_KEY".to_string(), backend_key.to_string()));
     env.push((
         "KODE_MEMORY_ROOT".to_string(),
@@ -1243,6 +1249,29 @@ pub(crate) fn build_router_with_pairings(
     let protected = node_directory::router(&ctx)
         .merge(node_ws::router(Arc::clone(&ctx)))
         .merge(remote_hosts::api::router(Arc::clone(&ctx), jobs, ops))
+        .route("/api/v1/pa/state", get(messaging::pa_local::state))
+        .route("/api/v1/pa/runtime", axum::routing::put(messaging::pa_local::runtime))
+        .route("/api/v1/pa/incognito", post(messaging::pa_local::incognito))
+        .route("/api/v1/pa/incognito/:id/messages", post(messaging::pa_local::incognito_message))
+        .route("/api/v1/pa/incognito/:id", delete(messaging::pa_local::close_incognito))
+        .route("/api/v1/pa/reconcile", post(messaging::pa_local::reconcile))
+        .route("/api/v1/pa/messages", post(messaging::pa_local::message))
+        .route("/api/v1/pa/messages/:id", get(messaging::pa_local::message_state))
+        .route("/api/v1/pa/git", get(messaging::pa_home::api).put(messaging::pa_home::api))
+        .route("/api/v1/pa/git/sync", post(messaging::pa_home::api))
+        .route("/api/v1/pa/config", get(messaging::pa_home::api).put(messaging::pa_home::api))
+        .route("/api/v1/pa/files/:name", get(messaging::pa_home::api).put(messaging::pa_home::api))
+        .route("/api/v1/pa/reflections", get(messaging::pa_home::api))
+        .route("/api/v1/pa/reflections/run", post(messaging::pa_home::api))
+        .route("/api/v1/pa/reflections/:date", get(messaging::pa_home::api))
+        .route("/api/v1/pa/revisions", get(messaging::ext::pa_revisions))
+        .route("/api/v1/pa/revisions/:id/revert", post(messaging::ext::pa_revert_revision))
+        .route("/api/v1/pa/proposals", get(messaging::pa_local::proposals))
+        .route("/api/v1/pa/threads/rotate", post(messaging::pa_local::rotate))
+        .route("/api/v1/pa/proposals/:id/review", post(messaging::pa_local::review))
+        .route("/api/v1/pa/profile", get(messaging::pa_local::profile).put(messaging::pa_local::update_profile))
+        .route("/api/v1/pa/profile/episodes", delete(messaging::pa_local::delete_episodes))
+        .route("/api/v1/pa/profile/episodes/:id", delete(messaging::pa_local::delete_episode))
         .route("/api/v1/pairings", post(direct_pairing::create))
         .route("/api/v1/workers", get(direct_pairing::workers))
         .route(
@@ -1346,14 +1375,14 @@ pub(crate) fn build_router_with_pairings(
         .layer(middleware::from_fn(auth_layer));
 
     Router::new()
-        .route("/healthz", get(|| async { "ok" }))
+        .route("/healthz", get(|| async { Json(json!({"ok":true,"capabilities":[kode_relay_protocol::FEATURE_PA_GIT, kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS]})) }))
         .route(
             "/api/v1/healthz",
             get(|| async {
                 Json(json!({
                     "status": "ok",
                     "ok": true,
-                    "server_kind": "kode-bridge",
+                    "server_kind": "kode-bridge", "capabilities": [kode_relay_protocol::FEATURE_PA_GIT, kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS],
                     "mode": "direct",
                     "version": env!("CARGO_PKG_VERSION"),
                 }))
@@ -1667,8 +1696,12 @@ struct CreateSessionReq {
 
 async fn create_session(
     Extension(ctx): Extension<Arc<Ctx>>,
-    Json(mut req): Json<CreateSessionReq>,
+    Json(req): Json<CreateSessionReq>,
 ) -> Result<Json<SessionDto>, ApiError> {
+    launch_session(ctx, req, false).await
+}
+
+async fn launch_session(ctx: Arc<Ctx>, mut req: CreateSessionReq, incognito: bool) -> Result<Json<SessionDto>, ApiError> {
     let authority = ctx.agent_authority().map_err(|error| ApiError::Internal(error.to_string()))?;
     let (key, mut backend, default, profile_id) = ctx.launch_backend(&req.backend_key, req.resume_session_uuid.as_deref()).await
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
@@ -1739,7 +1772,9 @@ async fn create_session(
         .map(PathBuf::from)
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("/"));
-    let memory = if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
+    let memory = if incognito {
+        session_mcp::LaunchMemory { enabled: false, auto_recall: false }
+    } else if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
         session_mcp::reserve_gui_session_with_policy(id, &req.backend_key, &cwd, req.model.as_deref(), req.resume_session_uuid.as_deref())
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?
@@ -1756,6 +1791,10 @@ async fn create_session(
             persona,
         ) {
             backend.args = args;
+        } else if req.title.as_deref() == Some("PA") {
+            if let Some(prompt) = req.prompt.as_mut() {
+                *prompt = format!("<pa-brief>\n{persona}\n</pa-brief>\n\n{prompt}");
+            }
         }
     }
     if backend.acp.is_none() && backend.protocol_key(&req.backend_key) == "codebuddy" {
@@ -1846,6 +1885,11 @@ async fn create_session(
     }
     let model = sanitize_requested_model(launch_model.as_deref());
     let mut extra_env = build_session_env(&ctx, id, &req.backend_key, req.term_theme.as_deref());
+    if incognito {
+        extra_env.retain(|(key,_)| !matches!(key.as_str(), "KODE_MEMORY_ROOT" | "KODE_SESSION_MCP_ORIGIN"));
+        extra_env.push(("KODE_MEMORY_ROOT".into(), cwd.join("memory").display().to_string()));
+        extra_env.push(("KODE_SESSION_MCP_ORIGIN".into(), String::new()));
+    }
     extra_env.push(("KODE_MEMORY_ENABLED".into(), u8::from(memory.enabled).to_string()));
     extra_env.push(("KODE_MEMORY_PROMPT_ENABLED".into(), u8::from(memory.auto_recall).to_string()));
     extra_env.push(("KODE_MEMORY_SESSION".into(), uuid::Uuid::new_v4().to_string()));
@@ -1898,6 +1942,9 @@ async fn create_session(
         session.state.title_pinned = true;
     }
     let dto = session_to_dto(&session);
+    if incognito {
+        messaging::pa_local::register_incognito(id, dto.session_uuid.as_deref());
+    }
     ctx.sessions.lock().insert(id, session);
     ctx.bus.session_wake.send_replace(());
     if let (Some(sid), Some(backend_kind)) = (
@@ -5015,6 +5062,7 @@ async fn memory_search(
             include_deprecated: false,
             current_path: None,
             include_staged: false,
+            exclude_pa_mirrors: true,
         })
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let items = hits.clone();

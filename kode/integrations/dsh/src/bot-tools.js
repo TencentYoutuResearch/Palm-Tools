@@ -68,6 +68,7 @@ export function scheduleSpec(args) {
     policy: {
       coalesce_secs: 0, max_runs_per_hour: 2, permission: args.permission ?? 'plan', workspace: args.workspace || null,
       carry_last_summary: true, notify: args.notify ?? 'attention', report_to_main: true,
+      ...(args.evolution ? { evolution: true } : {}),
       ...(args.wecom_chat_id ? { post_to_wecom: String(args.wecom_chat_id) } : {}),
     },
   }
@@ -87,6 +88,15 @@ export function botTools(admin, agent, client, linkNativeLineage) {
       await linkNativeLineage(signal)
       return client.call(PREFIX + 'session-tools/call', {
         name: 'bot_workspaces_propose', arguments: args,
+      }, signal)
+    }],
+    ['bot_proposal_create', 'Submit an evidence-backed partner proposal for review.', {
+      title: { type: 'string', required: true },
+      proposal: { type: 'object', required: true, description: 'Include category, evidence [{kind, ref, summary}], impact, plan [{title, detail}], risk low/medium/high, cost {tokens_est, duration_min, needs_worktree}, dedup_key and optional cooldown_ms.' },
+    }, async (args, signal) => {
+      await linkNativeLineage(signal)
+      return client.call(PREFIX + 'session-tools/call', {
+        name: 'bot_proposal_create', arguments: args,
       }, signal)
     }],
     ['bot_tasks_list', 'List the tasks on your (the bot\'s) task board: what you track for the user, with status and the conversation doing each one. Use before reporting progress or planning next steps.', {
@@ -151,6 +161,7 @@ export function botTools(admin, agent, client, linkNativeLineage) {
       return { schedules: watches.filter(row => row.spec?.on?.topic === 'schedule').map(row => ({ schedule_id: row.id, name: row.spec.name, cron: row.spec.on.match?.cron, enabled: row.enabled, instructions: row.spec.do, wecom_chat_id: row.spec.policy?.post_to_wecom ?? null })) }
     }],
     ['bot_schedule_upsert', 'Create or change one of your scheduled routines. Each time it fires you run in your own routine conversation with these instructions, and the result is posted back to your main conversation. cron is five fields in local time: minute hour day month weekday (e.g. "0 9 * * 1-5" = every workday 09:00, "0 17 * * 5" = Fridays 17:00).', {
+      evolution: { type: 'boolean', description: 'Apply proposal-budget prefilter before starting this scheduled inspection.' },
       schedule_id: { type: 'string', description: 'Existing routine to change; omit to create.' },
       name: { type: 'string', required: true },
       cron: { type: 'string', required: true },

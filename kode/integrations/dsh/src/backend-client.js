@@ -49,7 +49,7 @@ export class BackendClient {
   }
   async request(method, path, body, signal) {
     const localPreview = method === 'GET' && /^\/api\/v1\/sessions\/\d+(?:\/fs-(?:stat|list)\?[^#]*)?$/.test(path)
-    if (!localPreview && !path.startsWith('/api/v1/messaging/') && path !== '/api/v1/nodes' && !path.startsWith('/api/v1/nodes/') && path !== '/api/v1/hosts' && !path.startsWith('/api/v1/hosts/')) throw new Error('unsupported backend path')
+    if (!localPreview && !path.startsWith('/api/v1/messaging/') && !path.startsWith('/api/v1/pa/') && path !== '/api/v1/nodes' && !path.startsWith('/api/v1/nodes/') && path !== '/api/v1/hosts' && !path.startsWith('/api/v1/hosts/')) throw new Error('unsupported backend path')
     const timeoutMs = path.startsWith('/api/v1/hosts/') && path.endsWith('/exec') ? 900000
       : path.startsWith('/api/v1/hosts/') && path.endsWith('/upload') ? 600000
       : path === '/api/v1/messaging/workbench/bot-tasks' && body?.action === 'approve' ? 330000
@@ -71,6 +71,10 @@ export class BackendClient {
       : path === '/api/v1/messaging/runtime/publish' ? 60000
       // Cold CLI quota probes (codex app-server, agy, OAuth endpoints) take ~8-12s and queue behind each other.
       : path.startsWith('/api/v1/messaging/model-quota') ? 30000
+      : path === '/api/v1/pa/reflections/run' ? 60000
+      : path === '/api/v1/pa/threads/rotate' ? 45000
+      : path === '/api/v1/pa/git' || path === '/api/v1/pa/git/sync' ? 30000
+      : path === '/api/v1/pa/revisions' || /^\/api\/v1\/pa\/revisions\/[^/?#]+\/revert$/.test(path) ? 30000
       // Node history reads only a bounded tail window (see
       // remote-device-conversation.js), so they stay inside the shared budget.
       : 15000

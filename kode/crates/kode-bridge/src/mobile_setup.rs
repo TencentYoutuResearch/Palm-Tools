@@ -62,7 +62,7 @@ fn api_error_detail(error: ApiError) -> String {
 /// DSH profile prefixes (`kode-`, `builtin-`) and Agent display names are
 /// routing details: the phone shows a single canonical key and never picks a
 /// runtime.
-fn canonical_backend_key(key: &str) -> Option<String> {
+pub(crate) fn canonical_backend_key(key: &str) -> Option<String> {
     let raw = key.trim();
     if raw == "dsh:builtin-antigravity" {
         return Some("antigravity".into());
@@ -186,6 +186,52 @@ async fn backend_routes(
     Ok(routes)
 }
 
+pub(crate) async fn pa_backend(
+    ctx: &Arc<Ctx>,
+    requested: Option<&str>,
+) -> Result<(String, Option<&'static str>, Option<String>), ApiError> {
+    let Json(local) = list_backends(Extension(ctx.clone())).await?;
+    let (dsh, gui) = tokio::join!(
+        runtime_backend_rows(ctx, "dsh"),
+        runtime_backend_rows(ctx, "gui"),
+    );
+    let local_rows = local["backends"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut routes = std::collections::BTreeMap::new();
+    push_backend_rows(&mut routes, None, local_rows);
+    push_backend_rows(&mut routes, Some("dsh"), dsh.as_deref().unwrap_or_default());
+    push_backend_rows(&mut routes, Some("gui"), gui.as_deref().unwrap_or_default());
+    let key = match requested {
+        Some(key) => canonical_backend_key(key.strip_prefix("headless:").unwrap_or(key))
+            .ok_or_else(|| ApiError::BadRequest("Invalid PA backend".into()))?,
+        None => local["default_backend_key"].as_str().and_then(canonical_backend_key)
+            .filter(|key| routes.contains_key(key))
+            .or_else(|| routes.keys().next().cloned())
+            .ok_or_else(|| ApiError::ServiceUnavailable("No available PA backend".into()))?,
+    };
+    let runtime = requested.and_then(|key| key.split_once(':'))
+        .map(|(runtime, _)| runtime);
+    let route = requested.and_then(|requested| {
+        let (runtime, backend) = requested.split_once(':')?;
+        routes.get(&key)?.iter().find(|route| {
+            route.runtime == Some(runtime) && route.key == backend
+        }).cloned()
+    }).map_or_else(|| resolve_backend_route(&routes, &key, runtime), Ok)?;
+    if runtime == Some("gui") && route.runtime != Some("gui") {
+        return Err(ApiError::ServiceUnavailable(format!(
+            "The GUI runtime does not provide backend '{key}'"
+        )));
+    }
+    let rows = match route.runtime {
+        Some("dsh") => dsh.as_deref().unwrap_or_default(),
+        Some("gui") => gui.as_deref().unwrap_or_default(),
+        _ => local_rows,
+    };
+    let model = rows.iter().find(|row| {
+        row["key"].as_str().is_some_and(|key| key.rsplit(':').next() == Some(&route.key))
+    }).and_then(|row| row["default_model"].as_str()).map(str::to_owned);
+    Ok((route.key, route.runtime, model))
+}
+
 pub(crate) async fn runtime_backend_catalog(ctx: &Arc<Ctx>) -> Result<Vec<Value>, ApiError> {
     Ok(backend_catalog(&backend_routes(ctx).await?))
 }
@@ -245,6 +291,72 @@ fn resolve_backend_route(
 }
 
 pub async fn execute(ctx: Arc<Ctx>, kind: &str, payload: Value) -> (u16, Value) {
+    if kind == "pa.documents" {
+        return match crate::messaging::pa_home::request(
+            ctx,
+            payload["method"].as_str().unwrap_or_default(),
+            payload["path"].as_str().unwrap_or_default(),
+            payload["body"].clone(),
+        )
+        .await
+        {
+            Ok(v) => (200, v),
+            Err(e) => (e.0.as_u16(), json!({"error":e.1})),
+        };
+    }
+    if kind == "pa.threads.rotate" {
+        use axum::response::IntoResponse;
+        let input = match serde_json::from_value(payload) {
+            Ok(input) => input,
+            Err(error) => return (400, json!({"error":"bad_request", "detail":error.to_string()})),
+        };
+        return match crate::messaging::pa_local::rotate_local(
+            &ctx, Some(axum::Json(input)), false,
+        ).await {
+            Ok(axum::Json(value)) => (200, value),
+            Err(error) => {
+                let response = error.into_response();
+                let status = response.status().as_u16();
+                let body = axum::body::to_bytes(response.into_body(), 4096).await.ok()
+                    .and_then(|body| serde_json::from_slice(&body).ok()).unwrap_or(Value::Null);
+                (status, body)
+            }
+        };
+    }
+    if matches!(kind, "pa.revisions.list" | "pa.revisions.revert") {
+        let id = if kind == "pa.revisions.revert" {
+            let Some(id) = payload["id"].as_str().filter(|id| crate::messaging::model::valid_id(id)) else {
+                return (400, json!({"error":"Invalid PA revision ID"}));
+            };
+            Some(id)
+        } else {
+            None
+        };
+        return match crate::messaging::ext::pa_revision_view(&ctx, id, true) {
+            Ok(value) => (200, value),
+            Err(error) => (error.0.as_u16(), json!({"error":error.1})),
+        };
+    }
+    if kind == "pa.team.proposals.list" || kind == "pa.team.proposals.review" {
+        use crate::messaging::pa_local;
+        let result = if kind == "pa.team.proposals.list" {
+            pa_local::team_proposals(&ctx, payload["pending"].as_bool().unwrap_or(true))
+        } else {
+            let Some(id) = payload["id"].as_str().filter(|id| crate::messaging::model::valid_id(id)) else {
+                return (400, json!({"error":"bad_request","detail":"Invalid team proposal ID"}));
+            };
+            let input = match serde_json::from_value(payload["review"].clone()) {
+                Ok(input) => input,
+                Err(error) => return (400, json!({"error":"bad_request","detail":error.to_string()})),
+            };
+            pa_local::review_local(&ctx, id, &input)
+                .await.map(|axum::Json(value)| value)
+        };
+        return match result {
+            Ok(value) => (200, value),
+            Err(error) => (error.0.as_u16(), json!({"error":"team_proposal","detail":error.1})),
+        };
+    }
     if kind == kode_relay_protocol::SETUP_KIND_FILE_PREVIEW {
         return crate::file_preview::remote::file(&ctx, payload).await;
     }
@@ -435,6 +547,11 @@ async fn execute_inner(ctx: Arc<Ctx>, kind: &str, payload: Value) -> Result<Valu
     }
     let decode = |error: serde_json::Error| ApiError::BadRequest(error.to_string());
     match kind {
+        kode_relay_protocol::SETUP_KIND_MODEL_QUOTA => {
+            let query = serde_json::from_value(payload).map_err(decode)?;
+            let Json(snapshot) = crate::get_model_quota(Query(query)).await;
+            serde_json::to_value(snapshot).map_err(|error| ApiError::Internal(error.to_string()))
+        }
         kode_relay_protocol::SETUP_KIND_MEMORY_PENDING => {
             memory_list_pending(Extension(ctx)).await.map(|Json(value)| value)
         }

@@ -87,7 +87,7 @@
       h('strong', null, '允许此操作？'), h('pre', null, payload.question),
       h(SharedInteraction, { event: { payload }, operate })))
   }
-  function SharedConversation({ target }) {
+  function SharedConversation({ target, embedded = false }) {
     const { session, host } = target
     const [events, setEvents] = useState([]), [draft, setDraft] = useState(() => sharedDrafts.get(`${host}:${session.id}`) ?? ''), [busy, setBusy] = useState(false), [error, setError] = useState('')
     const composer = React.useRef(null)
@@ -171,7 +171,7 @@
     }
     const preview = file => openConversationPreview({ ...file, addReference, shared: true })
     return h('section', { className: 'kode-shared-conversation', 'aria-label': session.title },
-      h('header', null, h('div', null, h('strong', null, session.title), h('p', { className: 'kode-config-note' }, '由 Kode GUI 持有的会话')), h(Button, { onClick: () => showShared(null) }, '返回 dsh 会话')),
+      !embedded && h('header', null, h('div', null, h('strong', null, session.title), h('p', { className: 'kode-config-note' }, '由 Kode GUI 持有的会话')), h(Button, { onClick: () => showShared(null) }, '返回 dsh 会话')),
       h('div', { className: 'kode-shared-messages', ref: scroll, 'aria-live': 'polite' }, !rows.length && h('p', { className: 'kode-config-note' }, '等待会话消息…'), ...rows.map((event, index) => {
         const text = event.payload.text ?? event.payload.question ?? event.payload.plan ?? event.payload.output ?? ''
         const split = splitAttachmentText(text)
@@ -192,7 +192,7 @@
         event.type === 'tool_use' && event.payload.input && h('details', null, h('summary', null, '查看输入'), h('pre', null, typeof event.payload.input === 'string' ? event.payload.input : JSON.stringify(event.payload.input, null, 2))),
         attachments.length > 0 && h(AttachmentPreviews, { attachments, side: event.payload.role }),
       ) })),
-      h('form', { className: 'kode-shared-composer', onSubmit: send }, h(Failure, { text: error }), h('label', { className: 'kode-field' }, '发送消息', h('textarea', { ref: composer, value: draft, rows: 3, disabled: busy, onChange: event => { const text = event.target.value; setDraft(text); sharedDrafts.set(`${host}:${session.id}`, text); requestId.current = null } })), h('div', null, h(Button, { type: 'button', onClick: interrupt }, '中断'), h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.trim() }, busy ? '正在发送…' : '发送'))),
+      embedded ? h(Failure, { text: error }) : h('form', { className: 'kode-shared-composer', onSubmit: send }, h(Failure, { text: error }), h('label', { className: 'kode-field' }, '发送消息', h('textarea', { ref: composer, value: draft, rows: 3, disabled: busy, onChange: event => { const text = event.target.value; setDraft(text); sharedDrafts.set(`${host}:${session.id}`, text); requestId.current = null } })), h('div', null, h(Button, { type: 'button', onClick: interrupt }, '中断'), h(Button, { type: 'submit', variant: 'primary', disabled: busy || !draft.trim() }, busy ? '正在发送…' : '发送'))),
     )
   }
   // History requests are cursor-based. Keep only the newest cumulative
@@ -259,10 +259,14 @@
   function ConversationPreviewTab({ useTabInfo, useContextMenu }) {
     const file = useTabInfo().tab.navigation.params
     if (!file?.path) return null
-    return h(file.kind === 'directory' ? ConversationDirectoryPreview : ConversationFilePreview, { key: JSON.stringify([file.host, file.device, file.sessionId, file.path]), file, useContextMenu })
+    return h(file.kind === 'directory' ? ConversationDirectoryPreview : ConversationFilePreview, { key: JSON.stringify([file.host, file.device, file.sessionId, file.path]), file, useContextMenu, tabPreview: true })
   }
   function ConversationPreviewTitle({ useTabInfo }) {
-    return useTabInfo().tab.navigation.params?.path?.split(/[\\/]/).filter(Boolean).at(-1) || kodeT('文件预览')
+    const file = useTabInfo().tab.navigation.params
+    const title = file?.path?.split(/[\\/]/).filter(Boolean).at(-1) || kodeT('文件预览')
+    return file && file.kind !== 'directory'
+      ? h('span', { 'data-kode-preview-title': JSON.stringify([file.path, file.host, file.device, file.sessionId]) }, title)
+      : title
   }
   function conversationMediaSource(file) {
     const query = new URLSearchParams({ path: file.path })
@@ -351,9 +355,70 @@
           kind !== 'directory' && entry.size != null && h('span', { className: 'kode-dir-size' }, formatPreviewSize(entry.size))))
         })))
   }
-  function ConversationFilePreview({ file, useContextMenu }) {
+  function ConversationFilePreview({ file, useContextMenu, tabPreview }) {
     const [content, setContent] = useState(null), [error, setError] = useState('')
     const ext = file.path.split('.').pop().toLowerCase()
+    const html = /^html?$/i.test(ext) && file.path.split(/[\\/]/).at(-1).includes('.')
+    const [scriptApproval, setScriptApproval] = useState(null)
+    const previewIdentity = JSON.stringify([file.path, file.host, file.device, file.sessionId])
+    const hasOverride = scriptApproval?.identity === previewIdentity && scriptApproval.content === content
+    const jsEnabled = html && (hasOverride ? scriptApproval.enabled : Boolean(window.kodeDesktop && window.kodeHost))
+    if (scriptApproval && !hasOverride) setScriptApproval(null)
+    const [cardPosition, setCardPosition] = useState(null)
+    useEffect(() => {
+      if (!tabPreview) return
+      const controller = new AbortController()
+      const options = { signal: controller.signal }
+      const selector = value => '[' + value + '="' + CSS.escape(previewIdentity) + '"]'
+      const titleSelector = selector('data-kode-preview-title')
+      const paneSelector = selector('data-kode-preview-pane')
+      let trigger, card, timer
+      const close = () => { clearTimeout(timer); setCardPosition(null) }
+      const open = (title, anchor) => {
+        const pane = document.querySelector(paneSelector)
+        if (anchor.getAttribute('aria-selected') === 'false' || !pane?.getClientRects().length || !title.getClientRects().length) return
+        clearTimeout(timer)
+        trigger = anchor
+        card = pane.querySelector('.kode-preview-glass')
+        const bounds = pane.getBoundingClientRect()
+        const tab = title.getBoundingClientRect()
+        setCardPosition(Math.max(8, Math.min(tab.left - bounds.left, bounds.width - card.offsetWidth - 8)))
+      }
+      const enter = event => {
+        const title = event.target.closest?.(titleSelector)
+        if (title) open(title, title.closest('button,[role=tab]') ?? title)
+        else if (card?.contains(event.target)) clearTimeout(timer)
+        else if (event.type === 'focusin') {
+          const focusedTitle = event.target.querySelector?.(titleSelector)
+          if (focusedTitle) open(focusedTitle, event.target)
+        }
+      }
+      const leave = event => {
+        if (!trigger?.contains(event.target) && !card?.contains(event.target)) return
+        if (trigger.contains(event.relatedTarget) || card?.contains(event.relatedTarget)) return
+        clearTimeout(timer)
+        timer = setTimeout(() => {
+          if (event.type === 'focusout' && (trigger.matches(':hover') || card?.matches(':hover'))) return
+          if (event.type === 'pointerout' && card?.contains(document.activeElement)) return
+          close()
+        }, 130)
+      }
+      for (const type of ['pointerover', 'focusin']) document.addEventListener(type, enter, options)
+      for (const type of ['pointerout', 'focusout']) document.addEventListener(type, leave, options)
+      document.addEventListener('keydown', event => {
+        if (!card || card.inert) return
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (card.contains(document.activeElement)) trigger.focus()
+          close()
+        } else if (event.key === 'ArrowDown' && trigger.contains(event.target)) {
+          event.preventDefault()
+          card.querySelector('a,button')?.focus()
+        }
+      }, { ...options, capture: true })
+      return () => { controller.abort(); clearTimeout(timer) }
+    }, [tabPreview, previewIdentity])
     const image = attachmentKind(file.path) === 'image'
     const video = attachmentKind(file.path) === 'video'
     const { getTriggerProps } = useContextMenu?.() ?? {}
@@ -440,16 +505,23 @@
     const markdownContent = /^(md|markdown)$/.test(ext) && typeof content === 'string'
       ? (typeof localMarkdownFileLinks === 'function' ? localMarkdownFileLinks(content) : content)
       : content
-    return h('section', { 'aria-label': file.path, className: 'kode-preview kode-file-preview' },
-      h('header', { className: 'kode-preview-header' },
+    const scriptLabel = html && (jsEnabled ? kodeT('JS 已开启') : kodeT('启用 JS'))
+    return h('section', { 'aria-label': file.path, className: 'kode-preview kode-file-preview' + (tabPreview ? ' kode-preview-tab' : ''),
+      'data-kode-preview-pane': tabPreview ? previewIdentity : undefined },
+      h('header', { className: 'kode-preview-header' + (tabPreview ? ' kode-preview-glass' : ''),
+        inert: tabPreview && cardPosition === null ? true : undefined,
+        style: tabPreview ? { left: cardPosition ?? 8 } : undefined },
         h('div', { className: 'kode-file-heading', title: file.path },
-          h('strong', { className: 'kode-preview-name' }, file.path.split(/[\\/]/).at(-1)),
+          h('strong', { className: 'kode-preview-name' }, file.path.split(/[\\/]/).at(-1),
+            tabPreview && file.path.split(/[\\/]/).at(-1).includes('.') && h('small', null, ext.toUpperCase())),
           h('div', { className: 'kode-file-path' }, file.path)),
         h('div', { className: 'kode-preview-actions' },
         h('a', { href: transport?.path(workspaceFileUrl(file, 'download'), file.host ?? 'local') ?? workspaceFileUrl(file, 'download'), download: '' }, kodeT('下载原文件')),
         h('button', { type: 'button', onClick: () => navigator.clipboard.writeText(file.path).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('复制路径')),
         !file.node && (!file.host || file.host === 'local') && window.kodeDesktop?.revealPath &&
           h('button', { type: 'button', onClick: () => window.kodeDesktop.revealPath({ sessionId: String(file.sessionId), path: file.path }).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('显示文件位置')),
+        html && h('button', { type: 'button', disabled: content === null || Boolean(error),
+          'aria-pressed': jsEnabled, onClick: () => setScriptApproval({ identity: previewIdentity, content, enabled: !jsEnabled }) }, scriptLabel),
         insert && h('button', { type: 'button', onClick: () => { try { insert() } catch (error) { setError(error.message) } } }, kodeT('添加到对话')))),
       !error && image && direct && !imageLoaded && h('p', { role: 'status' }, kodeT('正在读取…')),
       error ? h(Failure, { text: error }) : (image || video) && !url ? h('p', { role: 'status' }, kodeT('正在读取…'))
@@ -469,13 +541,22 @@
           onLoad: () => setImageLoaded(true), onError: failed }))
       : video ? h('video', { ...mediaTrigger, src: url, controls: true, playsInline: true, preload: 'metadata', className: 'kode-file-media', onError: failed })
       : content === null ? h('p', { role: 'status' }, '正在读取…')
-      : /^html?$/.test(ext) ? h('iframe', { sandbox: '', title: file.path, style: { width: '100%', height: '100%', border: 0 },
-          srcDoc: `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">${content}` })
+      : html ? h('iframe', { key: `${file.path}:${jsEnabled ? 'js' : 'safe'}`, sandbox: jsEnabled ? 'allow-scripts' : '',
+          title: file.path, style: { width: '100%', height: '100%', border: 0 }, srcDoc: htmlPreviewDocument(content, jsEnabled) })
       : /^(md|markdown)$/.test(ext) ? (typeof MarkdownDelegateProvider !== 'undefined'
           ? h(MarkdownDelegateProvider, { ...markdownDelegate, openFile: openPreviewMarkdownFile },
               h(MarkdownText, { text: markdownContent, labels: markdownLabels, omitHtml: true }))
           : h(MarkdownText, { text: markdownContent, labels: markdownLabels, omitHtml: true }))
       : h('pre', { className: 'kode-file-code' }, content))
+  }
+  function htmlPreviewDocument(content, jsEnabled) {
+    const policy = jsEnabled
+      ? "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none';"
+      : "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+    const meta = `<meta http-equiv="Content-Security-Policy" content="${policy}">`
+    // Match only leading markup so a later or commented-out head cannot delay enforcement.
+    const prologue = /^(?:[\s\uFEFF]|<!--[\s\S]*?-->)*(?:<!doctype html\s*>)?(?:\s|<!--[\s\S]*?-->)*(?:<html(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>)?(?:\s|<!--[\s\S]*?-->)*(?:<head(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>)?/i
+    return content.replace(prologue, opening => opening + meta)
   }
   function InlineFileChat({native,...props}) {
     const target = useSyncExternalStore(sharedStore.subscribe, sharedStore.getSnapshot)

@@ -21,6 +21,7 @@ export function daemonEnvironment(inherited, platform = process.platform) {
       || name.toUpperCase().startsWith('ANTIGRAVITY_')
       || (name === 'FORCE_COLOR' && ['', '0', 'false'].includes(value))
       || (name === 'TERM' && ['', 'dumb'].includes(value))
+      || (name === 'KODE_WORKBENCH_CONNECTION' && value === '')
       || (name === 'COLORTERM' && value === '')) delete env[key]
   }
   return env

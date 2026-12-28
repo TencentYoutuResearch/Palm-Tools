@@ -236,9 +236,13 @@ export class DigestQueue {
     job.timer = setTimeout(() => this.flush(job, 'idle'), job.idleMs)
     job.timer.unref()
   }
-  compact(id) {
+  compact(id, service) {
     const job = this.jobs.get(id)
     if (job) setImmediate(() => this.flush(job, 'compact_boundary'))
+    else if (service?.norm) {
+      // A main thread can compact before any digest candidate exists.
+      void Promise.resolve(service.norm({ session: String(id), backend: 'dsh', norm_flush: 'compact_boundary' }, AbortSignal.timeout(15000))).catch(() => {})
+    }
   }
   close(id) {
     const job = this.jobs.get(id)
@@ -248,6 +252,7 @@ export class DigestQueue {
   schedule(turn) {
     const { agent, profile, config, service, botId, lifetime, profiles, record } = turn
     const model = turn.model === 'default' ? profile?.defaultModel ?? 'default' : turn.model
+    if (Array.isArray(config.pa_private_sessions) && config.pa_private_sessions.includes(String(agent.id))) return this.drop(agent.id)
     if (isChild(agent.session.header) || !service?.digest || !profile) return this.drop(agent.id)
     if (!config.enabled) {
       void this.log('auto_digest', profile.type, { reason: 'policy_off', trigger_kind: 'turn' })
@@ -260,10 +265,11 @@ export class DigestQueue {
         turns: [], lastDigestedEventSeq: -1, seq: -1 }
       this.jobs.set(agent.id, job)
     }
-    Object.assign(job, { profiles, record })
+    Object.assign(job, { profiles, record, config })
     clearTimeout(job.timer)
     setImmediate(() => {
       try {
+        if (config.pa_private_sessions?.includes(String(job.id))) return this.drop(job.id)
         const events = turn.events ?? agent.session.snapshotEvents()
         const seq = events.at(-1)?.seq
         const start = events.findLastIndex(e => e.type === 'user/message')
@@ -346,7 +352,12 @@ export class DigestQueue {
       void this.log('auto_digest', job.profile.type, { reason: 'error', trigger_kind: kind })
     }
   }
-  flush(job, trigger) {
+  async flush(job, trigger) {
+    if (job.config?.pa_private_sessions?.includes(String(job.id))) return this.drop(job.id)
+    try {
+      const current = await job.service.digestSettings(AbortSignal.timeout(15000))
+      if (current.pa_private_sessions?.includes(String(job.id))) return this.drop(job.id)
+    } catch { return }
     void this.norm(job, undefined, trigger)
     if (job.seq <= job.lastDigestedEventSeq) return
     job.lastDigestedEventSeq = job.seq
@@ -372,7 +383,8 @@ export class DigestQueue {
       try {
         const config = await service.digestSettings(signal)
         const override = config.bot_overrides?.[botId]
-        if (!config.enabled || report && config.on_child_report === false) controller.abort('policy_off')
+        if (config.pa_private_sessions?.includes(String(id))) controller.abort('pa_private')
+        else if (!config.enabled || report && config.on_child_report === false) controller.abort('policy_off')
         else if (override === false || Array.isArray(override) && override.length === 0) controller.abort('bot_disabled')
       } catch { controller.abort() }
       if (!signal.aborted && !finished) timer = setTimeout(watch, 500)
@@ -466,7 +478,7 @@ export class DigestQueue {
         // Claim the notice before awaiting the transcript write. Reports can finish concurrently.
         this.quotaNotices.set(bucket, expiresAt)
       }
-      if (reason === 'submitted' || report && showNotice && !['policy_off', 'bot_disabled', 'memory_disabled', 'not_child_report'].includes(reason)) {
+      if (reason === 'submitted' || report && showNotice && !['policy_off', 'bot_disabled', 'memory_disabled', 'pa_private', 'not_child_report'].includes(reason)) {
         const quota = reason === 'quota_exceeded' ? { used, max }
           : reason === 'session_quota_exceeded' ? { used: session_used, max: session_max } : {}
         try { await job.record?.({ trigger, reason, ...quota, ...(preview ? { preview } : {}), ...(energy === undefined ? {} : { energy }) }) }

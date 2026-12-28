@@ -45,6 +45,7 @@
   import KodeBrandLockup from './lib/KodeBrandLockup.svelte'
   import PairingDialog from './lib/PairingDialog.svelte'
   import BotManagerModal from './lib/BotManagerModal.svelte'
+  import ProposalInbox from './lib/ProposalInbox.svelte'
   import { botLaunchOptions, durableGuiMainSessionId, findPartnerTerminal, isBotInternalPath } from './lib/bot_sidebar'
   import ActivityRail from './lib/ActivityRail.svelte'
   import type { Tab as SettingsTab } from './lib/SettingsPanel.svelte'
@@ -3239,6 +3240,7 @@
       </button>
     </div>
 
+    <ProposalInbox bots={botRoster.bots} compact={sidebarMode === 'compact'} onOpenBot={(bot) => void openBot(bot)} />
     <div class="sidebar-panel">
     {#if sidebarMode === 'compact'}
       {@render modeSwitcher('icon', 'right')}

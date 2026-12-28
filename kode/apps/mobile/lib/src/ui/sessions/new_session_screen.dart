@@ -5,10 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../l10n/app_strings.dart';
+import '../../state/model_quotas.dart';
 import '../../api/api_client.dart';
 import '../../protocol/session_setup.dart';
 import '../../state/providers.dart';
 import '../glass.dart';
+import '../theme.dart';
 import 'backend_identity.dart';
 import 'directory_picker_screen.dart';
 import 'project_path_tile.dart';
@@ -57,6 +60,13 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final api = ref.read(apiClientProvider);
+      if (api != null) {
+        unawaited(ref.read(modelQuotasProvider.notifier).load(api));
+      }
+    });
     _cwd.text = widget.initialCwd ?? "";
     _api = ref.read(apiClientProvider);
     unawaited(_load());
@@ -324,6 +334,11 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final remaining = ref
+        .watch(activeQuotaProvider)
+        ?.forBackend(_backend?.key)
+        ?.remaining;
     ref.listen(endpointProvider, (previous, next) {
       if (previous != next) context.go('/sessions');
     });
@@ -340,7 +355,7 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
         if (!didPop) unawaited(_confirmLeave());
       },
       child: GlassScaffold(
-        appBar: const GlassAppBar(title: Text('New session')),
+        appBar: GlassAppBar(title: Text(strings.glassNewSession)),
         body: SafeArea(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -350,21 +365,110 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                       child: ListView(
                         padding: const EdgeInsets.all(16),
                         children: [
-                          Row(
-                            children: [
-                              const Icon(Icons.computer_rounded),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'On ${ref.watch(endpointProvider)?.deviceName ?? 'your desktop'}',
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.titleMedium,
+                          Center(
+                            child: Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(14),
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    colors.primary.withValues(
+                                      alpha: colors.brightness == Brightness.dark
+                                          ? .26
+                                          : .16,
+                                    ),
+                                    colors.primary.withValues(
+                                      alpha: colors.brightness == Brightness.dark
+                                          ? .10
+                                          : .06,
+                                    ),
+                                  ],
+                                ),
+                                border: Border.all(
+                                  color: colors.primary.withValues(alpha: .28),
+                                  width: .8,
                                 ),
                               ),
-                            ],
+                              child: Icon(
+                                Icons.auto_awesome_rounded,
+                                color: colors.primary,
+                                size: 22,
+                              ),
+                            ),
                           ),
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 8),
+                          Text(
+                            strings.glassNewGreeting,
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.headlineSmall
+                                ?.copyWith(
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -.4,
+                                ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            strings.glassNewHint,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          if (remaining != null && remaining < 20) ...[
+                            GlassSurface(
+                              radius: 16,
+                              tint: remaining == 0
+                                  ? colors.error
+                                  : KillLaColors.warning,
+                              borderColor:
+                                  (remaining == 0
+                                          ? colors.error
+                                          : KillLaColors.warning)
+                                      .withValues(alpha: .35),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 11,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 18,
+                                    color: remaining == 0
+                                        ? colors.error
+                                        : (colors.brightness == Brightness.dark
+                                              ? KillLaColors.warning
+                                              : KillLaColors.lightWarning),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      remaining == 0
+                                          ? strings.glassExhausted
+                                          : strings.glassLowQuota,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: remaining == 0
+                                            ? colors.error
+                                            : (colors.brightness ==
+                                                      Brightness.dark
+                                                  ? KillLaColors.warning
+                                                  : KillLaColors.lightWarning),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                          ],
                           if (_loadError != null) ...[
                             Text(
                               _loadError!,
@@ -630,9 +734,13 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                     ),
                     if (_backend != null && _loadError == null)
                       Padding(
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                         child: GlassSurface(
-                          padding: const EdgeInsets.all(12),
+                          radius: 24,
+                          blur: true,
+                          floating: true,
+                          prominent: true,
+                          padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
@@ -644,9 +752,20 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                                     : _model}${_effort == null ? '' : ' · ${_selectedModel?.effort(_effort)?.label ?? _effort}'} · ${directoryName(_cwd.text)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: colors.onSurfaceVariant,
+                                ),
                               ),
+                              const SizedBox(height: 8),
                               FilledButton.icon(
                                 onPressed: _submitting ? null : _create,
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size.fromHeight(46),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                ),
                                 icon: _submitting
                                     ? const SizedBox(
                                         width: 18,
@@ -655,7 +774,7 @@ class _NewSessionScreenState extends ConsumerState<NewSessionScreen> {
                                           strokeWidth: 2,
                                         ),
                                       )
-                                    : const Icon(Icons.add),
+                                    : const Icon(Icons.add_rounded),
                                 label: Text(
                                   _uncertain
                                       ? 'Check creation result'

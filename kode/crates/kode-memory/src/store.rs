@@ -123,7 +123,17 @@ pub struct SearchOpts<'a> {
     /// Include notes from the observation pool. Owner listings leave them out;
     /// agent search includes them at a lower rank so they can be confirmed.
     pub include_staged: bool,
+    /// Hide read-only PA profile mirror facts from the owner browser. The
+    /// account/relay profile is authoritative; these rows only survive for
+    /// backwards compatibility with older vaults.
+    pub exclude_pa_mirrors: bool,
 }
+
+/// SQL predicate for the pre-unification PA profile mirrors: `pa-profile`
+/// authored facts and the `pa_dod` / `pa_taste:*` subsystems. `substr` avoids
+/// `LIKE` treating the underscore in `pa_taste` as a wildcard.
+pub(crate) const PA_MIRROR_EXCLUSION: &str =
+    " AND NOT (f.author = 'pa-profile' OR coalesce(f.subsystem, '') = 'pa_dod' OR substr(coalesce(f.subsystem, ''), 1, 9) = 'pa_taste:')";
 
 /// 反链一条:谁引用了我。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1160,6 +1170,7 @@ impl MemoryStore {
             include_deprecated: filter.include_deprecated,
             current_path: None,
             include_staged: false,
+            exclude_pa_mirrors: true,
         })
     }
 
@@ -1179,7 +1190,7 @@ impl MemoryStore {
     }
 
     pub fn list_recent(&self, scope: Option<&str>, since_hours: u64) -> Result<Vec<SearchHit>> {
-        self.recent(scope, since_hours, false, 100)
+        self.recent(scope, since_hours, false, true, 100)
     }
 
     pub(crate) fn list_active_recent(
@@ -1187,7 +1198,7 @@ impl MemoryStore {
         scope: Option<&str>,
         since_hours: u64,
     ) -> Result<Vec<SearchHit>> {
-        self.recent(scope, since_hours, true, 100)
+        self.recent(scope, since_hours, true, true, 100)
     }
 
     fn recent(
@@ -1195,6 +1206,7 @@ impl MemoryStore {
         scope: Option<&str>,
         since_hours: u64,
         active_only: bool,
+        exclude_pa_mirrors: bool,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
         let cutoff = now_secs().saturating_sub(since_hours.saturating_mul(3600));
@@ -1204,6 +1216,9 @@ impl MemoryStore {
              FROM facts f WHERE f.created_ts >= ? AND f.deprecated = 0 AND f.review_mode <> 'staged'",
         );
         let mut args = vec![rusqlite::types::Value::Integer(cutoff as i64)];
+        if exclude_pa_mirrors {
+            sql.push_str(PA_MIRROR_EXCLUSION);
+        }
         if let Some(scope) = scope {
             sql.push_str(" AND f.scope = ?");
             args.push(scope.to_owned().into());
@@ -1263,8 +1278,11 @@ impl MemoryStore {
     /// remain visible to the owner for renewal, just as in browse_facts.
     pub fn fact_counts(&self) -> Result<(i64, i64)> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FILTER (WHERE deprecated = 0 AND review_mode <> 'staged'),
-                    COUNT(*) FILTER (WHERE review_mode <> 'staged') FROM facts",
+            &format!(
+                "SELECT COUNT(*) FILTER (WHERE deprecated = 0 AND review_mode <> 'staged'),
+                        COUNT(*) FILTER (WHERE review_mode <> 'staged') FROM facts f
+                 WHERE 1 = 1 {PA_MIRROR_EXCLUSION}"
+            ),
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
@@ -1273,8 +1291,11 @@ impl MemoryStore {
     /// Exact scope counts for the owner, independent of the browser page limit.
     pub fn fact_counts_in_scope(&self, scope: &str) -> Result<(i64, i64)> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FILTER (WHERE deprecated = 0 AND review_mode <> 'staged'),
-                    COUNT(*) FILTER (WHERE review_mode <> 'staged') FROM facts WHERE scope = ?1",
+            &format!(
+                "SELECT COUNT(*) FILTER (WHERE deprecated = 0 AND review_mode <> 'staged'),
+                        COUNT(*) FILTER (WHERE review_mode <> 'staged') FROM facts f
+                 WHERE scope = ?1 {PA_MIRROR_EXCLUSION}"
+            ),
             [scope],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)

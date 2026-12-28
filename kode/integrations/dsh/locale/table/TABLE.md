@@ -14,21 +14,58 @@
 
 | 语言 | 显示名 | 已译 / 源文案 | 覆盖 |
 | --- | --- | --- | --- |
-| zh | 中文 | 2959 / 2959 | 100.0% |
-| en | English | 2959 / 2959 | 100.0% |
-| ja | 日本語 | 2861 / 2959 | 96.7% |
-| es | Español | 2856 / 2959 | 96.5% |
-| fr | Français | 2856 / 2959 | 96.5% |
-| de | Deutsch | 2856 / 2959 | 96.5% |
-| ru | Русский | 2856 / 2959 | 96.5% |
-| pt | Português (Brasil) | 2856 / 2959 | 96.5% |
+| zh | 中文 | 3275 / 3275 | 100.0% |
+| en | English | 3275 / 3275 | 100.0% |
+| ja | 日本語 | 2900 / 3275 | 88.5% |
+| es | Español | 2895 / 3275 | 88.4% |
+| fr | Français | 2895 / 3275 | 88.4% |
+| de | Deutsch | 2895 / 3275 | 88.4% |
+| ru | Русский | 2895 / 3275 | 88.4% |
+| pt | Português (Brasil) | 2895 / 3275 | 88.4% |
 
-源文案 2959 条；Client 源码中尚未收录的中文文案 133 条，逐项见 [COVERAGE.md](COVERAGE.md)。
+源文案 3275 条；Client 源码中尚未收录的中文文案 136 条，逐项见 [COVERAGE.md](COVERAGE.md)。
 
 ## 文案对照表
 
 | 源文案（zh / key） | en | ja | es | fr | de | ru | pt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| 启用 JS | Enable JS | — | — | — | — | — | — |
+| JS 已开启 | JS enabled | — | — | — | — | — | — |
+| 收件箱 | Inbox | — | — | — | — | — | — |
+| 巡检决策台 | Review desk | — | — | — | — | — | — |
+| {count} 条待批 | {count} pending | — | — | — | — | — | — |
+| 计划与待办 | Plans and tasks | — | — | — | — | — | — |
+| 待批队列 | Pending queue | — | — | — | — | — | — |
+| 此筛选下没有待办 | No pending items match this filter | — | — | — | — | — | — |
+| 收件箱已清空 | Inbox cleared | — | — | — | — | — | — |
+| 证据路径（{count}） | Evidence ({count}) | — | — | — | — | — | — |
+| 计划步骤（{count}） | Plan steps ({count}) | — | — | — | — | — | — |
+| 开草稿 | Create draft | — | — | — | — | — | — |
+| 放权此类 | Trust category | — | — | — | — | — | — |
+| ↑↓ 切换 · {shortcut}↵ 批准 · Esc 关闭 | ↑↓ Select · {shortcut}↵ Approve · Esc Close | — | — | — | — | — | — |
+| 低风险 | Low risk | — | — | — | — | — | — |
+| 中风险 | Medium risk | — | — | — | — | — | — |
+| 高风险 | High risk | — | — | — | — | — | — |
+| 预期收益 | Expected benefit | — | — | — | — | — | — |
+| 提案 | Proposals | — | — | — | — | — | — |
+| 待办 | Task | — | — | — | — | — | — |
+| 提案与待办收件箱（{count} 条待处理） | Proposal and task inbox ({count} pending) | — | — | — | — | — | — |
+| 提案与待办收件箱 | Proposal and task inbox | — | — | — | — | — | — |
+| 批准本次 | Approve once | — | — | — | — | — | — |
+| 开 worktree 草稿 | Create worktree draft | — | — | — | — | — | — |
+| 放权此类自动做 | Trust this category to run automatically | — | — | — | — | — | — |
+| 忽略并降权 | Dismiss and lower trust | — | — | — | — | — | — |
+| 放权需要已批准的低风险类别，且伙伴权限上限须允许编辑。 | Trust requires an approved low-risk category and a partner permission ceiling that allows edits. | — | — | — | — | — | — |
+| 收件箱操作失败：{error} | Inbox action failed: {error} | — | — | — | — | — | — |
+| 已处理此待办。 | Item handled. | — | — | — | — | — | — |
+| 所有伙伴目前都没有需要你处理的事项。 | No items need your attention across your partners. | — | — | — | — | — | — |
+| 正在读取收件箱 | Loading inbox | — | — | — | — | — | — |
+| 类别：{category} | Category: {category} | — | — | — | — | — | — |
+| 风险：{risk} | Risk: {risk} | — | — | — | — | — | — |
+| 预期收益：{impact} | Expected benefit: {impact} | — | — | — | — | — | — |
+| 证据 | Evidence | — | — | — | — | — | — |
+| 计划步骤 | Plan steps | — | — | — | — | — | — |
+| 进入伙伴工作台 | Open partner workspace | — | — | — | — | — | — |
 |  · 伙伴设置 |  · partner settings |  · パートナー設定 |  · configuración del compañero |  · configuration du partenaire |  · Partnerkonfiguration |  · настройки партнёра |  · configurações do parceiro |
 |  · 同步到企微 {name} |  · synced to WeCom {name} |  · WeCom {name} に同期 |  · sincronizado con WeCom {name} |  · synchronisé avec WeCom {name} |  · mit WeCom {name} synchronisiert |  · синхронизация с WeCom {name} |  · sincronizado com WeCom {name} |
 |  · 批准后全额返还，6 小时恢复至上限 |  · Fully refunded after approval, back to the limit in 6 hours |  · 承認後に全額戻り、6 時間で上限まで回復 |  · Reembolso completo tras la aprobación; el límite se recupera en 6 horas |  · remboursé intégralement après approbation, plafond rétabli en 6 heures |  · Nach der Genehmigung vollständig erstattet, in 6 Stunden wieder am Limit |  · Полный возврат после одобрения, лимит восстановится через 6 часов |  · Reembolso integral após aprovação, de volta ao limite em 6 horas |
@@ -2661,6 +2698,8 @@
 | 跟随全局设置（当前全局会话通信已关闭）。 | Follows global setting (global session messaging is currently off). | グローバル設定に従います（現在グローバルのセッション通信はオフです）。 | Sigue la configuración global (la mensajería global está desactivada). | Suit le réglage global (la messagerie globale est actuellement désactivée). | Folgt der globalen Einstellung (globale Sitzungskommunikation ist derzeit aus). | Следует глобальным настройкам (обмен сообщениями сейчас выключен). | Segue a configuração global (a comunicação global de sessões está desativada). |
 | 跟随全局默认 | Follow global default | グローバル既定に従う | Seguir valor global | Suivre la valeur globale | Globaler Standard | По глобальным настройкам | Seguir padrão global |
 | 跟随头像背景 | Match avatar background | アバターの背景に合わせる | Igualar el fondo del avatar | Reprendre l’arrière-plan de l’avatar | Wie Avatar-Hintergrund | Совпадать с фоном аватара | Acompanhar o fundo do avatar |
+| 跟随 Kode 语言 | Follow Kode language | Kode の言語に合わせる | Seguir el idioma de Kode | Suivre la langue de Kode | Kode-Sprache verwenden | Следовать языку Kode | Seguir o idioma do Kode |
+| 跟随 Kode 语言（当前：{language}） | Follow Kode language (current: {language}) | Kode の言語に合わせる（現在：{language}） | Seguir el idioma de Kode (actual: {language}) | Suivre la langue de Kode (actuelle : {language}) | Kode-Sprache verwenden (aktuell: {language}) | Следовать языку Kode (текущий: {language}) | Seguir o idioma do Kode (atual: {language}) |
 | 跟随系统 | Follow system | システム設定に従う | Seguir el sistema | Suivre le système | Systemeinstellung verwenden | Язык системы | Seguir o sistema |
 | 跟随统计范围 | Follow stats range | 統計範囲に連動 | Seguir el rango de estadísticas | Suivre la plage des statistiques | Wie Statistikzeitraum | Следовать диапазону статистики | Acompanhar o intervalo das estatísticas |
 | 跟随记忆开关 | Follow memory switch | メモリ設定に従う | Seguir interruptor de memoria | Suivre le réglage mémoire | Speicher-Schalter folgen | Как переключатель памяти | Seguir chave de memória |
@@ -2712,6 +2751,8 @@
 | 这台电脑的 dsh 里还没有可用的 Agent。 | No Agent is available in dsh on this computer. | このコンピューターの dsh には利用可能な Agent がまだありません。 | Aún no hay ningún Agent disponible en dsh en este equipo. | Aucun Agent disponible dans dsh sur cet ordinateur. | Noch kein Agent in dsh auf diesem Computer verfügbar. | В dsh на этом компьютере пока нет доступного Agent. | Ainda não há Agent disponível no dsh deste computador. |
 | 这台电脑的 ~/.claude、~/.agents、~/.codex 等 skills 目录里没有找到技能。 | No skills found in ~/.claude, ~/.agents, ~/.codex, or other skills directories on this computer. | このコンピューターの ~/.claude、~/.agents、~/.codex などの skills ディレクトリにスキルが見つかりませんでした。 | No se encontraron skills en ~/.claude, ~/.agents, ~/.codex ni otros directorios de skills de este equipo. | Aucun Skill trouvé dans les répertoires skills ~/.claude, ~/.agents, ~/.codex, etc. de cet ordinateur. | In ~/.claude, ~/.agents, ~/.codex und anderen skills-Verzeichnissen auf diesem Computer wurden keine Skills gefunden. | В каталогах навыков ~/.claude, ~/.agents, ~/.codex и других на этом компьютере навыки не найдены. | Nenhuma Habilidade encontrada nos diretórios de skills ~/.claude, ~/.agents, ~/.codex ou outros neste computador. |
 | 这条记忆已失效或已被废弃，请刷新后重试。 | This memory is inactive or deprecated. Refresh and try again. | このメモリは無効か、すでに廃止されています。更新してから再試行してください。 | Esta memoria está inactiva o marcada como obsoleta. Actualiza e inténtalo de nuevo. | Cette mémoire est inactive ou dépréciée. Actualisez et réessayez. | Diese Erinnerung ist inaktiv oder als veraltet markiert. Aktualisieren und erneut versuchen. | Эта запись неактивна или помечена как устаревшая. Обновите и повторите попытку. | Esta memória está inativa ou descontinuada. Atualize e tente novamente. |
+| 记忆索引路径无效，需要指向 backend 的 MEMORY.md 文件。 | The memory index path is invalid. It must point to the backend's MEMORY.md file. | メモリ索引のパスが無効です。backend の MEMORY.md ファイルを指定してください。 | La ruta del índice de memoria no es válida. Debe apuntar al archivo MEMORY.md del backend. | Le chemin de l'index de mémoire est invalide. Il doit désigner le fichier MEMORY.md du backend. | Der Pfad zum Speicherindex ist ungültig. Er muss auf die MEMORY.md-Datei des Backends zeigen. | Недопустимый путь к индексу памяти. Он должен указывать на файл MEMORY.md backend. | O caminho do índice de memória é inválido. Ele deve apontar para o arquivo MEMORY.md do backend. |
+| 观察池中的记忆通过使用反馈转正或淘汰，不能撤销。 | A memory in the observation pool is admitted or dropped by usage feedback; it cannot be reverted. | 観察プールのメモリは使用フィードバックで採用または除外されます。取り消すことはできません。 | Una memoria en el grupo de observación se admite o se descarta según el uso; no se puede revertir. | Une mémoire en cours d'observation est admise ou écartée selon les retours d'utilisation ; elle ne peut pas être rétablie. | Ein Speichereintrag im Beobachtungspool wird durch Nutzungsfeedback aufgenommen oder verworfen; er kann nicht zurückgenommen werden. | Запись в пуле наблюдения принимается или удаляется по отзывам об использовании; отменить её нельзя. | Uma memória no pool de observação é admitida ou descartada pelo feedback de uso; não pode ser revertida. |
 | 这段时间里伙伴的提醒先攒着，结束后合成一条发给你。定时任务照常运行。 | During this window, partner notifications are held and sent to you as one message when it ends. Scheduled tasks still run as usual. | この間はパートナーからの通知を保留し、終了後に 1 件にまとめて送信します。定期タスクは通常どおり実行されます。 | Durante este intervalo, los avisos del compañero se acumulan y al terminar te llegan en un único mensaje. Las tareas programadas siguen ejecutándose con normalidad. | Pendant cette période, les notifications du partenaire sont regroupées et vous sont envoyées en un seul message à la fin. Les tâches planifiées continuent normalement. | In diesem Zeitraum werden die Hinweise des Partners gesammelt und danach als eine Nachricht an dich gesendet. Geplante Aufgaben laufen wie gewohnt weiter. | В этот период уведомления от партнёра копятся, а по окончании приходят вам одним сообщением. Запланированные задачи работают как обычно. | Durante esse período, os avisos do parceiro ficam acumulados e chegam a você em uma única mensagem ao final. As tarefas agendadas continuam funcionando normalmente. |
 | 进入会话 {name} | Open session {name} | — | — | — | — | — | — |
 | 进入会话 ↗ | Open session ↗ | セッションを開く ↗ | Abrir sesión ↗ | Ouvrir la session ↗ | Sitzung öffnen ↗ | Открыть сессию ↗ | Abrir sessão ↗ |
@@ -2988,3 +3029,278 @@
 | 回执摘要 | Receipt summary | 返信サマリー | Resumen de respuesta | Résumé du retour | Rückmeldungsübersicht | Сводка ответа | Resumo do retorno |
 | 原绑定伙伴不可用，派发已中止且不做静默降级。请重新选择可用伙伴或改用 Agent / 模型职责。 | The bound partner is unavailable. Dispatch was aborted without silent fallback. Choose another partner or switch to an Agent/model role. | 紐付けられたパートナーは利用できません。サイレントフォールバックは行わず委任を中止しました。別のパートナーを選ぶか、Agent / モデル役割へ切り替えてください。 | El compañero vinculado no está disponible. El envío se canceló sin degradación silenciosa. Elige otro compañero o cambia a un rol de Agent/modelo. | Le partenaire associé est indisponible. L’envoi a été interrompu sans repli silencieux. Choisissez un autre partenaire ou passez à un rôle Agent/modèle. | Der verknüpfte Partner ist nicht verfügbar. Die Delegation wurde ohne stilles Fallback abgebrochen. Wähle einen anderen Partner oder wechsle zu einer Agent-/Modellrolle. | Привязанный партнёр недоступен. Делегирование остановлено без скрытого отката. Выберите другого партнёра или переключитесь на роль Agent / модели. | O parceiro vinculado está indisponível. O envio foi interrompido sem fallback silencioso. Escolha outro parceiro ou mude para um papel de Agent/modelo. |
 | 派发失败： | Dispatch failed:  | 委任に失敗しました： | Error de envío:  | Échec de l’envoi :  | Delegation fehlgeschlagen:  | Ошибка делегирования:  | Falha no envio:  |
+| 采用 {used} · 存疑 {flagged} | Used {used} · Flagged {flagged} | 採用 {used} · 疑問 {flagged} | Usado {used} · En duda {flagged} | Utilisée {used} · Contestée {flagged} | Genutzt {used} · Fraglich {flagged} | Использовано {used} · Спорно {flagged} | Usado {used} · Em dúvida {flagged} |
+| +{n} 路径 | +{n} paths | +{n} パス | +{n} rutas | +{n} chemins | +{n} Pfade | +{n} путей | +{n} caminhos |
+| 收起详情 | Hide details | 詳細を閉じる | Ocultar detalles | Masquer les détails | Details ausblenden | Скрыть подробности | Ocultar detalhes |
+| 详情与复核记录 | Details & review log | 詳細と確認履歴 | Detalles e historial de revisión | Détails et historique de vérification | Details & Prüfverlauf | Подробности и история проверок | Detalhes e histórico de revisão |
+| 收起溯源 | Hide provenance | 出典を閉じる | Ocultar origen | Masquer l’origine | Herkunft ausblenden | Скрыть источники | Ocultar origem |
+| 溯源与依据 ({n}) | Provenance & evidence ({n}) | 出典と根拠 ({n}) | Origen y evidencias ({n}) | Origine et preuves ({n}) | Herkunft & Belege ({n}) | Источники и подтверждения ({n}) | Origem e evidências ({n}) |
+| 健康记录 | Health log | 健全性履歴 | Registro de salud | Historique de santé | Statusverlauf | История состояния | Histórico de saúde |
+| 图片 | Image | 画像 | Imagen | Image | Bild | Изображение | Imagem |
+| {n} 行 | {n} lines | {n} 行 | {n} líneas | {n} lignes | {n} Zeilen | {n} строк | {n} linhas |
+| 复制代码 | Copy code | コードをコピー | Copiar código | Copier le code | Code kopieren | Копировать код | Copiar código |
+| 收起代码块 | Collapse code block | コードブロックを折りたたむ | Contraer bloque de código | Réduire le bloc de code | Codeblock einklappen | Свернуть блок кода | Recolher bloco de código |
+| 展开全部 {n} 行代码 | Expand all {n} lines | 全 {n} 行のコードを展開 | Mostrar las {n} líneas de código | Afficher les {n} lignes de code | Alle {n} Codezeilen anzeigen | Развернуть все {n} строк кода | Expandir todas as {n} linhas de código |
+| 将替代旧记忆 | Supersedes memory | 旧メモリを置換 | Reemplazará a la memoria | Remplace la mémoire | Ersetzt bestehende Erinnerung | Заменяет память | Substituirá a memória |
+| 对比视图 | Diff view | 差分表示 | Vista de diferencias | Mode de comparaison | Diff-Ansicht | Режим сравнения | Modo de comparação |
+| 并排对比 | Side by side | 並列比較 | Lado a lado | Côte à côte | Nebeneinander | Рядом | Lado a lado |
+| 统一视图 | Unified | 統合表示 | Vista unificada | Vue unifiée | Einheitlich | Единый вид | Unificado |
+| 本次提议 | This proposal | 今回の提案 | Esta propuesta | Cette proposition | Dieser Vorschlag | Это предложение | Esta proposta |
+| 更多操作 | More actions | その他の操作 | Más acciones | Plus d’actions | Weitere Aktionen | Другие действия | Mais ações |
+| 复制完整 ID | Copy full ID | 完全な ID をコピー | Copiar ID completo | Copier l’ID complet | Vollständige ID kopieren | Скопировать полный ID | Copiar ID completo |
+| 拉黑（扣 2.0 能量） | Blacklist (-2.0 energy) | ブラックリスト（エネルギー -2.0） | Bloquear (-2.0 de energía) | Mettre sur liste noire (-2,0 d’énergie) | Sperren (-2,0 Energie) | В чёрный список (-2.0 энергии) | Bloquear (-2,0 de energia) |
+| 引用记忆预览 | Referenced memory preview | 参照メモリのプレビュー | Vista previa de memoria referenciada | Aperçu de la mémoire référencée | Vorschau der verknüpften Erinnerung | Предпросмотр связанной памяти | Prévia da memória referenciada |
+| 关闭预览 | Close preview | プレビューを閉じる | Cerrar vista previa | Fermer l’aperçu | Vorschau schließen | Закрыть предпросмотр | Fechar prévia |
+| 正在加载关联记忆… | Loading referenced memory… | 参照メモリを読み込み中… | Cargando memoria referenciada… | Chargement de la mémoire référencée… | Verknüpfte Erinnerung wird geladen… | Загрузка связанной памяти… | Carregando memória referenciada… |
+| 未找到对应记忆，或当前无权限查看该条目。 | Memory not found, or you do not have permission to view this entry. | 対象のメモリが見つからないか、閲覧権限がありません。 | No se encontró la memoria o no tienes permiso para ver esta entrada. | Mémoire introuvable ou autorisation insuffisante pour consulter cette entrée. | Erinnerung nicht gefunden oder keine Berechtigung zur Ansicht dieses Eintrags. | Запись памяти не найдена или нет прав для её просмотра. | Memória não encontrada ou sem permissão para visualizar este item. |
+| 在已入库中查看 | View in approved | 承認済みで表示 | Ver en aprobadas | Voir dans les mémoires approuvées | In bestätigten anzeigen | Открыть в сохранённых | Ver nas aprovadas |
+| 目标记忆 {id} 不在当前视图或筛选范围内 | Target memory {id} is outside the current view or filter | 対象のメモリ {id} は現在の表示または絞り込み範囲外です | La memoria destino {id} está fuera de la vista o filtro actual | La mémoire cible {id} ne figure pas dans la vue ou le filtre actuel | Zielerinnerung {id} liegt außerhalb der aktuellen Ansicht oder Filterung | Целевая память {id} не входит в текущий вид или фильтр | A memória de destino {id} está fora da visualização ou filtro atual |
+| 替代旧记忆 | Supersedes | 旧メモリを置換 | Reemplaza | Remplace | Ersetzt | Заменяет | Substitui |
+| 作者能量 {energy}/{max} | Author energy {energy}/{max} | 作成者エネルギー {energy}/{max} | Energía del autor {energy}/{max} | Énergie de l’auteur {energy}/{max} | Autorenenergie {energy}/{max} | Энергия автора {energy}/{max} | Energia do autor {energy}/{max} |
+| 提议理由 | Rationale | 提案理由 | Motivo | Justification | Begründung | Причина | Justificativa |
+| 重置筛选 | Reset filter | 絞り込みをリセット | Restablecer filtro | Réinitialiser le filtre | Filter zurücksetzen | Сбросить фильтр | Redefinir filtro |
+| 关闭提示 | Dismiss notice | 通知を閉じる | Cerrar aviso | Fermer l’avis | Hinweis schließen | Закрыть уведомление | Fechar aviso |
+| 溯源信息 | Provenance | 出典情報 | Origen | Origine | Herkunft | Источники | Origem |
+| 暂未在当前会话中找到该通信消息 | This relay message could not be located in the current session | 現在のセッションでこの通信メッセージが見つかりませんでした | No se pudo localizar este mensaje de comunicación en la sesión actual | Ce message de communication est introuvable dans la session en cours | Diese Kommunikationsnachricht konnte in der aktuellen Sitzung nicht gefunden werden | Не удалось найти это сообщение связи в текущей сессии | Não foi possível localizar esta mensagem de comunicação na sessão atual |
+| 会话通信消息不支持编辑 | Session relay messages cannot be edited | セッション通信メッセージは編集できません | Los mensajes de comunicación entre sesiones no se pueden editar | Les messages de relais entre sessions ne peuvent pas être modifiés | Sitzungs-Relay-Nachrichten können nicht bearbeitet werden | Сообщения обмена между сессиями нельзя редактировать | Mensagens de comunicação entre sessões não podem ser editadas |
+| 系统提醒消息不支持编辑 | System notice messages cannot be edited | システム通知メッセージは編集できません | Los mensajes de aviso del sistema no se pueden editar | Les messages d’avis système ne peuvent pas être modifiés | Systemhinweise können nicht bearbeitet werden | Системные уведомления нельзя редактировать | Mensagens de aviso do sistema não podem ser editadas |
+| 视觉审美 | Visual taste | — | — | — | — | — | — |
+| 例如：克制色彩、玻璃浮层、拒绝杂乱彩色胶囊 | e.g., restrained palette, glass overlays, no cluttered color pills | — | — | — | — | — | — |
+| 布局对齐 | Layout alignment | — | — | — | — | — | — |
+| 例如：侧栏像素对齐、发丝线分层、无溢出 | e.g., pixel-aligned sidebar, hairline dividers, no overflow | — | — | — | — | — | — |
+| 代码风格 | Code style | — | — | — | — | — | — |
+| 例如：小步提交、纯函数易测、无多余依赖 | e.g., small commits, testable pure helpers, minimal dependencies | — | — | — | — | — | — |
+| 验证标准 | Verification rigor | — | — | — | — | — | — |
+| 例如：单测全绿 + 真实渲染截图目视核验 | e.g., green unit tests + visual check of rendered screenshots | — | — | — | — | — | — |
+| 沟通风格 | Communication tone | — | — | — | — | — | — |
+| 例如：结论先行、精炼对比、附文件路径 | e.g., lead with conclusions, concise comparisons, include file paths | — | — | — | — | — | — |
+| 工具偏好 | Tool preference | — | — | — | — | — | — |
+| 例如：优先独立 worktree、避免污染主分支 | e.g., prefer isolated worktrees and keep main branch clean | — | — | — | — | — | — |
+| 安全边界 | Safety boundary | — | — | — | — | — | — |
+| 例如：高风险操作先确认、不擅自推送远端 | e.g., confirm risky actions first, never push unasked | — | — | — | — | — | — |
+| 架构倾向 | Architecture bias | — | — | — | — | — | — |
+| 例如：复用既有契约、优雅降级、零侵入 | e.g., reuse existing contracts, graceful degradation, minimal intrusion | — | — | — | — | — | — |
+| 仅此一次 | Approve once | — | — | — | — | — | — |
+| 草稿试跑 | Draft worktree | — | — | — | — | — | — |
+| 跟 PA 聊聊 | Discuss with PA | — | — | — | — | — | — |
+| 信任此类 | Trust category | — | — | — | — | — | — |
+| 忽略降权 | Ignore & demote | — | — | — | — | — | — |
+| PA 服务尚未启用，当前处于离线展示态。 | PA service is not enabled yet; showing offline state. | — | — | — | — | — | — |
+| 内容已被其他设备更新，已自动刷新最新状态。 | Updated from another device; refreshed to the latest state. | — | — | — | — | — | — |
+| PA 请求暂时不可用，请稍后重试。 | PA request is temporarily unavailable. Please try again. | — | — | — | — | — | — |
+| {n} 条待处理事项 | {n} pending items | — | — | — | — | — | — |
+| 待拍板 | Pending | — | — | — | — | — | — |
+| 已忽略 | Ignored | — | — | — | — | — | — |
+| 已规划 | Planned | — | — | — | — | — | — |
+| 已批准 | Approved | — | — | — | — | — | — |
+| 记忆档案 | Memory Profile | — | — | — | — | — | — |
+| 品位卡、验证规则与近期蒸馏记录，每条均可编辑或删除 | Taste cards, verification rules, and distilled episodes — editable and removable | — | — | — | — | — | — |
+| 品位卡 | Taste Cards | — | — | — | — | — | — |
+| 8 槽位 | 8 slots | — | — | — | — | — | — |
+| 尚未设置 | Not set | — | — | — | — | — | — |
+| 验证规则 | Verification Rules | — | — | — | — | — | — |
+| 任务类型（例如：ui、rust、test） | Task type (e.g., ui, rust, test) | — | — | — | — | — | — |
+| 验收规则说明 | Verification rule description | — | — | — | — | — | — |
+| 暂无验证规则，点击右上角可添加。 | No verification rules yet. Click Add Rule above. | — | — | — | — | — | — |
+| 活跃主线 | Active Threads | — | — | — | — | — | — |
+| 自动汇总 | Auto-summarized | — | — | — | — | — | — |
+| {n} 条蒸馏记录 | {n} distilled episodes | — | — | — | — | — | — |
+| 当前暂无活跃主线。 | No active threads right now. | — | — | — | — | — | — |
+| 蒸馏记录 | Distilled Episodes | — | — | — | — | — | — |
+| 清空记录 | Clear all | — | — | — | — | — | — |
+| 忘掉这条 | Forget | — | — | — | — | — | — |
+| 暂无蒸馏记录。 | No distilled episodes yet. | — | — | — | — | — | — |
+| 已派发至 {device} 处理。 | Dispatched to {device}. | — | — | — | — | — | — |
+| 当前设备 | this device | — | — | — | — | — | — |
+| 当前主设备暂不可达，消息已进入离线队列，恢复在线后将自动派发。 | Primary device is currently unreachable; message is queued and will dispatch once back online. | — | — | — | — | — | — |
+| 消息已派发完成，可打开会话查看详情。 | Message dispatched. Open the session to inspect details. | — | — | — | — | — | — |
+| 已载入提案上下文，你可以直接提问细节、风险影响或修改建议。 | Proposal context loaded. Ask about details, risks, or suggested edits. | — | — | — | — | — | — |
+| 已提交处理决策。 | Decision submitted. | — | — | — | — | — | — |
+| 品位卡已保存。 | Taste card saved. | — | — | — | — | — | — |
+| 验证规则已保存。 | Verification rules saved. | — | — | — | — | — | — |
+| 蒸馏记录已清空。 | Distilled episodes cleared. | — | — | — | — | — | — |
+| PA 驾驶舱 | PA Cockpit | — | — | — | — | — | — |
+| 视图切换 | Switch view | — | — | — | — | — | — |
+| PA 服务暂未就绪 | PA service unavailable | — | — | — | — | — | — |
+| 当前主机尚未启用 PA 接口，或服务正在启动中。你可以稍后重试。 | This host has not enabled PA endpoints yet, or the service is still starting. Please retry later. | — | — | — | — | — | — |
+| PA 对话 | PA Conversation | — | — | — | — | — | — |
+| 正在同步状态… | Syncing status... | — | — | — | — | — | — |
+| 已汇总 {devices} 台在线设备 · {pending} 项待拍板 | {devices} online devices · {pending} pending proposals | — | — | — | — | — | — |
+| 右侧收件箱已整理好当前待拍板事项。你可以直接批复，或点击「跟 PA 聊聊」把提案上下文带入这里核对细节。 | Pending proposals are ready in the Inbox on the right. Review them directly or click Discuss with PA to inspect details here. | — | — | — | — | — | — |
+| 目前没有待拍板事项。你可以直接在这里向 PA 下发任务、跨设备协调，或打开右上角「记忆档案」调整品位卡与验证规则。 | No pending proposals right now. Send tasks to PA here, coordinate across devices, or open Memory Profile above to edit taste cards and rules. | — | — | — | — | — | — |
+| 已派发 | Dispatched | — | — | — | — | — | — |
+| 离线排队 | Queued offline | — | — | — | — | — | — |
+| 引用提案 | Referenced proposal | — | — | — | — | — | — |
+| 打开承接会话 | Open session | — | — | — | — | — | — |
+| 刷新派发状态 | Refresh dispatch status | — | — | — | — | — | — |
+| 已关联提案：{title} | Linked proposal: {title} | — | — | — | — | — | — |
+| 移除提案关联 | Remove linked proposal | — | — | — | — | — | — |
+| 和 PA 讨论提案、分派任务，或调整记忆档案… | Discuss proposals, dispatch tasks, or update your memory profile... | — | — | — | — | — | — |
+| 目标设备 | Target device | — | — | — | — | — | — |
+| 自动选择主设备 | Auto-select primary device | — | — | — | — | — | — |
+| Enter 发送 · Shift+Enter 换行 | Enter to send · Shift+Enter for newline | — | — | — | — | — | — |
+| 提案筛选 | Filter proposals | — | — | — | — | — | — |
+| 正在讨论 | Discussing | — | — | — | — | — | — |
+| 当前无待拍板提案 | No pending proposals | — | — | — | — | — | — |
+| 暂无提案记录 | No proposals yet | — | — | — | — | — | — |
+| 当伙伴巡检发现需要确认的改动时，会按优先级汇入这里。 | Proposals surfaced by partner patrols will appear here by priority. | — | — | — | — | — | — |
+| 暂无活跃伙伴任务 | No active partner tasks | — | — | — | — | — | — |
+| 暂无在线设备 | No online devices | — | — | — | — | — | — |
+| 设备上线后，将在此展示伙伴任务与工作区摘要。 | Partner tasks and workspace summaries will appear once devices come online. | — | — | — | — | — | — |
+| 开启后，本会话不参与 PA 蒸馏 | When enabled, this session is excluded from PA distillation | — | — | — | — | — | — |
+| 私密已开启 | Private on | — | — | — | — | — | — |
+| 私密会话 | Private Session | — | — | — | — | — | — |
+| 私密会话（不参与 PA 蒸馏） | Private Session (excluded from PA distillation) | — | — | — | — | — | — |
+| 切换私密会话 | Toggle private session | — | — | — | — | — | — |
+| 持久会话 #{id} | Session #{id} | — | — | — | — | — | — |
+| PA 会话 | PA Session | — | — | — | — | — | — |
+| 正在连接 PA 会话… | Connecting to PA session… | — | — | — | — | — | — |
+| 正在回复… | Responding… | — | — | — | — | — | — |
+| 思考过程 | Thinking | — | — | — | — | — | — |
+| 工具调用 | Tool call | — | — | — | — | — | — |
+| 停止 | Stop | — | — | — | — | — | — |
+| 切换模型 | Switch model | — | — | — | — | — | — |
+| 模型已切换为 {model}。 | Model switched to {model}. | — | — | — | — | — | — |
+| 切换模型失败，请稍后重试。 | Failed to switch model. Please try again. | — | — | — | — | — | — |
+| Enter 发送 | Enter to send | — | — | — | — | — | — |
+| PA 视图 | PA views | — | — | — | — | — | — |
+| 运行时与模型设置 | Runtime and model settings | — | — | — | — | — | — |
+| 默认运行时 | Default runtime | — | — | — | — | — | — |
+| 运行时 | Runtime | — | — | — | — | — | — |
+| 切换运行时 | Switch runtime | — | — | — | — | — | — |
+| 已连 {n} 台设备 | {n} devices connected | — | — | — | — | — | — |
+| 对话 | Chat | — | — | — | — | — | — |
+| 请结合这条提案帮我分析风险与执行方案：{title} | Please analyze the risks and execution plan for this proposal: {title} | — | — | — | — | — | — |
+| 带入对话 | Bring into chat | — | — | — | — | — | — |
+| 已汇总 {devices} 台在线设备 · {pending} 项待拍板。发送首条消息将自动创建持久 PA 会话并切入原生对话。 | {devices} online devices · {pending} pending decisions. Send a message to start a persistent PA session in native chat. | — | — | — | — | — | — |
+| 向 PA 下发任务、核对待拍板提案或跨设备协调… | Assign tasks to PA, review pending proposals, or coordinate across devices… | — | — | — | — | — | — |
+| 已切换至新 PA 会话，全部记忆档案已完整保留。 | Switched to a new PA session with your memory profile preserved. | — | — | — | — | — | — |
+| 运行时配置已更新。 | Runtime settings updated. | — | — | — | — | — | — |
+| 本地待处理 | Local pending | — | — | — | — | — | — |
+| 已思考 | Thought | — | — | — | — | — | — |
+| 调用 {n} 个工具 | Used {n} tools | — | — | — | — | — | — |
+| 思考与工具调用 | Thinking & tool calls | — | — | — | — | — | — |
+| 点击单条可编辑 | Click any item to edit | — | — | — | — | — | — |
+| PA 对话视图恢复中 | Recovering PA chat view | — | — | — | — | — | — |
+| 对话流渲染遇到异常，请重新加载状态。 | The conversation stream hit a rendering error. Please reconnect. | — | — | — | — | — | — |
+| 关联提案 #{id} | Linked proposal #{id} | — | — | — | — | — | — |
+| 向 PA 下发任务、核对待拍板提案，或跨设备协调你的伙伴。 | Assign tasks to PA, review pending proposals, or coordinate partners across devices. | — | — | — | — | — | — |
+| 向 PA 下发任务、核对待拍板提案或跨设备协调，/ 调用指令，@ 文件或伙伴 | Assign tasks to PA, review proposals, or coordinate across devices, / commands, @ files or partners | — | — | — | — | — | — |
+| 快捷插入上下文或指令 | Quick insert context or commands | — | — | — | — | — | — |
+| 请核对当前 {n} 条待拍板提案并给出建议： | Please review the {n} pending proposals and share recommendations: | — | — | — | — | — | — |
+| 插入待拍板摘要 | Insert pending proposals summary | — | — | — | — | — | — |
+| 请同步当前 {n} 台在线设备的伙伴状态： | Please sync partner status across {n} online devices: | — | — | — | — | — | — |
+| 插入设备与伙伴状态 | Insert device & partner status | — | — | — | — | — | — |
+| 调用 / 指令 | Insert / command | — | — | — | — | — | — |
+| 提及 @ 文件或伙伴 | Mention @ file or partner | — | — | — | — | — | — |
+| 停止生成 | Stop generating | — | — | — | — | — | — |
+| 跨设备伙伴状态 | Cross-device partner status | — | — | — | — | — | — |
+| 同步设备 {device} 上伙伴「{partner}」的最新进展： | Sync the latest progress of partner "{partner}" on {device}: | — | — | — | — | — | — |
+| 汇总待拍板提案 | Summarize pending proposals | — | — | — | — | — | — |
+| 梳理高优先级改动与风险建议 | Review high-priority changes and risk notes | — | — | — | — | — | — |
+| 帮我汇总当前所有待拍板提案，按优先级列出风险评估和推荐动作。 | Summarize all pending proposals with priority, risk assessment, and recommended actions. | — | — | — | — | — | — |
+| 检查各设备伙伴状态 | Check partner status | — | — | — | — | — | — |
+| 同步在线设备与运行中的任务 | Sync online devices and active tasks | — | — | — | — | — | — |
+| 帮我检查当前所有在线设备上的伙伴状态与活跃任务进展。 | Check partner status and active task progress across all online devices. | — | — | — | — | — | — |
+| 核对记忆与品位卡 | Review memory & taste profile | — | — | — | — | — | — |
+| 回顾 8 槽位偏好与验证规则 | Review 8-slot preferences and verification rules | — | — | — | — | — | — |
+| 帮我回顾当前的品位卡配置与验证规则，看看是否有需要补充或更新的偏好。 | Review my current taste profile slots and verification rules for any updates. | — | — | — | — | — | — |
+| 新话题 | New topic | — | — | — | — | — | — |
+| 归档中… | Archiving… | — | — | — | — | — | — |
+| 将当前对话蒸馏归档并开启新话题 | Distill and archive current thread, then start a new topic | — | — | — | — | — | — |
+| 当前对话已蒸馏归档，已开启新话题 | Current thread distilled and archived. New topic started. | — | — | — | — | — | — |
+| 调度伙伴同步各项目进展 | Coordinate partners on project progress | — | — | — | — | — | — |
+| 跨设备联络伙伴，汇总活跃任务与阻塞 | Reach partners across devices to summarize active tasks and blockers | — | — | — | — | — | — |
+| 帮我调度各设备上的伙伴，同步当前各项目的最新进展与待解决阻塞。 | Coordinate partners across devices and summarize current project progress and blockers. | — | — | — | — | — | — |
+| 汇总待拍板与团队进化提案 | Review pending & team evolution proposals | — | — | — | — | — | — |
+| 梳理高优先级改动与伙伴能力进化建议 | Prioritize high-impact changes and partner evolution suggestions | — | — | — | — | — | — |
+| 帮我汇总当前所有待拍板提案与团队进化建议，按优先级列出风险评估和推荐动作。 | Summarize all pending proposals and team evolution suggestions by priority with risk assessment and recommended actions. | — | — | — | — | — | — |
+| 核对记忆与品位偏好 | Review memory & taste preferences | — | — | — | — | — | — |
+| 回顾 8 槽位品位卡、验证规则与蒸馏记录 | Review 8-slot taste profile, verification rules, and distilled episodes | — | — | — | — | — | — |
+| 帮我回顾当前的品位卡配置、验证规则与近期蒸馏记录，看看是否有需要补充或更新的偏好。 | Review my taste profile slots, verification rules, and recent distilled episodes for any updates. | — | — | — | — | — | — |
+| 伙伴记忆进化 | Partner memory evolution | — | — | — | — | — | — |
+| 伙伴配置调优 | Partner config tuning | — | — | — | — | — | — |
+| 新建伙伴提案 | New partner proposal | — | — | — | — | — | — |
+| 已发起提案讨论，PA 正在实时分析。 | Proposal discussion started. PA is analyzing in real time. | — | — | — | — | — | — |
+| 提及伙伴或工作区 | Mention partner or workspace | — | — | — | — | — | — |
+| @ 提及伙伴或工作区 | @ Mention partner or workspace | — | — | — | — | — | — |
+| 向 PA 下发任务、核对待拍板提案或跨设备协调，/ 调用指令，@ 伙伴或工作区 | Assign tasks to PA, review proposals, or coordinate across devices — / for commands, @ for partners or workspaces | — | — | — | — | — | — |
+| 忙碌 · {n} | Busy · {n} | — | — | — | — | — | — |
+| 待命 | Ready | — | — | — | — | — | — |
+| 未找到匹配的伙伴或工作区 | No matching partners or workspaces | — | — | — | — | — | — |
+| {n} 位伙伴 | {n} partners | — | — | — | — | — | — |
+| 指挥 → | Direct → | — | — | — | — | — | — |
+| 暂无伙伴与活跃任务 | No partners or active tasks yet | — | — | — | — | — | — |
+| 活跃任务 | Active tasks | — | — | — | — | — | — |
+| 验证规则补丁 | Verification DoD patch | — | — | — | — | — | — |
+| 路由规则修订 | Delegation route revision | — | — | — | — | — | — |
+| 进化回滚 / 调优 | Evolution revert / tune | — | — | — | — | — | — |
+| 巡检提案 | Inspection proposal | — | — | — | — | — | — |
+| 返工率 | Rework rate | — | — | — | — | — | — |
+| 首次通过率 | First-pass approval | — | — | — | — | — | — |
+| 用户纠正率 | User correction rate | — | — | — | — | — | — |
+| 每结案有效 Token | Effective tokens / resolved | — | — | — | — | — | — |
+| 持平 | Unchanged | — | — | — | — | — | — |
+| 已验证 · Validated | Validated | — | — | — | — | — | — |
+| 已回滚 · Reverted | Reverted | — | — | — | — | — | — |
+| 试用评估 · Trial | Trial | — | — | — | — | — | — |
+| 路由规则 | Delegation routes | — | — | — | — | — | — |
+| 进化配置 | Evolution config | — | — | — | — | — | — |
+| 进化版本回滚 / 调优预览 | Evolution rollback / tuning preview | — | — | — | — | — | — |
+| 验证规则补丁预览 | Verification DoD patch preview | — | — | — | — | — | — |
+| 路由规则补丁预览 | Delegation route patch preview | — | — | — | — | — | — |
+| 配置补丁预览 | Config patch preview | — | — | — | — | — | — |
+| 伙伴进化补丁预览 | Partner evolution patch preview | — | — | — | — | — | — |
+| 替换 | Replace | — | — | — | — | — | — |
+| 合并 | Merge | — | — | — | — | — | — |
+| 联络中 | Contacting | — | — | — | — | — | — |
+| 已派单 | Dispatched | — | — | — | — | — | — |
+| 排队中 | Queued | — | — | — | — | — | — |
+| 派单中 | Dispatching | — | — | — | — | — | — |
+| {n} 条进化记录 | {n} revisions | — | — | — | — | — | — |
+| 跨设备同步 | Synced across devices | — | — | — | — | — | — |
+| 拉取最新并重试 | Fetch latest & retry | — | — | — | — | — | — |
+| 进化版本与效果评估 | Evolution revisions & evaluation | — | — | — | — | — | — |
+| 基线 vs 观测对比 | Baseline vs observed | — | — | — | — | — | — |
+| 回滚中… | Reverting… | — | — | — | — | — | — |
+| 一键回滚 | Revert | — | — | — | — | — | — |
+| 待观测 | Awaiting samples | — | — | — | — | — | — |
+| 基线样本 {n} | Baseline n={n} | — | — | — | — | — | — |
+| 观测样本 {n} | Observed n={n} | — | — | — | — | — | — |
+| 暂无进化版本记录，批准验证规则或路由修订提案后会在此追踪效果。 | No evolution revisions yet. Approved verification or routing patches will be evaluated here. | — | — | — | — | — | — |
+| 该提案已被其他设备更新（版本冲突），请拉取最新状态后重试。 | This proposal was updated on another device (version conflict). Fetch latest and retry. | — | — | — | — | — | — |
+| 该提案已在其他设备处理完成，已同步最新状态。 | This proposal was already resolved on another device. Synced latest state. | — | — | — | — | — | — |
+| 记忆档案已被其他设备更新（版本冲突），请拉取最新档案后重试。 | Memory profile was updated on another device (version conflict). Fetch latest and retry. | — | — | — | — | — | — |
+| 已回滚进化版本 {id}。 | Reverted evolution revision {id}. | — | — | — | — | — | — |
+| 正在联系 {name} · {status} | Contacting {name} · {status} | — | — | — | — | — | — |
+| 在途派单 · {name} · {status} | In-flight dispatch · {name} · {status} | — | — | — | — | — | — |
+| · 共 {n} 项在途 | · {n} in flight | — | — | — | — | — | — |
+| 查看会话 | View session | — | — | — | — | — | — |
+| 在途清单 | In-flight list | — | — | — | — | — | — |
+| 另有 {n} 项改动 | +{n} more changes | — | — | — | — | — | — |
+| 替身 | Alter-Ego | — | — | — | — | — | — |
+| 替身准则与配置 | Guidelines & settings | — | — | — | — | — | — |
+| 每日深度复盘 | Daily reflections | — | — | — | — | — | — |
+| 每日自动复盘 | Daily reflection | — | — | — | — | — | — |
+| 复盘 Cron | Reflection cron | — | — | — | — | — | — |
+| 自驱级别 | Autonomy | — | — | — | — | — | — |
+| L1 简单任务直接指导伙伴闭环 | L1 Guide partners through simple tasks | — | — | — | — | — | — |
+| 仅观察并生成提案 | Observe and propose only | — | — | — | — | — | — |
+| 架构告警阈值（次） | Fix threshold | — | — | — | — | — | — |
+| 保存策略 | Save policy | — | — | — | — | — | — |
+| 保存文件 | Save file | — | — | — | — | — | — |
+| 策略已保存 | Policy saved | — | — | — | — | — | — |
+| 已保存并热同步至在线 PA | Saved and synced to the online PA | — | — | — | — | — | — |
+| 版本已变化，请复制草稿并刷新后重试 | Version changed. Copy your draft and refresh before retrying. | — | — | — | — | — | — |
+| 最近复盘 | Last reflection | — | — | — | — | — | — |
+| 立即深度复盘 | Run deep reflection | — | — | — | — | — | — |
+| 暂无复盘记录 | No reflections yet | — | — | — | — | — | — |
+| 架构隐患 | Architecture risks | — | — | — | — | — | — |
+| 有效 Token | Effective tokens | — | — | — | — | — | — |
+| 返工浪费 | Rework waste | — | — | — | — | — | — |
+| 架构重构提案 | Architecture refactoring | — | — | — | — | — | — |
+| 替身准则 · AGENT.md | Guidelines · AGENT.md | — | — | — | — | — | — |
+| 操作流程 · SOP.md | Procedures · SOP.md | — | — | — | — | — | — |
+| 派单 | Assign | — | — | — | — | — | — |
+| 询问 | Ask | — | — | — | — | — | — |
+| 替身档案 | Alter-Ego file | — | — | — | — | — | — |

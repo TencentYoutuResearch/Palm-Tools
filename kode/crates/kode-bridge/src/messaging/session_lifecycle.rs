@@ -1515,6 +1515,7 @@ mod tests {
         assert!(mark_done(&hub, &["child".into()]).unwrap());
         let address = |id: &str| super::super::model::Address { node_id: hub.node_id().into(), session_id: id.into() };
         let assignment = hub.send("parent", super::super::model::SendRequest {
+            relation: None,
             source: None, target: address("child"), content: "请调研".into(), title: None,
             idempotency_key: "assign-1".into(), in_reply_to: None, interrupt: false, ttl_seconds: 86400,
         }).unwrap();
@@ -1721,6 +1722,7 @@ mod tests {
         let now = crate::now_ms();
         save_test_task(&hub, "closed", "done", now);
         hub.send("parent", super::super::model::SendRequest {
+            relation: None,
             source: None,
             target: super::super::model::Address { node_id: hub.node_id().into(), session_id: "child".into() },
             content: "Continue".into(), title: None, idempotency_key: "child-assignment".into(),
@@ -1951,6 +1953,7 @@ mod tests {
             session_id: id.into(),
         };
         assert!(hub.send("parent", super::super::model::SendRequest {
+            relation: None,
             source: None,
             target: addr("archived-child"),
             content: "   ".into(),
@@ -1962,6 +1965,7 @@ mod tests {
         }).is_err());
         hub.archiving.lock().insert(addr("archived-child"));
         assert!(hub.send("parent", super::super::model::SendRequest {
+            relation: None,
             source: None,
             target: addr("archived-child"),
             content: "blocked while archiving".into(),
@@ -1984,6 +1988,7 @@ mod tests {
             in_reply_to: None,
             interrupt: true,
             hop_count: 0,
+            delegation_chain: Vec::new(),
             created_at: 1,
             expires_at: 2,
             status: super::super::model::Status::Queued,
@@ -1995,6 +2000,7 @@ mod tests {
 
         // Successful local sends move Done/Archived back to Active while Purged/quiet remain untouched.
         let first_req = super::super::model::SendRequest {
+            relation: None,
             source: None,
             target: addr("archived-child"),
             content: "resume archived child".into(),
@@ -2006,6 +2012,7 @@ mod tests {
         };
         let sent_archived = hub.send("parent", first_req.clone()).unwrap();
         hub.send("parent", super::super::model::SendRequest {
+            relation: None,
             source: None,
             target: addr("done-child"),
             content: "resume done child".into(),
@@ -2016,6 +2023,7 @@ mod tests {
             ttl_seconds: 60,
         }).unwrap();
         hub.send("parent", super::super::model::SendRequest {
+            relation: None,
             source: None,
             target: addr("purged-child"),
             content: "cannot revive purged".into(),
@@ -2039,6 +2047,7 @@ mod tests {
             in_reply_to: None,
             interrupt: true,
             hop_count: 0,
+            delegation_chain: Vec::new(),
             created_at: now,
             expires_at: now + 60_000,
             status: super::super::model::Status::Queued,

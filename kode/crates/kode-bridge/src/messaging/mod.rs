@@ -22,6 +22,11 @@ mod memory_routing;
 pub(crate) use integrations::{settings as integration_settings, Settings as IntegrationSettings};
 pub mod agents;
 pub(crate) mod delegation_roles;
+pub(crate) mod pa_local;
+mod pa_identity;
+mod pa_git_sync;
+pub(crate) mod pa_home;
+mod pa_reflection;
 mod codebuddy_registry;
 mod link;
 mod peers;
@@ -88,6 +93,9 @@ pub struct Peer {
 }
 
 pub struct Hub {
+    git_changed: Arc<tokio::sync::Notify>,
+    document_sync: tokio::sync::Mutex<()>,
+    reflection_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     ext: ext::Gateway,
     extensions: extensions::Extensions,
     agent_updates: agent_updates::AgentUpdates,
@@ -130,12 +138,24 @@ struct NativeBindings {
     sessions: HashMap<(String, String), agents::Change>,
 }
 
+const MAX_MESSAGE_HOPS: u16 = 8;
+
+fn valid_delegation_chain(chain: &[String]) -> bool {
+    let mut seen = HashSet::new();
+    chain.len() <= usize::from(MAX_MESSAGE_HOPS) && chain.iter().all(|id| valid_id(id) && seen.insert(id))
+}
+
 fn native_message_input(message: &Message) -> String {
     let hint = if message.in_reply_to.is_none() && !message.source.session_id.starts_with("kode:notice:") {
         format!("\n\nIf this message assigns you work, complete it directly without delegating the same work again. Reply with kode_sessions_send using in_reply_to={}. Start a final completion report with “状态：完成” or “Status: complete”.", message.id)
     } else { String::new() };
+    let chain = if message.delegation_chain.is_empty() {
+        String::new()
+    } else {
+        format!("[Kode delegation chain: {}]\n", serde_json::json!(message.delegation_chain))
+    };
     let relation = message.relation.as_deref().map(|value| format!("[Kode message relation: {value}]\n")).unwrap_or_default();
-    format!("[Session message {} from {}/{}]\n{relation}{}{hint}", message.id, message.source.node_id, message.source.session_id, native_message_body(message))
+    format!("[Session message {} from {}/{}]\n{relation}{chain}{}{hint}", message.id, message.source.node_id, message.source.session_id, native_message_body(message))
 }
 
 fn native_message_body(message: &Message) -> std::borrow::Cow<'_, str> {
@@ -188,6 +208,9 @@ impl Hub {
         ctx.runtimes.open(&config.database.with_extension("runtime.sqlite"))?;
         let peers = peers::load(&store, &config)?;
         let hub = Arc::new(Self {
+            git_changed: Default::default(),
+            document_sync: Default::default(),
+            reflection_lock: Default::default(),
             ext: ext::Gateway::open(&config.database.with_extension("ext.sqlite"))?,
             extensions: extensions::Extensions::new(config.database.with_extension("agent-hub"), home),
             agent_updates: Default::default(),
@@ -221,6 +244,9 @@ impl Hub {
         Ok(hub)
     }
     pub fn start(self: &Arc<Self>) {
+        if let Some(ctx) = self.ctx.upgrade() {
+            pa_local::observe(self, &ctx);
+        }
         ext::spawn_projector(self.clone());
         ext::spawn_watches(self.clone());
         // A restart (or a DSH `import_session`) can bring a bot's main
@@ -587,6 +613,35 @@ impl Hub {
     }
 
     fn send_with_images(&self, source: &str, req: SendRequest, images: Vec<serde_json::Value>, managed: bool, default_interrupt: bool) -> Result<Message> {
+        self.send_with_lineage(source, req, images, managed, default_interrupt, Vec::new(), None)
+    }
+
+    fn resolve_local_pa_address(&self, target: &mut Address) {
+        if target.node_id != self.node_id() || target.session_id.parse::<u64>().is_err() {
+            return;
+        }
+        let Some(ctx) = self.ctx.upgrade() else { return };
+        if pa_local::active_session_id(&ctx).as_deref() != Some(target.session_id.as_str()) {
+            return;
+        }
+        if let Some(session) = crate::cloud_sync::session_snapshots(&ctx).iter().find_map(|row| {
+            (row["local_id"].as_u64() == target.session_id.parse().ok())
+                .then(|| row["dto"]["messaging_session_id"].as_str()).flatten()
+        }) {
+            target.session_id = session.to_owned();
+        }
+    }
+
+    fn send_with_lineage(
+        &self,
+        source: &str,
+        mut req: SendRequest,
+        images: Vec<serde_json::Value>,
+        managed: bool,
+        default_interrupt: bool,
+        mut delegation_chain: Vec<String>,
+        pa_hops: Option<u16>,
+    ) -> Result<Message> {
         if !integrations::settings(self)?.messaging_enabled {bail!("Session communication is disabled in Kode settings")}
         let _guard = self.gate.lock();
         if !valid_id(&req.target.node_id)
@@ -612,26 +667,41 @@ impl Hub {
         if req.target.node_id != self.node_id() && !self.routable(&req.target.node_id) {
             bail!("unknown peer")
         }
+        self.resolve_local_pa_address(&mut req.target);
         if self.archiving.lock().contains(&req.target) {
             bail!("Target session is being archived; refresh before sending more work")
         }
-        let mut hop_count = 0;
+        if req.relation.is_some() && !ext::session_tools::is_pa_dispatch_message(req.relation.as_deref(), None) {
+            bail!("unsupported explicit message relation");
+        }
+        if ext::session_tools::is_pa_dispatch_message(req.relation.as_deref(), req.title.as_deref())
+            && pa_hops.is_none()
+        {
+            bail!("PA dispatch requires the PA session");
+        }
+        if !valid_delegation_chain(&delegation_chain) {
+            bail!("invalid delegation chain");
+        }
+        let mut hop_count = pa_hops.unwrap_or_default();
         if let Some(reply) = &req.in_reply_to {
             let original = self
                 .store
                 .get(reply)?
                 .ok_or_else(|| anyhow::anyhow!("unknown request"))?;
-            if original.target
-                != (Address {
-                    node_id: self.node_id().into(),
-                    session_id: source.into(),
-                })
+            if original.target.node_id != self.node_id()
+                || (original.target.session_id != source && pa_local::accepted_child(&original) != Some(source))
                 || original.source != req.target
             {
                 bail!("reply does not match request participants")
             }
+            if !original.delegation_chain.is_empty() {
+                if !delegation_chain.is_empty() && delegation_chain != original.delegation_chain {
+                    bail!("reply delegation chain differs from the request");
+                }
+                delegation_chain = original.delegation_chain;
+            }
             hop_count = original.hop_count + 1;
-            if hop_count > 8 {
+            if hop_count > MAX_MESSAGE_HOPS {
                 bail!("reply chain limit reached; start a new explicit request")
             }
         }
@@ -645,13 +715,26 @@ impl Hub {
         {
             bail!("unknown target session")
         }
+        if local && req.in_reply_to.is_none() && !delegation_chain.is_empty() {
+            let owner = ext::session_tools::session_owner(self, &req.target.session_id)?;
+            if owner.is_some_and(|bot| delegation_chain.iter().any(|id| id == &bot.id))
+                || (delegation_chain.iter().any(|id| id == "pa")
+                    && ext::session_tools::is_pa_session(self, &req.target.session_id))
+            {
+                bail!("delegation cycle detected");
+            }
+        }
         let relation = if managed {
             "child_assignment"
         } else {
             self.message_relation(source, &req.target, req.in_reply_to.is_some())?
         };
         let m = Message {
-            relation: Some(relation.into()),
+            relation: Some(match ext::session_tools::pa_dispatch_kind(req.relation.as_deref(), req.title.as_deref()) {
+                Some(ext::session_tools::PaDispatchKind::Ask) => ext::session_tools::RELATION_PA_ASK,
+                Some(ext::session_tools::PaDispatchKind::Task) => ext::session_tools::RELATION_PA_TASK,
+                None => relation,
+            }.into()),
             id: uuid::Uuid::new_v4().to_string(),
             source: Address {
                 node_id: self.node_id().into(),
@@ -665,6 +748,7 @@ impl Hub {
             in_reply_to: req.in_reply_to,
             interrupt: if default_interrupt { relation.starts_with("child_") } else { req.interrupt },
             hop_count,
+            delegation_chain,
             created_at: now(),
             expires_at: now() + req.ttl_seconds * 1000,
             status: if local {
@@ -683,8 +767,18 @@ impl Hub {
                 tracing::debug!(%error, session_id = %target_session, "session lifecycle reactivate skipped");
             }
         }
+        self.notify_pa_reply(&saved);
         Ok(saved)
     }
+
+    fn notify_pa_reply(&self, message: &Message) {
+        if message.status == Status::Received {
+            if let (Some(ctx), Some(id)) = (self.ctx.upgrade(), message.in_reply_to.as_deref()) {
+                pa_local::refresh_contact(self, &ctx, id);
+            }
+        }
+    }
+
     fn receive(&self, peer: &str, mut m: Message) -> Result<Message> {
         let _guard = self.gate.lock();
         if m.source.node_id != peer
@@ -703,14 +797,22 @@ impl Hub {
                     || image["size"].as_u64().is_none_or(|size| size == 0 || size > kode_relay_protocol::MAX_ATTACHMENT_BYTES)
             })
             || m.relation.as_deref().is_some_and(|relation| !matches!(relation,
-                "child_assignment" | "child_report" | "peer_request" | "peer_reply"))
-            || m.hop_count > 8
+                "child_assignment" | "child_report" | "peer_request" | "peer_reply"
+                    | ext::session_tools::RELATION_PA_ASK | ext::session_tools::RELATION_PA_TASK))
+            || m.hop_count > MAX_MESSAGE_HOPS
+            || !valid_delegation_chain(&m.delegation_chain)
             || m.expires_at.saturating_sub(m.created_at) > 86400 * 1000
         {
             bail!("invalid peer message")
         }
+        self.resolve_local_pa_address(&mut m.target);
         if !self.store.sessions()?.iter().any(|s| s.address == m.target) {
             bail!("unknown target session")
+        }
+        if ext::session_tools::pa_dispatch_kind(m.relation.as_deref(), m.title.as_deref()) == Some(ext::session_tools::PaDispatchKind::Ask)
+            && m.expires_at > now() && self.store.get(&m.id)?.is_none()
+        {
+            ext::session_tools::accept_pa_ask(self, &m).map_err(|e| anyhow::anyhow!(e.1))?;
         }
         if self.archiving.lock().contains(&m.target) {
             bail!("Target session is being archived; refresh before sending more work")
@@ -738,6 +840,7 @@ impl Hub {
                 tracing::debug!(%error, session_id = %target_session, "session lifecycle reactivate skipped");
             }
         }
+        self.notify_pa_reply(&saved);
         Ok(saved)
     }
     fn receipt(&self, peer: &str, id: &str, status: Status, detail: Option<String>) -> Result<()> {
@@ -761,6 +864,10 @@ impl Hub {
             m.status = to;
             m.detail = detail;
             self.store.save(&m)?;
+            drop(_guard);
+            if let Some(ctx) = self.ctx.upgrade() {
+                pa_local::refresh_contact(self, &ctx, id);
+            }
         }
         Ok(())
     }
@@ -786,6 +893,11 @@ impl Hub {
                 && m.target.session_id == session
                 && m.status == Status::Received
             {
+                if m.source.node_id != self.node_id()
+                    && ext::session_tools::pa_dispatch_kind(m.relation.as_deref(), m.title.as_deref()) == Some(ext::session_tools::PaDispatchKind::Task)
+                {
+                    continue;
+                }
                 if m.expires_at <= now() {
                     if let kode_protocol::TransitionOutcome::Changed { to, detail, .. } =
                         kode_protocol::transition_message(
@@ -963,6 +1075,11 @@ impl Hub {
                 let text = native_message_input(m);
                 match crate::submit_text_input(&ctx, id, &text).await {
                     Ok(()) => {
+                        if pa_local::active_session_id(&ctx).as_deref() == Some(id.to_string().as_str()) {
+                            ctx.bus.emit(crate::EventEnvelope::new(id, "message", serde_json::json!({
+                                "role": "user", "text": text, "messaging_message_id": m.id,
+                            })));
+                        }
                         self.settle(
                             &sid,
                             &m.id,

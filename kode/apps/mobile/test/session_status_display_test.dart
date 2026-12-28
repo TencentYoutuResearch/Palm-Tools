@@ -391,46 +391,54 @@ void main() {
     },
   );
 
-  testWidgets('conversation header shows a visible status chip', (
-    tester,
-  ) async {
-    final semantics = tester.ensureSemantics();
-    Future<void> pump(List<SessionDto> rows) async {
-      await tester.pumpWidget(
-        _scoped(
-          rows,
-          MaterialApp(
-            theme: KillLaTheme.dark(),
-            home: const SessionDetailScreen(sessionId: 7),
+  testWidgets(
+    'conversation header shows status on avatar badge without duplicate subtitle chip',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      Future<void> pump(List<SessionDto> rows) async {
+        await tester.pumpWidget(
+          _scoped(
+            rows,
+            MaterialApp(
+              theme: KillLaTheme.dark(),
+              home: const SessionDetailScreen(sessionId: 7),
+            ),
           ),
-        ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pump([_session(7, status: 'busy')]);
+      expect(find.byKey(const ValueKey('session-status-chip')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('session-status-chip-dot')),
+        findsNothing,
       );
-      await tester.pumpAndSettle();
-    }
+      expect(find.text('Running'), findsNothing);
+      expect(
+        find.bySemanticsLabel(RegExp('Codex agent, Running')),
+        findsOneWidget,
+      );
+      expect(
+        _dotColor(tester, find.byKey(const ValueKey('session-status-dot'))),
+        KillLaColors.busy,
+      );
 
-    await pump([_session(7, status: 'busy')]);
-    expect(find.byKey(const ValueKey('session-status-chip')), findsOneWidget);
-    expect(find.text('Running'), findsOneWidget);
-    expect(find.bySemanticsLabel('Session status: Running'), findsOneWidget);
-    expect(
-      _dotColor(tester, find.byKey(const ValueKey('session-status-chip-dot'))),
-      KillLaColors.busy,
-    );
-
-    // Idle parent + busy child = delegating (DSH "母闲子忙").
-    await pump([_session(7), _session(8, status: 'busy', parent: 7)]);
-    expect(find.text('Delegating'), findsOneWidget);
-    expect(find.bySemanticsLabel('Session status: Delegating'), findsOneWidget);
-    expect(
-      _dotColor(tester, find.byKey(const ValueKey('session-status-chip-dot'))),
-      KillLaColors.delegating,
-    );
-    expect(
-      _dotColor(tester, find.byKey(const ValueKey('session-status-dot'))),
-      KillLaColors.delegating,
-    );
-    semantics.dispose();
-  });
+      // Idle parent + busy child = delegating (DSH "母闲子忙").
+      await pump([_session(7), _session(8, status: 'busy', parent: 7)]);
+      expect(find.byKey(const ValueKey('session-status-chip')), findsNothing);
+      expect(find.text('Delegating'), findsNothing);
+      expect(
+        find.bySemanticsLabel(RegExp('Codex agent, Delegating')),
+        findsOneWidget,
+      );
+      expect(
+        _dotColor(tester, find.byKey(const ValueKey('session-status-dot'))),
+        KillLaColors.delegating,
+      );
+      semantics.dispose();
+    },
+  );
 
   testWidgets('session list and detail share the same state decision', (
     tester,
@@ -444,10 +452,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Delegating'), findsWidgets);
-    expect(find.textContaining('Running'), findsWidgets);
-    // Expand the folded child row so the busy child's avatar is laid out.
+    // Expand the folded child row so the busy child's label and avatar are laid out.
     await tester.tap(find.byKey(const ValueKey('session-children-7')));
     await tester.pumpAndSettle();
+    expect(find.textContaining('Running'), findsWidgets);
     final dots = tester
         .widgetList<Container>(find.byKey(const ValueKey('session-status-dot')))
         .map((container) => (container.decoration! as BoxDecoration).color)

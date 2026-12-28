@@ -5,6 +5,8 @@ use anyhow::{ensure, Result};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, TransactionBehavior};
 
+pub(crate) mod pa;
+
 use crate::tenant::{CommandReceipt, Device, Tenant};
 
 pub(crate) struct StateDb(Mutex<Connection>);
@@ -48,6 +50,7 @@ impl StateDb {
                  );"
             ))?;
         }
+        pa::initialize(&db)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("UPDATE devices SET fencing_epoch = fencing_epoch + 1", [])?;
         let mut tenants = Tenants::new();

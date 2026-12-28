@@ -46,7 +46,7 @@ const ROSTER_FIELDS = new Map([
   ['set_quiet_hours', ['quiet_hours']],
 ])
 // Task board: `task_<action>` is Kode's task action.
-const TASK_ACTIONS = ['task_upsert', 'task_delete', 'task_approve', 'task_reject']
+const TASK_ACTIONS = ['task_upsert', 'task_delete', 'task_approve', 'task_reject', 'task_approve_once', 'task_draft_worktree', 'task_trust_category_l3', 'task_ignore_demote']
 // 关注 (bot watches): `watch_<action>` is Kode's watch action.
 const WATCH_ACTIONS = ['watch_upsert', 'watch_toggle', 'watch_delete', 'watch_run', 'watch_seen']
 const TEMPLATES = new URL('../assets/bot-templates.json', import.meta.url)
