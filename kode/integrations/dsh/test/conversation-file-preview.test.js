@@ -161,7 +161,7 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
           assert.equal(body.props.sandbox.includes(forbidden), false, `sandbox must not include ${forbidden}`)
         }
         assert.ok(body.props.srcDoc.endsWith(expected))
-        assert.match(body.props.srcDoc, /^<head><meta http-equiv="Content-Security-Policy" content="[^"]*script-src 'unsafe-inline'[^"]*connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'"><\/head>/)
+        assert.match(body.props.srcDoc, /^<head><meta http-equiv="Content-Security-Policy" content="[^"]*script-src 'unsafe-inline'[^"]*connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><\/head>/)
       } else assert.equal(body.children[0], expected)
     }
   }
@@ -300,10 +300,12 @@ function buildPreviewActionTrees() {
 test('buildSandboxedHtmlPreviewDoc preserves leading DOCTYPE, injects strict CSP inside <head>, and handles BOM, casing, missing tags, and adversarial markup', () => {
   const { ui } = buildPreviewActionTrees()
   const { buildSandboxedHtmlPreviewDoc } = ui
-  const expectedCsp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src \'none\'; frame-src \'none\'; object-src \'none\'; base-uri \'none\'">'
+  const expectedCsp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src \'none\'; frame-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">'
+  assert.ok(expectedCsp.includes("form-action 'none'"))
 
-  // 1) Standard HTML5 document: <!doctype html> stays first, CSP is first child inside <head>
+  // 1) Standard HTML5 document: <!doctype html> stays first, CSP (including form-action 'none') is first child inside <head>
   const standard = buildSandboxedHtmlPreviewDoc('<!doctype html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8">\n</head>\n<body><button onclick="ok()">Click</button></body>\n</html>')
+  assert.ok(standard.includes("form-action 'none'"))
   assert.ok(standard.startsWith('<!doctype html>\n<html lang="zh-CN">\n<head>' + expectedCsp + '\n  <meta charset="utf-8">'))
 
   // 2) UTF-8 BOM + leading whitespace/comments + uppercase <!DOCTYPE HTML> / <HTML> / <HEAD>
@@ -351,6 +353,22 @@ test('buildSandboxedHtmlPreviewDoc preserves leading DOCTYPE, injects strict CSP
 
   const unquotedQuoteAttr = buildSandboxedHtmlPreviewDoc('<!doctype html><head data-x=1"2><script>window.ran=1</script><div a="></head>')
   assert.ok(unquotedQuoteAttr.startsWith(`<!doctype html><head data-x=1"2>${expectedCsp}<script>`))
+
+  // 10) Whitespace-free <!doctypehtml> / <!doctype/foo>, '>' inside doctype quotes, and <svg>/<math> root fragments
+  const tightDoctype = buildSandboxedHtmlPreviewDoc('<!doctypehtml><p>tight</p>')
+  assert.equal(tightDoctype, `<!doctypehtml><head>${expectedCsp}</head><p>tight</p>`)
+
+  const slashDoctype = buildSandboxedHtmlPreviewDoc('<!doctype/foo><html><head><title>x</title></head></html>')
+  assert.equal(slashDoctype, `<!doctype/foo><html><head>${expectedCsp}<title>x</title></head></html>`)
+
+  const gtInDoctypeQuote = buildSandboxedHtmlPreviewDoc('<!DOCTYPE html SYSTEM "a>b"><script>window.ran=1</script><head></head>')
+  assert.equal(gtInDoctypeQuote, `<!DOCTYPE html SYSTEM "a><head>${expectedCsp}</head>b"><script>window.ran=1</script><head></head>`)
+
+  const svgRoot = buildSandboxedHtmlPreviewDoc('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>')
+  assert.equal(svgRoot, `<head>${expectedCsp}</head><svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>`)
+
+  const doctypeMathRoot = buildSandboxedHtmlPreviewDoc('<!doctype html><math><mi>x</mi></math>')
+  assert.equal(doctypeMathRoot, `<!doctype html><head>${expectedCsp}</head><math><mi>x</mi></math>`)
 
   for (const cssSource of [stylesSource, source]) {
     assert.match(cssSource, /\.kode-file-preview\{display:flex;flex-direction:column\}/)
@@ -681,12 +699,35 @@ test('headless Chromium HTML preview: interactive onclick, addEventListener, for
   const { ui } = buildPreviewActionTrees()
   const css = extractPreviewCss(stylesSource)
   let secretHits = 0
+  let formHits = 0
+  let pageBody = ''
+
+  const server = createServer((req, res) => {
+    if (req.url?.startsWith('/api/secret')) {
+      secretHits += 1
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'access-control-allow-origin': '*',
+      }).end(JSON.stringify({ secret: 'leaked' }))
+      return
+    }
+    if (req.url?.startsWith('/form-hit')) {
+      formHits += 1
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }).end('form-received')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(pageBody)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
 
   const previewHtmlSource = `\uFEFF<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline'; connect-src *">
+  <meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline'; connect-src *; form-action *">
   <style>
     body { margin: 0; padding: 12px; font-family: sans-serif; }
     .tall-spacer { height: 1800px; background: linear-gradient(#222, #444); }
@@ -701,15 +742,20 @@ test('headless Chromium HTML preview: interactive onclick, addEventListener, for
       <input id="demo-input" name="topic" value="sidebar-html" />
       <button id="btn-submit" type="submit">Submit Form</button>
     </form>
+    <form id="post-form" method="POST" action="${baseUrl}/form-hit">
+      <input name="exfil" value="blocked" />
+      <button id="btn-post-submit" type="submit">POST External</button>
+    </form>
   </div>
   <output id="onclick-out">idle</output>
   <output id="listener-out">idle</output>
   <output id="form-out">idle</output>
+  <output id="post-form-out">idle</output>
   <div class="tall-spacer">Tall scrollable body</div>
   <script>
     window.__probe = { cspBlocked: [] }
     document.addEventListener('securitypolicyviolation', e => {
-      window.__probe.cspBlocked.push(e.effectiveDirective)
+      window.__probe.cspBlocked.push(e.effectiveDirective + ':' + e.violatedDirective)
     })
     document.getElementById('btn-listener').addEventListener('click', () => {
       document.getElementById('listener-out').textContent = 'listener-ok'
@@ -717,6 +763,9 @@ test('headless Chromium HTML preview: interactive onclick, addEventListener, for
     document.getElementById('demo-form').addEventListener('submit', e => {
       e.preventDefault()
       document.getElementById('form-out').textContent = 'form-ok:' + new FormData(e.target).get('topic')
+    })
+    document.getElementById('post-form').addEventListener('submit', () => {
+      document.getElementById('post-form-out').textContent = 'post-submit-fired'
     })
     window.__runSecurityChecks = async (secretUrl) => {
       const report = {
@@ -763,6 +812,7 @@ test('headless Chromium HTML preview: interactive onclick, addEventListener, for
             onclick: document.getElementById('onclick-out').textContent,
             listener: document.getElementById('listener-out').textContent,
             form: document.getElementById('form-out').textContent,
+            postForm: document.getElementById('post-form-out').textContent,
           },
         }, '*')
       } else if (cmd === 'security') {
@@ -810,16 +860,7 @@ test('headless Chromium HTML preview: interactive onclick, addEventListener, for
   assert.equal(iframeNode.props.sandbox, 'allow-scripts allow-forms')
   assert.equal(iframeNode.props.srcDoc, ui.buildSandboxedHtmlPreviewDoc(previewHtmlSource))
 
-  const server = createServer((req, res) => {
-    if (req.url?.startsWith('/api/secret')) {
-      secretHits += 1
-      res.writeHead(200, {
-        'content-type': 'application/json',
-        'access-control-allow-origin': '*',
-      }).end(JSON.stringify({ secret: 'leaked' }))
-      return
-    }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html>
+  pageBody = `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
@@ -867,12 +908,7 @@ test('headless Chromium HTML preview: interactive onclick, addEventListener, for
   <div id="parent-secret" data-secret="classified" hidden>classified</div>
   <div id="sidebar-pane">${renderVdomToHtml(previewVdom)}</div>
 </body>
-</html>`)
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => new Promise(resolve => server.close(resolve)))
-  const baseUrl = `http://127.0.0.1:${server.address().port}`
+</html>`
 
   const chrome = await launchHeadlessChrome({ flags: ['--no-sandbox', '--disable-gpu'], prefix: 'kode-preview-html-chrome-' })
   let ws
@@ -889,8 +925,16 @@ test('headless Chromium HTML preview: interactive onclick, addEventListener, for
 
     let nextId = 1
     const pending = new Map()
+    const cdpViolations = []
     ws.addEventListener('message', event => {
       const msg = JSON.parse(String(event.data))
+      if (msg.method === 'Log.entryAdded' && msg.params?.entry?.text) {
+        cdpViolations.push(msg.params.entry.text)
+      }
+      if (msg.method === 'Audits.issueAdded') {
+        const directive = msg.params?.issue?.details?.contentSecurityPolicyIssueDetails?.violatedDirective
+        if (directive) cdpViolations.push(directive)
+      }
       if (msg.id && pending.has(msg.id)) {
         const { resolve, reject } = pending.get(msg.id)
         pending.delete(msg.id)
@@ -906,6 +950,8 @@ test('headless Chromium HTML preview: interactive onclick, addEventListener, for
 
     await cdp('Page.enable')
     await cdp('Runtime.enable')
+    await cdp('Log.enable')
+    await cdp('Audits.enable')
     await cdp('Emulation.setDeviceMetricsOverride', { width: 960, height: 720, deviceScaleFactor: 1, mobile: false })
 
     const loaded = new Promise(resolve => {
@@ -990,11 +1036,13 @@ test('headless Chromium HTML preview: interactive onclick, addEventListener, for
     await clickInIframe('#btn-onclick')
     await clickInIframe('#btn-listener')
     await clickInIframe('#btn-submit')
+    await clickInIframe('#btn-post-submit')
 
     let afterClickState
     for (let i = 0; i < 30; i++) {
       afterClickState = await evalParent(`window.__askIframe('state')`)
-      if (afterClickState.onclick === 'onclick-ok' && afterClickState.listener === 'listener-ok' && afterClickState.form === 'form-ok:sidebar-html') break
+      if (afterClickState.onclick === 'onclick-ok' && afterClickState.listener === 'listener-ok'
+        && afterClickState.form === 'form-ok:sidebar-html' && afterClickState.postForm === 'post-submit-fired') break
       await new Promise(resolve => setTimeout(resolve, 20))
     }
     assert.deepEqual(
@@ -1002,23 +1050,32 @@ test('headless Chromium HTML preview: interactive onclick, addEventListener, for
         onclick: afterClickState.onclick,
         listener: afterClickState.listener,
         form: afterClickState.form,
+        postForm: afterClickState.postForm,
       },
       {
         onclick: 'onclick-ok',
         listener: 'listener-ok',
         form: 'form-ok:sidebar-html',
+        postForm: 'post-submit-fired',
       },
     )
 
-    // 3) Verify CSS1Compat, opaque origin ('null'), SecurityError on parent.document & localStorage, and CSP block on fetch
+    // 3) Verify CSS1Compat, opaque origin ('null'), SecurityError on parent.document & localStorage, and CSP block on fetch + external form POST
+    await new Promise(resolve => setTimeout(resolve, 60))
     const security = await evalParent(`window.__askIframe('security', ${JSON.stringify(baseUrl + '/api/secret')})`)
     assert.equal(security.compatMode, 'CSS1Compat')
     assert.equal(security.origin, 'null')
     assert.equal(security.parentDocError, 'SecurityError')
     assert.equal(security.localStorageError, 'SecurityError')
     assert.equal(security.fetchError, 'TypeError')
-    assert.ok(security.cspBlocked.includes('connect-src'), `CSP reported connect-src violation: ${JSON.stringify(security.cspBlocked)}`)
+    assert.ok(security.cspBlocked.some(item => item.startsWith('connect-src:')), `CSP reported connect-src violation: ${JSON.stringify(security.cspBlocked)}`)
+    assert.ok(
+      security.cspBlocked.some(item => item.startsWith('form-action:'))
+        || cdpViolations.some(item => item.includes('form-action')),
+      `CSP reported form-action block: dom=${JSON.stringify(security.cspBlocked)} cdp=${JSON.stringify(cdpViolations)}`,
+    )
     assert.equal(secretHits, 0, 'CSP blocked fetch before any HTTP request reached /api/secret')
+    assert.equal(formHits, 0, 'CSP form-action none blocked form POST before any HTTP request reached /form-hit')
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()

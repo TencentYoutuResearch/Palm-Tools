@@ -310,6 +310,7 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
       let canonical, info, artifactRoots = null
       async function tryPaths(paths, resolvedTarget = false) {
         for (const target of paths) {
+          if (htmlRequest && !sameOrigin(req) && !unrestricted && !roots.some(root => contains(root, target))) return 403
           const resolved = resolvedTarget ? target : await realpath(target).catch(() => null)
           if (signal.aborted) return
           if (!resolved) continue
@@ -371,6 +372,7 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
       if (result === 403) return fail(403, '文件不在允许访问的本机目录内')
       if (result === 415) return fail(415, '仅支持打开本地 .html 或 .htm 文件')
       if (result !== 200) return fail(404, '找不到可访问的本地 HTML 文件')
+      if (artifactRoots && !sameOrigin(req)) return fail(403, '仅允许同源请求打开本地文件')
       if (external) {
         try {
           await open(canonical)
@@ -397,7 +399,6 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
           }
           if (action === 'download') {
             if (!info.isFile()) return res.writeHead(404).end()
-            if (artifactRoots && !sameOrigin(req)) return fail(403, '仅允许同源请求打开本地文件')
             const filename = encodeURIComponent(basename(canonical)).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16))
             return serve(req, res, canonical, 'application/octet-stream', unrestricted ? null : artifactRoots ?? roots, Infinity, "attachment; filename*=UTF-8''" + filename, signal, artifactRoots ? canonical : null)
           }

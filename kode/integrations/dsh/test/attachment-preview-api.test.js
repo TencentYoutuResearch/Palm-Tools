@@ -260,9 +260,16 @@ test('owner can probe and open local HTML artifacts without granting general fil
   for (const action of ['media', 'list', 'archive']) {
     assert.equal((await request('GET', statUrl(file).replace('/stat?', `/${action}?`))).status, 403)
   }
-  // Cross-origin and directory-traversal requests for out-of-workspace HTML artifacts are rejected on download
-  assert.equal((await request('GET', statUrl(file).replace('/stat?', '/download?'), { 'sec-fetch-site': 'cross-site' })).status, 403)
-  assert.equal((await request('GET', statUrl(file).replace('/stat?', '/download?'), { origin: 'https://other.example', host: 'localhost' })).status, 403)
+  // Cross-origin requests for out-of-workspace HTML artifacts are rejected on both stat and download
+  for (const crossHeaders of [
+    { 'sec-fetch-site': 'cross-site' },
+    { origin: 'https://other.example', host: 'localhost' },
+  ]) {
+    assert.equal((await request('GET', statUrl(file), crossHeaders)).status, 403)
+    assert.equal((await request('GET', statUrl(file, 'archived'), crossHeaders)).status, 403)
+    assert.equal((await request('GET', statUrl('~/.gemini/brain/missing.html'), crossHeaders)).status, 403)
+    assert.equal((await request('GET', statUrl(file).replace('/stat?', '/download?'), crossHeaders)).status, 403)
+  }
   for (const traversalPath of [
     '~/.gemini/brain/../brain/design.html',
     `${home}/.gemini/brain/../brain/design.html`,

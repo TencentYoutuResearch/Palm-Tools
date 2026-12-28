@@ -477,7 +477,10 @@
           : h(MarkdownText, { text: markdownContent, labels: markdownLabels, omitHtml: true }))
       : h('pre', { className: 'kode-file-code' }, content))
   }
-  const HTML_PREVIEW_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src \'none\'; frame-src \'none\'; object-src \'none\'; base-uri \'none\'">'
+  // Security boundary: Chromium does not support CSP `navigate-to`, so under `sandbox="allow-scripts allow-forms"`
+  // an `srcdoc` preview may still trigger self-frame GET navigations (e.g. `location.href` or `<meta refresh>`),
+  // while staying in an opaque `null` origin without response read access, `allow-same-origin`, or `allow-top-navigation`.
+  const HTML_PREVIEW_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src \'none\'; frame-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">'
   function skipHtmlPreviewTrivia(html, index) {
     let pos = index
     while (pos < html.length) {
@@ -535,7 +538,7 @@
     const html = String(content ?? '').replace(/^\uFEFF/, '')
     const pos = skipHtmlPreviewTrivia(html, 0)
     let afterDoctype = 0
-    if (/^<!doctype(?=[\t\n\f\r >])/i.test(html.slice(pos))) {
+    if (/^<!doctype/i.test(html.slice(pos))) {
       const close = html.indexOf('>', pos + 9)
       if (close < 0) return `<head>${HTML_PREVIEW_CSP_META}</head>${html}`
       afterDoctype = close + 1
