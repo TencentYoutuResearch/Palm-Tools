@@ -329,7 +329,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // The PA card no longer initializes this provider when mounted.
       container.read(memoryPendingCountProvider.notifier).update(5);
+      await tester.pumpAndSettle();
       await tester.pump();
       expect(tester.takeException(), isNull);
 

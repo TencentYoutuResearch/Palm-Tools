@@ -1392,18 +1392,6 @@ class _PaDeviceCard extends StatelessWidget {
                 ),
               ),
           ],
-          if (device.workspaces.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              device.workspaces.join(' · '),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                color: colors.onSurfaceVariant,
-              ),
-            ),
-          ],
         ],
       ),
     );

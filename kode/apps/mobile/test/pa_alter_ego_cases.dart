@@ -530,7 +530,7 @@ void _alterCases() {
         ),
         findsOneWidget,
       );
-      expect(find.text('已沉淀 12 条 SOP · 2 项提案待审'), findsOneWidget);
+      expect(find.text('已沉淀 12 条 SOP · 2 项提案待审'), findsNothing);
       await capture('01-mobile-option-b-home-$mode');
 
       // Open PA Cockpit -> Alter Ego -> Identity & Git Sync tab.

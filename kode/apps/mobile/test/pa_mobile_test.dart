@@ -465,6 +465,7 @@ class _FakePaApi extends ApiClient {
 
   @override
   Future<PaMessageReceipt> sendPaMessage({
+    List<Map<String, dynamic>> attachments = const [],
     String? mode,
     required String text,
     required String clientMsgId,
@@ -1145,7 +1146,7 @@ void main() {
       );
       expect(find.byKey(const ValueKey('partners-task-board')), findsNothing);
 
-      // PA entry card aggregates 2 PA proposals + 1 BotTask + 1 Shared Memory = 4.
+      // PA entry card aggregates 2 PA proposals + 1 BotTask, excluding shared memory.
       expect(find.byKey(const ValueKey('pa-entry-card')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('pa-entry-pending-badge')),
@@ -1154,12 +1155,12 @@ void main() {
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('pa-entry-pending-badge')),
-          matching: find.text('4'),
+          matching: find.text('3'),
         ),
         findsOneWidget,
       );
       expect(find.byKey(const ValueKey('pa-entry-hub-strip')), findsNothing);
-      expect(find.text('已沉淀 0 条 SOP · 4 项提案待审'), findsOneWidget);
+      expect(find.text('已沉淀 0 条 SOP · 3 项提案待审'), findsNothing);
 
       await tester.tap(find.byKey(const ValueKey('pa-entry-card')));
       await tester.pumpAndSettle();

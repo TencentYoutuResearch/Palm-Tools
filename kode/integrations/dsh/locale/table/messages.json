@@ -29432,6 +29432,33 @@
       "de": "{n} Nachrichten werden gesendet, sobald das Hauptgerät wieder online ist",
       "ru": "При подключении основного устройства будет отправлено сообщений: {n}",
       "pt": "{n} mensagens serão enviadas quando o dispositivo principal reconectar"
+    },
+    "添加附件": {
+      "en": "Add attachments",
+      "ja": "添付ファイルを追加",
+      "es": "Adjuntar archivos",
+      "fr": "Joindre des fichiers",
+      "de": "Dateien anhängen",
+      "ru": "Прикрепить файлы",
+      "pt": "Anexar arquivos"
+    },
+    "附件上传失败": {
+      "en": "Attachment upload failed",
+      "ja": "添付ファイルのアップロードに失敗しました",
+      "es": "Error al subir el archivo",
+      "fr": "Échec de l’envoi du fichier",
+      "de": "Hochladen fehlgeschlagen",
+      "ru": "Не удалось загрузить файл",
+      "pt": "Falha ao enviar o arquivo"
+    },
+    "主设备离线时暂不支持发送附件": {
+      "en": "Attachments are unavailable while the primary device is offline",
+      "ja": "メイン端末がオフラインの間は添付できません",
+      "es": "No se pueden adjuntar archivos sin el dispositivo principal conectado",
+      "fr": "Envoi impossible lorsque l’appareil principal est hors ligne",
+      "de": "Anhänge erfordern ein verbundenes Hauptgerät",
+      "ru": "Основное устройство не в сети. Отправка файлов недоступна",
+      "pt": "Não é possível anexar arquivos com o dispositivo principal offline"
     }
   }
 }

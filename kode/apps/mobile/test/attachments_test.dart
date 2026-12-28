@@ -153,6 +153,65 @@ void main() {
     expect(path, '/tmp/kode-attachments/${chunks.first['upload_id']}/a.bin');
   });
 
+  test(
+    'private chunks and file-only messages stay scoped to the same session',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final dir = await Directory.systemTemp.createTemp('pa-test-');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = await File('${dir.path}/a.png').writeAsBytes([1]);
+      const path = '/private/attachments/abcdefgh/a.png';
+      final paths = <String>[];
+      server.listen((req) async {
+        if (req.uri.path == '/healthz') {
+          await req.response.close();
+          return;
+        }
+        paths.add(req.uri.path);
+        final body = jsonDecode(await utf8.decoder.bind(req).join());
+        req.response.headers.contentType = ContentType.json;
+        if (paths.length == 1) {
+          req.response.write(
+            jsonEncode({'received': 1, 'complete': true, 'path': path}),
+          );
+        } else {
+          expect(body['text'], '');
+          expect(body['attachments'][0]['path'], path);
+          req.response.write(
+            jsonEncode({'session_id': '17', 'status': 'dispatched'}),
+          );
+        }
+        await req.response.close();
+      });
+      final api = ApiClient(
+        Endpoint(
+          serverUrl: 'http://${server.address.host}:${server.port}',
+          token: 'test',
+          deviceId: 'desktop',
+          deviceName: 'Desktop',
+        ),
+      );
+      final remote = await api.uploadAttachment(
+        file,
+        name: 'a.png',
+        privateId: 17,
+      );
+      await api.sendIncognito(
+        17,
+        '',
+        null,
+        attachments: [
+          {'path': remote, 'mime': 'image/png', 'name': 'a.png', 'size': 1},
+        ],
+      );
+      expect(paths, [
+        '/api/v1/pa/incognito/17/attachments',
+        '/api/v1/pa/incognito/17/messages',
+      ]);
+    },
+  );
+
   test('oversized files are rejected before any request', () async {
     final dir = await Directory.systemTemp.createTemp('kode-attach-test');
     addTearDown(() => dir.delete(recursive: true));

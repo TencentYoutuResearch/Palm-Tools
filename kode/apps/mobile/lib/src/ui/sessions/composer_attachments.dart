@@ -43,7 +43,28 @@ class ComposerAttachments extends ChangeNotifier {
   final List<ComposerAttachment> _items = [];
   var _sequence = 0;
 
-  ComposerAttachments(this.api);
+  final int? privateId;
+  bool _disposed = false;
+  ComposerAttachments(this.api, {this.privateId});
+
+  List<Map<String, dynamic>> get references => [
+    for (final item in _items)
+      if (item.remotePath != null)
+        {
+          'path': item.remotePath!,
+          'name': item.remotePath!.split(RegExp(r'[\\/]')).last,
+          'size': item.size,
+          'mime': switch (item.name.split('.').last.toLowerCase()) {
+            'jpg' || 'jpeg' => 'image/jpeg',
+            'png' => 'image/png',
+            'webp' => 'image/webp',
+            'gif' => 'image/gif',
+            'mp4' => 'video/mp4',
+            'mov' => 'video/quicktime',
+            _ => 'application/octet-stream',
+          },
+        },
+  ];
 
   List<ComposerAttachment> get items => List.unmodifiable(_items);
   bool get isEmpty => _items.isEmpty;
@@ -73,10 +94,21 @@ class ComposerAttachments extends ChangeNotifier {
         );
         continue;
       }
-      final copy = await AttachmentPreviewStore.instance.reserve(
-        _safeName(file.name),
-      );
-      await source.copy(copy.path);
+      final copy = privateId == null
+          ? await AttachmentPreviewStore.instance.reserve(_safeName(file.name))
+          : File(
+              '${(await Directory.systemTemp.createTemp('pa-private-')).path}/attachment',
+            );
+      try {
+        await source.copy(copy.path);
+      } catch (_) {
+        await AttachmentPreviewStore.instance.discard(copy);
+        rethrow;
+      }
+      if (_disposed) {
+        await AttachmentPreviewStore.instance.discard(copy);
+        break;
+      }
       final item = ComposerAttachment(
         id: '${DateTime.now().microsecondsSinceEpoch}-${_sequence++}',
         name: file.name,
@@ -119,6 +151,10 @@ class ComposerAttachments extends ChangeNotifier {
     _items.clear();
     notifyListeners();
     for (final item in ready) {
+      if (privateId != null) {
+        unawaited(AttachmentPreviewStore.instance.discard(item.copy));
+        continue;
+      }
       unawaited(
         AttachmentPreviewStore.instance.remember(
           remotePath: item.remotePath!,
@@ -142,9 +178,11 @@ class ComposerAttachments extends ChangeNotifier {
     try {
       final path = await client.uploadAttachment(
         item.copy,
+        privateId: privateId,
         name: item.name,
         cancelToken: cancel,
         onProgress: (progress) {
+          if (cancel.isCancelled || _disposed) return;
           item.progress = progress;
           notifyListeners();
         },
@@ -174,6 +212,7 @@ class ComposerAttachments extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     for (final item in _items) {
       item.cancel?.cancel();
       unawaited(AttachmentPreviewStore.instance.discard(item.copy));
