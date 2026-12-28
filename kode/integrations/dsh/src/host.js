@@ -451,7 +451,7 @@ export async function apply(ctx, config = {}) {
   if (runtimeConfig.runtimeBridge !== false && ctx.inject) ctx.inject(['sessionController', 'kodeAgents', 'sessionPersistence'], async scope => {
     if (!scope.get?.('sessionController') || !scope.get?.('kodeAgents')) return
     const { installRuntimeBridge } = await import('./runtime-bridge.js')
-    installRuntimeBridge(scope, admin)
+    installRuntimeBridge(scope, admin, { restartFile: `${stateFile}.restart.json` })
   })
   // Saved delegation routes are re-checked against the model catalogs when
   // the Host starts and whenever a catalog changes.

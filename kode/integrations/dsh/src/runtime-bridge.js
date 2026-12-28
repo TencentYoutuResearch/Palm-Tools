@@ -47,7 +47,7 @@ import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { symbols } from '@deepseek-ai/cordis'
 import { installRuntimeInteractions, questionSchema, questionAnswer } from './runtime-interactions.js'
 import { sessionSubagents, subagentToolMeta } from './native-subagents.js'
-import { lastTurnInterruption } from './restart-resume.js'
+import { forgetRestartSession, lastTurnInterruption, noteRestartManualRetry } from './restart-resume.js'
 import { previewFromHistory } from './session-message-preview.js'
 
 const rolePermissionModes = { plan: 'read-only', default: 'workspace-write', acceptEdits: 'workspace-write', bypassPermissions: 'danger-full-access' }
@@ -248,8 +248,10 @@ export class RuntimeBridge {
     coldErrorMaxBackoffMs = COLD_ERROR_MAX_BACKOFF_MS,
     historyCacheMaxBytes = HISTORY_CACHE_MAX_BYTES,
     dtoJsonCacheMaxBytes = KNOWN_DTO_JSON_MAX_BYTES,
+    restartFile = '',
   } = {}) {
     this.ctx = ctx; this.backend = backend; this.runtime = runtime; this.intervalMs = intervalMs
+    this.restartFile = restartFile
     this.idlePublishIntervalMs = idlePublishIntervalMs ?? Math.max(intervalMs, 5000)
     this.fullPublishIntervalMs = fullPublishIntervalMs ?? Math.max(this.idlePublishIntervalMs * 12, FULL_PUBLISH_FALLBACK_MS)
     this.coldErrorBaseBackoffMs = coldErrorBaseBackoffMs
@@ -1579,6 +1581,11 @@ export class RuntimeBridge {
       await controller.rename({ sessionId, title: payload.title })
       return { accepted: true }
     }
+    if (kind === 'forget_restart') {
+      if (!this.restartFile) return { accepted: false }
+      const removed = await forgetRestartSession(this.restartFile, sessionId)
+      return { accepted: true, removed }
+    }
     if (['queue_edit', 'queue_steer', 'queue_remove'].includes(kind)) {
       const itemId = payload.item_id
       if (typeof itemId !== 'string' || !itemId) throw new Error('Queue item identity required')
@@ -1619,6 +1626,11 @@ export class RuntimeBridge {
     }
     if (kind === 'input') {
       if (!payload.attachments?.length && (typeof payload.text !== 'string' || !payload.text.trim())) throw new Error('Message must contain text')
+      if (this.restartFile && payload.only_if_blank !== true) {
+        await noteRestartManualRetry(this.restartFile, sessionId).catch(error => {
+          this.ctx.logger?.warn?.('Kode restart quarantine clear failed: %s', error.message)
+        })
+      }
       if (payload.only_if_blank === true) {
         if (payload.attachments?.length) throw new Error('Recovery accepts text only')
         if (this.service('workspaceRegistry')?.archivedSessionIds?.includes(sessionId)) throw new Error('The recovered DSH session is archived')
