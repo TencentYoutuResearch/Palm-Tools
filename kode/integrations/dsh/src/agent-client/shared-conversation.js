@@ -361,6 +361,7 @@
     const [fallback, setFallback] = useState(false)
     const direct = (image || video) && (!file.device || file.node) && !fallback
     const [media, setMedia] = useState(null)
+    const [imageLoaded, setImageLoaded] = useState(false)
     const url = direct ? transport?.path(source, file.host ?? 'local') ?? source : media
     useEffect(() => {
       if (direct) return
@@ -396,7 +397,7 @@
     const insert = previewReferenceAction(file)
     const failed = () => {
       if (direct && file.device && image) setFallback(true)
-      else setError('无法加载此文件，请检查文件路径和格式。')
+      else setError(kodeT('无法加载此文件，请检查文件路径和格式。'))
     }
     const mediaTrigger = url && (image || video)
       ? previewMediaTrigger({ ...file, kind: image ? 'image' : 'video' }, getTriggerProps, url)
@@ -450,7 +451,11 @@
         !file.node && (!file.host || file.host === 'local') && window.kodeDesktop?.revealPath &&
           h('button', { type: 'button', onClick: () => window.kodeDesktop.revealPath({ sessionId: String(file.sessionId), path: file.path }).catch(() => setError(kodeT('无法加载此文件，请检查文件路径和格式。'))) }, kodeT('显示文件位置')),
         insert && h('button', { type: 'button', onClick: () => { try { insert() } catch (error) { setError(error.message) } } }, kodeT('添加到对话')))),
-      error ? h(Failure, { text: error }) : (image || video) && !url ? h('p', { role: 'status' }, '正在读取…') : image ? h('img', { ...mediaTrigger, src: url, alt: file.path, className: 'kode-file-media', onError: failed })
+      !error && image && direct && !imageLoaded && h('p', { role: 'status' }, kodeT('正在读取…')),
+      error ? h(Failure, { text: error }) : (image || video) && !url ? h('p', { role: 'status' }, kodeT('正在读取…'))
+      : image ? h('img', { ...mediaTrigger, src: url, alt: file.path,
+          style: direct && !imageLoaded ? { display: 'none' } : undefined, className: 'kode-file-media',
+          onLoad: () => setImageLoaded(true), onError: failed })
       : video ? h('video', { ...mediaTrigger, src: url, controls: true, playsInline: true, preload: 'metadata', className: 'kode-file-media', onError: failed })
       : content === null ? h('p', { role: 'status' }, '正在读取…')
       : /^html?$/.test(ext) ? h('iframe', { sandbox: '', title: file.path, style: { width: '100%', height: '100%', border: 0 },

@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
@@ -448,4 +450,115 @@ test('preview lineage rejects a numeric child ID belonging to a different sessio
     'session-old': { child_id: 12, parent: 'session-parent' },
   }, id => rows[id], 'local')
   assert.deepEqual(ancestry.map(row => row.id), ['12'])
+})
+
+test('preview lineage skips null descendants from liveOnly readers without pushing cold subtrees', async () => {
+  const seen = []
+  const liveRows = {
+    root: { cwd: '/root' },
+    'live-child': { cwd: '/live-child' },
+    'live-grandchild': { cwd: '/live-grandchild' },
+  }
+  const links = {
+    'cold-child': { parent: 'root' },
+    'grandchild-under-cold': { parent: 'cold-child' },
+    'live-child': { parent: 'root' },
+    'live-grandchild': { parent: 'live-child' },
+  }
+  const { ancestry, related } = await previewSessionLineage('root', links, id => liveRows[id] ?? null, 'local', {
+    descendantReader: async () => id => {
+      seen.push(id)
+      return liveRows[id] ?? null
+    },
+  })
+  assert.deepEqual(ancestry.map(row => row.id), ['root'])
+  assert.deepEqual(related.map(row => row.id), ['root', 'live-child', 'live-grandchild'])
+  assert.deepEqual(seen, ['cold-child', 'live-child', 'live-grandchild'])
+})
+
+test('authorized workspace files skip registered roots and revalidate stat and media', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-preview-fast-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = join(root, 'workspace')
+  await mkdir(workspace)
+  const image = join(workspace, 'shot.png')
+  await writeFile(image, 'png')
+  await writeFile(join(root, 'outside.png'), 'private')
+  await symlink(join(root, 'outside.png'), join(workspace, 'escape.png'))
+  let calls = 0
+  const { request } = serve(workspace, true, async () => { calls++; return [] })
+  const url = (action, path = 'shot.png') => '/api/kode/fs/' + action + '?' +
+    new URLSearchParams({ session_id: 'test-session', path })
+  for (const action of ['stat', 'media']) {
+    const first = await request('GET', url(action))
+    assert.equal(first.status, 200)
+    assert.match(first.headers.etag, /^W\//)
+    assert.equal(first.headers['cache-control'], 'private, max-age=0, must-revalidate')
+    const headers = { 'if-none-match': '"unrelated", ' + first.headers.etag.slice(2) }
+    const unchanged = await request('GET', url(action), headers)
+    assert.equal(unchanged.status, 304)
+    assert.equal(unchanged.body.length, 0)
+    assert.equal(unchanged.headers.etag, first.headers.etag)
+    assert.equal(unchanged.headers['x-content-type-options'], 'nosniff')
+    const date = new Date(Date.now() + (action === 'stat' ? 5000 : 10000))
+    await utimes(image, date, date)
+    assert.equal((await request('GET', url(action), headers)).status, 200)
+  }
+  assert.equal((await request('GET', url('stat', workspace))).status, 200)
+  assert.equal((await request('GET', url('download', image))).status, 200)
+  assert.equal(calls, 0)
+  for (const path of ['escape.png', '../outside.png']) {
+    assert.equal((await request('GET', url('media', path), { 'if-none-match': '*' })).status, 403)
+  }
+  assert.equal(calls, 2)
+})
+
+test('HTTP disconnect aborts a lineage lookup before the next descendant', { timeout: 5000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-preview-abort-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const routes = new Map()
+  const entered = Promise.withResolvers(), finished = Promise.withResolvers()
+  const reads = []
+  let receivedSignal
+  const readSession = async (_id, signal) => {
+    receivedSignal = signal
+    return root
+  }
+  registerWorkspacePreviewApi({
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    webServer: { register: route => routes.set(route.path, route.handler) },
+  }, readSession, null, async (id, _cwd, signal) => {
+    assert.equal(signal, receivedSignal)
+    try {
+      return await previewSessionLineage(id, { first: { parent: id }, second: { parent: id } }, async name => {
+        reads.push(name)
+        if (name === 'first') {
+          const aborted = once(signal, 'abort')
+          entered.resolve()
+          await aborted
+        }
+        return { cwd: root }
+      }, 'local', { signal })
+    } finally {
+      finished.resolve()
+    }
+  })
+  const server = createServer((req, res) => {
+    routes.get('/api/kode/fs/stat')(req, res).catch(error => res.destroy(error))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise(resolve => {
+    server.close(resolve)
+    server.closeAllConnections()
+  }))
+  const controller = new AbortController()
+  const request = fetch(`http://127.0.0.1:${server.address().port}/api/kode/fs/stat?session_id=test&path=missing.png`,
+    { signal: controller.signal })
+  await entered.promise
+  controller.abort()
+  await assert.rejects(request, { name: 'AbortError' })
+  await finished.promise
+  assert.equal(receivedSignal.aborted, true)
+  assert.deepEqual(reads, ['test', 'first'])
 })

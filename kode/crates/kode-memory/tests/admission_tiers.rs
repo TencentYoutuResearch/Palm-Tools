@@ -344,7 +344,7 @@ fn a_rule_the_user_stated_in_a_partners_scope_is_admitted_at_once() {
         "bot:bot_demo",
         "s",
         partner.clone(),
-        "**决策：**选方案 B\n**Why:** 能自动就自动\n**How to apply:** 再遇到「记忆分流方案」时按此结论执行。",
+        "**Rule:**\n选方案 B\n\n**Why:**\n能自动就自动\n\n**How:**\n再遇到「记忆分流方案」时按此结论执行。",
         Signal {
             trigger: Trigger::Decision,
             topic_key: Some("memory-routing".into()),
@@ -1355,9 +1355,8 @@ fn decisions_reach_the_vault_with_their_origin() {
     let fact = store.read(&id).unwrap();
     assert_eq!(fact.meta.kind, Kind::Preference);
     assert_eq!(fact.meta.title.as_deref(), Some(composed.title.as_str()));
-    assert!(fact.body.contains("**决策：**选方案 B"));
-    assert!(fact.body.contains("**Why:** 能自动就自动"));
-    assert!(fact.body.contains("**How to apply:**"));
+    assert!(fact.body.starts_with("**Rule:**\n选方案 B\n\n**Why:**\n能自动就自动\n\n**How:**\n"));
+    assert!(!fact.body.contains("**决策：**") && !fact.body.contains("**How to apply:**"));
     assert_eq!(fact.meta.quote.as_deref(), Some("选方案 B，能自动就自动"));
     assert_eq!(
         fact.meta.evidence,

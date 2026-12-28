@@ -11,6 +11,7 @@ import vm from 'node:vm'
 const stylesSrc = readFileSync(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
 const graphStylesSrc = readFileSync(new URL('../src/agent-client/memory-graph-styles.js', import.meta.url), 'utf8')
 const memoryPageSrc = readFileSync(new URL('../src/agent-client/memory-page.js', import.meta.url), 'utf8')
+const memoryGitSrc = readFileSync(new URL('../src/agent-client/memory-git.js', import.meta.url), 'utf8')
 // The bundle includes the audit module ahead of the page; the page's ID chip uses its shortening helper.
 const memoryAuditSrc = readFileSync(new URL('../src/agent-client/memory-audit.js', import.meta.url), 'utf8')
 const memoryGraphSrc = readFileSync(new URL('../src/agent-client/memory-graph.js', import.meta.url), 'utf8')
@@ -42,11 +43,13 @@ function expand(node) {
   return { ...node, children: Array.isArray(node.children) ? node.children.map(expand) : node.children }
 }
 
-function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算机' }], stateOverrides = {}, openSession, fetchResponse, kodeLocaleRuntime, runEffects = false } = {}) {
+function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算机' }], stateOverrides = {}, openSession, fetchResponse, kodeLocaleRuntime, runEffects = false, trackEffectDeps = false, clipboardWriteText } = {}) {
   const states = new Map()
   let stateCursor = 0
   let refCursor = 0
+  let effectCursor = 0
   const refs = []
+  const effectSlots = []
   const apiCalls = []
   const docListeners = new Map()
   const pendingEffects = []
@@ -78,11 +81,12 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     IconCheckOutlineRegular: 'IconCheck',
     IconChevronDownOutlineRegular: 'IconChevronDown',
     IconSearchOutlineRegular: 'IconSearch',
+    IconSparkleRegular: 'IconSparkle',
     sidebarIconSize: 16,
     navIcon: (size, ...paths) => h('svg', { width: size, height: size }, ...paths),
     transport: { current: 'local' },
     localStorage: { getItem: () => null, setItem() {} },
-    navigator: { clipboard: { writeText: async () => {} } },
+    navigator: { clipboard: { writeText: clipboardWriteText ?? (async () => {}) } },
     window: { addEventListener() {}, removeEventListener() {} },
     document: {
       hidden: false,
@@ -121,7 +125,17 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
       }
       return get()
     },
-    useEffect(fn) { if (runEffects) pendingEffects.push(fn) },
+    useEffect(fn, deps) {
+      if (!runEffects) return
+      if (!trackEffectDeps) {
+        pendingEffects.push({ idx: -1, fn, deps })
+        return
+      }
+      const idx = effectCursor++
+      const prev = effectSlots[idx]
+      const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((v, i) => !Object.is(v, prev.deps[i]))
+      if (changed) pendingEffects.push({ idx, fn, deps })
+    },
     useMemo: fn => fn(),
     useRef: initial => {
       const idx = refCursor++
@@ -145,10 +159,23 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     mountMemorySphere: () => ({ configure() {}, aim() {}, zoom() {}, reset() {}, destroy() {} }),
   }
   vm.runInNewContext(
-    `${botProfileSlice}\n${memoryGraphModelSrc}\n${memoryGraphSrc}\n${memoryAuditSrc}\n${memoryPageSrc}\nthis.exports = { KodeMemoryPage, MemoryGraph, MemorySources, MemoryBody, MemorySupersedesDiff, parseMemorySections, memoryInline, publishMemory };`,
+    `${botProfileSlice}\n${memoryGraphModelSrc}\n${memoryGraphSrc}\n${memoryGitSrc}\n${memoryAuditSrc}\n${memoryPageSrc}\nthis.exports = { KodeMemoryPage, MemoryGraph, MemoryGit, MemoryGitCapsule, MemoryGitAlertBanner, MemorySources, MemoryRefChip, MemoryBody, MemorySupersedesDiff, MemoryPendingMoreMenu, MemoryRefPreview, MemoryCodeBlock, MemoryIdChip, MemorySubject, memorySubjectLabel, canonicalEnergyKey, normalizeEnergyAuthors, shouldShowAuthorChip, parseMemorySections, memoryInline, publishMemory };`,
     scope,
   )
   if (summary) scope.exports.publishMemory({ data: summary, error: '', recoveryNeeded: false, loaded: true })
+  const flushEffects = () => {
+    if (!runEffects) return
+    for (const item of pendingEffects.splice(0)) {
+      if (trackEffectDeps && item.idx >= 0) {
+        try { effectSlots[item.idx]?.cleanup?.() } catch {}
+        const cleanup = item.fn()
+        effectSlots[item.idx] = { deps: item.deps, cleanup: typeof cleanup === 'function' ? cleanup : null }
+      } else {
+        const cleanup = item.fn()
+        if (typeof cleanup === 'function') cleanups.push(cleanup)
+      }
+    }
+  }
   return {
     apiCalls,
     states,
@@ -156,30 +183,39 @@ function createMemoryHarness({ summary, hosts = [{ id: 'local', name: '此计算
     timers,
     clearedTimers,
     document: scope.document,
-    MemorySources: scope.exports.MemorySources,
-    MemoryGraph: scope.exports.MemoryGraph,
-    MemoryBody: scope.exports.MemoryBody,
-    MemorySupersedesDiff: scope.exports.MemorySupersedesDiff,
-    parseMemorySections: scope.exports.parseMemorySections,
-    memoryInline: scope.exports.memoryInline,
+    ...scope.exports,
     dispatchDocEvent(type, event) {
       for (const fn of [...(docListeners.get(type) ?? [])]) fn(event)
     },
     unmount() {
       while (cleanups.length) { try { cleanups.pop()() } catch {} }
+      for (let i = 0; i < effectSlots.length; i++) {
+        try { effectSlots[i]?.cleanup?.() } catch {}
+        effectSlots[i] = undefined
+      }
     },
-    render() {
-      while (cleanups.length) { try { cleanups.pop()() } catch {} }
+    renderComponent(Component, props) {
+      if (!trackEffectDeps) {
+        while (cleanups.length) { try { cleanups.pop()() } catch {} }
+      }
       pendingEffects.length = 0
       stateCursor = 0
       refCursor = 0
-      const tree = expand(scope.exports.KodeMemoryPage({ slots: {}, openSession }))
-      if (runEffects) {
-        for (const fn of pendingEffects.splice(0)) {
-          const cleanup = fn()
-          if (typeof cleanup === 'function') cleanups.push(cleanup)
-        }
+      effectCursor = 0
+      const tree = expand(Component(props))
+      flushEffects()
+      return tree
+    },
+    render() {
+      if (!trackEffectDeps) {
+        while (cleanups.length) { try { cleanups.pop()() } catch {} }
       }
+      pendingEffects.length = 0
+      stateCursor = 0
+      refCursor = 0
+      effectCursor = 0
+      const tree = expand(scope.exports.KodeMemoryPage({ slots: {}, openSession }))
+      flushEffects()
       return tree
     },
   }
@@ -256,18 +292,24 @@ test('Scheme A pending view renders compact telemetry, 2-col cards, diff pair, c
   })
   const tree = harness.render()
 
-  // Telemetry strip with KPI cluster and low-energy warning pill
-  const telemetry = findAll(tree, n => n.props?.className === 'kode-memory-telemetry')
-  assert.equal(telemetry.length, 1)
-  assert.match(visibleText(telemetry[0]), /已入库 12/)
-  assert.match(visibleText(telemetry[0]), /能量上限 15/)
-  const energyPills = findAll(telemetry[0], n => n.props?.className === 'kode-memory-energy-pill')
-  assert.equal(energyPills.length, 2)
-  assert.equal(energyPills[0].props['data-low'], undefined)
-  assert.equal(energyPills[1].props['data-low'], 'true')
+  // Scheme 1 TopBar: no redundant Layer 4 telemetry block; Layer 1 holds Git capsule + Auto-Digest + Refresh;
+  // Layer 2 holds Tabs left + single-line energy strip right; Layer 3 queue bar holds Select-all (M).
+  assert.equal(findAll(tree, n => n.props?.className === 'kode-memory-telemetry').length, 0)
+  const brandControls = findAll(tree, n => n.props?.className === 'kode-memory-brand-controls')[0]
+  assert.ok(findAll(brandControls, n => n.props?.className === 'kode-memory-git-capsule').length === 1)
+  assert.ok(findAll(brandControls, n => n.props?.className === 'kode-digest-anchor').length === 1)
 
-  // Toolbar select-all control on pending tab
-  const selectAllBtn = findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-select-all'))
+  const energyInline = findAll(tree, n => n.props?.className === 'kode-memory-energy-inline')[0]
+  const energyPills = findAll(energyInline, n => n.props?.className === 'kode-memory-energy-pill')
+  assert.equal(energyPills.length, 2)
+  // Deducted energy sorts ascending: LowBot (3.5) before Alpha (14.0)
+  assert.equal(energyPills[0].props['data-low'], 'true')
+  assert.equal(energyPills[1].props['data-low'], undefined)
+
+  // Queue sub-header select-all control on pending tab
+  const queueBar = findAll(tree, n => n.props?.className === 'kode-memory-queue-bar')[0]
+  assert.match(visibleText(queueBar), /待审批队列/)
+  const selectAllBtn = findAll(queueBar, n => String(n.props?.className ?? '').includes('kode-memory-select-all'))
   assert.equal(selectAllBtn.length, 1)
   assert.equal(visibleText(selectAllBtn[0]), '全选 (2)')
 
@@ -340,12 +382,12 @@ test('Scheme A facts view supports graph inspector and 2-col list mode with heal
   })
   const listTree = listHarness.render()
   assert.ok(findAll(listTree, n => n.props?.id === 'kode-memory-facts').length === 1)
-  const modeSwitch = findAll(listTree, n => n.props?.className === 'kode-memory-modes')
+  const queueBar = findAll(listTree, n => n.props?.className === 'kode-memory-queue-bar')[0]
+  const modeSwitch = findAll(queueBar, n => n.props?.className === 'kode-memory-modes')
   assert.equal(modeSwitch.length, 1)
-  const telemetry = findAll(listTree, n => n.props?.className === 'kode-memory-telemetry')[0]
-  assert.match(visibleText(telemetry), /已入库 2/)
-  assert.match(visibleText(telemetry), /待复核 1/)
-  assert.match(visibleText(telemetry), /累计命中 21/)
+  assert.doesNotMatch(visibleText(queueBar), /已入库 2/, 'Layer 3 does not duplicate total count M from tab label')
+  assert.match(visibleText(queueBar), /待复核 1/)
+  assert.match(visibleText(queueBar), /累计命中 21/)
 
   const healthPills = findAll(listTree, n => String(n.props?.className ?? '').includes('kode-memory-health-pill'))
   assert.deepEqual(healthPills.map(p => p.props['data-health']), ['used', 'needs_review'])
@@ -472,19 +514,31 @@ function renderMemoryHtml(state) {
     <div class="kode-settings-page kode-agent-settings kode-memory-page">
       <header class="kode-settings-brand">
         <span class="kode-settings-brand-avatar"></span>
-        <div class="kode-settings-brand-meta"><h2>共享记忆</h2><p class="kode-memory-subtitle">跨伙伴提炼工程经验与避坑准则</p></div>
-        <div class="kode-memory-brand-controls"><button type="button">刷新</button></div>
+        <div class="kode-settings-brand-meta"><h2>共享记忆</h2><p class="kode-memory-subtitle">跨伙伴提炼工程经验与避坑准则，审批后自动纳入跨会话检索与图谱关联</p></div>
+        <div class="kode-memory-brand-controls">
+          <div class="kode-memory-git-anchor"><div class="kode-memory-git-capsule" data-state="synced"><button type="button" class="kode-memory-git-main"><span class="kode-memory-status-dot" data-tone="ok"></span><span class="kode-memory-git-branch">main</span><span class="kode-memory-git-meta">· 已同步 10:43</span></button><button type="button" class="kode-memory-git-sync">↻</button></div></div>
+          <div class="kode-digest-anchor"><button type="button" class="kode-digest-trigger"><span class="kode-digest-dot" data-enabled="true"></span>自动总结<span class="kode-digest-trigger-summary">已开启 · 子会话 + 空闲 10m</span>▾</button></div>
+          <button type="button" class="kode-memory-refresh-btn"><span class="kode-memory-refresh-label">刷新</span></button>
+        </div>
       </header>
       <div class="kode-settings-layout">
         <div class="kode-memory-toolbar">
           <nav class="kode-settings-nav">
-            <button type="button" \${!isFacts ? 'aria-current="page"' : ''}>待审批</button>
-            <button type="button" \${isFacts ? 'aria-current="page"' : ''}>已入库</button>
+            <button type="button" \${!isFacts ? 'aria-current="page"' : ''}>待审批 (4)</button>
+            <button type="button" \${isFacts ? 'aria-current="page"' : ''}>已入库 (151)</button>
+            <button type="button">整理与审计</button>
           </nav>
-          <div class="kode-memory-header-actions"></div>
+          <div class="kode-memory-energy-inline">
+            <span class="kode-memory-energy-label">能量</span>
+            <button type="button" class="kode-memory-energy-pill" data-state="deducted"><span class="kode-memory-energy-author">Codex</span><span class="kode-memory-energy-bar"><span style="width:90%"></span></span><span class="kode-memory-energy-val">13.5/15</span></button>
+            <button type="button" class="kode-memory-energy-expand">+7 位满能 ▾</button>
+          </div>
         </div>
         <section id="\${sectionId}" class="kode-settings-section">
-          <div class="kode-memory-telemetry"><div class="kode-memory-kpi-cluster"><span class="kode-memory-kpi">已入库 <strong>12</strong></span></div></div>
+          <div class="kode-memory-queue-bar">
+            <div class="kode-memory-queue-left"><span class="kode-memory-queue-title">\${isFacts ? '已入库知识库' : '待审批队列'}</span><span class="kode-memory-queue-hint">\${isFacts ? '待复核 2 · 累计命中 418' : '按提交主体分组 · 批准后自动返还能量'}</span></div>
+            <div class="kode-memory-queue-right">\${isFacts ? '<div class="kode-memory-modes"><button type="button" aria-pressed="true">列表</button><button type="button" aria-pressed="false">星图</button></div>' : '<button type="button" class="kode-memory-select-all">全选 (4)</button>'}</div>
+          </div>
           \${body}
         </section>
       </div>
@@ -511,6 +565,8 @@ for (const cfg of CONFIGS) {
     main.innerHTML = renderMemoryHtml(state)
     const page = main.querySelector('.kode-memory-page')
     const rect = page.getBoundingClientRect()
+    const brandRect = page.querySelector('.kode-settings-brand').getBoundingClientRect()
+    const queueRect = page.querySelector('.kode-memory-queue-bar').getBoundingClientRect()
     const cards = Array.from(main.querySelectorAll('.kode-memory-grid > .kode-memory-card')).slice(0, 2).map(el => {
       const r = el.getBoundingClientRect()
       return { width: r.width, left: r.left }
@@ -518,6 +574,8 @@ for (const cfg of CONFIGS) {
     byState[state] = {
       width: rect.width,
       left: rect.left,
+      topbarHeight: Math.round(queueRect.bottom - brandRect.top),
+      subtitleDisplay: getComputedStyle(page.querySelector('.kode-memory-subtitle')).display,
       maxWidth: getComputedStyle(page).maxWidth,
       scrollbarGutter: getComputedStyle(main).scrollbarGutter,
       mainClientWidth: main.clientWidth,
@@ -587,6 +645,8 @@ document.getElementById('out').textContent = JSON.stringify(measurements)
 
         if (cfgKey.startsWith('noSidebar_')) {
           assert.equal(base.width, 1140, `${vpWidth}x${vpHeight} ${cfgKey}: full 1140px container width`)
+          assert.ok(base.topbarHeight <= 150, `${vpWidth}x${vpHeight} ${cfgKey}: Scheme 1 TopBar height <= 150px (got ${base.topbarHeight}px)`)
+          assert.equal(base.subtitleDisplay, 'block', `${vpWidth}x${vpHeight} ${cfgKey}: subtitle visible at 1140px`)
           assert.equal(states.pendingItems.cards[0].width, 564, `${vpWidth}x${vpHeight} ${cfgKey}: pending 2-col card width is 564px`)
           assert.equal(states.factsList.cards[0].width, 564, `${vpWidth}x${vpHeight} ${cfgKey}: facts 2-col card width is 564px`)
         }
@@ -769,9 +829,11 @@ tail -n 80 ~/Library/Logs/kode/dsh-plugin.log
   assert.equal(parsedStart.preamble[0].type, 'ol')
   assert.equal(parsedStart.preamble[0].start, 3)
 
-  // Inline "**Rule:** ... **Why:** ..." splits cleanly into separate vertical rows
-  const parsedInline = harness.parseMemorySections('**Rule:** Use `foo` only. **Why:** Avoid race. **How:** Run `bar`.')
-  assert.deepEqual(Array.from(parsedInline.sections, s => s.key), ['Rule', 'Why', 'How'])
+  // Strict canonical multiline "**Rule:**\n...\n\n**Why:**\n...\n\n**How:**\n..." splits into 3 rows; fenced markers stay literal
+  const parsedCanonical = harness.parseMemorySections('**Rule:**\nUse `foo` only.\n\n**Why:**\nAvoid race.\n```md\n**How:** literal inside fence\n```\n\n**How:**\n1. Run `bar`.')
+  assert.deepEqual(Array.from(parsedCanonical.sections, s => s.key), ['Rule', 'Why', 'How'])
+  assert.equal(parsedCanonical.sections[1].blocks.at(-1).type, 'code')
+  assert.equal(parsedCanonical.sections[1].blocks.at(-1).code, '**How:** literal inside fence')
 
   // Lossless clamp uses fade mask (max-height:152px), never -webkit-line-clamp, and supports @container(max-width:480px)
   assert.match(stylesSrc, /@container \(max-width:480px\)\{\.kode-mem-section-row\{grid-template-columns:minmax\(0,1fr\)/)
@@ -1272,4 +1334,827 @@ test('User UI & P3-6/7/8: unified rationale/source left-rail rows, real proposer
   assert.ok(activeTimersBeforeUnmount >= 1)
   harness.unmount()
   assert.equal(harness.timers.size, 0, 'copy feedback timeout is cleared on unmount')
+})
+
+test('TopBar Scheme 1: defensive energy dedupe, auto_digest copy/icon, stable sort, and all-full summary capsule', () => {
+  const harness = createMemoryHarness({
+    summary: {
+      max_energy: 15,
+      stats: { pending: 0, active_facts: 3 },
+      pending: [],
+      energy_by_author: [
+        { author: 'shared', energy: 15, max: 15, subject: { type: 'project', project_name: 'shared' } },
+        { author: 'project:kode', energy: 15, max: 15, subject: { type: 'project', project_name: 'kode' } },
+        { author: 'auto_digest:bot-a', energy: 14.0, max: 15, subject: { type: 'bot', bot_id: 'bot-a', bot_name: 'Alpha' } },
+        { author: 'auto_digest', energy: 12.0, max: 15, subject: { type: 'auto_digest' } },
+        { author: 'bot:alpha', energy: 15.0, max: 15, subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' } },
+        { author: 'legacy:alpha', energy: 9.5, max: 15, subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' } },
+        { author: 'bot:zeta', energy: 15.0, max: 15, subject: { type: 'bot', bot_id: 'zeta', bot_name: 'Zeta' } },
+        { author: 'bot:low', energy: 3.0, max: 15, subject: { type: 'bot', bot_id: 'low', bot_name: 'LowBot' } },
+      ],
+    },
+  })
+
+  // 1) memorySubjectLabel & MemorySubject recognize auto_digest cleanly
+  assert.equal(harness.memorySubjectLabel({ type: 'auto_digest' }, 'auto_digest'), '自动总结')
+  assert.equal(harness.memorySubjectLabel(null, 'auto_digest:bot-a'), '自动总结')
+  const digestNode = expand(harness.MemorySubject({ subject: { type: 'auto_digest' }, scope: 'auto_digest', host: 'local' }))
+  assert.equal(findAll(digestNode, n => String(n.props?.className ?? '').includes('kode-memory-subject-icon is-digest')).length, 1)
+  assert.equal(findAll(digestNode, n => n.type === 'AgentAvatar').length, 0)
+  assert.match(visibleText(digestNode), /自动总结/)
+
+  // 2) Defensive canonical dedupe takes Math.min and sorts: deducted ascending, then bot > auto_digest > project > shared
+  const merged = harness.normalizeEnergyAuthors([
+    { author: 'shared', energy: 15, max: 15, subject: { type: 'project', project_name: 'shared' } },
+    { author: 'project:kode', energy: 15, max: 15, subject: { type: 'project', project_name: 'kode' } },
+    { author: 'auto_digest:bot-a', energy: 14.0, max: 15, subject: { type: 'bot', bot_id: 'bot-a' } },
+    { author: 'auto_digest', energy: 12.0, max: 15, subject: { type: 'auto_digest' } },
+    { author: 'bot:alpha', energy: 15.0, max: 15, subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' } },
+    { author: 'legacy:alpha', energy: 9.5, max: 15, subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' } },
+    { author: 'bot:zeta', energy: 15.0, max: 15, subject: { type: 'bot', bot_id: 'zeta', bot_name: 'Zeta' } },
+    { author: 'bot:low', energy: 3.0, max: 15, subject: { type: 'bot', bot_id: 'low', bot_name: 'LowBot' } },
+  ], 15)
+  assert.deepEqual(Array.from(merged, r => [r.key, r.energy, r.state]), [
+    ['bot:low', 3.0, 'low'],
+    ['bot:alpha', 9.5, 'deducted'],
+    ['auto_digest', 12.0, 'deducted'],
+    ['bot:zeta', 15.0, 'full'],
+    ['project:kode', 15.0, 'full'],
+    ['shared', 15.0, 'full'],
+  ])
+
+  // 3) Default inline strip exposes only <100% items + "+3 位满能 ▾"; clicking expands 4-col tray
+  let tree = harness.render()
+  const inline = findAll(tree, n => n.props?.className === 'kode-memory-energy-inline')[0]
+  assert.deepEqual(findAll(inline, n => n.props?.className === 'kode-memory-energy-pill').map(n => n.props['data-key']), ['bot:low', 'bot:alpha', 'auto_digest'])
+  const expandBtn = findAll(inline, n => String(n.props?.className ?? '').includes('kode-memory-energy-expand'))[0]
+  assert.match(visibleText(expandBtn), /\+3 位满能/)
+  expandBtn.props.onClick()
+  tree = harness.render()
+  const tray = findAll(tree, n => n.props?.className === 'kode-memory-energy-tray')
+  assert.equal(tray.length, 1)
+  assert.equal(findAll(tray[0], n => n.props?.className === 'kode-memory-energy-cell').length, 6)
+
+  // 4) All-full energy collapses into 1 green summary capsule
+  const allFullHarness = createMemoryHarness({
+    summary: {
+      max_energy: 15,
+      stats: { pending: 0, active_facts: 1 },
+      pending: [],
+      energy_by_author: [
+        { author: 'bot:a', energy: 15, max: 15, subject: { type: 'bot', bot_id: 'a', bot_name: 'A' } },
+        { author: 'bot:b', energy: 15, max: 15, subject: { type: 'bot', bot_id: 'b', bot_name: 'B' } },
+      ],
+    },
+  })
+  const fullTree = allFullHarness.render()
+  const fullInline = findAll(fullTree, n => n.props?.className === 'kode-memory-energy-inline')[0]
+  assert.equal(findAll(fullInline, n => n.props?.className === 'kode-memory-energy-pill').length, 0)
+  const greenPill = findAll(fullInline, n => String(n.props?.className ?? '').includes('is-all-full'))
+  assert.equal(greenPill.length, 1)
+  assert.match(visibleText(greenPill[0]), /全部 2 位满能/)
+})
+
+test('TopBar Scheme 1: energy-bar click filters pending & facts, keeps active full-energy chip exposed, prevents mis-batching, and clears empty state', async () => {
+  const reviewedIds = []
+  const summary = {
+    max_energy: 15,
+    stats: { pending: 3, active_facts: 2 },
+    energy_by_author: [
+      { author: 'bot:alpha', energy: 13.0, max: 15, subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' } },
+      { author: 'bot:beta', energy: 15.0, max: 15, subject: { type: 'bot', bot_id: 'beta', bot_name: 'Beta' } },
+      { author: 'auto_digest:alpha', energy: 15.0, max: 15, subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' } },
+      { author: 'bot:quiet', energy: 15.0, max: 15, subject: { type: 'bot', bot_id: 'quiet', bot_name: 'Quiet' } },
+    ],
+    pending: [
+      { id: 'p-alpha', title: 'Alpha rule', kind: 'invariant', scope: 'project:kode', author: 'bot:alpha', subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' }, body: 'Rule A' },
+      { id: 'p-beta', title: 'Beta rule', kind: 'recipe', scope: 'project:kode', author: 'bot:beta', subject: { type: 'bot', bot_id: 'beta', bot_name: 'Beta' }, body: 'Rule B' },
+      { id: 'p-digest', title: 'Digest rule', kind: 'gotcha', scope: 'shared', author: 'auto_digest:alpha', body: 'Rule D' },
+    ],
+  }
+  const factsPayload = {
+    scopes: ['project:kode', 'shared'],
+    scope_subjects: { 'project:kode': { type: 'project', project_name: 'kode' } },
+    edges: [],
+    facts: [
+      { id: 'f-alpha', title: 'Stored Alpha', kind: 'invariant', scope: 'project:kode', author: 'bot:alpha', subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' }, body: 'Fact A' },
+      { id: 'f-digest', title: 'Stored Digest', kind: 'gotcha', scope: 'shared', author: 'auto_digest:session-9', body: 'Fact D' },
+    ],
+  }
+
+  const harness = createMemoryHarness({
+    summary,
+    fetchResponse: (_url, init) => {
+      if (init?.body) {
+        const parsed = JSON.parse(init.body)
+        if (parsed.action === 'review') reviewedIds.push(parsed.id)
+      }
+      return summary
+    },
+  })
+
+  // 1) Select all 3 items, then expand tray and click full-energy "Beta"
+  let tree = harness.render()
+  findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-select-all'))[0].props.onClick()
+  tree = harness.render()
+  assert.equal(harness.states.get(10).size, 3)
+
+  findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-energy-expand'))[0].props.onClick()
+  tree = harness.render()
+  const betaCell = findAll(tree, n => n.props?.className === 'kode-memory-energy-cell' && n.props['data-key'] === 'bot:beta')[0]
+  betaCell.props.onClick()
+  tree = harness.render()
+
+  // Beta stays exposed in the inline energy strip with active highlight even though it is 15/15 full!
+  const inlinePills = findAll(findAll(tree, n => n.props?.className === 'kode-memory-energy-inline')[0], n => n.props?.className === 'kode-memory-energy-pill')
+  const betaInline = inlinePills.find(n => n.props['data-key'] === 'bot:beta')
+  assert.ok(betaInline, 'active full-energy subject remains exposed in inline strip')
+  assert.equal(betaInline.props['data-active'], 'true')
+  assert.equal(betaInline.props['aria-pressed'], true)
+
+  // Only p-beta is visible; hidden selected IDs (p-alpha, p-digest) were pruned so batch approve only touches p-beta
+  const cards = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  assert.equal(cards.length, 1)
+  assert.match(visibleText(cards[0]), /Beta rule/)
+  const batchBar = findAll(tree, n => n.props?.className === 'kode-memory-batch-bar is-floating')[0]
+  assert.match(visibleText(batchBar), /已选中 1 条/)
+  const batchApproveBtn = findAll(batchBar, n => n.type === 'Button' && visibleText(n).includes('批量批准'))[0]
+  await batchApproveBtn.props.onClick()
+  assert.deepEqual(reviewedIds, ['p-beta'], 'batchReview must only approve visible filtered items')
+
+  // 2) Filtering by Quiet (0 pending items) shows empty state + clear-filter button
+  tree = harness.render()
+  const quietCell = findAll(tree, n => n.props?.className === 'kode-memory-energy-cell' && n.props['data-key'] === 'bot:quiet')[0]
+  quietCell.props.onClick()
+  tree = harness.render()
+  const emptyBox = findAll(tree, n => n.props?.className === 'kode-agent-row kode-memory-empty')[0]
+  assert.match(visibleText(emptyBox), /当前筛选条件下暂无待审批记忆/)
+  const clearBtn = findAll(emptyBox, n => n.type === 'Button' && visibleText(n) === '清除筛选')[0]
+  clearBtn.props.onClick()
+  tree = harness.render()
+  assert.equal(findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card').length, 3)
+
+  // 3) Facts tab: clicking auto_digest filters stored facts to f-digest only
+  const factsHarness = createMemoryHarness({
+    summary,
+    stateOverrides: { 4: 'facts', 14: { host: 'local', value: factsPayload }, 19: 'list', 28: 'auto_digest' },
+  })
+  const fTree = factsHarness.render()
+  const fCards = findAll(fTree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  assert.equal(fCards.length, 1)
+  assert.match(visibleText(fCards[0]), /Stored Digest/)
+  const filterChip = findAll(fTree, n => n.props?.className === 'kode-memory-filter-chip')[0]
+  assert.match(visibleText(filterChip), /筛选：自动总结.*\(1\/2\)/)
+})
+
+test('P3-A/B/C/D: stable focus effects, keyboard guards, copy unmount race, same-bot avatar dedupe, and indented diff fence', async () => {
+  // ── P3-A: MemoryPendingMoreMenu focus runs only on open change; outside activeElement ignored; ArrowUp at idx=-1 -> last; Tab closes ──
+  const menuHarness = createMemoryHarness({ runEffects: true, trackEffectDeps: true })
+  const focused = []
+  let closed = 0
+  const itemA = { focus() { focused.push('A'); menuHarness.document.activeElement = itemA } }
+  const itemB = { focus() { focused.push('B'); menuHarness.document.activeElement = itemB } }
+  const container = { contains: node => node === container || node === itemA || node === itemB, querySelectorAll: () => [itemA, itemB] }
+
+  let tree = menuHarness.renderComponent(menuHarness.MemoryPendingMoreMenu, {
+    id: 'm1', open: false, disabled: false, onToggle() {}, onClose: () => { closed++ }, onBlacklist() {},
+  })
+  // Transition open: false -> true, attach menuRef before effect via ref slot
+  tree = menuHarness.renderComponent(menuHarness.MemoryPendingMoreMenu, {
+    id: 'm1', open: true, disabled: false, onToggle() {}, onClose: () => { closed++ }, onBlacklist() {},
+  })
+  const menuNode = findAll(tree, n => n.props?.className === 'kode-memory-more-menu')[0]
+  menuNode.props.ref.current = container
+  // Re-open cleanly to observe first-open focus count
+  menuHarness.renderComponent(menuHarness.MemoryPendingMoreMenu, {
+    id: 'm1', open: false, disabled: false, onToggle() {}, onClose: () => { closed++ }, onBlacklist() {},
+  })
+  focused.length = 0
+  menuHarness.renderComponent(menuHarness.MemoryPendingMoreMenu, {
+    id: 'm1', open: true, disabled: false, onToggle() {}, onClose: () => { closed++ }, onBlacklist() {},
+  })
+  assert.deepEqual(focused, ['A'], 'opening menu focuses first item once')
+
+  // Re-render with a brand-new onClose closure while still open: MUST NOT steal focus back to itemA!
+  menuHarness.document.activeElement = itemB
+  menuHarness.renderComponent(menuHarness.MemoryPendingMoreMenu, {
+    id: 'm1', open: true, disabled: false, onToggle() {}, onClose: () => { closed += 10 }, onBlacklist() {},
+  })
+  assert.deepEqual(focused, ['A'], 'parent re-render with new onClose does not re-trigger focus')
+
+  // ActiveElement outside menu -> ArrowDown/ArrowUp must be ignored
+  menuHarness.document.activeElement = { outside: true }
+  menuHarness.dispatchDocEvent('keydown', { key: 'ArrowDown', preventDefault() {} })
+  assert.deepEqual(focused, ['A'])
+
+  // ActiveElement is menu container itself (inMenu=true, idx=-1) -> ArrowUp lands on last item (B)
+  menuHarness.document.activeElement = container
+  menuHarness.dispatchDocEvent('keydown', { key: 'ArrowUp', preventDefault() {} })
+  assert.equal(focused.at(-1), 'B', 'ArrowUp with idx === -1 focuses last menu item')
+
+  // Tab closes menu immediately using latest onClose ref (+10)
+  menuHarness.dispatchDocEvent('keydown', { key: 'Tab' })
+  assert.equal(closed, 10, 'Tab closes menu via latest onCloseRef')
+
+  // ── P3-A: MemoryRefPreview focuses close button only when preview.id changes ──
+  const previewHarness = createMemoryHarness({ runEffects: true, trackEffectDeps: true })
+  let closeFocusCount = 0
+  const previewA = { id: 'ref-1', status: 'loading', fact: null }
+  let pTree = previewHarness.renderComponent(previewHarness.MemoryRefPreview, { preview: previewA, host: 'local', onClose() {} })
+  const closeBtn = findAll(pTree, n => n.props?.className === 'kode-memory-ref-preview-close')[0]
+  closeBtn.props.ref.current = { focus() { closeFocusCount++ } }
+  // Switch to ref-2 -> focuses once
+  previewHarness.renderComponent(previewHarness.MemoryRefPreview, {
+    preview: { id: 'ref-2', status: 'loading', fact: null }, host: 'local', onClose() {},
+  })
+  assert.equal(closeFocusCount, 1)
+  // Same id ref-2 transitions loading -> ready with new onClose -> MUST NOT re-focus!
+  previewHarness.renderComponent(previewHarness.MemoryRefPreview, {
+    preview: { id: 'ref-2', status: 'ready', fact: { id: 'ref-2', title: 'T', body: 'B' } }, host: 'local', onClose() {},
+  })
+  assert.equal(closeFocusCount, 1, 'status update on same preview.id does not re-focus close button')
+
+  // ── P3-B: Clipboard copy unmount race across MemoryCodeBlock, MemoryPendingMoreMenu, MemoryIdChip ──
+  for (const [label, renderFn] of [
+    ['MemoryCodeBlock', h => h.renderComponent(h.MemoryCodeBlock, { lang: 'sh', code: 'echo 1', lineCount: 1 })],
+    ['MemoryPendingMoreMenu', h => h.renderComponent(h.MemoryPendingMoreMenu, { id: 'id-1', open: true, disabled: false, onToggle() {}, onClose() {}, onBlacklist() {} })],
+    ['MemoryIdChip', h => h.renderComponent(h.MemoryIdChip, { id: '01ABCDEF123456789012345678' })],
+  ]) {
+    let resolveCopy
+    const cpHarness = createMemoryHarness({
+      runEffects: true,
+      trackEffectDeps: true,
+      clipboardWriteText: () => new Promise(r => { resolveCopy = r }),
+    })
+    const cpTree = renderFn(cpHarness)
+    const btn = findAll(cpTree, n => n.type === 'button' && (
+      n.props?.className === 'kode-mem-codeblock-btn'
+      || n.props?.className === 'kode-memory-id'
+      || n.props?.role === 'menuitem'
+    ))[0]
+    const copyPromise = btn.props.onClick({ stopPropagation() {} })
+    cpHarness.unmount()
+    resolveCopy()
+    await copyPromise
+    assert.equal(cpHarness.timers.size, 0, `${label}: unmount before clipboard resolves schedules no timer`)
+  }
+
+  // ── P3-C: Same bot author/scope omits duplicate author chip on pending & facts, keeps cross-scope avatar ──
+  const botSubj = { type: 'bot', bot_id: 'helper', bot_name: 'Helper', bot_agent_type: 'claude' }
+  const projSubj = { type: 'project', project_name: 'kode' }
+  assert.equal(menuHarness.shouldShowAuthorChip(botSubj, botSubj, 'bot:helper', 'bot:helper'), false)
+  assert.equal(menuHarness.shouldShowAuthorChip(projSubj, botSubj, 'project:kode', 'bot:helper'), true)
+  const p3cHarness = createMemoryHarness({
+    summary: {
+      max_energy: 15,
+      stats: { pending: 2, active_facts: 1 },
+      energy_by_author: [],
+      pending: [
+        { id: 'same-bot', title: 'Bot own rule', kind: 'recipe', scope: 'bot:helper', scope_subject: botSubj, author: 'bot:helper', subject: botSubj, body: 'Own' },
+        { id: 'cross-scope', title: 'Project rule', kind: 'recipe', scope: 'project:kode', scope_subject: projSubj, author: 'bot:helper', subject: botSubj, body: 'Proj' },
+      ],
+    },
+  })
+  const p3cTree = p3cHarness.render()
+  const p3cCards = findAll(p3cTree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  assert.equal(findAll(p3cCards[0], n => n.props?.className === 'kode-memory-author-subject').length, 0, 'same-bot pending card omits duplicate author chip')
+  assert.equal(findAll(p3cCards[1], n => n.props?.className === 'kode-memory-author-subject').length, 1, 'cross-scope pending card keeps proposer avatar chip')
+
+  // ── P3-D: Structured Diff preserves fence indent on leading-indented fenced code block ──
+  const diffTree = expand(menuHarness.MemorySupersedesDiff({
+    oldText: '**How:**\n  ```bash\n  echo old\n  ```',
+    newText: '**How:**\n  ```bash\n  echo new\n  ```',
+    supersedesId: '01OLD',
+    diffMode: 'split',
+    onDiffModeChange() {},
+  }))
+  const diffCodeBlocks = findAll(diffTree, n => n.props?.className === 'kode-mem-codeblock')
+  assert.equal(diffCodeBlocks.length, 2)
+  const oldCode = visibleText(findAll(diffCodeBlocks[0], n => n.type === 'pre')[0])
+  const newCode = visibleText(findAll(diffCodeBlocks[1], n => n.type === 'pre')[0])
+  assert.equal(oldCode, 'echo old', 'indented fence in old diff side strips fence indent without leaking spaces')
+  assert.equal(newCode, 'echo new', 'indented fence in new diff side strips fence indent without leaking spaces')
+})
+
+test('strict section parser recognizes only line-start canonical **Rule:**/**Why:**/**How:** and renders legacy text safely without guessing', () => {
+  assert.doesNotMatch(memoryPageSrc, /splitInlineSectionLine/, 'compatibility inline splitter must be removed')
+
+  const canonicalBody = [
+    '**Rule:**',
+    '修改 `styles.js` 后必须执行 `npm run build:client` 重新打包。',
+    '',
+    '**Why:**',
+    '客户端加载带 hash 的编译产物，未构建会导致线上样式失步。',
+    '',
+    '**How:**',
+    '1. 运行构建脚本并检查单测：',
+    '```bash',
+    'npm run build:client',
+    'node --test test/memory-page-ui.test.js',
+    '```',
+    '2. 确认无 diff 报错后再提交。',
+  ].join('\n')
+
+  const legacyBody = '复核 PalmSec 问题时，以最新快照为依据。**Why:** 便于对照平台记录。\nReason: 历史格式不强行猜分段。\nHow to apply: 直接按原文安全 Markdown 展示。'
+
+  const harness = createMemoryHarness({
+    summary: {
+      max_energy: 15,
+      stats: { pending: 2, active_facts: 0 },
+      energy_by_author: [],
+      pending: [
+        {
+          id: 'canonical-1',
+          title: '规范三段式卡片',
+          kind: 'invariant',
+          scope: 'project:kode',
+          author: 'bot:helper',
+          confidence: 0.94,
+          created: '2026-12-28T03:30:00Z',
+          body: canonicalBody,
+        },
+        {
+          id: 'legacy-1',
+          title: '历史非规范记忆',
+          kind: 'gotcha',
+          scope: 'project:palm-sec',
+          author: 'bot:helper',
+          confidence: 0.85,
+          created: '2026-12-28T03:35:00Z',
+          body: legacyBody,
+        },
+      ],
+    },
+  })
+
+  // 1) Canonical **Rule:** / **Why:** / **How:** splits into 3 vertical rows with continuous <ol> numbering across code blocks
+  const tree = harness.render()
+  const cards = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  assert.equal(cards.length, 2)
+  const canonicalRows = findAll(cards[0], n => n.props?.className === 'kode-mem-section-row')
+  assert.deepEqual(canonicalRows.map(r => r.props['data-section']), ['Rule', 'Why', 'How'])
+  const howOl = findAll(canonicalRows[2], n => n.type === 'ol')
+  assert.equal(howOl.length, 1)
+  assert.equal(findAll(howOl[0], n => n.type === 'li').length, 2)
+  assert.equal(findAll(howOl[0], n => n.props?.className === 'kode-mem-codeblock').length, 1)
+
+  // 2) Legacy non-canonical memory renders verbatim through safe Markdown without forced section splitting or text loss
+  assert.equal(findAll(cards[1], n => n.props?.className === 'kode-mem-section-row').length, 0)
+  const legacyText = visibleText(findAll(cards[1], n => n.props?.className === 'kode-memory-body kode-mem-md-body')[0])
+  assert.match(legacyText, /复核 PalmSec 问题时，以最新快照为依据。Why: 便于对照平台记录。/)
+  assert.match(legacyText, /Reason: 历史格式不强行猜分段。/)
+  assert.match(legacyText, /How to apply: 直接按原文安全 Markdown 展示。/)
+  assert.ok(findAll(cards[1], n => n.type === 'strong' && visibleText(n) === 'Why:').length === 1)
+
+  // 3) Non-canonical variants are never guessed into sections
+  const nonCanonicalSamples = [
+    '前提。**Why:** 句中不拆。',
+    '前提；**How:** 句中不拆。',
+    'Reason: 兼容标签不拆。',
+    '**Reason:** 兼容标签不拆。',
+    'How to apply: 兼容标签不拆。',
+    '**How to apply:** 兼容标签不拆。',
+    '**why:** 小写标签不拆。',
+    '**Why**: 冒号在外不拆。',
+    'Why: 纯文本标签不拆。',
+    '  **Rule:** 缩进行首不拆。',
+  ]
+  for (const sample of nonCanonicalSamples) {
+    const parsed = harness.parseMemorySections(sample)
+    assert.equal(parsed.sections.length, 0, `must not guess section for: ${sample}`)
+    assert.ok(parsed.preamble.length >= 1, `must preserve text for: ${sample}`)
+  }
+
+  // Inline **Why:** inside a canonical **Rule:** line stays inside Rule rather than splitting
+  const inlineOnlyRule = harness.parseMemorySections('**Rule:** Use `foo`. **Why:** Keep literal.')
+  assert.deepEqual(Array.from(inlineOnlyRule.sections, s => s.key), ['Rule'])
+  assert.equal(inlineOnlyRule.sections[0].raw, 'Use `foo`. **Why:** Keep literal.')
+
+  // 4) Inline editor preserves canonical body and submits it intact
+  const editBtn = findAll(cards[0], n => n.type === 'Button' && visibleText(n) === '编辑')[0]
+  editBtn.props.onClick()
+  const editTree = harness.render()
+  const textarea = findAll(editTree, n => n.type === 'textarea')[0]
+  assert.equal(textarea.props.value, canonicalBody)
+})
+
+test('headless Chrome CSSOM (dark & light): compact Why pill (< 52px), non-wrapping meta labels, and ellipsized source session link', { skip: !CHROME_PATH }, async () => {
+  const realCss = extractRealClientCss()
+  const dir = await mkdtemp(join(tmpdir(), 'kode-memory-strict-card-'))
+  try {
+    const htmlPath = join(dir, 'strict-card.html')
+    const fullSession = 'dsh-local/mobile-71ba816ac7f934e9599b7e8f4c12d9e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2'
+    const shortTarget = 'mobile-71ba816ac7f934e9599b7e8f4c12d9e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2'
+    const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+  :root {
+    --dsw-alias-bg-base: #ffffff;
+    --dsw-alias-bg-module-platform: #f4f6fa;
+    --dsw-alias-settings-card-fill: #f8fafd;
+    --dsw-alias-settings-card-stroke: rgba(15,23,42,.10);
+    --dsw-alias-border-l1: rgba(15,23,42,.16);
+    --dsw-alias-border-l2: rgba(15,23,42,.11);
+    --dsw-alias-border-l3: rgba(15,23,42,.07);
+    --dsw-alias-interactive-bg-hover: rgba(15,23,42,.06);
+    --dsw-alias-label-primary: #111827;
+    --dsw-alias-label-secondary: #4b5563;
+    --dsw-alias-label-tertiary: #6b7280;
+    --dsw-alias-state-business-primary: #2b6ec7;
+    --dsw-radius-md: 8px;
+    --dsw-radius-lg: 10px;
+  }
+  body[data-ds-dark-theme] {
+    --dsw-alias-bg-base: #151820;
+    --dsw-alias-bg-module-platform: #1d222d;
+    --dsw-alias-settings-card-fill: #181c26;
+    --dsw-alias-settings-card-stroke: rgba(255,255,255,.11);
+    --dsw-alias-border-l1: rgba(255,255,255,.16);
+    --dsw-alias-border-l2: rgba(255,255,255,.11);
+    --dsw-alias-border-l3: rgba(255,255,255,.07);
+    --dsw-alias-interactive-bg-hover: rgba(255,255,255,.08);
+    --dsw-alias-label-primary: #eef2f8;
+    --dsw-alias-label-secondary: #b2bac8;
+    --dsw-alias-label-tertiary: #848e9f;
+    --dsw-alias-state-business-primary: #70b6ff;
+  }
+  ul.kode-agent-rows { list-style: none; margin: 0; padding: 0; }
+</style>
+<style>${realCss}</style>
+</head>
+<body>
+<div id="mount" style="width:1140px;padding:16px"></div>
+<pre id="out"></pre>
+<script>
+const mount = document.getElementById('mount')
+function renderCard(containerWidth) {
+  mount.style.width = containerWidth + 'px'
+  mount.innerHTML = \`
+    <div class="kode-settings-page kode-agent-settings kode-memory-page">
+      <div class="kode-memory-list-frame">
+        <ul class="kode-agent-rows kode-memory-grid">
+          <li class="kode-agent-row kode-memory-card" data-pending="true" data-kind="invariant">
+            <div class="kode-memory-card-stage">
+              <strong class="kode-memory-title">规范三段式卡片与长来源会话链接测试</strong>
+              <div class="kode-memory-body kode-mem-md-body">
+                <div class="kode-mem-sections" role="list">
+                  <div class="kode-mem-section-row" data-section="Rule" role="listitem">
+                    <div class="kode-mem-section-rail"><span class="kode-mem-section-pill" data-key="Rule">Rule</span></div>
+                    <div class="kode-mem-section-content"><p>只认行首规范 <code>**Rule:**</code> / <code>**Why:**</code> / <code>**How:**</code>。</p></div>
+                  </div>
+                  <div class="kode-mem-section-row" data-section="Why" role="listitem">
+                    <div class="kode-mem-section-rail"><span class="kode-mem-section-pill" data-key="Why">Why</span></div>
+                    <div class="kode-mem-section-content"><p>避免前端猜测分段逻辑与服务端规范格式产生分歧。</p></div>
+                  </div>
+                  <div class="kode-mem-section-row" data-section="How" role="listitem">
+                    <div class="kode-mem-section-rail"><span class="kode-mem-section-pill" data-key="How">How</span></div>
+                    <div class="kode-mem-section-content"><ol><li>按服务端规范输出三段式正文</li><li>历史纯文本直接走安全 Markdown 渲染</li></ol></div>
+                  </div>
+                </div>
+              </div>
+              <div class="kode-mem-sections is-meta kode-memory-sources" role="list">
+                <div class="kode-mem-section-row kode-memory-rationale-row" data-section="meta" role="listitem">
+                  <div class="kode-mem-section-rail"><span class="kode-mem-section-pill" data-key="meta">提议理由</span></div>
+                  <div class="kode-mem-section-content"><p class="kode-memory-rationale-text">保持卡片胶囊紧凑并确保长会话 ID 优雅省略。</p></div>
+                </div>
+                <div class="kode-mem-section-row kode-memory-source-section-row" data-section="meta" role="listitem">
+                  <div class="kode-mem-section-rail"><span class="kode-mem-section-pill" data-key="meta">来源会话</span></div>
+                  <div class="kode-mem-section-content">
+                    <div class="kode-memory-meta-row-main">
+                      <button type="button" class="kode-memory-session-link" title="打开来源会话: ${fullSession}">↗ ${shortTarget}</button>
+                      <button type="button" class="kode-memory-detail-toggle">溯源与依据 (1)</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </div>
+  \`
+}
+
+function measure(theme, width) {
+  if (theme === 'dark') document.body.setAttribute('data-ds-dark-theme', '1')
+  else document.body.removeAttribute('data-ds-dark-theme')
+  renderCard(width)
+  const pill = key => {
+    const el = mount.querySelector(\`.kode-mem-section-pill[data-key="\${key}"]\`)
+    const r = el.getBoundingClientRect()
+    const cs = getComputedStyle(el)
+    return { width: r.width, height: r.height, left: r.left, minWidth: cs.minWidth }
+  }
+  const metaPills = Array.from(mount.querySelectorAll('.kode-mem-section-row[data-section="meta"]')).map(row => {
+    const p = row.querySelector('.kode-mem-section-pill')
+    const c = row.querySelector('.kode-mem-section-content')
+    const pr = p.getBoundingClientRect()
+    const cr = c.getBoundingClientRect()
+    return { text: p.textContent, width: pr.width, height: pr.height, right: pr.right, contentLeft: cr.left }
+  })
+  const link = mount.querySelector('.kode-memory-session-link')
+  const metaRow = mount.querySelector('.kode-memory-meta-row-main')
+  const lr = link.getBoundingClientRect()
+  const mr = metaRow.getBoundingClientRect()
+  const lcs = getComputedStyle(link)
+  return {
+    rule: pill('Rule'),
+    why: pill('Why'),
+    how: pill('How'),
+    metaPills,
+    link: {
+      width: lr.width,
+      right: lr.right,
+      rowRight: mr.right,
+      scrollWidth: link.scrollWidth,
+      clientWidth: link.clientWidth,
+      display: lcs.display,
+      minWidth: lcs.minWidth,
+      overflowX: lcs.overflowX,
+      textOverflow: lcs.textOverflow,
+      whiteSpace: lcs.whiteSpace,
+      title: link.title,
+    },
+  }
+}
+
+const result = {
+  dark: measure('dark', 1140),
+  light: measure('light', 1140),
+  narrowDark: measure('dark', 360),
+}
+document.getElementById('out').textContent = JSON.stringify(result)
+</script>
+</body>
+</html>`
+    await writeFile(htmlPath, html, 'utf8')
+    const dumped = execFileSync(CHROME_PATH, [
+      ...headlessArgs,
+      '--disable-gpu',
+      '--no-sandbox',
+      '--window-size=1280,900',
+      '--dump-dom',
+      `file://${htmlPath}`,
+    ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] })
+    const match = dumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
+    assert.ok(match, 'headless Chrome dumped CSSOM measurements')
+    const data = JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'))
+
+    for (const mode of ['dark', 'light']) {
+      const m = data[mode]
+      assert.ok(m.why.width > 20 && m.why.width < 52, `${mode}: Why pill width must be compact (< 52px), got ${m.why.width}px`)
+      assert.ok(m.how.width > 20 && m.how.width < 52, `${mode}: How pill width must be compact (< 52px), got ${m.how.width}px`)
+      assert.ok(m.rule.width > 24 && m.rule.width < 56, `${mode}: Rule pill width must be compact (< 56px), got ${m.rule.width}px`)
+      assert.equal(m.why.minWidth, '0px', `${mode}: pill min-width must not be hard-coded`)
+
+      for (const mp of m.metaPills) {
+        assert.ok(mp.height <= 26, `${mode}: meta pill "${mp.text}" must stay single-line, got height ${mp.height}px`)
+        assert.ok(mp.right <= mp.contentLeft + 1, `${mode}: meta pill "${mp.text}" must not overlap content`)
+      }
+
+      assert.ok(m.link.display === 'block' || m.link.display === 'inline-block', `${mode}: session link must be block/inline-block (not flex) so text-overflow:ellipsis applies, got ${m.link.display}`)
+      assert.equal(m.link.minWidth, '0px')
+      assert.equal(m.link.overflowX, 'hidden')
+      assert.equal(m.link.textOverflow, 'ellipsis')
+      assert.equal(m.link.whiteSpace, 'nowrap')
+      assert.ok(m.link.scrollWidth > m.link.clientWidth, `${mode}: long session ID must overflow and show ellipsis (${m.link.scrollWidth} > ${m.link.clientWidth})`)
+      assert.ok(m.link.right <= m.link.rowRight + 1, `${mode}: session link must not overflow parent flex row`)
+      assert.match(m.link.title, new RegExp(shortTarget))
+    }
+
+    assert.ok(data.narrowDark.link.right <= data.narrowDark.link.rowRight + 1, 'narrow card: session link stays within container')
+    assert.equal(data.narrowDark.link.textOverflow, 'ellipsis')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('P3-4: batch_reject reason form clears automatically when energy filter or deselection reduces activeSelectedIds to 0', () => {
+  const summary = {
+    max_energy: 15,
+    stats: { pending: 2, active_facts: 0 },
+    energy_by_author: [
+      { author: 'bot:alpha', energy: 12.0, max: 15, subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' } },
+      { author: 'bot:beta', energy: 10.0, max: 15, subject: { type: 'bot', bot_id: 'beta', bot_name: 'Beta' } },
+    ],
+    pending: [
+      { id: 'p-alpha', title: 'Alpha proposal', kind: 'invariant', scope: 'project:kode', author: 'bot:alpha', subject: { type: 'bot', bot_id: 'alpha', bot_name: 'Alpha' }, body: 'Rule A' },
+      { id: 'p-beta', title: 'Beta proposal', kind: 'recipe', scope: 'project:kode', author: 'bot:beta', subject: { type: 'bot', bot_id: 'beta', bot_name: 'Beta' }, body: 'Rule B' },
+    ],
+  }
+
+  const harness = createMemoryHarness({
+    summary,
+    runEffects: true,
+    trackEffectDeps: true,
+  })
+
+  // 1) Select only p-alpha, open batch_reject reason form -> shows "批量拒绝 1 条提议的理由"
+  let tree = harness.render()
+  const firstCheck = findAll(tree, n => n.type === 'input' && n.props?.className === 'kode-memory-card-check')[0]
+  firstCheck.props.onChange()
+  tree = harness.render()
+  const batchBar = findAll(tree, n => n.props?.className === 'kode-memory-batch-bar is-floating')[0]
+  const batchRejectBtn = findAll(batchBar, n => n.type === 'Button' && visibleText(n).includes('批量拒绝'))[0]
+  batchRejectBtn.props.onClick()
+  tree = harness.render()
+
+  let batchForm = findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-batch-reason'))
+  assert.equal(batchForm.length, 1)
+  assert.match(visibleText(batchForm[0]), /批量拒绝 1 条提议的理由/)
+
+  // 2) Click energy filter for bot:beta (which has p-beta, NOT selected p-alpha) -> activeSelectedIds drops to 0!
+  // The batch_reject form must vanish immediately and clear reasonTarget state (never leaving "批量拒绝 0 条提议")
+  const betaPill = findAll(tree, n => n.props?.className === 'kode-memory-energy-pill' && n.props['data-key'] === 'bot:beta')[0]
+  betaPill.props.onClick()
+  tree = harness.render()
+  assert.equal(findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-batch-reason')).length, 0)
+  assert.doesNotMatch(visibleText(tree), /批量拒绝 0 条提议/)
+
+  // Clear filter and select p-beta -> stale batch_reject form must NOT reappear because reasonTarget was cleared
+  findAll(tree, n => n.props?.className === 'kode-memory-filter-clear')[0].props.onClick()
+  tree = harness.render()
+  findAll(tree, n => n.type === 'input' && n.props?.className === 'kode-memory-card-check')[1].props.onChange()
+  tree = harness.render()
+  assert.equal(findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-batch-reason')).length, 0)
+
+  // 3) Re-open batch_reject form on p-beta, then uncheck p-beta -> batch_reject form also clears cleanly
+  const batchBar2 = findAll(tree, n => n.props?.className === 'kode-memory-batch-bar is-floating')[0]
+  findAll(batchBar2, n => n.type === 'Button' && visibleText(n).includes('批量拒绝'))[0].props.onClick()
+  tree = harness.render()
+  assert.equal(findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-batch-reason')).length, 1)
+  findAll(tree, n => n.type === 'input' && n.props?.className === 'kode-memory-card-check')[1].props.onChange()
+  tree = harness.render()
+  assert.equal(findAll(tree, n => String(n.props?.className ?? '').includes('kode-memory-batch-reason')).length, 0)
+
+  // 4) Single-item reject reasonTarget is unaffected when activeSelectedIds is 0
+  const singleRejectBtn = findAll(tree, n => n.type === 'Button' && visibleText(n) === '拒绝')[0]
+  singleRejectBtn.props.onClick()
+  tree = harness.render()
+  assert.equal(findAll(tree, n => n.props?.className === 'kode-memory-reason-form').length, 1)
+})
+
+test('MemorySources surfaces contradicts alert pill and clickable related/contradicts ref chips with preview & locate', async () => {
+  assert.match(stylesSrc, /\.kode-mem-ref-chip\.is-contradicts\{[^}]*--dsw-alias-state-error-primary,var\(--kode-mem-amber\)/)
+  assert.match(stylesSrc, /\.kode-memory-conflict-pill\{[^}]*--kode-mem-amber/)
+
+  const factsPayload = {
+    scopes: ['project:kode'],
+    scope_subjects: { 'project:kode': { type: 'project', project_name: 'kode' } },
+    edges: [],
+    facts: [
+      {
+        id: '01CONFLICT0000000000000001',
+        title: '缩放窗口时立即同步刷新终端缓冲区',
+        kind: 'invariant',
+        scope: 'project:kode',
+        author: 'bot:alpha',
+        created: '2026-12-20T08:00:00Z',
+        body: '**Rule:**\n缩放时立即刷缓冲区。\n\n**Why:**\n保持帧同步。',
+        health: { needs_review: false, expired: false, useful_count: 3, invalid_count: 0 },
+      },
+      {
+        id: '01RELATED00000000000000002',
+        title: '终端帧攒批 16ms 节流约定',
+        kind: 'recipe',
+        scope: 'project:kode',
+        author: 'bot:alpha',
+        created: '2026-12-21T08:00:00Z',
+        body: '**Rule:**\n16ms 节流攒批。\n\n**Why:**\n降低渲染压力。',
+        health: { needs_review: false, expired: false, useful_count: 1, invalid_count: 0 },
+      },
+    ],
+  }
+
+  const summary = {
+    max_energy: 15,
+    stats: { pending: 2, active_facts: 2 },
+    energy_by_author: [],
+    pending: [
+      {
+        id: '01PENDCONFLICT000000000001',
+        title: '快速拖拽缩放期间延后终端缓冲区刷新',
+        kind: 'invariant',
+        scope: 'project:kode',
+        author: 'bot:helper',
+        confidence: 0.91,
+        created: '2026-12-28T05:00:00Z',
+        // No session/evidence/applies_to: relations alone must still render MemorySources & count in detailCount!
+        contradicts: ['01CONFLICT0000000000000001'],
+        related: ['01RELATED00000000000000002', '01CONFLICT0000000000000001'],
+        body: '**Rule:**\n拖拽缩放时延后刷新。\n\n**Why:**\n避免主线程抖动。',
+      },
+      {
+        id: '01PENDRELATED0000000000002',
+        title: '仅含关联记忆的普通待审卡',
+        kind: 'recipe',
+        scope: 'project:kode',
+        author: 'bot:helper',
+        confidence: 0.86,
+        created: '2026-12-28T05:05:00Z',
+        session: 'dsh-local/session-rel',
+        related: ['01RELATED00000000000000002'],
+        body: '**Rule:**\n复用节流计时器。\n\n**Why:**\n统一调度。',
+      },
+    ],
+  }
+
+  const harness = createMemoryHarness({
+    summary,
+    runEffects: true,
+    fetchResponse: url => (url.includes('view=facts') ? factsPayload : url.includes('view=') ? {} : summary),
+  })
+
+  // 1) Collapsed state: conflict card shows restrained visible conflict pill + detailCount (1 contradicts + 1 deduplicated related = 2)
+  let tree = harness.render()
+  let cards = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  assert.equal(cards.length, 2)
+
+  const conflictPillsCard0 = findAll(cards[0], n => n.props?.className === 'kode-memory-conflict-pill')
+  assert.equal(conflictPillsCard0.length, 1, 'card with contradicts renders visible warning pill in summary row')
+  assert.match(visibleText(conflictPillsCard0[0]), /冲突 \(1\)/)
+  const toggleCard0 = findAll(cards[0], n => n.props?.className === 'kode-memory-detail-toggle')[0]
+  assert.equal(visibleText(toggleCard0), '溯源与依据 (2)')
+
+  // Card 1 has only session + 1 related (no contradicts): no conflict pill, detailCount = 2
+  assert.equal(findAll(cards[1], n => n.props?.className === 'kode-memory-conflict-pill').length, 0)
+  const toggleCard1 = findAll(cards[1], n => n.props?.className === 'kode-memory-detail-toggle')[0]
+  assert.equal(visibleText(toggleCard1), '溯源与依据 (2)')
+
+  // 2) Clicking conflict pill expands detail box revealing 冲突记忆 (is-contradicts) and 关联记忆 chips
+  conflictPillsCard0[0].props.onClick()
+  tree = harness.render()
+  cards = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  const detailBox = findAll(cards[0], n => n.props?.className === 'kode-memory-detail-box')[0]
+  assert.ok(detailBox, 'clicking conflict pill opens detail box')
+  assert.match(visibleText(detailBox), /冲突记忆/)
+  assert.match(visibleText(detailBox), /关联记忆/)
+
+  const conflictChips = findAll(detailBox, n => n.props?.className === 'kode-mem-ref-chip is-contradicts')
+  const relatedChips = findAll(detailBox, n => n.props?.className === 'kode-mem-ref-chip' && n.props?.['data-relation'] === 'related')
+  assert.equal(conflictChips.length, 1)
+  assert.equal(conflictChips[0].props['data-ref-id'], '01CONFLICT0000000000000001')
+  assert.equal(conflictChips[0].props['data-relation'], 'contradicts')
+  assert.equal(relatedChips.length, 1, 'duplicate ID already in contradicts is not repeated in related')
+  assert.equal(relatedChips[0].props['data-ref-id'], '01RELATED00000000000000002')
+
+  // 3) Clicking the conflict chip fetches facts, resolves both chips' titles from refMap, and opens floating preview
+  await conflictChips[0].props.onClick({ stopPropagation() {} })
+  tree = harness.render()
+  const preview = findAll(tree, n => n.props?.className === 'kode-memory-ref-preview')[0]
+  assert.ok(preview, 'clicking contradicts chip opens MemoryRefPreview')
+  assert.match(visibleText(preview), /缩放窗口时立即同步刷新终端缓冲区/)
+
+  const updatedCards = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  const updatedConflictChip = findAll(updatedCards[0], n => n.props?.className === 'kode-mem-ref-chip is-contradicts')[0]
+  const updatedRelatedChip = findAll(updatedCards[0], n => n.props?.className === 'kode-mem-ref-chip' && n.props?.['data-relation'] === 'related')[0]
+  assert.match(visibleText(updatedConflictChip), /缩放窗口时立即同步刷新终端缓冲区/)
+  assert.match(visibleText(updatedRelatedChip), /终端帧攒批 16ms 节流约定/)
+
+  // 4) Clicking "在已入库中查看" inside the preview locates and highlights the conflicting fact in the facts list
+  const openInFactsBtn = findAll(preview, n => n.type === 'Button' && visibleText(n) === '在已入库中查看')[0]
+  openInFactsBtn.props.onClick()
+  harness.render()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  harness.render()
+  tree = harness.render()
+  const factCards = findAll(tree, n => n.type === 'li' && n.props?.['data-fact'] === 'true')
+  assert.equal(factCards[0].props['data-highlighted'], 'true', 'conflicting target fact is highlighted in facts tab')
+})
+
+test('parseMemorySections enforces strict monotonic Rule -> Why -> How order without scrambling on duplicate or out-of-order headings', () => {
+  const harness = createMemoryHarness()
+
+  // 1) Duplicate **Rule:** or **Why:** or **How:** stays verbatim inside the active section
+  const dupRule = harness.parseMemorySections('**Rule:**\nPrimary rule.\n**Rule:**\nNested literal rule.\n\n**Why:**\nReason.')
+  assert.deepEqual(Array.from(dupRule.sections, s => s.key), ['Rule', 'Why'])
+  assert.equal(dupRule.sections[0].raw.trim(), 'Primary rule.\n**Rule:**\nNested literal rule.')
+  assert.equal(dupRule.sections[1].raw, 'Reason.')
+
+  // 2) Backwards **Rule:** inside **Why:** or **Why:** after **How:** never creates out-of-order section pills
+  const backwards = harness.parseMemorySections([
+    '**Rule:**',
+    'Main rule.',
+    '**Why:**',
+    'Primary reason.',
+    '**Rule:**',
+    'Repeated rule heading inside Why.',
+    '**How:**',
+    '1. First step.',
+    '**Why:**',
+    'Out-of-order Why after How.',
+    '**How:**',
+    'Duplicate How after How.',
+  ].join('\n'))
+  assert.deepEqual(Array.from(backwards.sections, s => s.key), ['Rule', 'Why', 'How'])
+  assert.match(backwards.sections[1].raw, /Primary reason\.\n\*\*Rule:\*\*\nRepeated rule heading inside Why\./)
+  assert.match(backwards.sections[2].raw, /1\. First step\.\n\*\*Why:\*\*\nOut-of-order Why after How\.\n\*\*How:\*\*\nDuplicate How after How\./)
+
+  // 3) Valid monotonic subsets (Rule -> How without Why) continue to split cleanly
+  const ruleHow = harness.parseMemorySections('**Rule:**\nDirect rule.\n\n**How:**\n1. Apply.')
+  assert.deepEqual(Array.from(ruleHow.sections, s => s.key), ['Rule', 'How'])
 })

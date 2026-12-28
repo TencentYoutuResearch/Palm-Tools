@@ -188,7 +188,7 @@ fn stop_output(hook: &HookInput, backend: &str) -> Result<Option<String>> {
     let cwd = hook.cwd.as_deref().unwrap_or_else(|| Path::new(""));
     let scope = project_scope(cwd);
     let reason = format!(
-        "当前 {backend} 会话（目录提示 {scope}）出现长期规范或显式记忆请求。先用 memory_search 查重，确有长期价值时调用 memory_propose(body=结论和原因, evidence=[依据])。由服务端绑定作者和范围。工具不可用、已有等价事实、out_of_energy 或无需沉淀时直接结束。"
+        "当前 {backend} 会话（目录提示 {scope}）出现长期规范或显式记忆请求。先用 memory_search 查重，确有长期价值时调用 memory_propose(rule=结论, why=原因, how=可选步骤, evidence=[依据])。由服务端绑定作者和范围。工具不可用、已有等价事实、out_of_energy 或无需沉淀时直接结束。"
     );
 
     Ok(Some(

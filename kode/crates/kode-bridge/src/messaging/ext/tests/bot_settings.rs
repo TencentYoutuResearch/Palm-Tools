@@ -370,14 +370,14 @@ async fn bot_memory_overrides_global_and_keeps_author_project_and_private_scope(
         .unwrap()
         .status()
         .is_success());
-    tool("memory_propose", json!({"body":"Private fact for the isolated bot."}))
+    tool("memory_propose", json!({"rule": "Private fact for the isolated bot.", "why": "Verified by the fixture."}))
         .await
         .unwrap()
         .error_for_status()
         .unwrap();
     bot["memory"]["defaultScope"] = json!("shared");
     bots(&s, json!({"action":"upsert","bot":bot})).await;
-    tool("memory_propose", json!({"body":"A shared rule for all teams."}))
+    tool("memory_propose", json!({"rule": "A shared rule for all teams.", "why": "Verified by the fixture."}))
         .await
         .unwrap()
         .error_for_status()
