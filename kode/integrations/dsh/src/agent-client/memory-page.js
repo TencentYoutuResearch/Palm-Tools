@@ -540,33 +540,55 @@
     return Array.isArray(runs) ? runs.slice(0, 0).concat(rendered) : rendered
   }
   const MEMORY_FENCE_OPEN = /^(\s*)(`{3,}|~{3,})([A-Za-z0-9_+-]*)\s*$/
-  const MEMORY_SECTION_HEAD = /^(?:#{1,4}\s+)?(?:\*\*(Rule|Why|How)\s*[:：]?\*\*\s*[:：]?|(Rule|Why|How)\s*[:：])(?:\s+(.*)|\s*)$|^#{1,4}\s+(Rule|Why|How)\s*[:：]?\s*$/
-  const MEMORY_INLINE_SECTION_PROBE = /^\*\*(?:Rule|Why|How)\s*[:：]?\*\*/
+  const MEMORY_SECTION_CANONICAL = { rule: 'Rule', why: 'Why', reason: 'Why', how: 'How' }
+  function normalizeMemorySectionKey(raw) {
+    return MEMORY_SECTION_CANONICAL[String(raw ?? '').toLowerCase()] ?? raw
+  }
+  const MEMORY_SECTION_HEAD = /^(?:#{1,4}\s+)?(?:\*\*(Rule|Why|Reason|How)\*\*\s*(?:[:：]\s*|\s+|$)|\*\*(Rule|Why|Reason|How)\s*[:：]\*\*\s*[:：]?\s*|(Rule|Why|Reason|How)\s*[:：](?!\/)\s*)(.*)$|^#{1,4}\s+(Rule|Why|Reason|How)\s*[:：]?\s*$/i
+  const MEMORY_INLINE_SECTION_PREV = /[\s。；！？，、.)）\]】]/
+  const MEMORY_INLINE_BOLD_SECTION = /^\*\*(?:Rule|Why|Reason|How)(?:\s*[:：]\*\*\s*[:：]?|\*\*\s*(?:[:：]|\s|$))/i
+  const MEMORY_INLINE_PLAIN_SECTION = /^(?:Rule|Why|Reason|How)\s*[:：](?![A-Za-z0-9_:/])/i
   const MEMORY_UL_ITEM = /^(\s*)([-*+]\s+)(.*)$/
   const MEMORY_OL_ITEM = /^(\s*)(\d+\.\s+)(.*)$/
   function splitInlineSectionLine(line) {
-    // Linear O(n) single-pass split for inline `**Rule:** ... **Why:** ...` while skipping backticks.
+    // Linear O(n) single-pass split for inline `**Rule:** ... **Why:** ...` / `...。Why: ...`
+    // while skipping backticks and avoiding false splits inside words, URLs, or identifiers.
     const out = []
     const len = line.length
-    let segStart = 0, idx = 0
+    let segStart = 0, idx = 0, nextTick = -1
     while (idx < len) {
       const ch = line[idx]
       if (ch === '`') {
-        const close = line.indexOf('`', idx + 1)
-        idx = close > idx ? close + 1 : idx + 1
+        if (nextTick !== Infinity && nextTick <= idx) {
+          const found = line.indexOf('`', idx + 1)
+          nextTick = found === -1 ? Infinity : found
+        }
+        idx = nextTick < Infinity ? nextTick + 1 : idx + 1
         continue
       }
-      if (ch === '*' && line[idx + 1] === '*' && idx > segStart && /\s/.test(line[idx - 1])) {
-        const match = MEMORY_INLINE_SECTION_PROBE.exec(line.slice(idx, idx + 16))
-        if (match) {
-          const prev = line.slice(segStart, idx).trimEnd()
-          if (prev) out.push(prev)
-          segStart = idx
-          idx += match[0].length
+      if (idx > segStart && MEMORY_INLINE_SECTION_PREV.test(line[idx - 1])) {
+        if (ch === '*' && line[idx + 1] === '*') {
+          const match = MEMORY_INLINE_BOLD_SECTION.exec(line.slice(idx, idx + 20))
+          if (match) {
+            const prev = line.slice(segStart, idx).trimEnd()
+            if (prev) out.push(prev)
+            segStart = idx
+            idx += match[0].length
+            continue
+          }
+          idx += 2
           continue
         }
-        idx += 2
-        continue
+        if (ch === 'R' || ch === 'r' || ch === 'W' || ch === 'w' || ch === 'H' || ch === 'h') {
+          const match = MEMORY_INLINE_PLAIN_SECTION.exec(line.slice(idx, idx + 12))
+          if (match) {
+            const prev = line.slice(segStart, idx).trimEnd()
+            if (prev) out.push(prev)
+            segStart = idx
+            idx += match[0].length
+            continue
+          }
+        }
       }
       idx++
     }
@@ -747,8 +769,8 @@
       }
       const headMatch = line.match(MEMORY_SECTION_HEAD)
       if (headMatch) {
-        const key = headMatch[1] || headMatch[2] || headMatch[4]
-        const rest = (headMatch[3] ?? '').trim()
+        const key = normalizeMemorySectionKey(headMatch[1] || headMatch[2] || headMatch[3] || headMatch[5])
+        const rest = (headMatch[4] ?? '').trim()
         current = { key, lines: rest ? [rest] : [] }
         sections.push(current)
         continue
@@ -1178,7 +1200,7 @@
     const raw = String(text ?? '')
     const lines = raw.split('\n')
     const hasFence = /(?:^|\n)\s*(?:`{3,}|~{3,})/.test(raw)
-    const sectionCount = (raw.match(/(?:^|\n)\s*(?:\*\*(?:Rule|Why|How)\s*[:：]?\*\*|(?:Rule|Why|How)\s*[:：])/g) ?? []).length
+    const sectionCount = (raw.match(/(?:^|\n)\s*(?:\*\*(?:Rule|Why|Reason|How)\s*[:：]?\*\*|(?:Rule|Why|Reason|How)\s*[:：])/gi) ?? []).length
     const isLong = raw.length > 260 || lines.length > 6 || hasFence || sectionCount >= 3
     // Always render the complete safe Markdown tree first, then fold visually with a fade mask
     // so unfolding never breaks unclosed syntax.

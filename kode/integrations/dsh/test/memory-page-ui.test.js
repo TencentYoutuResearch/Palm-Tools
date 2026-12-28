@@ -1633,3 +1633,75 @@ test('P3-A/B/C/D: stable focus effects, keyboard guards, copy unmount race, same
   assert.equal(oldCode, 'echo old', 'indented fence in old diff side strips fence indent without leaking spaces')
   assert.equal(newCode, 'echo new', 'indented fence in new diff side strips fence indent without leaking spaces')
 })
+
+test('inline section split handles CJK punctuation before **Why:**/Why:/Reason:, case-insensitive labels, negative guards, and 32KiB O(n) inputs', () => {
+  const harness = createMemoryHarness({
+    summary: {
+      max_energy: 15,
+      stats: { pending: 1, active_facts: 0 },
+      energy_by_author: [],
+      pending: [{
+        id: 'cjk-why-1',
+        title: '复核问题时保留快照依据',
+        kind: 'gotcha',
+        scope: 'project:palm-sec',
+        author: 'bot:helper',
+        confidence: 0.9,
+        created: '2026-12-28T03:30:00Z',
+        body: '复核 PalmSec 问题时，以各条最新观察快照为依据，并同时列出原始标题、描述、技术证据和环境前提。**Why:** 这些内容已用于只读复核 8 条待确认问题，便于对照平台记录。',
+      }],
+    },
+  })
+
+  // 1) Exact user screenshot text renders preamble + standalone Why row with no leftover "**Why:**"
+  const tree = harness.render()
+  const preamble = findAll(tree, n => n.props?.className === 'kode-mem-md-preamble')
+  assert.equal(preamble.length, 1)
+  assert.match(visibleText(preamble[0]), /并同时列出原始标题、描述、技术证据和环境前提。$/)
+  assert.doesNotMatch(visibleText(preamble[0]), /\*\*Why:\*\*/)
+  const sectionRows = findAll(tree, n => n.props?.className === 'kode-mem-section-row')
+  assert.deepEqual(sectionRows.map(r => r.props['data-section']), ['Why'])
+  assert.match(visibleText(sectionRows[0]), /^Why这些内容已用于只读复核 8 条待确认问题，便于对照平台记录。$/)
+
+  // 2) Reason: / **Reason:** / 。Why: / ；**How:** / lowercase **why:** / **Why**: all split cleanly
+  const variants = [
+    ['前提。Reason: 便于追溯。', ['Why'], '便于追溯。'],
+    ['前提。**Reason:** 便于追溯。', ['Why'], '便于追溯。'],
+    ['前提。Why: 避免误判。', ['Why'], '避免误判。'],
+    ['前提。**Why**: 外置冒号。', ['Why'], '外置冒号。'],
+    ['前提；**How:** 运行脚本。', ['How'], '运行脚本。'],
+    ['前提。**why:** 小写标签。', ['Why'], '小写标签。'],
+    ['**Rule:** 首条规则。**reason:** 合并归入 Why；**how:** 步骤如下。', ['Rule', 'Why', 'How'], null],
+  ]
+  for (const [sample, expectedKeys, expectedWhyText] of variants) {
+    const parsed = harness.parseMemorySections(sample)
+    assert.deepEqual(Array.from(parsed.sections, s => s.key), expectedKeys, `sample failed: ${sample}`)
+    if (expectedWhyText) assert.equal(parsed.sections[0].raw.trim(), expectedWhyText, `body failed: ${sample}`)
+  }
+
+  // 3) Negative guards: inline code, mid-word, identifier, URL, and bare "why" without colon must NOT split
+  const negatives = [
+    '说明：代码里写 `**Why:**` 和 `Why: x` 不会被拆分。',
+    '变量名 somethingWhy: x 与 my_why: y 以及 http://example.com 保持原样。',
+    '问句 why do we need this 和 reason for change 不会被拆分。',
+    '对象字段 foo.rule:bar 与 why:123 不被误拆分。',
+  ]
+  for (const sample of negatives) {
+    const parsed = harness.parseMemorySections(sample)
+    assert.equal(parsed.sections.length, 0, `must not falsely split: ${sample}`)
+    assert.equal(parsed.preamble.length, 1)
+  }
+
+  // 4) Adversarial 32KiB inputs with dense CJK punctuation & bold markers remain strictly linear O(n) (< 200ms)
+  const denseBold = '。**'.repeat(11000)
+  const denseDots = '。'.repeat(32000) + 'Why: tail'
+  const denseWords = '。Why'.repeat(8000)
+  const denseTicks = '。`'.repeat(16000)
+  const t0 = performance.now()
+  harness.parseMemorySections(denseBold)
+  harness.parseMemorySections(denseDots)
+  harness.parseMemorySections(denseWords)
+  harness.parseMemorySections(denseTicks)
+  const elapsed = performance.now() - t0
+  assert.ok(elapsed < 200, `expected linear O(n) scan < 200ms on 32KiB punctuation inputs, got ${elapsed.toFixed(1)}ms`)
+})
