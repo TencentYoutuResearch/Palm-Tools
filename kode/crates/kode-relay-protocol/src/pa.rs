@@ -67,6 +67,10 @@ pub struct DeviceStateSummary {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub config_versions: std::collections::BTreeMap<String, i64>,
     pub device_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_arch: Option<String>,
     pub online: bool,
     pub workspaces: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -87,6 +91,18 @@ pub struct DeviceStateSummary {
     pub runtime: Option<PaRuntimeConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_revision: Option<String>,
+}
+
+/// Keep opaque routing identifiers out of PA device and workspace labels.
+pub fn pa_display_name(value: &str) -> Option<&str> {
+    let name = value.trim();
+    let id = name.trim_start_matches("urn:uuid:").trim_matches(['{', '}']);
+    let uuid = matches!(id.len(), 32 | 36)
+        && id.bytes().filter(|b| b.is_ascii_hexdigit()).count() == 32
+        && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    let internal = ["local-", "node-", "device-", "workspace-", "ws-", "session-"]
+        .iter().any(|prefix| name.starts_with(prefix));
+    (!name.is_empty() && !uuid && !internal).then_some(name)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -441,6 +457,18 @@ impl PaCognitiveProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_device_summary_omits_absent_labels() {
+        let payload = serde_json::json!({
+            "device_id": "desktop", "online": false, "workspaces": [],
+            "partner_tasks": [], "quotas": null
+        });
+        let summary: DeviceStateSummary = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(summary.device_name, None);
+        assert_eq!(summary.os_arch, None);
+        assert_eq!(serde_json::to_value(summary).unwrap(), payload);
+    }
 
     #[test]
     fn legacy_pa_inbox_and_ack_frames_decode_without_session_selection() {
