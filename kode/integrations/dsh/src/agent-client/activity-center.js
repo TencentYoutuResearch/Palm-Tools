@@ -940,7 +940,7 @@
             h('span', { className: 'kode-activity-section-count is-neutral' },
               kodeT('{count} 项', { count: asyncItems.length })),
             h('span', { className: 'kode-activity-section-desc' },
-              kodeT('伙伴任务与插件活动项 · 点击卡片打开 600px 详情抽屉，右下角直接处理'))),
+              kodeT('伙伴任务与插件活动项 · 点击卡片打开详情'))),
           h('ul', { className: 'kode-memory-grid kode-activity-grid', 'aria-label': kodeT('异步待办') },
             ...asyncItems.map(item => {
               if (item.kind === 'plugin') {

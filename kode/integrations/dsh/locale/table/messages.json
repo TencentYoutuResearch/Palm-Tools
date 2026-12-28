@@ -31224,14 +31224,14 @@
       "ru": "Асинхронные задачи",
       "pt": "Pendências assíncronas"
     },
-    "伙伴任务与插件活动项 · 点击卡片打开 600px 详情抽屉，右下角直接处理": {
-      "en": "Partner tasks and plugin items · click a card for the 600px detail drawer or act from the bottom right",
-      "ja": "パートナータスクとプラグイン項目 · カードをクリックすると 600px の詳細ドロワー、右下から直接処理できます",
-      "es": "Tareas de compañeros y elementos de plugins · abre el panel de 600px desde la tarjeta o actúa abajo a la derecha",
-      "fr": "Tâches de partenaires et éléments de plugins · ouvrez le panneau de 600 px depuis la carte ou agissez en bas à droite",
-      "de": "Partneraufgaben und Plugin-Einträge · Karte für den 600-px-Detailbereich öffnen oder rechts unten direkt handeln",
-      "ru": "Задачи партнёров и элементы плагинов · откройте панель 600 px по карточке или действуйте справа внизу",
-      "pt": "Tarefas de parceiros e itens de plugins · abra o painel de 600 px pelo cartão ou aja no canto inferior direito"
+    "伙伴任务与插件活动项 · 点击卡片打开详情": {
+      "en": "Partner tasks and plugin items · click a card to open details",
+      "ja": "パートナータスクとプラグイン項目 · カードをクリックして詳細を開く",
+      "es": "Tareas de compañeros y elementos de plugins · haz clic en una tarjeta para abrir los detalles",
+      "fr": "Tâches de partenaires et éléments de plugins · cliquez sur une carte pour ouvrir les détails",
+      "de": "Partneraufgaben und Plugin-Einträge · Karte für Details öffnen",
+      "ru": "Задачи партнёров и элементы плагинов · нажмите на карточку, чтобы открыть подробности",
+      "pt": "Tarefas de parceiros e itens de plugins · clique em um cartão para abrir os detalhes"
     },
     "阻塞会话项回到原会话完成；异步项可在卡片或详情中处理。": {
       "en": "Complete blocking items in their source sessions; handle async items from the card or drawer.",

@@ -6546,6 +6546,8 @@ test('活动提醒 registers the v2 sidebar entry, badge, two tabs and grouped a
   assert.ok(findNode(tree, node => node.props?.className === 'kode-memory-card-head'))
   assert.ok(findNode(tree, node => visibleText(node).includes('阻塞当前会话')))
   assert.ok(findNode(tree, node => visibleText(node).includes('异步待办')))
+  assert.ok(findNode(tree, node => visibleText(node).includes('点击卡片打开详情')))
+  assert.equal(findNode(tree, node => visibleText(node).includes('600px')), undefined)
   const tabs = []
   findNode(tree, node => {
     if (node.props?.role === 'tab') tabs.push(node)
