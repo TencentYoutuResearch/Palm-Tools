@@ -1330,3 +1330,54 @@ pub(super) fn architecture_proposal(
     }
     Ok(true)
 }
+
+pub(super) fn git_records(hub: &Hub) -> Result<(Value, Value)> {
+    let tasks = hub
+        .ext
+        .store
+        .proposals(false)?
+        .into_iter()
+        .map(|task| {
+            let mut value = json!(pa_proposal(task.clone()));
+            value["task"] = json!(task);
+            value
+        })
+        .collect::<Vec<_>>();
+    Ok((json!(tasks), json!(proposals::revisions(hub)?)))
+}
+pub(super) fn restore_git_records(hub: &Hub, tasks: Value, records: Value) -> Result<()> {
+    let invalid = |_| Error(StatusCode::BAD_REQUEST, "invalid PA Git records".into());
+    let tasks = tasks
+        .as_array()
+        .ok_or_else(|| Error(StatusCode::BAD_REQUEST, "invalid proposals".into()))?
+        .iter()
+        .map(|v| serde_json::from_value::<store::TaskRecord>(v["task"].clone()))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(invalid)?;
+    let records: Vec<kode_relay_protocol::PaRevisionRecord> =
+        serde_json::from_value(records).map_err(invalid)?;
+    for task in tasks {
+        if task.kind == "proposal"
+            && task.id.starts_with("task-")
+            && kode_protocol::valid_id(&task.id)
+            && hub
+                .ext
+                .store
+                .task(&task.id)?
+                .is_none_or(|old| old.kind == "proposal" && old.updated < task.updated)
+        {
+            hub.ext.store.save_task(&task)?;
+        }
+    }
+    let local = proposals::revisions(hub)?;
+    for record in records {
+        if local
+            .iter()
+            .find(|r| r.revision_id == record.revision_id)
+            .is_none_or(|old| old != &record && old.version <= record.version)
+        {
+            proposals::save_revision(hub, &record)?;
+        }
+    }
+    Ok(())
+}

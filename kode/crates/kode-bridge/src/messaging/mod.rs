@@ -23,6 +23,8 @@ pub(crate) use integrations::{settings as integration_settings, Settings as Inte
 pub mod agents;
 pub(crate) mod delegation_roles;
 pub(crate) mod pa_local;
+mod pa_identity;
+mod pa_git_sync;
 pub(crate) mod pa_home;
 mod pa_reflection;
 mod codebuddy_registry;
@@ -91,6 +93,7 @@ pub struct Peer {
 }
 
 pub struct Hub {
+    git_changed: Arc<tokio::sync::Notify>,
     document_sync: tokio::sync::Mutex<()>,
     reflection_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
     ext: ext::Gateway,
@@ -205,6 +208,7 @@ impl Hub {
         ctx.runtimes.open(&config.database.with_extension("runtime.sqlite"))?;
         let peers = peers::load(&store, &config)?;
         let hub = Arc::new(Self {
+            git_changed: Default::default(),
             document_sync: Default::default(),
             reflection_lock: Default::default(),
             ext: ext::Gateway::open(&config.database.with_extension("ext.sqlite"))?,

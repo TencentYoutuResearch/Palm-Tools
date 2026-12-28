@@ -1024,6 +1024,7 @@ async fn sweep_trims_the_oldest_events_once_the_database_exceeds_its_budget() {
 /// Where a client exercises a declared capability.
 fn capability_route(capability: &str) -> (reqwest::Method, &'static str) {
     match capability {
+        kode_relay_protocol::FEATURE_PA_GIT => (reqwest::Method::GET,"/api/v1/pa/git"),
         kode_relay_protocol::FEATURE_PA_CONFIG => (reqwest::Method::GET,"/api/v1/pa/config"),
         kode_relay_protocol::FEATURE_PA_REFLECTIONS => (reqwest::Method::GET,"/api/v1/pa/reflections"),
         "pairing.scopes" => (reqwest::Method::POST, "/api/v1/devices/none/pairings"),

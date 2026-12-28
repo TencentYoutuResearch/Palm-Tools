@@ -173,9 +173,9 @@ impl StateDb {
             return Ok(ReviewResult::Missing);
         };
         let mut proposal: PaGlobalProposal = serde_json::from_str(&stored)?;
-        // Architecture decisions belong to the workbench that owns the evidence.
-        // Route them through the local review handler, just like unsynced tasks.
-        if proposal.category == "architecture_smell" && proposal.status == "pending" {
+        // Rehydrated tasks still require the owning workbench's approval gate.
+        if proposal.status == "pending" && (proposal.category == "architecture_smell"
+            || serde_json::from_str::<serde_json::Value>(&stored)?["mirrored_task"] == true) {
             return Ok(ReviewResult::Missing);
         }
         if review

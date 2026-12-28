@@ -66,6 +66,7 @@ pub async fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let pairings = crate::direct_pairing::DirectPairings::default();
     let router = crate::build_router_with_pairings(ctx.clone(), pairings, hub.router());
     hub.start();
+    super::pa_git_sync::start(&hub);
     spawn_memory_git_sync();
     let cloud = crate::cloud_sync::CloudSyncManager::new(ctx.clone());
     cloud.start_saved();

@@ -29,7 +29,7 @@ pub(super) fn hash(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))
 }
 use kode_relay_protocol::{PERSONA_END as END, PERSONA_RULES as RULES, PERSONA_START as START};
-fn managed(text: &str) -> String {
+pub(super) fn managed(text: &str) -> String {
     let mut rest = text.to_owned();
     let markers: Vec<_> = text
         .match_indices("<!-- kode:pa-persona:")
@@ -93,7 +93,7 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     if reports.canonicalize().map_err(io)? != reports {
         return Err(io("unsafe reflections directory"));
     }
-    seed(&dir,"pa.json",&json!({"home_dir":dir,"reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
+    seed(&dir,"pa.json",&json!({"name":"PA","avatar":null,"reflection_enabled":true,"reflection_cron":"0 23 * * *","auto_drive_level":"l1_safe","allow_auto_fix_tests":true,"allow_auto_small_patch":true,"architecture_smell_fix_threshold":2,"signal_batch_threshold":5,"last_reflection_date":null,"last_reflection_at_ms":null,"version":1,"updated_at_ms":now_ms()}).to_string())?;
     seed(
         &dir,
         "SOP.md",
@@ -110,13 +110,21 @@ pub(super) fn config(dir: &Path) -> Result<Value> {
     if !c.is_object() {
         return Err(io("invalid pa.json"));
     }
+    super::pa_identity::normalize(&mut c)?;
     c["home_dir"] = json!(dir);
     Ok(c)
 }
 pub(super) fn save_config(dir: &Path, c: &mut Value) -> Result<()> {
     c["version"] = json!(c["version"].as_u64().unwrap_or_default().saturating_add(1));
     c["updated_at_ms"] = json!(now_ms());
-    write(dir, "pa.json", &c.to_string())
+    persist(dir, c)
+}
+pub(super) fn persist(dir: &Path, c: &Value) -> Result<()> {
+    let mut disk = c.clone();
+    for k in ["home_dir", "avatar_image", "sop_rules_count"] {
+        disk.as_object_mut().unwrap().remove(k);
+    }
+    write(dir, "pa.json", &disk.to_string())
 }
 fn cas(old: &Value, input: &Value) -> Result<()> {
     for (k, expected) in [
@@ -186,7 +194,8 @@ pub(super) fn prompt(hub: &Hub) -> String {
     let mut out = String::new();
     if let Ok(c) = config(&dir) {
         out.push_str(&format!(
-            "\n自驱级别 {}，自主补测 {}，小修 {}。observe_only 时仅观察汇报。\n",
+            "\n你的显示名称为 {}。自驱级别 {}，自主补测 {}，小修 {}。observe_only 时仅观察汇报。\n",
+            c["name"],
             c["auto_drive_level"].as_str().unwrap_or_default(),
             c["allow_auto_fix_tests"],
             c["allow_auto_small_patch"]
@@ -227,7 +236,7 @@ pub(super) fn resource(hub: &Hub, path: &str, body: Option<&Value>) -> Result<Va
     let _lock = hub.ext.approval_gate.lock();
     resource_locked(hub, path, body)
 }
-fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Result<Value> {
+pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Result<Value> {
     let dir = ensure_pa_home(hub)?;
     if path == "config" {
         let mut c = config(&dir)?;
@@ -241,7 +250,10 @@ fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Result<Value>
                     "architecture_smell_fix_threshold" | "signal_batch_threshold"
                         if v.as_u64().is_some_and(|n| n > 0 && n <= 10000) => {}
                     "reflection_cron" if Cron::parse(v.as_str().unwrap_or("")).is_ok() => {}
-                    "home_dir"
+                    "name" | "avatar" => {}
+                    "avatar_image"
+                    | "sop_rules_count"
+                    | "home_dir"
                     | "version"
                     | "expected_version"
                     | "updated_at_ms"
@@ -252,8 +264,10 @@ fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Result<Value>
                 }
                 c[k] = v.clone();
             }
+            super::pa_identity::normalize(&mut c)?;
             save_config(&dir, &mut c)?;
         }
+        super::pa_identity::decorate(&dir, &mut c);
         return Ok(c);
     }
     if let Some(name) = path.strip_prefix("files/") {
@@ -278,7 +292,12 @@ pub(crate) async fn request(ctx: Arc<Ctx>, method: &str, path: &str, body: Value
     {
         return Err(bad("missing file precondition"));
     }
-    let value = if method == "POST" && path == "reflections/run" {
+    let value = if matches!(
+        (method, path),
+        ("GET" | "PUT", "git") | ("POST", "git/sync")
+    ) {
+        super::pa_git_sync::request(&hub, method, body.clone()).await?
+    } else if method == "POST" && path == "reflections/run" {
         super::pa_reflection::run(&ctx, &hub, body.clone(), false).await?
     } else if method == "GET" || method == "PUT" && (path == "config" || path.starts_with("files/"))
     {
@@ -287,6 +306,12 @@ pub(crate) async fn request(ctx: Arc<Ctx>, method: &str, path: &str, body: Value
         return Err(bad("invalid PA request"));
     };
     if method != "GET" && body["dry_run"] != true {
+        if path == "config" && body.get("name").is_some() {
+            super::pa_identity::refresh_title(&ctx);
+        }
+        if !path.starts_with("git") {
+            super::pa_git_sync::changed(&hub);
+        }
         tokio::spawn(async move {
             sync(&ctx, &hub).await;
         });
@@ -311,7 +336,10 @@ pub(crate) async fn api(
 
 // Exchange snapshots outside the write gate. Reject stale responses and
 // concurrent local edits, even if the remote clock is ahead.
-pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
+pub(crate) async fn sync(ctx: &Ctx, hub: &Arc<Hub>) {
+    exchange(ctx, hub, false).await;
+}
+pub(crate) async fn exchange(ctx: &Ctx, hub: &Arc<Hub>, handshake: bool) {
     use crate::cloud_sync::CloudSyncManager as Cloud;
     let _sync = hub.document_sync.lock().await;
     let Some(account) = Cloud::pa_profile_account(ctx) else {
@@ -332,7 +360,46 @@ pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
         return;
     };
     let original = bases.clone();
+    let versions = Cloud::pa_request::<Value>(
+        ctx,
+        reqwest::Method::GET,
+        "document-sync",
+        None,
+        Some(&account),
+    )
+    .await
+    .and_then(|(_, r)| r.ok());
+    let reset = versions.as_ref().is_some_and(|v| v["config"].is_null());
+    let imported = read(&dir.join(".private"), "imported").ok();
+    if versions.is_some()
+        && (handshake || reset || bases["restored"] != true || bases["imported"] != json!(imported))
+    {
+        bases["imported"] = json!(imported);
+        ext::flush_pa_proposals(ctx).await;
+        if let Ok(payload) = super::pa_local::recovery_snapshot(ctx, hub, &account) {
+            bases["restored"] = json!(matches!(
+                Cloud::pa_request::<Value>(
+                    ctx,
+                    reqwest::Method::POST,
+                    "rehydrate",
+                    Some(payload),
+                    Some(&account)
+                )
+                .await,
+                Some((_, Ok(_)))
+            ));
+        }
+    }
     let mut sent = json!({});
+    if let Some(versions) = &versions {
+        if let Ok(mut git) = super::pa_git_sync::request(hub, "GET", Value::Null).await {
+            let digest = hash(&git.to_string());
+            if handshake || versions["git"].is_null() || bases["git"] != digest {
+                git["version"] = json!(now_ms());
+                sent["git"] = git;
+            }
+        }
+    }
     for path in [
         "config",
         "files/AGENT.md",
@@ -340,7 +407,9 @@ pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
         "files/MEMORY.md",
         "reflections",
     ] {
-        if path == "reflections"
+        if !handshake
+            && versions.as_ref().is_none_or(|v| v[path].is_number())
+            && path == "reflections"
             && bases[path]["stamp"].as_u64() == report_stamp(&dir)
             && bases[path]["stamp"].is_number()
         {
@@ -357,6 +426,14 @@ pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
             }
             if path != "reflections" {
                 let changed = bases[path]["local"] != fingerprint(&value);
+                if !handshake
+                    && !changed
+                    && versions
+                        .as_ref()
+                        .is_some_and(|v| v[path].is_number() && v[path] == bases[path]["remote"])
+                {
+                    continue;
+                }
                 value["base_version"] = if changed {
                     bases[path]["remote"].clone()
                 } else {
@@ -365,6 +442,10 @@ pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
             }
             sent[path] = value;
         }
+    }
+    if sent == json!({}) && original == bases {
+        ext::flush_pa_proposals(ctx).await;
+        return;
     }
     let Some((_, Ok(remote))) = Cloud::pa_request::<Value>(
         ctx,
@@ -386,6 +467,12 @@ pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
             if v == local {
                 bases[path] = json!({"stamp":local["stamp"]})
             }
+            continue;
+        }
+        if path == "git" {
+            let mut value = local.clone();
+            value.as_object_mut().unwrap().remove("version");
+            bases["git"] = json!(hash(&value.to_string()));
             continue;
         }
         let mut current = fingerprint(local);
@@ -410,6 +497,12 @@ pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
                 tracing::warn!(?error, "PA remote update deferred");
                 continue;
             }
+            if path == "config" && local["name"] != v["name"] {
+                if let Some(ctx) = hub.ctx.upgrade() {
+                    super::pa_identity::refresh_title(&ctx);
+                }
+            }
+            super::pa_git_sync::changed(hub);
             current = other;
         }
         bases[path] = json!({"local":current,"remote":version});
@@ -421,13 +514,15 @@ pub(crate) async fn sync(ctx: &Ctx, hub: &Hub) {
     drop(_gate);
     ext::flush_pa_proposals(ctx).await;
 }
-fn pristine(path: &str, v: &Value) -> bool {
+pub(super) fn pristine(path: &str, v: &Value) -> bool {
     if v["version"] != 1 {
         return false;
     }
     match path {
         "config" => {
-            v["reflection_enabled"] == true
+            v["name"] == "PA"
+                && v["avatar"].is_null()
+                && v["reflection_enabled"] == true
                 && v["reflection_cron"] == "0 23 * * *"
                 && v["auto_drive_level"] == "l1_safe"
                 && v["allow_auto_fix_tests"] == true
@@ -458,6 +553,10 @@ fn fingerprint(v: &Value) -> String {
     }
     hash(
         &json!([
+            v["name"],
+            v["avatar"],
+            v["avatar_image"],
+            v["sop_rules_count"],
             v["reflection_enabled"],
             v["reflection_cron"],
             v["auto_drive_level"],
@@ -494,10 +593,17 @@ fn apply_remote(hub: &Hub, path: &str, sent: &Value, incoming: &Value, version: 
         let name = file_name(path.strip_prefix("files/").unwrap_or(""))?;
         (format!(".{name}.json"), document(&dir, name)?)
     };
+    if path == "config" {
+        super::pa_identity::decorate(&dir, &mut current);
+    }
     if current == updated {
         current["version"] = json!(version.max(current["version"].as_i64().unwrap_or_default()));
         current.as_object_mut().unwrap().remove("content");
-        write(&dir, &file, &current.to_string())?;
+        if path == "config" {
+            persist(&dir, &current)?
+        } else {
+            write(&dir, &file, &current.to_string())?;
+        }
     }
     Ok(())
 }

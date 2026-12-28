@@ -1253,6 +1253,8 @@ pub(crate) fn build_router_with_pairings(
         .route("/api/v1/pa/runtime", axum::routing::put(messaging::pa_local::runtime))
         .route("/api/v1/pa/messages", post(messaging::pa_local::message))
         .route("/api/v1/pa/messages/:id", get(messaging::pa_local::message_state))
+        .route("/api/v1/pa/git", get(messaging::pa_home::api).put(messaging::pa_home::api))
+        .route("/api/v1/pa/git/sync", post(messaging::pa_home::api))
         .route("/api/v1/pa/config", get(messaging::pa_home::api).put(messaging::pa_home::api))
         .route("/api/v1/pa/files/:name", get(messaging::pa_home::api).put(messaging::pa_home::api))
         .route("/api/v1/pa/reflections", get(messaging::pa_home::api))
@@ -1369,14 +1371,14 @@ pub(crate) fn build_router_with_pairings(
         .layer(middleware::from_fn(auth_layer));
 
     Router::new()
-        .route("/healthz", get(|| async { Json(json!({"ok":true,"capabilities":[kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS]})) }))
+        .route("/healthz", get(|| async { Json(json!({"ok":true,"capabilities":[kode_relay_protocol::FEATURE_PA_GIT, kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS]})) }))
         .route(
             "/api/v1/healthz",
             get(|| async {
                 Json(json!({
                     "status": "ok",
                     "ok": true,
-                    "server_kind": "kode-bridge", "capabilities": [kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS],
+                    "server_kind": "kode-bridge", "capabilities": [kode_relay_protocol::FEATURE_PA_GIT, kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS],
                     "mode": "direct",
                     "version": env!("CARGO_PKG_VERSION"),
                 }))

@@ -19,12 +19,13 @@ use crate::{ApiError, Ctx};
 
 const DOCUMENT: &str = "pa-local";
 static DISPATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct LocalState {
     pa_main_session_id: Option<String>,
+    pa_session_marker: Option<String>,
     awaiting_rotated_turn: bool,
     default_backend_key: Option<String>,
     default_model: Option<String>,
@@ -485,6 +486,7 @@ pub(crate) async fn rotate_local(
     let local = LocalStore::open(ctx)?;
     recover_session(ctx, &local.store)?;
     let (revision, mut state) = load(&local.store)?;
+    state.pa_session_marker = None;
     let previous = state.pa_main_session_id.take();
     state.awaiting_rotated_turn = true;
     state.injected_profile_snapshot = None;
@@ -573,9 +575,11 @@ fn recover_session(ctx: &Ctx, store: &super::store::Store) -> Result<LocalState,
     }
     let tree = store.document(super::session_tree::DOCUMENT).map_err(fail)?;
     let links = &tree["value"]["links"];
+    let marker = state.pa_session_marker.as_deref().and_then(|id| id.parse::<u64>().ok());
     let candidate = rows.iter().filter(|row| {
         let dto = &row["dto"];
-        dto["title"] == "PA" && dto["status"] != "exited"
+        (dto["pa_main"] == true || marker.is_some_and(|id| row["local_id"] == id))
+            && dto["status"] != "exited"
             && dto["runtime_online"] != false && dto["bot_id"].is_null()
             && dto["bot_kind"] != "child" && dto["parent_session_id"].is_null()
     }).filter_map(|row| {
@@ -588,6 +592,9 @@ fn recover_session(ctx: &Ctx, store: &super::store::Store) -> Result<LocalState,
     }).max_by_key(|(rank, _)| *rank);
     let candidate_id = candidate.map(|((_, id), _)| id.to_string());
     if state.pa_main_session_id != candidate_id {
+        if candidate_id.is_some() {
+            state.pa_session_marker.clone_from(&candidate_id);
+        }
         state.pa_main_session_id = candidate_id;
         if let Some((_, dto)) = candidate {
             if state.default_backend_key.is_none() {
@@ -638,7 +645,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
     let pending_proposals_count = pending_proposals.len();
     let mut snapshot = GlobalPaSnapshot { devices: devices.clone(), pending_proposals };
     snapshot.trim_to_budget();
-    Ok(Json(json!({
+    let mut result = json!({
         "pa_state": {
             "primary_device_id": id, "pa_epoch": 0,
             "lease_expires_at_ms": null, "active_session_cursor": state.pa_main_session_id,
@@ -646,7 +653,9 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
         },
         "snapshot": snapshot, "devices": devices,
         "pending_inbox_count": state.inbox.len().saturating_sub(state.receipts.len()), "pending_proposals_count": pending_proposals_count
-    })))
+    });
+    super::pa_identity::project(local.hub.as_deref(), &mut result);
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]
@@ -979,7 +988,7 @@ async fn apply_runtime(
         snapshot = Some(slice);
         let receipt = hosted::create_dispatched_session(ctx.clone(), json!({
             "idempotency_key": remote_revision.as_ref().map(|revision| format!("pa-runtime-{revision}")),
-            "title": "PA",
+            "title": super::pa_identity::name(ctx),
             "backend_key": backend_key,
             "runtime": backend_key.as_deref().and_then(|key| key.split_once(':')).map_or("headless", |(runtime, _)| runtime),
             "model": model,
@@ -991,6 +1000,7 @@ async fn apply_runtime(
     }
     let _write = WRITES.lock().await;
     let (revision, mut state) = load(store)?;
+    state.pa_session_marker = session_id.clone();
     state.pa_main_session_id = session_id;
     if let Some(snapshot) = snapshot {
         state.injected_profile_snapshot = Some(snapshot);
@@ -1065,7 +1075,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
             ctx.clone(),
             json!({
                 "idempotency_key": format!("pa-message-{}", message.message_id),
-                "title": "PA",
+                "title": super::pa_identity::name(ctx),
                 "prompt": prompt,
                 "backend_key": routed_key(&backend, runtime),
                 "runtime": runtime.unwrap_or("headless"),
@@ -1083,6 +1093,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     let session_id = receipt["id"].as_u64().ok_or_else(|| fail("missing PA session id"))?;
     let _write = WRITES.lock().await;
     let (revision, mut state) = load(&hub.store)?;
+    state.pa_session_marker = Some(session_id.to_string());
     state.pa_main_session_id = Some(session_id.to_string());
     state.awaiting_rotated_turn = false;
     state.injected_profile_version = injected_version;
@@ -1227,8 +1238,15 @@ async fn sync_profile(ctx: &Ctx, store: &super::store::Store) -> Result<PaCognit
     if newly_bound || state.profile != before || old_version != state.relay_profile_version {
         save_profile_memory(ctx, &state.profile).await?;
         save(store, revision, &state)?;
-        if before.private_scopes != state.profile.private_scopes {
-            if let Some(hub) = ctx.node_hub.lock().upgrade() {
+        if let Some(hub) = ctx.node_hub.lock().upgrade() {
+            if before.dod_rules != state.profile.dod_rules
+                || before.taste_slots != state.profile.taste_slots
+                || before.private_scopes != state.profile.private_scopes
+                || before.episode_tombstones != state.profile.episode_tombstones
+            {
+                super::pa_git_sync::changed(&hub);
+            }
+            if before.private_scopes != state.profile.private_scopes {
                 super::pa_reflection::purge(&hub).map_err(|e| ApiError::BadRequest(e.1))?;
             }
         }
@@ -1390,6 +1408,7 @@ pub(crate) async fn update_profile(
     save(&local.store, revision, &state)?;
     drop(_write);
     if let Some(hub) = ctx.node_hub.lock().upgrade() {
+        super::pa_git_sync::changed(&hub);
         super::pa_reflection::purge(&hub).map_err(|e| ApiError::BadRequest(e.1))?;
     }
     let profile = sync_profile(&ctx, &local.store).await?;
@@ -1456,6 +1475,9 @@ async fn delete_for(ctx: &Ctx, id: Option<&str>) -> Result<Json<Value>, ApiError
     }
     state.profile.version += 1;
     save(&local.store, revision, &state)?;
+    if let Some(hub) = local.hub {
+        super::pa_git_sync::changed(&hub);
+    }
     Ok(Json(json!({"deleted": deleted})))
 }
 
@@ -1552,7 +1574,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             ) {
                 continue;
             }
-            let Some((session, workspace, is_pa, tokens)) =
+            let Some((session, workspace, tokens)) =
                 ctx.sessions
                     .lock()
                     .get(&event.session_id)
@@ -1560,7 +1582,6 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                         Some((
                             session.session_id.clone()?,
                             session.cwd.to_str()?.to_owned(),
-                            session.state.title == "PA",
                             if matches!(event.r#type.as_str(), "session.turn_finished" | "session.exited") {
                                 Some(crate::session_to_dto(session).tokens)
                             } else {
@@ -1579,7 +1600,7 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                 continue;
             };
             let runtime = event.session_id.to_string();
-            if is_pa || event.payload.get("relay").is_some()
+            if local.pa_session_marker.as_deref()==Some(runtime.as_str()) || event.payload.get("relay").is_some()
                 || ["system","injected","reflection","is_system","is_injected","system_injected","pa_reflection"].iter().any(|k|event.payload.get(k).is_some_and(|v| !v.is_null() && v!=false))
                 || matches!(event.payload["source"].as_str(),Some("system"|"relay"|"reflection"|"pa-reflection"))
                 || local.pa_main_session_id.as_deref() == Some(runtime.as_str())
@@ -1886,6 +1907,8 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         }).await.unwrap();
         let session_id = id.parse().unwrap();
         ctx.sessions.lock().get_mut(&session_id).unwrap().session_id = Some("pa-test-session".into());
+        super::super::pa_home::resource(&hub,"config",Some(&json!({"name":"阿诺"}))).unwrap();
+        ctx.sessions.lock().get_mut(&session_id).unwrap().state.title="阿诺".into();
         observe(&hub, &ctx);
         for kind in ["message", "session.turn_finished"] {
             ctx.bus.emit(serde_json::from_value(json!({
@@ -2214,3 +2237,106 @@ pub(super) fn reflection_profile(hub: &Hub) -> Option<PaCognitiveProfile> {
 
 #[cfg(test)]
 mod alter_ego_tests;
+
+pub(super) fn git_profile(hub: &Hub) -> super::pa_home::Result<PaCognitiveProfile> {
+    let mut p = load(&hub.store).map_err(ext_storage_error)?.1.profile;
+    // Activity and session excerpts stay on the originating device.
+    p.episodes.clear();
+    p.active_threads.clear();
+    Ok(p)
+}
+pub(super) fn restore_git_profile(
+    hub: &Hub,
+    mut p: PaCognitiveProfile,
+) -> super::pa_home::Result<()> {
+    let (revision, mut state) = load(&hub.store).map_err(ext_storage_error)?;
+    if git_profile(hub)? == p {
+        return Ok(());
+    }
+    PaCognitiveProfile::validate_taste_slots(&p.taste_slots).map_err(super::pa_home::bad)?;
+    p.episodes.clear();
+    p.active_threads.clear();
+    let mut local = state.profile;
+    local.version = p.version;
+    local.taste_slots = p.taste_slots.clone();
+    local.private_scopes = p.private_scopes.clone();
+    local.dod_rules = p.dod_rules.clone();
+    merge_profile(&mut local, p, &hub.store.node_id, &hub.store.node_id);
+    state.profile = local;
+    state.dirty_profile_ops.clear();
+    state.dirty_profile_ops.push_back(ProfileInput {
+        expected_version: Some(state.relay_profile_version.unwrap_or(0)),
+        taste_slots: Some(state.profile.taste_slots.clone()),
+        dod_rules: Some(state.profile.dod_rules.clone()),
+        private_scopes: Some(state.profile.private_scopes.clone()),
+    });
+    save(&hub.store, revision, &state).map_err(ext_storage_error)?;
+    if let Some(ctx) = hub.ctx.upgrade() {
+        tokio::runtime::Handle::current()
+            .block_on(save_profile_memory(&ctx, &state.profile))
+            .map_err(ext_storage_error)?;
+        crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
+    }
+    Ok(())
+}
+
+pub(super) fn recovery_snapshot(
+    ctx: &Ctx,
+    hub: &Hub,
+    account: &[String; 3],
+) -> super::pa_home::Result<Value> {
+    let (_, state) = load(&hub.store).map_err(ext_storage_error)?;
+    if state
+        .relay_profile_account
+        .as_ref()
+        .is_some_and(|a| a != account)
+    {
+        return Err(super::pa_home::bad("PA belongs to another account"));
+    }
+    let mut profile = git_profile(hub)?;
+    // Pending operations are replayed through their existing CAS outbox.
+    profile.version = state.relay_profile_version.unwrap_or_else(|| {
+        if state.dirty_profile_ops.is_empty() {
+            profile.version
+        } else {
+            0
+        }
+    });
+    let proposals = super::ext::pa_proposals(hub, false)?;
+    let revisions = super::ext::pa_revision_view(ctx, None, true)?;
+    Ok(json!({"profile":profile,"proposals":proposals,"revisions":revisions["revisions"]}))
+}
+
+// Serialize with regular dispatch. A failed delivery leaves the previous slice
+// intact so the next user turn retries the same delta.
+pub(super) async fn deliver_git_delta(ctx: Arc<Ctx>, hub: Arc<Hub>) -> Result<(), ApiError> {
+    let _dispatch = DISPATCH.lock().await;
+    let (_, state) = load(&hub.store)?;
+    let (Some(id), Some(previous)) = (state.pa_main_session_id, state.injected_profile_snapshot)
+    else {
+        return Ok(());
+    };
+    let mut current = PaProfilePromptSlice::capture(&state.profile, &hub.store);
+    current.documents = super::pa_home::prompt(&hub);
+    let Some(delta) = current.delta(&previous, state.profile.version) else {
+        return Ok(());
+    };
+    crate::hosted_sessions::post_input_route(
+        Extension(ctx),
+        Path(id.clone()),
+        Json(crate::InputReq {
+            text: Some(delta),
+            bytes_b64: None,
+            mode: None,
+        }),
+    )
+    .await?;
+    let _writes = WRITES.lock().await;
+    let (rev, mut latest) = load(&hub.store)?;
+    if latest.pa_main_session_id.as_ref() == Some(&id) {
+        latest.injected_profile_version = state.profile.version;
+        latest.injected_profile_snapshot = Some(current);
+        save(&hub.store, rev, &latest)?;
+    }
+    Ok(())
+}

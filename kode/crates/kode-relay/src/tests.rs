@@ -2205,6 +2205,7 @@ async fn pa_summary_capability_requires_an_enabled_state_store() {
             kode_relay_protocol::FEATURE_DEVICE_SUMMARY,
             kode_relay_protocol::FEATURE_PA_PARTNER_COMMS,
             kode_relay_protocol::FEATURE_PA_CONFIG,
+            kode_relay_protocol::FEATURE_PA_GIT,
             kode_relay_protocol::FEATURE_PA_REFLECTIONS,
             kode_relay_protocol::FEATURE_PA_SESSION_ROTATE,
         ] {

@@ -303,3 +303,135 @@ async fn batch_signal_threshold_dedup_and_delta() {
         409
     );
 }
+
+// Drop the whole server runtime, including upgraded sockets and HTTP keep-alives.
+#[tokio::test]
+async fn pa_reconnect_rehydrates_empty_relay() {
+    use crate::cloud_sync::CloudSyncManager;
+    use kode_relay::{build_router, identity::StaticVerifier, RelayState, RelayTimings};
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().unwrap();
+    let start = |port: u16, db: &str| {
+        let path = tmp.path().join(db);
+        let (ready, addr) = std::sync::mpsc::channel();
+        let (stop, done) = tokio::sync::oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move{
+                let relay=RelayState::new(StaticVerifier::new([("pa-token".into(),"user".into())]),RelayTimings::default()).with_state_db(path).unwrap();
+                let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await.unwrap();
+                ready.send(listener.local_addr().unwrap().port()).unwrap();
+                tokio::select!{_=done=>{},_=async{axum::serve(listener,build_router(relay)).await.unwrap()}=>panic!("unexpected shutdown")}
+            });
+        });
+        (addr.recv().unwrap(), stop, thread)
+    };
+    let (port, stop, server) = start(0, "first.sqlite");
+    let base = format!("http://127.0.0.1:{port}");
+    let ctx = crate::build_test_ctx(Default::default(), "fixture".into());
+    let hub = Hub::open(
+        super::super::Config {
+            node_id: "desktop".into(),
+            database: tmp.path().join("bridge.sqlite"),
+            peers: vec![],
+        },
+        &ctx,
+    )
+    .unwrap();
+    let config = tmp.path().join("cloud.json");
+    fs::write(&config,json!({"installation_id":"desktop","active_backend_id":"relay","backends":[{
+        "id":"relay","name":"test","server_url":base,"kind":"account_relay",
+        "account":{"issuer":"https://id.example.com","user_id":"user","access_token":"pa-token","refresh_token":"r","expires_at":crate::now_ms()+3600000}
+    }]}).to_string()).unwrap();
+    let manager = CloudSyncManager::isolated_for_test(ctx.clone(), config);
+    resource(&hub, "config", Some(&json!({"name":"阿诺"}))).unwrap();
+    resource(&hub, "files/SOP.md", Some(&json!({"content":"- verify"}))).unwrap();
+    ext::architecture_proposal(
+        &hub,
+        "fixture",
+        "fixture evidence",
+        json!({"category":"architecture_smell"}),
+    )
+    .unwrap();
+    let (rev, mut saved) = load(&hub.store).unwrap();
+    saved.default_backend_key = Some("codex".into());
+    saved.default_model = Some("fixture-model".into());
+    saved.profile.version = 7;
+    saved.relay_profile_version = Some(7);
+    saved.profile.dod_rules.push(PaDodRule {
+        id: "test".into(),
+        task_type: "rust".into(),
+        rule: "verify".into(),
+    });
+    saved
+        .profile
+        .episode_tombstones
+        .push(kode_relay_protocol::PaEpisodeTombstone {
+            episode_id: "deleted".into(),
+            deleted_at_ms: crate::now_ms() as i64,
+        });
+    save(&hub.store, rev, &saved).unwrap();
+    manager.start_saved();
+    let http = reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap();
+    let get = |path: &str| {
+        let request = http
+            .get(format!("{base}/api/v1/pa/{path}"))
+            .bearer_auth("pa-token");
+        async move {
+            request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+    let restored = || async {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let v = get("state").await;
+                if v["pa_state"]["primary_device_id"] == "desktop"
+                    && v["name"] == "阿诺"
+                    && v["pending_proposals_count"] == 1
+                    && get("document-sync").await["git"].is_number()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(get("state").await["pa_state"]["model"], "fixture-model");
+        let profile = get("profile").await;
+        assert_eq!(profile["version"], 7, "{profile}");
+        assert_eq!(profile["dod_rules"][0]["rule"], "verify");
+        assert_eq!(profile["episode_tombstones"][0]["episode_id"], "deleted");
+        assert_eq!(get("config").await["name"], "阿诺");
+        assert_eq!(get("files/SOP.md").await["content"], "- verify");
+        assert_eq!(
+            get("proposals").await["proposals"][0]["evidence"],
+            "fixture evidence"
+        );
+        assert_eq!(
+            get("revisions").await["revisions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(get("git").await["branch"], "kode-pa");
+    };
+    restored().await;
+    stop.send(()).unwrap();
+    server.join().unwrap();
+    let (_, stop, server) = start(port, "second.sqlite");
+    restored().await;
+    stop.send(()).unwrap();
+    server.join().unwrap();
+}

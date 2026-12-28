@@ -723,6 +723,7 @@ pub(super) async fn run(
         current["last_reflection_date"] = json!(day);
         current["last_reflection_at_ms"] = json!(now_ms());
         pa_home::save_config(&dir, &mut current)?;
+        super::pa_git_sync::changed(hub);
     }
     if claim
         && c["auto_drive_level"] == "l1_safe"

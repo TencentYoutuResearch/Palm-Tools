@@ -6,6 +6,7 @@ use serde_json::Value;
 pub const CAPABILITY_PA_GLOBAL: &str = "pa.global";
 pub const FEATURE_PA_HOST: &str = "pa.host.v1";
 pub const FEATURE_PA_ACTIVITY_SYNC: &str = "pa.activity-sync.v1";
+pub const FEATURE_PA_GIT:&str="pa.git.v1";
 pub const FEATURE_PA_CONFIG: &str = "pa.config.v1";
 pub const FEATURE_PA_REFLECTIONS: &str = "pa.reflections.v1";
 pub const FEATURE_PA_PARTNER_COMMS: &str = "pa.partner-comms.v1";

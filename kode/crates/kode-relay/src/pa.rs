@@ -78,13 +78,19 @@ pub(crate) async fn state(
         pending_proposals: proposals,
     };
     snapshot.trim_to_budget();
-    Ok(Json(json!({
+    let mut out=json!({
         "pa_state": pa_state,
         "snapshot": snapshot,
         "devices": devices,
         "pending_inbox_count": pending_inbox_count,
         "pending_proposals_count": pending_proposals_count,
-    })))
+    });
+    let config=db.pa_document(&caller.user_id,"config",None).map_err(storage_error)?.unwrap_or_else(||json!({"name":"PA","sop_rules_count":0}));
+    for k in ["name","avatar","avatar_image","sop_rules_count"]{
+        out[k]=config[k].clone();
+        out["pa_state"][k]=config[k].clone();
+    }
+    Ok(Json(out))
 }
 
 pub(crate) async fn rotate(
@@ -648,11 +654,12 @@ pub(crate) async fn document_sync(
         "files/SOP.md",
         "files/AGENT.md",
         "files/MEMORY.md",
-        "reflections",
+        "reflections","git",
     ] {
         if let Some(value) = input.get(path) {
             let valid = match path {
                 "config" => value["reflection_enabled"].is_boolean() && value["reflection_cron"].is_string(),
+                "git" => value["branch"].is_string() && value["auto_sync"].is_boolean(),
                 "reflections" => value["items"].is_array(),
                 _ => value["content"].as_str().is_some_and(|text| {
                     use sha2::Digest;
@@ -701,7 +708,7 @@ pub(crate) async fn documents(
             return Err(ApiError::BadRequest("invalid reflection date".into()));
         }
     }
-    let required = if path.starts_with("reflections") {
+    let required = if path.starts_with("git"){kode_relay_protocol::FEATURE_PA_GIT} else if path.starts_with("reflections") {
         kode_relay_protocol::FEATURE_PA_REFLECTIONS
     } else {
         kode_relay_protocol::FEATURE_PA_CONFIG
@@ -727,6 +734,8 @@ pub(crate) async fn documents(
             .pa_document(&caller.user_id, path, None)
             .map_err(storage_error)?
         {
+            let mut value=value;
+            if path=="git"{value.as_object_mut().unwrap().remove("version");}
             return Ok(crate::setup::response((200, value)));
         }
     }
@@ -773,4 +782,56 @@ async fn ack_wakes_registered_waiters() {
         .await
         .unwrap();
     assert!(valid_day("2024-02-29") && !valid_day("2026-02-29"));
+}
+
+pub(crate) async fn document_versions(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    let mut versions = json!({});
+    for path in [
+        "config",
+        "files/SOP.md",
+        "files/AGENT.md",
+        "files/MEMORY.md",
+        "reflections",
+        "git",
+    ] {
+        if let Some(value) = db
+            .pa_document(&caller.user_id, path, None)
+            .map_err(storage_error)?
+        {
+            versions[path] = value["version"].clone();
+        }
+    }
+    Ok(Json(versions))
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct Restore {
+    profile: PaCognitiveProfile,
+    proposals: Vec<kode_relay_protocol::PaGlobalProposal>,
+    revisions: Vec<kode_relay_protocol::PaRevisionRecord>,
+}
+pub(crate) async fn restore(
+    State(relay): State<RelayState>,
+    headers: HeaderMap,
+    Json(input): Json<Restore>,
+) -> Result<Json<Value>, ApiError> {
+    let caller = relay.authenticate(&headers).await?;
+    let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
+    db.restore_pa_snapshot(
+        &caller.user_id,
+        now_ms() as i64,
+        &input.profile,
+        &input.proposals,
+    )
+    .map_err(storage_error)?;
+    for record in input.revisions {
+        db.sync_pa_revision_summary(&caller.user_id, record)
+            .map_err(storage_error)?;
+    }
+    Ok(Json(json!({"restored":true})))
 }

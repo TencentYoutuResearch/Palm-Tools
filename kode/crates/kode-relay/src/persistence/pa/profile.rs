@@ -263,3 +263,81 @@ mod tests {
         );
     }
 }
+
+// Restore a lost account snapshot without replaying approvals or creating a new
+// configuration revision. A concurrent user edit always wins the version fence.
+impl StateDb {
+    pub(crate) fn restore_pa_snapshot(
+        &self,
+        user: &str,
+        now: i64,
+        p: &PaCognitiveProfile,
+        proposals: &[kode_relay_protocol::PaGlobalProposal],
+    ) -> Result<()> {
+        let mut db = self.0.lock();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if read(&tx, user)?.version == 0 && p.version > 0 {
+            PaCognitiveProfile::validate_taste_slots(&p.taste_slots).map_err(anyhow::Error::msg)?;
+            for (slot, value) in &p.taste_slots {
+                put(
+                    &tx,
+                    "pa_taste_slots",
+                    user,
+                    &serde_json::to_string(slot)?,
+                    now,
+                    &PaTasteProfile::from([(*slot, value.clone())]),
+                )?;
+            }
+            for rule in &p.dod_rules {
+                anyhow::ensure!(
+                    !rule.id.trim().is_empty()
+                        && !rule.task_type.trim().is_empty()
+                        && !rule.rule.trim().is_empty()
+                );
+                put(&tx, "pa_dod_rules", user, &rule.id, now, rule)?;
+            }
+            for scope in &p.private_scopes {
+                anyhow::ensure!(!scope.scope_id.trim().is_empty());
+                put(
+                    &tx,
+                    "pa_private_scopes",
+                    user,
+                    &serde_json::to_string(&(scope.scope_kind, &scope.scope_id))?,
+                    now,
+                    scope,
+                )?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO pa_profile_versions VALUES (?1,?2)",
+                params![user, p.version],
+            )?;
+        }
+        for t in &p.episode_tombstones {
+            if t.deleted_at_ms < now - kode_relay_protocol::PA_EPISODE_TOMBSTONE_TTL_MS {
+                continue;
+            }
+            tx.execute("INSERT INTO pa_episode_tombstones VALUES (?1,?2,?3) ON CONFLICT(user_id,episode_id) DO UPDATE SET deleted_at_ms=MAX(deleted_at_ms,excluded.deleted_at_ms)",params![user,t.episode_id,t.deleted_at_ms.min(now)])?;
+            tx.execute(
+                "DELETE FROM pa_episodes WHERE user_id=?1 AND id=?2",
+                params![user, t.episode_id],
+            )?;
+        }
+        if let Some(clear) = p.episodes_cleared_before_ms {
+            tx.execute("INSERT INTO pa_episode_clear_watermarks VALUES (?1,?2) ON CONFLICT(user_id) DO UPDATE SET cleared_before_ms=MAX(cleared_before_ms,excluded.cleared_before_ms)",params![user,clear.min(now)])?;
+            tx.execute("DELETE FROM pa_episodes WHERE user_id=?1 AND json_extract(body_json,'$.timestamp_ms')<=?2",params![user,clear.min(now)])?;
+        }
+        for row in proposals {
+            anyhow::ensure!(row.id.starts_with("task-") && kode_protocol::valid_id(&row.id));
+            tx.execute("INSERT INTO global_proposals(user_id,id,updated_at_ms,version,body_json) VALUES (?1,?2,?3,?4,?5)
+            ON CONFLICT(user_id,id) DO UPDATE SET version=excluded.version,updated_at_ms=excluded.updated_at_ms,body_json=excluded.body_json
+            WHERE global_proposals.version<excluded.version AND json_extract(global_proposals.body_json,'$.status')='pending'",
+            params![user,row.id,now,row.version,{
+                let mut value=serde_json::to_value(row)?;
+                value["mirrored_task"]=serde_json::Value::Bool(true);
+                value.to_string()
+            }])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}

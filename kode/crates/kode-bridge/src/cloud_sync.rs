@@ -1994,6 +1994,13 @@ impl CloudSyncManager {
             .map(|store| store.subscribe_workspace_revision());
         let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        if kind==BackendKind::AccountRelay && supports_pa_summary {
+            let ctx=self.inner.ctx.clone();
+            let hub=ctx.node_hub.lock().upgrade();
+            if let Some(hub)=hub{
+                tokio::spawn(async move{crate::messaging::pa_home::exchange(&ctx,&hub,true).await;});
+            }
+        }
         let mut pa_epoch = None;
         let mut pa_renew = tokio::time::interval(Duration::from_millis(
             kode_relay_protocol::PA_LEASE_RENEW_INTERVAL_MS as u64,
@@ -2386,6 +2393,7 @@ impl CloudSyncManager {
             capabilities.push(kode_relay_protocol::FEATURE_DISPATCH_CREATE.into());
             capabilities.push(kode_relay_protocol::FEATURE_PA_HOST.into());
             capabilities.push(kode_relay_protocol::FEATURE_PA_PARTNER_COMMS.into());
+            capabilities.push(kode_relay_protocol::FEATURE_PA_GIT.into());
             capabilities.push(kode_relay_protocol::FEATURE_PA_CONFIG.into());
             capabilities.push(kode_relay_protocol::FEATURE_PA_REFLECTIONS.into());
             capabilities.push(kode_relay_protocol::FEATURE_PA_SESSION_ROTATE.into());
@@ -4380,7 +4388,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
 
         for (url,token) in [(&bridge_base,"pa-relay-test"),(&base,"pa-token")] {
             let health:Value=http.get(format!("{url}/api/v1/healthz")).bearer_auth(token).send().await.unwrap().json().await.unwrap();
-            for cap in [kode_relay_protocol::FEATURE_PA_CONFIG,kode_relay_protocol::FEATURE_PA_REFLECTIONS] {
+            for cap in [kode_relay_protocol::FEATURE_PA_GIT,kode_relay_protocol::FEATURE_PA_CONFIG,kode_relay_protocol::FEATURE_PA_REFLECTIONS] {
                 assert!(health["capabilities"].as_array().unwrap().contains(&json!(cap)));
             }
         }

@@ -815,7 +815,7 @@ impl super::StateDb {
             db.execute(
                 "INSERT INTO pa_documents(user_id,path,version,body) VALUES(?1,?2,?3,?4)
                 ON CONFLICT(user_id,path) DO UPDATE SET version=excluded.version,body=excluded.body
-                WHERE excluded.version>pa_documents.version AND (pa_documents.version=?5 OR excluded.path='reflections')",
+                WHERE excluded.version>pa_documents.version AND (pa_documents.version=?5 OR excluded.path IN ('reflections','git'))",
                 rusqlite::params![user, path, version, value.to_string(),base],
             )?;
         }

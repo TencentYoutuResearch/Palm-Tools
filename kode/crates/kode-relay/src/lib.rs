@@ -358,12 +358,15 @@ pub fn build_router(state: RelayState) -> Router {
         .route("/api/v1/pa/threads/rotate", post(pa::rotate))
         .route("/api/v1/pa/runtime", axum::routing::put(pa::runtime))
         .route("/api/v1/pa/messages", post(pa::message))
+        .route("/api/v1/pa/git", get(pa::documents).put(pa::documents))
+        .route("/api/v1/pa/git/sync", post(pa::documents))
         .route("/api/v1/pa/config", get(pa::documents).put(pa::documents))
         .route("/api/v1/pa/files/:name", get(pa::documents).put(pa::documents))
         .route("/api/v1/pa/reflections", get(pa::documents))
         .route("/api/v1/pa/reflections/run", post(pa::documents))
         .route("/api/v1/pa/reflections/:date", get(pa::documents))
-        .route("/api/v1/pa/document-sync", post(pa::document_sync))
+        .route("/api/v1/pa/document-sync", post(pa::document_sync).get(pa::document_versions))
+        .route("/api/v1/pa/rehydrate",post(pa::restore))
         .route("/api/v1/pa/revisions", get(pa::revisions))
         .route("/api/v1/pa/revisions/:id/revert", post(pa::revert_revision))
         .route("/api/v1/pa/proposals", get(pa::proposals))
@@ -511,7 +514,7 @@ async fn healthz(axum::extract::State(state): axum::extract::State<RelayState>) 
         capabilities.push(kode_relay_protocol::FEATURE_PA_ACTIVITY_SYNC);
         capabilities.push(kode_relay_protocol::FEATURE_PA_SESSION_ROTATE);
         capabilities.push(kode_relay_protocol::FEATURE_PA_PARTNER_COMMS);
-        capabilities.extend([kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS]);
+        capabilities.extend([kode_relay_protocol::FEATURE_PA_GIT, kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS]);
     }
     Json(json!({
         "status": "ok",

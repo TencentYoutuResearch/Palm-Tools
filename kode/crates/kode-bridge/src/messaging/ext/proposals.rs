@@ -280,6 +280,7 @@ pub(super) fn create(hub: &Hub, bot: &Bot, args: Value) -> Result<Value> {
     if let Some(draft) = draft {
         launch_draft(hub, &task, draft)?;
     }
+    super::super::pa_git_sync::changed(hub);
     Ok(json!({"task_id": task.id, "task": task}))
 }
 
@@ -363,6 +364,7 @@ pub(super) fn team_propose(hub: &Hub, args: Value) -> Result<Value> {
         last_activity: now, created: now, updated: now, closed: None,
     };
     hub.ext.store.save_task(&task)?;
+    super::super::pa_git_sync::changed(hub);
     Ok(json!({"task_id":task.id,"task":task}))
 }
 
@@ -414,6 +416,7 @@ pub(super) fn save_revision(hub: &Hub, revision: &PaRevisionRecord) -> Result<()
             payload: summary,
         }
     });
+    super::super::pa_git_sync::changed(hub);
     hub.ext.store.save_pa_revision(&key, &value, account.as_ref().zip(outgoing.as_ref()))?;
     if let Some(ctx) = ctx.filter(|_| outgoing.is_some()) {
         crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
@@ -647,6 +650,7 @@ pub(super) fn review_at_version(
 ) -> Result<TaskRecord> {
     let _gate = hub.ext.approval_gate.lock();
     let store = &hub.ext.store;
+    super::super::pa_git_sync::changed(hub);
     let mut task = store
         .task(id)?
         .ok_or_else(|| Error(StatusCode::NOT_FOUND, "Proposal not found".into()))?;

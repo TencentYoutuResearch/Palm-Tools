@@ -54,8 +54,8 @@ use bindings::{
 /// an old deployment from a broken route before it sends a request. A client
 /// treats a missing name as "not available" and an absent list as an older
 /// server it must probe as before.
-pub const CAPABILITIES: [&str; 11] = [
-    kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS,
+pub const CAPABILITIES: [&str; 12] = [
+    kode_relay_protocol::FEATURE_PA_GIT, kode_relay_protocol::FEATURE_PA_CONFIG, kode_relay_protocol::FEATURE_PA_REFLECTIONS,
     // A pairing claim issues exactly the scopes the pairing requested.
     "pairing.scopes",
     // Phone tokens expire and `POST /api/v1/auth/token` rotates one.
@@ -575,6 +575,8 @@ pub fn build_router(state: ServerState) -> Router {
             "/api/v1/sessions",
             get(list_sessions).post(mobile_setup::create).put(mobile_setup::create),
         )
+        .route("/api/v1/pa/git", get(mobile_setup::pa_documents).put(mobile_setup::pa_documents))
+        .route("/api/v1/pa/git/sync", post(mobile_setup::pa_documents))
         .route("/api/v1/pa/config", get(mobile_setup::pa_documents).put(mobile_setup::pa_documents))
         .route("/api/v1/pa/files/:name", get(mobile_setup::pa_documents).put(mobile_setup::pa_documents))
         .route("/api/v1/pa/reflections", get(mobile_setup::pa_documents))
