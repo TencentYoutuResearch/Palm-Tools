@@ -697,7 +697,7 @@ test('PA identity, sidebar subtitle, and Git sync payload helpers follow Option 
 
   const gitSource = await readFile(new URL('../src/agent-client/memory-git.js', import.meta.url), 'utf8')
   assert.match(gitSource, /\['backup_pa', kodeT\('同时备份 PA 替身配置与复盘（kode-pa 分支）'\)\]/)
-  assert.match(gitSource, /role: 'switch'/)
+  assert.match(gitSource, /type: 'checkbox', checked: draft\[key\]/)
   assert.match(gitSource, /backup_pa: status\.backup_pa !== false/)
   assert.match(gitSource, /backup_pa: draft\.backup_pa !== false/)
 })

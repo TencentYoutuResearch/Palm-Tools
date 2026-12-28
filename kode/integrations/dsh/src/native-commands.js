@@ -42,8 +42,22 @@ export function humanInput(message) {
   if (!['user', 'human'].includes(message.source?.kind) || message.content.some(part => part.type !== 'text')) return undefined
   return message.content.map(part => part.text).join('\n').trim()
 }
-export function enqueueCommand(agent, line, attachments = []) {
-  agent.followup({ id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: line }, ...attachments] })
+function commandCanSteer(agent, service) {
+  if (agent.status !== 'running' || typeof agent.steer !== 'function') return false
+  try {
+    const row = agent.ctx.get?.('settings')?.describe?.()?.find?.(entry => entry.ns === 'ui-conversation')
+    if (row?.value?.busyEnter !== 'steer') return false
+  } catch { return false }
+  const adapter = service?.adapter
+  const supported = typeof adapter?.supportsSteering === 'function'
+    ? adapter.supportsSteering(agent)
+    : adapter?.supportsSteeringSession?.(agent.id)
+  return supported === true
+}
+export function enqueueCommand(agent, line, attachments = [], service) {
+  const message = { id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: line }, ...attachments] }
+  if (commandCanSteer(agent, service)) agent.steer(message)
+  else agent.followup(message)
 }
 export async function mountNativeCommands(agent, service, profile) {
   if (!agent.ctx.inject || !profile || profile.type === 'dsh' && !service.adapter.overlayContext) return
@@ -80,7 +94,7 @@ export async function mountNativeCommands(agent, service, profile) {
         if (descriptor.name === 'stop') { agent.ctx.get('sessionController').cancel({ sessionId: agent.id }); return { kind: 'success', text: '已停止当前任务。' } }
         if (descriptor.name === 'resume') return { kind: 'error', text: '请在 dsh 的 /resume 菜单中选择要恢复的原生会话。' }
         if (descriptor.name === 'new') return { kind: 'error', text: '/new 需要前端的新建会话入口。' }
-        if (descriptor.name === 'diff') { if (input) throw new Error('/diff 不接受参数。'); enqueueCommand(agent, '!git diff --no-ext-diff && git diff --cached --no-ext-diff'); await agent.ctx.sessions.flush(agent.session); return { kind: 'success' } }
+        if (descriptor.name === 'diff') { if (input) throw new Error('/diff 不接受参数。'); enqueueCommand(agent, '!git diff --no-ext-diff && git diff --cached --no-ext-diff', [], service); await agent.ctx.sessions.flush(agent.session); return { kind: 'success' } }
         if (descriptor.name === 'autocompact' && localAutocompact) {
           const current = agent.session.snapshotEvents().findLast(event => event.type === 'plugin:kode/autocompact')?.data.enabled
           if (!input || input === 'status') return { kind: 'success', text: `自动压缩：${current == null ? '跟随 Claude 配置' : current ? '开启' : '关闭'}。使用 /autocompact on 或 off 设置当前会话。` }
@@ -114,7 +128,7 @@ export async function mountNativeCommands(agent, service, profile) {
           return { kind: 'success', text: `后续请求使用 ${input} 模式。` }
         }
         if (descriptor.name === 'shell' && !input) throw new Error('请输入要执行的终端命令。')
-        enqueueCommand(agent, descriptor.name === 'shell' ? `!${rawInput.trimStart()}` : `${descriptor.kind === 'skill' && (profile.type === 'codex' || profile.protocol === 'codex') ? '$' : '/'}${descriptor.nativeName ?? descriptor.name}${input ? ` ${input}` : ''}`, attachments)
+        enqueueCommand(agent, descriptor.name === 'shell' ? `!${rawInput.trimStart()}` : `${descriptor.kind === 'skill' && (profile.type === 'codex' || profile.protocol === 'codex') ? '$' : '/'}${descriptor.nativeName ?? descriptor.name}${input ? ` ${input}` : ''}`, attachments, service)
         await agent.ctx.sessions.flush(agent.session)
         return { kind: 'success' }
       },

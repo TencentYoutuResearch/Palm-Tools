@@ -1,5 +1,6 @@
 import { matchesPublicSessionId } from './session-tree-link.js'
 /** Serve phone attachments for inline chat previews, confined to the upload root. */
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, opendir, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -51,29 +52,53 @@ export function rangeOf(header, size) {
   return start <= end && start < size ? { start, end } : null
 }
 
-async function serve(req, res, path, mime, roots, limit = Infinity, disposition) {
-  let size, file
+function revalidationHeaders(req, info, variant) {
+  const tag = `"${info.dev}-${info.ino}-${info.size}-${info.mtimeMs}-${variant}"`
+  const headers = {
+    'cache-control': 'private, max-age=0, must-revalidate',
+    'x-content-type-options': 'nosniff',
+    etag: 'W/' + tag,
+  }
+  const matches = req.headers['if-none-match']?.split(',').some(value => {
+    const token = value.trim()
+    return token === '*' || token.replace(/^W\//, '') === tag
+  })
+  return { headers, matches }
+}
+
+async function serve(req, res, path, mime, roots, limit = Infinity, disposition, signal) {
+  let info, file
   try {
     path = await realpath(path)
+    if (signal?.aborted) return
     if (roots && !roots.some(root => root && path.startsWith(root + (root.endsWith(sep) ? '' : sep)))) {
       res.writeHead(403).end()
       return
     }
     if (!(await stat(path)).isFile()) throw new Error('File unavailable')
     file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
-    const info = await file.stat()
+    info = await file.stat()
     if (!info.isFile() || info.size > limit) throw new Error('File unavailable')
-    size = info.size
   } catch {
     await file?.close().catch(() => {})
-    res.writeHead(404).end()
+    if (!signal?.aborted) res.writeHead(404).end()
     return
   }
+  if (signal?.aborted) return file.close()
+  const { size } = info
   const range = req.headers.range === undefined ? null : rangeOf(req.headers.range, size)
   const headers = {
     'accept-ranges': 'bytes',
     'cache-control': 'private, no-store',
     'x-content-type-options': 'nosniff',
+  }
+  if (signal && !disposition) {
+    const validation = revalidationHeaders(req, info, 'media')
+    Object.assign(headers, validation.headers)
+    if (validation.matches) {
+      await file.close()
+      return res.writeHead(304, headers).end()
+    }
   }
   if (req.headers.range !== undefined && !range) {
     await file.close()
@@ -110,13 +135,17 @@ async function readOpenBody(req) {
 }
 
 // Walk ancestors and descendants separately. A sibling must not grant a root.
-export async function previewSessionLineage(sessionId, links, readSession, nodeId) {
+export async function previewSessionLineage(sessionId, links, readSession, nodeId, { signal, descendantReader } = {}) {
   const localLinks = Object.entries(links).filter(([, link]) =>
     [link.child_node_id, link.parent_node_id].every(node => !node || node === nodeId))
   const visited = new Set()
-  const read = async id => {
+  const read = async (id, reader = readSession) => {
+    signal?.throwIfAborted()
     if (!id || visited.has(id) || visited.size >= 256) return null
-    const row = { id, ...await readSession(id) }
+    const session = await reader(id, signal)
+    signal?.throwIfAborted()
+    if (!session) return null
+    const row = { id, ...session }
     if ([id, ...(row.aliases ?? [])].some(alias => visited.has(alias))) return null
     for (const alias of [id, ...(row.aliases ?? [])]) visited.add(alias)
     return row
@@ -127,6 +156,7 @@ export async function previewSessionLineage(sessionId, links, readSession, nodeI
   const stableKeys = names => [...names].filter(key => !/^kode:runtime:gui:\d+$/.test(key))
   const ancestry = [start], descendants = [start]
   for (let row = start; row;) {
+    signal?.throwIfAborted()
     const names = keys(row)
     const link = (localLinks.find(([child]) => names.has(child))
       ?? localLinks.find(([child, link]) => names.has(String(link.child_id ?? ''))
@@ -134,12 +164,17 @@ export async function previewSessionLineage(sessionId, links, readSession, nodeI
     row = await read(String(link?.parent ?? link?.parent_id ?? row.parent ?? '').replace(/^kode:runtime:gui:/, ''))
     if (row) ancestry.push(row)
   }
+  const readDescendant = descendantReader ? await descendantReader(ancestry) : readSession
+  signal?.throwIfAborted()
+  if (!readDescendant) return { ancestry, related: ancestry }
   for (const row of descendants) {
+    signal?.throwIfAborted()
     const names = keys(row)
     for (const [child, link] of localLinks) {
+      signal?.throwIfAborted()
       if (!names.has(link.parent) && !(names.has(String(link.parent_id ?? ''))
         && matchesPublicSessionId(link.parent, link.parent_id, stableKeys(names)))) continue
-      const descendant = await read(String(child).replace(/^kode:runtime:gui:/, ''))
+      const descendant = await read(String(child).replace(/^kode:runtime:gui:/, ''), readDescendant)
       if (descendant) descendants.push(descendant)
     }
   }
@@ -184,8 +219,14 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
     kind: 'exact',
     path: '/api/kode/fs/' + action,
     handler: async (req, res, peer) => {
+      const controller = new AbortController()
+      const { signal } = controller
+      res.once('close', () => { if (!res.writableEnded) controller.abort() })
       const external = action === 'open-external'
-      const fail = (status, error) => external ? send(res, status, { error }) : res.writeHead(status).end()
+      const fail = (status, error) => {
+        if (signal.aborted) return
+        return external ? send(res, status, { error }) : res.writeHead(status).end()
+      }
       const admitted = admitHostRequest(ctx, req, peer)
       if ('rejection' in admitted || admitted.peer?.principal?.kind !== 'owner') return fail(403, '仅主机所有者可以打开本地文件')
       const query = new URL(req.url, 'http://localhost').searchParams
@@ -198,6 +239,7 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
         try {
           body = await readOpenBody(req)
         } catch (error) {
+          if (signal.aborted) return
           if (error.status === 413) {
             res.writeHead(413, { connection: 'close' }).end()
             req.destroy?.()
@@ -237,30 +279,36 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
       }
       if (native && (action === 'stat' || action === 'list')) {
         try {
-          const value = await backend.call(`/api/v1/sessions/${sessionId}/fs-${action}?${new URLSearchParams({ path })}`)
+          const value = await backend.call(`/api/v1/sessions/${sessionId}/fs-${action}?${new URLSearchParams({ path })}`, undefined, signal)
+          if (signal.aborted) return
           return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(req.method === 'HEAD' ? undefined : JSON.stringify(value))
         } catch (error) {
+          if (signal.aborted) return
           return res.writeHead([400, 401, 403, 404, 413, 415].includes(error.status) ? error.status : 502).end()
         }
       }
-      const session = await readSession(sessionId)
+      let session
+      try {
+        session = await readSession(sessionId, signal)
+      } catch (error) {
+        if (signal.aborted) return
+        throw error
+      }
+      if (signal.aborted) return
       if (session?.remote) return fail(404, '仅支持打开本机会话的文件')
       const cwd = typeof session === 'string' ? session : session?.cwd
       const hasCwd = typeof cwd === 'string' && isAbsolute(cwd)
       if (!hasCwd && !absoluteHtml) return fail(404, '找不到会话工作目录，请使用本机 HTML 文件的绝对路径')
       const workspace = hasCwd ? await realpath(cwd).catch(() => null) : null
-      const scope = await registeredRoots(sessionId, cwd).catch(() => [])
-      const unrestricted = scope.localPartner === true
-      const registered = Array.isArray(scope) ? scope : scope.roots ?? []
       const uploads = await realpath(join(tmpdir(), ROOT_NAME)).catch(() => null)
-      const roots = [workspace, ...(unrestricted ? [] : [uploads]),
-        ...(await Promise.all(registered.filter(isAbsolute).map(root => realpath(root).catch(() => null))))].filter(Boolean)
-      const candidates = relative ? [...new Set(roots)].map(root => resolve(root, path))
-        : [homeRelative ? join(home, path.slice(2)) : resolve(path)]
+      const absolute = relative ? null : homeRelative ? join(home, path.slice(2)) : resolve(path)
+      let roots = [workspace, uploads].filter(Boolean)
+      let scope = [], unrestricted = false
       let canonical, info
-      async function tryPaths(paths) {
+      async function tryPaths(paths, resolvedTarget = false) {
         for (const target of paths) {
-          const resolved = await realpath(target).catch(() => null)
+          const resolved = resolvedTarget ? target : await realpath(target).catch(() => null)
+          if (signal.aborted) return
           if (!resolved) continue
           if (htmlRequest && (SENSITIVE_DIR.test(target) || SENSITIVE_DIR.test(resolved))) return 403
           const inScope = unrestricted || roots.some(root => contains(root, resolved))
@@ -268,6 +316,7 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
             return hasCwd ? 403 : 404
           }
           const metadata = await stat(resolved).catch(() => null)
+          if (signal.aborted) return
           if (external || !inScope || !hasCwd) {
             if (!metadata?.isFile()) return 404
             if (!htmlPath || !HTML.test(resolved)) return 415
@@ -280,17 +329,44 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
         }
         return 404
       }
-      let result = await tryPaths(candidates)
-      if (result === 404 && relative && unrestricted) {
+      // Relative lookup starts in the workspace. Uploads and registered roots
+      // retain their scope-dependent precedence when that candidate misses.
+      let result
+      if (!htmlRequest && action !== 'list' && hasCwd && !signal.aborted) {
+        const target = relative ? workspace && resolve(workspace, path) : absolute
+        const resolved = target && await realpath(target).catch(() => null)
+        const allowed = relative ? [workspace].filter(Boolean) : roots
+        if (resolved && allowed.some(root => contains(root, resolved))) {
+          result = await tryPaths([resolved], true)
+        }
+      }
+      if (signal.aborted) return
+      // Directory navigation depends on whether the partner can go above a root.
+      if (result !== 200) {
+        scope = await registeredRoots(sessionId, cwd, signal, { relative }).catch(() => [])
+        if (signal.aborted) return
+        unrestricted = scope.localPartner === true
+        const registered = Array.isArray(scope) ? scope : scope.roots ?? []
+        roots = [workspace, ...(unrestricted ? [] : [uploads]),
+          ...(await Promise.all(registered.filter(isAbsolute).map(root => realpath(root).catch(() => null))))].filter(Boolean)
+        if (signal.aborted) return
+        const candidates = relative ? [...new Set(roots)].map(root => resolve(root, path)) : [absolute]
+        result = await tryPaths(candidates)
+      } else if (relative) {
+        roots = [workspace]
+      }
+      if (!signal.aborted && result === 404 && relative && unrestricted) {
         result = await tryPaths((await projectSearchRoots(home)).map(root => resolve(root, path)))
       }
+      if (signal.aborted) return
       if (result === 403) return fail(403, '文件不在允许访问的本机目录内')
       if (result === 415) return fail(415, '仅支持打开本地 .html 或 .htm 文件')
       if (result !== 200) return fail(404, '找不到可访问的本地 HTML 文件')
       if (external) {
         try {
           await open(canonical)
-        } catch { return send(res, 500, { error: '在外部浏览器打开 HTML 文件失败' }) }
+        } catch { return fail(500, '在外部浏览器打开 HTML 文件失败') }
+        if (signal.aborted) return
         return send(res, 200, { ok: true, path: canonical })
       }
       if (action !== 'media') {
@@ -299,6 +375,7 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
             if (!info.isDirectory()) return res.writeHead(404).end()
             if (dirname(canonical) === canonical) return res.writeHead(403).end()
             const archive = await workspaceArchive(canonical)
+            if (signal.aborted) return
             if (!archive) return res.writeHead(413).end()
             const filename = encodeURIComponent((basename(canonical) || 'workspace') + '.zip').replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16))
             return res.writeHead(200, {
@@ -312,7 +389,7 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
           if (action === 'download') {
             if (!info.isFile()) return res.writeHead(404).end()
             const filename = encodeURIComponent(basename(canonical)).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16))
-            return serve(req, res, canonical, 'application/octet-stream', unrestricted ? null : roots, Infinity, "attachment; filename*=UTF-8''" + filename)
+            return serve(req, res, canonical, 'application/octet-stream', unrestricted ? null : roots, Infinity, "attachment; filename*=UTF-8''" + filename, signal)
           }
           const describe = (name, directory, size) => {
             const mime = directory ? null : attachmentMime(name)
@@ -324,6 +401,7 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
             const entries = []
             let scanned = 0
             for await (const entry of await opendir(canonical)) {
+              if (signal.aborted) return
               if (++scanned > 2000) return res.writeHead(413).end()
               if (!entry.isDirectory() && !entry.isFile()) continue
               const child = await stat(join(canonical, entry.name)).catch(() => null)
@@ -331,13 +409,21 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
             }
             result = { entries, atRoot: dirname(canonical) === canonical || (!unrestricted && roots.includes(canonical)) }
           }
-          return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(req.method === 'HEAD' ? undefined : JSON.stringify(result))
-        } catch { return res.writeHead(404).end() }
+          if (signal.aborted) return
+          const headers = { 'content-type': 'application/json', 'cache-control': 'no-store' }
+          if (action === 'stat' && info.isFile()) {
+            const pathTag = createHash('sha256').update(canonical).digest('base64url')
+            const validation = revalidationHeaders(req, info, pathTag)
+            Object.assign(headers, validation.headers)
+            if (validation.matches) return res.writeHead(304, headers).end()
+          }
+          return res.writeHead(200, headers).end(req.method === 'HEAD' ? undefined : JSON.stringify(result))
+        } catch { return fail(404) }
       }
       const media = attachmentMime(canonical)
       const mime = media ?? (/\.(?:html?|md|markdown|txt)$/i.test(canonical) ? 'text/plain; charset=utf-8' : null)
       if (!mime) return res.writeHead(415).end()
-      return serve(req, res, canonical, mime, unrestricted ? null : roots, media ? Infinity : 4 * 1024 * 1024)
+      return serve(req, res, canonical, mime, unrestricted ? null : roots, media ? Infinity : 4 * 1024 * 1024, undefined, signal)
     },
   }))
   return () => { for (const dispose of routes.reverse()) dispose() }

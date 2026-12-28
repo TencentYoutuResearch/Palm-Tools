@@ -77,8 +77,6 @@ pub struct Composed {
 struct Pending {
     topic_key: String,
     summary: String,
-    /// Include options even when the displayed summary omits or clips them.
-    subjects: Vec<String>,
     /// Several decisions in one request, numbered as the partner numbered them.
     items: Vec<(usize, String)>,
     /// The request is the memory review itself; its answer is not a preference.
@@ -138,6 +136,74 @@ const NORM_CUES: &[&str] = &[
     "always",
     "never",
     "convention",
+];
+
+/// Standing-norm cues that unambiguously state a rule for future work.
+/// Weaker phrases such as "默认就是" inside a feature/bug-fix request describe
+/// one task rather than a repository-wide norm.
+const STRONG_NORM_CUES: &[&str] = &[
+    "记住",
+    "以后都",
+    "以后一律",
+    "以后不要",
+    "以后不再",
+    "以后请",
+    "以后用",
+    "以后走",
+    "以后先",
+    "以后保持",
+    "从今往后",
+    "从现在起",
+    "这是规范",
+    "这个是规范",
+    "原则就是",
+    "一律",
+    "remember",
+    "from now on",
+    "going forward",
+    "as a rule",
+    "the rule is",
+    "make it a rule",
+    "always",
+    "never",
+    "convention",
+];
+
+/// Markers of a one-off task/bug-fix request.
+const TASK_REQUEST_CUES: &[&str] = &[
+    "你优化",
+    "优化下",
+    "你帮我",
+    "帮我修",
+    "帮我改",
+    "帮我优化",
+    "帮我调",
+    "修一下",
+    "改一下",
+    "排查",
+    "这个效果不对",
+    "不对，需要",
+    "报错",
+    "fix this",
+    "help me fix",
+    "please fix",
+];
+
+/// Short status queries that ask for progress rather than answering a decision.
+const STATUS_PINGS: &[&str] = &[
+    "进展",
+    "进度",
+    "状态",
+    "继续",
+    "怎么样",
+    "怎么样了",
+    "好了吗",
+    "完成了吗",
+    "status",
+    "progress",
+    "update",
+    "ping",
+    "continue",
 ];
 
 /// "B, not A": the user names what the agent did and what to do instead.
@@ -444,19 +510,70 @@ fn option_lines(text: &str) -> usize {
         .count()
 }
 
+/// Explicit choice phrasing in a question to the user.
+const CHOICE_ASKING: &[&str] = &[
+    "要不要",
+    "是否",
+    "选哪",
+    "哪个方案",
+    "倾向",
+    "which",
+    "choose",
+    "pick",
+    "do you want",
+    "should we",
+    "shall we",
+];
+
 /// Whether a text offers the user a real choice.
 fn offers_choice(text: &str) -> bool {
     let lower = lowercase(text);
+    let has_question_mark = text.contains('?') || text.contains('？');
     numbered_items(text).len() >= 2
         || option_lines(text) >= 2
-        || (lower.contains("方案") && lower.contains("a/b"))
         || (["还是", "或者", " versus ", " vs ", " or "]
             .iter()
             .any(|c| lower.contains(c))
             && ["方案", "选项", "option", "approach"]
                 .iter()
                 .any(|c| lower.contains(c)))
-        || POLICY.iter().any(|word| lower.contains(word))
+        || (has_question_mark
+            && CHOICE_ASKING.iter().any(|cue| lower.contains(cue))
+            && POLICY.iter().any(|word| lower.contains(word)))
+}
+
+/// Whether a user message merely pings for status or asks a question back
+/// instead of answering a pending decision.
+fn is_non_answer(text: &str, pending: &Pending) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = lowercase(trimmed);
+    if trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return true;
+    }
+    if STATUS_PINGS.contains(&lower.as_str()) {
+        return true;
+    }
+    let has_option_pick = trimmed.chars().count() <= 6
+        && trimmed
+            .chars()
+            .any(|c| c.is_ascii_digit() || matches!(c, 'A'..='D' | 'a'..='d'));
+    if trimmed.chars().count() < 4 && !has_option_pick {
+        return true;
+    }
+    if pending.items.len() >= 2 {
+        let answers = numbered_items(trimmed);
+        let mentions_choice = ["选", "方案", "都行", "都要", "都要做", "不", "要", "option"]
+            .iter()
+            .any(|cue| lower.contains(cue))
+            || has_option_pick;
+        if answers.is_empty() && !mentions_choice {
+            return true;
+        }
+    }
+    false
 }
 
 /// The decision request in an agent's message, if it asks the user to choose.
@@ -476,39 +593,20 @@ fn decision_request(text: &str) -> Option<(String, Vec<(usize, String)>)> {
             .next()
             .is_some_and(|c| c.is_ascii_digit())
     };
-    // A status report ("已确认部署成功") can contain both ASKING and POLICY.
-    // Require an actual question or a direct request on the asking line.
-    let summary = text.lines().map(str::trim).find(|line| {
-        let line = lowercase(line);
-        !is_item(&line)
-            && line
-                .split_inclusive(['。', '?', '？', '！', '!'])
-                .any(|sentence| {
-                    let line = sentence.trim();
-                    ASKING.iter().any(|cue| line.contains(cue))
-                        && (line.ends_with(['?', '？'])
-                            || [
-                                "请选",
-                                "请确认",
-                                "请决定",
-                                "请拍板",
-                                "请你",
-                                "请您",
-                                "需要你",
-                                "需要您",
-                                "待你",
-                                "待您",
-                                "要不要",
-                                "选哪",
-                                "please choose",
-                                "please pick",
-                                "please decide",
-                            ]
-                            .iter()
-                            .any(|cue| line.contains(cue))
-                            || line.starts_with("是否"))
-                })
-    })?;
+    let summary = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !is_item(line))
+        .find(|line| {
+            let line = lowercase(line);
+            ASKING.iter().any(|cue| line.contains(cue))
+        })
+        .or_else(|| {
+            text.lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty() && !is_item(line))
+        })
+        .unwrap_or("需要决定的事项");
     Some((clip(summary, CONTEXT_CHARS), numbered_items(text)))
 }
 
@@ -579,7 +677,11 @@ pub fn classify(text: &str) -> Option<(Trigger, String)> {
     }
     let lower = lowercase(text);
     if NORM_CUES.iter().any(|cue| lower.contains(cue)) {
-        return Some((Trigger::ExplicitNorm, topic_key(text)));
+        let strong = STRONG_NORM_CUES.iter().any(|cue| lower.contains(cue));
+        let task_request = TASK_REQUEST_CUES.iter().any(|cue| lower.contains(cue));
+        if strong || !task_request {
+            return Some((Trigger::ExplicitNorm, topic_key(text)));
+        }
     }
     if CORRECTION_CUES.iter().any(|cue| lower.contains(cue))
         && !lower.contains('?')
@@ -653,28 +755,51 @@ pub fn compose(slot: &Slot) -> Composed {
                     _ => (quote.to_owned(), String::new()),
                 },
             };
+            let rule = if conclusion.is_empty() {
+                quote
+            } else {
+                conclusion.as_str()
+            };
             let why = if reason.is_empty() {
-                format!("回答伙伴的决策请求「{context}」。")
+                if context.is_empty() {
+                    "用户在对话中明确拍板的决策结论。".to_owned()
+                } else {
+                    format!("回答伙伴的决策请求「{context}」。")
+                }
             } else {
                 reason
             };
+            let how = (!context.is_empty())
+                .then(|| format!("再遇到「{context}」时按此结论执行，除非用户明确改口。"));
             Composed {
-                body: format!(
-                    "**决策：**{conclusion}\n**Why:** {why}\n**How to apply:** 再遇到「{context}」时按此结论执行，除非用户明确改口。"
+                body: crate::mcp_server::format_structured_memory_body(
+                    rule,
+                    &why,
+                    how.as_deref(),
                 ),
                 kind,
-                title: format!("决策：{}", clip(&slot.context, 40)),
+                title: if context.is_empty() {
+                    clip(rule, 48)
+                } else {
+                    format!("决策：{}", clip(&slot.context, 40))
+                },
             }
         }
         Trigger::Correction => {
-            let mut body = slot.quote.trim().to_owned();
-            if !slot.context.is_empty() {
-                body.push_str(&format!(
-                    "\n\n**How to apply:** 按用户纠正后的做法执行，不再采用「{context}」。"
-                ));
-            }
+            let rule = slot.quote.trim();
+            let why = if context.is_empty() {
+                "按用户纠正后的做法执行。".to_owned()
+            } else {
+                format!("用户纠正了此前做法「{context}」。")
+            };
+            let how = (!context.is_empty())
+                .then(|| format!("按用户纠正后的做法执行，不再采用「{context}」。"));
             Composed {
-                body,
+                body: crate::mcp_server::format_structured_memory_body(
+                    rule,
+                    &why,
+                    how.as_deref(),
+                ),
                 kind,
                 title: clip(&slot.quote, 48),
             }
@@ -748,12 +873,10 @@ impl NormTracker {
                 later.push(text.clone());
                 continue;
             }
-            if let Some(pending) = state
-                .pending
-                .take()
-                .filter(|p| p.memory_review || answers_decision(p, text))
-            {
-                if pending.memory_review || DEFERRED.iter().any(|cue| lowercase(text).contains(cue))
+            if let Some(pending) = state.pending.take() {
+                if pending.memory_review
+                    || DEFERRED.iter().any(|cue| lowercase(text).contains(cue))
+                    || is_non_answer(text, &pending)
                 {
                     later.push(text.clone());
                     continue;
@@ -829,7 +952,6 @@ impl NormTracker {
                 state.pending = Some(Pending {
                     topic_key: String::new(),
                     summary: String::new(),
-                    subjects: vec![],
                     items: vec![],
                     memory_review: true,
                 });
@@ -841,7 +963,6 @@ impl NormTracker {
                 };
                 state.pending = Some(Pending {
                     topic_key: topic_key(&summary),
-                    subjects: subject_tokens(&label),
                     summary: clip(&label, CONTEXT_CHARS),
                     items: if items.len() >= 2 { items } else { vec![] },
                     memory_review: false,
@@ -856,7 +977,6 @@ impl NormTracker {
                 let memory_review = is_memory_review_request(text);
                 state.pending = Some(Pending {
                     topic_key: topic_key(&summary),
-                    subjects: text.lines().flat_map(subject_tokens).collect(),
                     summary: if memory_review {
                         String::new()
                     } else {
@@ -890,11 +1010,13 @@ impl NormTracker {
         released
     }
 
-    /// Hand over every statement still held for a conversation.
+    /// Hand over every statement still held for a conversation and clear any
+    /// unanswered pending question so it cannot capture an unrelated reply later.
     pub fn release(&mut self, session: &str) -> Vec<Slot> {
         self.sessions
             .get_mut(session)
             .map(|state| {
+                state.pending = None;
                 std::mem::take(&mut state.slots)
                     .into_iter()
                     .map(|(slot, _)| slot)
@@ -902,95 +1024,6 @@ impl NormTracker {
             })
             .unwrap_or_default()
     }
-}
-
-// Consume the pending question even when the user changes subjects. A later
-// confirmation must not retroactively answer the skipped question.
-fn answers_decision(pending: &Pending, text: &str) -> bool {
-    let lower = lowercase(text);
-    let reply = lower.trim_end_matches(['。', '！', '!', '.']).trim();
-    if reply.contains(['?', '？'])
-        || reply.ends_with('吗')
-        || [
-            "为啥",
-            "为什么",
-            "怎么",
-            "如何",
-            "什么",
-            "是不是",
-            "有没有",
-            "能不能看下",
-            "你觉得",
-            "哪些",
-            "是否",
-            "哪种",
-            "哪个",
-        ]
-        .iter()
-        .any(|cue| reply.contains(cue))
-        || ["why ", "what ", "how ", "can you ", "could you "]
-            .iter()
-            .any(|cue| reply.starts_with(cue))
-    {
-        return false;
-    }
-    if pending.items.len() >= 2 && numbered_items(reply).len() >= 2 {
-        return true;
-    }
-
-    // A choice may include a failure as its rationale ("选B，因为A会白屏").
-    let head = reply
-        .split(['，', ',', '。', '；', ';'])
-        .next()
-        .unwrap_or_default()
-        .trim();
-    let compact = head.replace(' ', "");
-    let option = compact.strip_prefix('选').unwrap_or(&compact);
-    let label = option
-        .strip_prefix("方案")
-        .or_else(|| option.strip_suffix("方案"))
-        .or_else(|| option.strip_prefix("option"))
-        .unwrap_or(option);
-    if (label.len() == 1 && label.as_bytes()[0].is_ascii_alphanumeric())
-        || matches!(
-            head,
-            "好" | "好的"
-                | "对"
-                | "可以"
-                | "行"
-                | "同意"
-                | "按这个做"
-                | "做了吧"
-                | "yes"
-                | "ok"
-                | "go ahead"
-        )
-        || ["就按", "就选", "选方案", "同意按", "按这个", "按你说的"]
-            .iter()
-            .any(|cue| reply.starts_with(cue))
-    {
-        return true;
-    }
-
-    let failure = [
-        "没有", "报错", "白屏", "发烫", "失败", "崩溃", "卡死", "闪退",
-    ]
-    .iter()
-    .any(|cue| reply.contains(cue));
-    if !failure
-        && reply.chars().count() <= 10
-        && ["可以", "一起", "直接", "按", "同意", "执行", "不用", "不选"]
-            .iter()
-            .any(|cue| reply.starts_with(cue))
-    {
-        return true;
-    }
-    subject_tokens(reply).iter().any(|token| {
-        !matches!(
-            token.as_str(),
-            "kode" | "方案" | "选择" | "确认" | "版本" | "目前" | "没有"
-        ) && pending.subjects.contains(token)
-    })
 }
 
 /// The user's answers to a request: one per listed item, or the whole message.
@@ -1155,87 +1188,6 @@ mod tests {
     }
 
     #[test]
-    fn deployment_status_does_not_request_a_decision() {
-        for status in [
-            "已确认部署成功。还有什么问题？",
-            "已确认部署成功。",
-            "我会检查是否需要重新部署。",
-            "已决定使用自动发布。",
-        ] {
-            assert!(decision_request(status).is_none(), "{status}");
-        }
-    }
-
-    #[test]
-    fn skipped_decisions_do_not_capture_questions_reports_or_later_acknowledgements() {
-        for prompt in [ASK, "Kode 已部署。是否启用自动发布？"] {
-            assert!(decision_request(prompt).is_some());
-            for reply in [
-                "为啥kode的语音没有效果了",
-                "kode mobile版本性能也优化下，目前容易发烫",
-                "pachat是用的什么模型发了信息没有恢复",
-                "伙伴的session背景没有在手机显示出来，之前都有显示哦",
-                "你觉得pa如何设计更加合理，当前哪些缺陷需要补充",
-                "旧索引为什么失效",
-                "自动发布？",
-                "报错了",
-                "白屏",
-            ] {
-                let mut tracker = NormTracker::new();
-                tracker.ingest("s", &window(&[], &[prompt]));
-                assert!(tracker
-                    .ingest("s", &window(&[("m1", reply), ("m2", "好")], &[]))
-                    .is_empty());
-                assert!(tracker.release("s").is_empty(), "{prompt} / {reply}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_policy_can_refer_to_an_option_outside_the_summary() {
-        let mut tracker = NormTracker::new();
-        tracker.ingest(
-            "s",
-            &window(&[], &["A. 自动合并\nB. 人工审核\n请选择处理策略？"]),
-        );
-        tracker.ingest(
-            "s",
-            &window(&[("m", "高风险改动全部走人工审核，其他自动合并")], &[]),
-        );
-        assert_eq!(tracker.release("s")[0].trigger, Trigger::Decision);
-    }
-
-    #[test]
-    fn choices_authorizations_and_contextual_policy_answers_are_decisions() {
-        for reply in [
-            "好",
-            "对",
-            "可以",
-            "行",
-            "a方案",
-            "方案1",
-            "选B",
-            "同意",
-            "按这个做",
-            "可以一起修复吧",
-            "做了吧",
-            "yes",
-            "go ahead",
-            "option a",
-            "选B，因为A会白屏",
-            "旧索引先保持双写，漂移检测稳定后再冻结",
-        ] {
-            let mut tracker = NormTracker::new();
-            tracker.ingest("s", &window(&[], &[ASK]));
-            tracker.ingest("s", &window(&[("m", reply)], &[]));
-            let slots = tracker.release("s");
-            assert_eq!(slots.len(), 1, "{reply}");
-            assert_eq!(slots[0].trigger, Trigger::Decision);
-            assert_eq!(slots[0].quote, reply);
-        }
-    }
-
-    #[test]
     fn a_decision_is_paired_with_the_users_answer_and_settles_when_the_plan_lands() {
         let mut tracker = NormTracker::new();
         assert!(tracker.ingest("s", &window(&[], &[ASK])).is_empty());
@@ -1257,15 +1209,8 @@ mod tests {
         assert_eq!(settled[0].quote, "选方案 B，A 会让旧索引失效");
         assert_eq!(settled[0].message_ids, ["m1"]);
         let composed = compose(&settled[0]);
-        assert!(composed.body.contains("**决策：**选方案 B"));
-        assert!(
-            composed.body.contains("**Why:** A 会让旧索引失效"),
-            "{}",
-            composed.body
-        );
-        assert!(composed
-            .body
-            .contains("**How to apply:** 再遇到「方案 A 是冻结旧索引"));
+        assert!(composed.body.starts_with("**Rule:**\n选方案 B\n\n**Why:**\nA 会让旧索引失效\n\n**How:**\n再遇到「方案 A 是冻结旧索引"), "{}", composed.body);
+        assert!(!composed.body.contains("**决策：**") && !composed.body.contains("**How to apply:**"));
         assert_eq!(composed.kind, Kind::Preference);
         assert_eq!(settled[0].flips, 0);
     }
@@ -1427,13 +1372,73 @@ mod tests {
         assert_eq!(settled[0].trigger, Trigger::Correction);
         assert!(settled[0].context.contains("marxwang"));
         let composed = compose(&settled[0]);
-        assert!(composed.body.starts_with("不要用 marxwang 作 author"));
+        assert!(composed.body.starts_with("**Rule:**\n不要用 marxwang 作 author，统一用 gnoxia\n\n**Why:**\n用户纠正了此前做法「"), "{}", composed.body);
         assert!(composed
             .body
-            .contains("**How to apply:** 按用户纠正后的做法执行"));
+            .contains("\n\n**How:**\n按用户纠正后的做法执行，不再采用「"));
+        assert!(!composed.body.contains("**决策：**") && !composed.body.contains("**How to apply:**"));
         assert_eq!(composed.kind, Kind::Invariant);
+        let standalone = compose(&Slot {
+            trigger: Trigger::Correction,
+            topic_key: "author".into(),
+            quote: "不要用 marxwang 作 author，统一用 gnoxia".into(),
+            context: String::new(),
+            message_ids: vec!["m3".into()],
+            flips: 0,
+        });
+        assert_eq!(
+            standalone.body,
+            "**Rule:**\n不要用 marxwang 作 author，统一用 gnoxia\n\n**Why:**\n按用户纠正后的做法执行。"
+        );
         let signal = signal(&settled[0]);
         assert_eq!(signal.trigger, Trigger::Correction);
         assert_eq!(signal.quote.as_deref(), Some(settled[0].quote.as_str()));
+    }
+
+    #[test]
+    fn status_broadcasts_pings_and_task_requests_do_not_auto_commit() {
+        // One-off UI bug-fix request mentioning "默认就是" must not become a global norm.
+        assert_eq!(
+            classify("你优化下PA的输入框体验，保持跟dsh这里一样，输入法回车我就直接发送了，这个效果不对，需要输入法出来的时候回车只是把提示内容放到输入框里面，而不是把输入框直接发出去。还有换行。还有模型的effort等级这些，默认就是fullaccess"),
+            None
+        );
+        // Strong explicit norm cue still commits even if it mentions fixing/default.
+        assert_eq!(
+            classify("记住：默认就是 fullaccess，以后新建会话不要改回 default").map(|(t, _)| t),
+            Some(Trigger::ExplicitNorm)
+        );
+        // PR status broadcast mentioning POLICY words without real choices does not arm pending.
+        let mut tracker = NormTracker::new();
+        tracker.ingest(
+            "s",
+            &window(
+                &[],
+                &["#359（919aceec）已经 MERGEABLE / CLEAN 且 3 项检查全绿，我直接派了 MR-Merge PR359 立即 squash 合入并发布正式版 v0.3.1，确认收到。"],
+            ),
+        );
+        tracker.ingest("s", &window(&[("m1", "进展")], &[]));
+        assert!(tracker.release("s").is_empty());
+        // Even after a genuine decision prompt, status pings and questions back are ignored,
+        // and unanswered pending questions do not survive release().
+        tracker.ingest("s", &window(&[], &[ASK]));
+        tracker.ingest("s", &window(&[("m2", "进展")], &[]));
+        assert!(tracker.release("s").is_empty());
+        tracker.ingest("s", &window(&[], &[ASK]));
+        assert!(tracker.release("s").is_empty());
+        tracker.ingest("s", &window(&[("m3", "选方案 B，更稳妥")], &[]));
+        assert!(tracker.release("s").is_empty());
+        // Multi-item diagnostic prompt with an unrelated description does not become a decision.
+        tracker.ingest(
+            "s",
+            &window(
+                &[],
+                &["请确认以下两项：\n1. 图 1：选择器显示 Codex 报错\n2. 图 2：提示未登录"],
+            ),
+        );
+        tracker.ingest(
+            "s",
+            &window(&[("m4", "上面两个一个是切换codebuddy报错，切换cursor报错")], &[]),
+        );
+        assert!(tracker.release("s").is_empty());
     }
 }

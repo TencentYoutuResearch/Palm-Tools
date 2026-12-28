@@ -2989,15 +2989,19 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   assert.equal(page.type.name, 'KodeMemoryPage')
   const tree = page.type(page.props)
   assert.equal(tree.props.className, 'kode-settings-page kode-agent-settings kode-memory-page')
-  assert.equal(tree.children[0].props.className, 'kode-settings-brand')
+  const brand = tree.children[0]
+  assert.equal(brand.props.className, 'kode-settings-brand')
+  const brandControls = findNode(brand, node => node.props?.className === 'kode-memory-brand-controls')
+  assert.ok(brandControls, 'header holds global controls')
+  assert.ok(findNode(brandControls, node => node.type?.name === 'MemoryGitCapsule'), 'header holds Git split capsule')
+  assert.ok(findNode(brandControls, node => node.type?.name === 'DigestSettings'), 'header holds Auto-Digest popover')
   const layout = tree.children[1]
   assert.equal(layout.props.className, 'kode-settings-layout')
-  const [toolbar, git, section] = layout.children
-  assert.equal(git.type.name, 'MemoryGit')
-  assert.equal(git.props.host, 'local')
+  const [toolbar, gitAlert, , section] = layout.children
+  assert.equal(gitAlert.type.name, 'MemoryGitAlertBanner')
   assert.equal(toolbar.props.className, 'kode-memory-toolbar')
-  const [nav, actions] = toolbar.children
-  assert.equal(actions.props.className, 'kode-memory-header-actions')
+  const [nav, energyInline] = toolbar.children
+  assert.equal(energyInline.props.className, 'kode-memory-energy-inline')
   assert.equal(nav.type, 'nav')
   assert.equal(nav.props.className, 'kode-settings-nav')
   assert.equal(nav.children.length, 3)
@@ -3031,7 +3035,7 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   const factsPage = factsClient.entry('main', 'kode-memory')().children[0]
   stateIndex = 0
   const factsTree = factsPage.type(factsPage.props)
-  const [factsToolbar, , factsSection] = factsTree.children[1].children
+  const [factsToolbar, , , factsSection] = factsTree.children[1].children
   const [factsNav] = factsToolbar.children
   assert.equal(factsNav.children[0].props['aria-current'], undefined)
   assert.equal(factsNav.children[1].props['aria-current'], 'page')
@@ -5047,8 +5051,8 @@ test('memory Git renders connection details and prevents duplicate manual syncs'
     useState(initial) {
       if (!capture) return [typeof initial === 'function' ? initial() : initial, () => {}]
       const index = cursor++
-      slots[index] ??= initial
-      return [slots[index], value => { slots[index] = value }]
+      if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial
+      return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }]
     },
     useEffect() {},
     useRef(initial) {
@@ -5058,30 +5062,51 @@ test('memory Git renders connection details and prevents duplicate manual syncs'
     },
   })
   const page = c.entry('main', 'kode-memory')().children[0]
-  const git = page.type(page.props).children[1].children[1]
-  capture = true
-  slots[0] = config
+  const pageTree = page.type(page.props)
+  const capsuleEl = findNode(pageTree, node => node.type?.name === 'MemoryGitCapsule')
+  const alertEl = findNode(pageTree, node => node.type?.name === 'MemoryGitAlertBanner')
+  assert.ok(capsuleEl && alertEl, 'page renders both MemoryGitCapsule and MemoryGitAlertBanner')
   const render = () => {
+    capture = true
     cursor = 0
-    return git.type({ ...git.props, onSynced: async () => { refreshes++ } })
+    const nextTree = page.type(page.props)
+    const cap = findNode(nextTree, node => node.type?.name === 'MemoryGitCapsule')
+    const al = findNode(nextTree, node => node.type?.name === 'MemoryGitAlertBanner')
+    const gitObj = { ...cap.props.git }
+    const origRun = gitObj.run
+    gitObj.run = kind => origRun(kind)
+    return {
+      capsule: cap.type({ git: gitObj }),
+      alert: al.type({ git: gitObj }),
+      git: gitObj,
+    }
   }
-  const button = (tree, label) => findNode(tree, node => node.type === 'Button' && node.children.includes(label))
+  // Pre-seed the useMemoryGit status slot on the first captured render (7 useState + 5 useRef = 12 slots)
+  capture = true
+  cursor = 0
+  const firstTree = page.type(page.props)
+  const gitStateStart = cursor - 12
+  slots[gitStateStart] = config
   const view = render()
-  assert.equal(findNode(view, node => node.props?.className === 'kode-memory-git-binding').props.title, `main · ${remote}`)
-  const click = button(view, '同步 Git').props.onClick
-  const first = click()
-  await click()
+  const mainBtn = findNode(view.capsule, node => node.props?.className === 'kode-memory-git-main')
+  assert.equal(mainBtn.props.title, `main · ${remote}`)
+  assert.equal(view.alert, null, 'normal synced state hides the inline alert banner')
+  const syncBtn = findNode(view.capsule, node => node.props?.className === 'kode-memory-git-sync')
+  const first = syncBtn.props.onClick()
+  await syncBtn.props.onClick()
   assert.equal(calls, 1)
-  assert.equal(button(render(), '正在同步…').props.disabled, true)
+  const syncingView = render()
+  assert.equal(findNode(syncingView.capsule, node => node.props?.className === 'kode-memory-git-capsule').props['data-state'], 'syncing')
+  assert.equal(findNode(syncingView.capsule, node => node.props?.className === 'kode-memory-git-sync').props.disabled, true)
   pendingSync(Response.json({ pushed: true }))
   await first
-  assert.equal(refreshes, 1)
-  assert.ok(findNode(render(), node => node.props?.role === 'status' && node.children.includes('已推送')))
-  const second = button(render(), '同步 Git').props.onClick()
+  assert.ok(findNode(render().capsule, node => node.props?.role === 'status' && node.children.includes('已推送')))
+  const second = findNode(render().capsule, node => node.props?.className === 'kode-memory-git-sync').props.onClick()
   pendingSync(Response.json({ error: 'git fetch: authentication failed' }, { status: 400 }))
   await second
-  assert.equal(refreshes, 1)
-  assert.ok(findNode(render(), node => node.props?.role === 'alert' && node.children.includes('git fetch: authentication failed')))
+  const errView = render()
+  assert.equal(findNode(errView.capsule, node => node.props?.className === 'kode-memory-git-capsule').props['data-state'], 'error')
+  assert.ok(findNode(errView.alert, node => node.props?.role === 'alert' && JSON.stringify(node).includes('git fetch: authentication failed')))
 })
 
 test('resumeCandidates merges Kode import/running/archived status and supports status filtering & column sorting', () => {

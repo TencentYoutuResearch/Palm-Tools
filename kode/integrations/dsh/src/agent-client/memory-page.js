@@ -4,13 +4,102 @@
   // `h` wrapper never translates a value that happens to equal a dictionary key.
   function MemoryText({ value }) { return value ?? '' }
   function memorySubjectLabel(subject, key) {
+    if (subject?.type === 'auto_digest' || key === 'auto_digest' || key?.startsWith?.('auto_digest:')) return kodeT('自动总结')
     if (subject?.type === 'bot') return subject.bot_name || subject.bot_id
     // The bridge presents every non-bot scope as a project; the shared space is one of them.
     if (subject?.project_name && subject.project_name !== 'shared') return subject.project_name
     if (subject?.project_name === 'shared') return kodeT('共享记忆')
-    if (key?.startsWith('project:')) return key.slice(8)
-    if (key?.startsWith('bot:')) return key.slice(4)
+    if (key?.startsWith?.('project:')) return key.slice(8)
+    if (key?.startsWith?.('bot:')) return key.slice(4)
     return kodeT('共享记忆')
+  }
+
+  function canonicalEnergyKey(author, subject) {
+    const raw = typeof author === 'string' ? author.trim() : ''
+    if (subject?.type === 'auto_digest' || raw === 'auto_digest' || raw.startsWith('auto_digest')) return 'auto_digest'
+    if (subject?.type === 'bot' && subject.bot_id) return `bot:${subject.bot_id}`
+    if (subject?.project_name && subject.project_name !== 'shared') return `project:${subject.project_name}`
+    if (raw.startsWith('bot:') && raw.length > 4) return raw
+    if (raw.startsWith('project:') && raw !== 'project:shared' && raw.length > 8) return raw
+    return 'shared'
+  }
+
+  function canonicalMemoryItemKey(item, authorSubjectMap) {
+    if (!item) return 'shared'
+    const rawAuthor = typeof item.author === 'string' ? item.author.trim() : ''
+    if (rawAuthor.startsWith('auto_digest')) return 'auto_digest'
+    const subject = item.subject?.type === 'bot' || item.subject?.type === 'auto_digest'
+      ? item.subject
+      : (authorSubjectMap?.get?.(rawAuthor) ?? item.subject)
+    if (rawAuthor || subject) return canonicalEnergyKey(rawAuthor, subject)
+    return canonicalEnergyKey(item.scope, item.scope_subject)
+  }
+
+  function energyGroupRank(key) {
+    if (key.startsWith('bot:')) return 0
+    if (key === 'auto_digest') return 1
+    if (key.startsWith('project:')) return 2
+    return 3
+  }
+
+  function normalizeEnergyAuthors(rows, fallbackMax = 15) {
+    const groups = new Map()
+    const defaultMax = typeof fallbackMax === 'number' && fallbackMax > 0 ? fallbackMax : 15
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (!row || typeof row !== 'object') continue
+      const key = canonicalEnergyKey(row.author, row.subject)
+      const maxVal = typeof row.max === 'number' && row.max > 0 ? row.max : defaultMax
+      const energyVal = typeof row.energy === 'number' && Number.isFinite(row.energy) ? row.energy : maxVal
+      const subject = key === 'auto_digest'
+        ? { type: 'auto_digest' }
+        : (row.subject && typeof row.subject === 'object' ? row.subject : null)
+      const prev = groups.get(key)
+      if (!prev) {
+        groups.set(key, { key, author: key, energy: energyVal, max: maxVal, subject })
+      } else {
+        prev.energy = Math.min(prev.energy, energyVal)
+        prev.max = Math.max(prev.max, maxVal)
+        if (key !== 'auto_digest' && subject && (
+          !prev.subject
+          || (subject.type === 'bot' && (!prev.subject.bot_name || !prev.subject.bot_avatar) && (subject.bot_name || subject.bot_avatar))
+          || (subject.project_name && !prev.subject.project_name)
+        )) {
+          prev.subject = { ...prev.subject, ...subject }
+        }
+      }
+    }
+    const items = [...groups.values()].map(entry => {
+      const label = memorySubjectLabel(entry.subject, entry.key)
+      const ratio = Math.max(0, Math.min(1, entry.max > 0 ? entry.energy / entry.max : 1))
+      const deducted = entry.energy < entry.max
+      const state = ratio < 0.35 ? 'low' : deducted ? 'deducted' : 'full'
+      return { ...entry, label, ratio, deducted, state }
+    })
+    items.sort((a, b) => {
+      if (a.deducted !== b.deducted) return a.deducted ? -1 : 1
+      if (a.deducted && b.deducted && a.energy !== b.energy) return a.energy - b.energy
+      const rankDiff = energyGroupRank(a.key) - energyGroupRank(b.key)
+      if (rankDiff !== 0) return rankDiff
+      return a.label.localeCompare(b.label) || a.key.localeCompare(b.key)
+    })
+    return items
+  }
+
+  function shouldShowAuthorChip(scopeSubject, authorSubject, scope, author) {
+    const sameBot = scopeSubject?.type === 'bot' && authorSubject?.type === 'bot'
+      && Boolean(scopeSubject.bot_id) && scopeSubject.bot_id === authorSubject.bot_id
+    if (sameBot) return false
+    if (authorSubject?.type === 'bot' && authorSubject.bot_id && scope === `bot:${authorSubject.bot_id}`) return false
+    const scopeLabel = memorySubjectLabel(scopeSubject, scope)
+    const authorLabel = memorySubjectLabel(authorSubject, author)
+    return Boolean(
+      authorSubject?.type === 'bot'
+      || authorSubject?.type === 'auto_digest'
+      || author === 'auto_digest'
+      || author?.startsWith?.('auto_digest:')
+      || (memoryNamedAuthor(authorSubject) && authorLabel !== scopeLabel)
+      || (author && authorLabel !== scopeLabel && authorLabel !== kodeT('共享记忆')),
+    )
   }
 
   function memorySessionTarget(raw) {
@@ -21,16 +110,22 @@
   }
 
   // `differ` names the fields whose values differ between the entries an audit finding compares.
-  function MemorySources({ item, host = 'local', openSession, differ, health, rationale }) {
+  function MemorySources({ item, host = 'local', openSession, differ, health, rationale, onRefClick, refMap }) {
     const sessionRaw = typeof item.session === 'string' ? item.session.trim() : ''
     const sessionTarget = memorySessionTarget(sessionRaw)
     const canOpenSession = host === 'local' && Boolean(sessionTarget) && typeof openSession === 'function'
     const appliesTo = Array.isArray(item.applies_to) ? item.applies_to.filter(Boolean) : []
     const evidence = Array.isArray(item.evidence) ? item.evidence.filter(Boolean) : []
     const contributors = Array.isArray(item.contributors) ? item.contributors.filter(Boolean) : []
+    const contradicts = Array.isArray(item.contradicts)
+      ? [...new Set(item.contradicts.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))]
+      : []
+    const related = Array.isArray(item.related)
+      ? [...new Set(item.related.map(id => (typeof id === 'string' ? id.trim() : '')).filter(id => id && !contradicts.includes(id)))]
+      : []
     const rationaleText = typeof rationale === 'string' ? rationale.trim() : ''
     const hasHealth = Boolean(health)
-    const detailCount = (sessionRaw ? 1 : 0) + appliesTo.length + evidence.length + contributors.length + (item.ttl_days ? 1 : 0)
+    const detailCount = (sessionRaw ? 1 : 0) + appliesTo.length + evidence.length + contributors.length + (item.ttl_days ? 1 : 0) + related.length + contradicts.length
     const hasDetails = detailCount > 0 || Boolean(health?.last_verified_at || health?.last_used_at || health?.needs_review)
     const hasSourceRow = Boolean(sessionRaw || detailCount || hasHealth)
     const [open, setOpen] = useState(() => Boolean(differ && differ.size > 0))
@@ -49,6 +144,12 @@
           h('div', { className: 'kode-memory-meta-row-main' },
             hasHealth && h('span', { className: 'kode-memory-health-summary', 'data-warn': health.needs_review ? 'true' : undefined },
               kodeT('采用 {used} · 存疑 {flagged}', { used: health.useful_count ?? 0, flagged: health.invalid_count ?? 0 })),
+            contradicts.length > 0 && h('button', {
+              type: 'button',
+              className: 'kode-memory-conflict-pill',
+              'aria-expanded': open,
+              onClick: () => setOpen(value => !value),
+            }, '⚠ ', kodeT('冲突 ({n})', { n: contradicts.length })),
             sessionRaw && (canOpenSession
               ? h('button', {
                   type: 'button',
@@ -70,6 +171,14 @@
               ? (open ? kodeT('收起详情') : kodeT('详情与复核记录'))
               : (open ? kodeT('收起溯源') : kodeT('溯源与依据 ({n})', { n: detailCount })))))),
       open && hasDetails && h('div', { className: 'kode-memory-detail-box' },
+        contradicts.length > 0 && h('div', { className: 'kode-memory-detail-kv', 'data-diff': differ?.has('contradicts') || undefined },
+          h('span', { className: 'kode-memory-detail-k is-conflict' }, kodeT('冲突记忆')),
+          h('span', { className: 'kode-memory-detail-refs' },
+            ...contradicts.map(refId => h(MemoryRefChip, { key: `con-${refId}`, id: refId, relation: 'contradicts', onRefClick, refMap })))),
+        related.length > 0 && h('div', { className: 'kode-memory-detail-kv', 'data-diff': differ?.has('related') || undefined },
+          h('span', { className: 'kode-memory-detail-k' }, kodeT('关联记忆')),
+          h('span', { className: 'kode-memory-detail-refs' },
+            ...related.map(refId => h(MemoryRefChip, { key: `rel-${refId}`, id: refId, relation: 'related', onRefClick, refMap })))),
         sessionRaw && h('div', { className: 'kode-memory-detail-kv' },
           h('span', { className: 'kode-memory-detail-k' }, kodeT('来源会话')),
           canOpenSession
@@ -270,36 +379,47 @@
     pushText(textStart, len)
     return nodes
   }
-  function renderMemoryRefNode(node, opts, key) {
-    const refId = node.id
-    const rawLabel = node.label
-    const resolvedTitle = rawLabel || (opts?.refMap?.get?.(refId)?.title ? shortMemoryTitle(opts.refMap.get(refId).title).slice(0, 24) : '')
+  function MemoryRefChip({ id, label = '', relation, onRefClick, refMap }) {
+    const refId = String(id ?? '').trim()
+    const rawLabel = String(label ?? '').trim()
+    const resolvedTitle = rawLabel || (refMap?.get?.(refId)?.title ? shortMemoryTitle(refMap.get(refId).title).slice(0, 24) : '')
     const shortTag = memoryRefShortId(refId)
     const displayLabel = resolvedTitle || shortTag
     const showCodeTail = Boolean(resolvedTitle && resolvedTitle !== shortTag)
     const refTitle = rawLabel ? `${rawLabel} (${refId})` : refId
+    const chipClass = relation === 'contradicts' ? 'kode-mem-ref-chip is-contradicts' : 'kode-mem-ref-chip'
     const chipChildren = [
       h(MemoryText, { key: 'a', value: '↗ ' + displayLabel }),
       showCodeTail ? h('code', { key: 'c' }, h(MemoryText, { value: shortTag })) : null,
     ].filter(Boolean)
-    return typeof opts?.onRefClick === 'function'
+    return typeof onRefClick === 'function'
       ? h('button', {
-          key,
           type: 'button',
-          className: 'kode-mem-ref-chip',
+          className: chipClass,
           'data-ref-id': refId,
+          'data-relation': relation || undefined,
           title: refTitle,
           onClick: event => {
             event?.stopPropagation?.()
-            return opts.onRefClick({ id: refId, label: rawLabel, opener: event?.currentTarget ?? null })
+            return onRefClick({ id: refId, label: rawLabel, opener: event?.currentTarget ?? null })
           },
         }, ...chipChildren)
       : h('span', {
-          key,
-          className: 'kode-mem-ref-chip is-static',
+          className: `${chipClass} is-static`,
           'data-ref-id': refId,
+          'data-relation': relation || undefined,
           title: refTitle,
         }, ...chipChildren)
+  }
+  function renderMemoryRefNode(node, opts, key) {
+    return h(MemoryRefChip, {
+      key,
+      id: node.id,
+      label: node.label,
+      relation: node.relation,
+      onRefClick: opts?.onRefClick,
+      refMap: opts?.refMap,
+    })
   }
   function renderMemoryInlineAst(ast, opts, keyPrefix = 'i') {
     const out = []
@@ -451,39 +571,10 @@
     return Array.isArray(runs) ? runs.slice(0, 0).concat(rendered) : rendered
   }
   const MEMORY_FENCE_OPEN = /^(\s*)(`{3,}|~{3,})([A-Za-z0-9_+-]*)\s*$/
-  const MEMORY_SECTION_HEAD = /^(?:#{1,4}\s+)?(?:\*\*(Rule|Why|How)\s*[:：]?\*\*\s*[:：]?|(Rule|Why|How)\s*[:：])(?:\s+(.*)|\s*)$|^#{1,4}\s+(Rule|Why|How)\s*[:：]?\s*$/
-  const MEMORY_INLINE_SECTION_PROBE = /^\*\*(?:Rule|Why|How)\s*[:：]?\*\*/
+  const MEMORY_SECTION_HEAD = /^\*\*(Rule|Why|How):\*\*[ \t]*(.*)$/
+  const MEMORY_SECTION_ORDER = { Rule: 0, Why: 1, How: 2 }
   const MEMORY_UL_ITEM = /^(\s*)([-*+]\s+)(.*)$/
   const MEMORY_OL_ITEM = /^(\s*)(\d+\.\s+)(.*)$/
-  function splitInlineSectionLine(line) {
-    // Linear O(n) single-pass split for inline `**Rule:** ... **Why:** ...` while skipping backticks.
-    const out = []
-    const len = line.length
-    let segStart = 0, idx = 0
-    while (idx < len) {
-      const ch = line[idx]
-      if (ch === '`') {
-        const close = line.indexOf('`', idx + 1)
-        idx = close > idx ? close + 1 : idx + 1
-        continue
-      }
-      if (ch === '*' && line[idx + 1] === '*' && idx > segStart && /\s/.test(line[idx - 1])) {
-        const match = MEMORY_INLINE_SECTION_PROBE.exec(line.slice(idx, idx + 16))
-        if (match) {
-          const prev = line.slice(segStart, idx).trimEnd()
-          if (prev) out.push(prev)
-          segStart = idx
-          idx += match[0].length
-          continue
-        }
-        idx += 2
-        continue
-      }
-      idx++
-    }
-    out.push(line.slice(segStart))
-    return out
-  }
   function leadingSpaces(line) {
     let n = 0
     while (n < line.length && (line[n] === ' ' || line[n] === '\t')) n += line[n] === '\t' ? 2 : 1
@@ -551,7 +642,8 @@
         if (k >= lines.length) break
         const nextLine = lines[k]
         const nextIndent = leadingSpaces(nextLine)
-        // Nested sublist (same-type or mixed UL/OL at deeper indent)
+        // Nested sublist (same-type or mixed UL/OL at deeper indent); cap at depth < 6
+        // (7 nesting levels total: depth 0..6) to guard against stack overflow on adversarial input.
         if (depth < 6 && nextIndent > baseIndent && (MEMORY_UL_ITEM.test(nextLine) || MEMORY_OL_ITEM.test(nextLine))) {
           const sub = parseMemoryList(lines, lineOffsets, k, nextIndent, depth + 1)
           if (sub) {
@@ -623,27 +715,12 @@
   }
   function parseMemorySections(text) {
     const rawLines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
-    const normalized = []
-    let activeFence = null
-    for (const line of rawLines) {
-      if (activeFence) {
-        normalized.push(line)
-        if (memoryFenceClose(line, activeFence)) activeFence = null
-        continue
-      }
-      const openMatch = line.match(MEMORY_FENCE_OPEN)
-      if (openMatch) {
-        activeFence = openMatch[2]
-        normalized.push(line)
-        continue
-      }
-      normalized.push(...splitInlineSectionLine(line))
-    }
     const preambleLines = []
     const sections = []
     let current = null
-    activeFence = null
-    for (const line of normalized) {
+    let activeFence = null
+    let maxSectionRank = -1
+    for (const line of rawLines) {
       if (activeFence) {
         ;(current ? current.lines : preambleLines).push(line)
         if (memoryFenceClose(line, activeFence)) activeFence = null
@@ -656,10 +733,10 @@
         continue
       }
       const headMatch = line.match(MEMORY_SECTION_HEAD)
-      if (headMatch) {
-        const key = headMatch[1] || headMatch[2] || headMatch[4]
-        const rest = (headMatch[3] ?? '').trim()
-        current = { key, lines: rest ? [rest] : [] }
+      if (headMatch && MEMORY_SECTION_ORDER[headMatch[1]] > maxSectionRank) {
+        maxSectionRank = MEMORY_SECTION_ORDER[headMatch[1]]
+        const rest = headMatch[2].trim()
+        current = { key: headMatch[1], lines: rest ? [rest] : [] }
         sections.push(current)
         continue
       }
@@ -670,7 +747,8 @@
       preamble: parseMemoryBlocks(preambleLines),
       sections: sections.map(section => ({
         key: section.key,
-        raw: section.lines.join('\n').trim(),
+        // Preserve raw untrimmed lines so leading-indented fences retain their fence indent for block diff.
+        raw: section.lines.join('\n'),
         blocks: parseMemoryBlocks(section.lines),
       })),
     }
@@ -679,16 +757,27 @@
     const [expanded, setExpanded] = useState(false)
     const [copied, setCopied] = useState(false)
     const copyTimer = useRef(null)
-    useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current) }, [])
+    const alive = useRef(true)
+    useEffect(() => {
+      alive.current = true
+      return () => {
+        alive.current = false
+        if (copyTimer.current) { clearTimeout(copyTimer.current); copyTimer.current = null }
+      }
+    }, [])
     const isLong = lineCount > 5
     const folded = isLong && !expanded
     const copy = async event => {
       event?.stopPropagation?.()
       try {
         await navigator.clipboard.writeText(code)
+        if (!alive.current) return
         setCopied(true)
         if (copyTimer.current) clearTimeout(copyTimer.current)
-        copyTimer.current = setTimeout(() => setCopied(false), 1600)
+        copyTimer.current = setTimeout(() => {
+          copyTimer.current = null
+          if (alive.current) setCopied(false)
+        }, 1600)
       } catch {}
     }
     return h('div', { className: 'kode-mem-codeblock', 'data-folded': folded ? 'true' : 'false' },
@@ -815,14 +904,14 @@
         const a = oldMap.get(key) ?? ''
         const b = newMap.get(key) ?? ''
         const diff = computeDiff(a, b)
-        if (a) {
+        if (a.trim()) {
           oldRows.push(h('div', { key, className: 'kode-mem-section-row', 'data-section': key, role: 'listitem' },
             h('div', { className: 'kode-mem-section-rail' },
               h('span', { className: 'kode-mem-section-pill', 'data-key': key }, key)),
             h('div', { className: 'kode-mem-section-content' },
               ...renderBlockDiffSide(a, diff.before, 'del', `old-${key}`))))
         }
-        if (b) {
+        if (b.trim()) {
           newRows.push(h('div', { key, className: 'kode-mem-section-row', 'data-section': key, role: 'listitem' },
             h('div', { className: 'kode-mem-section-rail' },
               h('span', { className: 'kode-mem-section-pill', 'data-key': key }, key)),
@@ -864,31 +953,50 @@
     const trigger = useRef(null)
     const menuRef = useRef(null)
     const copyTimer = useRef(null)
+    const alive = useRef(true)
+    const onCloseRef = useRef(onClose)
+    onCloseRef.current = onClose
     const [copied, setCopied] = useState(false)
-    useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current) }, [])
+    useEffect(() => {
+      alive.current = true
+      return () => {
+        alive.current = false
+        if (copyTimer.current) { clearTimeout(copyTimer.current); copyTimer.current = null }
+      }
+    }, [])
+    // Focus first item only when the menu opens; parent re-renders with a new onClose must not steal focus.
+    useEffect(() => {
+      if (!open) return
+      const items = Array.from(menuRef.current?.querySelectorAll?.('[role="menuitem"]:not(:disabled)') ?? [])
+      items[0]?.focus?.()
+    }, [open])
     useEffect(() => {
       if (!open) return
       const getItems = () => Array.from(menuRef.current?.querySelectorAll?.('[role="menuitem"]:not(:disabled)') ?? [])
-      const items = getItems()
-      items[0]?.focus?.()
-      const onPointerDown = event => { if (!anchor.current?.contains?.(event.target)) onClose() }
+      const onPointerDown = event => { if (!anchor.current?.contains?.(event.target)) onCloseRef.current?.() }
       const onKeyDown = event => {
         if (event.key === 'Escape') {
           event.stopPropagation()
-          onClose()
+          onCloseRef.current?.()
           trigger.current?.focus?.()
+          return
+        }
+        if (event.key === 'Tab') {
+          onCloseRef.current?.()
           return
         }
         if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
         const currentItems = getItems()
         if (!currentItems.length) return
-        event.preventDefault?.()
         const active = typeof document !== 'undefined' ? document.activeElement : null
+        const inMenu = Boolean(active && (menuRef.current?.contains?.(active) || currentItems.includes(active)))
+        if (!inMenu) return
+        event.preventDefault?.()
         const idx = currentItems.indexOf(active)
         if (event.key === 'Home') currentItems[0]?.focus?.()
         else if (event.key === 'End') currentItems[currentItems.length - 1]?.focus?.()
-        else if (event.key === 'ArrowDown') currentItems[(idx + 1 + currentItems.length) % currentItems.length]?.focus?.()
-        else if (event.key === 'ArrowUp') currentItems[(idx - 1 + currentItems.length) % currentItems.length]?.focus?.()
+        else if (event.key === 'ArrowDown') currentItems[idx === -1 ? 0 : (idx + 1) % currentItems.length]?.focus?.()
+        else if (event.key === 'ArrowUp') currentItems[idx === -1 ? currentItems.length - 1 : (idx - 1 + currentItems.length) % currentItems.length]?.focus?.()
       }
       document.addEventListener?.('pointerdown', onPointerDown)
       document.addEventListener?.('keydown', onKeyDown, true)
@@ -896,15 +1004,19 @@
         document.removeEventListener?.('pointerdown', onPointerDown)
         document.removeEventListener?.('keydown', onKeyDown, true)
       }
-    }, [open, onClose])
+    }, [open])
     const copyId = async () => {
       try {
         await navigator.clipboard.writeText(id)
+        if (!alive.current) return
         setCopied(true)
         if (copyTimer.current) clearTimeout(copyTimer.current)
-        copyTimer.current = setTimeout(() => setCopied(false), 1400)
+        copyTimer.current = setTimeout(() => {
+          copyTimer.current = null
+          if (alive.current) setCopied(false)
+        }, 1400)
       } catch {}
-      onClose()
+      if (alive.current) onCloseRef.current?.()
     }
     const menuId = `kode-mem-more-${id}`
     return h('span', { className: 'kode-memory-more-wrap', ref: anchor, 'data-open': open ? 'true' : undefined },
@@ -930,28 +1042,38 @@
           role: 'menuitem',
           className: 'is-danger',
           disabled,
-          onClick: () => { onClose(); onBlacklist() },
+          onClick: () => { onCloseRef.current?.(); onBlacklist() },
         }, kodeT('拉黑（扣 2.0 能量）'))))
   }
   function MemoryRefPreview({ preview, host, onClose, onOpenFact }) {
     const dialogRef = useRef(null)
     const closeBtnRef = useRef(null)
+    const onCloseRef = useRef(onClose)
+    onCloseRef.current = onClose
+    const openerRef = useRef(preview?.opener ?? null)
+    openerRef.current = preview?.opener ?? null
+    const isOpen = Boolean(preview)
+    const previewId = preview?.id ?? null
     const closeAndRestore = () => {
-      const opener = preview?.opener
-      onClose()
+      const opener = openerRef.current
+      onCloseRef.current?.()
       opener?.focus?.()
     }
+    // Focus close button only when opening a preview or switching to another referenced ID.
     useEffect(() => {
-      if (!preview) return
+      if (!previewId) return
       closeBtnRef.current?.focus?.()
+    }, [previewId])
+    useEffect(() => {
+      if (!isOpen) return
       const onPointerDown = event => {
-        if (!dialogRef.current?.contains?.(event.target) && !event.target?.closest?.('.kode-mem-ref-chip')) onClose()
+        if (!dialogRef.current?.contains?.(event.target) && !event.target?.closest?.('.kode-mem-ref-chip')) onCloseRef.current?.()
       }
       const onKeyDown = event => {
         if (event.key !== 'Escape') return
         event.stopPropagation()
-        const opener = preview?.opener
-        onClose()
+        const opener = openerRef.current
+        onCloseRef.current?.()
         opener?.focus?.()
       }
       document.addEventListener?.('pointerdown', onPointerDown)
@@ -960,7 +1082,7 @@
         document.removeEventListener?.('pointerdown', onPointerDown)
         document.removeEventListener?.('keydown', onKeyDown, true)
       }
-    }, [preview, onClose])
+    }, [isOpen])
     if (!preview) return null
     const fact = preview.fact
     return h('div', {
@@ -1014,14 +1136,25 @@
   function MemoryIdChip({ id }) {
     const [copied, setCopied] = useState(false)
     const copyTimer = useRef(null)
-    useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current) }, [])
+    const alive = useRef(true)
+    useEffect(() => {
+      alive.current = true
+      return () => {
+        alive.current = false
+        if (copyTimer.current) { clearTimeout(copyTimer.current); copyTimer.current = null }
+      }
+    }, [])
     const copy = async event => {
       event.stopPropagation()
       try {
         await navigator.clipboard.writeText(id)
+        if (!alive.current) return
         setCopied(true)
         if (copyTimer.current) clearTimeout(copyTimer.current)
-        copyTimer.current = setTimeout(() => setCopied(false), 1600)
+        copyTimer.current = setTimeout(() => {
+          copyTimer.current = null
+          if (alive.current) setCopied(false)
+        }, 1600)
       } catch {}
     }
     return h('button', { type: 'button', className: 'kode-memory-id', 'data-copied': copied || undefined,
@@ -1032,7 +1165,7 @@
     const raw = String(text ?? '')
     const lines = raw.split('\n')
     const hasFence = /(?:^|\n)\s*(?:`{3,}|~{3,})/.test(raw)
-    const sectionCount = (raw.match(/(?:^|\n)\s*(?:\*\*(?:Rule|Why|How)\s*[:：]?\*\*|(?:Rule|Why|How)\s*[:：])/g) ?? []).length
+    const sectionCount = (raw.match(/(?:^|\n)\*\*(?:Rule|Why|How):\*\*/g) ?? []).length
     const isLong = raw.length > 260 || lines.length > 6 || hasFence || sectionCount >= 3
     // Always render the complete safe Markdown tree first, then fold visually with a fade mask
     // so unfolding never breaks unclosed syntax.
@@ -1048,21 +1181,28 @@
 
   function MemorySubject({ subject, scope, host, badge = false }) {
     const label = memorySubjectLabel(subject, scope)
+    const isAutoDigest = subject?.type === 'auto_digest' || scope === 'auto_digest' || scope?.startsWith?.('auto_digest:')
+    const icon = isAutoDigest
+      ? h('span', { className: 'kode-memory-subject-icon is-digest', 'aria-hidden': true },
+          typeof IconSparkleRegular !== 'undefined' ? h(IconSparkleRegular, { size: 12 }) : '✦')
+      : (subject?.type === 'bot' && h(AgentAvatar, {
+          profile: botProfile({ id: subject.bot_id, name: subject.bot_name, avatar: subject.bot_avatar, agent_type: subject.bot_agent_type }),
+          host, size: 20, preview: true,
+        }))
     return h('span', { className: badge ? 'kode-agent-tag kode-memory-scope' : 'kode-memory-energy-author', title: label },
-      subject?.type === 'bot' && h(AgentAvatar, {
-        profile: botProfile({ id: subject.bot_id, name: subject.bot_name, avatar: subject.bot_avatar, agent_type: subject.bot_agent_type }),
-        host, size: 20, preview: true,
-      }),
+      icon,
       h('span', { className: 'kode-memory-subject-name' }, label))
   }
 
   function memorySections(items, render, host) {
     const groups = new Map()
     for (const item of items) {
-      const subject = item.subject
-      const key = subject?.type === 'bot' ? `bot:${subject.bot_id}`
+      const isAutoDigest = item.subject?.type === 'auto_digest' || item.author === 'auto_digest' || item.author?.startsWith?.('auto_digest:')
+      const subject = isAutoDigest ? { type: 'auto_digest' } : item.subject
+      const key = isAutoDigest ? 'auto_digest'
+        : subject?.type === 'bot' ? `bot:${subject.bot_id}`
         : subject?.project_name ? `project:${subject.project_name}` : item.scope
-      if (!groups.has(key)) groups.set(key, { subject: subject?.type === 'bot' || subject?.project_name ? subject : item.scope_subject, items: [] })
+      if (!groups.has(key)) groups.set(key, { subject: isAutoDigest || subject?.type === 'bot' || subject?.project_name ? subject : item.scope_subject, items: [] })
       groups.get(key).items.push(item)
     }
     return [...groups].flatMap(([scope, group]) => [
@@ -1481,10 +1621,48 @@
     const [highlightFactId, setHighlightFactId] = useState(null)
     const [refNotice, setRefNotice] = useState(null)
     const [refCacheVersion, setRefCacheVersion] = useState(0)
+    const [energyFilter, setEnergyFilter] = useState(null)
+    const [energyTrayOpen, setEnergyTrayOpen] = useState(false)
     const factsRequest = useRef(0), tabChosen = useRef(Boolean(initialTarget.current?.tab || initialTarget.current?.scope))
     const camera = useRef(memorySphereCamera()), listTarget = useRef(null)
     const refFactsCache = useRef(new Map()), highlightTimer = useRef(null), pendingLocateId = useRef(null)
-    const model = useMemo(() => memoryGraphModel(factsData?.facts, factsData?.edges), [factsData])
+    const data = host === 'local' ? localSummary.data : remoteData
+    const loadError = host === 'local' ? localSummary.error : remoteError
+    const recoveryNeeded = host === 'local' ? localSummary.recoveryNeeded : remoteRecovery
+    const pending = data?.pending ?? []
+    const stats = data?.stats ?? { pending: pending.length, facts: 0, root: '' }
+    const activeFacts = stats.active_facts ?? stats.facts ?? 0
+    const maxEnergy = data?.max_energy ?? 15
+    const energyAuthors = data?.energy_by_author ?? []
+    const normalizedEnergy = useMemo(() => normalizeEnergyAuthors(energyAuthors, maxEnergy), [energyAuthors, maxEnergy])
+    const authorSubjectMap = useMemo(() => {
+      const map = new Map()
+      for (const row of energyAuthors) {
+        if (row?.author && row?.subject && !row.author.startsWith('auto_digest')) map.set(row.author, row.subject)
+      }
+      for (const row of normalizedEnergy) {
+        if (row.subject && !map.has(row.key)) map.set(row.key, row.subject)
+      }
+      return map
+    }, [energyAuthors, normalizedEnergy])
+    const visiblePending = useMemo(
+      () => energyFilter ? pending.filter(item => canonicalMemoryItemKey(item, authorSubjectMap) === energyFilter) : pending,
+      [pending, energyFilter, authorSubjectMap],
+    )
+    const visiblePendingIds = useMemo(() => new Set(visiblePending.map(item => item.id)), [visiblePending])
+    const activeSelectedIds = useMemo(() => {
+      const next = new Set()
+      if (selectedIds && typeof selectedIds[Symbol.iterator] === 'function') {
+        for (const id of selectedIds) if (visiblePendingIds.has(id)) next.add(id)
+      }
+      return next
+    }, [selectedIds, visiblePendingIds])
+    const factsList = Array.isArray(factsData?.facts) ? factsData.facts : null
+    const visibleFacts = useMemo(
+      () => !factsList ? [] : (energyFilter ? factsList.filter(fact => canonicalMemoryItemKey(fact, authorSubjectMap) === energyFilter) : factsList),
+      [factsList, energyFilter, authorSubjectMap],
+    )
+    const model = useMemo(() => memoryGraphModel(visibleFacts, factsData?.edges), [visibleFacts, factsData])
     const chooseFact = id => {
       setSelectedFact(id)
       setReasonTarget(null)
@@ -1499,7 +1677,21 @@
     useEffect(() => {
       if (display === 'list' && selectedFact) listTarget.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
     }, [display, selectedFact, highlightFactId])
+    const clearBatchRejectReason = () => setReasonTarget(curr => (curr?.kind === 'batch_reject' ? null : curr))
     useEffect(() => () => { if (highlightTimer.current) clearTimeout(highlightTimer.current) }, [])
+    useEffect(() => {
+      setSelectedIds(prev => {
+        if (!prev.size) return prev
+        let changed = false
+        const next = new Set()
+        for (const id of prev) {
+          if (visiblePendingIds.has(id)) next.add(id)
+          else changed = true
+        }
+        return changed ? next : prev
+      })
+      if (activeSelectedIds.size === 0) clearBatchRejectReason()
+    }, [visiblePendingIds, activeSelectedIds.size])
     const chooseTab = next => {
       tabChosen.current = true
       setTab(next)
@@ -1512,18 +1704,32 @@
       setHost(next); setFactsQuery(''); setFactsScope(''); chooseFact(null)
       setFactsError(''); setFactsLoading(false); setFacts({ host: null, value: null })
       setOpenMenuId(null); setRefPreview(null); setRefNotice(null); setHighlightFactId(null)
+      setEnergyFilter(null); setEnergyTrayOpen(false)
       camera.current = memorySphereCamera()
     }
-
-    const data = host === 'local' ? localSummary.data : remoteData
-    const loadError = host === 'local' ? localSummary.error : remoteError
-    const recoveryNeeded = host === 'local' ? localSummary.recoveryNeeded : remoteRecovery
-    const pending = data?.pending ?? []
-    const stats = data?.stats ?? { pending: pending.length, facts: 0, root: '' }
-    const activeFacts = stats.active_facts ?? stats.facts ?? 0
-    const maxEnergy = data?.max_energy ?? 15
-    const energyAuthors = data?.energy_by_author ?? []
-    const factsList = Array.isArray(factsData?.facts) ? factsData.facts : null
+    const toggleEnergyFilter = key => {
+      const nextFilter = energyFilter === key ? null : key
+      setEnergyFilter(nextFilter)
+      if (nextFilter) {
+        const allowed = new Set(pending.filter(item => canonicalMemoryItemKey(item, authorSubjectMap) === nextFilter).map(item => item.id))
+        let remaining = 0
+        if (selectedIds && typeof selectedIds[Symbol.iterator] === 'function') {
+          for (const id of selectedIds) if (allowed.has(id)) remaining++
+        }
+        if (remaining === 0) clearBatchRejectReason()
+        setSelectedIds(prev => {
+          if (!prev.size) return prev
+          let changed = false
+          const next = new Set()
+          for (const id of prev) {
+            if (allowed.has(id)) next.add(id)
+            else changed = true
+          }
+          return changed ? next : prev
+        })
+      }
+    }
+    const clearEnergyFilter = () => setEnergyFilter(null)
     const needsReviewCount = typeof stats.needs_review === 'number'
       ? stats.needs_review
       : (factsList ? factsList.filter(fact => fact.health?.needs_review).length : null)
@@ -1640,8 +1846,11 @@
       }
     }
     const batchReview = async (kind, reason = '') => {
-      const items = pending.filter(item => selectedIds.has(item.id))
-      if (!items.length) return
+      const items = visiblePending.filter(item => activeSelectedIds.has(item.id))
+      if (!items.length) {
+        clearBatchRejectReason()
+        return
+      }
       setBusy(true); setActionError(''); setNotice('')
       let okCount = 0
       try {
@@ -1700,18 +1909,14 @@
         confidence: String(item.confidence ?? 0.8),
       })
     }
-    const toggleSelect = id => setSelectedIds(prev => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id); else next.add(id)
-      return next
-    })
-    const authorSubjectMap = useMemo(() => {
-      const map = new Map()
-      for (const row of energyAuthors) {
-        if (row?.author && row?.subject) map.set(row.author, row.subject)
-      }
-      return map
-    }, [energyAuthors])
+    const toggleSelect = id => {
+      if (activeSelectedIds.size === 1 && activeSelectedIds.has(id)) clearBatchRejectReason()
+      setSelectedIds(prev => {
+        const next = new Set(prev)
+        if (next.has(id)) next.delete(id); else next.add(id)
+        return next
+      })
+    }
     const refMap = useMemo(() => {
       const map = new Map()
       for (const item of pending) if (item?.id) map.set(item.id, item)
@@ -1738,7 +1943,7 @@
     const handleRefClick = async ({ id, label, opener = null }) => {
       if (!id) return
       if (tab === 'facts') {
-        const list = factsData?.facts ?? []
+        const list = visibleFacts
         const idx = list.findIndex(fact => fact.id === id)
         if (idx >= 0) {
           setRefNotice(null)
@@ -1753,7 +1958,7 @@
           setRefNotice({
             id,
             message: kodeT('目标记忆 {id} 不在当前视图或筛选范围内', { id: memoryRefShortId(id) }),
-            canResetFilter: Boolean(factsQuery.trim() || factsScope),
+            canResetFilter: Boolean(factsQuery.trim() || factsScope || energyFilter),
           })
         }
         return
@@ -1816,10 +2021,11 @@
         : fact.health.invalid_count > 0 ? { state: 'flagged', label: kodeT('存疑 {n}', { n: fact.health.invalid_count }) }
         : { state: 'used', label: kodeT('已验证') }
       const scopeSubject = fact.scope_subject
-      const authorSubject = fact.subject?.type === 'bot' ? fact.subject : (authorSubjectMap.get(fact.author) ?? fact.subject)
-      const scopeLabel = memorySubjectLabel(scopeSubject, fact.scope)
-      const authorLabel = memorySubjectLabel(authorSubject, fact.author)
-      const showAuthorChip = Boolean(authorSubject?.type === 'bot' || (memoryNamedAuthor(authorSubject) && authorLabel !== scopeLabel) || (fact.author && authorLabel !== scopeLabel && authorLabel !== kodeT('共享记忆')))
+      const isAutoDigestAuthor = fact.author === 'auto_digest' || fact.author?.startsWith?.('auto_digest:') || fact.subject?.type === 'auto_digest'
+      const authorSubject = isAutoDigestAuthor
+        ? { type: 'auto_digest' }
+        : (fact.subject?.type === 'bot' ? fact.subject : (authorSubjectMap.get(fact.author) ?? fact.subject))
+      const showAuthorChip = shouldShowAuthorChip(scopeSubject, authorSubject, fact.scope, fact.author)
       const due = emphasized || !!fact.health?.needs_review
       const hasRecall = typeof fact.recall_count === 'number' && Number.isFinite(fact.recall_count)
       const shouldClamp = clamp ?? (!inspector && !body)
@@ -1841,7 +2047,7 @@
           (fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) &&
             h('strong', { className: 'kode-memory-title' }, h(MemoryText, { value: shortMemoryTitle(fact.title || model.byId.get(fact.id)?.label || memoryLead(fact.body || fact.snippet)) })),
           h(MemoryBody, { text: fact.body || fact.snippet || '', nodes: body, clamp: shouldClamp, onRefClick: handleRefClick, refMap }),
-          h(MemorySources, { item: fact, host, openSession, differ, health: fact.health })),
+          h(MemorySources, { item: fact, host, openSession, differ, health: fact.health, onRefClick: handleRefClick, refMap })),
         h('div', { key: 'footer', className: 'kode-memory-card-footer' },
           Array.isArray(fact.tags) && fact.tags.length > 0 && h('div', { className: 'kode-memory-tags' },
             ...fact.tags.map(tag => h('span', { key: tag, className: 'kode-agent-tag kode-memory-tag' }, `#${tag}`))),
@@ -1880,14 +2086,58 @@
         'data-highlighted': !inspector && highlightFactId === fact.id ? 'true' : undefined,
       }, ...factParts(fact, { inspector }))
     }
-    const allSelected = pending.length > 0 && pending.every(item => selectedIds.has(item.id))
+    const allSelected = visiblePending.length > 0 && visiblePending.every(item => activeSelectedIds.has(item.id))
     const hostOptions = (hostsData?.hosts ?? [{ id: 'local', name: '此计算机' }]).map(row => ({ value: row.id, label: row.name }))
     const showHostPicker = hostsLoaded ? hostOptions.length > 1 : memoryHostPickerHint()
     useEffect(() => { if (hostsLoaded) rememberMemoryHostPicker(hostOptions.length > 1) }, [hostsLoaded, hostOptions.length])
+    const git = typeof useMemoryGit === 'function'
+      ? useMemoryGit({ host, refresh: gitRefresh, onSynced: () => refreshAfterGit.current(host) })
+      : null
+
+    const exposedEnergy = normalizedEnergy.filter(row => row.state !== 'full' || row.key === energyFilter)
+    const hiddenFullCount = normalizedEnergy.length - exposedEnergy.length
+    const activeEnergyRow = energyFilter ? normalizedEnergy.find(row => row.key === energyFilter) : null
+    const activeEnergyLabel = activeEnergyRow?.label ?? (energyFilter ? memorySubjectLabel(authorSubjectMap.get(energyFilter), energyFilter) : '')
+    const lowEnergyCount = normalizedEnergy.filter(row => row.state === 'low').length
+    const deductedEnergyCount = normalizedEnergy.filter(row => row.state === 'deducted').length
+    const fullEnergyCount = normalizedEnergy.length - lowEnergyCount - deductedEnergyCount
+    const energyTraySummary = [
+      lowEnergyCount > 0 && kodeT('低能 {n}', { n: lowEnergyCount }),
+      deductedEnergyCount > 0 && kodeT('扣能 {n}', { n: deductedEnergyCount }),
+      fullEnergyCount > 0 && kodeT('满能 {n}', { n: fullEnergyCount }),
+    ].filter(Boolean).join(' · ')
+    const renderEnergyChip = (row, className) => {
+      const isActive = energyFilter === row.key
+      const titleText = `${row.label}: ${row.energy.toFixed(1)}/${row.max.toFixed(0)} · ` + (isActive ? kodeT('点击取消筛选') : kodeT('点击筛选 {name} 的记忆', { name: row.label }))
+      return h('button', {
+        key: row.key,
+        type: 'button',
+        className,
+        'data-key': row.key,
+        'data-state': row.state,
+        'data-low': row.state === 'low' ? 'true' : undefined,
+        'data-active': isActive ? 'true' : undefined,
+        'aria-pressed': isActive,
+        title: titleText,
+        onClick: () => toggleEnergyFilter(row.key),
+      },
+        h(MemorySubject, { subject: row.subject, scope: row.key, host }),
+        h('span', { className: 'kode-memory-energy-bar', 'aria-hidden': true },
+          h('span', { style: { width: `${Math.round(row.ratio * 100)}%` } })),
+        h('span', { className: 'kode-memory-energy-val' }, `${row.energy.toFixed(1)}/${row.max.toFixed(0)}`))
+    }
+    const renderFilterChip = (shownCount, totalCount) => energyFilter && h('span', { className: 'kode-memory-filter-chip' },
+      h('span', null, kodeT('筛选：{name}', { name: activeEnergyLabel }), ' ', h('span', { className: 'kode-memory-filter-count' }, `(${shownCount}/${totalCount})`)),
+      h('button', {
+        type: 'button',
+        className: 'kode-memory-filter-clear',
+        'aria-label': kodeT('清除筛选'),
+        onClick: clearEnergyFilter,
+      }, '× ', kodeT('清除')))
 
     return h('div', { className: 'kode-settings-page kode-agent-settings kode-memory-page' },
       h('header', { className: 'kode-settings-brand' },
-        h('span', { className: 'kode-settings-brand-avatar', 'aria-hidden': true }, h(MemoryNavIcon, { size: 20 })),
+        h('span', { className: 'kode-settings-brand-avatar', 'aria-hidden': true }, h(MemoryNavIcon, { size: 16 })),
         h('div', { className: 'kode-settings-brand-meta' },
           h('h2', null, '共享记忆'),
           h('p', { className: 'kode-memory-subtitle' }, '跨伙伴提炼工程经验与避坑准则，审批后自动纳入跨会话检索与图谱关联')),
@@ -1895,8 +2145,10 @@
           showHostPicker && h('div', { className: 'kode-memory-host-picker' },
             // Until the host list arrives, hold the picker's slot (when it was shown last time) with the current host, inert.
             h(SelectField, { label: '主机', showLabel: false, value: host, options: hostsLoaded ? hostOptions : [{ value: host, label: host === 'local' ? '此计算机' : host }], disabled: !hostsLoaded || busy, onChange: switchHost })),
-          h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => { setGitRefresh(v => v + 1); if (tab === 'audit') setAuditRefresh(value => ({ n: value.n + 1, id: '' })); void reloadPending(host); if (tab === 'facts') void loadFacts(factsQuery, factsScope, host) } },
-            h(IconRefreshOutlineRegular, { size: 14 }), '刷新'))),
+          git && h(MemoryGitCapsule, { git }),
+          h(DigestSettings, { key: host, host, variant: 'popover' }),
+          h(Button, { type: 'button', variant: 'outline', size: 'sm', className: 'kode-memory-refresh-btn', disabled: busy, title: kodeT('刷新'), onClick: () => { setGitRefresh(v => v + 1); if (tab === 'audit') setAuditRefresh(value => ({ n: value.n + 1, id: '' })); void reloadPending(host); if (tab === 'facts') void loadFacts(factsQuery, factsScope, host) } },
+            h(IconRefreshOutlineRegular, { size: 13 }), h('span', { className: 'kode-memory-refresh-label' }, kodeT('刷新'))))),
       h('div', { className: 'kode-settings-layout' },
         h('div', { className: 'kode-memory-toolbar' },
           h('nav', { className: 'kode-settings-nav', 'aria-label': '共享记忆视图' },
@@ -1906,45 +2158,72 @@
             h('button', { type: 'button', id: 'kode-memory-tab-facts', 'aria-current': tab === 'facts' ? 'page' : undefined, 'aria-controls': 'kode-memory-facts', onClick: () => chooseTab('facts') },
               data ? kodeT('已入库 ({n})', { n: activeFacts }) : '已入库 (—)'),
             h('button', { type: 'button', id: 'kode-memory-tab-audit', 'aria-current': tab === 'audit' ? 'page' : undefined, 'aria-controls': 'kode-memory-audit', onClick: () => chooseTab('audit') }, '整理与审计')),
-          h('div', { className: 'kode-memory-header-actions' },
-            h(DigestSettings, { key: host, host, variant: 'popover' }),
-            tab === 'pending' && pending.length > 1 && h(Button, {
-              type: 'button', variant: 'outline', size: 'sm', className: 'kode-memory-select-all',
-              onClick: () => setSelectedIds(allSelected ? new Set() : new Set(pending.map(p => p.id))),
-            }, allSelected ? '取消全选' : kodeT('全选 ({n})', { n: pending.length })),
-            tab === 'facts' && h(MemoryDisplaySwitch, { value: display, change: switchDisplay }))),
-        typeof MemoryGit === 'function' && h(MemoryGit, { key: host, host, refresh: gitRefresh, onSynced: () => refreshAfterGit.current(host) }),
+          h('div', { className: 'kode-memory-energy-inline', 'aria-label': '作者能量状态' },
+            normalizedEnergy.length > 0 && (exposedEnergy.length === 0
+              ? h('button', {
+                  type: 'button',
+                  className: 'kode-memory-energy-expand is-all-full',
+                  'aria-expanded': energyTrayOpen,
+                  'aria-controls': 'kode-memory-energy-tray',
+                  title: kodeT('能量上限 {max}', { max: String(maxEnergy) }) + kodeT(' · 批准后全额返还，6 小时恢复至上限'),
+                  onClick: () => setEnergyTrayOpen(v => !v),
+                },
+                  h('span', { className: 'kode-memory-status-dot', 'data-tone': 'ok', 'aria-hidden': true }),
+                  energyTrayOpen ? kodeT('收起全部') + ' ▴' : kodeT('全部 {n} 位满能', { n: normalizedEnergy.length }) + ' ▾')
+              : h(React.Fragment, null,
+                  h('span', { className: 'kode-memory-energy-label', title: kodeT('能量上限 {max}', { max: String(maxEnergy) }) + kodeT(' · 批准后全额返还，6 小时恢复至上限') }, kodeT('能量')),
+                  ...exposedEnergy.map(row => renderEnergyChip(row, 'kode-memory-energy-pill')),
+                  (hiddenFullCount > 0 || energyTrayOpen) && h('button', {
+                    type: 'button',
+                    className: 'kode-memory-energy-expand',
+                    'aria-expanded': energyTrayOpen,
+                    'aria-controls': 'kode-memory-energy-tray',
+                    title: kodeT('能量上限 {max}', { max: String(maxEnergy) }) + kodeT(' · 批准后全额返还，6 小时恢复至上限'),
+                    onClick: () => setEnergyTrayOpen(v => !v),
+                  }, energyTrayOpen ? kodeT('收起全部') + ' ▴' : kodeT('+{n} 位满能', { n: hiddenFullCount }) + ' ▾'))))),
+        git && h(MemoryGitAlertBanner, { git }),
+        energyTrayOpen && normalizedEnergy.length > 0 && h('div', {
+          id: 'kode-memory-energy-tray',
+          className: 'kode-memory-energy-tray',
+          role: 'region',
+          'aria-label': kodeT('伙伴能量（{n}）', { n: normalizedEnergy.length }),
+        },
+          h('div', { className: 'kode-memory-energy-tray-head' },
+            h('div', { className: 'kode-memory-energy-tray-title' },
+              h('strong', null, kodeT('伙伴能量（{n}）', { n: normalizedEnergy.length })),
+              energyTraySummary && h('span', null, ' · ', energyTraySummary)),
+            h('div', { className: 'kode-memory-energy-tray-meta' },
+              h('span', null, kodeT('能量上限 {max}', { max: String(maxEnergy) }), kodeT(' · 批准后全额返还，6 小时恢复至上限')),
+              h('button', { type: 'button', className: 'kode-memory-energy-tray-close', onClick: () => setEnergyTrayOpen(false) }, kodeT('收起')))),
+          h('div', { className: 'kode-memory-energy-grid' },
+            ...normalizedEnergy.map(row => renderEnergyChip(row, 'kode-memory-energy-cell')))),
         h('section', { id: `kode-memory-${tab}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': tab === 'pending' ? '待审批记忆' : tab === 'audit' ? '整理与审计' : '已入库记忆' },
-          h('div', { className: 'kode-memory-telemetry' },
-            h('div', { className: 'kode-memory-kpi-cluster' },
-              h('span', { className: 'kode-memory-kpi' }, kodeT('已入库'), ' ', h('strong', null, data ? String(activeFacts) : '—')),
-              needsReviewCount != null && h('span', { className: 'kode-memory-kpi', 'data-warn': needsReviewCount > 0 ? 'true' : undefined }, kodeT('待复核'), ' ', h('strong', null, String(needsReviewCount))),
-              tab === 'pending' && needsReviewCount == null && h('span', { className: 'kode-memory-kpi', 'data-warn': (stats.pending ?? pending.length) > 0 ? 'true' : undefined }, kodeT('待审批'), ' ', h('strong', null, data ? String(stats.pending ?? pending.length) : '—')),
-              tab === 'facts' && totalRecallCount != null && h('span', { className: 'kode-memory-kpi' }, kodeT('累计命中'), ' ', h('strong', null, String(totalRecallCount)))),
-            h('span', { className: 'kode-memory-telemetry-divider', 'aria-hidden': true }),
-            h('div', { className: 'kode-memory-energy-strip', 'aria-label': '作者能量状态' },
-              h('span', { className: 'kode-memory-energy-cap', title: kodeT('批准后全额返还，6 小时恢复至上限') },
-                kodeT('能量上限 {max}', { max: String(maxEnergy) })),
-              ...energyAuthors.map(row => {
-                const maxVal = row.max || maxEnergy || 15
-                const ratio = Math.max(0, Math.min(1, (row.energy ?? 0) / maxVal))
-                return h('span', { key: row.author, className: 'kode-memory-energy-pill', 'data-low': ratio < 0.35 ? 'true' : undefined, title: `${memorySubjectLabel(row.subject, row.author)}: ${(row.energy ?? 0).toFixed(1)} / ${maxVal.toFixed(0)}` },
-                  h(MemorySubject, { subject: row.subject, scope: row.author, host }),
-                  h('span', { className: 'kode-memory-energy-bar', role: 'progressbar', 'aria-label': memorySubjectLabel(row.subject, row.author), 'aria-valuemax': maxVal, 'aria-valuenow': row.energy ?? 0 }, h('span', { style: { width: `${Math.round(ratio * 100)}%` } })),
-                  h('span', { className: 'kode-memory-energy-val' }, `${(row.energy ?? 0).toFixed(1)}/${maxVal.toFixed(0)}`))
-              }))),
-
           notice && h('p', { role: 'status', className: 'kode-saved kode-memory-notice' }, notice),
           h(Failure, { text: actionError || loadError }),
           recoveryNeeded && slots && h(ServiceRecoveryLink, { host, slots }),
 
           tab === 'pending' && h('div', { className: 'kode-memory-content' },
-        reasonTarget?.kind === 'batch_reject' && h('form', {
+        h('div', { className: 'kode-memory-queue-bar' },
+          h('div', { className: 'kode-memory-queue-left' },
+            h('span', { className: 'kode-memory-queue-title' }, kodeT('待审批队列')),
+            energyFilter
+              ? renderFilterChip(visiblePending.length, pending.length)
+              : h('span', { className: 'kode-memory-queue-hint' }, kodeT('按提交主体分组 · 批准后自动返还能量'))),
+          h('div', { className: 'kode-memory-queue-right' },
+            visiblePending.length > 0 && h(Button, {
+              type: 'button', variant: 'outline', size: 'sm', className: 'kode-memory-select-all',
+              'aria-pressed': allSelected,
+              onClick: () => {
+                if (allSelected) clearBatchRejectReason()
+                setSelectedIds(allSelected ? new Set() : new Set(visiblePending.map(p => p.id)))
+              },
+            }, allSelected ? '取消全选' : kodeT('全选 ({n})', { n: visiblePending.length })))),
+        reasonTarget?.kind === 'batch_reject' && activeSelectedIds.size > 0 && h('form', {
           className: 'kode-agent-row kode-memory-reason-form kode-memory-batch-reason',
           onSubmit: event => { event.preventDefault(); void batchReview('reject', reasonTarget.reason.trim()) },
         },
           h('label', { className: 'kode-field' },
-            h('span', null, kodeT('批量拒绝 {n} 条提议的理由（可选）', { n: selectedIds.size })),
+            h('span', null, kodeT('批量拒绝 {n} 条提议的理由（可选）', { n: activeSelectedIds.size })),
             h('input', { type: 'text', autoFocus: true, value: reasonTarget.reason, placeholder: '例如：内容过时或过于具体', onChange: e => setReasonTarget({ ...reasonTarget, reason: e.target.value }) })),
           h('div', { className: 'kode-settings-footer' },
             h(Button, { type: 'button', variant: 'outline', disabled: busy, onClick: () => setReasonTarget(null) }, '取消'),
@@ -1953,22 +2232,27 @@
         !data && !loadError && h(MemoryCardsPlaceholder, { label: '正在读取待审批记忆', actions: ['批准', '编辑后批准', '拒绝', '拉黑'], metaWidth: '8em' }),
         data && !pending.length && !loadError && h('div', { className: 'kode-agent-row kode-memory-empty' },
           h('strong', null, '暂无待审批的记忆提议')),
+        data && pending.length > 0 && !visiblePending.length && !loadError && h('div', { className: 'kode-agent-row kode-memory-empty' },
+          h('strong', null, kodeT('当前筛选条件下暂无待审批记忆')),
+          h(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: clearEnergyFilter }, kodeT('清除筛选'))),
 
-        pending.length > 0 && h('div', { className: 'kode-memory-list-frame' },
+        visiblePending.length > 0 && h('div', { className: 'kode-memory-list-frame' },
           h('ul', { className: 'kode-agent-rows kode-memory-grid' },
-            ...memorySections(pending, item => {
+            ...memorySections(visiblePending, item => {
               const isEditing = editingId === item.id
               const itemReason = reasonTarget?.id === item.id ? reasonTarget : null
               const itemMax = item.max_energy ?? maxEnergy
               const itemEnergy = item.author_energy ?? itemMax
               const energyRatio = Math.max(0, Math.min(1, itemEnergy / (itemMax || 15)))
-              const isSelected = selectedIds.has(item.id)
+              const isSelected = activeSelectedIds.has(item.id)
               const isDiff = Boolean(item.supersedes && item.superseded_body)
               const scopeSubject = item.scope_subject
-              const authorSubject = item.subject?.type === 'bot' ? item.subject : (authorSubjectMap.get(item.author) ?? item.subject)
-              const scopeLabel = memorySubjectLabel(scopeSubject, item.scope)
+              const isAutoDigestAuthor = item.author === 'auto_digest' || item.author?.startsWith?.('auto_digest:') || item.subject?.type === 'auto_digest'
+              const authorSubject = isAutoDigestAuthor
+                ? { type: 'auto_digest' }
+                : (item.subject?.type === 'bot' ? item.subject : (authorSubjectMap.get(item.author) ?? item.subject))
               const authorName = memorySubjectLabel(authorSubject, item.author)
-              const showAuthorChip = Boolean(authorSubject?.type === 'bot' || (memoryNamedAuthor(authorSubject) && authorName !== scopeLabel) || (item.author && authorName !== scopeLabel && authorName !== kodeT('共享记忆')))
+              const showAuthorChip = shouldShowAuthorChip(scopeSubject, authorSubject, item.scope, item.author)
               const energySummary = kodeT('{author} · 能量 {energy}/{max} · 置信度 {confidence}', {
                 author: authorName,
                 energy: itemEnergy.toFixed(1),
@@ -1986,7 +2270,7 @@
               },
                 h('div', { className: 'kode-memory-card-head' },
                   h('div', { className: 'kode-memory-card-head-left' },
-                    pending.length > 1 && h('input', { type: 'checkbox', className: 'kode-memory-card-check', 'aria-label': kodeT('选择 {name}', { name: item.title || item.id }), checked: isSelected, onChange: () => toggleSelect(item.id) }),
+                    visiblePending.length > 0 && h('input', { type: 'checkbox', className: 'kode-memory-card-check', 'aria-label': kodeT('选择 {name}', { name: item.title || item.id }), checked: isSelected, onChange: () => toggleSelect(item.id) }),
                     item.kind && h('span', { className: 'kode-agent-tag kode-memory-kind-pill', 'data-kind': item.kind }, MEMORY_KIND_LABELS[item.kind] ?? item.kind),
                     h(MemorySubject, { subject: scopeSubject, scope: item.scope, host, badge: true }),
                     showAuthorChip && h('span', { className: 'kode-memory-author-subject' },
@@ -2014,7 +2298,7 @@
                         refMap,
                       })
                     : h(MemoryBody, { text: item.body, clamp: true, onRefClick: handleRefClick, refMap })),
-                  !isEditing && h(MemorySources, { item, host, openSession, rationale: item.rationale })),
+                  !isEditing && h(MemorySources, { item, host, openSession, rationale: item.rationale, onRefClick: handleRefClick, refMap })),
                 !isEditing && h('div', { className: 'kode-memory-card-footer' },
                   Array.isArray(item.tags) && item.tags.length > 0 && h('div', { className: 'kode-memory-tags' },
                     ...item.tags.map(tag => h('span', { key: tag, className: 'kode-agent-tag kode-memory-tag' }, `#${tag}`))),
@@ -2091,22 +2375,36 @@
                       h(Button, { type: 'submit', variant: 'primary', disabled: busy || !editDraft.body.trim() }, '保存并批准')))))
             }, host))),
 
-        pending.length > 1 && selectedIds.size > 0 && h('div', {
+        visiblePending.length > 0 && activeSelectedIds.size > 0 && h('div', {
           className: 'kode-memory-batch-bar is-floating',
           role: 'region',
           'aria-label': '批量审批',
         },
           h('label', { className: 'kode-memory-check' },
-            h('input', { type: 'checkbox', checked: allSelected, onChange: () => setSelectedIds(allSelected ? new Set() : new Set(pending.map(p => p.id))) }),
-            h('span', null, kodeT('已选中 {n} 条', { n: selectedIds.size }))),
+            h('input', { type: 'checkbox', checked: allSelected, onChange: () => {
+              if (allSelected) clearBatchRejectReason()
+              setSelectedIds(allSelected ? new Set() : new Set(visiblePending.map(p => p.id)))
+            } }),
+            h('span', null, kodeT('已选中 {n} 条', { n: activeSelectedIds.size }))),
           h('div', { className: 'kode-memory-batch-actions' },
-            h(Button, { type: 'button', variant: 'primary', size: 'sm', disabled: busy, onClick: () => void batchReview('approve') }, kodeT('批量批准 ({n})', { n: selectedIds.size })),
-            h(Button, { type: 'button', variant: 'outline', size: 'sm', className: 'kode-delete', disabled: busy, onClick: () => setReasonTarget({ id: '__batch__', kind: 'batch_reject', reason: '' }) }, kodeT('批量拒绝 ({n})', { n: selectedIds.size })),
-            h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => setSelectedIds(new Set()) }, '取消')))),
+            h(Button, { type: 'button', variant: 'primary', size: 'sm', disabled: busy, onClick: () => void batchReview('approve') }, kodeT('批量批准 ({n})', { n: activeSelectedIds.size })),
+            h(Button, { type: 'button', variant: 'outline', size: 'sm', className: 'kode-delete', disabled: busy, onClick: () => setReasonTarget({ id: '__batch__', kind: 'batch_reject', reason: '' }) }, kodeT('批量拒绝 ({n})', { n: activeSelectedIds.size })),
+            h(Button, { type: 'button', variant: 'outline', size: 'sm', disabled: busy, onClick: () => { setSelectedIds(new Set()); clearBatchRejectReason() } }, '取消')))),
 
       tab === 'audit' && h(MemoryAuditPanel, { key: host, host, hostLabel: hostOptions.find(option => option.value === host)?.label ?? host,
         refresh: auditRefresh.n, resolvedId: auditRefresh.id, busy, setBusy, reloadPending, factParts }),
       tab === 'facts' && h('div', { className: 'kode-memory-content' },
+        h('div', { className: 'kode-memory-queue-bar' },
+          h('div', { className: 'kode-memory-queue-left' },
+            h('span', { className: 'kode-memory-queue-title' }, kodeT('已入库知识库')),
+            (needsReviewCount != null || totalRecallCount != null) && h('span', { className: 'kode-memory-queue-metrics' },
+              needsReviewCount != null && h('span', { className: 'kode-memory-queue-metric', 'data-warn': needsReviewCount > 0 ? 'true' : undefined },
+                kodeT('待复核'), ' ', h('strong', null, String(needsReviewCount))),
+              totalRecallCount != null && h('span', { className: 'kode-memory-queue-metric' },
+                kodeT('累计命中'), ' ', h('strong', null, String(totalRecallCount)))),
+            energyFilter && renderFilterChip(visibleFacts.length, factsList?.length ?? 0)),
+          h('div', { className: 'kode-memory-queue-right' },
+            h(MemoryDisplaySwitch, { value: display, change: switchDisplay }))),
         h('form', {
           className: 'kode-memory-search-bar',
           onSubmit: event => { event.preventDefault(); void loadFacts(factsQuery, factsScope, host) },
@@ -2141,6 +2439,7 @@
               setRefNotice(null)
               setFactsQuery('')
               setFactsScope('')
+              setEnergyFilter(null)
               pendingLocateId.current = targetId
               void loadFacts('', '', host)
             },
@@ -2155,6 +2454,9 @@
         factsData && !factsLoading && !(factsData.facts?.length) && h('div', { className: 'kode-agent-row kode-memory-empty' },
           h('strong', null, factsQuery.trim() || factsScope ? '没有匹配的记忆' : '暂无可显示的记忆'),
           !factsQuery.trim() && !factsScope && h('p', { className: 'kode-config-note' }, '提议获批后，记忆会显示在这里。Agent 只能搜索当前会话有权访问的记忆。')),
+        factsData && !factsLoading && (factsData.facts?.length ?? 0) > 0 && !visibleFacts.length && h('div', { className: 'kode-agent-row kode-memory-empty' },
+          h('strong', null, kodeT('当前筛选条件下暂无已入库记忆')),
+          h(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: clearEnergyFilter }, kodeT('清除筛选'))),
 
         model.nodes.length > 0 && (display === 'graph'
           ? h(MemoryGraph, { key:host, model, camera, selectedId:selectedFact, choose:chooseFact, renderFact,
@@ -2163,7 +2465,7 @@
               factsData.truncated && h('p', { className: 'kode-config-note' }, '仅显示部分记忆，可缩小搜索范围'),
               h('div', { className: 'kode-memory-list-frame' },
                 h('ul', { className: 'kode-agent-rows kode-memory-grid' },
-                  ...memorySections(factsData.facts.slice(0, listCount), fact => renderFact(fact, false), host))),
+                  ...memorySections(visibleFacts.slice(0, listCount), fact => renderFact(fact, false), host))),
               model.nodes.length > listCount && h(Button, { type:'button', variant:'outline', onClick: () => setListCount(n => n+60) },
                 '加载更多')))))),
       h(MemoryRefPreview, {

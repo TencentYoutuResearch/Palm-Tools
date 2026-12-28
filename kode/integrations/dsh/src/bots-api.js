@@ -23,7 +23,9 @@ import { runWeComTool } from './wecom-bridge.js'
 import { readSessionTree, sessionExecution } from './messaging-api.js'
 import { BOT_CONFIG_SYNC_SOURCE, recordBotMainPrompt } from './bot-main-prompt.js'
 import { BackendDocument } from './backend-state.js'
-import { assertChangedRoleRoutes } from './delegation-roles.js'
+import { assertChangedRoleRoutes, readDelegationRoles } from './delegation-roles.js'
+import { delegationEditorPrompt } from './delegation-editor-prompt.js'
+export { delegationEditorPrompt }
 import { importSavedSession } from './workbench-import.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
 import { DEFAULT_WORKTREE_ROOT, expandWorktreeRoot } from './worktree-api.js'
@@ -974,6 +976,44 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
     })
     return { sessionId: created.address.session_id }
   }
+  const delegationEditor = async input => {
+    const runtime = ctx.get('kodeAgents'), creator = ctx.get('kodeSessionCreator'), registry = ctx.get('workspaceRegistry')
+    if (!runtime || !creator) throw new Error('dsh 还在启动，请稍后再试')
+    const [roster, currentRoles] = await Promise.all([
+      backend.call(BOTS),
+      readDelegationRoles(backend).catch(error => {
+        if (error?.status === 404 || /unknown workbench document/.test(String(error?.message || ''))) {
+          throw Object.assign(new Error(error?.message || '请更新 Kode 服务以使用委派职责。'), { status: 404 })
+        }
+        throw Object.assign(new Error(error?.message || '无法读取职责配置。'), {
+          status: error?.status >= 400 && error?.status <= 599 ? error.status : 502,
+        })
+      }),
+    ])
+    const agents = offered(runtime)
+    const agent = agents.find(row => row.id === input.agent_id) ?? agents.find(row => row.id === runtime.profiles.defaultProfileId) ?? agents[0]
+    if (!agent) throw new Error('这台电脑的 dsh 里还没有可用的 Agent')
+    const root = roster.root ?? roster.default_root
+    if (!root) throw new Error('Kode 服务版本较旧，需要更新后才能使用对话配置职责')
+    const workspace = join(root, '.builder')
+    await mkdir(workspace, { recursive: true })
+    if (registry && !(await registry.resolveByPath?.(workspace))) await registry.create?.(workspace, '创建伙伴')
+    const profiles = runtime.profiles.list().filter(profile => runtime.hasRuntime(profile.type))
+    const bots = Array.isArray(roster?.bots) ? roster.bots : []
+    const task = await delegationEditorPrompt({
+      profiles,
+      bots,
+      roles: currentRoles.roles,
+      revision: currentRoles.revision,
+    })
+    const created = await creator.create({
+      title: '配置委派职责', task, agent: agent.id, workspace,
+      permission: 'read-only',
+      idempotency_key: String(input.idempotency_key ?? '').slice(0, 160) || `delegation-editor-${Date.now()}`,
+      initial_message_source: 'kode-bootstrap',
+    })
+    return { sessionId: created.address.session_id }
+  }
   const mainConfig = async (bot, roster, { nameChanged = false, ceilingChanged = false, selectionChanged = false, injectPrompt = false, promptOnly = false, expectedSessionId } = {}) => {
     const row = await liveMainRow(ctx, bot, roster)
     if (expectedSessionId !== undefined && row?.sessionId !== expectedSessionId) throw new Error('伙伴的主对话已变更，请刷新后重试。')
@@ -1281,6 +1321,16 @@ export function registerBotsApi(ctx, backend, { fetcher = globalThis.fetch, weco
         }))
       }
       if (input?.action === 'builder') return send(res, 200, await builder(input))
+      if (input?.action === 'delegation_editor') {
+        try {
+          return send(res, 200, await delegationEditor(input))
+        } catch (error) {
+          if (error?.status && error.status !== 404 && error.status >= 400 && error.status <= 599) {
+            return send(res, error.status, { error: error.message })
+          }
+          throw error
+        }
+      }
       if (input?.action === 'skill_install') {
         const skipped = await installSkill(input)
         return send(res, 200, { ...await viewAfterWrite(), ...(skipped.length ? { skipped } : {}) })

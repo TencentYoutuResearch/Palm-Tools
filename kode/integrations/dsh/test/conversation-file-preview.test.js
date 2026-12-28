@@ -123,8 +123,24 @@ test('assistant file chips open cross-workspace DockKit tabs and load JavaScript
     t.after(() => cleanups.forEach(cleanup => cleanup?.()))
     effects = null
     if (name.endsWith('.png')) {
-      const image = first.children.at(-1)
+      const [loading, image] = first.children.slice(-2)
+      assert.equal(loading.props.role, 'status')
+      assert.equal(loading.children[0], '正在读取…')
       assert.equal(image.type, 'img')
+      assert.equal(image.props.style.display, 'none')
+      image.props.onLoad()
+      cursor = 0
+      const [loadedStatus, loadedImage] = Preview(props).children.slice(-2)
+      assert.equal(loadedStatus, false)
+      assert.equal(loadedImage.props.style, undefined)
+      image.props.onError()
+      cursor = 0
+      assert.equal(Preview(props).children.at(-1).type, 'failure')
+      const nextFile = { ...props.file, path: join(project, 'next.png') }
+      const next = ui.ConversationPreviewTab({ useTabInfo: () => ({ tab: { navigation: { params: nextFile } } }) })
+      assert.notEqual(next.props.key, props.key)
+      hookSlots = []; cursor = 0
+      assert.equal(next.type(next.props).children.at(-2).props.role, 'status')
       const response = await fetchHost(image.props.src, {}, 'local')
       assert.equal(response.headers.get('content-type'), 'image/png')
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected)

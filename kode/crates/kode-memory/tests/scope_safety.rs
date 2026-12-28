@@ -424,7 +424,7 @@ async fn returned_alias_can_be_read_but_never_selected_for_writing() {
     .is_ok());
     assert!(agent_tool(
         "memory_propose",
-        &json!({"scope":scope,"body":"Cannot write from here"}),
+        &json!({"scope":scope,"rule": "Cannot write from here", "why": "Verified by the fixture."}),
         &store,
         &budget,
         &identity

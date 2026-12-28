@@ -481,9 +481,9 @@
   // receipt (ring / ? / ✕) never share a glyph; accepted and unknown receipts draw nothing.
   const relayBadges = {
     reply: { label: '' },
-    fail: { label: status => `未送达：${deliveryStatusLabels[status] ?? '通信未成功'}` },
+    fail: { label: status => `未送达：${(deliveryStatusLabels && Object.hasOwn(deliveryStatusLabels, status) ? deliveryStatusLabels[status] : undefined) ?? '通信未成功'}` },
     unknown: { label: () => '投递结果待确认，对方可能已收到' },
-    ring: { label: status => deliveryStatusLabels[status] ?? '正在投递' },
+    ring: { label: status => (deliveryStatusLabels && Object.hasOwn(deliveryStatusLabels, status) ? deliveryStatusLabels[status] : undefined) ?? '正在投递' },
   }
   const deliveryBadges = { queued: 'ring', received: 'ring', delivering: 'ring', uncertain: 'unknown', rejected: 'fail', expired: 'fail' }
   // Priority: reply > fail > unknown > ring > none. A received message that names a reply-to (live or history) is a
@@ -492,15 +492,24 @@
   function relayBadge(row, kind) {
     if (kind === 'answered' || kind === 'responded' || kind === 'reply') return { badge: 'reply' }
     if (row.direction !== 'sent') return {}
-    const status = row.deliveryStatus ?? row.status, badge = deliveryBadges[status]
+    const rawStatus = row.deliveryStatus ?? row.status
+    const status = typeof rawStatus === 'string' ? rawStatus : ''
+    const badge = Object.hasOwn(deliveryBadges, status) ? deliveryBadges[status] : undefined
     return badge ? { badge, label: relayBadges[badge].label(status) } : {}
   }
   // A received request shows ↩ only when this session sent a reply naming it, back to the same peer.
   function answeredBy(relays, id, nodeId, sessionId) {
     return Array.isArray(relays) && relays.some(row => row.direction === 'sent' && row.reply && row.replyTo === id && row.nodeId === nodeId && row.sessionId === sessionId)
   }
-  function relayIcon(key, badge) {
-    return h('span', { className:'kode-relay-icon', 'data-relay-kind':key, 'aria-hidden':true }, h(relayKinds[key].icon,{size:16}), ...badge ? [h('i', { className: 'kode-relay-badge', 'data-badge': badge })] : [])
+  function RelayDelegateIcon({ size = 16 }) {
+    return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.35, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, 'data-relay-delegate-icon': '' },
+      h('circle', { cx: 3.5, cy: 11.75, r: 1.65 }),
+      h('path', { d: 'M3.5 10.1V6.75A2.25 2.25 0 0 1 5.75 4.5h7M10.5 2.25 12.75 4.5 10.5 6.75' }))
+  }
+  function relayIcon(key, badge, icon) {
+    const delegated = key === 'delegated' || icon === 'delegated'
+    const Glyph = typeof icon === 'function' ? icon : (delegated ? RelayDelegateIcon : (relayKinds[key]?.icon ?? IconPaperPlaneOutlineRegular))
+    return h('span', { className: 'kode-relay-icon', 'data-relay-kind': delegated ? 'delegated' : key, ...(delegated ? { 'data-relay-icon': 'delegated' } : {}), 'aria-hidden': true }, h(Glyph, { size: 16 }), ...badge ? [h('i', { className: 'kode-relay-badge', 'data-badge': badge })] : [])
   }
 
   // Agent prose reads as Markdown, but a panel body must stay quiet: images become
@@ -579,7 +588,7 @@
       onError(error)
     }
   }
-  function RelayToggle({ peer, peerAvatar, title, time, open, onToggle, kind, badge, state }) {
+  function RelayToggle({ peer, peerAvatar, title, time, open, onToggle, kind, badge, state, icon }) {
     const label = peer.direction === 'to' ? ['To', '接收方'] : ['From', '发送方']
     const resolvedAvatar = peer?.avatar ?? peerAvatar
     const avatarNode = resolvedAvatar && typeof renderRelayPeerAvatar === 'function' ? renderRelayPeerAvatar(resolvedAvatar, 16) : null
@@ -605,7 +614,7 @@
       title: state || undefined,
       onClick: event => { if (!event?.target?.closest?.('button,a')) onToggle?.(event) },
     },
-      relayIcon(kind, badge),
+      relayIcon(kind, badge, icon),
       h('span', { className: 'kode-relay-title' }, title),
       time && relayTimeNode(time, 'title'),
       h('button', {

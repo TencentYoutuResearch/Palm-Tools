@@ -4,6 +4,7 @@ import { initialTapd, reduceTapd, tapdKey, tapdView } from '../src/tapd-activity
 
 const story = 'https://tapd.woa.com/tapd_fe/70139249/story/detail/166985719'
 const bug = 'https://www.tapd.cn/70139249/bugtrace/bugs/view?bug_id=167745959'
+const featureStory = 'https://tapd.woa.com/tapd_fe/70139249/story/detail/1070139249141243861'
 const block = text => ({ type: 'text', text })
 const user = text => ({ type: 'user/message', data: { source: { kind: 'user' }, content: [block(text)] } })
 const tool = (value, callId) => ({ type: 'tool/result', data: {
@@ -42,6 +43,109 @@ test('Codex, ACP and native TAPD results resolve titles and human-readable statu
   assert.equal(state.pending, undefined)
   state = reduceTapd(state, tool({ data: [{ detail_link: bug, name: '显示异常', status_label: '已修复' }] }))
   assert.deepEqual(tapdView(state)[1], { url: bug, title: '显示异常', status: '已修复', devices: [] })
+})
+
+test('full-width punctuation terminates TAPD URLs without swallowing the sentence', () => {
+  let state = reduceTapd(initialTapd(), user(`（TAPD: ${featureStory}），仅负责实现。`))
+  assert.deepEqual(tapdView(state), [{ url: featureStory, devices: [] }])
+  assert.equal(tapdKey(state.links[0].url), '70139249/story/141243861')
+
+  state = reduceTapd(state, user(`关联《${featureStory}》。`))
+  assert.deepEqual(tapdView(state), [{ url: featureStory, devices: [] }])
+})
+
+test('DSH native MCP results automatically add TAPD links with canonical metadata', () => {
+  const native = {
+    type: 'mcpToolCall',
+    server: 'tapd_mcp_http',
+    tool: 'proxy_execute_tool',
+    status: 'completed',
+    arguments: {
+      tool_name: 'stories_get',
+      tool_args: { workspace_id: '70139249', id: '1070139249141243861' },
+    },
+    result: {
+      content: [block(JSON.stringify({
+        data: [{
+          id: '1070139249141243861',
+          name: 'Feature Model V4',
+          v_status: '新需求',
+          detail_link: featureStory,
+        }],
+      }))],
+    },
+  }
+  let state = reduceTapd(initialTapd(), tool(native))
+  assert.deepEqual(tapdView(state), [{
+    url: featureStory,
+    title: 'Feature Model V4',
+    status: '新需求',
+    devices: [],
+  }])
+  assert.equal(tapdKey(state.links[0].url), '70139249/story/141243861')
+
+  const withoutDetailLink = structuredClone(native)
+  withoutDetailLink.result = {
+    structuredContent: {
+      data: [{
+        id: '1070139249141243861',
+        name: '结构化标题',
+        v_status: '开发中',
+      }],
+    },
+  }
+  state = reduceTapd(initialTapd(), tool(withoutDetailLink))
+  assert.deepEqual(tapdView(state), [{
+    url: featureStory,
+    title: '结构化标题',
+    status: '开发中',
+    devices: [],
+  }])
+})
+
+test('tapd_execute status-only results create links and reveal dormant status metadata', () => {
+  let state = reduceTapd(initialTapd(), {
+    type: 'tool/call',
+    data: {
+      callId: 'story-status',
+      name: 'tapd_execute',
+      arguments: JSON.stringify({
+        tool_name: 'stories_get',
+        tool_args: { workspace_id: '70139249', id: '1070139249141243861' },
+      }),
+    },
+  })
+  state = reduceTapd(state, tool({
+    data: [{ id: '1070139249141243861', v_status: '新需求' }],
+  }, 'story-status'))
+  assert.deepEqual(tapdView(state), [{
+    url: featureStory,
+    status: '新需求',
+    devices: [],
+  }])
+  assert.equal(state.pending, undefined)
+})
+
+test('short-ID-only sessions discover TAPD links from assistant tool-call arguments', () => {
+  let state = reduceTapd(initialTapd(), user('实现需求：141243861'))
+  assert.deepEqual(state.links, [])
+  state = reduceTapd(state, {
+    type: 'assistant/message',
+    data: {
+      message: {
+        content: [{
+          type: 'tool-call',
+          id: 'create-child',
+          name: 'kode_sessions_create',
+          arguments: JSON.stringify({
+            content: `（TAPD: ${featureStory}），仅负责需求实现。`,
+          }),
+        }],
+      },
+    },
+  })
+  assert.deepEqual(tapdView(state), [{ url: featureStory, devices: [] }])
+  assert.equal(tapdKey(state.links[0].url), '70139249/story/141243861')
 })
 
 test('both dismiss events survive replay and suppress subsequent references', () => {
@@ -106,7 +210,15 @@ test('short ID 123 never mis-matches ...0099123 in activity projection or inline
     data: { callId: 'c-99123', name: 'tapd_execute', arguments: JSON.stringify({ tool_name: 'bugs_get', tool_args: { workspace_id: '70139249' } }) },
   })
   state = reduceTapd(state, tool({ data: [{ Bug: { id: '10701392490099123', title: '99123 的标题', status: 'closed' } }] }, 'c-99123'))
-  assert.deepEqual(tapdView(state), [{ url: bug123, devices: [] }])
+  assert.deepEqual(tapdView(state), [
+    { url: bug123, devices: [] },
+    {
+      url: 'https://tapd.woa.com/tapd_fe/70139249/bug/detail/10701392490099123',
+      title: '99123 的标题',
+      status: 'closed',
+      devices: [],
+    },
+  ])
 })
 
 test('native tapd_execute tasks_get omitting workspace_id resolves title and status from real nameless tool/result', () => {

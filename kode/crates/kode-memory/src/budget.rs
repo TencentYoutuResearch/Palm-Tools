@@ -49,6 +49,10 @@ fn bucket(author: &str) -> String {
     }
 }
 
+fn is_routed_author(author: &str) -> bool {
+    author.starts_with("bot:") || author.starts_with("project:")
+}
+
 /// What an approval gives back: exactly what the draft cost to file.
 pub fn approve_refund(trigger_source: Option<&str>) -> f32 {
     if trigger_source.is_some() {
@@ -147,40 +151,46 @@ impl BudgetStore {
         }
     }
 
-    fn begin_update(&mut self) -> Result<std::fs::File> {
+    fn begin_update(&mut self) -> Result<(std::fs::File, bool)> {
         let lock = exclusive_lock(&self.path.with_extension("lock"))?;
         self.file = Self::load(&self.path)?;
-        Self::merge_digest_buckets(&mut self.file.authors);
-        Ok(lock)
+        let merged = Self::merge_digest_buckets(&mut self.file.authors);
+        Ok((lock, merged))
     }
 
     /// Older ledgers kept one account per conversation. Combine what they
     /// spent into the shared bucket, preserving each account's refill date.
-    fn merge_digest_buckets(authors: &mut HashMap<String, AuthorBudget>) {
+    fn merge_digest_buckets(authors: &mut HashMap<String, AuthorBudget>) -> bool {
         let aliases: Vec<String> = authors
             .keys()
-            .filter(|author| author.starts_with("auto_digest:") && *author != DIGEST_BUCKET)
+            .filter(|author| author.starts_with("auto_digest:"))
             .cloned()
             .collect();
         if aliases.is_empty() {
-            return;
+            return false;
         }
+        let now = now_secs();
+        let mut suspended_until = None;
         let mut spent = 0.0;
         let mut latest = 0;
         for alias in aliases {
             let Some(mut old) = authors.remove(&alias) else {
                 continue;
             };
-            old.refill_to_now(now_secs());
+            old.refill_to_now(now);
+            suspended_until = suspended_until.max(old.suspended_until);
             spent += MAX_ENERGY - old.energy;
             latest = latest.max(old.last_update_ts);
         }
         let entry = authors
             .entry(DIGEST_BUCKET.to_owned())
             .or_insert_with(|| AuthorBudget::new(DIGEST_BUCKET, latest));
-        entry.refill_to_now(now_secs());
+        entry.refill_to_now(now);
+        entry.author = DIGEST_BUCKET.to_owned();
+        entry.suspended_until = entry.suspended_until.max(suspended_until);
         entry.energy = (entry.energy - spent).max(0.0);
         entry.last_update_ts = latest.max(entry.last_update_ts);
+        true
     }
 
     fn refresh(&mut self) {
@@ -195,11 +205,12 @@ impl BudgetStore {
         self.refresh();
         Self::merge_digest_buckets(&mut self.file.authors);
         let now = now_secs();
+        let key = bucket(author);
         let entry = self
             .file
             .authors
-            .entry(bucket(author))
-            .or_insert_with(|| AuthorBudget::new(author, now));
+            .entry(key.clone())
+            .or_insert_with(|| AuthorBudget::new(&key, now));
         entry.refill_to_now(now);
         entry.energy
     }
@@ -224,13 +235,14 @@ impl BudgetStore {
 
     /// 尝试扣费。如果不够,返回 Err 含下次回血到 1 点的预计时间。
     pub fn try_charge(&mut self, author: &str, cost: f32) -> Result<f32, BudgetError> {
-        let _lock = self.begin_update()?;
+        let (_lock, _) = self.begin_update()?;
         let now = now_secs();
+        let key = bucket(author);
         let entry = self
             .file
             .authors
-            .entry(bucket(author))
-            .or_insert_with(|| AuthorBudget::new(author, now));
+            .entry(key.clone())
+            .or_insert_with(|| AuthorBudget::new(&key, now));
         entry.refill_to_now(now);
         if entry.suspended_until.is_some_and(|until| until > now) {
             return Err(BudgetError::Suspended {
@@ -256,13 +268,14 @@ impl BudgetStore {
 
     /// 单纯加能量(approve 退还场景)。不会超过 MAX_ENERGY。
     pub fn add(&mut self, author: &str, delta: f32) -> Result<f32> {
-        let _lock = self.begin_update()?;
+        let (_lock, _) = self.begin_update()?;
         let now = now_secs();
+        let key = bucket(author);
         let entry = self
             .file
             .authors
-            .entry(bucket(author))
-            .or_insert_with(|| AuthorBudget::new(author, now));
+            .entry(key.clone())
+            .or_insert_with(|| AuthorBudget::new(&key, now));
         entry.refill_to_now(now);
         entry.energy = (entry.energy + delta).min(MAX_ENERGY).max(0.0);
         entry.last_update_ts = now;
@@ -278,12 +291,14 @@ impl BudgetStore {
 
     /// Refuse automatic proposals from `author` until `until` (unix seconds).
     pub fn suspend(&mut self, author: &str, until: u64) -> Result<()> {
-        let _lock = self.begin_update()?;
+        let (_lock, _) = self.begin_update()?;
+        let now = now_secs();
+        let key = bucket(author);
         let entry = self
             .file
             .authors
-            .entry(bucket(author))
-            .or_insert_with(|| AuthorBudget::new(author, now_secs()));
+            .entry(key.clone())
+            .or_insert_with(|| AuthorBudget::new(&key, now));
         entry.suspended_until = Some(entry.suspended_until.unwrap_or_default().max(until));
         self.persist()
     }
@@ -312,27 +327,47 @@ impl BudgetStore {
     /// Merge historical accounts by combining their unrefilled charges.
     /// Automatic digests always resolve to their shared bucket.
     pub fn route_authors(&mut self, route: impl Fn(&str) -> String) -> Result<()> {
-        let _lock = self.begin_update()?;
-        let route = |author: &str| bucket(&route(author));
+        let (_lock, digest_merged) = self.begin_update()?;
         let aliases: Vec<_> = self
             .file
             .authors
             .keys()
             .filter_map(|author| {
+                if matches!(author.as_str(), DIGEST_BUCKET | "shared") {
+                    return None;
+                }
                 let owner = route(author);
-                (owner != *author).then(|| (author.clone(), owner))
+                let orphan = !is_routed_author(author) && !is_routed_author(&owner);
+                if orphan {
+                    Some((author.clone(), "shared".to_owned(), true))
+                } else if is_routed_author(&owner) && owner != *author {
+                    Some((author.clone(), owner, false))
+                } else {
+                    None
+                }
             })
             .collect();
-        if aliases.is_empty() {
+        let changed = digest_merged
+            || !aliases.is_empty()
+            || self
+                .file
+                .authors
+                .iter()
+                .any(|(key, entry)| entry.author != *key);
+        if !changed {
             return Ok(());
         }
         let previous = self.file.authors.clone();
         let now = now_secs();
-        for (author, owner) in aliases {
+        for (author, owner, orphan) in aliases {
             let Some(mut old) = self.file.authors.remove(&author) else {
                 continue;
             };
             old.refill_to_now(now);
+            let suspended = old.suspended_until.is_some_and(|until| until > now);
+            if orphan && old.energy >= MAX_ENERGY && !suspended {
+                continue;
+            }
             let entry = self
                 .file
                 .authors
@@ -340,6 +375,10 @@ impl BudgetStore {
                 .or_insert_with(|| AuthorBudget::new(&owner, now));
             entry.refill_to_now(now);
             entry.energy = (entry.energy - (MAX_ENERGY - old.energy)).max(0.0);
+            entry.suspended_until = entry.suspended_until.max(old.suspended_until);
+        }
+        for (key, entry) in &mut self.file.authors {
+            entry.author.clone_from(key);
         }
         if let Err(error) = self.persist() {
             self.file.authors = previous;
@@ -511,6 +550,84 @@ mod tests {
             expected,
             e
         );
+    }
+
+    #[test]
+    fn route_authors_persists_digest_migration_without_other_aliases() {
+        let tmp = TempDir::new().unwrap();
+        let mut budget = BudgetStore::open(tmp.path()).unwrap();
+        let now = now_secs() + 60;
+        let legacy = "auto_digest:bot:demo";
+        let mut entry = AuthorBudget::new(legacy, now);
+        entry.energy -= 3.0;
+        entry.suspended_until = Some(now);
+        budget.file.authors.insert(legacy.into(), entry);
+        budget.persist().unwrap();
+
+        budget.route_authors(str::to_owned).unwrap();
+
+        let persisted = BudgetStore::load(&budget.path).unwrap().authors;
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[DIGEST_BUCKET].author, DIGEST_BUCKET);
+        assert_eq!(persisted[DIGEST_BUCKET].energy, MAX_ENERGY - 3.0);
+        assert_eq!(persisted[DIGEST_BUCKET].suspended_until, Some(now));
+    }
+
+    #[test]
+    fn digest_mutations_create_rows_with_canonical_inner_author() {
+        let tmp = TempDir::new().unwrap();
+        let alias = "auto_digest:bot:demo";
+        for action in ["charge", "add", "penalize", "suspend"] {
+            let mut budget = BudgetStore::open(tmp.path().join(action)).unwrap();
+            match action {
+                "charge" => {
+                    budget.try_charge(alias, 1.0).unwrap();
+                }
+                "add" => {
+                    budget.add(alias, 1.0).unwrap();
+                }
+                "penalize" => {
+                    budget.penalize(alias, 1.0).unwrap();
+                }
+                _ => budget.suspend(alias, now_secs() + 60).unwrap(),
+            }
+            let persisted = BudgetStore::load(&budget.path).unwrap().authors;
+            assert_eq!(persisted.len(), 1);
+            assert_eq!(persisted[DIGEST_BUCKET].author, DIGEST_BUCKET);
+        }
+    }
+
+    #[test]
+    fn route_authors_removes_orphans_and_preserves_shared_debt_and_suspension() {
+        let tmp = TempDir::new().unwrap();
+        let mut budget = BudgetStore::open(tmp.path()).unwrap();
+        budget.add("codebuddy", MAX_ENERGY).unwrap();
+        budget.route_authors(str::to_owned).unwrap();
+        assert!(BudgetStore::load(&budget.path).unwrap().authors.is_empty());
+
+        budget.try_charge("shared", 2.0).unwrap();
+        budget.try_charge("session-deleted", 3.0).unwrap();
+        let until = now_secs() + 60;
+        budget.suspend("session-paused", until).unwrap();
+        budget.route_authors(str::to_owned).unwrap();
+        let first = std::fs::read(&budget.path).unwrap();
+        budget.route_authors(str::to_owned).unwrap();
+        assert_eq!(std::fs::read(&budget.path).unwrap(), first);
+
+        let persisted = BudgetStore::load(&budget.path).unwrap().authors;
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted["shared"].author, "shared");
+        assert!((persisted["shared"].energy - (MAX_ENERGY - 5.0)).abs() < 0.05);
+        assert_eq!(persisted["shared"].suspended_until, Some(until));
+    }
+
+    #[test]
+    fn peek_energy_leaves_untracked_author_out_of_snapshot() {
+        let tmp = TempDir::new().unwrap();
+        let budget = BudgetStore::open(tmp.path()).unwrap();
+        assert_eq!(budget.peek_energy("bot:untracked"), MAX_ENERGY);
+        assert!(budget.file.authors.is_empty());
+        assert!(!budget.path.exists());
     }
 
     #[test]

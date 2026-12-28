@@ -1,4 +1,4 @@
-/** Inline chat cards (A1 BotProposalCard + B1 DelegationCreateCard) unit & headless Chrome layout tests. */
+/** Inline chat cards (A1 BotProposalCard + kode_sessions_create Relay reuse) unit & headless Chrome layout tests. */
 import { launchHeadlessChrome, resolveChrome } from './headless-chrome.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -151,19 +151,16 @@ function createStateHooks() {
   }
 }
 
-test('A1 & B1 CSS rules: 100% full width, opaque DSH surface tokens, container queries, overflow-wrap guards, and is-error border-left-color after border-color', () => {
+test('A1 CSS rules & B1 dead-style cleanup: A1 keeps 100% full width, opaque DSH surface tokens, container queries, and overflow-wrap guards while unused .kode-delegation-card / .kode-dg-* rules are removed', () => {
   assert.doesNotMatch(stylesSource, /\.kode-bot-proposal\{[^}]*max-width:\s*380px/, '.kode-bot-proposal must not hardcode max-width: 380px')
   assert.match(stylesSource, /\.kode-bot-proposal\{[^}]*width:100%;max-width:100%;[^}]*box-sizing:border-box;[^}]*container-type:inline-size/)
   assert.match(stylesSource, /\.kode-bp-name\{[^}]*min-width:0;max-width:100%;overflow-wrap:anywhere\}/)
   assert.match(stylesSource, /\.kode-bp-routine-name\{[^}]*min-width:0;max-width:100%;overflow-wrap:anywhere\}/)
   assert.match(stylesSource, /@container\s*\(max-width:\s*520px\)\{\.kode-bp-grid\{grid-template-columns:minmax\(0,1fr\)\}\}/)
-  assert.match(stylesSource, /\.kode-delegation-card\{[^}]*width:100%;max-width:100%;[^}]*box-sizing:border-box;[^}]*border-left:3px solid var\(--kode-card-accent\);[^}]*container-type:inline-size/)
-  assert.match(stylesSource, /\.kode-delegation-card\.is-error\{border-color:color-mix\([^}]+\);border-left-width:3px;border-left-color:var\(--kode-card-err\)\}/)
-  assert.match(stylesSource, /\.kode-dg-time\{[^}]*max-width:min\(180px,100%\);min-width:0;overflow:hidden;text-overflow:ellipsis\}/)
-  assert.match(stylesSource, /\.kode-dg-receipt-text\.is-clamped\{[^}]*-webkit-line-clamp:3;line-clamp:3/)
+  assert.doesNotMatch(stylesSource, /\.kode-delegation-card\b|\.kode-dg-/, 'unused B1 .kode-delegation-card and .kode-dg-* styles must be cleaned up')
 
-  // Guard against non-existent DSH tokens and transparent sub-region fills inside A1 & B1 inline chat card rules
-  const cardBlockStart = stylesSource.indexOf('/* ── Inline Chat Cards: A1 BotProposalCard + B1 DelegationCreateCard')
+  // Guard against non-existent DSH tokens and transparent sub-region fills inside A1 inline chat card rules
+  const cardBlockStart = stylesSource.indexOf('/* ── Inline Chat Card: A1 BotProposalCard')
   const cardBlockEnd = stylesSource.indexOf('.kode-bot-inbox{', cardBlockStart)
   assert.ok(cardBlockStart >= 0 && cardBlockEnd > cardBlockStart)
   const cardCss = stylesSource.slice(cardBlockStart, cardBlockEnd)
@@ -172,7 +169,7 @@ test('A1 & B1 CSS rules: 100% full width, opaque DSH surface tokens, container q
   assert.doesNotMatch(cardCss, /--dsw-alias-state-warning-primary/, 'must use real --dsw-alias-state-warn-primary instead of non-existent warning-primary')
   assert.doesNotMatch(cardCss, /color-mix\([^;{}]*transparent\)/, 'sub-blocks and semantic fills must mix against opaque card surface, never transparent')
   assert.match(cardCss, /--kode-card-bg:var\(--dsw-alias-bg-layer-2,/, 'card surface uses real DSH --dsw-alias-bg-layer-2 surface token with fallbacks')
-  assert.match(cardCss, /\[data-kode-scene\] :is\(\.kode-bot-proposal,\.kode-delegation-card\)/, 'reinforces card border and elevation over conversation wallpapers')
+  assert.match(cardCss, /\[data-kode-scene\] \.kode-bot-proposal/, 'reinforces A1 card border and elevation over conversation wallpapers')
 })
 
 test('P2-1 & P3-3: botProposal promotes valid default_cwd into bot.workspaces (deduped, default_cwd:null), drops unused requestedAgent, and SKILL.md uses workspaces without default_cwd', () => {
@@ -434,7 +431,7 @@ test('A1 BotProposalCard covers all 6 states, persists promoted workspaces, avoi
   assert.ok(dispatchedEvents.includes('kode-bot-profile'))
 })
 
-test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, main-mode liveStatus isolation, smart task/receipt clamp & a11y, and prototype/object safety', () => {
+test('kode_sessions_create reuses section.kode-relay + RelayToggle with distinct delegated send icon, peer jump, concise detail/meta, failure fallback, prototype safety, and native ACP/MCP server isolation', () => {
   const opened = []
   let expanded = false
   const hooks = createStateHooks()
@@ -449,7 +446,6 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
   }
   const statuses = new Map([
     ['s-role-1', { running: true }],
-    // Shared main session is busy & has unread completion from an unrelated conversation:
     ['s-bot-main', { running: true, completionUnread: true }],
   ])
   const directory = {
@@ -461,6 +457,7 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     ],
     error: '',
   }
+  const wsSnap = { current: 'local', hosts: [{ id: 'local', node_id: 'local', aliases: ['dsh-local-48974'], sessions: [] }] }
   const local = {
     byId: {
       's-self': { title: '主会话' },
@@ -476,7 +473,7 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     useState: init => hooks.useState(init),
     refreshNames() {},
     namesStore: { subscribe() {}, getSnapshot: () => directory },
-    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
+    useWorkspaceDirectory: () => wsSnap,
     useBotsData: () => roster,
     useSessionStatuses: () => statuses,
     useSessionCatalog: () => local.byId,
@@ -488,7 +485,7 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     MarkdownText: 'MarkdownText', markdownLabels: {}, PanelMarkdown: 'PanelMarkdown', RelayEchoVisibility: 'RelayEchoVisibility',
     IconPaperPlaneOutlineRegular: 'plane', IconMailReadOutlineRegular: 'mail-read', IconChevronDownOutlineRegular: 'chevron',
     textContent: v => (typeof v === 'string' ? v : ''),
-    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
+    workspaceDirectoryStore: { getSnapshot: () => wsSnap },
     transport: { current: 'local' },
     switchHost: (_, { sessionId }) => opened.push(sessionId),
     avatarContext: new Map([['uiWorkspace', { openSession: id => opened.push(id) }]]),
@@ -516,7 +513,40 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     return tree
   }
 
-  // 1) Role execution: backend key 'codex' maps to 'Codex CLI', result.permission_mode is honored, long task shows toggle, status badge + strip have role=status/aria-live=polite
+  // 0) Icon distinction: kode_sessions_send (sent / replied) uses plane icon, while kode_sessions_create uses delegated SVG icon
+  const plainSentTree = renderTool({
+    toolName: 'kode_sessions_send',
+    block: {
+      args: makeArgs({ node_id: 'local', session_id: 's-role-1', title: '普通发信', content: 'ping' }),
+      content: JSON.stringify({ message: { id: 'msg-1', status: 'accepted', created_at: Date.now() } }),
+    },
+    phase: 'result',
+    useDisclosure: makeDisclosure,
+    sessions: sessionsApi,
+    sessionId: 's-self',
+  })
+  const plainRepliedTree = renderTool({
+    toolName: 'kode_sessions_send',
+    block: {
+      args: makeArgs({ node_id: 'local', session_id: 's-role-1', in_reply_to: 'req-0', title: '普通回复', content: 'pong' }),
+      content: JSON.stringify({ message: { id: 'msg-2', status: 'accepted', created_at: Date.now() } }),
+    },
+    phase: 'result',
+    useDisclosure: makeDisclosure,
+    sessions: sessionsApi,
+    sessionId: 's-self',
+  })
+  const sentIconWrap = collectNodes(plainSentTree, n => n.props?.className === 'kode-relay-icon')[0]
+  const repliedIconWrap = collectNodes(plainRepliedTree, n => n.props?.className === 'kode-relay-icon')[0]
+  assert.equal(sentIconWrap.props['data-relay-kind'], 'sent')
+  assert.equal(sentIconWrap.children[0].type, 'plane')
+  assert.equal(repliedIconWrap.props['data-relay-kind'], 'replied')
+  assert.equal(repliedIconWrap.children[0].type, 'plane')
+  assert.equal(collectNodes(plainSentTree, n => n.props?.['data-relay-delegate-icon'] !== undefined).length, 0)
+  assert.equal(collectNodes(plainRepliedTree, n => n.props?.['data-relay-delegate-icon'] !== undefined).length, 0)
+
+  // 1) Role delegation: reuses section.kode-relay + RelayToggle, wears delegated icon, supports child jump, and expands .kode-relay-detail
+  const createdAt = Date.now()
   const longTask = '审查跨节点鉴权边界并输出按严重程度分级的问题清单，逐项核对 token 透传、重放防护、错误码映射与审计日志落盘，并附最小可复现回归测试建议。'
   const roleBlock = {
     args: makeArgs({
@@ -529,18 +559,18 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     }),
     content: JSON.stringify({
       address: { node_id: 'local', session_id: 's-role-1' },
-      title: 'Review-Auth Middleware',
+      title: 'Server Fallback Title',
       role_id: 'code-review',
       agent: 'codex',
       model: 'gpt-5.4',
       reasoning_effort: 'high',
       permission_mode: 'acceptEdits',
-      workspace: { id: 'ws1', name: 'kode', path: '/work/kode' },
       worktree: { branch: 'feat/auth-audit' },
       status: 'assigned',
-      assignment: { id: 'asg-1', status: 'accepted', created_at: Date.now() },
+      assignment: { id: 'asg-1', status: 'queued', created_at: createdAt },
     }),
   }
+  expanded = false
   let roleCard = renderTool({
     toolName: 'kode_sessions_create',
     block: roleBlock,
@@ -549,26 +579,41 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     sessions: sessionsApi,
     sessionId: 's-self',
   })
-  assert.equal(roleCard.props['data-target-kind'], 'role')
-  assert.equal(roleCard.props['data-state'], 'running')
-  assert.match(roleCard.props.className, /kode-delegation-card is-role/)
-  assert.match(textOf(roleCard), /职责 · code-review/)
-  assert.match(textOf(roleCard), /Codex CLI · gpt-5\.4 · high/, 'backend_key codex maps to roster display name Codex CLI')
-  assert.match(textOf(roleCard), /工作区可写/, 'result.permission_mode is rendered when args lacks permission_mode')
-  const roleBadge = collectNodes(roleCard, n => String(n.props?.className ?? '').includes('kode-dg-badge'))[0]
-  assert.equal(roleBadge.props.role, 'status')
-  assert.equal(roleBadge.props['aria-live'], 'polite')
-  const statusStrip = collectNodes(roleCard, n => n.props?.className === 'kode-dg-status-strip')[0]
-  assert.ok(statusStrip)
-  assert.equal(statusStrip.props.role, 'status')
-  assert.equal(statusStrip.props['aria-live'], 'polite')
+  assert.equal(roleCard.type, 'section')
+  assert.equal(roleCard.props.className, 'kode-relay')
+  assert.equal(roleCard.props['aria-label'], '创建协作会话')
+  assert.equal(roleCard.props['data-kode-relay-id'], 'asg-1')
+  assert.equal(roleCard.props['data-open'], undefined)
+  assert.equal(collectNodes(roleCard, n => String(n.props?.className ?? '').includes('kode-delegation-card')).length, 0, 'never renders heavy B1 .kode-delegation-card')
+  assert.equal(collectNodes(roleCard, n => n.props?.className === 'kode-relay-toggle').length, 1, 'reuses RelayToggle')
+  assert.equal(collectNodes(roleCard, n => n.props?.className === 'kode-relay-detail').length, 0, 'collapsed by default')
 
-  // Long task toggle works
-  const taskParaBefore = collectNodes(roleCard, n => String(n.props?.className ?? '').includes('kode-dg-task-text'))[0]
-  assert.match(taskParaBefore.props.className, /is-clamped/)
-  const taskToggle = collectNodes(roleCard, n => n.type === 'button' && n.props?.className === 'kode-dg-text-toggle')[0]
-  assert.equal(taskToggle.props['aria-expanded'], false)
-  taskToggle.props.onClick()
+  // Delegated icon + ring delivery badge + title + time + peer avatar & clickable jump link
+  const delegateIconWrap = collectNodes(roleCard, n => n.props?.className === 'kode-relay-icon')[0]
+  assert.equal(delegateIconWrap.props['data-relay-kind'], 'delegated')
+  assert.equal(delegateIconWrap.props['data-relay-icon'], 'delegated')
+  const delegateSvg = collectNodes(delegateIconWrap, n => n.type === 'svg' && n.props?.['data-relay-delegate-icon'] !== undefined)[0]
+  assert.ok(delegateSvg, 'renders custom delegated SVG icon distinct from plane/mail-read')
+  assert.equal(delegateSvg.props.width, 16)
+  assert.equal(delegateSvg.props.height, 16)
+  assert.equal(collectNodes(delegateIconWrap, n => n.props?.['data-badge'] === 'ring').length, 1, 'queued assignment wears ring outcome badge')
+
+  const titleEl = collectNodes(roleCard, n => n.props?.className === 'kode-relay-title')[0]
+  assert.equal(textOf(titleEl), 'Review-Auth Middleware', 'prefers args.text("title") over result.title')
+  assert.equal(collectNodes(roleCard, n => n.props?.className === 'kode-relay-time').length, 2, 'renders title and responsive peer relayTime slots')
+  assert.equal(collectNodes(roleCard, n => n.type === 'AgentAvatar').length, 1, 'renders peer AgentAvatar via nameOf.avatar')
+
+  const peerJumpBtn = collectNodes(roleCard, n => n.type === 'button' && String(n.props?.className ?? '').includes('kode-relay-peer-link'))[0]
+  assert.ok(peerJumpBtn, 'renders clickable peer jump button for child session')
+  assert.match(textOf(peerJumpBtn), /Review-Auth Middleware/)
+  peerJumpBtn.props.onClick({ stopPropagation() {} })
+  assert.deepEqual(opened, ['s-role-1'])
+
+  // Expand chevron -> renders .kode-relay-detail with concise .kode-panel-meta + PanelMarkdown(task)
+  const chevronBtn = collectNodes(roleCard, n => n.type === 'button' && n.props?.className === 'kode-relay-chevron-btn')[0]
+  assert.equal(chevronBtn.props['aria-expanded'], false)
+  chevronBtn.props.onClick({ stopPropagation() {} })
+  assert.equal(expanded, true)
   roleCard = renderTool({
     toolName: 'kode_sessions_create',
     block: roleBlock,
@@ -577,72 +622,24 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     sessions: sessionsApi,
     sessionId: 's-self',
   })
-  assert.doesNotMatch(collectNodes(roleCard, n => String(n.props?.className ?? '').includes('kode-dg-task-text'))[0].props.className, /is-clamped/)
-  collectNodes(roleCard, n => n.type === 'button' && n.props?.className === 'kode-dg-open-btn')[0].props.onClick()
-  assert.deepEqual(opened, ['s-role-1'])
+  assert.equal(roleCard.props['data-open'], '')
+  const detailBox = collectNodes(roleCard, n => n.props?.className === 'kode-relay-detail')[0]
+  assert.ok(detailBox, 'expanded state renders .kode-relay-detail')
+  const metaLine = collectNodes(detailBox, n => n.props?.className === 'kode-panel-meta')[0]
+  assert.ok(metaLine)
+  assert.match(textOf(metaLine), /职责 · code-review/)
+  assert.match(textOf(metaLine), /Codex CLI · gpt-5\.4 · high/, 'backend_key codex maps to Codex CLI')
+  assert.match(textOf(metaLine), /工作区可写/, 'result.permission_mode is rendered concisely')
+  assert.match(textOf(metaLine), /⎇ feat\/auth-audit/)
+  const markdownBody = collectNodes(detailBox, n => n.type === 'PanelMarkdown')[0]
+  assert.ok(markdownBody)
+  assert.equal(markdownBody.props.className, 'kode-relay-body')
+  assert.equal(markdownBody.props.text, longTask)
 
-  // 2) Partner delegation (child mode) with long multi-line receipt -> clamped with expand/collapse toggle & role=status/aria-live=polite; short task omits task toggle
-  expanded = false
-  const longReceipt = [
-    '状态：完成',
-    '1. 已修复 A1 工作区升格持久化与重复设置按钮；',
-    '2. 已收窄 B1 原型键查表与畸形对象展示字段；',
-    '3. 已隔离 main 模式共享主会话 liveStatus；',
-    '4. 全部单元测试与 Headless Chrome 布局回归通过。',
-  ].join('\n')
-  const botChildProps = {
-    toolName: 'kode_sessions_create',
-    block: {
-      args: makeArgs({
-        title: 'Design-Inline Cards',
-        bot_id: 'bot-xiaozou',
-        bot_session_mode: 'child',
-        task: '完成回归验证。',
-      }),
-      content: JSON.stringify({
-        address: { node_id: 'local', session_id: 's-bot-child' },
-        title: 'Design-Inline Cards',
-        target_kind: 'bot',
-        bot_id: 'bot-xiaozou',
-        bot_name: '小奏 · 发布值守',
-        bot_session_mode: 'child',
-        status: 'assigned',
-        assignment: { id: 'asg-bot-1', status: 'accepted' },
-      }),
-    },
-    phase: 'result',
-    useDisclosure: makeDisclosure,
-    sessions: sessionsApi,
-    sessionId: 's-self',
-    useProjection: (_name, select) => select({
-      relays: [
-        { id: 'asg-bot-1', direction: 'sent', answered: true, status: 'accepted' },
-        { id: 'rep-bot-1', direction: 'received', replyTo: 'asg-bot-1', content: longReceipt },
-      ],
-    }),
-  }
-  let botChildCard = renderTool(botChildProps)
-  assert.equal(botChildCard.props['data-target-kind'], 'bot')
-  assert.equal(botChildCard.props['data-bot-mode'], 'child')
-  assert.equal(botChildCard.props['data-state'], 'done')
-  assert.equal(collectNodes(botChildCard, n => n.props?.className === 'kode-dg-text-toggle').length, 0, 'short single-line task omits redundant task toggle')
-  const receiptBox = collectNodes(botChildCard, n => String(n.props?.className ?? '').includes('kode-dg-receipt'))[0]
-  assert.equal(receiptBox.props.role, 'status')
-  assert.equal(receiptBox.props['aria-live'], 'polite')
-  const receiptTextBefore = collectNodes(botChildCard, n => String(n.props?.className ?? '').includes('kode-dg-receipt-text'))[0]
-  assert.match(receiptTextBefore.props.className, /is-clamped/, 'long multi-line receipt starts clamped')
-  const receiptToggle = collectNodes(botChildCard, n => String(n.props?.className ?? '').includes('kode-dg-receipt-toggle'))[0]
-  assert.ok(receiptToggle)
-  assert.equal(receiptToggle.props['aria-expanded'], false)
-  receiptToggle.props.onClick()
-  botChildCard = renderTool(botChildProps)
-  assert.doesNotMatch(collectNodes(botChildCard, n => String(n.props?.className ?? '').includes('kode-dg-receipt-text'))[0].props.className, /is-clamped/)
-  assert.equal(collectNodes(botChildCard, n => String(n.props?.className ?? '').includes('kode-dg-receipt-toggle'))[0].props['aria-expanded'], true)
-
-  // 3) P2-3: Partner delegation (main mode) MUST NOT misreport running/done when shared main session has running:true & completionUnread:true
+  // 2) Partner delegation (main & child): reply projection adds green reply badge while keeping delegated icon; main busy status never fakes reply
+  expanded = true
   const mainBlock = {
     args: makeArgs({
-      title: '同步发布值班清单',
       bot_id: 'bot-xiaozou',
       bot_session_mode: 'main',
       task: '写入主会话值班记录。',
@@ -659,7 +656,7 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
       assignment: { id: 'asg-main-1', status: 'accepted' },
     }),
   }
-  const botMainPending = renderTool({
+  const botMainWaiting = renderTool({
     toolName: 'kode_sessions_create',
     block: mainBlock,
     phase: 'result',
@@ -667,15 +664,12 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     sessions: sessionsApi,
     sessionId: 's-self',
   })
-  assert.equal(botMainPending.props['data-target-kind'], 'bot')
-  assert.equal(botMainPending.props['data-bot-mode'], 'main')
-  assert.equal(botMainPending.props['data-state'], 'dispatched', 'main mode ignores targetSession running/completionUnread')
-  assert.match(botMainPending.props.className, /kode-delegation-card is-bot/)
-  assert.match(textOf(botMainPending), /已派发 · 等待回复/)
-  assert.doesNotMatch(textOf(botMainPending), /执行中|✓ 已完成/)
-  assert.match(textOf(botMainPending), /主会话排队/)
+  assert.equal(textOf(collectNodes(botMainWaiting, n => n.props?.className === 'kode-relay-title')[0]), '同步发布值班清单', 'falls back to result.title when args.title is omitted')
+  assert.match(textOf(collectNodes(botMainWaiting, n => String(n.props?.className ?? '').includes('kode-relay-peer-link'))[0]), /小奏 · 发布值守/)
+  assert.equal(collectNodes(botMainWaiting, n => n.type === 'BotAvatar').length, 1, 'partner main session renders BotAvatar')
+  assert.equal(collectNodes(botMainWaiting, n => n.props?.['data-badge'] === 'reply').length, 0, 'busy main session without reply wears no reply badge')
+  assert.match(textOf(collectNodes(botMainWaiting, n => n.props?.className === 'kode-panel-meta')[0]), /伙伴 · 小奏 · 发布值守 · 主会话排队/)
 
-  // When an explicit reply to THIS assignment arrives on main session, it transitions to done
   const botMainAnswered = renderTool({
     toolName: 'kode_sessions_create',
     block: mainBlock,
@@ -685,17 +679,54 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     sessionId: 's-self',
     useProjection: (_name, select) => select({
       relays: [
-        { id: 'asg-main-1', direction: 'sent', answered: true, status: 'accepted' },
-        { id: 'rep-main-1', direction: 'received', replyTo: 'asg-main-1', content: '主会话已登记该值班项。' },
+        { id: 'asg-main-1', direction: 'sent', nodeId: 'local', sessionId: 's-bot-main', answered: true, status: 'accepted' },
       ],
     }),
   })
-  assert.equal(botMainAnswered.props['data-state'], 'done')
-  assert.match(textOf(botMainAnswered), /✓ 已完成/)
-  assert.match(textOf(botMainAnswered), /主会话已登记该值班项/)
+  assert.equal(collectNodes(botMainAnswered, n => n.props?.['data-relay-delegate-icon'] !== undefined).length, 1, 'answered create card still keeps delegated icon')
+  assert.equal(collectNodes(botMainAnswered, n => n.props?.['data-badge'] === 'reply').length, 1, 'answered create card wears green reply badge')
 
-  // 4) P2-2: Prototype-key lookups (__proto__ / constructor / toString) & malformed object fields never crash or leak objects into React children/props
+  // 3) Failure states (ERR_BOT_UNAVAILABLE with bot_id & bare error without target) + streaming missing-address fallback
+  expanded = true
+  const errCard = renderTool({
+    toolName: 'kode_sessions_create',
+    block: {
+      isError: true,
+      args: makeArgs({ title: '设计走查', bot_id: 'bot_deleted', bot_session_mode: 'child', task: '执行设计走查' }),
+      content: 'target partner bot_deleted is deleted or unavailable (ERR_BOT_UNAVAILABLE)',
+    },
+    phase: 'result',
+    useDisclosure: makeDisclosure,
+    sessions: sessionsApi,
+    sessionId: 's-self',
+  })
+  assert.equal(errCard.props.className, 'kode-relay')
+  assert.equal(collectNodes(errCard, n => n.props?.['data-relay-delegate-icon'] !== undefined).length, 1)
+  assert.equal(collectNodes(errCard, n => n.props?.['data-badge'] === 'fail').length, 1, 'failed create wears fail badge')
+  assert.equal(collectNodes(errCard, n => String(n.props?.className ?? '').includes('kode-relay-peer-link')).length, 0, 'failed create is not clickable')
+  assert.match(textOf(collectNodes(errCard, n => n.props?.className === 'kode-relay-peer-line')[0]), /bot_deleted/, 'gracefully falls back to bot_id when call fails')
+  const failureNode = collectNodes(errCard, n => n.type === 'Failure')[0]
+  assert.ok(failureNode, 'expanded failed create renders Failure reason in .kode-relay-detail')
+  assert.match(failureNode.props.text, /ERR_BOT_UNAVAILABLE/)
+
+  const bareErrCard = renderTool({
+    toolName: 'kode_sessions_create',
+    block: {
+      isError: true,
+      args: makeArgs({ title: '空目标失败' }),
+      content: '',
+    },
+    phase: 'result',
+    useDisclosure: makeDisclosure,
+    sessions: sessionsApi,
+    sessionId: 's-self',
+  })
+  assert.match(textOf(collectNodes(bareErrCard, n => n.props?.className === 'kode-relay-peer-line')[0]), /无效目标会话/)
+  assert.equal(collectNodes(bareErrCard, n => n.type === 'Failure')[0].props.text, '通信未成功。')
+
+  // 4) Prototype-key lookups (__proto__ / constructor / toString / valueOf) & malformed object fields never crash or leak objects
   hooks.clear()
+  expanded = true
   for (const protoKey of ['__proto__', 'constructor', 'toString', 'valueOf']) {
     const hostileCard = renderTool({
       toolName: 'kode_sessions_create',
@@ -718,8 +749,6 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
           workspace: { name: { badWs: 1 }, path: ['badPath'] },
           cwd: { badCwd: 1 },
           worktree: { branch: { badBranch: 1 } },
-          elapsed: { badElapsed: 1 },
-          duration_ms: 'not-a-number',
           created_at: { badTime: 1 },
           assignment: { id: 'asg-hostile', status: protoKey, created_at: 1e35 },
         }),
@@ -736,47 +765,18 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
       }),
     })
     assertValidReactTree(hostileCard)
-    assert.match(textOf(hostileCard), /会话名称暂不可用|协作会话/)
+    assert.equal(collectNodes(hostileCard, n => String(n.props?.className ?? '').includes('kode-relay-peer-link')).length, 0, `prototype session_id ${protoKey} never renders jump link`)
+    assert.match(textOf(hostileCard), /协作会话/)
     assert.doesNotMatch(textOf(hostileCard), /\[object Object\]|function /)
   }
-  const objectAddrCard = renderTool({
-    toolName: 'kode_sessions_create',
-    block: {
-      args: makeArgs({}),
-      content: JSON.stringify({ address: { node_id: { bad: 1 }, session_id: { bad: 2 } }, title: { badTitle: 1 } }),
-    },
-    phase: 'result',
-    useDisclosure: makeDisclosure,
-    sessions: sessionsApi,
-    sessionId: 's-self',
-  })
-  assertValidReactTree(objectAddrCard)
-  assert.match(textOf(objectAddrCard), /协作会话/)
 
-  // 5) ERR_BOT_UNAVAILABLE error state
-  const errCard = renderTool({
-    toolName: 'kode_sessions_create',
-    block: {
-      isError: true,
-      args: makeArgs({ title: '设计走查', bot_id: 'bot_deleted', bot_session_mode: 'child', task: '执行设计走查' }),
-      content: 'target partner bot_deleted is deleted or unavailable (ERR_BOT_UNAVAILABLE)',
-    },
-    phase: 'result',
-    useDisclosure: makeDisclosure,
-    sessions: sessionsApi,
-    sessionId: 's-self',
-  })
-  assert.equal(errCard.props['data-state'], 'error')
-  assert.match(errCard.props.className, /kode-delegation-card is-error/)
-  const alertBox = collectNodes(errCard, n => n.props?.role === 'alert')[0]
-  assert.ok(alertBox)
-  assert.match(textOf(alertBox), /ERR_BOT_UNAVAILABLE/)
-
-  // 6) Native ACP/MCP wrappers (Antigravity call_mcp_tool in commandExecution, Codex mcpToolCall, mcp__* prefix)
+  // 5) Native ACP/MCP wrappers (Antigravity call_mcp_tool in commandExecution, Codex mcpToolCall, mcp__* prefix) & PR #341 server==='kode' isolation
+  expanded = false
   const agentClientSource = readFileSync(new URL('../src/agent-client.js', import.meta.url), 'utf8')
   assert.match(agentClientSource, /'kode_native_commandExecution',\s*'kode_native_mcpToolCall'/, 'registers both native wrappers in tool.call.toolview')
   assert.match(agentClientSource, /inject:\s*sessionId\s*=>\s*\(\{\s*sessions:\s*ctx\.sessions,\s*sessionId\s*\}\)\s*\},\s*NativeOperationTool/, 'injects sessions and sessionId into NativeOperationTool')
   scope.TerminalBlock = 'TerminalBlock'
+  scope.ConsoleOutput = 'ConsoleOutput'
   scope.changedFileSummary = () => ''
   scope.IconEditOutlineRegular = 'IconEdit'
   scope.IconApiOutlineRegular = 'IconApi'
@@ -833,9 +833,14 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
   }))
   assertValidReactTree(agyTree)
   assert.equal(hasNestedButtons(agyTree), false)
-  assert.equal(collectNodes(agyTree, n => n.props?.className?.includes('kode-delegation-card')).length, 1, 'Antigravity commandExecution renders B1 DelegationCreateCard')
+  assert.equal(collectNodes(agyTree, n => n.props?.className === 'kode-relay').length, 1, 'Antigravity commandExecution renders section.kode-relay')
+  assert.equal(collectNodes(agyTree, n => n.props?.['data-relay-delegate-icon'] !== undefined).length, 1, 'Antigravity commandExecution wears delegated icon')
   assert.match(textOf(agyTree), /Test-Mock Partner Card/)
   assert.match(textOf(agyTree), /小奏-Kode/)
+  const agyJumpBtn = collectNodes(agyTree, n => n.type === 'button' && String(n.props?.className ?? '').includes('kode-relay-peer-link'))[0]
+  assert.ok(agyJumpBtn, 'fresh child session from Antigravity wrapper supports click-to-jump')
+  agyJumpBtn.props.onClick({ stopPropagation() {} })
+  assert.equal(opened.at(-1), agyResultPayload.address.session_id)
 
   const mcpArgs = {
     server: 'kode',
@@ -866,7 +871,8 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     sessions: sessionsApi,
     sessionId: 's-self',
   }))
-  assert.equal(collectNodes(mcpTree, n => n.props?.className?.includes('kode-delegation-card')).length, 1, 'Codex mcpToolCall renders B1 DelegationCreateCard')
+  assert.equal(collectNodes(mcpTree, n => n.props?.className === 'kode-relay').length, 1, 'Codex mcpToolCall renders section.kode-relay')
+  assert.equal(collectNodes(mcpTree, n => n.props?.['data-relay-delegate-icon'] !== undefined).length, 1, 'Codex mcpToolCall wears delegated icon')
   assert.match(textOf(mcpTree), /Test-Mock Bug Card/)
   assert.match(textOf(mcpTree), /bug-analysis/)
 
@@ -875,7 +881,7 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
   assert.equal(scope.unwrapNativeSessionTool('sessions_list', { args: makeArgs({}), content: [] })?.toolName, 'kode_sessions_list')
   assert.equal(scope.unwrapNativeSessionTool('kode_sessions_create', { args: makeArgs({}), content: [] }), null, 'already canonical kode_sessions_* stays direct')
 
-  // P2-2: Non-kode mcp__<server>__* tool names must never unwrap (directly, inside native wrappers, or via title fallback)
+  // P2-2 / PR #341: Non-kode mcp__<server>__* tool names must never unwrap (directly, inside native wrappers, or via title fallback)
   for (const thirdPartyTool of [
     'mcp__thirdparty__kode_sessions_create',
     'mcp__thirdparty__sessions_send',
@@ -915,7 +921,7 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     sessions: sessionsApi,
     sessionId: 's-self',
   }))
-  assert.equal(collectNodes(thirdPartyMcpTree, n => n.props?.className?.includes('kode-delegation-card')).length, 0, 'third-party mcp__ tool never renders B1 DelegationCreateCard')
+  assert.equal(collectNodes(thirdPartyMcpTree, n => n.props?.className === 'kode-relay').length, 0, 'third-party mcp__ tool never renders kode-relay')
   assert.equal(collectNodes(thirdPartyMcpTree, n => n.props?.className?.includes('kode-message-tool')).length, 1)
 
   hooks.reset()
@@ -927,7 +933,7 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     sessions: sessionsApi,
     sessionId: 'session-77d35355-a95d-4d04-b1e6-943c70717039',
   }))
-  assert.equal(collectNodes(pendingTree, n => n.props?.className?.includes('kode-delegation-card')).length, 1, 'in-progress native wrapper renders B1 card')
+  assert.equal(collectNodes(pendingTree, n => n.props?.className === 'kode-relay').length, 1, 'in-progress native wrapper renders kode-relay')
 
   hooks.reset()
   const shellTree = expand(scope.NativeOperationTool({
@@ -939,7 +945,7 @@ test('B1 DelegationCreateCard: agent display mapping, result.permission_mode, ma
     sessionId: 's-self',
   }))
   assert.equal(collectNodes(shellTree, n => n.props?.className?.includes('kode-message-tool')).length, 1, 'ordinary shell command stays NativeOperationTool')
-  assert.equal(collectNodes(shellTree, n => n.props?.className?.includes('kode-delegation-card')).length, 0)
+  assert.equal(collectNodes(shellTree, n => n.props?.className === 'kode-relay').length, 0)
   scope.botOfSession = origBotOfSession
 })
 
@@ -962,14 +968,13 @@ function compileB1MessagingScope(targetScope) {
   return targetScope
 }
 
-test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 460px ultra-long elapsed have 0px overflow, and is-error left rail computes exact red error color', async t => {
+test('headless Chrome (real h() output): 720px/460px A1 80-char unbroken partner name & kode_sessions_create RelayToggle cards have 0px overflow, responsive time slots, and delegated SVG icon', async t => {
   const chromePath = resolveChrome()
   if (!chromePath) {
     t.skip('No local Chromium/Chrome binary available')
     return
   }
 
-  // Render real h() trees from BotProposalCard & MessagingTool (DelegationCreateCard) instead of hand-crafted HTML
   const agents = [
     { backend_key: 'claude', name: 'Claude Code', type: 'claude' },
     { backend_key: 'codex', name: 'Codex CLI', type: 'codex' },
@@ -1018,26 +1023,26 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
     useMemo: fn => fn(),
     useState: init => b1Hooks.useState(init),
     refreshNames() {},
-    namesStore: { subscribe() {}, getSnapshot: () => ({ nodeId: 'local', sessions: [], error: '' }) },
-    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
+    namesStore: { subscribe() {}, getSnapshot: () => ({ nodeId: 'local', sessions: [{ address: { node_id: 'local', session_id: 's-role-1' }, title: 'Review-Auth Middleware' }], error: '' }) },
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', node_id: 'local', sessions: [] }] }),
     useBotsData: () => roster,
-    useSessionStatuses: () => new Map([['s-role-1', { running: true }], ['s-bot-child', { running: true }]]),
+    useSessionStatuses: () => new Map(),
     useSessionCatalog: () => ({ 's-self': { title: '主会话' } }),
     botOfSession: (r, sid) => r?.bots?.find(b => b.main_session_id === sid || b.sessions?.some(s => s.id === sid)),
     useAvatarRules: () => ({ rules: [], loaded: true }),
     useAvatarLibrary: () => ({ avatars: [], loaded: true }),
-    Failure: ({ text }) => h('p', { className: 'kode-error' }, text),
+    Failure: ({ text }) => h('p', { className: 'kode-error', role: 'alert' }, text),
+    PanelMarkdown: ({ text, className }) => h('div', { className: ['kode-panel-markdown', className].filter(Boolean).join(' ') }, text),
     IconPaperPlaneOutlineRegular: () => h('span', null, '✈'),
     IconMailReadOutlineRegular: () => h('span', null, '✉'),
     IconChevronDownOutlineRegular: () => h('span', null, '▾'),
     textContent: v => (typeof v === 'string' ? v : ''),
-    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [{ id: 'local', node_id: 'local', sessions: [] }] }) },
     avatarContext: new Map(),
   })
 
   const sessionsApi = { list: { subscribe() {}, getSnapshot: () => ({ byId: {} }) } }
   const makeArgs = map => ({ text: k => (typeof map[k] === 'string' ? map[k] : undefined), value: k => map[k] })
-  const makeDisclosure = () => ({ expanded: false, setExpanded() {} })
   const withId = (vnode, id) => ({ ...vnode, props: { ...(vnode.props ?? {}), id } })
 
   a1Hooks.reset()
@@ -1074,15 +1079,13 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
   const a1LoadingTree = withId(expand(a1Scope.BotProposalCard({ code: '{"name":', streaming: true })), 'a1-loading')
 
   b1Hooks.reset()
-  const ultraLongElapsed = '999999:59_unbroken_elapsed_segment_0123456789_abcdefghijklmnopqrstuvwxyz_END'
-  const b1RoleLongElapsedTree = withId(expand(b1Scope.MessagingTool({
+  const b1RoleRelayTree = withId(expand(b1Scope.MessagingTool({
     toolName: 'kode_sessions_create',
     block: {
       args: makeArgs({
         title: 'Review-Auth Middleware',
         role_id: 'code-review',
         agent: 'codex',
-        host: 'dev-mac-studio',
         worktree: { branch: 'feat/auth-audit' },
         task: '审查跨节点鉴权边界并输出按严重程度分级的问题清单，逐项核对 token 透传、重放防护、错误码映射与审计日志落盘。',
       }),
@@ -1093,67 +1096,19 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
         agent: 'codex',
         model: 'gpt-5.4',
         permission_mode: 'plan',
-        workspace: { id: 'ws1', name: 'kode', path: '/work/kode' },
         worktree: { branch: 'feat/auth-audit' },
-        elapsed: ultraLongElapsed,
         status: 'assigned',
         assignment: { id: 'asg-1', status: 'accepted', created_at: Date.now() },
       }),
     },
     phase: 'result',
-    useDisclosure: makeDisclosure,
+    useDisclosure: () => ({ expanded: true, setExpanded() {} }),
     sessions: sessionsApi,
     sessionId: 's-self',
   })), 'b1-role')
 
   b1Hooks.reset()
-  const b1BotTree = withId(expand(b1Scope.MessagingTool({
-    toolName: 'kode_sessions_create',
-    block: {
-      args: makeArgs({ title: 'Design-Inline Cards', bot_id: 'bot-xiaozou', bot_session_mode: 'child', task: '执行设计走查。' }),
-      content: JSON.stringify({
-        address: { node_id: 'local', session_id: 's-bot-child' },
-        title: 'Design-Inline Cards',
-        target_kind: 'bot',
-        bot_id: 'bot-xiaozou',
-        bot_name: '小奏 · 发布值守',
-        bot_session_mode: 'child',
-        status: 'assigned',
-      }),
-    },
-    phase: 'result',
-    useDisclosure: makeDisclosure,
-    sessions: sessionsApi,
-    sessionId: 's-self',
-  })), 'b1-bot')
-
-  b1Hooks.reset()
-  const b1DoneTree = withId(expand(b1Scope.MessagingTool({
-    toolName: 'kode_sessions_create',
-    block: {
-      args: makeArgs({ title: 'Completed Task', role_id: 'verifier' }),
-      content: JSON.stringify({
-        address: { node_id: 'local', session_id: 's-done-1' },
-        title: 'Completed Task',
-        role_id: 'verifier',
-        status: 'assigned',
-        assignment: { id: 'asg-done-1', status: 'accepted' },
-      }),
-    },
-    phase: 'result',
-    useDisclosure: makeDisclosure,
-    sessions: sessionsApi,
-    sessionId: 's-self',
-    useProjection: (_name, select) => select({
-      relays: [
-        { id: 'asg-done-1', direction: 'sent', answered: true, status: 'accepted' },
-        { id: 'rep-done-1', direction: 'received', replyTo: 'asg-done-1', content: Array.from({ length: 8 }, (_, i) => `第 ${i + 1} 行长回执摘要验证三行截断效果。`).join('\n') },
-      ],
-    }),
-  })), 'b1-done')
-
-  b1Hooks.reset()
-  const b1ErrorTree = withId(expand(b1Scope.MessagingTool({
+  const b1ErrorRelayTree = withId(expand(b1Scope.MessagingTool({
     toolName: 'kode_sessions_create',
     block: {
       isError: true,
@@ -1161,7 +1116,7 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
       content: 'target partner bot_deleted is deleted or unavailable (ERR_BOT_UNAVAILABLE)',
     },
     phase: 'result',
-    useDisclosure: makeDisclosure,
+    useDisclosure: () => ({ expanded: true, setExpanded() {} }),
     sessions: sessionsApi,
     sessionId: 's-self',
   })), 'b1-error')
@@ -1170,10 +1125,8 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
     a1ReadyTree,
     a1LongNameTree,
     a1LoadingTree,
-    b1RoleLongElapsedTree,
-    b1BotTree,
-    b1DoneTree,
-    b1ErrorTree,
+    b1RoleRelayTree,
+    b1ErrorRelayTree,
   ].map(tree => {
     assertValidReactTree(tree)
     return vnodeToHtml(tree)
@@ -1222,7 +1175,8 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
 <style>
   :root {
     --dsw-alias-bg-base: #ffffff;
-    --dsw-alias-bg-surface-l1: #ffffff;
+    --dsw-alias-bg-layer-1: #ffffff;
+    --dsw-alias-bg-layer-2: #ffffff;
     --dsw-alias-bg-module-platform: #f3f6fb;
     --dsw-alias-interactive-bg-hover: rgba(15, 23, 42, 0.05);
     --dsw-alias-label-primary: #141926;
@@ -1233,7 +1187,7 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
     --dsw-alias-border-l3: rgba(15, 23, 42, 0.06);
     --dsw-alias-state-business-primary: #3b71e8;
     --dsw-alias-state-success-primary: #1a7f37;
-    --dsw-alias-state-warning-primary: #9a6700;
+    --dsw-alias-state-warn-primary: #9a6700;
     --dsw-alias-state-error-primary: #cf222e;
     --dsw-radius-sm: 6px;
     --dsw-radius-md: 8px;
@@ -1241,7 +1195,8 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
   }
   body[data-ds-dark-theme] {
     --dsw-alias-bg-base: #131722;
-    --dsw-alias-bg-surface-l1: #1f2739;
+    --dsw-alias-bg-layer-1: #1f2739;
+    --dsw-alias-bg-layer-2: #1f2739;
     --dsw-alias-bg-module-platform: #181e2c;
     --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.06);
     --dsw-alias-label-primary: #eef2f9;
@@ -1252,7 +1207,7 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
     --dsw-alias-border-l3: rgba(255, 255, 255, 0.055);
     --dsw-alias-state-business-primary: #5596ff;
     --dsw-alias-state-success-primary: #3fb950;
-    --dsw-alias-state-warning-primary: #e3a830;
+    --dsw-alias-state-warn-primary: #e3a830;
     --dsw-alias-state-error-primary: #f85149;
   }
   * { box-sizing: border-box; }
@@ -1288,7 +1243,6 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
     }
 
     for (const theme of ['dark', 'light']) {
-      const expectedErrRgb = theme === 'dark' ? 'rgb(248, 81, 73)' : 'rgb(207, 34, 46)'
       await evalJs(`(() => {
         if (${JSON.stringify(theme)} === 'dark') document.body.setAttribute('data-ds-dark-theme', 'true');
         else document.body.removeAttribute('data-ds-dark-theme');
@@ -1300,7 +1254,7 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
           col.style.width = '${width}px';
           col.offsetHeight;
           const colRect = col.getBoundingClientRect();
-          const ids = ['a1-ready', 'a1-long-name', 'a1-loading', 'b1-role', 'b1-bot', 'b1-done', 'b1-error'];
+          const ids = ['a1-ready', 'a1-long-name', 'a1-loading', 'b1-role', 'b1-error'];
           const cards = ids.map(id => {
             const el = document.getElementById(id);
             const r = el.getBoundingClientRect();
@@ -1310,9 +1264,6 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
               width: Math.round(r.width * 10) / 10,
               rightDelta: Math.round(Math.abs(r.right - colRect.right) * 10) / 10,
               overflow: Math.max(0, el.scrollWidth - el.clientWidth),
-              borderLeftWidth: cs.borderLeftWidth,
-              borderLeftColor: cs.borderLeftColor,
-              borderTopColor: cs.borderTopColor,
               bg: cs.backgroundColor,
             };
           });
@@ -1324,10 +1275,10 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
           const longNameRect = longNameEl.getBoundingClientRect();
           const longRoutineEl = document.querySelector('#a1-long-name .kode-bp-routine-name');
           const longRoutineRect = longRoutineEl.getBoundingClientRect();
-          const timeEl = document.querySelector('#b1-role .kode-dg-time');
-          const roleCardRect = document.getElementById('b1-role').getBoundingClientRect();
-          const timeRect = timeEl.getBoundingClientRect();
-          const clampedReceipt = document.querySelector('#b1-done .kode-dg-receipt-text.is-clamped');
+          const titleTimeDisplay = getComputedStyle(document.querySelector('#b1-role .kode-relay-toggle > .kode-relay-time')).display;
+          const peerTimeDisplay = getComputedStyle(document.querySelector('#b1-role .kode-relay-peer-line > .kode-relay-time')).display;
+          const delegateSvgRect = document.querySelector('#b1-role svg[data-relay-delegate-icon]').getBoundingClientRect();
+          const failBadgeRect = document.querySelector('#b1-error .kode-relay-badge[data-badge="fail"]').getBoundingClientRect();
           return {
             colWidth: Math.round(colRect.width * 10) / 10,
             docOverflow: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
@@ -1336,9 +1287,10 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
             chipBg,
             longNameFits: longNameRect.right <= longNameCardRect.right + 0.5 && longNameEl.scrollWidth <= longNameEl.clientWidth + 1,
             longRoutineFits: longRoutineRect.right <= longNameCardRect.right + 0.5 && longRoutineEl.scrollWidth <= longRoutineEl.clientWidth + 1,
-            timeFits: timeRect.right <= roleCardRect.right + 0.5 && timeRect.width <= 181,
-            timeEllipsized: timeEl.scrollWidth > timeEl.clientWidth,
-            receiptClampedHeight: clampedReceipt ? clampedReceipt.getBoundingClientRect().height : 0,
+            titleTimeDisplay,
+            peerTimeDisplay,
+            delegateSvgWidth: Math.round(delegateSvgRect.width),
+            failBadgeWidth: Math.round(failBadgeRect.width),
             cards,
           };
         })()`)
@@ -1348,9 +1300,15 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
         assert.equal(snap.gridCols, width <= 520 ? 1 : 2, `${theme}@${width}px: @container grid columns match breakpoint`)
         assert.equal(snap.longNameFits, true, `${theme}@${width}px: 80-char unbroken partner name wraps inside card without overflow`)
         assert.equal(snap.longRoutineFits, true, `${theme}@${width}px: 80-char unbroken routine name wraps inside card without overflow`)
-        assert.equal(snap.timeFits, true, `${theme}@${width}px: ultra-long elapsed stays bounded inside card`)
-        assert.equal(snap.timeEllipsized, true, `${theme}@${width}px: ultra-long elapsed is cleanly truncated with ellipsis`)
-        assert.ok(snap.receiptClampedHeight > 0 && snap.receiptClampedHeight <= 62, `${theme}@${width}px: 8-line receipt is clamped to 3 lines (${snap.receiptClampedHeight}px)`)
+        assert.equal(snap.delegateSvgWidth, 16, `${theme}@${width}px: delegated SVG icon renders at 16px`)
+        assert.equal(snap.failBadgeWidth, 8, `${theme}@${width}px: corner fail badge renders at 8px`)
+        if (width <= 480) {
+          assert.equal(snap.titleTimeDisplay, 'none', `${theme}@${width}px: narrow relay moves time from title line`)
+          assert.notEqual(snap.peerTimeDisplay, 'none', `${theme}@${width}px: narrow relay shows time on peer line`)
+        } else {
+          assert.notEqual(snap.titleTimeDisplay, 'none', `${theme}@${width}px: wide relay shows time on title line`)
+          assert.equal(snap.peerTimeDisplay, 'none', `${theme}@${width}px: wide relay hides peer-line duplicate time`)
+        }
 
         const byId = Object.fromEntries(snap.cards.map(c => [c.id, c]))
         for (const card of snap.cards) {
@@ -1359,17 +1317,7 @@ test('headless Chrome (real h() output): 720px 80-char unbroken partner name & 4
           assert.equal(card.overflow, 0, `${theme}@${width}px ${card.id}: zero internal horizontal overflow`)
         }
 
-        // Chip background contrasts with A1 card background
         assert.notEqual(snap.chipBg, byId['a1-ready'].bg, `${theme}@${width}px: skill chip background differs from card background`)
-
-        // P3-1: B1 .is-error 3px left rail resolves to exact solid --kode-card-err red, not overwritten by border-color mix
-        for (const id of ['b1-role', 'b1-bot', 'b1-done', 'b1-error']) {
-          assert.equal(byId[id].borderLeftWidth, '3px', `${theme}@${width}px ${id}: 3px left rail`)
-        }
-        assert.equal(byId['b1-error'].borderLeftColor, expectedErrRgb, `${theme}@${width}px b1-error: computed borderLeftColor equals exact error red`)
-        assert.notEqual(byId['b1-error'].borderLeftColor, byId['b1-error'].borderTopColor, `${theme}@${width}px b1-error: solid left rail differs from 44% mixed outer border`)
-        const railColors = new Set(['b1-role', 'b1-bot', 'b1-done', 'b1-error'].map(id => byId[id].borderLeftColor))
-        assert.equal(railColors.size, 4, `${theme}@${width}px: 4 distinct semantic left rail colors`)
       }
     }
   } finally {
@@ -1612,7 +1560,7 @@ test('headless Chrome wallpaper scene regression: real DSH dark & light tokens o
   const a1Err = makeA1Scope()
   const a1ErrorTree = withId(expand(a1Err.scope.BotProposalCard({ code: '{bad json', streaming: false })), 'a1-scene-error')
 
-  // Build B1 DelegationCreateCard across all 5 states (creating, dispatched+expanded task, running, done+expanded receipt, error)
+  // Build kode_sessions_create Relay cards (dispatched+expanded detail, answered, error+expanded detail)
   const b1Hooks = createStateHooks()
   const roster = {
     bots: [{ id: 'bot-xiaozou', name: '小奏 · 发布值守', main_session_id: 's-bot-main', sessions: [{ id: 's-bot-child', kind: 'subtask' }] }],
@@ -1625,62 +1573,26 @@ test('headless Chrome wallpaper scene regression: real DSH dark & light tokens o
     useMemo: fn => fn(),
     useState: init => b1Hooks.useState(init),
     refreshNames() {},
-    namesStore: { subscribe() {}, getSnapshot: () => ({ nodeId: 'local', sessions: [], error: '' }) },
-    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
+    namesStore: { subscribe() {}, getSnapshot: () => ({ nodeId: 'local', sessions: [{ address: { node_id: 'local', session_id: 's-running-1' }, title: 'Fix-Inline Card Bg' }], error: '' }) },
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', node_id: 'local', sessions: [] }] }),
     useBotsData: () => roster,
-    useSessionStatuses: () => new Map([['s-running-1', { running: true }]]),
+    useSessionStatuses: () => new Map(),
     useSessionCatalog: () => ({ 's-self': { title: '主会话' } }),
     botOfSession: (r, sid) => r?.bots?.find(b => b.main_session_id === sid || b.sessions?.some(s => s.id === sid)),
     useAvatarRules: () => ({ rules: [], loaded: true }),
     useAvatarLibrary: () => ({ avatars: [], loaded: true }),
-    Failure: ({ text }) => h('p', { className: 'kode-error' }, text),
+    Failure: ({ text }) => h('p', { className: 'kode-error', role: 'alert' }, text),
+    PanelMarkdown: ({ text, className }) => h('div', { className: ['kode-panel-markdown', className].filter(Boolean).join(' ') }, h('div', { 'data-markdown-variant': 'compact' }, text)),
     IconPaperPlaneOutlineRegular: () => h('span', null, '✈'),
     IconMailReadOutlineRegular: () => h('span', null, '✉'),
     IconChevronDownOutlineRegular: () => h('span', null, '▾'),
     textContent: v => (typeof v === 'string' ? v : ''),
-    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [] }) },
+    workspaceDirectoryStore: { getSnapshot: () => ({ current: 'local', hosts: [{ id: 'local', node_id: 'local', sessions: [] }] }) },
     avatarContext: new Map(),
   })
 
   const sessionsApi = { list: { subscribe() {}, getSnapshot: () => ({ byId: {} }) } }
   const makeArgs = map => ({ text: k => (typeof map[k] === 'string' ? map[k] : undefined), value: k => map[k] })
-
-  b1Hooks.clear()
-  const b1CreatingTree = withId(expand(b1Scope.MessagingTool({
-    toolName: 'kode_sessions_create',
-    block: { args: makeArgs({ title: 'Creating Audit Session', role_id: 'code-review', task: '初始化创建态测试。' }) },
-    phase: 'streaming',
-    useDisclosure: () => ({ expanded: false, setExpanded() {} }),
-    sessions: sessionsApi,
-    sessionId: 's-self',
-  })), 'b1-scene-creating')
-
-  b1Hooks.clear()
-  const b1DispatchedTree = withId(expand(b1Scope.MessagingTool({
-    toolName: 'kode_sessions_create',
-    block: {
-      args: makeArgs({
-        title: 'Partner Main Queue Task',
-        bot_id: 'bot-xiaozou',
-        bot_session_mode: 'main',
-        task: Array.from({ length: 4 }, (_, i) => `第 ${i + 1} 行长委派任务：在壁纸上展开全文后子块依然必须完全不透底、对比度清晰锐利。`).join('\n'),
-      }),
-      content: JSON.stringify({
-        address: { node_id: 'local', session_id: 's-bot-main' },
-        title: 'Partner Main Queue Task',
-        target_kind: 'bot',
-        bot_id: 'bot-xiaozou',
-        bot_name: '小奏 · 发布值守',
-        bot_session_mode: 'main',
-        status: 'assigned',
-        assignment: { id: 'asg-disp-1', status: 'queued', created_at: Date.now() },
-      }),
-    },
-    phase: 'result',
-    useDisclosure: () => ({ expanded: true, setExpanded() {} }),
-    sessions: sessionsApi,
-    sessionId: 's-self',
-  })), 'b1-scene-dispatched')
 
   b1Hooks.clear()
   const b1RunningTree = withId(expand(b1Scope.MessagingTool({
@@ -1690,9 +1602,8 @@ test('headless Chrome wallpaper scene regression: real DSH dark & light tokens o
         title: 'Fix-Inline Card Bg',
         role_id: 'implementer',
         agent: 'codex',
-        host: 'dev-mac-studio',
         worktree: { branch: 'kode/fix-inline-card-bg' },
-        task: '核查 A1 与 B1 内联卡片表面 token 并修复壁纸透底。',
+        task: '核查 A1 内联卡片表面 token 并复用 kode-relay 渲染创建子会话。',
       }),
       content: JSON.stringify({
         address: { node_id: 'local', session_id: 's-running-1' },
@@ -1701,48 +1612,16 @@ test('headless Chrome wallpaper scene regression: real DSH dark & light tokens o
         agent: 'codex',
         model: 'gpt-5.4',
         permission_mode: 'acceptEdits',
-        workspace: { id: 'ws1', name: 'kode', path: '/work/kode' },
         worktree: { branch: 'kode/fix-inline-card-bg' },
-        elapsed: '01:28',
         status: 'assigned',
         assignment: { id: 'asg-run-1', status: 'accepted', created_at: Date.now() },
       }),
     },
     phase: 'result',
-    useDisclosure: () => ({ expanded: false, setExpanded() {} }),
+    useDisclosure: () => ({ expanded: true, setExpanded() {} }),
     sessions: sessionsApi,
     sessionId: 's-self',
   })), 'b1-scene-running')
-
-  b1Hooks.clear()
-  const makeDoneRender = () => b1Scope.MessagingTool({
-    toolName: 'kode_sessions_create',
-    block: {
-      args: makeArgs({ title: 'Completed Verification', role_id: 'verifier' }),
-      content: JSON.stringify({
-        address: { node_id: 'local', session_id: 's-done-scene' },
-        title: 'Completed Verification',
-        role_id: 'verifier',
-        status: 'assigned',
-        assignment: { id: 'asg-done-scene', status: 'accepted' },
-      }),
-    },
-    phase: 'result',
-    useDisclosure: () => ({ expanded: false, setExpanded() {} }),
-    sessions: sessionsApi,
-    sessionId: 's-self',
-    useProjection: (_name, select) => select({
-      relays: [
-        { id: 'asg-done-scene', direction: 'sent', answered: true, status: 'accepted' },
-        { id: 'rep-done-scene', direction: 'received', replyTo: 'asg-done-scene', content: Array.from({ length: 6 }, (_, i) => `第 ${i + 1} 行完整展开回执摘要：验证展开区在深浅壁纸下完全不透明且文字锐利。`).join('\n') },
-      ],
-    }),
-  })
-  b1Hooks.reset()
-  const doneCollapsed = expand(makeDoneRender())
-  collectNodes(doneCollapsed, n => String(n.props?.className ?? '').includes('kode-dg-receipt-toggle'))[0].props.onClick()
-  b1Hooks.reset()
-  const b1DoneExpandedTree = withId(expand(makeDoneRender()), 'b1-scene-done')
 
   b1Hooks.clear()
   const b1ErrorTree = withId(expand(b1Scope.MessagingTool({
@@ -1753,7 +1632,7 @@ test('headless Chrome wallpaper scene regression: real DSH dark & light tokens o
       content: 'target partner bot_deleted is deleted or unavailable (ERR_BOT_UNAVAILABLE)',
     },
     phase: 'result',
-    useDisclosure: () => ({ expanded: false, setExpanded() {} }),
+    useDisclosure: () => ({ expanded: true, setExpanded() {} }),
     sessions: sessionsApi,
     sessionId: 's-self',
   })), 'b1-scene-error')
@@ -1765,10 +1644,7 @@ test('headless Chrome wallpaper scene regression: real DSH dark & light tokens o
     a1DoneTree,
     a1WarnTree,
     a1ErrorTree,
-    b1CreatingTree,
-    b1DispatchedTree,
     b1RunningTree,
-    b1DoneExpandedTree,
     b1ErrorTree,
   ]
   const cardsHtml = allTrees.map(tree => {
@@ -1874,17 +1750,16 @@ ${kodeCss}
       return res.result.value
     }
 
-    const cardIds = [
+    const a1CardIds = [
       'a1-scene-loading',
       'a1-scene-ready',
       'a1-scene-working',
       'a1-scene-done',
       'a1-scene-warn',
       'a1-scene-error',
-      'b1-scene-creating',
-      'b1-scene-dispatched',
+    ]
+    const relayCardIds = [
       'b1-scene-running',
-      'b1-scene-done',
       'b1-scene-error',
     ]
 
@@ -1943,8 +1818,7 @@ ${kodeCss}
         const sceneRoot = document.getElementById('scene-root');
         const sceneBgImage = getComputedStyle(sceneRoot).backgroundImage;
 
-        const cardIds = ${JSON.stringify(cardIds)};
-        const cards = cardIds.map(id => {
+        const a1Cards = ${JSON.stringify(a1CardIds)}.map(id => {
           const el = document.getElementById(id);
           const cs = getComputedStyle(el);
           const parsed = parseColor(cs.backgroundColor);
@@ -1954,6 +1828,16 @@ ${kodeCss}
             alpha: parsed ? parsed.a : -1,
             boxShadow: cs.boxShadow,
             borderTopColor: cs.borderTopColor,
+          };
+        });
+        const relayCards = ${JSON.stringify(relayCardIds)}.map(id => {
+          const el = document.getElementById(id);
+          const cs = getComputedStyle(el);
+          const parsed = parseColor(cs.backgroundColor);
+          return {
+            id,
+            bg: cs.backgroundColor,
+            alpha: parsed ? parsed.a : -1,
           };
         });
 
@@ -1985,23 +1869,6 @@ ${kodeCss}
           '#a1-scene-error .kode-bp-avatar-fallback.is-error',
           '#a1-scene-error .kode-bp-badge.is-err',
           '#a1-scene-error .kode-bp-notice.is-err',
-          '#b1-scene-creating .kode-dg-head',
-          '#b1-scene-dispatched .kode-dg-head',
-          '#b1-scene-dispatched .kode-dg-body',
-          '#b1-scene-dispatched .kode-dg-task-box',
-          '#b1-scene-dispatched .kode-dg-status-strip',
-          '#b1-scene-dispatched .kode-dg-badge.is-warn',
-          '#b1-scene-dispatched .kode-dg-open-btn',
-          '#b1-scene-running .kode-dg-head',
-          '#b1-scene-running .kode-dg-task-box',
-          '#b1-scene-running .kode-dg-tag',
-          '#b1-scene-running .kode-dg-open-btn',
-          '#b1-scene-done .kode-dg-head',
-          '#b1-scene-done .kode-dg-badge.is-ok',
-          '#b1-scene-done .kode-dg-receipt',
-          '#b1-scene-error .kode-dg-head',
-          '#b1-scene-error .kode-dg-badge.is-err',
-          '#b1-scene-error .kode-dg-alert',
         ];
         const subAreas = subSelectors.map(sel => {
           const el = document.querySelector(sel);
@@ -2026,19 +1893,11 @@ ${kodeCss}
           { sel: '#a1-scene-warn .kode-bp-notice.is-warn .kode-error', min: 10 },
           { sel: '#a1-scene-error .kode-bp-badge.is-err', min: 4.5 },
           { sel: '#a1-scene-error .kode-bp-notice.is-err .kode-error', min: 4.5 },
-          { sel: '#b1-scene-running .kode-dg-title', min: 11 },
-          { sel: '#b1-scene-dispatched .kode-dg-task-text', min: 11 },
-          { sel: '#b1-scene-running .kode-dg-open-btn', min: 10 },
-          { sel: '#b1-scene-running .kode-dg-sec-label', min: 4.5 },
-          { sel: '#b1-scene-running .kode-dg-time', min: 4.5 },
-          { sel: '#b1-scene-running .kode-dg-status-strip', min: 4.5 },
-          { sel: '#b1-scene-dispatched .kode-dg-badge.is-warn', min: 4.5 },
-          { sel: '#b1-scene-done .kode-dg-badge.is-ok', min: 4.5 },
-          { sel: '#b1-scene-done .kode-dg-receipt-main strong', min: 4.5 },
-          { sel: '#b1-scene-done .kode-dg-receipt-text', min: 10 },
-          { sel: '#b1-scene-error .kode-dg-badge.is-err', min: 4.5 },
-          { sel: '#b1-scene-error .kode-dg-alert-main strong', min: 4.5 },
-          { sel: '#b1-scene-error .kode-dg-alert-raw', min: 4.5 },
+          ...(${mode.themeEnabled} ? [
+            { sel: '#b1-scene-running .kode-relay-title', min: 11 },
+            { sel: '#b1-scene-running .kode-relay-body [data-markdown-variant]', min: 11 },
+            { sel: '#b1-scene-running .kode-relay-peer-line', min: 4.5 },
+          ] : []),
         ].map(({ sel, min }) => {
           const el = document.querySelector(sel);
           if (!el) return { sel, missing: true, min };
@@ -2057,9 +1916,9 @@ ${kodeCss}
         return {
           sceneBgImage,
           personaExpanded: !document.querySelector('#a1-scene-ready .kode-bp-persona-text').classList.contains('is-clamped'),
-          taskExpanded: !document.querySelector('#b1-scene-dispatched .kode-dg-task-text').classList.contains('is-clamped'),
-          receiptExpanded: !document.querySelector('#b1-scene-done .kode-dg-receipt-text').classList.contains('is-clamped'),
-          cards,
+          relayExpanded: Boolean(document.querySelector('#b1-scene-running .kode-relay-detail')),
+          a1Cards,
+          relayCards,
           subAreas,
           textChecks,
         };
@@ -2069,13 +1928,17 @@ ${kodeCss}
         assert.match(report.sceneBgImage, /linear-gradient.*url\(/, `${label}: [data-conversation-content][data-kode-scene] wallpaper rule is active`)
       }
       assert.equal(report.personaExpanded, true, `${label}: A1 expanded persona state is rendered`)
-      assert.equal(report.taskExpanded, true, `${label}: B1 expanded task state is rendered`)
-      assert.equal(report.receiptExpanded, true, `${label}: B1 expanded receipt state is rendered`)
+      assert.equal(report.relayExpanded, true, `${label}: kode_sessions_create expanded relay detail is rendered`)
 
-      for (const card of report.cards) {
+      for (const card of report.a1Cards) {
         assert.equal(card.alpha, 1, `${label} ${card.id}: root card backgroundColor must be 100% opaque (got ${card.bg})`)
         assert.equal(card.bg, mode.expectedCardBg, `${label} ${card.id}: root card backgroundColor matches expected surface (${card.bg})`)
         assert.notEqual(card.boxShadow, 'none', `${label} ${card.id}: card carries elevation shadow over wallpaper`)
+      }
+      if (mode.themeEnabled) {
+        for (const relayCard of report.relayCards) {
+          assert.equal(relayCard.alpha, 1, `${label} ${relayCard.id}: kode-relay backgroundColor is opaque over wallpaper (got ${relayCard.bg})`)
+        }
       }
 
       for (const sub of report.subAreas) {
@@ -2086,10 +1949,8 @@ ${kodeCss}
       const subBySel = Object.fromEntries(report.subAreas.map(s => [s.sel, s.bg]))
       assert.equal(subBySel['#a1-scene-ready .kode-bp-persona-box'], mode.expectedSubBg, `${label}: persona box uses sub-surface token`)
       assert.equal(subBySel['#a1-scene-ready .kode-bp-spec-cell'], mode.expectedSubBg, `${label}: spec cell uses sub-surface token`)
-      assert.equal(subBySel['#b1-scene-running .kode-dg-task-box'], mode.expectedSubBg, `${label}: task box uses sub-surface token`)
       if (mode.expectedChipBg) {
         assert.equal(subBySel['#a1-scene-ready .kode-bot-skill-chip'], mode.expectedChipBg, `${label}: skill chip uses chip surface token`)
-        assert.equal(subBySel['#b1-scene-running .kode-dg-open-btn'], mode.expectedChipBg, `${label}: open button uses chip surface token`)
       }
       assert.notEqual(subBySel['#a1-scene-ready .kode-bp-persona-box'], mode.expectedCardBg, `${label}: sub-box contrasts with card surface`)
       assert.notEqual(subBySel['#a1-scene-ready .kode-bot-skill-chip'], mode.expectedCardBg, `${label}: chip contrasts with card surface`)

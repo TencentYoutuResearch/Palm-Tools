@@ -2,7 +2,7 @@
 //!
 //! 子命令:
 //!   init                        初始化目录,可选 --with-baseline 灌种子
-//!   propose <body>              提议一条 fact 进 pending
+//!   propose --rule ... --why ...              提议一条 fact 进 pending
 //!   pending [--limit N]         列待审
 //!   review <id> --verdict X     审核
 //!   search <query>              检索已审核 facts
@@ -64,8 +64,15 @@ enum Cmd {
     },
     /// 提议一条新 fact(进 pending,等审核)
     Propose {
-        /// fact 正文(必填,可用 - 从 stdin 读)
-        body: String,
+        /// 核心规则
+        #[arg(long)]
+        rule: String,
+        /// 遵循规则的原因
+        #[arg(long)]
+        why: String,
+        /// 可选操作步骤
+        #[arg(long)]
+        how: Option<String>,
         #[arg(long, default_value = "user")]
         author: String,
         #[arg(long, default_value = "shared")]
@@ -276,7 +283,9 @@ fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Init { with_baseline } => cmd_init(&root, with_baseline),
         Cmd::Propose {
-            body,
+            rule,
+            why,
+            how,
             author,
             scope,
             tags,
@@ -287,7 +296,10 @@ fn main() -> Result<()> {
             force,
             kind,
         } => {
-            let body = if body == "-" { read_stdin()? } else { body };
+            anyhow::ensure!(!rule.trim().is_empty() && !why.trim().is_empty(),
+                "Pass non-empty --rule and --why, with optional --how.");
+            kode_memory::mcp_server::validate_structured_memory_fields(&rule, &why, how.as_deref())?;
+            let body = kode_memory::mcp_server::format_structured_memory_body(&rule, &why, how.as_deref());
             cmd_propose(
                 &root,
                 &author,
@@ -686,13 +698,6 @@ fn budget_json_path(root: &std::path::Path) -> std::path::PathBuf {
     new_path
 }
 
-fn read_stdin() -> Result<String> {
-    use std::io::Read;
-    let mut s = String::new();
-    std::io::stdin().read_to_string(&mut s)?;
-    Ok(s.trim().to_string())
-}
-
 // ─── 子命令实现 ───────────────────────────────────────────────────────
 
 fn cmd_init(root: &std::path::Path, with_baseline: bool) -> Result<()> {
@@ -751,7 +756,7 @@ fn cmd_init(root: &std::path::Path, with_baseline: bool) -> Result<()> {
         c_reset()
     );
     println!(
-        "  {} kode-memory propose 'xxx'{} # 提议(进 pending)",
+        "  {} kode-memory propose --rule 'xxx' --why 'yyy'{} # 提议(进 pending)",
         c_cyan(),
         c_reset()
     );

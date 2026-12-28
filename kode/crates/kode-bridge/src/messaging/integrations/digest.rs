@@ -11,7 +11,7 @@ use crate::messaging::{bots, ext::session_tools, memory_routing::Routing, Hub};
 use crate::MemoryHandle;
 use anyhow::Result;
 use kode_memory::{
-    mcp_server::{agent_propose, agent_tool, AgentIdentity},
+    mcp_server::{agent_propose, agent_tool, propose_host_observation, AgentIdentity},
     runtime_context::AutoDigest,
     signals::{self, NormTracker, Slot},
     store::Signal,
@@ -46,11 +46,14 @@ pub struct Request {
     norm_flush: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Draft {
     title: Option<String>,
-    body: String,
+    rule: Option<String>,
+    why: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    how: Option<String>,
     evidence: Vec<String>,
     confidence: f64,
     #[serde(default)]
@@ -285,8 +288,22 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
             "local_report_session": (input.report_task.is_none() && remote_node.is_none() && sources.len() == 1).then_some(&identity.session),
         }));
     };
+    let (Some(rule), Some(why)) = (
+        draft.rule.as_deref().filter(|text| !text.trim().is_empty()),
+        draft.why.as_deref().filter(|text| !text.trim().is_empty()),
+    ) else {
+        tracing::warn!("Skipping auto_digest draft with missing or blank rule or why");
+        return Ok(json!({"reason":"invalid_schema"}));
+    };
+    if let Err(error) = kode_memory::mcp_server::validate_structured_memory_fields(
+        rule,
+        why,
+        draft.how.as_deref(),
+    ) {
+        tracing::warn!(%error, "Skipping auto_digest draft with invalid structured markdown");
+        return Ok(json!({"reason":"invalid_schema"}));
+    }
     if !(0.8..=1.0).contains(&draft.confidence)
-        || draft.body.trim().is_empty()
         || draft.evidence.is_empty()
         || draft.evidence.iter().any(|e| e.trim().is_empty())
     {
@@ -296,7 +313,7 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     // duplicates. The vault checks text_overlap and paths under its lock.
     agent_tool(
         "memory_search",
-        &json!({"query":draft.body,"top_k":5,"preload":true}),
+        &json!({"query":rule,"top_k":5,"preload":true}),
         &memory.store,
         &memory.budget,
         &identity,
@@ -312,12 +329,13 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
         return Ok(json!({"reason":"invalid_path"}));
     }
     // Inferred knowledge: the vault observes it before it joins the pool.
+    let mut args = serde_json::to_value(&draft)?;
+    args["tags"] = json!(["auto_digest"]);
     let result = agent_propose(
         &memory.store,
         &memory.budget,
         &identity,
-        &json!({"body":draft.body,"tags":["auto_digest"],"title":draft.title.as_deref().or_else(|| draft.body.lines().next()),"applies_to":draft.applies_to,
-        "confidence":draft.confidence,"evidence":draft.evidence}),
+        &args,
         Signal {
             trigger: if input.report_task.is_some() || !input.report_sources.is_empty() {
                 Trigger::ChildReport
@@ -369,11 +387,11 @@ async fn commit_norms(
         signal.duplicate_scopes = identity.scopes();
         signal.workspace = workspace.clone();
         let args = json!({
-            "body": composed.body, "title": composed.title, "kind": composed.kind.as_str(),
+            "title": composed.title, "kind": composed.kind.as_str(),
             "tags": ["user_norm"], "confidence": 0.9,
             "evidence": signals::evidence(session, &slot, &scope),
         });
-        let result = agent_propose(&memory.store, &memory.budget, identity, &args, signal).await;
+        let result = propose_host_observation(&memory.store, &memory.budget, identity, &args, &composed.body, signal).await;
         outcomes.push(match result {
             Ok(ref value) => json!({
                 "trigger": slot.trigger.as_str(), "flips": slot.flips,
@@ -444,12 +462,14 @@ mod tests {
             norm_flush: None,
             draft: Some(Draft {
                 title: None,
-                body: concat!(
+                rule: Some(concat!(
                     "For concurrent JSON settings writers, lock the complete read-modify-write ",
                     "cycle including the rename; atomic rename alone lets two writers read the ",
                     "same snapshot and lose updates."
                 )
-                .into(),
+                .into()),
+                why: Some("Interleaved writers can lose updates.".into()),
+                how: Some("1. Lock the file.\n2. Write and rename.".into()),
                 evidence: vec!["Concurrent writer fixture passed".into()],
                 applies_to: vec![],
                 confidence: 0.95,
@@ -470,7 +490,19 @@ mod tests {
                 .unwrap()["reason"],
             "not_child_report"
         );
-        let query = request().draft.unwrap().body;
+        for invalid in [
+            json!({"why":"Missing rule", "evidence":["fixture"], "confidence":0.95}),
+            json!({"rule":"Missing why", "evidence":["fixture"], "confidence":0.95}),
+            json!({"rule":"Valid rule", "why":"   ", "evidence":["fixture"], "confidence":0.95}),
+            json!({"rule":"Line one\n**Why:** nested heading", "why":"Valid why", "evidence":["fixture"], "confidence":0.95}),
+            json!({"rule":"Valid rule", "why":"Unclosed\n```sh\necho 1", "evidence":["fixture"], "confidence":0.95}),
+        ] {
+            let mut input = request();
+            input.draft = Some(serde_json::from_value(invalid).unwrap());
+            assert_eq!(run_with_config(&hub, input, config.clone()).await.unwrap()["reason"], "invalid_schema");
+        }
+        assert!(mem.store.lock().await.list_pending().unwrap().is_empty());
+        let query = request().draft.unwrap().rule.unwrap();
         {
             let mut store = mem.store.lock().await;
             let hits = store.search(&query, Some("shared"), 5, false).unwrap();
@@ -519,6 +551,10 @@ mod tests {
         );
         let pending = mem.store.lock().await.list_pending().unwrap();
         assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].body,
+            format!("**Rule:**\n{query}\n\n**Why:**\nInterleaved writers can lose updates.\n\n**How:**\n1. Lock the file.\n2. Write and rename.")
+        );
         assert!(pending[0]
             .meta
             .title
@@ -562,8 +598,7 @@ mod tests {
         assert_eq!(mem.store.lock().await.count().unwrap(), 2);
         let mut scoped = request();
         let draft = scoped.draft.as_mut().unwrap();
-        draft.body =
-            "Preserve the original file mode on replacement of managed preferences.".into();
+        draft.rule = Some("Preserve the original file mode on replacement of managed preferences.".into());
         draft.applies_to = vec!["src/settings.rs".into()];
         assert_eq!(
             run_with_config(&hub, scoped, config.clone()).await.unwrap()["reason"],
@@ -607,7 +642,7 @@ mod tests {
                 let mut input = request();
                 input.report_sources = vec![child.rsplit(':').next().unwrap().into()];
                 input.report_node = node.map(str::to_owned);
-                input.draft.as_mut().unwrap().body = body.into();
+                input.draft.as_mut().unwrap().rule = Some(body.into());
                 input
             };
             assert_eq!(
@@ -657,8 +692,7 @@ mod tests {
         ctx.runtimes.publish(&ctx, input).unwrap();
         let mut observed = request();
         observed.session = "project-session".into();
-        observed.draft.as_mut().unwrap().body =
-            "Release the database connection before dropping the cursor.".into();
+        observed.draft.as_mut().unwrap().rule = Some("Release the database connection before dropping the cursor.".into());
         assert_eq!(
             run_with_config(&hub, observed, config).await.unwrap()["reason"],
             "staged"
@@ -789,7 +823,11 @@ mod tests {
             .unwrap();
         assert_eq!(admitted.len(), 1);
         let fact = mem.store.lock().await.read(&admitted[0].id).unwrap();
-        assert!(fact.body.contains("**决策：**选方案 B"));
+        assert_eq!(
+            fact.body,
+            "**Rule:**\n选方案 B\n\n**Why:**\n能自动就自动\n\n**How:**\n再遇到「方案 A 是冻结旧索引，方案 B 是保持双写。请选择 A 还是 B？」时按此结论执行，除非用户明确改口。"
+        );
+        assert!(!fact.body.contains("**决策：**") && !fact.body.contains("**How to apply:**"));
         assert_eq!(fact.meta.scope, scope);
         assert_eq!(fact.meta.evidence[0], "session:norm-session");
         assert_eq!(fact.meta.evidence[1], "message:a1");

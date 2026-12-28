@@ -1,4 +1,4 @@
-/** Session name fallback, event-driven refresh, failed send degradation, and DelegationCreateCard placeholder filtering. */
+/** Session name fallback, event-driven refresh, failed send degradation, and CreateSessionRelay placeholder filtering. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
@@ -150,9 +150,9 @@ test('useNames cold-start (directory.nodeId === undefined) resolves confirmed lo
   await Promise.resolve()
   assert.equal(refreshCalls.length, 1, 'unconfirmed bare remote hostname schedules refreshNames')
 
-  // DelegationCreateCard reuses the exact same strict local check on cold start.
+  // CreateSessionRelay reuses the exact same strict local check on cold start.
   const makeArgs = map => ({ text: k => (typeof map[k] === 'string' ? map[k] : undefined), value: k => map[k] })
-  const remoteCreateCard = expand(scope.DelegationCreateCard({
+  const remoteCreateCard = expand(scope.CreateSessionRelay({
     block: { args: makeArgs({}), content: '{}' },
     phase: 'result',
     args: makeArgs({}),
@@ -163,9 +163,9 @@ test('useNames cold-start (directory.nodeId === undefined) resolves confirmed lo
     nameOf,
     relays: [],
   }))
-  const dgTitle = collectNodes(remoteCreateCard, n => n.props?.className === 'kode-dg-title')[0]
-  assert.equal(textOf(dgTitle), '协作会话', 'DelegationCreateCard does not leak local session-tree title to bare remote mac-mini')
-  assert.equal(collectNodes(remoteCreateCard, n => n.props?.className === 'kode-dg-open-btn').length, 0, 'bare remote mac-mini is not openable locally on cold start')
+  const dgTitle = collectNodes(remoteCreateCard, n => n.props?.className === 'kode-relay-title')[0]
+  assert.equal(textOf(dgTitle), '协作会话', 'CreateSessionRelay does not leak local session-tree title to bare remote mac-mini')
+  assert.equal(collectNodes(remoteCreateCard, n => String(n.props?.className ?? '').includes('kode-relay-peer-link')).length, 0, 'bare remote mac-mini is not openable locally on cold start')
 
   assert.equal(nameOf('dev.remote.node', 's-remote-clash'), '远端开发机真实会话', 'explicit remote host in workspaceDirectory resolves remote title without local leak')
   assert.equal(nameOf('ssh:gpu-box', 's-remote-clash'), '会话名称暂不可用', 'explicit ssh:* node never leaks local.byId')
@@ -232,9 +232,9 @@ test('viewing an SSH remote host separates isCurrentHost from isLocalHost and ne
   assert.equal(nameOf('local', 's-same-tree'), '本地会话树标题')
   assert.equal(nameOf('dsh-local-48974', 's-local-ws'), '本机工作区会话')
 
-  // DelegationCreateCard on SSH host never matches remote targetSession against local treeLinks or local bot roster:
+  // CreateSessionRelay on SSH host never matches remote targetSession against local treeLinks or local bot roster:
   const makeArgs = map => ({ text: k => (typeof map[k] === 'string' ? map[k] : undefined), value: k => map[k] })
-  const sshDelegationCard = expand(scope.DelegationCreateCard({
+  const sshDelegationCard = expand(scope.CreateSessionRelay({
     block: { args: makeArgs({ role_id: 'reviewer' }), content: '{}' },
     phase: 'result',
     args: makeArgs({ role_id: 'reviewer' }),
@@ -245,8 +245,8 @@ test('viewing an SSH remote host separates isCurrentHost from isLocalHost and ne
     nameOf,
     relays: [],
   }))
-  const dgTitle = collectNodes(sshDelegationCard, n => n.props?.className === 'kode-dg-title')[0]
-  assert.equal(textOf(dgTitle), '协作会话', 'SSH host DelegationCreateCard never pulls local session-tree title')
+  const dgTitle = collectNodes(sshDelegationCard, n => n.props?.className === 'kode-relay-title')[0]
+  assert.equal(textOf(dgTitle), '协作会话', 'SSH host CreateSessionRelay never pulls local session-tree title')
 })
 
 test('useNames resolves titles across all 5 sources in priority order using real sessionTreeLinks() output and filters invalid placeholder titles', () => {
@@ -658,7 +658,7 @@ test('failed kode_sessions_send renders 无效目标会话 (not 会话名称暂�
   }
 })
 
-test('DelegationCreateCard ignores placeholder peer titles (zh and i18n) and prefers real sessionTreeLinks() title before 协作会话 fallback', () => {
+test('CreateSessionRelay ignores placeholder peer titles (zh and i18n) and prefers real sessionTreeLinks() title before 协作会话 fallback', () => {
   const makeArgs = map => ({ text: k => (typeof map[k] === 'string' ? map[k] : undefined), value: k => map[k] })
 
   // 1) Empty result.title & args.title + unresolved target -> 协作会话 (not 会话名称暂不可用)
@@ -676,7 +676,7 @@ test('DelegationCreateCard ignores placeholder peer titles (zh and i18n) and pre
       content: JSON.stringify({ address: { node_id: 'dsh-local-48974', session_id: 'mobile-no-title' }, status: 'assigned' }),
     },
   }))
-  const titleEl1 = collectNodes(fallbackCard, n => n.props?.className === 'kode-dg-title')[0]
+  const titleEl1 = collectNodes(fallbackCard, n => n.props?.className === 'kode-relay-title')[0]
   assert.equal(textOf(titleEl1), '协作会话')
   assert.doesNotMatch(textOf(fallbackCard), /会话名称暂不可用|未命名会话/)
 
@@ -690,7 +690,7 @@ test('DelegationCreateCard ignores placeholder peer titles (zh and i18n) and pre
     const base = enDict[key] ?? key
     return params ? base.replace(/\{(\w+)\}/g, (m, n) => (Object.hasOwn(params, n) ? String(params[n]) : m)) : base
   }
-  const { scope: s2, sessionsApi: api2 } = createNamesSandbox({
+  const { scope: s2 } = createNamesSandbox({
     directory: {
       nodeId: 'dsh-local-48974',
       sessions: [{ address: { node_id: 'dsh-local-48974', session_id: 's-untitled' }, title: '' }],
@@ -698,7 +698,7 @@ test('DelegationCreateCard ignores placeholder peer titles (zh and i18n) and pre
     },
     translate: enT,
   })
-  const enCard = expand(s2.DelegationCreateCard({
+  const enCard = expand(s2.CreateSessionRelay({
     block: { args: makeArgs({}), content: '{}' },
     phase: 'result',
     args: makeArgs({}),
@@ -709,7 +709,7 @@ test('DelegationCreateCard ignores placeholder peer titles (zh and i18n) and pre
     nameOf: () => 'Untitled session',
     relays: [],
   }))
-  const titleEl2 = collectNodes(enCard, n => n.props?.className === 'kode-dg-title')[0]
+  const titleEl2 = collectNodes(enCard, n => n.props?.className === 'kode-relay-title')[0]
   assert.equal(textOf(titleEl2), 'Delegated session')
 
   // 3) Empty result.title & args.title + real sessionTreeLinks() output -> prefers session-tree title over 协作会话
@@ -729,7 +729,7 @@ test('DelegationCreateCard ignores placeholder peer titles (zh and i18n) and pre
     directory: { nodeId: 'dsh-local-48974', sessions: [], error: '' },
     treeLinks: realTreeLinks,
   })
-  const treeCard = expand(s3.DelegationCreateCard({
+  const treeCard = expand(s3.CreateSessionRelay({
     block: { args: makeArgs({}), content: '{}' },
     phase: 'result',
     args: makeArgs({}),
@@ -740,6 +740,6 @@ test('DelegationCreateCard ignores placeholder peer titles (zh and i18n) and pre
     nameOf: () => '会话名称暂不可用',
     relays: [],
   }))
-  const titleEl3 = collectNodes(treeCard, n => n.props?.className === 'kode-dg-title')[0]
+  const titleEl3 = collectNodes(treeCard, n => n.props?.className === 'kode-relay-title')[0]
   assert.equal(textOf(titleEl3), '修复名称兜底任务')
 })
