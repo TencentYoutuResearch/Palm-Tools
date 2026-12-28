@@ -2391,15 +2391,15 @@
     }
 
     return h(React.Fragment, null,
-      h('div', { className: 'kode-settings-group' },
+      h('div', { className: 'kode-settings-group kode-bot-cap-overview-group' },
         h('div', { className: 'kode-settings-group-head' },
           h('div', { className: 'kode-settings-group-head-main' },
-            h('h3', { className: 'kode-settings-group-title' }, '本伙伴能力概览', h(SettingsTag, { tone: 'kind' }, `bot:${bot.id}`)),
+            h('h3', { className: 'kode-settings-group-title' }, '本伙伴能力概览', h('span', { className: 'kode-hub-mono-pill is-muted' }, `bot:${bot.id}`)),
             h('p', { className: 'kode-config-note kode-settings-group-note' },
               `仅对「${bot.name}」生效；普通工作区只加载全局能力，不加载伙伴专属插件。`)),
           typeof openHubPage === 'function' && h('div', { className: 'kode-settings-group-head-action' },
             h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => openHubPage({ tab: 'installed', botId: bot.id }) }, '在插件与技能中心管理 →'))),
-        h('div', { className: 'kode-settings-card kode-settings-card-padded kode-bot-memory-overview' },
+        h('div', { className: 'kode-settings-card kode-settings-card-padded kode-bot-memory-overview kode-bot-cap-overview-card' },
           h('div', { className: 'kode-bot-memory-stats' },
             h('div', { className: 'kode-bot-memory-stat' },
               h('span', { className: 'kode-config-note' }, '专属插件'),
@@ -2410,7 +2410,7 @@
             h('div', { className: 'kode-bot-memory-stat' },
               h('span', { className: 'kode-config-note' }, '单体技能'),
               h('strong', { className: 'kode-bot-memory-stat-val' }, String(skillCount))),
-            h('div', { className: 'kode-bot-memory-stat' },
+            h('div', { className: 'kode-bot-memory-stat', 'data-warn': mcpCount > 0 ? 'true' : undefined },
               h('span', { className: 'kode-config-note' }, `MCP 授权（${agentLabel}）`),
               h('strong', { className: 'kode-bot-memory-stat-val kode-bot-cap-mcp-val' },
                 !hubData ? '—' : mcpCount > 0 ? `${mcpCount} 项关联` : '全部已就绪'))),
@@ -2537,9 +2537,24 @@
       typeof Modal === 'function' && typeof SourcePreview === 'function' && h(Modal, {
         open: Boolean(detailSource),
         title: detailPkg?.displayName || detailPkg?.name || detailSource?.id || '插件详情',
+        description: detailSource
+          ? [
+              detailSource.kind === 'git' ? kodeT('Git 仓库') : kodeT('本地目录'),
+              kodeT('来源 {name}', { name: detailSource.id }),
+              bot.name,
+            ].filter(Boolean).join(' · ')
+          : undefined,
         className: 'kode-source-dialog',
         closeLabel: '关闭',
         onClose: () => setDetailTarget(null),
+        footer: detailSource && h('div', { className: 'kode-hub-dialog-footer' },
+          typeof openHubPage === 'function' && h(Button, {
+            type: 'button',
+            size: 'sm',
+            variant: 'outline',
+            onClick: () => { setDetailTarget(null); openHubPage({ tab: 'installed', botId: bot.id }) },
+          }, '在插件与技能中心管理 →'),
+          h(Button, { type: 'button', size: 'sm', variant: 'primary', onClick: () => setDetailTarget(null) }, '完成')),
       },
         detailSource && h(SourcePreview, {
           source: detailSource,

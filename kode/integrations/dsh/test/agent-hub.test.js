@@ -399,7 +399,7 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
       load: async () => {},
     }),
     openSettings: () => {},
-    Button: 'Button', Modal: ({ open, children }) => (open ? h('div', { className: 'test-modal' }, children) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
+    Button: 'Button', Modal: ({ open, title, description, footer, className, children }) => (open ? h('div', { className: `test-modal ${className || ''}`.trim(), 'data-title': title, 'data-description': description }, title && h('span', { className: 'test-modal-title' }, title), description && h('span', { className: 'test-modal-desc' }, description), children, footer && h('div', { className: 'test-modal-footer' }, footer)) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
     LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows', BotAvatar: 'BotAvatar',
     IconCheckOutlineRegular: 'IconCheck', IconPlusOutlineRegular: 'IconPlus', IconLoadingOutlineRegular: 'IconSpin',
     IconWarningOutlineRegular: 'IconWarn', IconInfoOutlineRegular: 'IconInfo', IconSearchOutlineRegular: 'IconSearch',
@@ -429,15 +429,64 @@ test('Plugin-Bot Hub frontend: 3-state scope switching, remembered botIds, zero-
   assert.deepEqual(trimmedMcp.map(row => row.profile.id), ['p_agy', 'p_claude'], 'MCP checks trim to authorized partner CLIs only')
   assert.deepEqual(trimmedMcp[0].matchedBots.map(b => b.id), ['violet'])
 
-  // 2. Render KodeHubPage: verify isolation strip, 3 tabs, inheritToChildren default OFF, conflict banner
+  // 2. Render KodeHubPage: verify Proposal B TopBar (sources capsule + rules popover), 3 tabs, partner filter strip, inline scope disclosure, inheritToChildren default OFF, conflict banner
   const renderPage = () => expand(h(scope.KodeHubPage, { slots: {}, sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } } }))
   let tree = renderPage()
   const pageText = textOf(tree)
-  assert.match(pageText, /普通工作区只加载全局能力，不加载伙伴专属插件/)
+  assert.match(pageText, /隔离规则/)
+  assert.match(pageText, /1 来源 · 已同步/)
   assert.match(pageText, /已安装与分配/)
   assert.match(pageText, /SkillHub 市场/)
   assert.match(pageText, /插件来源/)
   assert.match(pageText, /同名技能冲突/)
+
+  // Open ⓘ 隔离规则 popover and verify rule copy (replaces permanent 44px strip)
+  const rulesBtn = findAll(tree, n => n.type === 'Button' && n.props?.className === 'kode-hub-rules-btn')[0]
+  assert.ok(rulesBtn, 'rules popover trigger exists in Row 1 TopBar')
+  rulesBtn.props.onClick()
+  tree = renderPage()
+  assert.match(textOf(tree), /普通工作区只加载全局能力，不加载伙伴专属插件/)
+  assert.match(textOf(tree), /伙伴插件 > 伙伴独立技能 > 全局技能/)
+  // Close rules popover
+  rulesBtn.props.onClick()
+  tree = renderPage()
+
+  // Open sources sync capsule popover
+  const syncCapsuleBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-hub-sync-capsule-main')[0]
+  assert.ok(syncCapsuleBtn, 'sources sync capsule exists in Row 1 TopBar')
+  syncCapsuleBtn.props.onClick()
+  tree = renderPage()
+  assert.match(textOf(tree), /插件来源状态（1）/)
+  syncCapsuleBtn.props.onClick()
+  tree = renderPage()
+
+  // Partner avatar filter strip: click filters and shows 筛选：X (n/m) × 清除, click again clears
+  const fernFilterBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-hub-partner-pill' && textOf(n).includes('菲伦'))[0]
+  assert.ok(fernFilterBtn, 'partner avatar filter chip renders in Row 2')
+  fernFilterBtn.props.onClick()
+  tree = renderPage()
+  assert.match(textOf(tree), /筛选：菲伦 \(1\/2\)/)
+  const fernFilterActive = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-hub-partner-pill' && textOf(n).includes('菲伦'))[0]
+  fernFilterActive.props.onClick()
+  tree = renderPage()
+  assert.doesNotMatch(textOf(tree), /筛选：菲伦/)
+
+  // Toggle 展开详情 ▾ on palm-device-plugin card
+  const expandDetailBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-hub-rail-toggle')[0]
+  assert.ok(expandDetailBtn, 'rail detail toggle exists')
+  expandDetailBtn.props.onClick()
+  tree = renderPage()
+  assert.match(textOf(tree), /包含能力（2）/)
+  expandDetailBtn.props.onClick()
+  tree = renderPage()
+
+  // Open inline scope editor via 调整分配 on palm-device-plugin card
+  const editScopeBtn = findAll(tree, n => n.type === 'Button' && textOf(n) === '调整分配')[0]
+  assert.ok(editScopeBtn, '调整分配 button exists on resting card')
+  editScopeBtn.props.onClick()
+  tree = renderPage()
+  const expandedPluginCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('palm-device-plugin'))[0]
+  assert.equal(expandedPluginCard.props['data-span'], 'true', 'editing card spans full 2-column width')
 
   // Verify inheritToChildren switch defaults to false (aria-checked=false) and toggles to true
   const inheritSwitch = findAll(tree, n => n.type === 'button' && n.props?.role === 'switch' && /子会话与定时 Watch 继承/.test(n.props['aria-label'] || ''))[0]
@@ -811,7 +860,7 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     openHubPage: () => {},
     openSettings: () => {},
     useWatches: () => ({ data: { tasks: [] } }),
-    Button: 'Button', Modal: ({ open, children }) => (open ? h('div', { className: 'test-modal' }, children) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
+    Button: 'Button', Modal: ({ open, title, description, footer, className, children }) => (open ? h('div', { className: `test-modal ${className || ''}`.trim(), 'data-title': title, 'data-description': description }, title && h('span', { className: 'test-modal-title' }, title), description && h('span', { className: 'test-modal-desc' }, description), children, footer && h('div', { className: 'test-modal-footer' }, footer)) : null), Failure: 'Failure', SelectField: 'SelectField', SettingsTag: 'SettingsTag', SettingsTitle: 'SettingsTitle',
     LoadingStatus: 'LoadingStatus', SkeletonBar: 'SkeletonBar', SkeletonRows: 'SkeletonRows', BotAvatar: 'BotAvatar', AgentAvatar: 'AgentAvatar', SkillGlyph: 'SkillGlyph',
     IconCheckOutlineRegular: 'IconCheck', IconPlusOutlineRegular: 'IconPlus', IconLoadingOutlineRegular: 'IconSpin',
     IconWarningOutlineRegular: 'IconWarn', IconInfoOutlineRegular: 'IconInfo', IconSearchOutlineRegular: 'IconSearch',
@@ -820,12 +869,14 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
     IconSkillOutlineRegular: 'IconSkill', IconChevronDownOutlineRegular: 'IconChevron',
     navigationStrokeWidth: 1.5, sidebarIconSize: 18,
   }
+  const agyMcpSrc = readFileSync(new URL('../src/agent-client/agy-mcp-terminal.js', import.meta.url), 'utf8')
   vm.runInNewContext([
     botStatusSrc,
     botProfileSrc,
     integrationHubSrc,
+    agyMcpSrc,
     capabilityHubSrc,
-    'Object.assign(globalThis, { publishHubData, updateMcpStatusCache, publishBots, botsCall, botsQuery, useBots, sourceMcpProfilesForScope, computePendingMcpCount, mergeMcpLoginRows, mcpRowKey, mcpStatusKey, buildHubCapabilities, KodeHubPage, HubSettings, SourcePreview, BotCapabilitiesPanel, rememberedScopeBots })',
+    'Object.assign(globalThis, { publishHubData, updateMcpStatusCache, publishBots, botsCall, botsQuery, useBots, sourceMcpProfilesForScope, computePendingMcpCount, mergeMcpLoginRows, mcpRowKey, mcpStatusKey, buildHubCapabilities, KodeHubPage, HubSettings, SourcePreview, AgyMcpTerminal, BotCapabilitiesPanel, rememberedScopeBots })',
   ].join('\n'), scope)
 
   scope.publishHubData('local', structuredClone(hubByHost.local))
@@ -887,8 +938,14 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   assert.match(textOf(secondCard), /MCP: 1 项待授权/, 'shows real pending MCP login count across shared-profile bots')
 
   // 3. P1 #1: First-time global -> bots switch (Card view AND Matrix view)
-  // Card view: click 仅指定伙伴 on GlobalFirstPkg (which has no remembered bots) -> draftSelecting -> click 薇尔莉特 -> persists scope='bots', botIds=['violet']
-  const firstBotsRadio = findAll(firstCard, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
+  // Card view: click 调整分配 -> click 仅指定伙伴 on GlobalFirstPkg (no remembered bots) -> draftSelecting -> click 薇尔莉特 -> persists scope='bots', botIds=['violet']
+  const firstEditBtn = findAll(firstCard, n => n.type === 'Button' && textOf(n) === '调整分配')[0]
+  assert.ok(firstEditBtn, 'resting GlobalFirstPkg card exposes 调整分配')
+  firstEditBtn.props.onClick()
+  tree = renderHub()
+  const firstCardOpen = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('GlobalFirstPkg'))[0]
+  assert.equal(firstCardOpen.props['data-span'], 'true', 'editing GlobalFirstPkg spans full width')
+  const firstBotsRadio = findAll(firstCardOpen, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
   const callsBeforeDraft = fetchCalls.length
   await firstBotsRadio.props.onClick()
   assert.equal(fetchCalls.length, callsBeforeDraft, 'entering draft selection does not issue premature write')
@@ -939,6 +996,10 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   const detailBtn = findAll(secondCardFresh, n => n.type === 'Button' && textOf(n) === '详情')[0]
   detailBtn.props.onClick()
   tree = renderHub()
+  const hubDetailModal = findAll(tree, n => String(n.props?.className || '').includes('kode-source-dialog'))[0]
+  assert.ok(hubDetailModal, 'KodeHubPage opens unified kode-source-dialog modal')
+  assert.match(hubDetailModal.props['data-description'] || '', /来源 global-first-src/, 'modal renders unified subtitle description')
+  assert.match(textOf(hubDetailModal), /更新并同步/, 'modal renders unified footer sync action')
   const detailSwitches = findAll(tree, n => n.type === 'input' && n.props?.role === 'switch' && /SecondPkg/.test(n.props['aria-label'] || ''))
   assert.equal(detailSwitches.length, 1)
   await detailSwitches[0].props.onChange({ target: { checked: false } })
@@ -959,14 +1020,19 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   tree = renderHub()
   const skillCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('daily-brief'))[0]
   assert.ok(skillCard)
-  const skillGlobalRadio = findAll(skillCard, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '全局')[0]
+  const skillEditBtn = findAll(skillCard, n => n.type === 'Button' && textOf(n) === '调整分配')[0]
+  skillEditBtn.props.onClick()
+  tree = renderHub()
+  const skillCardOpen = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('daily-brief'))[0]
+  const skillGlobalRadio = findAll(skillCardOpen, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '全局')[0]
   await skillGlobalRadio.props.onClick()
   const skillInstallGlobal = fetchCalls.findLast(c => c.path === '/api/kode/bots' && c.body?.action === 'skill_install')
   assert.equal(skillInstallGlobal.body.scope, 'global', 'single skill global switch persists scope: global')
   tree = renderHub()
   const skillGlobalCard = findAll(tree, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && textOf(n).includes('daily-brief'))[0]
   assert.equal(skillGlobalCard.props['data-scope'], 'global', 'single skill projects back as global scope')
-  assert.match(textOf(skillGlobalCard), /全局生效 · 含普通工作区/)
+  assert.match(textOf(skillGlobalCard), /全局生效/)
+  assert.match(textOf(skillGlobalCard), /普通工作区 \+ 全部 2 位伙伴/)
 
   // Switch global skill back to bots -> removes global copy and restores remembered violet
   const skillBotsRadio = findAll(skillGlobalCard, n => n.type === 'button' && n.props?.role === 'radio' && textOf(n) === '仅指定伙伴')[0]
@@ -1119,6 +1185,40 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   settingsTree = renderSettings()
   const postLoginTags = findAll(settingsTree, n => String(n.props?.className || '').split(/\s+/).includes('kode-mcp-agent'))
   assert.deepEqual(postLoginTags.map(t => t.props['data-status']), ['ok', 'ok'], 'partial login merges into unscoped status map without clobbering sibling bot')
+
+  // 9. Embedded HubSettings soft-danger remove button + inline confirmation & unified AgyMcpTerminal modal
+  const renderEmbedded = () => expand(h(scope.HubSettings, {
+    host: 'local',
+    hosts: [{ id: 'local', name: '此计算机' }],
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } },
+    slots: {},
+    embedded: true,
+    bots: localBots,
+    botAgents: agentsList,
+  }), 'hub-settings-embedded')
+  let embTree = renderEmbedded()
+  const removeBtn = findAll(embTree, n => n.type === 'Button' && textOf(n) === '移除')[0]
+  assert.ok(removeBtn, 'embedded HubSettings renders remove button')
+  assert.equal(removeBtn.props.variant, 'outline', 'remove button is soft-danger outline instead of solid primary')
+  assert.equal(removeBtn.props.className, 'kode-source-remove')
+  const callsBeforeRemove = fetchCalls.length
+  removeBtn.props.onClick()
+  assert.equal(fetchCalls.length, callsBeforeRemove, 'first click opens inline confirmation without deleting')
+  embTree = renderEmbedded()
+  assert.match(textOf(embTree), /卸载此来源的插件，确认？/)
+  const confirmRemoveBtn = findAll(embTree, n => n.type === 'Button' && textOf(n) === '确认移除')[0]
+  assert.ok(confirmRemoveBtn, 'inline confirm renders 确认移除 button')
+  assert.equal(confirmRemoveBtn.props.variant, 'primary')
+
+  const agyTree = expand(h(scope.AgyMcpTerminal, {
+    target: { id: 'term-1', host: 'local', plugin: 'team-workflow', name: 'tapd-mcp', hostName: '此计算机' },
+    onClose() {},
+  }), 'agy-mcp-terminal')
+  const agyModal = findAll(agyTree, n => String(n.props?.className || '').includes('kode-agy-mcp-dialog'))[0]
+  assert.ok(agyModal, 'AgyMcpTerminal renders unified kode-agy-mcp-dialog modal')
+  assert.equal(agyModal.props['data-description'], '此计算机 · team-workflow · tapd-mcp')
+  assert.ok(findAll(agyTree, n => n.props?.className === 'kode-agy-mcp-banner').length === 1, 'AgyMcpTerminal renders structured status banner')
+  assert.ok(findAll(agyTree, n => n.props?.className === 'kode-hub-dialog-footer').length === 1, 'AgyMcpTerminal renders unified modal footer')
 })
 
 test('real Bridge releases mount partner capabilities without a native plugin registry', { skip: !process.env.KODE_TEST_BACKEND_URL }, async t => {

@@ -49,9 +49,153 @@
   }
 
   function HubScopeBadge({ scope, botCount = 0 }) {
-    if (scope === 'global') return h(SettingsTag, { tone: 'success' }, '全局生效 · 含普通工作区')
-    if (scope === 'bots') return h(SettingsTag, { tone: 'info' }, `仅 ${botCount} 位伙伴 · 普通工作区不加载`)
+    if (scope === 'global') return h(SettingsTag, { tone: 'success' }, '全局生效')
+    if (scope === 'bots') return h(SettingsTag, { tone: 'info' }, kodeT('仅 {n} 位伙伴', { n: botCount }))
     return h(SettingsTag, { tone: 'kind' }, '已停用')
+  }
+
+  function hubFormatUpdatedAt(ts) {
+    if (!Number.isFinite(ts) || ts <= 0) return ''
+    try {
+      const d = new Date(ts)
+      const mm = String(d.getMonth() + 1).padStart(2, '0')
+      const dd = String(d.getDate()).padStart(2, '0')
+      const hh = String(d.getHours()).padStart(2, '0')
+      const mi = String(d.getMinutes()).padStart(2, '0')
+      return `${mm}/${dd} ${hh}:${mi}`
+    } catch { return '' }
+  }
+
+  function capabilityAccent(item, pendingMcpCount) {
+    const hasBotErr = Object.values(item.botSyncStatus ?? {}).some(row => row?.state === 'error')
+    if (item.syncState === 'failed' || hasBotErr) return 'error'
+    if (item.conflicts?.length > 0 || (typeof pendingMcpCount === 'number' && pendingMcpCount > 0) || item.syncState === 'pending') return 'warn'
+    if (item.scope === 'disabled') return 'disabled'
+    if (item.scope === 'global') return 'global'
+    return item.kind === 'skill' ? 'skill' : 'bots'
+  }
+
+  function useHubPopoverClose(open, anchorRef, onClose) {
+    useEffect(() => {
+      if (!open || typeof document === 'undefined') return
+      const onPointerDown = event => {
+        if (anchorRef.current && !anchorRef.current.contains(event.target)) onClose?.()
+      }
+      const onKeyDown = event => {
+        if (event.key === 'Escape') onClose?.()
+      }
+      document.addEventListener?.('pointerdown', onPointerDown)
+      document.addEventListener?.('keydown', onKeyDown)
+      return () => {
+        document.removeEventListener?.('pointerdown', onPointerDown)
+        document.removeEventListener?.('keydown', onKeyDown)
+      }
+    }, [open])
+  }
+
+  function HubSourcesCapsule({ sources = [], syncAllBusy = false, pendingMcpTotal = 0, onSyncAll, onOpenSources }) {
+    const [open, setOpen] = useState(false)
+    const anchorRef = useRef(null)
+    useHubPopoverClose(open, anchorRef, () => setOpen(false))
+
+    const rows = sources.map(src => {
+      const state = pluginSyncState(src, {})
+      return { src, state }
+    })
+    const failedCount = rows.filter(r => r.state === 'failed').length
+    const pendingCount = rows.filter(r => r.state === 'pending').length
+    const capsuleState = failedCount > 0 ? 'error'
+      : (pendingMcpTotal > 0 || pendingCount > 0) ? 'warn'
+        : sources.length > 0 ? 'synced' : 'idle'
+    const dotTone = failedCount > 0 ? 'error'
+      : syncAllBusy ? 'syncing'
+        : (pendingMcpTotal > 0 || pendingCount > 0) ? 'warn'
+          : sources.length > 0 ? 'ok' : 'idle'
+    const summaryText = syncAllBusy ? '同步中…'
+      : failedCount > 0 ? kodeT('{n} 项同步失败', { n: failedCount })
+        : pendingMcpTotal > 0 ? kodeT('MCP {n} 待授权', { n: pendingMcpTotal })
+          : pendingCount > 0 ? kodeT('{n} 项待同步', { n: pendingCount })
+            : sources.length > 0 ? kodeT('{n} 来源 · 已同步', { n: sources.length })
+              : '尚未添加来源'
+
+    return h('div', { className: 'kode-popover-anchor kode-hub-pop-anchor', ref: anchorRef },
+      h('div', { className: 'kode-hub-sync-capsule', 'data-state': capsuleState },
+        h('button', {
+          type: 'button',
+          className: 'kode-hub-sync-capsule-main',
+          'aria-expanded': open,
+          'aria-controls': 'kode-hub-sources-popover',
+          onClick: () => setOpen(v => !v),
+        },
+          h('span', { className: 'kode-memory-status-dot', 'data-tone': dotTone, 'aria-hidden': true }),
+          h('span', { className: 'kode-hub-sync-capsule-label' }, summaryText)),
+        h('button', {
+          type: 'button',
+          className: 'kode-hub-sync-capsule-btn',
+          disabled: syncAllBusy,
+          title: '全部同步',
+          'aria-label': '全部同步',
+          onClick: () => void onSyncAll?.(),
+        }, h(IconRefreshOutlineRegular, { size: 12, className: syncAllBusy ? 'kode-spin' : undefined, 'aria-hidden': true }))),
+      open && h('div', {
+        id: 'kode-hub-sources-popover',
+        className: 'kode-scope-popover kode-hub-pop',
+        role: 'dialog',
+        'aria-label': '插件来源状态',
+      },
+        h('div', { className: 'kode-scope-popover-head' },
+          h('strong', null, kodeT('插件来源状态（{n}）', { n: sources.length })),
+          h('button', { type: 'button', className: 'kode-scope-popover-close', 'aria-label': '关闭', onClick: () => setOpen(false) },
+            h(IconCloseOutlineRegular, { size: 14, 'aria-hidden': true }))),
+        rows.length > 0
+          ? h('div', { className: 'kode-hub-pop-list' }, ...rows.map(({ src, state }) =>
+              h('div', { key: src.id, className: 'kode-hub-pop-source-row', 'data-state': state },
+                h('span', { className: 'kode-memory-status-dot', 'data-tone': state === 'failed' ? 'error' : state === 'pending' ? 'warn' : 'ok', 'aria-hidden': true }),
+                h('div', { className: 'kode-hub-pop-source-copy' },
+                  h('strong', null, src.id),
+                  h('span', { className: 'kode-config-note' },
+                    state === 'failed' ? (src.error || '原生插件同步失败')
+                      : state === 'pending' ? '待同步'
+                        : kodeT('已同步 · {n} 个插件', { n: Array.isArray(src.packages) ? src.packages.length : 0 }))))))
+          : h('p', { className: 'kode-config-note kode-hub-pop-note' }, '尚未添加插件来源；可在「插件来源」中登记 Git 仓库或本地目录。'),
+        h('div', { className: 'kode-scope-popover-foot' },
+          h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => { setOpen(false); onOpenSources?.() } }, '管理来源'),
+          h(Button, { type: 'button', size: 'sm', variant: 'primary', disabled: syncAllBusy, onClick: () => { setOpen(false); void onSyncAll?.() } },
+            syncAllBusy ? '同步中…' : '全部同步'))))
+  }
+
+  function HubRulesPopover() {
+    const [open, setOpen] = useState(false)
+    const anchorRef = useRef(null)
+    useHubPopoverClose(open, anchorRef, () => setOpen(false))
+
+    return h('div', { className: 'kode-popover-anchor kode-hub-pop-anchor', ref: anchorRef },
+      h(Button, {
+        type: 'button',
+        size: 'sm',
+        variant: 'outline',
+        className: 'kode-hub-rules-btn',
+        title: '作用域隔离规则',
+        'aria-expanded': open,
+        'aria-controls': 'kode-hub-rules-popover',
+        onClick: () => setOpen(v => !v),
+      },
+        h(IconInfoOutlineRegular, { size: 13, 'aria-hidden': true }),
+        h('span', { className: 'kode-hub-hide-md' }, '隔离规则')),
+      open && h('div', {
+        id: 'kode-hub-rules-popover',
+        className: 'kode-scope-popover kode-hub-pop kode-hub-rules-popover',
+        role: 'dialog',
+        'aria-label': '作用域隔离规则',
+      },
+        h('div', { className: 'kode-scope-popover-head' },
+          h('strong', null, '作用域隔离规则'),
+          h('button', { type: 'button', className: 'kode-scope-popover-close', 'aria-label': '关闭', onClick: () => setOpen(false) },
+            h(IconCloseOutlineRegular, { size: 14, 'aria-hidden': true }))),
+        h('ol', { className: 'kode-hub-rules-list' },
+          h('li', null, h('strong', null, '普通工作区：'), '普通工作区只加载全局能力，不加载伙伴专属插件。'),
+          h('li', null, h('strong', null, '子会话继承：'), '「子会话 / 定时 Watch 继承」默认关闭，可按能力单独开启。'),
+          h('li', null, h('strong', null, '同名优先级：'), h('code', { className: 'kode-hub-mono-pill' }, '伙伴插件 > 伙伴独立技能 > 全局技能')))))
   }
 
   function CapabilityConflictBanner({ conflicts = [], bots = [], busy = false, onResolve }) {
@@ -424,9 +568,11 @@
     }, [open, skill?.slug])
     if (!open) return null
     const toggleBot = id => setBotIds(prev => prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id])
-    return h('div', { className: 'kode-scope-popover', role: 'dialog', 'aria-label': kodeT('选择 {name} 安装范围', { name: skill.name || skill.slug }) },
+    return h('div', { className: 'kode-scope-popover kode-hub-install-popover', role: 'dialog', 'aria-label': kodeT('选择 {name} 安装范围', { name: skill.name || skill.slug }) },
       h('div', { className: 'kode-scope-popover-head' },
-        h('strong', null, '选择安装作用域'),
+        h('div', { className: 'kode-scope-popover-title' },
+          h('strong', null, '选择安装作用域'),
+          h('span', { className: 'kode-config-note kode-scope-popover-sub' }, skill.name || skill.slug)),
         h('button', { type: 'button', className: 'kode-scope-popover-close', 'aria-label': '关闭', onClick: onClose },
           h(IconCloseOutlineRegular, { size: 14, 'aria-hidden': true }))),
       h('div', { className: 'kode-scope-popover-radios', role: 'radiogroup', 'aria-label': '安装作用域' },
@@ -434,6 +580,7 @@
           type: 'button',
           role: 'radio',
           className: 'kode-pop-radio',
+          'data-tone': 'global',
           'aria-checked': scope === 'global',
           disabled: busy,
           onClick: () => setScope('global'),
@@ -446,6 +593,7 @@
           type: 'button',
           role: 'radio',
           className: 'kode-pop-radio',
+          'data-tone': 'bots',
           'aria-checked': scope === 'bots',
           disabled: busy,
           onClick: () => setScope('bots'),
@@ -592,10 +740,14 @@
     bots = [],
     botScopedPlugins = true,
     draftSelecting = false,
+    editing = false,
+    detailOpen = false,
     busyKeys = {},
     errorByBot = {},
     pendingConfirm = null,
     pendingMcpCount = null,
+    onToggleEdit,
+    onToggleDetail,
     onScopeChange,
     onToggleBot,
     onConfirmDisableLast,
@@ -606,67 +758,170 @@
     onUpdateService,
   }) {
     const isPlugin = item.kind === 'plugin'
-    const metaParts = []
+    const accent = capabilityAccent(item, pendingMcpCount)
+    const isConfirmDisable = pendingConfirm?.kind === 'disable-last' && pendingConfirm.targetId === item.id
+    const scopeDrawerOpen = Boolean(editing || draftSelecting || isConfirmDisable)
+    const hasBotErr = Object.values(errorByBot ?? {}).some(Boolean) || Object.values(item.botSyncStatus ?? {}).some(row => row?.state === 'error')
+    const shouldSpan = Boolean(scopeDrawerOpen || detailOpen || item.conflicts?.length > 0 || accent === 'error' || hasBotErr)
+
+    const summaryPills = []
     if (isPlugin) {
-      if (item.skills.length) metaParts.push(`${item.skills.length} Skills`)
-      if (item.agents.length) metaParts.push(`${item.agents.length} Subagents`)
-      if (item.hooks.length) metaParts.push(`${item.hooks.length} Hooks`)
-      if (item.commands.length) metaParts.push(`${item.commands.length} Commands`)
-      if (item.mcp.length) metaParts.push(`${item.mcp.length} MCP`)
-      metaParts.push(`来源: ${item.sourceId}`)
+      if (item.skills.length) summaryPills.push(`${item.skills.length} Skills`)
+      if (item.agents.length) summaryPills.push(`${item.agents.length} Subagents`)
+      if (item.hooks.length) summaryPills.push(`${item.hooks.length} Hooks`)
+      if (item.commands.length) summaryPills.push(`${item.commands.length} Cmds`)
+      if (item.rules?.length) summaryPills.push(`${item.rules.length} Rules`)
+      if (item.mcp.length) summaryPills.push(`${item.mcp.length} MCP`)
     } else {
-      metaParts.push(`单体技能 · ${item.origin || 'SkillHub'}`)
+      summaryPills.push('1 Skill')
     }
+
+    const assignedBots = item.scope === 'bots'
+      ? item.botIds.map(id => bots.find(b => b.id === id) || { id, name: id })
+      : []
+
     const statusBadge = isPlugin && item.scope !== 'disabled'
       ? (item.syncState === 'failed'
-          ? h(SettingsTag, { tone: 'warning' }, '同步失败')
+          ? h(SettingsTag, { tone: 'error' }, '同步失败')
           : item.syncState === 'pending'
             ? h(SettingsTag, { tone: 'warning' }, '待同步')
             : typeof pendingMcpCount === 'number' && pendingMcpCount > 0
               ? h('button', { type: 'button', className: 'kode-hub-mcp-badge', onClick: () => onOpenDetail?.(item) },
-                  `MCP: ${pendingMcpCount} 项待授权`)
+                  kodeT('MCP: {n} 项待授权', { n: pendingMcpCount }))
               : item.mcp.length > 0 && pendingMcpCount == null
                 ? h('button', { type: 'button', className: 'kode-hub-mcp-badge', onClick: () => onOpenDetail?.(item) },
-                    `MCP: ${item.mcp.length} 项待检测`)
+                    kodeT('MCP: {n} 项待检测', { n: item.mcp.length }))
                 : h(SettingsTag, { tone: 'success' }, '✓ 已同步'))
       : null
-    return h('article', { className: 'kode-cap-card', 'data-scope': item.scope, 'data-kind': item.kind },
-      h('div', { className: 'kode-cap-head' },
-        h('span', { className: 'kode-cap-icon', 'aria-hidden': true }, (item.name || 'P').slice(0, 1).toUpperCase()),
-        h('div', { className: 'kode-cap-info' },
-          h('div', { className: 'kode-cap-title-row' },
-            h('span', { className: 'kode-cap-name' }, item.name),
-            item.alias && isPlugin && h(SettingsTag, { tone: 'kind' }, item.alias),
-            h(SettingsTag, { tone: isPlugin ? 'info' : 'kind' }, isPlugin ? '插件包' : (item.origin || 'SkillHub')),
-            item.version && h(SettingsTag, { tone: 'version' }, item.version),
-            h(HubScopeBadge, { scope: item.scope, botCount: item.botIds.length })),
-          item.description && h('p', { className: 'kode-cap-desc' }, item.description),
-          metaParts.length > 0 && h('div', { className: 'kode-cap-meta' }, metaParts.join(' · '))),
-        h('div', { className: 'kode-cap-actions' },
-          statusBadge,
-          isPlugin && h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => onOpenDetail?.(item) }, '详情'))),
-      h(CapabilityScopeControl, {
-        item,
-        bots,
-        botScopedPlugins,
-        draftSelecting,
-        busyKeys,
-        errorByBot,
-        pendingConfirm,
-        onScopeChange,
-        onToggleBot,
-        onConfirmDisableLast,
-        onCancelConfirm,
-        onToggleInherit,
-        onUpdateService,
-      }),
-      item.conflicts?.length > 0 && h('div', { className: 'kode-cap-conflicts' },
-        h(CapabilityConflictBanner, {
-          conflicts: item.conflicts,
-          bots,
-          busy: Boolean(busyKeys[item.id]),
-          onResolve: conflict => onResolveConflict?.(item, conflict),
-        })))
+
+    const skillNames = (item.skills ?? []).map(s => (typeof s === 'string' ? s : (s?.slug ?? s?.name))).filter(Boolean)
+    const agentNames = (item.agents ?? []).map(a => (typeof a === 'string' ? a : a?.name)).filter(Boolean)
+    const cmdNames = (item.commands ?? []).map(c => (typeof c === 'string' ? c : c?.name)).filter(Boolean)
+    const hookNames = (item.hooks ?? []).map(hk => (typeof hk === 'string' ? hk : hk?.name)).filter(Boolean)
+    const updatedLabel = isPlugin ? hubFormatUpdatedAt(item.source?.updatedAt) : ''
+
+    return h('article', {
+      className: 'kode-cap-card',
+      'data-scope': item.scope,
+      'data-kind': item.kind,
+      'data-accent': accent,
+      'data-alert': accent === 'warn' || accent === 'error' ? accent : undefined,
+      'data-span': shouldSpan ? 'true' : undefined,
+    },
+      h('div', { className: 'kode-cap-card-head' },
+        h('div', { className: 'kode-cap-head-left' },
+          h('span', { className: 'kode-cap-glyph' + (isPlugin ? '' : ' is-skill'), 'aria-hidden': true }, (item.name || 'P').slice(0, 1).toUpperCase()),
+          h('span', { className: 'kode-cap-name' }, item.name),
+          h(SettingsTag, { tone: isPlugin ? 'info' : 'kind' }, isPlugin ? '插件包' : (item.origin || 'SkillHub')),
+          item.version && h('span', { className: 'kode-hub-mono-pill is-muted' }, item.version)),
+        h('div', { className: 'kode-cap-head-right' },
+          h(HubScopeBadge, { scope: item.scope, botCount: item.botIds.length }),
+          statusBadge)),
+
+      h('div', { className: 'kode-cap-card-stage' },
+        item.description && h('p', { className: 'kode-cap-desc' }, item.description),
+        h('div', { className: 'kode-mem-sections kode-hub-rails', role: 'list' },
+          h('div', { className: 'kode-mem-section-row kode-hub-rail-row', 'data-rail': 'contents', role: 'listitem' },
+            h('span', { className: 'kode-hub-rail-pill is-purple' }, '构成'),
+            h('div', { className: 'kode-hub-rail-content' },
+              ...summaryPills.map(txt => h('span', { key: txt, className: 'kode-hub-mono-pill' }, txt)),
+              h('span', { className: 'kode-hub-mono-pill is-muted' }, item.sourceId || (item.origin || 'SkillHub')),
+              h('button', {
+                type: 'button',
+                className: 'kode-hub-rail-toggle',
+                'aria-expanded': detailOpen,
+                onClick: () => onToggleDetail?.(item.id),
+              }, detailOpen ? '收起 ▴' : '展开详情 ▾'))),
+          h('div', { className: 'kode-mem-section-row kode-hub-rail-row', 'data-rail': item.scope === 'global' ? 'global' : 'scope', role: 'listitem' },
+            h('span', { className: 'kode-hub-rail-pill ' + (item.scope === 'global' ? 'is-green' : 'is-blue') }, '生效'),
+            h('div', { className: 'kode-hub-rail-content' },
+              item.scope === 'global'
+                ? h('span', { className: 'kode-hub-scope-global-text' },
+                    bots.length ? kodeT('普通工作区 + 全部 {n} 位伙伴', { n: bots.length }) : '普通工作区与全部伙伴')
+                : item.scope === 'bots'
+                  ? h(React.Fragment, null,
+                      assignedBots.length > 0 && typeof BotAvatar === 'function' && h('span', { className: 'kode-hub-av-stack', 'aria-hidden': true },
+                        ...assignedBots.slice(0, 4).map(bot => h(BotAvatar, { key: bot.id, bot, size: 18 }))),
+                      h('span', { className: 'kode-hub-scope-bots-text' }, assignedBots.map(b => b.name).join('、') || '未分配伙伴'))
+                  : h('span', { className: 'kode-hub-scope-disabled-text' },
+                      item.lastBotIds?.length ? kodeT('未启用（保留上次 {n} 位伙伴记录）', { n: item.lastBotIds.length }) : '未启用'),
+              item.scope !== 'disabled' && h('span', {
+                className: 'kode-hub-inherit-pill' + (item.inheritToChildren ? ' is-on' : ''),
+              }, item.inheritToChildren ? '子会话继承: 开' : '子会话不继承')))),
+
+        detailOpen && h('div', { className: 'kode-hub-inline-drawer is-detail' },
+          h('div', { className: 'kode-hub-detail-kv-grid' },
+            h('div', { className: 'kode-hub-detail-block' },
+              h('span', { className: 'kode-hub-detail-block-title' },
+                kodeT('包含能力（{n}）', { n: skillNames.length + agentNames.length + cmdNames.length + hookNames.length })),
+              h('div', { className: 'kode-hub-detail-chips' },
+                ...skillNames.map(s => h('span', { key: `s:${s}`, className: 'kode-hub-mono-pill' }, s)),
+                ...agentNames.map(a => h('span', { key: `a:${a}`, className: 'kode-hub-mono-pill is-muted' }, `@${a}`)),
+                ...cmdNames.map(c => h('span', { key: `c:${c}`, className: 'kode-hub-mono-pill is-muted' }, `/${c}`)),
+                ...hookNames.map(hk => h('span', { key: `h:${hk}`, className: 'kode-hub-mono-pill is-muted' }, hk)),
+                !(skillNames.length + agentNames.length + cmdNames.length + hookNames.length) && h('span', { className: 'kode-config-note' }, '未声明技能或子任务'))),
+            h('div', { className: 'kode-hub-detail-block' },
+              h('span', { className: 'kode-hub-detail-block-title' }, item.mcp?.length ? kodeT('MCP 服务（{n}）', { n: item.mcp.length }) : '来源与路径'),
+              h('div', { className: 'kode-hub-detail-chips' },
+                item.mcp?.length
+                  ? item.mcp.map(m => h('button', {
+                      key: m.name,
+                      type: 'button',
+                      className: 'kode-hub-mcp-badge',
+                      onClick: () => onOpenDetail?.(item),
+                    }, m.name))
+                  : h('span', { className: 'kode-hub-mono-pill is-muted', title: item.path || item.sourceId }, item.path || `source:${item.sourceId}`))))),
+
+        scopeDrawerOpen && h('div', { className: 'kode-hub-inline-drawer is-scope' },
+          h(CapabilityScopeControl, {
+            item,
+            bots,
+            botScopedPlugins,
+            draftSelecting,
+            busyKeys,
+            errorByBot,
+            pendingConfirm,
+            onScopeChange,
+            onToggleBot,
+            onConfirmDisableLast,
+            onCancelConfirm,
+            onToggleInherit,
+            onUpdateService,
+          })),
+
+        item.conflicts?.length > 0 && h('div', { className: 'kode-cap-conflicts' },
+          h(CapabilityConflictBanner, {
+            conflicts: item.conflicts,
+            bots,
+            busy: Boolean(busyKeys[item.id]),
+            onResolve: conflict => onResolveConflict?.(item, conflict),
+          }))),
+
+      h('div', { className: 'kode-cap-card-foot' },
+        h('div', { className: 'kode-cap-foot-meta' },
+          updatedLabel && h('span', null, kodeT('更新 {time}', { time: updatedLabel })),
+          (item.alias || item.slug) && h('span', { className: 'kode-hub-mono-pill is-muted' }, item.alias || item.slug)),
+        h('div', { className: 'kode-cap-foot-actions' },
+          isPlugin && typeof pendingMcpCount === 'number' && pendingMcpCount > 0 && h(Button, {
+            type: 'button',
+            size: 'sm',
+            variant: 'primary',
+            className: 'kode-memory-approve-btn',
+            onClick: () => onOpenDetail?.(item),
+          }, '授权 MCP'),
+          h(Button, {
+            type: 'button',
+            size: 'sm',
+            variant: scopeDrawerOpen ? 'primary' : 'outline',
+            'aria-expanded': scopeDrawerOpen,
+            onClick: () => onToggleEdit?.(item.id),
+          }, scopeDrawerOpen ? '完成分配' : '调整分配'),
+          isPlugin && h(Button, {
+            type: 'button',
+            size: 'sm',
+            variant: 'ghost',
+            onClick: () => onOpenDetail?.(item),
+          }, '详情'))))
   }
 
   function KodeHubPage({ slots, sessions, openBot }) {
@@ -702,6 +957,10 @@
     const [marketError, setMarketError] = useState('')
     const [openPopoverSlug, setOpenPopoverSlug] = useState(null)
     const [installingSlug, setInstallingSlug] = useState('')
+    const [partnerTrayOpen, setPartnerTrayOpen] = useState(false)
+    const [editingScopeIds, setEditingScopeIds] = useState({})
+    const [expandedDetailIds, setExpandedDetailIds] = useState({})
+    const [refreshing, setRefreshing] = useState(false)
     const marketSeq = useRef(0)
 
     const { data: hubData, error: hubError, refresh: refreshHub } = useHubData(host, { load: true, pollMs: 8000 })
@@ -726,6 +985,9 @@
       setLocalList(null)
       setMarketError('')
       setOpenPopoverSlug(null)
+      setPartnerTrayOpen(false)
+      setEditingScopeIds({})
+      setExpandedDetailIds({})
       setReloadBots([])
       setReloadError('')
       setDetailTarget(null)
@@ -783,7 +1045,8 @@
     const profiles = agentsSnap?.data?.profiles ?? []
     const { options: targetOptions } = sourceTargetOptions(profiles, hubData)
     const hosts = hostsData?.hosts ?? [{ id: 'local', name: '此计算机' }]
-    const hostOptions = hosts.map(row => ({ value: row.id, label: row.id === 'local' ? kodeT('主机：此计算机') : kodeT('主机：{name}', { name: row.name }) }))
+    const hostOptions = hosts.map(row => ({ value: row.id, label: row.id === 'local' ? kodeT('此计算机') : row.name }))
+    const currentHostName = hosts.find(row => row.id === host)?.name ?? (host === 'local' ? kodeT('此计算机') : host)
 
     const markActiveBotsForReload = botIds => {
       const active = bots.filter(b => botIds.includes(b.id) && b.main_session_id)
@@ -1172,18 +1435,124 @@
       }
     }, [detailSource?.id, host])
 
+    const handleRefreshAll = async () => {
+      setRefreshing(true); setActionError('')
+      try {
+        await Promise.all([
+          refreshHub().catch(() => {}),
+          typeof refreshBots === 'function' ? refreshBots(host && host !== 'local' ? { host } : undefined).catch(() => {}) : Promise.resolve(),
+        ])
+      } finally {
+        setRefreshing(false)
+      }
+    }
+
+    const handleSyncSource = async sourceId => {
+      if (!sourceId) return
+      setKeyBusy(sourceId, true); setActionError(''); setNotice('')
+      try {
+        const next = await hubCall({ action: 'sync-source', id: sourceId }, host)
+        if (next) publishHubData(host, next)
+        setNotice(kodeT('已完成插件来源「{name}」的同步。', { name: sourceId }))
+      } catch (err) {
+        setActionError(err?.message || '同步失败，请重试。')
+      } finally {
+        setKeyBusy(sourceId, false)
+      }
+    }
+
+    const toggleEditScope = id => {
+      setEditingScopeIds(prev => {
+        const next = { ...prev }
+        const closing = Boolean(next[id] || draftSelectingIds[id] || (pendingConfirm?.targetId === id))
+        if (closing) delete next[id]
+        else next[id] = true
+        return next
+      })
+      if (draftSelectingIds[id]) {
+        setDraftSelectingIds(prev => { const next = { ...prev }; delete next[id]; return next })
+      }
+      if (pendingConfirm?.targetId === id) setPendingConfirm(null)
+    }
+
+    const toggleDetailCard = id => {
+      setExpandedDetailIds(prev => {
+        const next = { ...prev }
+        if (next[id]) delete next[id]
+        else next[id] = true
+        return next
+      })
+    }
+
+    const toggleFilterBot = id => {
+      setFilterBot(prev => (id !== 'all' && prev === id ? 'all' : id))
+    }
+
+    const pendingMcpById = {}
+    let pendingMcpTotal = 0
+    for (const item of capabilities) {
+      const count = typeof computePendingMcpCount === 'function'
+        ? computePendingMcpCount({ item, hubData, profiles, bots, agents: botAgents, mcpStatuses })
+        : null
+      pendingMcpById[item.id] = count
+      if (typeof count === 'number' && count > 0) pendingMcpTotal += count
+    }
+    const conflictTotal = capabilities.reduce((sum, c) => sum + (c.conflicts?.length ?? 0), 0)
+    const syncErrorTotal = capabilities.filter(c => c.kind === 'plugin' && c.scope !== 'disabled' && c.syncState === 'failed').length
+    const globalCount = capabilities.filter(c => c.scope === 'global').length
+    const botExclusiveCount = botId => capabilities.filter(c => c.scope === 'bots' && c.botIds.includes(botId)).length
+
+    const visibleInlineBots = bots.slice(0, 3)
+    const hiddenInlineBots = bots.slice(3)
+    const activeHiddenBot = hiddenInlineBots.find(b => b.id === filterBot)
+    const exposedInlineBots = activeHiddenBot ? [...visibleInlineBots, activeHiddenBot] : visibleInlineBots
+    const hiddenBotCount = Math.max(0, bots.length - exposedInlineBots.length)
+    const activeFilterLabel = filterBot === 'global'
+      ? kodeT('仅全局')
+      : (bots.find(b => b.id === filterBot)?.name || filterBot)
+
+    const detailPkg = detailSource && Array.isArray(detailSource.packages)
+      ? (detailSource.packages.find(row => row.path === detailTarget?.packagePath || (row.key && row.key === detailTarget?.packagePath)) ?? detailSource.packages[0] ?? null)
+      : null
+    const detailModalTitle = detailPkg?.displayName || detailPkg?.name || detailSource?.id || '插件详情'
+    const detailModalDesc = detailSource
+      ? [
+          detailSource.kind === 'git' ? kodeT('Git 仓库') : kodeT('本地目录'),
+          kodeT('来源 {name}', { name: detailSource.id }),
+          currentHostName,
+          detailPkg?.version ? (/^v/i.test(detailPkg.version) ? detailPkg.version : `v${detailPkg.version}`) : '',
+        ].filter(Boolean).join(' · ')
+      : ''
+
     return h('div', { className: 'kode-settings-page kode-agent-settings kode-hub-page' },
       h('header', { className: 'kode-settings-brand' },
-        h('span', { className: 'kode-settings-brand-avatar', 'aria-hidden': true }, hubPlugIcon(20)),
+        h('span', { className: 'kode-settings-brand-avatar', 'aria-hidden': true }, hubPlugIcon(16)),
         h('div', { className: 'kode-settings-brand-meta' },
           h('h2', null, '插件与技能'),
-          h('p', { className: 'kode-config-note' }, '统一管理团队插件包与 SkillHub 技能，支持按全局或指定伙伴隔离安装与 MCP 授权')),
+          h('p', { className: 'kode-hub-subtitle' }, '统一管理团队插件包与 SkillHub 技能，支持按全局或指定伙伴隔离安装与 MCP 授权')),
         h('div', { className: 'kode-hub-brand-controls' },
           hosts.length > 1 && h('div', { className: 'kode-hub-host-picker' },
             h(SelectField, { label: '主机', showLabel: false, value: host, options: hostOptions, disabled: !hostsLoaded || Boolean(busyKeys.__sync_all__), onChange: setHost })),
-          h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: Boolean(busyKeys.__sync_all__), onClick: () => void handleSyncAll() },
-            h(IconRefreshOutlineRegular, { size: 14, className: busyKeys.__sync_all__ ? 'kode-spin' : undefined, 'aria-hidden': true }),
-            busyKeys.__sync_all__ ? '同步中…' : '全部同步'))),
+          h(HubSourcesCapsule, {
+            sources: hubData?.sources ?? [],
+            syncAllBusy: Boolean(busyKeys.__sync_all__),
+            pendingMcpTotal,
+            onSyncAll: handleSyncAll,
+            onOpenSources: () => { setTab('sources'); setOpenPopoverSlug(null) },
+          }),
+          h(HubRulesPopover, null),
+          h(Button, {
+            type: 'button',
+            size: 'sm',
+            variant: 'outline',
+            className: 'kode-hub-refresh-btn',
+            title: '刷新插件与技能状态',
+            disabled: refreshing || Boolean(busyKeys.__sync_all__),
+            onClick: () => void handleRefreshAll(),
+          },
+            h(IconRefreshOutlineRegular, { size: 13, className: refreshing ? 'kode-spin' : undefined, 'aria-hidden': true }),
+            h('span', { className: 'kode-hub-refresh-label' }, '刷新')))),
+
       h('div', { className: 'kode-hub-toolbar' },
         h('nav', { className: 'kode-settings-nav', 'aria-label': '插件与技能视图' },
           h('button', { type: 'button', 'aria-current': tab === 'installed' ? 'page' : undefined, onClick: () => { setTab('installed'); setOpenPopoverSlug(null) } },
@@ -1194,9 +1563,63 @@
           h('button', { type: 'button', 'aria-current': tab === 'sources' ? 'page' : undefined, onClick: () => { setTab('sources'); setOpenPopoverSlug(null) } },
             '插件来源',
             hubData && h('span', { className: 'kode-nav-count' }, String(sourcesCount)))),
-        tab === 'installed' && h('div', { className: 'kode-segmented kode-hub-display-switch', role: 'group', 'aria-label': '切换展示视图' },
-          h('button', { type: 'button', 'aria-pressed': display === 'cards', 'aria-selected': display === 'cards', onClick: () => switchDisplay('cards') }, '卡片'),
-          h('button', { type: 'button', 'aria-pressed': display === 'matrix', 'aria-selected': display === 'matrix', onClick: () => switchDisplay('matrix') }, '矩阵'))),
+
+        tab === 'installed' && h('div', { className: 'kode-memory-energy-inline kode-hub-partner-inline', 'aria-label': '按伙伴筛选' },
+          h('span', { className: 'kode-memory-energy-label kode-hub-partner-label' }, '作用域'),
+          h('button', {
+            type: 'button',
+            className: 'kode-hub-partner-pill is-text-only',
+            'aria-pressed': filterBot === 'global',
+            title: '仅显示全局生效（再次点击取消）',
+            onClick: () => toggleFilterBot('global'),
+          },
+            '全局',
+            h('span', { className: 'kode-hub-chip-count' }, String(globalCount))),
+          ...exposedInlineBots.map(bot =>
+            h('button', {
+              key: bot.id,
+              type: 'button',
+              className: 'kode-hub-partner-pill',
+              'aria-pressed': filterBot === bot.id,
+              title: kodeT('筛选 {name} 生效的能力（再次点击取消）', { name: bot.name }),
+              onClick: () => toggleFilterBot(bot.id),
+            },
+              typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 16 }) : null,
+              h('span', { className: 'kode-hub-partner-name' }, bot.name),
+              h('span', { className: 'kode-hub-chip-count' }, String(botExclusiveCount(bot.id))))),
+          (hiddenBotCount > 0 || partnerTrayOpen) && h('button', {
+            type: 'button',
+            className: 'kode-memory-energy-expand kode-hub-partner-expand',
+            'aria-expanded': partnerTrayOpen,
+            'aria-controls': 'kode-hub-partner-tray',
+            onClick: () => setPartnerTrayOpen(v => !v),
+          }, partnerTrayOpen ? '收起 ▴' : kodeT('+{n} 位伙伴 ▾', { n: hiddenBotCount })))),
+
+      tab === 'installed' && partnerTrayOpen && bots.length > 0 && h('div', {
+        id: 'kode-hub-partner-tray',
+        className: 'kode-memory-energy-tray kode-hub-partner-tray',
+        role: 'region',
+        'aria-label': kodeT('全部伙伴（{n}）', { n: bots.length }),
+      },
+        h('div', { className: 'kode-memory-energy-tray-head' },
+          h('div', { className: 'kode-memory-energy-tray-title' },
+            h('strong', null, kodeT('全部伙伴（{n}）', { n: bots.length })),
+            h('span', null, ' · 点击任意头像筛选其生效能力，再次点击取消')),
+          h('button', { type: 'button', className: 'kode-memory-energy-tray-close', onClick: () => setPartnerTrayOpen(false) }, '收起')),
+        h('div', { className: 'kode-memory-energy-grid kode-hub-partner-grid' },
+          ...bots.map(bot =>
+            h('button', {
+              key: bot.id,
+              type: 'button',
+              className: 'kode-memory-energy-cell kode-hub-partner-cell',
+              'aria-pressed': filterBot === bot.id,
+              'data-active': filterBot === bot.id ? 'true' : undefined,
+              onClick: () => toggleFilterBot(bot.id),
+            },
+              typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 18 }) : null,
+              h('span', { className: 'kode-hub-partner-tray-name' }, bot.name),
+              h('span', { className: 'kode-hub-chip-count' }, kodeT('专属 {n}', { n: botExclusiveCount(bot.id) })))))),
+
       hubData && !botScopedPlugins && h('div', { className: 'kode-inline-alert kode-inline-alert-warn kode-hub-legacy-banner', role: 'status' },
         h('span', { className: 'kode-inline-alert-copy' },
           h(IconWarningOutlineRegular, { size: 14, className: 'kode-inline-alert-icon', 'aria-hidden': true }),
@@ -1213,32 +1636,42 @@
       h(Failure, { text: actionError || hubError }),
 
       tab === 'installed' && h('section', { className: 'kode-settings-section', 'aria-label': '已安装与分配' },
-        h('div', { className: 'kode-hub-policy-strip', role: 'note' },
-          h(IconInfoOutlineRegular, { size: 14, className: 'kode-hub-policy-icon', 'aria-hidden': true }),
-          h('span', null,
-            h('strong', null, '作用域隔离规则：'),
-            '普通工作区只加载全局能力，不加载伙伴专属插件；「子会话 / 定时 Watch 继承」默认关闭，可按能力单独开启。')),
-        h('div', { className: 'kode-hub-filter-bar' },
-          h('div', { className: 'kode-hub-filter-row' },
-            h('span', { className: 'kode-hub-filter-label' }, '类型'),
-            ...[['all', '全部'], ['plugin', '插件包'], ['skill', '单体技能']].map(([id, label]) =>
-              h('button', { key: id, type: 'button', className: 'kode-hub-filter-chip', 'aria-pressed': filterType === id, onClick: () => setFilterType(id) }, label)),
-            h('div', { className: 'kode-hub-search-box' },
-              h(IconSearchOutlineRegular, { size: 14, 'aria-hidden': true }),
-              h('input', { type: 'search', 'aria-label': '搜索插件或技能', placeholder: '搜索插件、技能或来源名称…', value: searchQuery, onChange: event => setSearchQuery(event.target.value) }))),
-          h('div', { className: 'kode-hub-filter-row' },
-            h('span', { className: 'kode-hub-filter-label' }, '按伙伴'),
-            h('button', { type: 'button', className: 'kode-hub-filter-chip', 'aria-pressed': filterBot === 'all', onClick: () => setFilterBot('all') }, '全部'),
-            h('button', { type: 'button', className: 'kode-hub-filter-chip', 'aria-pressed': filterBot === 'global', onClick: () => setFilterBot('global') }, '仅全局'),
-            ...bots.map(bot => {
-              const count = capabilities.filter(c => c.scope === 'bots' && c.botIds.includes(bot.id)).length
-              return h('button', { key: bot.id, type: 'button', className: 'kode-hub-filter-chip', 'aria-pressed': filterBot === bot.id, onClick: () => setFilterBot(bot.id) },
-                typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 16 }) : null,
-                bot.name,
-                h('span', { className: 'kode-hub-chip-count' }, String(count)))
-            }))),
+        h('div', { className: 'kode-memory-queue-bar kode-hub-context-bar' },
+          h('div', { className: 'kode-memory-queue-left' },
+            h('span', { className: 'kode-memory-queue-title' }, '已安装能力'),
+            filterBot !== 'all'
+              ? h('span', { className: 'kode-memory-filter-chip' },
+                  h('span', null, kodeT('筛选：{name}', { name: activeFilterLabel }), ' ', h('span', { className: 'kode-memory-filter-count' }, `(${filtered.length}/${capabilities.length})`)),
+                  h('button', { type: 'button', className: 'kode-memory-filter-clear', 'aria-label': '清除筛选', onClick: () => setFilterBot('all') }, '× ', '清除'))
+              : h('span', { className: 'kode-memory-queue-metrics kode-hub-context-metrics' },
+                  h('span', { className: 'kode-memory-queue-metric', 'data-warn': pendingMcpTotal > 0 ? 'true' : undefined },
+                    'MCP 待授权 ', h('strong', null, String(pendingMcpTotal))),
+                  h('span', { className: 'kode-memory-queue-metric', 'data-warn': conflictTotal > 0 ? 'true' : undefined },
+                    '技能冲突 ', h('strong', null, String(conflictTotal))),
+                  syncErrorTotal > 0 && h('span', { className: 'kode-memory-queue-metric', 'data-err': 'true' },
+                    '同步异常 ', h('strong', null, String(syncErrorTotal))))),
+          h('div', { className: 'kode-memory-queue-right kode-hub-context-right' },
+            h('div', { className: 'kode-segmented kode-hub-type-switch', role: 'group', 'aria-label': '类型筛选' },
+              ...[['all', '全部'], ['plugin', '插件'], ['skill', '技能']].map(([id, label]) =>
+                h('button', { key: id, type: 'button', 'aria-pressed': filterType === id, onClick: () => setFilterType(id) }, label))),
+            h('div', { className: 'kode-hub-compact-search' },
+              h(IconSearchOutlineRegular, { size: 13, 'aria-hidden': true }),
+              h('input', { type: 'search', 'aria-label': '搜索插件或技能', placeholder: '搜索名称或来源…', value: searchQuery, onChange: event => setSearchQuery(event.target.value) })),
+            h('div', { className: 'kode-segmented kode-hub-display-switch', role: 'group', 'aria-label': '切换展示视图' },
+              h('button', { type: 'button', 'aria-pressed': display === 'cards', 'aria-selected': display === 'cards', onClick: () => switchDisplay('cards') }, '卡片'),
+              h('button', { type: 'button', 'aria-pressed': display === 'matrix', 'aria-selected': display === 'matrix', onClick: () => switchDisplay('matrix') }, '矩阵')))),
+
         !hubData && !hubError
-          ? h(SkeletonRows, { label: '正在读取插件与技能', rows: 3, note: true, control: 'button' })
+          ? h('div', { className: 'kode-cap-grid kode-skeleton', 'aria-busy': true, 'aria-label': '正在读取插件与技能' },
+              ...[0, 1, 2, 3].map(idx =>
+                h('article', { key: idx, className: 'kode-cap-card', 'data-accent': 'disabled' },
+                  h('div', { className: 'kode-cap-card-head' },
+                    h('div', { className: 'kode-cap-head-left' },
+                      h(SkeletonBar, { width: idx % 2 ? '138px' : '168px' })),
+                    h(SkeletonBar, { width: '58px' })),
+                  h('div', { className: 'kode-cap-card-stage' },
+                    h(SkeletonBar, { width: '92%', className: 'is-note' }),
+                    h(SkeletonBar, { width: '66%', className: 'is-note' })))))
           : filtered.length
             ? (display === 'matrix'
                 ? h(HubMatrixView, {
@@ -1252,19 +1685,21 @@
                     onToggleInherit: handleToggleInherit,
                     onOpenDetail: item => setDetailTarget({ sourceId: item.sourceId, packagePath: item.pkg?.path ?? item.packageKey }),
                   })
-                : h('div', { className: 'kode-cap-list' }, ...filtered.map(item =>
+                : h('div', { className: 'kode-cap-grid' }, ...filtered.map(item =>
                     h(CapabilityCard, {
                       key: item.id,
                       item,
                       bots,
                       botScopedPlugins,
                       draftSelecting: Boolean(draftSelectingIds[item.id]),
+                      editing: Boolean(editingScopeIds[item.id]),
+                      detailOpen: Boolean(expandedDetailIds[item.id]),
                       busyKeys,
                       errorByBot: errorByItemBot[item.id] ?? {},
                       pendingConfirm,
-                      pendingMcpCount: typeof computePendingMcpCount === 'function'
-                        ? computePendingMcpCount({ item, hubData, profiles, bots, agents: botAgents, mcpStatuses })
-                        : null,
+                      pendingMcpCount: pendingMcpById[item.id],
+                      onToggleEdit: toggleEditScope,
+                      onToggleDetail: toggleDetailCard,
                       onScopeChange: handleScopeChange,
                       onToggleBot: handleToggleBot,
                       onConfirmDisableLast: handleConfirmDisableLast,
@@ -1274,17 +1709,31 @@
                       onOpenDetail: target => setDetailTarget({ sourceId: target.sourceId, packagePath: target.pkg?.path ?? target.packageKey }),
                       onUpdateService: updateService,
                     }))))
-            : h('div', { className: 'kode-settings-card kode-settings-card-padded' },
-                h('p', { className: 'kode-config-note' }, capabilities.length ? '当前筛选条件下没有匹配的插件或技能。' : '还没有已安装的插件或技能；可前往「SkillHub 市场」挑选，或在「插件来源」中添加 Git / 本地仓库。'))),
+            : h('div', { className: 'kode-hub-empty-state' },
+                h('strong', null, capabilities.length ? '当前筛选条件下没有匹配的插件或技能' : '还没有已安装的插件或技能'),
+                h('p', { className: 'kode-config-note' }, capabilities.length
+                  ? '可清除筛选条件以查看本机全部能力，或调整搜索关键词。'
+                  : '可前往「SkillHub 市场」挑选现成技能，或在「插件来源」中登记 Git / 本地插件仓库。'),
+                h('div', { className: 'kode-hub-empty-actions' },
+                  (filterBot !== 'all' || filterType !== 'all' || searchQuery.trim()) && h(Button, {
+                    type: 'button',
+                    size: 'sm',
+                    variant: 'outline',
+                    onClick: () => { setFilterBot('all'); setFilterType('all'); setSearchQuery('') },
+                  }, '清除全部筛选'),
+                  h(Button, { type: 'button', size: 'sm', variant: 'primary', onClick: () => { setTab('skillhub'); setOpenPopoverSlug(null) } }, '前往 SkillHub 市场'),
+                  h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => { setTab('sources'); setOpenPopoverSlug(null) } }, '管理插件来源')))),
 
       tab === 'skillhub' && h('section', { className: 'kode-settings-section', 'aria-label': 'SkillHub 市场' },
-        h('div', { className: 'kode-hub-filter-bar' },
-          h('div', { className: 'kode-hub-filter-row' },
+        h('div', { className: 'kode-memory-queue-bar kode-hub-context-bar' },
+          h('div', { className: 'kode-memory-queue-left' },
             h('div', { className: 'kode-segmented', role: 'tablist', 'aria-label': '技能来源' },
               h('button', { type: 'button', role: 'tab', 'aria-selected': marketMode === 'skillhub', onClick: () => { setMarketMode('skillhub'); setOpenPopoverSlug(null) } }, 'SkillHub 在线市场'),
               h('button', { type: 'button', role: 'tab', 'aria-selected': marketMode === 'local', onClick: () => { setMarketMode('local'); setOpenPopoverSlug(null) } }, '这台电脑')),
-            marketMode === 'skillhub' && h('form', {
-              className: 'kode-hub-search-box kode-hub-market-search',
+            marketMode === 'local' && h('span', { className: 'kode-memory-queue-hint' }, '扫描 ~/.claude · ~/.agents · ~/.codex')),
+          marketMode === 'skillhub' && h('div', { className: 'kode-memory-queue-right kode-hub-context-right' },
+            h('form', {
+              className: 'kode-hub-compact-search kode-hub-market-search-form',
               onSubmit: event => {
                 event.preventDefault()
                 searchMarket(marketQuery.trim()
@@ -1292,20 +1741,21 @@
                   : `skillhub=list${marketCategory ? `&category=${encodeURIComponent(marketCategory)}` : ''}`)
               },
             },
-              h(IconSearchOutlineRegular, { size: 14, 'aria-hidden': true }),
-              h('input', { type: 'search', 'aria-label': '搜索 SkillHub', placeholder: '搜索 SkillHub 技能（例如：代码审查、周报、testx-api…）', value: marketQuery, onChange: event => setMarketQuery(event.target.value) }),
-              h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: marketBusy }, '搜索'))),
-          marketMode === 'skillhub' && marketCategories.length > 0 && h('div', { className: 'kode-hub-filter-row' },
-            h('button', { type: 'button', className: 'kode-hub-filter-chip', 'aria-pressed': !marketCategory, onClick: () => { setMarketCategory(''); setMarketQuery(''); searchMarket('skillhub=list') } }, '热门'),
-            ...marketCategories.map(cat =>
-              h('button', { key: cat.key, type: 'button', className: 'kode-hub-filter-chip', 'aria-pressed': marketCategory === cat.key, onClick: () => { setMarketCategory(cat.key); setMarketQuery(''); searchMarket(`skillhub=list&category=${encodeURIComponent(cat.key)}`) } }, cat.name)))),
+              h(IconSearchOutlineRegular, { size: 13, 'aria-hidden': true }),
+              h('input', { type: 'search', 'aria-label': '搜索 SkillHub', placeholder: '搜索 SkillHub 技能…', value: marketQuery, onChange: event => setMarketQuery(event.target.value) }),
+              h(Button, { type: 'submit', size: 'sm', variant: 'outline', disabled: marketBusy }, '搜索')))),
+        marketMode === 'skillhub' && marketCategories.length > 0 && h('div', { className: 'kode-hub-filter-row' },
+          h('button', { type: 'button', className: 'kode-hub-partner-pill is-text-only', 'aria-pressed': !marketCategory, onClick: () => { setMarketCategory(''); setMarketQuery(''); searchMarket('skillhub=list') } }, '热门'),
+          ...marketCategories.map(cat =>
+            h('button', { key: cat.key, type: 'button', className: 'kode-hub-partner-pill is-text-only', 'aria-pressed': marketCategory === cat.key, onClick: () => { setMarketCategory(cat.key); setMarketQuery(''); searchMarket(`skillhub=list&category=${encodeURIComponent(cat.key)}`) } }, cat.name))),
         h(Failure, { text: marketError }),
         marketBusy && !((marketMode === 'skillhub' ? marketResults?.skills : localList)?.length)
           ? h(SkeletonRows, { label: '正在读取技能列表', rows: 3, note: true, control: 'button' })
           : (() => {
               const rows = marketMode === 'skillhub' ? (marketResults?.skills ?? []) : (localList ?? [])
-              if (!rows.length) return h('div', { className: 'kode-settings-card kode-settings-card-padded' },
-                h('p', { className: 'kode-config-note' }, marketMode === 'skillhub' ? '没有找到相关技能，换个关键词试试。' : '这台电脑的 ~/.claude、~/.agents、~/.codex 等 skills 目录里没有找到技能。'))
+              if (!rows.length) return h('div', { className: 'kode-hub-empty-state' },
+                h('strong', null, marketMode === 'skillhub' ? '没有找到相关技能' : '未扫描到本机技能'),
+                h('p', { className: 'kode-config-note' }, marketMode === 'skillhub' ? '换个关键词试试，或浏览其他分类。' : '这台电脑的 ~/.claude、~/.agents、~/.codex 等 skills 目录里没有找到技能。'))
               return h('div', { className: 'kode-skill-grid' }, ...rows.map(skill => {
                 const existing = capabilities.find(c => c.kind === 'skill' && c.slug === skill.slug)
                 const providersByBot = providersForSkill(skill.slug)
@@ -1314,53 +1764,63 @@
                 const btnText = existing
                   ? (existing.scope === 'global' ? kodeT('已装: 全局 ▾') : kodeT('已装: {n} 伙伴 ▾', { n: existing.botIds.length }))
                   : kodeT('安装给… ▾')
-                return h('article', { key: `${marketMode}:${skill.slug}:${skill.path || ''}`, className: 'kode-skill-market-card' },
-                  h('span', { className: 'kode-cap-icon', 'aria-hidden': true }, (skill.name || skill.slug).slice(0, 1).toUpperCase()),
-                  h('div', { className: 'kode-skill-market-copy' },
-                    h('div', { className: 'kode-cap-title-row' },
-                      h('strong', null, skill.name || skill.slug),
-                      providerNames.length > 0 && h(SettingsTag, { tone: 'warning' }, kodeT('插件 {name} 已内置', { name: providerNames[0] }))),
-                    skill.description && h('p', { className: 'kode-cap-desc' }, skill.description),
-                    marketMode === 'skillhub' && h('span', { className: 'kode-config-note' }, kodeT('★ {stars} · 下载 {downloads} · SkillHub', { stars: skill.stars ?? 0, downloads: (skill.downloads ?? 0).toLocaleString() })),
-                    marketMode === 'local' && skill.path && h('span', { className: 'kode-config-note', title: skill.path }, skill.path)),
-                  h('div', { className: 'kode-popover-anchor' },
-                    h(Button, {
-                      type: 'button',
-                      size: 'sm',
-                      variant: existing ? 'outline' : 'primary',
-                      'aria-expanded': popOpen,
-                      disabled: installingSlug === skill.slug,
-                      onClick: () => setOpenPopoverSlug(popOpen ? null : skill.slug),
-                    }, installingSlug === skill.slug ? '安装中…' : btnText),
-                    h(ScopeInstallPopover, {
-                      skill,
-                      bots,
-                      existingCap: existing,
-                      pluginProvidersByBot: providersByBot,
-                      open: popOpen,
-                      busy: installingSlug === skill.slug,
-                      onClose: () => setOpenPopoverSlug(null),
-                      onConfirm: async draft => {
-                        setInstallingSlug(skill.slug)
-                        try {
-                          await applySkillScope({
-                            slug: skill.slug,
-                            name: skill.name || skill.slug,
-                            description: skill.description || '',
-                            source: marketMode,
-                            path: skill.path || '',
-                            currentScope: existing?.scope ?? 'bots',
-                            currentBotIds: existing?.scope === 'global' ? (existing?.privateBotIds ?? []) : (existing?.botIds ?? []),
-                            scope: draft.scope,
-                            botIds: draft.botIds,
-                            inheritToChildren: draft.inheritToChildren,
-                          })
-                          setOpenPopoverSlug(null)
-                        } finally {
-                          setInstallingSlug('')
-                        }
-                      },
-                    })))
+                return h('article', {
+                  key: `${marketMode}:${skill.slug}:${skill.path || ''}`,
+                  className: 'kode-skill-market-card',
+                  'data-installed': existing ? 'true' : undefined,
+                },
+                  h('div', { className: 'kode-skill-market-head' },
+                    h('div', { className: 'kode-skill-market-title-group' },
+                      h('span', { className: 'kode-cap-glyph is-skill', 'aria-hidden': true }, (skill.name || skill.slug).slice(0, 1).toUpperCase()),
+                      h('div', { className: 'kode-skill-market-copy' },
+                        h('div', { className: 'kode-cap-title-row' },
+                          h('strong', { className: 'kode-cap-name' }, skill.name || skill.slug),
+                          providerNames.length > 0 && h(SettingsTag, { tone: 'warning' }, kodeT('插件 {name} 已内置', { name: providerNames[0] }))))),
+                    h('div', { className: 'kode-popover-anchor' },
+                      h(Button, {
+                        type: 'button',
+                        size: 'sm',
+                        variant: existing ? 'outline' : 'primary',
+                        'aria-expanded': popOpen,
+                        disabled: installingSlug === skill.slug,
+                        onClick: () => setOpenPopoverSlug(popOpen ? null : skill.slug),
+                      }, installingSlug === skill.slug ? '安装中…' : btnText),
+                      h(ScopeInstallPopover, {
+                        skill,
+                        bots,
+                        existingCap: existing,
+                        pluginProvidersByBot: providersByBot,
+                        open: popOpen,
+                        busy: installingSlug === skill.slug,
+                        onClose: () => setOpenPopoverSlug(null),
+                        onConfirm: async draft => {
+                          setInstallingSlug(skill.slug)
+                          try {
+                            await applySkillScope({
+                              slug: skill.slug,
+                              name: skill.name || skill.slug,
+                              description: skill.description || '',
+                              source: marketMode,
+                              path: skill.path || '',
+                              currentScope: existing?.scope ?? 'bots',
+                              currentBotIds: existing?.scope === 'global' ? (existing?.privateBotIds ?? []) : (existing?.botIds ?? []),
+                              scope: draft.scope,
+                              botIds: draft.botIds,
+                              inheritToChildren: draft.inheritToChildren,
+                            })
+                            setOpenPopoverSlug(null)
+                          } finally {
+                            setInstallingSlug('')
+                          }
+                        },
+                      }))),
+                  skill.description && h('p', { className: 'kode-cap-desc' }, skill.description),
+                  h('div', { className: 'kode-skill-market-foot' },
+                    marketMode === 'skillhub'
+                      ? h(React.Fragment, null,
+                          h('span', null, kodeT('★ {stars} · 下载 {downloads}', { stars: skill.stars ?? 0, downloads: (skill.downloads ?? 0).toLocaleString() })),
+                          h('span', { className: 'kode-hub-mono-pill is-muted' }, skill.slug))
+                      : h('span', { className: 'kode-hub-mono-pill is-muted', title: skill.path }, skill.path || skill.slug)))
               }))
             })()),
 
@@ -1369,10 +1829,22 @@
 
       h(Modal, {
         open: Boolean(detailSource),
-        title: detailSource?.id ?? '插件详情',
+        title: detailModalTitle,
+        description: detailModalDesc || undefined,
         className: 'kode-source-dialog',
         closeLabel: '关闭',
         onClose: () => setDetailTarget(null),
+        footer: detailSource && h('div', { className: 'kode-hub-dialog-footer' },
+          h(Button, {
+            type: 'button',
+            size: 'sm',
+            variant: 'outline',
+            disabled: Boolean(busyKeys[detailSource.id] || busyKeys.__sync_all__),
+            onClick: () => void handleSyncSource(detailSource.id),
+          },
+            h(IconRefreshOutlineRegular, { size: 13, className: busyKeys[detailSource.id] ? 'kode-spin' : undefined, 'aria-hidden': true }),
+            busyKeys[detailSource.id] ? '同步中…' : '更新并同步'),
+          h(Button, { type: 'button', size: 'sm', variant: 'primary', onClick: () => setDetailTarget(null) }, '完成')),
       },
         detailSource && h(SourcePreview, {
           source: detailSource,
@@ -1389,7 +1861,7 @@
           mcpStatuses,
           mcpErrors,
           mcpPending,
-          mcpHostName: hosts.find(row => row.id === host)?.name ?? host,
+          mcpHostName: currentHostName,
           onRefreshMcp: refreshDetailMcp,
           onRetryMcp: loginDetailMcp,
           onUpdateService: updateService,

@@ -27398,6 +27398,699 @@
       "de": "Verknüpfte Erinnerungen",
       "ru": "Связанные записи",
       "pt": "Memórias vinculadas"
+    },
+    "全局生效": {
+      "en": "Global",
+      "ja": "グローバル有効",
+      "es": "Global",
+      "fr": "Global",
+      "de": "Global aktiv",
+      "ru": "Глобально",
+      "pt": "Global"
+    },
+    "仅 {n} 位伙伴": {
+      "en": "{n} partner(s) only",
+      "ja": "パートナー {n} 名のみ",
+      "es": "Solo {n} compañero(s)",
+      "fr": "{n} partenaire(s) uniquement",
+      "de": "Nur {n} Partner",
+      "ru": "Только {n} партнёр(ов)",
+      "pt": "Apenas {n} parceiro(s)"
+    },
+    "{n} 项同步失败": {
+      "en": "{n} sync failed",
+      "ja": "{n} 件の同期に失敗",
+      "es": "{n} error(es) de sincronización",
+      "fr": "{n} échec(s) de synchro",
+      "de": "{n} Sync-Fehler",
+      "ru": "Ошибка синхронизации ({n})",
+      "pt": "{n} falha(s) de sincronização"
+    },
+    "MCP {n} 待授权": {
+      "en": "MCP {n} pending",
+      "ja": "MCP {n} 件の認可待ち",
+      "es": "MCP {n} pendiente(s)",
+      "fr": "MCP {n} à autoriser",
+      "de": "MCP {n} ausstehend",
+      "ru": "MCP: ожидает ({n})",
+      "pt": "MCP {n} pendente(s)"
+    },
+    "{n} 项待同步": {
+      "en": "{n} pending sync",
+      "ja": "{n} 件が同期待ち",
+      "es": "{n} pendiente(s) de sincronizar",
+      "fr": "{n} en attente de synchro",
+      "de": "{n} Sync ausstehend",
+      "ru": "Ожидает синхронизации: {n}",
+      "pt": "{n} pendente(s) de sincronização"
+    },
+    "{n} 来源 · 已同步": {
+      "en": "{n} source(s) · Synced",
+      "ja": "{n} ソース · 同期済み",
+      "es": "{n} fuente(s) · Sincronizado",
+      "fr": "{n} source(s) · Synchronisé",
+      "de": "{n} Quelle(n) · Synchronisiert",
+      "ru": "Источники ({n}) · Синхронизировано",
+      "pt": "{n} fonte(s) · Sincronizado"
+    },
+    "尚未添加来源": {
+      "en": "No sources added",
+      "ja": "ソース未追加",
+      "es": "Sin fuentes añadidas",
+      "fr": "Aucune source ajoutée",
+      "de": "Keine Quellen hinzugefügt",
+      "ru": "Источники не добавлены",
+      "pt": "Nenhuma fonte adicionada"
+    },
+    "插件来源状态": {
+      "en": "Plugin source status",
+      "ja": "プラグインソースの状態",
+      "es": "Estado de fuentes de plugins",
+      "fr": "État des sources de plugins",
+      "de": "Status der Plugin-Quellen",
+      "ru": "Статус источников плагинов",
+      "pt": "Status das fontes de plugins"
+    },
+    "插件来源状态（{n}）": {
+      "en": "Plugin source status ({n})",
+      "ja": "プラグインソースの状態（{n}）",
+      "es": "Estado de fuentes de plugins ({n})",
+      "fr": "État des sources de plugins ({n})",
+      "de": "Status der Plugin-Quellen ({n})",
+      "ru": "Статус источников плагинов ({n})",
+      "pt": "Status das fontes de plugins ({n})"
+    },
+    "已同步 · {n} 个插件": {
+      "en": "Synced · {n} plugin(s)",
+      "ja": "同期済み · プラグイン {n} 件",
+      "es": "Sincronizado · {n} plugin(s)",
+      "fr": "Synchronisé · {n} plugin(s)",
+      "de": "Synchronisiert · {n} Plugin(s)",
+      "ru": "Синхронизировано · плагинов: {n}",
+      "pt": "Sincronizado · {n} plugin(s)"
+    },
+    "尚未添加插件来源；可在「插件来源」中登记 Git 仓库或本地目录。": {
+      "en": "No plugin sources added yet; register a Git repository or local directory under Plugin Sources.",
+      "ja": "プラグインソースはまだ追加されていません。「プラグインソース」から Git リポジトリまたはローカルディレクトリを登録できます。",
+      "es": "Aún no hay fuentes de plugins; registra un repositorio Git o directorio local en Fuentes de plugins.",
+      "fr": "Aucune source de plugin ajoutée ; enregistrez un dépôt Git ou un dossier local dans Sources de plugins.",
+      "de": "Noch keine Plugin-Quellen hinzugefügt; registrieren Sie unter Plugin-Quellen ein Git-Repository oder lokales Verzeichnis.",
+      "ru": "Источники плагинов ещё не добавлены; добавьте Git-репозиторий или локальный каталог в разделе «Источники плагинов».",
+      "pt": "Nenhuma fonte de plugin adicionada ainda; registre um repositório Git ou diretório local em Fontes de plugins."
+    },
+    "管理来源": {
+      "en": "Manage sources",
+      "ja": "ソースを管理",
+      "es": "Gestionar fuentes",
+      "fr": "Gérer les sources",
+      "de": "Quellen verwalten",
+      "ru": "Управление источниками",
+      "pt": "Gerenciar fontes"
+    },
+    "作用域隔离规则": {
+      "en": "Scope isolation rules",
+      "ja": "スコープ分離ルール",
+      "es": "Reglas de aislamiento de ámbito",
+      "fr": "Règles d'isolation de portée",
+      "de": "Regeln zur Bereichsisolation",
+      "ru": "Правила изоляции области",
+      "pt": "Regras de isolamento de escopo"
+    },
+    "隔离规则": {
+      "en": "Isolation rules",
+      "ja": "分離ルール",
+      "es": "Reglas de aislamiento",
+      "fr": "Règles d'isolation",
+      "de": "Isolationsregeln",
+      "ru": "Правила изоляции",
+      "pt": "Regras de isolamento"
+    },
+    "普通工作区：": {
+      "en": "Regular workspaces:",
+      "ja": "通常ワークスペース：",
+      "es": "Espacios de trabajo normales:",
+      "fr": "Espaces de travail standard :",
+      "de": "Normale Arbeitsbereiche:",
+      "ru": "Обычные рабочие области:",
+      "pt": "Espaços de trabalho comuns:"
+    },
+    "普通工作区只加载全局能力，不加载伙伴专属插件。": {
+      "en": "Regular workspaces load only global capabilities and never partner-exclusive plugins.",
+      "ja": "通常ワークスペースではグローバル機能のみが読み込まれ、パートナー専用プラグインは読み込まれません。",
+      "es": "Los espacios de trabajo normales solo cargan capacidades globales, nunca plugins exclusivos de compañeros.",
+      "fr": "Les espaces de travail standard ne chargent que les capacités globales et jamais les plugins dédiés aux partenaires.",
+      "de": "Normale Arbeitsbereiche laden nur globale Funktionen und keine partnerexklusiven Plugins.",
+      "ru": "Обычные рабочие области загружают только глобальные возможности и не загружают плагины конкретных партнёров.",
+      "pt": "Espaços de trabalho comuns carregam apenas capacidades globais, nunca plugins exclusivos de parceiros."
+    },
+    "子会话继承：": {
+      "en": "Sub-session inheritance:",
+      "ja": "子セッション継承：",
+      "es": "Herencia en subsesiones:",
+      "fr": "Héritage des sous-sessions :",
+      "de": "Unter-Sitzungs-Vererbung:",
+      "ru": "Наследование дочерних сессий:",
+      "pt": "Herança de subsessões:"
+    },
+    "「子会话 / 定时 Watch 继承」默认关闭，可按能力单独开启。": {
+      "en": "Sub-session / scheduled Watch inheritance is off by default and can be enabled per capability.",
+      "ja": "「子セッション / 定期 Watch 継承」は既定でオフになっており、機能ごとに個別に有効化できます。",
+      "es": "La herencia para subsesiones y Watch programados está desactivada por defecto y puede activarse por capacidad.",
+      "fr": "L'héritage pour les sous-sessions et Watch planifiés est désactivé par défaut et activable par capacité.",
+      "de": "Die Vererbung für Untersitzungen / geplante Watches ist standardmäßig aus und kann je Funktion aktiviert werden.",
+      "ru": "Наследование для дочерних сессий и запланированных Watch по умолчанию выключено и включается для каждой возможности отдельно.",
+      "pt": "A herança para subsessões e Watches agendados vem desativada por padrão e pode ser ativada por capacidade."
+    },
+    "同名优先级：": {
+      "en": "Name precedence:",
+      "ja": "同名の優先順位：",
+      "es": "Prioridad por nombre:",
+      "fr": "Priorité en cas de doublon :",
+      "de": "Namenspriorität:",
+      "ru": "Приоритет при совпадении имён:",
+      "pt": "Prioridade de nomes:"
+    },
+    "伙伴插件 > 伙伴独立技能 > 全局技能": {
+      "en": "Partner plugin > Partner skill > Global skill",
+      "ja": "パートナープラグイン > パートナー個別スキル > グローバルスキル",
+      "es": "Plugin de compañero > Habilidad de compañero > Habilidad global",
+      "fr": "Plugin partenaire > Compétence partenaire > Compétence globale",
+      "de": "Partner-Plugin > Partner-Skill > Globaler Skill",
+      "ru": "Плагин партнёра > Навык партнёра > Глобальный навык",
+      "pt": "Plugin do parceiro > Habilidade do parceiro > Habilidade global"
+    },
+    "MCP: {n} 项待授权": {
+      "en": "MCP: {n} pending auth",
+      "ja": "MCP: {n} 件の認可待ち",
+      "es": "MCP: {n} pendiente(s) de autorizar",
+      "fr": "MCP : {n} à autoriser",
+      "de": "MCP: {n} Autorisierung ausstehend",
+      "ru": "MCP: ожидает авторизации ({n})",
+      "pt": "MCP: {n} pendente(s) de autorização"
+    },
+    "MCP: {n} 项待检测": {
+      "en": "MCP: {n} unchecked",
+      "ja": "MCP: {n} 件の未確認",
+      "es": "MCP: {n} sin verificar",
+      "fr": "MCP : {n} à vérifier",
+      "de": "MCP: {n} ungeprüft",
+      "ru": "MCP: не проверено ({n})",
+      "pt": "MCP: {n} não verificado(s)"
+    },
+    "构成": {
+      "en": "Contents",
+      "ja": "構成",
+      "es": "Contenido",
+      "fr": "Contenu",
+      "de": "Inhalt",
+      "ru": "Состав",
+      "pt": "Conteúdo"
+    },
+    "展开详情 ▾": {
+      "en": "Details ▾",
+      "ja": "詳細を展開 ▾",
+      "es": "Ver detalles ▾",
+      "fr": "Détails ▾",
+      "de": "Details ▾",
+      "ru": "Подробнее ▾",
+      "pt": "Detalhes ▾"
+    },
+    "生效": {
+      "en": "Scope",
+      "ja": "適用範囲",
+      "es": "Ámbito",
+      "fr": "Portée",
+      "de": "Bereich",
+      "ru": "Действует",
+      "pt": "Escopo"
+    },
+    "普通工作区 + 全部 {n} 位伙伴": {
+      "en": "Workspaces + all {n} partners",
+      "ja": "通常ワークスペース + 全 {n} 名のパートナー",
+      "es": "Espacios de trabajo + los {n} compañeros",
+      "fr": "Espaces de travail + les {n} partenaires",
+      "de": "Arbeitsbereiche + alle {n} Partner",
+      "ru": "Рабочие области + все {n} партнёров",
+      "pt": "Espaços de trabalho + todos os {n} parceiros"
+    },
+    "普通工作区与全部伙伴": {
+      "en": "Workspaces & all partners",
+      "ja": "通常ワークスペースと全パートナー",
+      "es": "Espacios de trabajo y todos los compañeros",
+      "fr": "Espaces de travail et tous les partenaires",
+      "de": "Arbeitsbereiche & alle Partner",
+      "ru": "Рабочие области и все партнёры",
+      "pt": "Espaços de trabalho e todos os parceiros"
+    },
+    "未分配伙伴": {
+      "en": "No partners assigned",
+      "ja": "未割り当て",
+      "es": "Sin compañeros asignados",
+      "fr": "Aucun partenaire assigné",
+      "de": "Keine Partner zugewiesen",
+      "ru": "Партнёры не назначены",
+      "pt": "Nenhum parceiro atribuído"
+    },
+    "未启用（保留上次 {n} 位伙伴记录）": {
+      "en": "Disabled (remembers {n} previous partner(s))",
+      "ja": "無効（前回のパートナー {n} 名を保持）",
+      "es": "Desactivado (recuerda {n} compañero(s) previos)",
+      "fr": "Désactivé ({n} partenaire(s) mémorisés)",
+      "de": "Deaktiviert ({n} vorherige Partner gemerkt)",
+      "ru": "Отключено (сохранено партнёров: {n})",
+      "pt": "Desativado (lembra {n} parceiro(s) anteriores)"
+    },
+    "子会话继承: 开": {
+      "en": "Sub-sessions: On",
+      "ja": "子セッション継承: オン",
+      "es": "Subsesiones: Sí",
+      "fr": "Sous-sessions : Oui",
+      "de": "Untersitzungen: Ein",
+      "ru": "Дочерние: Вкл",
+      "pt": "Subsessões: Sim"
+    },
+    "子会话不继承": {
+      "en": "Sub-sessions: Off",
+      "ja": "子セッション非継承",
+      "es": "Subsesiones: No",
+      "fr": "Sous-sessions : Non",
+      "de": "Untersitzungen: Aus",
+      "ru": "Дочерние: Выкл",
+      "pt": "Subsessões: Não"
+    },
+    "包含能力（{n}）": {
+      "en": "Included items ({n})",
+      "ja": "含まれる機能（{n}）",
+      "es": "Elementos incluidos ({n})",
+      "fr": "Éléments inclus ({n})",
+      "de": "Enthaltene Funktionen ({n})",
+      "ru": "Включённые элементы ({n})",
+      "pt": "Itens incluídos ({n})"
+    },
+    "未声明技能或子任务": {
+      "en": "No skills or subagents declared",
+      "ja": "スキルやサブエージェントは未宣言",
+      "es": "Sin habilidades ni subagentes declarados",
+      "fr": "Aucune compétence ni sous-agent déclaré",
+      "de": "Keine Skills oder Subagents deklariert",
+      "ru": "Навыки и подагенты не объявлены",
+      "pt": "Nenhuma habilidade ou subagente declarado"
+    },
+    "MCP 服务（{n}）": {
+      "en": "MCP servers ({n})",
+      "ja": "MCP サーバー（{n}）",
+      "es": "Servidores MCP ({n})",
+      "fr": "Serveurs MCP ({n})",
+      "de": "MCP-Server ({n})",
+      "ru": "Серверы MCP ({n})",
+      "pt": "Servidores MCP ({n})"
+    },
+    "来源与路径": {
+      "en": "Source & path",
+      "ja": "ソースとパス",
+      "es": "Fuente y ruta",
+      "fr": "Source et chemin",
+      "de": "Quelle & Pfad",
+      "ru": "Источник и путь",
+      "pt": "Fonte e caminho"
+    },
+    "更新 {time}": {
+      "en": "Updated {time}",
+      "ja": "更新 {time}",
+      "es": "Actualizado {time}",
+      "fr": "Mis à jour {time}",
+      "de": "Aktualisiert {time}",
+      "ru": "Обновлено {time}",
+      "pt": "Atualizado {time}"
+    },
+    "授权 MCP": {
+      "en": "Authorize MCP",
+      "ja": "MCP を認可",
+      "es": "Autorizar MCP",
+      "fr": "Autoriser MCP",
+      "de": "MCP autorisieren",
+      "ru": "Авторизовать MCP",
+      "pt": "Autorizar MCP"
+    },
+    "完成分配": {
+      "en": "Done",
+      "ja": "割り当て完了",
+      "es": "Finalizar",
+      "fr": "Terminer",
+      "de": "Fertig",
+      "ru": "Готово",
+      "pt": "Concluir"
+    },
+    "调整分配": {
+      "en": "Assign",
+      "ja": "割り当てを調整",
+      "es": "Asignar",
+      "fr": "Assigner",
+      "de": "Zuweisen",
+      "ru": "Назначить",
+      "pt": "Atribuir"
+    },
+    "已完成插件来源「{name}」的同步。": {
+      "en": "Synced plugin source \"{name}\".",
+      "ja": "プラグインソース「{name}」を同期しました。",
+      "es": "Fuente de plugins «{name}» sincronizada.",
+      "fr": "Source de plugins « {name} » synchronisée.",
+      "de": "Plugin-Quelle „{name}“ synchronisiert.",
+      "ru": "Источник плагинов «{name}» синхронизирован.",
+      "pt": "Fonte de plugins \"{name}\" sincronizada."
+    },
+    "来源 {name}": {
+      "en": "Source {name}",
+      "ja": "ソース {name}",
+      "es": "Fuente {name}",
+      "fr": "Source {name}",
+      "de": "Quelle {name}",
+      "ru": "Источник {name}",
+      "pt": "Fonte {name}"
+    },
+    "刷新插件与技能状态": {
+      "en": "Refresh plugins & skills",
+      "ja": "プラグインとスキルの状態を更新",
+      "es": "Actualizar plugins y habilidades",
+      "fr": "Actualiser plugins et compétences",
+      "de": "Plugins & Skills aktualisieren",
+      "ru": "Обновить плагины и навыки",
+      "pt": "Atualizar plugins e habilidades"
+    },
+    "按伙伴筛选": {
+      "en": "Filter by partner",
+      "ja": "パートナーで絞り込み",
+      "es": "Filtrar por compañero",
+      "fr": "Filtrer par partenaire",
+      "de": "Nach Partner filtern",
+      "ru": "Фильтр по партнёру",
+      "pt": "Filtrar por parceiro"
+    },
+    "作用域": {
+      "en": "Scope",
+      "ja": "スコープ",
+      "es": "Ámbito",
+      "fr": "Portée",
+      "de": "Bereich",
+      "ru": "Область",
+      "pt": "Escopo"
+    },
+    "仅显示全局生效（再次点击取消）": {
+      "en": "Show global only (click again to clear)",
+      "ja": "グローバル有効のみ表示（再クリックで解除）",
+      "es": "Mostrar solo globales (clic de nuevo para limpiar)",
+      "fr": "Afficher uniquement les éléments globaux (recliquer pour effacer)",
+      "de": "Nur globale anzeigen (erneut klicken zum Zurücksetzen)",
+      "ru": "Только глобальные (нажмите снова для сброса)",
+      "pt": "Mostrar apenas globais (clique novamente para limpar)"
+    },
+    "筛选 {name} 生效的能力（再次点击取消）": {
+      "en": "Filter capabilities active for {name} (click again to clear)",
+      "ja": "{name} に有効な機能で絞り込み（再クリックで解除）",
+      "es": "Filtrar capacidades activas para {name} (clic de nuevo para limpiar)",
+      "fr": "Filtrer les capacités actives pour {name} (recliquer pour effacer)",
+      "de": "Aktive Funktionen für {name} filtern (erneut klicken zum Zurücksetzen)",
+      "ru": "Показать возможности для {name} (нажмите снова для сброса)",
+      "pt": "Filtrar capacidades ativas para {name} (clique novamente para limpar)"
+    },
+    "+{n} 位伙伴 ▾": {
+      "en": "+{n} partners ▾",
+      "ja": "+{n} 名のパートナー ▾",
+      "es": "+{n} compañeros ▾",
+      "fr": "+{n} partenaires ▾",
+      "de": "+{n} Partner ▾",
+      "ru": "+{n} партнёров ▾",
+      "pt": "+{n} parceiros ▾"
+    },
+    "全部伙伴（{n}）": {
+      "en": "All partners ({n})",
+      "ja": "全パートナー（{n}）",
+      "es": "Todos los compañeros ({n})",
+      "fr": "Tous les partenaires ({n})",
+      "de": "Alle Partner ({n})",
+      "ru": "Все партнёры ({n})",
+      "pt": "Todos os parceiros ({n})"
+    },
+    " · 点击任意头像筛选其生效能力，再次点击取消": {
+      "en": " · Click any avatar to filter its active capabilities; click again to clear",
+      "ja": " · アバターをクリックして有効な機能を絞り込み（再クリックで解除）",
+      "es": " · Haz clic en un avatar para filtrar sus capacidades; vuelve a hacer clic para limpiar",
+      "fr": " · Cliquez sur un avatar pour filtrer ses capacités ; recliquez pour effacer",
+      "de": " · Avatar anklicken zum Filtern; erneut klicken zum Zurücksetzen",
+      "ru": " · Нажмите на аватар для фильтрации; повторное нажатие сбрасывает фильтр",
+      "pt": " · Clique em um avatar para filtrar suas capacidades; clique novamente para limpar"
+    },
+    "专属 {n}": {
+      "en": "Exclusive {n}",
+      "ja": "専用 {n}",
+      "es": "Exclusivos {n}",
+      "fr": "Dédiés {n}",
+      "de": "Exklusiv {n}",
+      "ru": "Личные {n}",
+      "pt": "Exclusivos {n}"
+    },
+    "已安装能力": {
+      "en": "Installed capabilities",
+      "ja": "インストール済み機能",
+      "es": "Capacidades instaladas",
+      "fr": "Capacités installées",
+      "de": "Installierte Funktionen",
+      "ru": "Установленные возможности",
+      "pt": "Capacidades instaladas"
+    },
+    "MCP 待授权 ": {
+      "en": "MCP pending ",
+      "ja": "MCP 認可待ち ",
+      "es": "MCP pendientes ",
+      "fr": "MCP à autoriser ",
+      "de": "MCP ausstehend ",
+      "ru": "MCP ожидает ",
+      "pt": "MCP pendentes "
+    },
+    "技能冲突 ": {
+      "en": "Skill conflicts ",
+      "ja": "スキル競合 ",
+      "es": "Conflictos de habilidades ",
+      "fr": "Conflits de compétences ",
+      "de": "Skill-Konflikte ",
+      "ru": "Конфликты навыков ",
+      "pt": "Conflitos de habilidades "
+    },
+    "同步异常 ": {
+      "en": "Sync errors ",
+      "ja": "同期エラー ",
+      "es": "Errores de sincronización ",
+      "fr": "Erreurs de synchro ",
+      "de": "Sync-Fehler ",
+      "ru": "Ошибки синхронизации ",
+      "pt": "Erros de sincronização "
+    },
+    "同步异常": {
+      "en": "Sync error",
+      "ja": "同期エラー",
+      "es": "Error de sincronización",
+      "fr": "Erreur de synchro",
+      "de": "Sync-Fehler",
+      "ru": "Ошибка синхронизации",
+      "pt": "Erro de sincronização"
+    },
+    "类型筛选": {
+      "en": "Filter by type",
+      "ja": "種類で絞り込み",
+      "es": "Filtrar por tipo",
+      "fr": "Filtrer par type",
+      "de": "Nach Typ filtern",
+      "ru": "Фильтр по типу",
+      "pt": "Filtrar por tipo"
+    },
+    "搜索名称或来源…": {
+      "en": "Search name or source…",
+      "ja": "名前やソースを検索…",
+      "es": "Buscar nombre o fuente…",
+      "fr": "Rechercher un nom ou une source…",
+      "de": "Name oder Quelle suchen…",
+      "ru": "Поиск по имени или источнику…",
+      "pt": "Buscar nome ou fonte…"
+    },
+    "当前筛选条件下没有匹配的插件或技能": {
+      "en": "No plugins or skills match the current filter",
+      "ja": "現在の絞り込み条件に一致するプラグインやスキルはありません",
+      "es": "Ningún plugin o habilidad coincide con el filtro actual",
+      "fr": "Aucun plugin ou compétence ne correspond au filtre actuel",
+      "de": "Keine Plugins oder Skills entsprechen dem aktuellen Filter",
+      "ru": "Нет плагинов или навыков, соответствующих текущему фильтру",
+      "pt": "Nenhum plugin ou habilidade corresponde ao filtro atual"
+    },
+    "还没有已安装的插件或技能": {
+      "en": "No plugins or skills installed yet",
+      "ja": "インストール済みのプラグインやスキルはまだありません",
+      "es": "Aún no hay plugins ni habilidades instalados",
+      "fr": "Aucun plugin ni compétence installé pour le moment",
+      "de": "Noch keine Plugins oder Skills installiert",
+      "ru": "Установленных плагинов и навыков пока нет",
+      "pt": "Ainda não há plugins ou habilidades instalados"
+    },
+    "可清除筛选条件以查看本机全部能力，或调整搜索关键词。": {
+      "en": "Clear the active filters to see all capabilities, or refine your search.",
+      "ja": "フィルターを解除してすべての機能を表示するか、検索キーワードを変更してください。",
+      "es": "Limpia los filtros para ver todas las capacidades o ajusta tu búsqueda.",
+      "fr": "Effacez les filtres pour afficher toutes les capacités ou affinez votre recherche.",
+      "de": "Filter zurücksetzen, um alle Funktionen anzuzeigen, oder Suchbegriff anpassen.",
+      "ru": "Сбросьте фильтры, чтобы увидеть все возможности, или уточните запрос.",
+      "pt": "Limpe os filtros para ver todas as capacidades ou ajuste sua busca."
+    },
+    "可前往「SkillHub 市场」挑选现成技能，或在「插件来源」中登记 Git / 本地插件仓库。": {
+      "en": "Browse ready-to-use skills in SkillHub, or register a Git / local repository under Plugin Sources.",
+      "ja": "「SkillHub マーケット」からスキルを選ぶか、「プラグインソース」で Git / ローカルリポジトリを登録できます。",
+      "es": "Explora habilidades en SkillHub o registra un repositorio Git / local en Fuentes de plugins.",
+      "fr": "Parcourez SkillHub pour installer des compétences ou enregistrez un dépôt Git / local dans Sources de plugins.",
+      "de": "Wählen Sie Skills im SkillHub oder registrieren Sie ein Git-/lokales Repository unter Plugin-Quellen.",
+      "ru": "Выберите готовые навыки в SkillHub или добавьте Git-/локальный репозиторий в «Источниках плагинов».",
+      "pt": "Escolha habilidades no SkillHub ou registre um repositório Git / local em Fontes de plugins."
+    },
+    "清除全部筛选": {
+      "en": "Clear all filters",
+      "ja": "すべてのフィルターを解除",
+      "es": "Limpiar todos los filtros",
+      "fr": "Effacer tous les filtres",
+      "de": "Alle Filter zurücksetzen",
+      "ru": "Сбросить все фильтры",
+      "pt": "Limpar todos os filtros"
+    },
+    "前往 SkillHub 市场": {
+      "en": "Browse SkillHub",
+      "ja": "SkillHub マーケットへ",
+      "es": "Ir a SkillHub",
+      "fr": "Aller sur SkillHub",
+      "de": "Zu SkillHub",
+      "ru": "Перейти в SkillHub",
+      "pt": "Ir para o SkillHub"
+    },
+    "管理插件来源": {
+      "en": "Manage plugin sources",
+      "ja": "プラグインソースを管理",
+      "es": "Gestionar fuentes de plugins",
+      "fr": "Gérer les sources de plugins",
+      "de": "Plugin-Quellen verwalten",
+      "ru": "Источники плагинов",
+      "pt": "Gerenciar fontes de plugins"
+    },
+    "扫描 ~/.claude · ~/.agents · ~/.codex": {
+      "en": "Scanning ~/.claude · ~/.agents · ~/.codex",
+      "ja": "~/.claude · ~/.agents · ~/.codex をスキャン",
+      "es": "Escaneando ~/.claude · ~/.agents · ~/.codex",
+      "fr": "Analyse de ~/.claude · ~/.agents · ~/.codex",
+      "de": "Durchsucht ~/.claude · ~/.agents · ~/.codex",
+      "ru": "Сканирование ~/.claude · ~/.agents · ~/.codex",
+      "pt": "Verificando ~/.claude · ~/.agents · ~/.codex"
+    },
+    "搜索 SkillHub 技能…": {
+      "en": "Search SkillHub skills…",
+      "ja": "SkillHub スキルを検索…",
+      "es": "Buscar habilidades de SkillHub…",
+      "fr": "Rechercher sur SkillHub…",
+      "de": "SkillHub-Skills suchen…",
+      "ru": "Поиск навыков в SkillHub…",
+      "pt": "Buscar habilidades no SkillHub…"
+    },
+    "没有找到相关技能": {
+      "en": "No matching skills found",
+      "ja": "該当するスキルが見つかりません",
+      "es": "No se encontraron habilidades",
+      "fr": "Aucune compétence trouvée",
+      "de": "Keine passenden Skills gefunden",
+      "ru": "Подходящие навыки не найдены",
+      "pt": "Nenhuma habilidade encontrada"
+    },
+    "未扫描到本机技能": {
+      "en": "No local skills found",
+      "ja": "ローカルスキルが見つかりません",
+      "es": "No se encontraron habilidades locales",
+      "fr": "Aucune compétence locale détectée",
+      "de": "Keine lokalen Skills gefunden",
+      "ru": "Локальные навыки не найдены",
+      "pt": "Nenhuma habilidade local encontrada"
+    },
+    "换个关键词试试，或浏览其他分类。": {
+      "en": "Try another keyword or browse other categories.",
+      "ja": "別のキーワードを試すか、他のカテゴリをご覧ください。",
+      "es": "Prueba otra palabra clave o explora otras categorías.",
+      "fr": "Essayez un autre mot-clé ou parcourez d'autres catégories.",
+      "de": "Versuchen Sie ein anderes Stichwort oder eine andere Kategorie.",
+      "ru": "Попробуйте другой запрос или просмотрите другие категории.",
+      "pt": "Tente outra palavra-chave ou navegue por outras categorias."
+    },
+    "共 {n} 个来源": {
+      "en": "{n} source(s) total",
+      "ja": "計 {n} 件のソース",
+      "es": "{n} fuente(s) en total",
+      "fr": "{n} source(s) au total",
+      "de": "Insgesamt {n} Quelle(n)",
+      "ru": "Всего источников: {n}",
+      "pt": "{n} fonte(s) no total"
+    },
+    "异常 ": {
+      "en": "Errors ",
+      "ja": "エラー ",
+      "es": "Errores ",
+      "fr": "Erreurs ",
+      "de": "Fehler ",
+      "ru": "Ошибки ",
+      "pt": "Erros "
+    },
+    "移除来源「{name}」后将卸载其下插件，确认？": {
+      "en": "Removing source \"{name}\" will uninstall its plugins. Continue?",
+      "ja": "ソース「{name}」を削除すると配下のプラグインもアンインストールされます。よろしいですか？",
+      "es": "Al eliminar la fuente «{name}» se desinstalarán sus plugins. ¿Confirmar?",
+      "fr": "La suppression de la source « {name} » désinstallera ses plugins. Confirmer ?",
+      "de": "Das Entfernen der Quelle „{name}“ deinstalliert deren Plugins. Bestätigen?",
+      "ru": "Удаление источника «{name}» удалит его плагины. Подтвердить?",
+      "pt": "Remover a fonte \"{name}\" desinstalará seus plugins. Confirmar?"
+    },
+    "尚未添加插件来源": {
+      "en": "No plugin sources yet",
+      "ja": "プラグインソースはまだありません",
+      "es": "Aún no hay fuentes de plugins",
+      "fr": "Aucune source de plugin",
+      "de": "Noch keine Plugin-Quellen",
+      "ru": "Источников плагинов пока нет",
+      "pt": "Ainda não há fontes de plugins"
+    },
+    "可添加 Git 仓库或本地目录，同步后即可按全局或指定伙伴分配插件。": {
+      "en": "Add a Git repository or local directory, then sync to assign plugins globally or to specific partners.",
+      "ja": "Git リポジトリまたはローカルディレクトリを追加し、同期後にグローバルまたは特定のパートナーへ割り当てられます。",
+      "es": "Añade un repositorio Git o directorio local y sincroniza para asignar plugins globalmente o por compañero.",
+      "fr": "Ajoutez un dépôt Git ou un dossier local, puis synchronisez pour attribuer les plugins globalement ou par partenaire.",
+      "de": "Fügen Sie ein Git-Repository oder lokales Verzeichnis hinzu und synchronisieren Sie, um Plugins global oder partnerbezogen zuzuweisen.",
+      "ru": "Добавьте Git-репозиторий или локальный каталог, затем синхронизируйте для глобального или партнёрского назначения плагинов.",
+      "pt": "Adicione um repositório Git ou diretório local e sincronize para atribuir plugins globalmente ou por parceiro."
+    },
+    "终端运行中": {
+      "en": "Terminal active",
+      "ja": "ターミナル稼働中",
+      "es": "Terminal activa",
+      "fr": "Terminal actif",
+      "de": "Terminal aktiv",
+      "ru": "Терминал активен",
+      "pt": "Terminal ativo"
+    },
+    "授权终端已结束，关闭后将自动刷新状态。": {
+      "en": "Authorization terminal has ended; status will refresh automatically when closed.",
+      "ja": "認可ターミナルが終了しました。閉じると状態が自動更新されます。",
+      "es": "La terminal de autorización finalizó; el estado se actualizará automáticamente al cerrar.",
+      "fr": "Le terminal d'autorisation est terminé ; le statut sera actualisé automatiquement à la fermeture.",
+      "de": "Das Autorisierungsterminal wurde beendet; der Status wird beim Schließen automatisch aktualisiert.",
+      "ru": "Терминал авторизации завершил работу; статус обновится автоматически после закрытия.",
+      "pt": "O terminal de autorização foi encerrado; o status será atualizado automaticamente ao fechar."
+    },
+    "完成授权后关闭窗口，系统将自动刷新 MCP 状态。": {
+      "en": "Close this window after authorizing to refresh MCP status automatically.",
+      "ja": "認可の完了後にウィンドウを閉じると、MCP の状態が自動更新されます。",
+      "es": "Cierra esta ventana tras autorizar para actualizar automáticamente el estado de MCP.",
+      "fr": "Fermez cette fenêtre après l'autorisation pour actualiser automatiquement l'état MCP.",
+      "de": "Schließen Sie dieses Fenster nach der Autorisierung, um den MCP-Status automatisch zu aktualisieren.",
+      "ru": "Закройте это окно после авторизации, чтобы автоматически обновить статус MCP.",
+      "pt": "Feche esta janela após autorizar para atualizar o status do MCP automaticamente."
     }
   }
 }
