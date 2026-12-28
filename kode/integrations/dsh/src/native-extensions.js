@@ -147,10 +147,10 @@ export function targetFor(profile, profileTargets, targets) {
   const target = profileTargets ? profileTargets[profile.id] : profile.type
   if (!target || !/^[a-z0-9_-]+$/.test(target)) return
   if (!usesNativePluginArgs(profile)) return target
-  const env = { ...process.env, ...profile.env }
-  const grok = profile.type === 'cursor' && isGrokExecutable(profile.executable, env)
+  const grok = profile.type === 'cursor' && isGrokExecutable(profile.executable, profile.env)
   const explicit = profile.env?.KODE_SKILLS_DIR
-  const config = grok ? profile.env?.GROK_HOME || process.env.GROK_HOME : profile.env?.[nativeEnv[profile.type]]
+  const grokHome = profile.env?.GROK_HOME
+  const config = grok ? (grokHome && isAbsolute(grokHome) ? grokHome : process.env.GROK_HOME) : profile.env?.[nativeEnv[profile.type]]
   const directory = explicit && isAbsolute(explicit) ? explicit : config && isAbsolute(config) && config !== defaultIsolatedHomeFor(profile) ? join(config, 'skills') : undefined
   if (profileTargets && (target.startsWith('directory-') || directory) &&
       (!directory || !targets?.[target] || normalize(directory) !== normalize(targets[target]))) return

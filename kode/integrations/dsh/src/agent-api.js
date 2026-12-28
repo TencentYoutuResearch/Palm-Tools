@@ -248,7 +248,7 @@ export function registerAgentApi(ctx, service) {
         const canChangeAgent = agent ? agent.status === 'idle' && !(positionOf(agent)?.lastTurn > 0) : storedRow?.blank === true
         const choosing = !profilesOnly && !configurationOnly && (!sessionId || canChangeAgent)
         const configured = defaultProfile()
-        const executableFamily = profile => profile.type === 'cursor' && isGrokExecutable(profile.executable, { ...process.env, ...profile.env })
+        const executableFamily = profile => profile.type === 'cursor' && isGrokExecutable(profile.executable, profile.env)
           ? { ...profile, executableFamily: 'grok' }
           : profile
         const presented = (configurationError ? [binding.profile] : service.appearance?.profilesView() ?? profiles.list()).filter(available)

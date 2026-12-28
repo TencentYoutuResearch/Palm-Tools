@@ -103,7 +103,7 @@ export class AcpSession {
         ? ['acp', ...(this.profile.geminiDir ? ['--gemini-dir', this.profile.geminiDir] : []),
           ...(this.profile.isolatedAppDataDir ? ['--app-data-dir', this.profile.isolatedAppDataDir] : [])]
         : this.profile.type === 'cursor'
-          ? (isGrokExecutable(executable, { ...process.env, ...this.profile.env }) ? ['--no-auto-update', 'agent', 'stdio'] : ['acp'])
+          ? (isGrokExecutable(executable, this.profile.env) ? ['--no-auto-update', 'agent', 'stdio'] : ['acp'])
           : this.profile.type === 'codebuddy'
             ? ['--acp']
             : []
@@ -220,7 +220,7 @@ export class AcpSession {
       }
     } }
     try {
-      if (this.profile.type === 'cursor' && !isGrokExecutable(this.profile.executable, { ...process.env, ...this.profile.env })) await ensureCursorAcpSession(threadId, this.cwd, { ...process.env, ...this.profile.env })
+      if (this.profile.type === 'cursor' && !isGrokExecutable(this.profile.executable, this.profile.env)) await ensureCursorAcpSession(threadId, this.cwd, { ...process.env, ...this.profile.env })
       await this.request('session/load', { sessionId: threadId, cwd: this.cwd, mcpServers: acpPluginServers(this.profile, this.info.agentCapabilities?.mcpCapabilities) }, signal)
       const timeline = messages.map(row => row.role === 'user' ? { ...row, text: stripTaskBoardInput(row.text) } : row).filter(row => row.text)
       return { available: true, timeline, history_window: { count: timeline.length, truncated } }
@@ -406,7 +406,7 @@ export class AcpSession {
       const resume = this.info.agentCapabilities?.sessionCapabilities?.resume
       if (!this.info.agentCapabilities?.loadSession && !resume) throw new Error('This ACP Agent cannot restore saved conversations; it will not silently start a new one')
       this.threadId = binding.threadId
-      if (this.profile.type === 'cursor' && !isGrokExecutable(this.profile.executable, { ...process.env, ...this.profile.env })) await ensureCursorAcpSession(this.threadId, this.cwd, { ...process.env, ...this.profile.env })
+      if (this.profile.type === 'cursor' && !isGrokExecutable(this.profile.executable, this.profile.env)) await ensureCursorAcpSession(this.threadId, this.cwd, { ...process.env, ...this.profile.env })
       const params = { sessionId: this.threadId, cwd: this.cwd, mcpServers, ...settings }
       try {
         this.state = await this.request(resume ? 'session/resume' : 'session/load', params, signal) ?? {}
@@ -452,7 +452,7 @@ export class AcpSession {
       if (!this.threadId) {
         // Legacy Cursor needs a temporary session. Only retire the returned ID
         // if it wasn't already present; never sweep concurrent conversations.
-        const root = cursor && !isGrokExecutable(this.profile.executable, { ...process.env, ...this.profile.env }) && join(cursorConfigDir({ ...process.env, ...this.profile.env }), 'acp-sessions')
+        const root = cursor && !isGrokExecutable(this.profile.executable, this.profile.env) && join(cursorConfigDir({ ...process.env, ...this.profile.env }), 'acp-sessions')
         const existing = root && await readdir(root).catch(error => error.code === 'ENOENT' ? [] : null)
         await this.open({}, [], signal)
         if (existing && /^[\w-]+$/.test(this.threadId) && !existing.includes(this.threadId)) {
@@ -800,7 +800,7 @@ export class AcpSession {
       yield { method: 'turn/completed', params: { threadId: this.threadId, turn: { id: active.turnId, status: 'completed' } } }
     } finally {
       abortSignal.removeEventListener('abort', abort)
-      if (this.profile.type === 'cursor' && !isGrokExecutable(this.profile.executable, { ...process.env, ...this.profile.env }) && this.threadId) {
+      if (this.profile.type === 'cursor' && !isGrokExecutable(this.profile.executable, this.profile.env) && this.threadId) {
         await ensureCursorCliChat(this.threadId, this.cwd, { ...process.env, ...this.profile.env }).catch(() => {})
       }
       if (!completed) await this.close()

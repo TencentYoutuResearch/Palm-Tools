@@ -295,6 +295,34 @@ test('login preflight and native targets resolve agent with the profile PATH', {
     t.after(() => { if (prior === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = prior })
     delete profile.env.GROK_HOME
     assert.equal(targetFor(profile, profiles, targets), 'directory-fixture')
+    profile.env.GROK_HOME = 'relative-grok'
+    assert.equal(targetFor(profile, profiles, targets), 'directory-fixture')
     assert.equal(targetFor({ ...profile, env: { ...profile.env, PATH: legacyBin } }, profiles, targets), undefined)
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+
+test('bare agent falls back to the Host local bin only without an explicit PATH', { skip: process.platform === 'win32' }, async () => {
+  const home = await mkdtemp(join(tmpdir(), 'kode-grok-local-bin-'))
+  const previousPath = process.env.PATH
+  try {
+    const bin = join(home, '.local', 'bin')
+    const downloads = join(home, 'downloads')
+    await mkdir(bin, { recursive: true })
+    await mkdir(downloads)
+    const executable = join(downloads, 'agent-host-2.0.25-test')
+    await writeFile(executable, '', { mode: 0o700 })
+    await symlink(executable, join(bin, 'agent'))
+    const hostPath = join(home, 'empty-bin')
+    process.env.PATH = hostPath
+    const profile = { id: 'cursor', type: 'cursor', executable: 'agent', env: { HOME: home, GROK_HOME: home } }
+    const profiles = { cursor: 'directory-fixture' }
+    const targets = { 'directory-fixture': join(home, 'skills') }
+    assert.equal(targetFor(profile, profiles, targets), 'directory-fixture')
+    assert.equal(targetFor({ ...profile, env: { ...profile.env, PATH: hostPath } }, profiles, targets), undefined)
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH
+    else process.env.PATH = previousPath
+    await rm(home, { recursive: true, force: true })
+  }
 })

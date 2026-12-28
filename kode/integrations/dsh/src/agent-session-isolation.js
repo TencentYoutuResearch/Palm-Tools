@@ -153,7 +153,7 @@ export const ISOLATION_SPECS = Object.freeze({
 
 export function isolationKindFor(profile) {
   if (!profile || typeof profile !== 'object') return null
-  if (profile.type === 'cursor' && isGrokExecutable(profile.executable, { ...process.env, ...profile.env })) return 'grok'
+  if (profile.type === 'cursor' && isGrokExecutable(profile.executable, profile.env)) return 'grok'
   if (Object.hasOwn(ISOLATION_SPECS, profile.type)) return profile.type
   if (profile.type === 'custom' && profile.protocol === 'codex') return 'codex'
   return null
@@ -414,7 +414,7 @@ export function refreshIsolatedAgentHomeIfActive(profile, options = {}) {
 }
 
 export function grokProfileEnv(profile) {
-  if (profile.type !== 'cursor' || !isGrokExecutable(profile.executable, { ...process.env, ...profile.env })) return profile.env
+  if (profile.type !== 'cursor' || !isGrokExecutable(profile.executable, profile.env)) return profile.env
   const env = profile.env ?? {}
   const home = env.GROK_HOME || process.env.GROK_HOME || join(env.HOME || homedir(), '.grok')
   return { ...env, GROK_HOME: home, GROK_AGENT_HOST_RUNTIME_DIR: env.GROK_AGENT_HOST_RUNTIME_DIR || (env.GROK_HOME ? undefined : process.env.GROK_AGENT_HOST_RUNTIME_DIR) || join(home, 'runtime') }
