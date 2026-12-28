@@ -522,6 +522,19 @@ function releaseNoticeListingRule(release) {
 }
 
 /** Problems in the three parsed workflows, each naming its file; an empty list means they pass. */
+function rustWorkspaceRule(checks) {
+  const job = checks.jobs['session-contracts'];
+  const selector = job?.steps.find(step => step.id === 'changes')?.run ?? '';
+  const paths = selector.split('\n').map(line => line.trim().split(/\s+/))
+    .find(([command, name]) => command === 'select_check' && name === 'rust') ?? [];
+  const required = '.github/workflows/pr-checks.yml kode/Cargo.toml kode/Cargo.lock kode/rust-toolchain.toml kode/crates/ kode/apps/gui/src-tauri/ kode/vendor/'.split(' ');
+  const compile = job?.steps.some(step => step.if === "steps.changes.outputs.rust == 'true'"
+    && step['working-directory'] === 'kode' && !step['continue-on-error']
+    && step.run === 'cargo check --locked --workspace --exclude kode-gui --all-features --all-targets');
+  return compile && required.every(path => paths.includes(path)) ? []
+    : ['.github/workflows/pr-checks.yml: Rust workspace gate must cover all features and targets on Rust changes'];
+}
+
 export function checkWorkflows({ ci, release, checks }) {
   const outputs = changesOutputs(ci);
   const mainNeeds = list(ci.jobs['main-failure-notice'].needs);
@@ -545,6 +558,7 @@ export function checkWorkflows({ ci, release, checks }) {
     ...scarceRunnerRule(RELEASE, release, {}),
     ...reusablePermissionsRule(ci, release),
     ...changedPathsRule(ci, release),
+    ...rustWorkspaceRule(checks),
     ...everyTestBinaryRule(ci),
     ...publishingGatesRule(release),
     ...releaseBuildChainRule(release),

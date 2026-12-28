@@ -19,7 +19,7 @@ test('maps diff paths to package checks and gates Electron walkthrough', () => {
   const checks = planVerification(paths, 'auto', crateName);
   assert.deepEqual(checks.map(({ command, args }) => [command, ...args]), [
     ['pnpm', 'check'],
-    ['cargo', 'check', '-p', 'kode-relay'],
+    ['cargo', 'check', '--locked', '--workspace', '--exclude', 'kode-gui', '--all-features', '--all-targets'],
     ['npm', 'test'],
     ['npm', 'test'],
     ['cargo', 'test', '--lib', '-p', 'kode-relay', '--', '--test-threads=1'],
@@ -216,4 +216,19 @@ test('--pre-pr refuses a conflicting branch and --pre-merge refuses a PR body va
     { encoding: 'utf8' });
   assert.equal(merge.status, 1, 'a branch behind main is not ready to merge');
   assert.equal(JSON.parse(merge.stdout).baseline.behindBy, 1);
+});
+
+test('Rust closure covers lockfiles, GUI, desktop consumers and protocol integration tests', () => {
+  const plan = path => planVerification(['kode/' + path], 'auto', dir => dir.split('/').pop());
+  for (const path of ['Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'vendor/a.rs', 'crates/removed/a.rs']) {
+    assert.deepEqual(plan(path)[0].args, ['check', '--locked', '--workspace', '--exclude', 'kode-gui', '--all-features', '--all-targets']);
+  }
+  assert.ok(plan('apps/gui/src-tauri/build.rs').some(c => c.args.includes('kode-gui') && c.args.includes('-p') && c.args.includes('--all-features')));
+  for (const name of ['kode-cli', 'kode-engine']) {
+    const args = plan('crates/' + name + '/src/main.rs').find(c => c.tier === 'unit').args;
+    if (name === 'kode-cli') assert.ok(!args.includes('--lib'));
+    assert.ok(args.includes('kode-cli') && args.includes('kode-cli/desktop-engine') && args.includes('--bins'));
+  }
+  assert.ok(plan('crates/kode-protocol/src/lib.rs').find(c => c.tier === 'unit').args.includes('--tests'));
+  assert.deepEqual(rustEnvironment({ KODE_ENGINE_LOG_DIR: 'x', KODE_ENGINE_RESOURCES: 'y' }), { KODE_WORKBENCH_CONNECTION: '' });
 });

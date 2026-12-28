@@ -1,5 +1,13 @@
 [
   {
+    "id": "rust-workspace-pr-gate",
+    "title": "Rust PRs check the non-GUI workspace with every feature and target",
+    "source_pr": 366,
+    "severity": "high",
+    "applies_to": [".github/workflows/pr-checks.yml", "kode/scripts/workflow-guard.mjs"],
+    "verified_by": ["kode/scripts/workflow-guard.test.mjs"]
+  },
+  {
     "id": "auto-digest-redaction",
     "title": "Auto Digest strips credential blocks lines and continuations while retaining engineering evidence",
     "source_pr": 224,

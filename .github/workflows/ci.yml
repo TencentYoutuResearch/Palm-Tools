@@ -110,6 +110,8 @@ jobs:
         with:
           workspaces: kode
       - run: cargo build --locked -p kode-cli -p kode-memory
+      - run: cargo test --locked --no-fail-fast -p kode-protocol -- --test-threads=1
+      - run: cargo test --locked --no-fail-fast -p kode-core --lib --bins -- --test-threads=1
       # cargo stops at the first failing test binary; without --no-fail-fast
       # a red binary hides every binary after it.
       - run: cargo test --locked --no-fail-fast -p kode-relay-protocol -p kode-cli -p kode-bridge -p kode-relay -p kode-sync-server -p kode-memory -- --test-threads=1
