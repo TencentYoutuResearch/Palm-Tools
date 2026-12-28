@@ -66,12 +66,13 @@ function revalidationHeaders(req, info, variant) {
   return { headers, matches }
 }
 
-async function serve(req, res, path, mime, roots, limit = Infinity, disposition, signal) {
+async function serve(req, res, path, mime, roots, limit = Infinity, disposition, signal, exactPath = null) {
   let info, file
   try {
     path = await realpath(path)
     if (signal?.aborted) return
-    if (roots && !roots.some(root => root && path.startsWith(root + (root.endsWith(sep) ? '' : sep)))) {
+    if ((exactPath && path !== exactPath)
+      || (roots && !roots.some(root => root && path.startsWith(root + (root.endsWith(sep) ? '' : sep))))) {
       res.writeHead(403).end()
       return
     }
@@ -194,15 +195,16 @@ function contains(root, candidate) {
 
 // Check the resolved file against fixed paths under the real home. A symlink
 // replacing an artifact directory must not make its destination a trusted root.
-async function isHtmlArtifact(path, home, worktreeRoot) {
+async function htmlArtifactRoots(home, worktreeRoot) {
   const base = await realpath(home).catch(() => null)
-  if (!base) return false
+  if (!base) return []
   const dirs = ['.gemini', '.kode', '.claude', '.codex', '.dsh', '.local/share/kode/worktrees']
-  if (dirs.some(dir => contains(join(base, dir), path))) return true
-  if (!worktreeRoot || !isAbsolute(worktreeRoot)) return false
+    .map(dir => join(base, dir))
+  if (!worktreeRoot || !isAbsolute(worktreeRoot)) return dirs
   const [root, temp] = await Promise.all([worktreeRoot, tmpdir()].map(dir => realpath(dir).catch(() => null)))
   // A broad worktree setting must not grant the entire home or temp directory.
-  return !!root && !!temp && !contains(root, base) && !contains(root, temp) && contains(root, path)
+  if (root && temp && !contains(root, base) && !contains(root, temp)) dirs.push(root)
+  return dirs
 }
 
 function sameOrigin(req) {
@@ -262,10 +264,11 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
       const homeRelative = /^~[\\/]/.test(path)
       const relative = !isAbsolute(path) && !homeRelative
       const htmlPath = HTML.test(path)
-      const htmlRequest = external || (action === 'stat' && htmlPath)
+      const hasTraversal = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(path)
+      const htmlRequest = external || ((action === 'stat' || action === 'download') && htmlPath)
       const absoluteHtml = htmlRequest && !relative && htmlPath
       if (htmlRequest && /^[\\/]{2}/.test(path)) return fail(404, '仅支持打开本机文件')
-      // Absolute HTML probes use the same Host policy as open-external, even for numeric sessions.
+      // Absolute HTML probes and artifact downloads use the same Host policy as open-external, even for numeric sessions.
       const native = !absoluteHtml && typeof backend?.call === 'function' && /^\d+$/.test(sessionId)
       if (native && action === 'media') {
         try {
@@ -304,7 +307,7 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
       const absolute = relative ? null : homeRelative ? join(home, path.slice(2)) : resolve(path)
       let roots = [workspace, uploads].filter(Boolean)
       let scope = [], unrestricted = false
-      let canonical, info
+      let canonical, info, artifactRoots = null
       async function tryPaths(paths, resolvedTarget = false) {
         for (const target of paths) {
           const resolved = resolvedTarget ? target : await realpath(target).catch(() => null)
@@ -312,8 +315,13 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
           if (!resolved) continue
           if (htmlRequest && (SENSITIVE_DIR.test(target) || SENSITIVE_DIR.test(resolved))) return 403
           const inScope = unrestricted || roots.some(root => contains(root, resolved))
-          if (!inScope && (!absoluteHtml || !await isHtmlArtifact(resolved, home, scope.worktreeRoot))) {
-            return hasCwd ? 403 : 404
+          if (action === 'download' && hasTraversal && (!inScope || !hasCwd)) return hasCwd ? 403 : 404
+          let allowedRoots = null
+          if (!inScope) {
+            if (!absoluteHtml) return hasCwd ? 403 : 404
+            allowedRoots = await htmlArtifactRoots(home, scope.worktreeRoot)
+            if (signal.aborted) return
+            if (!allowedRoots.some(root => contains(root, resolved))) return hasCwd ? 403 : 404
           }
           const metadata = await stat(resolved).catch(() => null)
           if (signal.aborted) return
@@ -324,6 +332,7 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
           if (metadata?.isDirectory() || metadata?.isFile()) {
             canonical = resolved
             info = metadata
+            artifactRoots = allowedRoots
             return 200
           }
         }
@@ -388,8 +397,9 @@ export function registerWorkspacePreviewApi(ctx, readSession, backend, registere
           }
           if (action === 'download') {
             if (!info.isFile()) return res.writeHead(404).end()
+            if (artifactRoots && !sameOrigin(req)) return fail(403, '仅允许同源请求打开本地文件')
             const filename = encodeURIComponent(basename(canonical)).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16))
-            return serve(req, res, canonical, 'application/octet-stream', unrestricted ? null : roots, Infinity, "attachment; filename*=UTF-8''" + filename, signal)
+            return serve(req, res, canonical, 'application/octet-stream', unrestricted ? null : artifactRoots ?? roots, Infinity, "attachment; filename*=UTF-8''" + filename, signal, artifactRoots ? canonical : null)
           }
           const describe = (name, directory, size) => {
             const mime = directory ? null : attachmentMime(name)
