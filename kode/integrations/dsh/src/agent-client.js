@@ -501,6 +501,11 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         id: section.id,
       }, section.icon))
     }
+    ctx.slots.inject('settings.general.group.notifications.item', () => ctx.slots.register({
+      name: 'settings.general.group.notifications.item',
+      id: 'kode-notifications',
+      order: 10,
+    }, GeneralNotificationSettings))
     ctx.inject(['layout'], scope => {
       if (!scope.layout?.selectPanel) return
       scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-bots' }, ({ renderFactorySlot } = {}) => h(KodeBotsPage, { slots: scope.slots, renderFactorySlot, ui: () => scope.get('uiWorkspace'), leave: () => scope.layout.selectPanel(null) })))

@@ -51,12 +51,12 @@ test('settings navigation: seven Kode rows with whole-number orders of their own
 
   const rows = scope.parts.kodeSettingsSections
   assert.deepEqual(Array.from(rows, row => [row.id, row.section, row.order, row.label]), [
-    ['kode-account', 'account', 1, '账号与设备'],
+    ['kode-account', 'account', 1, '设备与账号'],
     ['kode-agents', 'agents', 2, 'Agent 与模型'],
-    ['kode-collab', 'collab', 3, '协作与委派'],
+    ['kode-collab', 'collab', 3, '委派'],
     ['kode-worktrees', 'worktrees', 4, 'Worktree'],
-    ['kode-memory', 'memory', 5, '共享记忆'],
-    ['kode-sessions', 'sessions', 6, '会话与通知'],
+    ['kode-memory', 'memory', 5, '记忆'],
+    ['kode-sessions', 'sessions', 6, '会话'],
     ['kode-personalization', 'personalization', 7, '个性化'],
   ])
   const orders = Array.from(rows, row => row.order)
@@ -68,10 +68,11 @@ test('settings navigation: seven Kode rows with whole-number orders of their own
   for (const row of rows) assert.equal(scope.parts.resolveSettingsSection(row.section), row.section, `${row.section} is its own section`)
   assert.equal(scope.parts.resolveSettingsSection('kode-worktrees'), 'worktrees', 'worktrees no longer fall back to collaboration')
   assert.equal(scope.parts.resolveSettingsSection('kode-memory'), 'memory', 'memory no longer falls back to collaboration')
-  // Older links keep resolving: the former combined page and its aliases.
+  // Older links keep resolving: the former combined page, its aliases, and notifications moved to general.
   for (const [input, expected] of [
     ['kode-integrations', 'kode-collab'], ['kode-delegation', 'kode-collab'], ['kode-messaging', 'kode-collab'],
     ['kode-worktrees', 'kode-worktrees'], ['kode-worktree', 'kode-worktrees'], ['kode-memory', 'kode-memory'], ['kode-digest', 'kode-memory'],
+    ['notifications', 'general'], ['kode-notifications', 'general'],
   ]) assert.equal(scope.parts.resolveExternalSettingsSection(input), expected, `resolveExternalSettingsSection(${input})`)
 
   // The shell sorts every settings.section by order alone, so a Kode row that reused a shell
@@ -101,6 +102,17 @@ test('the copy of the split sections, and the account device heading, reads in e
     assert.ok(table.messages[key], `${key} has a dictionary row`)
     assert.equal(english[key], text, `${key} in English`)
     for (const language of table.$languages.filter(language => language !== table.$source)) assert.ok(table.messages[key][language], `${key} has ${language}`)
+  }
+  const expectedNavCopy = {
+    '设备与账号': { en: 'Devices', de: 'Geräte', fr: 'Appareils', es: 'Dispositivos', pt: 'Dispositivos', ru: 'Устройства', ja: 'デバイス' },
+    'Agent 与模型': { en: 'Agents', de: 'Agents', fr: 'Agents', es: 'Agentes', pt: 'Agentes', ru: 'Агенты', ja: 'Agent' },
+    '委派': { en: 'Delegation', de: 'Delegation', fr: 'Délégation', es: 'Delegación', pt: 'Delegação', ru: 'Делегирование', ja: '委任' },
+    '记忆': { en: 'Memory', de: 'Speicher', fr: 'Mémoire', es: 'Memoria', pt: 'Memória', ru: 'Память', ja: 'メモリ' },
+    '会话': { en: 'Sessions', de: 'Sitzungen', fr: 'Sessions', es: 'Sesiones', pt: 'Sessões', ru: 'Сессии', ja: 'セッション' },
+    '个性化': { en: 'Personalization', de: 'Personalisierung', fr: 'Personnalisation', es: 'Personalización', pt: 'Personalização', ru: 'Персонализация', ja: 'パーソナライズ' },
+  }
+  for (const [key, langs] of Object.entries(expectedNavCopy)) {
+    assert.deepEqual(table.messages[key], langs, `8-language nav label for ${key}`)
   }
   // A heading is translated only when the dictionary has its row: the account device heading used to be bare Chinese in English.
   const account = read('account-devices.js')

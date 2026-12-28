@@ -49,9 +49,10 @@
     const shell = slots.entries('sidebar.settings').find(entry => entry.store?.create)
     const actions = shell?.store.create().actions
     if (!actions?.openSection) throw new Error('设置尚未就绪，请稍后重试。')
+    const isNotification = section === 'notifications' || section === 'kode-notifications'
     const isKode = typeof section === 'string' && (section.startsWith('kode-') || section === 'agent-presets')
-    const rawSubSection = section === 'agent-presets' ? 'agents' : isKode ? section.slice(5) : undefined
-    const targetSection = isKode ? resolveExternalSettingsSection(section) : section
+    const rawSubSection = isNotification ? 'notifications' : section === 'agent-presets' ? 'agents' : isKode ? section.slice(5) : undefined
+    const targetSection = (isKode || isNotification) ? resolveExternalSettingsSection(section) : section
     requestedSettingsSection = rawSubSection
     try {
       actions.openSection(targetSection)
@@ -59,7 +60,7 @@
       requestedSettingsSection = undefined
       throw error
     }
-    if (isKode) window.dispatchEvent(new CustomEvent('kode-settings-navigate'))
+    if (isKode || isNotification) window.dispatchEvent(new CustomEvent('kode-settings-navigate'))
   }
   let requestedProfile, requestedServiceHost, requestedSettingsSection, closeKodePanel, openBotsPage, openBotChat, openMemoryPage, openWorktreesPage, requestedWorktreeRepo, requestedBotStart, requestedBotWatches, requestedBotEdit, requestedBotProfile, requestedBotConnectors, requestedBotTasks
   function AgentControl({ sessionId, sessions, remote, slots }) {

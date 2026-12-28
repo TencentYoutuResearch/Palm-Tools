@@ -1936,7 +1936,17 @@ button.kode-mcp-agent[data-status=login][data-failed=true],.kode-mcp-agent[data-
 .kode-session-naming[data-editing]>.kode-field>.kode-session-naming-title{margin-bottom:2px}
 .kode-session-naming[data-editing] textarea{font:12px/18px var(--dsw-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace)}
 .kode-session-naming-reset{margin-right:auto}
-.kode-settings-page .kode-notification-permission{align-items:center;flex-wrap:wrap;gap:8px 20px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
+.kode-settings-page .kode-notification-permission,.kode-general-notifications>.kode-notification-permission{align-items:center;flex-wrap:wrap;gap:8px 20px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
+.kode-general-notifications{display:flex;flex-direction:column;min-width:0}
+.kode-general-notifications:focus{outline:none}
+.kode-general-notifications:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:4px;border-radius:var(--dsw-radius-md)}
+.kode-general-notifications>.kode-integration-row{padding:16px 0;border-bottom:0;font-size:14px;line-height:20px;color:var(--dsw-alias-label-primary);gap:24px}
+.kode-general-notifications>.kode-integration-row+.kode-integration-row{border-top:.5px solid var(--dsw-alias-border-l2)}
+.kode-general-notifications>.kode-integration-row>span{gap:4px}
+.kode-general-notifications>.kode-integration-row strong{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 6px;font-size:14px;font-weight:400;line-height:20px;color:var(--dsw-alias-label-primary)}
+.kode-general-notifications .kode-config-note{font-size:12px;font-weight:400;line-height:18px;color:var(--dsw-alias-label-secondary);margin:0}
+.kode-general-notifications-error{padding:0 0 12px}
+.kode-general-notifications-error>.kode-error{margin:0}
 .kode-notification-state{flex:1 1 260px;min-width:0;display:grid;gap:4px}
 .kode-notification-state>strong{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:500;color:var(--dsw-alias-label-primary)}
 .kode-notification-state>strong>svg{flex:none;color:var(--dsw-alias-label-tertiary)}
@@ -2010,7 +2020,7 @@ input[data-pending],[data-pending]>input{opacity:.55}
 @media(prefers-reduced-motion:no-preference){.kode-skeleton .kode-skeleton-bar,.kode-skeleton-row .kode-skeleton-bar,.kode-skeleton-row .kode-skeleton-control,.kode-skeleton .kode-skeleton-avatar,.kode-skeleton .kode-skeleton-control,.kode-skeleton-block,.kode-skeleton-text>span{animation:kode-skeleton-pulse 1.4s ease-in-out infinite}}
 @media(prefers-reduced-motion:reduce){.kode-skeleton *,.kode-skeleton-row *,.kode-skeleton-block,.kode-skeleton-text>span,.kode-skill-results{animation:none;transition:none}}
 @media(max-width:600px){.kode-default-models{grid-template-columns:minmax(0,1fr)}.kode-watch-grid{grid-template-columns:minmax(0,1fr)}.kode-default-models>.kode-config-note{grid-column:1}.kode-source-about dl>div{grid-template-columns:1fr;gap:4px}.kode-agent-row-head{flex-wrap:wrap}.kode-agent-option-row{margin-left:0}.kode-agent-editor{padding:12px}.kode-mobile-pairing-actions{align-items:stretch;flex-direction:column}.kode-mobile-pairing-actions>.kode-service-status{margin:0}.kode-mobile-pairing-actions>button{width:100%}.kode-avatar-grid{grid-template-columns:repeat(auto-fill,minmax(76px,1fr))}.kode-settings-row-control{flex:1 1 100%}.kode-source-editor{grid-template-columns:minmax(0,1fr)}.kode-source-editor-actions>button{flex:1;min-width:0}.kode-settings-page .kode-settings-section,.kode-settings-general{gap:24px}.kode-delete{margin-right:0}}
-@media(prefers-reduced-motion:reduce){.kode-fast-switch,.kode-fast-switch-thumb{transition:none}.kode-settings-page *,.kode-field-select,.kode-field input,.kode-settings-page :is(.kode-integration-row,.kode-package-toggle) input[type="checkbox"][role="switch"]::before{transition:none}}
+@media(prefers-reduced-motion:reduce){.kode-fast-switch,.kode-fast-switch-thumb{transition:none}.kode-settings-page *,.kode-general-notifications *,.kode-field-select,.kode-field input,:is(.kode-settings-page,.kode-general-notifications) :is(.kode-integration-row,.kode-package-toggle) input[type="checkbox"][role="switch"]::before{transition:none}}
 @media(max-width:520px){.kode-agent-row-actions{justify-content:flex-start;margin-inline-start:0}}
 @media(max-width:720px){.kode-settings-scope{grid-template-columns:1fr;align-items:start;gap:8px}.kode-settings-layout{display:block;margin-top:16px}.kode-settings-nav{position:static;flex-direction:row;overflow-x:auto;overscroll-behavior-x:contain;padding:0 0 4px;margin:0 0 16px;scrollbar-width:thin}.kode-settings-nav button{flex:0 0 auto;min-height:44px}.kode-settings-page .kode-settings-nav{display:flex;width:100%}.kode-settings-page .kode-settings-nav button{min-height:32px}}
 @media(hover:hover){.kode-field input:hover:not(:disabled,:focus),.kode-field textarea:hover:not(:disabled,:focus),.kode-field-select:hover:not(:disabled){border-color:var(--dsw-alias-border-l1)}}

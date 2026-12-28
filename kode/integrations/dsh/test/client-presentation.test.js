@@ -909,12 +909,12 @@ test('Kode configuration registers seven flat top-level settings sections with d
   assert.deepEqual(
     sections.map(row => ({ id: row.options.id, order: row.options.order, label: row.options.label() })),
     [
-      { id: 'kode-account', order: 1, label: '账号与设备' },
+      { id: 'kode-account', order: 1, label: '设备与账号' },
       { id: 'kode-agents', order: 2, label: 'Agent 与模型' },
-      { id: 'kode-collab', order: 3, label: '协作与委派' },
+      { id: 'kode-collab', order: 3, label: '委派' },
       { id: 'kode-worktrees', order: 4, label: 'Worktree' },
-      { id: 'kode-memory', order: 5, label: '共享记忆' },
-      { id: 'kode-sessions', order: 6, label: '会话与通知' },
+      { id: 'kode-memory', order: 5, label: '记忆' },
+      { id: 'kode-sessions', order: 6, label: '会话' },
       { id: 'kode-personalization', order: 7, label: '个性化' },
     ],
   )
@@ -2416,14 +2416,14 @@ test('Kode configuration splits settings into seven flat top-level sections with
   const openedPanels = []
   const c = client(undefined, { dispatchEvent() {} }, { layout: { selectPanel: id => openedPanels.push(id) } }, { requestAnimationFrame() {}, CustomEvent: class { constructor(type) { this.type = type } } })
   const sections = c.ctx.slots.entries('settings.section').filter(row => String(row.options.id).startsWith('kode-')).sort((a, b) => a.options.order - b.options.order)
-  assert.deepEqual(sections.map(row => row.options.label()), ['账号与设备', 'Agent 与模型', '协作与委派', 'Worktree', '共享记忆', '会话与通知', '个性化'])
+  assert.deepEqual(sections.map(row => row.options.label()), ['设备与账号', 'Agent 与模型', '委派', 'Worktree', '记忆', '会话', '个性化'])
   for (const [id, title, names] of [
-    ['kode-account', '账号与设备', ['AccountSettingsBody', 'MobileSettingsBody', 'HostServiceStatus', 'PowerSettings', 'SshSettings']],
+    ['kode-account', '设备与账号', ['AccountSettingsBody', 'MobileSettingsBody', 'HostServiceStatus', 'PowerSettings', 'SshSettings']],
     ['kode-agents', 'Agent 与模型', ['AgentSettingsBody', 'InterfaceSettingsBody']],
-    ['kode-collab', '协作与委派', ['DelegationSettingsBody', 'SessionMessagingSettings']],
+    ['kode-collab', '委派', ['DelegationSettingsBody', 'SessionMessagingSettings']],
     ['kode-worktrees', 'Worktree', ['WorktreeSettings']],
-    ['kode-memory', '共享记忆', ['SharedMemorySettingsBody']],
-    ['kode-sessions', '会话与通知', ['SessionBehaviorSettings', 'NotificationSettingsBody']],
+    ['kode-memory', '记忆', ['SharedMemorySettingsBody']],
+    ['kode-sessions', '会话', ['SessionBehaviorSettings']],
     ['kode-personalization', '个性化', ['SidebarLayoutSettingsBody', 'AvatarRulesSettings', 'PersonalizationSettings']],
   ]) {
     const entry = c.ctx.slots.entries('settings.section').find(row => row.options.id === id)
@@ -2448,6 +2448,22 @@ test('Kode configuration splits settings into seven flat top-level sections with
   assert.doesNotMatch(collabText, /共享记忆|Git Worktree/)
   assert.equal(findNode(section('kode-memory'), node => node.type === 'WorktreeSettings'), undefined)
   assert.equal(findNode(section('kode-worktrees'), node => node.type?.name === 'SharedMemorySettingsBody'), undefined)
+  // System notifications moved out of kode-sessions into upstream General settings (settings.general.group.notifications.item).
+  const sessionsTree = section('kode-sessions')
+  assert.equal(findNode(sessionsTree, node => node.type?.name === 'NotificationSettingsBody'), undefined, 'NotificationSettingsBody must not render inside kode-sessions')
+  assert.doesNotMatch(visibleText(sessionsTree), /系统通知|子会话静默通知/, 'kode-sessions renders only session lifecycle settings')
+  const generalNotifications = c.ctx.slots.entries('settings.general.group.notifications.item')
+  assert.equal(generalNotifications.length, 1, 'system notifications register into settings.general.group.notifications.item')
+  assert.equal(generalNotifications[0].options.id, 'kode-notifications')
+  assert.equal(generalNotifications[0].options.order, 10)
+  const generalNotifTree = expand(generalNotifications[0].component())
+  assert.equal(generalNotifTree.props.id, 'kode-general-notifications')
+  assert.equal(generalNotifTree.props.className, 'kode-general-notifications')
+  assert.equal(generalNotifTree.props.role, 'group')
+  assert.equal(generalNotifTree.props['aria-label'], '系统通知')
+  assert.equal(findNode(generalNotifTree, node => node.props?.className === 'kode-settings-card'), undefined, 'bare General rows avoid double card borders inside GeneralSection')
+  assert.equal(findNode(generalNotifTree, node => node.type?.name === 'SettingsTitle'), undefined, 'GeneralSection owns the Notifications group heading')
+  assert.match(visibleText(generalNotifTree), /系统通知.*会话完成.*等待操作.*子会话静默通知/s)
   // Each new section's heading carries one light action that opens its management page.
   const sectionBody = (id, name) => findNode(section(id), node => node.type?.name === name)
   for (const [id, name, label, panel] of [
@@ -2991,6 +3007,8 @@ test('shared memory approval page registers in sidebar panellist, trailing badge
   assert.equal(tree.props.className, 'kode-settings-page kode-agent-settings kode-memory-page')
   const brand = tree.children[0]
   assert.equal(brand.props.className, 'kode-settings-brand')
+  const brandHeading = findNode(brand, node => node.type === 'h2')
+  assert.equal(visibleText(brandHeading).trim(), '共享记忆', 'standalone Memory page header keeps 共享记忆')
   const brandControls = findNode(brand, node => node.props?.className === 'kode-memory-brand-controls')
   assert.ok(brandControls, 'header holds global controls')
   assert.ok(findNode(brandControls, node => node.type?.name === 'MemoryGitCapsule'), 'header holds Git split capsule')
