@@ -613,6 +613,66 @@ test('BotSettingsPage Memory tab shows partner overview, updates policy, and jum
   assert.equal(progressBar.props['aria-valuenow'], 12.5)
   assert.equal(progressBar.props['aria-valuemax'], 15)
 
+  // bot-profile.js:2121 exact match prefers bot:<id> over auto_digest:<id> and ignores auto_digest: on fallback
+  harness.scope.publishMemory({
+    data: {
+      pending: [],
+      stats: { pending: 0, facts: 5, active_facts: 5 },
+      max_energy: 15,
+      energy_by_author: [
+        { author: 'auto_digest:bot-mem', energy: 2.0, max: 15, subject: { type: 'bot', bot_id: 'bot-mem' } },
+        { author: 'bot:bot-mem', energy: 11.5, max: 15, subject: { type: 'bot', bot_id: 'bot-mem' } },
+      ],
+    },
+    error: '', recoveryNeeded: false, loaded: true,
+  })
+  tree = render()
+  assert.ok(harness.renderer.textOf(tree).includes('11.5 / 15'), 'exact bot:<id> row wins over preceding auto_digest:<id> row')
+  assert.equal(harness.renderer.findAll(tree, n => n.props?.role === 'progressbar')[0].props['aria-valuenow'], 11.5)
+
+  harness.scope.publishMemory({
+    data: {
+      pending: [],
+      stats: { pending: 0, facts: 5, active_facts: 5 },
+      max_energy: 15,
+      energy_by_author: [
+        { author: 'auto_digest:bot-mem', energy: 2.0, max: 15, subject: { type: 'bot', bot_id: 'bot-mem' } },
+      ],
+    },
+    error: '', recoveryNeeded: false, loaded: true,
+  })
+  tree = render()
+  assert.ok(harness.renderer.textOf(tree).includes('15.0 / 15'), 'fallback skips auto_digest:* rows instead of mistaking them for the partner')
+
+  harness.scope.publishMemory({
+    data: {
+      pending: [],
+      stats: { pending: 0, facts: 5, active_facts: 5 },
+      max_energy: 15,
+      energy_by_author: [
+        { author: 'legacy-session:bot-mem', energy: 9.0, max: 15, subject: { type: 'bot', bot_id: 'bot-mem' } },
+      ],
+    },
+    error: '', recoveryNeeded: false, loaded: true,
+  })
+  tree = render()
+  assert.ok(harness.renderer.textOf(tree).includes('9.0 / 15'), 'fallback still matches non-auto_digest legacy rows by subject.bot_id')
+
+  // Restore original summary before continuing policy test
+  harness.scope.publishMemory({
+    data: {
+      pending: [
+        { id: 'p1', scope: 'bot:bot-mem', title: '待审1', body: '内容', subject: { type: 'bot', bot_id: 'bot-mem', bot_name: '记忆助手' } },
+        { id: 'p2', scope: 'project:kode', title: '其他项目', body: '内容' },
+      ],
+      stats: { pending: 2, facts: 5, active_facts: 5 },
+      max_energy: 15,
+      energy_by_author: [{ author: 'bot:bot-mem', energy: 12.5, max: 15, subject: { type: 'bot', bot_id: 'bot-mem' } }],
+    },
+    error: '', recoveryNeeded: false, loaded: true,
+  })
+  tree = render()
+
   // Toggle memory policy options
   const clickRadio = label => {
     const btn = harness.renderer.findAll(tree, n => n.type === 'button' && n.props.role === 'radio' && harness.renderer.textOf(n) === label)[0]

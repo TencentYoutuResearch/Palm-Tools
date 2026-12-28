@@ -2118,7 +2118,9 @@
     const pendingItems = memorySummary?.data?.pending ?? []
     const botPendingCount = pendingItems.filter(item => item?.scope === botScope || item?.subject?.bot_id === bot.id || item?.author === botScope).length
     const maxEnergy = memorySummary?.data?.max_energy ?? 15
-    const energyRow = (memorySummary?.data?.energy_by_author ?? []).find(row => row?.author === botScope || row?.subject?.bot_id === bot.id)
+    const energyRows = memorySummary?.data?.energy_by_author ?? []
+    const energyRow = energyRows.find(row => row?.author === botScope)
+      ?? energyRows.find(row => row?.subject?.bot_id === bot.id && !row?.author?.startsWith('auto_digest:'))
     const energyValue = typeof energyRow?.energy === 'number' ? energyRow.energy : maxEnergy
     const energyMax = typeof energyRow?.max === 'number' && energyRow.max > 0 ? energyRow.max : maxEnergy
     const energyRatio = Math.max(0, Math.min(1, energyMax > 0 ? energyValue / energyMax : 1))

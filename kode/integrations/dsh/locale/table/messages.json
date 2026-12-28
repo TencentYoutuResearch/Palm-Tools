@@ -26390,6 +26390,204 @@
       "de": "Systemhinweise können nicht bearbeitet werden",
       "ru": "Системные уведомления нельзя редактировать",
       "pt": "Mensagens de aviso do sistema não podem ser editadas"
+    },
+    "未配置": {
+      "en": "Not configured",
+      "ja": "未設定",
+      "es": "Sin configurar",
+      "fr": "Non configuré",
+      "de": "Nicht konfiguriert",
+      "ru": "Не настроено",
+      "pt": "Não configurado"
+    },
+    "仅本地": {
+      "en": "Local only",
+      "ja": "ローカルのみ",
+      "es": "Solo local",
+      "fr": "Local uniquement",
+      "de": "Nur lokal",
+      "ru": "Только локально",
+      "pt": "Apenas local"
+    },
+    "已同步 {time}": {
+      "en": "Synced {time}",
+      "ja": "同期済み {time}",
+      "es": "Sincronizado {time}",
+      "fr": "Synchronisé {time}",
+      "de": "Synchronisiert {time}",
+      "ru": "Синхронизировано {time}",
+      "pt": "Sincronizado {time}"
+    },
+    "Git 同步设置": {
+      "en": "Git sync settings",
+      "ja": "Git 同期設定",
+      "es": "Configuración de sincronización Git",
+      "fr": "Paramètres de synchronisation Git",
+      "de": "Git-Synchronisierungseinstellungen",
+      "ru": "Настройки синхронизации Git",
+      "pt": "Configurações de sincronização Git"
+    },
+    "Git 推送已暂停": {
+      "en": "Git push paused",
+      "ja": "Git プッシュを一時停止中",
+      "es": "Envío Git en pausa",
+      "fr": "Push Git en pause",
+      "de": "Git-Push pausiert",
+      "ru": "Отправка Git приостановлена",
+      "pt": "Push Git pausado"
+    },
+    "Git 同步异常": {
+      "en": "Git sync error",
+      "ja": "Git 同期エラー",
+      "es": "Error de sincronización Git",
+      "fr": "Erreur de synchronisation Git",
+      "de": "Git-Synchronisierungsfehler",
+      "ru": "Ошибка синхронизации Git",
+      "pt": "Erro de sincronização Git"
+    },
+    "重试同步": {
+      "en": "Retry sync",
+      "ja": "同期を再試行",
+      "es": "Reintentar sincronización",
+      "fr": "Réessayer la synchronisation",
+      "de": "Synchronisierung wiederholen",
+      "ru": "Повторить синхронизацию",
+      "pt": "Tentar sincronizar novamente"
+    },
+    "低能 {n}": {
+      "en": "Low {n}",
+      "ja": "低エネルギー {n}",
+      "es": "Bajo {n}",
+      "fr": "Faible {n}",
+      "de": "Niedrig {n}",
+      "ru": "Низкая {n}",
+      "pt": "Baixa {n}"
+    },
+    "扣能 {n}": {
+      "en": "Used {n}",
+      "ja": "消費中 {n}",
+      "es": "Usado {n}",
+      "fr": "Utilisé {n}",
+      "de": "Verbraucht {n}",
+      "ru": "Снижена {n}",
+      "pt": "Usada {n}"
+    },
+    "满能 {n}": {
+      "en": "Full {n}",
+      "ja": "満タン {n}",
+      "es": "Lleno {n}",
+      "fr": "Plein {n}",
+      "de": "Voll {n}",
+      "ru": "Полная {n}",
+      "pt": "Cheia {n}"
+    },
+    "点击取消筛选": {
+      "en": "Click to clear filter",
+      "ja": "クリックして絞り込みを解除",
+      "es": "Haz clic para quitar el filtro",
+      "fr": "Cliquer pour effacer le filtre",
+      "de": "Klicken zum Aufheben des Filters",
+      "ru": "Нажмите, чтобы сбросить фильтр",
+      "pt": "Clique para limpar o filtro"
+    },
+    "点击筛选 {name} 的记忆": {
+      "en": "Click to filter memories by {name}",
+      "ja": "クリックして {name} の記憶を絞り込む",
+      "es": "Haz clic para filtrar memorias de {name}",
+      "fr": "Cliquer pour filtrer les mémoires de {name}",
+      "de": "Klicken zum Filtern der Erinnerungen von {name}",
+      "ru": "Нажмите, чтобы отфильтровать записи {name}",
+      "pt": "Clique para filtrar memórias de {name}"
+    },
+    "筛选：{name}": {
+      "en": "Filter: {name}",
+      "ja": "絞り込み：{name}",
+      "es": "Filtro: {name}",
+      "fr": "Filtre : {name}",
+      "de": "Filter: {name}",
+      "ru": "Фильтр: {name}",
+      "pt": "Filtro: {name}"
+    },
+    "收起全部": {
+      "en": "Collapse all",
+      "ja": "すべて折りたたむ",
+      "es": "Contraer todo",
+      "fr": "Tout réduire",
+      "de": "Alle einklappen",
+      "ru": "Свернуть все",
+      "pt": "Recolher tudo"
+    },
+    "全部 {n} 位满能": {
+      "en": "All {n} full",
+      "ja": "全 {n} 件満タン",
+      "es": "Los {n} llenos",
+      "fr": "Tous ({n}) pleins",
+      "de": "Alle {n} voll",
+      "ru": "Все {n} полные",
+      "pt": "Todos os {n} cheios"
+    },
+    "+{n} 位满能": {
+      "en": "+{n} full",
+      "ja": "+{n} 満タン",
+      "es": "+{n} llenos",
+      "fr": "+{n} pleins",
+      "de": "+{n} voll",
+      "ru": "+{n} полных",
+      "pt": "+{n} cheios"
+    },
+    "伙伴能量（{n}）": {
+      "en": "Partner energy ({n})",
+      "ja": "パートナーエネルギー（{n}）",
+      "es": "Energía de compañeros ({n})",
+      "fr": "Énergie des partenaires ({n})",
+      "de": "Partner-Energie ({n})",
+      "ru": "Энергия партнёров ({n})",
+      "pt": "Energia dos parceiros ({n})"
+    },
+    "待审批队列": {
+      "en": "Approval queue",
+      "ja": "承認待ちキュー",
+      "es": "Cola de aprobación",
+      "fr": "File d’approbation",
+      "de": "Freigabe-Warteschlange",
+      "ru": "Очередь одобрения",
+      "pt": "Fila de aprovação"
+    },
+    "按提交主体分组 · 批准后自动返还能量": {
+      "en": "Grouped by author · energy refunds on approval",
+      "ja": "提出元ごとにグループ化 · 承認時にエネルギーを自動返還",
+      "es": "Agrupado por autor · la energía se reembolsa al aprobar",
+      "fr": "Groupé par auteur · énergie remboursée après approbation",
+      "de": "Nach Autor gruppiert · Energie wird bei Freigabe erstattet",
+      "ru": "Сгруппировано по автору · энергия возвращается после одобрения",
+      "pt": "Agrupado por autor · energia devolvida após aprovação"
+    },
+    "当前筛选条件下暂无待审批记忆": {
+      "en": "No pending memories match the current filter",
+      "ja": "現在の絞り込み条件に一致する承認待ち記憶はありません",
+      "es": "No hay memorias pendientes que coincidan con el filtro actual",
+      "fr": "Aucune mémoire en attente ne correspond au filtre actuel",
+      "de": "Keine ausstehenden Erinnerungen für den aktuellen Filter",
+      "ru": "Нет ожидающих записей по текущему фильтру",
+      "pt": "Nenhuma memória pendente corresponde ao filtro atual"
+    },
+    "已入库知识库": {
+      "en": "Stored memory library",
+      "ja": "保存済みナレッジベース",
+      "es": "Biblioteca de memorias guardadas",
+      "fr": "Bibliothèque de mémoires enregistrées",
+      "de": "Gespeicherte Wissensdatenbank",
+      "ru": "База сохранённых записей",
+      "pt": "Biblioteca de memórias salvas"
+    },
+    "当前筛选条件下暂无已入库记忆": {
+      "en": "No stored memories match the current filter",
+      "ja": "現在の絞り込み条件に一致する保存済み記憶はありません",
+      "es": "No hay memorias guardadas que coincidan con el filtro actual",
+      "fr": "Aucune mémoire enregistrée ne correspond au filtre actuel",
+      "de": "Keine gespeicherten Erinnerungen für den aktuellen Filter",
+      "ru": "Нет сохранённых записей по текущему фильтру",
+      "pt": "Nenhuma memória salva corresponde ao filtro atual"
     }
   }
 }
