@@ -67,10 +67,10 @@
   }
 
   function capabilityAccent(item, pendingMcpCount) {
+    if (item.scope === 'disabled') return 'disabled'
     const hasBotErr = Object.values(item.botSyncStatus ?? {}).some(row => row?.state === 'error')
     if (item.syncState === 'failed' || hasBotErr) return 'error'
     if (item.conflicts?.length > 0 || (typeof pendingMcpCount === 'number' && pendingMcpCount > 0) || item.syncState === 'pending') return 'warn'
-    if (item.scope === 'disabled') return 'disabled'
     if (item.scope === 'global') return 'global'
     return item.kind === 'skill' ? 'skill' : 'bots'
   }
@@ -118,12 +118,13 @@
   }
 
   function sourceAggregateSyncState(source) {
-    const pkgs = Array.isArray(source?.packages) && source.packages.length ? source.packages : [null]
+    const hasPackages = Array.isArray(source?.packages) && source.packages.length > 0
+    const pkgs = hasPackages ? source.packages : [null]
     let hasPending = false
     let errorDetail = source?.error || ''
     for (const pkg of pkgs) {
       const info = normalizePluginScope(pkg, source)
-      if (pkg && info.scope === 'disabled') continue
+      if (info.scope === 'disabled') continue
       const st = pluginSyncState(source, info)
       if (st === 'failed') {
         if (!errorDetail) {
@@ -134,16 +135,7 @@
       }
       if (st === 'pending') hasPending = true
     }
-    const rootInfo = normalizePluginScope(null, source)
-    const rootState = pluginSyncState(source, rootInfo)
-    if (rootState === 'failed') {
-      if (!errorDetail) {
-        const failedBot = Object.values(rootInfo.botSyncStatus ?? {}).find(row => row?.state === 'error')
-        errorDetail = failedBot?.error || ''
-      }
-      return { state: 'failed', errorDetail }
-    }
-    if (hasPending || rootState === 'pending') return { state: 'pending', errorDetail: '' }
+    if (hasPending) return { state: 'pending', errorDetail: '' }
     return { state: 'synced', errorDetail: '' }
   }
 
@@ -160,8 +152,8 @@
     })
     const rowFailedCount = rows.filter(r => r.state === 'failed').length
     const rowPendingCount = rows.filter(r => r.state === 'pending').length
-    const failedCount = typeof syncErrorCount === 'number' ? Math.max(syncErrorCount, rowFailedCount) : rowFailedCount
-    const pendingCount = typeof syncPendingCount === 'number' ? Math.max(syncPendingCount, rowPendingCount) : rowPendingCount
+    const failedCount = typeof syncErrorCount === 'number' ? syncErrorCount : rowFailedCount
+    const pendingCount = typeof syncPendingCount === 'number' ? syncPendingCount : rowPendingCount
     const capsuleState = failedCount > 0 ? 'error'
       : (pendingMcpTotal > 0 || pendingCount > 0) ? 'warn'
         : sources.length > 0 ? 'synced' : 'idle'
@@ -868,7 +860,7 @@
     const accent = capabilityAccent(item, pendingMcpCount)
     const isConfirmDisable = pendingConfirm?.kind === 'disable-last' && pendingConfirm.targetId === item.id
     const scopeDrawerOpen = Boolean(editing || draftSelecting || isConfirmDisable)
-    const hasBotErr = Object.values(errorByBot ?? {}).some(Boolean) || Object.values(item.botSyncStatus ?? {}).some(row => row?.state === 'error')
+    const hasBotErr = item.scope !== 'disabled' && (Object.values(errorByBot ?? {}).some(Boolean) || Object.values(item.botSyncStatus ?? {}).some(row => row?.state === 'error'))
     const shouldSpan = Boolean(scopeDrawerOpen || detailOpen || item.conflicts?.length > 0 || accent === 'error' || hasBotErr)
 
     const summaryPills = []

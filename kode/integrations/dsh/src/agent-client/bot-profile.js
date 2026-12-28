@@ -2241,24 +2241,37 @@
     const mcpStatuses = typeof useMcpStatuses === 'function' ? useMcpStatuses('local') : null
     const mcpNeedsAuthCount = (() => {
       if (!mcpStatuses || !eff.all.length) return 0
-      let count = 0
+      const seen = new Set()
       for (const entry of eff.all) {
         if (!(entry.mcp?.length)) continue
         const prefix = `${entry.source.id}\0`
-        for (const [key, state] of Object.entries(mcpStatuses)) {
-          if (!key.startsWith(prefix) || !state) continue
+        const profileIds = new Set()
+        for (const key of Object.keys(mcpStatuses)) {
+          if (!key.startsWith(prefix)) continue
           const parts = key.split('\0')
+          const profileId = parts[1]
           const keyBotId = parts.length >= 3 ? parts[2] : ''
-          if (keyBotId && keyBotId !== bot.id) continue
-          if (state.error) { count++; continue }
-          for (const row of state.rows ?? []) {
-            if (row.packageKey !== entry.packageKey) continue
-            if (row.botId && row.botId !== bot.id) continue
-            if (row.status === 'login-required' || row.status === 'interactive') count++
+          if (!profileId || (keyBotId && keyBotId !== bot.id)) continue
+          profileIds.add(profileId)
+        }
+        const effectiveBotId = entry.scope === 'bots' ? bot.id : undefined
+        for (const profileId of profileIds) {
+          const { state, direct } = typeof resolveMcpStatusEntry === 'function'
+            ? resolveMcpStatusEntry(mcpStatuses, entry.source.id, profileId, effectiveBotId)
+            : { state: mcpStatuses[effectiveBotId ? `${entry.source.id}\0${profileId}\0${effectiveBotId}` : `${entry.source.id}\0${profileId}`] ?? mcpStatuses[`${entry.source.id}\0${profileId}`], direct: Boolean(effectiveBotId && mcpStatuses[`${entry.source.id}\0${profileId}\0${effectiveBotId}`]) }
+          if (!state) continue
+          if (state.error) { seen.add(`${entry.source.id}\0${entry.packageKey}\0__err__\0${profileId}`); continue }
+          const rows = typeof filterMcpStatusRows === 'function'
+            ? filterMcpStatusRows(state.rows ?? [], { packageKey: entry.packageKey, botId: effectiveBotId, direct })
+            : (state.rows ?? []).filter(row => row.packageKey === entry.packageKey && (effectiveBotId ? (direct ? (!row.botId || row.botId === effectiveBotId) : row.botId === effectiveBotId) : !row.botId))
+          for (const row of rows) {
+            if (row.status === 'login-required' || row.status === 'interactive') {
+              seen.add(`${entry.source.id}\0${entry.packageKey}\0${row.name}`)
+            }
           }
         }
       }
-      return count
+      return seen.size
     })()
     const agentLabel = agents.find(row => row.backend_key === bot.backend_key)?.name ?? bot.agent ?? bot.backend_key ?? 'Agent'
     const botName = id => bots.find(b => b.id === id)?.name || id

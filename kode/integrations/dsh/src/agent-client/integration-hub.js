@@ -534,6 +534,7 @@
         if (body.action === 'remove-source' && body.id) {
           setDraft(cur => cur?.id === body.id ? null : cur)
           setPreviewId(cur => cur === body.id ? null : cur)
+          if (previewId === body.id) setPreviewPackagePath(null)
           setConfirmRemoveId(cur => cur === body.id ? null : cur)
         }
         return true
@@ -542,7 +543,12 @@
     }
     useEffect(() => {
       if (confirmRemoveId && !sources.some(row => row.id === confirmRemoveId)) setConfirmRemoveId(null)
-    }, [confirmRemoveId, sources])
+      if (draft?.editing && !sources.some(row => row.id === draft.id)) setDraft(null)
+      if (previewId && !sources.some(row => row.id === previewId)) {
+        setPreviewId(null)
+        setPreviewPackagePath(null)
+      }
+    }, [confirmRemoveId, draft?.editing, draft?.id, previewId, sources])
     // The hub list is polled every 5 seconds; re-read MCP status only when what it depends on changes,
     // so a slow CLI (TClaude starts every server) is not cancelled and restarted on each poll.
     const mcpPlan = data && agents ? sources.flatMap(source => sourceMcpReadEntries(source, data, choices, effectiveBots ?? [], effectiveBotAgents ?? []).map(({ profile, botId }) => [source.id, profile.id, botId ?? '',

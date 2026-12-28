@@ -1265,15 +1265,43 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   findAll(embTree, n => n.type === 'Button' && textOf(n) === '收起')[0].props.onClick()
   embTree = renderEmbedded()
 
-  // P2-2b: If confirmed source disappears externally (poll returns empty list), confirmRemoveId auto-resets
+  // P2-2b: If confirmed/edited/previewed source disappears externally (poll returns empty list),
+  //        confirmRemoveId, draft, previewId, and previewPackagePath ALL auto-reset, 添加来源 unlocks,
+  //        and re-appearing with the same ID does not resurrect edit form or preview modal!
   await flushEffects()
-  findAll(embTree, n => n.type === 'Button' && textOf(n) === '移除')[0].props.onClick()
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '详情')[0].props.onClick()
   embTree = renderEmbedded()
-  assert.match(textOf(embTree), /卸载此来源的插件，确认？/)
+  findAll(embTree, n => n.type === 'button' && n.props?.className === 'kode-package-select' && textOf(n).includes('SecondPkg'))[0].props.onClick()
+  embTree = renderEmbedded()
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '编辑')[0].props.onClick()
+  embTree = renderEmbedded()
+  assert.ok(findAll(embTree, n => n.type === 'form').length === 1, 'edit form is open before external disappearance')
+  assert.ok(findAll(embTree, n => String(n.props?.className || '').includes('kode-source-dialog')).length === 1, 'preview modal is open before external disappearance')
+  assert.equal(findAll(embTree, n => n.type === 'Button' && textOf(n).includes('添加来源'))[0].props.disabled, true, '添加来源 disabled while editing')
   const savedLocalHub = structuredClone(hubByHost.local)
   hubByHost.local.sources = []
   const pollTick = intervalCallbacks.at(-1)
   assert.equal(typeof pollTick, 'function', 'HubSettings registers background poll tick')
+  pollTick()
+  await new Promise(r => setImmediate(r))
+  embTree = renderEmbedded()
+  await flushEffects()
+  embTree = renderEmbedded()
+  assert.equal(findAll(embTree, n => n.type === 'form').length, 0, 'disappeared source clears editing draft')
+  assert.equal(findAll(embTree, n => String(n.props?.className || '').includes('kode-source-dialog')).length, 0, 'disappeared source clears previewId')
+  assert.equal(findAll(embTree, n => n.type === 'Button' && textOf(n).includes('添加来源'))[0].props.disabled, false, '添加来源 unlocks after disappeared source clears draft')
+  // Re-appearing with the same ID must NOT resurrect edit form, preview modal, or stale previewPackagePath
+  hubByHost.local = structuredClone(savedLocalHub)
+  pollTick()
+  await new Promise(r => setImmediate(r))
+  embTree = renderEmbedded()
+  assert.equal(findAll(embTree, n => n.type === 'form').length, 0, 're-appearing source does not resurrect edit form')
+  assert.equal(findAll(embTree, n => String(n.props?.className || '').includes('kode-source-dialog')).length, 0, 're-appearing source does not resurrect preview modal')
+  // Confirming removal + external disappearance also resets confirmRemoveId
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '移除')[0].props.onClick()
+  embTree = renderEmbedded()
+  assert.match(textOf(embTree), /卸载此来源的插件，确认？/)
+  hubByHost.local.sources = []
   pollTick()
   await new Promise(r => setImmediate(r))
   embTree = renderEmbedded()
@@ -1283,6 +1311,13 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   await new Promise(r => setImmediate(r))
   embTree = renderEmbedded()
   assert.doesNotMatch(textOf(embTree), /卸载此来源的插件，确认？/, 'disappeared source resets confirmRemoveId')
+  // Opening preview fresh starts at default first package (stale previewPackagePath was cleared)
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '详情')[0].props.onClick()
+  embTree = renderEmbedded()
+  const pkgBtnsAfterReset = findAll(embTree, n => n.type === 'button' && n.props?.className === 'kode-package-select')
+  assert.equal(pkgBtnsAfterReset[0].props['aria-pressed'], true, 'previewPackagePath reset to default first package')
+  findAll(embTree, n => n.type === 'Button' && textOf(n) === '完成')[0].props.onClick()
+  embTree = renderEmbedded()
 
   // P2-1 + P2-2c: Only clicking 确认移除 sends remove-source and cleans up previewId
   findAll(embTree, n => n.type === 'Button' && textOf(n) === '详情')[0].props.onClick()
@@ -1333,6 +1368,60 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   assert.equal(capsule?.props['data-state'], 'error', 'capsule reflects package-level botSyncStatus error')
   assert.match(textOf(capsule), /1 项同步失败/, 'capsule failed count matches syncErrorTotal')
   assert.match(textOf(parityTree), /同步异常 1/, 'sub-bar syncErrorTotal matches capsule count')
+
+  // P2-3 edge (a): non-empty packages with pkg.botSyncStatus={} & updatedAt>0, while source.botSyncStatus has error
+  //   -> cards & syncErrorTotal treat pkg.botSyncStatus as authoritative, so capsule & popover row MUST match (synced, 0 errors)!
+  const edgeSrcA = structuredClone(savedLocalHub)
+  edgeSrcA.sources[0].updatedAt = 2000
+  edgeSrcA.sources[0].botSyncStatus = { violet: { state: 'error', error: 'stale source err' } }
+  edgeSrcA.sources[0].packages[0].botSyncStatus = {}
+  edgeSrcA.sources[0].packages[0].mcp = []
+  edgeSrcA.sources[0].packages[1].botSyncStatus = {}
+  edgeSrcA.sources[0].packages[1].mcp = []
+  scope.publishHubData('local', edgeSrcA)
+  const renderEdgeA = () => expand(h(scope.KodeHubPage, { slots: {}, sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } } }), 'hub-parity-edge-a')
+  let edgeTreeA = renderEdgeA()
+  const edgeCapsuleA = findAll(edgeTreeA, n => n.props?.className === 'kode-hub-sync-capsule')[0]
+  assert.equal(edgeCapsuleA?.props['data-state'], 'synced', 'non-empty packages do not fall back to stale source.botSyncStatus')
+  assert.doesNotMatch(textOf(edgeTreeA), /同步异常/, 'syncErrorTotal is 0 when packages have empty botSyncStatus')
+  for (const card of findAll(edgeTreeA, n => n.type === 'article' && n.props?.className === 'kode-cap-card')) {
+    assert.notEqual(card.props['data-accent'], 'error', 'no card shows error accent when pkg.botSyncStatus is empty')
+  }
+  // Open capsule popover to verify sourceAggregateSyncState row also reports synced (not stale source error)
+  findAll(edgeCapsuleA, n => n.type === 'button' && n.props?.className === 'kode-hub-sync-capsule-main')[0].props.onClick()
+  edgeTreeA = renderEdgeA()
+  const edgePopoverA = findAll(edgeTreeA, n => n.props?.id === 'kode-hub-sources-popover')[0]
+  assert.ok(edgePopoverA, 'sources capsule popover opens for edge (a)')
+  assert.match(textOf(edgePopoverA), /已同步/, 'popover source row agrees with synced state')
+  assert.doesNotMatch(textOf(edgePopoverA), /同步失败|stale source err/, 'popover source row ignores stale source.botSyncStatus')
+
+  // P2-3 edge (b): non-empty packages ALL disabled + updatedAt=0 -> capsule, syncErrorTotal, syncPendingTotal & cards all agree (no pending/error)
+  const edgeSrcB = structuredClone(savedLocalHub)
+  edgeSrcB.sources[0].updatedAt = 0
+  for (const pkg of edgeSrcB.sources[0].packages) {
+    pkg.scope = 'disabled'
+    pkg.enabled = false
+    pkg.botIds = []
+    pkg.mcp = []
+  }
+  scope.publishHubData('local', edgeSrcB)
+  const renderEdgeB = () => expand(h(scope.KodeHubPage, { slots: {}, sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {} }) } } }), 'hub-parity-edge-b')
+  let edgeTreeB = renderEdgeB()
+  const edgeCapsuleB = findAll(edgeTreeB, n => n.props?.className === 'kode-hub-sync-capsule')[0]
+  assert.equal(edgeCapsuleB?.props['data-state'], 'synced', 'all-disabled packages with updatedAt=0 do not mark capsule warn/error')
+  assert.doesNotMatch(textOf(edgeCapsuleB), /待同步|同步失败/)
+  for (const card of findAll(edgeTreeB, n => n.type === 'article' && n.props?.className === 'kode-cap-card' && n.props['data-kind'] === 'plugin')) {
+    assert.equal(card.props['data-accent'], 'disabled', 'all disabled plugin cards carry disabled accent')
+  }
+  findAll(edgeCapsuleB, n => n.type === 'button' && n.props?.className === 'kode-hub-sync-capsule-main')[0].props.onClick()
+  edgeTreeB = renderEdgeB()
+  const edgePopoverB = findAll(edgeTreeB, n => n.props?.id === 'kode-hub-sources-popover')[0]
+  assert.ok(edgePopoverB, 'sources capsule popover opens for edge (b)')
+  assert.doesNotMatch(textOf(edgePopoverB), /待同步|同步失败/, 'popover source row agrees with all-disabled synced state')
+
+  // Restore parity fixture for P3-1 / P3-2 assertions
+  scope.publishHubData('local', structuredClone(hubByHost.local))
+  parityTree = renderParityHub()
 
   // P3-1: Mixed global (GlobalFirstPkg=1) + exclusive (violet has SecondPkg + RulesOnlyPkg + daily-brief = 3 -> covered = 4)
   //       Inline partner pill count strictly equals n in 筛选：薇尔莉特 (n/m)
@@ -1464,6 +1553,34 @@ test('MR-Review UX Batch fixes: global->bots first-time switch, shared-profile m
   }), 'bot-cap-warn-check')
   const mcpStatWarn = findAll(botCapPending, n => n.props?.className === 'kode-bot-memory-stat' && textOf(n).includes('MCP 授权'))[0]
   assert.equal(mcpStatWarn?.props['data-warn'], 'true', 'login-required MCP sets data-warn=true')
+  assert.match(textOf(mcpStatWarn), /1 项待授权/)
+
+  // P3-5 dedupe: same MCP present in BOTH unscoped and bot-scoped cache keys must count ONCE (1 项待授权, never 2)
+  scope.updateMcpStatusCache('local', {
+    [scope.mcpStatusKey('global-first-src', 'p_claude')]: {
+      busy: false,
+      error: '',
+      rows: [
+        { packageKey: 'pkg-global', name: 'gongfeng', status: 'connected' },
+        { packageKey: 'pkg-second', name: 'tapd', botId: 'violet', status: 'login-required' },
+      ],
+    },
+    [scope.mcpStatusKey('global-first-src', 'p_claude', 'violet')]: {
+      busy: false,
+      error: '',
+      rows: [
+        { packageKey: 'pkg-second', name: 'tapd', status: 'login-required' },
+      ],
+    },
+  })
+  const botCapDedup = expand(h(scope.BotCapabilitiesPanel, {
+    bot: localBots[0],
+    data: { bots: localBots, agents: agentsList },
+    slots: {},
+  }), 'bot-cap-warn-check')
+  const mcpStatDedup = findAll(botCapDedup, n => n.props?.className === 'kode-bot-memory-stat' && textOf(n).includes('MCP 授权'))[0]
+  assert.equal(mcpStatDedup?.props['data-warn'], 'true')
+  assert.match(textOf(mcpStatDedup), /1 项待授权/, 'unscoped + bot-scoped cache entries for the same MCP count only once')
 
   const agyTree = expand(h(scope.AgyMcpTerminal, {
     target: { id: 'term-1', host: 'local', plugin: 'team-workflow', name: 'tapd-mcp', hostName: '此计算机' },
