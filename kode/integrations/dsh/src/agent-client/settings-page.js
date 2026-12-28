@@ -452,6 +452,17 @@
       setError(value.versionError ?? '')
       if (value.dshVersion) setDshVersion(value.dshVersion)
     }
+    const clearLoadingVersions = current => {
+      if (!current) return {}
+      if (!Object.values(current).some(row => row?.loading)) return current
+      return Object.fromEntries(Object.entries(current).filter(([, row]) => !row?.loading))
+    }
+    const clearTransientOutcomes = rows => {
+      if (!Object.values(rows).some(row => row?.phase === 'checking' || row?.phase === 'updating')) return rows
+      return Object.fromEntries(Object.entries(rows).filter(([, row]) => row?.phase !== 'checking' && row?.phase !== 'updating'))
+    }
+    // Each row keeps the outcome of its own last check or update, so a failure stays beside the Agent it belongs to.
+    const [outcomes, setOutcomes] = useState({})
     const beginRequest = () => {
       requestRef.current.controller?.abort()
       const generation = ++requestRef.current.generation
@@ -461,6 +472,8 @@
     }
     const load = (refresh = false) => {
       const req = beginRequest()
+      setPending(undefined)
+      setOutcomes(clearTransientOutcomes)
       if (!refresh) setVersions(null)
       setError('')
       return hubCall({ action: 'agent-versions', profileIds, ...(refresh ? { refresh: true } : {}) }, host, undefined, req.controller.signal)
@@ -471,17 +484,11 @@
         })
         .catch(err => {
           if (!req.isCurrent()) return undefined
-          setVersions(current => {
-            if (!current) return {}
-            if (!Object.values(current).some(row => row?.loading)) return current
-            return Object.fromEntries(Object.entries(current).filter(([, row]) => !row?.loading))
-          })
+          setVersions(clearLoadingVersions)
           setError(err.message || kodeT('暂时无法检查 Agent 版本。'))
           return undefined
         })
     }
-    // Each row keeps the outcome of its own last check or update, so a failure stays beside the Agent it belongs to.
-    const [outcomes, setOutcomes] = useState({})
     useEffect(() => {
       setOutcomes({})
       setPending(undefined)
@@ -504,12 +511,14 @@
     }[issue] || kodeT('暂时无法检查 Agent 版本。'))
     const operate = async (id, update) => {
       const before = versions?.[id]?.current
+      const hadLoading = Boolean(versions && Object.values(versions).some(row => row?.loading))
       const req = beginRequest()
-      setPending(id); setError(''); setOutcomes(rows => ({ ...rows, [id]: { phase: update ? 'updating' : 'checking' } }))
+      setPending(id); setError('')
+      setOutcomes(rows => ({ ...clearTransientOutcomes(rows), [id]: { phase: update ? 'updating' : 'checking' } }))
       try {
         if (update) await hubCall({ action: 'update-agent', profileId: id }, host, undefined, req.controller.signal)
         if (!req.isCurrent()) return
-        const value = await hubCall({ action: 'agent-versions', profileIds, refresh: !update }, host, undefined, req.controller.signal)
+        const value = await hubCall({ action: 'agent-versions', profileIds, refresh: !update || hadLoading }, host, undefined, req.controller.signal)
         if (!req.isCurrent()) return
         receive(value)
         const after = value.versions?.[id]
@@ -520,6 +529,7 @@
         }
       } catch (error) {
         if (!req.isCurrent()) return
+        setVersions(clearLoadingVersions)
         setOutcomes(rows => ({ ...rows, [id]: { phase: 'failed', update, message: String(error.message ?? '').replace(/^kode backend \(\d+\): /, '') || kodeT('操作失败，请重试。') } }))
       } finally { if (requestRef.current.generation === req.generation) setPending(undefined) }
     }

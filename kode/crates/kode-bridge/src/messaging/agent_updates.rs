@@ -100,15 +100,26 @@ impl Installation {
     }
 }
 
-fn fallback_cli_dirs(home: &Path) -> Vec<PathBuf> {
+fn fallback_cli_dirs_with_prefix(
+    home: &Path,
+    prefix_override: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
     #[cfg(unix)]
     {
         let mut dirs = Vec::new();
-        let prefix = std::env::var_os("KODE_CLI_PREFIX")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
+        let prefix = prefix_override
+            .and_then(|v| {
+                let text = v.to_string_lossy();
+                let trimmed = text.trim();
+                (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+            })
             .unwrap_or_else(|| home.join(".local"));
-        dirs.push(prefix.join("bin"));
+        let prefix_bin = prefix.join("bin");
+        let local_bin = home.join(".local/bin");
+        dirs.push(prefix_bin.clone());
+        if local_bin != prefix_bin {
+            dirs.push(local_bin);
+        }
         let data_root = if cfg!(target_os = "macos") {
             home.join("Library/Application Support/kode/extensions/data/kode.new-ui")
         } else {
@@ -133,9 +144,13 @@ fn fallback_cli_dirs(home: &Path) -> Vec<PathBuf> {
     }
     #[cfg(not(unix))]
     {
-        let _ = home;
+        let _ = (home, prefix_override);
         Vec::new()
     }
+}
+
+fn fallback_cli_dirs(home: &Path) -> Vec<PathBuf> {
+    fallback_cli_dirs_with_prefix(home, std::env::var_os("KODE_CLI_PREFIX").as_deref())
 }
 
 fn augment_path(base: OsString, home: &Path) -> OsString {
@@ -196,27 +211,47 @@ fn canonical_or_self(path: PathBuf) -> PathBuf {
     fs::canonicalize(&path).unwrap_or(path)
 }
 
-fn resolve_codex_home(profile: &Profile, home: &Path) -> PathBuf {
-    match profile
+fn parse_codex_home_value(raw: &str, home: &Path) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed == "~" {
+        return Some(home.to_path_buf());
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        return Some(home.join(rest));
+    }
+    let path = PathBuf::from(trimmed);
+    Some(if path.is_absolute() {
+        path
+    } else {
+        home.join(path)
+    })
+}
+
+fn resolve_codex_home_with_env(
+    profile: &Profile,
+    home: &Path,
+    inherited: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    if let Some(from_profile) = profile
         .env
         .get("CODEX_HOME")
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
+        .and_then(|value| parse_codex_home_value(value, home))
     {
-        Some("~") => home.to_path_buf(),
-        Some(raw) => match raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-            Some(rest) => home.join(rest),
-            None => {
-                let path = PathBuf::from(raw);
-                if path.is_absolute() {
-                    path
-                } else {
-                    home.join(path)
-                }
-            }
-        },
-        None => home.join(".codex"),
+        return from_profile;
     }
+    if let Some(from_host) =
+        inherited.and_then(|value| parse_codex_home_value(&value.to_string_lossy(), home))
+    {
+        return from_host;
+    }
+    home.join(".codex")
+}
+
+fn resolve_codex_home(profile: &Profile, home: &Path) -> PathBuf {
+    resolve_codex_home_with_env(profile, home, std::env::var_os("CODEX_HOME").as_deref())
 }
 
 fn is_local_bin_command(command: &Path, home: &Path, names: &[&str]) -> bool {
@@ -277,15 +312,16 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
     let mut env: Vec<(String, String)> = profile
         .env
         .iter()
-        .filter(|(key, _)| !key.eq_ignore_ascii_case("PATH"))
-        .map(|(key, value)| {
-            if key == "CODEX_HOME" {
-                (key.clone(), codex_home.to_string_lossy().into_owned())
-            } else {
-                (key.clone(), value.clone())
-            }
-        })
+        .filter(|(key, _)| !key.eq_ignore_ascii_case("PATH") && *key != "CODEX_HOME")
+        .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
+    if matches!(installer, Some(Installer::Codex))
+        || profile.env.contains_key("CODEX_HOME")
+        || std::env::var_os("CODEX_HOME")
+            .is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+    {
+        env.push(("CODEX_HOME".into(), codex_home.to_string_lossy().into_owned()));
+    }
     env.sort_by(|a, b| a.0.cmp(&b.0));
     Some(Installation {
         command,
@@ -952,7 +988,9 @@ mod tests {
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         }
         symlink(&target, &command).unwrap();
-        let path = augment_path(OsString::from("/nonexistent"), home.path());
+        let path = with_env_vars(&[("KODE_CLI_PREFIX", None), ("XDG_DATA_HOME", None)], || {
+            augment_path(OsString::from("/nonexistent"), home.path())
+        });
         let found = find_in_path(Path::new("codebuddy"), &path).unwrap();
         assert_eq!(found, command);
         let canonical = fs::canonicalize(&found).unwrap();
@@ -1112,37 +1150,41 @@ mod tests {
         symlink(&cursor_bin, local_bin.join("cursor-agent")).unwrap();
 
         let env = HashMap::from([("PATH".into(), local_bin.to_string_lossy().into_owned())]);
-        let codex = resolve(
-            &Profile {
-                id: "codex".into(),
-                executable: Some("codex".into()),
-                env: env.clone(),
+        let (codex, claude, cursor) = with_env_vars(
+            &[("CODEX_HOME", None), ("KODE_CLI_PREFIX", None)],
+            || {
+                let codex = resolve(
+                    &Profile {
+                        id: "codex".into(),
+                        executable: Some("codex".into()),
+                        env: env.clone(),
+                    },
+                    home.path(),
+                )
+                .unwrap();
+                let claude = resolve(
+                    &Profile {
+                        id: "claude".into(),
+                        executable: Some("claude".into()),
+                        env: env.clone(),
+                    },
+                    home.path(),
+                )
+                .unwrap();
+                let cursor = resolve(
+                    &Profile {
+                        id: "cursor".into(),
+                        executable: Some("cursor-agent".into()),
+                        env,
+                    },
+                    home.path(),
+                )
+                .unwrap();
+                (codex, claude, cursor)
             },
-            home.path(),
-        )
-        .unwrap();
+        );
         assert!(matches!(codex.installer, Some(Installer::Codex)));
-
-        let claude = resolve(
-            &Profile {
-                id: "claude".into(),
-                executable: Some("claude".into()),
-                env: env.clone(),
-            },
-            home.path(),
-        )
-        .unwrap();
         assert!(matches!(claude.installer, Some(Installer::Claude)));
-
-        let cursor = resolve(
-            &Profile {
-                id: "cursor".into(),
-                executable: Some("cursor-agent".into()),
-                env,
-            },
-            home.path(),
-        )
-        .unwrap();
         assert!(matches!(cursor.installer, Some(Installer::Cursor)));
     }
 
@@ -1184,15 +1226,17 @@ mod tests {
         symlink(&old_bin, &link_path).unwrap();
 
         // Without matching CODEX_HOME, the custom release directory is treated as manual (None)
-        let without_custom = resolve(
-            &Profile {
-                id: "default-codex".into(),
-                executable: Some("codex".into()),
-                env: HashMap::from([("PATH".into(), local_bin.to_string_lossy().into_owned())]),
-            },
-            home.path(),
-        )
-        .unwrap();
+        let without_custom = with_env_vars(&[("CODEX_HOME", None)], || {
+            resolve(
+                &Profile {
+                    id: "default-codex".into(),
+                    executable: Some("codex".into()),
+                    env: HashMap::from([("PATH".into(), local_bin.to_string_lossy().into_owned())]),
+                },
+                home.path(),
+            )
+            .unwrap()
+        });
         assert!(without_custom.installer.is_none());
 
         // With CODEX_HOME set on the profile, resolve recognizes Installer::Codex and preserves CODEX_HOME
@@ -1204,7 +1248,8 @@ mod tests {
                 ("CODEX_HOME".into(), expected_codex_home.clone()),
             ]),
         };
-        let installation = resolve(&profile, home.path()).unwrap();
+        let installation =
+            with_env_vars(&[("CODEX_HOME", None)], || resolve(&profile, home.path()).unwrap());
         assert!(matches!(installation.installer, Some(Installer::Codex)));
         assert_eq!(
             installation.version(work_root.path()).await,
@@ -1218,11 +1263,174 @@ mod tests {
             )
             .await
             .unwrap();
-        let upgraded = resolve(&profile, home.path()).unwrap();
+        let upgraded =
+            with_env_vars(&[("CODEX_HOME", None)], || resolve(&profile, home.path()).unwrap());
         assert!(matches!(upgraded.installer, Some(Installer::Codex)));
         assert_eq!(
             upgraded.version(work_root.path()).await,
             Some(Version::new(0, 180, 0))
         );
+    }
+
+    static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn with_env_vars<R>(vars: &[(&str, Option<&std::ffi::OsStr>)], f: impl FnOnce() -> R) -> R {
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        struct Restore(Vec<(String, Option<OsString>)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (key, prev) in self.0.drain(..) {
+                    match prev {
+                        Some(val) => std::env::set_var(&key, val),
+                        None => std::env::remove_var(&key),
+                    }
+                }
+            }
+        }
+        let saved: Vec<(String, Option<OsString>)> = vars
+            .iter()
+            .map(|(k, _)| ((*k).to_owned(), std::env::var_os(k)))
+            .collect();
+        let _restore = Restore(saved);
+        for (key, value) in vars {
+            match value {
+                Some(val) => std::env::set_var(key, val),
+                None => std::env::remove_var(key),
+            }
+        }
+        f()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_kode_cli_prefix_still_falls_back_to_user_local_bin() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let home = tempfile::tempdir().unwrap();
+        let custom_prefix = tempfile::tempdir().unwrap();
+        let prefix_bin = custom_prefix.path().join("bin");
+        let local_bin = home.path().join(".local/bin");
+        let codex_release = home.path().join(".codex/packages/standalone/releases/0.180.0");
+        for dir in [&prefix_bin, &local_bin, &codex_release] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let codex_bin = codex_release.join("codex");
+        fs::write(&codex_bin, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&codex_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&codex_bin, local_bin.join("codex")).unwrap();
+
+        // Direct helper check: [prefix/bin, ~/.local/bin, ...] without duplicates
+        let default_dirs = fallback_cli_dirs_with_prefix(home.path(), None);
+        assert_eq!(default_dirs[0], local_bin);
+        assert_eq!(
+            default_dirs.iter().filter(|d| *d == &local_bin).count(),
+            1,
+            "default ~/.local prefix does not duplicate ~/.local/bin"
+        );
+        let custom_dirs =
+            fallback_cli_dirs_with_prefix(home.path(), Some(custom_prefix.path().as_os_str()));
+        assert_eq!(custom_dirs[0], prefix_bin);
+        assert_eq!(custom_dirs[1], local_bin);
+
+        // End-to-end resolve() with GUI PATH missing ~/.local/bin and custom KODE_CLI_PREFIX set
+        let empty_gui_dir = home.path().join("gui-only-bin");
+        fs::create_dir_all(&empty_gui_dir).unwrap();
+        let installation = with_env_vars(
+            &[
+                ("KODE_CLI_PREFIX", Some(custom_prefix.path().as_os_str())),
+                ("PATH", Some(empty_gui_dir.as_os_str())),
+                ("CODEX_HOME", None),
+            ],
+            || {
+                resolve(
+                    &Profile {
+                        id: "builtin-codex".into(),
+                        executable: Some("codex".into()),
+                        env: HashMap::new(),
+                    },
+                    home.path(),
+                )
+                .expect("fallback_cli_dirs must locate ~/.local/bin/codex under custom KODE_CLI_PREFIX")
+            },
+        );
+        assert_eq!(installation.command, local_bin.join("codex"));
+        assert!(matches!(installation.installer, Some(Installer::Codex)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_codex_home_falls_back_to_host_env_expands_tilde_and_follows_dir_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let home = tempfile::tempdir().unwrap();
+        let real_store = tempfile::tempdir().unwrap();
+        let local_bin = home.path().join(".local/bin");
+        let release_dir = real_store
+            .path()
+            .join("packages/standalone/releases/0.180.0");
+        fs::create_dir_all(&local_bin).unwrap();
+        fs::create_dir_all(&release_dir).unwrap();
+
+        // Create a directory symlink inside home: ~/codex-symlink -> real_store
+        let symlinked_codex_home = home.path().join("codex-symlink");
+        symlink(real_store.path(), &symlinked_codex_home).unwrap();
+
+        let codex_bin = release_dir.join("codex");
+        fs::write(&codex_bin, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&codex_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&codex_bin, local_bin.join("codex")).unwrap();
+
+        let empty_profile = Profile {
+            id: "builtin-codex".into(),
+            executable: Some("codex".into()),
+            env: HashMap::from([("PATH".into(), local_bin.to_string_lossy().into_owned())]),
+        };
+
+        // 1. Tilde expansion + directory symlink via Host CODEX_HOME fallback ("~/codex-symlink")
+        let tilde_host = OsString::from("~/codex-symlink");
+        assert_eq!(
+            resolve_codex_home_with_env(&empty_profile, home.path(), Some(tilde_host.as_os_str())),
+            symlinked_codex_home
+        );
+        let from_host_tilde = with_env_vars(
+            &[("CODEX_HOME", Some(tilde_host.as_os_str()))],
+            || resolve(&empty_profile, home.path()).unwrap(),
+        );
+        assert!(
+            matches!(from_host_tilde.installer, Some(Installer::Codex)),
+            "Host CODEX_HOME=~/codex-symlink (symlinked directory) must resolve as Installer::Codex"
+        );
+        assert!(from_host_tilde.env.contains(&(
+            "CODEX_HOME".into(),
+            symlinked_codex_home.to_string_lossy().into_owned()
+        )));
+
+        // 2. Empty/whitespace profile.env.CODEX_HOME also falls back to Host CODEX_HOME
+        let blank_profile = Profile {
+            id: "blank-override".into(),
+            executable: Some("codex".into()),
+            env: HashMap::from([
+                ("PATH".into(), local_bin.to_string_lossy().into_owned()),
+                ("CODEX_HOME".into(), "   ".into()),
+            ]),
+        };
+        let abs_host = symlinked_codex_home.as_os_str();
+        let from_host_abs = with_env_vars(&[("CODEX_HOME", Some(abs_host))], || {
+            resolve(&blank_profile, home.path()).unwrap()
+        });
+        assert!(matches!(from_host_abs.installer, Some(Installer::Codex)));
+
+        // 3. Explicit profile.env.CODEX_HOME takes precedence over Host CODEX_HOME
+        let other_dir = home.path().join("unrelated-codex-home");
+        let explicit_profile = Profile {
+            id: "explicit-override".into(),
+            executable: Some("codex".into()),
+            env: HashMap::from([
+                ("PATH".into(), local_bin.to_string_lossy().into_owned()),
+                ("CODEX_HOME".into(), "~/codex-symlink".into()),
+            ]),
+        };
+        let explicit_wins = with_env_vars(&[("CODEX_HOME", Some(other_dir.as_os_str()))], || {
+            resolve(&explicit_profile, home.path()).unwrap()
+        });
+        assert!(matches!(explicit_wins.installer, Some(Installer::Codex)));
     }
 }

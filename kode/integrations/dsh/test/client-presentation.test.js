@@ -6135,22 +6135,29 @@ test('Agent version check reports after.issue as failure instead of up-to-date, 
     { id: 'builtin-codex', name: 'Codex', type: 'codex', origin: 'builtin', executable: 'codex', args: [], env: {} },
     { id: 'builtin-claude', name: 'Claude Code', type: 'claude', origin: 'builtin', executable: 'claude', args: [], env: {} },
     { id: 'builtin-agy', name: 'Antigravity', type: 'antigravity', origin: 'builtin', executable: 'agy', args: [], env: {} },
+    { id: 'builtin-cursor', name: 'Cursor', type: 'cursor', origin: 'builtin', executable: 'agent', args: [], env: {} },
+    { id: 'builtin-buddy', name: 'CodeBuddy', type: 'codebuddy', origin: 'builtin', executable: 'codebuddy', args: [], env: {} },
   ]
   const agentDirectory = {
     profiles,
     currentProfile: profiles[0],
     selectedProfileId: 'builtin-codex',
     configuredDefaultProfileId: 'builtin-codex',
-    supportedTypes: ['codex', 'claude', 'antigravity'],
+    supportedTypes: ['codex', 'claude', 'antigravity', 'cursor', 'codebuddy'],
     types: {
       codex: { name: 'Codex', executable: 'codex' },
       claude: { name: 'Claude Code', executable: 'claude' },
       antigravity: { name: 'Antigravity', executable: 'agy' },
+      cursor: { name: 'Cursor', executable: 'agent' },
+      codebuddy: { name: 'CodeBuddy', executable: 'codebuddy' },
     },
     sessionIsolation: {},
   }
   let codexAuthState = { installed: false, canInstall: true, canLogin: false, login: 'unknown' }
   let agyAuthState = { installed: false, canInstall: true, canLogin: false, login: 'unknown' }
+  let cursorAuthState = { installed: false, canInstall: true, canLogin: false, login: 'unknown' }
+  let buddyAuthState = { installed: false, canInstall: true, canLogin: false, login: 'unknown' }
+  let updateQueue = []
   let versionQueue = []
   const versionSignals = []
   const instances = new Map()
@@ -6176,9 +6183,16 @@ test('Agent version check reports after.issue as failure instead of up-to-date, 
             }),
           }
         }
+        if (body.action === 'update-agent') {
+          const responder = updateQueue.shift()
+          if (responder) return responder(body, options.signal)
+          return { ok: true, json: async () => ({}) }
+        }
         if (body.action === 'cli-auth-status') {
           if (body.profileId === 'builtin-codex') return { ok: true, json: async () => codexAuthState }
           if (body.profileId === 'builtin-agy') return { ok: true, json: async () => agyAuthState }
+          if (body.profileId === 'builtin-cursor') return { ok: true, json: async () => cursorAuthState }
+          if (body.profileId === 'builtin-buddy') return { ok: true, json: async () => buddyAuthState }
           return { ok: true, json: async () => ({ installed: true, canInstall: false, canLogin: true, login: 'signed-in' }) }
         }
       }
@@ -6373,6 +6387,72 @@ test('Agent version check reports after.issue as failure instead of up-to-date, 
   tree = mount()
   assert.match(visibleText(tree), /版本刷新服务暂时不可用/, 'refresh error is surfaced in Failure')
   assert.doesNotMatch(visibleText(rowOf(tree, 'Antigravity')), /未安装/)
+
+  // P2-2 (Direction A): Held check/update on Agent A (Antigravity) + Agent B (Cursor) finishes installing -> refresh(B) clears pending & transient checking/updating spinner
+  let rejectHeldCheck
+  versionQueue.push((_body, signal) => new Promise((_resolve, reject) => {
+    rejectHeldCheck = reject
+    signal?.addEventListener('abort', () => reject(new Error('aborted')))
+  }))
+  collect(rowOf(tree, 'Antigravity'), n => n.type === 'Button' && visibleText(n).trim() === '检查更新')[0].props.onClick()
+  tree = mount()
+  // While Antigravity check is held, pending='builtin-agy' disables update buttons and shows 检查中… / 正在检查更新…
+  assert.ok(collect(rowOf(tree, 'Antigravity'), n => n.type === 'Button' && visibleText(n).trim() === '检查中…')[0])
+  assert.equal(collect(rowOf(tree, 'Codex'), n => n.type === 'Button' && visibleText(n).trim() === '更新')[0].props.disabled, true)
+  assert.match(visibleText(rowOf(tree, 'Antigravity')), /正在检查更新…/)
+
+  // Now Cursor finishes installing -> triggers versionState.refresh('builtin-cursor') while Antigravity check is still held
+  cursorAuthState = { installed: true, canInstall: false, canLogin: true, login: 'signed-out' }
+  versionQueue.push(async () => ({
+    ok: true,
+    json: async () => ({
+      versions: {
+        'builtin-codex': { current: '0.180.0', latest: '0.181.0', updateAvailable: true },
+        'builtin-claude': { current: '2.1.0', issue: 'registry', updateAvailable: false },
+        'builtin-agy': { current: '1.4.0', latest: '1.4.0', updateAvailable: false },
+        'builtin-cursor': { current: '2026.12.04', latest: '2026.12.04', updateAvailable: false },
+        'builtin-buddy': { issue: 'missing' },
+      },
+    }),
+  }))
+  collect(rowOf(tree, 'Cursor'), n => n.type === 'Button' && visibleText(n).trim() === '安装 CLI')[0].props.onClick()
+  tree = mount()
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  collect(tree, n => n.type === 'Modal' && n.props?.className === 'kode-cli-access-dialog')[0]?.props?.onClose?.()
+  void rejectHeldCheck
+  tree = mount()
+
+  // Pending is cleared (Codex has updateAvailable:true so its 更新 button is enabled!) and Antigravity's transient 正在检查更新… spinner is gone
+  const codexUpdateBtn = collect(rowOf(tree, 'Codex'), n => n.type === 'Button' && visibleText(n).trim() === '更新')[0]
+  assert.ok(codexUpdateBtn)
+  assert.equal(codexUpdateBtn.props.disabled, false, 'preempted operate() must not leave pending permanently stuck')
+  assert.equal(collect(rowOf(tree, 'Antigravity'), n => n.type === 'Button' && visibleText(n).trim() === '检查中…').length, 0)
+  assert.doesNotMatch(visibleText(rowOf(tree, 'Antigravity')), /正在检查更新…/, 'preempted operate() clears transient checking outcome')
+  assert.match(visibleText(rowOf(tree, 'Cursor')), /v2026\.12\.04/)
+
+  // P2-2 (Direction B): Held refresh(CodeBuddy) with { loading: true } placeholder preempted by operate(Codex, update=true) that FAILS -> clears residual loading placeholder
+  buddyAuthState = { installed: true, canInstall: false, canLogin: true, login: 'signed-out' }
+  versionQueue.push((_body, signal) => new Promise((_resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(new Error('aborted')))
+  }))
+  collect(rowOf(tree, 'CodeBuddy'), n => n.type === 'Button' && visibleText(n).trim() === '安装 CLI')[0].props.onClick()
+  tree = mount()
+  await new Promise(resolve => setImmediate(resolve))
+  collect(tree, n => n.type === 'Modal' && n.props?.className === 'kode-cli-access-dialog')[0]?.props?.onClose?.()
+  tree = mount()
+  assert.match(visibleText(rowOf(tree, 'CodeBuddy')), /正在读取版本…/, 'CodeBuddy enters loading placeholder during refresh')
+
+  // Preempt that held refresh with an update on Codex that fails -> Codex reports 更新失败 AND CodeBuddy's { loading: true } placeholder is cleared to 版本未知
+  updateQueue.push(async () => ({ ok: false, status: 500, json: async () => ({ error: '更新源连接中断' }) }))
+  collect(rowOf(tree, 'Codex'), n => n.type === 'Button' && visibleText(n).trim() === '更新')[0].props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  tree = mount()
+  assert.match(visibleText(rowOf(tree, 'Codex')), /更新失败.*更新源连接中断/)
+  assert.doesNotMatch(visibleText(rowOf(tree, 'CodeBuddy')), /正在读取版本…/, 'failed preempting operate() clears residual loading placeholder')
+  assert.match(visibleText(rowOf(tree, 'CodeBuddy')), /版本未知/)
 
   for (const dispose of c.disposers) dispose()
 })
