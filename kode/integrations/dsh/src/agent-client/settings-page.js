@@ -240,7 +240,7 @@
     if (snapshot.permission === 'denied') return { tone: 'error', tag: '已阻止', title: '通知已被阻止', detail: '请在浏览器网站设置或 macOS 系统设置 → 通知中允许 DeepSeek Harness，然后返回此页。' }
     return { tone: snapshot.deliveryError ? 'error' : 'on', tag: snapshot.deliveryError ? '未能显示' : '已允许', title: snapshot.deliveryError ? '系统未能显示通知' : '已允许通知', detail: snapshot.deliveryError ? '请检查浏览器与系统的通知设置。' : undefined }
   }
-  function NotificationSettingsBody() {
+  function NotificationSettingsBody({ bare = false } = {}) {
     const service = avatarContext?.get('kodeNotifications')
     const subscribe = React.useCallback(fn => service?.subscribe(fn) ?? (() => {}), [service])
     const empty = React.useMemo(() => ({ permission: 'loading', completed: true, waiting: true, silentSubsessions: true }), [])
@@ -249,21 +249,32 @@
     const state = notificationState(snapshot)
     const run = async action => { setBusy(true); setError(''); try { await action() } catch (error) { setError(error.message || '无法打开通知设置，请手动前往系统设置。') } finally { setBusy(false) } }
     const tagTone = { on: 'success', system: 'success', error: 'error', checking: 'kind', off: 'kind' }[state.tone]
+    const rows = [
+      h('div', { className: 'kode-integration-row kode-notification-permission', 'data-tone': state.tone },
+        h('span', { className: 'kode-notification-state' },
+          h('strong', null, '系统通知', h(SettingsTag, { tone: tagTone, role: 'status', title: state.title, 'aria-label': state.title }, state.tag)),
+          state.detail && h('span', { className: 'kode-config-note' }, state.detail)),
+        (state.enable || state.system) && h('span', { className: 'kode-notification-actions' },
+          h(Button, { size: 'sm', variant: state.enable ? 'primary' : 'outline', disabled: busy, onClick: () => void run(() => state.enable ? service.enable() : service.openSettings()) },
+            busy ? '正在打开…' : state.enable ? '允许通知' : '前往系统设置'))),
+      ...[
+        { key: 'completed', label: '会话完成', detail: '主动停止和执行失败不提醒' },
+        { key: 'waiting', label: '等待操作', detail: '请求回答、计划确认或操作审批时提醒' },
+        { key: 'silentSubsessions', label: '子会话静默通知', detail: '子会话的完成与等待操作提醒不播放提示音，主会话不受影响' },
+      ].map(item => h('label', { className: 'kode-integration-row', key: item.key, title: item.detail },
+        h('span', null,
+          h('strong', null, item.label),
+          bare && h('span', { className: 'kode-config-note' }, item.detail)),
+        h('input', { type: 'checkbox', role: 'switch', checked: item.key === 'silentSubsessions' ? snapshot[item.key] !== false : snapshot[item.key], disabled: !service, onChange: event => service.update({ [item.key]: event.target.checked }) }))),
+    ]
+    if (bare) {
+      return h(React.Fragment, null,
+        ...rows,
+        error && h('div', { className: 'kode-general-notifications-error' }, h(Failure, { text: error })))
+    }
     return h(React.Fragment, null,
       h(SettingsTitle, { icon: IconInfoOutlineRegular, note: '管理 macOS 通知授权以及完成或等待操作时的提醒。' }, '系统通知'),
-      h('div', { className: 'kode-settings-card' },
-        h('div', { className: 'kode-integration-row kode-notification-permission', 'data-tone': state.tone },
-          h('span', { className: 'kode-notification-state' },
-            h('strong', null, '系统通知', h(SettingsTag, { tone: tagTone, role: 'status', title: state.title, 'aria-label': state.title }, state.tag)),
-            state.detail && h('span', { className: 'kode-config-note' }, state.detail)),
-          (state.enable || state.system) && h('span', { className: 'kode-notification-actions' },
-            h(Button, { size: 'sm', variant: state.enable ? 'primary' : 'outline', disabled: busy, onClick: () => void run(() => state.enable ? service.enable() : service.openSettings()) },
-              busy ? '正在打开…' : state.enable ? '允许通知' : '前往系统设置'))),
-        ...[
-          { key: 'completed', label: '会话完成', detail: '主动停止和执行失败不提醒' },
-          { key: 'waiting', label: '等待操作', detail: '请求回答、计划确认或操作审批时提醒' },
-          { key: 'silentSubsessions', label: '子会话静默通知', detail: '子会话的完成与等待操作提醒不播放提示音，主会话不受影响' },
-        ].map(item => h('label', { className: 'kode-integration-row', key: item.key, title: item.detail }, h('span', null, h('strong', null, item.label)), h('input', { type: 'checkbox', role: 'switch', checked: item.key === 'silentSubsessions' ? snapshot[item.key] !== false : snapshot[item.key], disabled: !service, onChange: event => service.update({ [item.key]: event.target.checked }) })))),
+      h('div', { className: 'kode-settings-card' }, ...rows),
       h(Failure, { text: error }))
   }
   function SidebarLayoutSettingsBody() {
@@ -283,33 +294,45 @@
           }))))
   }
   const settingsSections = [
-    ['account', '账号与设备'],
+    ['account', '设备与账号'],
     ['agents', 'Agent 与模型'],
-    ['collab', '协作与委派'],
+    ['collab', '委派'],
     ['worktrees', 'Worktree'],
     // i18n-allow-next-line: dictionary key; the heading and the nav label both resolve it through kodeT when rendered
-    ['memory', '共享记忆'],
-    ['sessions', '会话与通知'],
+    ['memory', '记忆'],
+    ['sessions', '会话', '会话（设置导航）'],
     ['personalization', '个性化'],
   ]
+  function resolveSettingsLabel(label, labelKey) {
+    if (!labelKey) return kodeT(label)
+    const translated = kodeT(labelKey)
+    return translated === labelKey ? kodeT(label) : translated
+  }
+  function isNotificationSettingsTarget(section) {
+    return section === 'notifications' || section === 'kode-notifications'
+  }
   function resolveSettingsSection(section) {
     const normalized = typeof section === 'string' && section.startsWith('kode-') ? section.slice(5) : section
+    if (normalized === 'notifications') return 'general'
     if (!normalized || ['account', 'devices', 'mobile', 'ssh'].includes(normalized)) return 'account'
     if (['agents', 'interface'].includes(normalized)) return 'agents'
     if (['collab', 'delegation', 'integrations', 'messaging'].includes(normalized)) return 'collab'
     if (['worktrees', 'worktree'].includes(normalized)) return 'worktrees'
     if (['memory', 'digest'].includes(normalized)) return 'memory'
-    if (['sessions', 'behavior', 'notifications'].includes(normalized)) return 'sessions'
+    if (['sessions', 'behavior'].includes(normalized)) return 'sessions'
     if (['personalization', 'appearance'].includes(normalized)) return 'personalization'
     return 'account'
   }
   function resolveExternalSettingsSection(section) {
     if (typeof section !== 'string' || !section || section === 'agent-presets') return 'kode-agents'
+    if (isNotificationSettingsTarget(section)) return 'general'
     if (!section.startsWith('kode-')) return section
-    return `kode-${resolveSettingsSection(section)}`
+    const resolved = resolveSettingsSection(section)
+    return resolved === 'general' ? 'general' : `kode-${resolved}`
   }
   function KodeSettings({ section, sessions, slots, close }) {
-    const active = section ? resolveSettingsSection(section) : resolveSettingsSection(requestedSettingsSection)
+    const resolvedSection = section ? resolveSettingsSection(section) : resolveSettingsSection(requestedSettingsSection)
+    const active = resolvedSection === 'general' ? 'account' : resolvedSection
     const { data: hosts } = useProjectHosts()
     const [serviceHost, setServiceHost] = useState(() => (active === 'account' && requestedServiceHost ? requestedServiceHost : 'local'))
     const [serviceBusy, setServiceBusy] = useState(false)
@@ -365,9 +388,8 @@
       memory: () => h('div', { className: 'kode-settings-group', 'aria-label': kodeT('共享记忆') },
         h(SharedMemorySettingsBody, { host: 'local', slots,
           action: typeof openMemoryPage === 'function' && h(Button, { size: 'sm', variant: 'outline', onClick: () => openMemoryPage({ host: 'local', tab: 'facts' }) }, kodeT('打开共享记忆 ↗')) })),
-      sessions: () => h(React.Fragment, null,
-        h('div', { className: 'kode-settings-group', 'aria-label': '会话生命周期' }, h(SessionBehaviorSettings, { host: 'local', slots })),
-        h('div', { className: 'kode-settings-group', 'aria-label': '系统通知' }, h(NotificationSettingsBody))),
+      sessions: () => h('div', { className: 'kode-settings-group', 'aria-label': '会话生命周期' },
+        h(SessionBehaviorSettings, { host: 'local', slots })),
       personalization: () => h(React.Fragment, null,
         typeof SidebarLayoutSettingsBody === 'function' && h('div', { className: 'kode-settings-group', 'aria-label': '侧边栏布局' }, h(SidebarLayoutSettingsBody)),
         typeof AvatarRulesSettings === 'function' && h('div', { className: 'kode-settings-group', 'aria-label': '会话头像规则' }, h(AvatarRulesSettings, { host: 'local' })),
@@ -375,7 +397,8 @@
           h(SettingsTitle, { icon: IconPersonalizationOutlineRegular, note: '设置全局会话背景展示偏好，或为当前会话单独覆盖头像与背景。' }, '头像与会话背景'),
           h('div', { className: 'kode-settings-card kode-settings-card-padded' }, h(PersonalizationSettings, { sessions, close })))),
     }
-    const title = settingsSections.find(([id]) => id === active)?.[1]
+    const sectionEntry = settingsSections.find(([id]) => id === active)
+    const title = sectionEntry && resolveSettingsLabel(sectionEntry[1], sectionEntry[2])
     return h('div', { ref: root, className: 'kode-settings-page kode-agent-settings kode-settings-flat' },
       h('section', { id: `kode-settings-${active}`, className: 'kode-settings-section', tabIndex: -1, 'aria-label': title },
         title && h('h2', { className: 'kode-settings-section-title' }, title),
@@ -388,15 +411,61 @@
   function KodeMemorySettings(props) { return KodeSettings({ ...props, section: 'memory' }) }
   function KodeSessionsSettings(props) { return KodeSettings({ ...props, section: 'sessions' }) }
   function KodePersonalizationSettings(props) { return KodeSettings({ ...props, section: 'personalization' }) }
+  function GeneralNotificationSettings() {
+    const root = React.useRef ? React.useRef(null) : { current: null }
+    useEffect(() => {
+      let frameId
+      const cancelFrame = () => {
+        if (frameId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(frameId)
+          frameId = undefined
+        }
+      }
+      const focusNotifications = () => {
+        if (requestedSettingsSection !== 'notifications') return
+        requestedSettingsSection = undefined
+        const target = root.current
+        if (!target) return
+        const reveal = () => {
+          frameId = undefined
+          target.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+          target.focus?.({ preventScroll: true })
+        }
+        cancelFrame()
+        if (typeof requestAnimationFrame === 'function') frameId = requestAnimationFrame(reveal)
+        else reveal()
+      }
+      focusNotifications()
+      const cleanup = () => {
+        cancelFrame()
+        if (requestedSettingsSection === 'notifications') requestedSettingsSection = undefined
+      }
+      if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return cleanup
+      window.addEventListener('kode-settings-navigate', focusNotifications)
+      return () => {
+        cleanup()
+        window.removeEventListener('kode-settings-navigate', focusNotifications)
+      }
+    }, [])
+    return h('div', {
+      ref: root,
+      id: 'kode-general-notifications',
+      className: 'kode-general-notifications',
+      'data-kode-general-notifications': 'true',
+      role: 'group',
+      'aria-label': kodeT('系统通知'),
+      tabIndex: -1,
+    }, h(NotificationSettingsBody, { bare: true }))
+  }
   // Whole-number orders 1..7 sit between the shell's own sections (general 0, models 10), so no row shares an order.
   const kodeSettingsSections = [
-    { id: 'kode-account', section: 'account', order: 1, label: '账号与设备', component: KodeAccountSettings, icon: ({ size = 16 } = {}) => h(IconShieldOutlineMedium, { size }) },
+    { id: 'kode-account', section: 'account', order: 1, label: '设备与账号', component: KodeAccountSettings, icon: ({ size = 16 } = {}) => h(IconShieldOutlineMedium, { size }) },
     { id: 'kode-agents', section: 'agents', order: 2, label: 'Agent 与模型', component: KodeAgentsSettings, icon: ({ size = 16 } = {}) => h(IconAgentPresetOutlineMedium, { size }) },
-    { id: 'kode-collab', section: 'collab', order: 3, label: '协作与委派', component: KodeCollabSettings, icon: ({ size = 16 } = {}) => h(IconHubOutlineMedium, { size }) },
+    { id: 'kode-collab', section: 'collab', order: 3, label: '委派', component: KodeCollabSettings, icon: ({ size = 16 } = {}) => h(IconHubOutlineMedium, { size }) },
     { id: 'kode-worktrees', section: 'worktrees', order: 4, label: 'Worktree', component: KodeWorktreesSettings, icon: ({ size = 16 } = {}) => h(IconBranchOutlineMedium, { size }) },
     // i18n-allow-next-line: dictionary key; the nav label resolves it through kodeT(section.label) when rendered
-    { id: 'kode-memory', section: 'memory', order: 5, label: '共享记忆', component: KodeMemorySettings, icon: ({ size = 16 } = {}) => memoryIcon(size) },
-    { id: 'kode-sessions', section: 'sessions', order: 6, label: '会话与通知', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
+    { id: 'kode-memory', section: 'memory', order: 5, label: '记忆', component: KodeMemorySettings, icon: ({ size = 16 } = {}) => memoryIcon(size) },
+    { id: 'kode-sessions', section: 'sessions', order: 6, label: '会话', labelKey: '会话（设置导航）', component: KodeSessionsSettings, icon: ({ size = 16 } = {}) => h(IconNewChatOutlineMedium, { size }) },
     { id: 'kode-personalization', section: 'personalization', order: 7, label: '个性化', component: KodePersonalizationSettings, icon: ({ size = 16 } = {}) => h(IconSparkleMedium, { size }) },
   ]
   function DefaultModelSettings({ data, disabled, onChange, note = true }) {

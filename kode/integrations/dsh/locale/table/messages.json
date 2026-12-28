@@ -4162,6 +4162,15 @@
       "pt": "Notificações da sessão",
       "ru": "Уведомления сессии"
     },
+    "会话（设置导航）": {
+      "en": "Sessions",
+      "ja": "セッション",
+      "es": "Sesiones",
+      "fr": "Sessions",
+      "de": "Sitzungen",
+      "ru": "Сессии",
+      "pt": "Sessões"
+    },
     "低延迟执行档位（支持的模型生效）": {
       "en": "Low-latency tier (effective on supported models)",
       "ja": "低遅延モード（対応モデルで有効）",
@@ -22118,6 +22127,15 @@
       "de": "Gerät",
       "ru": "Устройство",
       "pt": "Dispositivo"
+    },
+    "设备与账号": {
+      "en": "Devices",
+      "ja": "デバイス",
+      "es": "Dispositivos",
+      "fr": "Appareils",
+      "de": "Geräte",
+      "ru": "Устройства",
+      "pt": "Dispositivos"
     },
     "设备目录响应无效": {
       "en": "Invalid device directory response"
