@@ -341,12 +341,18 @@ test('registerPaApi proxies GET /revisions and POST /revisions/:id/revert', asyn
 test('PA policy, files and calendar archive accept only supported methods and names', () => {
   const route = (method, tail) => resolvePaBackendRoute(method, '/api/kode/pa/' + tail, new URLSearchParams())
   for (const tail of ['config', 'git', 'git/sync', 'files/AGENT.md', 'files/SOP.md', 'files/MEMORY.md', 'reflections', 'reflections/2024-02-29', 'reflections/run']) {
-    const allowed = (tail === 'reflections/run' || tail === 'git/sync') ? ['POST'] : tail.startsWith('reflections') ? ['GET'] : ['GET', 'PUT']
+    const allowed = (tail === 'reflections/run' || tail === 'git/sync') ? ['POST']
+      : (tail === 'files/MEMORY.md' || tail.startsWith('reflections')) ? ['GET'] : ['GET', 'PUT']
     for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
       assert.deepEqual(route(method, tail), allowed.includes(method)
         ? { method, path: '/api/v1/pa/' + tail, hasBody: method !== 'GET' } : null)
     }
   }
+  // The retired PA index stays readable for migration hints, but writes are no longer proxied.
+  assert.deepEqual(route('GET', 'files/MEMORY.md'), { method: 'GET', path: '/api/v1/pa/files/MEMORY.md', hasBody: false })
+  assert.equal(route('PUT', 'files/MEMORY.md'), null)
+  assert.deepEqual(route('PUT', 'files/AGENT.md'), { method: 'PUT', path: '/api/v1/pa/files/AGENT.md', hasBody: true })
+  assert.deepEqual(route('PUT', 'files/SOP.md'), { method: 'PUT', path: '/api/v1/pa/files/SOP.md', hasBody: true })
   for (const tail of ['files/CLAUDE.md', 'files/../AGENT.md', 'files/%2FSOP.md', 'reflections/2025-02-29', 'reflections/2025-1-01', 'git/unknown']) {
     assert.equal(route('GET', tail), null)
   }

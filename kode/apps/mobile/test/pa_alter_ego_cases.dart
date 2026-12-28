@@ -336,12 +336,28 @@ void _alterCases() {
     await tester.tap(find.byTooltip('替身'));
     await settle();
     await capture('02-mobile-pa-alter-ego-files');
+    // File switcher has only AGENT.md / SOP.md; MEMORY.md editing is retired.
+    expect(
+      tester
+          .widget<GlassSegmentedControl<String>>(
+            find.byType(GlassSegmentedControl<String>),
+          )
+          .segments
+          .map((segment) => segment.value),
+      ['AGENT.md', 'SOP.md'],
+    );
+    expect(find.byKey(const ValueKey('pa-alter-file-AGENT.md')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-alter-file-SOP.md')), findsOneWidget);
+    expect(find.text('MEMORY.md'), findsNothing);
+    expect(find.byKey(const ValueKey('pa-legacy-memory-notice')), findsOneWidget);
+    expect(find.text(AppStrings.chinese.paLegacyMemoryNotice), findsOneWidget);
     for (final name in ['AGENT.md', 'SOP.md']) {
       await tap(name);
       await tester.enterText(find.byType(TextFormField), 'updated $name');
       await tap('保存');
       expect(api.files[name], 'updated $name');
     }
+    expect(api.files['MEMORY.md'], '# 记忆');
     api.conflict = true;
     await tester.enterText(find.byType(TextFormField), 'draft');
     await tap('保存');
@@ -548,6 +564,44 @@ void _alterCases() {
         api.config['name'] = 'PA';
       }
 
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
+  });
+
+  testWidgets('MEMORY.md notice appears only for handwritten legacy content', (
+    tester,
+  ) async {
+    for (final (:content, :notice) in [
+      (content: '# 长期经验与决策偏好索引\n\n', notice: false),
+      (content: '# 长期经验与决策偏好索引\n\n手写：先测后改，严格门禁', notice: true),
+    ]) {
+      final api = _AlterApi();
+      api.files['MEMORY.md'] = content;
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(path: '/pa', builder: (_, _) => const PaCockpitScreen()),
+        ],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('替身'));
+      await tester.pumpAndSettle();
+
+      // No MEMORY.md editor/segment exists in either case; read-only notice
+      // is the only possible UI for legacy handwritten content.
+      expect(find.byKey(const ValueKey('pa-alter-file-MEMORY.md')), findsNothing);
+      expect(find.text('MEMORY.md'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('pa-legacy-memory-notice')),
+        notice ? findsOneWidget : findsNothing,
+      );
+      if (notice) {
+        expect(find.text(AppStrings.chinese.paLegacyMemoryNotice), findsOneWidget);
+      }
+      expect(api.files['MEMORY.md'], content);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     }

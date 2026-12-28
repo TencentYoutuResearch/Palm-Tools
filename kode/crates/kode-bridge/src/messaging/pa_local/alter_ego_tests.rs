@@ -45,7 +45,9 @@ async fn alter_ego_local_documents_and_review() {
     );
 
     assert_eq!(config["reflection_cron"], "0 23 * * *");
-    assert!(dir.join("CLAUDE.md").is_file());
+    assert!(!dir.join("CLAUDE.md").exists());
+    assert!(!dir.join("MEMORY.md").exists());
+    assert!(!dir.join("signal_queue.jsonl").exists());
     for path in [
         "files/..",
         "files/../AGENT.md",
@@ -109,28 +111,18 @@ async fn alter_ego_local_documents_and_review() {
         resource(&hub, "files/SOP.md", None).unwrap()["content"],
         prior["content"]
     );
-    let memory = resource(&hub, "files/MEMORY.md", None).unwrap();
-    let empty = resource(
-        &hub,
-        "files/MEMORY.md",
-        Some(&json!({"expected_version":memory["version"],"content":""})),
-    )
-    .unwrap();
-    assert_eq!(empty["content"], "");
-    let records = ext::pa_revision_view(&ctx, None, false).unwrap();
-    let id = records["revisions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["payload"]["name"] == "MEMORY.md")
-        .unwrap()["revision_id"]
-        .as_str()
-        .unwrap();
-    fs::write(dir.join("MEMORY.md"), memory["content"].as_str().unwrap()).unwrap();
-    ext::pa_revision_view(&ctx, Some(id), false).unwrap();
+    // A legacy hand-written MEMORY.md is still readable for migration, but
+    // there is no second memory editor: writes are refused.
+    fs::write(dir.join("MEMORY.md"), "# legacy notes\n").unwrap();
     assert_eq!(
         resource(&hub, "files/MEMORY.md", None).unwrap()["content"],
-        memory["content"]
+        "# legacy notes\n"
+    );
+    assert_eq!(
+        resource(&hub, "files/MEMORY.md", Some(&json!({"content":"new"})))
+            .unwrap_err()
+            .0,
+        403
     );
     let repo = tmp.path().join("repo");
     fs::create_dir_all(repo.join("src")).unwrap();
@@ -176,21 +168,10 @@ async fn alter_ego_local_documents_and_review() {
         "<pa-reflection>重做",
         "hello",
     ] {
-        assert!(!pa_reflection::signal(&hub, text, "", "", ""));
+        assert!(!pa_reflection::correction_hint(text));
     }
-    assert_eq!(
-        fs::read_to_string(dir.join("signal_queue.jsonl")).unwrap(),
-        ""
-    );
-    for _ in 0..2 {
-        assert!(pa_reflection::signal(
-            &hub,
-            "不对，必须本地优先",
-            "password=123",
-            "",
-            "reviewer"
-        ))
-    }
+    assert!(pa_reflection::correction_hint("不对，必须本地优先"));
+    let sop_before = resource(&hub, "files/SOP.md", None).unwrap()["content"].clone();
     let run = |dry| {
         crate::mobile_setup::execute(
             ctx.clone(),
@@ -203,55 +184,61 @@ async fn alter_ego_local_documents_and_review() {
     let (status, report) = run(false).await;
     assert_eq!(status, 200, "{report}");
     assert_eq!(report["summary"]["rework_wasted_tokens"], 70);
-    assert_eq!(report["summary"]["proposals_created_count"], 1);
-    assert_eq!(report["summary"]["sop_updates_count"], 1);
+    assert_eq!(report["summary"]["proposals_created_count"], 2);
+    assert_eq!(report["summary"]["sop_updates_count"], 0);
     assert!(report["digest"].to_string().len() <= 8192);
     assert!(report["markdown"].as_str().unwrap().contains("四维 Token"));
     assert!(dir
         .join("reflections")
         .join(format!("{}.md", report["date"].as_str().unwrap()))
         .is_file());
-    assert!(fs::read_to_string(dir.join("SOP.md"))
-        .unwrap()
-        .contains("本地优先"));
+    // Daily review never distills user text into SOP.md; hotspots only produce
+    // approval-gated proposals.
+    assert_eq!(resource(&hub, "files/SOP.md", None).unwrap()["content"], sop_before);
+    assert!(!fs::read_to_string(dir.join("SOP.md")).unwrap().contains("本地优先"));
     let proposals = ext::pa_proposals(&hub, true).unwrap();
-    assert_eq!(proposals[0].category, "architecture_smell");
-    assert!(proposals[0].evidence.contains("fix: a"));
+    let smell = proposals.iter().find(|p| p.category == "architecture_smell").unwrap();
+    assert!(smell.evidence.contains("fix: a"));
+    let dod = proposals.iter().find(|p| p.category == "verification_dod").unwrap();
+    assert!(dod.payload["config"][0]["rule"].as_str().unwrap().contains("验收"));
     assert_eq!(run(false).await.1["summary"]["proposals_created_count"], 0);
-    ext::pa_review(&hub, &proposals[0].id, "approve_once", None).unwrap();
+    ext::pa_review(&hub, &smell.id, "approve_once", None).unwrap();
 }
 
 #[tokio::test]
-async fn batch_signal_threshold_dedup_and_delta() {
+async fn reflection_never_writes_sop_without_approval() {
     let tmp = tempfile::tempdir().unwrap();
     let ctx = crate::build_test_ctx(crate::Config::default(), "fixture".into());
     let hub = Hub::open(
         super::super::Config {
-            node_id: "batch-test".into(),
-            database: tmp.path().join("batch.sqlite"),
+            node_id: "reflection-test".into(),
+            database: tmp.path().join("reflection.sqlite"),
             peers: vec![],
         },
         &ctx,
     )
     .unwrap();
-    resource(&hub, "config", Some(&json!({"signal_batch_threshold":2}))).unwrap();
-    let snapshot = || PaProfilePromptSlice {
-        documents: super::super::pa_home::prompt(&hub),
-        ..Default::default()
-    };
-    let queue_path = tmp.path().join("pa/signal_queue.jsonl");
-    fs::write(&queue_path, "{broken\n").unwrap();
-    let long = format!("/tmp/{}", "w".repeat(210));
-    pa_reflection::scoped_signal(
-        &hub,
-        "必须记得 private",
-        "",
-        &long,
-        "qa",
-        "session",
-        "runtime",
-    );
-    assert!(!fs::read_to_string(&queue_path).unwrap().contains("broken"));
+    // The old signal queue is gone: corrections are classified locally for
+    // the evaluation ledger only, and no SOP.md entry can be distilled.
+    assert!(pa_reflection::correction_hint("不对，必须本地优先"));
+    assert!(!pa_reflection::correction_hint("<pa-reflection>重做"));
+    assert!(!pa_reflection::correction_hint("Kode session message x from n/s:\n必须重做"));
+    let queue = tmp.path().join("pa/signal_queue.jsonl");
+    assert!(!queue.exists());
+    let sop_before = resource(&hub, "files/SOP.md", None).unwrap()["content"].clone();
+    let (status, report) = crate::mobile_setup::execute(
+        ctx.clone(),
+        "pa.documents",
+        json!({"method":"POST","path":"reflections/run","body":{}}),
+    )
+    .await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["summary"]["sop_updates_count"], 0);
+    assert!(report["markdown"].as_str().unwrap().contains("用户批准后"));
+    assert_eq!(resource(&hub, "files/SOP.md", None).unwrap()["content"], sop_before);
+    assert!(!queue.exists());
+    // Private scopes no longer need a queue purge; the host-side digest gate
+    // reads them from the authoritative profile.
     let (revision, mut state) = load(&hub.store).unwrap();
     state.profile.private_scopes.push(PaPrivateScope {
         scope_kind: kode_relay_protocol::PaPrivateScopeKind::Session,
@@ -259,41 +246,8 @@ async fn batch_signal_threshold_dedup_and_delta() {
         pa_private: true,
     });
     save(&hub.store, revision, &state).unwrap();
-    pa_reflection::purge(&hub).unwrap();
-    assert_eq!(fs::read_to_string(&queue_path).unwrap(), "");
-    let (revision, mut state) = load(&hub.store).unwrap();
-    state.profile.private_scopes.clear();
-    save(&hub.store, revision, &state).unwrap();
-    let before = snapshot();
-    pa_reflection::signal(&hub, "必须记得 review", "password=hidden", "", "");
-    assert!(snapshot().delta(&before, 1).is_none());
-    pa_reflection::signal(&hub, "必须记得 review", "password=hidden", "", "");
-    let after = snapshot();
-    let delta = after.delta(&before, 2).unwrap();
-    assert!(delta.contains("<pa-profile-delta") && delta.contains("必须记得 review"));
-    assert!(!delta.contains("AGENT.md") && !delta.contains("MEMORY.md"));
-    assert!(after.delta(&after, 2).is_none());
-    let sop = resource(&hub, "files/SOP.md", None).unwrap();
-    assert_eq!(
-        sop["content"]
-            .as_str()
-            .unwrap()
-            .matches("必须记得 review")
-            .count(),
-        1
-    );
-    let queue = fs::read_to_string(tmp.path().join("pa/signal_queue.jsonl")).unwrap();
-    assert!(!queue.contains("hidden"));
-    assert!(queue
-        .lines()
-        .all(|l| serde_json::from_str::<Value>(l).unwrap()["consumed"] == true));
-    let bad = resource(
-        &hub,
-        "files/SOP.md",
-        Some(&json!({"content":"stale","expected_sha256":"no"})),
-    )
-    .unwrap_err();
-    assert_eq!(bad.0, 409);
+    assert_eq!(super::super::pa_local::private_session_ids(&hub), vec!["runtime".to_owned()]);
+    // The reflection lock still guards concurrent runs.
     let _busy = hub.reflection_lock.lock().await;
     assert_eq!(
         pa_reflection::run(&ctx, &hub, json!({}), false)

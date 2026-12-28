@@ -20,7 +20,7 @@ use crate::{ApiError, Ctx};
 const DOCUMENT: &str = "pa-local";
 /// PA main sessions start with full access. `bypassPermissions` is the DSH/Kode
 /// session/delegation enum; runtime sessions map it to `danger-full-access`.
-pub(super) const PA_SESSION_PERMISSION_MODE: &str = "bypassPermissions";
+pub(crate) const PA_SESSION_PERMISSION_MODE: &str = "bypassPermissions";
 static DISPATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub(super) static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -1150,18 +1150,6 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
         .receipts
         .insert(message.message_id.clone(), receipt.clone());
     save(&hub.store, revision, &state)?;
-    if message.context_proposal_id.is_none() {
-        let runtime = session_id.to_string();
-        let (session, workspace) = ctx.sessions.lock().get(&session_id)
-            .map(|s| (s.session_id.clone().unwrap_or_default(), s.cwd.clone()))
-            .unwrap_or_else(|| (
-                receipt["session_id"].as_str().unwrap_or_default().to_owned(),
-                pa_cwd(ctx, &state.profile).unwrap_or_default(),
-            ));
-        if let Some(path) = workspace.to_str() {
-            super::pa_reflection::scoped_signal(hub, &message.text, "", path, "pa", &session, &runtime);
-        }
-    }
     crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
     Ok(receipt)
 }
@@ -1215,10 +1203,35 @@ pub(crate) fn read_cached_profile(ctx: &Ctx) -> PaCognitiveProfile {
     load(&local.store).unwrap().1.profile
 }
 
-async fn save_profile_memory(ctx: &Ctx, profile: &PaCognitiveProfile) -> Result<(), ApiError> {
-    let Some(memory) = ctx.effective_memory() else { return Ok(()) };
-    let mut memory = memory.store.lock().await;
-    memory.sync_pa_profile(profile).map_err(fail)
+/// Session ids the owner marked private in the PA cognitive profile. The host
+/// publishes these to the DSH digest catalog so private turns never leave the
+/// client; the host re-checks the full scope list before admitting anything.
+pub(super) fn private_session_ids(hub: &Hub) -> Vec<String> {
+    use kode_relay_protocol::PaPrivateScopeKind;
+    let Ok((_, state)) = load(&hub.store) else {
+        return Vec::new();
+    };
+    state
+        .profile
+        .private_scopes
+        .iter()
+        .filter(|scope| scope.pa_private && scope.scope_kind == PaPrivateScopeKind::Session)
+        .map(|scope| scope.scope_id.clone())
+        .collect()
+}
+
+/// Last-resort gate for host-side memory pipelines (auto digest, user norms).
+/// Unlike the catalog list this also covers private workspaces.
+pub(super) fn private_host_session(
+    hub: &Hub,
+    session: &str,
+    runtime: &str,
+    workspace: &str,
+) -> bool {
+    let Ok((_, state)) = load(&hub.store) else {
+        return false;
+    };
+    private(&state.profile, session, runtime, workspace)
 }
 
 async fn sync_profile(ctx: &Ctx, store: &super::store::Store) -> Result<PaCognitiveProfile, ApiError> {
@@ -1279,7 +1292,6 @@ async fn sync_profile(ctx: &Ctx, store: &super::store::Store) -> Result<PaCognit
     }
     merge_profile(&mut state.profile, cloud, &device, &store.node_id);
     if newly_bound || state.profile != before || old_version != state.relay_profile_version {
-        save_profile_memory(ctx, &state.profile).await?;
         save(store, revision, &state)?;
         if let Some(hub) = ctx.node_hub.lock().upgrade() {
             if before.dod_rules != state.profile.dod_rules
@@ -1288,9 +1300,6 @@ async fn sync_profile(ctx: &Ctx, store: &super::store::Store) -> Result<PaCognit
                 || before.episode_tombstones != state.profile.episode_tombstones
             {
                 super::pa_git_sync::changed(&hub);
-            }
-            if before.private_scopes != state.profile.private_scopes {
-                super::pa_reflection::purge(&hub).map_err(|e| ApiError::BadRequest(e.1))?;
             }
         }
     }
@@ -1429,19 +1438,15 @@ pub(crate) async fn update_profile(
         });
         state.profile.private_scopes.push(scope);
     }
-    if !tastes.is_empty() || !rules.is_empty() {
-        let memory = ctx
-            .effective_memory()
-            .ok_or_else(|| ApiError::ServiceUnavailable("PA memory vault is unavailable".into()))?;
-        let mut memory = memory.store.lock().await;
-        for (slot, text) in tastes {
-            memory.save_pa_taste(slot, &text).map_err(fail)?;
-        }
-        for rule in rules {
-            memory.save_pa_dod(&rule).map_err(fail)?;
-            state.profile.dod_rules.retain(|old| old.id != rule.id);
-            state.profile.dod_rules.push(rule);
-        }
+    // The account/relay profile is the single source of truth. PA preferences
+    // used to be mirrored into kode-memory facts here; those mirrors stay in
+    // old vaults as read-only compatibility rows and are hidden from the owner.
+    for (slot, text) in tastes {
+        state.profile.taste_slots.insert(slot, text);
+    }
+    for rule in rules {
+        state.profile.dod_rules.retain(|old| old.id != rule.id);
+        state.profile.dod_rules.push(rule);
     }
     if op.dod_rules.is_some() {
         op.dod_rules = Some(state.profile.dod_rules.clone());
@@ -1452,7 +1457,6 @@ pub(crate) async fn update_profile(
     drop(_write);
     if let Some(hub) = ctx.node_hub.lock().upgrade() {
         super::pa_git_sync::changed(&hub);
-        super::pa_reflection::purge(&hub).map_err(|e| ApiError::BadRequest(e.1))?;
     }
     let profile = sync_profile(&ctx, &local.store).await?;
     crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
@@ -1733,16 +1737,10 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
                         context.remove(&event.session_id);
                         continue;
                     }
-                    let signal = super::pa_reflection::scoped_signal(
-                        &hub,
-                        text,
-                        context.get(&event.session_id).map_or("", String::as_str),
-                        &workspace,
-                        &bot_id,
-                        &session,
-                        &runtime,
-                    );
-                    *user_turns.entry(event.session_id).or_default() |= signal;
+                    // The PA ledger only needs the correction signal. User
+                    // norms are admitted by kode_memory::signals, never here.
+                    *user_turns.entry(event.session_id).or_default() |=
+                        super::pa_reflection::correction_hint(text);
                     let text = text.trim_start().to_lowercase();
                     let redo = ["please redo ", "redo this", "重新做", "请重做", "撤回上一"]
                         .iter().any(|signal| text.starts_with(signal));
@@ -2174,9 +2172,6 @@ pub(crate) async fn review_local(
         super::ext::Error(StatusCode::NOT_FOUND, "Local proposal not found".into())
     })?;
     let proposal = super::ext::pa_review(hub, id, &input.action, input.expected_version)?;
-    if input.action == "ignore_demote" {
-        super::pa_reflection::signal(hub, "拒绝提案", &proposal.category, "", "pa");
-    }
     if input.action == "discuss_with_pa" {
         let proposed = PaInboxMessage {
             message_id: uuid::Uuid::new_v4().to_string(),
@@ -2334,9 +2329,6 @@ pub(super) fn restore_git_profile(
     });
     save(&hub.store, revision, &state).map_err(ext_storage_error)?;
     if let Some(ctx) = hub.ctx.upgrade() {
-        tokio::runtime::Handle::current()
-            .block_on(save_profile_memory(&ctx, &state.profile))
-            .map_err(ext_storage_error)?;
         crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
     }
     Ok(())

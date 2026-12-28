@@ -5044,6 +5044,7 @@ async fn memory_search(
             include_deprecated: false,
             current_path: None,
             include_staged: false,
+            exclude_pa_mirrors: false,
         })
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let items = hits.clone();

@@ -977,16 +977,14 @@ async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Valu
     let key = format!("{}{}", kode_relay_protocol::DISPATCH_CREATE_KEY_PREFIX, store::digest(&format!("{}\n{id}\n{}", hub.node_id(), supplied_key.unwrap_or_default())));
     let mut brief = args["task"].as_str()
         .unwrap_or(args["title"].as_str().unwrap_or_default()).to_owned();
-    let memory = hub.memory.lock().clone();
-    if let Some(memory) = memory {
-        match memory.store.lock().await.pa_dispatch_rules(args["task_type"].as_str()) {
-            Ok(rules) if !rules.is_empty() => {
-                brief.push_str("\n\nPA preferences and verification requirements\n");
-                brief.push_str(&rules.join("\n"));
-            }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "could not load PA dispatch rules"),
+    // The PA account profile is authoritative. `pa_partner_dispatch` uses the
+    // same brief so every dispatch path reads the same taste/DoD source.
+    match crate::messaging::pa_local::preference_brief(hub, args["task_type"].as_str()) {
+        Ok(preferences) => {
+            brief.push_str("\n\nPA preferences and verification requirements\n");
+            brief.push_str(&preferences);
         }
+        Err(error) => tracing::warn!(?error, "could not load PA preferences"),
     }
     let request = json!({
         "title": args["title"].as_str().unwrap_or("Unified Dispatch"),

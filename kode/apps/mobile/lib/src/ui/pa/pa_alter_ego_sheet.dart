@@ -26,7 +26,21 @@ class PaAlterEgoScreen extends ConsumerStatefulWidget {
 }
 
 class _AlterState extends ConsumerState<PaAlterEgoScreen> {
-  static const names = ['AGENT.md', 'SOP.md', 'MEMORY.md'];
+  static const names = ['AGENT.md', 'SOP.md'];
+  // The backend still serves MEMORY.md read-only for compatibility. Its
+  // editing entry is retired: only handwritten legacy content gets a notice.
+  static const _legacyMemoryFile = 'MEMORY.md';
+  static const _legacyMemoryHeading = '# 长期经验与决策偏好索引';
+
+  /// True when the user wrote anything beyond the generated title / whitespace.
+  static bool hasLegacyMemoryContent(String content) {
+    final lines = content.split(RegExp(r'\r?\n'));
+    final body = lines.isNotEmpty && lines.first.trim() == _legacyMemoryHeading
+        ? lines.skip(1).join('\n')
+        : content;
+    return body.trim().isNotEmpty;
+  }
+
   String file = names.first;
   _AlterTab tab = _AlterTab.rules;
   bool busy = false;
@@ -240,15 +254,50 @@ class _AlterState extends ConsumerState<PaAlterEgoScreen> {
 
   Widget editor(PaConfigInfo c) {
     final doc = ref.watch(paFileProvider(file));
+    // A missing/404 MEMORY.md is silently ignored (AsyncError/AsyncLoading).
+    final legacy = ref.watch(paFileProvider(_legacyMemoryFile)).valueOrNull;
+    final showLegacyNotice =
+        legacy != null && hasLegacyMemoryContent(legacy.content);
     return Column(
       children: [
         GlassSegmentedControl<String>(
           segments: [
-            for (final name in names) (value: name, label: name, key: null),
+            for (final name in names)
+              (value: name, label: name, key: ValueKey('pa-alter-file-$name')),
           ],
           selected: file,
           onChanged: (v) => setState(() => file = v),
         ),
+        if (showLegacyNotice)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 10, 2, 0),
+            child: GlassSurface(
+              key: const ValueKey('pa-legacy-memory-notice'),
+              blur: false,
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.info_outline_rounded,
+                    size: 17,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      strings.paLegacyMemoryNotice,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.45,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         Expanded(
           child: doc.when(
             skipLoadingOnRefresh: false,

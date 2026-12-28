@@ -99,10 +99,10 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
         "SOP.md",
         "# 场景 → 用户原因 (Why) → 替身判断与验收 SOP\n",
     )?;
-    seed(&dir, "MEMORY.md", "# 长期经验与决策偏好索引\n")?;
-    seed(&dir, "signal_queue.jsonl", "")?;
+    // Only AGENT.md and SOP.md are seeded. MEMORY.md, CLAUDE.md and the old
+    // signal queue are legacy files: existing trees stay readable (and the
+    // Git sync keeps them for compatibility), but nothing creates them again.
     seed(&dir, "AGENT.md", &managed(""))?;
-    seed(&dir, "CLAUDE.md", "@AGENT.md\n")?;
     Ok(dir)
 }
 pub(super) fn config(dir: &Path) -> Result<Value> {
@@ -201,7 +201,7 @@ pub(super) fn prompt(hub: &Hub) -> String {
             c["allow_auto_small_patch"]
         ));
     }
-    for (name, limit) in [("AGENT.md", 800), ("SOP.md", 900), ("MEMORY.md", 250)] {
+    for (name, limit) in [("AGENT.md", 800), ("SOP.md", 900)] {
         if let Ok(text) = read(&dir, name) {
             let text = if name == "AGENT.md" {
                 managed(&text)
@@ -271,6 +271,15 @@ pub(super) fn resource_locked(hub: &Hub, path: &str, body: Option<&Value>) -> Re
         return Ok(c);
     }
     if let Some(name) = path.strip_prefix("files/") {
+        // Legacy hand-written PA MEMORY.md stays readable so old Git trees and
+        // existing notes can be migrated, but there is no second memory editor:
+        // preferences now live in shared memory under the PA profile.
+        if body.is_some() && name == "MEMORY.md" {
+            return Err(Error(
+                StatusCode::FORBIDDEN,
+                "PA MEMORY.md is read-only; migrate to shared memory".into(),
+            ));
+        }
         return match body {
             Some(v) => change(hub, &dir, name, v, true),
             None => document(&dir, name),

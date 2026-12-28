@@ -43,6 +43,7 @@
           auto_sync: status.auto_sync,
           auto_push: status.auto_push,
           sync_pending: status.sync_pending,
+          backup_pa: status.backup_pa !== false,
         })
       }
       setOpen(!open)
@@ -55,14 +56,16 @@
       setResult('')
       try {
         if (kind === 'save') {
-          setStatus(await memoryCall('', { action: 'git-configure', ...draft, remote: draft.remote.trim(), branch: draft.branch.trim() }, host))
+          setStatus(await memoryCall('', { action: 'git-configure', ...draft, remote: draft.remote.trim(), branch: draft.branch.trim(),
+            backup_pa: draft.backup_pa !== false }, host))
           setOpen(false)
           setResult(kodeT('Git 设置已保存'))
         } else {
           // Preserve the host's automatic options during first-time initialization.
           if (!status.configured) {
             await memoryCall('', { action: 'git-configure', remote: status.remote ?? '',
-              auto_sync: status.auto_sync, auto_push: status.auto_push, sync_pending: status.sync_pending }, host)
+              auto_sync: status.auto_sync, auto_push: status.auto_push, sync_pending: status.sync_pending,
+              backup_pa: status.backup_pa !== false }, host)
           }
           const report = await memoryCall('', { action: 'git-sync', pull_only: kind === 'pull' }, host)
           if (report.skipped_reason) {
@@ -108,8 +111,10 @@
             ['auto_sync', kodeT('自动同步')],
             ['auto_push', kodeT('自动推送')],
             ['sync_pending', kodeT('将待审批记忆纳入 Git 历史')],
+            ['backup_pa', kodeT('同时备份 PA 替身配置与复盘（kode-pa 分支）')],
           ].map(([key, label]) => h('label', { key, className: 'kode-memory-git-check' },
-            h('input', { type: 'checkbox', checked: draft[key], onChange: event => update(key, event.target.checked) }), label)),
+            h('input', { type: 'checkbox', role: 'switch', checked: key === 'backup_pa' ? draft[key] !== false : draft[key],
+              onChange: event => update(key, event.target.checked) }), label)),
           h('div', { className: 'kode-memory-git-actions' },
             h(Button, { type: 'button', variant: 'outline', disabled: !!busy || !status.remote, onClick: () => run('pull') },
               busy === 'pull' ? kodeT('正在同步…') : kodeT('仅拉取已保存的远端')),

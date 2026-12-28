@@ -26617,28 +26617,70 @@
       "en": "No verification rules yet. Click Add Rule above."
     },
     "活跃主线": {
-      "en": "Active Threads"
+      "en": "Active Threads",
+      "ja": "アクティブなスレッド",
+      "es": "Hilos activos",
+      "fr": "Fils actifs",
+      "de": "Aktive Threads",
+      "ru": "Активные треды",
+      "pt": "Threads ativos"
     },
     "自动汇总": {
-      "en": "Auto-summarized"
+      "en": "Auto-summarized",
+      "ja": "自動集約",
+      "es": "Resumen automático",
+      "fr": "Résumé automatique",
+      "de": "Automatisch zusammengefasst",
+      "ru": "Автосводка",
+      "pt": "Resumo automático"
     },
     "{n} 条蒸馏记录": {
-      "en": "{n} distilled episodes"
+      "en": "{n} distilled episodes",
+      "ja": "{n} 件の蒸留記録",
+      "es": "{n} episodios destilados",
+      "fr": "{n} épisodes distillés",
+      "de": "{n} destillierte Episoden",
+      "ru": "{n} выделенных эпизодов",
+      "pt": "{n} episódios destilados"
     },
     "当前暂无活跃主线。": {
       "en": "No active threads right now."
     },
     "蒸馏记录": {
-      "en": "Distilled Episodes"
+      "en": "Distilled Episodes",
+      "ja": "蒸留記録",
+      "es": "Episodios destilados",
+      "fr": "Épisodes distillés",
+      "de": "Destillierte Episoden",
+      "ru": "Выделенные эпизоды",
+      "pt": "Episódios destilados"
     },
     "清空记录": {
-      "en": "Clear all"
+      "en": "Clear all",
+      "ja": "すべて消去",
+      "es": "Borrar todo",
+      "fr": "Tout effacer",
+      "de": "Alle löschen",
+      "ru": "Очистить всё",
+      "pt": "Limpar tudo"
     },
     "忘掉这条": {
-      "en": "Forget"
+      "en": "Forget",
+      "ja": "忘れる",
+      "es": "Olvidar",
+      "fr": "Oublier",
+      "de": "Vergessen",
+      "ru": "Забыть",
+      "pt": "Esquecer"
     },
     "暂无蒸馏记录。": {
-      "en": "No distilled episodes yet."
+      "en": "No distilled episodes yet.",
+      "ja": "蒸留記録はまだありません。",
+      "es": "Aún no hay episodios destilados.",
+      "fr": "Aucun épisode distillé pour l'instant.",
+      "de": "Noch keine destillierten Episoden.",
+      "ru": "Выделенных эпизодов пока нет.",
+      "pt": "Ainda não há episódios destilados."
     },
     "已派发至 {device} 处理。": {
       "en": "Dispatched to {device}."
@@ -26755,16 +26797,34 @@
       "en": "When enabled, this session is excluded from PA distillation"
     },
     "私密已开启": {
-      "en": "Private on"
+      "en": "Private on",
+      "ja": "プライベート有効",
+      "es": "Privado activado",
+      "fr": "Privé activé",
+      "de": "Privat aktiviert",
+      "ru": "Приватно включено",
+      "pt": "Privado ativado"
     },
     "私密会话": {
-      "en": "Private Session"
+      "en": "Private Session",
+      "ja": "プライベートセッション",
+      "es": "Sesión privada",
+      "fr": "Session privée",
+      "de": "Private Sitzung",
+      "ru": "Приватная сессия",
+      "pt": "Sessão privada"
     },
     "私密会话（不参与 PA 蒸馏）": {
       "en": "Private Session (excluded from PA distillation)"
     },
     "切换私密会话": {
-      "en": "Toggle private session"
+      "en": "Toggle private session",
+      "ja": "プライベートセッションを切り替える",
+      "es": "Alternar sesión privada",
+      "fr": "Basculer la session privée",
+      "de": "Private Sitzung umschalten",
+      "ru": "Переключить приватную сессию",
+      "pt": "Alternar sessão privada"
     },
     "持久会话 #{id}": {
       "en": "Session #{id}"
@@ -27247,10 +27307,22 @@
       "en": "Identity saved"
     },
     "Git 同步已完成": {
-      "en": "Git sync completed"
+      "en": "Git sync completed",
+      "ja": "Git 同期が完了しました",
+      "es": "Sincronización Git completada",
+      "fr": "Synchronisation Git terminée",
+      "de": "Git-Synchronisierung abgeschlossen",
+      "ru": "Синхронизация Git завершена",
+      "pt": "Sincronização Git concluída"
     },
     "同步完成但存在提示：{error}": {
-      "en": "Synced with notice: {error}"
+      "en": "Synced with notice: {error}",
+      "ja": "同期しましたが通知があります：{error}",
+      "es": "Sincronizado con aviso: {error}",
+      "fr": "Synchronisé avec un avis : {error}",
+      "de": "Synchronisiert mit Hinweis: {error}",
+      "ru": "Синхронизировано с уведомлением: {error}",
+      "pt": "Sincronizado com aviso: {error}"
     },
     "替身形象": {
       "en": "Identity"
@@ -27280,13 +27352,25 @@
       "en": "Refresh library"
     },
     "Git 版本同步": {
-      "en": "Git version sync"
+      "en": "Git version sync",
+      "ja": "Git バージョン同期",
+      "es": "Sincronización de versiones Git",
+      "fr": "Sync des versions Git",
+      "de": "Git-Versionssynchronisierung",
+      "ru": "Синхронизация версий Git",
+      "pt": "Sincronização de versões Git"
     },
     "保存 Git 设置": {
       "en": "Save Git settings"
     },
     "立即同步": {
-      "en": "Sync now"
+      "en": "Sync now",
+      "ja": "今すぐ同期",
+      "es": "Sincronizar ahora",
+      "fr": "Synchroniser maintenant",
+      "de": "Jetzt synchronisieren",
+      "ru": "Синхронизировать сейчас",
+      "pt": "Sincronizar agora"
     },
     "自动复用共享记忆 Git 远端": {
       "en": "Reuse Shared Memory Git remote"
@@ -27307,7 +27391,67 @@
       "en": "Configure in Shared Memory ↗"
     },
     "最近同步提示：{error}": {
-      "en": "Last sync notice: {error}"
+      "en": "Last sync notice: {error}",
+      "ja": "前回の同期通知：{error}",
+      "es": "Último aviso de sincronización: {error}",
+      "fr": "Dernier avis de synchronisation : {error}",
+      "de": "Letzter Sync-Hinweis: {error}",
+      "ru": "Последнее уведомление синхронизации: {error}",
+      "pt": "Último aviso de sincronização: {error}"
+    },
+    "偏好与标准": {
+      "en": "Preferences & Standards",
+      "ja": "好みと基準",
+      "es": "Preferencias y estándares",
+      "fr": "Préférences et normes",
+      "de": "Präferenzen und Standards",
+      "ru": "Предпочтения и стандарты",
+      "pt": "Preferências e padrões"
+    },
+    "近期活动轨迹": {
+      "en": "Recent Activity",
+      "ja": "最近のアクティビティ",
+      "es": "Actividad reciente",
+      "fr": "Activité récente",
+      "de": "Letzte Aktivitäten",
+      "ru": "Недавняя активность",
+      "pt": "Atividade recente"
+    },
+    "同步开关已归口至共享记忆 → Git 设置": {
+      "en": "Sync settings now live in Shared memory → Git settings",
+      "ja": "同期設定は共有メモリ → Git 設定に集約されました",
+      "es": "Los ajustes de sincronización ahora están en Memoria compartida → Ajustes de Git",
+      "fr": "Les réglages de synchronisation sont désormais dans Mémoire partagée → Paramètres Git",
+      "de": "Die Sync-Einstellungen liegen jetzt unter Gemeinsames Gedächtnis → Git-Einstellungen",
+      "ru": "Настройки синхронизации теперь в разделе Общая память → Настройки Git",
+      "pt": "As opções de sincronização agora ficam em Memória compartilhada → Configurações do Git"
+    },
+    "同时备份 PA 替身配置与复盘（kode-pa 分支）": {
+      "en": "Also back up PA identity config and reviews (kode-pa branch)",
+      "ja": "PA のペルソナ設定と振り返りもバックアップする（kode-pa ブランチ）",
+      "es": "Respaldar también la configuración y los informes del alter ego de PA (rama kode-pa)",
+      "fr": "Sauvegarder aussi la configuration et les revues de l'alter ego PA (branche kode-pa)",
+      "de": "PA-Persona-Konfiguration und Reviews ebenfalls sichern (Branch kode-pa)",
+      "ru": "Также сохранять конфигурацию PA-персоны и обзоры (ветка kode-pa)",
+      "pt": "Fazer backup também da configuração e das revisões da persona do PA (branch kode-pa)"
+    },
+    "私密会话（不参与记忆提炼与 PA 活动记录）": {
+      "en": "Private session (excluded from memory distillation and PA activity logs)",
+      "ja": "プライベートセッション（記憶の抽出と PA の活動記録には含まれません）",
+      "es": "Sesión privada (excluida de la destilación de memoria y del registro de actividad de PA)",
+      "fr": "Session privée (exclue de la distillation de la mémoire et du journal d'activité PA)",
+      "de": "Private Sitzung (ausgeschlossen von der Speicher-Destillation und dem PA-Aktivitätsprotokoll)",
+      "ru": "Приватная сессия (не участвует в извлечении памяти и журнале активности PA)",
+      "pt": "Sessão privada (excluída da destilação de memória e do registro de atividades do PA)"
+    },
+    "旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。": {
+      "en": "The legacy PA memory index is read-only. Move its content into Shared memory.",
+      "ja": "従来の PA メモリインデックスは編集できません。内容を共有メモリへ移行してください。",
+      "es": "El índice de memoria antiguo de PA es de solo lectura. Mueve su contenido a Memoria compartida.",
+      "fr": "L'ancien index de mémoire PA est en lecture seule. Déplacez son contenu vers Mémoire partagée.",
+      "de": "Der alte PA-Speicherindex ist schreibgeschützt. Verschieben Sie seinen Inhalt in Gemeinsames Gedächtnis.",
+      "ru": "Устаревший индекс памяти PA доступен только для чтения. Перенесите его содержимое в Общую память.",
+      "pt": "O índice de memória antigo do PA é somente leitura. Mova o conteúdo para Memória compartilhada."
     }
   }
 }

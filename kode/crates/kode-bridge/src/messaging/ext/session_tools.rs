@@ -800,6 +800,9 @@ async fn session_policy(
             "on_child_report": digest.on_child_report,
             "idle_minutes": digest.idle_minutes,
             "max_daily_proposals": digest.max_daily_proposals,
+            // The owner marks sessions private in the PA cognitive profile.
+            // DSH uses this list to avoid sending private turns at all.
+            "pa_private_sessions": crate::messaging::pa_local::private_session_ids(hub),
         });
     }
     if let Some(bot) = bot.filter(|_| settings.messaging_enabled) {

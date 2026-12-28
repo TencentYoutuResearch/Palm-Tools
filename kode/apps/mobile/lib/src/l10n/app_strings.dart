@@ -112,7 +112,12 @@ class AppStrings {
   String get paTabInbox => _zh ? '待拍板' : 'Inbox';
   String get paTabTasks => _zh ? '任务' : 'Tasks';
   String get paTabPartners => _zh ? '伙伴' : 'Partners';
-  String get paTabMemory => _zh ? '记忆' : 'Memory';
+  String get paTabStandards => _zh ? '偏好与标准' : 'Preferences & Standards';
+  String get paOpenSharedMemory =>
+      _zh ? '查看共享记忆库 ↗' : 'Open Shared Memory ↗';
+  String get paLegacyMemoryNotice => _zh
+      ? 'MEMORY.md 中有历史手写内容，请迁入共享记忆后审核；此处只读。'
+      : 'MEMORY.md has handwritten history. Migrate it to Shared Memory for review; read-only here.';
   String get paHubLabel => _zh ? '统一中枢' : 'Hub';
   String paHubPendingCount(int count) => _zh ? '$count 待处理' : '$count pending';
   String get paTasksFilterPending => _zh ? '待拍板' : 'Pending';
@@ -120,8 +125,6 @@ class AppStrings {
   String get paTasksFilterWaiting => _zh ? '等待中' : 'Waiting';
   String get paTasksEmptyPending => _zh ? '暂无待拍板任务或提案' : 'No pending tasks or proposals';
   String get paTasksEmptyFiltered => _zh ? '当前筛选下暂无任务' : 'No tasks in this filter';
-  String get paMemorySubPending => _zh ? '待审核' : 'Pending';
-  String get paMemorySubLibrary => _zh ? '记忆库' : 'Library';
   String get paMemoryArchive => _zh ? '记忆档案' : 'Archive';
   String get memoryApprove => _zh ? '批准' : 'Approve';
   String get memoryEdit => _zh ? '编辑' : 'Edit';

@@ -1,6 +1,8 @@
 /// PA Unified Hub screen (Plan A): 4-segment frosted glass capsule
-/// (`对话 / 任务 / 伙伴 / 记忆`) consolidating PA chat, PA proposals + Bot Tasks,
-/// synced partners, and shared memory + PA Memory Archive.
+/// (`对话 / 任务 / 伙伴 / 偏好与标准`) consolidating PA chat, PA proposals + Bot Tasks,
+/// synced partners, and the PA Memory Archive. Shared memory review lives at
+/// the standalone `/memory` route and is only reachable through the jump entry
+/// on the standards tab.
 library;
 
 import 'dart:async';
@@ -17,7 +19,6 @@ import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
 import '../bots/bot_tasks_screen.dart';
 import '../glass.dart';
-import '../memory/memory_screen.dart';
 import '../sessions/session_detail_screen.dart';
 import '../theme.dart';
 import 'pa_chat_view.dart';
@@ -28,6 +29,8 @@ import 'pa_memory_screen.dart';
 
 enum PaCockpitTab { chat, tasks, partners, memory }
 
+/// Legacy `/pa?sub=...` deep links. All sub values now land on the standards
+/// tab (archive body + shared-memory jump entry); kept so old links still parse.
 enum PaMemorySubTab { pending, library, archive }
 
 enum UnifiedTaskFilter { pending, inProgress, waiting, all }
@@ -53,6 +56,8 @@ class PaCockpitScreen extends ConsumerStatefulWidget {
   });
 
   final PaCockpitTab initialTab;
+  /// Kept for `/pa?sub=library|archive` deep-link compatibility; no longer
+  /// switches the embedded view.
   final PaMemorySubTab initialMemorySubTab;
 
   @override
@@ -61,7 +66,6 @@ class PaCockpitScreen extends ConsumerStatefulWidget {
 
 class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   late PaCockpitTab _tab;
-  late PaMemorySubTab _memorySubTab;
   UnifiedTaskFilter _taskFilter = UnifiedTaskFilter.pending;
   PaProposal? _contextProposal;
   PaMentionDraft? _pendingMention;
@@ -76,12 +80,10 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   void initState() {
     super.initState();
     _tab = widget.initialTab;
-    _memorySubTab = widget.initialMemorySubTab;
   }
 
   Future<void> _refreshAll() async {
     ref.invalidate(botRosterProvider);
-    invalidateSharedMemoryProviders(ref);
     await Future.wait([
       ref.read(paStateProvider.notifier).refresh(),
       ref.read(paProposalsProvider.notifier).refresh(),
@@ -293,7 +295,6 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     final stateAsync = ref.watch(paStateProvider);
     final proposalsAsync = ref.watch(paProposalsProvider);
     final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
-    final memoryPendingCount = ref.watch(memoryPendingCountProvider);
     final stateResult = stateAsync.valueOrNull;
     final stateData = stateResult?.data;
     final paUnsupported =
@@ -308,9 +309,6 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     final tasksLabel = tasksPendingCount > 0
         ? '${s.paTabTasks} $tasksPendingCount'
         : s.paTabTasks;
-    final memoryLabel = memoryPendingCount > 0
-        ? '${s.paTabMemory} $memoryPendingCount'
-        : s.paTabMemory;
 
     return GlassScaffold(
       body: SafeArea(
@@ -348,7 +346,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                   ),
                   (
                     value: PaCockpitTab.memory,
-                    label: memoryLabel,
+                    label: s.paTabStandards,
                     key: const ValueKey('pa-seg-memory'),
                   ),
                 ],
@@ -380,11 +378,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                   paUnsupported
                       ? _PaUnsupportedCard(onRetry: _refreshAll)
                       : _buildPartnersTab(context, s, colors),
-                PaCockpitTab.memory => _buildMemoryTab(
-                  context,
-                  s,
-                  memoryPendingCount,
-                ),
+                PaCockpitTab.memory => _buildStandardsTab(s),
               },
             ),
           ],
@@ -800,53 +794,25 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     );
   }
 
-  Widget _buildMemoryTab(
-    BuildContext context,
-    AppStrings s,
-    int memoryPendingCount,
-  ) {
-    final pendingLabel = memoryPendingCount > 0
-        ? '${s.paMemorySubPending} $memoryPendingCount'
-        : s.paMemorySubPending;
+  /// `偏好与标准` tab: only PA Memory Archive (taste cards, DoD, evolution
+  /// evaluation / rollback). Shared memory pending review and library are no
+  /// longer mixed in; the jump entry opens the standalone `/memory` route.
+  Widget _buildStandardsTab(AppStrings s) {
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-          child: Row(
-            children: [
-              _FilterChipButton(
-                key: const ValueKey('pa-mem-sub-pending'),
-                label: pendingLabel,
-                selected: _memorySubTab == PaMemorySubTab.pending,
-                onTap: () =>
-                    setState(() => _memorySubTab = PaMemorySubTab.pending),
-              ),
-              const SizedBox(width: 7),
-              _FilterChipButton(
-                key: const ValueKey('pa-mem-sub-library'),
-                label: s.paMemorySubLibrary,
-                selected: _memorySubTab == PaMemorySubTab.library,
-                onTap: () =>
-                    setState(() => _memorySubTab = PaMemorySubTab.library),
-              ),
-              const SizedBox(width: 7),
-              _FilterChipButton(
-                key: const ValueKey('pa-mem-sub-archive'),
-                label: s.paMemoryArchive,
-                selected: _memorySubTab == PaMemorySubTab.archive,
-                onTap: () =>
-                    setState(() => _memorySubTab = PaMemorySubTab.archive),
-              ),
-            ],
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              key: const ValueKey('pa-open-shared-memory'),
+              icon: const Icon(Icons.open_in_new_rounded, size: 17),
+              label: Text(s.paOpenSharedMemory),
+              onPressed: () => context.push('/memory'),
+            ),
           ),
         ),
-        Expanded(
-          child: switch (_memorySubTab) {
-            PaMemorySubTab.pending => const SharedMemoryPendingView(),
-            PaMemorySubTab.library => const SharedMemoryLibraryView(),
-            PaMemorySubTab.archive => const PaMemoryArchiveBody(),
-          },
-        ),
+        const Expanded(child: PaMemoryArchiveBody()),
       ],
     );
   }

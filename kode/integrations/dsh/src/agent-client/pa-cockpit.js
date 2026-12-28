@@ -5,7 +5,8 @@
     { id: 'chat', label: '对话' },
     { id: 'inbox', label: '收件箱' },
     { id: 'partners', label: '伙伴' },
-    { id: 'memory', label: '记忆' },
+    // i18n-allow-next-line: PA tab labels are dictionary keys rendered via kodeT(tab.label)
+    { id: 'memory', label: '偏好与标准' },
     { id: 'alter', label: '替身' },
   ]
 
@@ -3364,6 +3365,14 @@
     if (Number.isInteger(config?.version)) body.expected_version = config.version
     return body
   }
+  function hasPaLegacyMemoryContent(content) {
+    if (typeof content !== 'string') return false
+    // The seeded PA index is one H1 heading and nothing else; any line below it
+    // is owner-authored content that needs a migration hint instead of an editor.
+    const lines = content.split('\n')
+    const seededHeading = /^\s*#\s/.test(lines[0] ?? '')
+    return lines.slice(seededHeading ? 1 : 0).join('\n').trim().length > 0
+  }
   function buildPaGitUpdate(draft) {
     const inherit = Boolean(draft?.inherit_memory_remote)
     const body = {
@@ -3776,11 +3785,11 @@
       await onSaveDod(next)
     }
 
-    return h('div', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('记忆') },
+    return h('div', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('偏好与标准') },
       h('div', { className: 'kode-pa-tab-inner' },
         h('div', { className: 'kode-pa-pane-head' },
           h('div', { className: 'kode-pa-pane-title' },
-            kodeT('记忆档案'),
+            kodeT('偏好与标准'),
             h('span', { className: 'kode-pa-version-tag', 'data-pa-profile-version': String(profileVersion) }, `v${profileVersion}`)),
           h('span', { className: 'kode-pa-pane-sub' },
             revisionList.length > 0
@@ -3947,44 +3956,51 @@
               : h('div', { className: 'kode-pa-list-row' },
                   h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无验证规则，点击右上角可添加。'))))),
 
-        // Active Threads (shown when populated)
-        activeThreads.length > 0 && h('section', { className: 'kode-pa-sec' },
-          h('div', { className: 'kode-pa-sec-head' },
-            h('span', null, `${kodeT('活跃主线')} (${activeThreads.length})`),
-            h('span', { className: 'kode-pa-pane-sub' }, kodeT('自动汇总'))),
-          h('div', { className: 'kode-pa-list-card' },
-            ...activeThreads.map(thread => h('div', { key: thread.id, className: 'kode-pa-list-row' },
-              h('div', { className: 'kode-pa-lr-main' },
-                h('div', { className: 'kode-pa-lr-title' },
-                  h('span', { className: 'kode-pa-dot accent' }),
-                  h('span', null, thread.summary || thread.workspace || thread.id)),
-                h('div', { className: 'kode-pa-lr-sub' },
-                  [thread.workspace, thread.episode_ids?.length ? kodeT('{n} 条蒸馏记录', { n: thread.episode_ids.length }) : ''].filter(Boolean).join(' · '))),
-              h('div', { className: 'kode-pa-lr-right' }, paFormatTime(thread.updated_at_ms)))))),
+        // Activity history is collapsed: taste cards, DoD rules and evolution
+        // metrics are the primary surface of this tab.
+        h('details', { className: 'kode-pa-sec kode-pa-activity', 'data-pa-section': 'recent-activity' },
+          h('summary', { className: 'kode-pa-sec-head' },
+            h('span', null, kodeT('近期活动轨迹')),
+            h('span', { className: 'kode-pa-pane-sub' }, String(activeThreads.length + episodes.length))),
 
-        // Recent Distilled Episodes
-        h('section', { className: 'kode-pa-sec' },
-          h('div', { className: 'kode-pa-sec-head' },
-            h('span', null, `${kodeT('蒸馏记录')} (${episodes.length})`),
-            episodes.length > 0 && h('button', { type: 'button', className: 'kode-pa-sec-act', disabled: busy, onClick: () => void onClearEpisodes() }, kodeT('清空记录'))),
-          h('div', { className: 'kode-pa-list-card' },
-            episodes.length > 0
-              ? episodes.map(ep => h('div', { key: ep.id, className: 'kode-pa-list-row' },
-                  h('div', { className: 'kode-pa-lr-main' },
-                    h('div', { className: 'kode-pa-lr-title' },
-                      h('span', { className: 'kode-pa-kind-tag' }, kodeT('蒸馏记录')),
-                      h('span', null, ep.summary || ep.id)),
-                    h('div', { className: 'kode-pa-lr-sub' },
-                      [ep.workspace, ep.source, paFormatTime(ep.timestamp_ms)].filter(Boolean).join(' · '))),
-                  h('div', { className: 'kode-pa-lr-right' },
-                    h('button', {
-                      type: 'button',
-                      className: 'kode-pa-del-btn',
-                      disabled: busy,
-                      onClick: () => void onDeleteEpisode(ep.id),
-                    }, kodeT('忘掉这条')))))
-              : h('div', { className: 'kode-pa-list-row' },
-                  h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无蒸馏记录。')))))))
+          // Active Threads (shown when populated)
+          activeThreads.length > 0 && h('section', { className: 'kode-pa-sec' },
+            h('div', { className: 'kode-pa-sec-head' },
+              h('span', null, `${kodeT('活跃主线')} (${activeThreads.length})`),
+              h('span', { className: 'kode-pa-pane-sub' }, kodeT('自动汇总'))),
+            h('div', { className: 'kode-pa-list-card' },
+              ...activeThreads.map(thread => h('div', { key: thread.id, className: 'kode-pa-list-row' },
+                h('div', { className: 'kode-pa-lr-main' },
+                  h('div', { className: 'kode-pa-lr-title' },
+                    h('span', { className: 'kode-pa-dot accent' }),
+                    h('span', null, thread.summary || thread.workspace || thread.id)),
+                  h('div', { className: 'kode-pa-lr-sub' },
+                    [thread.workspace, thread.episode_ids?.length ? kodeT('{n} 条蒸馏记录', { n: thread.episode_ids.length }) : ''].filter(Boolean).join(' · '))),
+                h('div', { className: 'kode-pa-lr-right' }, paFormatTime(thread.updated_at_ms)))))),
+
+          // Recent Distilled Episodes
+          h('section', { className: 'kode-pa-sec' },
+            h('div', { className: 'kode-pa-sec-head' },
+              h('span', null, `${kodeT('蒸馏记录')} (${episodes.length})`),
+              episodes.length > 0 && h('button', { type: 'button', className: 'kode-pa-sec-act', disabled: busy, onClick: () => void onClearEpisodes() }, kodeT('清空记录'))),
+            h('div', { className: 'kode-pa-list-card' },
+              episodes.length > 0
+                ? episodes.map(ep => h('div', { key: ep.id, className: 'kode-pa-list-row' },
+                    h('div', { className: 'kode-pa-lr-main' },
+                      h('div', { className: 'kode-pa-lr-title' },
+                        h('span', { className: 'kode-pa-kind-tag' }, kodeT('蒸馏记录')),
+                        h('span', null, ep.summary || ep.id)),
+                      h('div', { className: 'kode-pa-lr-sub' },
+                        [ep.workspace, ep.source, paFormatTime(ep.timestamp_ms)].filter(Boolean).join(' · '))),
+                    h('div', { className: 'kode-pa-lr-right' },
+                      h('button', {
+                        type: 'button',
+                        className: 'kode-pa-del-btn',
+                        disabled: busy,
+                        onClick: () => void onDeleteEpisode(ep.id),
+                      }, kodeT('忘掉这条')))))
+                : h('div', { className: 'kode-pa-list-row' },
+                    h('div', { className: 'kode-pa-lr-sub' }, kodeT('暂无蒸馏记录。'))))))))
   }
 
   function paReportMarkdown(markdown) {
@@ -4009,6 +4025,7 @@
     const [gitState, setGitState] = useState(null)
     const [gitDraft, setGitDraft] = useState(null)
     const [gitNotice, setGitNotice] = useState('')
+    const [legacyMemoryHint, setLegacyMemoryHint] = useState(false)
     const [files, setFiles] = useState({})
     const [name, setName] = useState('AGENT.md')
     const [items, setItems] = useState([])
@@ -4019,7 +4036,6 @@
     const file = files[name]
     const updateFile = data => setFiles(previous => ({ ...previous, [data.name]: data }))
     const patch = data => setConfig(previous => ({ ...previous, ...data, edited: true }))
-    const patchGit = data => setGitDraft(previous => ({ ...previous, ...data }))
 
     function syncConfigState(data) {
       setConfig(data)
@@ -4057,14 +4073,16 @@
     }
 
     async function load() {
-      const [cfgRes, agentRes, gitRes] = await Promise.all([
+      const [cfgRes, agentRes, gitRes, legacyMemoryRes] = await Promise.all([
         paRequest('/config'),
         paRequest('/files/AGENT.md'),
         paRequest('/git').catch(() => null),
+        paRequest('/files/MEMORY.md').catch(() => null),
       ])
       syncConfigState(cfgRes.data)
       updateFile(agentRes.data)
       if (gitRes?.data) syncGitState(gitRes.data)
+      setLegacyMemoryHint(hasPaLegacyMemoryContent(legacyMemoryRes?.data?.content))
     }
     useEffect(() => { void perform('load', load) }, [])
 
@@ -4106,6 +4124,7 @@
     }
 
     async function saveFile() {
+      if (name !== 'AGENT.md' && name !== 'SOP.md') return
       const { data } = await paRequest('/files/' + name, { method: 'PUT', body: {
         content: file.content, expected_sha256: file.sha256, expected_version: file.version,
       } })
@@ -4215,79 +4234,14 @@
             h('div', null,
               h('div', { className: 'kode-pa-pane-title' }, kodeT('Git 版本同步')),
               h('div', { className: 'kode-pa-pane-sub' }, formatPaGitStatusSummary(gitState, kodeT))),
-            h('div', { className: 'kode-pa-act-group' },
-              action('保存 Git 设置', 'git-save', saveGit, 'sec'),
-              h('button', {
-                type: 'button',
-                className: 'kode-pa-btn-pri',
-                'data-pa-action': 'git-sync-now',
-                disabled: !!busy,
-                onClick: () => void perform('git-sync', syncGitNow),
-              }, busy === 'git-sync' ? kodeT('同步中…') : kodeT('立即同步')))),
-          h('div', { className: 'kode-pa-git-switches' },
-            h('span', { className: 'kode-pa-git-switch-item' },
-              h('button', {
-                type: 'button', role: 'switch', className: 'kode-pa-switch',
-                'aria-checked': gitDraft.inherit_memory_remote,
-                'aria-label': kodeT('自动复用共享记忆 Git 远端'),
-                onClick: () => patchGit({ inherit_memory_remote: !gitDraft.inherit_memory_remote }),
-              }),
-              h('span', null, kodeT('自动复用共享记忆 Git 远端'))),
-            h('span', { className: 'kode-pa-git-switch-item' },
-              h('button', {
-                type: 'button', role: 'switch', className: 'kode-pa-switch',
-                'aria-checked': gitDraft.auto_sync,
-                'aria-label': kodeT('自动同步'),
-                onClick: () => patchGit({ auto_sync: !gitDraft.auto_sync }),
-              }),
-              h('span', null, kodeT('自动同步'))),
-            h('span', { className: 'kode-pa-git-switch-item' },
-              h('button', {
-                type: 'button', role: 'switch', className: 'kode-pa-switch',
-                'aria-checked': gitDraft.auto_push,
-                'aria-label': kodeT('自动推送'),
-                onClick: () => patchGit({ auto_push: !gitDraft.auto_push }),
-              }),
-              h('span', null, kodeT('自动推送')))),
-          gitDraft.inherit_memory_remote
-            ? h(React.Fragment, null,
-                h('div', { className: 'kode-pa-git-fields' },
-                  h('div', { className: 'kode-pa-git-field' },
-                    h('span', null, kodeT('当前复用远端')),
-                    h('div', { className: 'kode-pa-git-readonly', title: gitState?.effective_remote || '' },
-                      gitState?.effective_remote || kodeT('尚未配置共享记忆远端'))),
-                  h('div', { className: 'kode-pa-git-field' },
-                    h('span', null, kodeT('同步分支')),
-                    h('div', { className: 'kode-pa-git-readonly' }, gitState?.branch || 'kode-pa'))),
-                !gitState?.effective_remote && h('div', { className: 'kode-pa-git-hint-row' },
-                  h('span', null, kodeT('共享记忆尚未配置 Git 远端，可前往共享记忆配置，或关闭复用后单独填写远端地址。')),
-                  typeof openMemoryPage === 'function' && h('button', {
-                    type: 'button', className: 'kode-pa-btn-sec',
-                    onClick: () => openMemoryPage({ host: 'local', tab: 'facts' }),
-                  }, kodeT('前往共享记忆配置 ↗'))))
-            : h('div', { className: 'kode-pa-git-fields' },
-                h('label', { className: 'kode-pa-git-field' },
-                  h('span', null, kodeT('Git 远端地址')),
-                  h('input', {
-                    className: 'kode-pa-inline-input',
-                    type: 'text',
-                    autoComplete: 'off',
-                    spellCheck: false,
-                    placeholder: 'git@example.com:user/kode-pa.git',
-                    value: gitDraft.remote,
-                    onChange: event => patchGit({ remote: event.target.value }),
-                  })),
-                h('label', { className: 'kode-pa-git-field' },
-                  h('span', null, kodeT('同步分支')),
-                  h('input', {
-                    className: 'kode-pa-inline-input',
-                    type: 'text',
-                    autoComplete: 'off',
-                    spellCheck: false,
-                    placeholder: 'kode-pa',
-                    value: gitDraft.branch,
-                    onChange: event => patchGit({ branch: event.target.value }),
-                  }))),
+            h('button', {
+              type: 'button',
+              className: 'kode-pa-btn-pri',
+              'data-pa-action': 'git-sync-now',
+              disabled: !!busy,
+              onClick: () => void perform('git-sync', syncGitNow),
+            }, busy === 'git-sync' ? kodeT('同步中…') : kodeT('立即同步'))),
+          h('div', { className: 'kode-pa-git-hint-row' }, kodeT('同步开关已归口至共享记忆 → Git 设置')),
           gitNotice && h('div', { className: 'kode-pa-git-hint-row', role: 'status' }, gitNotice),
           gitState?.last_error && h('div', { className: 'kode-pa-git-error', role: 'status' },
             kodeT('最近同步提示：{error}', { error: gitState.last_error }))),
@@ -4307,7 +4261,7 @@
         !reports && file && h('div', { className: 'kode-pa-section' },
           h('div', { className: 'kode-pa-pane-head' },
             h('nav', { className: 'kode-pa-tabs', role: 'tablist' },
-              ...['AGENT.md', 'SOP.md', 'MEMORY.md'].map(key => tab(key, key === name, () => perform('file', async () => {
+              ...['AGENT.md', 'SOP.md'].map(key => tab(key, key === name, () => perform('file', async () => {
                 if (!files[key]) updateFile((await paRequest('/files/' + key)).data)
                 setName(key)
               })))),
@@ -4315,6 +4269,8 @@
             action('保存文件', 'save', saveFile)),
           h('textarea', { key: name, 'aria-label': name, disabled: !!busy, value: file.content, spellCheck: false,
             onChange: event => updateFile({ ...file, content: event.target.value, edited: true }) })),
+        !reports && legacyMemoryHint && h('div', { className: 'kode-pa-git-hint-row', role: 'status', 'data-pa-legacy-memory': 'readonly' },
+          kodeT('旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。')),
         !reports && !file && action('重新连接', 'load', load),
         reports && h('div', { className: 'kode-pa-section' },
           h('div', { className: 'kode-pa-pane-head' },
@@ -5864,7 +5820,7 @@
       className: 'kode-pa-privacy-pill',
       'aria-pressed': isPrivate,
       disabled: busy,
-      title: kodeT('开启后，本会话不参与 PA 蒸馏'),
+      title: kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
       onClick: () => void toggle(),
     }, isPrivate ? kodeT('私密已开启') : kodeT('私密会话'))
   }
@@ -5881,11 +5837,11 @@
         role: 'switch',
         className: 'kode-pa-switch',
         'aria-checked': isPrivate,
-        'aria-label': kodeT('私密会话（不参与 PA 蒸馏）'),
+        'aria-label': kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
         disabled: busy,
         onClick: event => { event.stopPropagation(); void toggle() },
       }),
-      detailTitle: kodeT('开启后，本会话不参与 PA 蒸馏'),
+      detailTitle: kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
       onClick: () => void toggle(),
       actionLabel: kodeT('切换私密会话'),
     })

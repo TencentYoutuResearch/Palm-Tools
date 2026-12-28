@@ -257,14 +257,23 @@ void main() {
       );
       await tester.tap(paEntry);
       await tester.pumpAndSettle();
+      // PA's standards tab no longer mixes in shared memory review; it only
+      // offers a jump entry to the standalone /memory route.
       await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
       await tester.pumpAndSettle();
-      expect(find.text('Pending 3'), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-open-shared-memory')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-mem-sub-pending')), findsNothing);
+      expect(find.byKey(const ValueKey('pa-mem-sub-library')), findsNothing);
+      expect(find.text('Review this fact'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('pa-open-shared-memory')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MemoryScreen), findsOneWidget);
+      expect(find.textContaining('Pending Review'), findsOneWidget);
       expect(find.text('Review this fact'), findsOneWidget);
       await tester.tap(find.text('Approve'));
       await tester.pumpAndSettle();
       expect(find.text('No memories waiting for review'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('pa-mem-sub-library')));
+      await tester.tap(find.text('Memory Library'));
       await tester.pumpAndSettle();
       expect(find.text('Recent fact'), findsOneWidget);
       await tester.enterText(

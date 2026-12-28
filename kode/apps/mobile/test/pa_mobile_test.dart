@@ -961,7 +961,9 @@ void main() {
         s.paTabInbox,
         s.paTabTasks,
         s.paTabPartners,
-        s.paTabMemory,
+        s.paTabStandards,
+        s.paOpenSharedMemory,
+        s.paLegacyMemoryNotice,
         s.paHubLabel,
         s.paHubPendingCount(5),
         s.paTasksFilterPending,
@@ -969,8 +971,6 @@ void main() {
         s.paTasksFilterWaiting,
         s.paTasksEmptyPending,
         s.paTasksEmptyFiltered,
-        s.paMemorySubPending,
-        s.paMemorySubLibrary,
         s.paMemoryArchive,
         s.memoryApprove,
         s.memoryEdit,
@@ -1087,6 +1087,10 @@ void main() {
             GoRoute(path: 'memory', builder: (_, _) => const PaMemoryScreen()),
           ],
         ),
+        GoRoute(
+          path: '/memory',
+          builder: (_, _) => const Scaffold(body: Text('Shared Memory Route')),
+        ),
       ],
     );
     await tester.pumpWidget(_wrapRouter(api, router: router));
@@ -1113,7 +1117,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('pa-entry-card')));
     await tester.pumpAndSettle();
 
-    // 4-segment glass capsule: 对话 / 任务 3 / 伙伴 / 记忆 1
+    // 4-segment glass capsule: 对话 / 任务 3 / 伙伴 / 偏好与标准
     expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsOneWidget);
     expect(find.byKey(const ValueKey('pa-seg-chat')), findsOneWidget);
     expect(find.byKey(const ValueKey('pa-seg-tasks')), findsOneWidget);
@@ -1136,24 +1140,69 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('等待真机构建号核验'), findsOneWidget);
 
-    // Switch to Memory tab: 待审核 / 记忆库 / 记忆档案 coexist.
+    // Standards tab: archive only, plus a jump entry to shared memory.
     await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
     await tester.pumpAndSettle();
-    expect(find.text('移动端坚持 Apple 毛玻璃与星云柔蓝'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('memory-approve-mem-p1')));
-    await tester.pumpAndSettle();
-    expect(api.reviewedMemoryIds, ['mem-p1']);
-
-    await tester.tap(find.byKey(const ValueKey('pa-mem-sub-library')));
-    await tester.pumpAndSettle();
-    expect(find.text('Worktree 清理前需核验会话活跃态'), findsOneWidget);
-
-    await tester.tap(find.byKey(const ValueKey('pa-mem-sub-archive')));
-    await tester.pumpAndSettle();
+    expect(find.text('偏好与标准'), findsOneWidget);
+    expect(find.text('查看共享记忆库 ↗'), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-open-shared-memory')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-mem-sub-pending')), findsNothing);
+    expect(find.byKey(const ValueKey('pa-mem-sub-library')), findsNothing);
+    expect(find.byKey(const ValueKey('pa-mem-sub-archive')), findsNothing);
+    expect(find.byKey(const ValueKey('memory-approve-mem-p1')), findsNothing);
+    expect(find.text('移动端坚持 Apple 毛玻璃与星云柔蓝'), findsNothing);
+    expect(api.reviewedMemoryIds, isEmpty);
     expect(find.byKey(const ValueKey('pa-taste-slot-ui_visual')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('pa-open-shared-memory')));
+    await tester.pumpAndSettle();
+    expect(find.text('Shared Memory Route'), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsNothing);
 
     expect(find.textContaining('全局'), findsNothing);
     expect(find.textContaining('Global'), findsNothing);
+  });
+
+  test('legacy /pa?tab=memory&sub= deep links still parse', () {
+    expect(parsePaCockpitTab('memory'), PaCockpitTab.memory);
+    expect(parsePaCockpitTab('tasks'), PaCockpitTab.tasks);
+    expect(parsePaMemorySubTab('library'), PaMemorySubTab.library);
+    expect(parsePaMemorySubTab('archive'), PaMemorySubTab.archive);
+    expect(parsePaMemorySubTab(null), PaMemorySubTab.pending);
+  });
+
+  testWidgets('legacy memory sub tabs land on standards + shared memory entry', (
+    tester,
+  ) async {
+    for (final sub in ['library', 'archive']) {
+      final api = _FakePaApi();
+      final router = GoRouter(
+        initialLocation: '/pa?tab=memory&sub=$sub',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, state) => PaCockpitScreen(
+              initialTab: parsePaCockpitTab(state.uri.queryParameters['tab']),
+              initialMemorySubTab: parsePaMemorySubTab(
+                state.uri.queryParameters['sub'],
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('偏好与标准'), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-open-shared-memory')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-mem-sub-library')), findsNothing);
+      expect(find.byKey(const ValueKey('memory-approve-mem-p1')), findsNothing);
+      expect(find.byKey(const ValueKey('pa-taste-slot-ui_visual')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
   });
 
   testWidgets(
@@ -1278,7 +1327,7 @@ void main() {
     expect(find.text('暂无蒸馏记录'), findsOneWidget);
   });
 
-  testWidgets('404 PA-unsupported server still runs Bot Tasks and Shared Memory', (
+  testWidgets('404 PA-unsupported server still runs Bot Tasks and links Shared Memory', (
     tester,
   ) async {
     final api = _FakePaApi(unsupported: true);
@@ -1305,18 +1354,16 @@ void main() {
     expect(find.byKey(const ValueKey('pa-unsupported-card')), findsOneWidget);
     expect(find.text('当前服务尚未启用 PA'), findsOneWidget);
 
-    // Memory tab: Pending & Library still work on PA-404 servers!
+    // Standards tab does not mix in shared memory review even on PA-404
+    // servers; the jump entry leads to the standalone /memory route instead.
     await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
     await tester.pumpAndSettle();
-    expect(find.text('移动端坚持 Apple 毛玻璃与星云柔蓝'), findsOneWidget);
-
-    await tester.tap(find.byKey(const ValueKey('pa-mem-sub-library')));
-    await tester.pumpAndSettle();
-    expect(find.text('Worktree 清理前需核验会话活跃态'), findsOneWidget);
-
-    // Only Memory Archive sub-tab shows PA unsupported card.
-    await tester.tap(find.byKey(const ValueKey('pa-mem-sub-archive')));
-    await tester.pumpAndSettle();
+    expect(find.text('偏好与标准'), findsOneWidget);
+    expect(find.byKey(const ValueKey('pa-open-shared-memory')), findsOneWidget);
+    expect(find.text('移动端坚持 Apple 毛玻璃与星云柔蓝'), findsNothing);
+    expect(find.byKey(const ValueKey('memory-approve-mem-p1')), findsNothing);
+    expect(find.text('Worktree 清理前需核验会话活跃态'), findsNothing);
+    // The archive body itself still shows the PA unsupported card.
     expect(
       find.byKey(const ValueKey('pa-memory-unsupported-card')),
       findsOneWidget,
@@ -2152,10 +2199,8 @@ void main() {
       );
       expect(api.reviewCalls.length, 2);
 
-      // Switch to Memory -> Archive, verify v3 badge and 409 conflict retry on taste slot.
+      // Switch to Preferences & Standards, verify v3 badge and 409 conflict retry on taste slot.
       await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('pa-mem-sub-archive')));
       await tester.pumpAndSettle();
 
       expect(
@@ -2302,10 +2347,8 @@ void main() {
       expect(find.textContaining('全局'), findsNothing);
       expect(find.textContaining('Global'), findsNothing);
 
-      // Open Memory -> Archive to verify Revisions & one-click revert.
+      // Open Preferences & Standards to verify Revisions & one-click revert.
       await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('pa-mem-sub-archive')));
       await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(

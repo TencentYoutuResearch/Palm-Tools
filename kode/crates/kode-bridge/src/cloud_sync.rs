@@ -4144,8 +4144,11 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }).await.unwrap();
-        assert!(memory.store.lock().await.pa_dispatch_rules(None).unwrap().iter()
-            .any(|rule| rule.contains("Use a concise tone in PA fixture turns")));
+        // PA preferences live in the authoritative account profile, not in
+        // read-only kode-memory mirror facts.
+        let cached = crate::messaging::pa_local::read_cached_profile(&ctx);
+        assert!(cached.taste_slots.values().any(|text|
+            text.contains("Use a concise tone in PA fixture turns")));
         let local_id = crate::messaging::pa_local::active_session_id(&ctx).unwrap().parse().unwrap();
         assert_eq!(ctx.sessions.lock().len(), 1);
 
@@ -4524,7 +4527,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
                         let value = match command["kind"].as_str().unwrap() {
                             "backends" => json!({"backends": [{"key": "dsh:builtin-antigravity"}]}),
                             "create_session" => {
-                                assert_eq!(command["payload"]["permission_mode"], "default");
+                                assert_eq!(command["payload"]["permission_mode"], crate::messaging::pa_local::PA_SESSION_PERMISSION_MODE);
                                 let prompt = command["payload"]["system_prompt"].as_str().unwrap();
                                 assert!(prompt.contains("品位卡") && prompt.contains("DoD") && prompt.contains("伙伴花名册"));
                                 assert!(prompt.chars().count() <= 6000);

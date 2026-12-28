@@ -21,6 +21,13 @@ struct Config {
     branch: String,
     auto_sync: bool,
     auto_push: bool,
+    /// Owner-controlled from Shared memory → Git settings. Old configs without
+    /// the field keep backing up PA on the `kode-pa` branch.
+    #[serde(default = "default_backup_pa")]
+    backup_pa: bool,
+}
+fn default_backup_pa() -> bool {
+    true
 }
 impl Default for Config {
     fn default() -> Self {
@@ -30,6 +37,7 @@ impl Default for Config {
             branch: "kode-pa".into(),
             auto_sync: true,
             auto_push: true,
+            backup_pa: true,
         }
     }
 }
@@ -184,49 +192,41 @@ impl Repo<'_> {
         self.git(&["rev-parse", "--verify", "HEAD"]).ok()
     }
     fn validate(&self, tree: &str) -> Result<()> {
-        let mut count = 0;
-        for row in self
-            .git(&["ls-tree", "-r", "-z", tree])?
-            .split_terminator('\0')
-        {
+        let listing = self.git(&["ls-tree", "-r", "-z", tree])?;
+        let mut paths = Vec::<&str>::new();
+        for row in listing.split_terminator('\0') {
             let (_, path) = row.split_once('\t').ok_or_else(|| io("invalid Git tree"))?;
             if !row.starts_with("100644 blob ") || !allowed(path) {
                 return Err(io("unexpected PA Git path or mode"));
             }
-            if matches!(
-                path,
-                "state/profile.json"
-                    | "state/revisions.json"
-                    | "state/proposals.json"
-                    | "pa.json"
-                    | "AGENT.md"
-                    | "SOP.md"
-                    | "MEMORY.md"
-                    | "CLAUDE.md"
-            ) {
-                count += 1
-            }
+            paths.push(path);
         }
-        if count != 8 {
+        // CLAUDE.md and MEMORY.md are allowed for old trees but no longer
+        // seeded, so a complete tree has six required paths.
+        const REQUIRED: [&str; 6] = [
+            "AGENT.md", "SOP.md", "pa.json", "state/profile.json",
+            "state/revisions.json", "state/proposals.json",
+        ];
+        if !REQUIRED.iter().all(|path| paths.contains(path)) {
             return Err(io("incomplete PA Git tree"));
         }
         Ok(())
     }
     fn commit(&self) -> Result<()> {
-        self.git(&[
-            "add",
-            "-A",
-            "--",
-            ".gitignore",
-            "AGENT.md",
-            "CLAUDE.md",
-            "MEMORY.md",
-            "SOP.md",
-            "pa.json",
-            "state",
-            "avatars",
-            "reflections",
-        ])?;
+        // `git add` fails on a pathspec that matches nothing. New homes have
+        // no CLAUDE.md/MEMORY.md; legacy ones keep them staged read-only.
+        let candidates = [
+            ".gitignore", "AGENT.md", "CLAUDE.md", "MEMORY.md", "SOP.md",
+            "pa.json", "state", "avatars", "reflections",
+        ];
+        let present: Vec<&str> = candidates
+            .iter()
+            .copied()
+            .filter(|path| self.0.join(path).exists())
+            .collect();
+        let mut args = vec!["add", "-A", "--"];
+        args.extend(present);
+        self.git(&args)?;
         self.validate(&self.git(&["write-tree"])?)?;
         if !self.run(&["diff", "--cached", "--quiet"])?.0 {
             self.git(&["commit", "-m", "Update PA documents and state"])?;
@@ -347,9 +347,8 @@ fn snapshot(dir: &Path, hub: &Hub) -> Result<bool> {
         && fs::read_dir(dir.join("reflections"))
             .map_err(io)?
             .next()
-            .is_none()
-        && read(dir, "CLAUDE.md")? == "@AGENT.md\n";
-    for path in ["files/AGENT.md", "files/MEMORY.md", "files/SOP.md"] {
+            .is_none();
+    for path in ["files/AGENT.md", "files/SOP.md"] {
         clean &= pristine(path, &resource_locked(hub, path, None)?);
     }
     for (name, value) in [
@@ -446,7 +445,7 @@ fn worker(dir: &Path, hub: &Arc<Hub>, method: &str, body: Value) -> Result<Value
     if status["destination"] != destination {
         status = json!({"destination":destination});
     }
-    if method == "POST" || (method == "AUTO" && c.auto_sync) {
+    if c.backup_pa && (method == "POST" || (method == "AUTO" && c.auto_sync)) {
         let mut sync = || -> Result<()> {
             let pristine = {
                 let _writes = pa_local::WRITES.blocking_lock();
@@ -501,6 +500,21 @@ fn worker(dir: &Path, hub: &Arc<Hub>, method: &str, body: Value) -> Result<Value
         v[key] = status[key].clone();
     }
     Ok(v)
+}
+
+/// Read-only probe for Shared memory → Git settings. It must not create a PA
+/// repository just to display the backup switch.
+pub(super) fn backup_enabled(hub: &Hub) -> bool {
+    let Ok(dir) = ensure_pa_home(hub) else {
+        return true;
+    };
+    let path = dir.join(".private/git_sync.json");
+    if !path.is_file() {
+        return true;
+    }
+    serde_json::from_value::<Config>(load_json(&path).unwrap_or_default())
+        .map(|config| config.backup_pa)
+        .unwrap_or(true)
 }
 
 pub(super) async fn request(hub: &Arc<Hub>, method: &str, body: Value) -> Result<Value> {

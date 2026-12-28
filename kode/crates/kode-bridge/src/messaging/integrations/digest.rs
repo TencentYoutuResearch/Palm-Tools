@@ -219,6 +219,19 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
     let workspace = routing
         .session_workspace(&input.session)
         .and_then(|cwd| std::fs::canonicalize(cwd).ok());
+    // A private PA session is excluded before any sampling or Tier 1 norm
+    // admission. DSH also drops the request client-side, so private text
+    // never leaves the conversation. Workspace-scoped privacy is covered too.
+    if crate::messaging::pa_local::private_host_session(
+        hub,
+        &input.session,
+        routing.canonical_session(&input.session),
+        workspace.as_deref().and_then(|path| path.to_str()).unwrap_or(""),
+    ) {
+        // Drop any draft statements still held for this conversation.
+        with_norms(|tracker| tracker.forget(&input.session));
+        return Ok(json!({"reason":"pa_private"}));
+    }
     let mut identity = routing.identity(&input.session, bot);
     identity.author = format!("auto_digest:{}", identity.author);
     identity.record_usage = false;
@@ -1029,5 +1042,60 @@ mod tests {
             check(&[("blacklist", 100, None)], 101, 4).unwrap()["reason"],
             "cooldown"
         );
+    }
+
+    #[tokio::test]
+    async fn pa_private_session_skips_digest_and_user_norms() {
+        use kode_memory::signals::{UserText, Window};
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "test".into());
+        let hub = Hub::open(
+            crate::messaging::Config {
+                node_id: "test".into(),
+                database: dir.path().join("backend.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let root = dir.path().join("memory");
+        let mem = Arc::new(crate::MemoryHandle {
+            root: root.clone(),
+            store: tokio::sync::Mutex::new(kode_memory::MemoryStore::open(&root).unwrap()),
+            budget: tokio::sync::Mutex::new(kode_memory::budget::BudgetStore::open(&root).unwrap()),
+        });
+        *hub.memory.lock() = Some(mem.clone());
+        let _ = crate::messaging::pa_local::update_profile(
+            axum::extract::Extension(ctx.clone()),
+            axum::Json(serde_json::from_value(json!({
+                "private_scopes": [{"scope_kind":"session","scope_id":"private-session","pa_private":true}]
+            })).unwrap()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            crate::messaging::pa_local::private_session_ids(&hub),
+            vec!["private-session".to_owned()]
+        );
+        let request = Request {
+            session: "private-session".into(),
+            backend: "claude".into(),
+            report_sources: vec![],
+            report_node: None,
+            report_task: None,
+            draft: None,
+            norm: Some(Window {
+                user: vec![UserText { id: "m1".into(), text: "记住以后都用方案 B".into() }],
+                ..Default::default()
+            }),
+            norm_flush: None,
+        };
+        let config = AutoDigest { enabled: true, ..Default::default() };
+        assert_eq!(
+            run_with_config(&hub, request, config).await.unwrap()["reason"],
+            "pa_private"
+        );
+        assert!(mem.store.lock().await.auto_committed_since(None, 24).unwrap().is_empty());
+        assert_eq!(with_norms(|tracker| tracker.held("private-session")), 0);
     }
 }

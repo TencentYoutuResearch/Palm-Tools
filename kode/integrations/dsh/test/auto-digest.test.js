@@ -732,3 +732,20 @@ test('observations and automatic admissions stay silent in the transcript', asyn
   await tick()
   assert.equal(records[0].reason, 'submitted')
 })
+
+test('PA private sessions create no job and never reach digest or norm', async () => {
+  const f = fixture()
+  const normCalls = []
+  f.turn.service.norm = async input => { normCalls.push(input); return { reason: 'norm_held', held: 0, outcomes: [] } }
+  f.config.pa_private_sessions = ['s']
+  await f.send()
+  await f.send(true)
+  await tick()
+  assert.equal(f.queue.jobs.size, 0, 'the job is dropped before it is created')
+  assert.deepEqual([f.calls.length, f.samples.length, normCalls.length, f.logs.length], [0, 0, 0, 0])
+  // Only the listed session is private; an unrelated id still schedules normally.
+  f.config.pa_private_sessions = ['other-session']
+  await f.send()
+  await tick()
+  assert.equal(f.queue.jobs.size, 1)
+})

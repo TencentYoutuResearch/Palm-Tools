@@ -30,8 +30,12 @@ async function readJsonBody(req, limit = MAX_BODY_BYTES) {
 export function resolvePaBackendRoute(method, pathname, searchParams) {
   if (!pathname.startsWith(PREFIX + '/')) return null
   const tail = pathname.slice(PREFIX.length + 1)
-  if (['GET', 'PUT'].includes(method) && (tail === 'config' || tail === 'git' || /^files\/(AGENT|SOP|MEMORY)\.md$/.test(tail))) {
+  if (['GET', 'PUT'].includes(method) && (tail === 'config' || tail === 'git' || /^files\/(AGENT|SOP)\.md$/.test(tail))) {
     return { method, path: '/api/v1/pa/' + tail, hasBody: method === 'PUT' }
+  }
+  // The retired PA memory index stays readable for migration hints, but is no longer writable.
+  if (method === 'GET' && tail === 'files/MEMORY.md') {
+    return { method, path: '/api/v1/pa/files/MEMORY.md', hasBody: false }
   }
   if (method === 'POST' && tail === 'git/sync') {
     return { method, path: '/api/v1/pa/git/sync', hasBody: true }

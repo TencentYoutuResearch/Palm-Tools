@@ -68,6 +68,7 @@ export {
   resolvePaIdentity,
   formatPaSidebarSubtitle,
   buildPaIdentityUpdate,
+  hasPaLegacyMemoryContent,
   buildPaGitUpdate,
   formatPaGitStatusSummary,
 }
@@ -79,7 +80,7 @@ test('PA defines Plan A top tabs, Icon 1 starburst double-ring, 8 taste slots, a
     { id: 'chat', label: '对话' },
     { id: 'inbox', label: '收件箱' },
     { id: 'partners', label: '伙伴' },
-    { id: 'memory', label: '记忆' },
+    { id: 'memory', label: '偏好与标准' },
     { id: 'alter', label: '替身' },
   ])
   assert.deepEqual(mod.PA_ICON_PATHS, [
@@ -509,10 +510,12 @@ test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording
   assert.equal(/全局/.test(apiSource), false, 'pa-api.js must not contain 全局')
   assert.equal(/\bglobal\b/i.test(apiSource), false, 'pa-api.js must not contain Global')
   const paKeys = [
-    'PA 视图', '对话', '收件箱', '伙伴', '记忆',
+    'PA 视图', '对话', '收件箱', '伙伴', '偏好与标准',
     '运行时', '模型', '切换运行时', '切换模型', '默认运行时', '默认模型',
     '已连 {n} 台设备', '已切换至新 PA 会话，全部记忆档案已完整保留。', '运行时配置已更新。',
     '待拍板', '品位卡', '验证规则', '活跃主线', '蒸馏记录', '私密会话',
+    '近期活动轨迹', '同步开关已归口至共享记忆 → Git 设置', '同时备份 PA 替身配置与复盘（kode-pa 分支）',
+    '私密会话（不参与记忆提炼与 PA 活动记录）', '旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。',
     '跟 PA 聊聊', '仅此一次', '草稿试跑', '信任此类', '忽略降权', '本地待处理',
     '新话题', '当前对话已蒸馏归档，已开启新话题', '@ 提及伙伴或工作区',
     '伙伴记忆进化', '伙伴配置调优', '新建伙伴提案', '指挥 →',
@@ -541,7 +544,7 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
           + '<div class="kode-pa-topbar-left"><span class="kode-pa-brand"><span>PA</span></span>'
           + '<nav class="kode-pa-tabs"><button class="kode-pa-tab" aria-selected="true">对话</button>'
           + '<button class="kode-pa-tab">收件箱 <span class="kode-pa-tab-count">3</span></button>'
-          + '<button class="kode-pa-tab">伙伴</button><button class="kode-pa-tab">记忆</button></nav></div>'
+          + '<button class="kode-pa-tab">伙伴</button><button class="kode-pa-tab">偏好与标准</button></nav></div>'
           + '<div class="kode-pa-topbar-right"><span class="kode-pa-device-summary">已连 2 台设备</span></div></header>'
           + '<div class="kode-pa-body"><div class="kode-pa-tab-scroll"><div class="kode-pa-tab-inner">'
           + '<div class="kode-pa-taste-grid"><div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">' + 'longtoken'.repeat(24) + '</div></div>'
@@ -679,4 +682,70 @@ test('PA identity, sidebar subtitle, and Git sync payload helpers follow Option 
   assert.ok(sidebarSource.indexOf('PaSidebarCard') > 0 && sidebarSource.indexOf('PaSidebarCard') < sidebarSource.indexOf('h(BotsSidebarSection,'))
   assert.match(mod.PA_STYLES, /\.kode-pa-sidebar-entry\s*\{[^}]*order:\s*-1/)
   assert.doesNotMatch(mod.PA_STYLES, /--pa-dot-online:\s*(?:#16A34A|#4ED17E)/i)
+
+  // P1-4: the PA cockpit keeps only read-only Git status and the manual sync action.
+  const gitSection = source.slice(source.indexOf("'data-pa-section': 'git-sync'"),
+    source.indexOf("!reports && config && h('fieldset', { className: 'kode-pa-section', disabled: !!busy }"))
+  assert.match(gitSection, /formatPaGitStatusSummary\(gitState, kodeT\)/)
+  assert.match(gitSection, /'data-pa-action': 'git-sync-now'/)
+  assert.match(gitSection, /kodeT\('同步开关已归口至共享记忆 → Git 设置'\)/)
+  assert.doesNotMatch(gitSection, /kode-pa-git-switches|kode-pa-git-fields|'git-save'|保存 Git 设置/)
+  assert.match(source, /async function syncGitNow\(\)/)
+  assert.match(source, /function syncGitState\(data\)/)
+  assert.match(source, /async function saveGit\(\)/, 'the unmounted helper stays for compatibility')
+  assert.equal(typeof mod.buildPaGitUpdate, 'function')
+
+  const gitSource = await readFile(new URL('../src/agent-client/memory-git.js', import.meta.url), 'utf8')
+  assert.match(gitSource, /\['backup_pa', kodeT\('同时备份 PA 替身配置与复盘（kode-pa 分支）'\)\]/)
+  assert.match(gitSource, /role: 'switch'/)
+  assert.match(gitSource, /backup_pa: status\.backup_pa !== false/)
+  assert.match(gitSource, /backup_pa: draft\.backup_pa !== false/)
+})
+
+test('PA memory unification keeps taste/DoD primary, folds activity, and retires MEMORY.md editing', async () => {
+  const languages = messagesTable.$languages.filter(language => language !== messagesTable.$source)
+  for (const key of ['偏好与标准', '近期活动轨迹', '同步开关已归口至共享记忆 → Git 设置',
+    '同时备份 PA 替身配置与复盘（kode-pa 分支）', '私密会话（不参与记忆提炼与 PA 活动记录）',
+    '旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。']) {
+    assert.ok(messagesTable.messages[key]?.en, `missing i18n row for ${key}`)
+    for (const language of languages) assert.ok(messagesTable.messages[key][language], `${key}/${language}`)
+  }
+
+  // P0-1: the memory tab owns preferences/standards; activity is a collapsed details block.
+  assert.equal(mod.PA_TABS.find(tab => tab.id === 'memory').label, '偏好与标准')
+  assert.match(source, /'aria-label': kodeT\('偏好与标准'\)/)
+  assert.match(source, /h\('details', \{ className: 'kode-pa-sec kode-pa-activity'/)
+  assert.match(source, /h\('summary', \{ className: 'kode-pa-sec-head'[\s\S]{0,200}?kodeT\('近期活动轨迹'\)/)
+  assert.match(source, /kodeT\('清空记录'\)/)
+  assert.match(source, /kodeT\('忘掉这条'\)/)
+  assert.match(source, /kodeT\('进化版本与效果评估'\)/)
+  assert.match(source, /PA_TASTE_SLOT_META\.map/)
+
+  // P0-2: the legacy index is read-only, with a migration hint only when it has content.
+  assert.doesNotMatch(source, /\['AGENT\.md', 'SOP\.md', 'MEMORY\.md'\]/)
+  assert.match(source, /\['AGENT\.md', 'SOP\.md'\]/)
+  assert.match(source, /if \(name !== 'AGENT\.md' && name !== 'SOP\.md'\) return/)
+  assert.match(source, /paRequest\('\/files\/MEMORY\.md'\)\.catch\(\(\) => null\)/)
+  assert.match(source, /legacyMemoryHint && h\('div', \{ className: 'kode-pa-git-hint-row'/)
+  assert.match(source, /kodeT\('旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。'\)/)
+  assert.equal(mod.hasPaLegacyMemoryContent(null), false)
+  assert.equal(mod.hasPaLegacyMemoryContent('# 长期经验与决策偏好索引'), false)
+  assert.equal(mod.hasPaLegacyMemoryContent('# 长期经验与决策偏好索引\n\n  \n'), false)
+  assert.equal(mod.hasPaLegacyMemoryContent('# 长期经验与决策偏好索引\n\n- [标题](file.md) — 一句提示'), true)
+  assert.equal(mod.hasPaLegacyMemoryContent('- 手写内容'), true)
+  assert.equal((await import('../src/pa-api.js')).resolvePaBackendRoute('GET', '/api/kode/pa/files/MEMORY.md', new URLSearchParams()).hasBody, false)
+  assert.equal((await import('../src/pa-api.js')).resolvePaBackendRoute('PUT', '/api/kode/pa/files/MEMORY.md', new URLSearchParams()), null)
+
+  // P0-3: one unified private-session explanation across every privacy affordance.
+  const privacy = '私密会话（不参与记忆提炼与 PA 活动记录）'
+  assert.equal((source.match(new RegExp(`kodeT\\('${privacy}'\\)`, 'g')) ?? []).length, 3)
+  assert.match(source, /title: kodeT\('私密会话（不参与记忆提炼与 PA 活动记录）'\)/)
+  assert.match(source, /'aria-label': kodeT\('私密会话（不参与记忆提炼与 PA 活动记录）'\)/)
+  assert.match(source, /detailTitle: kodeT\('私密会话（不参与记忆提炼与 PA 活动记录）'\)/)
+  assert.match(source, /label: kodeT\('私密会话'\)/)
+  assert.doesNotMatch(source, /kodeT\('开启后，本会话不参与 PA 蒸馏'\)/)
+  assert.doesNotMatch(source, /kodeT\('私密会话（不参与 PA 蒸馏）'\)/)
+
+  const digestSource = await readFile(new URL('../src/auto-digest.js', import.meta.url), 'utf8')
+  assert.match(digestSource, /schedule\(turn\) \{[\s\S]{0,400}?config\.pa_private_sessions\.includes\(String\(agent\.id\)\)\) return this\.drop\(agent\.id\)/)
 })

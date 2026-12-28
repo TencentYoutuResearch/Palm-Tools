@@ -248,6 +248,7 @@ export class DigestQueue {
   schedule(turn) {
     const { agent, profile, config, service, botId, lifetime, profiles, record } = turn
     const model = turn.model === 'default' ? profile?.defaultModel ?? 'default' : turn.model
+    if (Array.isArray(config.pa_private_sessions) && config.pa_private_sessions.includes(String(agent.id))) return this.drop(agent.id)
     if (isChild(agent.session.header) || !service?.digest || !profile) return this.drop(agent.id)
     if (!config.enabled) {
       void this.log('auto_digest', profile.type, { reason: 'policy_off', trigger_kind: 'turn' })
