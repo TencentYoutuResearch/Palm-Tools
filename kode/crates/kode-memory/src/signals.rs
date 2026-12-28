@@ -138,6 +138,74 @@ const NORM_CUES: &[&str] = &[
     "convention",
 ];
 
+/// Standing-norm cues that unambiguously state a rule for future work.
+/// Weaker phrases such as "默认就是" inside a feature/bug-fix request describe
+/// one task rather than a repository-wide norm.
+const STRONG_NORM_CUES: &[&str] = &[
+    "记住",
+    "以后都",
+    "以后一律",
+    "以后不要",
+    "以后不再",
+    "以后请",
+    "以后用",
+    "以后走",
+    "以后先",
+    "以后保持",
+    "从今往后",
+    "从现在起",
+    "这是规范",
+    "这个是规范",
+    "原则就是",
+    "一律",
+    "remember",
+    "from now on",
+    "going forward",
+    "as a rule",
+    "the rule is",
+    "make it a rule",
+    "always",
+    "never",
+    "convention",
+];
+
+/// Markers of a one-off task/bug-fix request.
+const TASK_REQUEST_CUES: &[&str] = &[
+    "你优化",
+    "优化下",
+    "你帮我",
+    "帮我修",
+    "帮我改",
+    "帮我优化",
+    "帮我调",
+    "修一下",
+    "改一下",
+    "排查",
+    "这个效果不对",
+    "不对，需要",
+    "报错",
+    "fix this",
+    "help me fix",
+    "please fix",
+];
+
+/// Short status queries that ask for progress rather than answering a decision.
+const STATUS_PINGS: &[&str] = &[
+    "进展",
+    "进度",
+    "状态",
+    "继续",
+    "怎么样",
+    "怎么样了",
+    "好了吗",
+    "完成了吗",
+    "status",
+    "progress",
+    "update",
+    "ping",
+    "continue",
+];
+
 /// "B, not A": the user names what the agent did and what to do instead.
 const CORRECTION_CUES: &[&str] = &[
     "不要用",
@@ -442,9 +510,25 @@ fn option_lines(text: &str) -> usize {
         .count()
 }
 
+/// Explicit choice phrasing in a question to the user.
+const CHOICE_ASKING: &[&str] = &[
+    "要不要",
+    "是否",
+    "选哪",
+    "哪个方案",
+    "倾向",
+    "which",
+    "choose",
+    "pick",
+    "do you want",
+    "should we",
+    "shall we",
+];
+
 /// Whether a text offers the user a real choice.
 fn offers_choice(text: &str) -> bool {
     let lower = lowercase(text);
+    let has_question_mark = text.contains('?') || text.contains('？');
     numbered_items(text).len() >= 2
         || option_lines(text) >= 2
         || (["还是", "或者", " versus ", " vs ", " or "]
@@ -453,7 +537,43 @@ fn offers_choice(text: &str) -> bool {
             && ["方案", "选项", "option", "approach"]
                 .iter()
                 .any(|c| lower.contains(c)))
-        || POLICY.iter().any(|word| lower.contains(word))
+        || (has_question_mark
+            && CHOICE_ASKING.iter().any(|cue| lower.contains(cue))
+            && POLICY.iter().any(|word| lower.contains(word)))
+}
+
+/// Whether a user message merely pings for status or asks a question back
+/// instead of answering a pending decision.
+fn is_non_answer(text: &str, pending: &Pending) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = lowercase(trimmed);
+    if trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return true;
+    }
+    if STATUS_PINGS.contains(&lower.as_str()) {
+        return true;
+    }
+    let has_option_pick = trimmed.chars().count() <= 6
+        && trimmed
+            .chars()
+            .any(|c| c.is_ascii_digit() || matches!(c, 'A'..='D' | 'a'..='d'));
+    if trimmed.chars().count() < 4 && !has_option_pick {
+        return true;
+    }
+    if pending.items.len() >= 2 {
+        let answers = numbered_items(trimmed);
+        let mentions_choice = ["选", "方案", "都行", "都要", "都要做", "不", "要", "option"]
+            .iter()
+            .any(|cue| lower.contains(cue))
+            || has_option_pick;
+        if answers.is_empty() && !mentions_choice {
+            return true;
+        }
+    }
+    false
 }
 
 /// The decision request in an agent's message, if it asks the user to choose.
@@ -557,7 +677,11 @@ pub fn classify(text: &str) -> Option<(Trigger, String)> {
     }
     let lower = lowercase(text);
     if NORM_CUES.iter().any(|cue| lower.contains(cue)) {
-        return Some((Trigger::ExplicitNorm, topic_key(text)));
+        let strong = STRONG_NORM_CUES.iter().any(|cue| lower.contains(cue));
+        let task_request = TASK_REQUEST_CUES.iter().any(|cue| lower.contains(cue));
+        if strong || !task_request {
+            return Some((Trigger::ExplicitNorm, topic_key(text)));
+        }
     }
     if CORRECTION_CUES.iter().any(|cue| lower.contains(cue))
         && !lower.contains('?')
@@ -727,7 +851,9 @@ impl NormTracker {
                 continue;
             }
             if let Some(pending) = state.pending.take() {
-                if pending.memory_review || DEFERRED.iter().any(|cue| lowercase(text).contains(cue))
+                if pending.memory_review
+                    || DEFERRED.iter().any(|cue| lowercase(text).contains(cue))
+                    || is_non_answer(text, &pending)
                 {
                     later.push(text.clone());
                     continue;
@@ -861,11 +987,13 @@ impl NormTracker {
         released
     }
 
-    /// Hand over every statement still held for a conversation.
+    /// Hand over every statement still held for a conversation and clear any
+    /// unanswered pending question so it cannot capture an unrelated reply later.
     pub fn release(&mut self, session: &str) -> Vec<Slot> {
         self.sessions
             .get_mut(session)
             .map(|state| {
+                state.pending = None;
                 std::mem::take(&mut state.slots)
                     .into_iter()
                     .map(|(slot, _)| slot)
@@ -1236,5 +1364,52 @@ mod tests {
         let signal = signal(&settled[0]);
         assert_eq!(signal.trigger, Trigger::Correction);
         assert_eq!(signal.quote.as_deref(), Some(settled[0].quote.as_str()));
+    }
+
+    #[test]
+    fn status_broadcasts_pings_and_task_requests_do_not_auto_commit() {
+        // One-off UI bug-fix request mentioning "默认就是" must not become a global norm.
+        assert_eq!(
+            classify("你优化下PA的输入框体验，保持跟dsh这里一样，输入法回车我就直接发送了，这个效果不对，需要输入法出来的时候回车只是把提示内容放到输入框里面，而不是把输入框直接发出去。还有换行。还有模型的effort等级这些，默认就是fullaccess"),
+            None
+        );
+        // Strong explicit norm cue still commits even if it mentions fixing/default.
+        assert_eq!(
+            classify("记住：默认就是 fullaccess，以后新建会话不要改回 default").map(|(t, _)| t),
+            Some(Trigger::ExplicitNorm)
+        );
+        // PR status broadcast mentioning POLICY words without real choices does not arm pending.
+        let mut tracker = NormTracker::new();
+        tracker.ingest(
+            "s",
+            &window(
+                &[],
+                &["#359（919aceec）已经 MERGEABLE / CLEAN 且 3 项检查全绿，我直接派了 MR-Merge PR359 立即 squash 合入并发布正式版 v0.3.1，确认收到。"],
+            ),
+        );
+        tracker.ingest("s", &window(&[("m1", "进展")], &[]));
+        assert!(tracker.release("s").is_empty());
+        // Even after a genuine decision prompt, status pings and questions back are ignored,
+        // and unanswered pending questions do not survive release().
+        tracker.ingest("s", &window(&[], &[ASK]));
+        tracker.ingest("s", &window(&[("m2", "进展")], &[]));
+        assert!(tracker.release("s").is_empty());
+        tracker.ingest("s", &window(&[], &[ASK]));
+        assert!(tracker.release("s").is_empty());
+        tracker.ingest("s", &window(&[("m3", "选方案 B，更稳妥")], &[]));
+        assert!(tracker.release("s").is_empty());
+        // Multi-item diagnostic prompt with an unrelated description does not become a decision.
+        tracker.ingest(
+            "s",
+            &window(
+                &[],
+                &["请确认以下两项：\n1. 图 1：选择器显示 Codex 报错\n2. 图 2：提示未登录"],
+            ),
+        );
+        tracker.ingest(
+            "s",
+            &window(&[("m4", "上面两个一个是切换codebuddy报错，切换cursor报错")], &[]),
+        );
+        assert!(tracker.release("s").is_empty());
     }
 }

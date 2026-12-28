@@ -689,6 +689,17 @@ test('schedule hands user statements to the host without sampling, and flush set
   await tick()
   assert.equal(normCalls.at(-1).flush, 'idle')
   assert.deepEqual(records, [{ trigger: 'norm', reason: 'norm_committed', count: 2 }])
+  // Compact and close flushes preserve their real trigger so the host forgets closed sessions.
+  normCalls.length = 0
+  f.turn.messages = [{ id: 'u2', text: '以后都用 pnpm' }]
+  f.queue.schedule({ ...f.turn })
+  for (let i = 0; i < 4; i++) await tick()
+  f.queue.flush(f.queue.jobs.get('s'), 'compact_boundary')
+  await tick()
+  assert.equal(normCalls.at(-1).flush, 'compact_boundary')
+  f.queue.close('s')
+  await tick()
+  assert.equal(normCalls.at(-1).flush, 'close')
   // A relayed report alone never reaches the host as a user statement.
   normCalls.length = 0
   f.turn.messages = [relayInput({ id: 'r1', source: { node_id: 'n', session_id: 'child' }, content: 'Status: complete\nFixed' }, 'i1')]

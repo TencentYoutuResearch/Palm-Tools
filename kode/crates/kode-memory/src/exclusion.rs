@@ -69,12 +69,24 @@ const COMPLETION_VERBS: &[&str] = &[
     "resolved",
     "added",
     "removed",
+    "mergeable",
     "合并了",
+    "已合并",
+    "已合入",
+    "已经合入",
+    "squash 合入",
+    "ff-only 同步",
     "修复了",
     "提交了",
     "新增了",
     "关闭了",
     "解决了",
+    "已发布",
+    "已上线",
+    "已触发",
+    "已派",
+    "任务卡",
+    "全绿",
 ];
 
 fn lowercase(text: &str) -> String {
@@ -605,6 +617,22 @@ mod tests {
                 &["git log"],
                 true
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn chinese_pr_status_broadcasts_are_excluded_when_automatic() {
+        for body in [
+            "**#359（`919aceec`）已经 `MERGEABLE / CLEAN` 且 3 项检查全绿**，我直接派了 `MR-Merge PR359` 立即显式 squash 合入并 ff-only 同步主检出；`发布正式版 v0.3.1` 任务卡也挂上了",
+            "PR #355 已合入 main，已触发主线 CI 52216514455",
+            "PR #352（6a2f0c2b）已合并，主线 CI 全绿",
+        ] {
+            assert_eq!(reason(body, &[], true), Some("change_summary"), "{body}");
+        }
+        // Standing rule with a modal word referencing a PR stays allowed.
+        assert_eq!(
+            reason("合入 PR #355 后必须保留用户未提交的 app.js 改动", &[], true),
             None
         );
     }
