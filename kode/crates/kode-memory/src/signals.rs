@@ -77,6 +77,8 @@ pub struct Composed {
 struct Pending {
     topic_key: String,
     summary: String,
+    /// Include options even when the displayed summary omits or clips them.
+    subjects: Vec<String>,
     /// Several decisions in one request, numbered as the partner numbered them.
     items: Vec<(usize, String)>,
     /// The request is the memory review itself; its answer is not a preference.
@@ -447,6 +449,7 @@ fn offers_choice(text: &str) -> bool {
     let lower = lowercase(text);
     numbered_items(text).len() >= 2
         || option_lines(text) >= 2
+        || (lower.contains("方案") && lower.contains("a/b"))
         || (["还是", "或者", " versus ", " vs ", " or "]
             .iter()
             .any(|c| lower.contains(c))
@@ -473,20 +476,39 @@ fn decision_request(text: &str) -> Option<(String, Vec<(usize, String)>)> {
             .next()
             .is_some_and(|c| c.is_ascii_digit())
     };
-    let summary = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !is_item(line))
-        .find(|line| {
-            let line = lowercase(line);
-            ASKING.iter().any(|cue| line.contains(cue))
-        })
-        .or_else(|| {
-            text.lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty() && !is_item(line))
-        })
-        .unwrap_or("需要决定的事项");
+    // A status report ("已确认部署成功") can contain both ASKING and POLICY.
+    // Require an actual question or a direct request on the asking line.
+    let summary = text.lines().map(str::trim).find(|line| {
+        let line = lowercase(line);
+        !is_item(&line)
+            && line
+                .split_inclusive(['。', '?', '？', '！', '!'])
+                .any(|sentence| {
+                    let line = sentence.trim();
+                    ASKING.iter().any(|cue| line.contains(cue))
+                        && (line.ends_with(['?', '？'])
+                            || [
+                                "请选",
+                                "请确认",
+                                "请决定",
+                                "请拍板",
+                                "请你",
+                                "请您",
+                                "需要你",
+                                "需要您",
+                                "待你",
+                                "待您",
+                                "要不要",
+                                "选哪",
+                                "please choose",
+                                "please pick",
+                                "please decide",
+                            ]
+                            .iter()
+                            .any(|cue| line.contains(cue))
+                            || line.starts_with("是否"))
+                })
+    })?;
     Some((clip(summary, CONTEXT_CHARS), numbered_items(text)))
 }
 
@@ -726,7 +748,11 @@ impl NormTracker {
                 later.push(text.clone());
                 continue;
             }
-            if let Some(pending) = state.pending.take() {
+            if let Some(pending) = state
+                .pending
+                .take()
+                .filter(|p| p.memory_review || answers_decision(p, text))
+            {
                 if pending.memory_review || DEFERRED.iter().any(|cue| lowercase(text).contains(cue))
                 {
                     later.push(text.clone());
@@ -803,6 +829,7 @@ impl NormTracker {
                 state.pending = Some(Pending {
                     topic_key: String::new(),
                     summary: String::new(),
+                    subjects: vec![],
                     items: vec![],
                     memory_review: true,
                 });
@@ -814,6 +841,7 @@ impl NormTracker {
                 };
                 state.pending = Some(Pending {
                     topic_key: topic_key(&summary),
+                    subjects: subject_tokens(&label),
                     summary: clip(&label, CONTEXT_CHARS),
                     items: if items.len() >= 2 { items } else { vec![] },
                     memory_review: false,
@@ -828,6 +856,7 @@ impl NormTracker {
                 let memory_review = is_memory_review_request(text);
                 state.pending = Some(Pending {
                     topic_key: topic_key(&summary),
+                    subjects: text.lines().flat_map(subject_tokens).collect(),
                     summary: if memory_review {
                         String::new()
                     } else {
@@ -873,6 +902,95 @@ impl NormTracker {
             })
             .unwrap_or_default()
     }
+}
+
+// Consume the pending question even when the user changes subjects. A later
+// confirmation must not retroactively answer the skipped question.
+fn answers_decision(pending: &Pending, text: &str) -> bool {
+    let lower = lowercase(text);
+    let reply = lower.trim_end_matches(['。', '！', '!', '.']).trim();
+    if reply.contains(['?', '？'])
+        || reply.ends_with('吗')
+        || [
+            "为啥",
+            "为什么",
+            "怎么",
+            "如何",
+            "什么",
+            "是不是",
+            "有没有",
+            "能不能看下",
+            "你觉得",
+            "哪些",
+            "是否",
+            "哪种",
+            "哪个",
+        ]
+        .iter()
+        .any(|cue| reply.contains(cue))
+        || ["why ", "what ", "how ", "can you ", "could you "]
+            .iter()
+            .any(|cue| reply.starts_with(cue))
+    {
+        return false;
+    }
+    if pending.items.len() >= 2 && numbered_items(reply).len() >= 2 {
+        return true;
+    }
+
+    // A choice may include a failure as its rationale ("选B，因为A会白屏").
+    let head = reply
+        .split(['，', ',', '。', '；', ';'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let compact = head.replace(' ', "");
+    let option = compact.strip_prefix('选').unwrap_or(&compact);
+    let label = option
+        .strip_prefix("方案")
+        .or_else(|| option.strip_suffix("方案"))
+        .or_else(|| option.strip_prefix("option"))
+        .unwrap_or(option);
+    if (label.len() == 1 && label.as_bytes()[0].is_ascii_alphanumeric())
+        || matches!(
+            head,
+            "好" | "好的"
+                | "对"
+                | "可以"
+                | "行"
+                | "同意"
+                | "按这个做"
+                | "做了吧"
+                | "yes"
+                | "ok"
+                | "go ahead"
+        )
+        || ["就按", "就选", "选方案", "同意按", "按这个", "按你说的"]
+            .iter()
+            .any(|cue| reply.starts_with(cue))
+    {
+        return true;
+    }
+
+    let failure = [
+        "没有", "报错", "白屏", "发烫", "失败", "崩溃", "卡死", "闪退",
+    ]
+    .iter()
+    .any(|cue| reply.contains(cue));
+    if !failure
+        && reply.chars().count() <= 10
+        && ["可以", "一起", "直接", "按", "同意", "执行", "不用", "不选"]
+            .iter()
+            .any(|cue| reply.starts_with(cue))
+    {
+        return true;
+    }
+    subject_tokens(reply).iter().any(|token| {
+        !matches!(
+            token.as_str(),
+            "kode" | "方案" | "选择" | "确认" | "版本" | "目前" | "没有"
+        ) && pending.subjects.contains(token)
+    })
 }
 
 /// The user's answers to a request: one per listed item, or the whole message.
@@ -1033,6 +1151,87 @@ mod tests {
             "好的",
         ] {
             assert_eq!(classify(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn deployment_status_does_not_request_a_decision() {
+        for status in [
+            "已确认部署成功。还有什么问题？",
+            "已确认部署成功。",
+            "我会检查是否需要重新部署。",
+            "已决定使用自动发布。",
+        ] {
+            assert!(decision_request(status).is_none(), "{status}");
+        }
+    }
+
+    #[test]
+    fn skipped_decisions_do_not_capture_questions_reports_or_later_acknowledgements() {
+        for prompt in [ASK, "Kode 已部署。是否启用自动发布？"] {
+            assert!(decision_request(prompt).is_some());
+            for reply in [
+                "为啥kode的语音没有效果了",
+                "kode mobile版本性能也优化下，目前容易发烫",
+                "pachat是用的什么模型发了信息没有恢复",
+                "伙伴的session背景没有在手机显示出来，之前都有显示哦",
+                "你觉得pa如何设计更加合理，当前哪些缺陷需要补充",
+                "旧索引为什么失效",
+                "自动发布？",
+                "报错了",
+                "白屏",
+            ] {
+                let mut tracker = NormTracker::new();
+                tracker.ingest("s", &window(&[], &[prompt]));
+                assert!(tracker
+                    .ingest("s", &window(&[("m1", reply), ("m2", "好")], &[]))
+                    .is_empty());
+                assert!(tracker.release("s").is_empty(), "{prompt} / {reply}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_policy_can_refer_to_an_option_outside_the_summary() {
+        let mut tracker = NormTracker::new();
+        tracker.ingest(
+            "s",
+            &window(&[], &["A. 自动合并\nB. 人工审核\n请选择处理策略？"]),
+        );
+        tracker.ingest(
+            "s",
+            &window(&[("m", "高风险改动全部走人工审核，其他自动合并")], &[]),
+        );
+        assert_eq!(tracker.release("s")[0].trigger, Trigger::Decision);
+    }
+
+    #[test]
+    fn choices_authorizations_and_contextual_policy_answers_are_decisions() {
+        for reply in [
+            "好",
+            "对",
+            "可以",
+            "行",
+            "a方案",
+            "方案1",
+            "选B",
+            "同意",
+            "按这个做",
+            "可以一起修复吧",
+            "做了吧",
+            "yes",
+            "go ahead",
+            "option a",
+            "选B，因为A会白屏",
+            "旧索引先保持双写，漂移检测稳定后再冻结",
+        ] {
+            let mut tracker = NormTracker::new();
+            tracker.ingest("s", &window(&[], &[ASK]));
+            tracker.ingest("s", &window(&[("m", reply)], &[]));
+            let slots = tracker.release("s");
+            assert_eq!(slots.len(), 1, "{reply}");
+            assert_eq!(slots[0].trigger, Trigger::Decision);
+            assert_eq!(slots[0].quote, reply);
         }
     }
 
