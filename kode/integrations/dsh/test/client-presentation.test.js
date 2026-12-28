@@ -338,6 +338,36 @@ test('send receipts are historical delivery states, never task completion', () =
     assert.doesNotMatch(JSON.stringify(tree), /发送时：|投递状态不代表/)
     assert.doesNotMatch(JSON.stringify(tree), /任务完成|已完成/)
   }
+  for (const key of [
+    'mcp__kode__kode_sessions_create',
+    'mcp__kode__kode_sessions_send',
+    'mcp__kode__kode_sessions_list',
+    'mcp__kode__kode_sessions_read',
+    'mcp__kode__kode_sessions_wait',
+    'mcp__kode__sessions_create',
+    'mcp__kode__sessions_send',
+  ]) {
+    const view = c.entry('tool.call.toolview', key)
+    assert.equal(typeof view, 'function', `${key} registers a dedicated toolview`)
+    const argsMap = key.endsWith('_send')
+      ? { content: '汇报结果', node_id: 'worker.example', session_id: 'same-id', title: '汇报' }
+      : { title: '创建子任务', task: '执行检查' }
+    const unwrapped = view({
+      sessions: c.ctx.sessions,
+      toolName: key,
+      phase: 'result',
+      block: {
+        args: {
+          text: k => (typeof argsMap[k] === 'string' ? argsMap[k] : undefined),
+          value: k => argsMap[k],
+        },
+        content: [{ type: 'text', text: '{}' }],
+      },
+      useDisclosure: () => ({ expanded: false, setExpanded() {} }),
+    })
+    assert.equal(unwrapped.type.name, 'MessagingTool', `${key} routes through NativeOperationTool to MessagingTool`)
+    assert.match(unwrapped.props.toolName, /^kode_sessions_(?:create|send|list|read|wait)$/)
+  }
 })
 test('native command cards describe the command and outcome instead of protocol names and IDs',()=>{
  const c=client()
