@@ -10482,12 +10482,12 @@ function isTopLevelSessionTool(root) {
     return parsedRaw;
   };
   const args = root?.args ?? call?.args;
-  const plainArgs = args && typeof args === "object" && !Array.isArray(args)
-    && typeof args.value !== "function" && typeof args.text !== "function" ? args : null;
+  const hasArgsReader = typeof args?.value === "function" || typeof args?.text === "function";
+  const plainArgs = !hasArgsReader && args && typeof args === "object" && !Array.isArray(args) ? args : null;
   const readArg = (key) => {
-    const value = args?.value?.(key);
+    const value = typeof args?.value === "function" ? args.value(key) : undefined;
     if (value !== undefined) return value;
-    const text = args?.text?.(key);
+    const text = typeof args?.text === "function" ? args.text(key) : undefined;
     if (text !== undefined) return text;
     if (plainArgs && Object.hasOwn(plainArgs, key)) return plainArgs[key];
     const fallback = readRaw();

@@ -116,19 +116,46 @@
         : inputObj)
       : (resultObj ?? inputObj)
     const resolvedAction = resolveKodeSessionTool(rawName, relayFields)
-    const nonKodeMcp = /^mcp__(?!kode__)/.test(rawName.trim())
-    const relayPayload = !nonKodeMcp && p.relay_tool && typeof p.relay_tool === 'object' && !Array.isArray(p.relay_tool)
+    const ALLOWED_RELAY_OPS = new Set(['list', 'create', 'send', 'read', 'wait'])
+    const SESSION_SUFFIX_RE = /(?:kode_)?sessions_(?:list|create|send|read|wait)$/i
+    const isNonKodeMcpName = value => {
+      if (typeof value !== 'string') return false
+      const trimmed = value.trim()
+      if (!trimmed.startsWith('mcp__')) return false
+      const match = /^mcp__([^_].*?)__(.+)$/.exec(trimmed)
+      return !match || match[1] !== 'kode'
+    }
+    const wrappedInput = parseObj(relayFields?.input ?? relayFields?.rawInput)
+    const explicitServer = [
+      relayFields?.server,
+      relayFields?.ServerName,
+      wrappedInput?.ServerName,
+      wrappedInput?.server,
+    ].find(val => typeof val === 'string' && val.trim())
+    const hasNonKodeServer = typeof explicitServer === 'string' && explicitServer.trim() !== 'kode'
+    const isNativeWrapper = rawName === 'kode_native_mcpToolCall' || rawName === 'kode_native_commandExecution'
+    const rejectedByResolver = resolvedAction === null && (
+      isNativeWrapper
+      || hasNonKodeServer
+      || isNonKodeMcpName(rawName)
+      || SESSION_SUFFIX_RE.test(rawName.trim())
+    )
+    const rawRelayPayload = !rejectedByResolver && p.relay_tool && typeof p.relay_tool === 'object' && !Array.isArray(p.relay_tool)
       ? p.relay_tool
       : null
-    const relayAction = resolvedAction ?? (typeof relayPayload?.op === 'string' ? relayPayload.op : null)
-    const isRelayTool = relayAction === 'create'
-      || relayAction === 'send'
-      || (Boolean(relayPayload) && !['list', 'read', 'wait'].includes(relayAction))
-    const wrappedInput = parseObj(inputObj.input ?? inputObj.rawInput)
-    const relayArgs = (rawName === 'kode_native_mcpToolCall' || rawName === 'kode_native_commandExecution')
+    const payloadOp = typeof rawRelayPayload?.op === 'string' && ALLOWED_RELAY_OPS.has(rawRelayPayload.op)
+      ? rawRelayPayload.op
+      : null
+    const relayPayload = rawRelayPayload && (resolvedAction !== null || payloadOp !== null)
+      ? rawRelayPayload
+      : null
+    const relayAction = resolvedAction ?? payloadOp
+    const isRelayTool = relayAction === 'create' || relayAction === 'send'
+    const relayArgs = isNativeWrapper
       ? (parseObj(wrappedInput?.Arguments)
         ?? parseObj(wrappedInput?.arguments)
-        ?? parseObj(inputObj.arguments)
+        ?? parseObj(relayFields?.Arguments)
+        ?? parseObj(relayFields?.arguments)
         ?? (wrappedInput && !wrappedInput.ToolName && !wrappedInput.ServerName ? wrappedInput : null)
         ?? inputObj)
       : inputObj
@@ -193,13 +220,17 @@
 
     let actionLabel
     if (relayAction || isRelayTool) {
-      actionLabel = {
+      const isReply = Boolean(cleanRelayText(relayArgs?.in_reply_to) || cleanRelayText(relayPayload?.in_reply_to))
+      const relayLabels = Object.assign(Object.create(null), {
         list: '查找会话',
         create: '创建协作会话',
-        send: (cleanRelayText(relayArgs?.in_reply_to) || cleanRelayText(relayPayload?.in_reply_to)) ? '回复会话' : '发送会话消息',
+        send: isReply ? '回复会话' : '发送会话消息',
         read: '读取会话消息',
         wait: '等待会话回复',
-      }[relayAction] ?? (rawName || '会话通信')
+      })
+      actionLabel = relayAction && Object.hasOwn(relayLabels, relayAction)
+        ? relayLabels[relayAction]
+        : (rawName || '会话通信')
     } else if (activity === 'commands' || command) {
       actionLabel = isError ? '执行未完成' : isRunning ? '正在执行' : '已执行'
     } else if (editing) {

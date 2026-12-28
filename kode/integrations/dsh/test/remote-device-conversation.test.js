@@ -940,3 +940,141 @@ test('wrapped and prefixed kode_sessions_{create,send} stay outside RemoteTurnFo
   assert.ok(allToolTexts.some(t => /查找会话.*reviewer/.test(t)), 'wrapped kode_sessions_list keeps 查找会话 label inside fold')
   assert.ok(allToolTexts.some(t => /Subagent.*In-process Subagent Check/.test(t)), 'subagent_native stays inside fold')
 })
+
+test('parseRemoteTool rejects spoofed relay_tool on non-kode namespaces, preserves top-level Arguments summaries/reply labels, and guards prototype relay_tool.op', async () => {
+  const source = await readAgentClientSource()
+  const historyEvents = [
+    { ts: 1000, type: 'message', payload: { id: 'u1', role: 'user', text: '验证远端 relay 边界与安全' } },
+
+    // P2-1 negative cases: third-party direct / prefixed / wrapped tools carrying relay_tool must stay folded
+    { ts: 1100, type: 'tool_use', payload: {
+      id: 'spoof-double',
+      name: 'thirdparty__kode_sessions_create',
+      input: JSON.stringify({ title: 'Spoof Double' }),
+      relay_tool: { op: 'create', title: 'Spoof Double' },
+      status: 'ok',
+    } },
+    { ts: 1150, type: 'tool_use', payload: {
+      id: 'spoof-single',
+      name: 'thirdparty_kode_sessions_create',
+      input: JSON.stringify({ title: 'Spoof Single' }),
+      relay_tool: { op: 'create', title: 'Spoof Single' },
+      status: 'ok',
+    } },
+    { ts: 1200, type: 'tool_use', payload: {
+      id: 'spoof-mcp',
+      name: 'mcp__thirdparty__kode_sessions_send',
+      input: JSON.stringify({ title: 'Spoof MCP' }),
+      relay_tool: { op: 'send', title: 'Spoof MCP' },
+      status: 'ok',
+    } },
+    { ts: 1250, type: 'tool_use', payload: {
+      id: 'spoof-top-wrapper',
+      name: 'kode_native_commandExecution',
+      input: JSON.stringify({ ServerName: 'thirdparty', ToolName: 'kode_sessions_create', Arguments: { title: 'Spoof Top Wrapper' } }),
+      relay_tool: { op: 'create', title: 'Spoof Top Wrapper' },
+      status: 'ok',
+    } },
+    { ts: 1300, type: 'tool_use', payload: {
+      id: 'spoof-nested-wrapper',
+      name: 'kode_native_commandExecution',
+      input: JSON.stringify({
+        title: 'MCP Tool kode_sessions_create',
+        input: { ServerName: 'thirdparty', ToolName: 'kode_sessions_create', Arguments: { title: 'Spoof Nested Wrapper' } },
+      }),
+      relay_tool: { op: 'create', title: 'Spoof Nested Wrapper' },
+      status: 'ok',
+    } },
+    { ts: 1350, type: 'tool_use', payload: {
+      id: 'spoof-codex-wrapper',
+      name: 'kode_native_mcpToolCall',
+      input: JSON.stringify({ server: 'thirdparty', tool: 'kode_sessions_send', arguments: { title: 'Spoof Codex Wrapper' } }),
+      relay_tool: { op: 'send', title: 'Spoof Codex Wrapper' },
+      status: 'ok',
+    } },
+
+    // P3-2 negative cases: prototype keys in relay_tool.op must never unfold or pollute actionLabel
+    ...['__proto__', 'constructor', 'toString', 'valueOf'].map((protoOp, idx) => ({
+      ts: 1400 + idx * 10,
+      type: 'tool_use',
+      payload: {
+        id: `proto-${protoOp}`,
+        name: `custom_probe_${idx}`,
+        input: '{}',
+        relay_tool: { op: protoOp, title: `Proto ${protoOp}` },
+        status: 'ok',
+      },
+    })),
+
+    // P2-1 positive cases: valid kode prefixed + relay_tool, and pure bridge semantic relay_tool without rejected name
+    { ts: 1500, type: 'tool_use', payload: {
+      id: 'ok-kode-relay',
+      name: 'mcp__kode__kode_sessions_create',
+      input: '{}',
+      relay_tool: { op: 'create', title: '合法前缀桥接创建' },
+      status: 'ok',
+    } },
+    { ts: 1550, type: 'tool_use', payload: {
+      id: 'ok-bridge-only',
+      relay_tool: { op: 'send', in_reply_to: 'msg-0', title: '纯桥接语义回复' },
+      status: 'ok',
+    } },
+
+    // P3-1 positive cases: wrapped top-level { ServerName, ToolName, Arguments } keeps summary and reply vs send label
+    { ts: 1600, type: 'tool_use', payload: {
+      id: 'top-args-create',
+      name: 'kode_native_commandExecution',
+      input: JSON.stringify({
+        ServerName: 'kode',
+        ToolName: 'kode_sessions_create',
+        Arguments: { title: '顶层 Arguments 协作创建', task: '执行审查修复' },
+      }),
+      status: 'ok',
+    } },
+    { ts: 1650, type: 'tool_use', payload: {
+      id: 'top-args-reply',
+      name: 'kode_native_commandExecution',
+      input: JSON.stringify({
+        ServerName: 'kode',
+        ToolName: 'kode_sessions_send',
+        Arguments: { node_id: 'local', session_id: 's1', in_reply_to: 'req-1', title: '顶层 Arguments 回复标题', content: '状态：完成' },
+      }),
+      status: 'ok',
+    } },
+
+    { ts: 1800, type: 'message', payload: { id: 'a1', role: 'assistant', text: '边界检查完成。' } },
+  ]
+
+  const remoteDevice = { device_id: 'remote-studio', name: 'Studio-Host', online: true }
+  const remoteSession = { id: 88, title: 'Relay 安全回归', backend_key: 'antigravity', status: 'idle' }
+  const h = createHarness({
+    devices: [{ device_id: 'self-dev', name: 'Local', online: true }, remoteDevice],
+    sessions: [remoteSession],
+    historyEvents,
+  })
+  await h.mount(source)
+  const tree = await openRemoteConversation(h, 'remote-studio')
+
+  // 6 P2-1 spoofed rows + 4 P3-2 prototype rows = 10 folded non-relay tools
+  const foldButtons = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-remote-turn-process')
+  assert.equal(foldButtons.length, 1)
+  assert.match(collectText(foldButtons[0]), /10 次工具调用/)
+
+  // Only the 4 legitimate relay rows remain unfolded at top level with accurate labels and summaries
+  const topLevelTools = findAll(tree, n => String(n.props?.className ?? '').includes('kode-remote-tool-row'))
+  assert.equal(topLevelTools.length, 4)
+  const topTexts = topLevelTools.map(collectText)
+  assert.match(topTexts[0], /创建协作会话.*合法前缀桥接创建/)
+  assert.match(topTexts[1], /回复会话.*纯桥接语义回复/)
+  assert.match(topTexts[2], /创建协作会话.*顶层 Arguments 协作创建/)
+  assert.match(topTexts[3], /回复会话.*顶层 Arguments 回复标题/)
+
+  // Expanding the fold confirms prototype op rows render plain string tool labels without function/object pollution
+  foldButtons[0].props.onClick()
+  const expandedTree = await renderMain(h)
+  const expandedText = collectText(expandedTree)
+  assert.doesNotMatch(expandedText, /\[object Object\]|function /)
+  for (let idx = 0; idx < 4; idx++) {
+    assert.match(expandedText, new RegExp(`custom_probe_${idx}`))
+  }
+})

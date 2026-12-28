@@ -267,6 +267,19 @@ test('communication stays outside the completed process fold, in both directions
   assertToolGroup('invoke_subagent', { TypeName: 'research' }, undefined)
   assertToolGroup('exec_command', { cmd: 'git status' }, undefined)
 
+  // Non-function truthy args.value / args.text plain objects must never throw TypeError
+  for (const plainArgs of [{ value: 'x', text: 'y' }, { value: 5 }, { text: 42 }]) {
+    assert.equal(node('tool-call', { root: { name: 'exec_command', args: plainArgs } }).groupTree, undefined)
+    assert.equal(node('tool-call', { root: { call: { name: 'exec_command', args: plainArgs } } }).groupTree, undefined)
+    assert.equal(node('tool-call', { root: { name: 'kode_sessions_create', args: plainArgs } }).groupTree, 'turn')
+    assert.equal(node('tool-call', {
+      root: { name: 'kode_native_mcpToolCall', args: { ...plainArgs, server: 'kode', tool: 'kode_sessions_send' } },
+    }).groupTree, 'turn')
+    assert.equal(node('tool-call', {
+      root: { name: 'kode_native_mcpToolCall', args: { ...plainArgs, server: 'thirdparty', tool: 'kode_sessions_send' } },
+    }).groupTree, undefined)
+  }
+
   // End-to-end TurnGroups check: create splits consecutive process tools, while subagent_native and list stay grouped
   const c = context(), g = new c.TurnGroups(1)
   const mkStepNode = (key, name, argsObj) => {
