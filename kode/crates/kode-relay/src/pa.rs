@@ -27,10 +27,7 @@ pub(crate) async fn state(
             .is_some_and(|(device, id)| device.sessions.live(id).is_some())
     });
     for summary in &mut devices {
-        summary.online = tenant
-            .devices
-            .get(&summary.device_id)
-            .is_some_and(|device| device.agent.is_some());
+        refresh_device(summary, tenant.devices.get(&summary.device_id));
     }
     for summary in &mut devices {
         for contact in &mut summary.active_contacts {
@@ -843,4 +840,38 @@ pub(crate) async fn restore(
             .map_err(storage_error)?;
     }
     Ok(Json(json!({"restored":true})))
+}
+
+fn refresh_device(
+    summary: &mut kode_relay_protocol::DeviceStateSummary,
+    device: Option<&crate::tenant::Device>,
+) {
+    use kode_relay_protocol::pa_display_name;
+    summary.online = device.is_some_and(|d| d.agent.is_some());
+    if summary.device_name.as_deref().and_then(pa_display_name).is_none() {
+        summary.device_name = device.and_then(|d| pa_display_name(&d.name)).map(str::to_owned);
+    }
+    if summary.os_arch.as_deref().unwrap_or_default().trim().is_empty() {
+        summary.os_arch = device.and_then(|d| d.profile.os_arch.clone());
+    }
+}
+
+#[test]
+fn offline_device_enriches_cached_summary_without_replacing_valid_labels() {
+    let mut device = crate::tenant::Device::new("Studio".into(), 0);
+    device.profile.os_arch = Some("macos-arm64".into());
+    let mut cached = kode_relay_protocol::DeviceStateSummary {
+        device_name: Some("local-abc".into()), online: true, ..Default::default()
+    };
+    refresh_device(&mut cached, Some(&device));
+    assert!(!cached.online);
+    assert_eq!(cached.device_name.as_deref(), Some("Studio"));
+    assert_eq!(cached.os_arch, device.profile.os_arch);
+    device.name = "Other".into();
+    refresh_device(&mut cached, Some(&device));
+    assert_eq!(cached.device_name.as_deref(), Some("Studio"));
+    device.name = "12345678-1234-1234-1234-123456789abc".into();
+    cached.device_name = None;
+    refresh_device(&mut cached, Some(&device));
+    assert_eq!(cached.device_name, None);
 }

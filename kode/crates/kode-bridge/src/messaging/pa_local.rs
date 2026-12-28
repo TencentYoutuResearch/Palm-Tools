@@ -361,6 +361,28 @@ fn active_contact(contact: &kode_relay_protocol::PaPartnerContact) -> bool {
     !matches!(contact.status.as_str(), "completed" | "replied" | "rejected" | "expired")
 }
 
+fn workspace_names(rows: &[Value]) -> Vec<String> {
+    use kode_relay_protocol::pa_display_name;
+    use std::path::Path;
+
+    let mut seen = std::collections::HashSet::new();
+    rows.iter().filter_map(|row| {
+        if row["is_worktree"] == true || row["parent_workspace_id"].is_string() {
+            return None;
+        }
+        let path = row["path"].as_str().unwrap_or_default().replace('\\', "/");
+        if ["/kode/worktrees/", "/tmp/", ".kode-trash-"].iter().any(|part| path.contains(part))
+            || (!path.is_empty() && super::worktrees::linked_root(Path::new(&path)).is_some())
+        {
+            return None;
+        }
+        let name = row["name"].as_str().and_then(pa_display_name).or_else(|| {
+            pa_display_name(Path::new(&path).file_name()?.to_str()?)
+        })?;
+        seen.insert(name.to_owned()).then(|| name.to_owned())
+    }).collect()
+}
+
 pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     use kode_relay_protocol::{PaPartnerSummary, PaPartnerTask};
 
@@ -369,9 +391,12 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     let mut summary = DeviceStateSummary {
         device_id: device_id.into(),
         online: true,
-        workspaces: workspaces.into_iter()
-            .filter_map(|row| row["name"].as_str().or_else(|| row["id"].as_str()).map(str::to_owned))
-            .collect(),
+        device_name: hub.iter().map(|h| h.node_id()).chain([device_id])
+            .filter_map(|id| ctx.hosts.get(id))
+            .find_map(|host| kode_relay_protocol::pa_display_name(&host.display_name).map(str::to_owned))
+            .or_else(|| kode_relay_protocol::pa_display_name(&crate::cloud_sync::host_name()).map(str::to_owned)),
+        os_arch: Some(crate::cloud_sync::node_os_arch()),
+        workspaces: workspace_names(&workspaces),
         ..Default::default()
     };
     let Some(hub) = hub else { return summary };
@@ -932,11 +957,16 @@ async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> St
     }).unwrap_or_default();
     devices.retain(|device| device.device_id != local.device_id);
     devices.insert(0, local);
-    let roster = devices.into_iter().map(|device| json!({
-        "device_id": device.device_id,
-        "online": device.online,
-        "partners": device.partners,
-    })).collect::<Vec<_>>();
+    let roster = devices.into_iter().map(|device| {
+        let mut row = json!({"online": device.online, "partners": device.partners});
+        if uuid::Uuid::parse_str(device.device_id.trim()).is_err() {
+            row["device_id"] = json!(device.device_id);
+        }
+        if let Some(name) = device.device_name.as_deref().and_then(kode_relay_protocol::pa_display_name) {
+            row["device_name"] = json!(name);
+        }
+        row
+    }).collect::<Vec<_>>();
     let proposals = hub.as_ref().and_then(|hub| super::ext::pa_proposals(hub, true).ok())
         .unwrap_or_default().into_iter().take(5).map(|proposal| json!({
             "id": proposal.id, "category": proposal.category,
@@ -1976,6 +2006,26 @@ fn correction_evidence(profile: &PaCognitiveProfile, session: &str) -> Option<[S
 mod tests {
     use super::*;
     use kode_relay_protocol::PaPrivateScopeKind;
+
+    #[test]
+    fn workspace_labels_skip_ids_duplicates_and_ephemeral_paths() {
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let linked = tempfile::tempdir_in(".").unwrap();
+        std::fs::write(linked.path().join(".git"), "gitdir: elsewhere").unwrap();
+        let rows = [
+            json!({"id": id}), json!({"name": id, "path": "/projects/zeta"}),
+            json!({"name": " alpha ", "path": "/projects/beta"}),
+            json!({"name": "local-id", "path": "/projects/zeta"}),
+            json!({"path": format!("/projects/{id}")}),
+            json!({"name": "linked", "path": linked.path()}),
+            json!({"name": "child", "parent_workspace_id": id}),
+            json!({"name": "marked", "is_worktree": true}),
+            json!({"path": "/private/tmp/temp"}), json!({"path": "/tmp/temp"}),
+            json!({"path": "/home/.local/share/kode/worktrees/foo"}),
+            json!({"path": "/projects/.kode-trash-old"}),
+        ];
+        assert_eq!(workspace_names(&rows), ["zeta", "alpha"]);
+    }
 
     #[test]
     fn pa_local_effective_tokens_exclude_cached_input() {
