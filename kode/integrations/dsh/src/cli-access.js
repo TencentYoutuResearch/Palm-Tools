@@ -1,19 +1,19 @@
 /** Host-local CLI operations. The web client supplies a profile ID, never a command. */
 import { randomUUID } from 'node:crypto'
 import { readCodeBuddyLogin, startCodeBuddyLogin } from './cli-access-codebuddy.js'
-import { isAbsolute } from 'node:path'
+import { delimiter, isAbsolute, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { stripVTControlCharacters } from 'node:util'
 import { mkdir } from 'node:fs/promises'
-import { findExecutable, unifiedCliPrefix } from './agent-defaults.js'
+import { effectiveCliPath, findExecutable, unifiedCliPrefix } from './agent-defaults.js'
 import { spawnAgent } from './managed-agent-process.js'
 import { executableName } from './spawn-command.js'
 
 const cursor = { installer: 'https://cursor.com/install', login: ['login'], hosts: ['cursor.com', 'www.cursor.com', 'cursor.sh'] }
 const tencent = { registry: 'https://mirrors.tencent.com/npm', login: ['login'], hosts: ['copilot.tencent.com', 'tencent.sso.copilot.tencent.com', 'tencent.sso.codebuddy.cn'] }
 const recipes = new Map([
-  ['codex', { pkg: '@openai/codex', login: ['login', '--device-auth'], hosts: ['auth.openai.com'] }],
-  ['claude', { pkg: '@anthropic-ai/claude-code', login: ['auth', 'login'], hosts: ['claude.com', 'claude.ai', 'platform.claude.com', 'console.anthropic.com'], paste: true }],
+  ['codex', { installer: 'https://chatgpt.com/codex/install.sh', login: ['login', '--device-auth'], hosts: ['auth.openai.com'], deviceCode: true }],
+  ['claude', { installer: 'https://claude.ai/install.sh', login: ['auth', 'login'], hosts: ['claude.com', 'claude.ai', 'platform.claude.com', 'console.anthropic.com'], paste: true }],
   ['agent', cursor],
   ['cursor-agent', cursor],
   ['codebuddy', { pkg: '@tencent-ai/codebuddy-code', login: [] }],
@@ -40,7 +40,7 @@ function challenge(output, recipe) {
     if (!recipe.hosts?.includes(url.hostname) || url.port || url.username || url.password || url.hash) continue
     if (Array.from(url.searchParams.keys()).some(key => /^(?:code|access_token|refresh_token|id_token|client_secret|token)$/i.test(key))) continue
     if (!recipe.registry && !/(?:auth|login|device|activate|verify)/i.test(url.hostname + url.pathname)) continue
-    const code = recipe.pkg === '@openai/codex' && clean.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/)?.[0]
+    const code = recipe.deviceCode && clean.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/)?.[0]
     const matching = recipe === cursor && clean.match(/Matching code:\s*(\d{3} \d{3})\b/i)?.[1]
     return { url: url.href, ...(matching && { matchingCode: matching }), ...(recipe.paste && { needsCode: true }), ...(code ? { deviceCode: code } : {}) }
   }
@@ -112,17 +112,37 @@ export async function loginBlocksSelection(error, profile) {
   } catch { return false }
 }
 
-export function createCliAccess({ locate = findExecutable, launch = spawnAgent, timeout = 600000 } = {}) {
+function isBareExecutableCommand(executable) {
+  if (typeof executable !== 'string') return false
+  const trimmed = executable.trim()
+  if (!trimmed || /[\\/]/.test(trimmed) || isAbsolute(trimmed)) return false
+  return executableName(executable) === trimmed
+}
+
+function nativeInstallerInPath(recipe, env, hostHome) {
+  if (!recipe?.installer) return true
+  const targetHome = env.HOME?.trim() || hostHome
+  const targetBin = resolve(targetHome, '.local', 'bin')
+  const searchPath = effectiveCliPath(env.PATH, { home: hostHome })
+  return searchPath.split(delimiter).filter(Boolean).some(dir => resolve(dir) === targetBin)
+}
+
+export function createCliAccess({ locate = findExecutable, launch = spawnAgent, timeout = 600000, home = homedir() } = {}) {
   const jobs = new Map()
   let closed = false
   async function run(profile, operation, input = {}) {
     const env = profile.env ?? {}
-    const executable = profile.executable
+    const rawExecutable = profile.executable
+    const executable = typeof rawExecutable === 'string' ? rawExecutable.trim() : rawExecutable
     if (!executable) throw new Error('该 Agent 不使用独立 CLI。')
     const name = executableName(executable)
     const recipe = recipes.get(name)
     const resolved = await locate(executable, env.PATH)
-    const automaticInstall = !isAbsolute(executable) && process.platform !== 'win32' && Boolean(recipe?.pkg || recipe?.installer)
+    const automaticInstall = process.platform !== 'win32'
+      && isBareExecutableCommand(rawExecutable)
+      && Boolean(recipe?.pkg || recipe?.installer)
+      && (env.PATH === undefined || Boolean(String(env.PATH).trim()))
+      && nativeInstallerInPath(recipe, env, home)
     const info = {
       installed: Boolean(resolved),
       canInstall: !resolved && automaticInstall,
@@ -168,13 +188,15 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
       if (recipe.pkg) {
         command = await locate('npm', env.PATH)
         if (!command) throw new Error('目标主机缺少 npm。')
-        const prefix = !env.PATH ? unifiedCliPrefix() : undefined
+        const prefix = !env.PATH ? unifiedCliPrefix(home) : undefined
         if (prefix) await mkdir(prefix, { recursive: true })
         args = ['install', '--global', ...(prefix ? ['--prefix', prefix] : []), ...(recipe.registry ? ['--@tencent:registry=' + recipe.registry] : []), recipe.pkg]
       } else {
         // Only the fixed vendor recipe may select the downloaded script.
         command = await locate('bash', env.PATH)
         if (!command) throw new Error('目标主机缺少 bash。')
+        // i18n-allow-next-line: Host API error message (not Client UI bundle)
+        if (!await locate('curl', env.PATH)) throw new Error('目标主机缺少 curl。')
         args = ['-o', 'pipefail', '-c', 'curl --proto "=https" --proto-redir "=https" -fsSL "$1" | bash', 'install-cli', recipe.installer]
       }
     }
@@ -191,7 +213,7 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
       close = () => login.close()
       exit = login.finished.then(ok => ok ? 0 : 1)
     } else {
-      const proc = launch(command, args, name === 'agy' && operation === 'cli-login' ? tmpdir() : homedir(), {
+      const proc = launch(command, args, name === 'agy' && operation === 'cli-login' ? tmpdir() : home, {
         ...env, NO_COLOR: '1', NO_OPEN_BROWSER: '1',
         ...(name === 'claude' && { CLAUDE_CODE_FULL_SIGN_IN_LINK: '1' }),
       })

@@ -6002,3 +6002,504 @@ test('PanelList expands in fixed +5 steps across profile-card sections, collapse
 
   for (const dispose of c.disposers) dispose()
 })
+
+test('Agent settings rows render only the install action for auto-installable missing CLIs while preserving settings on non-installable, checking, error, installed, and DSH rows', async () => {
+  const profiles = [
+    { id: 'builtin-codex', name: 'Codex', type: 'codex', origin: 'builtin', executable: 'codex', args: [], env: {} },
+    { id: 'builtin-claude', name: 'Claude Code', type: 'claude', origin: 'builtin', executable: 'claude', args: [], env: {} },
+    { id: 'builtin-agy', name: 'Antigravity', type: 'antigravity', origin: 'builtin', executable: 'agy', args: [], env: {} },
+    { id: 'builtin-cursor', name: 'Cursor', type: 'cursor', origin: 'builtin', executable: 'agent', args: [], env: {} },
+    { id: 'builtin-dsh', name: 'DeepSeek Harness', type: 'dsh', origin: 'builtin' },
+    { id: 'custom-claude', name: 'Custom Claude', type: 'claude', origin: 'custom', executable: 'claude', args: [], env: {} },
+    { id: 'custom-manual', name: 'Manual Wrapper', type: 'custom', origin: 'custom', executable: 'my-wrapper', args: [], env: {} },
+  ]
+  const agentDirectory = {
+    profiles,
+    currentProfile: profiles[0],
+    selectedProfileId: 'builtin-codex',
+    configuredDefaultProfileId: 'builtin-codex',
+    supportedTypes: ['dsh', 'codex', 'claude', 'antigravity', 'cursor', 'custom'],
+    types: {
+      dsh: { name: 'DeepSeek Harness' },
+      codex: { name: 'Codex', executable: 'codex' },
+      claude: { name: 'Claude Code', executable: 'claude' },
+      antigravity: { name: 'Antigravity', executable: 'agy' },
+      cursor: { name: 'Cursor', executable: 'agent' },
+      custom: { name: 'Custom', executable: '' },
+    },
+    sessionIsolation: {},
+  }
+  let holdPending
+  const pendingStatus = new Promise(resolve => { holdPending = resolve })
+  const instances = new Map()
+  let activeInstance = null
+  const effects = []
+  const c = client(undefined, { agentDirectory }, { layout: { selectPanel() {} } }, {
+    fetch: async (url, options) => {
+      const target = String(url)
+      if (target.includes('/api/kode/agents')) return { ok: true, json: async () => agentDirectory }
+      if (target.includes('/api/kode/agent-hub') && options?.body) {
+        const body = JSON.parse(options.body)
+        if (body.action === 'agent-versions') {
+          return {
+            ok: true,
+            json: async () => ({
+              dshVersion: '0.2.3',
+              versions: {
+                'builtin-codex': { issue: 'missing' },
+                'builtin-claude': { current: '2.1.0', latest: '2.2.0', updateAvailable: true },
+                'builtin-agy': { issue: 'missing' },
+                'builtin-cursor': { current: '2026.12.01' },
+                'custom-claude': { issue: 'missing' },
+                'custom-manual': { issue: 'missing' },
+              },
+            }),
+          }
+        }
+        if (body.action === 'cli-auth-status') {
+          if (body.profileId === 'builtin-codex' || body.profileId === 'custom-claude') {
+            return { ok: true, json: async () => ({ installed: false, canInstall: true, canLogin: false, login: 'unknown' }) }
+          }
+          if (body.profileId === 'custom-manual') {
+            return { ok: true, json: async () => ({ installed: false, canInstall: false, canLogin: false, login: 'unknown' }) }
+          }
+          if (body.profileId === 'builtin-claude') {
+            return { ok: true, json: async () => ({ installed: true, canInstall: false, canLogin: true, login: 'signed-out', authMode: 'browser' }) }
+          }
+          if (body.profileId === 'builtin-agy') return pendingStatus
+          if (body.profileId === 'builtin-cursor') return { ok: false, status: 500, json: async () => ({ error: 'status unavailable' }) }
+        }
+      }
+      return { ok: true, json: async () => ({ hosts: [] }) }
+    },
+  }, {
+    createElement: (type, props, ...children) => ({
+      type,
+      props: { ...props, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) },
+      children,
+    }),
+    useState(initial) {
+      const box = activeInstance
+      const idx = box.cursor++
+      if (!(idx in box.slots)) box.slots[idx] = typeof initial === 'function' ? initial() : initial
+      return [box.slots[idx], next => { box.slots[idx] = typeof next === 'function' ? next(box.slots[idx]) : next }]
+    },
+    useRef(initial) {
+      const box = activeInstance
+      const idx = box.cursor++
+      return box.slots[idx] ??= { current: initial }
+    },
+    useEffect(fn, deps) {
+      const box = activeInstance
+      const idx = box.cursor++
+      const prev = box.slots[idx]
+      const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((v, i) => !Object.is(v, prev.deps[i]))
+      if (!changed) return
+      prev?.cleanup?.()
+      const record = { deps }
+      box.slots[idx] = record
+      effects.push(() => { record.cleanup = fn() })
+    },
+  })
+
+  const renderNode = (node, path, seen) => {
+    if (node == null || typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map((child, i) => renderNode(child, `${path}/${i}`, seen))
+    const keyPart = node.props?.key != null ? `:${node.props.key}` : ''
+    if (typeof node.type === 'function') {
+      const id = `${path}/${node.type.name || 'fn'}${keyPart}`
+      seen.add(id)
+      let box = instances.get(id)
+      if (!box) { box = { slots: [], cursor: 0 }; instances.set(id, box) }
+      box.cursor = 0
+      const prev = activeInstance
+      activeInstance = box
+      try { return renderNode(node.type(node.props), id, seen) }
+      finally { activeInstance = prev }
+    }
+    return { ...node, children: (node.children ?? []).map((child, i) => renderNode(child, `${path}${keyPart}/${i}`, seen)) }
+  }
+  const AgentsSection = c.entryById('kode-agents')
+  const mount = () => {
+    const seen = new Set()
+    const tree = renderNode({ type: AgentsSection, props: { sessions: c.ctx.sessions, slots: c.ctx.slots }, children: [] }, 'root', seen)
+    for (const [id, box] of [...instances.entries()]) {
+      if (!seen.has(id)) {
+        for (const slot of box.slots) slot?.cleanup?.()
+        instances.delete(id)
+      }
+    }
+    for (const fn of effects.splice(0)) fn()
+    return tree
+  }
+  const collect = (node, pred, out = []) => {
+    if (node == null || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const item of node) collect(item, pred, out); return out }
+    if (pred(node)) out.push(node)
+    for (const child of node.children ?? []) collect(child, pred, out)
+    return out
+  }
+  const buttonLabelsInRow = (tree, agentName) => {
+    const row = collect(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row')
+      .find(li => collect(li, n => n.props?.className === 'kode-agent-name').some(nameEl => visibleText(nameEl).includes(agentName)))
+    assert.ok(row, `row for ${agentName}`)
+    const actions = collect(row, n => n.props?.className === 'kode-agent-row-actions')[0]
+    return collect(actions, n => n.type === 'Button').map(btn => visibleText(btn).trim())
+  }
+
+  mount()
+  await new Promise(resolve => setImmediate(resolve))
+  mount()
+  await new Promise(resolve => setImmediate(resolve))
+  const tree = mount()
+
+  // Uninstalled & canInstall:true (builtin Codex + custom Custom Claude): ONLY 安装 CLI
+  assert.deepEqual(buttonLabelsInRow(tree, 'Codex'), ['安装 CLI'])
+  assert.deepEqual(buttonLabelsInRow(tree, 'Custom Claude'), ['安装 CLI'])
+
+  // Uninstalled & canInstall:false custom Agent: retains 设置 (plus 检查更新), never locks out editing
+  assert.ok(buttonLabelsInRow(tree, 'Manual Wrapper').includes('设置'))
+  assert.equal(buttonLabelsInRow(tree, 'Manual Wrapper').includes('安装 CLI'), false)
+
+  // Installed Agent (Claude Code): 设置 + 更新 + 登录
+  assert.deepEqual(buttonLabelsInRow(tree, 'Claude Code'), ['设置', '更新', '登录'])
+
+  // Still checking (Antigravity): retains 设置 + 检查更新 without flickering away
+  assert.deepEqual(buttonLabelsInRow(tree, 'Antigravity'), ['设置', '检查更新'])
+
+  // Error probing CLI status (Cursor): retains 设置 + 更新 + 重试
+  assert.deepEqual(buttonLabelsInRow(tree, 'Cursor'), ['设置', '更新', '重试'])
+
+  // DeepSeek Harness (dsh): retains 设置 + 模型设置 + 更新
+  assert.deepEqual(buttonLabelsInRow(tree, 'DeepSeek Harness'), ['设置', '模型设置', '更新'])
+
+  holdPending({ ok: true, json: async () => ({ installed: true, canInstall: false, canLogin: true, login: 'signed-in' }) })
+  for (const dispose of c.disposers) dispose()
+})
+
+test('Agent version check reports after.issue as failure instead of up-to-date, and refresh protects against stale generations and missing badges', async () => {
+  const profiles = [
+    { id: 'builtin-codex', name: 'Codex', type: 'codex', origin: 'builtin', executable: 'codex', args: [], env: {} },
+    { id: 'builtin-claude', name: 'Claude Code', type: 'claude', origin: 'builtin', executable: 'claude', args: [], env: {} },
+    { id: 'builtin-agy', name: 'Antigravity', type: 'antigravity', origin: 'builtin', executable: 'agy', args: [], env: {} },
+    { id: 'builtin-cursor', name: 'Cursor', type: 'cursor', origin: 'builtin', executable: 'agent', args: [], env: {} },
+    { id: 'builtin-buddy', name: 'CodeBuddy', type: 'codebuddy', origin: 'builtin', executable: 'codebuddy', args: [], env: {} },
+  ]
+  const agentDirectory = {
+    profiles,
+    currentProfile: profiles[0],
+    selectedProfileId: 'builtin-codex',
+    configuredDefaultProfileId: 'builtin-codex',
+    supportedTypes: ['codex', 'claude', 'antigravity', 'cursor', 'codebuddy'],
+    types: {
+      codex: { name: 'Codex', executable: 'codex' },
+      claude: { name: 'Claude Code', executable: 'claude' },
+      antigravity: { name: 'Antigravity', executable: 'agy' },
+      cursor: { name: 'Cursor', executable: 'agent' },
+      codebuddy: { name: 'CodeBuddy', executable: 'codebuddy' },
+    },
+    sessionIsolation: {},
+  }
+  let codexAuthState = { installed: false, canInstall: true, canLogin: false, login: 'unknown' }
+  let agyAuthState = { installed: false, canInstall: true, canLogin: false, login: 'unknown' }
+  let cursorAuthState = { installed: false, canInstall: true, canLogin: false, login: 'unknown' }
+  let buddyAuthState = { installed: false, canInstall: true, canLogin: false, login: 'unknown' }
+  let updateQueue = []
+  let versionQueue = []
+  const versionSignals = []
+  const instances = new Map()
+  let activeInstance = null
+  const effects = []
+  const c = client(undefined, { agentDirectory }, { layout: { selectPanel() {} } }, {
+    fetch: async (url, options) => {
+      const target = String(url)
+      if (target.includes('/api/kode/agents')) return { ok: true, json: async () => agentDirectory }
+      if (target.includes('/api/kode/agent-hub') && options?.body) {
+        const body = JSON.parse(options.body)
+        if (body.action === 'agent-versions') {
+          versionSignals.push({ refresh: Boolean(body.refresh), signal: options.signal })
+          const responder = versionQueue.shift()
+          if (responder) return responder(body, options.signal)
+          return {
+            ok: true,
+            json: async () => ({
+              versions: {
+                'builtin-codex': { issue: 'missing' },
+                'builtin-claude': { current: '2.1.0', issue: 'registry', updateAvailable: false },
+              },
+            }),
+          }
+        }
+        if (body.action === 'update-agent') {
+          const responder = updateQueue.shift()
+          if (responder) return responder(body, options.signal)
+          return { ok: true, json: async () => ({}) }
+        }
+        if (body.action === 'cli-auth-status') {
+          if (body.profileId === 'builtin-codex') return { ok: true, json: async () => codexAuthState }
+          if (body.profileId === 'builtin-agy') return { ok: true, json: async () => agyAuthState }
+          if (body.profileId === 'builtin-cursor') return { ok: true, json: async () => cursorAuthState }
+          if (body.profileId === 'builtin-buddy') return { ok: true, json: async () => buddyAuthState }
+          return { ok: true, json: async () => ({ installed: true, canInstall: false, canLogin: true, login: 'signed-in' }) }
+        }
+      }
+      return { ok: true, json: async () => ({ hosts: [] }) }
+    },
+  }, {
+    createElement: (type, props, ...children) => ({
+      type,
+      props: { ...props, ...(children.length ? { children: children.length === 1 ? children[0] : children } : {}) },
+      children,
+    }),
+    useState(initial) {
+      const box = activeInstance
+      const idx = box.cursor++
+      if (!(idx in box.slots)) box.slots[idx] = typeof initial === 'function' ? initial() : initial
+      return [box.slots[idx], next => { box.slots[idx] = typeof next === 'function' ? next(box.slots[idx]) : next }]
+    },
+    useRef(initial) {
+      const box = activeInstance
+      const idx = box.cursor++
+      return box.slots[idx] ??= { current: initial }
+    },
+    useEffect(fn, deps) {
+      const box = activeInstance
+      const idx = box.cursor++
+      const prev = box.slots[idx]
+      const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((v, i) => !Object.is(v, prev.deps[i]))
+      if (!changed) return
+      prev?.cleanup?.()
+      const record = { deps }
+      box.slots[idx] = record
+      effects.push(() => { record.cleanup = fn() })
+    },
+  })
+
+  const renderNode = (node, path, seen) => {
+    if (node == null || typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map((child, i) => renderNode(child, `${path}/${i}`, seen))
+    const keyPart = node.props?.key != null ? `:${node.props.key}` : ''
+    if (typeof node.type === 'function') {
+      const id = `${path}/${node.type.name || 'fn'}${keyPart}`
+      seen.add(id)
+      let box = instances.get(id)
+      if (!box) { box = { slots: [], cursor: 0 }; instances.set(id, box) }
+      box.cursor = 0
+      const prev = activeInstance
+      activeInstance = box
+      try { return renderNode(node.type(node.props), id, seen) }
+      finally { activeInstance = prev }
+    }
+    return { ...node, children: (node.children ?? []).map((child, i) => renderNode(child, `${path}${keyPart}/${i}`, seen)) }
+  }
+  const AgentsSection = c.entryById('kode-agents')
+  const mount = () => {
+    const seen = new Set()
+    const tree = renderNode({ type: AgentsSection, props: { sessions: c.ctx.sessions, slots: c.ctx.slots }, children: [] }, 'root', seen)
+    for (const [id, box] of [...instances.entries()]) {
+      if (!seen.has(id)) {
+        for (const slot of box.slots) slot?.cleanup?.()
+        instances.delete(id)
+      }
+    }
+    for (const fn of effects.splice(0)) fn()
+    return tree
+  }
+  const collect = (node, pred, out = []) => {
+    if (node == null || typeof node !== 'object') return out
+    if (Array.isArray(node)) { for (const item of node) collect(item, pred, out); return out }
+    if (pred(node)) out.push(node)
+    for (const child of node.children ?? []) collect(child, pred, out)
+    return out
+  }
+  const rowOf = (tree, agentName) => collect(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row')
+    .find(li => collect(li, n => n.props?.className === 'kode-agent-name').some(el => visibleText(el).includes(agentName)))
+
+  // Hold initial agent-versions request so we can verify generation/abort protection against a newer refresh
+  let resolveInitialSlow
+  versionQueue.push(() => new Promise(resolve => { resolveInitialSlow = resolve }))
+
+  mount()
+  await new Promise(resolve => setImmediate(resolve))
+  mount()
+  await new Promise(resolve => setImmediate(resolve))
+  let tree = mount()
+  assert.equal(versionSignals.length, 1)
+  const initialSignal = versionSignals[0].signal
+  assert.equal(initialSignal.aborted, false)
+
+  // User opens Codex install dialog and completes install while initial version request is still in flight
+  const installBtn = collect(rowOf(tree, 'Codex'), n => n.type === 'Button' && visibleText(n).trim() === '安装 CLI')[0]
+  installBtn.props.onClick()
+  tree = mount()
+  await new Promise(resolve => setImmediate(resolve))
+
+  // Queue refresh response with newly installed Codex v0.180.0 (and Claude issue: 'registry')
+  let resolveRefresh
+  versionQueue.push(() => new Promise(resolve => { resolveRefresh = resolve }))
+  codexAuthState = { installed: true, canInstall: false, canLogin: true, login: 'signed-out' }
+  const modal = collect(tree, n => n.type === 'Modal' && n.props?.className === 'kode-cli-access-dialog')[0]
+  assert.ok(modal)
+  // Simulate dialog completing installation via cli-auth-status update
+  // Find CliAuthorizationDialog's onUpdate by triggering verify ("我已完成授权" isn't shown before install, so re-mount with updated codexAuthState on target)
+  const bodyFn = collect( { type: AgentsSection, props: { sessions: c.ctx.sessions, slots: c.ctx.slots }, children: [] }, () => false)
+  void bodyFn
+  // Close & trigger fresh auth status or inspect refresh abort directly:
+  // Re-open dialog with installed codexAuthState so its mount cli-auth-status calls onUpdate(profile.id, value) -> triggers versionState.refresh('builtin-codex')!
+  modal.props.onClose()
+  tree = mount()
+  // Codex was uninstalled before; open dialog again so cli-auth-status resolves installed:true and invokes onUpdate!
+  collect(rowOf(tree, 'Codex'), n => n.type === 'Button' && visibleText(n).trim() === '安装 CLI')[0].props.onClick()
+  tree = mount()
+  await new Promise(resolve => setImmediate(resolve))
+  tree = mount()
+
+  // Initial slow request was aborted when refresh started, and Codex row does NOT show residual 未安装 while refresh is in flight
+  assert.equal(initialSignal.aborted, true, 'older in-flight agent-versions request is aborted by refresh')
+  assert.doesNotMatch(visibleText(rowOf(tree, 'Codex')), /未安装/, 'newly installed CLI never displays stale 未安装 while version refresh is loading')
+
+  // Even if the late initial response resolves now with { issue: 'missing' }, generation guard ignores it
+  resolveInitialSlow({
+    ok: true,
+    json: async () => ({ versions: { 'builtin-codex': { issue: 'missing' }, 'builtin-claude': { current: '2.1.0', issue: 'registry' } } }),
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  resolveRefresh({
+    ok: true,
+    json: async () => ({
+      versions: {
+        'builtin-codex': { current: '0.180.0', latest: '0.180.0', updateAvailable: false },
+        'builtin-claude': { current: '2.1.0', issue: 'registry', updateAvailable: false },
+      },
+    }),
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  tree = mount()
+  assert.match(visibleText(rowOf(tree, 'Codex')), /v0\.180\.0/)
+
+  // P2-1: Clicking 检查更新 on Claude when backend returns after.issue === 'registry' records failure alert, NOT 已是最新版本
+  versionQueue.push(async () => ({
+    ok: true,
+    json: async () => ({
+      versions: {
+        'builtin-codex': { current: '0.180.0', latest: '0.180.0', updateAvailable: false },
+        'builtin-claude': { current: '2.1.0', issue: 'registry', updateAvailable: false },
+      },
+    }),
+  }))
+  const checkClaudeBtn = collect(rowOf(tree, 'Claude Code'), n => n.type === 'Button' && visibleText(n).trim() === '检查更新')[0]
+  assert.ok(checkClaudeBtn)
+  checkClaudeBtn.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  tree = mount()
+  const claudeStatus = collect(rowOf(tree, 'Claude Code'), n => n.props?.className === 'kode-agent-update-status')[0]
+  assert.ok(claudeStatus)
+  assert.equal(claudeStatus.props.role, 'alert')
+  assert.equal(claudeStatus.props['data-phase'], 'failed')
+  assert.match(visibleText(claudeStatus), /检查失败.*无法检查更新/)
+  assert.doesNotMatch(visibleText(claudeStatus), /已是最新版本/)
+
+  // When a subsequent check succeeds without issue, it reports 已是最新版本
+  versionQueue.push(async () => ({
+    ok: true,
+    json: async () => ({
+      versions: {
+        'builtin-codex': { current: '0.180.0', latest: '0.180.0', updateAvailable: false },
+        'builtin-claude': { current: '2.1.0', latest: '2.1.0', updateAvailable: false },
+      },
+    }),
+  }))
+  collect(rowOf(tree, 'Claude Code'), n => n.type === 'Button' && visibleText(n).trim() === '检查更新')[0].props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  tree = mount()
+  const claudeOkStatus = collect(rowOf(tree, 'Claude Code'), n => n.props?.className === 'kode-agent-update-status')[0]
+  assert.equal(claudeOkStatus.props['data-phase'], 'checked')
+  assert.match(visibleText(claudeOkStatus), /已是最新版本/)
+
+  // P3-5: If refresh() fails after transitioning uninstalled -> installed, versionState.error is surfaced and 未安装 is still not shown
+  collect(tree, n => n.type === 'Modal' && n.props?.className === 'kode-cli-access-dialog')[0]?.props?.onClose?.()
+  tree = mount()
+  agyAuthState = { installed: true, canInstall: false, canLogin: true, login: 'signed-out' }
+  versionQueue.push(async () => ({ ok: false, status: 502, json: async () => ({ error: '版本刷新服务暂时不可用' }) }))
+  collect(rowOf(tree, 'Antigravity'), n => n.type === 'Button' && visibleText(n).trim() === '安装 CLI')[0].props.onClick()
+  tree = mount()
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  // Close dialog so editing/modal state doesn't hide page Failure banner
+  collect(tree, n => n.type === 'Modal' && n.props?.className === 'kode-cli-access-dialog')[0]?.props?.onClose?.()
+  tree = mount()
+  assert.match(visibleText(tree), /版本刷新服务暂时不可用/, 'refresh error is surfaced in Failure')
+  assert.doesNotMatch(visibleText(rowOf(tree, 'Antigravity')), /未安装/)
+
+  // P2-2 (Direction A): Held check/update on Agent A (Antigravity) + Agent B (Cursor) finishes installing -> refresh(B) clears pending & transient checking/updating spinner
+  let rejectHeldCheck
+  versionQueue.push((_body, signal) => new Promise((_resolve, reject) => {
+    rejectHeldCheck = reject
+    signal?.addEventListener('abort', () => reject(new Error('aborted')))
+  }))
+  collect(rowOf(tree, 'Antigravity'), n => n.type === 'Button' && visibleText(n).trim() === '检查更新')[0].props.onClick()
+  tree = mount()
+  // While Antigravity check is held, pending='builtin-agy' disables update buttons and shows 检查中… / 正在检查更新…
+  assert.ok(collect(rowOf(tree, 'Antigravity'), n => n.type === 'Button' && visibleText(n).trim() === '检查中…')[0])
+  assert.equal(collect(rowOf(tree, 'Codex'), n => n.type === 'Button' && visibleText(n).trim() === '更新')[0].props.disabled, true)
+  assert.match(visibleText(rowOf(tree, 'Antigravity')), /正在检查更新…/)
+
+  // Now Cursor finishes installing -> triggers versionState.refresh('builtin-cursor') while Antigravity check is still held
+  cursorAuthState = { installed: true, canInstall: false, canLogin: true, login: 'signed-out' }
+  versionQueue.push(async () => ({
+    ok: true,
+    json: async () => ({
+      versions: {
+        'builtin-codex': { current: '0.180.0', latest: '0.181.0', updateAvailable: true },
+        'builtin-claude': { current: '2.1.0', issue: 'registry', updateAvailable: false },
+        'builtin-agy': { current: '1.4.0', latest: '1.4.0', updateAvailable: false },
+        'builtin-cursor': { current: '2026.12.04', latest: '2026.12.04', updateAvailable: false },
+        'builtin-buddy': { issue: 'missing' },
+      },
+    }),
+  }))
+  collect(rowOf(tree, 'Cursor'), n => n.type === 'Button' && visibleText(n).trim() === '安装 CLI')[0].props.onClick()
+  tree = mount()
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  collect(tree, n => n.type === 'Modal' && n.props?.className === 'kode-cli-access-dialog')[0]?.props?.onClose?.()
+  void rejectHeldCheck
+  tree = mount()
+
+  // Pending is cleared (Codex has updateAvailable:true so its 更新 button is enabled!) and Antigravity's transient 正在检查更新… spinner is gone
+  const codexUpdateBtn = collect(rowOf(tree, 'Codex'), n => n.type === 'Button' && visibleText(n).trim() === '更新')[0]
+  assert.ok(codexUpdateBtn)
+  assert.equal(codexUpdateBtn.props.disabled, false, 'preempted operate() must not leave pending permanently stuck')
+  assert.equal(collect(rowOf(tree, 'Antigravity'), n => n.type === 'Button' && visibleText(n).trim() === '检查中…').length, 0)
+  assert.doesNotMatch(visibleText(rowOf(tree, 'Antigravity')), /正在检查更新…/, 'preempted operate() clears transient checking outcome')
+  assert.match(visibleText(rowOf(tree, 'Cursor')), /v2026\.12\.04/)
+
+  // P2-2 (Direction B): Held refresh(CodeBuddy) with { loading: true } placeholder preempted by operate(Codex, update=true) that FAILS -> clears residual loading placeholder
+  buddyAuthState = { installed: true, canInstall: false, canLogin: true, login: 'signed-out' }
+  versionQueue.push((_body, signal) => new Promise((_resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(new Error('aborted')))
+  }))
+  collect(rowOf(tree, 'CodeBuddy'), n => n.type === 'Button' && visibleText(n).trim() === '安装 CLI')[0].props.onClick()
+  tree = mount()
+  await new Promise(resolve => setImmediate(resolve))
+  collect(tree, n => n.type === 'Modal' && n.props?.className === 'kode-cli-access-dialog')[0]?.props?.onClose?.()
+  tree = mount()
+  assert.match(visibleText(rowOf(tree, 'CodeBuddy')), /正在读取版本…/, 'CodeBuddy enters loading placeholder during refresh')
+
+  // Preempt that held refresh with an update on Codex that fails -> Codex reports 更新失败 AND CodeBuddy's { loading: true } placeholder is cleared to 版本未知
+  updateQueue.push(async () => ({ ok: false, status: 500, json: async () => ({ error: '更新源连接中断' }) }))
+  collect(rowOf(tree, 'Codex'), n => n.type === 'Button' && visibleText(n).trim() === '更新')[0].props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  tree = mount()
+  assert.match(visibleText(rowOf(tree, 'Codex')), /更新失败.*更新源连接中断/)
+  assert.doesNotMatch(visibleText(rowOf(tree, 'CodeBuddy')), /正在读取版本…/, 'failed preempting operate() clears residual loading placeholder')
+  assert.match(visibleText(rowOf(tree, 'CodeBuddy')), /版本未知/)
+
+  for (const dispose of c.disposers) dispose()
+})

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { createCliAccess, requiresCliLogin } from '../src/cli-access.js'
-import { unifiedCliPrefix } from '../src/agent-defaults.js'
+import { defaultCliSearchDirs, findExecutable, unifiedCliPrefix } from '../src/agent-defaults.js'
 
 test('login uses the selected profile, deduplicates and clears the challenge on exit', async () => {
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
@@ -24,20 +24,170 @@ test('login uses the selected profile, deduplicates and clears the challenge on 
   assert.equal((await access.run(profile, 'cli-access')).job.url, undefined)
   access.close()
 })
-test('missing package installation uses the target host and verifies discovery on exit', { skip: process.platform === 'win32' }, async () => {
-  let installed = false
-  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
-  const access = createCliAccess({ locate: async name => (name === 'npm' || installed) ? '/target/' + name : undefined,
-    launch(command, args) { assert.equal(command, '/target/npm'); assert.deepEqual(args, ['install', '--global', '--prefix', unifiedCliPrefix(), '@openai/codex']); return { child } } })
-  const profile = { id: 'agent', executable: 'codex' }
-  assert.equal((await access.run(profile, 'cli-access')).canInstall, true)
-  await access.run(profile,'cli-install')
-  installed = true; child.emit('close',0)
-  await new Promise(resolve=>setImmediate(resolve))
-  assert.equal((await access.run(profile,'cli-access')).job.phase,'completed')
-  assert.equal(requiresCliLogin({ rpcCode:-32000 }),true)
-  assert.equal(requiresCliLogin(new Error('network timeout')),false)
-  access.close()
+test('missing CLI installation uses official native scripts or npm recipes and verifies post-install discovery', { skip: process.platform === 'win32' }, async t => {
+  const nativeScript = 'curl --proto "=https" --proto-redir "=https" -fsSL "$1" | bash'
+  const nativeCases = [
+    ['claude', 'https://claude.ai/install.sh'],
+    ['codex', 'https://chatgpt.com/codex/install.sh'],
+    ['agent', 'https://cursor.com/install'],
+    ['cursor-agent', 'https://cursor.com/install'],
+    ['agy', 'https://antigravity.google/cli/install.sh'],
+  ]
+  for (const [executable, expectedUrl] of nativeCases) {
+    let installed = false
+    const launches = []
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
+    const access = createCliAccess({
+      locate: async name => (name === 'bash' || name === 'curl' || (installed && name === executable)) ? '/target/bin/' + name : undefined,
+      launch(command, args) { launches.push([command, args]); return { child } },
+    })
+    const profile = { id: `install-${executable}`, executable }
+    assert.equal((await access.run(profile, 'cli-access')).canInstall, true)
+    await access.run(profile, 'cli-install')
+    assert.equal(launches.length, 1)
+    assert.equal(launches[0][0], '/target/bin/bash')
+    assert.deepEqual(launches[0][1], ['-o', 'pipefail', '-c', nativeScript, 'install-cli', expectedUrl])
+    assert.equal(launches[0][1][2].includes(expectedUrl), false, 'installer URL is passed only as positional $1')
+    installed = true
+    child.emit('close', 0)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal((await access.run(profile, 'cli-access')).job.phase, 'completed')
+    access.close()
+  }
+
+  // Missing curl on target host fails fast with an explicit dependency error before launching bash
+  {
+    let launched = false
+    const access = createCliAccess({
+      locate: async name => name === 'bash' ? '/target/bin/bash' : undefined,
+      launch() { launched = true; throw new Error('must not launch without curl') },
+    })
+    await assert.rejects(access.run({ id: 'no-curl', executable: 'codex' }, 'cli-install'), /缺少 curl/)
+    assert.equal(launched, false)
+    access.close()
+  }
+
+  // Missing binary after native installer exits 0 reports missing-after-install
+  {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
+    const access = createCliAccess({
+      locate: async name => (name === 'bash' || name === 'curl') ? '/target/bin/' + name : undefined,
+      launch() { return { child } },
+    })
+    const profile = { id: 'missing-codex', executable: 'codex' }
+    await access.run(profile, 'cli-install')
+    child.emit('close', 0)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal((await access.run(profile, 'cli-access')).job.phase, 'missing-after-install')
+    access.close()
+  }
+
+  // npm recipes stay intact for codebuddy, tclaude and tcodex
+  const npmCases = [
+    ['codebuddy', ['install', '--global', '--prefix', unifiedCliPrefix(), '@tencent-ai/codebuddy-code']],
+    ['tclaude', ['install', '--global', '--prefix', unifiedCliPrefix(), '--@tencent:registry=https://mirrors.tencent.com/npm', '@tencent/tclaude']],
+    ['tcodex', ['install', '--global', '--prefix', unifiedCliPrefix(), '--@tencent:registry=https://mirrors.tencent.com/npm', '@tencent/tcodex']],
+  ]
+  for (const [executable, expectedArgs] of npmCases) {
+    let installed = false
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
+    const access = createCliAccess({
+      locate: async name => (name === 'npm' || (installed && name === executable)) ? '/target/' + name : undefined,
+      launch(command, args) { assert.equal(command, '/target/npm'); assert.deepEqual(args, expectedArgs); return { child } },
+    })
+    const profile = { id: `npm-${executable}`, executable }
+    assert.equal((await access.run(profile, 'cli-access')).canInstall, true)
+    await access.run(profile, 'cli-install')
+    installed = true
+    child.emit('close', 0)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal((await access.run(profile, 'cli-access')).job.phase, 'completed')
+    access.close()
+  }
+
+  // Rejects shell metacharacters, unknown CLIs, relative/qualified paths, and quoted/suffixed commands without launching
+  for (const unsafe of [
+    'codex; touch /tmp/pwn',
+    '$(whoami)',
+    '`id`',
+    'claude | sh',
+    '/usr/local/bin/codex',
+    './codex',
+    '../bin/codex',
+    'tools/codex',
+    'tools\\codex',
+    '"codex"',
+    'codex.cmd',
+    'unknown-cli',
+  ]) {
+    let launched = false
+    const access = createCliAccess({
+      locate: async name => (name === 'bash' || name === 'curl' || name === 'npm') ? '/target/bin/' + name : undefined,
+      launch() { launched = true; throw new Error('must not launch') },
+    })
+    const profile = { id: 'unsafe', executable: unsafe }
+    assert.equal((await access.run(profile, 'cli-access')).canInstall, false, unsafe)
+    await assert.rejects(access.run(profile, 'cli-install'), /安装渠道/)
+    assert.equal(launched, false)
+    access.close()
+  }
+
+  // Native installer recipes require target ~/.local/bin (respecting HOME) to be in effectiveCliPath(env.PATH)
+  const { mkdtemp, mkdir, writeFile, symlink, chmod, rm } = await import('node:fs/promises')
+  const { join } = await import('node:path')
+  const fakeHome = await mkdtemp(join(tmpdir(), 'kode-native-install-home-'))
+  const otherHome = await mkdtemp(join(tmpdir(), 'kode-native-other-home-'))
+  t.after(() => Promise.all([
+    rm(fakeHome, { recursive: true, force: true }),
+    rm(otherHome, { recursive: true, force: true }),
+  ]))
+  {
+    const access = createCliAccess({
+      home: fakeHome,
+      locate: async name => (name === 'bash' || name === 'curl') ? '/target/bin/' + name : undefined,
+      launch() { throw new Error('must not launch') },
+    })
+    // Explicit PATH omitting ~/.local/bin -> canInstall: false (preserves 设置 button)
+    assert.equal((await access.run({ id: 'no-local-bin', executable: 'codex', env: { PATH: '/opt/custom/bin:/usr/bin' } }, 'cli-access')).canInstall, false)
+    // Explicit PATH including ~/.local/bin -> canInstall: true
+    assert.equal((await access.run({ id: 'with-local-bin', executable: 'codex', env: { PATH: `${join(fakeHome, '.local', 'bin')}:/usr/bin` } }, 'cli-access')).canInstall, true)
+    // Custom HOME without matching HOME/.local/bin on PATH -> canInstall: false
+    assert.equal((await access.run({ id: 'custom-home-unlisted', executable: 'claude', env: { HOME: otherHome } }, 'cli-access')).canInstall, false)
+    // Custom HOME with matching HOME/.local/bin on PATH -> canInstall: true
+    assert.equal((await access.run({ id: 'custom-home-listed', executable: 'claude', env: { HOME: otherHome, PATH: `${join(otherHome, '.local', 'bin')}:/usr/bin` } }, 'cli-access')).canInstall, true)
+    access.close()
+  }
+
+  // findExecutable discovers default ~/.local/bin symlink drop targets WITHOUT setting KODE_CLI_PREFIX (via injectable home)
+  const releaseBin = join(fakeHome, 'releases', 'codex-bin')
+  const claudeReleaseBin = join(fakeHome, 'releases', 'claude-bin')
+  const localBin = join(fakeHome, '.local', 'bin')
+  await mkdir(join(fakeHome, 'releases'), { recursive: true })
+  await mkdir(localBin, { recursive: true })
+  await writeFile(releaseBin, '#!/bin/sh\nexit 0\n')
+  await writeFile(claudeReleaseBin, '#!/bin/sh\nexit 0\n')
+  await chmod(releaseBin, 0o755)
+  await chmod(claudeReleaseBin, 0o755)
+  await symlink(releaseBin, join(localBin, 'codex'))
+  await symlink(claudeReleaseBin, join(localBin, 'claude'))
+  const prevPrefix = process.env.KODE_CLI_PREFIX
+  const prevPath = process.env.PATH
+  try {
+    delete process.env.KODE_CLI_PREFIX
+    process.env.PATH = '/usr/bin:/bin'
+    assert.equal(defaultCliSearchDirs({ home: fakeHome })[0], localBin)
+    assert.equal(await findExecutable('codex', undefined, { home: fakeHome }), join(localBin, 'codex'))
+    assert.equal(await findExecutable('claude', undefined, process.cwd(), { home: fakeHome }), join(localBin, 'claude'))
+    // Even if KODE_CLI_PREFIX overrides the npm prefix, native ~/.local/bin stays discoverable
+    process.env.KODE_CLI_PREFIX = join(otherHome, 'custom-prefix')
+    assert.equal(await findExecutable('codex', undefined, { home: fakeHome }), join(localBin, 'codex'))
+  } finally {
+    if (prevPrefix === undefined) delete process.env.KODE_CLI_PREFIX; else process.env.KODE_CLI_PREFIX = prevPrefix
+    process.env.PATH = prevPath
+  }
+
+  assert.equal(requiresCliLogin({ rpcCode: -32000 }), true)
+  assert.equal(requiresCliLogin(new Error('network timeout')), false)
 })
 test('wrapper auth status is read-only and returns only a tri-state', async () => {
   for (const [output, expected] of [['{"loggedIn":true,"email":"hidden"}','signed-in'], ['{"loggedIn":false}','signed-out'], ['upstream unavailable','unknown']]) {

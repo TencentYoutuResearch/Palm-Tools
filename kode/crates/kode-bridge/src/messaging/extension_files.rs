@@ -99,6 +99,16 @@ pub(super) fn run_with_path(
     seconds: u64,
     path: Option<&std::ffi::OsStr>,
 ) -> Result<String> {
+    run_with_env(root, executable, args, seconds, path, &[])
+}
+pub(super) fn run_with_env(
+    root: &Path,
+    executable: &str,
+    args: &[String],
+    seconds: u64,
+    path: Option<&std::ffi::OsStr>,
+    extra_env: &[(String, String)],
+) -> Result<String> {
     fs::create_dir_all(root)?;
     let log = root.join(format!("command-{}.log", uuid::Uuid::new_v4()));
     let mut options = fs::OpenOptions::new();
@@ -110,6 +120,9 @@ pub(super) fn run_with_path(
     }
     let output = options.open(&log)?;
     let mut command = Command::new(executable).hide_console();
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
     command
         .args(args)
         .stdin(Stdio::null())

@@ -7,11 +7,19 @@ import { delimiter, join, resolve, sep, extname } from 'node:path'
 import { AGENT_TYPES } from './agent-profiles.js'
 import { WINDOWS_EXECUTABLE_SUFFIXES } from './spawn-command.js'
 
+function resolveHome(homeOrOptions) {
+  if (typeof homeOrOptions === 'string' && homeOrOptions) return homeOrOptions
+  if (homeOrOptions && typeof homeOrOptions === 'object' && typeof homeOrOptions.home === 'string' && homeOrOptions.home) {
+    return homeOrOptions.home
+  }
+  return homedir()
+}
+
 /** Unified npm `--prefix` for Host-managed CLI installs on Unix (`~/.local` -> `~/.local/bin`). */
 export function unifiedCliPrefix(home = homedir()) {
   if (process.platform === 'win32') return undefined
   const override = process.env.KODE_CLI_PREFIX?.trim()
-  return override || join(home, '.local')
+  return override || join(resolveHome(home), '.local')
 }
 
 function legacyKodeNodeBins(home = homedir()) {
@@ -34,20 +42,25 @@ function versionedNodeBins(root) {
 
 /** Fallback CLI bin dirs appended after the user's PATH so Kode Tauri and Electron Desktop share CLIs. */
 export function defaultCliSearchDirs(home = homedir()) {
-  const prefix = unifiedCliPrefix(home)
+  const resolvedHome = resolveHome(home)
+  const prefix = unifiedCliPrefix(resolvedHome)
   if (!prefix) return []
+  const localBin = join(resolvedHome, '.local', 'bin')
+  const prefixBin = join(prefix, 'bin')
+  const managedBins = prefixBin === localBin ? [localBin] : [prefixBin, localBin]
   const homebrew = process.platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin'] : []
-  const nvm = versionedNodeBins(join(process.env.NVM_DIR || join(home, '.nvm'), 'versions', 'node'))
-  return [join(prefix, 'bin'), ...legacyKodeNodeBins(home), ...homebrew, ...nvm]
+  const nvm = versionedNodeBins(join(process.env.NVM_DIR || join(resolvedHome, '.nvm'), 'versions', 'node'))
+  return [...managedBins, ...legacyKodeNodeBins(resolvedHome), ...homebrew, ...nvm]
 }
 
 /** Preserve an explicit PATH or append fallback directories to the Host's PATH. */
 export function effectiveCliPath(path, { home = homedir() } = {}) {
+  const resolvedHome = resolveHome(home)
   const base = path ?? (process.env.PATH ?? '')
   if (path !== undefined) return base
   const seen = new Set()
   const dirs = []
-  for (const dir of [...base.split(delimiter), ...defaultCliSearchDirs(home)]) {
+  for (const dir of [...base.split(delimiter), ...defaultCliSearchDirs(resolvedHome)]) {
     if (!dir || seen.has(dir)) continue
     seen.add(dir)
     dirs.push(dir)
@@ -55,15 +68,18 @@ export function effectiveCliPath(path, { home = homedir() } = {}) {
   return dirs.join(delimiter)
 }
 
-export async function findExecutable(command, path = undefined, cwd = process.cwd()) {
+export async function findExecutable(command, path = undefined, cwd = process.cwd(), options = undefined) {
   if (!command) return
+  const opts = cwd && typeof cwd === 'object' ? cwd : options
+  const resolvedCwd = cwd && typeof cwd === 'object' ? (cwd.cwd ?? process.cwd()) : cwd
+  const home = resolveHome(opts)
   const explicitPath = command.includes('/') || command.includes(sep)
-  const searchPath = effectiveCliPath(path)
+  const searchPath = effectiveCliPath(path, { home })
   const directories = explicitPath ? [''] : searchPath.split(delimiter).filter(Boolean)
   const suffixes = process.platform === 'win32' && !extname(command) ? WINDOWS_EXECUTABLE_SUFFIXES : ['']
   for (const directory of directories) {
     for (const suffix of suffixes) {
-      const candidate = resolve(cwd, directory, command + suffix)
+      const candidate = resolve(resolvedCwd, directory, command + suffix)
       try {
         await access(candidate, constants.X_OK)
         if ((await stat(candidate)).isFile()) return candidate
