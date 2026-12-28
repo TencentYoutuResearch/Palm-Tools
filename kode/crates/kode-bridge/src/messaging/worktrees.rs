@@ -1545,6 +1545,18 @@ struct ScanEnv<'a> {
     cache: Option<&'a ScanCaches>,
 }
 
+// A ref-only update advances HEAD without updating the index. Unrelated
+// staged edits do not prevent cleanup. Fail closed on either diff error.
+fn index_matches_child(path: &Path, target: &str, start: &str, head: &str) -> bool {
+    let Ok(staged) = git(path, &["diff", "--cached", "--no-renames", "--name-only", "-z", target, "--"]) else { return false };
+    if staged.is_empty() {
+        return true;
+    }
+    let Ok(changed) = git(path, &["diff", "--no-renames", "--name-only", "-z", start, head, "--"]) else { return false };
+    let paths: HashSet<_> = staged.split_terminator('\0').collect();
+    !changed.split_terminator('\0').any(|file| paths.contains(file))
+}
+
 fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan: &ScanEnv<'_>) -> Worktree {
     let dir = view.repo.dir();
     // parse_list already normalized these paths, including missing checkouts.
@@ -1626,11 +1638,25 @@ fn describe(view: &View, refs: &RepoRefs, entry: &Listed, is_primary: bool, scan
                     .find_map(|(target, oid)| check_target(target, oid))
             };
             let primary_evidence = check_target(&view.primary.head, Some(view.primary.head.as_str()));
-            primary_synced = primary_evidence.is_some();
-            lifecycle = if merge_evidence.is_some() || primary_synced {
+            let stale_index = view.primary.branch.as_deref() == Some(base.as_str())
+                && view.primary.dirty && primary_evidence == Some("ancestor")
+                && base_commit.is_some_and(|start| !index_matches_child(&view.repo.primary_path, &view.primary.head, start, &head));
+            primary_synced = primary_evidence.is_some() && !stale_index;
+            lifecycle = if merge_evidence.is_some() || primary_evidence.is_some() {
                 // Its changes live on in the base; nothing is only here.
                 unpushed_count = 0;
-                if primary_synced {
+                // A separate integration branch is itself the sync destination.
+                // Remote/MR evidence alone cannot certify a local checkout.
+                let integrated = !primary_synced && view.primary.branch.as_deref().is_some_and(|b| b != base)
+                    && meta.base_branch.is_some() && view.repo.primary_error.is_none()
+                    && local_base_oid.as_deref().is_some_and(|oid| {
+                        check_target(&base, Some(oid)) == Some("ancestor")
+                            && view.repo.listed.iter().filter(|w| w.branch.as_deref() == Some(base.as_str()))
+                                .all(|w| w.head == oid && base_commit.is_some_and(|start| index_matches_child(&w.path, oid, start, &head)))
+                    });
+                if stale_index {
+                    "merged_pending_sync"
+                } else if primary_synced || integrated {
                     "synced"
                 } else if remote_base_oid.as_ref().or(local_base_oid.as_ref()).is_some_and(|target| view.sync_blocker(&base, target, Some(refs)).is_some()) {
                     "merged_pending_sync"
