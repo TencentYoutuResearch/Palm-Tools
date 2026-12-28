@@ -14,6 +14,13 @@ use std::path::PathBuf;
 ///
 /// Unix 下还会校验可执行位(`mode & 0o111`);Windows 下对无扩展名命令按 `PATHEXT` 探测。
 pub fn which(name: &str) -> Option<PathBuf> {
+    if name == "grok" {
+        return kode_core::pty::find_grok(
+            dirs::home_dir().as_deref(),
+            std::env::var_os("GROK_HOME").as_deref(),
+            std::env::var_os("PATH").as_deref(),
+        );
+    }
     let p = PathBuf::from(name);
     // 绝对 / 相对路径直接检查文件本身,不拼 PATH。
     // (Rust 的 `PathBuf::join("/abs")` 会吞掉前缀返回 `/abs`,但显式区分更清晰。)

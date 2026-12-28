@@ -390,3 +390,19 @@ test('Antigravity migrates the shared MCP lock directory and retains user server
   }
   assert.equal(await readFile(join(isolatedHome, 'mcp_config.json'), 'utf8'), config)
 })
+
+
+test('Grok isolates its home and unpacked runtime while sharing configuration', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-grok-isolation-'))
+  try {
+    const sourceHome = join(root, 'source'), isolatedHome = join(root, 'isolated')
+    await mkdir(sourceHome)
+    await writeFile(join(sourceHome, 'auth.json'), '{}')
+    const profile = { type: 'cursor', executable: '/fixture/bin/grok', env: {} }
+    const isolated = applySessionIsolation(profile, true, { sourceHome, isolatedHome })
+    assert.equal(isolated.env.GROK_HOME, isolatedHome)
+    assert.equal(isolated.env.GROK_AGENT_HOST_RUNTIME_DIR, join(isolatedHome, 'runtime'))
+    assert.equal(await readlink(join(isolatedHome, 'auth.json')), join(sourceHome, 'auth.json'))
+    assert.equal(isolated.env.CURSOR_CONFIG_DIR, undefined)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

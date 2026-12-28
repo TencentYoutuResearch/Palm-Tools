@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, chmod, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, delimiter } from 'node:path'
 import { AgentProfiles } from '../src/agent-profiles.js'
-import { agentDefaults, builtinProfiles, defaultCliSearchDirs, effectiveCliPath } from '../src/agent-defaults.js'
+import { agentDefaults, findExecutable, builtinProfiles, defaultCliSearchDirs, effectiveCliPath } from '../src/agent-defaults.js'
 
 test('Host defaults resolve installed CLIs and stay separate from custom configuration CRUD', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kode-default-agents-'))
@@ -13,8 +13,8 @@ test('Host defaults resolve installed CLIs and stay separate from custom configu
     for (const name of ['codex', 'claude', 'codebuddy', 'cursor-agent', 'agy']) {
       const file = join(root, executable(name)); await writeFile(file, '#!/bin/sh\nexit 0\n'); await chmod(file, 0o700)
     }
-    const types = await agentDefaults(root)
-    assert.equal(types.cursor.executable, join(root, executable('cursor-agent')), 'never use the Cursor GUI launcher')
+    const types = await agentDefaults(root, { ...process.env, HOME: root, GROK_HOME: join(root, '.grok') })
+    assert.equal(types.cursor.executable, join(root, executable('cursor-agent')))
     assert.equal(types.codex.executable, join(root, executable('codex')))
     assert.equal(types.codebuddy.executable, join(root, executable('codebuddy')))
     assert.equal(types.antigravity.executable, join(root, executable('agy')))
@@ -75,5 +75,21 @@ test('effectiveCliPath preserves user PATH order and appends managed, Homebrew a
       process.env.PATH = prevPath
       if (prevNvm === undefined) delete process.env.NVM_DIR; else process.env.NVM_DIR = prevNvm
     }
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
+
+
+test('Grok discovery prefers the unified install and skips the old npm CLI on PATH', { skip: process.platform === 'win32' }, async () => {
+  const home = await mkdtemp(join(tmpdir(), 'kode-grok-default-'))
+  try {
+    const nvm = join(home, 'nvm'), unified = join(home, '.grok', 'bin')
+    await Promise.all([mkdir(nvm), mkdir(unified, { recursive: true })])
+    await writeFile(join(nvm, 'grok'), '#!/bin/sh\necho grok 1.0.13\n', { mode: 0o700 })
+    const env = { ...process.env, HOME: home, GROK_HOME: join(home, '.grok') }
+    assert.equal(await findExecutable('grok', nvm, home, env), undefined)
+    await writeFile(join(unified, 'grok'), '#!/bin/sh\necho grok 1.0.13\n', { mode: 0o700 })
+    assert.equal(await findExecutable('grok', nvm, home, env), undefined)
+    await writeFile(join(unified, 'grok'), '#!/bin/sh\necho grok 2.0.25\n', { mode: 0o700 })
+    assert.equal(await findExecutable('grok', nvm, home, env), join(unified, 'grok'))
   } finally { await rm(home, { recursive: true, force: true }) }
 })

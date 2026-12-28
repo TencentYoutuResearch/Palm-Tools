@@ -116,6 +116,30 @@ fn acp_usage_skips_native_backends() {
 fn is_bypass(mode: &str) -> bool {
     matches!(mode, "bypass" | "bypassPermissions")
 }
+fn default_acp_spec(executable: &str) -> kode_core::config::AcpSpec {
+    use kode_core::config::AcpSpec;
+    let path = std::path::Path::new(executable);
+    let mut spec = AcpSpec::flag();
+    if kode_core::pty::is_grok_command(path) {
+        spec.args = ["--no-auto-update", "agent", "stdio"].map(str::to_owned).to_vec();
+        spec.model_flag = None;
+    } else if path.file_stem().is_some_and(|stem| stem == "cursor-agent") {
+        spec.args = vec!["acp".into()];
+        spec.model_flag = None;
+    }
+    spec
+}
+
+#[test]
+fn cursor_acp_defaults_match_the_selected_executable() {
+    let legacy = default_acp_spec("/fixture/cursor-agent");
+    assert_eq!(legacy.args, ["acp"]);
+    assert!(legacy.model_flag.is_none());
+    let grok = default_acp_spec("/fixture/grok");
+    assert_eq!(grok.args, ["--no-auto-update", "agent", "stdio"]);
+    assert!(grok.model_flag.is_none());
+}
+
 impl Client {
     pub async fn start(
         ctx: Arc<Ctx>,
@@ -156,13 +180,21 @@ impl Client {
             );
         }
         // Preserve configured agent arguments; only the ACP spec supplies the transport entry.
-        let spec = backend
-            .acp
-            .clone()
-            .unwrap_or_else(kode_core::config::AcpSpec::flag);
         let model = model.or(backend.default_model.as_deref());
-        let mut command =
-            Command::new(kode_core::pty::resolve_spawn_command(&backend.command)).hide_console();
+        let executable = kode_core::pty::resolve_spawn_command(&backend.command);
+        if backend.command == "grok" && executable == backend.command {
+            return Err("Grok Build 2.x executable not found".into());
+        }
+        let spec = backend.acp.clone().unwrap_or_else(|| default_acp_spec(&executable));
+        let grok = kode_core::pty::is_grok_command(std::path::Path::new(&executable));
+        let mut command = Command::new(executable).hide_console();
+        if grok {
+            if let Some(home) = dirs::home_dir() {
+                command.envs(kode_core::pty::grok_launch_env(
+                    &home, None, std::env::var_os("GROK_AGENT_HOST_RUNTIME_DIR").as_deref(),
+                ));
+            }
+        }
         command
             .args(&backend.args)
             .args(&spec.args)

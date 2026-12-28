@@ -782,7 +782,14 @@ fn parse_tclaude_models(text: &str) -> Vec<DiscoveredModel> {
 fn parse_cursor_models(text: &str) -> Vec<DiscoveredModel> {
     text.lines()
         .filter_map(|line| {
-            let (id, label) = line.trim().split_once(" - ")?;
+            let line = line.trim();
+            let (id, label) = if let Some((id, label)) = line.split_once(" - ") {
+                (id.trim_start_matches("* "), label)
+            } else {
+                let row = line.strip_prefix("* ")?;
+                let id = row.split_ascii_whitespace().next()?;
+                (id, row)
+            };
             if id.is_empty()
                 || !id
                     .bytes()
@@ -809,9 +816,23 @@ fn parse_cursor_models(text: &str) -> Vec<DiscoveredModel> {
 }
 
 async fn discover_cursor(backend: &str, command: &str) -> Result<ModelDiscoveryResult, String> {
+    let resolved = kode_core::pty::resolve_spawn_command(command);
+    if command == "grok" && resolved == command {
+        return Err("Grok Build 2.x executable not found".into());
+    }
+    let grok = kode_core::pty::is_grok_command(std::path::Path::new(&resolved));
+    let mut cli = cli_command(&resolved);
+    if grok {
+        cli.arg("--no-auto-update");
+        if let Some(home) = dirs::home_dir() {
+            cli.envs(kode_core::pty::grok_launch_env(
+                &home, None, std::env::var_os("GROK_AGENT_HOST_RUNTIME_DIR").as_deref(),
+            ));
+        }
+    }
     let output = timeout(
         Duration::from_secs(20),
-        cli_command(command)
+        cli
             .arg("--list-models")
             .env("NO_COLOR", "1")
             .env("FORCE_COLOR", "0")
@@ -824,7 +845,11 @@ async fn discover_cursor(backend: &str, command: &str) -> Result<ModelDiscoveryR
     if !output.status.success() {
         return Err("Cursor could not load models; check its desktop login".into());
     }
-    let models = parse_cursor_models(&String::from_utf8_lossy(&output.stdout));
+    let output = String::from_utf8_lossy(&output.stdout);
+    if grok && output.contains("You are not authenticated.") {
+        return Err("Grok authentication required".into());
+    }
+    let models = parse_cursor_models(&output);
     if models.is_empty() {
         return Err("Cursor returned no models".into());
     }

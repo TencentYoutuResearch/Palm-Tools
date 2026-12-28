@@ -10,7 +10,7 @@ export const AGENT_TYPES = Object.freeze({
   codex: { name: 'Codex', executable: 'codex' },
   claude: { name: 'Claude Code', executable: 'claude' },
   codebuddy: { name: 'CodeBuddy', executable: 'codebuddy' },
-  cursor: { name: 'Cursor', executable: 'agent' },
+  cursor: { name: 'Cursor', executable: 'grok' },
   antigravity: { name: 'Antigravity', executable: 'agy' },
   custom: { name: '自定义', executable: '' },
 })

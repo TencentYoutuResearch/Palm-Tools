@@ -718,7 +718,7 @@
     if (!row) return state?.busy ? 'reading' : state?.error ? 'read-failed' : 'unreported'
     if (row.status === 'authorized' || row.status === 'connected') return 'ok'
     if (row.status === 'interactive') return 'interactive'
-    if (row.status === 'login-required') return host === 'local' ? 'login' : 'manual'
+    if (row.status === 'login-required' || row.canLogin === true) return host === 'local' ? 'login' : 'manual'
     return row.status === 'not-required' || row.status === 'manual' ? row.status : 'unknown'
   }
   const MCP_TAG_ACTIONS = { reading: '读取中…', unreported: '未报告', 'not-required': '无需授权', manual: '需手动配置', unknown: '状态未知',

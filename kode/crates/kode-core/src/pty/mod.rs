@@ -53,6 +53,9 @@ impl PtyHost {
         let pair = pty_system.openpty(size).context("openpty failed")?;
 
         let command_to_spawn = resolve_spawn_command(command);
+        if command == "grok" && command_to_spawn == command {
+            anyhow::bail!("Grok Build 2.x executable not found");
+        }
         let mut cmd = CommandBuilder::new(command_to_spawn.as_str());
         for a in args {
             cmd.arg(a);
@@ -79,6 +82,20 @@ impl PtyHost {
         // 定位 relay socket,无需把含 PID 的动态路径写死进 settings.json。
         for (k, v) in extra_env {
             cmd.env(k, v);
+        }
+
+        if is_grok_command(Path::new(&command_to_spawn)) {
+            if let Some(home) = home_dir_for_resolution() {
+                let override_value = |key| extra_env.iter().find(|(name, _)| name == key)
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+                    .or_else(|| std::env::var_os(key));
+                for (key, value) in grok_launch_env(
+                    &home, override_value("GROK_HOME").as_deref(),
+                    override_value("GROK_AGENT_HOST_RUNTIME_DIR").as_deref(),
+                ) {
+                    cmd.env(key, value);
+                }
+            }
         }
 
         // locale 兜底:.app 双击启动时 launchd 不会注入 LANG/LC_*,git/grep 等会
@@ -320,6 +337,14 @@ pub fn resolve_spawn_command(command: &str) -> String {
     if command.contains('/') || command.contains('\\') {
         return command.to_string();
     }
+    if command == "grok" {
+        return find_grok(
+            home_dir_for_resolution().as_deref(),
+            std::env::var_os("GROK_HOME").as_deref(),
+            std::env::var_os("PATH").as_deref(),
+        )
+        .map_or_else(|| command.to_owned(), |path| path.display().to_string());
+    }
     if let Some(path) = which(command) {
         return path.display().to_string();
     }
@@ -401,6 +426,113 @@ fn home_dir_for_resolution() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .or_else(dirs::home_dir)
+}
+
+pub fn grok_launch_env(
+    home: &Path,
+    configured_home: Option<&std::ffi::OsStr>,
+    configured_runtime: Option<&std::ffi::OsStr>,
+) -> [(String, std::ffi::OsString); 2] {
+    let root = configured_home.filter(|dir| !dir.is_empty()).map(PathBuf::from)
+        .or_else(|| std::env::var_os("GROK_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from))
+        .unwrap_or_else(|| home.join(".grok"));
+    let runtime = configured_runtime.filter(|dir| !dir.is_empty()).map(std::ffi::OsString::from)
+        .unwrap_or_else(|| root.join("runtime").into_os_string());
+    [("GROK_HOME".into(), root.into_os_string()), ("GROK_AGENT_HOST_RUNTIME_DIR".into(), runtime)]
+}
+
+pub fn is_grok_command(command: &Path) -> bool {
+    is_grok_command_in(command, None, None, None)
+}
+
+pub fn is_grok_command_in(
+    command: &Path,
+    path: Option<&std::ffi::OsStr>,
+    grok_home: Option<&Path>,
+    home: Option<&Path>,
+) -> bool {
+    match command.file_stem().and_then(|stem| stem.to_str()) {
+        Some("grok" | "agent-host" | "gork") => true,
+        Some("agent") => {
+            let resolved = if command.components().count() == 1 {
+                match path {
+                    Some(path) => std::env::split_paths(path)
+                        .flat_map(|dir| command_candidates(&dir, command.to_str().unwrap_or("agent")))
+                        .find(|file| is_executable(file)),
+                    None => Some(PathBuf::from(resolve_spawn_command(
+                        command.to_str().unwrap_or("agent"),
+                    ))),
+                }
+            } else {
+                Some(command.to_owned())
+            };
+            resolved.and_then(|path| path.canonicalize().ok())
+                .is_some_and(|path| is_grok_install(&path, grok_home, home))
+        }
+        _ => false,
+    }
+}
+
+pub fn is_grok_install(path: &Path, grok_home: Option<&Path>, home: Option<&Path>) -> bool {
+    let Some(parent) = path.parent() else { return false };
+    let file = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    if parent.ends_with("downloads") && file.starts_with("agent-host-2.") {
+        return true;
+    }
+    if parent.ends_with("bin") && file.eq_ignore_ascii_case("agent-host.exe") {
+        return true;
+    }
+    if !["grok.exe", "agent.exe", "gork.exe"].iter().any(|name| file.eq_ignore_ascii_case(name)) {
+        return false;
+    }
+    let configured = std::env::var_os("GROK_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    let default = home.map(Path::to_owned).or_else(home_dir_for_resolution).map(|home| home.join(".grok"));
+    grok_home.filter(|dir| !dir.as_os_str().is_empty()).or(configured.as_deref()).or(default.as_deref())
+        .and_then(|root| root.join("bin").canonicalize().ok())
+        .is_some_and(|bin| bin == parent)
+}
+
+pub fn find_grok(
+    home: Option<&Path>,
+    grok_home: Option<&std::ffi::OsStr>,
+    path: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let grok_home_arg = grok_home;
+    let grok_home = grok_home
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|dir| dir.join(".grok")));
+    let preferred = grok_home
+        .map(|dir| dir.join("bin"))
+        .into_iter()
+        .chain(home.map(|dir| dir.join(".local/bin")));
+    preferred.chain(path.into_iter().flat_map(std::env::split_paths))
+        .flat_map(|dir| command_candidates(&dir, "grok"))
+        .find(|candidate| {
+            is_executable(candidate)
+                && std::process::Command::new(candidate)
+                    .envs(home.into_iter().flat_map(|home| grok_launch_env(
+                        home, grok_home_arg, std::env::var_os("GROK_AGENT_HOST_RUNTIME_DIR").as_deref(),
+                    )))
+                    .arg("--version")
+                    .stderr(std::process::Stdio::null())
+                    .output()
+                    .is_ok_and(|result| {
+                        result.status.success()
+                            && String::from_utf8_lossy(&result.stdout)
+                                .split_whitespace()
+                                .any(|word| {
+                                    word.trim_start_matches('v').strip_prefix("2.").is_some_and(
+                                        |rest| {
+                                            rest.split_once('.').is_some_and(|(minor, patch)| {
+                                                minor.parse::<u32>().is_ok()
+                                                    && patch.parse::<u32>().is_ok()
+                                            })
+                                        },
+                                    )
+                                })
+                    })
+        })
 }
 
 fn which(name: &str) -> Option<PathBuf> {
@@ -1035,4 +1167,46 @@ mod tests {
         let s = String::from_utf8_lossy(&got);
         assert!(s.contains("GOT:WORLD"), "got: {:?}", s);
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn grok_discovery_avoids_the_npm_1_x_shim() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = std::env::temp_dir().join(format!("kode-grok-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&fixture).unwrap();
+    let home = fixture.as_path();
+    let shim = home.join("grok");
+    std::fs::write(&shim, "#!/bin/sh\necho grok 1.0.13\n").unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(find_grok(Some(home), None, Some(home.as_os_str())), None);
+
+    let bin = home.join(".grok/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let unified = bin.join("grok");
+    std::fs::write(&unified, "#!/bin/sh\necho grok 2.0.25\n").unwrap();
+    std::fs::set_permissions(&unified, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        find_grok(Some(home), None, Some(home.as_os_str())),
+        Some(unified)
+    );
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+fn grok_windows_install_copies_are_scoped_to_the_configured_bin() {
+    let root = std::env::temp_dir().join(format!("kode-grok-win-{}", uuid::Uuid::new_v4()));
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["agent.exe", "grok.exe", "gork.exe", "agent-host.exe"] {
+        let path = bin.canonicalize().unwrap().join(name);
+        assert!(is_grok_install(&path, Some(&root), None));
+    }
+    let alias = bin.join("agent.exe");
+    std::fs::write(&alias, "").unwrap();
+    assert!(is_grok_command_in(&alias, None, Some(&root), None));
+    assert!(!is_grok_command_in(&alias, None, Some(&root.join("other")), None));
+    assert!(!is_grok_command_in(&bin.join("cursor-agent.exe"), None, Some(&root), None));
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -723,11 +723,13 @@
       ? h('div', { className: 'kode-agent-row-actions' }, accessButton(profile))
       : h('div', { className: 'kode-agent-row-actions' }, settingsButton(profile), updateButton(profile), accessButton(profile))
     const isolationMeta = profile => {
-      const kind = profile.type === 'custom' && profile.protocol === 'codex' ? 'codex' : profile.type
+      const grok = profile.type === 'cursor' && (profile.executableFamily === 'grok' || /(?:^|[\\/])(?:grok|agent-host|gork)(?:\.(?:exe|cmd|bat))?$/i.test(profile.executable ?? ''))
+      const kind = grok ? 'grok' : profile.type === 'custom' && profile.protocol === 'codex' ? 'codex' : profile.type
       const specs = {
         codex: { envVar: 'CODEX_HOME', note: '新会话保存在 ~/.kode/codex-home，不在 Codex 桌面端显示，共享登录与配置。' },
         codebuddy: { envVar: 'CODEBUDDY_CONFIG_DIR', note: '新会话保存在 ~/.kode/codebuddy-home，不在 CodeBuddy 中显示，共享登录与配置。' },
         claude: { envVar: 'CLAUDE_CONFIG_DIR', note: '新会话保存在 ~/.kode/claude-home，与 Claude Code 原生历史隔离（macOS 首次可能需重新登录）。' },
+        grok: { envVar: 'GROK_HOME', note: kodeT('新会话保存在 ~/.kode/grok-home，共享登录与配置。') },
         cursor: { envVar: 'CURSOR_CONFIG_DIR', note: '新会话保存在 ~/.kode/cursor-home，与 cursor-agent CLI 历史隔离，共享配置。' },
         antigravity: { argFlag: '--app-data-dir', note: '新会话保存在 ~/.gemini/kode-antigravity，与 agy CLI 历史隔离，共享登录与配置。' },
       }

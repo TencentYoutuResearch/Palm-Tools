@@ -21,7 +21,7 @@ const CODEX_GITHUB_LATEST_URL: &str = "https://api.github.com/repos/openai/codex
 #[derive(Clone, Eq, PartialEq, Hash)]
 struct CacheKey {
     command: PathBuf,
-    env: Vec<(String, String)>,
+    env: Vec<(String, OsString)>,
 }
 
 #[derive(Default)]
@@ -77,6 +77,7 @@ enum Installer {
     Codex,
     Claude,
     Cursor,
+    Grok,
     Brew {
         brew: PathBuf,
         kind: &'static str,
@@ -87,8 +88,8 @@ enum Installer {
 struct Installation {
     command: PathBuf,
     path: OsString,
-    env: Vec<(String, String)>,
     installer: Option<Installer>,
+    env: Vec<(String, OsString)>,
 }
 
 impl Installation {
@@ -276,6 +277,13 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
     };
     let command = if name.is_absolute() {
         name.to_owned()
+    } else if name == Path::new("grok") {
+        let grok_home = profile
+            .env
+            .get("GROK_HOME")
+            .map(OsString::from)
+            .or_else(|| std::env::var_os("GROK_HOME"));
+        kode_core::pty::find_grok(Some(home), grok_home.as_deref(), Some(&path))?
     } else {
         if name.components().count() != 1 {
             return None;
@@ -290,6 +298,9 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
     let codex_releases = canonical_or_self(codex_home.join("packages/standalone/releases"));
     let claude_versions = canonical_or_self(home.join(".local/share/claude/versions"));
     let cursor_versions = canonical_or_self(home.join(".local/share/cursor-agent/versions"));
+    let grok_home = profile.env.get("GROK_HOME").map(Path::new);
+    let client_home = profile.env.get("HOME").map(Path::new).unwrap_or(home);
+    let grok = kode_core::pty::is_grok_command_in(&command, None, grok_home, Some(client_home));
     let installer = npm_installation(&command, &canonical, &path)
         .or_else(|| brew_installation(&canonical))
         .or_else(|| {
@@ -301,6 +312,10 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
                 && canonical.starts_with(&claude_versions)
             {
                 Some(Installer::Claude)
+            } else if grok
+                && kode_core::pty::is_grok_install(&canonical, grok_home, Some(client_home))
+            {
+                Some(Installer::Grok)
             } else if is_local_bin_command(&command, home, &["agent", "cursor-agent"])
                 && canonical.starts_with(&cursor_versions)
             {
@@ -309,25 +324,38 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
                 None
             }
         });
-    let mut env: Vec<(String, String)> = profile
+    let mut env: Vec<(String, OsString)> = profile
         .env
         .iter()
         .filter(|(key, _)| !key.eq_ignore_ascii_case("PATH") && *key != "CODEX_HOME")
-        .map(|(key, value)| (key.clone(), value.clone()))
+        .map(|(key, value)| (key.clone(), OsString::from(value)))
         .collect();
     if matches!(installer, Some(Installer::Codex))
         || profile.env.contains_key("CODEX_HOME")
         || std::env::var_os("CODEX_HOME")
             .is_some_and(|value| !value.to_string_lossy().trim().is_empty())
     {
-        env.push(("CODEX_HOME".into(), codex_home.to_string_lossy().into_owned()));
+        env.push(("CODEX_HOME".into(), codex_home.into_os_string()));
+    }
+    if grok {
+        for (key, value) in kode_core::pty::grok_launch_env(
+            client_home,
+            profile.env.get("GROK_HOME").map(std::ffi::OsStr::new),
+            profile
+                .env
+                .get("GROK_AGENT_HOST_RUNTIME_DIR")
+                .map(std::ffi::OsStr::new),
+        ) {
+            env.retain(|(existing, _)| existing != &key);
+            env.push((key, value));
+        }
     }
     env.sort_by(|a, b| a.0.cmp(&b.0));
     Some(Installation {
         command,
         path,
-        env,
         installer,
+        env,
     })
 }
 
@@ -437,7 +465,7 @@ async fn run(
     command: &Path,
     args: Vec<String>,
     path: &OsString,
-    env: &[(String, String)],
+    env: &[(String, OsString)],
     seconds: u64,
 ) -> Result<String> {
     let root = root.to_owned();
@@ -576,6 +604,8 @@ impl Installation {
                 let url = format!("https://downloads.claude.ai/claude-code-releases/{channel}");
                 Version::parse(download(&url).await?.trim()).ok()
             }
+            Installer::Grok => parse_version(&download("https://x.ai/cli/unified/latest").await?)
+                .filter(|version| version.major == 2),
             Installer::Cursor => cursor_version(&download("https://cursor.com/install").await?),
         }
     }
@@ -626,7 +656,7 @@ impl Installation {
                 brew,
                 vec!["upgrade".into(), (*kind).into(), (*token).into()],
             ),
-            Installer::Codex | Installer::Claude | Installer::Cursor => {
+            Installer::Codex | Installer::Claude | Installer::Cursor | Installer::Grok => {
                 (&self.command, vec!["update".into()])
             }
         };
@@ -640,7 +670,7 @@ impl Installation {
             .chain(std::env::split_paths(&self.path)),
         )?;
         // Cursor downloads the complete CLI archive; a slow but healthy download can take several minutes.
-        let timeout = if matches!(installer, Installer::Cursor) {
+        let timeout = if matches!(installer, Installer::Cursor | Installer::Grok) {
             3600
         } else {
             180
@@ -881,6 +911,28 @@ mod tests {
             &previous,
             &Installer::Cursor
         ));
+    }
+
+    #[test]
+    fn grok_windows_copies_use_the_unified_updater() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        for name in ["agent.exe", "grok.exe", "gork.exe", "agent-host.exe"] {
+            let command = bin.join(name);
+            fs::write(&command, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&command, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let profile = Profile {
+                id: "grok".into(),
+                executable: Some(command.to_string_lossy().into_owned()),
+                env: HashMap::from([("GROK_HOME".into(), root.path().to_string_lossy().into_owned())]),
+            };
+            assert!(matches!(resolve(&profile, root.path()).unwrap().installer, Some(Installer::Grok)));
+        }
     }
 
     #[cfg(unix)]
@@ -1400,7 +1452,7 @@ mod tests {
         );
         assert!(from_host_tilde.env.contains(&(
             "CODEX_HOME".into(),
-            symlinked_codex_home.to_string_lossy().into_owned()
+            symlinked_codex_home.clone().into_os_string()
         )));
 
         // 2. Empty/whitespace profile.env.CODEX_HOME also falls back to Host CODEX_HOME

@@ -1,7 +1,8 @@
 /** Resolve Agent CLIs and launch Windows batch shims through cmd.exe without a shell. */
+import { homedir } from 'node:os'
 import { spawn } from 'node:child_process'
-import { statSync } from 'node:fs'
-import { extname, isAbsolute, resolve } from 'node:path'
+import { realpathSync, statSync } from 'node:fs'
+import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 
 export const WINDOWS_EXECUTABLE_SUFFIXES = ['.exe', '.com', '.cmd', '.bat']
 const BATCH_EXTENSION = /\.(?:bat|cmd)$/i
@@ -109,4 +110,29 @@ export function terminateProcessTree(child, { platform = process.platform } = {}
     killer.once('error', () => resolveTermination())
     killer.once('exit', () => resolveTermination())
   })
+}
+
+export function isGrokExecutable(command, overrides = {}) {
+  const name = executableName(command)
+  if (['grok', 'agent-host', 'gork'].includes(name)) return true
+  if (name !== 'agent') return false
+  const env = { ...process.env, ...overrides }
+  const home = env.HOME || env.USERPROFILE || homedir()
+  const localBin = process.platform === 'win32' ? undefined : join(home, '.local', 'bin')
+  const path = overrides.PATH ?? [process.env.PATH, localBin].filter(Boolean).join(delimiter)
+  const executable = /[\\/]/.test(command) ? command
+    : process.platform === 'win32' ? resolveWindowsExecutable(command, path)
+      : path.split(delimiter).filter(Boolean).map(dir => resolve(dir, command))
+        .find(file => { try { return statSync(file).isFile() && Boolean(statSync(file).mode & 0o111) } catch { return false } })
+  try {
+    if (!executable) return false
+    const target = realpathSync(executable)
+    const directory = dirname(target)
+    const file = basename(target).toLowerCase()
+    if (basename(directory) === 'downloads' && file.startsWith('agent-host-2.')) return true
+    if (basename(directory) === 'bin' && file === 'agent-host.exe') return true
+    if (!['grok.exe', 'agent.exe', 'gork.exe'].includes(file)) return false
+    const grokHome = [overrides.GROK_HOME, process.env.GROK_HOME].find(dir => dir && isAbsolute(dir)) ?? join(home, '.grok')
+    return directory === realpathSync(join(grokHome, 'bin'))
+  } catch { return false }
 }
