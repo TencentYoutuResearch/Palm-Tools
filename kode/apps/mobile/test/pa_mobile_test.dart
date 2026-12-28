@@ -1444,10 +1444,18 @@ void main() {
     },
   );
 
-  testWidgets(
-    'Session detail settings sheet toggles Private Session via private_scopes',
-    (tester) async {
+  for (final kind in ['Session', 'Partner']) {
+    testWidgets('$kind actions omit Private Session', (tester) async {
       final api = _FakePaApi();
+      if (kind == 'Partner') {
+        api.sessionsById[42] = SessionDto.fromJson({
+          'id': 42,
+          'title': 'Builder',
+          'bot_id': 'bot-builder',
+          'backend_key': 'claude',
+          'status': 'idle',
+        });
+      }
       final router = GoRouter(
         initialLocation: '/sessions/42',
         routes: [
@@ -1465,25 +1473,15 @@ void main() {
       await tester.tap(moreBtn);
       await tester.pumpAndSettle();
 
-      final switchFinder = find.byKey(const ValueKey('session-private-switch'));
-      expect(switchFinder, findsOneWidget);
-      expect(find.text('私密会话'), findsOneWidget);
-      expect(find.text('不参与记忆提炼与 PA 活动记录'), findsOneWidget);
-
-      await tester.tap(switchFinder);
-      await tester.pumpAndSettle();
-
-      expect(api.profileUpdates.length, 1);
-      final scopes =
-          api.profileUpdates.first['private_scopes'] as List<PaPrivateScope>;
+      expect(find.text('Rename session'), findsOneWidget);
       expect(
-        scopes.any(
-          (s) => s.scopeKind == 'session' && s.scopeId == '42' && s.paPrivate,
-        ),
-        isTrue,
+        find.byKey(const ValueKey('session-private-switch')),
+        findsNothing,
       );
-    },
-  );
+      expect(find.text('私密会话'), findsNothing);
+      expect(api.profileUpdates, isEmpty);
+    });
+  }
 
   testWidgets(
     'PA Chat renders live streaming assistant replies, deduplicates user echoes, and switches session model',

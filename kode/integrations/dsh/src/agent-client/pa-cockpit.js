@@ -179,7 +179,7 @@
     line-height: 1.55;
     overflow: hidden;
   }
-  .kode-pa-page *, .kode-pa-privacy-pill * { box-sizing: border-box; }
+  .kode-pa-page * { box-sizing: border-box; }
   .kode-pa-page button, .kode-pa-page input, .kode-pa-page textarea, .kode-pa-page select {
     font-family: inherit;
   }
@@ -1992,31 +1992,6 @@
     max-width: 360px;
   }
 
-  /* Session Privacy Switch (Ordinary Session Header & Panel) */
-  .kode-pa-privacy-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 26px;
-    padding: 0 9px;
-    border-radius: 8px;
-    border: 1px solid var(--pa-border);
-    background: transparent;
-    color: var(--pa-muted);
-    font-size: 11.5px;
-    font-weight: 500;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .kode-pa-privacy-pill:hover {
-    background: var(--pa-subtle);
-    color: var(--pa-ink);
-  }
-  .kode-pa-privacy-pill[aria-pressed="true"] {
-    background: var(--pa-accent-soft);
-    border-color: var(--pa-accent-border);
-    color: var(--pa-accent);
-  }
   .kode-pa-switch {
     width: 34px;
     height: 20px;
@@ -2428,19 +2403,6 @@
 
   function paInboxReviewCount(state, localTasks) {
     return paPendingTotal(state) + new Set((localTasks ?? []).map(task => task.id)).size
-  }
-
-  function isSessionPaPrivate(profile, sessionId) {
-    if (!sessionId || !Array.isArray(profile?.private_scopes)) return false
-    return profile.private_scopes.some(scope =>
-      scope && scope.scope_kind === 'session' && scope.scope_id === sessionId && Boolean(scope.pa_private))
-  }
-
-  function buildPrivateScopeUpdate(profile, sessionId, paPrivate) {
-    return {
-      expected_version: profile?.version ?? 0,
-      private_scopes: [{ scope_kind: 'session', scope_id: String(sessionId), pa_private: Boolean(paPrivate) }],
-    }
   }
 
   function buildTasteSlotUpdate(profile, slotKey, value) {
@@ -3307,7 +3269,7 @@
     return { status: response.status, data: payload }
   }
 
-  // Shared lightweight PA summary store for sidebar card, badge and session privacy switch.
+  // Shared lightweight PA summary store for sidebar card and badge.
   let paSummarySnap = { state: null, config: null, profile: null, unavailable: false, loaded: false }
   const paSummaryListeners = new Set()
   let paSummaryInFlight = null
@@ -5937,75 +5899,4 @@
           onDeleteEpisode: deleteEpisode,
           onClearEpisodes: clearEpisodes,
         })))
-  }
-
-  // Ordinary session "Private Session" switch (panel section + header quick toggle).
-  function useSessionPaPrivacy(sessionId) {
-    const snap = usePaSummary({ includeProfile: true })
-    const [busy, setBusy] = useState(false)
-    const isPrivate = isSessionPaPrivate(snap.profile, sessionId)
-
-    const toggle = useCallback(async () => {
-      if (!sessionId || busy || snap.unavailable) return
-      setBusy(true)
-      const nextValue = !isPrivate
-      try {
-        const latest = snap.profile ?? (await paRequest('/profile')).data
-        const { data } = await paRequest('/profile', {
-          method: 'PUT',
-          body: buildPrivateScopeUpdate(latest, sessionId, nextValue),
-        })
-        publishPaSummary({ profile: data })
-      } catch (error) {
-        if (error?.status === 409) {
-          try {
-            const fresh = (await paRequest('/profile')).data
-            const { data } = await paRequest('/profile', {
-              method: 'PUT',
-              body: buildPrivateScopeUpdate(fresh, sessionId, nextValue),
-            })
-            publishPaSummary({ profile: data })
-          } catch { /* graceful degrade */ }
-        }
-      } finally {
-        setBusy(false)
-      }
-    }, [sessionId, busy, snap.unavailable, snap.profile, isPrivate])
-
-    return { isPrivate, busy, unavailable: snap.unavailable, toggle }
-  }
-
-  function SessionPaPrivacyAction({ sessionId, sessions }) {
-    const { isPrivate, busy, unavailable, toggle } = useSessionPaPrivacy(sessionId)
-    if (!sessionId || unavailable || (typeof catalogBlank === 'function' && catalogBlank(sessions, sessionId))) return null
-    return h('button', {
-      type: 'button',
-      className: 'kode-pa-privacy-pill',
-      'aria-pressed': isPrivate,
-      disabled: busy,
-      title: kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
-      onClick: () => void toggle(),
-    }, isPrivate ? kodeT('私密已开启') : kodeT('私密会话'))
-  }
-
-  function SessionPaPrivacySection({ sessionId }) {
-    const { isPrivate, busy, unavailable, toggle } = useSessionPaPrivacy(sessionId)
-    if (!sessionId || unavailable) return null
-    return h(SessionPanelRow, {
-      compact: true,
-      icon: h(IconShieldOutlineMedium, { size: 16 }),
-      label: kodeT('私密会话'),
-      detail: h('button', {
-        type: 'button',
-        role: 'switch',
-        className: 'kode-pa-switch',
-        'aria-checked': isPrivate,
-        'aria-label': kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
-        disabled: busy,
-        onClick: event => { event.stopPropagation(); void toggle() },
-      }),
-      detailTitle: kodeT('私密会话（不参与记忆提炼与 PA 活动记录）'),
-      onClick: () => void toggle(),
-      actionLabel: kodeT('切换私密会话'),
-    })
   }
