@@ -224,6 +224,7 @@ test('registerPaApi forwards model and backend_key on POST /messages and returns
     client_msg_id: 'id-2',
     backend_key: 'dsh:antigravity',
     model: 'gemini-neon',
+    reasoning_effort: 'high',
   })
   assert.equal(dispatched.status, 200)
   assert.equal(dispatched.body.session_id, '42')
@@ -236,6 +237,7 @@ test('registerPaApi forwards model and backend_key on POST /messages and returns
       client_msg_id: 'id-2',
       backend_key: 'dsh:antigravity',
       model: 'gemini-neon',
+      reasoning_effort: 'high',
     },
   })
 
@@ -248,8 +250,18 @@ test('registerPaApi forwards model and backend_key on POST /messages and returns
   const runtimeRes = await invoke('PUT', '/api/kode/pa/runtime', {
     backend_key: 'claude-code',
     model: 'claude-sonnet-4-6',
+    reasoning_effort: 'medium',
   })
   assert.equal(runtimeRes.status, 200)
+  assert.deepEqual(seen[2], {
+    method: 'PUT',
+    path: '/api/v1/pa/runtime',
+    body: {
+      backend_key: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      reasoning_effort: 'medium',
+    },
+  })
   assert.deepEqual(runtimeRes.body, {
     backend_key: 'claude-code',
     model: 'claude-sonnet-4-6',

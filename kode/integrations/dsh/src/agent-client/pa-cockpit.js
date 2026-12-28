@@ -906,6 +906,12 @@
     gap: 6px;
     flex: none;
   }
+  .kode-pa-comp-hint {
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--pa-muted);
+    white-space: nowrap;
+  }
 
   .kode-pa-plus-wrap {
     position: relative;
@@ -2388,6 +2394,7 @@
     .kode-pa-device-summary { display: none; }
     .kode-pa-chat-scroll { padding: 16px 14px 12px; }
     .kode-pa-composer-dock { padding: 8px 14px 14px; }
+    .kode-pa-comp-hint { display: none; }
     .kode-pa-tab-scroll { padding: 16px 14px 22px; }
     .kode-pa-suggestions { grid-template-columns: minmax(0, 1fr); }
     .kode-pa-board-grid { grid-template-columns: minmax(0, 1fr); }
@@ -2929,7 +2936,7 @@
     return null
   }
 
-  function buildPaMessageRequest({ text, clientMsgId, contextProposalId, targetDeviceId, model, backendKey }) {
+  function buildPaMessageRequest({ text, clientMsgId, contextProposalId, targetDeviceId, model, backendKey, reasoningEffort }) {
     const body = {
       text: String(text ?? '').trim(),
       client_msg_id: String(clientMsgId ?? '').trim(),
@@ -2938,23 +2945,28 @@
     if (targetDeviceId) body.target_device_id = String(targetDeviceId)
     if (model) body.model = String(model)
     if (backendKey) body.backend_key = String(backendKey)
+    if (reasoningEffort) body.reasoning_effort = String(reasoningEffort)
     return body
   }
 
-  function buildPaRuntimeUpdateRequest({ backendKey, model }) {
+  function buildPaRuntimeUpdateRequest({ backendKey, model, reasoningEffort }) {
     const body = {}
     if (typeof backendKey === 'string' && backendKey.trim()) body.backend_key = backendKey.trim()
     if (typeof model === 'string' && model.trim()) body.model = model.trim()
+    if (typeof reasoningEffort === 'string' && reasoningEffort.trim()) body.reasoning_effort = reasoningEffort.trim()
     return body
   }
 
-  function buildPaModelSwitchRequest(paSessionId, model) {
+  function buildPaModelSwitchRequest(paSessionId, model, reasoningEffort) {
     const normalized = normalizePaSessionId(paSessionId)
     if (!normalized) throw new Error('PA session id required')
     return {
       session_id: Number(normalized),
       kind: 'model',
-      payload: { model: String(model) },
+      payload: {
+        model: String(model),
+        ...(typeof reasoningEffort === 'string' && reasoningEffort.trim() ? { reasoning_effort: reasoningEffort.trim() } : {}),
+      },
     }
   }
 
@@ -3005,6 +3017,37 @@
     return { options, current, activeProfileId: activeOption?.profileId ?? '' }
   }
 
+  // Reasoning effort ids are advertised by the selected model in the agent
+  // directory; never hardcode a tier enum (same contract as ModelControl).
+  function paReasoningEfforts(item) {
+    const rows = Array.isArray(item?.reasoningEfforts) ? item.reasoningEfforts
+      : Array.isArray(item?.supportedReasoningEfforts) ? item.supportedReasoningEfforts : []
+    const seen = new Set()
+    const options = []
+    for (const row of rows) {
+      const id = typeof row === 'string' ? row.trim()
+        : typeof row?.id === 'string' ? row.id.trim()
+          : typeof row?.reasoningEffort === 'string' ? row.reasoningEffort.trim() : ''
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      options.push({ id, label: (typeof row?.name === 'string' && row.name.trim())
+        || (typeof row?.label === 'string' && row.label.trim()) || id })
+    }
+    return options
+  }
+
+  function resolvePaEffortOptions(modelCatalog, requestedEffort) {
+    const active = Array.isArray(modelCatalog?.options)
+      ? modelCatalog.options.find(item => item.id === modelCatalog.current)
+      : null
+    const options = paReasoningEfforts(active)
+    const defaultEffort = typeof active?.defaultReasoningEffort === 'string' ? active.defaultReasoningEffort.trim() : ''
+    const requested = typeof requestedEffort === 'string' ? requestedEffort.trim() : ''
+    const current = options.some(row => row.id === requested) ? requested
+      : options.some(row => row.id === defaultEffort) ? defaultEffort : ''
+    return { options, current, defaultEffort }
+  }
+
   function resolvePaModelOptions(directoryData, currentModel) {
     const catalog = Array.isArray(directoryData?.models) ? directoryData.models : []
     const seen = new Set()
@@ -3013,7 +3056,13 @@
       const id = typeof item?.id === 'string' ? item.id.trim() : ''
       if (!id || seen.has(id)) continue
       seen.add(id)
-      options.push({ id, label: (item.name && String(item.name).trim()) || id })
+      options.push({
+        id,
+        label: (item.name && String(item.name).trim()) || id,
+        reasoningEfforts: paReasoningEfforts(item),
+        ...(typeof item.defaultReasoningEffort === 'string' && item.defaultReasoningEffort.trim()
+          ? { defaultReasoningEffort: item.defaultReasoningEffort.trim() } : {}),
+      })
     }
     const selectionModel = typeof directoryData?.selection?.model === 'string' && directoryData.selection.model !== 'default'
       ? directoryData.selection.model.trim()
@@ -4310,6 +4359,7 @@
     const [awaitingCursor, setAwaitingCursor] = useState(false)
     const [selectedBackend, setSelectedBackend] = useState('')
     const [selectedModel, setSelectedModel] = useState('')
+    const [selectedEffort, setSelectedEffort] = useState('')
     const [agentDirData, setAgentDirData] = useState(null)
     const [backendModelDirData, setBackendModelDirData] = useState(null)
     const [streamEvents, setStreamEvents] = useState([])
@@ -4325,6 +4375,8 @@
     const wakeStreamRef = useRef(null)
     const voiceRunRef = useRef(null)
     const plusWrapRef = useRef(null)
+    // The same composition settle window as the shipped DSH Lexical keymap.
+    const composition = useMemo(() => composerEnterGuard(), [])
 
     const watchesSnap = typeof useWatches === 'function' ? useWatches() : { data: null }
     const botsSnap = typeof useBots === 'function' ? useBots() : { data: null }
@@ -4347,6 +4399,7 @@
 
     const stateBackendKey = typeof paState?.pa_state?.backend_key === 'string' ? paState.pa_state.backend_key.trim() : ''
     const stateModel = typeof paState?.pa_state?.model === 'string' ? paState.pa_state.model.trim() : ''
+    const stateEffort = typeof paState?.pa_state?.reasoning_effort === 'string' ? paState.pa_state.reasoning_effort.trim() : ''
 
     const backendCatalog = useMemo(
       () => resolvePaBackendOptions(agentDirData, botsSnap?.data, selectedBackend || stateBackendKey),
@@ -4377,6 +4430,12 @@
       [backendModelDirData, agentDirData, selectedModel, stateModel],
     )
     const effectiveModel = modelCatalog.current
+    const effortCatalog = useMemo(
+      () => resolvePaEffortOptions(modelCatalog, selectedEffort || stateEffort
+        || (backendModelDirData || agentDirData)?.selection?.reasoningEffort),
+      [modelCatalog, selectedEffort, stateEffort, backendModelDirData, agentDirData],
+    )
+    const effectiveEffort = effortCatalog.current
 
     // Durable shared-session stream for the persistent PA session.
     useEffect(() => {
@@ -4586,15 +4645,19 @@
       return () => { cancelled = true; clearTimeout(timer) }
     }, [awaitingCursor, activePaSessionId])
 
-    const applyRuntimeUpdate = async ({ backendKey, model }) => {
+    const applyRuntimeUpdate = async ({ backendKey, model, reasoningEffort }) => {
       if (runtimeBusy) return
-      const payload = buildPaRuntimeUpdateRequest({ backendKey, model })
-      if (!payload.backend_key && !payload.model) return
+      const payload = buildPaRuntimeUpdateRequest({ backendKey, model, reasoningEffort })
+      if (!payload.backend_key && !payload.model && !payload.reasoning_effort) return
       const prevBackend = selectedBackend
       const prevModel = selectedModel
+      const prevEffort = selectedEffort
       if (payload.backend_key) setSelectedBackend(payload.backend_key)
       if (payload.model) setSelectedModel(payload.model)
       else if (payload.backend_key && payload.backend_key !== effectiveBackend) setSelectedModel('')
+      if (payload.reasoning_effort) setSelectedEffort(payload.reasoning_effort)
+      else if (payload.model && payload.model !== effectiveModel) setSelectedEffort('')
+      else if (payload.backend_key && payload.backend_key !== effectiveBackend) setSelectedEffort('')
       setRuntimeBusy(true)
       setNotice(null)
       try {
@@ -4604,9 +4667,13 @@
         })
         const nextBackend = typeof data?.backend_key === 'string' && data.backend_key.trim() ? data.backend_key.trim() : (payload.backend_key || effectiveBackend)
         const nextModel = typeof data?.model === 'string' && data.model.trim() ? data.model.trim() : (payload.model || '')
+        const nextEffort = typeof data?.reasoning_effort === 'string' && data.reasoning_effort.trim()
+          ? data.reasoning_effort.trim()
+          : (payload.reasoning_effort || '')
         const nextSessionId = normalizePaSessionId(data?.session_id)
         setSelectedBackend(nextBackend)
         setSelectedModel(nextModel)
+        setSelectedEffort(nextEffort)
         setPaState(prev => {
           const updated = {
             ...(prev ?? {}),
@@ -4614,6 +4681,7 @@
               ...(prev?.pa_state ?? {}),
               backend_key: nextBackend,
               model: nextModel,
+              reasoning_effort: nextEffort || null,
               ...(nextSessionId ? { active_session_cursor: nextSessionId } : {}),
             },
           }
@@ -4632,6 +4700,7 @@
       } catch (error) {
         setSelectedBackend(prevBackend)
         setSelectedModel(prevModel)
+        setSelectedEffort(prevEffort)
         setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
       } finally {
         setRuntimeBusy(false)
@@ -4664,6 +4733,7 @@
             targetDeviceId: targetDevice,
             backendKey: effectiveBackend || undefined,
             model: effectiveModel || undefined,
+            reasoningEffort: effectiveEffort || undefined,
           }),
         })
         if (data?.session_id || data?.session) {
@@ -5370,8 +5440,10 @@
                       onSelect: event => {
                         setCaretPos(event.target.selectionStart ?? draft.length)
                       },
+                      onCompositionStart: composition.onCompositionStart,
+                      onCompositionEnd: composition.onCompositionEnd,
                       onKeyDown: event => {
-                        if (mentionOpen && !event.isComposing) {
+                        if (mentionOpen && !composition.isComposing(event)) {
                           if (event.key === 'ArrowDown' && mentionItems.length > 0) {
                             event.preventDefault()
                             setMentionActiveIdx(idx => (idx + 1) % mentionItems.length)
@@ -5382,21 +5454,22 @@
                             setMentionActiveIdx(idx => (idx - 1 + mentionItems.length) % mentionItems.length)
                             return
                           }
-                          if (event.key === 'Enter' && !event.shiftKey && mentionItems.length > 0) {
-                            event.preventDefault()
-                            selectMentionItem(mentionItems[clampedMentionIdx])
-                            return
-                          }
                           if (event.key === 'Escape') {
                             event.preventDefault()
                             setMentionDismissedStart(mentionTrigger?.start ?? null)
                             return
                           }
                         }
-                        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+                        // Do not preventDefault on a composing Enter: the IME
+                        // needs it to commit the candidate into the textarea.
+                        if (!composerShouldSubmitOnEnter(event, composition)) return
+                        if (mentionOpen && mentionItems.length > 0) {
                           event.preventDefault()
-                          void sendMessage()
+                          selectMentionItem(mentionItems[clampedMentionIdx])
+                          return
                         }
+                        event.preventDefault()
+                        void sendMessage()
                       },
                     }),
                     h('div', { className: 'kode-pa-comp-bar' },
@@ -5478,7 +5551,25 @@
                             modelCatalog.options.length > 0
                               ? modelCatalog.options.map(item => h('option', { key: item.id, value: item.id }, item.label))
                               : h('option', { value: '' }, kodeT('默认模型'))),
-                          h('span', { className: 'kode-pa-chip-chevron', 'aria-hidden': 'true' }, paSvgIcon('M6 9l6 6 6-6', 11)))),
+                          h('span', { className: 'kode-pa-chip-chevron', 'aria-hidden': 'true' }, paSvgIcon('M6 9l6 6 6-6', 11))),
+
+                        // Reasoning effort chip: ids come from the selected model's advertised catalog.
+                        h('label', { className: 'kode-pa-chip-picker ghost', title: [kodeT('推理强度'), effectiveEffort || kodeT('默认')].join(' · ') },
+                          h('span', { className: 'kode-pa-chip-icon' }, paSvgIcon(['M5 16h14', 'M8 12h8', 'M11 8h2'], 13)),
+                          h('select', {
+                            className: 'kode-pa-chip-select',
+                            'data-pa-runtime': 'effort',
+                            'aria-label': kodeT('推理强度'),
+                            value: effectiveEffort,
+                            disabled: runtimeBusy || unavailable || !effortCatalog.options.length,
+                            onChange: event => void applyRuntimeUpdate({
+                              reasoningEffort: event.target.value || effortCatalog.defaultEffort,
+                            }),
+                          },
+                            ...effortCatalog.options.map(item => h('option', { key: item.id, value: item.id }, item.label))),
+                          h('span', { className: 'kode-pa-chip-chevron', 'aria-hidden': 'true' }, paSvgIcon('M6 9l6 6 6-6', 11))),
+
+                        h('span', { className: 'kode-pa-comp-hint' }, kodeT('Enter 发送 · Shift+Enter 换行'))),
 
                       h('div', { className: 'kode-pa-comp-right' },
                         voiceStatus && h('span', { className: 'kode-pa-voice-hint', role: 'status' }, voiceStatus),

@@ -798,6 +798,9 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             targetDeviceId: targetDeviceId,
             backendKey: _boundSessionId == null ? preferred?.backendKey : null,
             model: _boundSessionId == null ? preferred?.model : null,
+            reasoningEffort: _boundSessionId == null
+                ? preferred?.reasoningEffort
+                : null,
           );
       if (mounted && receipt?.sessionId != null) {
         _bindSession(receipt!.sessionId);
@@ -968,6 +971,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               .syncRuntimeSilently(
                 backendKey: selected.backendKey,
                 model: selected.model,
+                reasoningEffort: selected.reasoningEffort,
               ),
         );
       } else {

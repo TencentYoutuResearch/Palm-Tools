@@ -322,6 +322,8 @@ pub struct PaInboxMessage {
     pub backend_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 pub const PA_LEASE_TTL_MS: i64 = 30_000;
@@ -336,23 +338,28 @@ pub struct PaState {
     pub active_session_cursor: Option<String>,
     pub backend_key: Option<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PaRuntimeConfig {
     pub backend_key: Option<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 impl PaRuntimeConfig {
     pub fn normalized(mut self) -> Option<Self> {
-        for field in [&mut self.backend_key, &mut self.model] {
+        for field in [&mut self.backend_key, &mut self.model, &mut self.reasoning_effort] {
             *field = field.take().and_then(|value| {
                 let value = value.trim();
                 (!value.is_empty()).then(|| value.to_owned())
             });
         }
-        (self.backend_key.is_some() || self.model.is_some()).then_some(self)
+        (self.backend_key.is_some() || self.model.is_some() || self.reasoning_effort.is_some())
+            .then_some(self)
     }
 }
 
@@ -412,6 +419,17 @@ mod tests {
         })).unwrap();
         assert_eq!(message.model, None);
         assert_eq!(message.backend_key, None);
+        assert_eq!(message.reasoning_effort, None);
+        let config: PaRuntimeConfig = serde_json::from_value(serde_json::json!({
+            "backend_key": "dsh:claude", "model": "  sonnet  ", "reasoning_effort": " high "
+        })).unwrap();
+        let normalized = config.normalized().unwrap();
+        assert_eq!(normalized.backend_key.as_deref(), Some("dsh:claude"));
+        assert_eq!(normalized.model.as_deref(), Some("sonnet"));
+        assert_eq!(normalized.reasoning_effort.as_deref(), Some("high"));
+        assert!(PaRuntimeConfig { reasoning_effort: Some("medium".into()), ..Default::default() }
+            .normalized().is_some());
+        assert!(PaRuntimeConfig::default().normalized().is_none());
         let ack: crate::AgentFrame = serde_json::from_value(serde_json::json!({
             "type": "pa.inbox_ack", "pa_epoch": 1, "message_ids": ["m"]
         })).unwrap();

@@ -578,6 +578,7 @@
     const canRead = canOperate || state === 'error'
     const [preview, setPreview] = useState(null)
     const composer = useRef(null)
+    const composition = useMemo(() => composerEnterGuard(), [])
     const previewIntent = useRef(0)
     const draftKey = `remote:${device.device_id}:${session.id}`
     const [events, setEvents] = useState([])
@@ -1007,8 +1008,10 @@
             rows: 2,
             disabled: !canOperate || busy,
             placeholder: `输入消息发送到 ${device.name || device.device_id}…（Enter 发送，Shift+Enter 换行）`,
+            onCompositionStart: composition.onCompositionStart,
+            onCompositionEnd: composition.onCompositionEnd,
             onKeyDown: event => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing && event.keyCode !== 229) {
+              if (composerShouldSubmitOnEnter(event, composition)) {
                 event.preventDefault()
                 void send()
               }

@@ -2237,7 +2237,7 @@ async fn pa_post_waits_for_ack_and_returns_the_routable_session() {
     let lease = host.frame().await;
     assert_eq!(lease["type"], "pa.lease_granted");
     let send = h.call(reqwest::Method::POST, "/api/v1/pa/messages", ALICE_PHONE, "desktop",
-        Some(json!({"text": "Start", "client_msg_id": "pa-1", "backend_key": "codex", "model": "test-model"})));
+        Some(json!({"text": "Start", "client_msg_id": "pa-1", "backend_key": "codex", "model": "test-model", "reasoning_effort": "high"})));
     let acknowledge = async {
         let mut grant = host.frame().await;
         if grant["type"] == "binding.changed" {
@@ -2247,6 +2247,7 @@ async fn pa_post_waits_for_ack_and_returns_the_routable_session() {
         let item = &grant["pending_inbox"][0];
         assert_eq!(item["model"], "test-model");
         assert_eq!(item["backend_key"], "codex");
+        assert_eq!(item["reasoning_effort"], "high");
         host.send(json!({
             "type": "pa.inbox_ack", "pa_epoch": grant["pa_epoch"],
             "message_ids": [item["message_id"]], "active_session_id": "1099511628000",

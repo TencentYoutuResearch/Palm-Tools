@@ -302,6 +302,7 @@ class PaStateInfo {
   final String? activeSessionCursor;
   final String? backendKey;
   final String? model;
+  final String? reasoningEffort;
   final String name;
   final String? avatar;
   final SessionImageRef? avatarImage;
@@ -314,6 +315,7 @@ class PaStateInfo {
     this.activeSessionCursor,
     this.backendKey,
     this.model,
+    this.reasoningEffort,
     this.name = 'PA',
     this.avatar,
     this.avatarImage,
@@ -327,6 +329,7 @@ class PaStateInfo {
     activeSessionCursor: j['active_session_cursor'] as String?,
     backendKey: _nonEmptyString(j['backend_key']),
     model: _nonEmptyString(j['model']),
+    reasoningEffort: _nonEmptyString(j['reasoning_effort']),
     name: _nonEmptyString(j['name']) ?? 'PA',
     avatar: _nonEmptyString(j['avatar']),
     avatarImage: SessionImageRef.tryParse(j['avatar_image']),
@@ -341,6 +344,7 @@ class PaStateInfo {
     bool clearActiveSessionCursor = false,
     String? backendKey,
     String? model,
+    String? reasoningEffort,
     String? name,
     String? avatar,
     bool clearAvatar = false,
@@ -356,6 +360,7 @@ class PaStateInfo {
         : (activeSessionCursor ?? this.activeSessionCursor),
     backendKey: backendKey ?? this.backendKey,
     model: model ?? this.model,
+    reasoningEffort: reasoningEffort ?? this.reasoningEffort,
     name: (name != null && name.trim().isNotEmpty) ? name.trim() : this.name,
     avatar: clearAvatar ? null : (avatar ?? this.avatar),
     avatarImage: clearAvatarImage ? null : (avatarImage ?? this.avatarImage),
@@ -374,6 +379,7 @@ class PaStateInfo {
 class PaRuntimeUpdateResponse {
   final String? backendKey;
   final String? model;
+  final String? reasoningEffort;
   final int? sessionId;
   final String? rawSessionId;
   final bool rotated;
@@ -381,6 +387,7 @@ class PaRuntimeUpdateResponse {
   const PaRuntimeUpdateResponse({
     this.backendKey,
     this.model,
+    this.reasoningEffort,
     this.sessionId,
     this.rawSessionId,
     this.rotated = false,
@@ -391,6 +398,7 @@ class PaRuntimeUpdateResponse {
     return PaRuntimeUpdateResponse(
       backendKey: _nonEmptyString(j['backend_key']),
       model: _nonEmptyString(j['model']),
+      reasoningEffort: _nonEmptyString(j['reasoning_effort']),
       sessionId: _parseSessionId(rawSession),
       rawSessionId: rawSession == null ? null : '$rawSession',
       rotated: j['rotated'] as bool? ?? false,

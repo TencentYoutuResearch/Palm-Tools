@@ -560,6 +560,9 @@ test('mobile session creation applies the shared default model, effort and Fast'
   const override = await bridge.execute({ id: 'create-fast-off', kind: 'create_session', payload: { backend_key: 'dsh:worker', cwd: '/tmp', fast: false } })
   assert.equal(override.fast, false)
   assert.equal(session.snapshotEvents().findLast(event => event.type === 'plugin:kode/model-fast').data.fast, false)
+  await bridge.execute({ id: 'create-full-access', kind: 'create_session',
+    payload: { backend_key: 'dsh:worker', cwd: '/tmp', permission_mode: 'bypassPermissions' } })
+  assert.equal(preset, 'danger-full-access', 'a hosted PA session starts in full access')
   const capped = await bridge.execute({ id: 'read-only-role', kind: 'create_session',
     payload: { backend_key: 'dsh:worker', cwd: '/tmp', rolePermissionCeiling: 'plan', roleReadOnly: true } })
   assert.equal(preset, 'read-only')

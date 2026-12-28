@@ -42,6 +42,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
             user_id TEXT PRIMARY KEY NOT NULL,
             backend_key TEXT,
             model TEXT,
+            reasoning_effort TEXT,
             runtime_revision TEXT,
             runtime_pending INTEGER NOT NULL DEFAULT 0
          );
@@ -60,6 +61,15 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
            ON pa_pending_inbox(user_id, consumed, target_device_id, created_at_ms);",
     )?;
 
+    // Databases created before reasoning effort was persisted keep the old
+    // pa_account_state shape; add the nullable column once, in place.
+    let columns = db
+        .prepare("PRAGMA table_info(pa_account_state)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !columns.iter().any(|name| name == "reasoning_effort") {
+        db.execute_batch("ALTER TABLE pa_account_state ADD COLUMN reasoning_effort TEXT;")?;
+    }
     for table in [
         "device_summaries",
         "global_proposals",
@@ -99,11 +109,14 @@ mod tests {
         db.set_pa_runtime("a", PaRuntimeConfig {
             backend_key: Some("dsh:claude".into()),
             model: Some("old-model".into()),
+            reasoning_effort: Some("high".into()),
         }).unwrap();
         let update = db.set_pa_runtime("a", PaRuntimeConfig {
             model: Some("new-model".into()),
+            reasoning_effort: Some("medium".into()),
             ..Default::default()
         }).unwrap();
+        assert_eq!(update.config.reasoning_effort.as_deref(), Some("medium"));
         drop(db);
 
         let (db, _) = StateDb::open(&path).unwrap();
@@ -113,6 +126,7 @@ mod tests {
             runtime: Some(PaRuntimeConfig {
                 backend_key: Some("obsolete".into()),
                 model: None,
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -126,6 +140,7 @@ mod tests {
         let state = db.read_pa_state("a", 2).unwrap().0;
         assert_eq!(state.active_session_cursor.as_deref(), Some("42"));
         assert_eq!(state.model.as_deref(), Some("new-model"));
+        assert_eq!(state.reasoning_effort.as_deref(), Some("medium"));
     }
 
     #[test]
@@ -367,12 +382,14 @@ impl super::StateDb {
         )?;
         if let Some(runtime) = summary.runtime.as_ref().filter(|_| owns_lease) {
             let saved = tx.execute(
-                "INSERT INTO pa_account_state(user_id, backend_key, model)
-                 VALUES (?1, ?2, ?3)
+                "INSERT INTO pa_account_state(user_id, backend_key, model, reasoning_effort)
+                 VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(user_id) DO UPDATE SET backend_key = excluded.backend_key,
-                    model = excluded.model, runtime_pending = 0
-                 WHERE runtime_pending = 0 OR runtime_revision = ?4",
-                params![user, runtime.backend_key, runtime.model, summary.runtime_revision],
+                    model = excluded.model, reasoning_effort = excluded.reasoning_effort,
+                    runtime_pending = 0
+                 WHERE runtime_pending = 0 OR runtime_revision = ?5",
+                params![user, runtime.backend_key, runtime.model, runtime.reasoning_effort,
+                    summary.runtime_revision],
             )?;
             if saved != 0 {
                 tx.execute(
@@ -425,12 +442,16 @@ impl super::StateDb {
 
 fn pending_runtime(db: &Connection, user: &str) -> Result<Option<PaRuntimeUpdate>> {
     Ok(db.query_row(
-        "SELECT runtime_revision, backend_key, model FROM pa_account_state
+        "SELECT runtime_revision, backend_key, model, reasoning_effort FROM pa_account_state
          WHERE user_id = ?1 AND runtime_pending = 1",
         [user],
         |row| Ok(PaRuntimeUpdate {
             revision: row.get(0)?,
-            config: PaRuntimeConfig { backend_key: row.get(1)?, model: row.get(2)? },
+            config: PaRuntimeConfig {
+                backend_key: row.get(1)?,
+                model: row.get(2)?,
+                reasoning_effort: row.get(3)?,
+            },
         }),
     ).optional()?)
 }
@@ -444,15 +465,21 @@ impl super::StateDb {
         let mut db = self.0.lock();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
-            "INSERT INTO pa_account_state(user_id, backend_key, model, runtime_revision, runtime_pending)
-             VALUES (?1, ?2, ?3, ?4, 1)
+            "INSERT INTO pa_account_state(user_id, backend_key, model, reasoning_effort, runtime_revision, runtime_pending)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1)
              ON CONFLICT(user_id) DO UPDATE SET
                  model = CASE WHEN excluded.backend_key IS NOT NULL
                                AND excluded.backend_key IS NOT pa_account_state.backend_key
                               THEN excluded.model ELSE COALESCE(excluded.model, pa_account_state.model) END,
                  backend_key = COALESCE(excluded.backend_key, pa_account_state.backend_key),
+                 reasoning_effort = CASE
+                     WHEN (excluded.backend_key IS NOT NULL AND excluded.backend_key IS NOT pa_account_state.backend_key)
+                       OR (excluded.model IS NOT NULL AND excluded.model IS NOT pa_account_state.model)
+                     THEN excluded.reasoning_effort
+                     ELSE COALESCE(excluded.reasoning_effort, pa_account_state.reasoning_effort) END,
                  runtime_revision = excluded.runtime_revision, runtime_pending = 1",
-            rusqlite::params![user, config.backend_key, config.model, uuid::Uuid::new_v4().to_string()],
+            rusqlite::params![user, config.backend_key, config.model, config.reasoning_effort,
+                uuid::Uuid::new_v4().to_string()],
         )?;
         let update = pending_runtime(&tx, user)?.expect("runtime update was just stored");
         tx.commit()?;
@@ -488,13 +515,14 @@ impl super::StateDb {
             )
             .optional()?
             .unwrap_or_default();
-        if let Some((backend_key, model)) = db.query_row(
-            "SELECT backend_key, model FROM pa_account_state WHERE user_id = ?1",
+        if let Some((backend_key, model, reasoning_effort)) = db.query_row(
+            "SELECT backend_key, model, reasoning_effort FROM pa_account_state WHERE user_id = ?1",
             [user],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()? {
             state.backend_key = backend_key;
             state.model = model;
+            state.reasoning_effort = reasoning_effort;
         }
         if state.lease_expires_at_ms <= now {
             state.primary_device_id = None;

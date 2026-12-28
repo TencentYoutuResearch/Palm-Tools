@@ -54,11 +54,13 @@ class _FakePaApi extends ApiClient {
   String? activeSessionCursor;
   String? paStateBackendKey;
   String? paStateModel;
+  String? paStateEffort;
   String? delayedCursorOnStatePoll;
   int statePollCount = 0;
 
   final List<Map<String, dynamic>> sentMessages = [];
-  final List<({String? backendKey, String? model})> runtimeUpdates = [];
+  final List<({String? backendKey, String? model, String? effort})>
+      runtimeUpdates = [];
   final List<({String id, PaReviewAction action, int? version})> reviewCalls =
       [];
   final List<Map<String, dynamic>> profileUpdates = [];
@@ -293,12 +295,17 @@ class _FakePaApi extends ApiClient {
   Future<PaRuntimeUpdateResponse> updatePaRuntime({
     String? backendKey,
     String? model,
+    String? reasoningEffort,
   }) async {
     _checkSupported();
     if (runtimeUpdateUnsupported) {
       throw ApiException(404, 'not_found', 'Not Found');
     }
-    runtimeUpdates.add((backendKey: backendKey, model: model));
+    runtimeUpdates.add((
+      backendKey: backendKey,
+      model: model,
+      effort: reasoningEffort,
+    ));
     final previousBackend =
         paStateBackendKey ??
         (activeSessionCursor != null
@@ -310,6 +317,7 @@ class _FakePaApi extends ApiClient {
         backendKey != previousBackend;
     if (backendKey != null) paStateBackendKey = backendKey;
     if (model != null) paStateModel = model;
+    if (reasoningEffort != null) paStateEffort = reasoningEffort;
     if (rotated) {
       activeSessionCursor = '88';
       sessionsById[88] = SessionDto.fromJson({
@@ -325,6 +333,7 @@ class _FakePaApi extends ApiClient {
     return PaRuntimeUpdateResponse(
       backendKey: paStateBackendKey ?? backendKey,
       model: paStateModel ?? model,
+      reasoningEffort: paStateEffort ?? reasoningEffort,
       sessionId: activeSessionCursor == null
           ? null
           : int.tryParse(activeSessionCursor!),
@@ -458,6 +467,7 @@ class _FakePaApi extends ApiClient {
     String? targetDeviceId,
     String? backendKey,
     String? model,
+    String? reasoningEffort,
   }) async {
     _checkSupported();
     sentMessages.add({
@@ -467,6 +477,7 @@ class _FakePaApi extends ApiClient {
       'target_device_id': targetDeviceId,
       'backend_key': backendKey,
       'model': model,
+      'reasoning_effort': reasoningEffort,
     });
     if (queueNextMessageOffline) {
       return const PaMessageReceipt(
@@ -698,6 +709,26 @@ class _FakePaApi extends ApiClient {
     return MemoryReviewResult.fromJson({
       'remaining_pending': pendingMemories.length,
     });
+  }
+}
+
+class _EffortPaApi extends _FakePaApi {
+  @override
+  Future<ModelCatalogue> listModels(String backendKey) async {
+    if (backendKey == 'antigravity') {
+      return ModelCatalogue.fromJson({
+        'models': [
+          {
+            'id': 'gemini-4-neon',
+            'label': 'Gemini 4 Neon',
+            'is_default': true,
+            'reasoning_efforts': ['medium', 'high'],
+            'default_reasoning_effort': 'medium',
+          },
+        ],
+      });
+    }
+    return super.listModels(backendKey);
   }
 }
 
@@ -1644,6 +1675,63 @@ void main() {
       expect(find.text('gemini-4-neon'), findsOneWidget);
       expect(find.text('新运行时 Antigravity 已就绪，PA 记忆完整保留。'), findsOneWidget);
       expect(find.text('旧线程回复内容'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'PA Chat forwards the selected reasoning effort to runtime and messages',
+    (tester) async {
+      final api = _EffortPaApi();
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('pa-chat-model-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('pa-backend-option-antigravity')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('High'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-runtime-apply')));
+      await tester.pumpAndSettle();
+
+      expect(api.runtimeUpdates.length, 1);
+      expect(api.runtimeUpdates.first.effort, 'high');
+      expect(
+        PaRuntimeUpdateResponse.fromJson({
+          'model': 'gemini-4-neon',
+          'reasoning_effort': 'high',
+        }).reasoningEffort,
+        'high',
+      );
+      expect(
+        PaStateInfo.fromJson({
+          'model': 'gemini-4-neon',
+          'reasoning_effort': 'high',
+        }).reasoningEffort,
+        'high',
+      );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('pa-chat-input')),
+        '请开始',
+      );
+      await tester.tap(find.byKey(const ValueKey('pa-chat-send')));
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(api.sentMessages.length, 1);
+      expect(api.sentMessages.first['reasoning_effort'], 'high');
     },
   );
 

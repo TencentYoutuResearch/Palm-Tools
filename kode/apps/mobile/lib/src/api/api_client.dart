@@ -1261,16 +1261,19 @@ class ApiClient {
     );
   }
 
-  /// `PUT /api/v1/pa/runtime` — update PA runtime backend and/or model.
+  /// `PUT /api/v1/pa/runtime` — update PA runtime backend, model and reasoning
+  /// effort.
   ///
   /// When `backend_key` changes, the server rotates to a new PA main session
   /// (`rotated: true` + new `session_id`) while preserving all PA memory.
   Future<PaRuntimeUpdateResponse> updatePaRuntime({
     String? backendKey,
     String? model,
+    String? reasoningEffort,
   }) async {
     final trimmedBackend = backendKey?.trim();
     final trimmedModel = model?.trim();
+    final trimmedEffort = reasoningEffort?.trim();
     final resp = await _dio.put(
       '/api/v1/pa/runtime',
       data: {
@@ -1278,6 +1281,8 @@ class ApiClient {
           'backend_key': trimmedBackend,
         if (trimmedModel != null && trimmedModel.isNotEmpty)
           'model': trimmedModel,
+        if (trimmedEffort != null && trimmedEffort.isNotEmpty)
+          'reasoning_effort': trimmedEffort,
       },
     );
     _check(resp);
@@ -1314,6 +1319,7 @@ class ApiClient {
     String? targetDeviceId,
     String? backendKey,
     String? model,
+    String? reasoningEffort,
   }) async {
     final resp = await _dio.post(
       '/api/v1/pa/messages',
@@ -1327,6 +1333,8 @@ class ApiClient {
         if (backendKey != null && backendKey.isNotEmpty)
           'backend_key': backendKey,
         if (model != null && model.isNotEmpty) 'model': model,
+        if (reasoningEffort != null && reasoningEffort.isNotEmpty)
+          'reasoning_effort': reasoningEffort,
       },
     );
     _check(resp);

@@ -118,7 +118,7 @@ pub(crate) async fn runtime(
 ) -> Result<Json<Value>, ApiError> {
     let caller = relay.authenticate(&headers).await?;
     let config = config.normalized()
-        .ok_or_else(|| ApiError::BadRequest("backend_key or model is required".into()))?;
+        .ok_or_else(|| ApiError::BadRequest("backend_key, model or reasoning_effort is required".into()))?;
     let db = caller.state_db.as_ref().ok_or(ApiError::Unavailable)?;
     let tenant = caller.tenant.lock();
     let (state, devices, proposals, _) = db.read_pa_state(&caller.user_id, now_ms() as i64)
@@ -143,6 +143,7 @@ pub(crate) async fn runtime(
     Ok(Json(json!({
         "backend_key": update.config.backend_key,
         "model": update.config.model,
+        "reasoning_effort": update.config.reasoning_effort,
         "session_id": state.active_session_cursor.filter(|_| !rotated),
         "rotated": rotated,
     })))
@@ -221,6 +222,7 @@ pub(crate) struct MessageRequest {
     target_device_id: Option<String>,
     backend_key: Option<String>,
     model: Option<String>,
+    reasoning_effort: Option<String>,
 }
 
 pub(crate) async fn message(
@@ -293,6 +295,7 @@ fn send_message(
         target_device_id: request.target_device_id,
         backend_key: request.backend_key,
         model: request.model,
+        reasoning_effort: request.reasoning_effort,
     };
     let (stored, consumed) = db
         .queue_pa_message(&caller.user_id, &desired, now)
@@ -302,7 +305,8 @@ fn send_message(
             || stored.target_device_id != desired.target_device_id
             || stored.context_proposal_id != desired.context_proposal_id
             || stored.backend_key != desired.backend_key
-            || stored.model != desired.model)
+            || stored.model != desired.model
+            || stored.reasoning_effort != desired.reasoning_effort)
     {
         return Err(ApiError::Conflict(
             "PA client message id was already used".into(),
@@ -528,6 +532,7 @@ pub(crate) async fn review(
                 target_device_id: None,
                 backend_key: None,
                 model: None,
+                reasoning_effort: None,
             },
             relay.timings().viewer_lease,
         )?;

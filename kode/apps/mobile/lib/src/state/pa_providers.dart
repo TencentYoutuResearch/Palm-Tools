@@ -67,13 +67,15 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
     final res = await api.updatePaRuntime(
       backendKey: backendKey,
       model: model,
+      reasoningEffort: reasoningEffort,
     );
     final effectiveBackend = res.backendKey ?? backendKey;
     final effectiveModel = res.model ?? model ?? '';
+    final effectiveEffort = res.reasoningEffort ?? reasoningEffort;
     ref.read(paPreferredModelProvider.notifier).state = (
       backendKey: effectiveBackend,
       model: effectiveModel,
-      reasoningEffort: reasoningEffort,
+      reasoningEffort: effectiveEffort,
     );
     if (res.sessionId != null) {
       ref.read(paDiscoveredSessionIdProvider.notifier).state = res.sessionId;
@@ -86,6 +88,7 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
             paState: existing.paState.copyWith(
               backendKey: effectiveBackend,
               model: effectiveModel.isNotEmpty ? effectiveModel : null,
+              reasoningEffort: effectiveEffort,
               activeSessionCursor: res.sessionId != null
                   ? '${res.sessionId}'
                   : existing.paState.activeSessionCursor,
@@ -138,11 +141,16 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
   Future<void> syncRuntimeSilently({
     String? backendKey,
     String? model,
+    String? reasoningEffort,
   }) async {
     final api = ref.read(apiClientProvider);
     if (api == null) return;
     try {
-      await api.updatePaRuntime(backendKey: backendKey, model: model);
+      await api.updatePaRuntime(
+        backendKey: backendKey,
+        model: model,
+        reasoningEffort: reasoningEffort,
+      );
       await refresh();
     } catch (_) {
       // Optional sync for servers supporting PUT /api/v1/pa/runtime.
@@ -577,6 +585,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
     String? targetDeviceId,
     String? backendKey,
     String? model,
+    String? reasoningEffort,
   }) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return null;
@@ -585,6 +594,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
     final preferred = ref.read(paPreferredModelProvider);
     final effectiveBackendKey = backendKey ?? preferred?.backendKey;
     final effectiveModel = model ?? preferred?.model;
+    final effectiveEffort = reasoningEffort ?? preferred?.reasoningEffort;
     final clientMsgId = ApiClient.newRequestId();
     final pending = PaChatEntry(
       clientMsgId: clientMsgId,
@@ -603,6 +613,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
         targetDeviceId: targetDeviceId,
         backendKey: effectiveBackendKey,
         model: effectiveModel,
+        reasoningEffort: effectiveEffort,
       );
       state = [
         for (final entry in state)

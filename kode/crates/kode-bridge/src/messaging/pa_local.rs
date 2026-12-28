@@ -18,6 +18,9 @@ use super::Hub;
 use crate::{ApiError, Ctx};
 
 const DOCUMENT: &str = "pa-local";
+/// PA main sessions start with full access. `bypassPermissions` is the DSH/Kode
+/// session/delegation enum; runtime sessions map it to `danger-full-access`.
+pub(super) const PA_SESSION_PERMISSION_MODE: &str = "bypassPermissions";
 static DISPATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub(super) static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -29,6 +32,7 @@ struct LocalState {
     awaiting_rotated_turn: bool,
     default_backend_key: Option<String>,
     default_model: Option<String>,
+    default_reasoning_effort: Option<String>,
     runtime_revision: Option<String>,
     profile: PaCognitiveProfile,
     relay_profile_version: Option<i64>,
@@ -603,6 +607,9 @@ fn recover_session(ctx: &Ctx, store: &super::store::Store) -> Result<LocalState,
             if state.default_model.is_none() {
                 state.default_model = dto["model"].as_str().map(str::to_owned);
             }
+            if state.default_reasoning_effort.is_none() {
+                state.default_reasoning_effort = dto["reasoning_effort"].as_str().map(str::to_owned);
+            }
         }
         state.injected_profile_snapshot = None;
         state.injected_profile_version = 0;
@@ -649,7 +656,8 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
         "pa_state": {
             "primary_device_id": id, "pa_epoch": 0,
             "lease_expires_at_ms": null, "active_session_cursor": state.pa_main_session_id,
-            "backend_key": state.default_backend_key, "model": state.default_model
+            "backend_key": state.default_backend_key, "model": state.default_model,
+            "reasoning_effort": state.default_reasoning_effort
         },
         "snapshot": snapshot, "devices": devices,
         "pending_inbox_count": state.inbox.len().saturating_sub(state.receipts.len()), "pending_proposals_count": pending_proposals_count
@@ -666,6 +674,7 @@ pub(crate) struct MessageRequest {
     target_device_id: Option<String>,
     backend_key: Option<String>,
     model: Option<String>,
+    reasoning_effort: Option<String>,
 }
 
 pub(crate) async fn message(
@@ -688,6 +697,7 @@ pub(crate) async fn message(
         context_proposal_id: input.context_proposal_id,
         backend_key: input.backend_key,
         model: input.model,
+        reasoning_effort: input.reasoning_effort,
     };
     let id = enqueue(&local.store, proposed.clone()).await?;
     let mut proposed = proposed;
@@ -763,7 +773,7 @@ pub(crate) async fn runtime(
     Json(config): Json<PaRuntimeConfig>,
 ) -> Result<Json<Value>, ApiError> {
     let config = config.normalized()
-        .ok_or_else(|| ApiError::BadRequest("backend_key or model is required".into()))?;
+        .ok_or_else(|| ApiError::BadRequest("backend_key, model or reasoning_effort is required".into()))?;
     let local = LocalStore::open(&ctx)?;
     let _dispatch = DISPATCH.lock().await;
     {
@@ -775,6 +785,7 @@ pub(crate) async fn runtime(
     Ok(Json(json!({
         "backend_key": state.default_backend_key,
         "model": state.default_model,
+        "reasoning_effort": state.default_reasoning_effort,
         "session_id": state.pa_main_session_id,
         "rotated": rotated,
     })))
@@ -794,6 +805,7 @@ pub(crate) fn runtime_snapshot(ctx: &Ctx) -> (Option<String>, Option<PaRuntimeCo
     (state.pa_main_session_id, PaRuntimeConfig {
         backend_key: state.default_backend_key,
         model: state.default_model,
+        reasoning_effort: state.default_reasoning_effort,
     }.normalized(), state.runtime_revision)
 }
 
@@ -955,7 +967,11 @@ async fn apply_runtime(
     let mut model = previous.default_model.or_else(|| {
         session.as_ref()?.get("model")?.as_str().map(str::to_owned)
     });
+    let mut reasoning_effort = previous.default_reasoning_effort.or_else(|| {
+        session.as_ref()?.get("reasoning_effort")?.as_str().map(str::to_owned)
+    });
     let mut rotated = false;
+    let mut effort_changed = false;
     if let Some(requested) = config.backend_key.as_deref() {
         // A bare key already bound locally must stay on that owner even if
         // a desktop runtime starts advertising the same backend later.
@@ -967,18 +983,40 @@ async fn apply_runtime(
         let key = routed_key(&backend, runtime);
         if backend_key.as_deref() != Some(&key) {
             model = default_model;
+            // Effort tiers are advertised per model/backend; a rotation cannot
+            // inherit the old model's tier.
+            reasoning_effort = None;
+            effort_changed = true;
         }
         rotated = session_id.is_some() && current_backend.as_ref() != Some(&key);
         backend_key = Some(key);
     }
+    let model_changed = config.model.as_deref().is_some_and(|requested| model.as_deref() != Some(requested));
     if let Some(requested) = config.model {
-        if !rotated && session.is_some() && model.as_deref() != Some(&requested) {
+        model = Some(requested);
+        if model_changed {
+            reasoning_effort = None;
+            effort_changed = true;
+        }
+    }
+    if let Some(requested) = config.reasoning_effort {
+        if reasoning_effort.as_deref() != Some(requested.as_str()) {
+            effort_changed = true;
+        }
+        reasoning_effort = Some(requested);
+    }
+    if (model_changed || effort_changed) && !rotated && session.is_some() {
+        let target = model.clone().unwrap_or_default();
+        if !target.is_empty() {
+            let mut payload = json!({ "model": target });
+            if let Some(effort) = reasoning_effort.as_deref() {
+                payload["reasoning_effort"] = json!(effort);
+            }
             let _ = hosted::post_model_route(
                 Extension(ctx.clone()), Path(session_id.clone().expect("resolved PA session")),
-                Json(serde_json::from_value(json!({"model": requested})).map_err(fail)?),
+                Json(serde_json::from_value(payload).map_err(fail)?),
             ).await?;
         }
-        model = Some(requested);
     }
     let mut snapshot = None;
     if rotated {
@@ -992,7 +1030,8 @@ async fn apply_runtime(
             "backend_key": backend_key,
             "runtime": backend_key.as_deref().and_then(|key| key.split_once(':')).map_or("headless", |(runtime, _)| runtime),
             "model": model,
-            "permission_mode": "default",
+            "reasoning_effort": reasoning_effort,
+            "permission_mode": PA_SESSION_PERMISSION_MODE,
             "cwd": pa_cwd(ctx, &previous.profile),
             "system_prompt": compile_pa_system_prompt(ctx, &prompt_profile).await,
         })).await?;
@@ -1008,6 +1047,7 @@ async fn apply_runtime(
     }
     state.default_backend_key = backend_key;
     state.default_model = model;
+    state.default_reasoning_effort = reasoning_effort;
     state.runtime_revision = remote_revision.or(state.runtime_revision);
     save(store, revision, &state)?;
     Ok((state, rotated))
@@ -1027,6 +1067,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     let config = PaRuntimeConfig {
         backend_key: message.backend_key.clone(),
         model: message.model.clone(),
+        reasoning_effort: message.reasoning_effort.clone(),
     };
     let state = if let Some(config) = config.normalized() {
         apply_runtime(ctx, &hub.store, config, None).await?.0
@@ -1080,7 +1121,8 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
                 "backend_key": routed_key(&backend, runtime),
                 "runtime": runtime.unwrap_or("headless"),
                 "model": model,
-                "permission_mode": "default",
+                "reasoning_effort": state.default_reasoning_effort.clone().or_else(|| message.reasoning_effort.clone()),
+                "permission_mode": PA_SESSION_PERMISSION_MODE,
                 "cwd": pa_cwd(ctx, &state.profile),
                 "system_prompt": compile_pa_system_prompt(ctx, &prompt_profile).await,
             }),
@@ -1137,6 +1179,7 @@ async fn enqueue(store: &super::store::Store, message: PaInboxMessage) -> Result
             || old.context_proposal_id != message.context_proposal_id
             || old.backend_key != message.backend_key
             || old.model != message.model
+            || old.reasoning_effort != message.reasoning_effort
         {
             return Err(ApiError::Conflict(
                 "PA client message id was already used".into(),
@@ -1842,7 +1885,17 @@ mod tests {
         std::fs::write(&cli, r#"#!/bin/sh
 output="$(dirname "$0")/turns"
 printf '%s\n' "$@" >> "$output"
-while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$output"
+  case "$line" in
+    *'"id":'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      if [ -n "$id" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"data":[{"model":"override-model","displayName":"Override","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}}\n' "$id"
+      fi
+      ;;
+  esac
+done
 "#).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1850,7 +1903,7 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         backend.args.clear();
         backend.default_model = Some("configured-model".into());
         backend.model_flag = Some("--model".into());
-        backend.permission_mode_flag = None;
+        backend.permission_mode_flag = Some("--permission-mode".into());
         config.backends.clear();
         config.backends.insert("pa-fixture".into(), backend);
         let ctx = crate::build_test_ctx(config, "pa-test".into());
@@ -1868,24 +1921,28 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
 
         let invalid = runtime(Extension(ctx.clone()), Json(PaRuntimeConfig {
             backend_key: Some(" ".into()),
-            model: None,
+            ..Default::default()
         })).await.unwrap_err();
         assert!(matches!(invalid, ApiError::BadRequest(_)));
         let Json(configured) = runtime(Extension(ctx.clone()), Json(PaRuntimeConfig {
             backend_key: Some("pa-fixture".into()),
             model: Some("override-model".into()),
+            reasoning_effort: Some("high".into()),
         })).await.unwrap();
         assert_eq!(configured["rotated"], false);
+        assert_eq!(configured["reasoning_effort"], "high");
         assert!(configured["session_id"].is_null());
         let Json(view) = state(Extension(ctx.clone())).await.unwrap();
         assert_eq!(view["pa_state"]["backend_key"], "pa-fixture");
         assert_eq!(view["pa_state"]["model"], "override-model");
+        assert_eq!(view["pa_state"]["reasoning_effort"], "high");
 
         let mut messages = Vec::new();
-        for (index, text) in ["first turn", "second turn"].into_iter().enumerate() {
+        for (index, text) in ["first turn\nsecond line", "second turn"].into_iter().enumerate() {
             let input = serde_json::from_value(json!({
                 "text": text,
                 "client_msg_id": format!("turn-{index}"),
+                "reasoning_effort": "high",
             })).unwrap();
             let (status, Json(receipt)) = message(Extension(ctx.clone()), Json(input)).await.unwrap();
             assert_eq!(status, StatusCode::OK, "{receipt}");
@@ -1894,12 +1951,16 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$output"; done
         let id = messages[0]["session_id"].as_str().unwrap();
         assert_eq!(messages[1]["session_id"], id);
         assert_eq!(messages[0]["session"]["model"], "override-model");
+        let session_key = id.parse().unwrap();
+        assert_eq!(ctx.sessions.lock().get(&session_key).unwrap().state.reasoning_effort.as_deref(), Some("high"));
         assert_eq!(load(&hub.store).unwrap().1.pa_main_session_id.as_deref(), Some(id));
         assert_eq!(ctx.sessions.lock().len(), 1);
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let turns = std::fs::read_to_string(&output).unwrap_or_default();
-                if turns.contains("first turn") && turns.contains("second turn") {
+                if turns.contains("first turn") && turns.contains("second line")
+                    && turns.contains("second turn") && turns.contains("--permission-mode\nbypassPermissions")
+                    && turns.contains("model_reasoning_effort=\"high\"") {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -2125,6 +2186,7 @@ pub(crate) async fn review_local(
             target_device_id: None,
             backend_key: None,
             model: None,
+            reasoning_effort: None,
         };
         let discuss_message_id = enqueue(&local.store, proposed.clone())
             .await
