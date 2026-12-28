@@ -205,7 +205,6 @@
       border-color: color-mix(in srgb, var(--rose) 56%, var(--border));
       background: color-mix(in srgb, var(--rose) 5.5%, var(--panel-hover));
     }
-    .activity-card[data-open="plugin"][data-plugin="needs-review"] .card-rationale { color: color-mix(in srgb, var(--rose) 48%, var(--text)); }
 
     .activity-card[data-open="plugin"][data-plugin="expired"] {
       border-color: var(--border-subtle);
@@ -264,11 +263,16 @@
     .card-meta { margin-inline-start: auto; flex: none; color: var(--muted); font-size: 11.5px; line-height: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
     .card-title { display: block; margin: 0; font-size: 14px; line-height: 1.42; font-weight: 650; color: var(--text); overflow-wrap: anywhere; }
+    .plugin-card-meta { margin: 0; color: var(--secondary); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
+    .plugin-card-notice { margin: 0; padding: 7px 9px; border: 1px solid var(--border); border-left: 3px solid var(--amber); border-radius: 7px; background: color-mix(in srgb, var(--amber) 7%, var(--module)); color: var(--text); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+    .plugin-card-notice[data-tone="rose"] { border-left-color: var(--rose); background: color-mix(in srgb, var(--rose) 8%, var(--module)); }
+    .plugin-card-notice[data-tone="neutral"] { border-left-color: var(--muted); background: var(--module); }
     .card-body { margin: 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--module); color: var(--text); font-size: 12.6px; line-height: 1.56; overflow-wrap: anywhere; }
     .card-body p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
     .card-body p + p { margin-top: 6px; }
     .card-body .field-label { color: var(--secondary); font-size: 11.5px; font-weight: 600; margin-right: 2px; }
     .card-body .draft-preview { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--border-subtle); }
+    .card-body .draft-preview:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
     .card-rationale { margin: 0; color: var(--secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
     .card-rationale strong { color: var(--text); font-weight: 600; }
     .card-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px 10px; flex-wrap: wrap; padding-top: 2px; margin-top: auto; }
@@ -669,20 +673,17 @@
 
                   <li class="activity-card" data-kind="gotcha" data-open="plugin" data-plugin="pending" tabindex="0" role="button" aria-label="打开插件自定义活动项详情">
                     <div class="card-head">
-                      <span class="scope"><span class="avatar small is-plugin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></span><span>插件 · 回复草稿</span></span>
-                      <span class="pill" data-kind="recipe">插件自定义</span>
+                      <span class="scope"><span class="avatar small is-plugin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></span><span>企微回复草稿</span></span>
                       <span class="plugin-status-pill" data-plugin-status="pending">待确认</span>
                       <span class="card-meta">12 分钟前</span>
                     </div>
-                    <strong class="card-title">回复 palm-device 研发群：0.2.3 桌面回归结论</strong>
+                    <strong class="card-title">0.2.3 今天 18:00 前能给一下桌面回归结论吗？</strong>
+                    <p class="plugin-card-meta">目标群：palm-device 研发群</p>
+                    <p class="plugin-card-notice" data-plugin-card-notice hidden></p>
                     <div class="card-body">
-                      <p><span class="field-label">问题：</span>0.2.3 今天 18:00 前能给一下桌面回归结论吗？</p>
-                      <p><span class="field-label">建议回复：</span>已回归通过，Android 不在本轮范围。</p>
-                      <p class="draft-preview"><span class="field-label">当前草稿：</span>收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动提醒与共享记忆验证通过；Android 不在本轮范围。</p>
+                      <p class="draft-preview"><span class="field-label">回复草稿：</span>收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动提醒与共享记忆验证通过；Android 不在本轮范围。</p>
                     </div>
-                    <p class="card-rationale" data-plugin-card-note>目标群：palm-device 研发群（已绑定） · 安全提示：发送前校验目标群、本人未回复与限频。</p>
                     <div class="card-footer">
-                      <div class="card-tags"><span class="card-tag">#palm-device</span><span class="card-tag">#目标群已绑定</span></div>
                       <div class="card-actions">
                         <button class="btn sm outline" type="button" data-plugin-action="ignore" data-toast="演示：插件草稿已暂不处理">暂不处理</button>
                         <button class="btn sm primary" type="button" data-plugin-action="send" data-toast="演示：插件已提交发送到群">发送到群</button>
@@ -745,7 +746,7 @@
                       <span class="result-pill is-sky">已发送</span>
                       <div class="processed-copy">
                         <strong class="processed-title">回复 palm-device 研发群：0.2.3 桌面回归结论</strong>
-                        <span class="processed-meta"><span class="processed-source">插件自定义活动项</span><span class="processed-dot" aria-hidden="true">·</span><span>API 已接受，不代表已送达或已读；不可撤回</span></span>
+                        <span class="processed-meta"><span class="processed-source">企微回复草稿</span><span class="processed-dot" aria-hidden="true">·</span><span>API 已接受，不代表已送达或已读；不可撤回</span></span>
                       </div>
                     </div>
                     <div class="processed-side">
@@ -876,11 +877,11 @@
             <header class="drawer-head">
               <div class="drawer-copy">
                 <div class="drawer-eyebrow">
-                  <span class="pill" data-kind="recipe">插件自定义</span>
                   <span class="plugin-status-pill" data-plugin-status="pending">待确认</span>
+                  <span>企微回复草稿</span>
                 </div>
-                <h2 class="drawer-title">回复 palm-device 研发群：0.2.3 桌面回归结论</h2>
-                <p class="drawer-meta">插件 · 回复草稿 · 目标群已绑定 · 12 分钟前更新</p>
+                <h2 class="drawer-title">0.2.3 今天 18:00 前能给一下桌面回归结论吗？</h2>
+                <p class="drawer-meta">目标群：palm-device 研发群</p>
               </div>
               <div class="drawer-actions">
                 <button class="btn sm outline" type="button" data-toast="演示：回到来源会话">回到原会话</button>
@@ -888,17 +889,17 @@
               </div>
             </header>
             <div class="drawer-body">
-              <div class="plugin-banner is-warning" data-plugin-banner>
+              <div class="plugin-banner is-warning" data-plugin-banner hidden>
                 <strong data-plugin-banner-title>发送前确认</strong>
-                <span data-plugin-banner-text>请核对目标群与草稿内容后再提交发送；活动中心不内置插件逻辑，由插件执行校验。</span>
+                <span data-plugin-banner-text></span>
               </div>
               <section class="drawer-section">
-                <h3>问题</h3>
-                <p class="drawer-summary">0.2.3 今天 18:00 前能给一下桌面回归结论吗？</p>
-              </section>
-              <section class="drawer-section">
-                <h3>建议回复</h3>
-                <p class="drawer-summary">已回归通过：macOS 与 Windows x64 主路径完成，活动提醒与共享记忆验证通过；Android 不在本轮范围。</p>
+                <h3>回复草稿</h3>
+                <textarea class="drawer-textarea" data-plugin-draft rows="4" spellcheck="false">收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动提醒与共享记忆验证通过；Android 不在本轮范围。我 17:30 前把完整结论同步到群里。</textarea>
+                <div class="draft-foot">
+                  <span><span data-draft-count>88</span> / 4096 <span class="draft-dirty" data-draft-dirty hidden>· 已修改（演示）</span></span>
+                  <span>Markdown</span>
+                </div>
               </section>
               <section class="drawer-section">
                 <h3>完整上下文</h3>
@@ -906,25 +907,9 @@
 <strong>原消息：</strong>0.2.3 今天 18:00 前能给一下桌面回归结论吗？
 <strong>已确认结论：</strong>macOS 与 Windows x64 主路径通过；Android 单独排期。</div>
               </section>
-              <section class="drawer-section">
-                <h3>当前草稿</h3>
-                <textarea class="drawer-textarea" data-plugin-draft rows="4" spellcheck="false">收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归，活动提醒与共享记忆验证通过；Android 不在本轮范围。我 17:30 前把完整结论同步到群里。</textarea>
-                <div class="draft-foot">
-                  <span>草稿由插件提供 · <span data-draft-count>88</span> / 4096 <span class="draft-dirty" data-draft-dirty hidden>· 已修改（演示）</span></span>
-                  <span>Markdown</span>
-                </div>
-              </section>
-              <section class="drawer-section">
-                <h3>目标群</h3>
-                <div class="target-chip"><span class="target-dot" aria-hidden="true"></span><span>palm-device 研发群</span><span class="target-meta">已绑定 · 48 人</span></div>
-              </section>
-              <section class="drawer-section">
-                <h3>安全提示</h3>
-                <p class="drawer-support" data-plugin-safety>仅在目标群已绑定、本人未回复且未触发限频时放行；消息发出后不可撤回。</p>
-              </section>
             </div>
             <footer class="drawer-foot">
-              <span class="foot-note" data-plugin-foot-note>发送成功仅表示 API 已接受，不代表已送达或已读。</span>
+              <span class="foot-note">处理后将自动更新活动提醒角标。</span>
               <div class="foot-actions">
                 <button class="btn sm outline" type="button" data-plugin-action="ignore" data-toast="演示：插件草稿已暂不处理">暂不处理</button>
                 <button class="btn sm primary" type="button" data-plugin-action="send" data-toast="演示：插件已提交发送到群">发送到群</button>
@@ -959,32 +944,29 @@
       const pluginCopy = {
         pending: {
           status: '待确认',
-          bannerClass: 'plugin-banner is-warning',
-          bannerTitle: '发送前确认',
-          bannerText: '请核对目标群与草稿内容后再提交发送；活动中心不内置插件逻辑，由插件执行校验。',
-          cardNote: '目标群：palm-device 研发群（已绑定） · 安全提示：发送前校验目标群、本人未回复与限频。',
-          safety: '仅在目标群已绑定、本人未回复且未触发限频时放行；消息发出后不可撤回。',
-          footNote: '发送成功仅表示 API 已接受，不代表已送达或已读。',
+          bannerHidden: true,
+          cardNotice: '',
+          noticeTone: '',
           disabled: false,
         },
         'needs-review': {
           status: 'needs-review',
+          bannerHidden: false,
           bannerClass: 'plugin-banner is-error',
-          bannerTitle: '需要人工复核（needs-review）',
-          bannerText: '上次发送结果未知，插件已禁止自动重试；请人工核对目标群与草稿后再决定。',
-          cardNote: '目标群：palm-device 研发群（已绑定） · 需要人工复核：上次发送结果未知，禁止自动重试。',
-          safety: '当前为 needs-review 状态，插件不会自动重试；确认未重复发送后再提交。',
-          footNote: 'needs-review 禁止自动重试；发送成功仅表示 API 已接受，不可撤回。',
+          bannerTitle: '需要人工复核',
+          bannerText: '上次发送结果未知，已禁止自动重试；请确认群内没有重复发送后再处理。',
+          cardNotice: '上次发送结果未知，已禁止自动重试；请确认群内没有重复发送。',
+          noticeTone: 'rose',
           disabled: false,
         },
         expired: {
           status: '已过期',
+          bannerHidden: false,
           bannerClass: 'plugin-banner is-neutral',
           bannerTitle: '草稿已过期',
-          bannerText: '草稿超过有效期，插件已停止发送；可点击右上角「回到原会话」重新生成。',
-          cardNote: '目标群：palm-device 研发群（已绑定） · 已过期：草稿超过有效期，插件已停止发送。',
-          safety: '草稿已过期，当前禁止发送；如需继续请回到原会话重新生成。',
-          footNote: '已过期，不可发送；如需处理请回到原会话重新生成。',
+          bannerText: '草稿超过有效期，插件已停止发送；可回到原会话重新生成。',
+          cardNotice: '草稿超过有效期，已停止发送。',
+          noticeTone: 'neutral',
           disabled: true,
         },
       }
@@ -1066,12 +1048,17 @@
           pill.dataset.pluginStatus = state.plugin
           pill.textContent = copy.status
         })
-        document.querySelectorAll('[data-plugin-card-note]').forEach(element => { element.textContent = copy.cardNote })
-        document.querySelectorAll('[data-plugin-banner]').forEach(element => { element.className = copy.bannerClass })
+        document.querySelectorAll('[data-plugin-card-notice]').forEach(element => {
+          element.hidden = !copy.cardNotice
+          element.textContent = copy.cardNotice
+          element.dataset.tone = copy.noticeTone
+        })
+        document.querySelectorAll('[data-plugin-banner]').forEach(element => {
+          element.hidden = copy.bannerHidden
+          if (copy.bannerClass) element.className = copy.bannerClass
+        })
         document.querySelectorAll('[data-plugin-banner-title]').forEach(element => { element.textContent = copy.bannerTitle })
         document.querySelectorAll('[data-plugin-banner-text]').forEach(element => { element.textContent = copy.bannerText })
-        document.querySelectorAll('[data-plugin-safety]').forEach(element => { element.textContent = copy.safety })
-        document.querySelectorAll('[data-plugin-foot-note]').forEach(element => { element.textContent = copy.footNote })
         document.querySelectorAll('[data-plugin-draft]').forEach(element => { element.disabled = copy.disabled })
         document.querySelectorAll('[data-plugin-action]').forEach(element => { element.disabled = copy.disabled })
 

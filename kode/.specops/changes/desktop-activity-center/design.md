@@ -838,7 +838,8 @@ Task Center 不实现活动提醒 UI、未读数或审批状态；它向活动�
   - 展示：`scopeLabel`/`scope`、`kindLabel`、`kindTone`、`status { value, label, tone }`、
     `tags`、`createdAt`、`updatedAt`、`sessionId`；
   - 覆盖关系：`supersedes`（内建 pending/processed entityKey 列表）；
-  - 卡片：`card { title?, blocks?, summary?, rationale?, actions? }`；
+  - 卡片：`card { title?, meta?, blocks?, summary?, rationale?, actions? }`；`meta`
+    用作标题下的单行弱化锚点（例如目标群），长内容自然换行，不放进标题；
   - 抽屉：`drawer { eyebrow?, title?, meta?, banner?, sections?, footerNote?, actions? }`；
   - 动作：`actions[] { id, label, style, scope, disabled, disabledReason?, busyLabel?,
     confirmLabel?, payload? }`，支持 primary/outline/danger/blue/ghost、右下角主次顺序与
@@ -869,10 +870,11 @@ Task Center 不实现活动提醒 UI、未读数或审批状态；它向活动�
 ### 13.6 dsh-wecom-chat 插件迁移与 Kode 去硬编码
 
 - `dsh-wecom-chat` 在独立 worktree/分支实现 contractVersion 1 provider：
-  - `list`：把 pending/sending/needs-review 草稿投影为插件活动项，填问题/摘要、建议
-    回复/当前草稿、目标群、安全提示、状态胶囊（待确认 / 发送中 / needs-review /
-    已过期）、动作（发送到群 / 暂不处理 / 编辑），并用 `supersedes` 覆盖对应创建出的
-    bot task；
+  - `list`：把 pending/sending/needs-review 草稿投影为插件活动项，卡片标题只放问题，
+    目标群填 `card.meta`（不放进标题），正文只放单一「回复草稿」（草稿即建议回复，
+    不另设 suggestedContent / 建议回复块），不填待确认态的底部提示语与标签；状态胶囊
+    （待确认 / 发送中 / needs-review）、动作（发送到群 / 暂不处理 / 编辑），仅
+    sending/needs-review 追加简洁状态说明；并用 `supersedes` 覆盖对应创建出的 bot task；
   - `listProcessed`：把 sent/ignored/expired 草稿投影为只读已处理项（结果标签/时间/
     会话），用于和已关闭 bot task 去重；
   - `act`：支持 `edit`（保存草稿）、`send`（发送到群）、`ignore`（暂不处理），复用

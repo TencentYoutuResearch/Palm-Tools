@@ -59,8 +59,8 @@ ActivityItem 扩展点由插件提供内容与 action handler；已处理只做�
   3. **插件自定义活动项**：Kode 定义稳定且版本化的 ActivityItem 定制参数/扩展点，
      统一渲染卡片壳/抽屉壳/内容块/状态胶囊/动作位/抽屉 sections 与无障碍；插件填值 +
      action handler，Kode 只调 handler 并刷新。`dsh-wecom-chat` 插件通过该扩展点提供
-     插件自定义活动项（问题/回复/当前草稿/目标群/安全提示；待确认 / needs-review /
-     已过期；发送到群 / 暂不处理 / 编辑），Kode 侧删除 `payload.wecom_chat`、
+     插件自定义活动项（标题即问题、独立目标群锚点、单一回复草稿；异常态提示；待确认 /
+     needs-review / 已过期；发送到群 / 暂不处理 / 编辑），Kode 侧删除 `payload.wecom_chat`、
      `wecom_reply_draft` / `wecom_outbound_draft`、`WECOM_CHAT_API`、`wecomOwnerCall`、
      `ActivityWeComDraftCard/Detail` 等硬编码。
 - 已处理：只读回查，最近 24 小时或最近 50 条 + 「加载更多」；结果标签（已批准 /
@@ -91,8 +91,9 @@ ActivityItem 扩展点由插件提供内容与 action handler；已处理只做�
 - [ ] 定义并实现版本化 ActivityItem 扩展点（provider contractVersion 1、item schema
       校验与安全降级、超时/异常隔离、未知类型/未知版本兼容）；Kode 只渲染壳并调用
       provider action handler 后刷新。
-- [ ] `dsh-wecom-chat` 通过扩展点提供插件自定义活动项：问题/回复/当前草稿/目标群/
-      安全提示；待确认 / needs-review / 已过期；发送到群 / 暂不处理 / 编辑；其 action
+- [ ] `dsh-wecom-chat` 通过扩展点提供插件自定义活动项：问题标题、独立目标群锚点、
+      单一回复草稿（草稿即建议回复）、仅异常态显示状态说明；待确认 / needs-review /
+      已过期；发送到群 / 暂不处理 / 编辑；其 action
       handler 复用既有 owner 校验、防重复、状态回写与失败保留。
 - [ ] Kode 侧不再包含 `payload.wecom_chat`、`wecom_reply_draft`、
       `wecom_outbound_draft`、`WECOM_CHAT_API`、`wecomOwnerCall`、

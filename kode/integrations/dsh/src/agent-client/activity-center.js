@@ -394,7 +394,7 @@
     const plugin = item.plugin && typeof item.plugin === 'object' ? item.plugin : {}
     const status = plugin.status && typeof plugin.status === 'object' ? plugin.status : null
     const card = plugin.card && typeof plugin.card === 'object' ? plugin.card : {}
-    const kindLabel = plugin.kindLabel || kodeT('插件自定义')
+    const kindLabel = String(plugin.kindLabel ?? '').trim()
     const kindTone = activityToneSet(plugin.kindTone, ['amber', 'blue', 'violet', 'cyan', 'rose', 'green', 'neutral'])
     const cardActions = activityPluginActionsFor(plugin, 'card')
     const tags = Array.isArray(card.tags) ? card.tags : (Array.isArray(plugin.tags) ? plugin.tags : [])
@@ -413,13 +413,14 @@
         h('span', { className: 'kode-memory-scope kode-activity-plugin-scope' },
           h('span', { className: 'kode-activity-plugin-mark', 'aria-hidden': true }, activityIcon(14)),
           h('span', null, plugin.scopeLabel || kodeT('插件'))),
-        h('span', { className: 'kode-memory-kind-pill', 'data-kind': activityMemoryTone(kindTone) }, kindLabel),
+        kindLabel && h('span', { className: 'kode-memory-kind-pill', 'data-kind': activityMemoryTone(kindTone) }, kindLabel),
         status && h('span', {
           className: activityPillClass(status.tone),
           'data-plugin-status': status.value || '',
         }, status.label || status.value),
         h('span', { className: 'kode-memory-meta' }, activityHumanTime(item.updatedAt))),
       h('strong', { className: 'kode-memory-title' }, card.title || item.title || kodeT('插件自定义活动项')),
+      card.meta && h('p', { className: 'kode-activity-plugin-card-meta' }, card.meta),
       bodyBlocks.length > 0 && h('div', {
         className: 'kode-memory-body kode-activity-body-block kode-activity-plugin-body',
       }, ...bodyBlocks),
@@ -510,6 +511,7 @@
     const drawer = plugin.drawer && typeof plugin.drawer === 'object' ? plugin.drawer : {}
     const card = plugin.card && typeof plugin.card === 'object' ? plugin.card : {}
     const status = plugin.status && typeof plugin.status === 'object' ? plugin.status : null
+    const kindLabel = String(plugin.kindLabel ?? '').trim()
     const draftBlock = activityDraftBlock(plugin)
     const snapshotDraft = String(draftBlock?.value ?? '')
     const [edit, setEdit] = useState(null)
@@ -585,8 +587,8 @@
     ].filter(Boolean).join(' · ')
     return h(ActivityDrawer, {
       eyebrow: h(React.Fragment, null,
-        h('span', { className: 'kode-memory-kind-pill', 'data-kind': activityMemoryTone(plugin.kindTone) },
-          plugin.kindLabel || kodeT('插件自定义')),
+        kindLabel && h('span', { className: 'kode-memory-kind-pill', 'data-kind': activityMemoryTone(plugin.kindTone) },
+          kindLabel),
         status && h('span', { className: activityPillClass(status.tone), 'data-plugin-status': status.value || '' },
           status.label || status.value),
         h('span', null, drawer.eyebrow || kodeT('插件自定义活动项'))),
@@ -755,7 +757,7 @@
   function ActivityProcessedRow({ item, openSession }) {
     const result = activityProcessedResult(item)
     const source = item.source?.type === 'plugin'
-      ? kodeT('插件自定义活动项')
+      ? (String(item.source.label ?? '').trim() || kodeT('插件自定义活动项'))
       : item.bot?.name
         ? kodeT('伙伴 · {name}', { name: item.bot.name })
         : item.source?.type === 'session_interaction'

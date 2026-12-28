@@ -295,6 +295,7 @@ function normalizeCard(raw, top, budget) {
   } else blocks = []
   return {
     title: letter(raw.title, 300) || top.title,
+    meta: letter(raw.meta ?? raw.subtitle, 500),
     blocks,
     rationale: letter(raw.rationale ?? top.rationale, 2000),
     tags: normalizeTags(raw.tags ?? top.tags),
@@ -382,6 +383,7 @@ export function normalizeActivityItem(providerId, raw) {
     actions: allActions,
     card: {
       title: card.title,
+      meta: card.meta,
       blocks: card.blocks,
       rationale: card.rationale,
       tags: cardTags,

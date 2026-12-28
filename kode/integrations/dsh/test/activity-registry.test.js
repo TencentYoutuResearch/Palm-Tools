@@ -26,6 +26,7 @@ test('activity registry normalizes provider items and keeps card/drawer budgets 
       { id: 'bad key', label: '非法' },
     ],
     card: {
+      meta: '目标群：palm-device 研发群',
       blocks: [
         { type: 'field', label: '问题', value: '今天能发布吗？' },
         { type: 'unknown', label: '未知', value: '安全降级为文本' },
@@ -58,6 +59,7 @@ test('activity registry normalizes provider items and keeps card/drawer budgets 
   assert.equal(item.actions.length, 2)
   assert.equal(item.actions[1].style, 'outline')
   assert.equal(item.actions[1].scope, 'draft')
+  assert.equal(item.card.meta, '目标群：palm-device 研发群')
   assert.equal(item.card.blocks.length, 40)
   assert.equal(item.card.blocks[1].type, 'text')
   assert.equal(item.card.blocks[1].text, '安全降级为文本')

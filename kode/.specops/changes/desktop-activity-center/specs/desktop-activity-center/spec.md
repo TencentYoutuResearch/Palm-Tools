@@ -148,7 +148,8 @@ paths:
   - `schemaVersion`、`id`、`title`、`summary`、`scopeLabel`/`scope`、`kindLabel`、
     `kindTone`、`status { value, label, tone }`、`tags`、`createdAt`、`updatedAt`、
     `sessionId`、`supersedes`（覆盖内建 pending/processed entityKey 列表）；
-  - `card { title?, blocks?, summary?, rationale?, actions? }`；
+  - `card { title?, meta?, blocks?, summary?, rationale?, actions? }`；`meta` 为可选
+    弱化锚点行（如目标群），不进入标题；
   - `drawer { eyebrow?, title?, meta?, banner?, sections?, footerNote?, actions? }`；
   - `actions[] { id, label, style, scope, disabled, disabledReason?, busyLabel?,
     confirmLabel?, payload? }`，支持右下角主/次按钮与两段确认。
@@ -178,7 +179,9 @@ paths:
 - `dsh-wecom-chat` 插件 SHALL 通过 `kodeActivity.registerProvider` 注册 contractVersion 1
   的 provider，而不是依赖 Kode 识别 `payload.wecom_chat`。
 - 插件自定义活动项 SHALL 提供以下内容/状态/动作（具体字段由插件按契约填入）：
-  - 内容：问题/摘要、回复或当前草稿、目标群、安全提示；草稿支持编辑保存；
+  - 内容：标题即问题；目标群通过 `card.meta` 独立展示（长群名自然换行，不拼进标题）；
+    正文只放单一「回复草稿」（草稿即建议回复，不单独再给建议回复字段）；草稿支持编辑
+    保存；待确认态不显示底部提示语和标签，仅 sending/needs-review 追加简洁状态说明；
   - 状态：`待确认`、`needs-review`、`已过期`（发送中/已发送等可在扩展点内表达）；
   - 动作：`发送到群`、`暂不处理`、`编辑/保存草稿`；
   - 来源会话（有 `draft.sessionId` 时）用于「回到原会话」。
@@ -328,7 +331,8 @@ paths:
 
 - **GIVEN** `dsh-wecom-chat` 以 contractVersion 1 注册了活动 provider
 - **WHEN** 插件返回一条待确认草稿项
-- **THEN** Kode 用统一卡片/抽屉壳渲染插件提供的问题/草稿/目标群/安全提示与状态胶囊
+- **THEN** Kode 用统一卡片/抽屉壳渲染问题标题、目标群锚点、单一回复草稿与状态胶囊，
+  不重复建议回复/当前草稿/问题/目标群，待确认态不显示底部提示语和标签
 - **AND** Kode 点击「发送到群」只调用 provider action handler 并刷新快照，不直接请求插件 HTTP 路径
 - **AND** 该行为不依赖任何 Kode 侧 WeCom 专用代码
 

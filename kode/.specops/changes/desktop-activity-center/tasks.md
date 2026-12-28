@@ -98,8 +98,9 @@
   - 新增 `activity-provider.js`（或等价模块）：contractVersion 1 provider，
     `id`/`version`/`list`/`listProcessed`/`act`；
   - `list` 投影 pending / sending / needs-review 草稿为 ActivityItem：
-    问题/摘要、建议回复/当前草稿、目标群、安全提示；状态待确认 / 发送中 /
-    needs-review / 已过期；动作发送到群 / 暂不处理 / 编辑；`supersedes` 对应 bot task；
+    标题即问题、`card.meta` 目标群、单一回复草稿（草稿即建议回复），仅异常态追加状态
+    说明；状态待确认 / 发送中 / needs-review；动作发送到群 / 暂不处理 / 编辑；
+    `supersedes` 对应 bot task；
   - `listProcessed` 投影 sent/ignored/expired 草稿为只读已处理项（结果标签/时间/会话）；
   - `act` 支持 edit / send / ignore，复用 autoManager 校验与防重复，失败返回结构化错误，
     成功后 `syncDraftTask` 与 `kodeActivity.notify`；

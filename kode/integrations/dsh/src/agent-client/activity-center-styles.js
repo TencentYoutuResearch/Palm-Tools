@@ -53,6 +53,7 @@
 .kode-activity-grid .kode-memory-meta{margin-inline-start:auto;flex:none;font-size:11.5px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;white-space:nowrap}
 .kode-activity-blocking-pill{display:inline-flex;align-items:center;gap:4px;min-height:18px;padding:1px 6px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warning-primary,#f0b232) 40%,transparent);border-radius:5px;background:color-mix(in srgb,var(--dsw-alias-state-warning-primary,#f0b232) 14%,transparent);color:var(--dsw-alias-state-warning-primary,#f0b232);font-size:10.5px;line-height:16px;font-weight:700;white-space:nowrap;flex:none}
 .kode-activity-grid .kode-memory-title{display:block;margin:0;font-size:14px;font-weight:650;line-height:1.42;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
+.kode-activity-grid .kode-activity-plugin-card-meta{margin:0;font-size:11.5px;line-height:1.45;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .kode-activity-grid .kode-memory-body{box-sizing:border-box;margin:0;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,var(--dsw-alias-border-l));border-radius:8px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);font-family:inherit;font-size:12.8px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;max-height:none;overflow:visible}
 .kode-activity-grid .kode-activity-body-block{white-space:normal;max-height:none;overflow:visible}
 .kode-activity-grid .kode-activity-plugin-body{display:flex;flex-direction:column;gap:7px}
