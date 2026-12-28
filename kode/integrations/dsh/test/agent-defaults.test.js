@@ -87,6 +87,8 @@ test('Grok discovery prefers the unified install and skips the old npm CLI on PA
     await writeFile(join(nvm, 'grok'), '#!/bin/sh\necho grok 1.0.13\n', { mode: 0o700 })
     const env = { ...process.env, HOME: home, GROK_HOME: join(home, '.grok') }
     assert.equal(await findExecutable('grok', nvm, home, env), undefined)
+    await writeFile(join(unified, 'grok'), '#!/bin/sh\necho grok 1.0.13\n', { mode: 0o700 })
+    assert.equal(await findExecutable('grok', nvm, home, env), undefined)
     await writeFile(join(unified, 'grok'), '#!/bin/sh\necho grok 2.0.25\n', { mode: 0o700 })
     assert.equal(await findExecutable('grok', nvm, home, env), join(unified, 'grok'))
   } finally { await rm(home, { recursive: true, force: true }) }

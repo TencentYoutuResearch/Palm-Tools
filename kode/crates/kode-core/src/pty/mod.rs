@@ -84,6 +84,20 @@ impl PtyHost {
             cmd.env(k, v);
         }
 
+        if is_grok_command(Path::new(&command_to_spawn)) {
+            if let Some(home) = home_dir_for_resolution() {
+                let override_value = |key| extra_env.iter().find(|(name, _)| name == key)
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+                    .or_else(|| std::env::var_os(key));
+                for (key, value) in grok_launch_env(
+                    &home, override_value("GROK_HOME").as_deref(),
+                    override_value("GROK_AGENT_HOST_RUNTIME_DIR").as_deref(),
+                ) {
+                    cmd.env(key, value);
+                }
+            }
+        }
+
         // locale 兜底:.app 双击启动时 launchd 不会注入 LANG/LC_*,git/grep 等会
         // 退化到 C/POSIX,把非 ASCII 字节转义成 \xxx 输出,xterm.js 按 UTF-8 解码
         // 后变成 � 乱码(从外部终端跑 `pnpm dev` 时正常,因为继承了 shell 的 LANG)。
@@ -414,11 +428,47 @@ fn home_dir_for_resolution() -> Option<PathBuf> {
         .or_else(dirs::home_dir)
 }
 
+pub fn grok_launch_env(
+    home: &Path,
+    configured_home: Option<&std::ffi::OsStr>,
+    configured_runtime: Option<&std::ffi::OsStr>,
+) -> [(String, std::ffi::OsString); 2] {
+    let root = configured_home.filter(|dir| !dir.is_empty()).map(PathBuf::from)
+        .or_else(|| std::env::var_os("GROK_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from))
+        .unwrap_or_else(|| home.join(".grok"));
+    let runtime = configured_runtime.filter(|dir| !dir.is_empty()).map(std::ffi::OsString::from)
+        .unwrap_or_else(|| root.join("runtime").into_os_string());
+    [("GROK_HOME".into(), root.into_os_string()), ("GROK_AGENT_HOST_RUNTIME_DIR".into(), runtime)]
+}
+
+pub fn is_grok_command(command: &Path) -> bool {
+    match command.file_stem().and_then(|stem| stem.to_str()) {
+        Some("grok" | "agent-host" | "gork") => true,
+        Some("agent") => {
+            let resolved = if command == Path::new("agent") {
+                PathBuf::from(resolve_spawn_command("agent"))
+            } else {
+                command.to_owned()
+            };
+            resolved.canonicalize().is_ok_and(|path| is_grok_install(&path))
+        }
+        _ => false,
+    }
+}
+
+pub fn is_grok_install(path: &Path) -> bool {
+    let parent = path.parent().and_then(Path::file_name);
+    let file = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    (parent.is_some_and(|name| name == "downloads") && file.starts_with("agent-host-2."))
+        || (parent.is_some_and(|name| name == "bin") && file == "agent-host.exe")
+}
+
 pub fn find_grok(
     home: Option<&Path>,
     grok_home: Option<&std::ffi::OsStr>,
     path: Option<&std::ffi::OsStr>,
 ) -> Option<PathBuf> {
+    let grok_home_arg = grok_home;
     let grok_home = grok_home
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
@@ -427,17 +477,14 @@ pub fn find_grok(
         .map(|dir| dir.join("bin"))
         .into_iter()
         .chain(home.map(|dir| dir.join(".local/bin")));
-    for candidate in preferred.flat_map(|dir| command_candidates(&dir, "grok")) {
-        if is_executable(&candidate) {
-            return Some(candidate);
-        }
-    }
-    path.into_iter()
-        .flat_map(std::env::split_paths)
+    preferred.chain(path.into_iter().flat_map(std::env::split_paths))
         .flat_map(|dir| command_candidates(&dir, "grok"))
         .find(|candidate| {
             is_executable(candidate)
                 && std::process::Command::new(candidate)
+                    .envs(home.into_iter().flat_map(|home| grok_launch_env(
+                        home, grok_home_arg, std::env::var_os("GROK_AGENT_HOST_RUNTIME_DIR").as_deref(),
+                    )))
                     .arg("--version")
                     .stderr(std::process::Stdio::null())
                     .output()

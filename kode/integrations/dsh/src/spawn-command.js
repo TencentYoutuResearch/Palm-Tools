@@ -1,7 +1,7 @@
 /** Resolve Agent CLIs and launch Windows batch shims through cmd.exe without a shell. */
 import { spawn } from 'node:child_process'
-import { statSync } from 'node:fs'
-import { extname, isAbsolute, resolve } from 'node:path'
+import { realpathSync, statSync } from 'node:fs'
+import { delimiter, extname, isAbsolute, resolve } from 'node:path'
 
 export const WINDOWS_EXECUTABLE_SUFFIXES = ['.exe', '.com', '.cmd', '.bat']
 const BATCH_EXTENSION = /\.(?:bat|cmd)$/i
@@ -111,6 +111,14 @@ export function terminateProcessTree(child, { platform = process.platform } = {}
   })
 }
 
-export function isGrokExecutable(command) {
-  return ['grok', 'agent-host', 'gork'].includes(executableName(command ?? ''))
+export function isGrokExecutable(command, env = process.env) {
+  const name = executableName(command)
+  if (['grok', 'agent-host', 'gork'].includes(name)) return true
+  if (name !== 'agent') return false
+  const executable = /[\\/]/.test(command) ? command
+    : process.platform === 'win32' ? resolveWindowsExecutable(command, env.PATH)
+      : (env.PATH ?? '').split(delimiter).filter(Boolean).map(dir => resolve(dir, command))
+        .find(file => { try { return statSync(file).isFile() && Boolean(statSync(file).mode & 0o111) } catch { return false } })
+  try { return /[\\/](?:downloads[\\/]agent-host-2\.|bin[\\/]agent-host\.exe$)/.test(realpathSync(executable)) }
+  catch { return false }
 }

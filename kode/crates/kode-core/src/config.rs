@@ -451,6 +451,9 @@ impl Config {
                             if existing.command == v.command
                                 || (k == "cursor"
                                     && (CURSOR_COMMANDS.contains(&existing.command.as_str())
+                                        || crate::pty::is_grok_command(std::path::Path::new(
+                                            &crate::pty::resolve_spawn_command(&existing.command),
+                                        ))
                                         || existing.command == "agent"))
                             {
                                 if existing.mcp_setup.is_none() {

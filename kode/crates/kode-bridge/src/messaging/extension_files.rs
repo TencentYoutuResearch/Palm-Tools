@@ -16,6 +16,7 @@ pub const TARGETS: &[(&str, &str)] = &[
     ("claude", ".claude/skills"),
     ("codebuddy", ".codebuddy/skills"),
     ("cursor", ".cursor/skills"),
+    ("grok", ".grok/skills"),
     ("tcodex", ".tcodex/skills"),
     ("tclaude", ".tclaude/skills"),
     ("antigravity", extension_antigravity::SKILLS),
@@ -90,7 +91,7 @@ pub fn validate(
     Ok(json!({"id":name,"kind":kind,"location":location,"subdir":subdir,"targets":rows}))
 }
 pub fn run(root: &Path, executable: &str, args: &[String], seconds: u64) -> Result<String> {
-    run_with_path(root, executable, args, seconds, None)
+    run_with_path(root, executable, args, seconds, None, &[])
 }
 pub(super) fn run_with_path(
     root: &Path,
@@ -98,6 +99,7 @@ pub(super) fn run_with_path(
     args: &[String],
     seconds: u64,
     path: Option<&std::ffi::OsStr>,
+    env: &[(String, std::ffi::OsString)],
 ) -> Result<String> {
     fs::create_dir_all(root)?;
     let log = root.join(format!("command-{}.log", uuid::Uuid::new_v4()));
@@ -112,6 +114,7 @@ pub(super) fn run_with_path(
     let mut command = Command::new(executable).hide_console();
     command
         .args(args)
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)
         .stderr(output)
@@ -124,6 +127,7 @@ pub(super) fn run_with_path(
         "KODE_MESSAGING_ADMIN_TOKEN_FILE",
         "KODE_MESSAGING_TOKEN_FILE",
         "KODE_SESSION_ID",
+        "KODE_HOOK_SOCK",
     ] {
         command.env_remove(key);
     }

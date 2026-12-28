@@ -574,7 +574,7 @@
       onClick: () => toggleProfileSettings(profile),
     }, settingsProfileId === profile.id ? '收起' : '设置')
     const isolationMeta = profile => {
-      const grok = profile.type === 'cursor' && /(?:^|[\\/])(?:grok|agent-host|gork)(?:\.(?:exe|cmd|bat))?$/i.test(profile.executable ?? '')
+      const grok = profile.type === 'cursor' && (profile.executableFamily === 'grok' || /(?:^|[\\/])(?:grok|agent-host|gork)(?:\.(?:exe|cmd|bat))?$/i.test(profile.executable ?? ''))
       const kind = grok ? 'grok' : profile.type === 'custom' && profile.protocol === 'codex' ? 'codex' : profile.type
       const specs = {
         codex: { envVar: 'CODEX_HOME', note: '新会话保存在 ~/.kode/codex-home，不在 Codex 桌面端显示，共享登录与配置。' },

@@ -1,3 +1,4 @@
+import { isGrokExecutable } from './spawn-command.js'
 /** Launch parameters supplied by Kode's backend-owned extension catalog. */
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
@@ -146,7 +147,7 @@ export function targetFor(profile, profileTargets, targets) {
   const target = profileTargets ? profileTargets[profile.id] : profile.type
   if (!target || !/^[a-z0-9_-]+$/.test(target)) return
   if (!usesNativePluginArgs(profile)) return target
-  const explicit = profile.env?.KODE_SKILLS_DIR, config = profile.env?.[nativeEnv[profile.type]]
+  const explicit = profile.env?.KODE_SKILLS_DIR, config = profile.env?.[profile.type === 'cursor' && isGrokExecutable(profile.executable) ? 'GROK_HOME' : nativeEnv[profile.type]]
   const directory = explicit && isAbsolute(explicit) ? explicit : config && isAbsolute(config) && config !== defaultIsolatedHomeFor(profile) ? join(config, 'skills') : undefined
   if (profileTargets && (target.startsWith('directory-') || directory) &&
       (!directory || !targets?.[target] || normalize(directory) !== normalize(targets[target]))) return

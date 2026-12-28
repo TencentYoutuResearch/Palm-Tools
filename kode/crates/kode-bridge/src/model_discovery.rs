@@ -820,13 +820,15 @@ async fn discover_cursor(backend: &str, command: &str) -> Result<ModelDiscoveryR
     if command == "grok" && resolved == command {
         return Err("Grok Build 2.x executable not found".into());
     }
-    let grok = std::path::Path::new(command)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| matches!(stem, "grok" | "agent-host" | "gork"));
+    let grok = kode_core::pty::is_grok_command(std::path::Path::new(&resolved));
     let mut cli = cli_command(&resolved);
     if grok {
         cli.arg("--no-auto-update");
+        if let Some(home) = dirs::home_dir() {
+            cli.envs(kode_core::pty::grok_launch_env(
+                &home, None, std::env::var_os("GROK_AGENT_HOST_RUNTIME_DIR").as_deref(),
+            ));
+        }
     }
     let output = timeout(
         Duration::from_secs(20),

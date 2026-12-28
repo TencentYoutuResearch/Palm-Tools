@@ -1,3 +1,4 @@
+import { grokProfileEnv } from './agent-session-isolation.js'
 import { isGrokExecutable } from './spawn-command.js'
 /** ACP v1 native conversations using the official SDK, shared by Cursor, Claude and custom Agents. */
 import { z } from 'zod'
@@ -94,19 +95,20 @@ export class AcpSession {
       this.lifetime.signal.throwIfAborted()
       this.process = spawnAgent(process.execPath, [fileURLToPath(import.meta.resolve('@agentclientprotocol/claude-agent-acp/dist/index.js'))], this.cwd, { ...this.profile.env, CLAUDE_CODE_EXECUTABLE: launcher })
     } else {
+      const resolveExecutable = this.profile.type === 'cursor' && ['grok', 'agent'].includes(this.profile.executable)
+      const executable = resolveExecutable
+        ? await findExecutable(this.profile.executable, this.profile.env?.PATH, this.cwd, { ...process.env, ...this.profile.env })
+        : this.profile.executable
       const subcommandArgs = this.profile.type === 'antigravity'
         ? ['acp', ...(this.profile.geminiDir ? ['--gemini-dir', this.profile.geminiDir] : []),
           ...(this.profile.isolatedAppDataDir ? ['--app-data-dir', this.profile.isolatedAppDataDir] : [])]
         : this.profile.type === 'cursor'
-          ? (isGrokExecutable(this.profile.executable) ? ['--no-auto-update', 'agent', 'stdio'] : ['acp'])
+          ? (isGrokExecutable(executable) ? ['--no-auto-update', 'agent', 'stdio'] : ['acp'])
           : this.profile.type === 'codebuddy'
             ? ['--acp']
             : []
-      const executable = this.profile.executable === 'grok'
-        ? await findExecutable('grok', this.profile.env?.PATH, this.cwd, { ...process.env, ...this.profile.env })
-        : this.profile.executable
-      if (!executable) throw new Error('Executable not found: grok')
-      this.process = spawnAgent(executable, [...(this.profile.args ?? []), ...subcommandArgs], this.cwd, this.profile.env)
+      if (!executable) throw new Error(`Executable not found: ${this.profile.executable}`)
+      this.process = spawnAgent(executable, [...(this.profile.args ?? []), ...subcommandArgs], this.cwd, grokProfileEnv({ ...this.profile, executable }))
     }
     const app = client({ name: 'kode-dsh' })
     // Preserve native extension updates alongside the standard ACP updates.

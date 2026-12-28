@@ -6,6 +6,7 @@ import { access, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join, resolve, sep, extname } from 'node:path'
+import { grokProfileEnv } from './agent-session-isolation.js'
 import { AGENT_TYPES } from './agent-profiles.js'
 import { WINDOWS_EXECUTABLE_SUFFIXES } from './spawn-command.js'
 
@@ -72,8 +73,8 @@ export async function findExecutable(command, path = undefined, cwd = process.cw
       try {
         await access(candidate, constants.X_OK)
         if (!(await stat(candidate)).isFile()) continue
-        if (grok && !preferred.includes(directory)) {
-          const { stdout } = await promisify(execFile)(candidate, ['--version'], { timeout: 3000, windowsHide: true, env })
+        if (grok) {
+          const { stdout } = await promisify(execFile)(candidate, ['--version'], { timeout: 3000, windowsHide: true, env: grokProfileEnv({ type: 'cursor', executable: candidate, env }) })
           if (!/\bv?2\.\d+\.\d+\b/.test(stdout)) continue
         }
         return candidate

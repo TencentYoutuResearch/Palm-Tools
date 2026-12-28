@@ -81,6 +81,7 @@ struct Installation {
     command: PathBuf,
     path: OsString,
     installer: Option<Installer>,
+    env: Vec<(String, OsString)>,
 }
 
 fn fallback_cli_dirs(home: &Path) -> Vec<PathBuf> {
@@ -211,16 +212,8 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
                 && canonical.starts_with(home.join(".local/share/claude/versions"))
             {
                 Some(Installer::Claude)
-            } else if ["grok", "agent-host", "gork"]
-                .iter()
-                .any(|name| command.file_stem().is_some_and(|stem| stem == *name))
-                && canonical
-                    .parent()
-                    .and_then(Path::file_name)
-                    .is_some_and(|name| name == "downloads")
-                && canonical
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("agent-host-2."))
+            } else if kode_core::pty::is_grok_command(&command)
+                && kode_core::pty::is_grok_install(&canonical)
             {
                 Some(Installer::Grok)
             } else if ["agent", "cursor-agent"]
@@ -233,10 +226,18 @@ fn resolve(profile: &Profile, home: &Path) -> Option<Installation> {
                 None
             }
         });
+    let env = if kode_core::pty::is_grok_command(&command) {
+        kode_core::pty::grok_launch_env(
+            profile.env.get("HOME").map(Path::new).unwrap_or(home),
+            profile.env.get("GROK_HOME").map(std::ffi::OsStr::new),
+            profile.env.get("GROK_AGENT_HOST_RUNTIME_DIR").map(std::ffi::OsStr::new),
+        ).to_vec()
+    } else { vec![] };
     Some(Installation {
         command,
         path,
         installer,
+        env,
     })
 }
 
@@ -347,10 +348,12 @@ async fn run(
     args: Vec<String>,
     path: &OsString,
     seconds: u64,
+    env: &[(String, OsString)],
 ) -> Result<String> {
     let root = root.to_owned();
     let command = command.to_owned();
     let path = path.clone();
+    let env = env.to_vec();
     tokio::task::spawn_blocking(move || {
         extension_files::run_with_path(
             &root,
@@ -358,6 +361,7 @@ async fn run(
             &args,
             seconds,
             Some(&path),
+            &env,
         )
     })
     .await?
@@ -368,7 +372,7 @@ impl Installation {
         let mut path = vec![self.command.parent()?.to_owned()];
         path.extend(std::env::split_paths(&self.path));
         let path = std::env::join_paths(path).ok()?;
-        let output = run(root, &self.command, vec!["--version".into()], &path, 5)
+        let output = run(root, &self.command, vec!["--version".into()], &path, 5, &self.env)
             .await
             .ok()?;
         if matches!(self.installer, Some(Installer::Cursor)) {
@@ -398,6 +402,7 @@ impl Installation {
                     ],
                     &path,
                     12,
+                    &[],
                 )
                 .await
                 .ok()?;
@@ -419,6 +424,7 @@ impl Installation {
                     ],
                     &self.path,
                     15,
+                    &[],
                 )
                 .await
                 .ok()?;
@@ -520,12 +526,12 @@ impl Installation {
             .chain(std::env::split_paths(&self.path)),
         )?;
         // Cursor downloads the complete CLI archive; a slow but healthy download can take several minutes.
-        let timeout = if matches!(installer, Installer::Cursor) {
+        let timeout = if matches!(installer, Installer::Cursor | Installer::Grok) {
             3600
         } else {
             180
         };
-        run(root, command, args, &path, timeout)
+        run(root, command, args, &path, timeout, &self.env)
             .await
             .map_err(|error| anyhow::anyhow!(upgrade_failure(&format!("{error:#}"))))?;
         Ok(())

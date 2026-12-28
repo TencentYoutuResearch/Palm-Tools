@@ -82,6 +82,8 @@ pub(super) fn for_profile(profile: &Value) -> Option<(String, String)> {
         .and_then(|name| Path::new(name).file_stem())
         .and_then(|name| name.to_str());
     let family = match (kind, executable) {
+        ("cursor", _) if profile["executable"].as_str()
+            .is_some_and(|exe| kode_core::pty::is_grok_command(Path::new(exe))) => "grok",
         ("codex" | "custom", Some("tcodex")) => "tcodex",
         ("claude" | "custom", Some("tclaude")) => "tclaude",
         ("custom", Some("codex" | "claude" | "codebuddy" | "cursor-agent")) => {
@@ -102,10 +104,17 @@ pub(super) fn for_profile(profile: &Value) -> Option<(String, String)> {
         "codex" | "tcodex" => "CODEX_HOME",
         "claude" | "tclaude" => "CLAUDE_CONFIG_DIR",
         "codebuddy" => "CODEBUDDY_CONFIG_DIR",
+        "grok" => "GROK_HOME",
         _ => "",
     };
     let explicit = configured_path(profile, "KODE_SKILLS_DIR", false)
         .or_else(|| configured_path(profile, config_variable, true));
+    let explicit = explicit.or_else(|| {
+        if family != "grok" { return None; }
+        let root = std::env::var_os("GROK_HOME")?;
+        let path = Path::new(&root);
+        path.is_absolute().then(|| path.join("skills").to_string_lossy().into_owned())
+    });
     if let Some(directory) = explicit {
         // The path is part of the identity so editing an Agent cannot redirect an existing source.
         let native = launch_kind_for_profile(profile).unwrap_or("");
@@ -124,7 +133,7 @@ pub(super) fn launch_kind(target: &str) -> Option<&'static str> {
     match target {
         "claude" | "tclaude" => Some("claude"),
         "codebuddy" => Some("codebuddy"),
-        "cursor" => Some("cursor"),
+        "cursor" | "grok" => Some("cursor"),
         _ => None,
     }
 }

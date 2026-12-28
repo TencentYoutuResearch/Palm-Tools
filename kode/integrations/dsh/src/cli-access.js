@@ -1,3 +1,4 @@
+import { grokProfileEnv } from './agent-session-isolation.js'
 /** Host-local CLI operations. The web client supplies a profile ID, never a command. */
 import { randomUUID } from 'node:crypto'
 import { readCodeBuddyLogin, startCodeBuddyLogin } from './cli-access-codebuddy.js'
@@ -64,7 +65,7 @@ function loginCode(value, agy) {
 // Use each CLI's own credential store. A timeout, incompatible CLI or network error
 // is unknown; only explicit provider output may mark the account as signed out.
 async function readLogin(profile, executable, launch) {
-  const name = executableName(profile.executable)
+  const name = isGrokExecutable(executable) ? 'grok' : executableName(profile.executable)
   if (name === 'codebuddy') return readCodeBuddyLogin(profile, executable, launch)
   const isCursor = isGrokExecutable(name) || name === 'cursor-agent'
   let args
@@ -73,7 +74,7 @@ async function readLogin(profile, executable, launch) {
   else if (name === 'codex') args = ['login', 'status']
   else if (name === 'agy') args = ['usage', '--json']
   else return 'unknown'
-  const proc = launch(executable, args, name === 'agy' ? tmpdir() : homedir(), profile.env)
+  const proc = launch(executable, args, name === 'agy' ? tmpdir() : homedir(), grokProfileEnv({ ...profile, executable }))
   let stdout = '', stderr = ''
   proc.child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-16384) })
   proc.child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192) })
@@ -118,12 +119,12 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
   const jobs = new Map()
   let closed = false
   async function run(profile, operation, input = {}) {
-    const env = profile.env ?? {}
+    const env = grokProfileEnv(profile) ?? {}
     const executable = profile.executable
     if (!executable) throw new Error('该 Agent 不使用独立 CLI。')
-    const name = executableName(executable)
-    const recipe = recipes.get(name)
     const resolved = await locate(executable, env.PATH, undefined, { ...process.env, ...env })
+    const name = isGrokExecutable(resolved || executable) ? 'grok' : executableName(executable)
+    const recipe = recipes.get(name)
     const automaticInstall = !isAbsolute(executable) && (process.platform === 'win32' ? Boolean(recipe?.windowsInstaller) : Boolean(recipe?.pkg || recipe?.installer))
     const info = {
       installed: Boolean(resolved),
@@ -198,7 +199,7 @@ export function createCliAccess({ locate = findExecutable, launch = spawnAgent, 
       exit = login.finished.then(ok => ok ? 0 : 1)
     } else {
       const proc = launch(command, args, name === 'agy' && operation === 'cli-login' ? tmpdir() : homedir(), {
-        ...env, NO_COLOR: '1', NO_OPEN_BROWSER: '1',
+        ...grokProfileEnv({ ...profile, executable: resolved || executable }), NO_COLOR: '1', NO_OPEN_BROWSER: '1',
         ...(name === 'claude' && { CLAUDE_CODE_FULL_SIGN_IN_LINK: '1' }),
       })
       close = () => proc.close()

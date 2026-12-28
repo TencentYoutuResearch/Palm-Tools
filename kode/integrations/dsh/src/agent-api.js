@@ -1,3 +1,4 @@
+import { isGrokExecutable } from './spawn-command.js'
 import { appendPluginRecord } from './session-store-compat.js'
 import { startupTrace } from './startup-trace.js'
 import { loginBlocksSelection } from './cli-access.js'
@@ -247,6 +248,9 @@ export function registerAgentApi(ctx, service) {
         const canChangeAgent = agent ? agent.status === 'idle' && !(positionOf(agent)?.lastTurn > 0) : storedRow?.blank === true
         const choosing = !profilesOnly && !configurationOnly && (!sessionId || canChangeAgent)
         const configured = defaultProfile()
+        const executableFamily = profile => profile.type === 'cursor' && isGrokExecutable(profile.executable, { ...process.env, ...profile.env })
+          ? { ...profile, executableFamily: 'grok' }
+          : profile
         const presented = (configurationError ? [binding.profile] : service.appearance?.profilesView() ?? profiles.list()).filter(available)
         const cwd = agent?.session.header?.cwd ?? storedRow?.cwd
         if (query.get('refresh') === '1') executables.clear()
@@ -344,7 +348,7 @@ export function registerAgentApi(ctx, service) {
         const fast = effectiveFast(fastState, selection, selectedModel, draftDefault?.fast ?? legacy?.fast)
         const savedConfig = modelConfigPreference(configState, selection)
         const modelConfig = effectiveModelConfig(selectedModel, draftDefault?.modelConfig, savedConfig, legacy?.modelConfig) ?? (!selectedModel ? savedConfig ?? variant?.modelConfig : undefined)
-        json(res, 200, { types: service.types ?? AGENT_TYPES, profiles: installed, defaultProfileId: launchDefault?.id ?? installed.find(p => p.type === 'codex')?.id ?? installed[0]?.id, configuredDefaultProfileId: configuredDefault?.id ?? null, backendDefaultProfileId: profiles.usesSharedRegistry ? launchDefault?.id : undefined, currentProfile: profile && available(profile) ? visibleProfile : null, unavailableRuntime: Boolean(profile && !available(profile)), binding: binding ? { profileId: binding.profile.id, name: visibleProfile.name, type: binding.profile.type } : null,
+        json(res, 200, { types: service.types ?? AGENT_TYPES, profiles: installed.map(executableFamily), defaultProfileId: launchDefault?.id ?? installed.find(p => p.type === 'codex')?.id ?? installed[0]?.id, configuredDefaultProfileId: configuredDefault?.id ?? null, backendDefaultProfileId: profiles.usesSharedRegistry ? launchDefault?.id : undefined, currentProfile: profile && available(profile) ? executableFamily(visibleProfile) : null, unavailableRuntime: Boolean(profile && !available(profile)), binding: binding ? { profileId: binding.profile.id, name: visibleProfile.name, type: binding.profile.type } : null,
           selectedProfileId, selection: displaySelection, defaultModelSelection, sessionIsolation: profiles.sessionIsolation ?? {}, catalog, models, modelError, configurationError, authorityNodeId: profiles.authorityNodeId ?? null,
           ...(modelsPending ? { modelsPending: true } : {}), ...(fast === undefined ? {} : { fast }), ...(modelConfig ? { modelConfig } : {}), ...(skills ? { skills: skills.skills, skillErrors: skills.errors } : {}),
           canChangeAgent,
