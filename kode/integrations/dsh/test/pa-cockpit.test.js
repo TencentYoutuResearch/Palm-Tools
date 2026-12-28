@@ -750,3 +750,15 @@ test('PA memory unification keeps taste/DoD primary, folds activity, and retires
   const digestSource = await readFile(new URL('../src/auto-digest.js', import.meta.url), 'utf8')
   assert.match(digestSource, /schedule\(turn\) \{[\s\S]{0,400}?config\.pa_private_sessions\.includes\(String\(agent\.id\)\)\) return this\.drop\(agent\.id\)/)
 })
+
+test('incognito keeps the main draft separate and busy Enter preserves IME handling', () => {
+  assert.match(source, /mainDraft.current = \{ draft, messages: localMessages/)
+  assert.match(source, /setDraft\(saved\?\.draft/)
+  assert.doesNotMatch(source, /kode-pa-new-topic-btn|rotatePaThread/)
+  assert.match(source, /'aria-pressed': Boolean\(incognito\)/)
+  assert.match(source, /composerShouldSubmitOnEnter\(event, composition\)[\s\S]{0,450}event.metaKey \|\| event.ctrlKey/)
+  for (const mode of ['queue', 'steer']) assert.equal(mod.buildPaMessageRequest({ text: 'ok', clientMsgId: '1', mode }).mode, mode)
+  assert.match(source, /'aria-expanded': traceOpen/)
+  assert.match(source, /prefers-reduced-motion: no-preference/)
+  assert.equal((source.match(/className: 'kode-pa-btn-sec', onClick: \(\) => openMemoryPage/g) ?? []).length, 2)
+})

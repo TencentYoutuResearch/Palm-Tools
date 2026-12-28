@@ -314,6 +314,7 @@ async fn pa_reconnect_rehydrates_empty_relay() {
     saved.profile.version = 7;
     saved.relay_profile_version = Some(7);
     saved.profile.dod_rules.push(PaDodRule {
+            meta: None,
         id: "test".into(),
         task_type: "rust".into(),
         rule: "verify".into(),

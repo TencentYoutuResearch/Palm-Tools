@@ -193,7 +193,32 @@ impl GlobalPaSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaRuleSource {
+    Auto,
+    Manual,
+    Approved,
+}
+impl Default for PaRuleSource {
+    fn default() -> Self { Self::Manual }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaRuleMeta {
+    pub source: PaRuleSource,
+    pub locked: bool,
+    pub evidence: String,
+    pub updated_at_ms: i64,
+    pub previous_value: Option<String>,
+    pub revision_id: Option<String>,
+}
+pub type PaTasteMeta = std::collections::BTreeMap<PaTasteSlot, PaRuleMeta>;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaDodRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<PaRuleMeta>,
     pub id: String,
     pub task_type: String,
     pub rule: String,
@@ -272,6 +297,8 @@ pub struct PaEpisodeTombstone {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaCognitiveProfile {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub taste_meta: PaTasteMeta,
     pub taste_slots: PaTasteProfile,
     pub dod_rules: Vec<PaDodRule>,
     pub active_threads: Vec<PaActiveThread>,
@@ -287,6 +314,7 @@ pub struct PaCognitiveProfile {
 impl Default for PaCognitiveProfile {
     fn default() -> Self {
         Self {
+            taste_meta: Default::default(),
             taste_slots: PaTasteSlot::ALL
                 .into_iter()
                 .map(|slot| (slot, String::new()))
@@ -313,6 +341,8 @@ pub struct PaConfigSyncPatch {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaInboxMessage {
+    #[serde(default)]
+    pub mode: Option<String>,
     pub message_id: String,
     pub client_msg_id: String,
     pub text: String,

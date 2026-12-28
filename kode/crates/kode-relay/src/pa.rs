@@ -216,6 +216,7 @@ fn storage_error(error: anyhow::Error) -> ApiError {
 
 #[derive(serde::Deserialize)]
 pub(crate) struct MessageRequest {
+    mode: Option<String>,
     text: String,
     client_msg_id: String,
     context_proposal_id: Option<String>,
@@ -287,7 +288,9 @@ fn send_message(
         }
     }
     let now = now_ms() as i64;
+    kode_relay_protocol::InputMode::parse(request.mode.as_deref()).map_err(ApiError::BadRequest)?;
     let desired = PaInboxMessage {
+        mode: request.mode,
         message_id: uuid::Uuid::new_v4().to_string(),
         client_msg_id: request.client_msg_id,
         text: request.text,
@@ -301,7 +304,7 @@ fn send_message(
         .queue_pa_message(&caller.user_id, &desired, now)
         .map_err(storage_error)?;
     if stored.client_msg_id == desired.client_msg_id
-        && (stored.text != desired.text
+        && (stored.text != desired.text || stored.mode != desired.mode
             || stored.target_device_id != desired.target_device_id
             || stored.context_proposal_id != desired.context_proposal_id
             || stored.backend_key != desired.backend_key
@@ -523,6 +526,7 @@ pub(crate) async fn review(
         let (code, Json(mut message)) = send_message(
             &caller,
             MessageRequest {
+                mode: None,
                 text: format!(
                     "Discuss proposal {}. Evidence: {}",
                     proposal.id, proposal.evidence

@@ -236,9 +236,13 @@ export class DigestQueue {
     job.timer = setTimeout(() => this.flush(job, 'idle'), job.idleMs)
     job.timer.unref()
   }
-  compact(id) {
+  compact(id, service) {
     const job = this.jobs.get(id)
     if (job) setImmediate(() => this.flush(job, 'compact_boundary'))
+    else if (service?.norm) {
+      // A main thread can compact before any digest candidate exists.
+      void Promise.resolve(service.norm({ session: String(id), backend: 'dsh', norm_flush: 'compact_boundary' }, AbortSignal.timeout(15000))).catch(() => {})
+    }
   }
   close(id) {
     const job = this.jobs.get(id)

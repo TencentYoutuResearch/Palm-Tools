@@ -76,6 +76,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
         "pa_episodes",
         "pa_threads",
         "pa_taste_slots",
+        "pa_taste_meta",
         "pa_dod_rules",
         "pa_memory_facts",
         "pa_private_scopes",

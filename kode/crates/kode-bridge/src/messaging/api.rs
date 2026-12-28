@@ -1315,6 +1315,10 @@ async fn runtime_resume_failed(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(i
 struct RuntimeCommand { session_id:u64, kind:String, payload:serde_json::Value, request_id:String }
 async fn runtime_command(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<RuntimeCommand>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?; let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
+    if input.kind == "interrupt" && ctx.sessions.lock().contains_key(&input.session_id) {
+        crate::interrupt_session(&ctx, input.session_id).map_err(|_| Error(StatusCode::CONFLICT, "Session unavailable".into()))?;
+        return Ok(Json(json!({"status":"interrupted"})));
+    }
     let reactivate_input = input.kind == "input" && input.payload["only_if_blank"] != true;
     let result = ctx.runtimes.command(input.session_id,&input.kind,input.payload,&input.request_id).await?;
     if reactivate_input {
@@ -1428,7 +1432,7 @@ async fn cloud_pair(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json
 }
 
 #[derive(Deserialize)]
-struct RuntimeHistory { id:u64, from:Option<u64>, limit:Option<usize>, wait_ms:Option<u64> }
+struct RuntimeHistory { after_seq: Option<u64>, id:u64, from:Option<u64>, limit:Option<usize>, wait_ms:Option<u64> }
 async fn runtime_history(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query): Query<RuntimeHistory>) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?;let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(query.wait_ms.unwrap_or(0).min(10_000));
@@ -1436,15 +1440,28 @@ async fn runtime_history(State(hub): State<Arc<Hub>>, h: HeaderMap, Query(query)
     // A lagged subscriber rereads the cursor rather than dropping messages.
     let mut wake = ctx.bus.subscribe();
     loop {
-        let events = ctx.runtimes.history(query.id,query.from.unwrap_or(0),query.limit.unwrap_or(10000))?;
-        if !events.is_empty() || tokio::time::Instant::now() >= deadline {
-            return Ok(Json(json!({"events":events})));
+        let native = ctx.sessions.lock().contains_key(&query.id);
+        let from = query.from.unwrap_or(0);
+        let limit = query.limit.unwrap_or(10000);
+        let events = if native {
+            json!(ctx.bus.history_for(query.id, from, limit, query.after_seq))
+        } else {
+            json!(ctx.runtimes.history(query.id, from, limit)?)
+        };
+        if events.as_array().is_some_and(|rows| !rows.is_empty()) || tokio::time::Instant::now() >= deadline {
+            let mut result = json!({"events":events});
+            if let Some(dto) = ctx.runtimes.snapshot(query.id) {
+                result["queued_inputs"] = dto["queued_inputs"].clone();
+            }
+            if let Some(status) = super::pa_local::compact_status(&hub, query.id) {
+                result["compact_status"] = status;
+            }
+            return Ok(Json(result));
         }
         loop {
             match tokio::time::timeout_at(deadline, wake.recv()).await {
                 Ok(Ok(event)) if event.session_id != query.id => continue,
-                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => break,
-                _ => return Ok(Json(json!({"events":ctx.runtimes.history(query.id,query.from.unwrap_or(0),query.limit.unwrap_or(10000))?}))),
+                _ => break,
             }
         }
     }

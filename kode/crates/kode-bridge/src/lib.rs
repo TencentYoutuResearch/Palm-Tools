@@ -1251,6 +1251,10 @@ pub(crate) fn build_router_with_pairings(
         .merge(remote_hosts::api::router(Arc::clone(&ctx), jobs, ops))
         .route("/api/v1/pa/state", get(messaging::pa_local::state))
         .route("/api/v1/pa/runtime", axum::routing::put(messaging::pa_local::runtime))
+        .route("/api/v1/pa/incognito", post(messaging::pa_local::incognito))
+        .route("/api/v1/pa/incognito/:id/messages", post(messaging::pa_local::incognito_message))
+        .route("/api/v1/pa/incognito/:id", delete(messaging::pa_local::close_incognito))
+        .route("/api/v1/pa/reconcile", post(messaging::pa_local::reconcile))
         .route("/api/v1/pa/messages", post(messaging::pa_local::message))
         .route("/api/v1/pa/messages/:id", get(messaging::pa_local::message_state))
         .route("/api/v1/pa/git", get(messaging::pa_home::api).put(messaging::pa_home::api))
@@ -1692,8 +1696,12 @@ struct CreateSessionReq {
 
 async fn create_session(
     Extension(ctx): Extension<Arc<Ctx>>,
-    Json(mut req): Json<CreateSessionReq>,
+    Json(req): Json<CreateSessionReq>,
 ) -> Result<Json<SessionDto>, ApiError> {
+    launch_session(ctx, req, false).await
+}
+
+async fn launch_session(ctx: Arc<Ctx>, mut req: CreateSessionReq, incognito: bool) -> Result<Json<SessionDto>, ApiError> {
     let authority = ctx.agent_authority().map_err(|error| ApiError::Internal(error.to_string()))?;
     let (key, mut backend, default, profile_id) = ctx.launch_backend(&req.backend_key, req.resume_session_uuid.as_deref()).await
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
@@ -1764,7 +1772,9 @@ async fn create_session(
         .map(PathBuf::from)
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("/"));
-    let memory = if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
+    let memory = if incognito {
+        session_mcp::LaunchMemory { enabled: false, auto_recall: false }
+    } else if std::env::var("KODE_GUI_RUNTIME").as_deref() == Ok("1") {
         session_mcp::reserve_gui_session_with_policy(id, &req.backend_key, &cwd, req.model.as_deref(), req.resume_session_uuid.as_deref())
             .await
             .map_err(|e| ApiError::BadRequest(e.to_string()))?
@@ -1875,6 +1885,11 @@ async fn create_session(
     }
     let model = sanitize_requested_model(launch_model.as_deref());
     let mut extra_env = build_session_env(&ctx, id, &req.backend_key, req.term_theme.as_deref());
+    if incognito {
+        extra_env.retain(|(key,_)| !matches!(key.as_str(), "KODE_MEMORY_ROOT" | "KODE_SESSION_MCP_ORIGIN"));
+        extra_env.push(("KODE_MEMORY_ROOT".into(), cwd.join("memory").display().to_string()));
+        extra_env.push(("KODE_SESSION_MCP_ORIGIN".into(), String::new()));
+    }
     extra_env.push(("KODE_MEMORY_ENABLED".into(), u8::from(memory.enabled).to_string()));
     extra_env.push(("KODE_MEMORY_PROMPT_ENABLED".into(), u8::from(memory.auto_recall).to_string()));
     extra_env.push(("KODE_MEMORY_SESSION".into(), uuid::Uuid::new_v4().to_string()));
@@ -1927,6 +1942,9 @@ async fn create_session(
         session.state.title_pinned = true;
     }
     let dto = session_to_dto(&session);
+    if incognito {
+        messaging::pa_local::register_incognito(id, dto.session_uuid.as_deref());
+    }
     ctx.sessions.lock().insert(id, session);
     ctx.bus.session_wake.send_replace(());
     if let (Some(sid), Some(backend_kind)) = (

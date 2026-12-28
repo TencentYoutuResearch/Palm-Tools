@@ -23,16 +23,40 @@
   },
   "messages": {
     "查看共享记忆库": {
-      "en": "Open shared memory"
+      "en": "Open shared memory",
+      "ja": "共有メモリを開く",
+      "es": "Abrir memoria compartida",
+      "fr": "Ouvrir la mémoire partagée",
+      "de": "Gemeinsamen Speicher öffnen",
+      "ru": "Открыть общую память",
+      "pt": "Abrir memória compartilhada"
     },
     "打开共享记忆设置": {
-      "en": "Open shared memory settings"
+      "en": "Open shared memory settings",
+      "ja": "共有メモリ設定を開く",
+      "es": "Abrir ajustes de memoria compartida",
+      "fr": "Ouvrir les réglages de la mémoire partagée",
+      "de": "Einstellungen für gemeinsamen Speicher öffnen",
+      "ru": "Открыть настройки общей памяти",
+      "pt": "Abrir configurações da memória compartilhada"
     },
     "已切换至新 PA 会话，偏好与标准已保留。": {
-      "en": "Switched to a new PA session. Your preferences and standards were preserved."
+      "en": "Switched to a new PA session. Your preferences and standards were preserved.",
+      "ja": "新しい PA セッションに切り替えました。設定と基準は保持されます。",
+      "es": "Nueva sesión de PA. Se conservaron las preferencias y los criterios.",
+      "fr": "Nouvelle session PA. Préférences et critères conservés.",
+      "de": "Neue PA-Sitzung. Einstellungen und Standards wurden beibehalten.",
+      "ru": "Новый сеанс PA. Настройки и критерии сохранены.",
+      "pt": "Nova sessão de PA. Preferências e critérios preservados."
     },
     "偏好与标准已被其他设备更新，请刷新后重试。": {
-      "en": "Preferences and standards changed on another device. Refresh and try again."
+      "en": "Preferences and standards changed on another device. Refresh and try again.",
+      "ja": "他の端末で設定と基準が変更されました。更新して再試行してください。",
+      "es": "Otro dispositivo cambió las preferencias y los criterios. Actualiza y reintenta.",
+      "fr": "Préférences et critères modifiés sur un autre appareil. Actualisez et réessayez.",
+      "de": "Einstellungen und Standards auf anderem Gerät geändert. Aktualisieren und erneut versuchen.",
+      "ru": "Настройки и критерии изменены на другом устройстве. Обновите и повторите.",
+      "pt": "Outro dispositivo alterou preferências e critérios. Atualize e tente novamente."
     },
     " · 伙伴设置": {
       "en": " · partner settings",
@@ -28463,6 +28487,204 @@
       "de": "Der alte PA-Speicherindex ist schreibgeschützt. Verschieben Sie seinen Inhalt in Gemeinsames Gedächtnis.",
       "ru": "Устаревший индекс памяти PA доступен только для чтения. Перенесите его содержимое в Общую память.",
       "pt": "O índice de memória antigo do PA é somente leitura. Mova o conteúdo para Memória compartilhada."
+    },
+    "解锁": {
+      "en": "Unlock",
+      "ja": "ロック解除",
+      "es": "Desbloquear",
+      "fr": "Déverrouiller",
+      "de": "Entsperren",
+      "ru": "Разблокировать",
+      "pt": "Desbloquear"
+    },
+    "已恢复上下文": {
+      "en": "Context restored",
+      "ja": "コンテキストを復元しました",
+      "es": "Contexto restaurado",
+      "fr": "Contexte restauré",
+      "de": "Kontext wiederhergestellt",
+      "ru": "Контекст восстановлен",
+      "pt": "Contexto restaurado"
+    },
+    "恢复失败": {
+      "en": "Restore failed",
+      "ja": "復元失敗",
+      "es": "Error al restaurar",
+      "fr": "Échec de la restauration",
+      "de": "Wiederherstellung fehlgeschlagen",
+      "ru": "Сбой восстановления",
+      "pt": "Falha ao restaurar"
+    },
+    "撤销": {
+      "en": "Undo",
+      "ja": "元に戻す",
+      "es": "Deshacer",
+      "fr": "Annuler",
+      "de": "Rückgängig",
+      "ru": "Отменить",
+      "pt": "Desfazer"
+    },
+    "插话": {
+      "en": "Steer",
+      "ja": "割り込む",
+      "es": "Intervenir",
+      "fr": "Intervenir",
+      "de": "Eingreifen",
+      "ru": "Вмешаться",
+      "pt": "Intervir"
+    },
+    "回到主线": {
+      "en": "Return to main chat",
+      "ja": "メインに戻る",
+      "es": "Volver al chat principal",
+      "fr": "Retour au chat principal",
+      "de": "Zurück zum Hauptchat",
+      "ru": "Вернуться в основной чат",
+      "pt": "Voltar ao chat principal"
+    },
+    "审批": {
+      "en": "Approved",
+      "ja": "承認済み",
+      "es": "Aprobado",
+      "fr": "Approuvé",
+      "de": "Genehmigt",
+      "ru": "Одобрено",
+      "pt": "Aprovado"
+    },
+    "不支持插话，已排队": {
+      "en": "Steering unavailable. Message queued.",
+      "ja": "割り込み非対応のため待機中です",
+      "es": "Intervención no disponible. Mensaje en cola.",
+      "fr": "Intervention indisponible. Message en attente.",
+      "de": "Eingreifen nicht verfügbar. Nachricht eingereiht.",
+      "ru": "Вмешательство недоступно. Сообщение в очереди.",
+      "pt": "Intervenção indisponível. Mensagem na fila."
+    },
+    "正在整理上下文": {
+      "en": "Compacting context",
+      "ja": "コンテキストを整理中",
+      "es": "Compactando contexto",
+      "fr": "Compression du contexte",
+      "de": "Kontext wird komprimiert",
+      "ru": "Сжатие контекста",
+      "pt": "Compactando contexto"
+    },
+    "使用中自动沉淀，无需手动填写": {
+      "en": "Preferences are learned as you work. No setup needed.",
+      "ja": "使用中に自動学習します。入力は不要です。",
+      "es": "Se aprende con el uso. No hace falta configurar nada.",
+      "fr": "Apprentissage automatique au fil de votre travail, sans configuration.",
+      "de": "Wird bei der Nutzung gelernt. Keine Eingabe nötig.",
+      "ru": "Настройки запоминаются автоматически. Заполнять не нужно.",
+      "pt": "Aprende com o uso. Não é preciso configurar."
+    },
+    "无痕": {
+      "en": "Incognito",
+      "ja": "シークレット",
+      "es": "Incógnito",
+      "fr": "Privé",
+      "de": "Inkognito",
+      "ru": "Инкогнито",
+      "pt": "Anônimo"
+    },
+    "锁定": {
+      "en": "Lock",
+      "ja": "ロック",
+      "es": "Bloquear",
+      "fr": "Verrouiller",
+      "de": "Sperren",
+      "ru": "Заблокировать",
+      "pt": "Bloquear"
+    },
+    "不参与记忆提炼与 PA 活动记录": {
+      "en": "Excluded from memory extraction and PA activity logs",
+      "ja": "メモリ抽出と PA 活動記録の対象外",
+      "es": "Se excluye de la memoria y del registro de actividad de PA",
+      "fr": "Exclu de la mémoire et du journal d’activité PA",
+      "de": "Keine Speicherung in Gedächtnis oder PA-Aktivitätsprotokoll",
+      "ru": "Исключено из памяти и журнала действий PA",
+      "pt": "Excluído da memória e do registro de atividades de PA"
+    },
+    "手动": {
+      "en": "Manual",
+      "ja": "手動",
+      "es": "Manual",
+      "fr": "Manuel",
+      "de": "Manuell",
+      "ru": "Вручную",
+      "pt": "Manual"
+    },
+    "无痕会话": {
+      "en": "Incognito chat",
+      "ja": "シークレットチャット",
+      "es": "Chat de incógnito",
+      "fr": "Discussion privée",
+      "de": "Inkognito-Chat",
+      "ru": "Чат инкогнито",
+      "pt": "Chat anônimo"
+    },
+    "手动补充偏好": {
+      "en": "Add preferences manually",
+      "ja": "設定を手動で追加",
+      "es": "Añadir preferencias manualmente",
+      "fr": "Ajouter des préférences manuellement",
+      "de": "Einstellungen manuell ergänzen",
+      "ru": "Добавить настройки вручную",
+      "pt": "Adicionar preferências manualmente"
+    },
+    "撤回": {
+      "en": "Withdraw",
+      "ja": "取り消す",
+      "es": "Retirar",
+      "fr": "Retirer",
+      "de": "Zurückziehen",
+      "ru": "Отозвать",
+      "pt": "Retirar"
+    },
+    "排队发送": {
+      "en": "Queue message",
+      "ja": "送信待ちに追加",
+      "es": "Poner en cola",
+      "fr": "Mettre en file",
+      "de": "Einreihen",
+      "ru": "В очередь",
+      "pt": "Colocar na fila"
+    },
+    "重试重注": {
+      "en": "Retry restore",
+      "ja": "復元を再試行",
+      "es": "Reintentar restauración",
+      "fr": "Réessayer la restauration",
+      "de": "Erneut wiederherstellen",
+      "ru": "Повторить восстановление",
+      "pt": "Tentar restaurar novamente"
+    },
+    "服务暂不可用": {
+      "en": "Service unavailable",
+      "ja": "サービスを利用できません",
+      "es": "Servicio no disponible",
+      "fr": "Service indisponible",
+      "de": "Dienst nicht verfügbar",
+      "ru": "Сервис недоступен",
+      "pt": "Serviço indisponível"
+    },
+    "第 {n} 步": {
+      "en": "Step {n}",
+      "ja": "手順 {n}",
+      "es": "Paso {n}",
+      "fr": "Étape {n}",
+      "de": "Schritt {n}",
+      "ru": "Шаг {n}",
+      "pt": "Etapa {n}"
+    },
+    "自动沉淀": {
+      "en": "Learned",
+      "ja": "自動学習",
+      "es": "Aprendido",
+      "fr": "Appris",
+      "de": "Erlernt",
+      "ru": "Автоматически",
+      "pt": "Aprendido"
     }
   }
 }

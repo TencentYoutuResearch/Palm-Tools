@@ -11,6 +11,7 @@ use super::super::StateDb;
 pub(crate) struct ProfilePatch {
     #[serde(default, alias = "version")]
     pub expected_version: Option<i64>,
+    pub taste_meta: Option<kode_relay_protocol::PaTasteMeta>,
     pub taste_slots: Option<PaTasteProfile>,
     pub dod_rules: Option<Vec<PaDodRule>>,
     pub private_scopes: Option<Vec<PaPrivateScope>>,
@@ -80,6 +81,9 @@ fn read(db: &Connection, user: &str) -> Result<PaCognitiveProfile> {
     for slots in records::<PaTasteProfile>(db, "pa_taste_slots", user)? {
         profile.taste_slots.extend(slots);
     }
+    for meta in records::<kode_relay_protocol::PaTasteMeta>(db, "pa_taste_meta", user)? {
+        profile.taste_meta.extend(meta);
+    }
     profile.dod_rules = records(db, "pa_dod_rules", user)?;
     profile.private_scopes = records(db, "pa_private_scopes", user)?;
     profile.active_threads = records(db, "pa_threads", user)?;
@@ -122,6 +126,17 @@ impl StateDb {
         if patch.expected_version.is_some_and(|v| v != profile.version) {
             return Ok(ProfileUpdate::Conflict);
         }
+        if let Some(meta) = patch.taste_meta {
+            for (key, value) in meta {
+                if value.source == kode_relay_protocol::PaRuleSource::Auto
+                    && profile.taste_meta.get(&key).is_some_and(|old| old.locked)
+                    && patch.taste_slots.as_ref().and_then(|s| s.get(&key)).is_some_and(|v| Some(v) != profile.taste_slots.get(&key)) {
+                    return Ok(ProfileUpdate::Invalid("Locked preference"));
+                }
+                profile.taste_meta.insert(key, value);
+            }
+            put(&tx, "pa_taste_meta", user, "meta", now, &profile.taste_meta)?;
+        }
         if let Some(slots) = patch.taste_slots {
             profile.taste_slots.extend(slots);
             if let Err(error) = PaCognitiveProfile::validate_taste_slots(&profile.taste_slots) {
@@ -146,6 +161,13 @@ impl StateDb {
                 return Ok(ProfileUpdate::Invalid(
                     "DoD rules require an id, task type, and rule",
                 ));
+            }
+            for rule in &rules {
+                if rule.meta.as_ref().is_some_and(|m| m.source == kode_relay_protocol::PaRuleSource::Auto)
+                    && profile.dod_rules.iter().any(|old| old.id == rule.id
+                        && old.meta.as_ref().is_some_and(|m| m.locked) && old.rule != rule.rule) {
+                    return Ok(ProfileUpdate::Invalid("Locked DoD rule"));
+                }
             }
             tx.execute("DELETE FROM pa_dod_rules WHERE user_id = ?1", [user])?;
             for rule in rules {
@@ -241,6 +263,7 @@ mod tests {
         let (db, _) = StateDb::open(std::path::Path::new(":memory:")).unwrap();
         let patch = || ProfilePatch {
             expected_version: Some(0),
+            taste_meta: None,
             taste_slots: Some(PaTasteProfile::from([(
                 PaTasteSlot::UiVisual,
                 "Muted".into(),
@@ -278,6 +301,7 @@ impl StateDb {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if read(&tx, user)?.version == 0 && p.version > 0 {
             PaCognitiveProfile::validate_taste_slots(&p.taste_slots).map_err(anyhow::Error::msg)?;
+            put(&tx, "pa_taste_meta", user, "meta", now, &p.taste_meta)?;
             for (slot, value) in &p.taste_slots {
                 put(
                     &tx,

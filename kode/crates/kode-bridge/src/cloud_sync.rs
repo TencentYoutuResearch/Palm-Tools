@@ -2433,6 +2433,7 @@ impl CloudSyncManager {
         S: SinkExt<Message> + Unpin,
         S::Error: std::fmt::Display,
     {
+        if crate::messaging::pa_local::is_incognito(&event.session_id.to_string()) { return Ok(()); }
         // Raw terminal frames are high-volume transport data and are not part
         // of the mobile semantic timeline. Sending them can crowd real
         // messages out of bounded history pages and overload the mobile WS.
@@ -2596,7 +2597,8 @@ fn native_rows(ctx: &crate::Ctx) -> Vec<Value> {
         .lock()
         .values()
         .filter(|session| {
-            (session.pty.as_ref().is_some_and(|pty| pty.is_alive())
+            !crate::messaging::pa_local::is_incognito(&session.id.to_string())
+                && (session.pty.as_ref().is_some_and(|pty| pty.is_alive())
                 || ctx.acp.get(session.id).is_some()
                 || session.args.iter().any(|arg| arg == "--acp"))
                 && !matches!(

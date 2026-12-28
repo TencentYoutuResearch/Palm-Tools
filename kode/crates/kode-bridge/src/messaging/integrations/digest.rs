@@ -164,10 +164,25 @@ pub(in crate::messaging) fn forget_sessions(aliases: &[String]) {
     });
 }
 
+pub(in crate::messaging) async fn flush(hub: &Hub, session: &str) -> Result<Value> {
+    run_with_config(hub, serde_json::from_value(json!({"session":session,"backend":"pa","norm_flush":"compact_boundary"}))?, AutoDigest::load()).await
+}
+
 pub async fn run(hub: &Hub, input: Request) -> Result<Value> {
+    if super::super::pa_local::is_incognito(&input.session) {
+        return Ok(json!({"reason":"pa_private"}));
+    }
+    let compact = (input.norm_flush.as_deref() == Some("compact_boundary")).then(|| input.session.clone());
     static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _writer = WRITER.lock().await;
-    run_with_config(hub, input, AutoDigest::load()).await
+    let result = run_with_config(hub, input, AutoDigest::load()).await;
+    if let (Some(session), Some(ctx)) = (compact, hub.ctx.upgrade()) {
+        let routing = Routing::new(hub, &crate::resolve_memory_root());
+        if let Some(id) = routing.session_aliases(&session).iter().find_map(|s| s.parse::<u64>().ok()) {
+            ctx.bus.emit(crate::EventEnvelope::new(id, "compact_boundary", json!({"settled":true})));
+        }
+    }
+    result
 }
 
 async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Result<Value> {
@@ -258,7 +273,7 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
         if input.norm_flush.as_deref() == Some("close") {
             with_norms(|tracker| tracker.forget(&input.session));
         }
-        let outcomes = commit_norms(&memory, &identity, &input.session, &workspace, settled).await;
+        let outcomes = commit_norms(hub, &memory, &identity, &input.session, &workspace, settled).await;
         let held = with_norms(|tracker| tracker.held(&input.session));
         return Ok(json!({
             "reason": if outcomes.is_empty() { "norm_held" } else { "norm_committed" },
@@ -381,6 +396,7 @@ async fn run_with_config(hub: &Hub, input: Request, config: AutoDigest) -> Resul
 /// Admit the user's settled statements. Each becomes one note whose body keeps
 /// the user's words and whose evidence names the conversation and messages.
 async fn commit_norms(
+    hub: &Hub,
     memory: &Arc<MemoryHandle>,
     identity: &AgentIdentity,
     session: &str,
@@ -400,6 +416,11 @@ async fn commit_norms(
             "evidence": signals::evidence(session, &slot, &scope),
         });
         let result = propose_host_observation(&memory.store, &memory.budget, identity, &args, &composed.body, signal).await;
+        if let Ok(value) = &result {
+            if value["status"] == "auto_committed" {
+                super::super::pa_local::learn(hub, session, &slot.quote, value["id"].as_str().unwrap_or("")).await;
+            }
+        }
         outcomes.push(match result {
             Ok(ref value) => json!({
                 "trigger": slot.trigger.as_str(), "flips": slot.flips,

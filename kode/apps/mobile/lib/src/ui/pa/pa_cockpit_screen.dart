@@ -56,6 +56,7 @@ class PaCockpitScreen extends ConsumerStatefulWidget {
   });
 
   final PaCockpitTab initialTab;
+
   /// Kept for `/pa?sub=library|archive` deep-link compatibility; no longer
   /// switches the embedded view.
   final PaMemorySubTab initialMemorySubTab;
@@ -66,6 +67,7 @@ class PaCockpitScreen extends ConsumerStatefulWidget {
 
 class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   late PaCockpitTab _tab;
+  bool _chatVisited = false;
   UnifiedTaskFilter _taskFilter = UnifiedTaskFilter.pending;
   PaProposal? _contextProposal;
   PaMentionDraft? _pendingMention;
@@ -80,6 +82,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   void initState() {
     super.initState();
     _tab = widget.initialTab;
+    _chatVisited = _tab == PaCockpitTab.chat;
   }
 
   Future<void> _refreshAll() async {
@@ -108,36 +111,29 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     );
   }
 
-  Future<void> _rotateNewTopic() async {
-    if (_rotatingTopic) return;
+  Future<void> _toggleIncognito() async {
+    final api = ref.read(apiClientProvider);
+    if (_rotatingTopic || api == null) return;
+    final id = ref.read(paIncognitoProvider);
     setState(() => _rotatingTopic = true);
     try {
-      await ref.read(paChatProvider.notifier).rotateThread();
-      if (!mounted) return;
-      final s = AppStrings.of(context);
-      setState(() {
-        _contextProposal = null;
-        _pendingMention = null;
-        _tab = PaCockpitTab.chat;
-      });
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(s.paNewTopicRotated)));
-    } on ApiException catch (error) {
-      if (!mounted) return;
-      final s = AppStrings.of(context);
-      final msg = ApiClient.isPaUnsupportedError(error)
-          ? s.paNewTopicUnsupported
-          : s.paNewTopicFailed(
-              error.detail.isNotEmpty ? error.detail : error.error,
-            );
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      if (id == null) {
+        final created = await api.startPaIncognito();
+        if (!mounted) {
+          await api.endPaIncognito(created);
+          return;
+        }
+        ref.read(paIncognitoProvider.notifier).setSession(created);
+      } else {
+        await api.endPaIncognito(id);
+        if (mounted) ref.read(paIncognitoProvider.notifier).setSession(null);
+      }
     } catch (error) {
-      if (!mounted) return;
-      final s = AppStrings.of(context);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(s.paNewTopicFailed('$error'))));
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
+      }
     } finally {
       if (mounted) setState(() => _rotatingTopic = false);
     }
@@ -290,6 +286,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(paIncognitoProvider);
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     final stateAsync = ref.watch(paStateProvider);
@@ -327,7 +324,10 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
               child: GlassSegmentedControl<PaCockpitTab>(
                 key: const ValueKey('pa-cockpit-segments'),
                 selected: _tab,
-                onChanged: (next) => setState(() => _tab = next),
+                onChanged: (next) => setState(() {
+                  _chatVisited |= _tab == PaCockpitTab.chat;
+                  _tab = next;
+                }),
                 segments: [
                   (
                     value: PaCockpitTab.chat,
@@ -353,9 +353,15 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
               ),
             ),
             Expanded(
-              child: switch (_tab) {
-                PaCockpitTab.chat =>
-                  paUnsupported
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (_chatVisited || _tab == PaCockpitTab.chat)
+                    Offstage(
+                      offstage: _tab != PaCockpitTab.chat,
+                      child: TickerMode(
+                        enabled: _tab == PaCockpitTab.chat,
+                        child: paUnsupported
                       ? _PaUnsupportedCard(onRetry: _refreshAll)
                       : PaChatStreamView(
                           contextProposal: _contextProposal,
@@ -368,18 +374,25 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                             }
                           },
                         ),
-                PaCockpitTab.tasks => _buildTasksTab(
-                  context,
-                  s,
-                  colors,
-                  paUnsupported: paUnsupported,
-                ),
-                PaCockpitTab.partners =>
-                  paUnsupported
-                      ? _PaUnsupportedCard(onRetry: _refreshAll)
-                      : _buildPartnersTab(context, s, colors),
-                PaCockpitTab.memory => _buildStandardsTab(s),
-              },
+                      ),
+                    ),
+                  if (_tab != PaCockpitTab.chat)
+                    switch (_tab) {
+                      PaCockpitTab.chat => const SizedBox.shrink(),
+                      PaCockpitTab.tasks => _buildTasksTab(
+                        context,
+                        s,
+                        colors,
+                        paUnsupported: paUnsupported,
+                      ),
+                      PaCockpitTab.partners =>
+                        paUnsupported
+                            ? _PaUnsupportedCard(onRetry: _refreshAll)
+                            : _buildPartnersTab(context, s, colors),
+                      PaCockpitTab.memory => _buildStandardsTab(s),
+                    },
+                ],
+              ),
             ),
           ],
         ),
@@ -531,14 +544,16 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                 ),
                 if (showNewTopic) ...[
                   IconButton(
-                    key: const ValueKey('pa-new-topic-button'),
-                    tooltip: s.paNewTopicTooltip,
+                    key: const ValueKey('pa-incognito-button'),
+                    tooltip: ref.watch(paIncognitoProvider) == null
+                        ? s.paIncognito
+                        : s.paReturnMain,
                     constraints: const BoxConstraints.tightFor(
                       width: 36,
                       height: 36,
                     ),
                     padding: EdgeInsets.zero,
-                    onPressed: _rotatingTopic ? null : _rotateNewTopic,
+                    onPressed: _rotatingTopic ? null : _toggleIncognito,
                     icon: _rotatingTopic
                         ? SizedBox(
                             width: 14,
@@ -549,7 +564,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                             ),
                           )
                         : Icon(
-                            Icons.add_comment_outlined,
+                            Icons.visibility_off_outlined,
                             size: 17,
                             color: colors.onSurface,
                           ),

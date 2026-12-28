@@ -30,6 +30,17 @@ async function readJsonBody(req, limit = MAX_BODY_BYTES) {
 export function resolvePaBackendRoute(method, pathname, searchParams) {
   if (!pathname.startsWith(PREFIX + '/')) return null
   const tail = pathname.slice(PREFIX.length + 1)
+  if (method === 'POST' && ['incognito', 'reconcile'].includes(tail)) {
+    return { method, path: '/api/v1/pa/' + tail, hasBody: false }
+  }
+  const incognito = /^incognito\/(\d+)(\/messages)?$/.exec(tail)
+  if (incognito && method === (incognito[2] ? 'POST' : 'DELETE')) {
+    return { method, path: '/api/v1/pa/' + tail, hasBody: method === 'POST' }
+  }
+  const queue = /^sessions\/(\d+)\/queue\/([^/]+)(\/steer)?$/.exec(tail)
+  if (queue && segment(queue[2]) && (queue[3] ? method === 'POST' : ['PATCH', 'DELETE'].includes(method))) {
+    return { method, path: '/api/v1/sessions/' + queue[1] + '/queue/' + segment(queue[2]) + (queue[3] || ''), hasBody: method === 'PATCH' }
+  }
   if (['GET', 'PUT'].includes(method) && (tail === 'config' || tail === 'git' || /^files\/(AGENT|SOP)\.md$/.test(tail))) {
     return { method, path: '/api/v1/pa/' + tail, hasBody: method === 'PUT' }
   }

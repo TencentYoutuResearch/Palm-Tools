@@ -151,7 +151,7 @@ export class AgentRuntimeAdapter {
         if (event.type === 'turn/end' && event.data.reason?.kind === 'completed') {
           void this.scheduleHarnessDigest(session, event).catch(() => {})
         }
-        if (event.type === 'compaction/end') this.digests.compact(session.id)
+        if (event.type === 'compaction/end') this.digests.compact(session.id, this.ctx.get?.('kodeMessagingTools'))
       }
       if (event.type === 'step/start') this.positions.set(session, { turn: event.data.turn, step: event.data.step })
       if (event.type === 'step/end' || event.type === 'turn/end') this.positions.delete(session)
@@ -1248,7 +1248,7 @@ export class AgentRuntimeAdapter {
       completed = true
       if (checkMemory && !readOnlyMemory && turnCompleted && toolsCatalog?.memoryConfig?.auto_digest?.enabled) {
         this.scheduleDigest(agent, { profile: runtime.profile, model: options.model, messages, conclusion, compacted }, toolsCatalog)
-      } else if (compacted) this.digests.compact(agent.id)
+      } else if (compacted) this.digests.compact(agent.id, this.ctx.get?.('kodeMessagingTools'))
       else if (command) this.digests.command(agent.id, command.name)
       else this.digests.drop(agent.id)
       yield { type: 'finish', reason: { kind: 'stop' } }

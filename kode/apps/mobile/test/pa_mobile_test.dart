@@ -434,6 +434,10 @@ class _FakePaApi extends ApiClient {
   }
 
   @override
+  Future<int> startPaIncognito() async => 99999;
+  @override
+  Future<void> endPaIncognito(int id) async {}
+  @override
   Future<PaThreadRotateResponse> rotatePaThread({String? summaryHint}) async {
     _checkSupported();
     rotateThreadCalls.add(summaryHint);
@@ -461,6 +465,7 @@ class _FakePaApi extends ApiClient {
 
   @override
   Future<PaMessageReceipt> sendPaMessage({
+    String? mode,
     required String text,
     required String clientMsgId,
     String? contextProposalId,
@@ -473,6 +478,7 @@ class _FakePaApi extends ApiClient {
     sentMessages.add({
       'text': text,
       'client_msg_id': clientMsgId,
+      'mode': ?mode,
       'context_proposal_id': contextProposalId,
       'target_device_id': targetDeviceId,
       'backend_key': backendKey,
@@ -559,6 +565,7 @@ class _FakePaApi extends ApiClient {
 
   @override
   Future<PaProfile> updatePaProfile({
+    Map<String, PaRuleMeta>? tasteMeta,
     int? expectedVersion,
     Map<String, String>? tasteSlots,
     List<PaDodRule>? dodRules,
@@ -772,6 +779,34 @@ Widget _wrapRouter(
 }
 
 void main() {
+  test('PA rule metadata and compact status survive decoding', () {
+    final profile = PaProfile.fromJson({
+      'taste_meta': {
+        'ui_visual': {
+          'source': 'auto',
+          'locked': true,
+          'previous_value': 'blue',
+        },
+      },
+      'dod_rules': [
+        {
+          'id': 'test',
+          'task_type': 'rust',
+          'rule': 'verify',
+          'meta': {'source': 'approved'},
+        },
+      ],
+    });
+    expect(profile.tasteMeta['ui_visual']!.locked, isTrue);
+    expect(profile.tasteMeta['ui_visual']!.previousValue, 'blue');
+    expect(profile.dodRules.single.toJson()['meta']['source'], 'approved');
+    expect(
+      PaStateResponse.fromJson({
+        'compact_status': {'phase': 'degraded'},
+      }).compactStatus!.phase,
+      'degraded',
+    );
+  });
   _alterCases();
   test('PA protocol DTOs parse full payloads and all 8 taste slots', () {
     final state = PaStateResponse.fromJson({
@@ -1071,96 +1106,121 @@ void main() {
     }
   });
 
-  testWidgets('Plan A single PA Hub entry aggregates counts and opens 4-tab Cockpit', (
-    tester,
-  ) async {
-    final api = _FakePaApi();
-    final router = GoRouter(
-      initialLocation: '/sessions',
-      routes: [
-        GoRoute(path: '/sessions', builder: (_, _) => const SessionsScreen()),
-        GoRoute(
-          path: '/pa',
-          builder: (_, _) => const PaCockpitScreen(),
-          routes: [
-            GoRoute(path: 'memory', builder: (_, _) => const PaMemoryScreen()),
-          ],
+  testWidgets(
+    'Plan A single PA Hub entry aggregates counts and opens 4-tab Cockpit',
+    (tester) async {
+      final api = _FakePaApi();
+      final router = GoRouter(
+        initialLocation: '/sessions',
+        routes: [
+          GoRoute(path: '/sessions', builder: (_, _) => const SessionsScreen()),
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) => const PaCockpitScreen(),
+            routes: [
+              GoRoute(
+                path: 'memory',
+                builder: (_, _) => const PaMemoryScreen(),
+              ),
+            ],
+          ),
+          GoRoute(
+            path: '/memory',
+            builder: (_, _) =>
+                const Scaffold(body: Text('Shared Memory Route')),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      // Redundant home icons and partner task-board link are removed in Plan A.
+      expect(
+        find.byKey(const ValueKey('sessions-bot-tasks-button')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('sessions-memory-button')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('partners-task-board')), findsNothing);
+
+      // PA entry card aggregates 2 PA proposals + 1 BotTask + 1 Shared Memory = 4.
+      expect(find.byKey(const ValueKey('pa-entry-card')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('pa-entry-pending-badge')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('pa-entry-pending-badge')),
+          matching: find.text('4'),
         ),
-        GoRoute(
-          path: '/memory',
-          builder: (_, _) => const Scaffold(body: Text('Shared Memory Route')),
-        ),
-      ],
-    );
-    await tester.pumpWidget(_wrapRouter(api, router: router));
-    await tester.pumpAndSettle();
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('pa-entry-hub-strip')), findsNothing);
+      expect(find.text('已沉淀 0 条 SOP · 4 项提案待审'), findsOneWidget);
 
-    // Redundant home icons and partner task-board link are removed in Plan A.
-    expect(find.byKey(const ValueKey('sessions-bot-tasks-button')), findsNothing);
-    expect(find.byKey(const ValueKey('sessions-memory-button')), findsNothing);
-    expect(find.byKey(const ValueKey('partners-task-board')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('pa-entry-card')));
+      await tester.pumpAndSettle();
 
-    // PA entry card aggregates 2 PA proposals + 1 BotTask + 1 Shared Memory = 4.
-    expect(find.byKey(const ValueKey('pa-entry-card')), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-entry-pending-badge')), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('pa-entry-pending-badge')),
-        matching: find.text('4'),
-      ),
-      findsOneWidget,
-    );
-    expect(find.byKey(const ValueKey('pa-entry-hub-strip')), findsNothing);
-    expect(find.text('已沉淀 0 条 SOP · 4 项提案待审'), findsOneWidget);
+      // 4-segment glass capsule: 对话 / 任务 3 / 伙伴 / 偏好与标准
+      expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-seg-chat')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-seg-tasks')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-seg-partners')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-seg-memory')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-refresh-button')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('pa-memory-archive-button')),
+        findsNothing,
+      );
 
-    await tester.tap(find.byKey(const ValueKey('pa-entry-card')));
-    await tester.pumpAndSettle();
+      // Unified Tasks tab shows BOTH PA proposals and Bot Tasks together.
+      expect(find.text('清理 13 个滞留 worktree'), findsOneWidget);
+      expect(find.text('重构 SessionsScreen 与统一中枢路由'), findsOneWidget);
 
-    // 4-segment glass capsule: 对话 / 任务 3 / 伙伴 / 偏好与标准
-    expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-seg-chat')), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-seg-tasks')), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-seg-partners')), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-seg-memory')), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-refresh-button')), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-memory-archive-button')), findsNothing);
+      // Filter chips switch between 进行中, 等待中, 全部.
+      await tester.tap(
+        find.byKey(const ValueKey('pa-tasks-filter-in_progress')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('运行移动端全量 Widget 回归套件'), findsOneWidget);
+      expect(find.text('清理 13 个滞留 worktree'), findsNothing);
 
-    // Unified Tasks tab shows BOTH PA proposals and Bot Tasks together.
-    expect(find.text('清理 13 个滞留 worktree'), findsOneWidget);
-    expect(find.text('重构 SessionsScreen 与统一中枢路由'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('pa-tasks-filter-waiting')));
+      await tester.pumpAndSettle();
+      expect(find.text('等待真机构建号核验'), findsOneWidget);
 
-    // Filter chips switch between 进行中, 等待中, 全部.
-    await tester.tap(find.byKey(const ValueKey('pa-tasks-filter-in_progress')));
-    await tester.pumpAndSettle();
-    expect(find.text('运行移动端全量 Widget 回归套件'), findsOneWidget);
-    expect(find.text('清理 13 个滞留 worktree'), findsNothing);
+      // Standards tab: archive only, plus a jump entry to shared memory.
+      await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
+      await tester.pumpAndSettle();
+      expect(find.text('偏好与标准'), findsOneWidget);
+      expect(find.text('查看共享记忆库 ↗'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('pa-open-shared-memory')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('pa-mem-sub-pending')), findsNothing);
+      expect(find.byKey(const ValueKey('pa-mem-sub-library')), findsNothing);
+      expect(find.byKey(const ValueKey('pa-mem-sub-archive')), findsNothing);
+      expect(find.byKey(const ValueKey('memory-approve-mem-p1')), findsNothing);
+      expect(find.text('移动端坚持 Apple 毛玻璃与星云柔蓝'), findsNothing);
+      expect(api.reviewedMemoryIds, isEmpty);
+      expect(
+        find.byKey(const ValueKey('pa-taste-slot-ui_visual')),
+        findsOneWidget,
+      );
 
-    await tester.tap(find.byKey(const ValueKey('pa-tasks-filter-waiting')));
-    await tester.pumpAndSettle();
-    expect(find.text('等待真机构建号核验'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('pa-open-shared-memory')));
+      await tester.pumpAndSettle();
+      expect(find.text('Shared Memory Route'), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsNothing);
 
-    // Standards tab: archive only, plus a jump entry to shared memory.
-    await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
-    await tester.pumpAndSettle();
-    expect(find.text('偏好与标准'), findsOneWidget);
-    expect(find.text('查看共享记忆库 ↗'), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-open-shared-memory')), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-mem-sub-pending')), findsNothing);
-    expect(find.byKey(const ValueKey('pa-mem-sub-library')), findsNothing);
-    expect(find.byKey(const ValueKey('pa-mem-sub-archive')), findsNothing);
-    expect(find.byKey(const ValueKey('memory-approve-mem-p1')), findsNothing);
-    expect(find.text('移动端坚持 Apple 毛玻璃与星云柔蓝'), findsNothing);
-    expect(api.reviewedMemoryIds, isEmpty);
-    expect(find.byKey(const ValueKey('pa-taste-slot-ui_visual')), findsOneWidget);
-
-    await tester.tap(find.byKey(const ValueKey('pa-open-shared-memory')));
-    await tester.pumpAndSettle();
-    expect(find.text('Shared Memory Route'), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsNothing);
-
-    expect(find.textContaining('全局'), findsNothing);
-    expect(find.textContaining('Global'), findsNothing);
-  });
+      expect(find.textContaining('全局'), findsNothing);
+      expect(find.textContaining('Global'), findsNothing);
+    },
+  );
 
   test('legacy /pa?tab=memory&sub= deep links still parse', () {
     expect(parsePaCockpitTab('memory'), PaCockpitTab.memory);
@@ -1170,28 +1230,28 @@ void main() {
     expect(parsePaMemorySubTab(null), PaMemorySubTab.pending);
   });
 
-  testWidgets('legacy memory sub tabs land on standards + shared memory entry', (
-    tester,
-  ) async {
-    for (final sub in ['library', 'archive']) {
-      final api = _FakePaApi();
-      final router = GoRouter(
-        initialLocation: '/pa?tab=memory&sub=$sub',
-        routes: [
-          GoRoute(
-            path: '/pa',
-            builder: (_, state) => PaCockpitScreen(
-              initialTab: parsePaCockpitTab(state.uri.queryParameters['tab']),
-              initialMemorySubTab: parsePaMemorySubTab(
-                state.uri.queryParameters['sub'],
+  testWidgets(
+    'legacy memory sub tabs land on standards + shared memory entry',
+    (tester) async {
+      for (final sub in ['library', 'archive']) {
+        final api = _FakePaApi();
+        final router = GoRouter(
+          initialLocation: '/pa?tab=memory&sub=$sub',
+          routes: [
+            GoRoute(
+              path: '/pa',
+              builder: (_, state) => PaCockpitScreen(
+                initialTab: parsePaCockpitTab(state.uri.queryParameters['tab']),
+                initialMemorySubTab: parsePaMemorySubTab(
+                  state.uri.queryParameters['sub'],
+                ),
               ),
             ),
-          ),
-        ],
-      );
-      addTearDown(router.dispose);
-      await tester.pumpWidget(_wrapRouter(api, router: router));
-      await tester.pumpAndSettle();
+          ],
+        );
+        addTearDown(router.dispose);
+        await tester.pumpWidget(_wrapRouter(api, router: router));
+        await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
       expect(find.text('偏好与标准'), findsOneWidget);
@@ -1285,129 +1345,144 @@ void main() {
     await tester.pumpWidget(_wrapRouter(api, router: router));
     await tester.pumpAndSettle();
 
-    // All 8 slots present
-    for (final slot in PaTasteSlot.values) {
+      // All 8 slots present
+      for (final slot in PaTasteSlot.values) {
+        expect(
+          find.byKey(ValueKey('pa-taste-slot-${slot.wireKey}')),
+          findsOneWidget,
+        );
+      }
+
+      // Edit ui_visual slot
+      await tester.tap(find.byKey(const ValueKey('pa-taste-slot-ui_visual')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('pa-slot-editor-ui_visual')),
+        '极简毛玻璃与星云柔蓝',
+      );
+      await tester.tap(find.byKey(const ValueKey('pa-slot-save-button')));
+      await tester.pumpAndSettle();
+      expect(api.profileUpdates.length, 1);
+      expect(api.profileUpdates.first['expected_version'], 3);
+      expect(find.text('极简毛玻璃与星云柔蓝'), findsOneWidget);
+
+      // Scroll to episodes and forget one
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('pa-forget-episode-ep-1')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('pa-forget-episode-ep-1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-forget-episode-ep-1')));
+      await tester.pumpAndSettle();
+      expect(api.deletedEpisodeIds, ['ep-1']);
+      expect(find.byKey(const ValueKey('pa-episode-ep-1')), findsNothing);
+
+      // Clear all episodes
+      await tester.tap(find.byKey(const ValueKey('pa-clear-episodes')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pa-clear-episodes-confirm')));
+      await tester.pumpAndSettle();
+      expect(api.clearEpisodesCalls, 1);
+      expect(find.text('暂无蒸馏记录'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '404 PA-unsupported server still runs Bot Tasks and links Shared Memory',
+    (tester) async {
+      final api = _FakePaApi(unsupported: true);
+      final router = GoRouter(
+        initialLocation: '/pa',
+        routes: [
+          GoRoute(path: '/pa', builder: (_, _) => const PaCockpitScreen()),
+          GoRoute(
+            path: '/pa/memory',
+            builder: (_, _) => const PaMemoryScreen(),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
+
+      // Tasks tab still shows and operates Bot Tasks even when PA returns 404!
+      expect(find.text('重构 SessionsScreen 与统一中枢路由'), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-unsupported-card')), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey('bot-task-approve-bt-plan-1')),
+      );
+      await tester.pumpAndSettle();
+      expect(api.reviewedBotTasks, [(id: 'bt-plan-1', approve: true)]);
+
+      // Chat tab degrades gracefully with unsupported card.
+      await tester.tap(find.byKey(const ValueKey('pa-seg-chat')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('pa-unsupported-card')), findsOneWidget);
+      expect(find.text('当前服务尚未启用 PA'), findsOneWidget);
+
+      // Standards tab does not mix in shared memory review even on PA-404
+      // servers; the jump entry leads to the standalone /memory route instead.
+      await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
+      await tester.pumpAndSettle();
+      expect(find.text('偏好与标准'), findsOneWidget);
       expect(
-        find.byKey(ValueKey('pa-taste-slot-${slot.wireKey}')),
+        find.byKey(const ValueKey('pa-open-shared-memory')),
         findsOneWidget,
       );
-    }
+      expect(find.text('移动端坚持 Apple 毛玻璃与星云柔蓝'), findsNothing);
+      expect(find.byKey(const ValueKey('memory-approve-mem-p1')), findsNothing);
+      expect(find.text('Worktree 清理前需核验会话活跃态'), findsNothing);
+      // The archive body itself still shows the PA unsupported card.
+      expect(
+        find.byKey(const ValueKey('pa-memory-unsupported-card')),
+        findsOneWidget,
+      );
+    },
+  );
 
-    // Edit ui_visual slot
-    await tester.tap(find.byKey(const ValueKey('pa-taste-slot-ui_visual')));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('pa-slot-editor-ui_visual')),
-      '极简毛玻璃与星云柔蓝',
-    );
-    await tester.tap(find.byKey(const ValueKey('pa-slot-save-button')));
-    await tester.pumpAndSettle();
-    expect(api.profileUpdates.length, 1);
-    expect(api.profileUpdates.first['expected_version'], 3);
-    expect(find.text('极简毛玻璃与星云柔蓝'), findsOneWidget);
+  testWidgets(
+    'Session detail settings sheet toggles Private Session via private_scopes',
+    (tester) async {
+      final api = _FakePaApi();
+      final router = GoRouter(
+        initialLocation: '/sessions/42',
+        routes: [
+          GoRoute(
+            path: '/sessions/:id',
+            builder: (_, _) => const SessionDetailScreen(sessionId: 42),
+          ),
+        ],
+      );
+      await tester.pumpWidget(_wrapRouter(api, router: router));
+      await tester.pumpAndSettle();
 
-    // Scroll to episodes and forget one
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('pa-forget-episode-ep-1')),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.tap(find.byKey(const ValueKey('pa-forget-episode-ep-1')));
-    await tester.pumpAndSettle();
-    expect(api.deletedEpisodeIds, ['ep-1']);
-    expect(find.byKey(const ValueKey('pa-episode-ep-1')), findsNothing);
+      // Open session actions sheet via top-right tune button
+      final moreBtn = find.byIcon(Icons.tune_rounded).first;
+      await tester.tap(moreBtn);
+      await tester.pumpAndSettle();
 
-    // Clear all episodes
-    await tester.tap(find.byKey(const ValueKey('pa-clear-episodes')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('pa-clear-episodes-confirm')));
-    await tester.pumpAndSettle();
-    expect(api.clearEpisodesCalls, 1);
-    expect(find.text('暂无蒸馏记录'), findsOneWidget);
-  });
+      final switchFinder = find.byKey(const ValueKey('session-private-switch'));
+      expect(switchFinder, findsOneWidget);
+      expect(find.text('私密会话'), findsOneWidget);
+      expect(find.text('不参与记忆提炼与 PA 活动记录'), findsOneWidget);
 
-  testWidgets('404 PA-unsupported server still runs Bot Tasks and links Shared Memory', (
-    tester,
-  ) async {
-    final api = _FakePaApi(unsupported: true);
-    final router = GoRouter(
-      initialLocation: '/pa',
-      routes: [
-        GoRoute(path: '/pa', builder: (_, _) => const PaCockpitScreen()),
-        GoRoute(path: '/pa/memory', builder: (_, _) => const PaMemoryScreen()),
-      ],
-    );
-    await tester.pumpWidget(_wrapRouter(api, router: router));
-    await tester.pumpAndSettle();
+      await tester.tap(switchFinder);
+      await tester.pumpAndSettle();
 
-    // Tasks tab still shows and operates Bot Tasks even when PA returns 404!
-    expect(find.text('重构 SessionsScreen 与统一中枢路由'), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-unsupported-card')), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('bot-task-approve-bt-plan-1')));
-    await tester.pumpAndSettle();
-    expect(api.reviewedBotTasks, [(id: 'bt-plan-1', approve: true)]);
-
-    // Chat tab degrades gracefully with unsupported card.
-    await tester.tap(find.byKey(const ValueKey('pa-seg-chat')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('pa-unsupported-card')), findsOneWidget);
-    expect(find.text('当前服务尚未启用 PA'), findsOneWidget);
-
-    // Standards tab does not mix in shared memory review even on PA-404
-    // servers; the jump entry leads to the standalone /memory route instead.
-    await tester.tap(find.byKey(const ValueKey('pa-seg-memory')));
-    await tester.pumpAndSettle();
-    expect(find.text('偏好与标准'), findsOneWidget);
-    expect(find.byKey(const ValueKey('pa-open-shared-memory')), findsOneWidget);
-    expect(find.text('移动端坚持 Apple 毛玻璃与星云柔蓝'), findsNothing);
-    expect(find.byKey(const ValueKey('memory-approve-mem-p1')), findsNothing);
-    expect(find.text('Worktree 清理前需核验会话活跃态'), findsNothing);
-    // The archive body itself still shows the PA unsupported card.
-    expect(
-      find.byKey(const ValueKey('pa-memory-unsupported-card')),
-      findsOneWidget,
-    );
-  });
-
-  testWidgets('Session detail settings sheet toggles Private Session via private_scopes', (
-    tester,
-  ) async {
-    final api = _FakePaApi();
-    final router = GoRouter(
-      initialLocation: '/sessions/42',
-      routes: [
-        GoRoute(
-          path: '/sessions/:id',
-          builder: (_, _) => const SessionDetailScreen(sessionId: 42),
+      expect(api.profileUpdates.length, 1);
+      final scopes =
+          api.profileUpdates.first['private_scopes'] as List<PaPrivateScope>;
+      expect(
+        scopes.any(
+          (s) => s.scopeKind == 'session' && s.scopeId == '42' && s.paPrivate,
         ),
-      ],
-    );
-    await tester.pumpWidget(_wrapRouter(api, router: router));
-    await tester.pumpAndSettle();
-
-    // Open session actions sheet via top-right tune button
-    final moreBtn = find.byIcon(Icons.tune_rounded).first;
-    await tester.tap(moreBtn);
-    await tester.pumpAndSettle();
-
-    final switchFinder = find.byKey(const ValueKey('session-private-switch'));
-    expect(switchFinder, findsOneWidget);
-    expect(find.text('私密会话'), findsOneWidget);
-    expect(find.text('不参与记忆提炼与 PA 活动记录'), findsOneWidget);
-
-    await tester.tap(switchFinder);
-    await tester.pumpAndSettle();
-
-    expect(api.profileUpdates.length, 1);
-    final scopes =
-        api.profileUpdates.first['private_scopes'] as List<PaPrivateScope>;
-    expect(
-      scopes.any(
-        (s) => s.scopeKind == 'session' && s.scopeId == '42' && s.paPrivate,
-      ),
-      isTrue,
-    );
-  });
+        isTrue,
+      );
+    },
+  );
 
   testWidgets(
     'PA Chat renders live streaming assistant replies, deduplicates user echoes, and switches session model',
@@ -1857,24 +1932,20 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('上一轮话题的详细讨论记录'), findsOneWidget);
-      expect(find.byKey(const ValueKey('pa-new-topic-button')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-incognito-button')), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('pa-new-topic-button')));
+      await tester.tap(find.byKey(const ValueKey('pa-incognito-button')));
       await tester.pumpAndSettle();
 
-      expect(api.rotateThreadCalls.length, 1);
-      expect(find.text('已归档至记忆，开启新话题'), findsOneWidget);
-      expect(find.text('上一轮话题的详细讨论记录'), findsNothing);
-      expect(find.byKey(const ValueKey('pa-chat-welcome')), findsOneWidget);
-      expect(find.byKey(const ValueKey('pa-quick-prompt-0')), findsOneWidget);
-      expect(find.byKey(const ValueKey('pa-quick-prompt-1')), findsOneWidget);
-      expect(find.byKey(const ValueKey('pa-quick-prompt-2')), findsOneWidget);
-
-      // Tap a one-tap quick prompt -> sends directly.
-      await tester.tap(find.byKey(const ValueKey('pa-quick-prompt-0')));
+      expect(api.rotateThreadCalls, isEmpty);
+      expect(find.byKey(const ValueKey('pa-incognito-banner')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('pa-chat-mention-button')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('pa-incognito-button')));
       await tester.pumpAndSettle();
-      expect(api.sentMessages.length, 1);
-      expect(api.sentMessages.first['text'], '梳理今天各设备伙伴的进展与阻塞');
+      expect(find.text('上一轮话题的详细讨论记录'), findsOneWidget);
     },
   );
 

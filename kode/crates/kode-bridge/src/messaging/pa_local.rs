@@ -17,6 +17,11 @@ use serde_json::{json, Value};
 use super::Hub;
 use crate::{ApiError, Ctx};
 
+mod experience;
+pub(crate) use experience::{incognito, incognito_message, close_incognito, reconcile, register_incognito, is_incognito};
+pub(super) use experience::learn;
+use experience::*;
+
 const DOCUMENT: &str = "pa-local";
 /// PA main sessions start with full access. `bypassPermissions` is the DSH/Kode
 /// session/delegation enum; runtime sessions map it to `danger-full-access`.
@@ -27,6 +32,9 @@ pub(super) static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct LocalState {
+    last_compact_seq: u64,
+    pending_full_reinject: bool,
+    last_compact_summary: Option<PaCompactStatusPayload>,
     pa_main_session_id: Option<String>,
     pa_session_marker: Option<String>,
     awaiting_rotated_turn: bool,
@@ -613,10 +621,18 @@ fn recover_session(ctx: &Ctx, store: &super::store::Store) -> Result<LocalState,
         }
         state.injected_profile_snapshot = None;
         state.injected_profile_version = 0;
+        state.pending_full_reinject = false;
+        state.last_compact_summary = None;
         save(store, revision, &state)?;
         crate::cloud_sync::CloudSyncManager::notify_pa_changed(ctx);
     }
     Ok(state)
+}
+
+pub(super) fn compact_status(hub: &Hub, id: u64) -> Option<Value> {
+    let (_, state) = load(&hub.store).ok()?;
+    (state.pa_main_session_id.as_deref() == Some(&id.to_string()))
+        .then(|| state.last_compact_summary.map(|status| json!(status))).flatten()
 }
 
 pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Value>, ApiError> {
@@ -659,6 +675,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
             "backend_key": state.default_backend_key, "model": state.default_model,
             "reasoning_effort": state.default_reasoning_effort
         },
+        "compact_status": state.last_compact_summary,
         "snapshot": snapshot, "devices": devices,
         "pending_inbox_count": state.inbox.len().saturating_sub(state.receipts.len()), "pending_proposals_count": pending_proposals_count
     });
@@ -668,6 +685,7 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
 
 #[derive(Deserialize)]
 pub(crate) struct MessageRequest {
+    mode: Option<String>,
     text: String,
     client_msg_id: String,
     context_proposal_id: Option<String>,
@@ -689,7 +707,9 @@ pub(crate) async fn message(
         return Err(ApiError::BadRequest("invalid PA message".into()));
     }
     let local = LocalStore::open(&ctx)?;
+    kode_relay_protocol::InputMode::parse(input.mode.as_deref()).map_err(ApiError::BadRequest)?;
     let proposed = PaInboxMessage {
+        mode: input.mode,
         message_id: uuid::Uuid::new_v4().to_string(),
         client_msg_id: input.client_msg_id,
         text: input.text,
@@ -1096,15 +1116,39 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     } else {
         None
     };
+    let reinject = state.pending_full_reinject && current.as_ref().is_some_and(|id| {
+        let routing = super::memory_routing::Routing::new(hub, &crate::resolve_memory_root());
+        !private_host_session(hub, &routing.session_aliases(id), routing.session_workspace(id).unwrap_or(""))
+    });
     let receipt = if let Some(id) = current {
         let previous = state.injected_profile_snapshot.unwrap_or_default();
-        let prompt = injected.delta(&previous, injected_version)
-            .map_or_else(|| prompt.clone(), |delta| format!("{delta}{prompt}"));
+        let prompt = if reinject {
+            format!("{}{prompt}", full_prompt(&injected, injected_version, &reconcile_tasks(ctx, hub)))
+        } else {
+            injected.delta(&previous, injected_version)
+                .map_or_else(|| prompt.clone(), |delta| format!("{delta}{prompt}"))
+        };
         let Json(mut session) = hosted::get_session_route(Extension(ctx.clone()), Path(id.clone())).await?;
-        hosted::post_input_route(
+        let send = |mode| hosted::post_input_route(
             Extension(ctx.clone()), Path(id.clone()),
-            Json(crate::InputReq { text: Some(prompt), bytes_b64: None, mode: None }),
-        ).await?;
+            Json(crate::InputReq { text: Some(prompt.clone()), bytes_b64: None, mode }),
+        );
+        let fallback = message.mode.as_deref() == Some("steer") && session["steering_available"] == false;
+        let mut sent = send(if fallback { Some("queue".into()) } else { message.mode.clone() }).await;
+        if fallback { session["steer_fallback"] = json!(true); }
+        if message.mode.as_deref() == Some("steer") && matches!(&sent, Err(ApiError::BadRequest(reason)) if reason.contains("steer_unsupported")) {
+            sent = send(Some("queue".into())).await;
+            session["steer_fallback"] = json!(true);
+        }
+        if let Err(error) = sent {
+            if reinject {
+                let _write = WRITES.lock().await;
+                let (revision, mut saved) = load(&hub.store)?;
+                publish_status(ctx, id.parse().map_err(fail)?, &mut saved, "degraded");
+                save(&hub.store, revision, &saved)?;
+            }
+            return Err(error);
+        }
         session["id"] = json!(id.parse::<u64>().map_err(fail)?);
         session
     } else {
@@ -1139,6 +1183,10 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
     let session_id = receipt["id"].as_u64().ok_or_else(|| fail("missing PA session id"))?;
     let _write = WRITES.lock().await;
     let (revision, mut state) = load(&hub.store)?;
+    if reinject {
+        state.pending_full_reinject = false;
+        publish_status(ctx, session_id, &mut state, "reinjected");
+    }
     state.pa_session_marker = Some(session_id.to_string());
     state.pa_main_session_id = Some(session_id.to_string());
     state.awaiting_rotated_turn = false;
@@ -1166,7 +1214,7 @@ async fn enqueue(store: &super::store::Store, message: PaInboxMessage) -> Result
         .iter()
         .find(|old| old.client_msg_id == message.client_msg_id)
     {
-        if old.text != message.text
+        if old.text != message.text || old.mode != message.mode
             || old.target_device_id != message.target_device_id
             || old.context_proposal_id != message.context_proposal_id
             || old.backend_key != message.backend_key
@@ -1187,8 +1235,11 @@ async fn enqueue(store: &super::store::Store, message: PaInboxMessage) -> Result
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct ProfileInput {
+    #[serde(default)]
+    replace_dod: bool,
     #[serde(default, alias = "version")]
     expected_version: Option<i64>,
+    taste_meta: Option<kode_relay_protocol::PaTasteMeta>,
     taste_slots: Option<PaTasteProfile>,
     dod_rules: Option<Vec<PaDodRule>>,
     private_scopes: Option<Vec<PaPrivateScope>>,
@@ -1198,7 +1249,9 @@ pub(crate) async fn profile(
     Extension(ctx): Extension<Arc<Ctx>>,
 ) -> Result<Json<PaCognitiveProfile>, ApiError> {
     let local = LocalStore::open(&ctx)?;
-    sync_profile(&ctx, &local.store).await.map(Json)
+    let mut profile = sync_profile(&ctx, &local.store).await?;
+    profile.dod_rules = PaProfilePromptSlice::capture(&profile, &local.store).dod_rules;
+    Ok(Json(profile))
 }
 
 #[cfg(test)]
@@ -1212,20 +1265,20 @@ pub(crate) fn read_cached_profile(ctx: &Ctx) -> PaCognitiveProfile {
 /// client; the host re-checks the full scope list before admitting anything.
 pub(super) fn private_session_ids(hub: &Hub) -> Vec<String> {
     use kode_relay_protocol::PaPrivateScopeKind;
-    let Ok((_, state)) = load(&hub.store) else {
-        return Vec::new();
-    };
-    if state.profile.private_scopes.is_empty() {
-        return Vec::new();
+    let mut ids: Vec<_> = INCOGNITO_SESSIONS.read().iter().cloned().collect();
+    if let Ok((_, state)) = load(&hub.store) {
+        if !state.profile.private_scopes.is_empty() {
+            let routing = super::memory_routing::Routing::new(hub, &crate::resolve_memory_root());
+            for scope in state.profile.private_scopes {
+                if scope.pa_private && scope.scope_kind == PaPrivateScopeKind::Session {
+                    ids.extend(routing.session_aliases(&scope.scope_id));
+                }
+            }
+        }
     }
-    let routing = super::memory_routing::Routing::new(hub, &crate::resolve_memory_root());
-    state
-        .profile
-        .private_scopes
-        .iter()
-        .filter(|scope| scope.pa_private && scope.scope_kind == PaPrivateScopeKind::Session)
-        .flat_map(|scope| routing.session_aliases(&scope.scope_id))
-        .collect()
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 /// Last-resort gate for host-side memory pipelines (auto digest, user norms).
@@ -1235,6 +1288,7 @@ pub(super) fn private_host_session(
     aliases: &[String],
     workspace: &str,
 ) -> bool {
+    if aliases.iter().any(|id| is_incognito(id)) { return true; }
     let Ok((_, state)) = load(&hub.store) else {
         return false;
     };
@@ -1262,7 +1316,9 @@ async fn sync_profile(ctx: &Ctx, store: &super::store::Store) -> Result<PaCognit
             || state.profile.taste_slots.values().any(|text| !text.is_empty()))
     {
         state.dirty_profile_ops.push_back(ProfileInput {
+            replace_dod: false,
             expected_version: Some(0),
+            taste_meta: Some(state.profile.taste_meta.clone()),
             taste_slots: Some(state.profile.taste_slots.clone()),
             dod_rules: Some(state.profile.dod_rules.clone()),
             private_scopes: Some(state.profile.private_scopes.clone()),
@@ -1293,6 +1349,7 @@ async fn sync_profile(ctx: &Ctx, store: &super::store::Store) -> Result<PaCognit
     if can_apply_remote && old_version.is_none_or(|version| cloud.version >= version) {
         state.relay_profile_version = Some(cloud.version);
         state.profile.version = cloud.version;
+        state.profile.taste_meta = cloud.taste_meta.clone();
         state.profile.taste_slots = cloud.taste_slots.clone();
         state.profile.dod_rules = cloud.dod_rules.clone();
         state.profile.private_scopes = cloud.private_scopes.clone();
@@ -1424,13 +1481,16 @@ pub(crate) async fn update_profile(
         .map(|version| version + 1).or(state.relay_profile_version).unwrap_or(0);
     op.expected_version = Some(relay_version);
     let tastes = input.taste_slots.unwrap_or_default();
-    state.profile.taste_slots.extend(tastes.clone());
+    apply_tastes(&mut state.profile, &tastes, input.taste_meta.unwrap_or_default())?;
+    if op.taste_slots.is_some() || op.taste_meta.is_some() {
+        op.taste_meta = Some(state.profile.taste_meta.clone());
+    }
     PaCognitiveProfile::validate_taste_slots(&state.profile.taste_slots)
         .map_err(|error| ApiError::BadRequest(error.into()))?;
     let rules = input.dod_rules.unwrap_or_default();
     if rules.iter().any(|r| {
         r.id.trim().is_empty() || r.task_type.trim().is_empty() || r.rule.trim().is_empty()
-    }) || tastes.values().any(|value| value.trim().is_empty())
+    })
     {
         return Err(ApiError::BadRequest(
             "PA rule text and identifiers are required".into(),
@@ -1452,10 +1512,25 @@ pub(crate) async fn update_profile(
     // The account/relay profile is the single source of truth. PA preferences
     // used to be mirrored into kode-memory facts here; those mirrors stay in
     // old vaults as read-only compatibility rows and are hidden from the owner.
-    for (slot, text) in tastes {
-        state.profile.taste_slots.insert(slot, text);
+    // Approved rules also participate in prompt capture. Commit edits to both
+    // documents atomically so a later capture cannot resurrect deleted rules.
+    let approved = if op.dod_rules.is_some() {
+        let doc = local.store.document("pa-dod").map_err(fail)?;
+        let existing: Vec<PaDodRule> = if doc["value"].is_null() { Vec::new() }
+            else { serde_json::from_value(doc["value"].clone()).map_err(fail)? };
+        for rule in &existing {
+            state.profile.dod_rules.retain(|old| old.id != rule.id);
+            state.profile.dod_rules.push(rule.clone());
+        }
+        Some((doc["revision"].as_u64().unwrap_or_default(), existing))
+    } else { None };
+    if input.replace_dod && op.dod_rules.is_some() {
+        state.profile.dod_rules.retain(|old| rules.iter().any(|new| old.id == new.id));
     }
-    for rule in rules {
+    for mut rule in rules {
+        let old = state.profile.dod_rules.iter().find(|r| r.id == rule.id);
+        rule.meta = Some(rule_meta(old.and_then(|r| r.meta.as_ref()), rule.meta,
+            old.map(|r| r.rule.as_str()).unwrap_or_default(), &rule.rule)?);
         state.profile.dod_rules.retain(|old| old.id != rule.id);
         state.profile.dod_rules.push(rule);
     }
@@ -1464,7 +1539,16 @@ pub(crate) async fn update_profile(
     }
     state.dirty_profile_ops.push_back(op);
     state.profile.version += 1;
-    save(&local.store, revision, &state)?;
+    if let Some((version, existing)) = approved.filter(|(_, rules)| !rules.is_empty()) {
+        let updated: Vec<_> = state.profile.dod_rules.iter()
+            .filter(|r| existing.iter().any(|old| old.id == r.id)).collect();
+        local.store.save_documents([
+            (DOCUMENT, revision, json!(state)),
+            ("pa-dod", version, json!(updated)),
+        ]).map_err(fail)?;
+    } else {
+        save(&local.store, revision, &state)?;
+    }
     drop(_write);
     let hub = ctx.node_hub.lock().upgrade();
     if let Some(hub) = hub {
@@ -1620,6 +1704,19 @@ pub(super) fn observe(hub: &Arc<Hub>, ctx: &Arc<Ctx>) {
             let (Some(hub), Some(ctx)) = (hub.upgrade(), ctx.upgrade()) else {
                 break;
             };
+            if is_incognito(&event.session_id.to_string()) {
+                let uuid = event.payload["session_uuid"].as_str().map(str::to_owned)
+                    .or_else(|| ctx.sessions.lock().get(&event.session_id)?.session_id.clone());
+                if let Some(uuid) = uuid {
+                    register_incognito(event.session_id, Some(&uuid));
+                }
+                continue;
+            }
+            if matches!(event.r#type.as_str(), "compact_boundary" | "thread/compacted" | "compaction/end")
+                || event.payload["type"] == "compact_boundary" {
+                let _ = compact(&ctx, &hub, &event).await;
+                continue;
+            }
             if matches!(event.r#type.as_str(), "session.created" | "session.exited") {
                 crate::cloud_sync::CloudSyncManager::notify_pa_changed(&ctx);
             }
@@ -2026,6 +2123,7 @@ done
         ).unwrap();
         let (_, mut state) = load(&hub.store).unwrap();
         state.profile.dod_rules.push(PaDodRule {
+            meta: None,
             id: "rust".into(), task_type: "rust".into(), rule: "Old Rust rule".into(),
         });
         save(&hub.store, 0, &state).unwrap();
@@ -2192,6 +2290,7 @@ pub(crate) async fn review_local(
     let proposal = super::ext::pa_review(hub, id, &input.action, input.expected_version)?;
     if input.action == "discuss_with_pa" {
         let proposed = PaInboxMessage {
+            mode: None,
             message_id: uuid::Uuid::new_v4().to_string(),
             client_msg_id: uuid::Uuid::new_v4().to_string(),
             text: format!("Discuss proposal {id}. Evidence: {}", proposal.evidence),
@@ -2333,6 +2432,7 @@ pub(super) fn restore_git_profile(
     p.active_threads.clear();
     let mut local = state.profile;
     local.version = p.version;
+    local.taste_meta = p.taste_meta.clone();
     local.taste_slots = p.taste_slots.clone();
     local.private_scopes = p.private_scopes.clone();
     local.dod_rules = p.dod_rules.clone();
@@ -2340,8 +2440,10 @@ pub(super) fn restore_git_profile(
     state.profile = local;
     state.dirty_profile_ops.clear();
     state.dirty_profile_ops.push_back(ProfileInput {
+            replace_dod: false,
         expected_version: Some(state.relay_profile_version.unwrap_or(0)),
-        taste_slots: Some(state.profile.taste_slots.clone()),
+        taste_meta: Some(state.profile.taste_meta.clone()),
+            taste_slots: Some(state.profile.taste_slots.clone()),
         dod_rules: Some(state.profile.dod_rules.clone()),
         private_scopes: Some(state.profile.private_scopes.clone()),
     });

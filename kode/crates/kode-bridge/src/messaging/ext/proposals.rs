@@ -770,7 +770,14 @@ pub(super) fn review_at_version(
             }
             json!(roles)
         } else {
-            config.clone()
+            let mut config = config.clone();
+            if let Some(rules) = config.as_array_mut() {
+                for rule in rules {
+                    rule["meta"] = json!({"source":"approved","updated_at_ms":now,"revision_id":id,
+                        "evidence":proposal["title"].as_str().unwrap_or_default()});
+                }
+            }
+            config
         };
         let scope = config.as_array().and_then(|items| items.first())
             .and_then(|item| item["task_type"].as_str()).unwrap_or("*");

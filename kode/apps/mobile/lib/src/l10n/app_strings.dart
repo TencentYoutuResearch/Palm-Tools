@@ -142,6 +142,27 @@ class AppStrings {
   String get paDodRules => _zh ? '验证规则' : 'Verification Rules';
   String get paActiveThreads => _zh ? '活跃主线' : 'Active Threads';
   String get paEpisodes => _zh ? '蒸馏记录' : 'Distilled Episodes';
+  String get paIncognito => _zh ? '无痕会话' : 'Incognito chat';
+  String get paReturnMain => _zh ? '回到主线' : 'Return to main chat';
+  String get paAutoEmpty => _zh
+      ? '使用中自动沉淀，无需手动填写'
+      : 'Preferences are learned as you work. No setup needed.';
+  String get paManualAdd => _zh ? '手动补充偏好' : 'Add preferences manually';
+  String get paQueue => _zh ? '排队发送' : 'Queue message';
+  String get paSteerFallback =>
+      _zh ? '不支持插话，已排队' : 'Steering unavailable. Message queued.';
+  String get paSteer => _zh ? '插话' : 'Steer';
+  String get paRetryRestore => _zh ? '重试重注' : 'Retry restore';
+  String paCompact(String phase) => switch (phase) {
+    'reinjected' => _zh ? '已恢复上下文' : 'Context restored',
+    'degraded' => _zh ? '恢复失败' : 'Restore failed',
+    _ => _zh ? '正在整理上下文' : 'Compacting context',
+  };
+  String paSource(String source) => switch (source) {
+    'auto' => _zh ? '自动沉淀' : 'Learned',
+    'approved' => _zh ? '审批' : 'Approved',
+    _ => _zh ? '手动' : 'Manual',
+  };
   String get paPrivateSession => _zh ? '私密会话' : 'Private Session';
   String get paPrivateSessionSubtitle =>
       _zh ? '不参与记忆提炼与 PA 活动记录' : 'Excluded from memory extraction and PA activity logs';

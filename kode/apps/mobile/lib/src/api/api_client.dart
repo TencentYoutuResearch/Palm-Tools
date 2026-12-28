@@ -1295,6 +1295,35 @@ class ApiClient {
 
   /// `POST /api/v1/pa/threads/rotate` — archives the current PA thread to
   /// memory and resets the active session cursor for a fresh topic.
+  Future<int> startPaIncognito() async {
+    final r = await _dio.post('/api/v1/pa/incognito');
+    _check(r);
+    return int.parse(r.data['incognito_session_id'].toString());
+  }
+
+  Future<void> endPaIncognito(int id) async {
+    final r = await _dio.delete('/api/v1/pa/incognito/$id');
+    _check(r);
+  }
+
+  Future<PaMessageReceipt> sendIncognito(
+    int id,
+    String text,
+    String? mode,
+  ) async {
+    final r = await _dio.post(
+      '/api/v1/pa/incognito/$id/messages',
+      data: {'text': text, 'mode': ?mode},
+    );
+    _check(r);
+    return PaMessageReceipt.fromJson(Map<String, dynamic>.from(r.data));
+  }
+
+  Future<void> reconcilePa() async {
+    final r = await _dio.post('/api/v1/pa/reconcile');
+    _check(r);
+  }
+
   Future<PaThreadRotateResponse> rotatePaThread({String? summaryHint}) async {
     final trimmed = summaryHint?.trim();
     final resp = await _dio.post(
@@ -1313,6 +1342,7 @@ class ApiClient {
 
   /// `POST /api/v1/pa/messages` — accepts 200 (dispatched) or 202 (queued_offline).
   Future<PaMessageReceipt> sendPaMessage({
+    String? mode,
     required String text,
     required String clientMsgId,
     String? contextProposalId,
@@ -1326,6 +1356,7 @@ class ApiClient {
       data: {
         'text': text,
         'client_msg_id': clientMsgId,
+        'mode': ?mode,
         if (contextProposalId != null && contextProposalId.isNotEmpty)
           'context_proposal_id': contextProposalId,
         if (targetDeviceId != null && targetDeviceId.isNotEmpty)
@@ -1397,6 +1428,7 @@ class ApiClient {
 
   /// `PUT /api/v1/pa/profile`.
   Future<PaProfile> updatePaProfile({
+    Map<String, PaRuleMeta>? tasteMeta,
     int? expectedVersion,
     Map<String, String>? tasteSlots,
     List<PaDodRule>? dodRules,
@@ -1407,6 +1439,9 @@ class ApiClient {
       data: {
         'expected_version': ?expectedVersion,
         'taste_slots': ?tasteSlots,
+        if (tasteMeta != null)
+          'taste_meta': tasteMeta.map((k, v) => MapEntry(k, v.toJson())),
+        if (dodRules != null) 'replace_dod': true,
         if (dodRules != null)
           'dod_rules': [for (final rule in dodRules) rule.toJson()],
         if (privateScopes != null)

@@ -274,16 +274,20 @@ class PaProfileNotifier extends AsyncNotifier<PaLoadResult<PaProfile>> {
     state = await AsyncValue.guard(() => _fetch(api));
   }
 
-  Future<PaProfile> saveTasteSlot(PaTasteSlot slot, String value) async {
+  Future<PaProfile> saveTasteSlot(
+    PaTasteSlot slot,
+    String value, {
+    PaRuleMeta? meta,
+  }) async {
     final api = ref.read(apiClientProvider);
     if (api == null) throw ApiException(0, 'offline', 'No active endpoint');
     final current = state.valueOrNull?.data ?? PaProfile.empty();
-    final nextSlots = Map<String, String>.from(current.tasteSlots)
-      ..[slot.wireKey] = value.trim();
+    final nextSlots = <String, String>{}..[slot.wireKey] = value.trim();
     try {
       final updated = await api.updatePaProfile(
         expectedVersion: current.version,
         tasteSlots: nextSlots,
+        tasteMeta: meta == null ? null : {slot.wireKey: meta},
       );
       state = AsyncData(PaLoadResult.ready(updated));
       return updated;
@@ -517,6 +521,34 @@ final paDiscoveredSessionIdProvider = StateProvider<int?>((ref) {
 
 /// Active persistent PA session ID, preferring authoritative `pa_state`
 /// cursor and falling back to the fast-path ID returned by `POST /pa/messages`.
+class PaIncognitoNotifier extends AutoDisposeNotifier<int?> {
+  @override
+  int? build() {
+    final api = ref.watch(apiClientProvider);
+    int? current;
+    listenSelf((previous, next) => current = next);
+    ref.onDispose(() {
+      final id = current;
+      if (id != null && api != null) {
+        unawaited(api.endPaIncognito(id).catchError((_) {}));
+      }
+    });
+    return null;
+  }
+
+  void setSession(int? id) => state = id;
+}
+
+final paIncognitoProvider =
+    NotifierProvider.autoDispose<PaIncognitoNotifier, int?>(
+      PaIncognitoNotifier.new,
+    );
+
+final paVisibleSessionProvider = Provider.autoDispose<int?>(
+  (ref) =>
+      ref.watch(paIncognitoProvider) ?? ref.watch(paActiveSessionIdProvider),
+);
+
 final paActiveSessionIdProvider = Provider<int?>((ref) {
   final fromState = ref.watch(paStateProvider).valueOrNull?.data?.activeSessionId;
   if (fromState != null) return fromState;
@@ -580,6 +612,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
   }
 
   Future<PaMessageReceipt?> send({
+    String? mode,
     required String text,
     PaProposal? contextProposal,
     String? targetDeviceId,
@@ -607,6 +640,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
     state = [...state, pending];
     try {
       final receipt = await api.sendPaMessage(
+        mode: mode,
         text: trimmed,
         clientMsgId: clientMsgId,
         contextProposalId: contextProposal?.id,

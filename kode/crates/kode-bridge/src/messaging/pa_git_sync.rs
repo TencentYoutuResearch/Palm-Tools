@@ -659,6 +659,7 @@ mod tests {
         fs::write(dir.join("reflections/2026-12-20.json"), "{}").unwrap();
         let mut profile = pa_local::git_profile(&ha).unwrap();
         profile.dod_rules.push(kode_relay_protocol::PaDodRule {
+            meta: None,
             id: "test".into(),
             task_type: "test".into(),
             rule: "verify".into(),

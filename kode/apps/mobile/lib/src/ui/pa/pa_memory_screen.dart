@@ -338,186 +338,180 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
         ),
       ),
       data: (result) {
-                  if (result.unsupported) {
-                    return ListView(
-                      padding: const EdgeInsets.all(16),
-                      children: [
-                        GlassSurface(
-                          key: const ValueKey('pa-memory-unsupported-card'),
-                          radius: 18,
-                          blur: false,
-                          padding: const EdgeInsets.all(18),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                s.paUnsupportedTitle,
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w700,
-                                  color: colors.onSurface,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                s.paUnsupportedBody,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  height: 1.45,
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
+        if (result.unsupported) {
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              GlassSurface(
+                key: const ValueKey('pa-memory-unsupported-card'),
+                radius: 18,
+                blur: false,
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.paUnsupportedTitle,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      s.paUnsupportedBody,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.45,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+        final profile = result.data ?? PaProfile.empty();
+        final revisionsResult = revisionsAsync.valueOrNull;
+        final revisions = revisionsResult?.data ?? const <PaRevisionRecord>[];
+        final showRevisions = revisionsResult?.unsupported != true;
+        return RefreshIndicator(
+          onRefresh: _refreshMemoryArchive,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+            children: [
+              if (_profileConflict != null) ...[
+                _buildProfileConflictBanner(context, s),
+                const SizedBox(height: 12),
+              ],
+              _sectionHeader(
+                context,
+                s.paTasteCards,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      key: const ValueKey('pa-profile-version-badge'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(7),
+                        color: colors.primary.withValues(
+                          alpha: colors.brightness == Brightness.dark
+                              ? .16
+                              : .10,
                         ),
-                      ],
-                    );
-                  }
-                  final profile = result.data ?? PaProfile.empty();
-                  final revisionsResult = revisionsAsync.valueOrNull;
-                  final revisions =
-                      revisionsResult?.data ?? const <PaRevisionRecord>[];
-                  final showRevisions =
-                      revisionsResult?.unsupported != true;
-                  return RefreshIndicator(
-                    onRefresh: _refreshMemoryArchive,
-                    child: ListView(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-                      children: [
-                        if (_profileConflict != null) ...[
-                          _buildProfileConflictBanner(context, s),
-                          const SizedBox(height: 12),
-                        ],
-                        _sectionHeader(
-                          context,
-                          s.paTasteCards,
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                key: const ValueKey('pa-profile-version-badge'),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(7),
-                                  color: colors.primary.withValues(
-                                    alpha:
-                                        colors.brightness == Brightness.dark
-                                        ? .16
-                                        : .10,
-                                  ),
-                                ),
-                                child: Text(
-                                  s.paProfileVersionBadge(profile.version),
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: colors.primary,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                '8',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
+                      ),
+                      child: Text(
+                        s.paProfileVersionBadge(profile.version),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: colors.primary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
-                        _buildTasteGrid(context, s, profile),
-                        if (showRevisions) ...[
-                          const SizedBox(height: 18),
-                          _sectionHeader(
-                            context,
-                            s.paRevisionsTitle,
-                            trailing: Text(
-                              '${revisions.length}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '8',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _buildTasteGrid(context, s, profile),
+              if (showRevisions) ...[
+                const SizedBox(height: 18),
+                _sectionHeader(
+                  context,
+                  s.paRevisionsTitle,
+                  trailing: Text(
+                    '${revisions.length}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                _buildRevisionsSection(context, s, revisions),
+              ],
+              const SizedBox(height: 18),
+              _sectionHeader(
+                context,
+                s.paDodRules,
+                trailing: InkWell(
+                  key: const ValueKey('pa-add-dod-rule'),
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => _editDodRule(existing: profile.dodRules),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      '+ ${s.paAddDodRule}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: colors.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              _buildDodSection(context, s, profile.dodRules),
+              const SizedBox(height: 18),
+              _sectionHeader(
+                context,
+                s.paActiveThreads,
+                trailing: Text(
+                  '${profile.activeThreads.length}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              _buildActiveThreads(context, s, profile.activeThreads),
+              const SizedBox(height: 18),
+              _sectionHeader(
+                context,
+                s.paEpisodes,
+                trailing: profile.episodes.isEmpty
+                    ? null
+                    : InkWell(
+                        key: const ValueKey('pa-clear-episodes'),
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: _clearAllEpisodes,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
                           ),
-                          _buildRevisionsSection(context, s, revisions),
-                        ],
-                        const SizedBox(height: 18),
-                        _sectionHeader(
-                          context,
-                          s.paDodRules,
-                          trailing: InkWell(
-                            key: const ValueKey('pa-add-dod-rule'),
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: () =>
-                                _editDodRule(existing: profile.dodRules),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              child: Text(
-                                '+ ${s.paAddDodRule}',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: colors.primary,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        _buildDodSection(context, s, profile.dodRules),
-                        const SizedBox(height: 18),
-                        _sectionHeader(
-                          context,
-                          s.paActiveThreads,
-                          trailing: Text(
-                            '${profile.activeThreads.length}',
+                          child: Text(
+                            s.paClearEpisodes,
                             style: TextStyle(
                               fontSize: 12,
-                              color: colors.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                              color: colors.primary,
                             ),
                           ),
                         ),
-                        _buildActiveThreads(context, s, profile.activeThreads),
-                        const SizedBox(height: 18),
-                        _sectionHeader(
-                          context,
-                          s.paEpisodes,
-                          trailing: profile.episodes.isEmpty
-                              ? null
-                              : InkWell(
-                                  key: const ValueKey('pa-clear-episodes'),
-                                  borderRadius: BorderRadius.circular(8),
-                                  onTap: _clearAllEpisodes,
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    child: Text(
-                                      s.paClearEpisodes,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: colors.primary,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                        ),
-                        _buildEpisodes(context, s, profile.episodes),
-                      ],
-                    ),
-                  );
-                },
+                      ),
+              ),
+              _buildEpisodes(context, s, profile.episodes),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -668,77 +662,94 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
     PaProfile profile,
   ) {
     final colors = Theme.of(context).colorScheme;
-    const slots = PaTasteSlot.values;
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: slots.length,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        crossAxisSpacing: 8,
-        mainAxisSpacing: 8,
-        childAspectRatio: 2.05,
-      ),
-      itemBuilder: (context, index) {
-        final slot = slots[index];
-        final value = profile.slotValue(slot);
-        return GlassSurface(
-          key: ValueKey('pa-taste-slot-${slot.wireKey}'),
-          radius: 14,
-          blur: false,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: () => _editTasteSlot(slot, value),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(11, 9, 11, 9),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          s.paTasteSlotLabel(slot.wireKey),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                      Icon(
-                        Icons.edit_outlined,
-                        size: 12,
-                        color: colors.onSurfaceVariant.withValues(alpha: .7),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  Expanded(
-                    child: Text(
-                      value.isNotEmpty ? value : s.paSlotEmptyHint,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.3,
-                        fontWeight: value.isNotEmpty
-                            ? FontWeight.w500
-                            : FontWeight.w400,
-                        color: value.isNotEmpty
-                            ? colors.onSurface
-                            : colors.onSurfaceVariant.withValues(alpha: .65),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+    final slots = PaTasteSlot.values
+        .where(
+          (slot) =>
+              profile.slotValue(slot).isNotEmpty ||
+              profile.tasteMeta[slot.wireKey]?.previousValue?.isNotEmpty ==
+                  true,
+        )
+        .toList();
+    Widget tile(PaTasteSlot slot) {
+      final value = profile.slotValue(slot);
+      final meta = profile.tasteMeta[slot.wireKey] ?? const PaRuleMeta();
+      return GlassSurface(
+        key: ValueKey('pa-taste-slot-${slot.wireKey}'),
+        radius: 14,
+        blur: false,
+        child: ListTile(
+          dense: true,
+          onTap: () => _editTasteSlot(slot, value),
+          title: Text(
+            s.paTasteSlotLabel(slot.wireKey),
+            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
           ),
-        );
-      },
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(value.isEmpty ? s.paSlotEmptyHint : value),
+              if (value.isNotEmpty)
+                Text(
+                  [
+                    s.paSource(meta.source),
+                    if (meta.evidence.isNotEmpty) meta.evidence,
+                    if (meta.updatedAtMs > 0)
+                      DateTime.fromMillisecondsSinceEpoch(
+                        meta.updatedAtMs,
+                      ).toLocal().toString().split('.').first,
+                  ].join(' · '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+            ],
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (value.isNotEmpty)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    meta.locked ? Icons.lock : Icons.lock_open,
+                    size: 16,
+                  ),
+                  onPressed: () => ref
+                      .read(paProfileProvider.notifier)
+                      .saveTasteSlot(slot, value, meta: meta.toggle()),
+                ),
+              if (meta.previousValue != null || value.isNotEmpty)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    meta.previousValue != null
+                        ? Icons.undo
+                        : Icons.delete_outline,
+                    size: 16,
+                  ),
+                  onPressed: () => ref
+                      .read(paProfileProvider.notifier)
+                      .saveTasteSlot(slot, meta.previousValue ?? ''),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      children: [
+        if (slots.isEmpty && profile.dodRules.isEmpty) Text(s.paAutoEmpty),
+        ...slots.map(tile),
+        if (slots.length < PaTasteSlot.values.length)
+          ExpansionTile(
+            title: Text(s.paManualAdd),
+            children: [
+              for (final slot in PaTasteSlot.values)
+                if (!slots.contains(slot)) tile(slot),
+            ],
+          ),
+      ],
     );
   }
 
@@ -784,7 +795,12 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            rules[i].taskType,
+                            [
+                              rules[i].taskType,
+                              s.paSource(rules[i].meta?.source ?? 'manual'),
+                              if (rules[i].meta?.evidence.isNotEmpty == true)
+                                rules[i].meta!.evidence,
+                            ].join(' · '),
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
@@ -803,6 +819,46 @@ class _PaMemoryArchiveBodyState extends ConsumerState<PaMemoryArchiveBody> {
                         ],
                       ),
                     ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        rules[i].meta?.locked == true
+                            ? Icons.lock
+                            : Icons.lock_open,
+                        size: 16,
+                      ),
+                      onPressed: () =>
+                          ref.read(paProfileProvider.notifier).saveDodRules([
+                            for (final rule in rules)
+                              if (rule.id == rules[i].id)
+                                PaDodRule(
+                                  id: rule.id,
+                                  taskType: rule.taskType,
+                                  rule: rule.rule,
+                                  meta: (rule.meta ?? const PaRuleMeta())
+                                      .toggle(),
+                                )
+                              else
+                                rule,
+                          ]),
+                    ),
+                    if (rules[i].meta?.previousValue?.isNotEmpty == true)
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.undo, size: 16),
+                        onPressed: () =>
+                            ref.read(paProfileProvider.notifier).saveDodRules([
+                              for (final rule in rules)
+                                if (rule.id == rules[i].id)
+                                  PaDodRule(
+                                    id: rule.id,
+                                    taskType: rule.taskType,
+                                    rule: rule.meta!.previousValue!,
+                                  )
+                                else
+                                  rule,
+                            ]),
+                      ),
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       icon: Icon(

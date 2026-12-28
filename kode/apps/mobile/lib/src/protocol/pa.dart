@@ -457,7 +457,16 @@ class PaSnapshot {
   );
 }
 
+class PaCompactStatus {
+  final String phase, summary;
+  final int atMs;
+  const PaCompactStatus(this.phase, this.summary, this.atMs);
+  factory PaCompactStatus.fromJson(Map j) =>
+      PaCompactStatus(j['phase'] ?? '', j['summary'] ?? '', j['at_ms'] ?? 0);
+}
+
 class PaStateResponse {
+  final PaCompactStatus? compactStatus;
   final PaStateInfo paState;
   final PaSnapshot snapshot;
   final List<PaDeviceSummary> devices;
@@ -465,6 +474,7 @@ class PaStateResponse {
   final int pendingProposalsCount;
 
   const PaStateResponse({
+    this.compactStatus,
     required this.paState,
     required this.snapshot,
     this.devices = const [],
@@ -490,6 +500,9 @@ class PaStateResponse {
         .toList(growable: false);
     final snapshot = PaSnapshot.fromJson(snapshotMap);
     return PaStateResponse(
+      compactStatus: j['compact_status'] is Map
+          ? PaCompactStatus.fromJson(j['compact_status'])
+          : null,
       paState: PaStateInfo.fromJson(paStateMap),
       snapshot: snapshot,
       devices: devices.isNotEmpty ? devices : snapshot.devices,
@@ -519,6 +532,7 @@ class PaStateResponse {
 }
 
 class PaMessageReceipt {
+  final bool steerFallback;
   final String messageId;
   final String status;
   final String? primaryDeviceId;
@@ -527,6 +541,7 @@ class PaMessageReceipt {
   final String? sessionTitle;
 
   const PaMessageReceipt({
+    this.steerFallback = false,
     required this.messageId,
     required this.status,
     this.primaryDeviceId,
@@ -556,6 +571,7 @@ class PaMessageReceipt {
       sessionTitle = sessionMap['title'] as String?;
     }
     return PaMessageReceipt(
+      steerFallback: rawSession is Map && rawSession['steer_fallback'] == true,
       messageId: j['message_id'] as String? ?? '',
       status: j['status'] as String? ?? 'queued_offline',
       primaryDeviceId: j['primary_device_id'] as String?,
@@ -727,18 +743,53 @@ class PaReviewResponse {
   }
 }
 
+class PaRuleMeta {
+  final String source, evidence;
+  final bool locked;
+  final int updatedAtMs;
+  final String? previousValue, revisionId;
+  const PaRuleMeta({
+    this.source = 'manual',
+    this.evidence = '',
+    this.locked = false,
+    this.updatedAtMs = 0,
+    this.previousValue,
+    this.revisionId,
+  });
+  factory PaRuleMeta.fromJson(Map j) => PaRuleMeta(
+    source: j['source'] ?? 'manual',
+    evidence: j['evidence'] ?? '',
+    locked: j['locked'] == true,
+    updatedAtMs: j['updated_at_ms'] ?? 0,
+    previousValue: j['previous_value'],
+    revisionId: j['revision_id'],
+  );
+  Map<String, dynamic> toJson() => {
+    'source': source,
+    'locked': locked,
+    'evidence': evidence,
+    'updated_at_ms': updatedAtMs,
+    'previous_value': previousValue,
+    'revision_id': revisionId,
+  };
+  PaRuleMeta toggle() => PaRuleMeta.fromJson({...toJson(), 'locked': !locked});
+}
+
 class PaDodRule {
+  final PaRuleMeta? meta;
   final String id;
   final String taskType;
   final String rule;
 
   const PaDodRule({
+    this.meta,
     required this.id,
     required this.taskType,
     required this.rule,
   });
 
   factory PaDodRule.fromJson(Map<String, dynamic> j) => PaDodRule(
+    meta: j['meta'] is Map ? PaRuleMeta.fromJson(j['meta']) : null,
     id: j['id'] as String? ?? '',
     taskType: j['task_type'] as String? ?? '',
     rule: j['rule'] as String? ?? '',
@@ -748,6 +799,7 @@ class PaDodRule {
     'id': id,
     'task_type': taskType,
     'rule': rule,
+    if (meta != null) 'meta': meta!.toJson(),
   };
 }
 
@@ -869,6 +921,7 @@ class PaPrivateScope {
 }
 
 class PaProfile {
+  final Map<String, PaRuleMeta> tasteMeta;
   final Map<String, String> tasteSlots;
   final List<PaDodRule> dodRules;
   final List<PaActiveThread> activeThreads;
@@ -877,6 +930,7 @@ class PaProfile {
   final int version;
 
   const PaProfile({
+    this.tasteMeta = const {},
     this.tasteSlots = const {},
     this.dodRules = const [],
     this.activeThreads = const [],
@@ -903,6 +957,10 @@ class PaProfile {
       }
     }
     return PaProfile(
+      tasteMeta: {
+        for (final e in (j['taste_meta'] as Map? ?? {}).entries)
+          if (e.value is Map) e.key.toString(): PaRuleMeta.fromJson(e.value),
+      },
       tasteSlots: Map.unmodifiable(slots),
       dodRules: ((j['dod_rules'] as List?) ?? const [])
           .whereType<Map>()
@@ -943,6 +1001,7 @@ class PaProfile {
     List<PaPrivateScope>? privateScopes,
     int? version,
   }) => PaProfile(
+    tasteMeta: tasteMeta,
     tasteSlots: tasteSlots ?? this.tasteSlots,
     dodRules: dodRules ?? this.dodRules,
     activeThreads: activeThreads ?? this.activeThreads,

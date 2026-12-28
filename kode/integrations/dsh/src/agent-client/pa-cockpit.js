@@ -292,7 +292,7 @@
     color: var(--pa-muted);
     white-space: nowrap;
   }
-  .kode-pa-new-topic-btn {
+  .kode-pa-incognito-btn {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -308,13 +308,13 @@
     white-space: nowrap;
     transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
   }
-  .kode-pa-new-topic-btn:hover:not(:disabled) {
+  .kode-pa-incognito-btn:hover:not(:disabled) {
     background: var(--pa-subtle);
     border-color: var(--pa-border-strong);
     color: var(--pa-ink);
     box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
   }
-  .kode-pa-new-topic-btn:disabled {
+  .kode-pa-incognito-btn:disabled {
     opacity: 0.48;
     cursor: default;
   }
@@ -2402,6 +2402,35 @@
     .kode-pa-taste-grid { grid-template-columns: minmax(0, 1fr); }
     .kode-pa-rev-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
+  :root {
+    --pa-incognito-bg: #F4F5F8; --pa-incognito-surface: #FFFFFF; --pa-incognito-border: rgba(71,85,105,0.24);
+    --pa-incognito-ink: #334155; --pa-incognito-soft: rgba(71,85,105,0.09); --pa-ok: #16A34A;
+    --pa-ok-soft: rgba(22,163,74,0.10); --pa-amber-soft: rgba(217,119,6,0.10); --pa-amber-border: rgba(217,119,6,0.26);
+  }
+  body[data-ds-dark-theme] {
+    --pa-incognito-bg: #16181D; --pa-incognito-surface: #1D2027; --pa-incognito-border: rgba(148,163,184,0.26);
+    --pa-incognito-ink: #CBD5E1; --pa-incognito-soft: rgba(148,163,184,0.13); --pa-ok: #4ADE80;
+    --pa-ok-soft: rgba(74,222,128,0.12); --pa-amber-soft: rgba(245,185,66,0.12); --pa-amber-border: rgba(245,185,66,0.28);
+  }
+  .kode-pa-page.is-incognito { --pa-canvas: var(--pa-incognito-bg); --pa-surface: var(--pa-incognito-surface); background:var(--pa-incognito-bg) }
+  .is-incognito .kode-pa-composer-shell { border:1px dashed var(--pa-incognito-border) }
+  .kode-pa-incognito-banner,.kode-pa-queue-dock,.kode-pa-rule-meta {display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:4px 12px;font-size:12px}
+  .kode-pa-incognito-banner {height:34px;box-sizing:border-box;justify-content:center;color:var(--pa-incognito-ink);background:var(--pa-incognito-soft)}
+  .kode-pa-incognito-btn[aria-pressed=true],.kode-pa-source {border-radius:99px;background:var(--pa-incognito-soft);padding:3px 9px}
+  .kode-pa-compact-row {display:flex;align-items:center;gap:10px;margin:14px 0;font-size:12px;color:var(--pa-muted)}
+  .kode-pa-compact-row:before,.kode-pa-compact-row:after {content:"";height:1px;flex:1;background:var(--pa-incognito-border)}
+  .kode-pa-compact-row details {max-width:85%;white-space:pre-wrap;overflow-wrap:anywhere}
+  .kode-pa-compact-row summary {cursor:pointer;text-align:center}
+  .kode-pa-compact-row[data-phase=degraded] {background:var(--pa-amber-soft);border:1px solid var(--pa-amber-border)}
+  .kode-pa-compact-row[data-phase=reinjected] summary {color:var(--pa-ok);background:var(--pa-ok-soft)}
+  .kode-pa-action-card {border:1px solid var(--pa-incognito-border);border-radius:12px;padding:10px 12px;margin:6px 0;overflow-wrap:anywhere}
+  .kode-pa-trace-chip {box-sizing:border-box;height:30px;white-space:nowrap;overflow:hidden;flex-wrap:nowrap}
+  .kode-pa-trace-drawer {border-left:2px solid var(--pa-incognito-border);padding-left:14px}
+  .kode-pa-queue-dock span {flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+  @keyframes pa-breathe {50% {opacity:.35;transform:scale(.86)}}
+  @media (prefers-reduced-motion: no-preference) {
+    .kode-pa-trace-chip[data-live=true] .kode-pa-trace-sparkle {animation:pa-breathe 1.6s ease-in-out infinite}
+  }
   @media (prefers-reduced-motion: reduce) {
     .kode-pa-page *, .kode-pa-switch, .kode-pa-switch::after { transition: none; animation: none; }
   }
@@ -2454,6 +2483,7 @@
         id: String(row.id ?? '').trim(),
         task_type: String(row.task_type ?? '').trim(),
         rule: String(row.rule ?? '').trim(),
+        ...(row.meta ? { meta: row.meta } : {}),
       })),
     }
   }
@@ -2937,11 +2967,12 @@
     return null
   }
 
-  function buildPaMessageRequest({ text, clientMsgId, contextProposalId, targetDeviceId, model, backendKey, reasoningEffort }) {
+  function buildPaMessageRequest({ text, mode, clientMsgId, contextProposalId, targetDeviceId, model, backendKey, reasoningEffort }) {
     const body = {
       text: String(text ?? '').trim(),
       client_msg_id: String(clientMsgId ?? '').trim(),
     }
+    if (mode === 'queue' || mode === 'steer') body.mode = mode
     if (contextProposalId) body.context_proposal_id = String(contextProposalId)
     if (targetDeviceId) body.target_device_id = String(targetDeviceId)
     if (model) body.model = String(model)
@@ -3278,12 +3309,13 @@
     return turns
   }
 
-  async function paRequest(path, { method = 'GET', body, signal } = {}) {
+  async function paRequest(path, { method = 'GET', body, signal, keepalive = false } = {}) {
     const options = {
       method,
       credentials: 'same-origin',
       cache: 'no-store',
       signal,
+      keepalive,
       ...(body !== undefined ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
     }
     const response = await fetchHost(`${PA_API_BASE}${path}`, options, 'local')
@@ -3634,7 +3666,14 @@
     const senderAvatar = identity?.avatar ?? null
     const tools = turn.tools.filter(tool => !tool.relayTool)
     const communications = turn.tools.filter(tool => tool.relayTool)
-    const hasTrace = turn.thinking.length > 0 || tools.length > 0
+    const live = turn.streaming || tools.some(tool => tool.status === 'running')
+    const [now, setNow] = useState(Date.now)
+    useEffect(() => {
+      if (!live) return
+      const timer = setInterval(() => setNow(Date.now()), 1000)
+      return () => clearInterval(timer)
+    }, [live])
+    const hasTrace = live || turn.thinking.length > 0 || tools.length > 0
     const toolCount = tools.length
     const traceSummary = [
       turn.thinking.length > 0 ? kodeT('已思考') : '',
@@ -3656,7 +3695,7 @@
       h('div', { className: 'kode-pa-assistant-head' },
         h(PaAvatar, { avatar: senderAvatar, size: 20, orb: true, compact: true }),
         h('span', null, senderName)),
-      ...communications.map(({ id, relayTool: step, status }) => h('div', { key: id, className: 'kode-pa-communication' },
+      ...communications.map(({ id, relayTool: step, status }) => h('div', { key: id, className: 'kode-pa-communication kode-pa-action-card' },
         h('strong', null, step.op === 'dispatch' ? kodeT(step.mode === 'task' ? '派单' : '询问') : kodeT('会话通信')),
         h('span', null, step.partner || step.bot_id || step.address || step.session_id || step.target),
         h('span', null, step.summary || step.message || step.title || step.content || step.query),
@@ -3664,12 +3703,12 @@
       hasTrace && h('div', { className: 'kode-pa-trace-wrap' },
         h('button', {
           type: 'button',
-          className: 'kode-pa-trace-chip',
+          className: 'kode-pa-trace-chip', 'data-live': Boolean(live),
           'aria-expanded': traceOpen,
           onClick: () => setTraceOpen(open => !open),
         },
           h('span', { className: 'kode-pa-trace-sparkle' }, paSvgIcon('M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z', 13)),
-          h('span', null, traceSummary || kodeT('思考与工具调用')),
+          h('span', null, live ? [tools.at(-1)?.name || kodeT('运行中'), kodeT('第 {n} 步', { n: toolCount + 1 }), Math.max(0, Math.floor((now - (turn.ts || now)) / 1000)) + 's'].join(' · ') : traceSummary || kodeT('已完成')),
           ...tools.slice(0, 3).map(tool => h('span', { key: tool.id, className: 'kode-pa-trace-tool' }, tool.name)),
           tools.length > 3 && h('span', { className: 'kode-pa-trace-tool' }, `+${tools.length - 3}`),
           h('span', { className: 'kode-pa-trace-chevron' }, paSvgIcon('M6 9l6 6 6-6', 12))),
@@ -3737,7 +3776,14 @@
     const [dodRuleText, setDodRuleText] = useState('')
 
     const profileVersion = Number.isInteger(profile?.version) ? profile.version : 0
+    const [showEmpty, setShowEmpty] = useState(false)
     const tasteSlots = profile?.taste_slots ?? {}
+    const ruleMeta = (meta, lock, undo) => h('div', { className: 'kode-pa-rule-meta', onClick: e => e.stopPropagation() },
+      h('span', { className: 'kode-pa-source' }, meta?.source === 'auto' ? kodeT('自动沉淀') : meta?.source === 'approved' ? kodeT('审批') : kodeT('手动')),
+      meta?.evidence && h('small', { title: meta.evidence }, String(meta.evidence).slice(0, 80)),
+      meta?.updated_at_ms > 0 && h('small', null, new Date(meta.updated_at_ms).toLocaleDateString()),
+      h('button', { type: 'button', className: 'kode-pa-btn-txt', 'aria-pressed': Boolean(meta?.locked), disabled: busy, onClick: lock }, meta?.locked ? kodeT('解锁') : kodeT('锁定')),
+      meta?.previous_value != null && h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: undo }, kodeT('撤销')))
     const dodRules = Array.isArray(profile?.dod_rules) ? profile.dod_rules : []
     const activeThreads = Array.isArray(profile?.active_threads) ? profile.active_threads : []
     const episodes = Array.isArray(profile?.episodes) ? profile.episodes : []
@@ -3749,7 +3795,6 @@
       setSlotDraft(tasteSlots[key] ?? '')
     }
     const commitSlot = async key => {
-      if (!slotDraft.trim()) return
       const ok = await onSaveTaste(key, slotDraft.trim())
       if (ok) setEditingSlot(null)
     }
@@ -3771,7 +3816,7 @@
       const rule = dodRuleText.trim()
       if (!taskType || !rule) return
       const next = editingDodId
-        ? dodRules.map(row => row.id === editingDodId ? { ...row, task_type: taskType, rule } : row)
+        ? dodRules.map(row => row.id === editingDodId ? { ...row, task_type: taskType, rule, meta: { ...row.meta, source: 'manual' } } : row)
         : [...dodRules, { id: `dod-${Date.now()}`, task_type: taskType, rule }]
       const ok = await onSaveDod(next)
       if (ok) {
@@ -3792,7 +3837,7 @@
           h('div', { className: 'kode-pa-pane-title' },
             kodeT('偏好与标准'),
             h('span', { className: 'kode-pa-version-tag', 'data-pa-profile-version': String(profileVersion) }, `v${profileVersion}`)),
-          h('button', { type: 'button', className: 'kode-pa-btn', onClick: () => openMemoryPage?.({ tab: 'facts' }) }, kodeT('查看共享记忆库')),
+          h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => openMemoryPage?.({ tab: 'facts' }) }, kodeT('查看共享记忆库')),
           h('span', { className: 'kode-pa-pane-sub' },
             revisionList.length > 0
               ? kodeT('{n} 条进化记录', { n: revisionList.length })
@@ -3880,9 +3925,13 @@
           h('div', { className: 'kode-pa-sec-head' },
             h('span', null, `${kodeT('品位卡')} (${kodeT('8 槽位')})`),
             h('span', { className: 'kode-pa-pane-sub' }, kodeT('点击单条可编辑'))),
+          !Object.values(tasteSlots).some(Boolean) && !dodRules.length && h('p', { className: 'kode-pa-pane-sub' }, kodeT('使用中自动沉淀，无需手动填写')),
+          h('button', { type: 'button', className: 'kode-pa-btn-sec', 'aria-expanded': showEmpty, onClick: () => setShowEmpty(!showEmpty) }, kodeT('手动补充偏好')),
           h('div', { className: 'kode-pa-taste-grid' },
             ...PA_TASTE_SLOT_META.map((slot, index) => {
               const value = tasteSlots[slot.key] ?? ''
+              const meta = profile?.taste_meta?.[slot.key]
+              if (!value && !showEmpty && !meta?.previous_value) return null
               const editing = editingSlot === slot.key
               return h('div', {
                 key: slot.key,
@@ -3898,6 +3947,9 @@
                     disabled: busy,
                     onClick: event => { event.stopPropagation(); startEditSlot(slot.key) },
                   }, kodeT('编辑'))),
+                !editing && (value || meta?.previous_value) && ruleMeta(meta,
+                  () => onSaveTaste(slot.key, value, null, { ...meta, locked: !meta?.locked }),
+                  () => onSaveTaste(slot.key, meta.previous_value)),
                 editing
                   ? h(React.Fragment, null,
                       h('input', {
@@ -3915,7 +3967,7 @@
                       }),
                       h('div', { className: 'kode-pa-inline-actions', onClick: event => event.stopPropagation() },
                         h('button', { type: 'button', className: 'kode-pa-btn-txt', onClick: () => setEditingSlot(null) }, kodeT('取消')),
-                        h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy || !slotDraft.trim(), onClick: () => void commitSlot(slot.key) }, kodeT('保存'))))
+                        h('button', { type: 'button', className: 'kode-pa-btn-pri', disabled: busy, onClick: () => void commitSlot(slot.key) }, kodeT('保存'))))
                   : value
                     ? h('div', { className: 'kode-pa-ts-val' }, value)
                     : h('div', { className: 'kode-pa-ts-empty' }, kodeT('尚未设置')))
@@ -3951,7 +4003,10 @@
                   h('div', { className: 'kode-pa-lr-main' },
                     h('div', { className: 'kode-pa-lr-title' },
                       h('span', { className: 'kode-pa-kind-tag' }, row.task_type || kodeT('验证规则')),
-                      h('span', null, row.rule))),
+                      h('span', null, row.rule)),
+                    ruleMeta(row.meta,
+                      () => onSaveDod(dodRules.map(r => r.id === row.id ? { ...r, meta: { ...r.meta, locked: !r.meta?.locked } } : r)),
+                      () => row.meta.previous_value ? onSaveDod(dodRules.map(r => r.id === row.id ? { ...r, rule: row.meta.previous_value, meta: { ...r.meta, source: 'manual' } } : r)) : removeDod(row.id))),
                   h('div', { className: 'kode-pa-lr-right' },
                     h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => startEditDod(row) }, kodeT('编辑')),
                     h('button', { type: 'button', className: 'kode-pa-del-btn', disabled: busy, onClick: () => void removeDod(row.id) }, kodeT('删除')))))
@@ -4244,7 +4299,7 @@
               onClick: () => void perform('git-sync', syncGitNow),
             }, busy === 'git-sync' ? kodeT('同步中…') : kodeT('立即同步'))),
           h('div', { className: 'kode-pa-git-hint-row' }, kodeT('同步开关已归口至共享记忆 → Git 设置'),
-            h('button', { type: 'button', className: 'kode-pa-btn', onClick: () => openMemoryPage?.({ gitSettings: true }) }, kodeT('打开共享记忆设置'))),
+            h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => openMemoryPage?.({ gitSettings: true }) }, kodeT('打开共享记忆设置'))),
           gitNotice && h('div', { className: 'kode-pa-git-hint-row', role: 'status' }, gitNotice),
           gitState?.last_error && h('div', { className: 'kode-pa-git-error', role: 'status' },
             kodeT('最近同步提示：{error}', { error: gitState.last_error }))),
@@ -4306,6 +4361,29 @@
     const [busy, setBusy] = useState(false)
     const [runtimeBusy, setRuntimeBusy] = useState(false)
     const [rotating, setRotating] = useState(false)
+    const [incognito, setIncognito] = useState('')
+    const [queue, setQueue] = useState([])
+    const [submitting, setSubmitting] = useState(false)
+    const [offscreen, setOffscreen] = useState(false)
+    const mainDraft = useRef(null)
+    const restoreScroll = useRef(null)
+    const privateRef = useRef('')
+    const sendingRef = useRef(false)
+    useEffect(() => {
+      const close = () => {
+        if (!privateRef.current) return
+        const id = privateRef.current
+        privateRef.current = ''
+        void paRequest('/incognito/' + id, { method: 'DELETE', keepalive: true }).catch(() => {})
+      }
+      window.addEventListener('pagehide', close)
+      window.addEventListener('beforeunload', close)
+      return () => {
+        window.removeEventListener('pagehide', close)
+        window.removeEventListener('beforeunload', close)
+        close()
+      }
+    }, [])
     const [notice, setNotice] = useState(null)
     const [memoryNotice, setMemoryNotice] = useState(null)
     const [draft, setDraft] = useState('')
@@ -4340,7 +4418,7 @@
     const watchesSnap = typeof useWatches === 'function' ? useWatches() : { data: null }
     const botsSnap = typeof useBots === 'function' ? useBots() : { data: null }
 
-    const activePaSessionId = resolvePaSessionId(paState, lastReceipt)
+    const activePaSessionId = incognito || resolvePaSessionId(paState, lastReceipt)
 
     // Subscribe to local agent directory for available backends.
     useEffect(() => {
@@ -4432,6 +4510,9 @@
           if (stop.signal.aborted) return
           if (!response.ok) throw new Error(value?.error || `HTTP ${response.status}`)
           initialized = true
+          if (!incognito && value?.compact_status) setPaState(prev => prev && ({ ...prev, compact_status: value.compact_status }))
+          const queued = value?.session?.queued_inputs ?? value?.dto?.queued_inputs ?? value?.queued_inputs
+          if (Array.isArray(queued)) setQueue(queued)
           const rows = Array.isArray(value?.events) ? value.events : []
           const hasSeq = event => Number.isSafeInteger(event?.seq) && event.seq >= 0
           const seqRows = rows.filter(hasSeq)
@@ -4484,6 +4565,20 @@
     )
     const timelineTurns = useMemo(() => groupPaTimelineTurns(timelineRows), [timelineRows])
     const isRunning = streamState.running || streamState.streaming
+    const compact = incognito ? null : streamEvents.findLast(e => e.type === 'pa.compact_status')?.payload ?? paState?.compact_status
+    const queueAction = async (item, action) => {
+      const path = '/sessions/' + activePaSessionId + '/queue/' + encodeURIComponent(item.id ?? item.item_id)
+      const text = action === 'edit' ? window.prompt(kodeT('编辑'), item.text) : null
+      if (action === 'edit' && !text?.trim()) return
+      try {
+        await paRequest(path + (action === 'steer' ? '/steer' : ''), {
+          method: action === 'edit' ? 'PATCH' : action === 'steer' ? 'POST' : 'DELETE',
+          body: text ? { text } : undefined,
+        })
+        setQueue(rows => rows.flatMap(row => row !== item ? [row] : text ? [{ ...row, text }] : []))
+        wakeStreamRef.current?.()
+      } catch (error) { setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) }) }
+    }
 
     // Force scroll to bottom whenever entering/returning to chat or switching PA session.
     useEffect(() => {
@@ -4497,6 +4592,12 @@
     useEffect(() => {
       const el = chatScrollRef.current
       if (!el || activeTab !== 'chat') return
+      if (restoreScroll.current !== null && streamEvents.length) {
+        el.scrollTop = restoreScroll.current
+        restoreScroll.current = null
+        chatForceScrollRef.current = chatStickBottomRef.current = false
+        return
+      }
       const force = chatForceScrollRef.current || chatStickBottomRef.current
       if (!shouldPaAutoScrollToBottom({
         force,
@@ -4666,11 +4767,13 @@
       }
     }
 
-    const sendMessage = async (overrideText = null) => {
+    const sendMessage = async (overrideText = null, mode = isRunning ? 'queue' : undefined) => {
       const text = String(overrideText ?? draft).trim()
-      if (!text || busy) return
+      if (!text || sendingRef.current || rotating) return
+      sendingRef.current = true
+      setSubmitting(true)
       const clientMsgId = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-      const ctxProp = contextProposal
+      const ctxProp = incognito ? null : contextProposal
       if (overrideText === null) setDraft('')
       setLocalMessages(prev => [...prev, {
         id: clientMsgId,
@@ -4680,12 +4783,13 @@
         proposalId: ctxProp?.id ?? null,
         ts: Date.now(),
       }])
-      setBusy(true)
+
       setNotice(null)
       try {
-        const { data } = await paRequest('/messages', {
+        const { data } = await paRequest(incognito ? '/incognito/' + incognito + '/messages' : '/messages', {
           method: 'POST',
-          body: buildPaMessageRequest({
+          body: incognito ? { text, mode } : buildPaMessageRequest({
+            mode,
             text,
             clientMsgId,
             contextProposalId: ctxProp?.id,
@@ -4695,6 +4799,8 @@
             reasoningEffort: effectiveEffort || undefined,
           }),
         })
+        if (data?.session?.steer_fallback) setNotice({ tone: 'info', text: kodeT('不支持插话，已排队') })
+        if (incognito) { wakeStreamRef.current?.(); return }
         if (data?.session_id || data?.session) {
           setLastReceipt(data)
         }
@@ -4715,9 +4821,12 @@
         setContextProposal(null)
         void loadAll(proposalFilter)
       } catch (error) {
+        setLocalMessages(rows => rows.filter(row => row.id !== clientMsgId))
+        if (overrideText === null) setDraft(current => current || text)
         setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
       } finally {
-        setBusy(false)
+        sendingRef.current = false
+        setSubmitting(false)
       }
     }
 
@@ -4843,39 +4952,37 @@
       })
     }
 
-    const rotatePaThread = async () => {
-      if (busy || rotating || unavailable) return
+    const toggleIncognito = async () => {
+      if (submitting || rotating) return
       setRotating(true)
-      setNotice(null)
       try {
-        await paRequest('/threads/rotate', {
-          method: 'POST',
-          body: buildPaThreadRotateRequest(),
-        })
-        setLastReceipt(null)
+        if (incognito) {
+          await paRequest('/incognito/' + incognito, { method: 'DELETE' })
+          privateRef.current = ''
+          setIncognito('')
+          const saved = mainDraft.current
+          setDraft(saved?.draft ?? '')
+          setLocalMessages(saved?.messages ?? [])
+          setContextProposal(saved?.proposal ?? null)
+          restoreScroll.current = saved?.scroll ?? 0
+          mainDraft.current = null
+        } else {
+          const { data } = await paRequest('/incognito', { method: 'POST' })
+          if (!data?.incognito_session_id) throw new Error(kodeT('服务暂不可用'))
+          mainDraft.current = { draft, messages: localMessages, proposal: contextProposal, scroll: chatScrollRef.current?.scrollTop ?? 0 }
+          privateRef.current = String(data.incognito_session_id)
+          setIncognito(privateRef.current)
+          setDraft('')
+          setLocalMessages([])
+          setContextProposal(null)
+        }
+        setQueue([])
         setStreamEvents([])
-        setLocalMessages([])
-        setContextProposal(null)
-        setAwaitingCursor(false)
-        setDraft('')
-        setCaretPos(0)
-        setMentionDismissedStart(null)
-        setMentionActiveIdx(0)
-        setPaState(prev => {
-          const updated = prev
-            ? { ...prev, pa_state: { ...(prev.pa_state ?? {}), active_session_cursor: null } }
-            : prev
-          if (updated) publishPaSummary({ state: updated })
-          return updated
-        })
         setActiveTab('chat')
-        setNotice({ tone: 'info', text: kodeT('当前对话已蒸馏归档，已开启新话题') })
-        await loadAll(proposalFilter)
-      } catch (error) {
-        setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
-      } finally {
-        setRotating(false)
-      }
+        setPlusMenuOpen(false)
+        setNotice(null)
+      } catch (error) { setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) }) }
+      finally { setRotating(false) }
     }
 
     const reviewProposal = async (proposal, action) => {
@@ -4968,7 +5075,7 @@
       }
     }
 
-    const saveTasteSlot = async (slotKey, value, overrideProfile = null) => {
+    const saveTasteSlot = async (slotKey, value, overrideProfile = null, meta = null) => {
       setBusy(true)
       setMemoryNotice(null)
       setMemoryConflict(null)
@@ -4976,7 +5083,7 @@
         const latest = overrideProfile ?? profile ?? (await paRequest('/profile')).data
         const { data } = await paRequest('/profile', {
           method: 'PUT',
-          body: buildTasteSlotUpdate(latest, slotKey, value),
+          body: { ...buildTasteSlotUpdate(latest, slotKey, value), ...(meta ? { taste_meta: { [slotKey]: meta } } : {}) },
         })
         setProfile(data)
         publishPaSummary({ profile: data })
@@ -5007,7 +5114,7 @@
         const latest = overrideProfile ?? profile ?? (await paRequest('/profile')).data
         const { data } = await paRequest('/profile', {
           method: 'PUT',
-          body: buildDodRulesUpdate(latest, rules),
+          body: { ...buildDodRulesUpdate(latest, rules), replace_dod: true },
         })
         setProfile(data)
         publishPaSummary({ profile: data })
@@ -5116,7 +5223,7 @@
     const inFlightActivity = useMemo(() => collectPaInFlightActivity(devices), [devices])
     const allMentionItems = useMemo(() => collectPaMentionItems(devices), [devices])
     const mentionTrigger = useMemo(() => findPaMentionTrigger(draft, caretPos), [draft, caretPos])
-    const mentionOpen = Boolean(mentionTrigger && mentionTrigger.start !== mentionDismissedStart)
+    const mentionOpen = !incognito && Boolean(mentionTrigger && mentionTrigger.start !== mentionDismissedStart)
     const mentionItems = useMemo(
       () => mentionOpen ? filterPaMentionItems(allMentionItems, mentionTrigger?.query) : [],
       [mentionOpen, allMentionItems, mentionTrigger],
@@ -5157,7 +5264,7 @@
       || effectiveModel
       || ''
 
-    return h('div', { className: 'kode-pa-page' },
+    return h('div', { className: incognito ? 'kode-pa-page is-incognito' : 'kode-pa-page' },
       // Plan A Native Isomorphic Top Header Bar (clean, zero topbar selects)
       h('header', { className: 'kode-pa-topbar' },
         h('div', { className: 'kode-pa-topbar-left' },
@@ -5183,14 +5290,16 @@
             kodeT('已连 {n} 台设备', { n: onlineCount || devices.length })),
           h('button', {
             type: 'button',
-            className: 'kode-pa-new-topic-btn',
-            'data-pa-action': 'new-topic',
-            disabled: busy || rotating || unavailable,
-            title: kodeT('将当前对话蒸馏归档并开启新话题'),
-            onClick: () => void rotatePaThread(),
-          },
-            paSvgIcon(['M12 5v14', 'M5 12h14'], 12),
-            h('span', null, rotating ? kodeT('归档中…') : kodeT('新话题'))))),
+            className: 'kode-pa-incognito-btn',
+            'data-pa-action': 'incognito-toggle', 'aria-pressed': Boolean(incognito),
+            disabled: submitting || rotating || unavailable,
+            title: kodeT('无痕会话'),
+            onClick: () => void toggleIncognito(),
+          }, paSvgIcon(['M2 12h20', 'M5 12l3-8h8l3 8', 'M5 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0', 'M13 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0'], 15),
+            h('span', null, incognito ? kodeT('无痕') : kodeT('无痕会话'))))),
+      incognito && activeTab === 'chat' && h('div', { className: 'kode-pa-incognito-banner' },
+        kodeT('不参与记忆提炼与 PA 活动记录'),
+        h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: toggleIncognito }, kodeT('回到主线'))),
 
       notice && h('div', { className: 'kode-pa-notice', 'data-tone': notice.tone || 'info', role: 'status' },
         h('span', null, notice.text),
@@ -5237,6 +5346,8 @@
                   'aria-live': 'polite',
                   onScroll: event => {
                     const node = event.currentTarget
+                    const card = Array.from(node.querySelectorAll('.kode-pa-action-card')).at(-1)
+                    setOffscreen(Boolean(card && card.getBoundingClientRect().bottom < node.getBoundingClientRect().top))
                     chatStickBottomRef.current = shouldPaAutoScrollToBottom({
                       scrollTop: node.scrollTop,
                       clientHeight: node.clientHeight,
@@ -5274,7 +5385,7 @@
                               : awaitingCursor
                                 ? kodeT('正在连接 PA 会话…')
                                 : kodeT('向 PA 下发任务、核对待拍板提案，或跨设备协调你的伙伴。')),
-                          h('div', { className: 'kode-pa-suggestions' },
+                          !incognito && h('div', { className: 'kode-pa-suggestions' },
                             ...PA_QUICK_SUGGESTIONS.map(item => h('button', {
                               key: item.id,
                               type: 'button',
@@ -5283,11 +5394,25 @@
                               onClick: () => void sendMessage(kodeT(item.prompt)),
                             },
                               h('span', { className: 'kode-pa-suggestion-title' }, kodeT(item.title)),
-                              h('span', { className: 'kode-pa-suggestion-sub' }, kodeT(item.subtitle)))))))),
+                              h('span', { className: 'kode-pa-suggestion-sub' }, kodeT(item.subtitle)))))),
+                    compact && h('div', { className: 'kode-pa-compact-row', 'data-phase': compact.phase },
+                      h('details', null, h('summary', null, compact.phase === 'reinjected' ? kodeT('已恢复上下文') : compact.phase === 'degraded' ? kodeT('恢复失败') : kodeT('正在整理上下文')),
+                        h('small', null, paFormatClock(compact.at_ms), ' · ', compact.summary)),
+                      compact.phase === 'degraded' && h('button', { className: 'kode-pa-btn-sec', onClick: () => void paRequest('/reconcile', { method: 'POST' }).then(() => loadAll(proposalFilter)).catch(error => setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })) }, kodeT('重试重注'))),
+                    !incognito && timelineTurns.length > 0 && [
+                      ...proposals.filter(p => p.status === 'pending').map(p => ({ id: p.id, title: proposalDisplayTitle(p), kind: p.category })),
+                      ...localInboxTasks.map(t => ({ id: t.id, title: t.title, kind: t.kind })),
+                    ].map(item => h('article', { key: item.id, className: 'kode-pa-action-card', 'data-kind': item.kind },
+                      h('strong', null, item.title),
+                      h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => setActiveTab('inbox') }, kodeT('收件箱')))))),
 
                 // Native DSH Composer Dock
                 h('div', { className: 'kode-pa-composer-dock' },
-                  inFlightActivity.primary && h('div', { className: 'kode-pa-inflight-bar', 'data-pa-inflight': 'true', role: 'status' },
+                  ...queue.map(item => h('div', { key: item.id ?? item.item_id, className: 'kode-pa-queue-dock' },
+                    h('span', null, item.text),
+                    ...[['edit', kodeT('编辑')], ['steer', kodeT('插话')], ['remove', kodeT('撤回')]].map(([action, label]) =>
+                      h('button', { type: 'button', className: 'kode-pa-btn-txt', key: action, onClick: () => void queueAction(item, action) }, label)))),
+                  !incognito && (offscreen || inFlightActivity.totalCount > 1) && inFlightActivity.primary && h('div', { className: 'kode-pa-inflight-bar', 'data-pa-inflight': 'true', role: 'status' },
                     h('div', { className: 'kode-pa-inflight-row' },
                       h('div', { className: 'kode-pa-inflight-main' },
                         h('span', { className: 'kode-pa-dot accent pulse' }),
@@ -5387,7 +5512,7 @@
                       ref: textareaRef,
                       className: 'kode-pa-textarea',
                       value: draft,
-                      placeholder: kodeT('向 PA 下发任务、核对待拍板提案或跨设备协调，/ 调用指令，@ 伙伴或工作区'),
+                      placeholder: incognito ? kodeT('无痕会话') : kodeT('向 PA 下发任务、核对待拍板提案或跨设备协调，/ 调用指令，@ 伙伴或工作区'),
                       onChange: event => {
                         const val = event.target.value
                         const pos = event.target.selectionStart ?? val.length
@@ -5428,13 +5553,13 @@
                           return
                         }
                         event.preventDefault()
-                        void sendMessage()
+                        void sendMessage(null, isRunning && (event.metaKey || event.ctrlKey) ? 'steer' : undefined)
                       },
                     }),
                     h('div', { className: 'kode-pa-comp-bar' },
                       h('div', { className: 'kode-pa-comp-left' },
                         // + quick insert menu
-                        h('div', { className: 'kode-pa-plus-wrap', ref: plusWrapRef },
+                        !incognito && h('div', { className: 'kode-pa-plus-wrap', ref: plusWrapRef },
                           h('button', {
                             type: 'button',
                             className: 'kode-pa-comp-icon-btn',
@@ -5489,7 +5614,7 @@
                             'data-pa-runtime': 'backend',
                             'aria-label': kodeT('切换运行时'),
                             value: effectiveBackend,
-                            disabled: runtimeBusy || unavailable || (!backendCatalog.options.length && !effectiveBackend),
+                            disabled: incognito || runtimeBusy || unavailable || (!backendCatalog.options.length && !effectiveBackend),
                             onChange: event => void applyRuntimeUpdate({ backendKey: event.target.value }),
                           },
                             backendCatalog.options.length > 0
@@ -5504,7 +5629,7 @@
                             'data-pa-runtime': 'model',
                             'aria-label': kodeT('切换模型'),
                             value: effectiveModel,
-                            disabled: runtimeBusy || unavailable || (!modelCatalog.options.length && !effectiveModel),
+                            disabled: incognito || runtimeBusy || unavailable || (!modelCatalog.options.length && !effectiveModel),
                             onChange: event => void applyRuntimeUpdate({ backendKey: effectiveBackend || undefined, model: event.target.value }),
                           },
                             modelCatalog.options.length > 0
@@ -5520,7 +5645,7 @@
                             'data-pa-runtime': 'effort',
                             'aria-label': kodeT('推理强度'),
                             value: effectiveEffort,
-                            disabled: runtimeBusy || unavailable || !effortCatalog.options.length,
+                            disabled: incognito || runtimeBusy || unavailable || !effortCatalog.options.length,
                             onChange: event => void applyRuntimeUpdate({
                               reasoningEffort: event.target.value || effortCatalog.defaultEffort,
                             }),
@@ -5543,8 +5668,7 @@
                         }, typeof IconMicrophoneOutlineRegular !== 'undefined' && IconMicrophoneOutlineRegular
                           ? h(IconMicrophoneOutlineRegular, { size: 17 })
                           : paSvgIcon(['M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z', 'M19 10v2a7 7 0 0 1-14 0v-2', 'M12 19v3'], 15)),
-                        isRunning
-                          ? h('button', {
+                        isRunning && h('button', {
                               type: 'button',
                               className: 'kode-pa-send-btn stop',
                               title: kodeT('停止生成'),
@@ -5552,12 +5676,12 @@
                               onClick: () => void interruptStream(),
                             }, h('svg', { width: 12, height: 12, viewBox: '0 0 12 12', fill: 'currentColor', 'aria-hidden': true },
                               h('rect', { x: 2, y: 2, width: 8, height: 8, rx: 1.5 })))
-                          : h('button', {
+                          , h('button', {
                               type: 'button',
                               className: 'kode-pa-send-btn',
-                              title: kodeT('发送'),
-                              'aria-label': kodeT('发送'),
-                              disabled: busy || !draft.trim(),
+                              title: isRunning ? kodeT('排队发送') : kodeT('发送'),
+                              'aria-label': isRunning ? kodeT('排队发送') : kodeT('发送'),
+                              disabled: submitting || !draft.trim(),
                               onClick: () => void sendMessage(),
                             }, paSvgIcon(['M12 19V5', 'M6 11l6-6 6 6'], 15))))))))),
 
@@ -5610,7 +5734,7 @@
                     const patchPreview = extractPaProposalPatchPreview(proposal)
                     return h('article', {
                       key: `pa:${proposal.id}`,
-                      className: `kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
+                      className: `kode-pa-action-card kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
                     },
                       h('div', { className: 'kode-pa-prop-meta' },
                         h('span', { className: 'kode-pa-prop-src' },
@@ -5646,7 +5770,7 @@
                     const localPatchPreview = localProposal ? extractPaProposalPatchPreview({ category: localProposal.category, payload: task.payload }) : null
                     return h('article', {
                       key: `local:${task.id}`,
-                      className: `kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
+                      className: `kode-pa-action-card kode-pa-prop-card ${isDiscussing ? 'highlighted' : ''}`.trim(),
                     },
                       h('div', { className: 'kode-pa-prop-meta' },
                         h('span', { className: 'kode-pa-prop-src' },
