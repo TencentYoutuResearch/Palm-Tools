@@ -88,13 +88,18 @@
     --pa-divider: rgba(15, 17, 21, 0.07);
     --pa-primary: #0F1115;
     --pa-on-primary: #FFFFFF;
-    --pa-accent: #4176E6;
+    --pa-accent: #3B66F5;
     --pa-accent-ink: #FFFFFF;
-    --pa-accent-soft: rgba(65, 118, 230, 0.10);
-    --pa-accent-border: rgba(65, 118, 230, 0.24);
-    --pa-green: #16A34A;
-    --pa-green-soft: rgba(22, 163, 74, 0.10);
-    --pa-dot-online: #16A34A;
+    --pa-accent-soft: rgba(59, 102, 245, 0.10);
+    --pa-accent-border: rgba(59, 102, 245, 0.22);
+    --pa-nebula-glow: rgba(59, 102, 245, 0.24);
+    --pa-card-glass-bg: linear-gradient(135deg, rgba(238, 243, 254, 0.90) 0%, rgba(255, 255, 255, 0.88) 65%, rgba(244, 248, 255, 0.94) 100%);
+    --pa-card-glass-bg-selected: linear-gradient(135deg, rgba(231, 239, 255, 0.96) 0%, rgba(248, 251, 255, 0.94) 65%, rgba(238, 244, 255, 0.98) 100%);
+    --pa-card-glass-border: rgba(59, 102, 245, 0.18);
+    --pa-card-glass-border-selected: rgba(59, 102, 245, 0.34);
+    --pa-card-glass-shadow: 0 5px 18px rgba(59, 102, 245, 0.065), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+    --pa-card-glass-shadow-selected: 0 7px 22px rgba(59, 102, 245, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    --pa-dot-online: #3B66F5;
     --pa-dot-amber: #D97706;
     --pa-dot-neutral: #81858C;
     --pa-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
@@ -122,13 +127,18 @@
     --pa-divider: rgba(255, 255, 255, 0.07);
     --pa-primary: #F5F6F8;
     --pa-on-primary: #111214;
-    --pa-accent: #7AAAFF;
+    --pa-accent: #8AB4F8;
     --pa-accent-ink: #0A1633;
-    --pa-accent-soft: rgba(122, 170, 255, 0.14);
-    --pa-accent-border: rgba(122, 170, 255, 0.30);
-    --pa-green: #4ED17E;
-    --pa-green-soft: rgba(78, 209, 126, 0.13);
-    --pa-dot-online: #4ED17E;
+    --pa-accent-soft: rgba(138, 180, 248, 0.14);
+    --pa-accent-border: rgba(138, 180, 248, 0.28);
+    --pa-nebula-glow: rgba(138, 180, 248, 0.34);
+    --pa-card-glass-bg: linear-gradient(135deg, rgba(138, 180, 248, 0.13) 0%, rgba(23, 31, 46, 0.86) 58%, rgba(28, 39, 58, 0.90) 100%);
+    --pa-card-glass-bg-selected: linear-gradient(135deg, rgba(138, 180, 248, 0.20) 0%, rgba(27, 37, 56, 0.92) 58%, rgba(33, 46, 69, 0.95) 100%);
+    --pa-card-glass-border: rgba(138, 180, 248, 0.24);
+    --pa-card-glass-border-selected: rgba(138, 180, 248, 0.42);
+    --pa-card-glass-shadow: 0 8px 24px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --pa-card-glass-shadow-selected: 0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(138, 180, 248, 0.16);
+    --pa-dot-online: #8AB4F8;
     --pa-dot-amber: #F5B942;
     --pa-dot-neutral: #6E7480;
     --pa-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.30);
@@ -2083,9 +2093,295 @@
     padding: 12px 0; border-bottom: 1px solid var(--pa-divider); overflow-wrap: anywhere;
   }
   .kode-pa-communication small { margin-left: auto; color: var(--pa-muted); }
+
+  /* Option B: Frosted Soft-Glow PA Sidebar Card (Pinned Directly Above Partners) */
+  .kode-pa-sidebar-entry {
+    order: -1;
+    flex: none;
+    padding: 2px 8px 10px;
+  }
+  .kode-pa-sidebar-entry.is-rail-compact {
+    padding: 4px 0 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .kode-pa-sidebar-card {
+    width: 100%;
+    padding: 9px 10px;
+    border-radius: 13px;
+    background: var(--pa-card-glass-bg);
+    border: 1px solid var(--pa-card-glass-border);
+    box-shadow: var(--pa-card-glass-shadow);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    text-align: left;
+    cursor: pointer;
+    color: var(--pa-ink);
+    font-family: var(--pa-font);
+    transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  }
+  .kode-pa-sidebar-card:hover {
+    border-color: var(--pa-card-glass-border-selected);
+    box-shadow: var(--pa-card-glass-shadow-selected);
+  }
+  .kode-pa-sidebar-card.is-selected {
+    background: var(--pa-card-glass-bg-selected);
+    border-color: var(--pa-card-glass-border-selected);
+    box-shadow: var(--pa-card-glass-shadow-selected);
+  }
+  .kode-pa-sidebar-card-top {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    width: 100%;
+  }
+  .kode-pa-avatar-orb {
+    background: var(--pa-accent-soft);
+    border: 1px solid var(--pa-accent-border);
+    color: var(--pa-accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    box-shadow: 0 2px 10px var(--pa-nebula-glow);
+  }
+  .kode-pa-avatar-frame {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    overflow: hidden;
+    border: 1px solid var(--pa-accent-border);
+    background: var(--pa-accent-soft);
+  }
+  .kode-pa-avatar-frame > * {
+    width: 100%;
+    height: 100%;
+  }
+  .kode-pa-sidebar-card-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .kode-pa-sidebar-card-name {
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--pa-ink);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kode-pa-nebula-dot {
+    width: 5.5px;
+    height: 5.5px;
+    border-radius: 50%;
+    background: var(--pa-accent);
+    box-shadow: 0 0 7px var(--pa-nebula-glow);
+    flex: none;
+    animation: kode-pa-pulse 2.4s ease-in-out infinite;
+  }
+  .kode-pa-sidebar-card-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+  .kode-pa-sidebar-badge {
+    min-width: 19px;
+    height: 19px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--pa-accent-soft);
+    color: var(--pa-accent);
+    font-size: 11px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+  .kode-pa-sidebar-chevron {
+    color: var(--pa-muted);
+    display: inline-flex;
+    align-items: center;
+    opacity: 0.72;
+  }
+  .kode-pa-sidebar-card-sub {
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--pa-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-left: 1px;
+  }
+  .kode-pa-sidebar-rail-btn {
+    position: relative;
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    border: 1px solid transparent;
+    background: transparent;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+  .kode-pa-sidebar-rail-btn:hover {
+    background: var(--pa-accent-soft);
+    border-color: var(--pa-accent-border);
+  }
+  .kode-pa-sidebar-rail-btn.is-selected {
+    background: var(--pa-accent-soft);
+    border-color: var(--pa-card-glass-border-selected);
+  }
+  .kode-pa-sidebar-rail-badge {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--pa-accent);
+    color: var(--pa-accent-ink);
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Assistant Sender Header & Identity / Git Config Sections */
+  .kode-pa-brand-name {
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kode-pa-assistant-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--pa-ink-2);
+  }
+  .kode-pa-identity-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-top: 14px;
+    flex-wrap: wrap;
+  }
+  .kode-pa-identity-name-field {
+    flex: 1 1 240px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .kode-pa-identity-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--pa-ink-2);
+  }
+  .kode-pa-identity-hint {
+    font-size: 11.5px;
+    color: var(--pa-muted);
+  }
+  .kode-pa-avatar-grid {
+    margin-top: 14px;
+  }
+  .kode-pa-avatar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    flex-wrap: wrap;
+  }
+  .kode-pa-git-switches {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    margin-top: 14px;
+    flex-wrap: wrap;
+  }
+  .kode-pa-git-switch-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 12.5px;
+    color: var(--pa-ink);
+  }
+  .kode-pa-git-fields {
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+    gap: 14px;
+    margin-top: 14px;
+  }
+  .kode-pa-git-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--pa-ink-2);
+  }
+  .kode-pa-git-readonly {
+    min-height: 32px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--pa-border);
+    background: var(--pa-subtle);
+    color: var(--pa-ink);
+    font-family: var(--pa-mono);
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kode-pa-git-hint-row {
+    margin-top: 10px;
+    padding: 8px 11px;
+    border-radius: 9px;
+    border: 1px solid var(--pa-border);
+    background: var(--pa-subtle);
+    color: var(--pa-ink-2);
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .kode-pa-git-error {
+    margin-top: 10px;
+    padding: 8px 11px;
+    border-radius: 9px;
+    border: 1px solid var(--pa-accent-border);
+    background: var(--pa-accent-soft);
+    color: var(--pa-ink);
+    font-size: 12px;
+  }
   @media (max-width: 900px) {
     .kode-pa-policy { grid-template-columns: 1fr 1fr; }
     .kode-pa-reports { grid-template-columns: minmax(0,1fr); }
+    .kode-pa-git-fields { grid-template-columns: minmax(0,1fr); }
   }
   @media (max-width: 820px) {
     .kode-pa-topbar { padding: 0 12px; gap: 8px; }
@@ -2952,13 +3248,103 @@
     return { status: response.status, data: payload }
   }
 
-  // Shared lightweight PA summary store for sidebar badge and session privacy switch.
-  let paSummarySnap = { state: null, profile: null, unavailable: false, loaded: false }
+  // Shared lightweight PA summary store for sidebar card, badge and session privacy switch.
+  let paSummarySnap = { state: null, config: null, profile: null, unavailable: false, loaded: false }
   const paSummaryListeners = new Set()
   let paSummaryInFlight = null
   function publishPaSummary(patch) {
     paSummarySnap = { ...paSummarySnap, ...patch }
     for (const listener of paSummaryListeners) listener()
+  }
+  function publishPaIdentityConfig(config) {
+    if (!config || typeof config !== 'object') return
+    const prevState = paSummarySnap.state
+    const nextState = prevState ? {
+      ...prevState,
+      name: config.name,
+      avatar: config.avatar ?? null,
+      avatar_image: config.avatar_image ?? null,
+      sop_rules_count: config.sop_rules_count ?? prevState.sop_rules_count,
+      ...(prevState.pa_state ? {
+        pa_state: {
+          ...prevState.pa_state,
+          name: config.name,
+          avatar: config.avatar ?? null,
+          avatar_image: config.avatar_image ?? null,
+          sop_rules_count: config.sop_rules_count ?? prevState.pa_state.sop_rules_count,
+        },
+      } : {}),
+    } : prevState
+    publishPaSummary({ config, state: nextState })
+  }
+  function resolvePaIdentity(state, config) {
+    const rawName = config?.name ?? state?.name ?? state?.pa_state?.name ?? ''
+    const name = typeof rawName === 'string' && rawName.trim() ? rawName.trim() : 'PA'
+    const rawAvatar = config && Object.prototype.hasOwnProperty.call(config, 'avatar')
+      ? config.avatar
+      : (state && Object.prototype.hasOwnProperty.call(state, 'avatar')
+        ? state.avatar
+        : state?.pa_state?.avatar)
+    const avatar = typeof rawAvatar === 'string' && rawAvatar.trim() ? rawAvatar.trim() : null
+    const avatarImage = (config && Object.prototype.hasOwnProperty.call(config, 'avatar_image')
+      ? config.avatar_image
+      : (state && Object.prototype.hasOwnProperty.call(state, 'avatar_image')
+        ? state.avatar_image
+        : state?.pa_state?.avatar_image)) ?? null
+    const rawSop = config?.sop_rules_count ?? state?.sop_rules_count ?? state?.pa_state?.sop_rules_count ?? 0
+    const sopRulesCount = Number.isFinite(Number(rawSop)) && Number(rawSop) > 0 ? Math.floor(Number(rawSop)) : 0
+    return { name, avatar, avatarImage, sopRulesCount }
+  }
+  function formatPaSidebarSubtitle(sopRulesCount, pendingCount, t = (text, params) => (
+    params ? String(text).replace(/\{(\w+)\}/g, (_, key) => String(params[key] ?? '')) : text
+  )) {
+    const sop = Number.isFinite(Number(sopRulesCount)) && Number(sopRulesCount) > 0 ? Math.floor(Number(sopRulesCount)) : 0
+    const pending = Number.isFinite(Number(pendingCount)) && Number(pendingCount) > 0 ? Math.floor(Number(pendingCount)) : 0
+    if (pending > 0) {
+      return t('已沉淀 {sop} 条 SOP · {pending} 项提案待审', { sop, pending })
+    }
+    return t('已沉淀 {sop} 条 SOP · 运行就绪', { sop })
+  }
+  function buildPaIdentityUpdate(config, { name, avatar } = {}) {
+    const body = {}
+    if (name !== undefined) body.name = String(name ?? '').trim().slice(0, 80)
+    if (avatar !== undefined) {
+      const trimmed = typeof avatar === 'string' ? avatar.trim() : ''
+      body.avatar = trimmed || null
+    }
+    if (Number.isInteger(config?.version)) body.expected_version = config.version
+    return body
+  }
+  function buildPaGitUpdate(draft) {
+    const inherit = Boolean(draft?.inherit_memory_remote)
+    const body = {
+      inherit_memory_remote: inherit,
+      auto_sync: Boolean(draft?.auto_sync),
+      auto_push: Boolean(draft?.auto_push),
+    }
+    if (!inherit) {
+      const remote = String(draft?.remote ?? '').trim()
+      body.remote = remote || null
+      const branch = String(draft?.branch ?? '').trim()
+      if (branch) body.branch = branch
+    }
+    return body
+  }
+  function formatPaGitStatusSummary(gitState, t = (text, params) => (
+    params ? String(text).replace(/\{(\w+)\}/g, (_, key) => String(params[key] ?? '')) : text
+  )) {
+    if (!gitState) return t('正在读取 Git 同步状态…')
+    const parts = []
+    if (gitState.branch) parts.push(t('分支 {branch}', { branch: gitState.branch }))
+    parts.push(gitState.head_sha ? `HEAD ${String(gitState.head_sha).slice(0, 7)}` : t('尚未提交'))
+    if (gitState.last_sync_at_ms) {
+      parts.push(t('最近同步 {time}', { time: paFormatTime(gitState.last_sync_at_ms) }))
+    } else {
+      parts.push(t('尚未同步'))
+    }
+    if (gitState.dirty) parts.push(t('有未提交变更'))
+    else if (gitState.sync_pending) parts.push(t('待同步'))
+    return parts.join(' · ')
   }
   async function refreshPaSummary({ includeProfile = false } = {}) {
     if (paSummaryInFlight) return paSummaryInFlight
@@ -2970,6 +3356,7 @@
         ])
         publishPaSummary({
           state: stateRes.data,
+          config: null,
           ...(profileRes?.data ? { profile: profileRes.data } : {}),
           unavailable: false,
           loaded: true,
@@ -3037,6 +3424,102 @@
     }, ...(Array.isArray(d) ? d : [d]).map((path, idx) => h('path', { key: idx, d: path })))
   }
 
+  function PaAvatar({ avatar, size = 28, preview = false, orb = true, compact = false }) {
+    const custom = typeof avatar === 'string' && avatar.trim() ? avatar.trim() : null
+    const radius = size >= 44 ? 13 : size >= 34 ? 10 : size >= 26 ? 8.5 : 6.5
+    if (custom && typeof AgentAvatar === 'function' && typeof botProfile === 'function') {
+      return h('span', {
+        className: `kode-pa-avatar-frame${orb ? ' is-orb' : ''}`,
+        style: { width: `${size}px`, height: `${size}px`, borderRadius: `${radius}px` },
+        'data-pa-avatar': custom,
+      }, h(AgentAvatar, {
+        profile: botProfile({ avatar: custom }),
+        host: 'local',
+        size,
+        preview,
+        compact,
+      }))
+    }
+    const iconSize = Math.max(13, Math.round(size * 0.58))
+    if (!orb) return paIcon(iconSize)
+    return h('span', {
+      className: 'kode-pa-avatar-orb',
+      style: { width: `${size}px`, height: `${size}px`, borderRadius: `${radius}px` },
+      'aria-hidden': true,
+    }, paIcon(iconSize))
+  }
+
+  function usePaPanelSelected() {
+    const panelInfo = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('layout')?.panelInfo : null
+    return useSyncExternalStore(
+      listener => panelInfo?.subscribe?.(listener) ?? (() => {}),
+      () => panelInfo?.getSnapshot?.()?.activePanelId === 'kode-pa',
+    )
+  }
+
+  function PaSidebarCard({ wide = true } = {}) {
+    const snap = usePaSummary()
+    const watchesSnap = typeof useWatches === 'function' ? useWatches() : { data: null }
+    const localTasks = typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : []
+    const state = snap.unavailable ? null : snap.state
+    const identity = resolvePaIdentity(state, snap.config)
+    if (typeof useAvatarLibrary === 'function') useAvatarLibrary(Boolean(identity.avatar))
+    const pendingCount = paMergedPendingTotal(state, localTasks)
+    const selected = usePaPanelSelected()
+    const openPa = () => {
+      if (typeof openPaPage === 'function') openPaPage()
+      else avatarContext?.get?.('layout')?.selectPanel?.('kode-pa')
+    }
+    const subtitle = formatPaSidebarSubtitle(identity.sopRulesCount, pendingCount, kodeT)
+
+    if (!wide) {
+      return h('div', {
+        className: 'kode-pa-sidebar-entry is-rail-compact',
+        'data-kode-pa-sidebar-card': 'option-b',
+        'data-selected': selected ? 'true' : undefined,
+      },
+        h('button', {
+          type: 'button',
+          className: `kode-pa-sidebar-rail-btn${selected ? ' is-selected' : ''}`,
+          title: `${identity.name} · ${subtitle}`,
+          'aria-label': identity.name,
+          'aria-current': selected ? 'page' : undefined,
+          onClick: openPa,
+        },
+          h(PaAvatar, { avatar: identity.avatar, size: 28, orb: true, compact: true }),
+          pendingCount > 0 && h('span', {
+            className: 'kode-pa-sidebar-rail-badge',
+            'aria-label': kodeT('{n} 条待处理事项', { n: pendingCount }),
+          }, pendingCount > 99 ? '99+' : String(pendingCount))))
+    }
+
+    return h('div', {
+      className: 'kode-pa-sidebar-entry',
+      'data-kode-pa-sidebar-card': 'option-b',
+      'data-selected': selected ? 'true' : undefined,
+    },
+      h('button', {
+        type: 'button',
+        className: `kode-pa-sidebar-card${selected ? ' is-selected' : ''}`,
+        'aria-current': selected ? 'page' : undefined,
+        'aria-label': `${identity.name} — ${subtitle}`,
+        onClick: openPa,
+      },
+        h('div', { className: 'kode-pa-sidebar-card-top' },
+          h(PaAvatar, { avatar: identity.avatar, size: 28, orb: true, compact: true }),
+          h('div', { className: 'kode-pa-sidebar-card-body' },
+            h('span', { className: 'kode-pa-sidebar-card-name' }, identity.name),
+            h('span', { className: 'kode-pa-nebula-dot', 'aria-hidden': true })),
+          h('div', { className: 'kode-pa-sidebar-card-right' },
+            pendingCount > 0 && h('span', {
+              className: 'kode-pa-sidebar-badge',
+              'aria-label': kodeT('{n} 条待处理事项', { n: pendingCount }),
+            }, pendingCount > 99 ? '99+' : String(pendingCount)),
+            h('span', { className: 'kode-pa-sidebar-chevron', 'aria-hidden': true },
+              paSvgIcon('M9 18l6-6-6-6', 13)))),
+        h('div', { className: 'kode-pa-sidebar-card-sub', title: subtitle }, subtitle)))
+  }
+
   function PaPendingBadge() {
     const snap = usePaSummary()
     const watchesSnap = typeof useWatches === 'function' ? useWatches() : { data: null }
@@ -3085,9 +3568,11 @@
     return kodeT(map[status] ?? status ?? '待拍板')
   }
 
-  function PaAssistantTurn({ turn, fallbackModel, busy, onRetry }) {
+  function PaAssistantTurn({ turn, fallbackModel, busy, onRetry, identity }) {
     const [traceOpen, setTraceOpen] = useState(false)
     const [copied, setCopied] = useState(false)
+    const senderName = identity?.name || 'PA'
+    const senderAvatar = identity?.avatar ?? null
     const tools = turn.tools.filter(tool => !tool.relayTool)
     const communications = turn.tools.filter(tool => tool.relayTool)
     const hasTrace = turn.thinking.length > 0 || tools.length > 0
@@ -3109,6 +3594,9 @@
     }
 
     return h('div', { className: 'kode-pa-turn-assistant' },
+      h('div', { className: 'kode-pa-assistant-head' },
+        h(PaAvatar, { avatar: senderAvatar, size: 20, orb: true, compact: true }),
+        h('span', null, senderName)),
       ...communications.map(({ id, relayTool: step, status }) => h('div', { key: id, className: 'kode-pa-communication' },
         h('strong', null, step.op === 'dispatch' ? kodeT(step.mode === 'task' ? '派单' : '询问') : kodeT('会话通信')),
         h('span', null, step.partner || step.bot_id || step.address || step.session_id || step.target),
@@ -3468,15 +3956,38 @@
   function PaAlterPanel({ refresh }) {
     const [reports, setReports] = useState(false)
     const [config, setConfig] = useState(null)
+    const [nameDraft, setNameDraft] = useState('')
+    const [gitState, setGitState] = useState(null)
+    const [gitDraft, setGitDraft] = useState(null)
+    const [gitNotice, setGitNotice] = useState('')
     const [files, setFiles] = useState({})
     const [name, setName] = useState('AGENT.md')
     const [items, setItems] = useState([])
     const [report, setReport] = useState(null)
     const [busy, setBusy] = useState('load')
     const [notice, setNotice] = useState('')
+    const library = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(true) : { loaded: true, avatars: [], error: '' }
     const file = files[name]
     const updateFile = data => setFiles(previous => ({ ...previous, [data.name]: data }))
     const patch = data => setConfig(previous => ({ ...previous, ...data, edited: true }))
+    const patchGit = data => setGitDraft(previous => ({ ...previous, ...data }))
+
+    function syncConfigState(data) {
+      setConfig(data)
+      setNameDraft(data?.name ?? 'PA')
+      publishPaIdentityConfig(data)
+    }
+
+    function syncGitState(data) {
+      setGitState(data)
+      setGitDraft({
+        inherit_memory_remote: Boolean(data?.inherit_memory_remote),
+        remote: data?.remote ?? '',
+        branch: data?.branch ?? 'kode-pa',
+        auto_sync: Boolean(data?.auto_sync),
+        auto_push: Boolean(data?.auto_push),
+      })
+    }
 
     async function perform(action, work) {
       setBusy(action)
@@ -3484,18 +3995,56 @@
       try {
         await work()
       } catch (error) {
-        setNotice(error.status === 409 ? kodeT('版本已变化，请复制草稿并刷新后重试') : paErrorMessage(error, kodeT))
+        if (error.status === 409) {
+          const latest = await paRequest('/config').catch(() => null)
+          if (latest?.data) syncConfigState(latest.data)
+          setNotice(kodeT('版本已变化，已自动刷新最新配置，请确认后重试'))
+        } else {
+          setNotice(paErrorMessage(error, kodeT))
+        }
       } finally {
         setBusy('')
       }
     }
 
     async function load() {
-      const { data } = await paRequest('/config')
-      setConfig(data)
-      updateFile((await paRequest('/files/AGENT.md')).data)
+      const [cfgRes, agentRes, gitRes] = await Promise.all([
+        paRequest('/config'),
+        paRequest('/files/AGENT.md'),
+        paRequest('/git').catch(() => null),
+      ])
+      syncConfigState(cfgRes.data)
+      updateFile(agentRes.data)
+      if (gitRes?.data) syncGitState(gitRes.data)
     }
     useEffect(() => { void perform('load', load) }, [])
+
+    async function saveIdentity(overrides = {}) {
+      const body = buildPaIdentityUpdate(config, {
+        name: overrides.name !== undefined ? overrides.name : nameDraft,
+        avatar: overrides.avatar !== undefined ? overrides.avatar : (config?.avatar ?? null),
+      })
+      const { data } = await paRequest('/config', { method: 'PUT', body })
+      syncConfigState(data)
+      setNotice(kodeT('替身形象已保存'))
+      void refresh()
+    }
+
+    async function saveGit() {
+      setGitNotice('')
+      const body = buildPaGitUpdate(gitDraft)
+      const { data } = await paRequest('/git', { method: 'PUT', body })
+      syncGitState(data)
+      setGitNotice(kodeT('Git 设置已保存'))
+    }
+
+    async function syncGitNow() {
+      setGitNotice('')
+      const { data } = await paRequest('/git/sync', { method: 'POST', body: {} })
+      syncGitState(data)
+      setGitNotice(data?.last_error ? kodeT('同步完成但存在提示：{error}', { error: data.last_error }) : kodeT('Git 同步已完成'))
+      void refresh()
+    }
 
     async function savePolicy() {
       const { reflection_enabled, reflection_cron, auto_drive_level, architecture_smell_fix_threshold, version } = config
@@ -3503,7 +4052,7 @@
         reflection_enabled, reflection_cron, auto_drive_level,
         architecture_smell_fix_threshold: Number(architecture_smell_fix_threshold), expected_version: version,
       } })
-      setConfig(data)
+      syncConfigState(data)
       setNotice(kodeT('策略已保存'))
     }
 
@@ -3526,7 +4075,7 @@
         void refresh()
         // A run can advance the config version and rewrite SOP.md. Retain local edits.
         const { data: next } = await paRequest('/config')
-        if (!config?.edited) setConfig(next)
+        if (!config?.edited) syncConfigState(next)
         if (files['SOP.md'] && !files['SOP.md'].edited) updateFile((await paRequest('/files/SOP.md')).data)
       }
       const { data } = await paRequest('/reflections')
@@ -3540,8 +4089,8 @@
       key: label, type: 'button', role: 'tab', className: 'kode-pa-tab', disabled: !!busy,
       'aria-selected': selected, onClick,
     }, label)
-    const action = (label, key, work) => h('button', {
-      type: 'button', className: 'kode-pa-btn-pri', disabled: !!busy, onClick: () => perform(key, work),
+    const action = (label, key, work, variant = 'pri') => h('button', {
+      type: 'button', className: variant === 'sec' ? 'kode-pa-btn-sec' : 'kode-pa-btn-pri', disabled: !!busy, onClick: () => perform(key, work),
     }, busy === key ? kodeT('处理中…') : kodeT(label))
     const field = (label, control) => h('label', null, kodeT(label), control)
     const input = (key, type) => h('input', {
@@ -3549,12 +4098,150 @@
       value: config[key] ?? (type === 'number' ? 2 : ''), onChange: event => patch({ [key]: event.target.value }),
     })
     const time = ms => ms ? new Date(ms).toLocaleString() : '—'
+    const currentAvatar = config?.avatar ?? null
+    const openPersonalization = () => {
+      try {
+        if (typeof openSettings === 'function' && avatarContext?.slots) {
+          openSettings(avatarContext.slots, 'kode-personalization')
+        }
+      } catch { /* ignore */ }
+    }
     return h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('替身') },
       h('div', { className: 'kode-pa-tab-inner kode-pa-alter' },
         h('nav', { className: 'kode-pa-tabs', role: 'tablist' },
           tab(kodeT('替身准则与配置'), !reports, () => { setReports(false); setNotice('') }),
           tab(kodeT('每日深度复盘'), reports, () => { setReports(true); void perform('archive', () => archive(false)) })),
-        notice && h('div', { role: 'status' }, notice),
+        notice && h('div', { className: 'kode-pa-notice', role: 'status', style: { width: '100%', maxWidth: 'none', margin: 0 } }, notice),
+        !reports && config && h('fieldset', { className: 'kode-pa-section', 'data-pa-section': 'identity', disabled: !!busy },
+          h('div', { className: 'kode-pa-pane-head' },
+            h('div', null,
+              h('div', { className: 'kode-pa-pane-title' }, kodeT('替身形象')),
+              h('div', { className: 'kode-pa-pane-sub' }, kodeT('自定义名称与头像将即时同步到侧边栏置顶卡与对话视图'))),
+            action('保存形象', 'identity', () => saveIdentity())),
+          h('div', { className: 'kode-pa-identity-row' },
+            h(PaAvatar, { avatar: currentAvatar, size: 48, preview: true, orb: true }),
+            h('label', { className: 'kode-pa-identity-name-field' },
+              h('span', { className: 'kode-pa-identity-label' }, kodeT('替身名称')),
+              h('input', {
+                className: 'kode-pa-inline-input',
+                type: 'text',
+                maxLength: 80,
+                placeholder: 'PA',
+                'aria-label': kodeT('替身名称'),
+                value: nameDraft,
+                onChange: event => setNameDraft(event.target.value),
+              }),
+              h('span', { className: 'kode-pa-identity-hint' }, kodeT('1–80 字符，留空保存将恢复默认名称 PA')))),
+          h('div', { className: 'kode-avatar-grid kode-bot-avatar-grid kode-pa-avatar-grid', 'aria-label': kodeT('替身头像选择') },
+            h('button', {
+              type: 'button',
+              className: 'kode-avatar-choice',
+              'aria-pressed': !currentAvatar,
+              disabled: !!busy,
+              onClick: () => void perform('identity', () => saveIdentity({ avatar: null })),
+            },
+              h(PaAvatar, { avatar: null, size: 36, orb: true }),
+              h('span', { className: 'kode-avatar-caption' }, kodeT('默认星芒图标'))),
+            ...library.avatars.map(avatar => h('button', {
+              type: 'button',
+              key: avatar.id,
+              className: 'kode-avatar-choice',
+              'aria-pressed': currentAvatar === avatar.id,
+              disabled: !!busy,
+              title: avatar.name,
+              onClick: () => void perform('identity', () => saveIdentity({ avatar: avatar.id })),
+            },
+              typeof AgentAvatar === 'function'
+                ? h(AgentAvatar, { profile: { type: 'custom', avatar }, host: 'local', size: 36, preview: true })
+                : h(PaAvatar, { avatar: avatar.id, size: 36, orb: true }),
+              h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name))))),
+          h('div', { className: 'kode-pa-avatar-actions' },
+            h('button', { type: 'button', className: 'kode-pa-btn-sec', disabled: !!busy, onClick: openPersonalization }, kodeT('前往个性化创建头像 ↗')),
+            typeof loadAvatars === 'function' && h('button', {
+              type: 'button', className: 'kode-pa-btn-txt', disabled: !!busy,
+              onClick: () => void loadAvatars(true),
+            }, kodeT('刷新头像库')))),
+        !reports && gitDraft && h('fieldset', { className: 'kode-pa-section', 'data-pa-section': 'git-sync', disabled: !!busy },
+          h('div', { className: 'kode-pa-pane-head' },
+            h('div', null,
+              h('div', { className: 'kode-pa-pane-title' }, kodeT('Git 版本同步')),
+              h('div', { className: 'kode-pa-pane-sub' }, formatPaGitStatusSummary(gitState, kodeT))),
+            h('div', { className: 'kode-pa-act-group' },
+              action('保存 Git 设置', 'git-save', saveGit, 'sec'),
+              h('button', {
+                type: 'button',
+                className: 'kode-pa-btn-pri',
+                'data-pa-action': 'git-sync-now',
+                disabled: !!busy,
+                onClick: () => void perform('git-sync', syncGitNow),
+              }, busy === 'git-sync' ? kodeT('同步中…') : kodeT('立即同步')))),
+          h('div', { className: 'kode-pa-git-switches' },
+            h('span', { className: 'kode-pa-git-switch-item' },
+              h('button', {
+                type: 'button', role: 'switch', className: 'kode-pa-switch',
+                'aria-checked': gitDraft.inherit_memory_remote,
+                'aria-label': kodeT('自动复用共享记忆 Git 远端'),
+                onClick: () => patchGit({ inherit_memory_remote: !gitDraft.inherit_memory_remote }),
+              }),
+              h('span', null, kodeT('自动复用共享记忆 Git 远端'))),
+            h('span', { className: 'kode-pa-git-switch-item' },
+              h('button', {
+                type: 'button', role: 'switch', className: 'kode-pa-switch',
+                'aria-checked': gitDraft.auto_sync,
+                'aria-label': kodeT('自动同步'),
+                onClick: () => patchGit({ auto_sync: !gitDraft.auto_sync }),
+              }),
+              h('span', null, kodeT('自动同步'))),
+            h('span', { className: 'kode-pa-git-switch-item' },
+              h('button', {
+                type: 'button', role: 'switch', className: 'kode-pa-switch',
+                'aria-checked': gitDraft.auto_push,
+                'aria-label': kodeT('自动推送'),
+                onClick: () => patchGit({ auto_push: !gitDraft.auto_push }),
+              }),
+              h('span', null, kodeT('自动推送')))),
+          gitDraft.inherit_memory_remote
+            ? h(React.Fragment, null,
+                h('div', { className: 'kode-pa-git-fields' },
+                  h('div', { className: 'kode-pa-git-field' },
+                    h('span', null, kodeT('当前复用远端')),
+                    h('div', { className: 'kode-pa-git-readonly', title: gitState?.effective_remote || '' },
+                      gitState?.effective_remote || kodeT('尚未配置共享记忆远端'))),
+                  h('div', { className: 'kode-pa-git-field' },
+                    h('span', null, kodeT('同步分支')),
+                    h('div', { className: 'kode-pa-git-readonly' }, gitState?.branch || 'kode-pa'))),
+                !gitState?.effective_remote && h('div', { className: 'kode-pa-git-hint-row' },
+                  h('span', null, kodeT('共享记忆尚未配置 Git 远端，可前往共享记忆配置，或关闭复用后单独填写远端地址。')),
+                  typeof openMemoryPage === 'function' && h('button', {
+                    type: 'button', className: 'kode-pa-btn-sec',
+                    onClick: () => openMemoryPage({ host: 'local', tab: 'facts' }),
+                  }, kodeT('前往共享记忆配置 ↗'))))
+            : h('div', { className: 'kode-pa-git-fields' },
+                h('label', { className: 'kode-pa-git-field' },
+                  h('span', null, kodeT('Git 远端地址')),
+                  h('input', {
+                    className: 'kode-pa-inline-input',
+                    type: 'text',
+                    autoComplete: 'off',
+                    spellCheck: false,
+                    placeholder: 'git@example.com:user/kode-pa.git',
+                    value: gitDraft.remote,
+                    onChange: event => patchGit({ remote: event.target.value }),
+                  })),
+                h('label', { className: 'kode-pa-git-field' },
+                  h('span', null, kodeT('同步分支')),
+                  h('input', {
+                    className: 'kode-pa-inline-input',
+                    type: 'text',
+                    autoComplete: 'off',
+                    spellCheck: false,
+                    placeholder: 'kode-pa',
+                    value: gitDraft.branch,
+                    onChange: event => patchGit({ branch: event.target.value }),
+                  }))),
+          gitNotice && h('div', { className: 'kode-pa-git-hint-row', role: 'status' }, gitNotice),
+          gitState?.last_error && h('div', { className: 'kode-pa-git-error', role: 'status' },
+            kodeT('最近同步提示：{error}', { error: gitState.last_error }))),
         !reports && config && h('fieldset', { className: 'kode-pa-section', disabled: !!busy },
           h('div', { className: 'kode-pa-pane-head' },
             h('span', { className: 'kode-pa-pane-sub' }, config.home_dir),
@@ -3852,7 +4539,7 @@
         if (profRes?.data) setProfile(profRes.data)
         if (nextRevisions !== null) setRevisions(nextRevisions)
         setUnavailable(false)
-        publishPaSummary({ state: stateRes.data, ...(profRes?.data ? { profile: profRes.data } : {}), unavailable: false, loaded: true })
+        publishPaSummary({ state: stateRes.data, config: null, ...(profRes?.data ? { profile: profRes.data } : {}), unavailable: false, loaded: true })
         return { state: stateRes.data, proposals: nextProposals, profile: profRes?.data ?? null, revisions: nextRevisions ?? [] }
       } catch (error) {
         if (error?.status === 404 || !error?.status) {
@@ -4431,8 +5118,11 @@
     const localInboxTasks = (typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : [])
       .filter(task => !paProposalIds.has(task.id))
     const totalPendingCount = paMergedPendingTotal(unavailable ? null : paState, localInboxTasks)
+    const paSummary = usePaSummary()
+    const paIdentity = resolvePaIdentity(paState ?? paSummary.state, paSummary.config)
+    if (typeof useAvatarLibrary === 'function') useAvatarLibrary(Boolean(paIdentity.avatar))
     const totalPartnerCount = devices.reduce((sum, device) => sum + resolveDevicePartnerRoster(device).partners.length, 0)
-    const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? 'PA'
+    const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? paIdentity.name
     const displayModelName = modelCatalog.options.find(opt => opt.id === (streamState.latestModel || effectiveModel))?.label
       || streamState.latestModel
       || effectiveModel
@@ -4443,8 +5133,8 @@
       h('header', { className: 'kode-pa-topbar' },
         h('div', { className: 'kode-pa-topbar-left' },
           h('span', { className: 'kode-pa-brand' },
-            paIcon(16),
-            h('span', null, 'PA')),
+            h(PaAvatar, { avatar: paIdentity.avatar, size: 22, orb: true, compact: true }),
+            h('span', { className: 'kode-pa-brand-name' }, paIdentity.name)),
           h('nav', { className: 'kode-pa-tabs', role: 'tablist', 'aria-label': kodeT('PA 视图') },
             ...PA_TABS.map(tab => h('button', {
               key: tab.id,
@@ -4542,12 +5232,13 @@
                             turn,
                             fallbackModel: displayModelName,
                             busy,
+                            identity: paIdentity,
                             onRetry: prompt => void sendMessage(prompt),
                           })
                         })
                       : h('div', { className: 'kode-pa-welcome-hero' },
-                          h('div', { className: 'kode-pa-welcome-mark' }, paIcon(24)),
-                          h('h2', { className: 'kode-pa-welcome-title' }, 'PA'),
+                          h(PaAvatar, { avatar: paIdentity.avatar, size: 48, preview: true, orb: true }),
+                          h('h2', { className: 'kode-pa-welcome-title' }, paIdentity.name),
                           h('p', { className: 'kode-pa-welcome-sub' },
                             loading
                               ? kodeT('正在同步状态…')

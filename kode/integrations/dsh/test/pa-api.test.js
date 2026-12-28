@@ -328,14 +328,74 @@ test('registerPaApi proxies GET /revisions and POST /revisions/:id/revert', asyn
 
 test('PA policy, files and calendar archive accept only supported methods and names', () => {
   const route = (method, tail) => resolvePaBackendRoute(method, '/api/kode/pa/' + tail, new URLSearchParams())
-  for (const tail of ['config', 'files/AGENT.md', 'files/SOP.md', 'files/MEMORY.md', 'reflections', 'reflections/2024-02-29', 'reflections/run']) {
-    const allowed = tail === 'reflections/run' ? ['POST'] : tail.startsWith('reflections') ? ['GET'] : ['GET', 'PUT']
+  for (const tail of ['config', 'git', 'git/sync', 'files/AGENT.md', 'files/SOP.md', 'files/MEMORY.md', 'reflections', 'reflections/2024-02-29', 'reflections/run']) {
+    const allowed = (tail === 'reflections/run' || tail === 'git/sync') ? ['POST'] : tail.startsWith('reflections') ? ['GET'] : ['GET', 'PUT']
     for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
       assert.deepEqual(route(method, tail), allowed.includes(method)
         ? { method, path: '/api/v1/pa/' + tail, hasBody: method !== 'GET' } : null)
     }
   }
-  for (const tail of ['files/CLAUDE.md', 'files/../AGENT.md', 'files/%2FSOP.md', 'reflections/2025-02-29', 'reflections/2025-1-01']) {
+  for (const tail of ['files/CLAUDE.md', 'files/../AGENT.md', 'files/%2FSOP.md', 'reflections/2025-02-29', 'reflections/2025-1-01', 'git/unknown']) {
     assert.equal(route('GET', tail), null)
   }
+})
+
+test('registerPaApi proxies GET/PUT /git and POST /git/sync', async () => {
+  let registered
+  const ctx = {
+    connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
+    webServer: { register(entry) { registered = entry; return () => {} } },
+  }
+  const seen = []
+  const backend = {
+    async request(method, path, body) {
+      seen.push({ method, path, body })
+      if (path === '/api/v1/pa/git' && method === 'GET') {
+        return { inherit_memory_remote: true, remote: null, effective_remote: 'git@example.com:u/mem.git', branch: 'kode-pa', auto_sync: true, auto_push: true, head_sha: 'abcdef123456', dirty: false, sync_pending: false, last_sync_at_ms: 1700000000000, last_error: null }
+      }
+      if (path === '/api/v1/pa/git' && method === 'PUT') {
+        return { inherit_memory_remote: false, remote: body.remote, effective_remote: body.remote, branch: body.branch ?? 'kode-pa', auto_sync: body.auto_sync, auto_push: body.auto_push, head_sha: 'abcdef123456', dirty: false, sync_pending: false, last_sync_at_ms: 1700000000000, last_error: null }
+      }
+      if (path === '/api/v1/pa/git/sync' && method === 'POST') {
+        return { inherit_memory_remote: false, remote: 'git@example.com:u/pa.git', effective_remote: 'git@example.com:u/pa.git', branch: 'kode-pa', auto_sync: true, auto_push: true, head_sha: '1234567890ab', dirty: false, sync_pending: false, last_sync_at_ms: 1700000005000, last_error: null }
+      }
+      return {}
+    },
+  }
+  registerPaApi(ctx, backend)
+  const invoke = async (method, url, body) => {
+    const req = Readable.from(body !== undefined ? [JSON.stringify(body)] : [])
+    req.method = method
+    req.url = url
+    req.headers = {}
+    let status = 200
+    let payload = ''
+    const res = {
+      set statusCode(v) { status = v },
+      get statusCode() { return status },
+      setHeader() {},
+      end(chunk) { payload = String(chunk ?? '') },
+    }
+    await registered.handler(req, res, { principal: { kind: 'owner' } })
+    return { status, body: JSON.parse(payload) }
+  }
+
+  const getRes = await invoke('GET', '/api/kode/pa/git')
+  assert.equal(getRes.status, 200)
+  assert.equal(getRes.body.branch, 'kode-pa')
+  assert.equal(getRes.body.inherit_memory_remote, true)
+
+  const putRes = await invoke('PUT', '/api/kode/pa/git', { inherit_memory_remote: false, remote: 'git@example.com:u/pa.git', branch: 'kode-pa', auto_sync: true, auto_push: false })
+  assert.equal(putRes.status, 200)
+  assert.equal(putRes.body.remote, 'git@example.com:u/pa.git')
+
+  const syncRes = await invoke('POST', '/api/kode/pa/git/sync', {})
+  assert.equal(syncRes.status, 200)
+  assert.equal(syncRes.body.head_sha, '1234567890ab')
+
+  assert.deepEqual(seen.map(item => [item.method, item.path]), [
+    ['GET', '/api/v1/pa/git'],
+    ['PUT', '/api/v1/pa/git'],
+    ['POST', '/api/v1/pa/git/sync'],
+  ])
 })

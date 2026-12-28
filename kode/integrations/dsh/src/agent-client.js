@@ -551,8 +551,6 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       })
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'schedules' }, () => h('span', { className: 'kode-schedules-marker', hidden: true })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'plugins' }, () => h('span', { className: 'kode-plugins-marker', hidden: true })))
-      scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-pa' }, PaPendingBadge))
-      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-pa', order: 0.5, label: () => 'PA' }, PaNavIcon))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-memory' }, MemoryPendingBadge))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: () => kodeT('共享记忆') }, MemoryNavIcon))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-hub', order: 5.7, label: () => kodeT('插件与技能') }, HubNavIcon))
@@ -611,6 +609,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         return () => { offPanel?.(); offDevices?.(); offTransport?.() }
       }, 'kode.device-panel-scope')
       closeKodePanel = () => { scope.layout.selectPanel(null) }
+      openPaPage = () => { scope.layout.selectPanel('kode-pa') }
       openBotsPage = () => { scope.layout.selectPanel('kode-bots') }
       openMemoryPage = target => {
         if (target && typeof requestMemoryPageTarget === 'function') requestMemoryPageTarget(target)
@@ -630,6 +629,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       window.addEventListener?.('keydown', onMemoryShortcut)
       scope.effect(() => () => {
         closeKodePanel = undefined
+        openPaPage = undefined
         openBotsPage = undefined
         openMemoryPage = undefined
         openHubPage = undefined

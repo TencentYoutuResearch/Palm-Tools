@@ -27221,6 +27221,93 @@
     },
     "替身档案": {
       "en": "Alter-Ego file"
+    },
+    "已沉淀 {sop} 条 SOP · {pending} 项提案待审": {
+      "en": "{sop} SOPs · {pending} proposals pending"
+    },
+    "已沉淀 {sop} 条 SOP · 运行就绪": {
+      "en": "{sop} SOPs · Ready"
+    },
+    "正在读取 Git 同步状态…": {
+      "en": "Loading Git sync status…"
+    },
+    "尚未提交": {
+      "en": "No commits yet"
+    },
+    "最近同步 {time}": {
+      "en": "Last synced {time}"
+    },
+    "有未提交变更": {
+      "en": "Uncommitted changes"
+    },
+    "版本已变化，已自动刷新最新配置，请确认后重试": {
+      "en": "Config version changed; refreshed to latest, please review and retry"
+    },
+    "替身形象已保存": {
+      "en": "Identity saved"
+    },
+    "Git 同步已完成": {
+      "en": "Git sync completed"
+    },
+    "同步完成但存在提示：{error}": {
+      "en": "Synced with notice: {error}"
+    },
+    "替身形象": {
+      "en": "Identity"
+    },
+    "自定义名称与头像将即时同步到侧边栏置顶卡与对话视图": {
+      "en": "Custom name and avatar sync immediately to the sidebar card and chat view"
+    },
+    "保存形象": {
+      "en": "Save identity"
+    },
+    "替身名称": {
+      "en": "Name"
+    },
+    "1–80 字符，留空保存将恢复默认名称 PA": {
+      "en": "1–80 characters; leave blank to reset to PA"
+    },
+    "替身头像选择": {
+      "en": "Avatar selection"
+    },
+    "默认星芒图标": {
+      "en": "Default starburst"
+    },
+    "前往个性化创建头像 ↗": {
+      "en": "Create avatar in Personalization ↗"
+    },
+    "刷新头像库": {
+      "en": "Refresh library"
+    },
+    "Git 版本同步": {
+      "en": "Git version sync"
+    },
+    "保存 Git 设置": {
+      "en": "Save Git settings"
+    },
+    "立即同步": {
+      "en": "Sync now"
+    },
+    "自动复用共享记忆 Git 远端": {
+      "en": "Reuse Shared Memory Git remote"
+    },
+    "当前复用远端": {
+      "en": "Inherited remote"
+    },
+    "尚未配置共享记忆远端": {
+      "en": "No Shared Memory remote configured"
+    },
+    "同步分支": {
+      "en": "Sync branch"
+    },
+    "共享记忆尚未配置 Git 远端，可前往共享记忆配置，或关闭复用后单独填写远端地址。": {
+      "en": "Shared Memory has no Git remote yet. Configure it in Shared Memory or turn off reuse to set a custom remote."
+    },
+    "前往共享记忆配置 ↗": {
+      "en": "Configure in Shared Memory ↗"
+    },
+    "最近同步提示：{error}": {
+      "en": "Last sync notice: {error}"
     }
   }
 }

@@ -61,7 +61,7 @@
     }
     if (isKode) window.dispatchEvent(new CustomEvent('kode-settings-navigate'))
   }
-  let requestedProfile, requestedServiceHost, requestedSettingsSection, closeKodePanel, openBotsPage, openBotChat, openMemoryPage, openWorktreesPage, requestedWorktreeRepo, requestedBotStart, requestedBotWatches, requestedBotEdit, requestedBotProfile, requestedBotConnectors, requestedBotTasks
+  let requestedProfile, requestedServiceHost, requestedSettingsSection, closeKodePanel, openPaPage, openBotsPage, openBotChat, openMemoryPage, openWorktreesPage, requestedWorktreeRepo, requestedBotStart, requestedBotWatches, requestedBotEdit, requestedBotProfile, requestedBotConnectors, requestedBotTasks
   function AgentControl({ sessionId, sessions, remote, slots }) {
     const { data, busy, error, store, id } = useDirectory(sessionId, sessions)
     const [open, setOpen] = useState(false), [navigationError, setNavigationError] = useState('')

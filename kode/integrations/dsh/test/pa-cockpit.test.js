@@ -65,6 +65,11 @@ export {
   mergePaStreamEvents,
   reconcilePaTimeline,
   groupPaTimelineTurns,
+  resolvePaIdentity,
+  formatPaSidebarSubtitle,
+  buildPaIdentityUpdate,
+  buildPaGitUpdate,
+  formatPaGitStatusSummary,
 }
 `
 const mod = await import('data:text/javascript;base64,' + Buffer.from(moduleSource).toString('base64'))
@@ -622,4 +627,56 @@ test('PA consumes adjacent relay echoes once and preserves tool and attachment t
   for (const extra of [{ attachments: ['image'] }, { tool_use: {} }, { thinking: 'why' }]) {
     assert.equal(mod.groupPaTimelineTurns([relay('a'), answer('a', extra)]).at(-1).kind, 'assistant')
   }
+})
+
+test('PA identity, sidebar subtitle, and Git sync payload helpers follow Option B contract', async () => {
+  assert.deepEqual(mod.resolvePaIdentity(null, null), {
+    name: 'PA', avatar: null, avatarImage: null, sopRulesCount: 0,
+  })
+  assert.deepEqual(mod.resolvePaIdentity({
+    name: '阿诺',
+    avatar: 'gallery/fox',
+    avatar_image: { id: 'gallery/fox', mime: 'image/png', size: 1234 },
+    sop_rules_count: 12,
+  }, null), {
+    name: '阿诺',
+    avatar: 'gallery/fox',
+    avatarImage: { id: 'gallery/fox', mime: 'image/png', size: 1234 },
+    sopRulesCount: 12,
+  })
+  assert.deepEqual(mod.resolvePaIdentity({ name: 'PA', avatar: 'gallery/fox' }, { name: '新替身', avatar: null, sop_rules_count: 5 }), {
+    name: '新替身', avatar: null, avatarImage: null, sopRulesCount: 5,
+  })
+
+  assert.equal(mod.formatPaSidebarSubtitle(12, 2), '已沉淀 12 条 SOP · 2 项提案待审')
+  assert.equal(mod.formatPaSidebarSubtitle(12, 0), '已沉淀 12 条 SOP · 运行就绪')
+
+  assert.deepEqual(mod.buildPaIdentityUpdate({ version: 3 }, { name: '  阿诺  ', avatar: 'gallery/fox' }), {
+    name: '阿诺', avatar: 'gallery/fox', expected_version: 3,
+  })
+  assert.deepEqual(mod.buildPaIdentityUpdate({ version: 4 }, { name: '   ', avatar: '' }), {
+    name: '', avatar: null, expected_version: 4,
+  })
+
+  assert.deepEqual(mod.buildPaGitUpdate({
+    inherit_memory_remote: true, remote: 'git@ignored', branch: 'custom', auto_sync: true, auto_push: false,
+  }), {
+    inherit_memory_remote: true, auto_sync: true, auto_push: false,
+  })
+  assert.deepEqual(mod.buildPaGitUpdate({
+    inherit_memory_remote: false, remote: '  git@example.com:me/pa.git  ', branch: ' kode-pa ', auto_sync: true, auto_push: true,
+  }), {
+    inherit_memory_remote: false, remote: 'git@example.com:me/pa.git', branch: 'kode-pa', auto_sync: true, auto_push: true,
+  })
+
+  assert.match(mod.formatPaGitStatusSummary({ branch: 'kode-pa', head_sha: 'abcdef1234567', last_sync_at_ms: null, dirty: true }), /分支 kode-pa.*HEAD abcdef1.*尚未同步.*有未提交变更/)
+
+  const agentClientSource = await readFile(new URL('../src/agent-client.js', import.meta.url), 'utf8')
+  const sidebarSource = await readFile(new URL('../src/agent-client/workspace-sidebar.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(agentClientSource, /name:\s*'sidebar\.panellist(?:\.trailing)?',\s*id:\s*'kode-pa'/)
+  assert.match(agentClientSource, /name:\s*'main',\s*key:\s*'kode-pa'/)
+  assert.match(agentClientSource, /openPaPage\s*=\s*\(\)\s*=>\s*\{\s*scope\.layout\.selectPanel\('kode-pa'\)\s*\}/)
+  assert.ok(sidebarSource.indexOf('PaSidebarCard') > 0 && sidebarSource.indexOf('PaSidebarCard') < sidebarSource.indexOf('h(BotsSidebarSection,'))
+  assert.match(mod.PA_STYLES, /\.kode-pa-sidebar-entry\s*\{[^}]*order:\s*-1/)
+  assert.doesNotMatch(mod.PA_STYLES, /--pa-dot-online:\s*(?:#16A34A|#4ED17E)/i)
 })

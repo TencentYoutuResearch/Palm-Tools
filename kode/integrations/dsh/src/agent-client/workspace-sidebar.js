@@ -1753,6 +1753,10 @@
       ),
       isSshRemote && !wide && h('div', { className: 'kode-remote-sidebar-compact', 'data-device-scope': 'remote' },
         h(Button, { size: 'sm', variant: 'outline', title: kodeT('返回此设备'), 'aria-label': kodeT('返回此设备'), 'data-kode-return-local': 'true', onClick: () => { void returnToLocalDevice().catch(() => {}) } }, '←')),
+      !isSshRemote && typeof PaSidebarCard === 'function' && h(PaSidebarCard, {
+        wide,
+        expandSidebar: props.expandSidebar,
+      }),
       typeof BotsSidebarSection === 'function' && h(BotsSidebarSection, {
         wide,
         host: currentHost,
