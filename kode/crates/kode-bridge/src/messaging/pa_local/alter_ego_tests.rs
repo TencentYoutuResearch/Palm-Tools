@@ -202,6 +202,8 @@ async fn alter_ego_local_documents_and_review() {
     let dod = proposals.iter().find(|p| p.category == "verification_dod").unwrap();
     assert!(dod.payload["config"][0]["rule"].as_str().unwrap().contains("验收"));
     assert_eq!(run(false).await.1["summary"]["proposals_created_count"], 0);
+    ext::pa_review(&hub, &dod.id, "approve_once", None).unwrap();
+    assert_eq!(hub.store.document("pa-dod").unwrap()["value"][0]["rule"], dod.payload["config"][0]["rule"]);
     ext::pa_review(&hub, &smell.id, "approve_once", None).unwrap();
 }
 

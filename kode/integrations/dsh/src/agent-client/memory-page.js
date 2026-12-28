@@ -1342,6 +1342,7 @@
   function requestMemoryPageTarget(target) {
     if (!target || typeof target !== 'object') return
     pendingMemoryPageTarget = {
+      ...(target.gitSettings ? { gitSettings: true } : {}),
       ...(typeof target.scope === 'string' ? { scope: target.scope } : {}),
       ...(target.tab === 'facts' || target.tab === 'pending' ? { tab: target.tab } : {}),
       ...(typeof target.host === 'string' ? { host: target.host } : {}),
@@ -1799,6 +1800,7 @@
       const applyTarget = () => {
         const target = consumeMemoryPageTarget()
         if (!target) return
+        setShowGitSettings(Boolean(target.gitSettings))
         const nextHost = target.host ?? hostRef.current
         if (target.host && target.host !== hostRef.current) {
           hostRef.current = target.host
@@ -2090,9 +2092,17 @@
     const hostOptions = (hostsData?.hosts ?? [{ id: 'local', name: '此计算机' }]).map(row => ({ value: row.id, label: row.name }))
     const showHostPicker = hostsLoaded ? hostOptions.length > 1 : memoryHostPickerHint()
     useEffect(() => { if (hostsLoaded) rememberMemoryHostPicker(hostOptions.length > 1) }, [hostsLoaded, hostOptions.length])
+    const [showGitSettings, setShowGitSettings] = useState(Boolean(initialTarget.current?.gitSettings))
     const git = typeof useMemoryGit === 'function'
       ? useMemoryGit({ host, refresh: gitRefresh, onSynced: () => refreshAfterGit.current(host) })
       : null
+
+    useEffect(() => {
+      if (showGitSettings && git?.status) {
+        git.openSettings()
+        setShowGitSettings(false)
+      }
+    }, [showGitSettings, git?.status])
 
     const exposedEnergy = normalizedEnergy.filter(row => row.state !== 'full' || row.key === energyFilter)
     const hiddenFullCount = normalizedEnergy.length - exposedEnergy.length

@@ -125,7 +125,6 @@ class AppStrings {
   String get paTasksFilterWaiting => _zh ? '等待中' : 'Waiting';
   String get paTasksEmptyPending => _zh ? '暂无待拍板任务或提案' : 'No pending tasks or proposals';
   String get paTasksEmptyFiltered => _zh ? '当前筛选下暂无任务' : 'No tasks in this filter';
-  String get paMemoryArchive => _zh ? '记忆档案' : 'Archive';
   String get memoryApprove => _zh ? '批准' : 'Approve';
   String get memoryEdit => _zh ? '编辑' : 'Edit';
   String get memoryReject => _zh ? '拒绝' : 'Reject';
@@ -145,7 +144,7 @@ class AppStrings {
   String get paEpisodes => _zh ? '蒸馏记录' : 'Distilled Episodes';
   String get paPrivateSession => _zh ? '私密会话' : 'Private Session';
   String get paPrivateSessionSubtitle =>
-      _zh ? '不参与 PA 蒸馏' : 'Excluded from PA distillation';
+      _zh ? '不参与记忆提炼与 PA 活动记录' : 'Excluded from memory extraction and PA activity logs';
   String get paEntryDefaultSubtitle =>
       _zh ? '随时对话、拍板提案或查看伙伴进度' : 'Chat, review proposals, or check partners';
   String paEntryStatusPending(int sopCount, int pendingCount) => _zh
@@ -244,8 +243,8 @@ class AppStrings {
       _zh ? '运行时 · Agent' : 'Runtime · Agent';
   String get paRuntimeModelSection => _zh ? '模型' : 'Model';
   String get paRuntimeRotateHint => _zh
-      ? '切换运行时将开启新对话线程，保留全部 PA 记忆档案'
-      : 'Switching runtime starts a new thread while keeping all PA memory';
+      ? '切换运行时将开启新对话线程，保留全部 PA 偏好与标准'
+      : 'Switching runtime starts a new thread while keeping all PA preferences and standards';
   String paRuntimeRotated(String backend) => _zh
       ? '已切换至 $backend，开启新对话线程（记忆已保留）'
       : 'Switched to $backend — new thread started with memory preserved';
@@ -272,8 +271,8 @@ class AppStrings {
       _zh ? '状态已更新，已为你自动刷新最新内容' : 'Updated elsewhere — refreshed to latest';
   String get paUnsupportedTitle => _zh ? '当前服务尚未启用 PA' : 'PA is not enabled on this server';
   String get paUnsupportedBody => _zh
-      ? '升级桌面端或云端中继服务后即可使用 PA 对话、待拍板与记忆档案。既有会话、伙伴与额度功能不受影响。'
-      : 'Upgrade your desktop or relay server to enable PA chat, proposals, and memory archive. Existing sessions and quotas continue working normally.';
+      ? '升级桌面端或云端中继服务后即可使用 PA 对话、待拍板和「偏好与标准」。既有会话、伙伴与额度功能不受影响。'
+      : 'Upgrade your desktop or relay server to enable PA chat, proposals, and the Preferences & Standards tab. Existing sessions and quotas continue working normally.';
   String get paUnsupportedShort => _zh ? '当前服务未启用 PA' : 'PA unavailable on server';
   String get paSlotEmptyHint => _zh ? '点击补充偏好…' : 'Tap to set preference…';
   String get paEditSlotTitle => _zh ? '编辑品位卡' : 'Edit Taste Card';
@@ -292,7 +291,7 @@ class AppStrings {
   String get paClearEpisodesConfirm =>
       _zh ? '确认清空全部蒸馏记录？此操作不可撤销。' : 'Clear all distilled episodes? This cannot be undone.';
   String get paPrivateOnHint =>
-      _zh ? '已开启私密会话：不参与 PA 蒸馏' : 'Private session enabled';
+      _zh ? '已开启私密会话：不参与记忆提炼与 PA 活动记录' : 'Private session enabled. Excluded from memory extraction and PA activity logs';
   String get paPrivateOffHint =>
       _zh ? '已关闭私密会话' : 'Private session disabled';
 

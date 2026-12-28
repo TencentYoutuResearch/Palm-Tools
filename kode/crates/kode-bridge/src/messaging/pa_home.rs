@@ -413,7 +413,6 @@ pub(crate) async fn exchange(ctx: &Ctx, hub: &Arc<Hub>, handshake: bool) {
         "config",
         "files/AGENT.md",
         "files/SOP.md",
-        "files/MEMORY.md",
         "reflections",
     ] {
         if !handshake

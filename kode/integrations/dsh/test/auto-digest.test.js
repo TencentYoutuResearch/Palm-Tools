@@ -781,3 +781,16 @@ test('PA private sessions create no job and never reach digest or norm', async (
   await tick()
   assert.equal(f.queue.jobs.size, 1)
 })
+
+test('flush rechecks host privacy after a public turn was queued', async () => {
+  const f = fixture()
+  await f.send()
+  const job = f.queue.jobs.get('s')
+  job.service.digestSettings = async () => ({ enabled: true, pa_private_sessions: ['s'] })
+  const norms = []
+  job.service.norm = async input => norms.push(input)
+  await f.queue.flush(job, 'idle')
+  assert.equal(f.queue.jobs.size, 0)
+  assert.deepEqual(norms, [])
+  assert.deepEqual(f.calls, [])
+})

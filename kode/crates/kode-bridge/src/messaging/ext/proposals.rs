@@ -731,7 +731,6 @@ pub(super) fn review_at_version(
         store.save_proposal_decision(&task, &[])?;
         return Ok(task);
     }
-    let (mut bot, root) = bots::resolve(hub, &task.bot).map_err(|err| denied(err.to_string()))?;
     let now = crate::now_ms();
     let trace = tasks::trace_id_for(&task);
     let proposal = &mut task.payload["proposal"];
@@ -741,9 +740,19 @@ pub(super) fn review_at_version(
         "delegation_route_revision" => Some("delegation-roles"),
         _ => None,
     };
-    if let Some((kind, config)) = kind.zip(proposal.get("config"))
-        .filter(|_| matches!(action, Review::Approve | Review::Trust))
-    {
+    if let Some(kind) = kind {
+        if matches!(action, Review::Ignore) {
+            proposal["action_taken"] = json!("ignore_demote");
+            task.status = "cancelled".into();
+            task.updated = now;
+            task.closed = Some(now);
+            store.save_proposal_decision(&task, &[])?;
+            return Ok(task);
+        }
+        if !matches!(action, Review::Approve | Review::Trust) {
+            return Err(denied("Unsupported PA config decision"));
+        }
+        let config = proposal.get("config").ok_or_else(|| denied("Missing PA config"))?;
         let replace = match proposal["config_mode"].as_str() {
             None | Some("merge") => false,
             Some("replace") => true,
@@ -780,7 +789,7 @@ pub(super) fn review_at_version(
         revision.payload = hub.store.document(kind)?["value"].clone();
         save_revision(hub, &revision)?;
         proposal["applied_config"] = applied_config;
-        proposal["action_taken"] = json!("approve_once");
+        proposal["action_taken"] = json!(if matches!(action, Review::Trust) { "trust_category_l3" } else { "approve_once" });
         task.status = "done".into();
         task.updated = now;
         task.closed = Some(now);
@@ -793,6 +802,7 @@ pub(super) fn review_at_version(
         }
         return Ok(task);
     }
+    let (mut bot, root) = bots::resolve(hub, &task.bot).map_err(|err| denied(err.to_string()))?;
     let mut changed = false;
     let mut children = Vec::new();
     let decision = match action {

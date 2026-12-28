@@ -980,6 +980,7 @@ async fn exec_dispatch_task(hub: &Arc<Hub>, bot: Option<&bots::Bot>, args: &Valu
     // The PA account profile is authoritative. `pa_partner_dispatch` uses the
     // same brief so every dispatch path reads the same taste/DoD source.
     match crate::messaging::pa_local::preference_brief(hub, args["task_type"].as_str()) {
+        Ok(preferences) if preferences.is_empty() => {}
         Ok(preferences) => {
             brief.push_str("\n\nPA preferences and verification requirements\n");
             brief.push_str(&preferences);

@@ -428,6 +428,9 @@ fn worker(dir: &Path, hub: &Arc<Hub>, method: &str, body: Value) -> Result<Value
         }
     }
     let c: Config = serde_json::from_value(settings).map_err(|_| bad("invalid Git settings"))?;
+    if method == "POST" && !c.backup_pa {
+        return Err(bad("PA Git backup is disabled"));
+    }
     let remote = effective(dir, &c)?;
     let repo = Repo(dir);
     repo.init(&c.branch)?;
@@ -611,6 +614,12 @@ mod tests {
             (ctx, hub, base.join("pa"))
         };
         let (a, ha, dir) = device("device-a");
+        let (_, disabled, _) = device("disabled");
+        request(&disabled, "PUT", json!({"remote":remote,"inherit_memory_remote":false})).await.unwrap();
+        let status = request(&disabled, "PUT", json!({"backup_pa":false})).await.unwrap();
+        assert_eq!(status["inherit_memory_remote"], false);
+        assert_eq!(status["remote"], json!(remote));
+        assert!(request(&disabled, "POST", Value::Null).await.unwrap_err().1.contains("disabled"));
         for branch in ["-upload-pack", "bad branch", "a..b", "a~1", "a:b"] {
             assert_eq!(
                 request(&ha, "PUT", json!({"branch":branch}))

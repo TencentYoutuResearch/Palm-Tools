@@ -2119,9 +2119,10 @@ async fn pending_cancellations(
 
 use kode_memory::runtime_context::{AutoDigest, kode_locale, normalize_locale, save_kode_locale};
 
-fn digest_config_view() -> serde_json::Value {
+fn digest_config_view(hub: &Hub) -> serde_json::Value {
     let config = AutoDigest::load();
     let mut view = json!(config);
+    view["pa_private_sessions"] = json!(super::pa_local::private_session_ids(hub));
     view["effective_content_locale"] = json!(config.content_locale());
     view["kode_locale"] = json!(kode_locale());
     view
@@ -2129,19 +2130,20 @@ fn digest_config_view() -> serde_json::Value {
 
 async fn digest_config(State(hub): State<Arc<Hub>>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
-    Ok(Json(digest_config_view()))
+    Ok(Json(digest_config_view(&hub)))
 }
 
 async fn save_digest(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(mut input): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
     admin(&hub, &h)?;
     if let Some(fields) = input.as_object_mut() {
+        fields.remove("pa_private_sessions");
         fields.remove("effective_content_locale");
         fields.remove("kode_locale");
     }
     let input: AutoDigest = serde_json::from_value(input)
         .map_err(|error| Error(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
     tokio::task::spawn_blocking(move || input.save()).await.map_err(anyhow::Error::from)??;
-    Ok(Json(digest_config_view()))
+    Ok(Json(digest_config_view(&hub)))
 }
 
 async fn save_memory_locale(

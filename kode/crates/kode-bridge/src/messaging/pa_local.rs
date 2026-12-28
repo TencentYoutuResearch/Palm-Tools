@@ -829,14 +829,18 @@ fn workspace_task_type(workspace: &std::path::Path) -> &'static str {
 
 pub(super) fn preference_brief(hub: &Hub, task_type: Option<&str>) -> Result<String, ApiError> {
     let (_, state) = load(&hub.store)?;
+    let rules = PaProfilePromptSlice::capture(&state.profile, &hub.store)
+        .dod_rules.into_iter()
+        .filter(|rule| rule.task_type == "*" || rule.task_type == "general"
+            || task_type == Some(rule.task_type.as_str()))
+        .collect::<Vec<_>>();
+    if rules.is_empty() && state.profile.taste_slots.values().all(|text| text.trim().is_empty()) {
+        return Ok(String::new());
+    }
     Ok(format!(
         "<user-taste-and-dod>\n品位卡: {}\nDoD: {}\n</user-taste-and-dod>",
         json!(state.profile.taste_slots).to_string().chars().take(1200).collect::<String>(),
-        json!(PaProfilePromptSlice::capture(&state.profile, &hub.store)
-            .dod_rules.into_iter()
-            .filter(|rule| rule.task_type == "*" || rule.task_type == "general"
-                || task_type == Some(rule.task_type.as_str()))
-            .collect::<Vec<_>>()).to_string().chars().take(800).collect::<String>(),
+        json!(rules).to_string().chars().take(800).collect::<String>(),
     ))
 }
 
@@ -1211,12 +1215,16 @@ pub(super) fn private_session_ids(hub: &Hub) -> Vec<String> {
     let Ok((_, state)) = load(&hub.store) else {
         return Vec::new();
     };
+    if state.profile.private_scopes.is_empty() {
+        return Vec::new();
+    }
+    let routing = super::memory_routing::Routing::new(hub, &crate::resolve_memory_root());
     state
         .profile
         .private_scopes
         .iter()
         .filter(|scope| scope.pa_private && scope.scope_kind == PaPrivateScopeKind::Session)
-        .map(|scope| scope.scope_id.clone())
+        .flat_map(|scope| routing.session_aliases(&scope.scope_id))
         .collect()
 }
 
@@ -1224,14 +1232,13 @@ pub(super) fn private_session_ids(hub: &Hub) -> Vec<String> {
 /// Unlike the catalog list this also covers private workspaces.
 pub(super) fn private_host_session(
     hub: &Hub,
-    session: &str,
-    runtime: &str,
+    aliases: &[String],
     workspace: &str,
 ) -> bool {
     let Ok((_, state)) = load(&hub.store) else {
         return false;
     };
-    private(&state.profile, session, runtime, workspace)
+    aliases.iter().any(|id| private(&state.profile, id, id, workspace))
 }
 
 async fn sync_profile(ctx: &Ctx, store: &super::store::Store) -> Result<PaCognitiveProfile, ApiError> {
@@ -1429,7 +1436,11 @@ pub(crate) async fn update_profile(
             "PA rule text and identifiers are required".into(),
         ));
     }
+    let mut newly_private = Vec::new();
     for scope in input.private_scopes.unwrap_or_default() {
+        if scope.pa_private && scope.scope_kind == kode_relay_protocol::PaPrivateScopeKind::Session {
+            newly_private.push(scope.scope_id.clone());
+        }
         if scope.scope_id.trim().is_empty() {
             return Err(ApiError::BadRequest("private scope id is required".into()));
         }
@@ -1455,7 +1466,14 @@ pub(crate) async fn update_profile(
     state.profile.version += 1;
     save(&local.store, revision, &state)?;
     drop(_write);
-    if let Some(hub) = ctx.node_hub.lock().upgrade() {
+    let hub = ctx.node_hub.lock().upgrade();
+    if let Some(hub) = hub {
+        if !newly_private.is_empty() {
+            let routing = super::memory_routing::Routing::new(&hub, &crate::resolve_memory_root());
+            for id in newly_private {
+                super::integrations::digest::forget_sessions(&routing.session_aliases(&id));
+            }
+        }
         super::pa_git_sync::changed(&hub);
     }
     let profile = sync_profile(&ctx, &local.store).await?;

@@ -243,7 +243,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut store = MemoryStore::open(dir.path())?;
         let visible = seed(&mut store, "Reply in a concise tone");
-        seed_mirror(&mut store, "Use a pale blue background", Some("pa_taste:ui_visual"));
+        let mirror = seed_mirror(&mut store, "Use a pale blue background", Some("pa_taste:ui_visual"));
         seed_mirror(&mut store, "{\"id\":\"dod\",\"rule\":\"verify\"}", Some("pa_dod"));
         seed_mirror(&mut store, "Legacy mirror without a subsystem", None);
         for query in [None, Some("background")] {
@@ -256,6 +256,12 @@ mod tests {
                 assert_eq!(page.facts[0].hit.id, visible);
             }
         }
+        let scopes = ["shared".to_owned()];
+        assert!(store.scoped_hits(&scopes, "background", None, 10)?.is_empty());
+        assert_eq!(store.agent_recent(&scopes, 24, 10)?.len(), 1);
+        assert_eq!(store.list_recent(None, 24)?.len(), 1);
+        assert_eq!(store.memory_context(&scopes, None, None, 8)?.len(), 1);
+        assert_eq!(store.read(&mirror)?.body, "Use a pale blue background");
         // The row is still readable by ID; nothing in the vault was rewritten.
         assert!(!store.read(&visible)?.body.is_empty());
         assert_eq!(store.count()?, 4);

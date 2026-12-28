@@ -1295,6 +1295,7 @@ pub(super) fn architecture_proposal(
     let _gate = hub.ext.approval_gate.lock();
     if let Some(mut task) = hub.ext.store.task(&id)? {
         if task.status == "needs_user" && task.payload["proposal"] != payload {
+            task.title = payload["title"].as_str().unwrap_or("架构重构提案").into();
             task.detail = detail.to_owned();
             task.payload["proposal"] = payload;
             task.updated = crate::now_ms();
@@ -1310,7 +1311,7 @@ pub(super) fn architecture_proposal(
         id,
         bot: "pa".into(),
         kind: "proposal".into(),
-        title: "架构重构提案".into(),
+        title: payload["title"].as_str().unwrap_or("架构重构提案").into(),
         detail: detail.into(),
         status: "needs_user".into(),
         reason: String::new(),

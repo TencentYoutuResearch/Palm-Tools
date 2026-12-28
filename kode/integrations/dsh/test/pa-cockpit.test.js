@@ -512,7 +512,7 @@ test('PA UI source and PA i18n entries contain zero "全局" or "Global" wording
   const paKeys = [
     'PA 视图', '对话', '收件箱', '伙伴', '偏好与标准',
     '运行时', '模型', '切换运行时', '切换模型', '默认运行时', '默认模型',
-    '已连 {n} 台设备', '已切换至新 PA 会话，全部记忆档案已完整保留。', '运行时配置已更新。',
+    '已连 {n} 台设备', '已切换至新 PA 会话，偏好与标准已保留。', '运行时配置已更新。',
     '待拍板', '品位卡', '验证规则', '活跃主线', '蒸馏记录', '私密会话',
     '近期活动轨迹', '同步开关已归口至共享记忆 → Git 设置', '同时备份 PA 替身配置与复盘（kode-pa 分支）',
     '私密会话（不参与记忆提炼与 PA 活动记录）', '旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。',
@@ -728,6 +728,7 @@ test('PA memory unification keeps taste/DoD primary, folds activity, and retires
   assert.match(source, /paRequest\('\/files\/MEMORY\.md'\)\.catch\(\(\) => null\)/)
   assert.match(source, /legacyMemoryHint && h\('div', \{ className: 'kode-pa-git-hint-row'/)
   assert.match(source, /kodeT\('旧的 PA 记忆索引不再提供编辑，请将其内容迁入共享记忆。'\)/)
+  assert.equal(mod.hasPaLegacyMemoryContent('# Custom heading'), true)
   assert.equal(mod.hasPaLegacyMemoryContent(null), false)
   assert.equal(mod.hasPaLegacyMemoryContent('# 长期经验与决策偏好索引'), false)
   assert.equal(mod.hasPaLegacyMemoryContent('# 长期经验与决策偏好索引\n\n  \n'), false)

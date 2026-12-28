@@ -49,7 +49,7 @@ class PaMemoryScreen extends ConsumerWidget {
                   ),
                   Expanded(
                     child: Text(
-                      s.paMemoryArchive,
+                      s.paTabStandards,
                       style: TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w700,
@@ -78,7 +78,7 @@ class PaMemoryScreen extends ConsumerWidget {
 }
 
 /// Embeddable body for PA Memory Archive (used by both `/pa/memory` and the
-/// PA Unified Hub `记忆 -> 记忆档案` sub-tab).
+/// PA Unified Hub `记忆 -> 偏好与标准` sub-tab).
 class PaMemoryArchiveBody extends ConsumerStatefulWidget {
   const PaMemoryArchiveBody({super.key});
 

@@ -1066,7 +1066,9 @@ async fn partner_dispatch(
     if args["inject_taste_dod"].as_bool().unwrap_or(true) {
         let brief = pa_local::preference_brief(hub, args["task_type"].as_str())
             .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "PA profile unavailable".into()))?;
-        content.push_str(&format!("\n\n{brief}"));
+        if !brief.is_empty() {
+            content.push_str(&format!("\n\n{brief}"));
+        }
         if mode == "ask" || local_target {
             content.push_str("\n完成后请用 kode_sessions_send(in_reply_to=...) 将测试与验证证据回传给 PA。");
         }

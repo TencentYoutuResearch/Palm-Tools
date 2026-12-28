@@ -433,7 +433,7 @@ pub async fn memory_git_configure(hub: &Hub, input: MemoryGitOptions) -> Result<
             let result = super::pa_git_sync::request(
                 &pa,
                 "PUT",
-                json!({"inherit_memory_remote": true, "backup_pa": backup_pa}),
+                json!({"backup_pa": backup_pa}),
             )
             .await;
             if let Err(error) = result {

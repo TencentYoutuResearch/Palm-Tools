@@ -1170,7 +1170,7 @@ impl MemoryStore {
             include_deprecated: filter.include_deprecated,
             current_path: None,
             include_staged: false,
-            exclude_pa_mirrors: false,
+            exclude_pa_mirrors: true,
         })
     }
 
@@ -1190,7 +1190,7 @@ impl MemoryStore {
     }
 
     pub fn list_recent(&self, scope: Option<&str>, since_hours: u64) -> Result<Vec<SearchHit>> {
-        self.recent(scope, since_hours, false, false, 100)
+        self.recent(scope, since_hours, false, true, 100)
     }
 
     pub(crate) fn list_active_recent(
@@ -1198,7 +1198,7 @@ impl MemoryStore {
         scope: Option<&str>,
         since_hours: u64,
     ) -> Result<Vec<SearchHit>> {
-        self.recent(scope, since_hours, true, false, 100)
+        self.recent(scope, since_hours, true, true, 100)
     }
 
     fn recent(

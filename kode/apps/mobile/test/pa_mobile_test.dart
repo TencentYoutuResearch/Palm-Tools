@@ -202,7 +202,7 @@ class _FakePaApi extends ApiClient {
       PaActiveThread(
         id: 'th-1',
         workspace: 'Palm-Tools',
-        summary: '移动端 PA 界面与记忆档案实现',
+        summary: '移动端 PA 偏好与标准界面实现',
         episodeIds: ['ep-1'],
         updatedAtMs: 1700000000000,
       ),
@@ -971,7 +971,6 @@ void main() {
         s.paTasksFilterWaiting,
         s.paTasksEmptyPending,
         s.paTasksEmptyFiltered,
-        s.paMemoryArchive,
         s.memoryApprove,
         s.memoryEdit,
         s.memoryReject,
@@ -1394,7 +1393,7 @@ void main() {
     final switchFinder = find.byKey(const ValueKey('session-private-switch'));
     expect(switchFinder, findsOneWidget);
     expect(find.text('私密会话'), findsOneWidget);
-    expect(find.text('不参与 PA 蒸馏'), findsOneWidget);
+    expect(find.text('不参与记忆提炼与 PA 活动记录'), findsOneWidget);
 
     await tester.tap(switchFinder);
     await tester.pumpAndSettle();
@@ -1705,7 +1704,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.text('切换运行时将开启新对话线程，保留全部 PA 记忆档案'),
+        find.text('切换运行时将开启新对话线程，保留全部 PA 偏好与标准'),
         findsOneWidget,
       );
       expect(find.text('Gemini 4 Neon'), findsOneWidget);

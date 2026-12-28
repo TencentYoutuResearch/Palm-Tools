@@ -3370,7 +3370,8 @@
     // The seeded PA index is one H1 heading and nothing else; any line below it
     // is owner-authored content that needs a migration hint instead of an editor.
     const lines = content.split('\n')
-    const seededHeading = /^\s*#\s/.test(lines[0] ?? '')
+    // i18n-allow-next-line: Match the exact persisted legacy file header in every locale.
+    const seededHeading = lines[0]?.trim() === '# 长期经验与决策偏好索引'
     return lines.slice(seededHeading ? 1 : 0).join('\n').trim().length > 0
   }
   function buildPaGitUpdate(draft) {
@@ -3791,6 +3792,7 @@
           h('div', { className: 'kode-pa-pane-title' },
             kodeT('偏好与标准'),
             h('span', { className: 'kode-pa-version-tag', 'data-pa-profile-version': String(profileVersion) }, `v${profileVersion}`)),
+          h('button', { type: 'button', className: 'kode-pa-btn', onClick: () => openMemoryPage?.({ tab: 'facts' }) }, kodeT('查看共享记忆库')),
           h('span', { className: 'kode-pa-pane-sub' },
             revisionList.length > 0
               ? kodeT('{n} 条进化记录', { n: revisionList.length })
@@ -4238,10 +4240,11 @@
               type: 'button',
               className: 'kode-pa-btn-pri',
               'data-pa-action': 'git-sync-now',
-              disabled: !!busy,
+              disabled: !!busy || gitState?.backup_pa === false,
               onClick: () => void perform('git-sync', syncGitNow),
             }, busy === 'git-sync' ? kodeT('同步中…') : kodeT('立即同步'))),
-          h('div', { className: 'kode-pa-git-hint-row' }, kodeT('同步开关已归口至共享记忆 → Git 设置')),
+          h('div', { className: 'kode-pa-git-hint-row' }, kodeT('同步开关已归口至共享记忆 → Git 设置'),
+            h('button', { type: 'button', className: 'kode-pa-btn', onClick: () => openMemoryPage?.({ gitSettings: true }) }, kodeT('打开共享记忆设置'))),
           gitNotice && h('div', { className: 'kode-pa-git-hint-row', role: 'status' }, gitNotice),
           gitState?.last_error && h('div', { className: 'kode-pa-git-error', role: 'status' },
             kodeT('最近同步提示：{error}', { error: gitState.last_error }))),
@@ -4649,7 +4652,7 @@
           setLocalMessages([])
         }
         if (data?.rotated && nextSessionId) {
-          setNotice({ tone: 'info', text: kodeT('已切换至新 PA 会话，全部记忆档案已完整保留。') })
+          setNotice({ tone: 'info', text: kodeT('已切换至新 PA 会话，偏好与标准已保留。') })
         } else {
           setNotice({ tone: 'info', text: kodeT('运行时配置已更新。') })
         }
@@ -4985,7 +4988,7 @@
             kind: 'taste',
             slotKey,
             value,
-            message: kodeT('记忆档案已被其他设备更新（版本冲突），请拉取最新档案后重试。'),
+            message: kodeT('偏好与标准已被其他设备更新，请刷新后重试。'),
           })
         } else {
           setMemoryNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
@@ -5015,7 +5018,7 @@
           setMemoryConflict({
             kind: 'dod',
             rules,
-            message: kodeT('记忆档案已被其他设备更新（版本冲突），请拉取最新档案后重试。'),
+            message: kodeT('偏好与标准已被其他设备更新，请刷新后重试。'),
           })
         } else {
           setMemoryNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })

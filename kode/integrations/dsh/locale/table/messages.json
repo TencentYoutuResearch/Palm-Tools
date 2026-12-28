@@ -22,6 +22,18 @@
     "pt": "Português (Brasil)"
   },
   "messages": {
+    "查看共享记忆库": {
+      "en": "Open shared memory"
+    },
+    "打开共享记忆设置": {
+      "en": "Open shared memory settings"
+    },
+    "已切换至新 PA 会话，偏好与标准已保留。": {
+      "en": "Switched to a new PA session. Your preferences and standards were preserved."
+    },
+    "偏好与标准已被其他设备更新，请刷新后重试。": {
+      "en": "Preferences and standards changed on another device. Refresh and try again."
+    },
     " · 伙伴设置": {
       "en": " · partner settings",
       "ja": " · パートナー設定",

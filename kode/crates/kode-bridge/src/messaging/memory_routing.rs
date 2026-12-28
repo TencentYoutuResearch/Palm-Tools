@@ -20,7 +20,7 @@ pub(super) struct Directory {
 }
 
 type Scopes = HashMap<String, Option<String>>;
-type Revision = (u64, u64, [u64; 6]);
+type Revision = (u64, u64, [u64; 7]);
 
 #[derive(Default)]
 pub(super) struct Routing {
@@ -51,9 +51,9 @@ impl std::ops::Deref for Routing {
 
 fn revision(hub: &Hub) -> Option<Revision> {
     let ctx = hub.ctx.upgrade()?;
-    let mut revisions = [0; 6];
+    let mut revisions = [0; 7];
     for (slot, key) in revisions.iter_mut().zip([
-        "bots", "agents", "session-index", "workspaces", super::session_tree::DOCUMENT, "worktree-ledger",
+        "bots", "agents", "session-index", "workspaces", super::session_tree::DOCUMENT, "worktree-ledger", "pa-local",
     ]) {
         *slot = hub.store.document_revision(key).ok()?;
     }
@@ -140,6 +140,9 @@ impl Directory {
                     fields.retain(|key, _| matches!(key.as_str(),
                         "id" | "runtime_session_id" | "bot_id" | "bot_kind" | "cwd" | "execution_cwd" | "status" | "last_active_at" | "updated_at" | "dsh_activity"));
                 }
+                if dto["id"].is_null() && snapshot["local_id"].is_u64() {
+                    dto["id"] = snapshot["local_id"].clone();
+                }
                 let dto = Arc::new(dto);
                 if let Some(id) = dto["id"].as_u64().or_else(|| snapshot["local_id"].as_u64()) {
                     direct.insert(id.to_string(), Arc::clone(&dto));
@@ -223,7 +226,7 @@ impl Routing {
     /// a local id or a runtime alias, so compare the canonical form too.
     fn is_pa_main(&self, source: &str) -> bool {
         self.pa_main_session.as_deref().is_some_and(|id| {
-            id == source || id == self.canonical_session(source)
+            id == source || self.canonical_session(id) == self.canonical_session(source)
         })
     }
 
@@ -485,6 +488,7 @@ impl Routing {
             identity.default_scope = Some("bot:pa".into());
             identity.project_scope = None;
             identity.bot_scope = None;
+            identity.authorized_scopes.clear();
         }
         identity
     }
@@ -518,6 +522,19 @@ impl Routing {
                 }
             })
             .or_insert(Some(scope));
+    }
+
+    pub fn session_aliases(&self, key: &str) -> Vec<String> {
+        let canonical = self.canonical_session(key);
+        let mut aliases = vec![key.to_owned(), canonical.to_owned()];
+        if let Some(row) = self.sessions.get(key).or_else(|| self.sessions.get(canonical)) {
+            if let Some(id) = row["id"].as_u64() {
+                aliases.extend([id.to_string(), format!("kode:runtime:gui:{id}")]);
+            }
+        }
+        aliases.sort();
+        aliases.dedup();
+        aliases
     }
 
     pub fn canonical_session<'a>(&'a self, key: &'a str) -> &'a str {
@@ -912,19 +929,19 @@ mod tests {
 
     #[test]
     fn pa_main_session_uses_a_fixed_partner_identity() {
+        let row = Arc::new(json!({"id":42,"cwd":"/repos/drifted","runtime_session_id":"pa-runtime"}));
         let directory = Directory {
-            sessions: HashMap::from([
-                ("pa-main".into(), Arc::new(json!({"cwd":"/repos/drifted","runtime_session_id":"pa-runtime"}))),
-                ("pa-alias".into(), Arc::new(json!({"cwd":"/repos/drifted","runtime_session_id":"pa-main"}))),
-            ]),
+            sessions: ["42", "kode:runtime:gui:42", "pa-runtime"].into_iter()
+                .map(|key| (key.to_owned(), row.clone())).collect(),
             ..Default::default()
         };
         let routing = Routing {
             directory: Arc::new(directory),
-            pa_main_session: Some("pa-main".into()),
+            pa_main_session: Some("42".into()),
             ..Default::default()
         };
-        for source in ["pa-main", "pa-alias"] {
+        for source in ["42", "pa-runtime", "kode:runtime:gui:42"] {
+            assert_eq!(routing.session_aliases(source), ["42", "kode:runtime:gui:42", "pa-runtime"]);
             assert_eq!(routing.resolve(source), ("bot:pa".into(), Some("bot:pa".into())));
             let identity = routing.identity(source, None);
             assert_eq!(identity.author, "bot:pa");
