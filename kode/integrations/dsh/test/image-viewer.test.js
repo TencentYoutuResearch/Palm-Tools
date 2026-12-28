@@ -178,7 +178,7 @@ test('headless Chromium: the image viewer covers the whole window and centers it
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const page = join(dir, 'viewer.html')
   writeFileSync(page, `<!doctype html><meta charset="utf-8">
-    <style>html,body{margin:0;width:100%;height:100%}body{--dsh-frame-chrome-top:0px}</style>
+    <style>html,body{margin:0;width:100%;height:100%}body{--dsh-frame-chrome-top:0px;overflow:hidden}</style>
     <style>${style.textContent}</style>
     <div style="position:fixed;inset:0;background:red"></div>
     <div class="kode-image-viewer" id="viewer">

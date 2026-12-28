@@ -3069,7 +3069,7 @@ body[data-ds-dark-theme] .kode-del-av-status.is-archived{background:#f85149}
 @container (max-width:580px){.kode-del-field-grid-2,.kode-del-field-grid-4,.kode-del-mode-grid,.kode-del-tuning-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:640px){.kode-del-field-grid-2,.kode-del-field-grid-4,.kode-del-mode-grid,.kode-del-tuning-grid{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.kode-del-floating-popover{animation:none}}
-.kode-image-viewer{position:fixed;inset:0;z-index:10000;width:100vw;height:100vh;overflow:hidden;background:#0a0c0b;color:#fff}
+.kode-image-viewer{position:fixed;inset:0;z-index:10000;overflow:hidden;background:#0a0c0b;color:#fff}
 .kode-image-viewer-mask{position:absolute;inset:0;background:#0a0c0b}
 .kode-image-viewer-stage{position:absolute;inset:var(--dsh-frame-chrome-top,0px) 0 0;display:grid;place-items:center;padding:48px 44px 90px;overflow:hidden;pointer-events:none;touch-action:none;user-select:none}
 .kode-image-viewer-image{display:block;max-width:calc(100vw - 88px);max-height:calc(100vh - 138px);pointer-events:auto;border-radius:8px;box-shadow:0 20px 64px rgba(0,0,0,.52);transform-origin:center;user-select:none;-webkit-user-drag:none;cursor:zoom-in}
