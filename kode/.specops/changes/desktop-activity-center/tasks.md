@@ -1,94 +1,149 @@
 # Tasks
 
-> Apply note (2026-12-25): 用户确认按最新桌面设计落地，并要求分支基于原仓
-> `upstream/main` 最新。本轮范围为**桌面端活动提醒 v1**；移动端保持
-> `upstream/main`，通知页与真实会话内 `sourceAnchor` 内联卡片按后续阶段处理。
+> Apply note (2026-12-28): 用户确认 v2 设计稿，并要求「同步 upstream/main 最新，
+> 开始 spec first 落地」。本轮先更新 SpecOps 到 v2，再实现 `kode/integrations/dsh`
+> 与 `dsh-plugin-wecom-chat` 插件侧；不修改移动端/TUI，不 push、不 merge。
 
-## 0. 基线与 Spec
+## 0. 基线、设计与 Spec
 
-- [x] 拉取原仓 `upstream/main` 最新提交并将工作分支 rebase 到最新 main。
-- [x] 按最终设计收敛 `proposal.md`、`design.md`、`spec.md` 与本任务清单：
-      桌面单层、角标只计待处理、共享记忆同款两列顶部对齐卡片、整卡导航、按钮右下角、
-      企微卡片直接确认发送、移动端不改。
-- [x] 产出并确认最新设计稿：
-  - `docs/design/activity-center/final/desktop-unified.html/.png`
-  - `docs/design/activity-center/final/conversation-unified.html/.png`
-  - `docs/design/activity-center/final/task-detail-drawer.html/.png`
-- [x] 运行 SpecOps 校验并修正跨文档缺口：`desktop-activity-center` 的
-      `cross_artifact_gaps=[]`，本轮文档无诊断；仓库其他历史变更有既有诊断。
+- [x] 保存当前 v2 设计稿改动并提交（`95e1baf8 docs(activity-center): add confirmed v2 design draft`）。
+- [x] `git fetch upstream` 并将 `kode/desktop-activity-center-main` rebase 到最新
+      `upstream/main` `a86d6c98`（已含 steer 修复 #355）；未动主 checkout 其他脏改动。
+- [x] 按已确认 v2 更新 `proposal.md`、`spec.md`、`design.md` 与本任务清单：
+  - 顶部仅「待你处理 N / 已处理」，无「全部」/状态 chips；
+  - 阻塞项置顶（警示色条/胶囊、只导航、不弹抽屉、不复制执行器、计入角标）；
+  - `bot_tasks.status=needs_user` 异步伙伴任务（watch_run 暂不纳入）；
+  - 版本化插件 ActivityItem 扩展点 + `dsh-wecom-chat` provider；删除 Kode 侧 WeCom 硬编码；
+  - 已处理只读回查（24h/50 + 加载更多），不建第二真相源、不计角标、无撤销；
+  - P1/P2 可靠性项纳入 spec。
+- [x] 设计基线：`docs/design/activity-center/final/desktop-activity-v2.html/.png`、
+      `desktop-activity-v2-processed.png`、`desktop-activity-v2-drawer.png`、
+      `desktop-activity-v2-task-drawer.png`、插件状态/窄屏验证图及 `final/README.md`。
+- [x] 实现后对照 v2 spec 复核 SpecOps 文档与实现一致；标注被取代/不再适用的 v1 条目。
 
-## 1. 宿主读模型与角标
+## 1. 宿主 ActivityItem 扩展点与活动 API
 
-- [x] 宿主 `/api/kode/activity` 聚合 `bot_tasks.status=needs_user`、同一
-      `session_uuid` 下未覆盖的 `bot_watch_runs.status=needs_user` 与会话
-      `approval / plan-review / question` pending interaction，并完成
-      `entityKey` / `subjectKey` 去重。
-- [x] 活动提醒角标改为只使用 `summary.actionCount`：0 隐藏、1..99 精确、100+ 显示
-      `99+`；使用琥珀 warning 语义；未读通知不进入角标。
-- [x] 活动快照继续保留通知账本、`ActivityNotice` 与 Task Center ack 能力，但不计入
-      v1 角标；补测试锁定该边界。
-- [x] 保持原对象动作后的刷新与失败恢复：动作成功由宿主确认后更新，失败保留条目与计数。
+- [x] 新增 `kode/integrations/dsh/src/activity-registry.js`：
+  - 稳定 `contractVersion = 1` 的 `kodeActivity` 服务：`registerProvider` /
+    `notify` / `list` / `listProcessed` / `act`；幂等 dispose、重复 id 替换语义；
+  - Provider 校验、5s/15s 超时、异常隔离、未知 contractVersion 安全忽略与日志抑制；
+  - ActivityItem / ProcessedItem / 内容块 / 状态 / 动作 / 抽屉 sections 归一化与上限裁剪；
+  - 未知字段忽略、未知块降级为文本/跳过、重复 entityKey 去重；
+  - 稳定 action 请求与响应规范，供 Kode->插件 handler 调用。
+- [x] `host.js` 提前 `ctx.provide('kodeActivity', registry.service)`；活动失效/插件
+      notify 接入 `activityChanged` 广播；activity API 注入 registry 与 processed getter。
+- [x] `activity-api.js` v2：
+  - 仅聚合阻塞会话项 + `bot_tasks.status=needs_user` + 插件 pending 项；移除
+    `watch_run` 聚合与 WeCom 专用 `payload.wecom_chat` / `wecom_reply_draft` /
+    `wecom_outbound_draft` 分支；
+  - 阻塞项置顶、其余按 updatedAt 稳定排序；稳定 pending/plugin/task 时间戳（不抖动）；
+  - 接入 registry.list：应用有效插件项 `supersedes` 隐藏对应内建项；provider 失败时
+    内建 bot task 兜底继续可见；memo revision 包含插件内容/状态变化；
+  - 移除测试/生产中对 WeCom 专用字段的引用；
+  - 新增 `plugin_action` 宿主动作：校验 owner，调用 registry.act，返回最新快照/错误；
+    成功或失败都刷新活动快照且不乐观减角标。
+- [x] `activity-api.js` 已处理只读投影：
+  - 读取主任务板最近 24h 关闭的 `bot_tasks`（done/cancelled）并映射结果标签；
+  - 合并当前 host 最近解除的会话阻塞只读记录（有界，不建第二真相源）；
+  - 合并插件 provider 可选 `listProcessed` 并用 `supersedes` 去重；
+  - 排序 resolvedAt desc，24h/50 上限；新增 `processed` 分页动作（offset/limit +
+    hasMore）；不接受撤销动作、不影响角标。
+- [x] `session-notifications.js` / `packages/transport/notifications.js`：
+  - `user-questions/request` 的 `intent.kind === 'plan-review'` 正确分类为
+    `plan-review`（同时兼容 `plan-review/request`）；补 `sessionNoticeSubtitle`；
+  - pending 事件带稳定 `createdAt/updatedAt`（请求开始时确定），并附带可选活动摘要；
+  - pending 新增/解除触发 `onPendingChange`，驱动宿主/客户端实时刷新；
+  - 捕获 `next()` 结果，维护最近解除只读 ring（24h/50），映射已批准/已拒绝/已回答/
+    已忽略；暴露 `activityProcessed` 给活动 API；不持久化、不驱动 pending；
+  - 客户端 notifications 服务支持 `plan-review` 与 `onPendingChanged`（或等价事件），
+    供活动中心即时刷新；
+  - 刷新在途补刷、pending 时间戳稳定、provider phase 从快照同步纳入测试。
 
-## 2. 桌面入口与页面
+## 2. 桌面端活动中心 UI v2
 
-- [x] 在侧栏共享记忆附近注册「活动提醒」入口与 trailing badge。
-- [x] 页面收敛为单层「待你处理」：移除「通知/动态」标签、未读列表、标读与全部标读 UI。
-- [x] 页面复用共享记忆卡片体系：两列网格、同一行顶部对齐、`12px` 间距/圆角、左侧
-      `3px` 色条、头部胶囊、正文块、底部标签与右下角动作区；窄视口单列。
-- [x] 整卡可点击并键盘可达：异步待办打开详情，阻塞会话项打开来源会话；点击按钮不触发
-      整卡导航。
-- [x] 详情统一为右侧 600px 抽屉：只覆盖活动内容区并保留 Kode 侧栏/列表上下文，头部与
-      底部固定、正文独立滚动，窄于 720px 时占满内容区；任务摘要纯文本，按钮统一 28px。
-- [x] 加载态显示两列卡片骨架；空态与错误态保持克制并可重试。
+- [x] `activity-center.js` 重构：
+  - 顶部只保留「待你处理 N / 已处理」两个 tab；无「全部」/状态 chips；已处理视图
+    懒加载/分页「加载更多」与空态/骨架/错误态；
+  - 待你处理分组：阻塞项置顶（`kode-activity-section is-blocking` + 卡片警示色条 +
+    「阻塞当前会话」胶囊 + 仅「去会话处理」；整卡与按钮跳来源会话，不弹抽屉）；
+  - 异步任务卡统一共享记忆卡片壳：source/kind/异步/时间胶囊、标题、正文、支持/背景、
+    tags、右下角动作；整卡打开 600px 抽屉；卡内动作复用 `taskAct` 且不冒泡；
+  - 步骤抽屉：最多 12 步并展示「另有 N 步未显示」，其他上下文/outbound 不截断；
+  - 插件卡片/抽屉通用渲染器：
+    - 状态从最新 item 快照同步；统一卡片壳/抽屉壳/内容块/状态胶囊/动作位/sections；
+    - 渲染 text/field/context/steps/draft/notice；未知块安全降级；
+    - 支持主/次/危险/ghost 按钮、两段确认、disabled/disabledReason、busy、错误；
+    - 可编辑草稿块 + 保存草稿按钮；每 item 独立草稿/dirty/epoch，串行保存、忽略陈旧
+      响应、未保存输入不被快照覆盖；
+    - 动作失败/发送失败保留草稿并刷新权威快照；整个流程不引用 WeCom 专用接口/字段；
+  - 已处理视图：只读列表、结果胶囊、时间、「回到原会话」（无会话时禁用说明）、
+    不分页重复、无撤销；说明审批反悔回原会话/已发送不可撤回；
+  - 客户端刷新：在途补刷、事件去抖、pending 事件即时刷新、focus/visibility/reconnect
+    补刷；独立 item busy、错误内联、刷新保持滚动/输入。
+- [x] `activity-center-styles.js` v2：
+  - 顶部 tabs、分组标题（阻塞警示带）、阻塞卡片警示色条/胶囊、插件卡片/状态胶囊、
+    抽屉 banner/sections/draft/notice、已处理列表/结果胶囊/加载更多；
+  - 保留两列网格、同行顶部对齐、12px 间距/圆角、3px 色条、28px 按钮、窄屏单列；
+  - 删除 `.kode-activity-wecom-*` 专用样式与引用；补 focus-visible/aria 相关样式。
+- [x] 删除 Kode 侧活动中心 WeCom 硬编码：`payload.wecom_chat`、`wecom_reply_draft`、
+      `wecom_outbound_draft`、`WECOM_CHAT_API`、`WECOM_AUTO_API`、`wecomOwnerCall`、
+      `ActivityWeComDraftCard`、`ActivityWeComDraftDetail` 及对应分支/文案/CSS；
+      新文案进入 `messages.json` 并补 8 语言翻译。
+- [x] 旧 `KanbanCard` activityMeta 特殊 WeCom/run 渲染不再被活动中心使用；不影响伙伴看板
+      其他用法。
 
-## 3. 阻塞项与异步任务
+## 3. dsh-wecom-chat 插件侧
 
-- [x] 会话 `approval / plan-review / question` 使用阻塞项卡片，只提供「去会话处理」，
-      不复制原生审批/回答问题按钮。
-- [x] 计划、普通任务、工作区权限、outbound 草稿与关注运行复用 `KanbanCard` /
-      `taskAct`，直接把动作放卡片右下角。
-- [x] 为 `KanbanCard` 增加活动提醒展示变体：头部类型/状态胶囊、共享记忆卡片类名、
-      整卡打开详情回调，且不影响伙伴看板原用法。
-- [x] 通用事项详情按右侧抽屉落地：头部展示类型眉题、标题、来源/状态/时间、
-      「回到原始对话」和关闭；正文展示摘要、支持说明、步骤、工作区申请、outbound 正文
-      与完整上下文；底部固定决策动作。
-- [x] 异步待办、工作区权限、outbound 与企微回复草稿共用同一抽屉壳；阻塞会话项仍整卡
-      跳来源会话，不打开抽屉。
+- [x] 在独立 worktree/分支（基于插件仓最新 `origin/main`）实现：
+  - 新增 `activity-provider.js`（或等价模块）：contractVersion 1 provider，
+    `id`/`version`/`list`/`listProcessed`/`act`；
+  - `list` 投影 pending / sending / needs-review 草稿为 ActivityItem：
+    问题/摘要、建议回复/当前草稿、目标群、安全提示；状态待确认 / 发送中 /
+    needs-review / 已过期；动作发送到群 / 暂不处理 / 编辑；`supersedes` 对应 bot task；
+  - `listProcessed` 投影 sent/ignored/expired 草稿为只读已处理项（结果标签/时间/会话）；
+  - `act` 支持 edit / send / ignore，复用 autoManager 校验与防重复，失败返回结构化错误，
+    成功后 `syncDraftTask` 与 `kodeActivity.notify`；
+  - `ctx.inject(['kodeActivity'], ...)` 注册 provider；旧 Kode 无该服务时仍保留通用
+    bot task 兜底；
+  - 插件测试覆盖 list/listProcessed/act、三种状态、失败/禁用、supersedes、无
+    kodeActivity 兼容；更新 `package.json` files 与 README/必要文档。
+- [x] Kode 侧不直接调用插件 `unread-auto` 路径；保留插件自身 WeCom 聊天 UI 的既有功能。
 
-## 4. 企微自动回复草稿
+## 4. 测试与隔离验证
 
-- [x] 识别 `payload.wecom_chat` 并投影为 `wecom_reply_draft`，复用原任务和原 owner。
-- [x] 保留完整上下文、可编辑草稿、发送/忽略和
-      `pending / sending / sent / ignored / expired / needs-review` 语义详情。
-- [x] 列表卡片改为共享记忆同款，展示群名、决定摘要与拟回复；整卡打开共享抽屉详情。
-- [x] 卡片右下角直接提供「暂不处理 / 发送到群」；发送复用 `send-draft`，
-      忽略复用 `ignore-draft`，逐条 busy、防重复、失败保留正文。
-- [x] `sent` 只写“已提交（API 已接受）”，`expired` 禁发，`needs-review` 禁用重试；
-      打开群聊或详情不清除待处理项。
+- [x] DSH 单测：
+  - `activity-registry.test.js`：版本/异常/超时/未知类型/未知版本/裁剪/去重/supersedes/
+    action 校验；
+  - `activity-api.test.js`：阻塞项置顶、无 watch_run、bot_tasks 通用渲染、插件项/supersedes/
+    fallback、稳定时间戳、plugin_action、已处理窗口/分页/标签/无撤销/不计角标、WeCom
+    硬编码移除；
+  - `session-notifications.test.js`：plan-review 分类、稳定时间戳、pending 实时回调、
+    recent resolved 结果映射、refreshed/in-flight 等；
+  - `client-presentation.test.js`：两个 tab、阻塞项只导航/不弹抽屉、异步卡+抽屉、
+    步骤 12 溢出提示、插件卡片/抽屉渲染、status 快照同步、草稿保存竞态、发送失败回退、
+    已处理列表/加载更多、空态/骨架、窄屏 CSS 几何；
+  - 清理/替换 v1 WeCom 专用测试断言。
+- [x] 运行 `npm test`（DSH 全量）、`build:client`、`build:kode-extension`、`i18n:check`、
+      `git diff --check`；插件仓库运行 `npm test` 与必要 `npm pack --dry-run`。
+- [x] 隔离 Kode.app 重启实测并截图：
+  - 待你处理：阻塞项置顶（警示色条/胶囊/仅去会话处理）+ 异步伙伴任务 + 插件自定义
+    活动项；
+  - 插件抽屉（待确认/needs-review）、编辑保存、发送成功与失败回退；
+  - 已处理视图（24h/50 + 加载更多、结果标签/时间/回到原会话、无撤销）；
+  - 空态、窄屏单列；确认无截断/重叠。
+- [x] `rg` 证明 Kode 侧活动中心已无 WeCom 专用硬编码；确认移动端/TUI 无改动。
+- [x] `git diff` 复核、提交本地 commit；不 push、不 merge。
+- [x] 更新 `task-870d08d95c874d53b81f39f0f4585899` 并向父会话汇报。
 
-## 5. 移动端与后续契约
+## 5. 验证记录
 
-- [x] 恢复 `apps/mobile` 到 `upstream/main`，确保最终 diff 中移动端代码、测试与
-      产品体验均无改动。
-- [x] 保留通知账本、`ActivityNotice`、`TaskCenterSyncNotice` 与 ack 的宿主能力与测试。
-- [ ] 会话内 `sourceAnchor` 内联审批卡：设计已确认，待生产者写入稳定
-      `messageId / turnId / sessionSeq` 后接入；v1 使用来源会话级降级跳转。
-- [ ] 通知/动态 v1.1：在确认有真实来源后恢复单层之外的只读通知 UI、未读角标与移动端同步。
-
-## 6. 测试与验证
-
-- [x] 更新 DSH 单测：角标只计待处理、单层页面、共享记忆两列卡片、整卡导航、
-      阻塞项只导航、异步直操作、右侧抽屉语义、企微卡片直接发送/忽略、失败保留与
-      needs-review。
-- [x] 保留并通过通知账本、`ActivityNotice`、Task Center ack、去重和旧伙伴通知测试。
-- [x] 运行 `npm run build:client`、`npm run build:kode-extension`、`i18n:check`
-      （`3091 rows, 8 languages, 136 unmigrated, no problems`）与完整 DSH 测试
-      （`2063 pass / 46 skip / 0 fail`）。
-- [x] 运行 `git diff --check`，确认移动端相对 `upstream/main` 零差异。
-- [x] 启动隔离进程验证桌面侧栏入口、两列卡片、整卡导航、计划直接批准和企微草稿发送
-      失败保留正文。
-- [x] 对照 `task-detail-drawer`、`desktop-unified`、`activity-center-wecom-detail`、
-      `activity-center-wecom-needs-review` 逐项在隔离 Kode.app 实测并截图，确认抽屉只
-      覆盖内容区、保留侧栏、无裁切/重叠/换行错误，阻塞项整卡跳原会话；截图见
-      `.agent/activity-drawer-verification/`。
-- [ ] 不 push、不合并；完成后汇报 commit、测试证据、隔离进程结果和剩余风险。
+- DSH 全量：`npm test` 2102 通过 / 0 失败 / 45 skipped；`build:client`、
+  `build:kode-extension`、`i18n:check`（3130 行、8 语言）、`git diff --check` 通过。
+- 插件：新增 `activity-provider` 与 host 集成测试全部通过；`npm pack --dry-run` 通过。
+  插件全量 `npm test` 为 295/303，余下 8 项在未修改的 `main`（`17e5c39`）上同样失败
+  （media 404、unread-auto 计数、5 个 partner auto 超时、draft summary 断言），非本轮引入。
+- 隔离 Kode.app：使用独立 temp userData / DSH_HOME / workbench 与 DSH 端口（不影响线上
+  Kode）；CDP 实测通过 5 项待处理、2 个阻塞项、通用插件卡/抽屉、草稿保存、needs-review 快照同步、
+  发送到已处理、阻塞项回源会话、空态、窄屏单列；DOM 断言无横向溢出、无卡片重叠、同行顶部
+  对齐、按钮 28px、文字无裁切。截图位于
+  `.agent/activity-center-v2-verification/`。

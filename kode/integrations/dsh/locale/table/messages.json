@@ -27658,7 +27658,13 @@
       "en": "Planned"
     },
     "已批准": {
-      "en": "Approved"
+      "en": "Approved",
+      "ja": "承認済み",
+      "es": "Aprobado",
+      "fr": "Approuvé",
+      "de": "Genehmigt",
+      "ru": "Одобрено",
+      "pt": "Aprovado"
     },
     "记忆档案": {
       "en": "Memory Profile"
@@ -30947,6 +30953,321 @@
     },
     "查看并处理": {
       "en": "View and handle"
+    },
+    "已回答": {
+      "en": "Answered",
+      "ja": "回答済み",
+      "es": "Respondido",
+      "fr": "Répondu",
+      "de": "Beantwortet",
+      "ru": "Отвечено",
+      "pt": "Respondido"
+    },
+    "另有 {count} 步未显示": {
+      "en": "{count} more steps not shown",
+      "ja": "残り {count} ステップは非表示",
+      "es": "{count} pasos más no mostrados",
+      "fr": "{count} étapes supplémentaires masquées",
+      "de": "{count} weitere Schritte nicht angezeigt",
+      "ru": "Ещё {count} шагов скрыто",
+      "pt": "Mais {count} etapas não exibidas"
+    },
+    "编辑草稿": {
+      "en": "Edit draft",
+      "ja": "下書きを編集",
+      "es": "Editar borrador",
+      "fr": "Modifier le brouillon",
+      "de": "Entwurf bearbeiten",
+      "ru": "Редактировать черновик",
+      "pt": "Editar rascunho"
+    },
+    "保存草稿": {
+      "en": "Save draft",
+      "ja": "下書きを保存",
+      "es": "Guardar borrador",
+      "fr": "Enregistrer le brouillon",
+      "de": "Entwurf speichern",
+      "ru": "Сохранить черновик",
+      "pt": "Salvar rascunho"
+    },
+    "插件自定义": {
+      "en": "Plugin custom",
+      "ja": "プラグイン定義",
+      "es": "Personalizado del plugin",
+      "fr": "Personnalisé du plugin",
+      "de": "Plugin-definiert",
+      "ru": "Пользовательский плагин",
+      "pt": "Personalizado do plugin"
+    },
+    "插件自定义活动项": {
+      "en": "Plugin activity item",
+      "ja": "プラグインのアクティビティ項目",
+      "es": "Elemento de actividad del plugin",
+      "fr": "Élément d'activité du plugin",
+      "de": "Plugin-Aktivitätseintrag",
+      "ru": "Элемент активности плагина",
+      "pt": "Item de atividade do plugin"
+    },
+    "回到原会话": {
+      "en": "Back to session",
+      "ja": "元のセッションへ",
+      "es": "Volver a la sesión",
+      "fr": "Retour à la session",
+      "de": "Zurück zur Sitzung",
+      "ru": "Вернуться к сеансу",
+      "pt": "Voltar à sessão"
+    },
+    "去会话处理：{title}": {
+      "en": "Handle in session: {title}",
+      "ja": "セッションで処理：{title}",
+      "es": "Resolver en la sesión: {title}",
+      "fr": "Traiter dans la session : {title}",
+      "de": "In der Sitzung bearbeiten: {title}",
+      "ru": "Обработать в сеансе: {title}",
+      "pt": "Resolver na sessão: {title}"
+    },
+    "回到原会话完成原生卡片处理，完成后自动清除。": {
+      "en": "Return to the source session and complete the native card; it clears automatically afterward.",
+      "ja": "元のセッションに戻ってネイティブカードを完了すると、自動的に消えます。",
+      "es": "Vuelve a la sesión de origen y completa la tarjeta nativa; se eliminará automáticamente.",
+      "fr": "Revenez à la session d'origine et terminez la carte native ; l'élément disparaît automatiquement.",
+      "de": "Zur Ausgangssitzung zurückkehren und die native Karte abschließen; danach wird sie automatisch entfernt.",
+      "ru": "Вернитесь в исходный сеанс и завершите нативную карточку; после этого элемент исчезнет автоматически.",
+      "pt": "Volte à sessão de origem e conclua o cartão nativo; o item será removido automaticamente."
+    },
+    "异步伙伴任务": {
+      "en": "Async partner task",
+      "ja": "パートナーの非同期タスク",
+      "es": "Tarea asíncrona del compañero",
+      "fr": "Tâche asynchrone du partenaire",
+      "de": "Asynchrone Partneraufgabe",
+      "ru": "Асинхронная задача партнёра",
+      "pt": "Tarefa assíncrona do parceiro"
+    },
+    "生效说明：": {
+      "en": "Effect: ",
+      "ja": "適用内容：",
+      "es": "Efecto: ",
+      "fr": "Effet : ",
+      "de": "Wirkung: ",
+      "ru": "Действие: ",
+      "pt": "Efeito: "
+    },
+    "执行步骤": {
+      "en": "Steps",
+      "ja": "実行手順",
+      "es": "Pasos",
+      "fr": "Étapes",
+      "de": "Schritte",
+      "ru": "Шаги",
+      "pt": "Etapas"
+    },
+    "伙伴任务": {
+      "en": "Partner task",
+      "ja": "パートナータスク",
+      "es": "Tarea del compañero",
+      "fr": "Tâche du partenaire",
+      "de": "Partneraufgabe",
+      "ru": "Задача партнёра",
+      "pt": "Tarefa do parceiro"
+    },
+    "已处理事项": {
+      "en": "Processed item",
+      "ja": "処理済み項目",
+      "es": "Elemento procesado",
+      "fr": "Élément traité",
+      "de": "Verarbeiteter Eintrag",
+      "ru": "Обработанный элемент",
+      "pt": "Item processado"
+    },
+    "没有可返回的来源会话": {
+      "en": "No source session is available",
+      "ja": "戻り先の元セッションがありません",
+      "es": "No hay una sesión de origen disponible",
+      "fr": "Aucune session d'origine disponible",
+      "de": "Keine Ausgangssitzung verfügbar",
+      "ru": "Исходный сеанс недоступен",
+      "pt": "Nenhuma sessão de origem disponível"
+    },
+    "活动操作失败": {
+      "en": "Activity action failed",
+      "ja": "アクティビティ操作に失敗しました",
+      "es": "Falló la acción de actividad",
+      "fr": "Échec de l'action d'activité",
+      "de": "Aktivitätsaktion fehlgeschlagen",
+      "ru": "Не удалось выполнить действие активности",
+      "pt": "Falha na ação de atividade"
+    },
+    "加载已处理记录失败": {
+      "en": "Failed to load processed history",
+      "ja": "処理済み履歴の読み込みに失敗しました",
+      "es": "No se pudo cargar el historial procesado",
+      "fr": "Échec du chargement de l'historique traité",
+      "de": "Verarbeiteter Verlauf konnte nicht geladen werden",
+      "ru": "Не удалось загрузить историю обработанных элементов",
+      "pt": "Falha ao carregar o histórico processado"
+    },
+    "最近 24 小时或最近 50 条": {
+      "en": "Last 24 hours or latest 50",
+      "ja": "直近 24 時間または最新 50 件",
+      "es": "Últimas 24 horas o últimos 50",
+      "fr": "Dernières 24 heures ou 50 derniers",
+      "de": "Letzte 24 Stunden oder letzte 50",
+      "ru": "Последние 24 часа или 50 записей",
+      "pt": "Últimas 24 horas ou últimos 50"
+    },
+    "按处理时间倒序": {
+      "en": "Newest processed first",
+      "ja": "処理日時の新しい順",
+      "es": "Más recientes primero",
+      "fr": "Plus récents traités en premier",
+      "de": "Zuletzt verarbeitet zuerst",
+      "ru": "Сначала недавно обработанные",
+      "pt": "Processados mais recentes primeiro"
+    },
+    "只读回查 · 不参与角标 · 不提供撤销": {
+      "en": "Read-only history · excluded from badge · no undo",
+      "ja": "読み取り専用 · バッジ対象外 · 取り消し不可",
+      "es": "Historial de solo lectura · fuera del contador · sin deshacer",
+      "fr": "Historique en lecture seule · hors compteur · sans annulation",
+      "de": "Nur-Lese-Verlauf · nicht im Zähler · kein Rückgängig",
+      "ru": "История только для чтения · не в счётчике · без отмены",
+      "pt": "Histórico somente leitura · fora do contador · sem desfazer"
+    },
+    "已处理记录": {
+      "en": "Processed history",
+      "ja": "処理済み履歴",
+      "es": "Historial procesado",
+      "fr": "Historique traité",
+      "de": "Verarbeiteter Verlauf",
+      "ru": "История обработанных",
+      "pt": "Histórico processado"
+    },
+    "已显示最近 {count} 条": {
+      "en": "Showing latest {count}",
+      "ja": "最新 {count} 件を表示中",
+      "es": "Mostrando los últimos {count}",
+      "fr": "{count} derniers éléments affichés",
+      "de": "Letzte {count} werden angezeigt",
+      "ru": "Показаны последние {count}",
+      "pt": "Mostrando os últimos {count}"
+    },
+    "审批反悔请回到原会话停止或继续提修改；已发送消息不可撤回。": {
+      "en": "To revisit an approval, return to the source session to stop or request changes. Sent messages cannot be recalled.",
+      "ja": "承認をやり直す場合は元のセッションに戻って停止または修正を依頼してください。送信済みメッセージは取り消せません。",
+      "es": "Para reverter una aprobación, vuelve a la sesión de origen para detener o pedir cambios. Los mensajes enviados no se pueden recuperar.",
+      "fr": "Pour revenir sur une approbation, retournez à la session d'origine pour arrêter ou demander des modifications. Les messages envoyés ne peuvent pas être rappelés.",
+      "de": "Um eine Genehmigung zu ändern, kehren Sie zur Ausgangssitzung zurück, um zu stoppen oder Änderungen anzufordern. Gesendete Nachrichten können nicht zurückgerufen werden.",
+      "ru": "Чтобы изменить решение, вернитесь в исходный сеанс, остановите задачу или запросите правки. Отправленные сообщения отозвать нельзя.",
+      "pt": "Para rever uma aprovação, volte à sessão de origem para parar ou solicitar alterações. Mensagens enviadas não podem ser recuperadas."
+    },
+    "最近 24 小时暂无已处理记录": {
+      "en": "No processed activity in the last 24 hours",
+      "ja": "直近 24 時間の処理済み履歴はありません",
+      "es": "No hay actividad procesada en las últimas 24 horas",
+      "fr": "Aucune activité traitée ces dernières 24 heures",
+      "de": "Keine verarbeiteten Aktivitäten in den letzten 24 Stunden",
+      "ru": "За последние 24 часа обработанных действий нет",
+      "pt": "Nenhuma atividade processada nas últimas 24 horas"
+    },
+    "你在会话或活动提醒中完成的审批、回答与插件发送记录，会按处理时间倒序显示在这里。": {
+      "en": "Approvals, answers and plugin sends completed in sessions or Activity Reminders appear here newest first.",
+      "ja": "セッションまたはアクティビティで完了した承認、回答、プラグイン送信の記録が新しい順に表示されます。",
+      "es": "Las aprobaciones, respuestas y envíos de plugins completados en sesiones o Recordatorios aparecen aquí, del más reciente al más antiguo.",
+      "fr": "Les approbations, réponses et envois de plugins effectués dans les sessions ou Rappels d'activité apparaissent ici, du plus récent au plus ancien.",
+      "de": "In Sitzungen oder Aktivität-Erinnerungen abgeschlossene Genehmigungen, Antworten und Plugin-Sendungen erscheinen hier, neueste zuerst.",
+      "ru": "Одобрения, ответы и отправки плагинов из сеансов и напоминаний об активности отображаются здесь от новых к старым.",
+      "pt": "Aprovações, respostas e envios de plugins concluídos em sessões ou Lembretes de atividade aparecem aqui, do mais recente ao mais antigo."
+    },
+    "暂无待你处理的活动": {
+      "en": "Nothing needs your attention",
+      "ja": "対応が必要なアクティビティはありません",
+      "es": "No hay actividad pendiente para ti",
+      "fr": "Aucune activité ne nécessite votre attention",
+      "de": "Keine Aktivität erfordert Ihre Aufmerksamkeit",
+      "ru": "Нет активности, требующей вашего внимания",
+      "pt": "Nenhuma atividade requer sua atenção"
+    },
+    "阻塞会话项、伙伴异步任务与插件活动项都已清空。有新事项需要确认时，侧栏「活动提醒」会重新亮起角标。": {
+      "en": "Blocking session items, async partner tasks and plugin activity items are all clear. The Activity Reminders badge lights up again when something new needs confirmation.",
+      "ja": "ブロック中のセッション項目、パートナーの非同期タスク、プラグイン項目はすべてクリアです。新しい確認事項があると、サイドバーの「アクティビティ」にバッジが再表示されます。",
+      "es": "Los elementos bloqueantes, las tareas asíncronas y las actividades de plugins están al día. El contador de Recordatorios se activará cuando algo nuevo requiera confirmación.",
+      "fr": "Les éléments bloquants, les tâches asynchrones et les activités de plugins sont à jour. Le compteur Rappels d'activité réapparaîtra dès qu'une nouvelle confirmation sera nécessaire.",
+      "de": "Blockierende Sitzungselemente, asynchrone Partneraufgaben und Plugin-Aktivitäten sind alle erledigt. Das Aktivitätserinnerungs-Badge leuchtet wieder auf, sobald etwas Neues bestätigt werden muss.",
+      "ru": "Блокирующие элементы сеансов, асинхронные задачи партнёров и активности плагинов очищены. Счётчик напоминаний снова появится, когда потребуется новое подтверждение.",
+      "pt": "Itens bloqueantes de sessão, tarefas assíncronas de parceiros e atividades de plugins estão em dia. O contador de Lembretes reacende quando algo novo exigir confirmação."
+    },
+    "{count} 项": {
+      "en": "{count} items",
+      "ja": "{count} 件",
+      "es": "{count} elementos",
+      "fr": "{count} éléments",
+      "de": "{count} Einträge",
+      "ru": "{count} элементов",
+      "pt": "{count} itens"
+    },
+    "待确认 / 计划待审 / 待回答 · 需回到原会话完成原生卡片": {
+      "en": "Confirmation / plan review / answer · complete the native card in the source session",
+      "ja": "確認 / 計画レビュー / 回答 · 元のセッションでネイティブカードを完了してください",
+      "es": "Confirmación / revisión de plan / respuesta · completa la tarjeta nativa en la sesión de origen",
+      "fr": "Confirmation / revue du plan / réponse · terminez la carte native dans la session d'origine",
+      "de": "Bestätigung / Planprüfung / Antwort · native Karte in der Ausgangssitzung abschließen",
+      "ru": "Подтверждение / проверка плана / ответ · завершите нативную карточку в исходном сеансе",
+      "pt": "Confirmação / revisão do plano / resposta · conclua o cartão nativo na sessão de origem"
+    },
+    "异步待办": {
+      "en": "Async items",
+      "ja": "非同期タスク",
+      "es": "Pendientes asíncronos",
+      "fr": "Tâches asynchrones",
+      "de": "Asynchrone Aufgaben",
+      "ru": "Асинхронные задачи",
+      "pt": "Pendências assíncronas"
+    },
+    "伙伴任务与插件活动项 · 点击卡片打开 600px 详情抽屉，右下角直接处理": {
+      "en": "Partner tasks and plugin items · click a card for the 600px detail drawer or act from the bottom right",
+      "ja": "パートナータスクとプラグイン項目 · カードをクリックすると 600px の詳細ドロワー、右下から直接処理できます",
+      "es": "Tareas de compañeros y elementos de plugins · abre el panel de 600px desde la tarjeta o actúa abajo a la derecha",
+      "fr": "Tâches de partenaires et éléments de plugins · ouvrez le panneau de 600 px depuis la carte ou agissez en bas à droite",
+      "de": "Partneraufgaben und Plugin-Einträge · Karte für den 600-px-Detailbereich öffnen oder rechts unten direkt handeln",
+      "ru": "Задачи партнёров и элементы плагинов · откройте панель 600 px по карточке или действуйте справа внизу",
+      "pt": "Tarefas de parceiros e itens de plugins · abra o painel de 600 px pelo cartão ou aja no canto inferior direito"
+    },
+    "阻塞会话项回到原会话完成；异步项可在卡片或详情中处理。": {
+      "en": "Complete blocking items in their source sessions; handle async items from the card or drawer.",
+      "ja": "ブロック項目は元のセッションで完了し、非同期項目はカードまたは詳細から処理します。",
+      "es": "Completa los elementos bloqueantes en su sesión de origen; resuelve los asíncronos desde la tarjeta o el panel.",
+      "fr": "Terminez les éléments bloquants dans leur session d'origine ; traitez les éléments asynchrones depuis la carte ou le panneau.",
+      "de": "Blockierende Elemente in der Ausgangssitzung abschließen; asynchrone Elemente über Karte oder Detailbereich bearbeiten.",
+      "ru": "Блокирующие элементы завершайте в исходном сеансе; асинхронные обрабатывайте из карточки или панели.",
+      "pt": "Conclua itens bloqueantes na sessão de origem; resolva itens assíncronos pelo cartão ou painel."
+    },
+    "只读回查最近已处理的活动。": {
+      "en": "Read-only history of recently processed activity.",
+      "ja": "最近処理したアクティビティを読み取り専用で確認します。",
+      "es": "Historial de solo lectura de la actividad procesada recientemente.",
+      "fr": "Historique en lecture seule des activités récemment traitées.",
+      "de": "Nur-Lese-Verlauf der kürzlich verarbeiteten Aktivitäten.",
+      "ru": "История недавно обработанных действий только для чтения.",
+      "pt": "Histórico somente leitura das atividades processadas recentemente."
+    },
+    "活动筛选": {
+      "en": "Activity filters",
+      "ja": "アクティビティのフィルター",
+      "es": "Filtros de actividad",
+      "fr": "Filtres d'activité",
+      "de": "Aktivitätsfilter",
+      "ru": "Фильтры активности",
+      "pt": "Filtros de atividade"
+    },
+    "来源会话中的原生卡片尚未处理。": {
+      "en": "The native card in the source session is still pending.",
+      "ja": "元のセッションのネイティブカードはまだ未処理です。",
+      "es": "La tarjeta nativa de la sesión de origen sigue pendiente.",
+      "fr": "La carte native de la session d'origine est toujours en attente.",
+      "de": "Die native Karte in der Ausgangssitzung ist noch offen.",
+      "ru": "Нативная карточка в исходном сеансе ещё не обработана.",
+      "pt": "O cartão nativo na sessão de origem ainda está pendente."
     }
   }
 }

@@ -4,13 +4,25 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { registerActivityApi } from '../src/activity-api.js'
+import { createActivityRegistry } from '../src/activity-registry.js'
 
 const WATCHES = '/api/v1/messaging/workbench/watches'
 const BOTS = '/api/v1/messaging/workbench/bots'
 
-function harness({ tasks = [], runs = [], watches = [], bots = [], pending = [], revision = 7, owner = true } = {}) {
+function harness({
+  tasks = [],
+  runs = [],
+  watches = [],
+  bots = [],
+  pending = [],
+  processed = [],
+  activityRegistry = null,
+  revision = 7,
+  owner = true,
+} = {}) {
   let handler
   let pendingRows = pending
+  let processedRows = processed
   const calls = []
   const ctx = {
     connection: { admit: () => owner ? { peer: { principal: { kind: 'owner' } } } : { rejection: 403 } },
@@ -27,9 +39,10 @@ function harness({ tasks = [], runs = [], watches = [], bots = [], pending = [],
       throw new Error(`unexpected backend path: ${path}`)
     },
   }
-  const request = async (method, body) => {
+  const request = async (method, body, url = '/api/kode/activity') => {
     const req = {
       method,
+      url,
       headers: { 'content-type': 'application/json' },
       async *[Symbol.asyncIterator]() { if (body !== undefined) yield JSON.stringify(body) },
     }
@@ -42,12 +55,18 @@ function harness({ tasks = [], runs = [], watches = [], bots = [], pending = [],
     return res
   }
   const register = async storageDir => {
-    const dispose = registerActivityApi(ctx, backend, { getPending: () => pendingRows, storageDir })
+    const dispose = registerActivityApi(ctx, backend, {
+      getPending: () => pendingRows,
+      getProcessed: () => processedRows,
+      activityRegistry,
+      storageDir,
+    })
     return { dispose }
   }
   return {
     register, request, calls,
     setPending(next) { pendingRows = next },
+    setProcessed(next) { processedRows = next },
     get handler() { return handler },
   }
 }
@@ -58,15 +77,15 @@ const task = (id, overrides = {}) => ({
 })
 const bot = { id: 'kit', name: 'Kit', avatar: null, agent_type: 'codex' }
 
-test('activity snapshot aggregates tasks, deduplicates covered watch runs, and includes session interactions', async t => {
+test('v2 snapshot aggregates needs_user tasks and blocking interactions, excludes watch runs, and keeps pending timestamps stable', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'kode-activity-api-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const h = harness({
     tasks: [
       task('plan-1', {
         kind: 'plan',
-        title: '企微回复草稿',
-        payload: { decision_summary: '问题：进度？\n回复：已完成', wecom_chat: { draftId: 'd1' } },
+        title: '发布计划',
+        payload: { decision_summary: '问题：进度？\n回复：已完成' },
         session_uuid: 'session-covered',
         updated: 300,
       }),
@@ -88,18 +107,251 @@ test('activity snapshot aggregates tasks, deduplicates covered watch runs, and i
   const { dispose } = await h.register(dir)
   t.after(dispose)
 
+  const first = await h.request('GET')
+  assert.equal(first.statusCode, 200)
+  assert.equal(first.body.summary.actionCount, 5, 'two tasks + three session interactions; watch runs are excluded')
+  assert.equal(first.body.summary.badgeCount, 5)
+  assert.equal(first.body.summary.blockingCount, 3)
+  assert.equal(first.body.summary.unreadNoticeCount, 0)
+  assert.equal(first.body.attentionItems.length, 5)
+  assert.equal(first.body.attentionItems.some(item => item.entityKey === 'task:task-done'), false)
+  assert.equal(first.body.attentionItems.some(item => item.source?.type === 'watch_run'), false)
+  assert.equal(first.body.attentionItems.some(item => /wecom/i.test(JSON.stringify(item))), false)
+  assert.equal(first.body.attentionItems.slice(0, 3).every(item => item.blocking === true), true)
+  assert.equal(first.body.attentionItems.filter(item => item.kind === 'session_interaction').length, 3)
+  assert.ok(first.body.revision > 0)
+  assert.equal(first.body.attentionItems.filter(item => item.bot).every(item => item.bot.name === 'Kit'), true)
+
+  await new Promise(resolve => setTimeout(resolve, 5))
+  const second = await h.request('GET')
+  const pendingTimes = body => Object.fromEntries(body.attentionItems
+    .filter(item => item.blocking)
+    .map(item => [item.entityKey, [item.createdAt, item.updatedAt]]))
+  assert.deepEqual(pendingTimes(second.body), pendingTimes(first.body), 'pending timestamps never jitter between snapshots')
+})
+
+test('plugin ActivityItems supersede built-in tasks only while their provider succeeds', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-activity-api-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const now = Date.now()
+  const registry = createActivityRegistry({
+    logger: { warn() {} },
+  })
+  t.after(() => registry.dispose())
+  registry.registerProvider({
+    id: 'demo',
+    label: 'Demo',
+    contractVersion: 1,
+    async list() {
+      return [{
+        id: 'item-1',
+        title: '插件自定义活动项',
+        updatedAt: now - 100,
+        supersedes: ['task:plugin-task'],
+        actions: [{ id: 'send', label: '发送', style: 'primary', scope: 'both' }],
+        card: { blocks: [{ type: 'text', text: '插件摘要' }] },
+      }]
+    },
+    async listProcessed() {
+      return [{
+        id: 'done-1',
+        title: '已发送任务',
+        summary: 'API 已接受',
+        resolvedAt: now - 200,
+        supersedes: ['task:task-done'],
+        result: { value: 'sent', label: '已发送', tone: 'cyan' },
+      }]
+    },
+  })
+  registry.registerProvider({
+    id: 'broken',
+    contractVersion: 1,
+    async list() { throw new Error('plugin unavailable') },
+  })
+  const h = harness({
+    tasks: [
+      task('plugin-task', { updated: now - 1000 }),
+      task('broken-task', { updated: now - 900 }),
+      task('task-done', {
+        title: '已完成任务',
+        status: 'done',
+        closed: now - 500,
+        updated: now - 500,
+      }),
+    ],
+    bots: [bot],
+    activityRegistry: registry,
+  })
+  const { dispose } = await h.register(dir)
+  t.after(dispose)
   const res = await h.request('GET')
   assert.equal(res.statusCode, 200)
-  assert.equal(res.body.summary.actionCount, 6, 'two tasks + one uncovered run + three session interactions')
-  assert.equal(res.body.summary.badgeCount, 6)
-  assert.equal(res.body.summary.unreadNoticeCount, 0)
-  assert.equal(res.body.attentionItems.length, 6)
-  assert.equal(res.body.attentionItems.some(item => item.entityKey === 'task:task-done'), false)
-  assert.equal(res.body.attentionItems.some(item => item.entityKey === 'run:run-covered'), false)
-  assert.equal(res.body.attentionItems.find(item => item.entityKey === 'task:plan-1').attentionType, 'wecom_reply_draft')
-  assert.equal(res.body.attentionItems.filter(item => item.kind === 'session_interaction').length, 3)
-  assert.ok(res.body.revision > 0)
-  assert.equal(res.body.attentionItems.filter(item => item.bot).every(item => item.bot.name === 'Kit'), true)
+  assert.equal(res.body.attentionItems.some(item => item.entityKey === 'task:plugin-task'), false)
+  assert.equal(res.body.attentionItems.some(item => item.entityKey === 'plugin:demo:item-1'), true)
+  assert.equal(res.body.attentionItems.some(item => item.entityKey === 'task:broken-task'), true, 'failed provider keeps the built-in fallback')
+  assert.equal(res.body.summary.actionCount, 2)
+  assert.equal(res.body.providerErrors.length, 1)
+  assert.equal(res.body.providerErrors[0].providerId, 'broken')
+  assert.equal(res.body.processedItems.some(item => item.entityKey === 'task:task-done'), false)
+  assert.equal(res.body.processedItems.some(item => item.entityKey === 'plugin:demo:done-1'), true)
+  assert.equal(res.body.processedItems[0].result.label, '已发送')
+  assert.equal(res.body.summary.badgeCount, 2, 'processed plugin items never affect the badge')
+})
+
+test('processed history merges closed tasks and resolved sessions, filters 24h history, and paginates up to 50', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-activity-api-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const now = Date.now()
+  const tasks = Array.from({ length: 25 }, (_, index) => task(`done-${index}`, {
+    title: `已完成 ${index}`,
+    status: 'done',
+    closed: now - index * 1000 - 1000,
+    updated: now - index * 1000 - 1000,
+  }))
+  tasks.push(task('old-done', {
+    title: '超过 24 小时',
+    status: 'cancelled',
+    closed: now - 25 * 3600 * 1000,
+    updated: now - 25 * 3600 * 1000,
+  }))
+  const h = harness({
+    tasks,
+    bots: [bot],
+    pending: [{ kind: 'approval', key: 'pending-1', title: '仍在等待', sessionId: 's-pending' }],
+    processed: [
+      {
+        entityKey: 'session-resolved:r1',
+        key: 'r1',
+        kind: 'session_interaction',
+        interactionKind: 'question',
+        title: '已回答的问题',
+        summary: '答案',
+        result: { value: 'answered', tone: 'blue' },
+        resolvedAt: now - 500,
+        sessionId: 's1',
+        targetSessionId: 'root-1',
+      },
+      {
+        entityKey: 'session-resolved:r2',
+        key: 'r2',
+        kind: 'session_interaction',
+        interactionKind: 'plan-review',
+        title: '已拒绝的计划',
+        result: { value: 'rejected', tone: 'rose' },
+        resolvedAt: now - 600,
+        sessionId: 's2',
+      },
+    ],
+  })
+  const { dispose } = await h.register(dir)
+  t.after(dispose)
+
+  const first = await h.request('GET')
+  assert.equal(first.body.summary.actionCount, 1)
+  assert.equal(first.body.processedTotal, 27)
+  assert.equal(first.body.processedItems.length, 20)
+  assert.equal(first.body.processedHasMore, true)
+  assert.equal(first.body.processedOffset, 0)
+  assert.equal(first.body.processedItems.some(item => item.entityKey === 'task:old-done'), false)
+  for (let index = 1; index < first.body.processedItems.length; index += 1) {
+    assert.ok(first.body.processedItems[index - 1].resolvedAt >= first.body.processedItems[index].resolvedAt)
+  }
+  assert.equal(first.body.processedItems.some(item => item.action === 'undo' || /undo/i.test(JSON.stringify(item))), false)
+
+  const page = await h.request('GET', undefined, '/api/kode/activity?processed_offset=20&processed_limit=20')
+  assert.equal(page.body.processedItems.length, 7)
+  assert.equal(page.body.processedHasMore, false)
+  assert.equal(page.body.processedOffset, 20)
+  const postPage = await h.request('POST', { action: 'processed_page', offset: 20, limit: 20 })
+  assert.deepEqual(postPage.body.processedItems.map(item => item.entityKey), page.body.processedItems.map(item => item.entityKey))
+  assert.deepEqual(new Set(page.body.processedItems.map(item => item.entityKey)).size, 7)
+})
+
+test('plugin actions dispatch through the owner-only activity API and never optimistically reduce the badge', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'kode-activity-api-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const now = Date.now()
+  let active = true
+  const requests = []
+  const registry = createActivityRegistry()
+  t.after(() => registry.dispose())
+  registry.registerProvider({
+    id: 'demo',
+    contractVersion: 1,
+    async list() {
+      return active ? [{
+        id: 'item-1',
+        title: '插件活动',
+        updatedAt: now,
+        actions: [{ id: 'send', label: '发送', style: 'primary', scope: 'both' }],
+      }] : []
+    },
+    async listProcessed() {
+      return active ? [] : [{
+        id: 'item-1',
+        title: '插件活动',
+        resolvedAt: now + 1,
+        result: { value: 'sent', label: '已发送' },
+      }]
+    },
+    async act(request) {
+      requests.push(request)
+      if (request.actionId === 'fail') return { ok: false, code: 'blocked', error: '暂时不能执行' }
+      if (request.actionId === 'send') {
+        active = false
+        return { ok: true, accepted: true, message: '已接受' }
+      }
+      return { ok: true }
+    },
+  })
+  const h = harness({ bots: [bot], activityRegistry: registry })
+  const { dispose } = await h.register(dir)
+  t.after(dispose)
+  assert.equal((await h.request('GET')).body.summary.actionCount, 1)
+
+  const failed = await h.request('POST', {
+    action: 'plugin_action', providerId: 'demo', itemId: 'item-1', actionId: 'fail',
+  })
+  assert.equal(failed.statusCode, 200)
+  assert.equal(failed.body.ok, false)
+  assert.equal(failed.body.code, 'blocked')
+  assert.equal(failed.body.error, '暂时不能执行')
+  assert.equal(failed.body.summary.actionCount, 1, 'failed action preserves the authoritative badge')
+  assert.equal(requests.at(-1).itemId, 'item-1')
+
+  const sent = await h.request('POST', {
+    action: 'plugin_action', providerId: 'demo', itemId: 'item-1', actionId: 'send',
+    payload: { content: '用户看到的正文' }, requestId: 'req-1',
+  })
+  assert.equal(sent.statusCode, 200)
+  assert.equal(sent.body.ok, true)
+  assert.equal(sent.body.accepted, true)
+  assert.equal(sent.body.summary.actionCount, 0)
+  assert.equal(sent.body.processedItems[0].entityKey, 'plugin:demo:item-1')
+  assert.deepEqual(requests.at(-1).payload, { content: '用户看到的正文' })
+  assert.equal(requests.at(-1).requestId, 'req-1')
+
+  const beforeUndo = requests.length
+  const undo = await h.request('POST', {
+    action: 'plugin_action', providerId: 'demo', itemId: 'item-1', actionId: 'undo',
+  })
+  assert.equal(undo.statusCode, 400)
+  assert.equal(requests.length, beforeUndo, 'processed history cannot be undone')
+  assert.equal((await h.request('POST', { action: 'plugin_action', providerId: 'demo' })).statusCode, 400)
+  const missing = await h.request('POST', {
+    action: 'plugin_action', providerId: 'missing', itemId: 'x', actionId: 'send',
+  })
+  assert.equal(missing.statusCode, 200)
+  assert.equal(missing.body.ok, false)
+  assert.equal(missing.body.code, 'provider_not_found')
+
+  const guest = harness({ activityRegistry: registry, owner: false })
+  const guestRegistration = await guest.register(dir)
+  t.after(guestRegistration.dispose)
+  const denied = await guest.request('POST', {
+    action: 'plugin_action', providerId: 'demo', itemId: 'item-1', actionId: 'send',
+  })
+  assert.equal(denied.statusCode, 403)
 })
 
 test('ActivityNotice delivery is deduplicated, absorbed by active subjects, and read state is idempotent', async t => {

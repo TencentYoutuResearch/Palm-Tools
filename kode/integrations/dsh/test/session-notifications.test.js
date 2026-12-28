@@ -33,6 +33,7 @@ function host(backend, options = {}) {
     return res
   }
   return { ctx, agent, add, open, dispose,
+    disposeActivityProcessed: () => unregister.activityProcessed?.() ?? [],
     event: (kind, seq = 1, target = agent) => ctx.emit('session/event', target.session, { type: 'turn/end', seq, data: { reason: { kind } } }),
     idle(target = agent) { target.status = 'idle'; ctx.emit('agent/status', { agent: target, status: 'idle' }) },
   }
@@ -219,6 +220,39 @@ for (const event of ['user-questions/request', 'approval/request']) test(`${even
     assertRoute(resolved, 'C', 'B', 'A')
   } finally { gate.resolve(); off(); h.dispose() }
 })
+test('plan-review intent publishes a stable blocking notice and records a read-only resolution', async () => {
+  const changes = []
+  const h = host(undefined, { waitMs: 5, onPendingChange: () => changes.push(Date.now()) }), stream = h.open(), gate = Promise.withResolvers()
+  const off = h.ctx.on('user-questions/request', () => gate.promise)
+  try {
+    const waiting = h.ctx.waterfall('user-questions/request', {
+      agent: h.agent,
+      questions: [{ question: '是否批准该发布计划？', intent: { kind: 'plan-review' } }],
+    }, () => gate.promise)
+    await delay(20)
+    const pending = stream.rows().find(row => row.kind === 'plan-review')
+    assert.ok(pending)
+    assert.equal(pending.subtitle, '计划待审')
+    assert.equal(pending.activitySummary, '是否批准该发布计划？')
+    const replay = h.open().rows().find(row => row.kind === 'plan-review')
+    assert.equal(replay.createdAt, pending.createdAt, 'pending createdAt stays stable across snapshots')
+    assert.equal(replay.updatedAt, pending.updatedAt, 'pending updatedAt stays stable across snapshots')
+    assert.equal(changes.length, 1)
+
+    gate.resolve({ answers: [{ selected: ['不同意'] }] })
+    const value = await waiting
+    assert.deepEqual(value, { answers: [{ selected: ['不同意'] }] })
+    const resolved = stream.rows().at(-1)
+    assert.equal(resolved.kind, 'resolved')
+    assert.equal(resolved.key, pending.key)
+    await nextTick()
+    assert.equal(changes.length, 2)
+    const processed = h.disposeActivityProcessed()
+    assert.equal(processed.length, 1)
+    assert.equal(processed[0].interactionKind, 'plan-review')
+    assert.equal(processed[0].result.value, 'rejected')
+  } finally { gate.resolve({ answers: [] }); off(); await h.dispose() }
+})
 test('a wait resolved while the tree read is pending never emits a stale banner', async () => {
   const reading = Promise.withResolvers(), tree = Promise.withResolvers(), answer = Promise.withResolvers()
   const h = host(treeBackend(() => { reading.resolve(); return tree.promise })), stream = h.open()
@@ -308,6 +342,20 @@ test('partner notices remain unread when open fails', async () => {
       assert.deepEqual(b.actions, [{ host: 'local', action: 'open_for_notification', id: 'kit', notification_id: 'bn_live' }])
     } finally { b.dispose() }
   }
+})
+
+test('transport notification service forwards live pending and resolved events to activity listeners', () => {
+  const b = browser()
+  const seen = []
+  try {
+    b.service.onPendingChanged((host, event) => seen.push([host, event.kind, event.key]))
+    b.send({ kind: 'plan-review', sessionId: 's', key: 'wait-1' })
+    b.send({ kind: 'resolved', sessionId: 's', key: 'wait-1' })
+    assert.deepEqual(seen, [
+      ['local', 'plan-review', 'wait-1'],
+      ['local', 'resolved', 'wait-1'],
+    ])
+  } finally { b.dispose() }
 })
 
 for (const platform of ['macos', 'windows', 'linux']) {

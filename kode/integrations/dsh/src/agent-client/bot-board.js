@@ -101,7 +101,7 @@
       ? h('div', { className: 'kode-memory-card-head' },
           showBot && bot && h('span', { className: 'kode-memory-scope' },
             h(BotAvatar, { bot, size: 16, showStatus: false, host }),
-            h('span', null, bot.name)),
+            h('span', null, kodeT('伙伴 · {name}', { name: bot.name }))),
           activityMeta.kind && h('span', { className: 'kode-memory-kind-pill', 'data-kind': activityMeta.kindTone || activityMeta.tone || 'preference' }, activityMeta.kind),
           activityMeta.state && h('span', { className: 'kode-memory-health-pill', 'data-health': activityMeta.stateTone || 'neutral' }, activityMeta.state),
           h('span', { className: 'kode-memory-meta' }, shortTime(item.time)))
@@ -144,18 +144,10 @@
       }
 
       if (item.kind === 'plan') {
-        const steps = (task.payload?.steps ?? [])
-          .filter(step => step && typeof step === 'object' ? step.title : step)
-          .filter(step => !decisionSupport || String(step?.title ?? step).trim() !== decisionSupport)
-          .slice(0, 8)
         const bodyNodes = []
         if (decisionSummary) bodyNodes.push(h('p', { key: 'summary', className: 'kode-activity-body-text' }, decisionSummary))
         if (task.detail && task.detail.trim() !== decisionSummary) {
           bodyNodes.push(h('p', { key: 'detail', className: 'kode-activity-body-text' }, task.detail))
-        }
-        if (steps.length > 0) {
-          bodyNodes.push(h('ol', { key: 'steps', className: 'kode-activity-inline-steps' },
-            ...steps.map((step, index) => h('li', { key: index }, step?.title || step))))
         }
         return h('li', cardProps('kode-kanban-card is-plan'),
           header,

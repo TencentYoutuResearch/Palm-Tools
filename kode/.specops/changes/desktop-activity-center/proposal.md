@@ -4,106 +4,123 @@ id: desktop-activity-center
 kind: feature
 document_class: work_item
 work_type: feature
-title: 桌面端活动提醒与统一角标
+title: 桌面端活动中心（活动提醒）v2
 status: in_progress
 verifies:
   - typescript
 targets:
   - desktop/activity-center
   - task-center/activity-handoff
+  - plugin/activity-item
 paths:
+  - integrations/dsh/src/activity-registry.js
   - integrations/dsh/src/activity-api.js
   - integrations/dsh/src/agent-client.js
   - integrations/dsh/src/agent-client/activity-center.js
   - integrations/dsh/src/agent-client/activity-center-styles.js
-  - integrations/dsh/src/agent-client/bot-board.js
   - integrations/dsh/src/host.js
   - integrations/dsh/src/session-notifications.js
+  - integrations/dsh/packages/transport/notifications.js
   - integrations/dsh/locale/table/messages.json
   - integrations/dsh/test
   - docs/design/activity-center
 ---
 
-# 桌面端活动提醒与统一角标
+# 桌面端活动中心（活动提醒）v2
 
 ## Motivation
 
-桌面端当前把需要用户处理的事项拆在多个位置：伙伴看板、关注任务、会话 pending
-interaction 和企微自动回复草稿各自表达一部分注意力。用户无法从一个稳定入口回答
-“现在有什么在等我”，也不容易判断某个提醒处理完后应该在哪里下降。
+v1 已经把桌面端待处理事项收进一个入口，但复核后仍有四类问题需要收敛：
 
-活动提醒 v1 提供一个桌面端稳定入口，聚合现有 `needs_user` 任务、关注运行、会话
-pending interaction 与企微自动回复草稿。它只做投影和动作编排，不建立第二套任务或审批
-状态机；待处理完成后，条目和角标随原对象状态一起下降。
+- 页面只有单层「待你处理」，没有只读的「已处理」回查；用户处理完事项后无处确认结果。
+- 阻塞当前会话的审批/计划审阅/提问与异步任务混排，缺少置顶和加急语义。
+- Kode 侧直接识别 `payload.wecom_chat` 并渲染 WeCom 专用卡片/抽屉/接口调用，活动中心
+  感知了具体插件；这会持续耦合插件与 Kode，也不利于其他插件复用。
+- 复核发现阻塞项 pending 变更只靠轮询、pending 时间戳抖动、卡片/抽屉 phase 与快照
+  不同步、草稿保存竞态、发送失败回退、步骤 12 步静默截断、刷新在途事件丢失等可靠性问题。
 
-本轮优先交付**桌面端入口与功能**。移动端保持 `upstream/main` 线上版本，不修改产品代码、
-不新增移动端活动提醒页。通知/动态层保留宿主账本与可投递协议作为后续扩展基础，但 v1
-桌面页面只展示单层「待你处理」，未读通知不进入角标。
+v2 把活动中心收敛为收件箱式待办中心：顶部只有「待你处理 N / 已处理」；阻塞项置顶并
+只做导航；异步伙伴任务复用共享记忆卡片与 600px 抽屉；插件活动项通过稳定、版本化的
+ActivityItem 扩展点由插件提供内容与 action handler；已处理只做最近窗口的只读回查。
 
 ## Scope
 
-- 在桌面侧栏「共享记忆」附近增加唯一「活动提醒」入口与琥珀色角标；0 隐藏，
-  `1..99` 精确显示，超过 99 显示 `99+`，无障碍标签保留真实待处理数。
-- v1 桌面页面只保留单层「待你处理」，聚合：
-  - `bot_tasks.status=needs_user` 的计划、普通任务、工作区权限、outbound 草稿与企微
-    自动回复草稿；
-  - 未被同 `session_uuid` 任务覆盖的 `bot_watch_runs.status=needs_user`；
-  - 会话既有 `approval` / `plan-review` / `question` pending interaction。
-- 卡片视觉直接复用共享记忆组件体系：宽屏两列网格、同一行顶部对齐、`12px` 间距与
-  圆角、左侧 `3px` 色条、头部胶囊、内嵌正文块和底部动作区；窄视口回落单列。
-- 详情统一使用右侧 600px 抽屉：只覆盖活动内容区并保留 Kode 侧栏与列表上下文，固定
-  头部与底部动作区、正文独立滚动、任务摘要纯文本、按钮统一 28px；异步待办、工作区
-  权限、outbound 与企微回复草稿共用抽屉壳，阻塞会话项仍整卡跳来源会话且不弹抽屉。
-- 整卡可进入详情或来源会话；动作统一放卡片右下角，次要在左、主操作在最右；按钮点击
-  不触发整卡导航。
-- 会话阻塞项只提供「去会话处理」导航，不复制批准/回答按钮；只有原会话中的原生交互完成
-  后才从活动提醒移除。
-- 异步待办复用现有 `KanbanCard` / `taskAct`，不新增状态机；卡面直接提供批准、拒绝、
-  继续、发送等现有动作，失败保留原条目与计数。
-- 企微自动回复草稿卡展示来源群、决定摘要与拟回复，可在卡片右下角直接确认发送或暂不
-  处理；整卡进入详情查看完整上下文、编辑草稿与恢复状态。桌面发送继续复用
-  `dsh-wecom-chat` owner-only `edit-draft` / `send-draft` / `ignore-draft`，不绕过目标群、
-  本人未回复、限频或落盘校验。
-- 企微草稿正确映射 `pending / sending / sent / ignored / expired / needs-review`：
-  防重复发送、失败保留正文、`sent` 仅表示 API 已接受、`needs-review` 禁止自动重试。
-- 活动提醒跳回来源会话时优先打开原会话；会话内异步待办按原文锚点展示的设计已确认，
-  但内联锚点卡片的实际接入依赖生产者补齐稳定 `sourceAnchor`（`messageId` /
-  `turnId` / `sessionSeq`），v1 先提供会话级降级入口，后续在不改宿主架构的前提下接入。
-- 保持「共享记忆」独立入口、独立审批队列和独立角标，不进入活动提醒计算。
+- 仅改桌面端 `kode/integrations/dsh` 与 `dsh-plugin-wecom-chat` 插件侧；移动端与 TUI
+  保持线上/既有体验，不修改代码、测试或视觉。
+- 顶部筛选只保留两个：默认「待你处理 N」+「已处理」；MUST NOT 出现「全部」或
+  `planned` / `in_progress` / `waiting` 等任务状态 chips。
+- 待你处理聚合三类来源：
+  1. **阻塞会话项**（`approval` / `plan-review` / `question`）置顶展示，警示色条 +
+     「阻塞当前会话」胶囊；卡内只给「去会话处理」，整卡与按钮都跳来源会话原生卡片，
+     不复制批准/回答按钮、不弹抽屉；计入角标。
+  2. **`bot_tasks.status=needs_user` 异步伙伴任务**（计划、普通任务、工作区权限、
+     outbound 等；数据源与移动端一致，`bot_watch_runs` 暂不纳入 v2）：共享记忆同款
+     两列卡片，整卡进 600px 右侧抽屉，卡内右下角直接执行既有 `taskAct` 动作。
+  3. **插件自定义活动项**：Kode 定义稳定且版本化的 ActivityItem 定制参数/扩展点，
+     统一渲染卡片壳/抽屉壳/内容块/状态胶囊/动作位/抽屉 sections 与无障碍；插件填值 +
+     action handler，Kode 只调 handler 并刷新。`dsh-wecom-chat` 插件通过该扩展点提供
+     插件自定义活动项（问题/回复/当前草稿/目标群/安全提示；待确认 / needs-review /
+     已过期；发送到群 / 暂不处理 / 编辑），Kode 侧删除 `payload.wecom_chat`、
+     `wecom_reply_draft` / `wecom_outbound_draft`、`WECOM_CHAT_API`、`wecomOwnerCall`、
+     `ActivityWeComDraftCard/Detail` 等硬编码。
+- 已处理：只读回查，最近 24 小时或最近 50 条 + 「加载更多」；结果标签（已批准 /
+  已拒绝 / 已回答 / 已发送 / 已忽略 / 已过期 / 已完成等）+ 时间 +「回到原会话」；
+  不参与角标、不提供撤销；最近解除事件只做只读记录，不建第二真相源。
+- 角标只统计待你处理（阻塞会话项 + `bot_tasks.status=needs_user` + 插件 pending 项），
+  0 隐藏、1..99 精确、100+ 显示 `99+`、琥珀色；已处理不计入。
+- 视觉以 `docs/design/activity-center/final/desktop-activity-v2.html/.png` 为准：两列
+  网格、同行顶部对齐、`12px` 间距/圆角、左侧 `3px` 色条、28px 按钮、窄屏单列，
+  文字不裁切不重叠。旧 `desktop-unified.*` 为 v1 历史稿。
+- 可靠性项：阻塞项 pending 变更实时刷新（不能只靠 15s 轮询）、pending 时间戳稳定不抖、
+  卡片/抽屉 phase 从快照同步、草稿保存竞态、发送失败回退、步骤 12 步截断显式提示、
+  刷新在途事件补刷；不再适用的 v1 项在 spec 说明。
+- 侧栏「等待操作 N」入口（独立分支 `228a03b0`）保留为快捷筛选，不并入活动中心
+  计数，也不作为本变更的依赖。
 
 ## Acceptance criteria
 
-- [x] 侧栏只有一个「活动提醒」入口；角标只计算待处理项，0 隐藏、1..99 精确、100+ 显示
-      `99+`；Task Center 不挂未读红点，共享记忆角标独立。
-- [x] 桌面页面只有单层「待你处理」，不再渲染「通知/动态」页签和未读通知列表。
-- [x] 页面直接复用共享记忆两列卡片样式，同一行顶部对齐；窄视口回落单列；长标题、路径、
-      草稿和按钮不溢出或互相遮挡。
-- [x] 详情统一为右侧 600px 抽屉，只覆盖活动内容区并保留 Kode 侧栏；固定头部/底部、
-      正文独立滚动、任务摘要纯文本、完整上下文不截断、按钮统一 28px；阻塞会话项不弹抽屉。
-- [x] 阻塞会话项只展示「去会话处理」，整卡和按钮都打开来源会话；不会在活动提醒复制
-      批准或回答动作，也不会提前清除条目。
-- [x] 异步任务卡复用 `KanbanCard` / `taskAct`，整卡打开详情，右下角直接执行现有动作；
-      操作失败保留条目、输入和原角标。
-- [x] 企微回复草稿卡直接展示摘要与拟回复，卡片右下角可确认发送或暂不处理；整卡进入
-      详情，详情支持编辑、完整上下文、失败恢复和关闭。
-- [x] 企微发送复用原 owner，逐条 busy，防重复；`sent` 只写“API 已接受”，
-      `expired` 禁发，`needs-review` 禁止自动重试并保留正文。
-- [x] 通知账本与 `ActivityNotice` / `TaskCenterNoticeAck` 宿主契约继续保留并测试，
-      但 v1 不出现在桌面活动提醒页面，也不计入活动提醒角标。
-- [x] 移动端代码与体验保持 `upstream/main`，本轮无移动端改动。
-- [x] DSH 定向测试、完整测试与客户端构建通过；隔离进程完成桌面入口、卡片操作和企微
-      草稿确认流程验证。
+- [ ] 顶部筛选仅「待你处理 N / 已处理」，无「全部」与任务状态 chips；加载骨架、空态、
+      错误态可用。
+- [ ] 阻塞会话项置顶，带警示色条与「阻塞当前会话」胶囊；只保留「去会话处理」，整卡与
+      按钮都跳来源会话，不复制执行器、不弹抽屉；计入角标。
+- [ ] 阻塞项 pending 增删实时刷新（事件驱动，不依赖 15s 轮询）；pending 的
+      createdAt/updatedAt 稳定不抖；`plan-review` 从 user-questions intent 正确分类。
+- [ ] `bot_tasks.status=needs_user` 异步伙伴任务使用共享记忆同款两列卡片与右侧 600px
+      抽屉；卡内直接动作复用 `taskAct`；失败保留条目/输入/计数；`watch_run` 不进入
+      活动中心 v2。
+- [ ] 定义并实现版本化 ActivityItem 扩展点（provider contractVersion 1、item schema
+      校验与安全降级、超时/异常隔离、未知类型/未知版本兼容）；Kode 只渲染壳并调用
+      provider action handler 后刷新。
+- [ ] `dsh-wecom-chat` 通过扩展点提供插件自定义活动项：问题/回复/当前草稿/目标群/
+      安全提示；待确认 / needs-review / 已过期；发送到群 / 暂不处理 / 编辑；其 action
+      handler 复用既有 owner 校验、防重复、状态回写与失败保留。
+- [ ] Kode 侧不再包含 `payload.wecom_chat`、`wecom_reply_draft`、
+      `wecom_outbound_draft`、`WECOM_CHAT_API`、`wecomOwnerCall`、
+      `ActivityWeComDraftCard/Detail` 等硬编码；可用 `rg` 证明。
+- [ ] 插件卡片/抽屉的状态、动作与内容从最新活动快照同步；草稿保存串行/epoch 防竞态；
+      发送失败回退保留草稿与条目并显示错误。
+- [ ] 已处理视图只读回查：最近 24h 或最近 50 条、按处理时间倒序、「加载更多」、结果
+      标签 + 时间 +「回到原会话」；不计角标、无撤销；不建立第二真相源。
+- [ ] 角标规则、两列顶部对齐、12px 间距/圆角、3px 色条、28px 按钮、窄屏单列、无截断
+      重叠；无障碍焦点/键盘/Escape/焦点恢复/reduced motion 符合规范。
+- [ ] 步骤超过 12 步时显式提示另有 N 步未显示；刷新在途事件触发尾部补刷；每条动作
+      独立 busy，失败不乐观减角标。
+- [ ] DSH 定向与全量测试、`build:client`、`build:kode-extension`、`i18n:check`、
+      `git diff --check` 通过；插件仓库相关测试通过。
+- [ ] 隔离 Kode.app 实测并截图：待你处理（阻塞项置顶 + 异步伙伴任务 + 插件自定义
+      活动项）、已处理、抽屉、空态、窄屏；并验证插件状态变化与失败回退。
+- [ ] 不 push、不 merge；完成后汇报 SpecOps 改动、commit/分支、测试与截图证据、剩余风险。
 
 ## Out of scope
 
-- 修改移动端 `apps/mobile`，或新增移动端活动提醒页面/未读数同步。
-- 重做 Task Center 产品代码或外部任务同步。
-- 在 v1 桌面页面展示「通知/动态」；通知账本、Task Center 交接和扩展投递契约留作后续阶段。
-- 实际渲染会话内 `sourceAnchor` 锚点卡片；需要生产者先提交稳定锚点字段，设计稿已确认。
-- 合并共享记忆审批，或改变记忆审批状态与角标计算。
-- 合并/重写旧原型分支；本变更在独立工作分支内完成。
+- 修改移动端 `apps/mobile` 或新增移动端活动中心；移动端保持 `upstream/main`。
+- 在活动中心聚合 `bot_watch_runs.status=needs_user`；关注运行继续由原入口负责。
+- 重做 Task Center、共享记忆审批或改变其角标/状态机。
+- 在会话内实际渲染 `sourceAnchor` 内联卡片；阻塞项仍只做会话级跳转。
+- 为已处理建立独立数据库/第二真相源、撤销/回滚动作或跨端已处理同步。
+- 合并或重写旧原型分支；侧栏「等待操作 N」入口保持独立分支，不并入活动中心计数。
 
 ## Constitution conflicts
 
-无冲突。活动提醒只组合现有状态并复用原 owner 动作，不改变 PTY、backend 默认参数、
-外部 Provider 权限或消息发送安全边界。
+无冲突。活动中心只投影现有事实并复用原 owner/action handler，不改变 PTY、backend 默认
+参数、外部 Provider 权限或消息发送安全边界。

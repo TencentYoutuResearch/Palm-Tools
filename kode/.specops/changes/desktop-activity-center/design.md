@@ -1,10 +1,14 @@
 # 设计说明
 
-> **v1 实施收敛（2026-12-25）**：下文保留了探索过程，最终落地以本节与第 12 节为准。
-> 桌面端 v1 只做单层「待你处理」，角标只计待处理项并使用琥珀色；页面直接复用共享记忆
-> 两列网格与卡片组件，同一行顶部对齐；整卡进入详情/原会话，按钮在右下角；企微回复草稿
-> 可在卡片内直接确认发送，详情负责编辑和完整上下文。通知/动态页、移动端活动提醒页与
-> 真实会话内 `sourceAnchor` 内联卡片不进入本轮；移动端保持 `upstream/main` 不变。
+> **v2 最终收敛（2026-12-28）**：用户已确认 v2 设计稿（`desktop-activity-v2.html/.png`）
+> 并要求 spec first 落地。**第 13 节为最新权威设计**；第 12 节及以前为 v1 探索与
+> 已确认决策，保留作历史对照，与第 13 节冲突处以第 13 节为准。
+>
+> v2 关键变化：顶部只保留「待你处理 N / 已处理」；阻塞会话项置顶且只做导航；异步项只用
+> `bot_tasks.status=needs_user`（`watch_run` 暂不纳入）；插件通过版本化 ActivityItem
+> 扩展点提供自定义卡片/抽屉内容与 action handler，Kode 删除 WeCom 专用硬编码；新增
+> 只读已处理回查（最近 24h/50 条 + 加载更多）；补齐实时刷新、稳定时间戳、快照同步、
+> 草稿竞态、发送失败回退、步骤 12 步溢出提示与在途补刷等可靠性要求。
 
 ## 1. 产品定位、价值与使用场景
 
@@ -740,7 +744,7 @@ Task Center 不实现活动提醒 UI、未读数或审批状态；它向活动�
 - 窄视口、详情抽屉/全屏滚动与键盘、reduced motion、i18n；各端定向测试与真实桌面/
   手机验证。
 
-## 12. 用户已确认的实现决策（最终）
+## 12. v1 用户已确认的实现决策（历史，与第 13 节冲突处以第 13 节为准）
 
 1. **基线**：分支必须基于原仓 `upstream/main` 最新提交，不基于旧 main。
 2. **命名**：侧栏入口、页面标题与可访问名统一为「活动提醒」。
@@ -766,3 +770,167 @@ Task Center 不实现活动提醒 UI、未读数或审批状态；它向活动�
 11. **详情容器**：所有异步待办、工作区权限、outbound 与企微回复草稿统一使用右侧
     600px 抽屉；只覆盖活动内容区并保留 Kode 侧栏与列表上下文，固定头部/底部，正文独立
     滚动，任务摘要纯文本，按钮统一 28px。阻塞会话项仍整卡跳来源会话，不弹抽屉。
+
+## 13. v2 最新设计（2026-12-28，权威）
+
+### 13.1 信息架构与筛选
+
+- 侧栏入口、页面标题与可访问名继续统一为「活动提醒」；需求中的「活动中心」是能力名。
+- 页面顶部只放两个 tab：默认选中的「待你处理 N」+「已处理」。不再放「全部」，也不把
+  `planned` / `in_progress` / `waiting` 等任务状态做成筛选 chips。
+- 活动中心是收件箱：待你处理负责决策与导航，已处理负责只读回查；通知账本、
+  `ActivityNotice` 与 Task Center ack 仍由宿主保留，但不进入 v2 页面与角标。
+- 移动端与 TUI 保持现有 `upstream/main` 体验，本轮不改。
+- 侧栏独立分支的「等待操作 N」入口保留为快捷筛选，不并入活动中心计数或数据源。
+
+### 13.2 待你处理：来源与分组
+
+- 只聚合三类来源：
+  1. 会话 pending interaction：`approval` / `plan-review` / `question`；
+  2. `bot_tasks.status=needs_user` 的异步伙伴任务（计划、普通任务、工作区权限、outbound
+     等），与移动端使用同一任务数据源；`bot_watch_runs.status=needs_user` 暂不纳入；
+  3. 通过 `kodeActivity` 扩展点注册的有效插件 pending 项。
+- 阻塞会话项独立成组并置顶；异步伙伴任务与插件活动项在后，按 `updatedAt` 倒序稳定
+  排序。角标数始终等于待处理项总数。
+- 所有条目是原事实的只读投影，不在活动中心创建第二套任务/审批/草稿状态。
+- `plan-review` 从 `user-questions/request` 的 `intent.kind === 'plan-review'` 识别，
+  不能一律归到普通 `question`；同时兼容 `plan-review/request`。
+
+### 13.3 阻塞会话项
+
+- 展示：警示边界/色条 + 「阻塞当前会话」胶囊 + 等待类型胶囊（待确认/计划待审/待回答）
+  + 来源会话标题/摘要 + 时间。
+- 卡内只保留「去会话处理」；整卡与按钮都只打开来源会话（优先 `targetSessionId`），
+  MUST NOT 复制批准/拒绝/修改/回答按钮，MUST NOT 打开抽屉。
+- 计入待你处理角标；只有原会话原生卡片完成交互使 pending 解除后，条目与角标才下降。
+- pending 的 createdAt/updatedAt 在请求开始时确定并保持稳定，刷新不抖动、排序不跳动。
+
+### 13.4 异步伙伴任务
+
+- 卡片统一使用共享记忆卡片壳：两列网格、同行顶部对齐、12px 间距/圆角、左侧 3px 色条、
+  头部来源/类型/异步/时间胶囊、标题、正文块、支持/背景与右下角动作区。
+- 卡内直接动作复用 `taskAct`：计划/工作区权限为「不同意 / 批准」；outbound 为
+  「不发 / 发送」；普通任务为「标为完成 / 继续」等。按钮不触发整卡导航。
+- 整卡打开右侧 600px 抽屉：固定头尾、正文独立滚动；摘要纯文本，支持说明、工作区详情、
+  步骤、outbound 正文、完整上下文不截断；有来源会话时头部提供「回到原会话」。
+- 步骤最多展示前 12 步；超过时明确显示「另有 N 步未显示」，不静默截断。
+- 动作失败保留条目、输入与角标并显示错误；不以本地乐观状态减数。
+
+### 13.5 插件自定义 ActivityItem 扩展点
+
+#### 13.5.1 宿主服务
+
+- Kode 宿主提供 `kodeActivity` 服务（`contractVersion = 1`）：
+  - `registerProvider(provider)`：校验并注册/替换 provider，返回幂等 dispose；
+  - `notify(providerId?)`：通知活动快照失效，接入既有 `activityChanged` /
+    `watches_changed` 事件唤醒刷新；
+  - 内部 `list` / `listProcessed` / `act` 调度。
+- Provider 形态：
+  `{ id, version?, contractVersion: 1, list(context), listProcessed?(context), act?(request) }`。
+  未知 contractVersion 的 provider 被安全忽略并记录警告，不影响内建来源或其他 provider。
+- `list` / `listProcessed` 默认 5s 超时，`act` 默认 15s 超时；每个 provider 的异常/超时
+  互相隔离；错误日志按 provider/消息去重，避免轮询刷屏。
+
+#### 13.5.2 ActivityItem 契约
+
+- 稳定字段：
+  - 标识：`schemaVersion`、`id`（provider 内稳定）、`title`、`summary`；
+  - 展示：`scopeLabel`/`scope`、`kindLabel`、`kindTone`、`status { value, label, tone }`、
+    `tags`、`createdAt`、`updatedAt`、`sessionId`；
+  - 覆盖关系：`supersedes`（内建 pending/processed entityKey 列表）；
+  - 卡片：`card { title?, blocks?, summary?, rationale?, actions? }`；
+  - 抽屉：`drawer { eyebrow?, title?, meta?, banner?, sections?, footerNote?, actions? }`；
+  - 动作：`actions[] { id, label, style, scope, disabled, disabledReason?, busyLabel?,
+    confirmLabel?, payload? }`，支持 primary/outline/danger/blue/ghost、右下角主次顺序与
+    两段确认。
+- 内容块类型：
+  - `text`（label? + text）；
+  - `field`（label + value）；
+  - `context`（label? + text，内容框）；
+  - `steps`（steps[]，渲染最多 12 步并显示溢出说明）；
+  - `draft`（value、editable、maxLength、format、saveActionId、saveLabel、ariaLabel、
+    footNote）；
+  - `notice`（tone、title?、text）。
+  - 未知类型有 text/value 时降级为文本，否则忽略；缺失 id/无法解析的项跳过并记诊断。
+- 归一化上限：单 provider items/actions/blocks/tags/文本长度均有裁剪上限；重复
+  entityKey 去重；未知字段忽略；未知 schemaVersion 尽可能按已知字段降级。
+- `supersedes` 仅由有效插件项生效：provider 正常时隐藏匹配的内建 bot task（pending）
+  或关闭任务（processed）；provider 失败/超时/未注册时内建 bot task 兜底继续可见。
+
+#### 13.5.3 Action 调用与刷新
+
+- 客户端不直连插件专用 HTTP；插件动作用 owner-only `/api/kode/activity` 的
+  `plugin_action` 进入宿主，调用 `registry.act({ providerId, itemId, actionId, payload,
+  requestId, signal })`。
+- 成功/失败后宿主返回最新活动快照并广播失效；插件 handler 自己维护其业务状态机
+  （校验、防重复、状态回写），Kode 只负责调用与刷新。
+- 插件动作失败返回结构化 `{ ok:false, code, error }`，保留条目/草稿/角标并显示错误。
+
+### 13.6 dsh-wecom-chat 插件迁移与 Kode 去硬编码
+
+- `dsh-wecom-chat` 在独立 worktree/分支实现 contractVersion 1 provider：
+  - `list`：把 pending/sending/needs-review 草稿投影为插件活动项，填问题/摘要、建议
+    回复/当前草稿、目标群、安全提示、状态胶囊（待确认 / 发送中 / needs-review /
+    已过期）、动作（发送到群 / 暂不处理 / 编辑），并用 `supersedes` 覆盖对应创建出的
+    bot task；
+  - `listProcessed`：把 sent/ignored/expired 草稿投影为只读已处理项（结果标签/时间/
+    会话），用于和已关闭 bot task 去重；
+  - `act`：支持 `edit`（保存草稿）、`send`（发送到群）、`ignore`（暂不处理），复用
+    `editDraft` / `sendDraft` / `ignoreDraft` 的校验和防重复；`needs-review` 禁止自动
+    重试/编辑，已过期禁止发送/编辑；发送失败保留正文并返回结构化错误。
+- 插件通过 `ctx.inject(['kodeActivity'], ...)` 注册；旧 Kode 无 `kodeActivity` 时仍保留
+  通用 bot task 作为移动端/伙伴看板兜底。
+- Kode 侧删除：`payload.wecom_chat`、`wecom_reply_draft`、`wecom_outbound_draft`、
+  `WECOM_CHAT_API`、`WECOM_AUTO_API`、`wecomOwnerCall`、`ActivityWeComDraftCard`、
+  `ActivityWeComDraftDetail` 以及活动中心 WeCom 专用 CSS/文案分支；用 `rg` 检查证明
+  无残留。通用 outbound 任务不再按 WeCom 特判。
+
+### 13.7 已处理只读回查
+
+- 窗口：最近 24 小时或最近 50 条（先到者为准），按 `resolvedAt` 倒序；分页返回
+  `processedItems` / `processedTotal` / `processedHasMore`，前端「加载更多」追加下一页。
+- 只读来源：
+  - 主任务板最近 24h 关闭的 `bot_tasks`（done/cancelled）及 outcome/reason；
+  - 当前 host 进程内最近解除的会话阻塞只读记录（有界 24h/50，不持久化为独立状态机，
+    不驱动 pending/角标）；
+  - 插件 provider 可选 `listProcessed` 只读投影。
+- 每行：结果胶囊（已批准/已拒绝/已回答/已发送/已忽略/已过期/已完成等）+ 标题 + 来源/
+  摘要 + 处理时间 +「回到原会话」（无来源会话时禁用并说明）。
+- 不参与角标、不改变待你处理、不提供撤销、API 不接受撤销类动作。说明明确：审批反悔
+  回到原会话停止或继续提修改；已发送消息不可撤回。
+
+### 13.8 可靠性项（P1/P2 纳入）
+
+1. **阻塞项 pending 实时刷新**：宿主在 pending 新增/解除时触发 `onPendingChange` 广播；
+   客户端 notifications 服务暴露 pending/resolved 事件，活动中心立即刷新，不再只靠 15s
+   轮询。`plan-review` 分类修正，`sessionNoticeSubtitle` 补齐。
+2. **pending 时间戳稳定不抖**：请求开始时记录 `createdAt/updatedAt` 并随 pending 事件
+   透传；活动 API 另有按 entityKey 的首次观测兜底表，绝不在每次快照用新的 `Date.now()`。
+3. **卡片/抽屉 phase 从快照同步**：插件项的状态/动作/内容在每次渲染直接取最新快照 item；
+   本地只保留 busy/确认/草稿/错误等瞬时状态；快照变化（needs-review/expired 等）时
+   卡片与抽屉同步更新，不再冻结首次 phase。
+4. **草稿保存竞态**：抽屉草稿块按 item 维护独立本地草稿/dirty/epoch；保存串行/带 epoch，
+   陈旧响应忽略；未保存输入不被后台快照覆盖；发送时携带当前草稿或先完成保存。
+5. **发送失败回退**：发送失败清除 busy、保留草稿与条目、内联报错，并以刷新后的权威
+   快照回退（pending/needs-review/expired）；不乐观移除/减角标。
+6. **步骤 12 步截断**：任务抽屉与插件 `steps` 块最多渲染 12 步，超出明确提示「另有 N
+   步未显示」，不静默丢弃。
+7. **刷新在途事件补刷**：`refreshActivity` 在请求进行中收到事件/动作触发时记录补刷标记，
+   当前请求结束后补发一次；避免事件丢失导致旧快照停留。
+8. **已不适用/被取代的 v1 项**：单层待你处理被双 tab 取代；`watch_run` 不再进入活动
+   中心；Kode 本地的 WeCom phase/专用卡片/专用抽屉/直接插件 HTTP 调用被删除，由
+   ActivityItem + provider 快照 + 通用 action handler 取代；`sourceAnchor` 内联卡片仍
+   属后续契约，不在本轮伪造。
+
+### 13.9 样式、无障碍与验证
+
+- 视觉基线：`desktop-activity-v2.html/.png`（待你处理）、
+  `desktop-activity-v2-processed.png`（已处理）、`desktop-activity-v2-drawer.png`（插件抽屉）、
+  `desktop-activity-v2-task-drawer.png`（任务抽屉）、插件状态图与 `narrow.png`。
+- 两列网格、同行顶部对齐、12px 间距/圆角、3px 色条、28px 按钮、窄屏单列；无截断/重叠。
+- 顶部仅两个 tab；阻塞项警示条/胶囊/仅导航；异步与插件项共享抽屉壳；摘要纯文本；
+  focus-visible、键盘 Enter/Space、Escape/遮罩关闭与焦点恢复、reduced motion、8 语言文案。
+- 测试：registry 契约/异常/超时/兼容、activity API 聚合/processed/plugin_action/去重、
+  session-notifications 实时与稳定时间戳、client-presentation UI 行为与几何、插件侧
+  provider 单测；DSH 全量测试/build/i18n/diff 检查；隔离 Kode.app 实测待你处理、已处理、
+  抽屉、空态、窄屏、插件失败回退与 `rg` 去硬编码证明。

@@ -16,6 +16,9 @@ const INTERACTION_TITLES = {
   'plan-review': '计划等待你审阅',
   question: '等待你回答问题',
 }
+const PROCESSED_RETAIN_MS = 24 * 3600 * 1000
+const MAX_PROCESSED = 50
+const PROCESSED_TONES = new Set(['amber', 'blue', 'violet', 'cyan', 'rose', 'green', 'neutral'])
 
 const object = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const integer = value => Number.isFinite(Number(value)) ? Math.trunc(Number(value)) : 0
@@ -191,30 +194,42 @@ function prune(doc, now = Date.now()) {
   doc.acks = doc.acks.slice(-MAX_NOTICES)
 }
 
-function attentionItem(task, bot, now) {
+function positiveTime(value) {
+  if (typeof value !== 'number' && typeof value !== 'string') return 0
+  const number = Number(value)
+  if (Number.isFinite(number) && number > 0) return Math.trunc(number)
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return 0
+}
+
+function attentionItem(task, bot) {
   const payload = object(task.payload) ? task.payload : {}
-  const isWeCom = Boolean(payload.wecom_chat) || payload.channel === 'wecom'
   const kind = task.kind === 'plan' ? 'plan' : task.kind === 'outbound' ? 'outbound' : 'task'
+  const actions = payload.workspace_access || task.kind === 'plan'
+    ? ['task_approve', 'task_reject']
+    : task.kind === 'outbound'
+      ? ['outbox_send', 'task_reject']
+      : ['task_done', 'task_continue']
   return {
     kind,
-    attentionType: payload.wecom_chat ? 'wecom_reply_draft' : isWeCom && task.kind === 'outbound' ? 'wecom_outbound_draft' : undefined,
+    blocking: false,
     entityKey: `task:${task.id}`,
     subjectKey: `task:${task.id}`,
     title: task.title || '未命名任务',
     summary: payload.decision_summary || task.reason || task.detail || '',
     bot: { id: bot.id, name: bot.name || bot.id, avatar: bot.avatar, agent_type: bot.agent_type },
-    createdAt: integer(task.created ?? task.updated) || now,
-    updatedAt: integer(task.updated ?? task.created) || now,
+    createdAt: positiveTime(task.created ?? task.updated),
+    updatedAt: positiveTime(task.updated ?? task.created),
     source: {
       type: 'partner_task',
       taskId: task.id,
       taskKind: task.kind,
       sessionUuid: task.session_uuid ?? null,
-      channel: isWeCom ? 'wecom' : undefined,
     },
-    actions: payload.wecom_chat
-      ? ['wecom_draft_edit', 'wecom_draft_send', 'wecom_draft_ignore']
-      : task.kind === 'outbound' ? ['outbox_send', 'task_reject'] : ['task_approve', 'task_reject'],
+    actions,
     task,
   }
 }
@@ -228,14 +243,17 @@ function sessionInteractionItem(raw, now) {
   if (!sessionId) return null
   const targetSessionId = clip(data.targetSessionId ?? data.target_session_id, 160) || sessionId
   const requestKey = clip(data.key ?? data.id, 160) || digest(`${sessionId}:${interactionKind}`)
+  const created = positiveTime(data.createdAt ?? data.updatedAt)
   return {
     kind: 'session_interaction',
+    blocking: true,
+    attentionType: 'session_interaction',
     entityKey: `session:${sessionId}:${interactionKind}:${requestKey}`,
     subjectKey: `session:${sessionId}:${interactionKind}:${requestKey}`,
     title: clip(data.title, 160) || INTERACTION_TITLES[interactionKind],
-    summary: clip(data.subtitle, 240) || INTERACTION_TITLES[interactionKind],
-    createdAt: integer(data.createdAt) || now,
-    updatedAt: integer(data.updatedAt ?? data.createdAt) || now,
+    summary: clip(data.activitySummary ?? data.summary, 240) || clip(data.subtitle, 240) || INTERACTION_TITLES[interactionKind],
+    createdAt: created || positiveTime(data.updatedAt),
+    updatedAt: positiveTime(data.updatedAt ?? data.createdAt) || created,
     source: {
       type: 'session_interaction',
       sessionId,
@@ -247,29 +265,127 @@ function sessionInteractionItem(raw, now) {
   }
 }
 
-function watchRunItem(run, watch, bot, now) {
+function processedResult(value, label = '', tone = '') {
+  const tones = { approved: 'green', rejected: 'rose', answered: 'blue', sent: 'cyan', ignored: 'neutral', expired: 'amber', completed: 'green' }
+  const key = clip(value, 64).toLowerCase() || 'completed'
+  const finalTone = PROCESSED_TONES.has(tone) ? tone : (tones[key] || 'neutral')
+  return { value: key, label: clip(label, 80), tone: finalTone }
+}
+
+function processedTaskResult(task, outcome) {
+  const mapped = {
+    approved: 'approved', rejected: 'rejected', answered: 'answered', sent: 'sent',
+    ignored: 'ignored', expired: 'expired', completed: 'completed', done: 'completed',
+    canceled: 'ignored', cancelled: 'ignored',
+  }
+  const outcomeValue = clip(outcome?.status, 64).toLowerCase()
+  if (mapped[outcomeValue]) return mapped[outcomeValue]
+  const reason = String(outcome?.summary ?? task.reason ?? '')
+  const workspace = object(task.payload?.workspace_access)
+  if (task.status === 'done') {
+    if (task.kind === 'outbound') return 'sent'
+    if ((task.kind === 'plan' || workspace) && /批准|同意|approved/i.test(reason)) return 'approved'
+    return 'completed'
+  }
+  if (task.status === 'cancelled' || task.closed) {
+    if (task.kind === 'plan' || workspace || /拒绝|不同意|没有同意|未获批准|reject|deny/i.test(reason)) return 'rejected'
+    return 'ignored'
+  }
+  return 'completed'
+}
+
+function processedTaskItem(task, bot) {
+  if (!task || !(task.closed || task.status === 'done' || task.status === 'cancelled')) return null
+  const resolvedAt = positiveTime(task.closed_at ?? task.closedAt)
+    || positiveTime(task.closed)
+    || positiveTime(task.updated ?? task.updated_at ?? task.created ?? task.created_at)
+  if (!resolvedAt) return null
+  const payload = object(task.payload) ? task.payload : {}
+  const outcome = object(payload.origin?.outcome)
+    ? payload.origin.outcome
+    : object(task.outcome) ? task.outcome : null
+  const value = processedTaskResult(task, outcome)
+  const summary = clip(outcome?.summary, 500) || clip(task.reason, 500) || clip(payload.decision_summary ?? task.detail, 500)
   return {
-    kind: 'watch_run',
-    entityKey: `run:${run.id}`,
-    subjectKey: `run:${run.id}`,
-    title: watch?.spec?.name || '关注运行',
-    summary: run.summary || run.trigger || '',
-    bot: { id: bot.id, name: bot.name || bot.id, avatar: bot.avatar, agent_type: bot.agent_type },
-    createdAt: integer(run.started ?? run.started_at) || now,
-    updatedAt: integer(run.finished ?? run.finished_at ?? run.started ?? run.started_at) || now,
-    source: {
-      type: 'watch_run',
-      runId: run.id,
-      watchId: run.watch_id,
-      sessionUuid: run.session_uuid ?? null,
-    },
-    actions: ['open_session'],
-    run,
-    watch,
+    entityKey: `task:${task.id}`,
+    kind: task.kind === 'plan' ? 'plan' : task.kind === 'outbound' ? 'outbound' : 'task',
+    title: clip(task.title, 300) || '未命名任务',
+    summary,
+    result: processedResult(value),
+    resolvedAt,
+    sessionId: clip(task.session_uuid, 240),
+    source: { type: 'partner_task', taskId: task.id, taskKind: task.kind, sessionUuid: task.session_uuid ?? null },
+    ...(bot ? { bot: { id: bot.id, name: bot.name || bot.id, avatar: bot.avatar, agent_type: bot.agent_type } } : {}),
   }
 }
 
-export function registerActivityApi(ctx, backend, { getPending = null, storageDir = null, onChange = null } = {}) {
+function processedSessionItem(entry) {
+  if (!object(entry)) return null
+  const resolvedAt = positiveTime(entry.resolvedAt)
+  if (!resolvedAt) return null
+  const interactionKind = ['approval', 'plan-review', 'question'].includes(entry.interactionKind) ? entry.interactionKind : ''
+  const value = clip(entry.result?.value, 64) || 'completed'
+  const tone = clip(entry.result?.tone, 32)
+  return {
+    entityKey: clip(entry.entityKey, 240) || `session-resolved:${digest(`${entry.key ?? ''}:${resolvedAt}`)}`,
+    kind: 'session_interaction',
+    interactionKind,
+    title: clip(entry.title, 160) || INTERACTION_TITLES[interactionKind] || '会话待处理',
+    summary: clip(entry.summary, 500),
+    result: processedResult(value, '', tone),
+    resolvedAt,
+    sessionId: clip(entry.targetSessionId ?? entry.sessionId, 240),
+    source: {
+      type: 'session_interaction',
+      sessionId: clip(entry.sessionId, 160),
+      targetSessionId: clip(entry.targetSessionId, 160),
+      interactionKind,
+      requestKey: clip(entry.requestKey ?? entry.key, 160),
+    },
+  }
+}
+
+function processedPluginItem(item) {
+  if (!object(item) || !item.entityKey) return null
+  const resolvedAt = positiveTime(item.resolvedAt)
+  if (!resolvedAt) return null
+  const result = object(item.result) ? item.result : {}
+  return {
+    entityKey: clip(item.entityKey, 240),
+    providerId: item.providerId,
+    kind: 'plugin',
+    title: clip(item.title, 300) || '插件活动',
+    summary: clip(item.summary, 500),
+    result: processedResult(result.value, result.label, result.tone),
+    resolvedAt,
+    sessionId: clip(item.sessionId, 240),
+    source: { type: 'plugin', providerId: item.providerId, label: clip(item.source?.label ?? item.providerId, 120) },
+    supersedes: Array.isArray(item.supersedes) ? item.supersedes.map(value => clip(value, 240)).filter(Boolean).slice(0, 32) : [],
+  }
+}
+
+const FORBIDDEN_PROCESSED_ACTIONS = new Set([
+  'undo', 'rollback', 'restore', 'reopen', 'unapprove', 'unsend', 'unignore',
+])
+
+function pageNumber(value, fallback, min, max) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return fallback
+  return Math.min(max, Math.max(min, Math.trunc(number)))
+}
+
+function queryParam(req, name) {
+  try { return new URL(String(req?.url ?? ''), 'http://kode.local').searchParams.get(name) }
+  catch { return null }
+}
+
+export function registerActivityApi(ctx, backend, {
+  getPending = null,
+  getProcessed = null,
+  activityRegistry = null,
+  storageDir = null,
+  onChange = null,
+} = {}) {
   const document = new BackendDocument(backend, DOC_KEY, storageDir
     ? { fallbackFile: join(storageDir, 'dsh-activity-notifications.json'), migrateFallback: true }
     : {})
@@ -277,6 +393,33 @@ export function registerActivityApi(ctx, backend, { getPending = null, storageDi
   let memoRevision = 0
   let memoSignature = ''
   const viewing = new Map()
+  const observedTimes = new Map()
+  const lifetime = new AbortController()
+
+  const observeTime = (entityKey, createdAt, updatedAt, now, preferContainerTimes) => {
+    const previous = observedTimes.get(entityKey)
+    const created = preferContainerTimes
+      ? (positiveTime(createdAt) || previous?.createdAt || now)
+      : (previous?.createdAt || positiveTime(createdAt) || now)
+    const updated = preferContainerTimes
+      ? (positiveTime(updatedAt) || positiveTime(createdAt) || previous?.updatedAt || now)
+      : (previous?.updatedAt || positiveTime(updatedAt) || positiveTime(createdAt) || now)
+    observedTimes.set(entityKey, { createdAt: created, updatedAt: updated, seenAt: now })
+    return { createdAt: created, updatedAt: updated }
+  }
+
+  const staleObservedKeys = new Set()
+  const pruneObserved = now => {
+    for (const [key, value] of observedTimes) {
+      if (now - value.seenAt > PROCESSED_RETAIN_MS) staleObservedKeys.add(key)
+    }
+    for (const key of staleObservedKeys) observedTimes.delete(key)
+    staleObservedKeys.clear()
+    while (observedTimes.size > 1024) {
+      const oldest = observedTimes.keys().next().value
+      observedTimes.delete(oldest)
+    }
+  }
 
   const isViewing = sessionId => {
     const id = clip(sessionId, 160)
@@ -313,44 +456,103 @@ export function registerActivityApi(ctx, backend, { getPending = null, storageDi
     return run
   }
 
-  const snapshot = async () => {
+  const snapshot = async ({ processedOffset = 0, processedLimit = 20 } = {}) => {
     const watchData = await backend.call(WATCHES)
     const roster = await backend.call(BOTS).catch(() => null)
     const doc = await readDocument()
     const now = Date.now()
     const bots = new Map((roster?.bots ?? []).map(bot => [bot.id, bot]))
     const botFor = id => bots.get(id) ?? { id, name: id }
-    const watches = new Map((watchData.watches ?? []).map(watch => [watch.id, watch]))
     const tasks = Array.isArray(watchData.tasks) ? watchData.tasks : []
-    const runs = Array.isArray(watchData.runs) ? watchData.runs : []
+    const [pendingResult, processedResult, pluginResult, pluginProcessedResult] = await Promise.all([
+      Promise.resolve(typeof getPending === 'function' ? getPending() : []).catch(() => []),
+      Promise.resolve(typeof getProcessed === 'function' ? getProcessed() : []).catch(() => []),
+      activityRegistry
+        ? Promise.resolve(activityRegistry.list({ now, signal: lifetime.signal })).catch(error => ({
+            items: [],
+            errors: [{ providerId: 'registry', operation: 'list', message: String(error?.message ?? error) }],
+          }))
+        : Promise.resolve({ items: [], errors: [] }),
+      activityRegistry
+        ? Promise.resolve(activityRegistry.listProcessed({ now, signal: lifetime.signal })).catch(error => ({
+            items: [],
+            errors: [{ providerId: 'registry', operation: 'listProcessed', message: String(error?.message ?? error) }],
+          }))
+        : Promise.resolve({ items: [], errors: [] }),
+    ])
+    const pending = Array.isArray(pendingResult) ? pendingResult : []
+    const sessionProcessed = Array.isArray(processedResult) ? processedResult : []
+    const pluginItems = Array.isArray(pluginResult?.items) ? pluginResult.items : []
+    const pluginProcessedItems = Array.isArray(pluginProcessedResult?.items) ? pluginProcessedResult.items : []
+    const pluginErrors = [
+      ...(Array.isArray(pluginResult?.errors) ? pluginResult.errors : []),
+      ...(Array.isArray(pluginProcessedResult?.errors) ? pluginProcessedResult.errors : []),
+    ]
 
     const attention = []
-    const coveredSessions = new Set()
     for (const task of tasks) {
       if (task.status !== 'needs_user') continue
-      if (task.session_uuid && task.status !== 'cancelled') coveredSessions.add(task.session_uuid)
-      attention.push(attentionItem(task, botFor(task.bot), now))
+      attention.push(attentionItem(task, botFor(task.bot)))
     }
     const seen = new Set(attention.map(item => item.entityKey))
-    for (const run of runs) {
-      if (run.status !== 'needs_user') continue
-      if (run.session_uuid && coveredSessions.has(run.session_uuid)) continue
-      const item = watchRunItem(run, watches.get(run.watch_id), botFor(run.bot), now)
-      if (seen.has(item.entityKey)) continue
-      seen.add(item.entityKey)
-      attention.push(item)
-    }
-    const pending = typeof getPending === 'function' ? (getPending() ?? []) : []
     for (const entry of pending) {
       const item = sessionInteractionItem(entry, now)
       if (!item || seen.has(item.entityKey)) continue
+      const stable = observeTime(item.entityKey, item.createdAt, item.updatedAt, now, false)
+      item.createdAt = stable.createdAt
+      item.updatedAt = stable.updatedAt
       seen.add(item.entityKey)
       attention.push(item)
     }
-    attention.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0) || String(left.entityKey).localeCompare(String(right.entityKey)))
+    for (const item of pluginItems) {
+      if (!item?.entityKey || seen.has(item.entityKey)) continue
+      const stable = observeTime(item.entityKey, item.createdAt, item.updatedAt, now, true)
+      item.createdAt = stable.createdAt
+      item.updatedAt = stable.updatedAt
+      seen.add(item.entityKey)
+      attention.push(item)
+    }
+    const supersededPending = new Set(pluginItems.flatMap(item =>
+      Array.isArray(item?.supersedes) ? item.supersedes.map(value => clip(value, 240)).filter(Boolean) : []))
+    const visibleAttention = attention.filter(item =>
+      item.kind === 'plugin' || !supersededPending.has(item.entityKey))
+    visibleAttention.sort((left, right) =>
+      Number(Boolean(right.blocking)) - Number(Boolean(left.blocking))
+      || (right.updatedAt ?? 0) - (left.updatedAt ?? 0)
+      || String(left.entityKey).localeCompare(String(right.entityKey)))
 
-    const activeSubjects = new Set(attention.map(item => item.subjectKey))
-    for (const item of attention) {
+    const processed = []
+    const processedSuperseded = new Set(pluginProcessedItems.flatMap(item =>
+      Array.isArray(item?.supersedes) ? item.supersedes.map(value => clip(value, 240)).filter(Boolean) : []))
+    for (const task of tasks) {
+      if (processedSuperseded.has(`task:${task.id}`)) continue
+      const item = processedTaskItem(task, task.bot ? botFor(task.bot) : null)
+      if (item) processed.push(item)
+    }
+    for (const entry of sessionProcessed) {
+      const item = processedSessionItem(entry)
+      if (item && !processedSuperseded.has(item.entityKey)) processed.push(item)
+    }
+    for (const raw of pluginProcessedItems) {
+      const item = processedPluginItem(raw)
+      if (item && !processedSuperseded.has(item.entityKey)) processed.push(item)
+    }
+    const processedByKey = new Map()
+    for (const item of processed) {
+      if (!processedByKey.has(item.entityKey)) processedByKey.set(item.entityKey, item)
+    }
+    const processedCutoff = now - PROCESSED_RETAIN_MS
+    const processedAll = [...processedByKey.values()]
+      .filter(item => item.resolvedAt >= processedCutoff)
+      .sort((left, right) => right.resolvedAt - left.resolvedAt || String(left.entityKey).localeCompare(String(right.entityKey)))
+      .slice(0, MAX_PROCESSED)
+    const safeOffset = pageNumber(processedOffset, 0, 0, MAX_PROCESSED)
+    const safeLimit = pageNumber(processedLimit, 20, 1, MAX_PROCESSED)
+    const processedPage = processedAll.slice(safeOffset, safeOffset + safeLimit)
+    pruneObserved(now)
+
+    const activeSubjects = new Set(visibleAttention.map(item => item.subjectKey))
+    for (const item of visibleAttention) {
       if (item.source?.type === 'session_interaction') {
         if (item.source.sessionId) activeSubjects.add(`session:${item.source.sessionId}`)
         if (item.source.targetSessionId) activeSubjects.add(`session:${item.source.targetSessionId}`)
@@ -366,9 +568,11 @@ export function registerActivityApi(ctx, backend, { getPending = null, storageDi
     const watchRevision = integer(watchData.revision)
     const signature = JSON.stringify({
       watches: watchRevision,
-      attention: attention.map(item => [item.entityKey, item.updatedAt]),
-      notices: activeNotices.map(notice => [notice.id, notice.readAt, notice.retractedAt]),
-      pending: pending.length,
+      document: integer(doc.revision),
+      attention: digest(JSON.stringify(visibleAttention)),
+      processed: digest(JSON.stringify(processedAll)),
+      notices: activeNotices.map(notice => [notice.id, notice.readAt, notice.retractedAt, notice.title, notice.body]),
+      pluginErrors: pluginErrors.map(error => [error.providerId, error.operation, error.message]),
     })
     if (signature !== memoSignature) {
       memoRevision = Math.max(memoRevision + 1, watchRevision, integer(doc.revision))
@@ -377,11 +581,19 @@ export function registerActivityApi(ctx, backend, { getPending = null, storageDi
     return {
       revision: memoRevision || Math.max(watchRevision, integer(doc.revision)),
       summary: {
-        badgeCount: attention.length,
-        actionCount: attention.length,
+        badgeCount: visibleAttention.length,
+        actionCount: visibleAttention.length,
         unreadNoticeCount: unreadNotices,
+        blockingCount: visibleAttention.filter(item => item.blocking === true).length,
+        pluginErrorCount: pluginErrors.length,
       },
-      attentionItems: attention,
+      attentionItems: visibleAttention,
+      processedItems: processedPage,
+      processedTotal: processedAll.length,
+      processedHasMore: safeOffset + processedPage.length < processedAll.length,
+      processedOffset: safeOffset,
+      processedLimit: safeLimit,
+      providerErrors: pluginErrors,
       notifications: activeNotices,
     }
   }
@@ -397,7 +609,12 @@ export function registerActivityApi(ctx, backend, { getPending = null, storageDi
     const admitted = admitHostRequest(ctx, req, peer)
     if ('rejection' in admitted || admitted.peer.principal.kind !== 'owner') return send(res, 403, { error: 'Host owner required' })
     try {
-      if (req.method === 'GET') return send(res, 200, await snapshot())
+      if (req.method === 'GET') {
+        return send(res, 200, await snapshot({
+          processedOffset: queryParam(req, 'processed_offset') ?? 0,
+          processedLimit: queryParam(req, 'processed_limit') ?? 20,
+        }))
+      }
       if (req.method !== 'POST') return send(res, 405, { error: 'GET or POST required' })
       let body = ''
       for await (const chunk of req) {
@@ -413,6 +630,38 @@ export function registerActivityApi(ctx, backend, { getPending = null, storageDi
         if (sessionId) viewing.set(clientId, { sessionId, at: Date.now() })
         else viewing.delete(clientId)
         return send(res, 200, { ok: true })
+      }
+      if (input.action === 'processed_page') {
+        return send(res, 200, await snapshot({
+          processedOffset: input.offset ?? 0,
+          processedLimit: input.limit ?? 20,
+        }))
+      }
+      if (input.action === 'plugin_action') {
+        const providerId = clip(input.providerId, 64)
+        const itemId = clip(input.itemId, 240)
+        const actionId = clip(input.actionId, 80)
+        if (!providerId || !itemId || !actionId) return send(res, 400, { error: 'providerId, itemId and actionId are required' })
+        if (FORBIDDEN_PROCESSED_ACTIONS.has(actionId.toLowerCase())
+          || /^(undo|rollback|restore|reopen|unapprove|unsend)/i.test(actionId)) {
+          return send(res, 400, { error: '已处理记录不支持撤销操作' })
+        }
+        if (!activityRegistry) return send(res, 400, { code: 'provider_not_found', error: '活动插件服务不可用' })
+        const result = await activityRegistry.act({
+          providerId, itemId, actionId,
+          payload: object(input.payload) ? input.payload : {},
+          requestId: clip(input.requestId, 160),
+          signal: lifetime.signal,
+        })
+        const next = await snapshot()
+        return send(res, 200, {
+          ...next,
+          ok: result.ok,
+          ...(result.code ? { code: result.code } : {}),
+          ...(result.error ? { error: result.error } : {}),
+          ...(result.message ? { message: result.message } : {}),
+          ...(result.accepted === true ? { accepted: true } : {}),
+        })
       }
       if (input.action === 'deliver') {
         const outcome = await mutate(draft => deliverNotice(draft, input.notice ?? input))
@@ -486,10 +735,16 @@ export function registerActivityApi(ctx, backend, { getPending = null, storageDi
     }
   } })
   // Host-side session completion delivery shares the same ledger and dedupe rules.
-  dispose.deliver = async notice => {
+  const stopRoute = dispose
+  const stop = () => {
+    lifetime.abort(new Error('Activity API disposed'))
+    stopRoute()
+  }
+  stop.deliver = async notice => {
     const outcome = await mutate(draft => deliverNotice(draft, notice))
     return { changed: outcome.changed, noticeId: outcome.notice?.id ?? '' }
   }
-  dispose.isViewing = isViewing
-  return dispose
+  stop.isViewing = isViewing
+  stop.snapshot = snapshot
+  return stop
 }
