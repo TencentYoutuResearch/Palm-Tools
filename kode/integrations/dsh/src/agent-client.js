@@ -40,6 +40,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     static getDerivedStateFromError() { return { failed: true } }
     render() { return this.state.failed ? this.props.fallback : this.props.children }
   } : ({ children }) => children
+  // @include composer-attachments.js
   // @include pa-cockpit.js
   let openHubPage
   // @include bots-page.js
@@ -532,11 +533,12 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       }
       openBotChat = openBotSession
       scope.slots.inject('main', () => {
-        const KodePaMainPage = () => h(KodePaPage, {
+        const KodePaMainPage = ({ renderSlot }) => h(KodePaPage, {
+          renderSlot,
           sessions: scope.sessions,
           openSession: openBotSession,
         })
-        return scope.slots.register({ name: 'main', key: 'kode-pa' }, KodePaMainPage)
+        return scope.slots.register({ name: 'main', key: 'kode-pa', children: { 'conversation.input.attachments': { kind: 'single', scope: 'session-maybe' } } }, KodePaMainPage)
       })
       scope.slots.inject('main', () => {
         const KodeMemoryMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeMemoryPage, { slots: scope.slots, openSession: openBotSession }))

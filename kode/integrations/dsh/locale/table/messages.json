@@ -29414,6 +29414,51 @@
       "de": "Schließen Sie dieses Fenster nach der Autorisierung, um den MCP-Status automatisch zu aktualisieren.",
       "ru": "Закройте это окно после авторизации, чтобы автоматически обновить статус MCP.",
       "pt": "Feche esta janela após autorizar para atualizar o status do MCP automaticamente."
+    },
+    "收件箱有 {n} 条待处理 · 去处理 →": {
+      "en": "{n} pending in Inbox · Review →",
+      "ja": "受信箱に {n} 件 · 確認 →",
+      "es": "{n} pendientes · Revisar →",
+      "fr": "{n} en attente · Examiner →",
+      "de": "{n} im Posteingang · Prüfen →",
+      "ru": "Во входящих {n} · Проверить →",
+      "pt": "{n} pendentes · Revisar →"
+    },
+    "{n} 条消息离线排队中，主设备恢复在线后自动派发": {
+      "en": "{n} messages queued until the primary device reconnects",
+      "ja": "メイン端末の再接続後に {n} 件を送信",
+      "es": "Se enviarán {n} mensajes al reconectarse el dispositivo principal",
+      "fr": "{n} messages seront envoyés à la reconnexion de l’appareil principal",
+      "de": "{n} Nachrichten werden gesendet, sobald das Hauptgerät wieder online ist",
+      "ru": "При подключении основного устройства будет отправлено сообщений: {n}",
+      "pt": "{n} mensagens serão enviadas quando o dispositivo principal reconectar"
+    },
+    "添加附件": {
+      "en": "Add attachments",
+      "ja": "添付ファイルを追加",
+      "es": "Adjuntar archivos",
+      "fr": "Joindre des fichiers",
+      "de": "Dateien anhängen",
+      "ru": "Прикрепить файлы",
+      "pt": "Anexar arquivos"
+    },
+    "附件上传失败": {
+      "en": "Attachment upload failed",
+      "ja": "添付ファイルのアップロードに失敗しました",
+      "es": "Error al subir el archivo",
+      "fr": "Échec de l’envoi du fichier",
+      "de": "Hochladen fehlgeschlagen",
+      "ru": "Не удалось загрузить файл",
+      "pt": "Falha ao enviar o arquivo"
+    },
+    "主设备离线时暂不支持发送附件": {
+      "en": "Attachments are unavailable while the primary device is offline",
+      "ja": "メイン端末がオフラインの間は添付できません",
+      "es": "No se pueden adjuntar archivos sin el dispositivo principal conectado",
+      "fr": "Envoi impossible lorsque l’appareil principal est hors ligne",
+      "de": "Anhänge erfordern ein verbundenes Hauptgerät",
+      "ru": "Основное устройство не в сети. Отправка файлов недоступна",
+      "pt": "Não é possível anexar arquivos com o dispositivo principal offline"
     }
   }
 }

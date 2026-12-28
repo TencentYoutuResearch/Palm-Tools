@@ -110,6 +110,15 @@ class AppStrings {
   String get paTitle => 'PA';
   String get paTabChat => _zh ? '对话' : 'Chat';
   String get paTabInbox => _zh ? '待拍板' : 'Inbox';
+  String get paAttachmentsOffline => _zh
+      ? '主设备离线时暂不支持发送附件'
+      : 'Attachments are unavailable while the primary device is offline';
+  String get paAddAttachments => _zh ? '添加附件' : 'Add attachments';
+  String paOfflineQueue(int n) => _zh
+      ? '$n 条消息离线排队中，主设备恢复在线后自动派发'
+      : '$n messages queued until the primary device reconnects';
+  String paReviewInbox(int n) =>
+      _zh ? '收件箱有 $n 条待处理 · 去处理 →' : '$n pending in Inbox · Review →';
   String get paTabTasks => _zh ? '任务' : 'Tasks';
   String get paTabPartners => _zh ? '伙伴' : 'Partners';
   String get paTabStandards => _zh ? '偏好与标准' : 'Preferences & Standards';

@@ -1815,25 +1815,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .kode-pa-ws-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .kode-pa-ws-chip {
-    padding: 2px 8px;
-    border-radius: 6px;
-    background: var(--pa-subtle);
-    border: 1px solid var(--pa-divider);
-    color: var(--pa-muted);
-    font-size: 11px;
-    font-family: var(--pa-mono);
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   /* Inline Memory Tab (Plan A Memory) */
   .kode-pa-sec { display: flex; flex-direction: column; gap: 10px; }
   .kode-pa-sec-head {
@@ -2222,15 +2203,6 @@
     align-items: center;
     opacity: 0.72;
   }
-  .kode-pa-sidebar-card-sub {
-    font-size: 11px;
-    line-height: 1.35;
-    color: var(--pa-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    padding-left: 1px;
-  }
   .kode-pa-sidebar-rail-btn {
     position: relative;
     width: 36px;
@@ -2423,6 +2395,7 @@
   .kode-pa-compact-row summary {cursor:pointer;text-align:center}
   .kode-pa-compact-row[data-phase=degraded] {background:var(--pa-amber-soft);border:1px solid var(--pa-amber-border)}
   .kode-pa-compact-row[data-phase=reinjected] summary {color:var(--pa-ok);background:var(--pa-ok-soft)}
+  .kode-pa-inbox-pill {height:30px;border:0;border-radius:999px;background:#8882;color:inherit;cursor:pointer;padding:0 12px;align-self:center}
   .kode-pa-action-card {border:1px solid var(--pa-incognito-border);border-radius:12px;padding:10px 12px;margin:6px 0;overflow-wrap:anywhere}
   .kode-pa-trace-chip {box-sizing:border-box;height:30px;white-space:nowrap;overflow:hidden;flex-wrap:nowrap}
   .kode-pa-trace-drawer {border-left:2px solid var(--pa-incognito-border);padding-left:14px}
@@ -2445,14 +2418,16 @@
 
   function paPendingTotal(state) {
     const proposals = Number(state?.pending_proposals_count ?? 0)
-    const inbox = Number(state?.pending_inbox_count ?? 0)
-    return Math.max(0, (Number.isFinite(proposals) ? proposals : 0) + (Number.isFinite(inbox) ? inbox : 0))
+    return Number.isFinite(proposals) ? Math.max(0, proposals) : 0
   }
 
-  function paMergedPendingTotal(state, localTasks) {
-    const paTotal = paPendingTotal(state)
-    const localCount = Array.isArray(localTasks) ? localTasks.length : 0
-    return Math.max(0, paTotal + localCount)
+  function paOfflineQueueCount(state) {
+    const n = Number(state?.pending_inbox_count)
+    return Number.isFinite(n) ? Math.max(0, n) : 0
+  }
+
+  function paInboxReviewCount(state, localTasks) {
+    return paPendingTotal(state) + new Set((localTasks ?? []).map(task => task.id)).size
   }
 
   function isSessionPaPrivate(profile, sessionId) {
@@ -2701,7 +2676,7 @@
 
   function collectPaInFlightActivity(devices) {
     const list = Array.isArray(devices) ? devices : []
-    const terminal = new Set(['done', 'completed', 'cancelled', 'closed', 'failed', 'error', 'idle'])
+    const terminal = new Set(['done', 'completed', 'cancelled', 'closed', 'failed', 'error', 'idle', 'replied', 'rejected', 'expired'])
     const contacts = []
     const tasks = []
     const seenSessions = new Set()
@@ -2815,7 +2790,7 @@
       ? device.partner_tasks.filter(task => task && task.label)
       : []
     const workspaces = Array.isArray(device?.workspaces)
-      ? device.workspaces.map(ws => String(ws ?? '').trim()).filter(Boolean)
+      ? device.workspaces.map(ws => String(ws ?? '').trim()).filter(ws => ws && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(ws))
       : []
     return { partners, tasks, workspaces }
   }
@@ -2919,6 +2894,7 @@
 
   function paErrorMessage(error, translate = (text) => text) {
     if (!error) return ''
+    if (error.message?.includes('pa_attachments_offline')) return kodeT('主设备离线时暂不支持发送附件')
     if (error.status === 404 || error.code === 'KODE_SERVICE_UPDATE_REQUIRED') {
       return translate('PA 服务尚未启用，当前处于离线展示态。')
     }
@@ -2967,11 +2943,12 @@
     return null
   }
 
-  function buildPaMessageRequest({ text, mode, clientMsgId, contextProposalId, targetDeviceId, model, backendKey, reasoningEffort }) {
+  function buildPaMessageRequest({ text, attachments, mode, clientMsgId, contextProposalId, targetDeviceId, model, backendKey, reasoningEffort }) {
     const body = {
       text: String(text ?? '').trim(),
       client_msg_id: String(clientMsgId ?? '').trim(),
     }
+    if (attachments?.length) body.attachments = attachments
     if (mode === 'queue' || mode === 'steer') body.mode = mode
     if (contextProposalId) body.context_proposal_id = String(contextProposalId)
     if (targetDeviceId) body.target_device_id = String(targetDeviceId)
@@ -3112,8 +3089,8 @@
   }
 
   function stripPaProposalPrefix(text) {
-    const raw = String(text ?? '')
-    const match = /^Proposal context:\s*([^\n]+)\n\n([\s\S]*)$/.exec(raw)
+    const raw = String(text ?? '').replace(/<(pa-profile-delta|pa-profile-full|pa-task-reconcile|pa-reflection)\b[^>]*>[\s\S]*?<\/\1>\s*/g, '')
+    const match = /^Proposal context:[ \t]*([^\r\n]+)(?:\r?\n\s*|$)([\s\S]*)$/.exec(raw)
     return match ? { proposalId: match[1].trim(), text: match[2] } : { proposalId: null, text: raw }
   }
 
@@ -3209,7 +3186,7 @@
         return { ...row, text: stripped.text, proposalId: stripped.proposalId }
       }
       return row
-    })
+    }).filter(row => row.role !== 'user' || row.kind !== 'message' || row.text.trim())
     const remainingLocal = []
     for (const msg of Array.isArray(localMessages) ? localMessages : []) {
       if (msg.role === 'user') {
@@ -3376,16 +3353,6 @@
     const rawSop = config?.sop_rules_count ?? state?.sop_rules_count ?? state?.pa_state?.sop_rules_count ?? 0
     const sopRulesCount = Number.isFinite(Number(rawSop)) && Number(rawSop) > 0 ? Math.floor(Number(rawSop)) : 0
     return { name, avatar, avatarImage, sopRulesCount }
-  }
-  function formatPaSidebarSubtitle(sopRulesCount, pendingCount, t = (text, params) => (
-    params ? String(text).replace(/\{(\w+)\}/g, (_, key) => String(params[key] ?? '')) : text
-  )) {
-    const sop = Number.isFinite(Number(sopRulesCount)) && Number(sopRulesCount) > 0 ? Math.floor(Number(sopRulesCount)) : 0
-    const pending = Number.isFinite(Number(pendingCount)) && Number(pendingCount) > 0 ? Math.floor(Number(pendingCount)) : 0
-    if (pending > 0) {
-      return t('已沉淀 {sop} 条 SOP · {pending} 项提案待审', { sop, pending })
-    }
-    return t('已沉淀 {sop} 条 SOP · 运行就绪', { sop })
   }
   function buildPaIdentityUpdate(config, { name, avatar } = {}) {
     const body = {}
@@ -3555,14 +3522,12 @@
     const state = snap.unavailable ? null : snap.state
     const identity = resolvePaIdentity(state, snap.config)
     if (typeof useAvatarLibrary === 'function') useAvatarLibrary(Boolean(identity.avatar))
-    const pendingCount = paMergedPendingTotal(state, localTasks)
+    const pendingCount = paInboxReviewCount(state, localTasks)
     const selected = usePaPanelSelected()
     const openPa = () => {
       if (typeof openPaPage === 'function') openPaPage()
       else avatarContext?.get?.('layout')?.selectPanel?.('kode-pa')
     }
-    const subtitle = formatPaSidebarSubtitle(identity.sopRulesCount, pendingCount, kodeT)
-
     if (!wide) {
       return h('div', {
         className: 'kode-pa-sidebar-entry is-rail-compact',
@@ -3572,7 +3537,7 @@
         h('button', {
           type: 'button',
           className: `kode-pa-sidebar-rail-btn${selected ? ' is-selected' : ''}`,
-          title: `${identity.name} · ${subtitle}`,
+          title: identity.name,
           'aria-label': identity.name,
           'aria-current': selected ? 'page' : undefined,
           onClick: openPa,
@@ -3593,7 +3558,7 @@
         type: 'button',
         className: `kode-pa-sidebar-card${selected ? ' is-selected' : ''}`,
         'aria-current': selected ? 'page' : undefined,
-        'aria-label': `${identity.name} — ${subtitle}`,
+        'aria-label': identity.name,
         onClick: openPa,
       },
         h('div', { className: 'kode-pa-sidebar-card-top' },
@@ -3607,15 +3572,14 @@
               'aria-label': kodeT('{n} 条待处理事项', { n: pendingCount }),
             }, pendingCount > 99 ? '99+' : String(pendingCount)),
             h('span', { className: 'kode-pa-sidebar-chevron', 'aria-hidden': true },
-              paSvgIcon('M9 18l6-6-6-6', 13)))),
-        h('div', { className: 'kode-pa-sidebar-card-sub', title: subtitle }, subtitle)))
+              paSvgIcon('M9 18l6-6-6-6', 13))))))
   }
 
   function PaPendingBadge() {
     const snap = usePaSummary()
     const watchesSnap = typeof useWatches === 'function' ? useWatches() : { data: null }
     const localTasks = typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : []
-    const count = paMergedPendingTotal(snap.unavailable ? null : snap.state, localTasks)
+    const count = paInboxReviewCount(snap.unavailable ? null : snap.state, localTasks)
     if (!count) return null
     return h('span', {
       className: 'kode-pa-badge',
@@ -3659,7 +3623,7 @@
     return kodeT(map[status] ?? status ?? '待拍板')
   }
 
-  function PaAssistantTurn({ turn, fallbackModel, busy, onRetry, identity }) {
+  function PaAssistantTurn({ turn, sessionId, addReference, fallbackModel, busy, onRetry, identity }) {
     const [traceOpen, setTraceOpen] = useState(false)
     const [copied, setCopied] = useState(false)
     const senderName = identity?.name || 'PA'
@@ -3725,8 +3689,9 @@
 
       (turn.text || turn.streaming) && h('div', { className: 'kode-pa-assistant-body' },
         turn.text
-          ? (typeof MarkdownText !== 'undefined' && MarkdownText
-              ? h(MarkdownText, { text: turn.text, labels: typeof markdownLabels !== 'undefined' ? markdownLabels : undefined })
+          ? (sessionId && typeof RemoteMediaMarkdown === 'function'
+              ? h(RemoteMediaMarkdown, { text: turn.text, streaming: turn.streaming, file: { host: 'local', sessionId },
+                  preview: file => openConversationPreview({ ...file, addReference }), addReference })
               : h('div', { className: 'kode-pa-md-plain' }, turn.text))
           : null,
         turn.streaming && h('span', { className: 'kode-pa-streaming-caret', 'aria-hidden': true })),
@@ -4345,7 +4310,7 @@
             report && h(PanelMarkdown, { text: paReportMarkdown(report.markdown), className: 'kode-pa-report' })))))
   }
 
-  function KodePaPage({ sessions, openSession } = {}) {
+  function KodePaPage({ sessions, renderSlot, openSession } = {}) {
     const [activeTab, setActiveTab] = useState('chat')
     const [paState, setPaState] = useState(null)
     const [proposals, setProposals] = useState([])
@@ -4386,7 +4351,13 @@
     }, [])
     const [notice, setNotice] = useState(null)
     const [memoryNotice, setMemoryNotice] = useState(null)
-    const [draft, setDraft] = useState('')
+    const [draft, setDraft] = useState(() => {
+      try { return localStorage.getItem('kode.pa.draft') ?? '' } catch { return '' }
+    })
+    useEffect(() => {
+      if (incognito || privateRef.current) return
+      try { localStorage.setItem('kode.pa.draft', draft) } catch {}
+    }, [draft, incognito])
     const [caretPos, setCaretPos] = useState(0)
     const [mentionActiveIdx, setMentionActiveIdx] = useState(0)
     const [mentionDismissedStart, setMentionDismissedStart] = useState(null)
@@ -4414,6 +4385,13 @@
     const plusWrapRef = useRef(null)
     // The same composition settle window as the shipped DSH Lexical keymap.
     const composition = useMemo(() => composerEnterGuard(), [])
+    const files = useComposerAttachments(incognito, activeTab === 'chat' && !submitting && !rotating, setDraft, textareaRef)
+    const picker = useRef(null)
+    const recall = useRef(null)
+    useEffect(() => {
+      recall.current = null
+      return composerArrowGuard.register(() => textareaRef.current, { isComposing: () => composition.isComposing() })
+    }, [incognito])
 
     const watchesSnap = typeof useWatches === 'function' ? useWatches() : { data: null }
     const botsSnap = typeof useBots === 'function' ? useBots() : { data: null }
@@ -4769,7 +4747,12 @@
 
     const sendMessage = async (overrideText = null, mode = isRunning ? 'queue' : undefined) => {
       const text = String(overrideText ?? draft).trim()
-      if (!text || sendingRef.current || rotating) return
+      const attachments = overrideText === null ? files.items.map(item => item.ref) : []
+      if ((!text && !attachments.length) || (attachments.length && files.blocked) || sendingRef.current || rotating) return
+      if (attachments.length && !incognito && (paState?.devices?.length && !paState.devices.some(device => device.online && (!paState.pa_state?.primary_device_id || device.device_id === paState.pa_state.primary_device_id)))) {
+        setNotice({ tone: 'warn', text: kodeT('主设备离线时暂不支持发送附件') })
+        return
+      }
       sendingRef.current = true
       setSubmitting(true)
       const clientMsgId = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -4779,7 +4762,7 @@
         id: clientMsgId,
         kind: 'message',
         role: 'user',
-        text,
+        text: [text, ...attachments.map(file => 'Attached file: ' + file.path)].filter(Boolean).join('\n'),
         proposalId: ctxProp?.id ?? null,
         ts: Date.now(),
       }])
@@ -4788,7 +4771,8 @@
       try {
         const { data } = await paRequest(incognito ? '/incognito/' + incognito + '/messages' : '/messages', {
           method: 'POST',
-          body: incognito ? { text, mode } : buildPaMessageRequest({
+          body: incognito ? { text, mode, attachments } : buildPaMessageRequest({
+            attachments,
             mode,
             text,
             clientMsgId,
@@ -4799,6 +4783,9 @@
             reasoningEffort: effectiveEffort || undefined,
           }),
         })
+        if (privateRef.current !== incognito) return
+        if (!incognito && text) archiveComposerText('pa', text, 'sent')
+        if (attachments.length) files.commit()
         if (data?.session?.steer_fallback) setNotice({ tone: 'info', text: kodeT('不支持插话，已排队') })
         if (incognito) { wakeStreamRef.current?.(); return }
         if (data?.session_id || data?.session) {
@@ -4821,6 +4808,7 @@
         setContextProposal(null)
         void loadAll(proposalFilter)
       } catch (error) {
+        if (privateRef.current !== incognito) return
         setLocalMessages(rows => rows.filter(row => row.id !== clientMsgId))
         if (overrideText === null) setDraft(current => current || text)
         setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })
@@ -4957,6 +4945,7 @@
       setRotating(true)
       try {
         if (incognito) {
+          files.clear()
           await paRequest('/incognito/' + incognito, { method: 'DELETE' })
           privateRef.current = ''
           setIncognito('')
@@ -5224,9 +5213,32 @@
     const allMentionItems = useMemo(() => collectPaMentionItems(devices), [devices])
     const mentionTrigger = useMemo(() => findPaMentionTrigger(draft, caretPos), [draft, caretPos])
     const mentionOpen = !incognito && Boolean(mentionTrigger && mentionTrigger.start !== mentionDismissedStart)
+    const [fileMentions, setFileMentions] = useState([])
+    useEffect(() => {
+      setFileMentions([])
+      if (!mentionOpen || !activePaSessionId) return
+      const controller = new AbortController()
+      const query = mentionTrigger.query
+      const dir = query.slice(0, query.lastIndexOf('/') + 1) || '.'
+      const timer = setTimeout(async () => {
+        try {
+          const params = new URLSearchParams({ session_id: activePaSessionId, path: dir })
+          const response = await fetchHost('/api/kode/fs/list?' + params, { signal: controller.signal }, 'local')
+          if (!response.ok) return
+          const { entries } = await response.json()
+          if (controller.signal.aborted) return
+          setFileMentions(entries.filter(entry => !entry.name.startsWith('.') && !/["\r\n]/.test(entry.name)).map(entry => {
+            const fullPath = (dir === '.' ? '' : dir) + entry.name + (entry.kind === 'directory' ? '/' : '')
+            return { kind: 'workspace', id: 'file:' + fullPath, label: entry.name, fullPath,
+              insertText: /\s/.test(fullPath) ? '@"' + fullPath + '" ' : '@' + fullPath + ' ' }
+          }))
+        } catch { /* Directory listings are optional for headless sessions. */ }
+      }, 150)
+      return () => { clearTimeout(timer); controller.abort() }
+    }, [mentionOpen, activePaSessionId, mentionTrigger?.query])
     const mentionItems = useMemo(
-      () => mentionOpen ? filterPaMentionItems(allMentionItems, mentionTrigger?.query) : [],
-      [mentionOpen, allMentionItems, mentionTrigger],
+      () => mentionOpen ? [...filterPaMentionItems(allMentionItems, mentionTrigger?.query), ...filterPaMentionItems(fileMentions, mentionTrigger?.query).slice(0, 20)] : [],
+      [mentionOpen, allMentionItems, fileMentions, mentionTrigger],
     )
     const mentionPartners = mentionItems.filter(item => item.kind === 'partner')
     const mentionWorkspaces = mentionItems.filter(item => item.kind === 'workspace')
@@ -5253,7 +5265,7 @@
     const paProposalIds = new Set(proposals.map(row => row.id))
     const localInboxTasks = (typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : [])
       .filter(task => !paProposalIds.has(task.id))
-    const totalPendingCount = paMergedPendingTotal(unavailable ? null : paState, localInboxTasks)
+    const totalPendingCount = paInboxReviewCount(unavailable ? null : paState, localInboxTasks)
     const paSummary = usePaSummary()
     const paIdentity = resolvePaIdentity(paState ?? paSummary.state, paSummary.config)
     if (typeof useAvatarLibrary === 'function') useAvatarLibrary(Boolean(paIdentity.avatar))
@@ -5346,7 +5358,7 @@
                   'aria-live': 'polite',
                   onScroll: event => {
                     const node = event.currentTarget
-                    const card = Array.from(node.querySelectorAll('.kode-pa-action-card')).at(-1)
+                    const card = Array.from(node.querySelectorAll('.kode-pa-communication')).at(-1)
                     setOffscreen(Boolean(card && card.getBoundingClientRect().bottom < node.getBoundingClientRect().top))
                     chatStickBottomRef.current = shouldPaAutoScrollToBottom({
                       scrollTop: node.scrollTop,
@@ -5360,9 +5372,11 @@
                       ? timelineTurns.map(turn => {
                           if (turn.kind === 'relay') return h(HistoricalRelay, { key: turn.id, sessions, allowRemote: true, relay: turn.relay, time: turn.ts })
                           if (turn.kind === 'user') {
+                            const split = splitPaUserMessage(turn.text, incognito ? files.privateMedia : null)
                             return h('div', { key: turn.id, className: 'kode-pa-turn-user' },
                               turn.proposalId && h('span', { className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId })),
-                              h('div', { className: 'kode-pa-user-bubble' }, turn.text))
+                              h('div', { className: 'kode-pa-user-bubble' }, split.text,
+                                split.attachments.length > 0 && h(AttachmentPreviews, { attachments: split.attachments, side: 'user', sessionId: activePaSessionId })))
                           }
                           if (turn.kind === 'notice') {
                             return h('div', { key: turn.id, className: 'kode-pa-inline-notice', role: 'status' }, turn.text)
@@ -5370,6 +5384,8 @@
                           return h(PaAssistantTurn, {
                             key: turn.id,
                             turn,
+                            sessionId: activePaSessionId,
+                            addReference: file => setDraft(value => value + ' @"' + (file.path ?? file) + '" '),
                             fallbackModel: displayModelName,
                             busy,
                             identity: paIdentity,
@@ -5398,16 +5414,16 @@
                     compact && h('div', { className: 'kode-pa-compact-row', 'data-phase': compact.phase },
                       h('details', null, h('summary', null, compact.phase === 'reinjected' ? kodeT('已恢复上下文') : compact.phase === 'degraded' ? kodeT('恢复失败') : kodeT('正在整理上下文')),
                         h('small', null, paFormatClock(compact.at_ms), ' · ', compact.summary)),
-                      compact.phase === 'degraded' && h('button', { className: 'kode-pa-btn-sec', onClick: () => void paRequest('/reconcile', { method: 'POST' }).then(() => loadAll(proposalFilter)).catch(error => setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })) }, kodeT('重试重注'))),
-                    !incognito && timelineTurns.length > 0 && [
-                      ...proposals.filter(p => p.status === 'pending').map(p => ({ id: p.id, title: proposalDisplayTitle(p), kind: p.category })),
-                      ...localInboxTasks.map(t => ({ id: t.id, title: t.title, kind: t.kind })),
-                    ].map(item => h('article', { key: item.id, className: 'kode-pa-action-card', 'data-kind': item.kind },
-                      h('strong', null, item.title),
-                      h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: () => setActiveTab('inbox') }, kodeT('收件箱')))))),
+                      compact.phase === 'degraded' && h('button', { className: 'kode-pa-btn-sec', onClick: () => void paRequest('/reconcile', { method: 'POST' }).then(() => loadAll(proposalFilter)).catch(error => setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })) }, kodeT('重试重注'))))),
 
                 // Native DSH Composer Dock
                 h('div', { className: 'kode-pa-composer-dock' },
+                  !incognito && !contextProposal && totalPendingCount > 0 && h('button', {
+                    type: 'button', className: 'kode-pa-inbox-pill',
+                    onClick: () => { setProposalFilter('pending'); setActiveTab('inbox') },
+                  }, kodeT('收件箱有 {n} 条待处理 · 去处理 →', { n: totalPendingCount })),
+                  !incognito && paOfflineQueueCount(paState) > 0 && h('small', { role: 'status' },
+                    kodeT('{n} 条消息离线排队中，主设备恢复在线后自动派发', { n: paOfflineQueueCount(paState) })),
                   ...queue.map(item => h('div', { key: item.id ?? item.item_id, className: 'kode-pa-queue-dock' },
                     h('span', null, item.text),
                     ...[['edit', kodeT('编辑')], ['steer', kodeT('插话')], ['remove', kodeT('撤回')]].map(([action, label]) =>
@@ -5450,7 +5466,7 @@
                           'data-pa-open-session': item.sessionId,
                           onClick: () => void openPartnerSession(item.sessionId),
                         }, kodeT('查看会话')))))),
-                  h('div', { className: 'kode-pa-composer-shell' },
+                  h(ComposerShell, { renderSlot, files },
                     mentionOpen && h('div', {
                       className: 'kode-pa-mention-popover',
                       role: 'listbox',
@@ -5544,6 +5560,21 @@
                             return
                           }
                         }
+                        if (!incognito && !mentionOpen && !composition.isComposing(event) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+                          const key = composerArrowName(event)
+                          if (key === 'ArrowUp' || key === 'ArrowDown') {
+                            const el = event.currentTarget
+                            const step = composerRecallStep(recall.current, key === 'ArrowUp' ? 'up' : 'down', draft,
+                              { start: el.selectionStart, end: el.selectionEnd }, () => composerRecallEntries('pa', [], draft))
+                            recall.current = step.nav
+                            if (step.text !== undefined) {
+                              event.preventDefault()
+                              setDraft(step.text)
+                              requestAnimationFrame(() => el.setSelectionRange(step.text.length, step.text.length))
+                              return
+                            }
+                          }
+                        }
                         // Do not preventDefault on a composing Enter: the IME
                         // needs it to commit the candidate into the textarea.
                         if (!composerShouldSubmitOnEnter(event, composition)) return
@@ -5558,6 +5589,13 @@
                     }),
                     h('div', { className: 'kode-pa-comp-bar' },
                       h('div', { className: 'kode-pa-comp-left' },
+                        h('input', { type: 'file', multiple: true, hidden: true, ref: picker, onChange: event => {
+                          files.add(Array.from(event.target.files))
+                          event.target.value = ''
+                        } }),
+                        h('button', { type: 'button', className: 'kode-pa-comp-icon-btn', title: kodeT('添加附件'),
+                          disabled: submitting || rotating, onClick: () => picker.current?.click(),
+                        }, paSvgIcon(['M21 11L12 20a6 6 0 01-8-8l10-10a4 4 0 016 6L10 18a2 2 0 01-3-3l9-9'], 16)),
                         // + quick insert menu
                         !incognito && h('div', { className: 'kode-pa-plus-wrap', ref: plusWrapRef },
                           h('button', {
@@ -5681,7 +5719,7 @@
                               className: 'kode-pa-send-btn',
                               title: isRunning ? kodeT('排队发送') : kodeT('发送'),
                               'aria-label': isRunning ? kodeT('排队发送') : kodeT('发送'),
-                              disabled: submitting || !draft.trim(),
+                              disabled: submitting || files.blocked || (!draft.trim() && !files.items.length),
                               onClick: () => void sendMessage(),
                             }, paSvgIcon(['M12 19V5', 'M6 11l6-6 6 6'], 15))))))))),
 
@@ -5813,7 +5851,7 @@
             devices.length > 0
               ? h('div', { className: 'kode-pa-list' },
                   ...devices.map(device => {
-                    const { partners, tasks, workspaces } = resolveDevicePartnerRoster(device)
+                    const { partners, tasks } = resolveDevicePartnerRoster(device)
                     return h('section', { key: device.device_id, className: 'kode-pa-board-card', 'data-pa-device': device.device_id },
                       h('div', { className: 'kode-pa-board-head' },
                         h('span', { className: 'kode-pa-dev-node' },
@@ -5876,9 +5914,7 @@
                             },
                           },
                             h('span', { className: 'kode-pa-board-task-label' }, task.label),
-                            h('span', { className: 'kode-pa-board-task-state' }, task.idle ? kodeT('等待中') : kodeT('运行中')))))),
-                      workspaces.length > 0 && h('div', { className: 'kode-pa-ws-list' },
-                        ...workspaces.map((ws, idx) => h('span', { key: `${ws}-${idx}`, className: 'kode-pa-ws-chip', title: String(ws) }, String(ws)))))
+                            h('span', { className: 'kode-pa-board-task-state' }, task.idle ? kodeT('等待中') : kodeT('运行中')))))))
                   }))
               : h('div', { className: 'kode-pa-empty' },
                   h('h4', null, kodeT('暂无在线设备')),

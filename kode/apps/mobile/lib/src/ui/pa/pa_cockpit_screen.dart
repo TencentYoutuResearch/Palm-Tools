@@ -364,6 +364,11 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                         child: paUnsupported
                       ? _PaUnsupportedCard(onRetry: _refreshAll)
                       : PaChatStreamView(
+                          reviewCount: tasksPendingCount,
+                          onReview: () => setState(() {
+                            _taskFilter = UnifiedTaskFilter.pending;
+                            _tab = PaCockpitTab.tasks;
+                          }),
                           contextProposal: _contextProposal,
                           onClearContextProposal: () =>
                               setState(() => _contextProposal = null),
@@ -1386,18 +1391,6 @@ class _PaDeviceCard extends StatelessWidget {
                   ],
                 ),
               ),
-          ],
-          if (device.workspaces.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              device.workspaces.join(' · '),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                color: colors.onSurfaceVariant,
-              ),
-            ),
           ],
         ],
       ),

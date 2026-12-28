@@ -449,6 +449,7 @@ async fn mobile_text_input_submits_with_a_separate_carriage_return() {
         axum::Extension(Arc::clone(&ctx)),
         axum::extract::Path(session.id),
         axum::Json(InputReq {
+            attachments: vec![],
             text: Some("hello\n".to_string()),
             bytes_b64: None,
             mode: None,

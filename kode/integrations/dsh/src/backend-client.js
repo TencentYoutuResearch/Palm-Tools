@@ -49,7 +49,8 @@ export class BackendClient {
   }
   async request(method, path, body, signal) {
     const localPreview = method === 'GET' && /^\/api\/v1\/sessions\/\d+(?:\/fs-(?:stat|list)\?[^#]*)?$/.test(path)
-    if (!localPreview && !path.startsWith('/api/v1/messaging/') && !path.startsWith('/api/v1/pa/') && path !== '/api/v1/nodes' && !path.startsWith('/api/v1/nodes/') && path !== '/api/v1/hosts' && !path.startsWith('/api/v1/hosts/')) throw new Error('unsupported backend path')
+    const attachmentUpload = method === 'POST' && path === '/api/v1/attachments'
+    if (!attachmentUpload && !localPreview && !path.startsWith('/api/v1/messaging/') && !path.startsWith('/api/v1/pa/') && path !== '/api/v1/nodes' && !path.startsWith('/api/v1/nodes/') && path !== '/api/v1/hosts' && !path.startsWith('/api/v1/hosts/')) throw new Error('unsupported backend path')
     const timeoutMs = path.startsWith('/api/v1/hosts/') && path.endsWith('/exec') ? 900000
       : path.startsWith('/api/v1/hosts/') && path.endsWith('/upload') ? 600000
       : path === '/api/v1/messaging/workbench/bot-tasks' && body?.action === 'approve' ? 330000
@@ -110,6 +111,9 @@ export class BackendClient {
       throw Object.assign(new Error(`Kode backend returned invalid JSON (HTTP ${response.status}, ${path})`), { status: response.status })
     }
     if (result === undefined) throw new Error(`Kode backend returned an empty response (HTTP ${response.status}, ${path})`)
+    if (!response.ok && path === '/api/v1/pa/messages' && result?.detail === 'pa_attachments_offline') {
+      throw Object.assign(new Error(result.detail), { status: response.status })
+    }
     if (!response.ok) throw Object.assign(new Error(`kode backend (${response.status}): ${result.error ?? 'request failed'}`), { status: response.status })
     if (workspaceRead && result?.revision) this.workspaceWire = { revision: String(result.revision), text }
     return result

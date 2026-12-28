@@ -43,7 +43,7 @@ fn bad(detail: impl Into<String>) -> (u16, Value) {
     (400, json!({"error":"bad_request","detail":detail.into()}))
 }
 
-fn receive_in(root: &Path, payload: Value, now: SystemTime) -> (u16, Value) {
+pub(crate) fn receive_in(root: &Path, payload: Value, now: SystemTime) -> (u16, Value) {
     let chunk: Chunk = match serde_json::from_value(payload) {
         Ok(chunk) => chunk,
         Err(error) => return bad(error.to_string()),
@@ -63,7 +63,7 @@ fn receive_in(root: &Path, payload: Value, now: SystemTime) -> (u16, Value) {
     };
     if data.is_empty()
         || data.len() > MAX_ATTACHMENT_CHUNK_BYTES
-        || chunk.offset + data.len() as u64 > chunk.size
+        || chunk.offset.saturating_add(data.len() as u64) > chunk.size
     {
         return bad("chunk does not fit the declared size");
     }
@@ -171,6 +171,72 @@ fn sweep(root: &Path, now: SystemTime) {
         if stale {
             let _ = fs::remove_dir_all(entry.path());
         }
+    }
+}
+
+pub(crate) async fn upload(
+    axum::Extension(ctx): axum::Extension<std::sync::Arc<crate::Ctx>>,
+    headers: axum::http::HeaderMap,
+    axum::Json(payload): axum::Json<Value>,
+) -> Result<(axum::http::StatusCode, axum::Json<Value>), crate::ApiError> {
+    if !crate::owner_request(&ctx, &headers) {
+        return Err(crate::ApiError::Forbidden("owner required".into()));
+    }
+    let (status, body) = receive(payload).await;
+    Ok((
+        axum::http::StatusCode::from_u16(status).unwrap(),
+        axum::Json(body),
+    ))
+}
+
+pub(crate) fn validate(
+    root: &Path,
+    files: &[kode_relay_protocol::PaAttachmentRef],
+) -> Result<(), crate::ApiError> {
+    let invalid = || crate::ApiError::BadRequest("invalid attachment".into());
+    if files.is_empty() {
+        return Ok(());
+    }
+    if files.len() > 6 || root.symlink_metadata().map_err(|_| invalid())?.is_symlink() {
+        return Err(invalid());
+    }
+    let root = root.canonicalize().map_err(|_| invalid())?;
+    let mut total = 0u64;
+    for file in files {
+        total = total.saturating_add(file.size);
+        let path = Path::new(&file.path)
+            .canonicalize()
+            .map_err(|_| invalid())?;
+        let meta = path.metadata().map_err(|_| invalid())?;
+        if total > MAX_ATTACHMENT_BYTES
+            || !meta.is_file()
+            || meta.len() != file.size
+            || path.parent().and_then(Path::parent) != Some(root.as_path())
+            || !path
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|v| v.to_str())
+                .is_some_and(valid_upload_id)
+            || path.file_name().and_then(|v| v.to_str()) != Some(file.name.as_str())
+            || file.path.contains(['\r', '\n'])
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn append_paths(
+    text: &mut Option<String>,
+    files: &[kode_relay_protocol::PaAttachmentRef],
+) {
+    for file in files {
+        let body = text.get_or_insert_with(String::new);
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str("Attached file: ");
+        body.push_str(&file.path);
     }
 }
 

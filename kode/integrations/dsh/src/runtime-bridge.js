@@ -12,12 +12,33 @@ import { appendPluginRecord } from './session-store-compat.js'
 import { appendFastPreference } from './model-fast.js'
 import { appendModelConfigPreference } from './model-config.js'
 import { COLD_INSPECTION_RETRY_MS, needsEmptySessionCheck, setupOnlySession, sessionInspector, noteEmptySessionCheck, sessionTitle, lastSessionTitle, oversizedNegativeCacheHit } from './empty-session.js'
+/** Only uploaded files may be read by the host on behalf of a PA input. */
+export async function paInputContent(payload) {
+  const content = payload.text?.trim() ? [{ type: 'text', text: payload.text }] : []
+  if (!payload.attachments?.length) return content
+  const root = await realpath(join(tmpdir(), 'kode-attachments'))
+  let total = 0
+  for (const file of payload.attachments) {
+    const path = await realpath(file.path)
+    const info = await stat(path)
+    total += info.size
+    if (dirname(dirname(path)) !== root || !/^[a-zA-Z0-9_-]{8,64}$/.test(basename(dirname(path)))
+      || basename(path) !== file.name || !info.isFile() || info.size !== file.size || total > 50 * 1024 * 1024) {
+      throw new Error('Invalid PA attachment')
+    }
+    if (/^image\/(png|jpeg|webp|gif)$/.test(file.mime)) {
+      content.push({ type: 'image', mediaType: file.mime, data: await readFile(path, 'base64') })
+    } else content.push({ type: 'text', text: 'Attached file: ' + path })
+  }
+  return content
+}
+
 /** Project the existing dsh runtime into Kode. Never run a second Agent loop. */
 import { randomUUID, createHash } from 'node:crypto'
 import { scheduler } from 'node:timers/promises'
-import { homedir } from 'node:os'
-import { isAbsolute } from 'node:path'
-import { stat } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { isAbsolute, join, dirname, basename } from 'node:path'
+import { stat, readFile, realpath } from 'node:fs/promises'
 import { profileRoute } from './agent-profiles.js'
 import { importSavedSession } from './workbench-import.js'
 import { ensureCursorCliChat } from './cursor-storage.js'
@@ -1597,8 +1618,9 @@ export class RuntimeBridge {
       return { accepted: true, item_id: itemId }
     }
     if (kind === 'input') {
-      if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Message must contain text')
+      if (!payload.attachments?.length && (typeof payload.text !== 'string' || !payload.text.trim())) throw new Error('Message must contain text')
       if (payload.only_if_blank === true) {
+        if (payload.attachments?.length) throw new Error('Recovery accepts text only')
         if (this.service('workspaceRegistry')?.archivedSessionIds?.includes(sessionId)) throw new Error('The recovered DSH session is archived')
         const { agent, error } = await controller.resolveAgent(sessionId)
         if (error) throw new Error(error.message)
@@ -1732,7 +1754,8 @@ export class RuntimeBridge {
   /** Queue text into a session. Text Kode posts on its own behalf (a watch
    *  result, a task update) keeps a report source instead of the user's. */
   async prompt(sessionId, requestId, payload) {
-    const controller = this.service('sessionController'), content = [{ type: 'text', text: payload.text }]
+    const controller = this.service('sessionController')
+    const content = payload.attachments?.length ? await paInputContent(payload) : [{ type: 'text', text: payload.text }]
     if (!['watch', 'subtask', 'system'].includes(payload.report_kind)) return controller.prompt({ sessionId, requestId, mode: payload.mode === 'steer' ? 'steer' : 'queue', content }, this.stop.signal)
     const { agent, error } = await controller.resolveAgent(sessionId)
     if (error) throw new Error(error.message)

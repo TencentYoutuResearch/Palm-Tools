@@ -1251,6 +1251,9 @@ pub(crate) fn build_router_with_pairings(
         .merge(remote_hosts::api::router(Arc::clone(&ctx), jobs, ops))
         .route("/api/v1/pa/state", get(messaging::pa_local::state))
         .route("/api/v1/pa/runtime", axum::routing::put(messaging::pa_local::runtime))
+        .route("/api/v1/attachments", post(attachments::upload).layer(axum::extract::DefaultBodyLimit::max(kode_relay_protocol::MAX_ATTACHMENT_REQUEST_BYTES)))
+        .route("/api/v1/pa/incognito/:id/attachments", post(messaging::pa_local::private_upload).layer(axum::extract::DefaultBodyLimit::max(kode_relay_protocol::MAX_ATTACHMENT_REQUEST_BYTES)))
+        .route("/api/v1/pa/incognito/:id/attachments/preview", post(messaging::pa_local::private_preview))
         .route("/api/v1/pa/incognito", post(messaging::pa_local::incognito))
         .route("/api/v1/pa/incognito/:id/messages", post(messaging::pa_local::incognito_message))
         .route("/api/v1/pa/incognito/:id", delete(messaging::pa_local::close_incognito))
@@ -2524,6 +2527,8 @@ fn is_control_line(role: &str, trimmed: &str) -> bool {
 
 #[derive(Deserialize)]
 struct InputReq {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<kode_relay_protocol::PaAttachmentRef>,
     text: Option<String>,
     bytes_b64: Option<String>,
     /// Optional delivery hint for runtime sessions; local PTY input ignores it.

@@ -18,7 +18,7 @@ use super::Hub;
 use crate::{ApiError, Ctx};
 
 mod experience;
-pub(crate) use experience::{incognito, incognito_message, close_incognito, reconcile, register_incognito, is_incognito};
+pub(crate) use experience::{private_upload, private_preview, incognito, incognito_message, close_incognito, reconcile, register_incognito, is_incognito};
 pub(super) use experience::learn;
 use experience::*;
 
@@ -710,7 +710,10 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
 
 #[derive(Deserialize)]
 pub(crate) struct MessageRequest {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<kode_relay_protocol::PaAttachmentRef>,
     mode: Option<String>,
+    #[serde(default)]
     text: String,
     client_msg_id: String,
     context_proposal_id: Option<String>,
@@ -724,7 +727,7 @@ pub(crate) async fn message(
     Extension(ctx): Extension<Arc<Ctx>>,
     Json(input): Json<MessageRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    if input.text.trim().is_empty()
+    if (input.text.trim().is_empty() && input.attachments.is_empty())
         || input.text.len() > 64 * 1024
         || input.client_msg_id.trim().is_empty()
         || input.client_msg_id.len() > 200
@@ -734,6 +737,7 @@ pub(crate) async fn message(
     let local = LocalStore::open(&ctx)?;
     kode_relay_protocol::InputMode::parse(input.mode.as_deref()).map_err(ApiError::BadRequest)?;
     let proposed = PaInboxMessage {
+        attachments: input.attachments,
         mode: input.mode,
         message_id: uuid::Uuid::new_v4().to_string(),
         client_msg_id: input.client_msg_id,
@@ -744,10 +748,29 @@ pub(crate) async fn message(
         model: input.model,
         reasoning_effort: input.reasoning_effort,
     };
+    if !proposed.attachments.is_empty() {
+        crate::attachments::validate(&crate::attachments::root(), &proposed.attachments)?;
+        if local.hub.is_none() { return Err(ApiError::BadRequest("pa_attachments_offline".into())); }
+    }
     let id = enqueue(&local.store, proposed.clone()).await?;
     let mut proposed = proposed;
     proposed.message_id = id.clone();
     let receipt = match &local.hub {
+        Some(hub) if !proposed.attachments.is_empty() => {
+            match dispatch(&ctx, hub, &proposed).await {
+                Ok(receipt) => Some(receipt),
+                Err(error) => {
+                    // Host files expire. Do not let a failed upload turn into a delayed send.
+                    let _write = WRITES.lock().await;
+                    let (revision, mut state) = load(&local.store)?;
+                    if !state.receipts.contains_key(&id) {
+                        state.inbox.retain(|item| item.message_id != id);
+                        save(&local.store, revision, &state)?;
+                    }
+                    return Err(error);
+                }
+            }
+        }
         Some(hub) => dispatch(&ctx, hub, &proposed).await.ok(),
         None => None,
     };
@@ -1110,6 +1133,7 @@ async fn apply_runtime(
 async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result<Value, ApiError> {
     use crate::hosted_sessions as hosted;
     let _dispatch = DISPATCH.lock().await;
+    crate::attachments::validate(&crate::attachments::root(), &message.attachments)?;
     sync_profile(ctx, &hub.store).await?;
     let state = {
         let _write = WRITES.lock().await;
@@ -1161,7 +1185,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
         let Json(mut session) = hosted::get_session_route(Extension(ctx.clone()), Path(id.clone())).await?;
         let send = |mode| hosted::post_input_route(
             Extension(ctx.clone()), Path(id.clone()),
-            Json(crate::InputReq { text: Some(prompt.clone()), bytes_b64: None, mode }),
+            Json(crate::InputReq { attachments: message.attachments.clone(), text: Some(prompt.clone()), bytes_b64: None, mode }),
         );
         let fallback = message.mode.as_deref() == Some("steer") && session["steering_available"] == false;
         let mut sent = send(if fallback { Some("queue".into()) } else { message.mode.clone() }).await;
@@ -1196,6 +1220,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
                 "idempotency_key": format!("pa-message-{}", message.message_id),
                 "title": super::pa_identity::name(ctx),
                 "prompt": prompt,
+                "attachments": message.attachments,
                 "backend_key": routed_key(&backend, runtime),
                 "runtime": runtime.unwrap_or("headless"),
                 "model": model,
@@ -1244,7 +1269,7 @@ async fn enqueue(store: &super::store::Store, message: PaInboxMessage) -> Result
         .iter()
         .find(|old| old.client_msg_id == message.client_msg_id)
     {
-        if old.text != message.text || old.mode != message.mode
+        if old.attachments != message.attachments || old.text != message.text || old.mode != message.mode
             || old.target_device_id != message.target_device_id
             || old.context_proposal_id != message.context_proposal_id
             || old.backend_key != message.backend_key
@@ -2340,6 +2365,7 @@ pub(crate) async fn review_local(
     let proposal = super::ext::pa_review(hub, id, &input.action, input.expected_version)?;
     if input.action == "discuss_with_pa" {
         let proposed = PaInboxMessage {
+            attachments: vec![],
             mode: None,
             message_id: uuid::Uuid::new_v4().to_string(),
             client_msg_id: uuid::Uuid::new_v4().to_string(),
@@ -2549,6 +2575,7 @@ pub(super) async fn deliver_git_delta(ctx: Arc<Ctx>, hub: Arc<Hub>) -> Result<()
         Extension(ctx),
         Path(id.clone()),
         Json(crate::InputReq {
+            attachments: vec![],
             text: Some(delta),
             bytes_b64: None,
             mode: None,

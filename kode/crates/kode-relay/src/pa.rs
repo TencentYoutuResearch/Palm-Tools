@@ -213,7 +213,10 @@ fn storage_error(error: anyhow::Error) -> ApiError {
 
 #[derive(serde::Deserialize)]
 pub(crate) struct MessageRequest {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<kode_relay_protocol::PaAttachmentRef>,
     mode: Option<String>,
+    #[serde(default)]
     text: String,
     client_msg_id: String,
     context_proposal_id: Option<String>,
@@ -268,7 +271,7 @@ fn send_message(
     use axum::http::StatusCode;
     use kode_relay_protocol::{PaInboxMessage, ServerFrame};
 
-    if request.text.trim().is_empty()
+    if (request.text.trim().is_empty() && request.attachments.is_empty())
         || request.text.len() > crate::MAX_TEXT_BYTES
         || request.client_msg_id.trim().is_empty()
         || request.client_msg_id.len() > 200
@@ -286,7 +289,16 @@ fn send_message(
     }
     let now = now_ms() as i64;
     kode_relay_protocol::InputMode::parse(request.mode.as_deref()).map_err(ApiError::BadRequest)?;
+    if !request.attachments.is_empty() {
+        let (state, _, _, _) = db.read_pa_state(&caller.user_id, now).map_err(storage_error)?;
+        let online = state.primary_device_id.as_ref().is_some_and(|id| {
+            request.target_device_id.as_ref().is_none_or(|target| target == id)
+                && tenant.devices.get(id).is_some_and(|device| device.agent.is_some())
+        });
+        if !online { return Err(ApiError::BadRequest("pa_attachments_offline".into())); }
+    }
     let desired = PaInboxMessage {
+        attachments: request.attachments,
         mode: request.mode,
         message_id: uuid::Uuid::new_v4().to_string(),
         client_msg_id: request.client_msg_id,
@@ -301,7 +313,7 @@ fn send_message(
         .queue_pa_message(&caller.user_id, &desired, now)
         .map_err(storage_error)?;
     if stored.client_msg_id == desired.client_msg_id
-        && (stored.text != desired.text || stored.mode != desired.mode
+        && (stored.attachments != desired.attachments || stored.text != desired.text || stored.mode != desired.mode
             || stored.target_device_id != desired.target_device_id
             || stored.context_proposal_id != desired.context_proposal_id
             || stored.backend_key != desired.backend_key
@@ -523,6 +535,7 @@ pub(crate) async fn review(
         let (code, Json(mut message)) = send_message(
             &caller,
             MessageRequest {
+                attachments: vec![],
                 mode: None,
                 text: format!(
                     "Discuss proposal {}. Evidence: {}",

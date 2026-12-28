@@ -191,14 +191,20 @@ String composeAttachmentMessage(String text, List<String> paths) {
 
 /// Splits a message into its typed text and attachment references.
 ({String text, List<AttachmentReference> attachments}) splitAttachmentMessage(
-  String message,
-) {
+  String message, {
+  Set<String> privatePaths = const {},
+}) {
   if (!message.contains(_referencePrefix)) {
     return (text: message, attachments: const []);
   }
   final kept = <String>[];
   final refs = <AttachmentReference>[];
   for (final line in message.split('\n')) {
+    if (line.startsWith(_referencePrefix) &&
+        privatePaths.contains(line.substring(_referencePrefix.length))) {
+      refs.add(AttachmentReference(line.substring(_referencePrefix.length)));
+      continue;
+    }
     final match = _referenceLine.firstMatch(line.trimRight());
     if (match != null) {
       refs.add(AttachmentReference(match.group(1)!));

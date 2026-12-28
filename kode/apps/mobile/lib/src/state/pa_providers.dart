@@ -612,6 +612,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
   }
 
   Future<PaMessageReceipt?> send({
+    List<Map<String, dynamic>> attachments = const [],
     String? mode,
     required String text,
     PaProposal? contextProposal,
@@ -621,7 +622,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
     String? reasoningEffort,
   }) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty) return null;
+    if (trimmed.isEmpty && attachments.isEmpty) return null;
     final api = ref.read(apiClientProvider);
     if (api == null) return null;
     final preferred = ref.read(paPreferredModelProvider);
@@ -631,7 +632,10 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
     final clientMsgId = ApiClient.newRequestId();
     final pending = PaChatEntry(
       clientMsgId: clientMsgId,
-      text: trimmed,
+      text: [
+        if (trimmed.isNotEmpty) trimmed,
+        for (final file in attachments) 'Attached file: ${file["path"]}',
+      ].join('\n'),
       status: 'sending',
       contextProposalId: contextProposal?.id,
       contextProposalTitle: contextProposal?.title,
@@ -640,6 +644,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
     state = [...state, pending];
     try {
       final receipt = await api.sendPaMessage(
+        attachments: attachments,
         mode: mode,
         text: trimmed,
         clientMsgId: clientMsgId,

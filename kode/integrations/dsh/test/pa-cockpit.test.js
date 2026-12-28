@@ -27,8 +27,8 @@ export {
   PA_QUICK_SUGGESTIONS,
   PA_EVOLUTION_CATEGORY_LABELS,
   PA_STYLES,
-  paPendingTotal,
-  paMergedPendingTotal,
+  paPendingTotal, paOfflineQueueCount,
+  paInboxReviewCount,
   isSessionPaPrivate,
   buildPrivateScopeUpdate,
   buildTasteSlotUpdate,
@@ -66,7 +66,6 @@ export {
   reconcilePaTimeline,
   groupPaTimelineTurns,
   resolvePaIdentity,
-  formatPaSidebarSubtitle,
   buildPaIdentityUpdate,
   hasPaLegacyMemoryContent,
   buildPaGitUpdate,
@@ -112,10 +111,12 @@ test('PA defines Plan A top tabs, Icon 1 starburst double-ring, 8 taste slots, a
 })
 
 test('PA pending badge total merges PA and local inbox tasks, and profile/review payloads match contract', () => {
-  assert.equal(mod.paPendingTotal({ pending_proposals_count: 3, pending_inbox_count: 2 }), 5)
+  assert.equal(mod.paPendingTotal({ pending_proposals_count: 3, pending_inbox_count: 2 }), 3)
+  assert.equal(mod.paOfflineQueueCount({pending_inbox_count: 2}), 2)
+  assert.equal(mod.stripPaProposalPrefix('<pa-profile-full id="x">hidden</pa-profile-full>Proposal context: p\n\nhello').text, 'hello')
   assert.equal(mod.paPendingTotal(null), 0)
-  assert.equal(mod.paMergedPendingTotal({ pending_proposals_count: 2, pending_inbox_count: 1 }, [{ id: 't1' }, { id: 't2' }]), 5)
-  assert.equal(mod.paMergedPendingTotal(null, [{ id: 't1' }]), 1)
+  assert.equal(mod.paInboxReviewCount({ pending_proposals_count: 2, pending_inbox_count: 1 }, [{ id: 't1' }, { id: 't2' }, { id: 't2' }]), 4)
+  assert.equal(mod.paInboxReviewCount(null, [{ id: 't1' }]), 1)
 
   assert.deepEqual(mod.buildTasteSlotUpdate({ version: 7 }, 'ui_visual', '  克制极简  '), {
     expected_version: 7,
@@ -632,7 +633,7 @@ test('PA consumes adjacent relay echoes once and preserves tool and attachment t
   }
 })
 
-test('PA identity, sidebar subtitle, and Git sync payload helpers follow Option B contract', async () => {
+test('PA identity and Git sync payload helpers follow Option B contract', async () => {
   assert.deepEqual(mod.resolvePaIdentity(null, null), {
     name: 'PA', avatar: null, avatarImage: null, sopRulesCount: 0,
   })
@@ -650,9 +651,6 @@ test('PA identity, sidebar subtitle, and Git sync payload helpers follow Option 
   assert.deepEqual(mod.resolvePaIdentity({ name: 'PA', avatar: 'gallery/fox' }, { name: '新替身', avatar: null, sop_rules_count: 5 }), {
     name: '新替身', avatar: null, avatarImage: null, sopRulesCount: 5,
   })
-
-  assert.equal(mod.formatPaSidebarSubtitle(12, 2), '已沉淀 12 条 SOP · 2 项提案待审')
-  assert.equal(mod.formatPaSidebarSubtitle(12, 0), '已沉淀 12 条 SOP · 运行就绪')
 
   assert.deepEqual(mod.buildPaIdentityUpdate({ version: 3 }, { name: '  阿诺  ', avatar: 'gallery/fox' }), {
     name: '阿诺', avatar: 'gallery/fox', expected_version: 3,
@@ -761,4 +759,22 @@ test('incognito keeps the main draft separate and busy Enter preserves IME handl
   assert.match(source, /'aria-expanded': traceOpen/)
   assert.match(source, /prefers-reduced-motion: no-preference/)
   assert.equal((source.match(/className: 'kode-pa-btn-sec', onClick: \(\) => openMemoryPage/g) ?? []).length, 2)
+})
+
+test('terminal activity and injected PA messages never show as work', () => {
+  const terminal = ['replied', 'rejected', 'expired'].map(status => ({ status }))
+  assert.equal(mod.collectPaInFlightActivity([{ active_contacts: terminal, partner_tasks: terminal }]).totalCount, 0)
+  for (const tag of ['pa-profile-delta', 'pa-profile-full', 'pa-task-reconcile', 'pa-reflection']) {
+    assert.equal(mod.stripPaProposalPrefix('<' + tag + ' version="2">a\nb</' + tag + '>').text, '')
+  }
+  assert.equal(mod.paInboxReviewCount({ pending_inbox_count: 9 }, []), 0)
+  assert.match(source, /!incognito && !contextProposal && totalPendingCount > 0 && h\('button'/)
+  assert.doesNotMatch(source, /querySelectorAll\('\.kode-pa-action-card'/)
+})
+
+test('partner cards hide workspace IDs and sidebar stays single-line', () => {
+  assert.doesNotMatch(source, /kode-pa-ws-(list|chip)|kode-pa-sidebar-card-sub|formatPaSidebarSubtitle/)
+  const id = 'de211275-0000-4000-9000-0123456789ab'
+  assert.equal(mod.collectPaMentionItems([{ device_id: 'pc', workspaces: [id] }]).length, 0)
+  assert.match(source, /kode-pa-sidebar-badge/)
 })

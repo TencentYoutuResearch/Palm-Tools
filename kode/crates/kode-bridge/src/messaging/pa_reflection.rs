@@ -567,6 +567,7 @@ pub(super) async fn run(
                 axum::Extension(ctx.clone()),
                 axum::extract::Path(id),
                 axum::Json(crate::InputReq {
+                    attachments: vec![],
                     text: Some(prompt),
                     bytes_b64: None,
                     mode: None,
