@@ -356,7 +356,17 @@ pub struct PaConfigSyncPatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaAttachmentRef {
+    pub path: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaInboxMessage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<PaAttachmentRef>,
     #[serde(default)]
     pub mode: Option<String>,
     pub message_id: String,
@@ -628,4 +638,19 @@ fn pa_file_limits_exclude_only_the_canonical_persona() {
     assert!(valid_pa_content("AGENT.md", &agent));
     assert!(!valid_pa_content("SOP.md", &agent));
     assert!(!valid_pa_content("AGENT.md", &(agent + "x")));
+}
+
+#[test]
+fn pa_inbox_attachment_only_and_legacy_messages_roundtrip() {
+    let mut wire = serde_json::json!({"message_id":"m","client_msg_id":"c","text":""});
+    let legacy: PaInboxMessage = serde_json::from_value(wire.clone()).unwrap();
+    assert!(legacy.attachments.is_empty());
+    assert!(serde_json::to_value(legacy).unwrap().get("attachments").is_none());
+    wire["attachments"] = serde_json::json!([{
+        "name":"pic.png","path":"/tmp/kode-attachments/abcdefgh/pic.png",
+        "mime":"image/png","size":123
+    }]);
+    let msg: PaInboxMessage = serde_json::from_value(wire.clone()).unwrap();
+    assert!(msg.text.is_empty());
+    assert_eq!(serde_json::to_value(msg).unwrap()["attachments"], wire["attachments"]);
 }
