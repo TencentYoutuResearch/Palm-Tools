@@ -68,13 +68,10 @@ struct Managed {
     child: Child,
     stdin: Option<ChildStdin>,
     running: Running,
+    on_exit: Option<Box<dyn FnOnce(u32) + Send>>,
 }
 
 impl Managed {
-    fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
-    }
-
     fn stop(&mut self) {
         stop_child(&mut self.child, self.stdin.take());
     }
@@ -97,7 +94,7 @@ fn stop_child(child: &mut Child, stdin: Option<ChildStdin>) {
 
 #[derive(Default)]
 pub struct Backends {
-    running: Mutex<HashMap<String, Managed>>,
+    running: Arc<Mutex<HashMap<String, Managed>>>,
     /// Serializes start per extension so two views opening at once share one
     /// child instead of racing two.
     starting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -112,19 +109,31 @@ pub struct Launch<'a> {
     /// Environment that is only worth producing for a new child, such as a
     /// freshly minted token (which revokes the previous one).
     pub spawn_env: Option<Box<dyn FnOnce() -> Result<Vec<(String, String)>, String> + 'a>>,
+    pub on_exit: Option<Box<dyn FnOnce(u32) + Send>>,
     pub on_progress: Box<dyn Fn(Progress) + Send + 'static>,
 }
 
 impl Backends {
     pub fn status(&self, id: &str) -> Option<Running> {
-        let mut running = self.running.lock();
-        let alive = running.get_mut(id).map(Managed::alive)?;
-        if alive {
-            running.get(id).map(|m| m.running.clone())
-        } else {
-            running.remove(id);
-            None
+        Self::poll(&self.running, id)
+    }
+
+    // Explicit stops remove the entry before closing stdin. Only a child
+    // still registered when reaped can trigger recovery.
+    fn poll(children: &Mutex<HashMap<String, Managed>>, id: &str) -> Option<Running> {
+        let mut children = children.lock();
+        let managed = children.get_mut(id)?;
+        let Ok(Some(status)) = managed.child.try_wait() else {
+            return Some(managed.running.clone());
+        };
+        let managed = children.remove(id)?;
+        drop(children);
+        let pid = managed.running.pid;
+        tracing::warn!(target: "extension", extension = %id, pid, %status, "extension backend exited unexpectedly");
+        if let Some(notify) = managed.on_exit {
+            notify(pid);
         }
+        None
     }
 
     pub fn logs(&self, id: &str) -> Vec<String> {
@@ -269,14 +278,27 @@ impl Backends {
         let running = Running { url, pid: child.id() };
         // The launch URL can carry a one-time login token.
         tracing::info!(target: "extension", extension = %id, pid = running.pid, elapsed_ms = started.elapsed().as_millis() as u64, "extension backend ready");
+        let watch = launch.on_exit.is_some();
         self.running.lock().insert(
-            id,
+            id.clone(),
             Managed {
                 child,
                 stdin,
                 running: running.clone(),
+                on_exit: launch.on_exit,
             },
         );
+        if watch {
+            let children = Arc::downgrade(&self.running);
+            let pid = running.pid;
+            thread::spawn(move || loop {
+                thread::sleep(Duration::from_secs(1));
+                let Some(children) = children.upgrade() else { break };
+                if Self::poll(&children, &id).is_none_or(|child| child.pid != pid) {
+                    break;
+                }
+            });
+        }
         Ok(running)
     }
 
@@ -903,6 +925,7 @@ mod tests {
             data_dir: dir.path(),
             env: vec![],
             spawn_env: None,
+            on_exit: None,
             on_progress: Box::new(|_| {}),
         });
         assert!(result.unwrap_err().contains("not ready within 1s"));
@@ -989,15 +1012,24 @@ read -r line
             })).unwrap();
             let backends = Backends::default();
             let (tx, rx) = mpsc::channel();
-            backends.ensure(Launch {
+            let (exit_tx, exit_rx) = mpsc::channel();
+            let running = backends.ensure(Launch {
                 manifest: &manifest,
                 dir: dir.path(),
                 data_dir: dir.path(),
                 env: vec![("KODE_UI_LOCALE".into(), locale.into())],
                 spawn_env: None,
+                on_exit: Some(Box::new(move |pid| exit_tx.send(pid).unwrap())),
                 on_progress: Box::new(move |progress| tx.send(progress).unwrap()),
             }).unwrap();
-            backends.stop(id);
+            if locale == "zh-CN" {
+                backends.running.lock().get_mut(id).unwrap().child.kill().unwrap();
+                assert_eq!(exit_rx.recv_timeout(Duration::from_secs(5)).unwrap(), running.pid);
+                assert!(backends.status(id).is_none());
+            } else {
+                backends.stop(id);
+            }
+            assert!(matches!(exit_rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
             if id == "kode.new-ui" {
                 let probe = rx.try_recv().unwrap();
                 assert_eq!((probe.step, probe.total), (Some(1), Some(6)));

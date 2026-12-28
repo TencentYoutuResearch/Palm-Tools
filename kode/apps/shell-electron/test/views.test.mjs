@@ -123,6 +123,7 @@ function createHarness({ hideDebounceMs = 25, resolveDelayMs = 0, loadController
         if (resolveDelayMs > 0) await new Promise(r => setTimeout(r, resolveDelayMs))
         return {
           url: backendUrl,
+          pid: resolveCount,
           contribution: { drag_region: null, html_attributes: {} },
         }
       }
@@ -919,4 +920,42 @@ test('extension-preload and embed.js forward sanitized wallpaper timing through 
 
   h.views.destroy()
   await Promise.all(diskWrites)
+})
+
+test('DSH crash recovery ignores stale exits, coalesces, rebinds direct guards and stops looping', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const h = createHarness({ dshOrigin: null })
+  t.after(() => h.views.destroy())
+  const id = 'kode.new-ui'
+  await h.views.show({ extension: id, view: 'dsh', rect: { x: 0, y: 0, width: 800, height: 600 } })
+  const record = h.views.get(id, 'dsh')
+  const wc = record.view.webContents
+  h.setBackend('http://127.0.0.1:7712/')
+  h.views.backendExited({ id, pid: 99 })
+  h.views.backendExited({ id: 'other', pid: 1 })
+  assert.equal(record.recoveryTimer, undefined)
+  for (const delay of [500, 2000, 8000]) {
+    const pid = record.pid
+    h.views.backendExited({ id, pid })
+    h.views.backendExited({ id, pid })
+    t.mock.timers.tick(delay)
+    await record.reconnecting
+    assert.equal(record.pid, pid + 1)
+  }
+  assert.equal(record.origin, 'http://127.0.0.1:7712')
+  for (const event of ['will-navigate', 'will-frame-navigate']) {
+    for (const port of [6712, 7712]) {
+      const e = { isMainFrame: false, url: 'http://127.0.0.1:' + port + '/', preventDefault() { this.blocked = true } }
+      wc.emit(event, e)
+      assert.equal(Boolean(e.blocked), port === 6712)
+    }
+  }
+  h.views.backendExited({ id, pid: record.pid })
+  assert.equal(record.recoveryTimer, undefined)
+  h.advanceNow(60001)
+  h.views.backendExited({ id, pid: record.pid })
+  assert.ok(record.recoveryTimer)
+  h.views.close(record)
+  t.mock.timers.tick(10000)
+  assert.equal(h.getResolveCount(), 4)
 })

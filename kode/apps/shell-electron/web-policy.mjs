@@ -7,7 +7,7 @@ export function guardSubframeNavigation(contents, origin) {
     if (url.protocol === 'data:' || url.protocol === 'blob:') return
     if (url.protocol === 'about:' && ['blank', 'srcdoc'].includes(url.pathname)) return
     if (url.protocol === 'kode-app:' && url.host === 'gui' && !url.username && !url.password) return
-    if (['http:', 'https:'].includes(url.protocol) && url.origin === origin && !url.username && !url.password) return
+    if (['http:', 'https:'].includes(url.protocol) && url.origin === (typeof origin === 'function' ? origin() : origin) && !url.username && !url.password) return
     event.preventDefault()
   }
   contents.on('will-frame-navigate', guard)
