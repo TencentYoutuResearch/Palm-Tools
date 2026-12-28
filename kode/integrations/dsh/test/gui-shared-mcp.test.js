@@ -44,7 +44,7 @@ test('GUI session MCP bootstraps its own identity and uses backend communication
     assert.equal(sent.result.isError, undefined)
     assert.equal(JSON.parse(sent.result.content[0].text).source.session_id, `kode:runtime:gui:${publicId}`)
     await checkMcpPages(call, admin, { node_id: projection.node_id ?? (await admin.call('/api/v1/messaging/node')).node_id, session_id: `kode:runtime:gui:${publicId}` }, target)
-    const proposal = await call('tools/call', { name: 'memory_propose', arguments: { scope: 'shared', body: `Shared MCP fixture ${randomUUID()} keeps proposals pending until user review.` } })
+    const proposal = await call('tools/call', { name: 'memory_propose', arguments: { scope: 'shared', why: 'Owner review is required.', rule: `Shared MCP fixture ${randomUUID()} keeps proposals pending until user review.` } })
     assert.equal(proposal.result.isError, undefined); assert.equal(JSON.parse(proposal.result.content[0].text).status, 'pending_review')
     const search = await call('tools/call', { name: 'memory_search', arguments: { query: 'Shared MCP fixture' } })
     assert.deepEqual(JSON.parse(search.result.content[0].text).hits, [])

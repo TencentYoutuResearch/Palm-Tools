@@ -15,6 +15,8 @@ pub struct ProposalDetails {
     pub applies_to: Vec<String>,
     pub subsystem: Option<String>,
     pub ttl_days: Option<u32>,
+    pub related: Vec<String>,
+    pub contradicts: Vec<String>,
 }
 
 impl MemoryStore {
@@ -146,6 +148,12 @@ impl MemoryStore {
             });
         }
         let _lock = self.lock_vault()?;
+        for peer in details.related.iter().chain(&details.contradicts) {
+            anyhow::ensure!(
+                self.replacement_target(peer, &scope_str)?.is_some(),
+                "relation target {peer} must be an active fact in the proposal scope"
+            );
+        }
         self.validate_replacement(supersedes.as_deref(), &scope_str)?;
         // Verified aliases only participate in duplicate checks. Replacements,
         // evidence merges and new drafts stay in the authorized write scope.
@@ -233,8 +241,8 @@ impl MemoryStore {
         };
         let hits = search_scope(&scope_str)?;
         let mut supersedes = supersedes;
-        let mut related: Vec<String> = Vec::new();
-        let mut dispute = false;
+        let mut related = details.related.clone();
+        let mut dispute = !details.contradicts.is_empty();
         let mut replaces_approved_core = false;
         let mut top_dup_similarity = None;
         if supersedes.is_none() && !force {
@@ -242,7 +250,7 @@ impl MemoryStore {
             top_dup_similarity = near.first().map(|candidate| candidate.similarity);
             // Two reviewed notes already disagree on this subject. The new text
             // picks a side, which is the owner's choice to make.
-            dispute = self.disputed(&near)?;
+            dispute |= self.disputed(&near)?;
             if let (false, Some(top)) = (dispute, near.first().cloned()) {
                 let same_rule = top.similarity >= DUP_THRESHOLD;
                 if same_rule && matches!(signal.trigger, Trigger::Review | Trigger::Agent) {
@@ -264,7 +272,7 @@ impl MemoryStore {
                     }
                 } else if same_rule {
                     return self.absorb(&top.id, author, session, &details);
-                } else {
+                } else if !related.contains(&top.id) {
                     related.push(top.id.clone());
                 }
             }
@@ -274,7 +282,11 @@ impl MemoryStore {
         }
         let auto_related: Vec<String> = select_auto_related(&hits, &tags)
             .into_iter()
-            .filter(|id| supersedes.as_deref() != Some(id.as_str()) && !related.contains(id))
+            .filter(|id| {
+                supersedes.as_deref() != Some(id.as_str())
+                    && !related.contains(id)
+                    && !details.contradicts.contains(id)
+            })
             .collect();
         related.extend(auto_related);
 
@@ -309,7 +321,7 @@ impl MemoryStore {
             paths_inferred,
             links: vec![],
             related,
-            contradicts: vec![],
+            contradicts: details.contradicts,
             tried: None,
             failed_because: None,
             use_instead: None,
@@ -778,6 +790,21 @@ impl ProposalDetails {
                 && self.applies_to.len() <= 16
                 && self.subsystem.as_ref().is_none_or(|s| s.len() <= 128),
             "too many memory references"
+        );
+        anyhow::ensure!(
+            self.related.len() <= 16 && self.contradicts.len() <= 16,
+            "too many memory relations"
+        );
+        for peers in [&mut self.related, &mut self.contradicts] {
+            for peer in peers.iter() {
+                persistence::check_id(peer)?;
+            }
+            peers.sort();
+            peers.dedup();
+        }
+        anyhow::ensure!(
+            self.related.iter().all(|peer| !self.contradicts.contains(peer)),
+            "a fact cannot be both related and contradicting"
         );
         anyhow::ensure!(self.ttl_days != Some(0), "ttl_days must be positive");
         for item in self.evidence.iter_mut().chain(&mut self.applies_to) {

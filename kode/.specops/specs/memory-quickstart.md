@@ -33,7 +33,7 @@ cargo build --locked -p kode-memory
 export KODE_MEMORY_ROOT="$(mktemp -d)"
 export PATH="$PWD/target/debug:$PATH"
 kode-memory init
-kode-memory propose "终端输出必须保留字节顺序" --scope project:demo \
+kode-memory propose --rule "终端输出必须保留字节顺序" --why "解析器依赖原始顺序" --scope project:demo \
     --kind invariant --tags terminal --rationale "回归测试可验证"
 kode-memory pending
 kode-memory search "终端输出" --scope project:demo

@@ -587,8 +587,10 @@ mod auto_digest_tests {
             assert!(AutoDigest::load().enabled);
             let tool = crate::mcp_server::localized_tool_specs().into_iter()
                 .find(|tool| tool["name"] == "memory_propose").unwrap();
-            assert!(tool["inputSchema"]["properties"]["body"]["description"]
-                .as_str().unwrap().contains(&format!("locale {locale}.")));
+            for field in ["rule", "why", "how", "title", "rationale", "evidence"] {
+                assert!(tool["inputSchema"]["properties"][field]["description"]
+                    .as_str().unwrap().contains(&format!("Write in locale {locale}. Preserve identifiers and links.")));
+            }
         }
         save_kode_locale(None).unwrap();
         assert_eq!(kode_locale(), None);

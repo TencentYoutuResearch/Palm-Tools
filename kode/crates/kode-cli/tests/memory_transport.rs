@@ -15,7 +15,7 @@ fn offline_memory_is_review_gated_and_durable() {
         ("memory_search", json!({"query":"fixture"})),
         (
             "memory_propose",
-            json!({"body":"Use the fixture for transport tests","evidence":["fixture"]}),
+            json!({"rule": "Use the fixture for transport tests", "why": "Verified by the fixture.","evidence":["fixture"]}),
         ),
     ] {
         writeln!(writer, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}})).unwrap();

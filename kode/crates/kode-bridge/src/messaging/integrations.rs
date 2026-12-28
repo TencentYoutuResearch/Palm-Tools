@@ -947,7 +947,7 @@ mod tests {
             "links":{"session-child":{"parent":"session-main","kind":"subtask"}}
         })).unwrap();
 
-        let args = json!({"scope":"bot:bot_builder","body":"Record the deployment checklist."});
+        let args = json!({"scope":"bot:bot_builder","rule": "Record the deployment checklist.", "why": "Verified by the fixture."});
         let routing = super::super::memory_routing::Routing::new(&hub, &vault);
         assert!(!routing.is_child("native-thread"));
         let result = tool(&hub, "session-main", "memory_propose", args.clone()).await.unwrap();
@@ -977,7 +977,7 @@ mod tests {
             store: tokio::sync::Mutex::new(kode_memory::MemoryStore::open(&root).unwrap()),
             budget: tokio::sync::Mutex::new(kode_memory::budget::BudgetStore::open(&root).unwrap()),
         }));
-        let proposed=tool(&hub,"session-author","memory_propose",json!({"scope":"shared","body":"Restart the device after changing the serial baud rate.","author":"forged-author"})).await.unwrap();
+        let proposed=tool(&hub,"session-author","memory_propose",json!({"scope":"shared","rule": "Restart the device after changing the serial baud rate.", "why": "Verified by the fixture.","author":"forged-author"})).await.unwrap();
         assert_eq!(proposed["status"], "pending_review");
         let found = tool(&hub, "reader", "memory_search", json!({"query":"baud"}))
             .await
@@ -1210,7 +1210,7 @@ mod tests {
             json!({
                 "scope": "shared",
                 "title": "Use serial reset",
-                "body": "Always cycle power after changing UART baud rate.",
+                "rule": "Always cycle power after changing UART baud rate.", "why": "Verified by the fixture.",
                 "tags": ["uart", "hardware"],
                 "rationale": "Verified on device M4"
             }),
@@ -1242,7 +1242,7 @@ mod tests {
         let waiting = kode_memory::budget::MAX_ENERGY - kode_memory::budget::COST_REVIEW;
         assert!((budget["energy"].as_f64().unwrap() as f32 - waiting).abs() < 0.05);
 
-        assert!(tool(&hub, "session-a", "memory_propose", json!({"body":"child"}))
+        assert!(tool(&hub, "session-a", "memory_propose", json!({"rule": "child", "why": "Verified by the fixture."}))
             .await.unwrap_err().to_string().contains("parent session"));
         let p2 = tool(
             &hub,
@@ -1250,7 +1250,7 @@ mod tests {
             "memory_propose",
             json!({
                 "scope": "shared",
-                "body": "Temporary debug note that should be rejected.",
+                "rule": "Temporary debug note that should be rejected.", "why": "Verified by the fixture.",
                 "tags": ["tmp"]
             }),
         )

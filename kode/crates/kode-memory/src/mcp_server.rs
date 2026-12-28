@@ -240,8 +240,14 @@ pub fn localized_tool_specs() -> Vec<Value> {
         .find(|tool| tool["name"] == "memory_propose")
     {
         if let Some(locale) = crate::runtime_context::AutoDigest::load().content_locale() {
-            proposal["inputSchema"]["properties"]["body"]["description"] =
-                json!(format!("Write the rule, title, rationale and evidence in locale {locale}. Use one rule and its concrete reason. Preserve identifiers and links."));
+            for field in ["rule", "why", "how", "title", "rationale", "evidence"] {
+                let description = &mut proposal["inputSchema"]["properties"][field]["description"];
+                let guidance = format!("Write in locale {locale}. Preserve identifiers and links.");
+                *description = json!(match description.as_str() {
+                    Some(existing) => format!("{existing} {guidance}"),
+                    None => guidance,
+                });
+            }
         }
     }
     tools
@@ -268,11 +274,11 @@ pub fn tool_specs() -> &'static [Value] {
             definition("memory_list_recent","List recently reviewed facts available to this session.",
                 json!({"scope":scope,"since_hours":{"type":"integer"},"limit":{"type":"integer"}}), &[], true),
             definition("memory_propose","Propose reusable knowledge for owner review. Search for duplicates first. Include evidence and rationale, never credentials. Omit scope to use the current workspace. Only supersede a reviewed fact in the same scope.",
-                json!({"scope":scope,"body":{"type":"string"},"title":{"type":"string","description":"Short topic phrase, up to 48 characters."},"tags":strings,
+                json!({"scope":scope,"rule":{"type":"string","minLength":1,"pattern":"\\S","description":"One actionable rule with clear boundaries."},"why":{"type":"string","minLength":1,"pattern":"\\S","description":"Concrete reason, risk, or evidence for the rule."},"how":{"type":"string","description":"Optional steps, commands, or fenced code blocks."},"title":{"type":"string","description":"Short topic phrase, up to 48 characters."},"tags":strings,
                     "kind":{"type":"string","enum":["gotcha","invariant","recipe","dead_end","preference"]},
                     "supersedes":{"type":"string"},"rationale":{"type":"string"},"confidence":{"type":"number","minimum":0,"maximum":1},
-                    "force":{"type":"boolean"},"applies_to":strings,"evidence":strings,"verified_by":strings,"ttl_days":{"type":"integer","minimum":1},"subsystem":{"type":"string"}
-                }), &["body"], false),
+                    "force":{"type":"boolean"},"applies_to":strings,"related":strings,"contradicts":strings,"evidence":strings,"verified_by":strings,"ttl_days":{"type":"integer","minimum":1},"subsystem":{"type":"string"}
+                }), &["rule", "why"], false),
             definition("memory_feedback","Record whether an observed fact helped or needs review. Never changes a fact directly.",
                 json!({"id":{"type":"string"},"useful":{"type":"boolean"}}), &["id","useful"], false),
             definition("memory_budget_status","Read the session's proposal budget and default scope.", json!({}), &[], true),
@@ -540,6 +546,16 @@ fn settle(budget: &mut BudgetStore, author: &str, outcome: &ProposeResult) -> Re
     budget.add(author, adjustment)
 }
 
+/// Render the canonical Markdown for a structured proposal.
+pub fn format_structured_memory_body(rule: &str, why: &str, how: Option<&str>) -> String {
+    let mut body = format!("**Rule:**\n{}\n\n**Why:**\n{}", rule.trim(), why.trim());
+    if let Some(how) = how.map(str::trim).filter(|how| !how.is_empty()) {
+        body.push_str("\n\n**How:**\n");
+        body.push_str(how);
+    }
+    body
+}
+
 /// Propose with a trusted host signal. `memory_propose` calls it with the
 /// `Agent` signal; the automatic digest passes what it observed. The signal
 /// never comes from `args`: model output must not be able to claim that the
@@ -549,6 +565,41 @@ pub async fn agent_propose(
     budget: &Mutex<BudgetStore>,
     identity: &AgentIdentity,
     args: &Value,
+    signal: Signal,
+) -> Result<Value> {
+    let required = |field: &str| {
+        args[field]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .with_context(|| {
+                format!("Pass non-empty rule and why strings and optional how. Invalid or missing {field}.")
+            })
+    };
+    let rule = required("rule")?;
+    let why = required("why")?;
+    if args.get("body").is_some() {
+        bail!("Pass rule and why with optional how. The body parameter is unsupported.");
+    }
+    let how = args
+        .get("how")
+        .map(|value| value.as_str().context("how must be a string"))
+        .transpose()?;
+    let body = format_structured_memory_body(rule, why, how);
+    let mut args = args.clone();
+    if args["title"].as_str().is_none_or(|title| title.trim().is_empty()) {
+        args["title"] = json!(rule.lines().next());
+    }
+    propose_host_observation(store, budget, identity, &args, &body, signal).await
+}
+
+/// Submit text composed by the host from an observed user statement.
+pub async fn propose_host_observation(
+    store: &Mutex<MemoryStore>,
+    budget: &Mutex<BudgetStore>,
+    identity: &AgentIdentity,
+    args: &Value,
+    body: &str,
     mut signal: Signal,
 ) -> Result<Value> {
     for field in ["signal", "trigger", "trigger_source", "quote", "topic_key"] {
@@ -556,10 +607,6 @@ pub async fn agent_propose(
             bail!("{field} is assigned by the host, not by the caller");
         }
     }
-    let body = args["body"]
-        .as_str()
-        .filter(|value| !value.trim().is_empty())
-        .context("body is required")?;
     if body.len() > 6000 {
         bail!("Memory proposal is too long (maximum 6000 bytes)")
     }
@@ -818,7 +865,7 @@ mod tests {
         let err = agent_tool(
             "memory_propose",
             &json!({
-                "scope": "project:other", "body": "Reject writing into an inherited workspace"
+                "scope": "project:other", "rule": "Reject writing into an inherited workspace", "why": "Verified by the fixture."
             }),
             &state.store,
             &state.budget,
@@ -832,6 +879,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn proposal_requires_structured_fields_and_preserves_markdown() {
+        let (_dir, state) = test_state();
+        let invoke = |args: Value| {
+            handle("tools/call", json!({"name":"memory_propose","arguments":args}), Some(&state))
+        };
+        for args in [
+            json!({"why":"Prevent stale reads."}),
+            json!({"rule":"Refresh before reading."}),
+            json!({"rule":" \t", "why":"Prevent stale reads."}),
+            json!({"rule":"Refresh before reading.", "why":" \n"}),
+            json!({"body":"Refresh before reading."}),
+        ] {
+            let error = invoke(args).await.unwrap_err();
+            assert!(error.to_string().contains("non-empty rule and why"), "{error}");
+        }
+        for (args, expected) in [
+            (
+                json!({"rule":" Refresh before reading. ", "why":" Prevent stale reads. "}),
+                "**Rule:**\nRefresh before reading.\n\n**Why:**\nPrevent stale reads.",
+            ),
+            (
+                json!({"rule":"Lock the writer.", "why":"Prevent lost updates.", "how":"  1. Lock.\n2. Update.\n\n```sh\nsave\n```  "}),
+                "**Rule:**\nLock the writer.\n\n**Why:**\nPrevent lost updates.\n\n**How:**\n1. Lock.\n2. Update.\n\n```sh\nsave\n```",
+            ),
+        ] {
+            let result = invoke(args).await.unwrap().unwrap();
+            let data: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            let fact = state.store.lock().await.read(data["id"].as_str().unwrap()).unwrap();
+            assert_eq!(fact.body, expected);
+        }
+    }
+
+    #[test]
+    fn legacy_markdown_is_searchable_without_rewriting_the_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = "Use the historical serial fixture. **How to apply:** Reset the terminal.";
+        let id = MemoryStore::open(dir.path()).unwrap()
+            .write_for_test("fixture", None, Scope::Shared, body, vec![], None).unwrap();
+        let path = crate::store::fact_path(dir.path(), &id, None);
+        let bytes = std::fs::read(&path).unwrap();
+        let store = MemoryStore::open(dir.path()).unwrap();
+        assert_eq!(store.read(&id).unwrap().body, body);
+        assert!(store.search("historical serial fixture", Some("shared"), 5, false).unwrap()
+            .iter().any(|hit| hit.id == id));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[tokio::test]
     async fn session_controls_scope_and_proposal_attribution() {
         let (_dir, state) = test_state();
         let invoke = |name: &str, args: Value| {
@@ -841,7 +936,7 @@ mod tests {
                 Some(&state),
             )
         };
-        let out = invoke("memory_propose", json!({"body":"Record the serial reset after changing baud rate","author":"forged","session":"forged","evidence":["fixture.rs:12"],"applies_to":["src/**"],"subsystem":"serial","ttl_days":42,"verified_by":["tests/serial.rs"]})).await.unwrap().unwrap();
+        let out = invoke("memory_propose", json!({"rule": "Record the serial reset after changing baud rate", "why": "Verified by the fixture.","author":"forged","session":"forged","evidence":["fixture.rs:12"],"applies_to":["src/**"],"subsystem":"serial","ttl_days":42,"verified_by":["tests/serial.rs"]})).await.unwrap().unwrap();
         let data: Value =
             serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
         // Without a host signal this is the agent's own inference: it is
@@ -874,7 +969,7 @@ mod tests {
         ] {
             assert!(invoke(
                 name,
-                json!({"scope":"project:foreign","query":"record","body":"Do not store me"})
+                json!({"scope":"project:foreign","query":"record","rule": "Do not store me", "why": "Verified by the fixture."})
             )
             .await
             .is_err());
@@ -882,7 +977,7 @@ mod tests {
         // Model output cannot claim that the user said something.
         let forged = invoke(
             "memory_propose",
-            json!({"body":"Always reset the port","trigger_source":"user_norm"}),
+            json!({"rule": "Always reset the port", "why": "Verified by the fixture.","trigger_source":"user_norm"}),
         )
         .await
         .unwrap_err();
@@ -899,7 +994,7 @@ mod tests {
         // Shared rules are the one thing an agent can never admit on its own.
         let shared = invoke(
             "memory_propose",
-            json!({"body":"Always quote identifiers in release notes","scope":"shared"}),
+            json!({"rule": "Always quote identifiers in release notes", "why": "Verified by the fixture.","scope":"shared"}),
         )
         .await
         .unwrap()
@@ -1081,6 +1176,8 @@ mod tests {
             .iter()
             .find(|tool| tool["name"] == "memory_propose")
             .unwrap();
+        assert_eq!(propose["inputSchema"]["required"], json!(["rule", "why"]));
+        assert!(propose["inputSchema"]["properties"].get("body").is_none());
         assert_eq!(propose["annotations"]["readOnlyHint"], false);
         assert_eq!(propose["annotations"]["destructiveHint"], false);
     }

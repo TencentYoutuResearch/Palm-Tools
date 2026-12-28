@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { setImmediate as tick } from 'node:timers/promises'
 import { DigestQueue, normWindow, sanitize, signals } from '../src/auto-digest.js'
 
-const result = JSON.stringify([{ body: 'Use a lock to serialize writes.', confidence: .91, evidence: ['Concurrent fixture passed'] }])
+const result = JSON.stringify([{ why: 'Avoid lost writes.', rule: 'Use a lock to serialize writes.', confidence: .91, evidence: ['Concurrent fixture passed'] }])
 function fixture(sample = async () => result) {
   const config = { enabled: true, idle_minutes: 10 }
   const calls = [], logs = [], samples = []
@@ -38,7 +38,7 @@ test('sampling keeps its byte budget and uses the host-resolved memory language'
   let instruction
   const f = fixture(async (_profile, _cwd, _model, _input, prompt) => {
     instruction = prompt
-    return JSON.stringify([{ title: 'Fichier de verrouillage', body: 'Verrouiller le fichier.', evidence: ['Test réussi'], confidence: .95 }])
+    return JSON.stringify([{ title: 'Fichier de verrouillage', why: 'Éviter les pertes.', rule: 'Verrouiller le fichier.', evidence: ['Test réussi'], confidence: .95 }])
   })
   const digest = f.turn.service.digest
   f.turn.service.digest = async input => ({ ...await digest(input), content_locale: 'fr' })
@@ -50,6 +50,27 @@ test('sampling keeps its byte budget and uses the host-resolved memory language'
   assert.ok(Buffer.byteLength(f.samples[0]) <= 2400)
   assert.match(instruction, /locale fr/)
   assert.equal(f.calls.at(-1).draft.title, 'Fichier de verrouillage')
+})
+
+test('sampling rejects incomplete drafts and preserves how Markdown', async () => {
+  const valid = JSON.parse(result)[0]
+  for (const draft of [
+    { ...valid, rule: undefined },
+    { ...valid, why: undefined },
+    { ...valid, why: '  ' },
+    { body: valid.rule, confidence: valid.confidence, evidence: valid.evidence },
+  ]) {
+    const f = fixture(async () => JSON.stringify([draft]))
+    await f.send()
+    await f.send(true)
+    assert.equal(f.logs.at(-1).reason, 'invalid_schema')
+    assert.ok(f.calls.every(call => !call.draft))
+  }
+  const how = '1. Lock.\n2. Run:\n\n```sh\n  save\n```'
+  const f = fixture(async () => JSON.stringify([{ ...valid, how: '  ' + how + '  ' }]))
+  await f.send()
+  await f.send(true)
+  assert.equal(f.calls.at(-1).draft.how, how)
 })
 
 test('off creates no job, service calls or samples and records the policy decision', async () => {
@@ -339,7 +360,7 @@ test('child history is read only after authorization and manual proposals are de
     reads++
     return { events: [
       { type: 'tool/call', data: { callId: 'proposal', name: 'memory_propose',
-        arguments: JSON.stringify({ body: JSON.parse(result)[0].body }) } },
+        arguments: JSON.stringify({ rule: JSON.parse(result)[0].rule, why: JSON.parse(result)[0].why }) } },
       { type: 'tool/result', data: { message: { toolCallId: 'proposal', isError: false } } },
     ] }
   }
@@ -564,14 +585,14 @@ test('sanitizing a partner report retains engineering paths, SHA and prose after
 })
 
 test('child digest accepts normalized path and Token evidence', async () => {
-  const draft = { body: 'Guard   Viewport.syncScrollArea in kode/apps/gui/src/lib/Terminal.svelte.', evidence: [' Token 消耗 0 tok\nVerified against ' + revision], confidence: .93 }
+  const draft = { why: 'Prevent stale state.', rule: 'Guard   Viewport.syncScrollArea in kode/apps/gui/src/lib/Terminal.svelte.', evidence: [' Token 消耗 0 tok\nVerified against ' + revision], confidence: .93 }
   const f = fixture(async () => JSON.stringify([draft]))
   f.turn.messages = [relayInput({ id: 'engineering', in_reply_to: 'task', source: { node_id: 'n', session_id: 'child-id' }, content: engineeringReport }, 'engineering-input')]
   await f.send()
   assert.equal(f.logs.at(-1).reason, 'submitted')
   assert.match(f.samples[0], /Viewport.syncScrollArea.*pull\/224.*owner_token/)
   assert.doesNotMatch(f.samples[0], /secret-value/)
-  assert.equal(f.calls.at(-1).draft.body, 'Guard Viewport.syncScrollArea in kode/apps/gui/src/lib/Terminal.svelte.')
+  assert.equal(f.calls.at(-1).draft.rule, 'Guard Viewport.syncScrollArea in kode/apps/gui/src/lib/Terminal.svelte.')
   assert.equal(f.calls.at(-1).draft.evidence[0], 'Token 消耗 0 tok Verified against ' + revision)
 })
 
@@ -631,7 +652,7 @@ test('successful parent proposal skips sampling the same child report and its re
   const f = fixture()
   f.turn.events = [
     { seq: 1, type: 'user/message' },
-    { seq: 2, type: 'tool/call', data: { name: 'memory_propose', callId: 'proposal', arguments: '{"body":"Retain the invariant."}' } },
+    { seq: 2, type: 'tool/call', data: { name: 'memory_propose', callId: 'proposal', arguments: '{"rule":"Retain the invariant.","why":"Avoid regressions."}' } },
     { seq: 3, type: 'tool/result', data: { message: { isError: false, toolCallId: 'proposal' } } },
   ]
   f.turn.messages = [relayInput({ id: 'already-proposed', source: { node_id: 'n', session_id: 'child-id' },
