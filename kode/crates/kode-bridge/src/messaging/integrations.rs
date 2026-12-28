@@ -533,7 +533,7 @@ pub async fn memory_pending(hub: &Hub, scope: Option<&str>) -> Result<Value> {
         let items: Vec<Value> = pending
             .into_iter()
             .map(|(p, superseded_body)| {
-                let energy = budget.current_energy(&p.meta.author);
+                let energy = budget.peek_energy(&p.meta.author);
                 json!({
                     "id": p.meta.id,
                     "title": p.meta.title.as_deref().map(kode_memory::store::short_memory_title),
@@ -566,6 +566,47 @@ pub async fn memory_pending(hub: &Hub, scope: Option<&str>) -> Result<Value> {
             Some(bot) => vec![(bot.to_owned(), budget.peek_energy(bot))],
             None => budget.iter_authors(),
         };
+        let mut canonical = std::collections::HashMap::<String, f32>::new();
+        for (author, energy) in authors {
+            let key = match author.as_str() {
+                "auto_digest" | "shared" => author,
+                _ if author.starts_with("auto_digest:") => "auto_digest".to_owned(),
+                _ => {
+                    let resolved = routing.resolve(&author).0;
+                    if resolved.starts_with("bot:") || resolved.starts_with("project:") {
+                        resolved
+                    } else if author.starts_with("bot:") || author.starts_with("project:") {
+                        author
+                    } else {
+                        "shared".to_owned()
+                    }
+                }
+            };
+            canonical
+                .entry(key)
+                .and_modify(|existing| *existing = existing.min(energy))
+                .or_insert(energy);
+        }
+        let rank = |author: &str| match author {
+            _ if author.starts_with("bot:") => 0,
+            "auto_digest" => 1,
+            _ if author.starts_with("project:") => 2,
+            _ => 3,
+        };
+        let mut authors: Vec<_> = canonical.into_iter().collect();
+        authors.sort_by(|(a, a_energy), (b, b_energy)| {
+            (*a_energy >= max_energy)
+                .cmp(&(*b_energy >= max_energy))
+                .then_with(|| {
+                    if *a_energy < max_energy && *b_energy < max_energy {
+                        a_energy.total_cmp(b_energy)
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| rank(a).cmp(&rank(b)))
+                .then_with(|| a.cmp(b))
+        });
         let energy_by_author: Vec<Value> = authors
             .into_iter()
             .map(|(author, energy)| json!({"author": author, "energy": energy, "max": max_energy, "subject": routing.presentation(&author)}))
@@ -1082,6 +1123,63 @@ mod tests {
         tool(&hub, "agent-c", "memory_read", json!({"id": id})).await.unwrap();
         let facts = memory_facts(&hub, None, None, 50).await.unwrap();
         assert_eq!(facts["facts"][0]["recall_count"], 3);
+    }
+
+    #[tokio::test]
+    async fn memory_pending_groups_aliases_and_sorts_depleted_budgets_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::build_test_ctx(Default::default(), "admin-secret".into());
+        let hub = Hub::open(
+            super::super::Config {
+                node_id: "memory-energy-test".into(),
+                database: dir.path().join("budget-test.sqlite"),
+                peers: vec![],
+            },
+            &ctx,
+        )
+        .unwrap();
+        let root = dir.path().join("memory");
+        let memory = Arc::new(crate::MemoryHandle {
+            root: root.clone(),
+            store: tokio::sync::Mutex::new(kode_memory::MemoryStore::open(&root).unwrap()),
+            budget: tokio::sync::Mutex::new(kode_memory::budget::BudgetStore::open(&root).unwrap()),
+        });
+        *hub.memory.lock() = Some(memory.clone());
+        let roster = hub.store.document("bots").unwrap();
+        hub.store.save_document("bots", roster["revision"].as_u64().unwrap(), json!({
+            "bots": [{"id": "bot_example", "name": "Example", "backend_key": "codex"}],
+            "adopted": {"session-alias": "bot_example"}
+        })).unwrap();
+        memory.store.lock().await.propose(
+            "bot:untracked", None, kode_memory::Scope::Shared,
+            "Check that listing an untracked proposal leaves the budget alone.",
+            vec![], None, None, None, false, None, None,
+        ).unwrap();
+        let pending = memory_pending(&hub, None).await.unwrap();
+        assert_eq!(pending["pending"][0]["author_energy"], kode_memory::budget::MAX_ENERGY);
+        assert_eq!(pending["energy_by_author"], json!([]));
+        let path = root.join(".kode").join("budget.json");
+        assert!(!path.exists());
+
+        // Simulate rows written by another process after the routing migration.
+        {
+            let mut budget = memory.budget.lock().await;
+            for author in ["bot:bot_example", "bot:a", "auto_digest", "project:demo", "shared"] {
+                budget.add(author, 0.0).unwrap();
+            }
+            budget.try_charge("session-alias", 2.0).unwrap();
+            budget.try_charge("project:depleted", 5.0).unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let pending = memory_pending(&hub, None).await.unwrap();
+        let rows = pending["energy_by_author"].as_array().unwrap();
+        let authors: Vec<_> = rows.iter().map(|row| row["author"].as_str().unwrap()).collect();
+        assert_eq!(
+            authors,
+            ["project:depleted", "bot:bot_example", "bot:a", "auto_digest", "project:demo", "shared"]
+        );
+        assert!(rows[1]["energy"].as_f64().unwrap() < 14.0);
+        assert_eq!(std::fs::read(path).unwrap(), before);
     }
 
     #[tokio::test]

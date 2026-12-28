@@ -635,6 +635,12 @@ impl Routing {
     }
 
     pub fn presentation(&self, key: &str) -> Value {
+        if key == "auto_digest" {
+            return json!({"type": "auto_digest"});
+        }
+        if key == "shared" {
+            return json!({"type": "project", "project_name": "shared"});
+        }
         let key = key.strip_prefix("auto_digest:").unwrap_or(key);
         if let Some(id) = key.strip_prefix("bot:") {
             let bot = self.bot(id);
@@ -995,18 +1001,33 @@ mod tests {
     }
 
     #[test]
+    fn presents_canonical_budget_subjects_and_legacy_digest_provenance() {
+        let routing = Routing::default();
+        assert_eq!(routing.presentation("auto_digest"), json!({"type": "auto_digest"}));
+        assert_eq!(
+            routing.presentation("shared"),
+            json!({"type": "project", "project_name": "shared"})
+        );
+        assert_eq!(routing.presentation("codebuddy")["project_name"], Value::Null);
+        assert_eq!(
+            routing.presentation("auto_digest:bot:demo"),
+            routing.presentation("bot:demo")
+        );
+    }
+
+    #[test]
     fn merges_budget_charges_once() {
         let dir = tempfile::tempdir().unwrap();
         let mut budget = kode_memory::budget::BudgetStore::open(dir.path()).unwrap();
         budget.try_charge("child", 1.0).unwrap();
-        budget.try_charge("root", 2.0).unwrap();
-        let route = |_: &str| "root".to_owned();
+        budget.try_charge("bot:root", 2.0).unwrap();
+        let route = |_: &str| "bot:root".to_owned();
         budget.route_authors(route).unwrap();
         budget.route_authors(route).unwrap();
         let mut budget = kode_memory::budget::BudgetStore::open(dir.path()).unwrap();
         let rows = budget.iter_authors();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].0, "root");
+        assert_eq!(rows[0].0, "bot:root");
         assert!((rows[0].1 - 12.0).abs() < 0.01);
     }
 }
