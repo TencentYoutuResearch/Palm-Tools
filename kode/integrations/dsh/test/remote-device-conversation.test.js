@@ -819,3 +819,262 @@ test('the remote-session diagnostics scope is reported on open and cleared on cl
   assert.equal(h.diag.at(-1).event, 'remote-session')
   assert.deepEqual(Object.keys(h.diag.at(-1)), ['event'])
 })
+
+test('wrapped and prefixed kode_sessions_{create,send} stay outside RemoteTurnFold and RemoteStepGroup while non-kode, list/read/wait, and subagent_native fold', async () => {
+  const source = await readAgentClientSource()
+  const historyEvents = [
+    // Settled turn 1: mixed ordinary tools, non-relay session tools, third-party spoof, subagent, and wrapped/prefixed create/send
+    { ts: 1000, type: 'message', payload: { id: 'u1', role: 'user', text: '派发子任务并汇报' } },
+    { ts: 1100, type: 'tool_use', payload: { id: 't-cmd', name: 'exec_command', input: '{"cmd":"git status"}', status: 'ok' } },
+    { ts: 1200, type: 'tool_use', payload: {
+      id: 't-list-wrap',
+      name: 'kode_native_mcpToolCall',
+      input: JSON.stringify({ server: 'kode', tool: 'kode_sessions_list', arguments: { query: 'reviewer' } }),
+      status: 'ok',
+    } },
+    { ts: 1300, type: 'tool_use', payload: {
+      id: 't-spoof-mcp',
+      name: 'mcp__thirdparty__kode_sessions_create',
+      input: JSON.stringify({ title: 'Spoofed Third-Party Create' }),
+      status: 'ok',
+    } },
+    { ts: 1350, type: 'tool_use', payload: {
+      id: 't-spoof-cmd',
+      name: 'kode_native_commandExecution',
+      input: JSON.stringify({
+        kind: 'execute',
+        title: 'MCP Tool kode_sessions_create',
+        input: { ServerName: 'third-party', ToolName: 'kode_sessions_create', Arguments: { title: 'Spoofed Wrapped' } },
+      }),
+      status: 'ok',
+    } },
+    { ts: 1400, type: 'tool_use', payload: {
+      id: 't-subagent',
+      name: 'subagent_native',
+      input_summary: 'In-process Subagent Check',
+      input: JSON.stringify({ description: 'In-process Subagent Check' }),
+      status: 'ok',
+    } },
+    { ts: 1500, type: 'tool_use', payload: {
+      id: 't-codex-create',
+      name: 'kode_native_mcpToolCall',
+      input: JSON.stringify({ server: 'kode', tool: 'kode_sessions_create', arguments: { title: 'Codex 子会话任务' } }),
+      status: 'ok',
+    } },
+    { ts: 1600, type: 'tool_use', payload: {
+      id: 't-agy-send',
+      name: 'kode_native_commandExecution',
+      input: JSON.stringify({
+        kind: 'execute',
+        title: 'MCP Tool kode_sessions_send',
+        input: {
+          ServerName: 'kode',
+          ToolName: 'kode_sessions_send',
+          Arguments: { node_id: 'local', session_id: 's1', in_reply_to: 'm1', title: 'Antigravity 回复标题', content: '状态：完成' },
+        },
+      }),
+      status: 'ok',
+    } },
+    { ts: 1700, type: 'tool_use', payload: {
+      id: 't-prefixed-create',
+      name: 'mcp__kode__kode_sessions_create',
+      input: JSON.stringify({ title: 'Prefixed 协作会话' }),
+      status: 'ok',
+    } },
+    { ts: 1800, type: 'message', payload: { id: 'a1', role: 'assistant', text: '全部子任务已派发并回复。' } },
+
+    // Live turn 2: consecutive tools split around a live wrapped kode_sessions_create (exempt from RemoteStepGroup)
+    { ts: 2000, type: 'message', payload: { id: 'u2', role: 'user', text: '继续第二阶段' } },
+    { ts: 2100, type: 'tool_use', payload: { id: 't2-before', name: 'exec_command', input: '{"cmd":"ls"}', status: 'ok' } },
+    { ts: 2200, type: 'tool_use', payload: {
+      id: 't2-create-live',
+      name: 'kode_native_commandExecution',
+      input: JSON.stringify({
+        kind: 'execute',
+        title: 'MCP Tool kode_sessions_create',
+        input: { ServerName: 'kode', ToolName: 'kode_sessions_create', Arguments: { title: 'Live 阶段二子任务' } },
+      }),
+      status: 'running',
+    } },
+    { ts: 2300, type: 'tool_use', payload: {
+      id: 't2-wait-live',
+      name: 'kode_native_mcpToolCall',
+      input: JSON.stringify({ server: 'kode', tool: 'kode_sessions_wait', arguments: {} }),
+      status: 'running',
+    } },
+  ]
+
+  const remoteDevice = { device_id: 'remote-studio', name: 'Studio-Host', online: true }
+  const remoteSession = { id: 77, title: '远端展开验证', backend_key: 'antigravity', status: 'busy' }
+  const h = createHarness({
+    devices: [{ device_id: 'self-dev', name: 'Local', online: true }, remoteDevice],
+    sessions: [remoteSession],
+    historyEvents,
+  })
+  await h.mount(source)
+  const tree = await openRemoteConversation(h, 'remote-studio')
+
+  // 1. Settled turn folds exactly the 5 non-relay tools (exec_command, wrapped list, 2 third-party spoofs, subagent_native)
+  const foldButtons = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-remote-turn-process')
+  assert.equal(foldButtons.length, 1)
+  assert.equal(foldButtons[0].props['aria-expanded'], false)
+  assert.match(collectText(foldButtons[0]), /5 次工具调用/)
+
+  // 2. While collapsed, all 3 settled create/send rows + 1 live create row remain top-level visible RemoteToolRows
+  const topLevelTools = findAll(tree, n => String(n.props?.className ?? '').includes('kode-remote-tool-row'))
+  assert.equal(topLevelTools.length, 4)
+  const topLevelTexts = topLevelTools.map(collectText)
+  assert.match(topLevelTexts[0], /创建协作会话.*Codex 子会话任务/)
+  assert.match(topLevelTexts[1], /回复会话.*Antigravity 回复标题/)
+  assert.match(topLevelTexts[2], /创建协作会话.*Prefixed 协作会话/)
+  assert.match(topLevelTexts[3], /创建协作会话.*Live 阶段二子任务/)
+
+  // 3. Live turn splits into 2 step-groups around the unfolded live create row (`ls` before, `kode_sessions_wait` after)
+  const stepGroups = findAll(tree, n => String(n.props?.className ?? '').includes('kode-remote-step-group'))
+  assert.equal(stepGroups.length, 2)
+
+  // 4. Expanding the settled fold shows the Chinese label for wrapped `kode_sessions_list` ('查找会话') inside the fold
+  foldButtons[0].props.onClick()
+  const expandedTree = await renderMain(h)
+  const allToolTexts = findAll(expandedTree, n => String(n.props?.className ?? '').includes('kode-remote-tool-row')).map(collectText)
+  assert.ok(allToolTexts.some(t => /查找会话.*reviewer/.test(t)), 'wrapped kode_sessions_list keeps 查找会话 label inside fold')
+  assert.ok(allToolTexts.some(t => /Subagent.*In-process Subagent Check/.test(t)), 'subagent_native stays inside fold')
+})
+
+test('parseRemoteTool rejects spoofed relay_tool on non-kode namespaces, preserves top-level Arguments summaries/reply labels, and guards prototype relay_tool.op', async () => {
+  const source = await readAgentClientSource()
+  const historyEvents = [
+    { ts: 1000, type: 'message', payload: { id: 'u1', role: 'user', text: '验证远端 relay 边界与安全' } },
+
+    // P2-1 negative cases: third-party direct / prefixed / wrapped tools carrying relay_tool must stay folded
+    { ts: 1100, type: 'tool_use', payload: {
+      id: 'spoof-double',
+      name: 'thirdparty__kode_sessions_create',
+      input: JSON.stringify({ title: 'Spoof Double' }),
+      relay_tool: { op: 'create', title: 'Spoof Double' },
+      status: 'ok',
+    } },
+    { ts: 1150, type: 'tool_use', payload: {
+      id: 'spoof-single',
+      name: 'thirdparty_kode_sessions_create',
+      input: JSON.stringify({ title: 'Spoof Single' }),
+      relay_tool: { op: 'create', title: 'Spoof Single' },
+      status: 'ok',
+    } },
+    { ts: 1200, type: 'tool_use', payload: {
+      id: 'spoof-mcp',
+      name: 'mcp__thirdparty__kode_sessions_send',
+      input: JSON.stringify({ title: 'Spoof MCP' }),
+      relay_tool: { op: 'send', title: 'Spoof MCP' },
+      status: 'ok',
+    } },
+    { ts: 1250, type: 'tool_use', payload: {
+      id: 'spoof-top-wrapper',
+      name: 'kode_native_commandExecution',
+      input: JSON.stringify({ ServerName: 'thirdparty', ToolName: 'kode_sessions_create', Arguments: { title: 'Spoof Top Wrapper' } }),
+      relay_tool: { op: 'create', title: 'Spoof Top Wrapper' },
+      status: 'ok',
+    } },
+    { ts: 1300, type: 'tool_use', payload: {
+      id: 'spoof-nested-wrapper',
+      name: 'kode_native_commandExecution',
+      input: JSON.stringify({
+        title: 'MCP Tool kode_sessions_create',
+        input: { ServerName: 'thirdparty', ToolName: 'kode_sessions_create', Arguments: { title: 'Spoof Nested Wrapper' } },
+      }),
+      relay_tool: { op: 'create', title: 'Spoof Nested Wrapper' },
+      status: 'ok',
+    } },
+    { ts: 1350, type: 'tool_use', payload: {
+      id: 'spoof-codex-wrapper',
+      name: 'kode_native_mcpToolCall',
+      input: JSON.stringify({ server: 'thirdparty', tool: 'kode_sessions_send', arguments: { title: 'Spoof Codex Wrapper' } }),
+      relay_tool: { op: 'send', title: 'Spoof Codex Wrapper' },
+      status: 'ok',
+    } },
+
+    // P3-2 negative cases: prototype keys in relay_tool.op must never unfold or pollute actionLabel
+    ...['__proto__', 'constructor', 'toString', 'valueOf'].map((protoOp, idx) => ({
+      ts: 1400 + idx * 10,
+      type: 'tool_use',
+      payload: {
+        id: `proto-${protoOp}`,
+        name: `custom_probe_${idx}`,
+        input: '{}',
+        relay_tool: { op: protoOp, title: `Proto ${protoOp}` },
+        status: 'ok',
+      },
+    })),
+
+    // P2-1 positive cases: valid kode prefixed + relay_tool, and pure bridge semantic relay_tool without rejected name
+    { ts: 1500, type: 'tool_use', payload: {
+      id: 'ok-kode-relay',
+      name: 'mcp__kode__kode_sessions_create',
+      input: '{}',
+      relay_tool: { op: 'create', title: '合法前缀桥接创建' },
+      status: 'ok',
+    } },
+    { ts: 1550, type: 'tool_use', payload: {
+      id: 'ok-bridge-only',
+      relay_tool: { op: 'send', in_reply_to: 'msg-0', title: '纯桥接语义回复' },
+      status: 'ok',
+    } },
+
+    // P3-1 positive cases: wrapped top-level { ServerName, ToolName, Arguments } keeps summary and reply vs send label
+    { ts: 1600, type: 'tool_use', payload: {
+      id: 'top-args-create',
+      name: 'kode_native_commandExecution',
+      input: JSON.stringify({
+        ServerName: 'kode',
+        ToolName: 'kode_sessions_create',
+        Arguments: { title: '顶层 Arguments 协作创建', task: '执行审查修复' },
+      }),
+      status: 'ok',
+    } },
+    { ts: 1650, type: 'tool_use', payload: {
+      id: 'top-args-reply',
+      name: 'kode_native_commandExecution',
+      input: JSON.stringify({
+        ServerName: 'kode',
+        ToolName: 'kode_sessions_send',
+        Arguments: { node_id: 'local', session_id: 's1', in_reply_to: 'req-1', title: '顶层 Arguments 回复标题', content: '状态：完成' },
+      }),
+      status: 'ok',
+    } },
+
+    { ts: 1800, type: 'message', payload: { id: 'a1', role: 'assistant', text: '边界检查完成。' } },
+  ]
+
+  const remoteDevice = { device_id: 'remote-studio', name: 'Studio-Host', online: true }
+  const remoteSession = { id: 88, title: 'Relay 安全回归', backend_key: 'antigravity', status: 'idle' }
+  const h = createHarness({
+    devices: [{ device_id: 'self-dev', name: 'Local', online: true }, remoteDevice],
+    sessions: [remoteSession],
+    historyEvents,
+  })
+  await h.mount(source)
+  const tree = await openRemoteConversation(h, 'remote-studio')
+
+  // 6 P2-1 spoofed rows + 4 P3-2 prototype rows = 10 folded non-relay tools
+  const foldButtons = findAll(tree, n => n.type === 'button' && n.props?.className === 'kode-remote-turn-process')
+  assert.equal(foldButtons.length, 1)
+  assert.match(collectText(foldButtons[0]), /10 次工具调用/)
+
+  // Only the 4 legitimate relay rows remain unfolded at top level with accurate labels and summaries
+  const topLevelTools = findAll(tree, n => String(n.props?.className ?? '').includes('kode-remote-tool-row'))
+  assert.equal(topLevelTools.length, 4)
+  const topTexts = topLevelTools.map(collectText)
+  assert.match(topTexts[0], /创建协作会话.*合法前缀桥接创建/)
+  assert.match(topTexts[1], /回复会话.*纯桥接语义回复/)
+  assert.match(topTexts[2], /创建协作会话.*顶层 Arguments 协作创建/)
+  assert.match(topTexts[3], /回复会话.*顶层 Arguments 回复标题/)
+
+  // Expanding the fold confirms prototype op rows render plain string tool labels without function/object pollution
+  foldButtons[0].props.onClick()
+  const expandedTree = await renderMain(h)
+  const expandedText = collectText(expandedTree)
+  assert.doesNotMatch(expandedText, /\[object Object\]|function /)
+  for (let idx = 0; idx < 4; idx++) {
+    assert.match(expandedText, new RegExp(`custom_probe_${idx}`))
+  }
+})

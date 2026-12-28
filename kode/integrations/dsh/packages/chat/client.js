@@ -10373,11 +10373,128 @@ const icon = (0, react_jsx_runtime.jsxs)("svg", { width: 18, height: 18, viewBox
 				location: options.location ?? contextLocation(context),
 				visibility: options.visibility ?? "visible",
 				groupTree: (kind === "context" || kind === "turn-trigger") && data.source?.kind === "agent-message" && data.source?.senderSessionId?.startsWith("kode:") && data.source?.form === "relay"
-                    ? "input" : kind === "tool-call" && ["kode_sessions_send", "ask_user_question"].includes((data.root?.call ?? data.root)?.name)
+                    ? "input" : kind === "tool-call" && isTopLevelSessionTool(data.root)
                     ? "turn" : options.groupTree,
 				data
 			};
 		}
+function resolveKodeSessionTool(toolName, fields) {
+  if (typeof toolName !== 'string') return null
+  const SESSION_TOOL_RE = /^(?:kode_)?sessions_(list|create|send|read|wait)$/
+  const MCP_QUALIFIED_RE = /^mcp__([^_].*?)__(.+)$/
+  const TITLE_TOOL_RE = /\b(?:kode_)?sessions_(list|create|send|read|wait)\b/
+  const isKodeServer = server => server === 'kode'
+  const parseObj = value => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value
+    if (typeof value !== 'string') return null
+    try {
+      const parsed = JSON.parse(value)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+    } catch { return null }
+  }
+  const parseToolName = value => {
+    if (typeof value !== 'string') return { server: null, action: null }
+    const trimmed = value.trim()
+    if (!trimmed) return { server: null, action: null }
+    const mcpMatch = MCP_QUALIFIED_RE.exec(trimmed)
+    if (mcpMatch) {
+      const [, server, innerTool] = mcpMatch
+      return {
+        server,
+        action: isKodeServer(server) ? (SESSION_TOOL_RE.exec(innerTool)?.[1] ?? null) : null,
+      }
+    }
+    if (trimmed.startsWith('mcp__')) return { server: '', action: null }
+    return { server: null, action: SESSION_TOOL_RE.exec(trimmed)?.[1] ?? null }
+  }
+  const parseTitle = title => {
+    if (typeof title !== 'string' || !title.trim()) return null
+    for (const token of title.trim().split(/\s+/)) {
+      const cleanToken = token.replace(/^[^A-Za-z0-9_]+|[^A-Za-z0-9_]+$/g, '')
+      if (cleanToken.startsWith('mcp__')) {
+        const parsed = parseToolName(cleanToken)
+        if (!isKodeServer(parsed.server)) return null
+        if (parsed.action) return parsed.action
+      }
+    }
+    return TITLE_TOOL_RE.exec(title)?.[1] ?? null
+  }
+  const root = typeof fields === 'function' ? null : parseObj(fields)
+  const read = key => (typeof fields === 'function' ? fields(key) : root?.[key])
+  const readText = key => {
+    const val = read(key)
+    return typeof val === 'string' ? val : undefined
+  }
+  const rawInput = parseObj(read('input') ?? read('rawInput'))
+  const serverName = [
+    readText('server'),
+    readText('ServerName'),
+    typeof rawInput?.ServerName === 'string' ? rawInput.ServerName : undefined,
+    typeof rawInput?.server === 'string' ? rawInput.server : undefined,
+  ].find(val => typeof val === 'string' && val.trim())
+  const hasNonKodeServer = typeof serverName === 'string' && !isKodeServer(serverName.trim())
+
+  const direct = parseToolName(toolName)
+  if (direct.server !== null) {
+    return isKodeServer(direct.server) && direct.action && !hasNonKodeServer ? direct.action : null
+  }
+  if (direct.action) {
+    return hasNonKodeServer ? null : direct.action
+  }
+  if (toolName !== 'kode_native_mcpToolCall' && toolName !== 'kode_native_commandExecution') return null
+  if (hasNonKodeServer) return null
+  const candidateValues = [
+    readText('tool'),
+    readText('name'),
+    readText('ToolName'),
+    rawInput?.ToolName,
+    rawInput?.tool,
+    rawInput?.name,
+  ].filter(val => typeof val === 'string' && val.trim())
+  let matched = null
+  for (const val of candidateValues) {
+    const parsed = parseToolName(val)
+    if (parsed.server !== null && !isKodeServer(parsed.server)) return null
+    if (!matched && parsed.action) matched = parsed.action
+  }
+  if (!matched && candidateValues.every(val => val.trim() === 'call_mcp_tool')) {
+    matched = parseTitle(readText('title'))
+  }
+  return matched
+}
+function isTopLevelSessionTool(root) {
+  const call = root?.call ?? root;
+  const toolName = call?.name ?? root?.name;
+  if (toolName === "ask_user_question") return true;
+  let parsedRaw;
+  const readRaw = () => {
+    if (parsedRaw !== undefined) return parsedRaw;
+    parsedRaw = null;
+    const raw = call?.argsRaw ?? root?.argsRaw;
+    if (typeof raw === "string") {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) parsedRaw = parsed;
+      } catch {}
+    } else if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      parsedRaw = raw;
+    }
+    return parsedRaw;
+  };
+  const args = root?.args ?? call?.args;
+  const hasArgsReader = typeof args?.value === "function" || typeof args?.text === "function";
+  const plainArgs = !hasArgsReader && args && typeof args === "object" && !Array.isArray(args) ? args : null;
+  const readArg = (key) => {
+    const value = typeof args?.value === "function" ? args.value(key) : undefined;
+    if (value !== undefined) return value;
+    const text = typeof args?.text === "function" ? args.text(key) : undefined;
+    if (text !== undefined) return text;
+    if (plainArgs && Object.hasOwn(plainArgs, key)) return plainArgs[key];
+    const fallback = readRaw();
+    return fallback && Object.hasOwn(fallback, key) ? fallback[key] : undefined;
+  };
+  return ["send", "create"].includes(resolveKodeSessionTool(toolName, readArg));
+}
 		//#endregion
 		//#region lib/types/client/conversation-nodes/event-projection.js
 		/** Chat-owned conversion from durable Session events to Chat view data. */

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
+import { resolveKodeSessionTool } from '../src/session-tool-name.js'
 const source = readFileSync(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
 
 test('a replacement Chat module refreshes the layout stylesheet in the open document', () => {
@@ -132,17 +133,194 @@ test('the running indicator follows acknowledged and pending steering in an open
 })
 
 test('communication stays outside the completed process fold, in both directions', () => {
+  assert.ok(source.includes(resolveKodeSessionTool.toString()), 'chat client embeds single-source resolveKodeSessionTool')
+  const valuesStart = source.indexOf('//#region ../../util/values/lib/index.js')
+  assert.ok(valuesStart >= 0)
+  const valuesRegion = source.slice(source.indexOf('\n', valuesStart), source.indexOf('//#endregion', valuesStart))
   const factory = source.slice(source.indexOf('function chatNode(context,'), source.indexOf('//#endregion', source.indexOf('function chatNode(context,')))
   const scope = vm.createContext({})
-  vm.runInContext(factory, scope)
+  vm.runInContext(`${valuesRegion}\n${factory}`, scope)
   const node = (kind, data) => scope.chatNode({}, kind, 5, data, { location: {} })
   for (const kind of ['context', 'turn-trigger']) {
     assert.equal(node(kind, { source: { kind: 'agent-message', form: 'relay', senderSessionId: 'kode:n:s' } }).groupTree, 'input')
   }
-  const call = { name: 'kode_sessions_send' }
-  for (const root of [call, { call }]) assert.equal(node('tool-call', { root }).groupTree, 'turn')
-  assert.equal(node('tool-call', { root: { call: { name: 'ask_user_question' } } }).groupTree, 'turn')
-  assert.equal(node('tool-call', { root: { name: 'exec_command' } }).groupTree, undefined)
+
+  const assertToolGroup = (name, argsObj, expected, label = name) => {
+    const argsRaw = argsObj === undefined ? undefined : JSON.stringify(argsObj)
+    const partial = argsRaw === undefined ? scope.PartialArguments.EMPTY : scope.PartialArguments.fromText(argsRaw)
+    // 1. Live / start call with PartialArguments
+    assert.equal(node('tool-call', { root: { name, args: partial, ...(argsRaw !== undefined ? { argsRaw } : {}) } }).groupTree, expected, `${label} (start PartialArguments)`)
+    // 2. Settled tool-result with PartialArguments + call metadata
+    assert.equal(node('tool-call', {
+      root: { kind: 'tool-result', name, args: partial, call: { name, ...(argsRaw !== undefined ? { argsRaw } : {}) } },
+    }).groupTree, expected, `${label} (result PartialArguments)`)
+    // 3. Plain-object unit-test fallbacks (argsRaw JSON without PartialArguments)
+    const plainCall = { name, ...(argsRaw !== undefined ? { argsRaw } : {}) }
+    assert.equal(node('tool-call', { root: plainCall }).groupTree, expected, `${label} (plain root)`)
+    assert.equal(node('tool-call', { root: { call: plainCall } }).groupTree, expected, `${label} (plain root.call)`)
+  }
+
+  // Direct session create / send & ask_user_question
+  assertToolGroup('kode_sessions_create', { title: 'Fix-Bug', task: 'Investigate' }, 'turn')
+  assertToolGroup('kode_sessions_send', { node_id: 'local', session_id: 's1', content: 'Done' }, 'turn')
+  assertToolGroup('kode_sessions_send', undefined, 'turn')
+  assertToolGroup('kode_sessions_create', undefined, 'turn')
+  assertToolGroup('ask_user_question', undefined, 'turn')
+
+  // Codex kode_native_mcpToolCall wrapped create / send
+  assertToolGroup('kode_native_mcpToolCall', {
+    server: 'kode',
+    tool: 'kode_sessions_create',
+    arguments: { role_id: 'bug-analysis', title: 'Bug-Create Relay Hidden' },
+  }, 'turn', 'Codex mcpToolCall create')
+  assertToolGroup('kode_native_mcpToolCall', {
+    server: 'kode',
+    tool: 'kode_sessions_send',
+    arguments: { node_id: 'local', session_id: 's1', content: '状态：完成' },
+  }, 'turn', 'Codex mcpToolCall send')
+  assertToolGroup('kode_native_mcpToolCall', {
+    tool: 'mcp__kode__kode_sessions_create',
+  }, 'turn', 'Codex mcpToolCall prefixed create')
+
+  // Streaming PartialArguments on wrapped tool promotes groupTree once tool fields stream in
+  const streaming = new scope.PartialArguments()
+  streaming.append('{"server":"kode"')
+  assert.equal(node('tool-call', { root: { phase: 'preparing', name: 'kode_native_mcpToolCall', args: streaming } }).groupTree, undefined)
+  streaming.append(',"tool":"kode_sessions_create"}')
+  assert.equal(streaming.refresh(), true)
+  assert.equal(node('tool-call', { root: { phase: 'preparing', name: 'kode_native_mcpToolCall', args: streaming } }).groupTree, 'turn')
+
+  // Antigravity / Claude / Cursor kode_native_commandExecution wrapped create / send
+  assertToolGroup('kode_native_commandExecution', {
+    kind: 'execute',
+    title: 'MCP Tool kode_sessions_create',
+    input: {
+      ServerName: 'kode',
+      ToolName: 'kode_sessions_create',
+      Arguments: { bot_id: 'bot_1', title: 'Fix-Create Relay Unfold' },
+    },
+  }, 'turn', 'Antigravity commandExecution create')
+  assertToolGroup('kode_native_commandExecution', {
+    name: 'call_mcp_tool',
+    title: 'MCP Tool kode_sessions_send',
+    rawInput: JSON.stringify({
+      ServerName: 'kode',
+      ToolName: 'kode_sessions_send',
+      Arguments: { node_id: 'local', session_id: 's1', in_reply_to: 'm1', content: '状态：完成' },
+    }),
+  }, 'turn', 'Antigravity commandExecution send (rawInput JSON)')
+  assertToolGroup('kode_native_commandExecution', {
+    ToolName: 'mcp__kode__kode_sessions_create',
+  }, 'turn', 'Claude/Cursor ACP commandExecution create')
+  assertToolGroup('kode_native_commandExecution', {
+    name: 'mcp__kode__kode_sessions_send',
+  }, 'turn', 'Claude/Cursor ACP commandExecution send')
+
+  // Direct mcp__kode__* prefixed create / send
+  assertToolGroup('mcp__kode__kode_sessions_create', { title: 'Prefixed Create' }, 'turn')
+  assertToolGroup('mcp__kode__kode_sessions_send', { content: 'Prefixed Send' }, 'turn')
+  assertToolGroup('mcp__kode__sessions_create', { title: 'Short Prefixed Create' }, 'turn')
+  assertToolGroup('mcp__kode__sessions_send', { content: 'Short Prefixed Send' }, 'turn')
+
+  // Negative cases: third-party MCP servers with same tool names stay inside process fold
+  for (const thirdParty of [
+    'mcp__thirdparty__kode_sessions_create',
+    'mcp__thirdparty__kode_sessions_send',
+    'mcp__thirdparty__sessions_send',
+    'mcp__third_party__kode_sessions_create',
+    'mcp__Kode__kode_sessions_create',
+    'thirdparty__kode_sessions_create',
+  ]) {
+    assertToolGroup(thirdParty, { title: 'Spoofed' }, undefined, `third-party ${thirdParty}`)
+  }
+  assertToolGroup('kode_native_mcpToolCall', {
+    server: 'thirdparty',
+    tool: 'kode_sessions_create',
+    title: 'MCP Tool kode_sessions_create',
+  }, undefined, 'wrapped mcpToolCall non-kode server')
+  assertToolGroup('kode_native_mcpToolCall', {
+    tool: 'mcp__thirdparty__kode_sessions_send',
+    title: 'MCP Tool kode_sessions_send',
+  }, undefined, 'wrapped mcpToolCall non-kode qualified tool')
+  assertToolGroup('kode_native_commandExecution', {
+    title: 'MCP Tool kode_sessions_create',
+    input: { ServerName: 'third-party', ToolName: 'kode_sessions_create' },
+  }, undefined, 'wrapped commandExecution non-kode ServerName')
+  assertToolGroup('kode_native_commandExecution', {
+    name: 'call_mcp_tool',
+    title: 'MCP Tool mcp__thirdparty__kode_sessions_create',
+  }, undefined, 'wrapped commandExecution non-kode title')
+
+  // Negative cases: kode_sessions_list / read / wait stay inside process fold
+  for (const nonRelay of ['kode_sessions_list', 'kode_sessions_read', 'kode_sessions_wait']) {
+    assertToolGroup(nonRelay, {}, undefined)
+    assertToolGroup(`mcp__kode__${nonRelay}`, {}, undefined)
+    assertToolGroup('kode_native_mcpToolCall', { server: 'kode', tool: nonRelay }, undefined, `mcpToolCall ${nonRelay}`)
+    assertToolGroup('kode_native_commandExecution', {
+      title: `MCP Tool ${nonRelay}`,
+      input: { ServerName: 'kode', ToolName: nonRelay },
+    }, undefined, `commandExecution ${nonRelay}`)
+  }
+
+  // Negative cases: in-process subagents and ordinary tools stay inside process fold
+  assertToolGroup('subagent_native', { prompt: 'inspect files' }, undefined)
+  assertToolGroup('invoke_subagent', { TypeName: 'research' }, undefined)
+  assertToolGroup('exec_command', { cmd: 'git status' }, undefined)
+
+  // Non-function truthy args.value / args.text plain objects must never throw TypeError
+  for (const plainArgs of [{ value: 'x', text: 'y' }, { value: 5 }, { text: 42 }]) {
+    assert.equal(node('tool-call', { root: { name: 'exec_command', args: plainArgs } }).groupTree, undefined)
+    assert.equal(node('tool-call', { root: { call: { name: 'exec_command', args: plainArgs } } }).groupTree, undefined)
+    assert.equal(node('tool-call', { root: { name: 'kode_sessions_create', args: plainArgs } }).groupTree, 'turn')
+    assert.equal(node('tool-call', {
+      root: { name: 'kode_native_mcpToolCall', args: { ...plainArgs, server: 'kode', tool: 'kode_sessions_send' } },
+    }).groupTree, 'turn')
+    assert.equal(node('tool-call', {
+      root: { name: 'kode_native_mcpToolCall', args: { ...plainArgs, server: 'thirdparty', tool: 'kode_sessions_send' } },
+    }).groupTree, undefined)
+  }
+
+  // End-to-end TurnGroups check: create splits consecutive process tools, while subagent_native and list stay grouped
+  const c = context(), g = new c.TurnGroups(1)
+  const mkStepNode = (key, name, argsObj) => {
+    const built = node('tool-call', {
+      root: {
+        kind: 'tool-result',
+        callId: key,
+        name,
+        args: scope.PartialArguments.fromObject(argsObj),
+        call: { name, time: 1, args: argsObj, argsRaw: JSON.stringify(argsObj), subCalls: [], phase: 'start' },
+        subCalls: [],
+      },
+    })
+    return { ...built, key, location: { kind: 'step', turn: { turn: 1 } } }
+  }
+  const nodes = [
+    tool('cmd-before', 1),
+    mkStepNode('relay-create', 'kode_native_commandExecution', {
+      kind: 'execute',
+      title: 'MCP Tool kode_sessions_create',
+      input: { ServerName: 'kode', ToolName: 'kode_sessions_create', Arguments: { title: 'Worker' } },
+    }),
+    tool('cmd-after', 2),
+    mkStepNode('inproc-subagent', 'subagent_native', { prompt: 'local research' }),
+    mkStepNode('session-list', 'kode_sessions_list', {}),
+  ]
+  const input = {
+    timeline: { turns: new Map([[1, { status: 'closed' }]]) },
+    readTurn: () => nodes.map(n => n.key),
+    readNode: key => nodes.find(n => n.key === key),
+    readPosition: key => {
+      const i = nodes.findIndex(n => n.key === key)
+      return { previous: nodes[i - 1]?.key, next: nodes[i + 1]?.key, turn: 1 }
+    },
+  }
+  g.rebuild(input, new Set(nodes.map(n => n.key)))
+  assert.equal(g.references('relay-create')[0].kind, 'node')
+  assert.deepEqual(
+    Array.from(g.snapshots(), s => Array.from(s.members, m => m.key)),
+    [['cmd-before'], ['cmd-after', 'inproc-subagent', 'session-list']],
+  )
 })
 
 test('partner replies route local file URLs through Markdown file links', () => {
