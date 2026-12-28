@@ -65,6 +65,22 @@
   function useComposerAttachments(scope, active, setDraft, textareaRef) {
     const queues = useRef(new Map())
     const directories = useRef(new Map())
+    const privateMedia = useRef(new Map())
+    const dropPreviews = () => {
+      for (const item of privateMedia.current.values()) if (item.src) URL.revokeObjectURL(item.src)
+      privateMedia.current.clear()
+    }
+    const commit = () => {
+      if (scope) for (const item of items) {
+        const { path, name } = item.ref
+        const kind = attachmentKind(name)
+        privateMedia.current.set(path, {
+          kind, name, uploadId: item.id,
+          src: kind === 'file' ? undefined : URL.createObjectURL(item.file),
+        })
+      }
+      clear()
+    }
     const [, bump] = useState(0)
     const refresh = () => bump(value => value + 1)
     if (!queues.current.has(scope)) queues.current.set(scope, [])
@@ -81,6 +97,7 @@
       if (scope) {
         items.splice(0).forEach(releaseComposerAttachment)
         queues.current.delete(scope)
+        dropPreviews()
       }
     }, [scope])
     const add = (files, folders = new Set(), dropped = false) => {
@@ -126,7 +143,7 @@
         directories.current.clear()
       }
     }, [scope, active])
-    return { items, add, clear, blocked: items.some(item => !item.ref), slot: {
+    return { items, add, clear, commit, privateMedia: privateMedia.current, blocked: items.some(item => !item.ref), slot: {
       attachments: [...items], canAcceptDrop: active,
       onAddFiles: (files, folders) => add(files, folders, true),
       uploads: Object.fromEntries(items.map(item => [item.id, { status: item.status, loaded: item.loaded, total: item.file.size }])),
@@ -150,4 +167,15 @@
   function ComposerShell({ renderSlot, files, children }) {
     return h('div', { className: 'kode-pa-composer-shell', 'data-composer-card': '' },
       renderSlot('conversation.input.attachments', files.slot), children)
+  }
+
+  function splitPaUserMessage(text, privateMedia) {
+    if (!privateMedia) return splitAttachmentText(text)
+    const kept = [], attachments = []
+    for (const line of text.split('\n')) {
+      const file = line.startsWith('Attached file: ') && privateMedia.get(line.slice(15))
+      if (file) attachments.push(file)
+      else kept.push(line)
+    }
+    return { text: kept.join('\n').trimEnd(), attachments }
   }

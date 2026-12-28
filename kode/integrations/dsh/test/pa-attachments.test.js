@@ -73,3 +73,17 @@ test('PA paste and drop use separate queues and revoke private previews on close
   assert.ok(requests.every(request => request.signal.aborted))
   assert.deepEqual(revoked, ['blob:photo.png', 'blob:photo.png'])
 })
+
+test('private transcript resolves only the active session preview map', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { runInNewContext } = await import('node:vm')
+  const source = await readFile(new URL('../src/agent-client/composer-attachments.js', import.meta.url), 'utf8')
+  const split = runInNewContext(source + '\nsplitPaUserMessage', {})
+  const path = '/private/attachments/abcdefgh/a.png'
+  const previews = new Map([[path, { src: 'blob:a.png' }]])
+  const message = split('hello\nAttached file: ' + path, previews)
+  assert.equal(message.text, 'hello')
+  assert.equal(message.attachments[0].src, 'blob:a.png')
+  previews.clear()
+  assert.equal(split('Attached file: ' + path, previews).attachments.length, 0)
+})

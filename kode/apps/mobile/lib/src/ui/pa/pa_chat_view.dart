@@ -17,6 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/api_client.dart';
 import '../../protocol/attachments.dart';
+import '../../storage/attachment_previews.dart';
 import '../sessions/attachment_views.dart';
 import '../sessions/composer_attachments.dart';
 import '../../l10n/app_strings.dart';
@@ -948,7 +949,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                 clientMsgId: ApiClient.newRequestId(),
                 text: [
                   text,
-                  for (final file in attachments) file['name'],
+                  for (final file in attachments)
+                    'Attached file: ${file["path"]}',
                 ].where((v) => v != '').join('\n'),
                 status: 'dispatched',
                 createdAt: DateTime.now(),
@@ -2086,6 +2088,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           );
         }
         return _PaMessageBubble(
+          privatePreviews: _privateFiles?.privatePreviews,
           role: item.payload['role'] as String? ?? 'assistant',
           text: item.payload['text'] as String? ?? '',
           streaming: item.payload['streaming'] == true,
@@ -2125,6 +2128,7 @@ class _PaMessageBubble extends StatelessWidget {
     this.turnDurationMs,
     this.localStatus,
     this.contextProposalTitle,
+    this.privatePreviews,
     this.onOpenLink,
   });
 
@@ -2135,6 +2139,7 @@ class _PaMessageBubble extends StatelessWidget {
   final int? turnDurationMs;
   final String? localStatus;
   final String? contextProposalTitle;
+  final Map<String, AttachmentPreview>? privatePreviews;
   final MessageMarkdownCache markdownCache;
   final ValueChanged<String>? onOpenLink;
 
@@ -2214,7 +2219,10 @@ class _PaMessageBubble extends StatelessWidget {
     final dark = colors.brightness == Brightness.dark;
 
     if (role == 'user') {
-      final message = splitAttachmentMessage(text);
+      final message = splitAttachmentMessage(
+        text,
+        privatePaths: privatePreviews?.keys.toSet() ?? const {},
+      );
       final isQueuedOffline = localStatus == 'queued_offline';
       final isFailed = localStatus == 'failed';
       final statusLabel = switch (localStatus) {
@@ -2285,7 +2293,10 @@ class _PaMessageBubble extends StatelessWidget {
                         const SizedBox(height: 4),
                       ],
                       if (message.attachments.isNotEmpty)
-                        MessageAttachments(attachments: message.attachments),
+                        MessageAttachments(
+                          attachments: message.attachments,
+                          privatePreviews: privatePreviews,
+                        ),
                       if (message.text.isNotEmpty)
                         Text(
                           message.text,

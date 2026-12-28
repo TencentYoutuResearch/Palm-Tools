@@ -4785,7 +4785,7 @@
         })
         if (privateRef.current !== incognito) return
         if (!incognito && text) archiveComposerText('pa', text, 'sent')
-        if (attachments.length) files.clear()
+        if (attachments.length) files.commit()
         if (data?.session?.steer_fallback) setNotice({ tone: 'info', text: kodeT('不支持插话，已排队') })
         if (incognito) { wakeStreamRef.current?.(); return }
         if (data?.session_id || data?.session) {
@@ -5372,11 +5372,10 @@
                       ? timelineTurns.map(turn => {
                           if (turn.kind === 'relay') return h(HistoricalRelay, { key: turn.id, sessions, allowRemote: true, relay: turn.relay, time: turn.ts })
                           if (turn.kind === 'user') {
-                            const split = splitAttachmentText(turn.text)
-                            const visible = incognito ? split.text.replace(/^Attached file: .*?[\\/]attachments[\\/][^\\/]+[\\/]([^\n]+)$/gm, '$1') : split.text
+                            const split = splitPaUserMessage(turn.text, incognito ? files.privateMedia : null)
                             return h('div', { key: turn.id, className: 'kode-pa-turn-user' },
                               turn.proposalId && h('span', { className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId })),
-                              h('div', { className: 'kode-pa-user-bubble' }, visible,
+                              h('div', { className: 'kode-pa-user-bubble' }, split.text,
                                 split.attachments.length > 0 && h(AttachmentPreviews, { attachments: split.attachments, side: 'user', sessionId: activePaSessionId })))
                           }
                           if (turn.kind === 'notice') {

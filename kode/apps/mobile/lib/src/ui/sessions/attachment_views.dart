@@ -88,11 +88,14 @@ class AttachmentThumb extends StatelessWidget {
 /// show their local preview; others show the name only.
 class MessageAttachments extends StatefulWidget {
   final List<AttachmentReference> attachments;
+  // A private session never consults the shared preview index.
+  final Map<String, AttachmentPreview>? privatePreviews;
 
   final ValueChanged<String>? openRemote;
   const MessageAttachments({
     super.key,
     required this.attachments,
+    this.privatePreviews,
     this.openRemote,
   });
 
@@ -106,6 +109,7 @@ class _MessageAttachmentsState extends State<MessageAttachments> {
   @override
   void initState() {
     super.initState();
+    if (widget.privatePreviews != null) return;
     _store.addListener(_changed);
     _store.ensureLoaded();
   }
@@ -126,7 +130,10 @@ class _MessageAttachmentsState extends State<MessageAttachments> {
     final images = <Widget>[];
     final files = <Widget>[];
     for (final ref in widget.attachments) {
-      final preview = _store.lookup(ref.path);
+      final previews = widget.privatePreviews;
+      final preview = previews == null
+          ? _store.lookup(ref.path)
+          : previews[ref.path];
       void open() => preview == null
           ? (widget.openRemote == null
                 ? _showRemoteOnly(context, ref)

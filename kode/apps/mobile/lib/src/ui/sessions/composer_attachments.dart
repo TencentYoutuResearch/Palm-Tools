@@ -44,6 +44,7 @@ class ComposerAttachments extends ChangeNotifier {
   var _sequence = 0;
 
   final int? privateId;
+  final Map<String, AttachmentPreview> privatePreviews = {};
   bool _disposed = false;
   ComposerAttachments(this.api, {this.privateId});
 
@@ -152,7 +153,14 @@ class ComposerAttachments extends ChangeNotifier {
     notifyListeners();
     for (final item in ready) {
       if (privateId != null) {
-        unawaited(AttachmentPreviewStore.instance.discard(item.copy));
+        privatePreviews[item.remotePath!] = AttachmentPreview(
+          remotePath: item.remotePath!,
+          localPath: item.copy.path,
+          name: item.name,
+          size: item.size,
+          sessionId: sessionId,
+          savedAtMs: DateTime.now().millisecondsSinceEpoch,
+        );
         continue;
       }
       unawaited(
@@ -213,6 +221,12 @@ class ComposerAttachments extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final preview in privatePreviews.values) {
+      unawaited(
+        AttachmentPreviewStore.instance.discard(File(preview.localPath)),
+      );
+    }
+    privatePreviews.clear();
     for (final item in _items) {
       item.cancel?.cancel();
       unawaited(AttachmentPreviewStore.instance.discard(item.copy));

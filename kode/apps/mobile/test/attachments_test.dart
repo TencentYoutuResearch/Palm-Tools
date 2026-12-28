@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kode_mobile/src/api/api_client.dart';
 import 'package:kode_mobile/src/protocol/attachments.dart';
 import 'package:kode_mobile/src/protocol/protocol.dart';
+import 'package:kode_mobile/src/ui/sessions/composer_attachments.dart';
 
 void main() {
   test('media URI escapes the workspace path and keeps the gateway prefix', () {
@@ -192,19 +193,28 @@ void main() {
           deviceName: 'Desktop',
         ),
       );
-      final remote = await api.uploadAttachment(
-        file,
-        name: 'a.png',
-        privateId: 17,
+      final files = ComposerAttachments(() => api, privateId: 17);
+      await files.addAll([(path: file.path, name: 'a.png')]);
+      for (var i = 0; files.uploading && i < 200; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(files.failed, isFalse);
+      expect(files.references.single['path'], path);
+      await api.sendIncognito(17, '', null, attachments: files.references);
+      files.commit(17);
+      final copy = File(files.privatePreviews[path]!.localPath);
+      expect(await copy.exists(), isTrue);
+      final message = splitAttachmentMessage(
+        'Attached file: $path',
+        privatePaths: files.privatePreviews.keys.toSet(),
       );
-      await api.sendIncognito(
-        17,
-        '',
-        null,
-        attachments: [
-          {'path': remote, 'mime': 'image/png', 'name': 'a.png', 'size': 1},
-        ],
-      );
+      expect(message.attachments.single.name, 'a.png');
+      files.dispose();
+      for (var i = 0; await copy.exists() && i < 200; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(await copy.exists(), isFalse);
+      expect(await file.exists(), isTrue);
       expect(paths, [
         '/api/v1/pa/incognito/17/attachments',
         '/api/v1/pa/incognito/17/messages',
