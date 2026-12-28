@@ -1,6 +1,12 @@
 //! Shared desktop gallery locations. Only the user root is writable.
 use std::path::PathBuf;
 
+/// Default avatar gallery id for Personal Assistant (PA).
+pub const DEFAULT_PA_AVATAR: &str = "gallery/Kode娘";
+
+/// Bundled non-model artwork (never added to LLM model-family seed rules).
+pub const BUNDLED_ARTWORK: [&str; 1] = ["Kode娘"];
+
 // Keep in sync with DSH's session-appearance.js.
 pub const MODEL_ARTWORK: [(&str, &str); 11] = [
     ("claude", "Claude娘"),
@@ -19,6 +25,13 @@ pub const MODEL_ARTWORK: [(&str, &str); 11] = [
 pub fn model_gallery_id(id: &str) -> bool {
     id.strip_prefix("gallery/")
         .is_some_and(|name| MODEL_ARTWORK.iter().any(|&(_, model)| name == model))
+}
+
+pub fn bundled_gallery_id(id: &str) -> bool {
+    model_gallery_id(id)
+        || id
+            .strip_prefix("gallery/")
+            .is_some_and(|name| BUNDLED_ARTWORK.contains(&name))
 }
 
 fn override_dir(key: &str) -> Option<PathBuf> {

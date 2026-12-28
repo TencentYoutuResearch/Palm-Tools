@@ -634,7 +634,10 @@ test('PA consumes adjacent relay echoes once and preserves tool and attachment t
 
 test('PA identity, sidebar subtitle, and Git sync payload helpers follow Option B contract', async () => {
   assert.deepEqual(mod.resolvePaIdentity(null, null), {
-    name: 'PA', avatar: null, avatarImage: null, sopRulesCount: 0,
+    name: 'PA', avatar: 'gallery/Kode娘', avatarImage: null, sopRulesCount: 0,
+  })
+  assert.deepEqual(mod.resolvePaIdentity({ name: 'PA' }, null), {
+    name: 'PA', avatar: 'gallery/Kode娘', avatarImage: null, sopRulesCount: 0,
   })
   assert.deepEqual(mod.resolvePaIdentity({
     name: '阿诺',
@@ -682,6 +685,9 @@ test('PA identity, sidebar subtitle, and Git sync payload helpers follow Option 
   assert.ok(sidebarSource.indexOf('PaSidebarCard') > 0 && sidebarSource.indexOf('PaSidebarCard') < sidebarSource.indexOf('h(BotsSidebarSection,'))
   assert.match(mod.PA_STYLES, /\.kode-pa-sidebar-entry\s*\{[^}]*order:\s*-1/)
   assert.doesNotMatch(mod.PA_STYLES, /--pa-dot-online:\s*(?:#16A34A|#4ED17E)/i)
+  assert.match(mod.PA_STYLES, /\.kode-pa-chat-panel\[data-kode-scene\]/)
+  assert.match(source, /'data-kode-scene': paHasScene \? '' : undefined/)
+  assert.match(source, /kode-scene-video kode-pa-scene-video/)
 
   // P1-4: the PA cockpit keeps only read-only Git status and the manual sync action.
   const gitSection = source.slice(source.indexOf("'data-pa-section': 'git-sync'"),

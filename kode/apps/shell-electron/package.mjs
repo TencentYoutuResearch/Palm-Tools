@@ -12,7 +12,7 @@ import { enforceBundleFreshness } from '../../deploy/linux-bundle-source.mjs'
 async function checkAvatars(resources) {
   const avatars = join(resources, 'avatars')
   const expected = new Set()
-  for (const name of ['Claude', 'DeepSeek', 'GLM', 'GPT', 'Gemini', 'Grok', 'Kimi', 'MiniMax', 'Qwen', '混元', '豆包']) {
+  for (const name of ['Claude', 'DeepSeek', 'GLM', 'GPT', 'Gemini', 'Grok', 'Kimi', 'MiniMax', 'Qwen', '混元', '豆包', 'Kode']) {
     const dir = join(avatars, 'gallery', name + '娘')
     for (const state of ['idle', 'running', 'awaiting', 'error']) {
       for (let i = 1; i <= 4; i++) expected.add(join(dir, state, `frame-0${i}.webp`))
@@ -31,7 +31,7 @@ async function checkAvatars(resources) {
   }
   if (expected.size) throw new Error('Missing bundled avatar resource: ' + [...expected][0])
   if (bytes > 16 * 1024 * 1024) throw new Error('Bundled avatars exceed 16 MiB: ' + bytes)
-  console.log(`Bundled avatars: 11 models, ${bytes} bytes`)
+  console.log(`Bundled avatars: 12 characters, ${bytes} bytes`)
 }
 
 const here = dirname(fileURLToPath(import.meta.url))

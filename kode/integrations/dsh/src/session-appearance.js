@@ -67,6 +67,9 @@ const modelArtwork = {
   qwen: 'Qwen娘', hunyuan: '混元娘', doubao: '豆包娘',
 }
 const modelIds = new Set(Object.values(modelArtwork).map(name => `gallery/${name}`))
+// Bundled non-model artwork (never seeded as an LLM model-family avatar rule).
+const bundledExtraArtwork = ['Kode娘']
+const bundledIds = new Set([...modelIds, ...bundledExtraArtwork.map(name => `gallery/${name}`)])
 const expandHome = path => path?.startsWith('~/') ? join(homedir(), path.slice(2)) : path
 function bundledAvatarRoot() {
   const env = process.env
@@ -438,7 +441,7 @@ export class SessionAppearance {
       .slice(0, 256)
     for (const name of userDirNames) watched.add(join(this.root, 'gallery', name))
     const ids = new Set(userDirNames.map(name => `gallery/${name}`))
-    if (this.bundled) for (const id of modelIds) if (!catalog.renamed?.[id]) ids.add(id)
+    if (this.bundled) for (const id of bundledIds) if (!catalog.renamed?.[id]) ids.add(id)
 
     const sortedIds = [...ids].sort((a, b) => a.localeCompare(b))
     const rows = await mapConcurrent(sortedIds, 6, async id => {
@@ -591,7 +594,7 @@ export class SessionAppearance {
     return frames.length || state === 'idle' ? frames : this.animationPaths(id, 'idle', catalog, context)
   }
   bundledFrames(id, state, context = null) {
-    if (!this.bundled || !modelIds.has(id)) return []
+    if (!this.bundled || !bundledIds.has(id)) return []
     return this.framesIn(this.bundled, id, [join(this.bundled, id, state)], context, false)
   }
   async userFrames(id, state, context = null) {
@@ -639,7 +642,7 @@ export class SessionAppearance {
   async galleryMedia(id, catalog, names, limit, context = null) {
     id = resolveGalleryId(id, catalog ?? await this.galleryCatalog())
     if (!id) return
-    for (const root of this.bundled && modelIds.has(id) ? [this.root, this.bundled] : [this.root]) {
+    for (const root of this.bundled && bundledIds.has(id) ? [this.root, this.bundled] : [this.root]) {
       for (const name of names) {
         const path = await this.safeMedia(join(root, id, name), limit, root, context)
         if (path) return path
@@ -698,7 +701,7 @@ export class SessionAppearance {
       const resolved = resolveGalleryId(id, await this.galleryCatalog())
       if (!resolved || !await this.imagePath(resolved, 'idle')) throw new Error('请先选择一个可用的自定义头像。')
       // An explicit upload creates just a user override, never a copy of the bundle.
-      if (modelIds.has(resolved)) {
+      if (bundledIds.has(resolved)) {
         const gallery = join(this.root, 'gallery')
         await mkdir(gallery, { recursive: true })
         if ((await realpath(gallery)) !== join(await realpath(this.root), 'gallery')) throw new Error('无效头像目录。')
