@@ -31,6 +31,7 @@ const KINDS: &[&str] = &[
     BotTaskKind::Outbound.as_str(),
     BotTaskKind::Proposal.as_str(),
 ];
+const NEEDS_USER_REMIND_MS: u64 = 24 * 3_600_000;
 /// No word from the conversation doing a task for this long raises it.
 pub const STALL_MS: u64 = 2 * 3_600_000;
 const RECENT_CLOSED_MS: u64 = 7 * 24 * 3_600_000;
@@ -525,6 +526,9 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         task.last_activity = now;
         task.nudged = now;
     }
+    if task.status == BotTaskStatus::NeedsUser.as_str() && was != task.status {
+        task.nudged = now;
+    }
     let is_user_decision = task.kind == BotTaskKind::Task.as_str()
         && was == BotTaskStatus::NeedsUser.as_str()
         && (task.status == BotTaskStatus::InProgress.as_str()
@@ -855,6 +859,14 @@ fn migrate_local_dispatch_links(hub: &Hub, snapshots: &[Value]) {
     }
 }
 
+fn reminder_at(status: &str, since: u64, now: u64) -> Option<u64> {
+    if status != BotTaskStatus::NeedsUser.as_str() {
+        return None;
+    }
+    let intervals = now.saturating_sub(since) / NEEDS_USER_REMIND_MS;
+    (intervals > 0).then_some(since + intervals * NEEDS_USER_REMIND_MS)
+}
+
 /// Raise tasks that ran past their due time or whose conversation went quiet.
 pub(super) fn check(hub: &Hub, now: u64) {
     let store = &hub.ext.store;
@@ -932,20 +944,43 @@ pub(super) fn check(hub: &Hub, now: u64) {
         }
         let overdue = task.due.is_some_and(|due| due <= now && task.nudged < due);
         let stalled = task.status == BotTaskStatus::InProgress.as_str() && task.session_id.is_some() && now.saturating_sub(task.last_activity) >= STALL_MS && now.saturating_sub(task.nudged) >= STALL_MS;
-        if !overdue && !stalled {
+        let since = if task.nudged == 0 { task.updated } else { task.nudged };
+        let reminder = reminder_at(&task.status, since, now).filter(|_| !overdue);
+        if !overdue && !stalled && reminder.is_none() {
             continue;
         }
         let hours = now.saturating_sub(task.last_activity) / 3_600_000;
         let (headline, message) = if overdue {
             ("任务已到期", format!("【任务到期 · {}】这个任务的截止时间已到，状态还是「{}」。请看看进展，能推进就推进；推进不了就告诉用户原因和新的预计时间。", task.title, status_label(&task.status)))
+        } else if reminder.is_some() {
+            let drift = if remote_node(hub, task.payload["session_node_id"].as_str()).is_none() {
+                crate::messaging::worktrees::task_checkout(hub, &task.id)
+                    .or_else(|| {
+                        let dto = ctx.as_ref()?.runtimes.snapshot(task.session_id?)?;
+                        Some(std::path::PathBuf::from(dto["cwd"].as_str()?))
+                    })
+                    .and_then(|cwd| crate::messaging::worktrees::main_drift(&cwd))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            ("任务需要确认", format!("【待确认 · {}】{}{}", task.title, task.reason, drift))
         } else {
             ("任务卡住", format!("【任务卡住 · {}】执行它的会话已经 {hours} 小时没有动静。请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话标为 needs_user 并告诉用户。", task.title))
         };
-        task.nudged = now;
-        let _ = store.save_task(&task);
+        let next = reminder.unwrap_or(now);
+        match store.claim_reminder(&task, next) {
+            Ok(true) => task.nudged = next,
+            Ok(false) => continue,
+            Err(error) => {
+                tracing::warn!(%error, task_id = %task.id, "could not persist reminder");
+                continue;
+            }
+        }
         // Replaying a tick after a crash must not mint a new key: `nudged`
         // is the durable watermark that gates these reminders.
         let key = if overdue { format!("task.{}.due.{}", task.id, task.due.unwrap_or(now)) }
+            else if reminder.is_some() { format!("task.{}.needs_user_remind.{}", task.id, task.nudged) }
             else { format!("task.{}.stall.{}", task.id, task.nudged) };
         attention::post_to_main(hub, &task.bot, message, key.clone(), None);
         attention::notify(hub, &task.bot, &key, headline, &task.title, "warning", task.session_id, Some(&task.title));
@@ -1086,6 +1121,18 @@ pub(in crate::messaging) fn remote_digest_source(hub: &Hub, task: &str) -> Optio
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn needs_user_reminders_use_stable_daily_boundaries() {
+        let day = NEEDS_USER_REMIND_MS;
+        assert_eq!(reminder_at("waiting", 10, day + 10), None);
+        assert_eq!(reminder_at("needs_user", 10, day + 9), None);
+        let first = reminder_at("needs_user", 10, day + 15).unwrap();
+        assert_eq!(first, day + 10);
+        assert_eq!(reminder_at("needs_user", first, day + 15), None);
+        assert_eq!(reminder_at("needs_user", first, first + day), Some(first + day));
+        assert_eq!(reminder_at("needs_user", 10, 3 * day + 12), Some(3 * day + 10));
+    }
 
     #[test]
     fn dependency_validation_rejects_cycles_and_self_edges() {

@@ -728,6 +728,14 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRecord> {
 }
 
 impl Store {
+    // A concurrent decision or another tick must win over an obsolete reminder.
+    pub(super) fn claim_reminder(&self, task: &TaskRecord, next: u64) -> Result<bool> {
+        Ok(self.db.lock().execute(
+            "UPDATE bot_tasks SET nudged=?1 WHERE id=?2 AND nudged=?3 AND status=?4 AND updated=?5",
+            params![next, task.id, task.nudged, task.status, task.updated],
+        )? == 1)
+    }
+
     pub fn save_task(&self, task: &TaskRecord) -> Result<()> {
         Self::write_task(&self.db.lock(), task)
     }
