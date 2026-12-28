@@ -452,6 +452,30 @@ test('preview lineage rejects a numeric child ID belonging to a different sessio
   assert.deepEqual(ancestry.map(row => row.id), ['12'])
 })
 
+test('preview lineage skips null descendants from liveOnly readers without pushing cold subtrees', async () => {
+  const seen = []
+  const liveRows = {
+    root: { cwd: '/root' },
+    'live-child': { cwd: '/live-child' },
+    'live-grandchild': { cwd: '/live-grandchild' },
+  }
+  const links = {
+    'cold-child': { parent: 'root' },
+    'grandchild-under-cold': { parent: 'cold-child' },
+    'live-child': { parent: 'root' },
+    'live-grandchild': { parent: 'live-child' },
+  }
+  const { ancestry, related } = await previewSessionLineage('root', links, id => liveRows[id] ?? null, 'local', {
+    descendantReader: async () => id => {
+      seen.push(id)
+      return liveRows[id] ?? null
+    },
+  })
+  assert.deepEqual(ancestry.map(row => row.id), ['root'])
+  assert.deepEqual(related.map(row => row.id), ['root', 'live-child', 'live-grandchild'])
+  assert.deepEqual(seen, ['cold-child', 'live-child', 'live-grandchild'])
+})
+
 test('authorized workspace files skip registered roots and revalidate stat and media', async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-preview-fast-'))
   t.after(() => rm(root, { recursive: true, force: true }))

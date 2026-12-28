@@ -142,8 +142,10 @@ export async function previewSessionLineage(sessionId, links, readSession, nodeI
   const read = async (id, reader = readSession) => {
     signal?.throwIfAborted()
     if (!id || visited.has(id) || visited.size >= 256) return null
-    const row = { id, ...await reader(id, signal) }
+    const session = await reader(id, signal)
     signal?.throwIfAborted()
+    if (!session) return null
+    const row = { id, ...session }
     if ([id, ...(row.aliases ?? [])].some(alias => visited.has(alias))) return null
     for (const alias of [id, ...(row.aliases ?? [])]) visited.add(alias)
     return row

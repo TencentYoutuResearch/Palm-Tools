@@ -1,4 +1,5 @@
 import { previewSessionLineage } from './attachment-preview-api.js'
+import { isDocumentUnsupportedError } from './backend-state.js'
 import { ownerOf } from './bot-tools.js'
 import { botWorkspaceCandidates } from './bots-api.js'
 import { readNativeSessionSummary } from './native-session-summary.js'
@@ -6,7 +7,9 @@ import { expandWorktreeRoot } from './worktree-api.js'
 
 const PREFIX = '/api/v1/messaging/'
 const ROOTS_TTL = 15_000
-const SUMMARY_TTL = 30_000
+const SUMMARY_MISS_TTL = 30_000
+const SUMMARY_HIT_TTL = 5 * 60_000
+const DENIED = Symbol('denied')
 
 // Bound both caches, and let callers refresh recency on successful reads.
 function remember(cache, key, value, limit) {
@@ -16,42 +19,128 @@ function remember(cache, key, value, limit) {
   return value
 }
 
-export function createPreviewWorkspaceScope(ctx, admin, now = Date.now) {
-  const summaries = new Map(), scopes = new Map(), pending = new Map()
-  const liveSession = id => ctx.sessions?.get?.(id) ?? ctx.get?.('agents')?.get?.(id)?.session
-  const readCold = async (id, signal) => {
-    const access = ctx.get?.('remoteAccess')
-    if (typeof access?.allows === 'function' && !access.allows({ kind: 'session', id })) return null
-    const cached = summaries.get(id)
-    if (cached?.expires > now()) return remember(summaries, id, cached, 2048).row
-    const source = await readNativeSessionSummary(ctx, id, signal)
-    signal?.throwIfAborted()
-    const row = source && {
-      cwd: source.cwd,
-      parentSessionId: source.parentSessionId,
-      nativeThreadId: source.nativeThreadId,
-      nodeId: source.nodeId ?? source.node_id,
+function validOptionalString(value) {
+  return value === undefined || value === null || typeof value === 'string'
+}
+
+function normalizeColdSummary(source, id) {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return null
+  const rowId = source.sessionId ?? source.id
+  if (typeof rowId !== 'string' || !rowId || rowId !== id) return null
+  if (source.sessionId !== undefined && source.sessionId !== id) return null
+  if (source.id !== undefined && source.id !== id) return null
+  if (typeof source.cwd !== 'string' || !source.cwd.trim()) return null
+  const nodeId = source.nodeId ?? source.node_id
+  if (!validOptionalString(source.parentSessionId)
+    || !validOptionalString(source.nativeThreadId)
+    || !validOptionalString(nodeId)) return null
+  return {
+    cwd: source.cwd,
+    parentSessionId: source.parentSessionId ?? undefined,
+    nativeThreadId: source.nativeThreadId ?? undefined,
+    nodeId: nodeId ?? undefined,
+  }
+}
+
+function isMissingEndpointError(error) {
+  return isDocumentUnsupportedError(error)
+    || error?.endpointMissing === true
+    || ['route_not_found', 'endpoint_not_found', 'endpoint_unsupported', 'KODE_SERVICE_UPDATE_REQUIRED'].includes(error?.code)
+}
+
+async function singleflight(pending, key, signal, work) {
+  signal?.throwIfAborted()
+  let entry = pending.get(key)
+  if (!entry) {
+    entry = { controller: new AbortController(), users: 0 }
+    pending.set(key, entry)
+    const sharedSignal = entry.controller.signal
+    entry.promise = work(sharedSignal).finally(() => {
+      if (pending.get(key) === entry) pending.delete(key)
+    })
+    entry.promise.catch(() => {})
+  }
+  entry.users++
+  let onAbort
+  try {
+    if (!signal) return await entry.promise
+    return await new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(signal.reason)
+      onAbort = () => reject(signal.reason)
+      signal.addEventListener('abort', onAbort, { once: true })
+      entry.promise.then(resolve, reject)
+    })
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+    if (--entry.users === 0) {
+      if (pending.get(key) === entry) pending.delete(key)
+      entry.controller.abort()
     }
-    return remember(summaries, id, { row, expires: row ? Infinity : now() + SUMMARY_TTL }, 2048).row
+  }
+}
+
+export function createPreviewWorkspaceScope(ctx, admin, now = Date.now) {
+  const summaries = new Map(), scopes = new Map(), pendingScopes = new Map(), pendingSummaries = new Map()
+  const liveSession = id => ctx.sessions?.get?.(id) ?? ctx.get?.('agents')?.get?.(id)?.session
+  const allowsSession = id => {
+    const access = ctx.get?.('remoteAccess')
+    return typeof access?.allows !== 'function' || Boolean(access.allows({ kind: 'session', id }))
   }
 
-  const previewSession = async (id, signal, liveOnly = false) => {
+  const readCold = async (id, signal) => {
     signal?.throwIfAborted()
-    if (!id) return {}
+    if (!allowsSession(id)) return DENIED
+    const cached = summaries.get(id)
+    if (cached) {
+      if (cached.expires > now()) return remember(summaries, id, cached, 2048).row
+      summaries.delete(id)
+    }
+    const row = await singleflight(pendingSummaries, id, signal, async sharedSignal => {
+      const source = await readNativeSessionSummary(ctx, id, sharedSignal)
+      sharedSignal.throwIfAborted()
+      if (source == null) {
+        if (!allowsSession(id)) return null
+        return remember(summaries, id, { row: null, expires: now() + SUMMARY_MISS_TTL }, 2048).row
+      }
+      const normalized = normalizeColdSummary(source, id)
+      if (!normalized) return null
+      return remember(summaries, id, { row: normalized, expires: now() + SUMMARY_HIT_TTL }, 2048).row
+    })
+    if (!allowsSession(id)) return DENIED
+    return row
+  }
+
+  const readPreviewSession = async (id, signal, liveOnly = false, onAdminError) => {
+    signal?.throwIfAborted()
+    if (!id) return liveOnly ? null : {}
+    if (!allowsSession(id)) return null
     let session = liveSession(id)
+    if (!session && liveOnly) return null
     let row, runtime
-    if (!session && !liveOnly) {
-      row = await readCold(id, signal).catch(() => null)
+    if (!session) {
+      row = await readCold(id, signal).catch(error => {
+        signal?.throwIfAborted()
+        return null
+      })
       signal?.throwIfAborted()
+      if (row === DENIED) return null
       session = liveSession(id)
       if (session) row = null
       if (!session && !row && /^\d+$/.test(id)) {
-        runtime = await admin.call('/api/v1/sessions/' + id, undefined, signal).catch(() => null)
+        runtime = await admin.call('/api/v1/sessions/' + id, undefined, signal).catch(error => {
+          signal?.throwIfAborted()
+          onAdminError?.(error)
+          return null
+        })
       }
     }
     const node = session?.header?.nodeId ?? session?.header?.node_id ?? row?.nodeId ?? runtime?.node_id
     if (node && node !== 'local') {
-      const localNode = await admin.call(PREFIX + 'node', undefined, signal).catch(() => null)
+      const localNode = await admin.call(PREFIX + 'node', undefined, signal).catch(error => {
+        signal?.throwIfAborted()
+        onAdminError?.(error)
+        return null
+      })
       signal?.throwIfAborted()
       if (node !== localNode?.node_id) return { remote: true }
     }
@@ -65,38 +154,66 @@ export function createPreviewWorkspaceScope(ctx, admin, now = Date.now) {
     }
   }
 
+  const previewSession = (id, signal, liveOnly = false) => readPreviewSession(id, signal, liveOnly)
+
   async function resolveRoots(sessionId, cwd, relative, signal) {
     const local = ctx.get?.('workspaceRegistry')?.list?.() ?? []
+    let degraded = false
+    const recordAdminError = error => {
+      if (!signal?.aborted && !isMissingEndpointError(error)) degraded = true
+    }
+    const callOptional = path => admin.call(path, undefined, signal).catch(error => {
+      signal?.throwIfAborted()
+      recordAdminError(error)
+      return null
+    })
+    const scopedAdmin = {
+      call: (path, body, callSignal) => admin.call(path, body, callSignal).catch(error => {
+        if (!callSignal?.aborted) recordAdminError(error)
+        throw error
+      }),
+    }
+    const scopedPreviewSession = (id, callSignal, liveOnly = false) =>
+      readPreviewSession(id, callSignal, liveOnly, recordAdminError)
     const [catalog, settings, tree] = await Promise.all([
-      admin.call(PREFIX + 'workbench/workspaces', undefined, signal).catch(() => null),
-      admin.call(PREFIX + 'integrations', undefined, signal).catch(() => null),
-      admin.call(PREFIX + 'workbench/documents/session-tree', undefined, signal).catch(() => null),
+      callOptional(PREFIX + 'workbench/workspaces'),
+      callOptional(PREFIX + 'integrations'),
+      callOptional(PREFIX + 'workbench/documents/session-tree'),
     ])
     let bot, roster = {}
-    const { related } = await previewSessionLineage(sessionId, tree?.value?.links ?? {}, previewSession,
+    const { related } = await previewSessionLineage(sessionId, tree?.value?.links ?? {}, scopedPreviewSession,
       catalog?.node_id ?? ctx.get?.('kodeBackend')?.nodeId, {
         signal,
         descendantReader: async ancestry => {
           for (const row of ancestry) {
             signal.throwIfAborted()
-            const owner = await ownerOf(admin, row.id, row.cwd ?? (row.id === sessionId ? cwd : null), signal, row.aliases)
-            roster = owner.roster
-            if (owner.bot) {
-              bot = owner.bot
+            try {
+              const owner = await ownerOf(scopedAdmin, row.id, row.cwd ?? (row.id === sessionId ? cwd : null), signal, row.aliases)
+              roster = owner.roster
+              if (owner.bot) {
+                bot = owner.bot
+                break
+              }
+            } catch (error) {
+              signal.throwIfAborted()
+              recordAdminError(error)
               break
             }
           }
-          if (!bot) return previewSession
-          return relative ? (id, signal) => previewSession(id, signal, true) : null
+          if (!bot) return scopedPreviewSession
+          return relative ? (id, callSignal) => scopedPreviewSession(id, callSignal, true) : null
         },
       })
     const projects = [...local, ...(catalog?.workspaces ?? [])]
     const registered = bot ? projects : botWorkspaceCandidates(roster, projects, settings?.worktree_root_dir)
     return {
-      localPartner: Boolean(bot),
-      worktreeRoot: expandWorktreeRoot(settings?.worktree_root_dir, null),
-      roots: [...new Set([bot?.default_cwd, ...(bot?.workspaces ?? []), ...related.map(row => row.cwd),
-        ...registered.map(row => row.path)].filter(Boolean))],
+      cacheable: !degraded,
+      value: {
+        localPartner: Boolean(bot),
+        worktreeRoot: expandWorktreeRoot(settings?.worktree_root_dir, null),
+        roots: [...new Set([bot?.default_cwd, ...(bot?.workspaces ?? []), ...related.map(row => row.cwd),
+          ...registered.map(row => row.path)].filter(Boolean))],
+      },
     }
   }
 
@@ -104,34 +221,16 @@ export function createPreviewWorkspaceScope(ctx, admin, now = Date.now) {
     signal?.throwIfAborted()
     const key = JSON.stringify([sessionId, cwd, relative])
     const cached = scopes.get(key)
-    if (cached?.expires > now()) return cached.value
-    let entry = pending.get(key)
-    if (!entry) {
-      entry = { controller: new AbortController(), users: 0 }
-      pending.set(key, entry)
-      const sharedSignal = entry.controller.signal
-      entry.promise = resolveRoots(sessionId, cwd, relative, sharedSignal).then(value => {
-        sharedSignal.throwIfAborted()
-        remember(scopes, key, { value, expires: now() + ROOTS_TTL }, 256)
-        return value
-      }).finally(() => { if (pending.get(key) === entry) pending.delete(key) })
+    if (cached) {
+      if (cached.expires > now()) return remember(scopes, key, cached, 256).value
+      scopes.delete(key)
     }
-    entry.users++
-    let onAbort
-    try {
-      if (!signal) return await entry.promise
-      return await new Promise((resolve, reject) => {
-        onAbort = () => reject(signal.reason)
-        signal.addEventListener('abort', onAbort, { once: true })
-        entry.promise.then(resolve, reject)
-      })
-    } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort)
-      if (--entry.users === 0 && pending.get(key) === entry) {
-        pending.delete(key)
-        entry.controller.abort()
-      }
-    }
+    return singleflight(pendingScopes, key, signal, async sharedSignal => {
+      const { value, cacheable } = await resolveRoots(sessionId, cwd, relative, sharedSignal)
+      sharedSignal.throwIfAborted()
+      if (cacheable) remember(scopes, key, { value, expires: now() + ROOTS_TTL }, 256)
+      return value
+    })
   }
 
   return { previewSession, registeredRoots }
