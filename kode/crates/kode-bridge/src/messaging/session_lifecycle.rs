@@ -1809,14 +1809,23 @@ mod tests {
                 session_id: id.into(), title: id.into(), runtime: "dsh".into(), owner_token: None,
             }).unwrap();
         }
-        let tree = hub.store.document("session-tree").unwrap();
-        hub.store.save_document("session-tree", tree["revision"].as_u64().unwrap(), json!({
-            "version": 1,
-            "links": {
-                "before": {"parent": "parent", "kind": "helper", "created": 1},
-                "after": {"parent": "parent", "kind": "helper", "created": 2}
-            }
-        })).unwrap();
+        for child in ["before", "after"] {
+            super::super::session_tree::register_child_session(
+                &hub,
+                super::super::session_tree::Link {
+                    child,
+                    child_id: None,
+                    child_node_id: None,
+                    parent: "parent",
+                    parent_id: None,
+                    kind: "helper",
+                    title: child,
+                    agent: None,
+                    model: None,
+                },
+                None,
+            ).unwrap();
+        }
         let now = crate::now_ms();
         let document = hub.store.document(DOCUMENT).unwrap();
         hub.store.save_document(DOCUMENT, document["revision"].as_u64().unwrap(), states_to_value(&BTreeMap::from([
