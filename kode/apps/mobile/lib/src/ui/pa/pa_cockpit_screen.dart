@@ -401,6 +401,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     required bool showNewTopic,
   }) {
     final dark = colors.brightness == Brightness.dark;
+    final identity = ref.watch(paIdentityProvider);
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 14, 6),
       child: Row(
@@ -420,7 +421,12 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
               color: colors.onSurface,
             ),
           ),
-          const PaOrbBadge(size: 26, radius: 8),
+          PaOrbBadge(
+            size: 26,
+            radius: 8,
+            avatarImage: identity.avatarImage,
+            retryToken: identity.avatar,
+          ),
           const SizedBox(width: 9),
           Expanded(
             child: Column(
@@ -428,7 +434,9 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  s.paTitle,
+                  identity.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w700,

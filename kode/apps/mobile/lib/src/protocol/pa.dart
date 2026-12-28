@@ -4,6 +4,8 @@
 /// `kode-relay` (cloud) and `kode-bridge` (local).
 library;
 
+import 'protocol.dart' show SessionImageRef;
+
 /// Fixed 8-slot taste profile keys matching `PaTasteSlot` on the wire.
 enum PaTasteSlot {
   uiVisual('ui_visual'),
@@ -300,6 +302,10 @@ class PaStateInfo {
   final String? activeSessionCursor;
   final String? backendKey;
   final String? model;
+  final String name;
+  final String? avatar;
+  final SessionImageRef? avatarImage;
+  final int sopRulesCount;
 
   const PaStateInfo({
     this.primaryDeviceId,
@@ -308,6 +314,10 @@ class PaStateInfo {
     this.activeSessionCursor,
     this.backendKey,
     this.model,
+    this.name = 'PA',
+    this.avatar,
+    this.avatarImage,
+    this.sopRulesCount = 0,
   });
 
   factory PaStateInfo.fromJson(Map<String, dynamic> j) => PaStateInfo(
@@ -317,6 +327,10 @@ class PaStateInfo {
     activeSessionCursor: j['active_session_cursor'] as String?,
     backendKey: _nonEmptyString(j['backend_key']),
     model: _nonEmptyString(j['model']),
+    name: _nonEmptyString(j['name']) ?? 'PA',
+    avatar: _nonEmptyString(j['avatar']),
+    avatarImage: SessionImageRef.tryParse(j['avatar_image']),
+    sopRulesCount: (j['sop_rules_count'] as num?)?.toInt() ?? 0,
   );
 
   PaStateInfo copyWith({
@@ -327,6 +341,12 @@ class PaStateInfo {
     bool clearActiveSessionCursor = false,
     String? backendKey,
     String? model,
+    String? name,
+    String? avatar,
+    bool clearAvatar = false,
+    SessionImageRef? avatarImage,
+    bool clearAvatarImage = false,
+    int? sopRulesCount,
   }) => PaStateInfo(
     primaryDeviceId: primaryDeviceId ?? this.primaryDeviceId,
     paEpoch: paEpoch ?? this.paEpoch,
@@ -336,6 +356,10 @@ class PaStateInfo {
         : (activeSessionCursor ?? this.activeSessionCursor),
     backendKey: backendKey ?? this.backendKey,
     model: model ?? this.model,
+    name: (name != null && name.trim().isNotEmpty) ? name.trim() : this.name,
+    avatar: clearAvatar ? null : (avatar ?? this.avatar),
+    avatarImage: clearAvatarImage ? null : (avatarImage ?? this.avatarImage),
+    sopRulesCount: sopRulesCount ?? this.sopRulesCount,
   );
 
   /// Parsed persistent PA session ID from `active_session_cursor`.
@@ -443,7 +467,12 @@ class PaStateResponse {
   factory PaStateResponse.fromJson(Map<String, dynamic> j) {
     final paStateMap = j['pa_state'] is Map
         ? Map<String, dynamic>.from(j['pa_state'] as Map)
-        : const <String, dynamic>{};
+        : <String, dynamic>{};
+    for (final k in const ['name', 'avatar', 'avatar_image', 'sop_rules_count']) {
+      if (paStateMap[k] == null && j[k] != null) {
+        paStateMap[k] = j[k];
+      }
+    }
     final snapshotMap = j['snapshot'] is Map
         ? Map<String, dynamic>.from(j['snapshot'] as Map)
         : const <String, dynamic>{};
@@ -1013,6 +1042,10 @@ class PaRevisionRecord {
 }
 
 class PaConfigInfo {
+  final String name;
+  final String? avatar;
+  final SessionImageRef? avatarImage;
+  final int sopRulesCount;
   final String homeDir;
   final bool reflectionEnabled;
   final String reflectionCron;
@@ -1025,20 +1058,74 @@ class PaConfigInfo {
   final int? lastReflectionAtMs;
   final int version;
   final int updatedAtMs;
+
   PaConfigInfo.fromJson(Map<String, dynamic> j)
-    : homeDir = j['home_dir'] as String,
-      reflectionEnabled = j['reflection_enabled'] as bool,
-      reflectionCron = j['reflection_cron'] as String,
-      autoDriveLevel = j['auto_drive_level'] as String,
-      allowAutoFixTests = j['allow_auto_fix_tests'] as bool,
-      allowAutoSmallPatch = j['allow_auto_small_patch'] as bool,
+    : name = _nonEmptyString(j['name']) ?? 'PA',
+      avatar = _nonEmptyString(j['avatar']),
+      avatarImage = SessionImageRef.tryParse(j['avatar_image']),
+      sopRulesCount = (j['sop_rules_count'] as num?)?.toInt() ?? 0,
+      homeDir = j['home_dir'] as String? ?? '',
+      reflectionEnabled = j['reflection_enabled'] as bool? ?? false,
+      reflectionCron = j['reflection_cron'] as String? ?? '0 23 * * *',
+      autoDriveLevel = j['auto_drive_level'] as String? ?? 'l1_safe',
+      allowAutoFixTests = j['allow_auto_fix_tests'] as bool? ?? false,
+      allowAutoSmallPatch = j['allow_auto_small_patch'] as bool? ?? false,
       architectureSmellFixThreshold =
-          j['architecture_smell_fix_threshold'] as int,
-      signalBatchThreshold = j['signal_batch_threshold'] as int,
-      lastReflectionDate = j['last_reflection_date'] as String?,
-      lastReflectionAtMs = j['last_reflection_at_ms'] as int?,
-      version = j['version'] as int,
-      updatedAtMs = j['updated_at_ms'] as int;
+          (j['architecture_smell_fix_threshold'] as num?)?.toInt() ?? 2,
+      signalBatchThreshold =
+          (j['signal_batch_threshold'] as num?)?.toInt() ?? 5,
+      lastReflectionDate = _nonEmptyString(j['last_reflection_date']),
+      lastReflectionAtMs = (j['last_reflection_at_ms'] as num?)?.toInt(),
+      version = (j['version'] as num?)?.toInt() ?? 0,
+      updatedAtMs = (j['updated_at_ms'] as num?)?.toInt() ?? 0;
+}
+
+class PaGitSyncInfo {
+  final bool inheritMemoryRemote;
+  final String? remote;
+  final String? effectiveRemote;
+  final String branch;
+  final bool autoSync;
+  final bool autoPush;
+  final String? headSha;
+  final bool dirty;
+  final bool syncPending;
+  final int? lastSyncAtMs;
+  final String? lastError;
+
+  const PaGitSyncInfo({
+    this.inheritMemoryRemote = true,
+    this.remote,
+    this.effectiveRemote,
+    this.branch = 'kode-pa',
+    this.autoSync = true,
+    this.autoPush = true,
+    this.headSha,
+    this.dirty = false,
+    this.syncPending = false,
+    this.lastSyncAtMs,
+    this.lastError,
+  });
+
+  String? get shortHeadSha {
+    final sha = headSha?.trim();
+    if (sha == null || sha.isEmpty) return null;
+    return sha.length <= 7 ? sha : sha.substring(0, 7);
+  }
+
+  factory PaGitSyncInfo.fromJson(Map<String, dynamic> j) => PaGitSyncInfo(
+    inheritMemoryRemote: j['inherit_memory_remote'] as bool? ?? true,
+    remote: _nonEmptyString(j['remote']),
+    effectiveRemote: _nonEmptyString(j['effective_remote']),
+    branch: _nonEmptyString(j['branch']) ?? 'kode-pa',
+    autoSync: j['auto_sync'] as bool? ?? true,
+    autoPush: j['auto_push'] as bool? ?? true,
+    headSha: _nonEmptyString(j['head_sha']),
+    dirty: j['dirty'] as bool? ?? false,
+    syncPending: j['sync_pending'] as bool? ?? false,
+    lastSyncAtMs: (j['last_sync_at_ms'] as num?)?.toInt(),
+    lastError: _nonEmptyString(j['last_error']),
+  );
 }
 
 class PaFileDocument {

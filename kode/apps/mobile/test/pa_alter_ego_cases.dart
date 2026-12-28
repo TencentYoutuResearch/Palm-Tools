@@ -19,6 +19,10 @@ class _AlterApi extends _FakePaApi {
     'MEMORY.md': '# 记忆',
   };
   final config = <String, dynamic>{
+    'name': 'PA',
+    'avatar': null,
+    'avatar_image': null,
+    'sop_rules_count': 12,
     'home_dir': '/Users/gnoxia/.kode/pa',
     'version': 7,
     'updated_at_ms': 0,
@@ -29,6 +33,19 @@ class _AlterApi extends _FakePaApi {
     'signal_batch_threshold': 5,
     'allow_auto_fix_tests': true,
     'allow_auto_small_patch': true,
+  };
+  final git = <String, dynamic>{
+    'inherit_memory_remote': true,
+    'remote': null,
+    'effective_remote': 'https://github.com/example/memory-vault.git',
+    'branch': 'kode-pa',
+    'auto_sync': true,
+    'auto_push': true,
+    'head_sha': '805a4250deadbeef',
+    'dirty': false,
+    'sync_pending': true,
+    'last_sync_at_ms': 1798423200000,
+    'last_error': null,
   };
   final summary = {
     'date': '2026-12-28',
@@ -42,26 +59,90 @@ class _AlterApi extends _FakePaApi {
     'rework_wasted_tokens': 860,
   };
   bool conflict = false;
-  int runs = 0, loads = 0;
+  bool configConflict = false;
+  int runs = 0, loads = 0, gitSyncRuns = 0;
+
+  @override
+  Future<PaStateResponse> getPaState() async {
+    final base = await super.getPaState();
+    return base.copyWith(
+      paState: base.paState.copyWith(
+        name: config['name'] as String? ?? 'PA',
+        avatar: config['avatar'] as String?,
+        clearAvatar: config['avatar'] == null,
+        avatarImage: SessionImageRef.tryParse(config['avatar_image']),
+        clearAvatarImage: config['avatar_image'] == null,
+        sopRulesCount: (config['sop_rules_count'] as num?)?.toInt() ?? 0,
+      ),
+    );
+  }
+
   @override
   Future<PaConfigInfo> getPaConfig() async => PaConfigInfo.fromJson(config);
   @override
   Future<PaConfigInfo> updatePaConfig({
     required int expectedVersion,
-    required bool enabled,
-    required String cron,
-    required String level,
-    required int threshold,
+    bool? enabled,
+    String? cron,
+    String? level,
+    int? threshold,
+    String? name,
+    String? avatar,
+    bool clearAvatar = false,
   }) async {
     expect(expectedVersion, config['version']);
-    config.addAll({
-      'version': 8,
-      'reflection_cron': cron,
-      'auto_drive_level': level,
-      'reflection_enabled': enabled,
-      'architecture_smell_fix_threshold': threshold,
-    });
+    if (configConflict) throw ApiException(409, 'conflict', '');
+    config['version'] = (config['version'] as int) + 1;
+    if (cron != null) config['reflection_cron'] = cron;
+    if (level != null) config['auto_drive_level'] = level;
+    if (enabled != null) config['reflection_enabled'] = enabled;
+    if (threshold != null) {
+      config['architecture_smell_fix_threshold'] = threshold;
+    }
+    if (name != null) config['name'] = name.trim().isEmpty ? 'PA' : name.trim();
+    if (clearAvatar) {
+      config['avatar'] = null;
+      config['avatar_image'] = null;
+    } else if (avatar != null) {
+      config['avatar'] = avatar;
+    }
     return getPaConfig();
+  }
+
+  @override
+  Future<PaGitSyncInfo> getPaGitConfig() async => PaGitSyncInfo.fromJson(git);
+
+  @override
+  Future<PaGitSyncInfo> updatePaGitConfig({
+    bool? inheritMemoryRemote,
+    String? remote,
+    bool clearRemote = false,
+    String? branch,
+    bool? autoSync,
+    bool? autoPush,
+  }) async {
+    if (inheritMemoryRemote != null) {
+      git['inherit_memory_remote'] = inheritMemoryRemote;
+    }
+    if (clearRemote) {
+      git['remote'] = null;
+    } else if (remote != null) {
+      git['remote'] = remote;
+    }
+    if (branch != null) git['branch'] = branch;
+    if (autoSync != null) git['auto_sync'] = autoSync;
+    if (autoPush != null) git['auto_push'] = autoPush;
+    return getPaGitConfig();
+  }
+
+  @override
+  Future<PaGitSyncInfo> runPaGitSync() async {
+    gitSyncRuns++;
+    git['sync_pending'] = false;
+    git['dirty'] = false;
+    git['last_error'] = null;
+    git['last_sync_at_ms'] = 1798423260000;
+    return getPaGitConfig();
   }
 
   @override
@@ -284,5 +365,191 @@ void _alterCases() {
     expect(api.config['reflection_enabled'], false);
     expect(api.config['reflection_cron'], '0 22 * * *');
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('PA Option B entry card, identity & Git sync at 390x844', (
+    tester,
+  ) async {
+    const out = String.fromEnvironment('PA_CAPTURE');
+    tester.view.devicePixelRatio = 2;
+    tester.view.physicalSize = const Size(780, 1688);
+    addTearDown(tester.view.reset);
+    if (out.isNotEmpty) {
+      await tester.runAsync(() async {
+        for (final family in [
+          'Roboto',
+          'Ahem',
+          '.SF Pro Text',
+          '.SF Pro Display',
+          'Menlo',
+          'MaterialIcons',
+        ]) {
+          final path = family == 'MaterialIcons'
+              ? const String.fromEnvironment('GLASS_ICON_FONT_PATH')
+              : const String.fromEnvironment('GLASS_FONT_PATH');
+          final bytes = ByteData.sublistView(await File(path).readAsBytes());
+          await (FontLoader(family)..addFont(Future.value(bytes))).load();
+        }
+      });
+    }
+
+    final key = GlobalKey();
+    Future<void> capture(String name) async {
+      expect(tester.takeException(), isNull);
+      final count = tester
+          .widgetList<GlassSurface>(find.byType(GlassSurface))
+          .where((w) => w.blur)
+          .length;
+      debugPrint('$name blur=$count');
+      expect(count, lessThanOrEqualTo(18));
+      if (out.isEmpty) return;
+      await tester.runAsync(() async {
+        final boundary =
+            key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+        final image = await boundary.toImage(pixelRatio: 2);
+        final data = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('$out/$name.png').writeAsBytes(data!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+
+    final api = _AlterApi()
+      ..activeSessionCursor = '77'
+      ..botTasks = []
+      ..pendingMemories = []
+      ..proposals = [
+        PaProposal.fromJson({
+          'id': 'prop-1',
+          'category': 'sop_update',
+          'status': 'pending',
+          'version': 1,
+          'payload': {'title': '补充路由超时回归用例'},
+        }),
+        PaProposal.fromJson({
+          'id': 'prop-2',
+          'category': 'architecture_smell',
+          'status': 'pending',
+          'version': 1,
+          'payload': {'title': '收敛重复状态订阅'},
+        }),
+      ];
+    api.sessionsById = {
+      10: SessionDto.fromJson({
+        'id': 10,
+        'session_uuid': 'bot-1',
+        'backend_key': 'codex',
+        'title': 'kode builder',
+        'model': 'gpt-5.4',
+        'status': 'running',
+        'bot_id': 'bot_builder',
+        'bot_name': 'kode builder',
+        'cwd': '/Users/gnoxia/Projects/Palm-Tools',
+        'last_message': '已补齐路由超时与重试回归用例',
+      }),
+      11: SessionDto.fromJson({
+        'id': 11,
+        'session_uuid': 'bot-2',
+        'backend_key': 'claude',
+        'title': 'GameMaster',
+        'model': 'claude-sonnet-4',
+        'status': 'idle',
+        'bot_id': 'bot_gm',
+        'bot_name': 'GameMaster',
+        'cwd': '/Users/gnoxia/Projects/Palm-Tools',
+        'last_message': '剧情分支数值平衡表已更新',
+      }),
+      12: SessionDto.fromJson({
+        'id': 12,
+        'session_uuid': 'ws-1',
+        'backend_key': 'codex',
+        'title': 'Mobile PA Option B',
+        'model': 'gpt-5.4',
+        'status': 'idle',
+        'cwd': '/Users/gnoxia/Projects/Palm-Tools',
+      }),
+    };
+
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    for (final brightness in [Brightness.light, Brightness.dark]) {
+      final mode = brightness == Brightness.light ? 'light' : 'dark';
+      final router = GoRouter(
+        initialLocation: '/sessions',
+        routes: [
+          GoRoute(path: '/sessions', builder: (_, _) => const SessionsScreen()),
+          GoRoute(
+            path: '/pa',
+            builder: (_, _) =>
+                const PaCockpitScreen(initialTab: PaCockpitTab.chat),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: key,
+          child: _wrapRouter(
+            api,
+            router: router,
+            themeMode: brightness == Brightness.light
+                ? ThemeMode.light
+                : ThemeMode.dark,
+          ),
+        ),
+      );
+      await settle();
+
+      // Verify Option B entry card sits directly above Partners without old hub strip.
+      expect(find.byKey(const ValueKey('pa-entry-card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-entry-hub-strip')), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('pa-entry-pending-badge')),
+          matching: find.text('2'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('已沉淀 12 条 SOP · 2 项提案待审'), findsOneWidget);
+      await capture('01-mobile-option-b-home-$mode');
+
+      // Open PA Cockpit -> Alter Ego -> Identity & Git Sync tab.
+      await tester.tap(find.byKey(const ValueKey('pa-entry-card')));
+      await settle();
+      await tester.tap(find.byTooltip('替身'));
+      await settle();
+      await tester.tap(find.byKey(const ValueKey('pa-alter-tab-identity')));
+      await settle();
+      expect(find.byKey(const ValueKey('pa-git-sync-card')), findsOneWidget);
+      expect(find.text('分支: kode-pa'), findsOneWidget);
+      expect(find.text('HEAD: 805a425'), findsOneWidget);
+      await capture('02-mobile-pa-identity-git-$mode');
+
+      if (brightness == Brightness.light) {
+        // Test editing PA name + saving + live identity linkage.
+        await tester.enterText(find.byType(TextFormField).first, '阿诺');
+        await tester.tap(find.byKey(const ValueKey('pa-identity-save-button')));
+        await settle();
+        expect(api.config['name'], '阿诺');
+        expect(find.text('阿诺 · 替身'), findsOneWidget);
+
+        // Test Git sync button.
+        await tester.drag(find.byType(ListView).first, const Offset(0, -320));
+        await settle();
+        await tester.tap(find.byKey(const ValueKey('pa-git-sync-button')));
+        await settle();
+        expect(api.gitSyncRuns, 1);
+
+        // Reset back to PA for dark capture parity.
+        api.config['name'] = 'PA';
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
   });
 }

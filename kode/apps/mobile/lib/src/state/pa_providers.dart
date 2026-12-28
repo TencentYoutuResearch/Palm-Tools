@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api_client.dart';
 import '../protocol/pa.dart';
+import '../protocol/protocol.dart' show SessionImageRef;
 import 'providers.dart';
 
 /// Wraps a PA payload with graceful 404/unsupported degradation.
@@ -106,6 +107,27 @@ class PaStateNotifier extends AsyncNotifier<PaLoadResult<PaStateResponse>> {
       PaLoadResult.ready(
         existing.copyWith(
           paState: existing.paState.copyWith(clearActiveSessionCursor: true),
+        ),
+      ),
+    );
+  }
+
+  /// Applies updated PA identity fields optimistically after `PUT /api/v1/pa/config`
+  /// so entry card, cockpit, chat bubbles, and alter-ego bar update immediately.
+  void applyConfigIdentity(PaConfigInfo config) {
+    final existing = state.valueOrNull?.data;
+    if (existing == null) return;
+    state = AsyncData(
+      PaLoadResult.ready(
+        existing.copyWith(
+          paState: existing.paState.copyWith(
+            name: config.name,
+            avatar: config.avatar,
+            clearAvatar: config.avatar == null,
+            avatarImage: config.avatarImage,
+            clearAvatarImage: config.avatarImage == null,
+            sopRulesCount: config.sopRulesCount,
+          ),
         ),
       ),
     );
@@ -643,6 +665,9 @@ final paChatProvider = NotifierProvider<PaChatNotifier, List<PaChatEntry>>(
 final paConfigProvider = FutureProvider.autoDispose(
   (ref) => ref.watch(apiClientProvider)!.getPaConfig(),
 );
+final paGitConfigProvider = FutureProvider.autoDispose<PaGitSyncInfo>(
+  (ref) => ref.watch(apiClientProvider)!.getPaGitConfig(),
+);
 final paFileProvider = FutureProvider.autoDispose
     .family<PaFileDocument, String>(
       (ref, name) => ref.watch(apiClientProvider)!.getPaFile(name),
@@ -654,3 +679,24 @@ final paReflectionProvider = FutureProvider.autoDispose
     .family<PaReflectionDetail, String>(
       (ref, date) => ref.watch(apiClientProvider)!.getPaReflection(date),
     );
+
+/// Live PA identity snapshot derived from `paStateProvider`.
+typedef PaIdentity = ({
+  String name,
+  String? avatar,
+  SessionImageRef? avatarImage,
+  int sopRulesCount,
+});
+
+final paIdentityProvider = Provider<PaIdentity>((ref) {
+  final paState = ref.watch(
+    paStateProvider.select((v) => v.valueOrNull?.data?.paState),
+  );
+  final name = paState?.name.trim() ?? '';
+  return (
+    name: name.isNotEmpty ? name : 'PA',
+    avatar: paState?.avatar,
+    avatarImage: paState?.avatarImage,
+    sopRulesCount: paState?.sopRulesCount ?? 0,
+  );
+});

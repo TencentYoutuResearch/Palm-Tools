@@ -145,6 +145,42 @@ class AppStrings {
       _zh ? '不参与 PA 蒸馏' : 'Excluded from PA distillation';
   String get paEntryDefaultSubtitle =>
       _zh ? '随时对话、拍板提案或查看伙伴进度' : 'Chat, review proposals, or check partners';
+  String paEntryStatusPending(int sopCount, int pendingCount) => _zh
+      ? '已沉淀 $sopCount 条 SOP · $pendingCount 项提案待审'
+      : '$sopCount SOPs · $pendingCount pending';
+  String paEntryStatusReady(int sopCount) =>
+      _zh ? '已沉淀 $sopCount 条 SOP · 运行就绪' : '$sopCount SOPs · Ready';
+  String paChatEmptyTitleWithName(String name) =>
+      _zh ? '随时与 $name 对话' : 'Start a conversation with $name';
+  String get paAlterTabIdentity => _zh ? '形象与同步' : 'Identity & Git';
+  String get paIdentitySectionTitle => _zh ? '替身形象' : 'Identity';
+  String get paIdentityNameLabel => _zh ? '替身名称' : 'Display name';
+  String get paIdentityNameHint => _zh ? '留空重置为 PA' : 'Leave empty for PA';
+  String get paIdentityAvatarLabel => _zh ? '头像选择' : 'Avatar';
+  String get paIdentityAvatarDefault => _zh ? '默认星芒' : 'Starburst';
+  String get paIdentityAvatarCustomHint =>
+      _zh ? '输入 gallery/<id> 或留空使用星芒图标' : 'gallery/<id> or leave empty';
+  String paIdentitySopCount(int count) =>
+      _zh ? '已沉淀 $count 条 SOP' : '$count SOPs distilled';
+  String get paGitSectionTitle => _zh ? 'Git 版本同步' : 'Git Version Sync';
+  String get paGitBranchLabel => _zh ? '分支' : 'Branch';
+  String get paGitHeadLabel => 'HEAD';
+  String get paGitStatusSynced => _zh ? '已同步' : 'Synced';
+  String get paGitStatusPending => _zh ? '待同步' : 'Sync pending';
+  String get paGitStatusDirty => _zh ? '有未提交变更' : 'Uncommitted changes';
+  String paGitLastSync(String time) => _zh ? '最近同步 · $time' : 'Synced · $time';
+  String get paGitNeverSynced => _zh ? '尚未同步' : 'Not synced yet';
+  String get paGitInheritRemote =>
+      _zh ? '继承共享记忆远程库' : 'Inherit shared memory remote';
+  String get paGitCustomRemote => _zh ? '自定义远程仓库' : 'Custom remote URL';
+  String get paGitCustomRemoteHint => 'https://... 或 git@...';
+  String get paGitAutoSync => _zh ? '自动同步' : 'Auto sync';
+  String get paGitAutoPush => _zh ? '自动推送' : 'Auto push';
+  String get paGitSaveSettings => _zh ? '保存设置' : 'Save settings';
+  String get paGitSyncNow => _zh ? '立即同步' : 'Sync now';
+  String get paGitSyncedNotice => _zh ? '已完成 Git 同步' : 'Git sync completed';
+  String get paGitUnsupported =>
+      _zh ? '当前服务端暂不支持 PA Git 同步' : 'PA Git sync is unavailable on this server';
   String paDevicesOnlineCount(int count) =>
       _zh ? '$count 台设备在线' : '$count online';
   String paPendingCount(int count) => _zh ? '$count 待拍板' : '$count pending';
