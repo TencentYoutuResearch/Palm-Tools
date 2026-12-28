@@ -2882,23 +2882,24 @@ body[data-ds-dark-theme] :is(.kode-hub-page,.kode-source-dialog,.kode-agy-mcp-di
 .kode-cap-name{font-size:14px;font-weight:650;color:var(--dsw-alias-label-primary);letter-spacing:-.01em;overflow-wrap:anywhere}
 .kode-cap-card-stage{display:flex;flex-direction:column;gap:9px;padding:11px 14px 10px 16px;min-width:0}
 .kode-cap-desc{margin:0;font-size:12.5px;color:var(--dsw-alias-label-secondary);line-height:1.54;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.kode-hub-rails .kode-hub-rail-row{grid-template-columns:52px minmax(0,1fr);gap:5px 10px;align-items:center;padding:7px 10px 7px 9px}
+.kode-hub-rails .kode-hub-rail-row{grid-template-columns:52px minmax(0,1fr);gap:5px 10px;align-items:flex-start;padding:7px 10px 7px 9px}
 .kode-hub-rail-row[data-rail=contents]{border-left-color:var(--kode-mem-purple)}
 .kode-hub-rail-row[data-rail=scope]{border-left-color:var(--kode-mem-blue)}
 .kode-hub-rail-row[data-rail=global]{border-left-color:var(--kode-mem-green)}
-.kode-hub-rail-pill{display:inline-flex;align-items:center;justify-content:center;padding:1px 6px;border-radius:5px;font-size:10.5px;font-weight:650;line-height:17px;white-space:nowrap;width:fit-content}
+.kode-hub-rail-pill{display:inline-flex;align-items:center;justify-content:center;padding:1px 6px;border-radius:5px;font-size:10.5px;font-weight:650;line-height:17px;white-space:nowrap;width:fit-content;margin-top:1px}
 .kode-hub-rail-pill.is-purple{background:var(--kode-mem-purple-soft);color:var(--kode-mem-purple)}
 .kode-hub-rail-pill.is-blue{background:var(--kode-mem-blue-soft);color:var(--kode-mem-blue)}
 .kode-hub-rail-pill.is-green{background:var(--kode-mem-green-soft);color:var(--kode-mem-green)}
-.kode-hub-rail-content{display:flex;align-items:center;gap:5px 7px;flex-wrap:wrap;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-secondary)}
-.kode-hub-rail-toggle{margin-inline-start:auto;border:0;background:transparent;padding:2px 6px;border-radius:5px;font:inherit;font-size:11px;color:var(--dsw-alias-label-tertiary);cursor:pointer;white-space:nowrap}
+.kode-hub-rail-content{display:flex;align-items:flex-start;justify-content:space-between;gap:6px 10px;flex-wrap:nowrap;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-secondary)}
+.kode-hub-rail-pills{display:flex;align-items:center;gap:5px 6px;flex-wrap:wrap;flex:1 1 0;min-width:0}
+.kode-hub-rail-toggle{flex:none;align-self:flex-start;border:0;background:transparent;padding:1px 6px;border-radius:5px;font:inherit;font-size:11px;line-height:19px;color:var(--dsw-alias-label-tertiary);cursor:pointer;white-space:nowrap}
 .kode-hub-rail-toggle:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .kode-hub-scope-global-text{color:var(--kode-mem-green);font-weight:550}
 .kode-hub-scope-bots-text{color:var(--dsw-alias-label-primary);min-width:0;overflow-wrap:anywhere}
 .kode-hub-scope-disabled-text{color:var(--dsw-alias-label-tertiary)}
 .kode-hub-av-stack{display:inline-flex;align-items:center;flex:none}
 .kode-hub-av-stack>*+*{margin-left:-5px}
-.kode-hub-inherit-pill{margin-inline-start:auto;display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:550;white-space:nowrap;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-tertiary)}
+.kode-hub-inherit-pill{flex:none;align-self:flex-start;display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:550;line-height:17px;white-space:nowrap;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-tertiary)}
 .kode-hub-inherit-pill.is-on{border-color:color-mix(in srgb,var(--kode-mem-purple) 36%,transparent);background:var(--kode-mem-purple-soft);color:var(--kode-mem-purple)}
 .kode-hub-inline-drawer{display:flex;flex-direction:column;gap:9px;padding:10px 12px;border-radius:9px;border:1px dashed var(--dsw-alias-border-l1,var(--dsw-alias-border-l2));background:var(--dsw-alias-bg-base);font-size:12px}
 .kode-hub-inline-drawer.is-detail{border-style:solid;border-color:var(--dsw-alias-border-l2)}
@@ -3075,6 +3076,7 @@ body[data-ds-dark-theme] .kode-hub-page .kode-scope-popover{box-shadow:0 16px 40
 }
 @container (max-width:440px){
   .kode-hub-rails .kode-hub-rail-row{grid-template-columns:minmax(0,1fr);gap:4px}
+  .kode-hub-rail-content{flex-wrap:wrap}
 }
 @container (max-width:360px){
   .kode-hub-partner-grid{grid-template-columns:minmax(0,1fr)}

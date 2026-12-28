@@ -2238,6 +2238,28 @@
       item.scope === 'disabled' || (item.scope === 'bots' && !item.botIds.includes(bot.id)))
     const skillCount = bot.skills?.length ?? 0
     const mcpCount = eff.all.reduce((sum, item) => sum + (item.mcp?.length ?? 0), 0)
+    const mcpStatuses = typeof useMcpStatuses === 'function' ? useMcpStatuses('local') : null
+    const mcpNeedsAuthCount = (() => {
+      if (!mcpStatuses || !eff.all.length) return 0
+      let count = 0
+      for (const entry of eff.all) {
+        if (!(entry.mcp?.length)) continue
+        const prefix = `${entry.source.id}\0`
+        for (const [key, state] of Object.entries(mcpStatuses)) {
+          if (!key.startsWith(prefix) || !state) continue
+          const parts = key.split('\0')
+          const keyBotId = parts.length >= 3 ? parts[2] : ''
+          if (keyBotId && keyBotId !== bot.id) continue
+          if (state.error) { count++; continue }
+          for (const row of state.rows ?? []) {
+            if (row.packageKey !== entry.packageKey) continue
+            if (row.botId && row.botId !== bot.id) continue
+            if (row.status === 'login-required' || row.status === 'interactive') count++
+          }
+        }
+      }
+      return count
+    })()
     const agentLabel = agents.find(row => row.backend_key === bot.backend_key)?.name ?? bot.agent ?? bot.backend_key ?? 'Agent'
     const botName = id => bots.find(b => b.id === id)?.name || id
     const renderSwitch = (checked, label, disabled, onChange) => typeof HubSwitch === 'function'
@@ -2410,10 +2432,10 @@
             h('div', { className: 'kode-bot-memory-stat' },
               h('span', { className: 'kode-config-note' }, '单体技能'),
               h('strong', { className: 'kode-bot-memory-stat-val' }, String(skillCount))),
-            h('div', { className: 'kode-bot-memory-stat', 'data-warn': mcpCount > 0 ? 'true' : undefined },
+            h('div', { className: 'kode-bot-memory-stat', 'data-warn': mcpNeedsAuthCount > 0 ? 'true' : undefined },
               h('span', { className: 'kode-config-note' }, `MCP 授权（${agentLabel}）`),
               h('strong', { className: 'kode-bot-memory-stat-val kode-bot-cap-mcp-val' },
-                !hubData ? '—' : mcpCount > 0 ? `${mcpCount} 项关联` : '全部已就绪'))),
+                !hubData ? '—' : mcpNeedsAuthCount > 0 ? `${mcpNeedsAuthCount} 项待授权` : mcpCount > 0 ? `${mcpCount} 项关联` : '全部已就绪'))),
           h(Failure, { text: error || hubSnap?.error }))),
 
       hubData && !botScopedPlugins && h('div', { className: 'kode-inline-alert kode-inline-alert-warn kode-hub-legacy-banner', role: 'status' },

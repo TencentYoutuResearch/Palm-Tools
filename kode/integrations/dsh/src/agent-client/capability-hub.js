@@ -75,14 +75,38 @@
     return item.kind === 'skill' ? 'skill' : 'bots'
   }
 
-  function useHubPopoverClose(open, anchorRef, onClose) {
+  function useHubPopoverClose(open, anchorRef, onClose, { popoverRef, triggerRef } = {}) {
+    const wasOpen = useRef(false)
+    const mounted = useRef(true)
     useEffect(() => {
-      if (!open || typeof document === 'undefined') return
+      mounted.current = true
+      return () => { mounted.current = false }
+    }, [])
+    useEffect(() => {
+      const prevOpen = wasOpen.current
+      wasOpen.current = Boolean(open)
+      if (!open) {
+        if (prevOpen && mounted.current) {
+          const trigger = triggerRef?.current ?? anchorRef?.current?.querySelector?.('button:not(:disabled)')
+          if (trigger && typeof trigger.focus === 'function') trigger.focus()
+        }
+        return
+      }
+      const panel = popoverRef?.current
+      if (panel) {
+        const focusTarget = panel.querySelector?.('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? panel
+        if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus()
+      }
+      if (typeof document === 'undefined') return
       const onPointerDown = event => {
-        if (anchorRef.current && !anchorRef.current.contains(event.target)) onClose?.()
+        const container = anchorRef?.current ?? popoverRef?.current
+        if (container && typeof container.contains === 'function' && !container.contains(event.target)) onClose?.()
       }
       const onKeyDown = event => {
-        if (event.key === 'Escape') onClose?.()
+        if (event.key === 'Escape') {
+          event.stopPropagation?.()
+          onClose?.()
+        }
       }
       document.addEventListener?.('pointerdown', onPointerDown)
       document.addEventListener?.('keydown', onKeyDown)
@@ -93,17 +117,51 @@
     }, [open])
   }
 
-  function HubSourcesCapsule({ sources = [], syncAllBusy = false, pendingMcpTotal = 0, onSyncAll, onOpenSources }) {
+  function sourceAggregateSyncState(source) {
+    const pkgs = Array.isArray(source?.packages) && source.packages.length ? source.packages : [null]
+    let hasPending = false
+    let errorDetail = source?.error || ''
+    for (const pkg of pkgs) {
+      const info = normalizePluginScope(pkg, source)
+      if (pkg && info.scope === 'disabled') continue
+      const st = pluginSyncState(source, info)
+      if (st === 'failed') {
+        if (!errorDetail) {
+          const failedBot = Object.values(info.botSyncStatus ?? {}).find(row => row?.state === 'error')
+          errorDetail = failedBot?.error || ''
+        }
+        return { state: 'failed', errorDetail }
+      }
+      if (st === 'pending') hasPending = true
+    }
+    const rootInfo = normalizePluginScope(null, source)
+    const rootState = pluginSyncState(source, rootInfo)
+    if (rootState === 'failed') {
+      if (!errorDetail) {
+        const failedBot = Object.values(rootInfo.botSyncStatus ?? {}).find(row => row?.state === 'error')
+        errorDetail = failedBot?.error || ''
+      }
+      return { state: 'failed', errorDetail }
+    }
+    if (hasPending || rootState === 'pending') return { state: 'pending', errorDetail: '' }
+    return { state: 'synced', errorDetail: '' }
+  }
+
+  function HubSourcesCapsule({ sources = [], syncAllBusy = false, syncErrorCount = null, syncPendingCount = null, pendingMcpTotal = 0, onSyncAll, onOpenSources }) {
     const [open, setOpen] = useState(false)
     const anchorRef = useRef(null)
-    useHubPopoverClose(open, anchorRef, () => setOpen(false))
+    const popoverRef = useRef(null)
+    const triggerRef = useRef(null)
+    useHubPopoverClose(open, anchorRef, () => setOpen(false), { popoverRef, triggerRef })
 
     const rows = sources.map(src => {
-      const state = pluginSyncState(src, {})
-      return { src, state }
+      const { state, errorDetail } = sourceAggregateSyncState(src)
+      return { src, state, errorDetail }
     })
-    const failedCount = rows.filter(r => r.state === 'failed').length
-    const pendingCount = rows.filter(r => r.state === 'pending').length
+    const rowFailedCount = rows.filter(r => r.state === 'failed').length
+    const rowPendingCount = rows.filter(r => r.state === 'pending').length
+    const failedCount = typeof syncErrorCount === 'number' ? Math.max(syncErrorCount, rowFailedCount) : rowFailedCount
+    const pendingCount = typeof syncPendingCount === 'number' ? Math.max(syncPendingCount, rowPendingCount) : rowPendingCount
     const capsuleState = failedCount > 0 ? 'error'
       : (pendingMcpTotal > 0 || pendingCount > 0) ? 'warn'
         : sources.length > 0 ? 'synced' : 'idle'
@@ -122,6 +180,7 @@
       h('div', { className: 'kode-hub-sync-capsule', 'data-state': capsuleState },
         h('button', {
           type: 'button',
+          ref: triggerRef,
           className: 'kode-hub-sync-capsule-main',
           'aria-expanded': open,
           'aria-controls': 'kode-hub-sources-popover',
@@ -139,6 +198,8 @@
         }, h(IconRefreshOutlineRegular, { size: 12, className: syncAllBusy ? 'kode-spin' : undefined, 'aria-hidden': true }))),
       open && h('div', {
         id: 'kode-hub-sources-popover',
+        ref: popoverRef,
+        tabIndex: -1,
         className: 'kode-scope-popover kode-hub-pop',
         role: 'dialog',
         'aria-label': '插件来源状态',
@@ -148,13 +209,13 @@
           h('button', { type: 'button', className: 'kode-scope-popover-close', 'aria-label': '关闭', onClick: () => setOpen(false) },
             h(IconCloseOutlineRegular, { size: 14, 'aria-hidden': true }))),
         rows.length > 0
-          ? h('div', { className: 'kode-hub-pop-list' }, ...rows.map(({ src, state }) =>
+          ? h('div', { className: 'kode-hub-pop-list' }, ...rows.map(({ src, state, errorDetail }) =>
               h('div', { key: src.id, className: 'kode-hub-pop-source-row', 'data-state': state },
                 h('span', { className: 'kode-memory-status-dot', 'data-tone': state === 'failed' ? 'error' : state === 'pending' ? 'warn' : 'ok', 'aria-hidden': true }),
                 h('div', { className: 'kode-hub-pop-source-copy' },
                   h('strong', null, src.id),
                   h('span', { className: 'kode-config-note' },
-                    state === 'failed' ? (src.error || '原生插件同步失败')
+                    state === 'failed' ? (errorDetail || '原生插件同步失败')
                       : state === 'pending' ? '待同步'
                         : kodeT('已同步 · {n} 个插件', { n: Array.isArray(src.packages) ? src.packages.length : 0 }))))))
           : h('p', { className: 'kode-config-note kode-hub-pop-note' }, '尚未添加插件来源；可在「插件来源」中登记 Git 仓库或本地目录。'),
@@ -167,7 +228,8 @@
   function HubRulesPopover() {
     const [open, setOpen] = useState(false)
     const anchorRef = useRef(null)
-    useHubPopoverClose(open, anchorRef, () => setOpen(false))
+    const popoverRef = useRef(null)
+    useHubPopoverClose(open, anchorRef, () => setOpen(false), { popoverRef })
 
     return h('div', { className: 'kode-popover-anchor kode-hub-pop-anchor', ref: anchorRef },
       h(Button, {
@@ -184,6 +246,8 @@
         h('span', { className: 'kode-hub-hide-md' }, '隔离规则')),
       open && h('div', {
         id: 'kode-hub-rules-popover',
+        ref: popoverRef,
+        tabIndex: -1,
         className: 'kode-scope-popover kode-hub-pop kode-hub-rules-popover',
         role: 'dialog',
         'aria-label': '作用域隔离规则',
@@ -560,15 +624,58 @@
     const [scope, setScope] = useState(() => (existingCap?.scope === 'global' ? 'global' : 'bots'))
     const [botIds, setBotIds] = useState(initialBots)
     const [inheritToChildren, setInheritToChildren] = useState(() => Boolean(existingCap?.inheritToChildren === true))
+    const popoverRef = useRef(null)
+    const triggerRef = useRef(null)
+    const wasOpen = useRef(false)
+    const mounted = useRef(true)
+    useEffect(() => {
+      mounted.current = true
+      return () => { mounted.current = false }
+    }, [])
     useEffect(() => {
       if (!open) return
       setScope(existingCap?.scope === 'global' ? 'global' : 'bots')
       setBotIds(existingCap?.botIds?.length ? [...existingCap.botIds] : (bots.length ? [bots[0].id] : []))
       setInheritToChildren(Boolean(existingCap?.inheritToChildren === true))
     }, [open, skill?.slug])
+    useEffect(() => {
+      const prevOpen = wasOpen.current
+      wasOpen.current = Boolean(open)
+      if (!open) {
+        if (prevOpen && mounted.current) {
+          const trigger = triggerRef.current
+          if (trigger && typeof trigger.focus === 'function') trigger.focus()
+        }
+        return
+      }
+      const panel = popoverRef.current
+      const anchor = panel?.parentElement ?? panel
+      triggerRef.current = anchor?.querySelector?.(':scope > button:not(:disabled)') ?? anchor?.querySelector?.('button:not(:disabled)') ?? null
+      if (panel) {
+        const focusTarget = panel.querySelector?.('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? panel
+        if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus()
+      }
+      if (typeof document === 'undefined') return
+      const onPointerDown = event => {
+        const container = popoverRef.current?.parentElement ?? popoverRef.current
+        if (container && typeof container.contains === 'function' && !container.contains(event.target)) onClose?.()
+      }
+      const onKeyDown = event => {
+        if (event.key === 'Escape') {
+          event.stopPropagation?.()
+          onClose?.()
+        }
+      }
+      document.addEventListener?.('pointerdown', onPointerDown)
+      document.addEventListener?.('keydown', onKeyDown)
+      return () => {
+        document.removeEventListener?.('pointerdown', onPointerDown)
+        document.removeEventListener?.('keydown', onKeyDown)
+      }
+    }, [open])
     if (!open) return null
     const toggleBot = id => setBotIds(prev => prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id])
-    return h('div', { className: 'kode-scope-popover kode-hub-install-popover', role: 'dialog', 'aria-label': kodeT('选择 {name} 安装范围', { name: skill.name || skill.slug }) },
+    return h('div', { ref: popoverRef, tabIndex: -1, className: 'kode-scope-popover kode-hub-install-popover', role: 'dialog', 'aria-label': kodeT('选择 {name} 安装范围', { name: skill.name || skill.slug }) },
       h('div', { className: 'kode-scope-popover-head' },
         h('div', { className: 'kode-scope-popover-title' },
           h('strong', null, '选择安装作用域'),
@@ -798,6 +905,8 @@
     const agentNames = (item.agents ?? []).map(a => (typeof a === 'string' ? a : a?.name)).filter(Boolean)
     const cmdNames = (item.commands ?? []).map(c => (typeof c === 'string' ? c : c?.name)).filter(Boolean)
     const hookNames = (item.hooks ?? []).map(hk => (typeof hk === 'string' ? hk : hk?.name)).filter(Boolean)
+    const ruleNames = (item.rules ?? []).map(r => (typeof r === 'string' ? r : r?.name)).filter(Boolean)
+    const declaredCount = skillNames.length + agentNames.length + cmdNames.length + hookNames.length + ruleNames.length
     const updatedLabel = isPlugin ? hubFormatUpdatedAt(item.source?.updatedAt) : ''
 
     return h('article', {
@@ -824,8 +933,9 @@
           h('div', { className: 'kode-mem-section-row kode-hub-rail-row', 'data-rail': 'contents', role: 'listitem' },
             h('span', { className: 'kode-hub-rail-pill is-purple' }, '构成'),
             h('div', { className: 'kode-hub-rail-content' },
-              ...summaryPills.map(txt => h('span', { key: txt, className: 'kode-hub-mono-pill' }, txt)),
-              h('span', { className: 'kode-hub-mono-pill is-muted' }, item.sourceId || (item.origin || 'SkillHub')),
+              h('div', { className: 'kode-hub-rail-pills' },
+                ...summaryPills.map(txt => h('span', { key: txt, className: 'kode-hub-mono-pill' }, txt)),
+                h('span', { className: 'kode-hub-mono-pill is-muted' }, item.sourceId || (item.origin || 'SkillHub'))),
               h('button', {
                 type: 'button',
                 className: 'kode-hub-rail-toggle',
@@ -835,16 +945,17 @@
           h('div', { className: 'kode-mem-section-row kode-hub-rail-row', 'data-rail': item.scope === 'global' ? 'global' : 'scope', role: 'listitem' },
             h('span', { className: 'kode-hub-rail-pill ' + (item.scope === 'global' ? 'is-green' : 'is-blue') }, '生效'),
             h('div', { className: 'kode-hub-rail-content' },
-              item.scope === 'global'
-                ? h('span', { className: 'kode-hub-scope-global-text' },
-                    bots.length ? kodeT('普通工作区 + 全部 {n} 位伙伴', { n: bots.length }) : '普通工作区与全部伙伴')
-                : item.scope === 'bots'
-                  ? h(React.Fragment, null,
-                      assignedBots.length > 0 && typeof BotAvatar === 'function' && h('span', { className: 'kode-hub-av-stack', 'aria-hidden': true },
-                        ...assignedBots.slice(0, 4).map(bot => h(BotAvatar, { key: bot.id, bot, size: 18 }))),
-                      h('span', { className: 'kode-hub-scope-bots-text' }, assignedBots.map(b => b.name).join('、') || '未分配伙伴'))
-                  : h('span', { className: 'kode-hub-scope-disabled-text' },
-                      item.lastBotIds?.length ? kodeT('未启用（保留上次 {n} 位伙伴记录）', { n: item.lastBotIds.length }) : '未启用'),
+              h('div', { className: 'kode-hub-rail-pills' },
+                item.scope === 'global'
+                  ? h('span', { className: 'kode-hub-scope-global-text' },
+                      bots.length ? kodeT('普通工作区 + 全部 {n} 位伙伴', { n: bots.length }) : '普通工作区与全部伙伴')
+                  : item.scope === 'bots'
+                    ? h(React.Fragment, null,
+                        assignedBots.length > 0 && typeof BotAvatar === 'function' && h('span', { className: 'kode-hub-av-stack', 'aria-hidden': true },
+                          ...assignedBots.slice(0, 4).map(bot => h(BotAvatar, { key: bot.id, bot, size: 18 }))),
+                        h('span', { className: 'kode-hub-scope-bots-text' }, assignedBots.map(b => b.name).join('、') || '未分配伙伴'))
+                    : h('span', { className: 'kode-hub-scope-disabled-text' },
+                        item.lastBotIds?.length ? kodeT('未启用（保留上次 {n} 位伙伴记录）', { n: item.lastBotIds.length }) : '未启用')),
               item.scope !== 'disabled' && h('span', {
                 className: 'kode-hub-inherit-pill' + (item.inheritToChildren ? ' is-on' : ''),
               }, item.inheritToChildren ? '子会话继承: 开' : '子会话不继承')))),
@@ -853,13 +964,14 @@
           h('div', { className: 'kode-hub-detail-kv-grid' },
             h('div', { className: 'kode-hub-detail-block' },
               h('span', { className: 'kode-hub-detail-block-title' },
-                kodeT('包含能力（{n}）', { n: skillNames.length + agentNames.length + cmdNames.length + hookNames.length })),
+                kodeT('包含能力（{n}）', { n: declaredCount })),
               h('div', { className: 'kode-hub-detail-chips' },
                 ...skillNames.map(s => h('span', { key: `s:${s}`, className: 'kode-hub-mono-pill' }, s)),
                 ...agentNames.map(a => h('span', { key: `a:${a}`, className: 'kode-hub-mono-pill is-muted' }, `@${a}`)),
                 ...cmdNames.map(c => h('span', { key: `c:${c}`, className: 'kode-hub-mono-pill is-muted' }, `/${c}`)),
                 ...hookNames.map(hk => h('span', { key: `h:${hk}`, className: 'kode-hub-mono-pill is-muted' }, hk)),
-                !(skillNames.length + agentNames.length + cmdNames.length + hookNames.length) && h('span', { className: 'kode-config-note' }, '未声明技能或子任务'))),
+                ...ruleNames.map(r => h('span', { key: `r:${r}`, className: 'kode-hub-mono-pill is-muted' }, r)),
+                !declaredCount && h('span', { className: 'kode-config-note' }, '未声明技能或子任务'))),
             h('div', { className: 'kode-hub-detail-block' },
               h('span', { className: 'kode-hub-detail-block-title' }, item.mcp?.length ? kodeT('MCP 服务（{n}）', { n: item.mcp.length }) : '来源与路径'),
               h('div', { className: 'kode-hub-detail-chips' },
@@ -1499,8 +1611,10 @@
     }
     const conflictTotal = capabilities.reduce((sum, c) => sum + (c.conflicts?.length ?? 0), 0)
     const syncErrorTotal = capabilities.filter(c => c.kind === 'plugin' && c.scope !== 'disabled' && c.syncState === 'failed').length
+    const syncPendingTotal = capabilities.filter(c => c.kind === 'plugin' && c.scope !== 'disabled' && c.syncState === 'pending').length
     const globalCount = capabilities.filter(c => c.scope === 'global').length
     const botExclusiveCount = botId => capabilities.filter(c => c.scope === 'bots' && c.botIds.includes(botId)).length
+    const botCoveredCount = botId => globalCount + botExclusiveCount(botId)
 
     const visibleInlineBots = bots.slice(0, 3)
     const hiddenInlineBots = bots.slice(3)
@@ -1536,6 +1650,8 @@
           h(HubSourcesCapsule, {
             sources: hubData?.sources ?? [],
             syncAllBusy: Boolean(busyKeys.__sync_all__),
+            syncErrorCount: syncErrorTotal,
+            syncPendingCount: syncPendingTotal,
             pendingMcpTotal,
             onSyncAll: handleSyncAll,
             onOpenSources: () => { setTab('sources'); setOpenPopoverSlug(null) },
@@ -1586,7 +1702,7 @@
             },
               typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 16 }) : null,
               h('span', { className: 'kode-hub-partner-name' }, bot.name),
-              h('span', { className: 'kode-hub-chip-count' }, String(botExclusiveCount(bot.id))))),
+              h('span', { className: 'kode-hub-chip-count' }, String(botCoveredCount(bot.id))))),
           (hiddenBotCount > 0 || partnerTrayOpen) && h('button', {
             type: 'button',
             className: 'kode-memory-energy-expand kode-hub-partner-expand',

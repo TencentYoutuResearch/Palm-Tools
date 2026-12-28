@@ -530,10 +530,19 @@
       try {
         const next = await hubCall(body, host)
         if (body.action === 'sync-source' || (body.action === 'set-package-enabled' && body.enabled)) await completeMcpLogins(next, body)
-        setData(next); return true
+        setData(next)
+        if (body.action === 'remove-source' && body.id) {
+          setDraft(cur => cur?.id === body.id ? null : cur)
+          setPreviewId(cur => cur === body.id ? null : cur)
+          setConfirmRemoveId(cur => cur === body.id ? null : cur)
+        }
+        return true
       } catch (error) { setError(error.message); return false }
       finally { setBusy(false) }
     }
+    useEffect(() => {
+      if (confirmRemoveId && !sources.some(row => row.id === confirmRemoveId)) setConfirmRemoveId(null)
+    }, [confirmRemoveId, sources])
     // The hub list is polled every 5 seconds; re-read MCP status only when what it depends on changes,
     // so a slow CLI (TClaude starts every server) is not cancelled and restarted on each poll.
     const mcpPlan = data && agents ? sources.flatMap(source => sourceMcpReadEntries(source, data, choices, effectiveBots ?? [], effectiveBotAgents ?? []).map(({ profile, botId }) => [source.id, profile.id, botId ?? '',
@@ -551,9 +560,15 @@
     const previewSource = sources.find(source => source.id === previewId)
     const previewProfiles = previewSource ? sourceMcpProfiles(previewSource, data, choices) : []
     const openPreview = id => { setPreviewPackagePath(null); setPreviewId(id) }
-    const edit = source => setDraft({ id: source.id, kind: source.kind, location: source.location, subdir: source.subdir ?? '.',
-      targets: source.targets, expectedTargets: source.targets, editing: true })
-    const add = () => setDraft({ id: '', kind: 'git', location: '', subdir: '.', targets: preferred ? [preferred] : options.size === 1 ? [...options.keys()] : [] })
+    const edit = source => {
+      setConfirmRemoveId(null)
+      setDraft({ id: source.id, kind: source.kind, location: source.location, subdir: source.subdir ?? '.',
+        targets: source.targets, expectedTargets: source.targets, editing: true })
+    }
+    const add = () => {
+      setConfirmRemoveId(null)
+      setDraft({ id: '', kind: 'git', location: '', subdir: '.', targets: preferred ? [preferred] : options.size === 1 ? [...options.keys()] : [] })
+    }
     const toggle = target => setDraft(value => ({ ...value, targets: value.targets.includes(target)
       ? value.targets.filter(row => row !== target) : [...value.targets, target] }))
     const packageToggle = Boolean(data?.capabilities?.packageToggle)
@@ -697,10 +712,14 @@
                   onClick: () => editing ? setDraft(null) : edit(source) }, editing ? '收起' : '编辑'),
                 h(Button, { size: 'sm', variant: 'outline', disabled: busy || Boolean(draft), 'aria-label': kodeT('更新并同步 {name}', { name: source.id }), onClick: () => void operate({ action: 'sync-source', id: source.id }) }, '同步'),
                 h(Button, { size: 'sm', variant: 'outline', className: 'kode-source-remove', disabled: busy || Boolean(draft), 'aria-label': kodeT('移除 {name}', { name: source.id }),
+                  'aria-expanded': (embedded || impactedBotNames.length > 0) ? confirmingRemove : undefined,
                   onClick: () => {
-                    if ((embedded || impactedBotNames.length > 0) && !confirmingRemove) { setConfirmRemoveId(source.id); return }
+                    if (embedded || impactedBotNames.length > 0) {
+                      setConfirmRemoveId(confirmingRemove ? null : source.id)
+                      return
+                    }
                     setConfirmRemoveId(null)
-                    void operate({ action: 'remove-source', id: source.id }).then(ok => { if (ok && previewId === source.id) setPreviewId(null) })
+                    void operate({ action: 'remove-source', id: source.id })
                   } },
                 '移除'))),
             confirmingRemove && h('div', { className: 'kode-inline-confirm kode-hub-inline-confirm', role: 'alert' },
@@ -708,17 +727,17 @@
                 ? kodeT('移除后将从「{names}」卸载此来源的插件，确认？', { names: impactedBotNames.join('、') })
                 : kodeT('移除来源「{name}」后将卸载其下插件，确认？', { name: source.id })),
               h('div', { className: 'kode-inline-confirm-actions' },
-                h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick: () => setConfirmRemoveId(null) }, '取消'),
-                h(Button, { type: 'button', size: 'sm', variant: 'primary', className: 'kode-source-remove is-confirm', disabled: busy, onClick: () => {
+                h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy || Boolean(draft), onClick: () => setConfirmRemoveId(null) }, '取消'),
+                h(Button, { type: 'button', size: 'sm', variant: 'primary', className: 'kode-source-remove is-confirm', disabled: busy || Boolean(draft), onClick: () => {
                   setConfirmRemoveId(null)
-                  void operate({ action: 'remove-source', id: source.id }).then(ok => { if (ok && previewId === source.id) setPreviewId(null) })
+                  void operate({ action: 'remove-source', id: source.id })
                 } }, '确认移除'))),
             h(Failure, { text: source.error }),
             editing && form)
         }))),
       data && agents && !sources.length && !draft && (embedded
         ? h('div', { className: 'kode-hub-empty-state' },
-            h('strong', null, options.size ? '尚未添加插件来源' : '此主机暂无可同步的 Agent'),
+            h('strong', null, options.size ? '尚未添加插件来源' : '此主机暂无可同步的 Agent。'),
             h('p', { className: 'kode-config-note' }, options.size
               ? '可添加 Git 仓库或本地目录，同步后即可按全局或指定伙伴分配插件。' : targetHelp))
         : h('p', { className: 'kode-config-note' }, options.size
