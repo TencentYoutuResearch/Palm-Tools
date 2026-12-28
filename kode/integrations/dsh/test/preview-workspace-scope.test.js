@@ -353,3 +353,126 @@ test('cold summary singleflight coalesces concurrent misses, isolates aborts, an
   assert.deepEqual(relative.roots, ['/bot', '/root', '/parent', '/live-260'])
   assert.deepEqual(reads, ['root', 'parent'])
 })
+
+test('microtask access revocation between readCold resolution and caller resumption skips runtime admin fallback', async () => {
+  const { services } = fixture()
+  const adminCalls = []
+  const scope = createPreviewWorkspaceScope(
+    { sessions: services.sessions, get: key => services[key] },
+    {
+      async call(path) {
+        adminCalls.push(path)
+        if (path === '/api/v1/sessions/123') return { cwd: '/privileged-runtime', session_uuid: 'u-123' }
+        if (path === '/api/v1/sessions/456') {
+          allowed = false
+          return { cwd: '/revoked-during-runtime-fetch', session_uuid: 'u-456' }
+        }
+        return {}
+      },
+    },
+  )
+
+  let allowed = true
+  let statSettled = false
+  const originalStat = services.sessionPersistence.stat
+  services.sessionPersistence.stat = async (id, options) => {
+    const res = await originalStat(id, options)
+    if (id === '123') statSettled = true
+    return res
+  }
+  let postStatChecks = 0
+  services.remoteAccess.allows = ({ id }) => {
+    if (!allowed) return false
+    if (id === '123' && statSettled && ++postStatChecks === 2) {
+      // Final check inside readCold still sees true, then revokes via microtask before readPreviewSession resumes.
+      queueMicrotask(() => { allowed = false })
+    }
+    return true
+  }
+
+  assert.equal(await scope.previewSession('123'), null)
+  assert.deepEqual(adminCalls, [])
+
+  // Also verify revocation during runtime admin.call before building return object returns null without synthetic GUI alias.
+  allowed = true
+  services.remoteAccess.allows = () => allowed
+  assert.equal(await scope.previewSession('456'), null)
+  assert.deepEqual(adminCalls, ['/api/v1/sessions/456'])
+})
+
+test('registeredRoots enforces live remoteAccess across cache hits and in-flight singleflight requests', async () => {
+  const { services } = fixture({ partner: true })
+  const empty = { localPartner: false, worktreeRoot: null, roots: [] }
+  let allowed = true
+  services.remoteAccess.allows = ({ id }) => id !== 'root' || allowed
+
+  const gate = Promise.withResolvers()
+  let gated = false
+  const scope = createPreviewWorkspaceScope(
+    { sessions: services.sessions, get: key => services[key] },
+    {
+      async call(path) {
+        const endpoint = path.replace('/api/v1/messaging/', '')
+        if (gated && endpoint === 'workbench/documents/session-tree') await gate.promise
+        if (endpoint === 'workbench/documents/session-tree') return { value: { links: {} } }
+        if (endpoint === 'workbench/bots/owner?session_id=parent') return { bot_id: 'bot' }
+        if (endpoint.startsWith('workbench/bots/owner?')) return {}
+        if (endpoint === 'workbench/bots') return { bots: [{ id: 'bot', default_cwd: '/bot' }] }
+        return {}
+      },
+    },
+  )
+
+  // 1) Cache hit while allowed, then immediate empty scope when switched to denied, and restored when allowed again.
+  const first = await scope.registeredRoots('root', '/root')
+  assert.deepEqual(first, { localPartner: true, worktreeRoot: null, roots: ['/bot', '/root', '/parent'] })
+
+  allowed = false
+  assert.deepEqual(await scope.registeredRoots('root', '/root'), empty)
+
+  allowed = true
+  assert.deepEqual(await scope.registeredRoots('root', '/root'), first)
+
+  // 2) Concurrent singleflight started while allowed, revoked mid-flight: waiters get empty scope and cache is not poisoned.
+  gated = true
+  const w1 = scope.registeredRoots('root', '/another-cwd')
+  const w2 = scope.registeredRoots('root', '/another-cwd')
+  allowed = false
+  gate.resolve()
+  assert.deepEqual(await Promise.all([w1, w2]), [empty, empty])
+
+  gated = false
+  allowed = true
+  assert.deepEqual(await scope.registeredRoots('root', '/another-cwd'), {
+    localPartner: true, worktreeRoot: null, roots: ['/bot', '/root', '/parent'],
+  })
+})
+
+test('transient cold summary stat failure marks scope degraded so next registeredRoots immediately retries', async () => {
+  const { registeredRoots, reads, calls, rows, services } = fixture({ partner: true })
+  rows.set('parent', { cwd: '/parent', parentSessionId: 'grandparent' })
+  rows.set('grandparent', { cwd: '/grandparent' })
+  const originalStat = services.sessionPersistence.stat
+  let failParentOnce = true
+  services.sessionPersistence.stat = async (id, options) => {
+    if (id === 'parent' && failParentOnce) {
+      failParentOnce = false
+      reads.push(id)
+      throw Object.assign(new Error('persistence busy'), { status: 503 })
+    }
+    return originalStat(id, options)
+  }
+
+  const degraded = await registeredRoots('root', '/root')
+  assert.deepEqual(degraded, { localPartner: true, worktreeRoot: null, roots: ['/bot', '/root'] })
+  assert.deepEqual(reads, ['root', 'parent'])
+
+  // Without advancing the 15s clock, the next call immediately retries stat('parent') and resolves full lineage roots.
+  const recovered = await registeredRoots('root', '/root')
+  assert.deepEqual(recovered, { localPartner: true, worktreeRoot: null, roots: ['/bot', '/root', '/parent', '/grandparent'] })
+  assert.deepEqual(reads, ['root', 'parent', 'parent', 'grandparent'])
+
+  const treeCallsAfterRecovery = calls.filter(path => path === 'workbench/documents/session-tree').length
+  assert.equal(await registeredRoots('root', '/root'), recovered)
+  assert.equal(calls.filter(path => path === 'workbench/documents/session-tree').length, treeCallsAfterRecovery)
+})
