@@ -829,9 +829,11 @@ tail -n 80 ~/Library/Logs/kode/dsh-plugin.log
   assert.equal(parsedStart.preamble[0].type, 'ol')
   assert.equal(parsedStart.preamble[0].start, 3)
 
-  // Inline "**Rule:** ... **Why:** ..." splits cleanly into separate vertical rows
-  const parsedInline = harness.parseMemorySections('**Rule:** Use `foo` only. **Why:** Avoid race. **How:** Run `bar`.')
-  assert.deepEqual(Array.from(parsedInline.sections, s => s.key), ['Rule', 'Why', 'How'])
+  // Strict canonical multiline "**Rule:**\n...\n\n**Why:**\n...\n\n**How:**\n..." splits into 3 rows; fenced markers stay literal
+  const parsedCanonical = harness.parseMemorySections('**Rule:**\nUse `foo` only.\n\n**Why:**\nAvoid race.\n```md\n**How:** literal inside fence\n```\n\n**How:**\n1. Run `bar`.')
+  assert.deepEqual(Array.from(parsedCanonical.sections, s => s.key), ['Rule', 'Why', 'How'])
+  assert.equal(parsedCanonical.sections[1].blocks.at(-1).type, 'code')
+  assert.equal(parsedCanonical.sections[1].blocks.at(-1).code, '**How:** literal inside fence')
 
   // Lossless clamp uses fade mask (max-height:152px), never -webkit-line-clamp, and supports @container(max-width:480px)
   assert.match(stylesSrc, /@container \(max-width:480px\)\{\.kode-mem-section-row\{grid-template-columns:minmax\(0,1fr\)/)
@@ -1634,76 +1636,301 @@ test('P3-A/B/C/D: stable focus effects, keyboard guards, copy unmount race, same
   assert.equal(newCode, 'echo new', 'indented fence in new diff side strips fence indent without leaking spaces')
 })
 
-test('inline section split handles CJK punctuation before **Why:**/Why:/Reason:, case-insensitive labels, negative guards, and 32KiB O(n) inputs', () => {
+test('strict section parser recognizes only line-start canonical **Rule:**/**Why:**/**How:** and renders legacy text safely without guessing', () => {
+  assert.doesNotMatch(memoryPageSrc, /splitInlineSectionLine/, 'compatibility inline splitter must be removed')
+
+  const canonicalBody = [
+    '**Rule:**',
+    '修改 `styles.js` 后必须执行 `npm run build:client` 重新打包。',
+    '',
+    '**Why:**',
+    '客户端加载带 hash 的编译产物，未构建会导致线上样式失步。',
+    '',
+    '**How:**',
+    '1. 运行构建脚本并检查单测：',
+    '```bash',
+    'npm run build:client',
+    'node --test test/memory-page-ui.test.js',
+    '```',
+    '2. 确认无 diff 报错后再提交。',
+  ].join('\n')
+
+  const legacyBody = '复核 PalmSec 问题时，以最新快照为依据。**Why:** 便于对照平台记录。\nReason: 历史格式不强行猜分段。\nHow to apply: 直接按原文安全 Markdown 展示。'
+
   const harness = createMemoryHarness({
     summary: {
       max_energy: 15,
-      stats: { pending: 1, active_facts: 0 },
+      stats: { pending: 2, active_facts: 0 },
       energy_by_author: [],
-      pending: [{
-        id: 'cjk-why-1',
-        title: '复核问题时保留快照依据',
-        kind: 'gotcha',
-        scope: 'project:palm-sec',
-        author: 'bot:helper',
-        confidence: 0.9,
-        created: '2026-12-28T03:30:00Z',
-        body: '复核 PalmSec 问题时，以各条最新观察快照为依据，并同时列出原始标题、描述、技术证据和环境前提。**Why:** 这些内容已用于只读复核 8 条待确认问题，便于对照平台记录。',
-      }],
+      pending: [
+        {
+          id: 'canonical-1',
+          title: '规范三段式卡片',
+          kind: 'invariant',
+          scope: 'project:kode',
+          author: 'bot:helper',
+          confidence: 0.94,
+          created: '2026-12-28T03:30:00Z',
+          body: canonicalBody,
+        },
+        {
+          id: 'legacy-1',
+          title: '历史非规范记忆',
+          kind: 'gotcha',
+          scope: 'project:palm-sec',
+          author: 'bot:helper',
+          confidence: 0.85,
+          created: '2026-12-28T03:35:00Z',
+          body: legacyBody,
+        },
+      ],
     },
   })
 
-  // 1) Exact user screenshot text renders preamble + standalone Why row with no leftover "**Why:**"
+  // 1) Canonical **Rule:** / **Why:** / **How:** splits into 3 vertical rows with continuous <ol> numbering across code blocks
   const tree = harness.render()
-  const preamble = findAll(tree, n => n.props?.className === 'kode-mem-md-preamble')
-  assert.equal(preamble.length, 1)
-  assert.match(visibleText(preamble[0]), /并同时列出原始标题、描述、技术证据和环境前提。$/)
-  assert.doesNotMatch(visibleText(preamble[0]), /\*\*Why:\*\*/)
-  const sectionRows = findAll(tree, n => n.props?.className === 'kode-mem-section-row')
-  assert.deepEqual(sectionRows.map(r => r.props['data-section']), ['Why'])
-  assert.match(visibleText(sectionRows[0]), /^Why这些内容已用于只读复核 8 条待确认问题，便于对照平台记录。$/)
+  const cards = findAll(tree, n => n.type === 'li' && n.props?.className === 'kode-agent-row kode-memory-card')
+  assert.equal(cards.length, 2)
+  const canonicalRows = findAll(cards[0], n => n.props?.className === 'kode-mem-section-row')
+  assert.deepEqual(canonicalRows.map(r => r.props['data-section']), ['Rule', 'Why', 'How'])
+  const howOl = findAll(canonicalRows[2], n => n.type === 'ol')
+  assert.equal(howOl.length, 1)
+  assert.equal(findAll(howOl[0], n => n.type === 'li').length, 2)
+  assert.equal(findAll(howOl[0], n => n.props?.className === 'kode-mem-codeblock').length, 1)
 
-  // 2) Reason: / **Reason:** / 。Why: / ；**How:** / lowercase **why:** / **Why**: all split cleanly
-  const variants = [
-    ['前提。Reason: 便于追溯。', ['Why'], '便于追溯。'],
-    ['前提。**Reason:** 便于追溯。', ['Why'], '便于追溯。'],
-    ['前提。Why: 避免误判。', ['Why'], '避免误判。'],
-    ['前提。**Why**: 外置冒号。', ['Why'], '外置冒号。'],
-    ['前提；**How:** 运行脚本。', ['How'], '运行脚本。'],
-    ['前提。**why:** 小写标签。', ['Why'], '小写标签。'],
-    ['**Rule:** 首条规则。**reason:** 合并归入 Why；**how:** 步骤如下。', ['Rule', 'Why', 'How'], null],
+  // 2) Legacy non-canonical memory renders verbatim through safe Markdown without forced section splitting or text loss
+  assert.equal(findAll(cards[1], n => n.props?.className === 'kode-mem-section-row').length, 0)
+  const legacyText = visibleText(findAll(cards[1], n => n.props?.className === 'kode-memory-body kode-mem-md-body')[0])
+  assert.match(legacyText, /复核 PalmSec 问题时，以最新快照为依据。Why: 便于对照平台记录。/)
+  assert.match(legacyText, /Reason: 历史格式不强行猜分段。/)
+  assert.match(legacyText, /How to apply: 直接按原文安全 Markdown 展示。/)
+  assert.ok(findAll(cards[1], n => n.type === 'strong' && visibleText(n) === 'Why:').length === 1)
+
+  // 3) Non-canonical variants are never guessed into sections
+  const nonCanonicalSamples = [
+    '前提。**Why:** 句中不拆。',
+    '前提；**How:** 句中不拆。',
+    'Reason: 兼容标签不拆。',
+    '**Reason:** 兼容标签不拆。',
+    'How to apply: 兼容标签不拆。',
+    '**How to apply:** 兼容标签不拆。',
+    '**why:** 小写标签不拆。',
+    '**Why**: 冒号在外不拆。',
+    'Why: 纯文本标签不拆。',
+    '  **Rule:** 缩进行首不拆。',
   ]
-  for (const [sample, expectedKeys, expectedWhyText] of variants) {
+  for (const sample of nonCanonicalSamples) {
     const parsed = harness.parseMemorySections(sample)
-    assert.deepEqual(Array.from(parsed.sections, s => s.key), expectedKeys, `sample failed: ${sample}`)
-    if (expectedWhyText) assert.equal(parsed.sections[0].raw.trim(), expectedWhyText, `body failed: ${sample}`)
+    assert.equal(parsed.sections.length, 0, `must not guess section for: ${sample}`)
+    assert.ok(parsed.preamble.length >= 1, `must preserve text for: ${sample}`)
   }
 
-  // 3) Negative guards: inline code, mid-word, identifier, URL, and bare "why" without colon must NOT split
-  const negatives = [
-    '说明：代码里写 `**Why:**` 和 `Why: x` 不会被拆分。',
-    '变量名 somethingWhy: x 与 my_why: y 以及 http://example.com 保持原样。',
-    '问句 why do we need this 和 reason for change 不会被拆分。',
-    '对象字段 foo.rule:bar 与 why:123 不被误拆分。',
-  ]
-  for (const sample of negatives) {
-    const parsed = harness.parseMemorySections(sample)
-    assert.equal(parsed.sections.length, 0, `must not falsely split: ${sample}`)
-    assert.equal(parsed.preamble.length, 1)
-  }
+  // Inline **Why:** inside a canonical **Rule:** line stays inside Rule rather than splitting
+  const inlineOnlyRule = harness.parseMemorySections('**Rule:** Use `foo`. **Why:** Keep literal.')
+  assert.deepEqual(Array.from(inlineOnlyRule.sections, s => s.key), ['Rule'])
+  assert.equal(inlineOnlyRule.sections[0].raw, 'Use `foo`. **Why:** Keep literal.')
 
-  // 4) Adversarial 32KiB inputs with dense CJK punctuation & bold markers remain strictly linear O(n) (< 200ms)
-  const denseBold = '。**'.repeat(11000)
-  const denseDots = '。'.repeat(32000) + 'Why: tail'
-  const denseWords = '。Why'.repeat(8000)
-  const denseTicks = '。`'.repeat(16000)
-  const t0 = performance.now()
-  harness.parseMemorySections(denseBold)
-  harness.parseMemorySections(denseDots)
-  harness.parseMemorySections(denseWords)
-  harness.parseMemorySections(denseTicks)
-  const elapsed = performance.now() - t0
-  assert.ok(elapsed < 200, `expected linear O(n) scan < 200ms on 32KiB punctuation inputs, got ${elapsed.toFixed(1)}ms`)
+  // 4) Inline editor preserves canonical body and submits it intact
+  const editBtn = findAll(cards[0], n => n.type === 'Button' && visibleText(n) === '编辑')[0]
+  editBtn.props.onClick()
+  const editTree = harness.render()
+  const textarea = findAll(editTree, n => n.type === 'textarea')[0]
+  assert.equal(textarea.props.value, canonicalBody)
+})
+
+test('headless Chrome CSSOM (dark & light): compact Why pill (< 52px), non-wrapping meta labels, and ellipsized source session link', { skip: !CHROME_PATH }, async () => {
+  const realCss = extractRealClientCss()
+  const dir = await mkdtemp(join(tmpdir(), 'kode-memory-strict-card-'))
+  try {
+    const htmlPath = join(dir, 'strict-card.html')
+    const fullSession = 'dsh-local/mobile-71ba816ac7f934e9599b7e8f4c12d9e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2'
+    const shortTarget = 'mobile-71ba816ac7f934e9599b7e8f4c12d9e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2'
+    const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+  :root {
+    --dsw-alias-bg-base: #ffffff;
+    --dsw-alias-bg-module-platform: #f4f6fa;
+    --dsw-alias-settings-card-fill: #f8fafd;
+    --dsw-alias-settings-card-stroke: rgba(15,23,42,.10);
+    --dsw-alias-border-l1: rgba(15,23,42,.16);
+    --dsw-alias-border-l2: rgba(15,23,42,.11);
+    --dsw-alias-border-l3: rgba(15,23,42,.07);
+    --dsw-alias-interactive-bg-hover: rgba(15,23,42,.06);
+    --dsw-alias-label-primary: #111827;
+    --dsw-alias-label-secondary: #4b5563;
+    --dsw-alias-label-tertiary: #6b7280;
+    --dsw-alias-state-business-primary: #2b6ec7;
+    --dsw-radius-md: 8px;
+    --dsw-radius-lg: 10px;
+  }
+  body[data-ds-dark-theme] {
+    --dsw-alias-bg-base: #151820;
+    --dsw-alias-bg-module-platform: #1d222d;
+    --dsw-alias-settings-card-fill: #181c26;
+    --dsw-alias-settings-card-stroke: rgba(255,255,255,.11);
+    --dsw-alias-border-l1: rgba(255,255,255,.16);
+    --dsw-alias-border-l2: rgba(255,255,255,.11);
+    --dsw-alias-border-l3: rgba(255,255,255,.07);
+    --dsw-alias-interactive-bg-hover: rgba(255,255,255,.08);
+    --dsw-alias-label-primary: #eef2f8;
+    --dsw-alias-label-secondary: #b2bac8;
+    --dsw-alias-label-tertiary: #848e9f;
+    --dsw-alias-state-business-primary: #70b6ff;
+  }
+  ul.kode-agent-rows { list-style: none; margin: 0; padding: 0; }
+</style>
+<style>${realCss}</style>
+</head>
+<body>
+<div id="mount" style="width:1140px;padding:16px"></div>
+<pre id="out"></pre>
+<script>
+const mount = document.getElementById('mount')
+function renderCard(containerWidth) {
+  mount.style.width = containerWidth + 'px'
+  mount.innerHTML = \`
+    <div class="kode-settings-page kode-agent-settings kode-memory-page">
+      <div class="kode-memory-list-frame">
+        <ul class="kode-agent-rows kode-memory-grid">
+          <li class="kode-agent-row kode-memory-card" data-pending="true" data-kind="invariant">
+            <div class="kode-memory-card-stage">
+              <strong class="kode-memory-title">规范三段式卡片与长来源会话链接测试</strong>
+              <div class="kode-memory-body kode-mem-md-body">
+                <div class="kode-mem-sections" role="list">
+                  <div class="kode-mem-section-row" data-section="Rule" role="listitem">
+                    <div class="kode-mem-section-rail"><span class="kode-mem-section-pill" data-key="Rule">Rule</span></div>
+                    <div class="kode-mem-section-content"><p>只认行首规范 <code>**Rule:**</code> / <code>**Why:**</code> / <code>**How:**</code>。</p></div>
+                  </div>
+                  <div class="kode-mem-section-row" data-section="Why" role="listitem">
+                    <div class="kode-mem-section-rail"><span class="kode-mem-section-pill" data-key="Why">Why</span></div>
+                    <div class="kode-mem-section-content"><p>避免前端猜测分段逻辑与服务端规范格式产生分歧。</p></div>
+                  </div>
+                  <div class="kode-mem-section-row" data-section="How" role="listitem">
+                    <div class="kode-mem-section-rail"><span class="kode-mem-section-pill" data-key="How">How</span></div>
+                    <div class="kode-mem-section-content"><ol><li>按服务端规范输出三段式正文</li><li>历史纯文本直接走安全 Markdown 渲染</li></ol></div>
+                  </div>
+                </div>
+              </div>
+              <div class="kode-mem-sections is-meta kode-memory-sources" role="list">
+                <div class="kode-mem-section-row kode-memory-rationale-row" data-section="meta" role="listitem">
+                  <div class="kode-mem-section-rail"><span class="kode-mem-section-pill" data-key="meta">提议理由</span></div>
+                  <div class="kode-mem-section-content"><p class="kode-memory-rationale-text">保持卡片胶囊紧凑并确保长会话 ID 优雅省略。</p></div>
+                </div>
+                <div class="kode-mem-section-row kode-memory-source-section-row" data-section="meta" role="listitem">
+                  <div class="kode-mem-section-rail"><span class="kode-mem-section-pill" data-key="meta">来源会话</span></div>
+                  <div class="kode-mem-section-content">
+                    <div class="kode-memory-meta-row-main">
+                      <button type="button" class="kode-memory-session-link" title="打开来源会话: ${fullSession}">↗ ${shortTarget}</button>
+                      <button type="button" class="kode-memory-detail-toggle">溯源与依据 (1)</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </div>
+  \`
+}
+
+function measure(theme, width) {
+  if (theme === 'dark') document.body.setAttribute('data-ds-dark-theme', '1')
+  else document.body.removeAttribute('data-ds-dark-theme')
+  renderCard(width)
+  const pill = key => {
+    const el = mount.querySelector(\`.kode-mem-section-pill[data-key="\${key}"]\`)
+    const r = el.getBoundingClientRect()
+    const cs = getComputedStyle(el)
+    return { width: r.width, height: r.height, left: r.left, minWidth: cs.minWidth }
+  }
+  const metaPills = Array.from(mount.querySelectorAll('.kode-mem-section-row[data-section="meta"]')).map(row => {
+    const p = row.querySelector('.kode-mem-section-pill')
+    const c = row.querySelector('.kode-mem-section-content')
+    const pr = p.getBoundingClientRect()
+    const cr = c.getBoundingClientRect()
+    return { text: p.textContent, width: pr.width, height: pr.height, right: pr.right, contentLeft: cr.left }
+  })
+  const link = mount.querySelector('.kode-memory-session-link')
+  const metaRow = mount.querySelector('.kode-memory-meta-row-main')
+  const lr = link.getBoundingClientRect()
+  const mr = metaRow.getBoundingClientRect()
+  const lcs = getComputedStyle(link)
+  return {
+    rule: pill('Rule'),
+    why: pill('Why'),
+    how: pill('How'),
+    metaPills,
+    link: {
+      width: lr.width,
+      right: lr.right,
+      rowRight: mr.right,
+      scrollWidth: link.scrollWidth,
+      clientWidth: link.clientWidth,
+      display: lcs.display,
+      minWidth: lcs.minWidth,
+      overflowX: lcs.overflowX,
+      textOverflow: lcs.textOverflow,
+      whiteSpace: lcs.whiteSpace,
+      title: link.title,
+    },
+  }
+}
+
+const result = {
+  dark: measure('dark', 1140),
+  light: measure('light', 1140),
+  narrowDark: measure('dark', 360),
+}
+document.getElementById('out').textContent = JSON.stringify(result)
+</script>
+</body>
+</html>`
+    await writeFile(htmlPath, html, 'utf8')
+    const dumped = execFileSync(CHROME_PATH, [
+      ...headlessArgs,
+      '--disable-gpu',
+      '--no-sandbox',
+      '--window-size=1280,900',
+      '--dump-dom',
+      `file://${htmlPath}`,
+    ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] })
+    const match = dumped.match(/<pre id="out">([\s\S]*?)<\/pre>/)
+    assert.ok(match, 'headless Chrome dumped CSSOM measurements')
+    const data = JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'))
+
+    for (const mode of ['dark', 'light']) {
+      const m = data[mode]
+      assert.ok(m.why.width > 20 && m.why.width < 52, `${mode}: Why pill width must be compact (< 52px), got ${m.why.width}px`)
+      assert.ok(m.how.width > 20 && m.how.width < 52, `${mode}: How pill width must be compact (< 52px), got ${m.how.width}px`)
+      assert.ok(m.rule.width > 24 && m.rule.width < 56, `${mode}: Rule pill width must be compact (< 56px), got ${m.rule.width}px`)
+      assert.equal(m.why.minWidth, '0px', `${mode}: pill min-width must not be hard-coded`)
+
+      for (const mp of m.metaPills) {
+        assert.ok(mp.height <= 26, `${mode}: meta pill "${mp.text}" must stay single-line, got height ${mp.height}px`)
+        assert.ok(mp.right <= mp.contentLeft + 1, `${mode}: meta pill "${mp.text}" must not overlap content`)
+      }
+
+      assert.ok(m.link.display === 'block' || m.link.display === 'inline-block', `${mode}: session link must be block/inline-block (not flex) so text-overflow:ellipsis applies, got ${m.link.display}`)
+      assert.equal(m.link.minWidth, '0px')
+      assert.equal(m.link.overflowX, 'hidden')
+      assert.equal(m.link.textOverflow, 'ellipsis')
+      assert.equal(m.link.whiteSpace, 'nowrap')
+      assert.ok(m.link.scrollWidth > m.link.clientWidth, `${mode}: long session ID must overflow and show ellipsis (${m.link.scrollWidth} > ${m.link.clientWidth})`)
+      assert.ok(m.link.right <= m.link.rowRight + 1, `${mode}: session link must not overflow parent flex row`)
+      assert.match(m.link.title, new RegExp(shortTarget))
+    }
+
+    assert.ok(data.narrowDark.link.right <= data.narrowDark.link.rowRight + 1, 'narrow card: session link stays within container')
+    assert.equal(data.narrowDark.link.textOverflow, 'ellipsis')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 test('P3-4: batch_reject reason form clears automatically when energy filter or deselection reduces activeSelectedIds to 0', () => {
