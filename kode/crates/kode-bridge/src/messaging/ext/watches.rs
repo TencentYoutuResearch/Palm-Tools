@@ -696,6 +696,14 @@ fn filter_exits(events: &mut Vec<(String, Value)>, snapshot: impl Fn(u64) -> Opt
     });
 }
 
+// A queued mention owns one reply frame, even if several arrived while busy.
+fn split_mentions(spec: &Spec, batch: &mut Batch) -> Option<Batch> {
+    if batch.events.len() < 2 || spec.on.topic != "wecom/mention" || !spec.on.conditions.contains_key("bot_id") {
+        return None;
+    }
+    Some(Batch { events: batch.events.split_off(1), dropped: 0, due: batch.due })
+}
+
 /// Start runs for batches whose window closed, within each watch's budget.
 async fn fire(hub: &Arc<Hub>, state: &mut Dispatcher) {
     retire_undelivered(hub, state);
@@ -725,6 +733,9 @@ async fn fire(hub: &Arc<Hub>, state: &mut Dispatcher) {
         if let Err(reason) = evolution_admission(hub, &bot, &spec) {
             tracing::debug!(watch = %id, %reason, "skipped evolution watch before session dispatch");
             continue;
+        }
+        if let Some(rest) = split_mentions(&spec, &mut batch) {
+            state.pending.insert(id.clone(), rest);
         }
         match start(hub, &id, &bot, &spec, batch.events, batch.dropped).await {
             Ok(workspace) => state.busy.entry(bot).or_default().push((workspace, None)),
@@ -758,6 +769,12 @@ pub(super) async fn test_evolution_filter(hub: &Arc<Hub>, bot: &crate::messaging
 }
 
 fn run_text(spec: &Spec, events: &[(String, Value)], dropped: usize, last: Option<String>) -> String {
+    if let [(topic, payload)] = events {
+        if topic == "wecom/mention" && payload["bot_id"].is_string() && spec.on.conditions.get("bot_id") == Some(&payload["bot_id"]) {
+            let route = json!({"bot_id":payload["bot_id"],"chat_id":payload["chat_id"],"msg_id":payload["msg_id"]});
+            return format!("[WeCom reply] {route}\n【关注 · {}】\n- {}\n\n{}\n仅回答当前企微消息，不要夹带主会话的其他任务、进度或通知。", spec.name, watch_spec::describe(topic, payload), spec.instructions.trim());
+        }
+    }
     let kind = if events.iter().all(|(topic, _)| topic == "schedule") { "定时" } else { "由事件触发的" };
     let mut text = format!("【关注 · {}】这是一次{kind}自动运行，没有人在实时看着。\n\n发生了什么：\n", spec.name);
     for (topic, payload) in events {
@@ -1219,6 +1236,18 @@ mod clock_tests {
         gateway.store.set_state("schedule:w1", &json!((at(9, 0) - chrono::Duration::days(2)).timestamp_millis())).unwrap();
         state.reload_clocks(&gateway, at(8, 0));
         assert!(state.pending.is_empty(), "yesterday's run is more than 12 hours old");
+    }
+
+    #[test]
+    fn queued_mentions_keep_individual_routes_and_no_previous_summary() {
+        let spec: Spec = serde_json::from_value(json!({"name":"Inbox","on":{"topic":"wecom/mention","match":{"bot_id":"b"}},"do":"Reply"})).unwrap();
+        let events = ["first", "second"].into_iter().map(|id| ("wecom/mention".into(), json!({"bot_id":"b","chat_id":"c","msg_id":id,"content":id}))).collect();
+        let mut batch = Batch { events, dropped: 0, due: Instant::now() };
+        let rest = split_mentions(&spec, &mut batch).unwrap();
+        let text = run_text(&spec, &batch.events, 0, Some("private".into()));
+        assert!(text.starts_with("[WeCom reply] ") && text.contains("first"));
+        assert!(!text.contains("second") && !text.contains("private"));
+        assert_eq!(rest.events[0].1["msg_id"], "second");
     }
 
     #[test]

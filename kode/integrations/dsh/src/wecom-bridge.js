@@ -442,6 +442,7 @@ export class WeComBridge {
   }
 
   async sendMessage({ chat_id, content, format = 'markdown', owner_bot_id, bot_id, session_id, attachments } = {}, signal) {
+    const checkTurn = this.replyStreams.sendGuard(session_id)
     const id = String(chat_id ?? '').trim()
     if (!id || !VALID_CHAT_ID.test(id)) throw new Error('请提供有效的 chat_id')
     const text = String(content ?? '').trim()
@@ -454,6 +455,7 @@ export class WeComBridge {
     // A 伙伴 with its own WeCom bot always speaks as that bot; otherwise reply
     // as whichever bot last heard from this chat, else fall back to wecom-cli.
     const target = await this.resolveSendTarget({ chat_id: id, bot_id, owner_bot_id })
+    checkTurn()
     let textResult = null
     if (text) {
       textResult = await this.sendText(id, text, format, target, session_id, signal)
@@ -462,6 +464,7 @@ export class WeComBridge {
     if (!prepared.length) return textResult
     const sent = []
     for (const file of prepared) {
+      checkTurn()
       const media = await this.sendPreparedMedia(id, file, target, signal)
       if (media?.ok === false) {
         return {
@@ -824,14 +827,15 @@ export class WeComBridge {
     const key = `mention:${event.bot_id ?? ''}:${event.chat_id}:${event.msg_id}`
     if (this.seen.has(key)) return
     this.rememberSeen(key)
+    // Delivery can race the HTTP response. Register the frame before publishing.
+    const record = frame && this.connectorBotIds.includes(event.bot_id) && this.replyStreams.open(this.connectionFor(event.bot_id), frame, event)
     try {
       await this.backend.call('/api/v1/messaging/workbench/events', { topic: 'wecom/mention', payload: event })
     } catch (error) {
       this.seen.delete(key)
+      if (record) await this.replyStreams.deliver(record, '消息投递失败，请稍后再试。').catch(() => {})
       throw error
     }
-    // A 伙伴's own bot answers in place, streaming while the 伙伴 works.
-    if (frame && this.connectorBotIds.includes(event.bot_id)) this.replyStreams.open(this.connectionFor(event.bot_id), frame, event)
   }
 
   async pollOnce({ seed = !this.seeded } = {}, signal) {
