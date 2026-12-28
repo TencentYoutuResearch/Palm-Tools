@@ -433,11 +433,12 @@
   function useAgentVersions(profiles, host) {
     const cliProfiles = profiles.filter(profile => profile.type !== 'dsh')
     const profileIds = cliProfiles.map(profile => profile.id)
-    const profileKey = JSON.stringify(cliProfiles.map(profile => [profile.id, profile.executable, profile.env?.PATH]))
+    const profileKey = JSON.stringify(cliProfiles.map(profile => [profile.id, profile.executable, profile.env?.PATH, profile.env?.CODEX_HOME]))
     const [versions, setVersions] = useState(null), [dshVersion, setDshVersion] = useState()
     const [error, setError] = useState(''), [pending, setPending] = useState()
     const desktopUpdates = host === 'local' ? window.dshDesktop?.updates : undefined
     const [desktopStatus, setDesktopStatus] = useState()
+    const requestRef = (typeof useRef === 'function' ? useRef : React.useRef)({ generation: 0, controller: null })
     useEffect(() => {
       if (!desktopUpdates) return
       let active = true
@@ -451,33 +452,91 @@
       setError(value.versionError ?? '')
       if (value.dshVersion) setDshVersion(value.dshVersion)
     }
-    useEffect(() => {
-      if (!profiles.length) return
-      setVersions(null)
+    const beginRequest = () => {
+      requestRef.current.controller?.abort()
+      const generation = ++requestRef.current.generation
+      const controller = new AbortController()
+      requestRef.current.controller = controller
+      return { generation, controller, isCurrent: () => !controller.signal.aborted && requestRef.current.generation === generation }
+    }
+    const load = (refresh = false) => {
+      const req = beginRequest()
+      if (!refresh) setVersions(null)
       setError('')
-      const stop = new AbortController()
-      void hubCall({ action: 'agent-versions', profileIds }, host, undefined, stop.signal)
-        .then(value => { if (!stop.signal.aborted) receive(value) })
-        .catch(error => { if (!stop.signal.aborted) { setVersions({}); setError(error.message || '暂时无法检查 Agent 版本。') } })
-      return () => stop.abort()
-    }, [host, profileKey, Boolean(profiles.length)])
+      return hubCall({ action: 'agent-versions', profileIds, ...(refresh ? { refresh: true } : {}) }, host, undefined, req.controller.signal)
+        .then(value => {
+          if (!req.isCurrent()) return undefined
+          receive(value)
+          return value
+        })
+        .catch(err => {
+          if (!req.isCurrent()) return undefined
+          setVersions(current => {
+            if (!current) return {}
+            if (!Object.values(current).some(row => row?.loading)) return current
+            return Object.fromEntries(Object.entries(current).filter(([, row]) => !row?.loading))
+          })
+          setError(err.message || kodeT('暂时无法检查 Agent 版本。'))
+          return undefined
+        })
+    }
     // Each row keeps the outcome of its own last check or update, so a failure stays beside the Agent it belongs to.
     const [outcomes, setOutcomes] = useState({})
+    useEffect(() => {
+      setOutcomes({})
+      setPending(undefined)
+      if (!profiles.length) {
+        requestRef.current.controller?.abort()
+        requestRef.current.generation++
+        return
+      }
+      void load(false)
+      return () => {
+        requestRef.current.controller?.abort()
+        requestRef.current.generation++
+      }
+    }, [host, profileKey, Boolean(profiles.length)])
+    const issueMessage = issue => ({
+      registry: kodeT('无法检查更新'),
+      version: kodeT('无法读取版本'),
+      missing: kodeT('未安装'),
+      manual: kodeT('请通过此 Agent 的安装工具更新'),
+    }[issue] || kodeT('暂时无法检查 Agent 版本。'))
     const operate = async (id, update) => {
       const before = versions?.[id]?.current
+      const req = beginRequest()
       setPending(id); setError(''); setOutcomes(rows => ({ ...rows, [id]: { phase: update ? 'updating' : 'checking' } }))
       try {
-        if (update) await hubCall({ action: 'update-agent', profileId: id }, host)
-        const value = await hubCall({ action: 'agent-versions', profileIds, refresh: !update }, host)
+        if (update) await hubCall({ action: 'update-agent', profileId: id }, host, undefined, req.controller.signal)
+        if (!req.isCurrent()) return
+        const value = await hubCall({ action: 'agent-versions', profileIds, refresh: !update }, host, undefined, req.controller.signal)
+        if (!req.isCurrent()) return
         receive(value)
         const after = value.versions?.[id]
-        setOutcomes(rows => ({ ...rows, [id]: update ? { phase: 'updated', from: before, to: after?.current } : { phase: 'checked', latest: after?.updateAvailable ? after.latest : undefined } }))
+        if (!update && (!after || after.issue)) {
+          setOutcomes(rows => ({ ...rows, [id]: { phase: 'failed', update: false, message: issueMessage(after?.issue) } }))
+        } else {
+          setOutcomes(rows => ({ ...rows, [id]: update ? { phase: 'updated', from: before, to: after?.current } : { phase: 'checked', latest: after?.updateAvailable ? after.latest : undefined } }))
+        }
       } catch (error) {
-        setOutcomes(rows => ({ ...rows, [id]: { phase: 'failed', update, message: String(error.message ?? '').replace(/^kode backend \(\d+\): /, '') || '操作失败，请重试。' } }))
-      } finally { setPending(undefined) }
+        if (!req.isCurrent()) return
+        setOutcomes(rows => ({ ...rows, [id]: { phase: 'failed', update, message: String(error.message ?? '').replace(/^kode backend \(\d+\): /, '') || kodeT('操作失败，请重试。') } }))
+      } finally { if (requestRef.current.generation === req.generation) setPending(undefined) }
     }
-    return { versions, dshVersion, desktopStatus, desktopUpdates, error, pending, operate, outcomes,
-      refresh: () => { if (cliProfiles.length) void hubCall({ action: 'agent-versions', profileIds, refresh: true }, host).then(receive).catch(() => {}) },
+    const refresh = installedProfileId => {
+      if (installedProfileId) {
+        setVersions(current => current && current[installedProfileId]?.issue === 'missing' ? { ...current, [installedProfileId]: { loading: true } } : current)
+        setOutcomes(rows => {
+          if (!(installedProfileId in rows)) return rows
+          const next = { ...rows }
+          delete next[installedProfileId]
+          return next
+        })
+      }
+      if (!profiles.length) return Promise.resolve(undefined)
+      return load(true)
+    }
+    return { versions, dshVersion, desktopStatus, desktopUpdates, error, pending, operate, outcomes, refresh,
       openDesktop: () => Promise.resolve(desktopUpdates.open()).catch(error => setError(error.message)) }
   }
   function AgentVersionIdentity({ profile, state, type, access = null }) {
@@ -486,11 +545,13 @@
     const current = desktop ? state.dshVersion : status?.current
     const latest = desktop && ['available', 'downloading', 'ready'].includes(state.desktopStatus?.phase)
       ? state.desktopStatus.version : status?.updateAvailable ? status.latest : undefined
-    const issue = { missing: '未安装', version: '无法读取版本', manual: '由安装工具管理', registry: '无法检查更新' }[status?.issue]
+    const staleMissing = Boolean(access?.installed && status?.issue === 'missing')
+    const loadingVersion = !state.versions || Boolean(status?.loading) || staleMissing
+    const issue = { missing: '未安装', version: '无法读取版本', manual: '由安装工具管理', registry: '无法检查更新' }[staleMissing ? undefined : status?.issue]
     return h('span', { className: 'kode-agent-version-identity' },
       h('span', { className: 'kode-agent-name' }, profile.name, type && h(SettingsTag, { tone: type === '自定义' ? 'custom' : 'kind' }, type)),
       h('span', { className: 'kode-agent-version-line' },
-        current ? h(SettingsTag, { tone: 'version', 'aria-label': kodeT('已安装 {version}', { version: current }) }, `v${current}`) : h('span', null, state.versions ? issue ?? '版本未知' : '正在读取版本…'),
+        current ? h(SettingsTag, { tone: 'version', 'aria-label': kodeT('已安装 {version}', { version: current }) }, `v${current}`) : h('span', null, loadingVersion ? '正在读取版本…' : issue ?? '版本未知'),
         latest ? h(SettingsTag, { tone: 'update', 'aria-label': kodeT('可更新到 {version}', { version: latest }) }, `↑ ${latest}`) : current && issue && h('span', null, issue),
         access !== null && h(CliAccessStatusTag, { info: access })))
   }
@@ -746,7 +807,7 @@
         onUpdate: (profileId, value) => {
           const wasUninstalled = cliAccess.states[profileId]?.installed === false
           cliAccess.update?.(profileId, value)
-          if (wasUninstalled && value?.installed) versionState.refresh?.()
+          if (wasUninstalled && value?.installed) void versionState.refresh?.(profileId)
         },
       }),
       h(Modal, { open: deleting, title: kodeT('删除 {name}？', { name: draft.name }), className: 'kode-confirm-dialog', closeLabel: '关闭', onClose: () => setDeleting(false), description: '已有会话不受影响。', footer: h(React.Fragment, null, h(Button, { variant: 'outline', onClick: () => setDeleting(false) }, '取消'), h(Button, { variant: 'primary', disabled: busy, onClick: () => { void store.operate({ action: 'remove', profileId: draft.id }).then(async result => { if (result) { if (data?.selection?.provider === `kode-agent-${draft.id}`) await saveDefaultAgent(settingsHost, null); await store.load(); setDeleting(false); setEditing(false); setSettingsProfileId(undefined); setSaved(false) } }).catch(error => setFormError(error.message)) } }, '删除配置')) }, h(Failure, { text: error })),
