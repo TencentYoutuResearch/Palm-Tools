@@ -15,6 +15,7 @@ const appearanceSource = await readFile(new URL('../src/agent-client/session-app
 const modelSource = await readFile(new URL('../src/agent-client/agent-appearance-and-model.js', import.meta.url), 'utf8')
 const botProfileSource = await readFile(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
 const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const paSource = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
@@ -952,6 +953,10 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
     automationMask: '',
     pluginMask: '',
   })
+  const paStylesStart = paSource.indexOf('  const PA_STYLES = `')
+  const paStylesEnd = paSource.indexOf('  function installPaCockpitStyles(', paStylesStart)
+  assert.ok(paStylesStart > 0 && paStylesEnd > paStylesStart, 'found PA_STYLES in pa-cockpit.js')
+  const paCss = vm.runInNewContext(`${paSource.slice(paStylesStart, paStylesEnd)}\nPA_STYLES`, {})
 
   const dir = await mkdtemp(join(tmpdir(), 'kode-wallpaper-motion-'))
   const videoPath = join(dir, 'loop.mp4')
@@ -986,29 +991,48 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
 <head>
 <meta charset="utf-8">
 <style>
-  :root { --dsw-alias-bg-base: rgb(255, 255, 255); --dsw-alias-border-l2: rgb(210, 210, 210); --dsh-chat-content-width: 880px; }
-  body[data-ds-dark-theme] { --dsw-alias-bg-base: rgb(24, 25, 28); --dsw-alias-border-l2: rgb(60, 62, 68); }
+  :root { --dsw-alias-bg-base: rgb(255, 255, 255); --dsw-alias-bg-canvas: rgb(244, 246, 250); --dsw-alias-border-l2: rgb(210, 210, 210); --dsh-chat-content-width: 880px; --dsw-mask-blur: blur(12px); }
+  body[data-ds-dark-theme] { --dsw-alias-bg-base: rgb(24, 25, 28); --dsw-alias-bg-canvas: rgb(16, 20, 32); --dsw-alias-border-l2: rgb(60, 62, 68); }
   body { margin: 0; }
   [data-conversation-content] { width: 1400px; height: 600px; }
+  .kode-pa-chat-panel { width: 1200px; height: 500px; }
 </style>
 <style>${css}</style>
+<style>${paCss}</style>
 </head>
 <body>
-  <div id="content" data-conversation-content data-kode-scene style="--kode-scene-image: url('/poster.svg')">
-    <div data-conversation-scroll>
-      <span data-slot="conversation.session" style="display: contents">
-        <div id="views">Chat messages</div>
-        <span id="bg-anchor" hidden></span>
-      </span>
-      <div id="composer-seat" data-composer-seat>
-        <div id="input-overlay" data-slot="conversation.input.overlay">Composer</div>
+  <div data-slot="root">
+    <div id="content" data-conversation-content data-kode-scene style="--kode-scene-image: url('/poster.svg')">
+      <div data-conversation-scroll>
+        <span data-slot="conversation.session" style="display: contents">
+          <div id="views">Chat messages</div>
+          <span id="bg-anchor" hidden></span>
+        </span>
+        <div id="composer-seat" data-composer-seat>
+          <div id="input-overlay" data-slot="conversation.input.overlay">Composer</div>
+        </div>
+      </div>
+      <div id="motion-layer" class="kode-scene-video" data-scene-mode="motion" aria-hidden="true">
+        <video id="motion-video" muted autoplay loop playsinline preload="auto" poster="/poster.svg" data-playing="false"></video>
+      </div>
+      <div id="still-layer" class="kode-scene-video" data-scene-mode="still" aria-hidden="true">
+        <video id="still-video" muted loop playsinline preload="metadata" poster="/poster.svg" data-frame-ready="true" data-playing="false"></video>
       </div>
     </div>
-    <div id="motion-layer" class="kode-scene-video" data-scene-mode="motion" aria-hidden="true">
-      <video id="motion-video" muted autoplay loop playsinline preload="auto" poster="/poster.svg" data-playing="false"></video>
+    <div class="kode-pa-page">
+      <section id="pa-panel" class="kode-pa-chat-panel" data-kode-scene style="--kode-scene-image: url('/poster.svg')">
+        <div id="pa-motion-layer" class="kode-scene-video kode-pa-scene-video" data-scene-mode="motion" aria-hidden="true">
+          <video id="pa-motion-video" muted loop playsinline preload="metadata" poster="/poster.svg" data-frame-ready="true" data-playing="true"></video>
+        </div>
+        <div id="pa-still-layer" class="kode-scene-video kode-pa-scene-video" data-scene-mode="still" aria-hidden="true">
+          <video id="pa-still-video" muted loop playsinline preload="metadata" poster="/poster.svg" data-frame-ready="true" data-playing="false"></video>
+        </div>
+      </section>
     </div>
-    <div id="still-layer" class="kode-scene-video" data-scene-mode="still" aria-hidden="true">
-      <video id="still-video" muted loop playsinline preload="metadata" poster="/poster.svg" data-frame-ready="true" data-playing="false"></video>
+  </div>
+  <div data-document-portal>
+    <div class="kode-settings-overlay">
+      <div id="settings-mask" class="kode-settings-mask"></div>
     </div>
   </div>
 </body>
@@ -1087,9 +1111,16 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
       const contentRect = content.getBoundingClientRect()
       const layerRect = layer.getBoundingClientRect()
       const stillLayer = document.getElementById('still-layer')
+      const paMotionLayer = document.getElementById('pa-motion-layer')
+      const paMotionVideo = document.getElementById('pa-motion-video')
+      const paStillLayer = document.getElementById('pa-still-layer')
+      const paStillVideo = document.getElementById('pa-still-video')
+      const settingsMask = document.getElementById('settings-mask')
       const readThemeSnapshot = () => {
         const motionAfter = getComputedStyle(layer, '::after')
         const stillAfter = getComputedStyle(stillLayer, '::after')
+        const paMotionAfter = getComputedStyle(paMotionLayer, '::after')
+        const paStillAfter = getComputedStyle(paStillLayer, '::after')
         return {
           motionOpacity: parseFloat(getComputedStyle(video).opacity),
           motionFilter: getComputedStyle(video).filter,
@@ -1102,8 +1133,24 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
           stillFilter: getComputedStyle(stillVideo).filter,
           stillScrimColor: stillAfter.backgroundColor,
           stillScrimZ: stillAfter.zIndex,
+          paMotionBg: getComputedStyle(paMotionLayer).backgroundColor,
+          paMotionZ: getComputedStyle(paMotionLayer).zIndex,
+          paMotionOpacity: parseFloat(getComputedStyle(paMotionVideo).opacity),
+          paMotionFilter: getComputedStyle(paMotionVideo).filter,
+          paMotionScrim: paMotionAfter.backgroundImage,
+          paMotionScrimZ: paMotionAfter.zIndex,
+          paStillOpacity: parseFloat(getComputedStyle(paStillVideo).opacity),
+          paStillFilter: getComputedStyle(paStillVideo).filter,
+          paStillScrimColor: paStillAfter.backgroundColor,
         }
       }
+
+      // Portal settings mask sits directly under body > [data-document-portal], sibling of [data-slot="root"].
+      const settingsMaskStillBackdrop = getComputedStyle(settingsMask).backdropFilter
+      content.setAttribute('data-kode-scene-motion', '')
+      const settingsMaskMotionBackdrop = getComputedStyle(settingsMask).backdropFilter
+      content.removeAttribute('data-kode-scene-motion')
+
       const lightStyle = {
         layerVisibility: getComputedStyle(layer).visibility,
         layerZIndex: getComputedStyle(layer).zIndex,
@@ -1134,11 +1181,43 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
         readyState: video.readyState,
       }
 
-      return { beforeReadyVisibility, lightStyle, lightDimmedStyle, darkStyle, afterTakeover }
+      return { beforeReadyVisibility, settingsMaskStillBackdrop, settingsMaskMotionBackdrop, lightStyle, lightDimmedStyle, darkStyle, afterTakeover }
     })()`)
 
     const extractAlphas = cssValue => [...String(cssValue ?? '').matchAll(/(?:\/\s*([0-9.]+)\s*\)|rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\))/g)]
       .map(m => Number(m[1] ?? m[2]))
+    const extractSrgbStops = cssValue => [...String(cssValue ?? '').matchAll(/color\(srgb\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s*\/\s*([0-9.]+)\)/g)]
+      .map(m => [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])])
+
+    // P2: body:has([data-kode-scene-motion]) downgrades .kode-settings-mask even across sibling [data-document-portal].
+    assert.equal(report.settingsMaskStillBackdrop, 'blur(12px)', 'portal .kode-settings-mask preserves --dsw-mask-blur when motion scene is inactive')
+    assert.equal(report.settingsMaskMotionBackdrop, 'none', 'portal .kode-settings-mask under body > [data-document-portal] downgrades backdrop-filter:none when [data-kode-scene-motion] is active')
+
+    // P3: PA cockpit inherits --kode-scene-base: var(--pa-canvas) into .kode-pa-scene-video & ::after scrim (distinct from --dsw-alias-bg-base).
+    assert.equal(report.lightStyle.paMotionOpacity, 1, 'PA motion <video> stays strictly opacity:1')
+    assert.equal(report.lightStyle.paMotionFilter, 'none', 'PA motion <video> stays strictly filter:none')
+    assert.equal(report.lightStyle.paStillOpacity, 1, 'PA still <video> stays strictly opacity:1')
+    assert.equal(report.lightStyle.paStillFilter, 'none', 'PA still <video> stays strictly filter:none')
+    assert.equal(report.lightStyle.paMotionZ, '0', 'PA scene video stacks at z-index:0 inside PA chat panel')
+    assert.equal(report.lightStyle.paMotionScrimZ, '1', 'PA scene ::after scrim sits above PA <video>')
+    assert.equal(report.lightStyle.paMotionBg, 'rgb(244, 246, 250)', 'PA light video backdrop inherits --pa-canvas instead of --dsw-alias-bg-base')
+    assert.equal(report.darkStyle.paMotionBg, 'rgb(16, 20, 32)', 'PA dark video backdrop inherits --pa-canvas instead of --dsw-alias-bg-base')
+    const paLightStill = extractSrgbStops(report.lightStyle.paStillScrimColor)[0]
+    assert.ok(paLightStill, `parsed PA light still scrim sRGB color: ${report.lightStyle.paStillScrimColor}`)
+    assert.ok(Math.abs(paLightStill[0] - 244 / 255) < 0.01 && Math.abs(paLightStill[2] - 250 / 255) < 0.01 && Math.abs(paLightStill[3] - 0.76) < 0.02,
+      `PA light still ::after scrim uses --pa-canvas (244,246,250) at 0.76 alpha (got ${report.lightStyle.paStillScrimColor})`)
+    const paLightMotionStops = extractSrgbStops(report.lightStyle.paMotionScrim)
+    assert.equal(paLightMotionStops.length, 4, `expected 4 sRGB stops in PA light motion scrim: ${report.lightStyle.paMotionScrim}`)
+    assert.ok(Math.abs(paLightMotionStops[0][0] - 244 / 255) < 0.01 && Math.abs(paLightMotionStops[0][3] - 0.44) < 0.02,
+      `PA light motion edge uses --pa-canvas at 0.44 alpha (got ${report.lightStyle.paMotionScrim})`)
+    assert.ok(Math.abs(paLightMotionStops[1][0] - 244 / 255) < 0.01 && Math.abs(paLightMotionStops[1][3] - 0.60) < 0.02,
+      `PA light motion center uses --pa-canvas at 0.60 alpha (got ${report.lightStyle.paMotionScrim})`)
+    const paDarkMotionStops = extractSrgbStops(report.darkStyle.paMotionScrim)
+    assert.equal(paDarkMotionStops.length, 4, `expected 4 sRGB stops in PA dark motion scrim: ${report.darkStyle.paMotionScrim}`)
+    assert.ok(Math.abs(paDarkMotionStops[0][0] - 16 / 255) < 0.01 && Math.abs(paDarkMotionStops[0][2] - 32 / 255) < 0.01 && Math.abs(paDarkMotionStops[0][3] - 0.38) < 0.02,
+      `PA dark motion edge uses --pa-canvas (16,20,32) at 0.38 alpha (got ${report.darkStyle.paMotionScrim})`)
+    assert.ok(Math.abs(paDarkMotionStops[1][0] - 16 / 255) < 0.01 && Math.abs(paDarkMotionStops[1][2] - 32 / 255) < 0.01 && Math.abs(paDarkMotionStops[1][3] - 0.53) < 0.02,
+      `PA dark motion center uses --pa-canvas (16,20,32) at 0.53 alpha (got ${report.darkStyle.paMotionScrim})`)
 
     assert.equal(report.beforeReadyVisibility, 'hidden', 'hidden before first video frame is ready')
     assert.equal(report.lightStyle.layerVisibility, 'visible', 'becomes visible once data-frame-ready / data-playing is set')
@@ -1726,4 +1805,66 @@ test('wallpaper timing records all 7 sanitized stages, caps buffer at 64, forwar
     browserScope.markWallpaperSessionOpened('local', 'browser-sess', { hintUsed: false })
   })
   assert.equal(browserScope.getWallpaperTimings().length, 1)
+})
+
+test('ConversationBackground wires throttled onFailure avatar catalog refresh for stale video URL recovery', () => {
+  const bgSlice = appearanceSource.slice(appearanceSource.indexOf('  function localArtworkUrl('))
+  const hooks = createHookRunner()
+  const portals = []
+  const attrs = new Map()
+  const styleProps = new Map()
+  const rootEl = {
+    style: { setProperty: (k, v) => styleProps.set(k, v), removeProperty: k => styleProps.delete(k) },
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: k => attrs.delete(k),
+  }
+  const loadCalls = []
+  let now = 1_000_000
+  const scope = {
+    Date: { now: () => now },
+    React: { Fragment: 'fragment' },
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    createPortal: (node, target) => { portals.push({ node, target }); return { type: 'portal', node, target } },
+    useState: hooks.useState,
+    useEffect: hooks.useEffect,
+    useCallback: hooks.useCallback,
+    transport: null,
+    BackgroundVideo: 'BackgroundVideo',
+    loadAvatars: opts => { loadCalls.push({ force: Boolean(opts?.force) }); return Promise.resolve({ loaded: true, avatars: [] }) },
+    useDirectory: () => ({ data: { currentProfile: { id: 'claude', avatar: { id: 'gallery/kanade' } } } }),
+    useAvatarLibrary: () => ({ loaded: true, avatars: [{ id: 'gallery/kanade', background: '/k.webp', backgroundVideo: '/k.mp4?v=stale' }] }),
+    useBackgroundPreference: () => ['motion', () => {}],
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [] }),
+    useBotsData: () => ({ bots: [] }),
+    useAvatarRules: () => ({ rules: [], loaded: true }),
+    useSessionTreeLinks: () => [],
+    botOfSession: () => undefined,
+  }
+  vm.runInNewContext(bgSlice, scope)
+
+  const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
+  hooks.resetCursor()
+  const first = scope.ConversationBackground({ sessionId: 's-stale', sessions })
+  first.children[0].props.ref({ closest: selector => selector === '[data-conversation-content]' ? rootEl : null })
+  portals.length = 0
+  hooks.resetCursor()
+  scope.ConversationBackground({ sessionId: 's-stale', sessions })
+
+  const videoNode = flatten(portals[0].node).find(n => n.type === 'BackgroundVideo')
+  assert.equal(typeof videoNode?.props?.onFailure, 'function', 'ConversationBackground passes onFailure callback to BackgroundVideo')
+
+  // First video failure forces catalog refresh.
+  videoNode.props.onFailure()
+  assert.deepEqual(loadCalls, [{ force: true }])
+
+  // Repeated failures for the same URL within 30s cooldown are throttled.
+  now += 10_000
+  videoNode.props.onFailure()
+  assert.equal(loadCalls.length, 1, 'throttles repeated failures for same URL within 30s cooldown')
+
+  // After 30s cooldown expires, failure triggers a fresh catalog check again.
+  now += 25_000
+  videoNode.props.onFailure()
+  assert.equal(loadCalls.length, 2, 'allows catalog refresh again once cooldown elapses')
+  hooks.cleanup()
 })

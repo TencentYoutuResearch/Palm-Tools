@@ -976,6 +976,20 @@
     const sized = options && typeof artworkMediaUrl === 'function' ? artworkMediaUrl(url, options) : url
     return sized && (transport ? transport.path(sized, 'local') : sized)
   }
+  const VIDEO_FAILURE_REFRESH_COOLDOWN_MS = 30_000
+  const videoFailureRefreshAt = new Map()
+  function refreshAvatarsOnVideoFailure(src, now = Date.now()) {
+    if (!src || typeof loadAvatars !== 'function') return false
+    const last = videoFailureRefreshAt.get(src) ?? 0
+    if (last > 0 && (now - last) < VIDEO_FAILURE_REFRESH_COOLDOWN_MS) return false
+    if (videoFailureRefreshAt.size >= 32) {
+      const oldest = videoFailureRefreshAt.keys().next().value
+      if (oldest !== undefined) videoFailureRefreshAt.delete(oldest)
+    }
+    videoFailureRefreshAt.set(src, now)
+    void loadAvatars({ force: true })
+    return true
+  }
   const MAX_SESSION_AVATAR_HINTS = 64
   const sessionAvatarHints = new Map()
   const sessionAvatarHintListeners = new Set()
@@ -1437,10 +1451,14 @@
         urlForCacheCheck: video,
       })
     }, [host, sessionId, avatarState.hintUsed, effectivePartnerMain, display, video])
+    const handleVideoFailure = useCallback(() => {
+      if (!video || typeof refreshAvatarsOnVideoFailure !== 'function') return
+      refreshAvatarsOnVideoFailure(video)
+    }, [video])
     return h(React.Fragment, null,
       h('span', { ref: anchorRef, hidden: true, 'aria-hidden': true }),
       showVideo && createPortal(h('div', { className: 'kode-scene-video', 'data-scene-mode': display === 'motion' ? 'motion' : 'still', 'aria-hidden': true },
-        h(BackgroundVideo, { key: video, src: video, poster: activeBackground, animate: display === 'motion', reuse: true, onTiming: handleVideoTiming })), root))
+        h(BackgroundVideo, { key: video, src: video, poster: activeBackground, animate: display === 'motion', reuse: true, onTiming: handleVideoTiming, onFailure: handleVideoFailure })), root))
   }
   function ConversationSessionHost({ native, sessions, ...props }) {
     const hookSessionId = props.useSession?.(state => state?.sessionId ?? state?.id)
