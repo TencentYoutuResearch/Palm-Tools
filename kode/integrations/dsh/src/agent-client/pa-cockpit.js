@@ -3565,7 +3565,7 @@
   function PaAvatar({ avatar, size = 28, preview = false, orb = true, compact = false }) {
     const custom = typeof avatar === 'string' && avatar.trim() ? avatar.trim() : null
     const radius = size >= 44 ? 13 : size >= 34 ? 10 : size >= 26 ? 8.5 : 6.5
-    if (custom && typeof AgentAvatar === 'function' && typeof botProfile === 'function') {
+    if (custom && typeof AgentAvatar !== 'undefined' && Boolean(AgentAvatar) && typeof botProfile === 'function') {
       return h('span', {
         className: `kode-pa-avatar-frame${orb ? ' is-orb' : ''}`,
         style: { width: `${size}px`, height: `${size}px`, borderRadius: `${radius}px` },
@@ -4332,7 +4332,7 @@
               onBlur: () => setFocusedAvatarId(prev => prev === avatar.id ? null : prev),
               onClick: () => void perform('identity', () => saveIdentity({ avatar: avatar.id })),
             },
-              typeof AgentAvatar === 'function'
+              typeof AgentAvatar !== 'undefined' && Boolean(AgentAvatar)
                 ? h(AgentAvatar, { profile: { type: 'custom', avatar }, host: 'local', size: 36, preview: Boolean(resolvedCurrentAvatarId === avatar.id || hoveredAvatarId === avatar.id || focusedAvatarId === avatar.id) })
                 : h(PaAvatar, { avatar: avatar.id, size: 36, orb: true }),
               h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name))))),

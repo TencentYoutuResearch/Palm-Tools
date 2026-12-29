@@ -205,7 +205,7 @@
     const resolved = context?.resolved ?? resolveSubagentAvatar(entry, context)
     const { agentLabel, resolvedProfile, hasAgentIdentity } = resolved
     const avatarState = rowState ?? subagentRowAvatarState(entry)
-    if ((entry.type === 'session' || hasAgentIdentity) && typeof AgentAvatar === 'function') {
+    if ((entry.type === 'session' || hasAgentIdentity) && typeof AgentAvatar !== 'undefined' && Boolean(AgentAvatar)) {
       return {
         isAvatar: true,
         agentLabel,
@@ -225,7 +225,7 @@
   }
   function subagentPillLeading(items, { cliSubagentCount }) {
     const FallbackIcon = cliSubagentCount === 0 ? IconBranchOutlineRegular : IconUsersOutlineRegular
-    const hasAnyIdentity = typeof AgentAvatar === 'function' && items.some(item => item.resolved.hasAgentIdentity)
+    const hasAnyIdentity = typeof AgentAvatar !== 'undefined' && Boolean(AgentAvatar) && items.some(item => item.resolved.hasAgentIdentity)
     if (!hasAnyIdentity) {
       return {
         isStack: false,
