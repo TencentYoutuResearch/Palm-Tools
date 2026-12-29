@@ -905,6 +905,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// A board task owns the session's completion report even after closing.
+    pub(super) fn has_session_task(&self, session: u64) -> Result<bool> {
+        Ok(self.db.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_tasks WHERE session_id=?1)",
+            [session], |row| row.get(0),
+        )?)
+    }
+
     pub fn has_open_session_task(&self, numeric_id: Option<u64>, session_key: &str) -> Result<bool> {
         Ok(self.db.lock().query_row(
             "SELECT EXISTS(SELECT 1 FROM bot_tasks WHERE closed IS NULL AND (session_id=?1 OR session_uuid=?2))",

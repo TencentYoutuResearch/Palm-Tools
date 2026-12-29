@@ -244,7 +244,7 @@ pub(super) fn delivered(hub: &Hub, message: &str) -> bool {
 /// `assignment`; `runtime_id` lets session events find it.
 pub(super) fn remember_helper(hub: &Hub, child: &str, parent: &str, assignment: &str, title: &str, runtime_id: Option<u64>) {
     let now = crate::now_ms();
-    let record = json!({"parent": parent, "assignment": assignment, "title": title, "created": now, "synced": now});
+    let record = json!({"parent": parent, "assignment": assignment, "title": title, "created": now});
     let _ = hub.ext.store.set_state(&format!("{HELPER_PREFIX}{child}"), &record);
     if let Some(id) = runtime_id {
         let _ = hub.ext.store.set_state(&format!("{HELPER_PREFIX}rt:{id}"), &json!(child));
@@ -255,12 +255,29 @@ fn helper(hub: &Hub, child: &str) -> Option<Value> {
     hub.ext.store.state(&format!("{HELPER_PREFIX}{child}")).ok().flatten()
 }
 
+fn helper_assigned_at(record: &Value) -> u64 {
+    // Older records kept the original assignment time in created and
+    // advanced synced on every event, even when a report already existed.
+    record["created"].as_u64().or_else(|| record["synced"].as_u64()).unwrap_or(0)
+}
+
+fn helper_reported_since(hub: &Hub, session: u64, child: &str, parent: &str, since: u64) -> bool {
+    let mut sources = report_source_keys(hub, session);
+    sources.push(child.to_owned());
+    let mut targets = vec![parent.to_owned()];
+    if let Some(ctx) = hub.ctx.upgrade() {
+        sources = expand(hub, &ctx, sources);
+        targets = expand(hub, &ctx, targets);
+    }
+    hub.store.last_report_any(&sources, &targets).ok().flatten().is_some_and(|at| at >= since)
+}
+
 /// A helper's turn ended: unless it already wrote back to the conversation
 /// that dispatched it, its conclusion goes there as a reply to the
 /// assignment. A turn that ended without one is reported as blocked instead,
 /// so the parent is never left waiting for a conclusion that is not coming.
 /// Helpers doing a board task report through the task instead.
-pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Value, seq: u64) {
+pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Value) {
     let exited = topic == "session.exited";
     let interrupted = topic == "session.turn_completed" && payload["outcome"] == "interrupted";
     let resume_failed = topic == "session.resume_failed";
@@ -268,20 +285,46 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
     if !exited && !idle && !interrupted && !resume_failed {
         return;
     }
-    if hub.ext.store.tasks_by_session(session).is_ok_and(|tasks| !tasks.is_empty()) {
+    if hub.ext.store.has_session_task(session).unwrap_or(false) {
         return;
     }
     let child = hub.ext.store.state(&format!("{HELPER_PREFIX}rt:{session}")).ok().flatten().and_then(|v| v.as_str().map(str::to_owned)).or_else(|| session_principal(hub, session));
     let Some(child) = child else { return };
     let Some(mut record) = helper(hub, &child) else { return };
     let (Some(parent), Some(assignment)) = (record["parent"].as_str().map(str::to_owned), record["assignment"].as_str().map(str::to_owned)) else { return };
-    let synced = record["synced"].as_u64().unwrap_or(0);
-    let now = crate::now_ms();
-    record["synced"] = json!(now);
-    let own = hub.store.last_report_any(&[child.clone()], &[parent.clone()]).ok().flatten().unwrap_or(0);
-    if !interrupted && !resume_failed && own >= synced {
-        let _ = hub.ext.store.set_state(&format!("{HELPER_PREFIX}{child}"), &record);
-        return;
+    let state = format!("{HELPER_PREFIX}{child}");
+    let exit_key = format!("helper.{session}.exit");
+    if !interrupted && !resume_failed {
+        if record["exit_notified"] == true {
+            return;
+        }
+        if hub.store.has_helper_exit(&child, &assignment).unwrap_or(false) {
+            record["exit_notified"] = json!(true);
+            let _ = hub.ext.store.set_state(&state, &record);
+            return;
+        }
+        let assigned_at = helper_assigned_at(&record);
+        let since = if exited {
+            if record["reported"] == true || record["conclusion_relayed"] == true {
+                return;
+            }
+            assigned_at
+        } else {
+            // The projector encodes the start timestamp in the turn ID.
+            payload["turn_id"].as_str()
+                .and_then(|turn| turn.strip_prefix(&format!("{session}:")))
+                .and_then(|ts| ts.parse::<u64>().ok())
+                .unwrap_or_else(|| record["last_idle_at"].as_u64().unwrap_or(assigned_at))
+                .max(assigned_at)
+        };
+        if helper_reported_since(hub, session, &child, &parent, since) {
+            record["reported"] = json!(true);
+            if idle {
+                record["last_idle_at"] = json!(crate::now_ms());
+            }
+            let _ = hub.ext.store.set_state(&state, &record);
+            return;
+        }
     }
     let said = payload["final_message"]["text"].as_str().map(str::to_owned).or_else(|| hub.ext.store.last_final_message(session).ok().flatten().and_then(|m| m["text"].as_str().map(str::to_owned))).unwrap_or_default();
     let said = said.trim();
@@ -289,8 +332,8 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
     let name = hub.ctx.upgrade().and_then(|ctx| ctx.runtimes.snapshot(session)).and_then(|dto| dto["title"].as_str().map(str::to_owned)).unwrap_or_else(|| base.to_owned());
     let turn = payload["turn_id"].as_str().unwrap_or("last");
     // A receipt is keyed by the turn it answers, so deriving the same turn
-    // again never repeats it. An exit names no turn: the event's own cursor
-    // keeps one notice per exit.
+    // again never repeats it. An exit names no turn and is sent once per
+    // runtime session, even when the dispatcher sees multiple exit events.
     let (text, key) = if interrupted {
         let text = if payload["reason"] == "resume_failed" {
             resume_failed_text(base, &name, payload["error"].as_str().unwrap_or("原因未知"))
@@ -308,13 +351,20 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
             (false, true) => format!("【子会话受阻 · {base}】执行它的会话「{name}」结束了这一轮，但没有留下文字结论。\n请用 kode_sessions_send 问它结果，或重新派发。"),
             (false, false) => said.to_owned(),
         };
-        let key = if exited { format!("helper.{session}.exit.{seq}") } else { format!("helper.{session}.{turn}") };
+        let key = if exited { exit_key } else { format!("helper.{session}.{turn}") };
         (text, key)
     };
     let blocked = interrupted || resume_failed || (idle && said.is_empty());
     let title = if blocked { title_of(&text, "Kode 通知") } else { format!("回复：{base}").chars().take(MAX_TITLE_CHARS).collect() };
-    let _ = hub.ext.store.set_state(&format!("{HELPER_PREFIX}{child}"), &record);
-    send(hub, &child, &parent, title, &text, &key, Some(assignment));
+    if send(hub, &child, &parent, title, &text, &key, Some(assignment)).is_some() && !blocked {
+        if exited {
+            record["exit_notified"] = json!(true);
+        } else {
+            record["conclusion_relayed"] = json!(true);
+            record["last_idle_at"] = json!(crate::now_ms());
+        }
+        let _ = hub.ext.store.set_state(&state, &record);
+    }
 }
 
 fn resume_failed_text(base: &str, name: &str, error: &str) -> String {
@@ -365,7 +415,9 @@ pub(super) fn check_with(hub: &Hub, now: u64, host_now: u64, orphan_ms: u64, orp
         let (Some(parent), Some(assignment)) = (record["parent"].as_str().map(str::to_owned), record["assignment"].as_str().map(str::to_owned)) else { continue };
         let Some(ids) = sessions.get(&child) else { continue };
         // A helper doing a board task is raised through the task instead.
-        if ids.iter().any(|id| hub.ext.store.tasks_by_session(*id).is_ok_and(|tasks| !tasks.is_empty())) {
+        if record["exit_notified"] == true
+            || ids.iter().any(|id| hub.ext.store.has_session_task(*id).unwrap_or(false))
+        {
             continue;
         }
         // A session whose Host is offline or whose process is gone is not running, whatever its last status said.
@@ -420,7 +472,7 @@ pub(super) fn check_with(hub: &Hub, now: u64, host_now: u64, orphan_ms: u64, orp
 /// Where a pending worktree state should be decided: the parent/main
 /// conversation of a delegated child, rather than waking that child into a
 /// new turn. `None` keeps the original independent-session behaviour.
-fn worktree_decision_target(hub: &Hub, session: u64) -> Option<(String, &'static str)> {
+pub(super) fn worktree_decision_target(hub: &Hub, session: u64) -> Option<(String, &'static str)> {
     let tasks = hub.ext.store.tasks_by_session(session).unwrap_or_default();
     if let Some(bot) = tasks.iter().find(|task| task.kind == BotTaskKind::Task.as_str()).map(|task| task.bot.as_str()) {
         let (_, roster) = bots::roster(hub).ok()?;
@@ -439,22 +491,7 @@ fn worktree_decision_target(hub: &Hub, session: u64) -> Option<(String, &'static
         .or_else(|| session_principal(hub, session))?;
     let record = helper(hub, &child)?;
     let parent = record["parent"].as_str()?.to_owned();
-    let synced = record["synced"].as_u64().unwrap_or(0);
-    let mut sources = report_source_keys(hub, session);
-    if !sources.contains(&child) {
-        sources.push(child);
-    }
-    let mut targets = vec![parent.clone()];
-    if let Some(ctx) = hub.ctx.upgrade() {
-        targets.extend(expand(hub, &ctx, vec![parent.clone()]));
-    }
-    targets.sort();
-    targets.dedup();
-    hub.store
-        .last_report_any(&sources, &targets)
-        .ok()
-        .flatten()
-        .is_some_and(|at| at >= synced)
+    (record["reported"] == true || helper_reported_since(hub, session, &child, &parent, helper_assigned_at(&record)))
         .then(|| (parent, "这个会话是委派的，且已经向父会话汇报完成"))
 }
 
