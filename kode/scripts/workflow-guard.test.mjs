@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { checkWorkflows, guard, legs, parse, parseYaml, run, starts } from './workflow-guard.mjs';
 
@@ -231,5 +234,49 @@ test('Rust workspace gate rejects narrower paths, features and conditions', () =
       }
     });
     assert.ok(errors.some(error => error.includes('Rust workspace gate')), token);
+  }
+});
+
+test('session contracts select Bridge independently of CLI/DSH and workspace compilation', t => {
+  const job = committed.checks.jobs['session-contracts'];
+  assert.equal(job.name, 'Session relation contracts');
+  const selector = job.steps.find(step => step.id === 'changes').run;
+  const condition = pkg => job.steps.find(step => step.run?.startsWith('cargo test --locked -p ' + pkg + ' ')).if;
+  assert.equal(condition('kode-bridge'), "steps.changes.outputs.bridge == 'true'");
+  assert.equal(condition('kode-cli'), "steps.changes.outputs.coexistence == 'true'");
+
+  // Exercise Bash expansion and Git pathspecs against a real two-commit diff.
+  const cwd = mkdtempSync(join(tmpdir(), 'session-paths-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd });
+  git('init', '-q');
+  const commit = () => git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture');
+  commit();
+  for (const [path, bridge, rust, coexistence = false] of [
+    ...['bridge', 'core', 'memory', 'protocol', 'relay-protocol', 'relay'].map(pkg =>
+      [`kode/crates/kode-${pkg}/src/lib.rs`, true, true, pkg === 'bridge']),
+    ...['Cargo.toml', 'kode/Cargo.toml', 'kode/Cargo.lock', 'kode/vendor/vt100-ctt/src/lib.rs']
+      .map(path => [path, true, true, path.startsWith('kode/Cargo')]),
+    ['Cargo.lock', true, false],
+    ['kode/integrations/dsh/index.js', false, false, true],
+    ['kode/apps/mobile/lib/main.dart', false, false],
+    ['kode/i18n/en.json', false, false],
+    ['kode/crates/kode-core/README.md', false, true],
+    ['kode/crates/kode-cli/src/main.rs', false, true],
+    ['other/src/lib.rs', false, true],
+    ['other/Cargo.toml', false, true],
+  ]) {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), '');
+    git('add', '--', path);
+    commit();
+    const file = join(cwd, '.git', 'outputs');
+    writeFileSync(file, '');
+    execFileSync('bash', ['-ec', selector], { cwd, env: { ...process.env, GITHUB_OUTPUT: file } });
+    const output = readFileSync(file, 'utf8').split('\n');
+    for (const [key, expected] of Object.entries({ bridge, rust, coexistence })) {
+      assert.equal(output.includes(key + '=true'), expected, path + ' -> ' + key);
+    }
   }
 });
