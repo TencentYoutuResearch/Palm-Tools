@@ -601,6 +601,11 @@ fn key(path: &Path) -> String {
     normal(path).to_string_lossy().into_owned()
 }
 
+/// Canonical repository identity shared by the primary and linked checkouts.
+pub(super) fn repository_common_dir(path: &Path) -> Result<PathBuf> {
+    Repo::common_dir(path)
+}
+
 /// Public spelling of a worktree path for tool callers (same normalization
 /// the ledger and `git worktree list` use).
 pub fn normalize_worktree_key(path: &str) -> String {
