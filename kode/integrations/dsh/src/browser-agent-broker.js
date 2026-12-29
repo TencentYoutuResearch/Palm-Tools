@@ -33,14 +33,27 @@ function timeoutCode(action) {
   return action === 'navigate' ? 'NAV_TIMEOUT' : 'OP_TIMEOUT'
 }
 
+const challengeCodes = new Set(['AUTH_REQUIRED', 'CAPTCHA_REQUIRED'])
+
+function publicUrl(value) {
+  if (typeof value !== 'string' || !URL.canParse(value)) return undefined
+  const url = new URL(value)
+  if (['http:', 'https:'].includes(url.protocol)) return url.origin + url.pathname
+}
+
+function hasExternalInput({ source, content }) {
+  // Older bridge watch resumes used a plain user message with a watch RPC ID.
+  return (typeof source?.rpcId === 'string' && /^watch\..+\.in$/.test(source.rpcId)) ||
+    (Array.isArray(content) && content.some(part => part?.type === 'text' &&
+      /^\[WeCom reply\] |^Kode session message \S+ from \S+\//.test(part.text)))
+}
+
 function remoteError(error, action) {
   if (typeof error === 'object' && error && Object.hasOwn(messages, error.code)) {
     const details = {}
-    if (typeof error.url === 'string' && URL.canParse(error.url)) {
-      const url = new URL(error.url)
-      if (['http:', 'https:'].includes(url.protocol)) details.url = url.origin + url.pathname
-    }
-    if (['AUTH_REQUIRED', 'CAPTCHA_REQUIRED'].includes(error.code) && typeof error.loginHost === 'string' &&
+    const url = publicUrl(error.url)
+    if (url) details.url = url
+    if (challengeCodes.has(error.code) && typeof error.loginHost === 'string' &&
         /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(error.loginHost)) {
       details.loginHost = error.loginHost
     }
@@ -91,7 +104,7 @@ export function installOwnerBrowserPrompt(controller) {
   }
 }
 
-export function isOwnerBrowserSession(agent, findSession) {
+export function isOwnerBrowserSession(agent, findSession, { foreground = false } = {}) {
   const seen = new Set()
   let session = agent.session
   while (session?.header && typeof session.snapshotEvents === 'function') {
@@ -110,16 +123,24 @@ export function isOwnerBrowserSession(agent, findSession) {
     }
     const approved = new Set(events.filter(event => event.type === OWNER_BROWSER_INPUT).map(event => event.data.inputId))
     const internal = new Set(events.filter(event => event.type === 'plugin:kode/browser-internal-input').map(event => event.data.inputId))
-    const inputs = events.filter(event => event.type === 'user/message').map(event => event.data)
+    // An owner renderer's lease can identify a local root conversation with
+    // legacy plain user inputs. Descendants still require verified ancestry.
+    const legacyForeground = foreground && session === agent.session && !parent && origin === undefined
+    const inputs = events.flatMap(event => {
+      if (event.type === 'user/message') return [event.data]
+      if (event.type === 'agent/inbox/spliced') return event.data.inserted ?? []
+      return []
+    })
     let hasOwnerInput = false
     for (const input of inputs) {
+      if (hasExternalInput(input)) return false
       const { source, id } = input
       if (source?.kind === 'kode-session-clear' && input.content?.length === 0) continue
       if (source?.kind === 'system' && internal.has(id)) continue
       if (source?.kind === 'retry' && input.content?.length === 0 && (!source.principal || source.principal.kind === 'owner')) continue
       if (source?.kind !== 'user' || !id || (source.principal && source.principal.kind !== 'owner') ||
           Object.keys(source).some(key => !['kind', 'rpcId', 'principal', 'clientTimeZone'].includes(key)) ||
-          !(approved.has(id) || approved.has(source.rpcId) || source.principal?.kind === 'owner')) return false
+          !(legacyForeground || approved.has(id) || approved.has(source.rpcId) || source.principal?.kind === 'owner')) return false
       hasOwnerInput = true
     }
     if (!parent) return origin === undefined && hasOwnerInput
@@ -140,6 +161,7 @@ export function createBrowserAgentBroker({
   const bySession = new Map()
   const byClient = new Map()
   const wakeListeners = new Set()
+  const authListeners = new Set()
   let closed = false
 
   function drop(lease) {
@@ -217,31 +239,55 @@ export function createBrowserAgentBroker({
     cancel.throwIfAborted()
     const job = (queues.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(async () => {
       cancel.throwIfAborted()
-      const ephemeral = !await Promise.resolve().then(() => isTrusted(agent)).catch(() => false)
+      const candidate = bySession.get(sessionId)
+      const trusted = await Promise.resolve().then(() => isTrusted(agent, { foreground: false })).catch(() => false)
+      const foregroundTrusted = trusted || (candidate && await Promise.resolve()
+        .then(() => isTrusted(agent, { foreground: true })).catch(() => false))
       cancel.throwIfAborted()
-      const foreground = ephemeral ? undefined : bySession.get(sessionId)
+      const foreground = foregroundTrusted && bySession.get(sessionId) === candidate ? candidate : undefined
+      const ephemeral = !trusted && !foreground
+      const visibility = foreground ? 'foreground' : 'background'
       const lease = foreground ?? [...background.values()].find(worker => !worker.pending)
       const executor = fallbackExecutor ?? broker.fallbackExecutor
       if (!foreground) {
-        const host = request.action === 'navigate' && URL.canParse(request.url) ? new URL(request.url).hostname : undefined
+        const host = request.action === 'navigate' && typeof request.url === 'string' && URL.canParse(request.url)
+          ? new URL(request.url).hostname : undefined
         logger?.info?.('后台浏览器操作 %o', { sessionId, action: request.action, host, ephemeral })
       }
-      if (lease) return commandFor(lease, request, cancel, sessionId, ephemeral)
-      if (!executor) throw browserError('NO_HOST_BROWSER')
-      const deadline = AbortSignal.timeout(commandMs)
-      const operationSignal = AbortSignal.any([cancel, deadline])
       try {
-        return await new Promise((resolve, reject) => {
-          const abort = () => reject(operationSignal.reason)
-          operationSignal.addEventListener('abort', abort, { once: true })
-          Promise.resolve().then(() => {
-            operationSignal.throwIfAborted()
-            return executor.execute(sessionId, request, { ephemeral, signal: operationSignal })
-          }).then(resolve, reject).finally(() => operationSignal.removeEventListener('abort', abort))
-        })
+        const result = await (lease ? commandFor(lease, request, cancel, sessionId, ephemeral) : executeFallback())
+        return request.action === 'navigate' ? { ...result, visibility } : result
       } catch (error) {
-        if (deadline.aborted && !cancel.aborted) throw browserError(timeoutCode(request.action))
-        throw error
+        if (cancel.aborted || !challengeCodes.has(error?.code)) throw error
+        const { code, url, loginHost } = remoteError(error, request.action)
+        const requestedUrl = publicUrl(request.url)
+        const authRequired = {
+          sessionId, code, url: url ?? requestedUrl ?? null,
+          requestedUrl: requestedUrl ?? null, loginHost: loginHost ?? null, ephemeral,
+        }
+        if (!foreground) {
+          for (const fn of authListeners) try { fn(authRequired) } catch {}
+        }
+        throw browserError(code, { url: authRequired.url, loginHost, visibility, authRequired })
+      }
+
+      async function executeFallback() {
+        if (!executor) throw browserError('NO_HOST_BROWSER')
+        const deadline = AbortSignal.timeout(commandMs)
+        const operationSignal = AbortSignal.any([cancel, deadline])
+        try {
+          return await new Promise((resolve, reject) => {
+            const abort = () => reject(operationSignal.reason)
+            operationSignal.addEventListener('abort', abort, { once: true })
+            Promise.resolve().then(() => {
+              operationSignal.throwIfAborted()
+              return executor.execute(sessionId, request, { ephemeral, signal: operationSignal })
+            }).then(resolve, reject).finally(() => operationSignal.removeEventListener('abort', abort))
+          })
+        } catch (error) {
+          if (deadline.aborted && !cancel.aborted) throw browserError(timeoutCode(request.action))
+          throw error
+        }
       }
     })
     queues.set(sessionId, job)
@@ -287,6 +333,7 @@ export function createBrowserAgentBroker({
     poll, call, result,
     /** `fn({ sessionId, clientId })` when a command waits for a non-blocking renderer. */
     onWake(fn) { wakeListeners.add(fn); return () => wakeListeners.delete(fn) },
+    onAuthRequired(fn) { authListeners.add(fn); return () => authListeners.delete(fn) },
     release(sessionId, clientId) {
       const lease = byClient.get(clientId)
       if (lease?.sessionId === sessionId) drop(lease)

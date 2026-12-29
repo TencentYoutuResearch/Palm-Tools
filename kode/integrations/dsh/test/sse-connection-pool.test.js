@@ -144,7 +144,7 @@ test('the notification stream announces features and carries directory, board an
   const h = serverHost({ backend, browserAgent: broker, boardWatch: true, boardThrottleMs: 0 })
   try {
     const stream = h.open()
-    assert.deepEqual(stream.named('kode_capabilities'), [{ features: ['directory_changed', 'browser_agent_command', 'watches_changed'] }])
+    assert.deepEqual(stream.named('kode_capabilities'), [{ features: ['directory_changed', 'browser_agent_command', 'browser_auth_required', 'watches_changed'] }])
     assert.deepEqual(stream.named('directory_changed'), [{ revision: 0 }])
     await tick(); await tick()
     assert.deepEqual(stream.named('watches_changed'), [{ revision: 4 }])

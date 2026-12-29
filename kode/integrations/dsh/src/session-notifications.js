@@ -227,11 +227,14 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
       }
     })().finally(() => { if (boardLoop === lifetime) boardLoop = undefined })
   }
-  const features = ['directory_changed', ...(browserAgent?.onWake ? ['browser_agent_command'] : []), ...(boardEnabled ? ['watches_changed'] : [])]
+  const features = ['directory_changed', ...(browserAgent?.onWake ? ['browser_agent_command'] : []), ...(browserAgent?.onAuthRequired ? ['browser_auth_required'] : []), ...(boardEnabled ? ['watches_changed'] : [])]
   const stopWake = browserAgent?.onWake?.(({ sessionId, clientId, scope }) => {
     // A wake-up signal only: the command itself stays in the broker until the
     // owning renderer polls for it with its own client ID.
     if (!closed) broadcastNamed('browser_agent_command', { sessionId, clientId, ...(scope ? { scope } : {}) })
+  })
+  const stopAuthRequired = browserAgent?.onAuthRequired?.(data => {
+    if (!closed) broadcastNamed('browser_auth_required', data)
   })
   const notice = (kind, fields, agent, key, startedAt = Date.now(), activitySummary = '') => ({
     kind, ...fields, key, id: key,
@@ -371,7 +374,7 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
     })
   } })
   const dispose = () => {
-    closed = true; stop.abort(); route(); stopWake?.(); boardLoop?.abort(); clearTimeout(boardTimer); for (const dispose of disposers) dispose()
+    closed = true; stop.abort(); route(); stopWake?.(); stopAuthRequired?.(); boardLoop?.abort(); clearTimeout(boardTimer); for (const dispose of disposers) dispose()
     for (const timer of timers) clearTimeout(timer)
     for (const res of streams) res.end()
     pending.clear(); recent.length = 0; recentResolved.length = 0
