@@ -3572,16 +3572,26 @@
       : { avatars: [], loaded: true, error: '' }
     const style = typeof useBotsSidebarStyle === 'function' ? useBotsSidebarStyle() : 'sections'
     const statusSource = typeof avatarContext !== 'undefined' ? avatarContext?.get?.('uiSession')?.sessionStatus : undefined
+    const statusSourceKey = typeof cordisKey === 'function'
+      ? cordisKey(statusSource)
+      : (typeof Symbol === 'function' && statusSource && typeof statusSource === 'object' ? (statusSource[Symbol.for('cordis.original')] ?? statusSource) : statusSource)
+    const statusSourceRef = typeof useRef === 'function' ? useRef(statusSource) : { current: statusSource }
+    statusSourceRef.current = statusSource
     const catalogSource = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
+    const catalogSourceKey = typeof cordisKey === 'function'
+      ? cordisKey(catalogSource)
+      : (typeof Symbol === 'function' && catalogSource && typeof catalogSource === 'object' ? (catalogSource[Symbol.for('cordis.original')] ?? catalogSource) : catalogSource)
+    const catalogSourceRef = typeof useRef === 'function' ? useRef(catalogSource) : { current: catalogSource }
+    catalogSourceRef.current = catalogSource
     const subscribeLive = useCallback(listener => {
-      const a = statusSource?.subscribe?.(listener)
-      const b = catalogSource?.subscribe?.(listener)
+      const a = statusSourceKey ? statusSourceRef.current?.subscribe?.(listener) : undefined
+      const b = catalogSourceKey ? catalogSourceRef.current?.subscribe?.(listener) : undefined
       const d = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
       return () => { a?.(); b?.(); d?.() }
-    }, [statusSource, catalogSource])
+    }, [statusSourceKey, catalogSourceKey])
     const getLiveSnapshot = useCallback(() => {
-      const statuses = statusSource?.getSnapshot?.()
-      const catalogById = catalogSource?.getSnapshot?.()?.byId
+      const statuses = statusSourceRef.current?.getSnapshot?.()
+      const catalogById = catalogSourceRef.current?.getSnapshot?.()?.byId
       const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
       const dirSessions = typeof getDirectoryHostSessions === 'function'
         ? getDirectoryHostSessions(dirSnap, 'local')
@@ -3610,11 +3620,11 @@
         const done = (st?.completionUnread ?? cat?.completionUnread ?? cat?.completed ?? dir?.completed) ? '1' : '0'
         return `${id}:${pendingKind}:${running}:${done}`
       }).join('\x1f')
-    }, [statusSource, catalogSource, state, snap.lastReceipt, snap.incognitoSessionId, snap.incognitoRuntimeSessionId])
+    }, [statusSourceKey, catalogSourceKey, state, snap.lastReceipt, snap.incognitoSessionId, snap.incognitoRuntimeSessionId])
     useSyncExternalStore(subscribeLive, getLiveSnapshot)
 
-    const statuses = statusSource?.getSnapshot?.()
-    const catalogById = catalogSource?.getSnapshot?.()?.byId
+    const statuses = statusSourceRef.current?.getSnapshot?.()
+    const catalogById = catalogSourceRef.current?.getSnapshot?.()?.byId
     const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
     const dirSessions = typeof getDirectoryHostSessions === 'function'
       ? getDirectoryHostSessions(dirSnap, 'local')

@@ -190,9 +190,15 @@
   }
   function InterfaceSettingsBody() {
     const service = avatarContext?.get('kodeInterface')
+    const serviceKey = typeof cordisKey === 'function'
+      ? cordisKey(service)
+      : (typeof Symbol === 'function' && service && typeof service === 'object' ? (service[Symbol.for('cordis.original')] ?? service) : service)
+    const serviceRef = useRef(service)
+    serviceRef.current = service
     const empty = React.useMemo(() => ({ tokenIsland: true, tokenPeriod: 'today' }), [])
-    const subscribe = React.useCallback(fn => service?.subscribe(fn) ?? (() => {}), [service])
-    const snapshot = useSyncExternalStore(subscribe, () => service?.getSnapshot() ?? empty)
+    const subscribe = React.useCallback(fn => (serviceKey ? serviceRef.current?.subscribe(fn) : undefined) ?? (() => {}), [serviceKey])
+    const getSnapshot = React.useCallback(() => (serviceKey ? serviceRef.current?.getSnapshot() : undefined) ?? empty, [serviceKey, empty])
+    const snapshot = useSyncExternalStore(subscribe, getSnapshot)
     const [error, setError] = useState('')
     const update = patch => {
       setError('')
@@ -242,9 +248,15 @@
   }
   function NotificationSettingsBody({ bare = false } = {}) {
     const service = avatarContext?.get('kodeNotifications')
-    const subscribe = React.useCallback(fn => service?.subscribe(fn) ?? (() => {}), [service])
+    const serviceKey = typeof cordisKey === 'function'
+      ? cordisKey(service)
+      : (typeof Symbol === 'function' && service && typeof service === 'object' ? (service[Symbol.for('cordis.original')] ?? service) : service)
+    const serviceRef = useRef(service)
+    serviceRef.current = service
+    const subscribe = React.useCallback(fn => (serviceKey ? serviceRef.current?.subscribe(fn) : undefined) ?? (() => {}), [serviceKey])
     const empty = React.useMemo(() => ({ permission: 'loading', completed: true, waiting: true, silentSubsessions: true }), [])
-    const snapshot = useSyncExternalStore(subscribe, () => service?.getSnapshot() ?? empty)
+    const getSnapshot = React.useCallback(() => (serviceKey ? serviceRef.current?.getSnapshot() : undefined) ?? empty, [serviceKey, empty])
+    const snapshot = useSyncExternalStore(subscribe, getSnapshot)
     const [busy, setBusy] = useState(false), [error, setError] = useState('')
     const state = notificationState(snapshot)
     const run = async action => { setBusy(true); setError(''); try { await action() } catch (error) { setError(error.message || '无法打开通知设置，请手动前往系统设置。') } finally { setBusy(false) } }

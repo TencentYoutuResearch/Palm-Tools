@@ -555,6 +555,23 @@
         ? (files, directories) => desktop.intake(props.addFiles, files, directories,
             () => lifetime.active && transport?.desktop === desktop)
         : props.addFiles
+      const useBusyEnter = useCallback(select => (capable ? props.useBusyEnter(select) : props.useBusyEnter(() => select('queue'))), [capable, props.useBusyEnter])
+      const filteredInputCache = useRef(null)
+      const useInput = useCallback(select => {
+        const input = props.useInput(value => value)
+        if (!input || (capable && !props.queueSessions)) return select(input)
+        const cached = filteredInputCache.current
+        if (cached && cached.input === input && cached.capable === capable && cached.session === session) {
+          return select(cached.value)
+        }
+        const queue = Array.isArray(input.queue) ? input.queue : []
+        const filteredQueue = capable && session
+          ? (queue.every(own) ? queue : queue.filter(own))
+          : (queue.length === 0 ? queue : [])
+        const value = filteredQueue === queue ? input : { ...input, queue: filteredQueue }
+        filteredInputCache.current = { input, capable, session, value }
+        return select(value)
+      }, [capable, session, props.queueSessions, props.useInput])
       return h(native, { ...props, keyboard, addFiles,
         renderSlot: (name, options) => {
           if (name === 'conversation.input.activity' && !slots.entries(name).length) {
@@ -562,11 +579,8 @@
           }
           return props.renderSlot(name, options)
         },
-        useBusyEnter: capable ? props.useBusyEnter : select => props.useBusyEnter(() => select('queue')),
-        useInput: capable && !props.queueSessions ? props.useInput : select => {
-          const input = props.useInput(value => value)
-          return select(input ? { ...input, queue: capable && session ? input.queue.filter(own) : [] } : input)
-        },
+        useBusyEnter,
+        useInput,
       })
     }
     // QueueDock is a pinned function component; retain its hooks and existing controls.
@@ -744,16 +758,41 @@
       h('span', { className: 'kode-queue-text' }, summary.slice(0, 160)))
   }
   function useDirectory(sessionId, sessions, host = transport?.current ?? 'local') {
-    const id = useSyncExternalStore(sessionId ? emptyAvatarSubscribe : sessions.list.subscribe, () =>
-      sessionId ?? Object.values(sessions.list.getSnapshot().byId).find(s => s.blank && (s.retainedBy.mainView ?? 0) > 0)?.id)
+    const list = sessions?.list
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribeBlankId = stabilize(
+      listener => (sessionId || !list?.subscribe ? emptyAvatarSubscribe(listener) : list.subscribe(listener)),
+      [sessionId, list],
+    )
+    const getBlankIdSnapshot = stabilize(() => {
+      if (sessionId) return sessionId
+      const byId = list?.getSnapshot?.()?.byId
+      if (!byId || typeof byId !== 'object') return undefined
+      const cache = useDirectory._blankMainViewCache ??= new WeakMap()
+      if (cache.has(byId)) return cache.get(byId)
+      let found
+      for (const row of Object.values(byId)) {
+        if (row?.blank && (row.retainedBy?.mainView ?? 0) > 0) { found = row.id; break }
+      }
+      cache.set(byId, found)
+      return found
+    }, [sessionId, list])
+    const id = useSyncExternalStore(subscribeBlankId, getBlankIdSnapshot)
     const readModel = () => {
-      const selection = sessions.list.getSnapshot().byId[id]?.projectionValues?.modelSelection
+      const selection = list?.getSnapshot?.()?.byId?.[id]?.projectionValues?.modelSelection
       return selection?.pending ?? selection?.next ?? selection?.lastUsed
     }
-    const selectedKey = useSyncExternalStore(sessions.list.subscribe, () => {
-      const model = readModel()
+    const subscribeModel = stabilize(
+      listener => (!id || !list?.subscribe ? emptyAvatarSubscribe(listener) : list.subscribe(listener)),
+      [id, list],
+    )
+    const getSelectedKeySnapshot = stabilize(() => {
+      if (!id) return '//'
+      const selection = list?.getSnapshot?.()?.byId?.[id]?.projectionValues?.modelSelection
+      const model = selection?.pending ?? selection?.next ?? selection?.lastUsed
       return `${model?.provider ?? ''}/${model?.model ?? ''}/${model?.reasoningEffort ?? ''}`
-    })
+    }, [id, list])
+    const selectedKey = useSyncExternalStore(subscribeModel, getSelectedKeySnapshot)
     const store = directory(id, host), state = useSyncExternalStore(store.subscribe, store.getSnapshot)
     const prevSelectedKey = useRef(selectedKey)
     useEffect(() => {
