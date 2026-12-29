@@ -41,13 +41,6 @@ function publicUrl(value) {
   if (['http:', 'https:'].includes(url.protocol)) return url.origin + url.pathname
 }
 
-function hasExternalInput({ source, content }) {
-  // Older bridge watch resumes used a plain user message with a watch RPC ID.
-  return (typeof source?.rpcId === 'string' && /^watch\..+\.in$/.test(source.rpcId)) ||
-    (Array.isArray(content) && content.some(part => part?.type === 'text' &&
-      /^\[WeCom reply\] |^Kode session message \S+ from \S+\//.test(part.text)))
-}
-
 function remoteError(error, action) {
   if (typeof error === 'object' && error && Object.hasOwn(messages, error.code)) {
     const details = {}
@@ -104,7 +97,7 @@ export function installOwnerBrowserPrompt(controller) {
   }
 }
 
-export function isOwnerBrowserSession(agent, findSession, { foreground = false } = {}) {
+export function isOwnerBrowserSession(agent, findSession) {
   const seen = new Set()
   let session = agent.session
   while (session?.header && typeof session.snapshotEvents === 'function') {
@@ -123,9 +116,6 @@ export function isOwnerBrowserSession(agent, findSession, { foreground = false }
     }
     const approved = new Set(events.filter(event => event.type === OWNER_BROWSER_INPUT).map(event => event.data.inputId))
     const internal = new Set(events.filter(event => event.type === 'plugin:kode/browser-internal-input').map(event => event.data.inputId))
-    // An owner renderer's lease can identify a local root conversation with
-    // legacy plain user inputs. Descendants still require verified ancestry.
-    const legacyForeground = foreground && session === agent.session && !parent && origin === undefined
     const inputs = events.flatMap(event => {
       if (event.type === 'user/message') return [event.data]
       if (event.type === 'agent/inbox/spliced') return event.data.inserted ?? []
@@ -133,14 +123,13 @@ export function isOwnerBrowserSession(agent, findSession, { foreground = false }
     })
     let hasOwnerInput = false
     for (const input of inputs) {
-      if (hasExternalInput(input)) return false
       const { source, id } = input
       if (source?.kind === 'kode-session-clear' && input.content?.length === 0) continue
       if (source?.kind === 'system' && internal.has(id)) continue
       if (source?.kind === 'retry' && input.content?.length === 0 && (!source.principal || source.principal.kind === 'owner')) continue
       if (source?.kind !== 'user' || !id || (source.principal && source.principal.kind !== 'owner') ||
           Object.keys(source).some(key => !['kind', 'rpcId', 'principal', 'clientTimeZone'].includes(key)) ||
-          !(legacyForeground || approved.has(id) || approved.has(source.rpcId) || source.principal?.kind === 'owner')) return false
+          !(approved.has(id) || approved.has(source.rpcId) || source.principal?.kind === 'owner')) return false
       hasOwnerInput = true
     }
     if (!parent) return origin === undefined && hasOwnerInput
@@ -239,13 +228,9 @@ export function createBrowserAgentBroker({
     cancel.throwIfAborted()
     const job = (queues.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(async () => {
       cancel.throwIfAborted()
-      const candidate = bySession.get(sessionId)
-      const trusted = await Promise.resolve().then(() => isTrusted(agent, { foreground: false })).catch(() => false)
-      const foregroundTrusted = trusted || (candidate && await Promise.resolve()
-        .then(() => isTrusted(agent, { foreground: true })).catch(() => false))
+      const ephemeral = !await Promise.resolve().then(() => isTrusted(agent)).catch(() => false)
       cancel.throwIfAborted()
-      const foreground = foregroundTrusted && bySession.get(sessionId) === candidate ? candidate : undefined
-      const ephemeral = !trusted && !foreground
+      const foreground = ephemeral ? undefined : bySession.get(sessionId)
       const visibility = foreground ? 'foreground' : 'background'
       const lease = foreground ?? [...background.values()].find(worker => !worker.pending)
       const executor = fallbackExecutor ?? broker.fallbackExecutor
