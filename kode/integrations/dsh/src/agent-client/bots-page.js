@@ -60,19 +60,25 @@
       : []
     const legacyCwd = normalizeWorkspacePath(raw.default_cwd)
     const storedWorkspaces = [...new Set([...rawWorkspaces, ...(legacyCwd ? [legacyCwd] : [])])].slice(0, 16)
-    const hasCatalog = Array.isArray(catalog)
-    // Routines name a catalog entry; the time and WeCom chat may differ.
-    const routines = (Array.isArray(raw.routines) ? raw.routines : []).flatMap(row => {
+    const rawRoutineEntries = (Array.isArray(raw.routines) ? raw.routines : []).flatMap(row => {
       const rawId = typeof row === 'string' ? text(row, 64) : text(row?.id, 64)
       if (!rawId) return []
       const customCron = typeof row === 'object' && typeof row?.cron === 'string' && /^\S+( \S+){4}$/.test(row.cron.trim()) ? row.cron.trim() : null
       const chat = typeof row === 'object' ? text(row?.wecom_chat_id, 128) : null
+      return [{ id: rawId, cron: customCron, wecom_chat_id: chat }]
+    })
+    const routineKeyItems = rawRoutineEntries
+      .filter((row, index, rows) => rows.findIndex(other => other.id === row.id) === index)
+      .slice(0, 6)
+    const hasCatalog = Array.isArray(catalog)
+    // Routines name a catalog entry; the time and WeCom chat may differ.
+    const routines = rawRoutineEntries.flatMap(entry => {
       if (hasCatalog) {
-        const routine = catalog.find(item => item.id === rawId)
+        const routine = catalog.find(item => item.id === entry.id)
         if (!routine) return []
-        return [{ ...routine, cron: customCron ?? routine.cron, ...(chat ? { wecom_chat_id: chat } : {}) }]
+        return [{ ...routine, cron: entry.cron ?? routine.cron, ...(entry.wecom_chat_id ? { wecom_chat_id: entry.wecom_chat_id } : {}) }]
       }
-      return [{ id: rawId, cron: customCron, ...(chat ? { wecom_chat_id: chat } : {}) }]
+      return [{ id: entry.id, cron: entry.cron, ...(entry.wecom_chat_id ? { wecom_chat_id: entry.wecom_chat_id } : {}) }]
     }).filter((row, index, rows) => rows.findIndex(other => other.id === row.id) === index).slice(0, 6)
     return {
       bot: {
@@ -88,6 +94,7 @@
       skills,
       connectors: connectorItems.map(({ explicitName: _explicit, ...item }) => item),
       connectorKeyItems: connectorItems.map(item => ({ type: item.type, name: item.explicitName, config: sortProposalJsonKeys(item.config) })),
+      routineKeyItems,
       workspaces: storedWorkspaces,
       routines,
       agentMissing: Boolean(requestedBackendKey) && resolvedBackendKey !== requestedBackendKey,
@@ -95,16 +102,16 @@
   }
   /** A proposal from the 创建伙伴 conversation, reduced to what a bot may store. */
   function botProposal(code, agents, catalog = []) {
-    const { connectorKeyItems: _unused, ...proposal } = parseBotProposal(code, agents, catalog)
+    const { connectorKeyItems: _c, routineKeyItems: _r, ...proposal } = parseBotProposal(code, agents, catalog)
     return proposal
   }
-  /** Canonical fingerprint for a kode-bot proposal based on the resolved storable spec. */
-  function botProposalKey(code, agents = botsSnapshot?.data?.agents, catalog = botsSnapshot?.data?.routines) {
+  /** Canonical fingerprint for a kode-bot proposal; decoupled from async routines catalog loading. */
+  function botProposalKey(code, agents = botsSnapshot?.data?.agents) {
     const fallback = `raw:${String(code ?? '').trim()}`
     if (typeof code !== 'string' || !code.trim()) return fallback
     let parsed
-    try { parsed = parseBotProposal(code, agents, catalog) } catch { return fallback }
-    const { bot, skills, connectorKeyItems, workspaces, routines } = parsed
+    try { parsed = parseBotProposal(code, agents) } catch { return fallback }
+    const { bot, skills, connectorKeyItems, routineKeyItems, workspaces } = parsed
     const canonical = JSON.stringify({
       name: bot.name,
       tagline: bot.tagline,
@@ -121,7 +128,7 @@
       outbound: bot.outbound ?? null,
       skills: skills.map(row => ({ slug: row.slug, name: row.name, description: row.description ?? null })),
       connectors: connectorKeyItems,
-      routines: routines.map(row => ({ id: row.id, cron: row.cron ?? null, wecom_chat_id: row.wecom_chat_id ?? null })),
+      routines: routineKeyItems,
     })
     return hashProposalText(canonical)
   }
@@ -381,7 +388,7 @@
   }
   function BotProposalCard({ code, streaming }) {
     const { data } = useBots()
-    const proposalKey = botProposalKey(code, data?.agents, data?.routines)
+    const proposalKey = botProposalKey(code, data?.agents)
     const [state, setState] = useState(() => (
       readActiveBotProposalRun(proposalKey, data).state
       ?? resolveBotProposalDoneFromRoster(proposalKey, data).state

@@ -737,14 +737,50 @@ test('BotProposalCard persists done & partial-failure states across restart via 
   assert.equal(setItemCalls, 0)
 
   // P1: { bots: [], partial: true } must NOT delete the valid persisted mapping!
-  rosterData = { bots: [], partial: true, agents, routines: routinesCatalog }
+  rosterData = { bots: [], partial: true, agents, routines: [] }
   renderWith(coldHost, { code: proposalCodeAReformatted, streaming: false })
   assert.equal(getItemCalls, 1, 'lazy-loads localStorage exactly once into module cache')
   assert.equal(setItemCalls, 0, 'partial:true empty roster must NOT write or delete localStorage')
   assert.ok(storageMap.get('kode.dsh.botProposalsDone:v1')?.includes('bot_nagisa_1'), 'persisted bot_nagisa_1 remains intact across partial:true empty roster')
 
-  // Full roster arrives -> restores isDone immediately from cached map with 0 extra getItem calls!
+  // FinalReview P2: Real cold-start partial view has roster bots loaded while routines catalog is still []!
+  // proposalKey must remain identical between routines:[] and full routinesCatalog so isDone hits immediately.
+  const bareRoutineProposal = JSON.stringify({ ...baseSpec, routines: ['morning'] })
+  assert.equal(
+    scope.botProposalKey(proposalCodeA, agents, []),
+    scope.botProposalKey(proposalCodeA, agents, routinesCatalog),
+    'proposalKey with custom routine cron stays identical when routines catalog transitions from [] to full catalog',
+  )
+  assert.equal(
+    scope.botProposalKey(bareRoutineProposal, agents, []),
+    scope.botProposalKey(bareRoutineProposal, agents, routinesCatalog),
+    'proposalKey with catalog-default routine stays identical when routines catalog transitions from [] to full catalog',
+  )
+  rosterData = {
+    bots: [{ id: 'bot_nagisa_1', name: '小渚-Mate', main_session_id: null }],
+    partial: true,
+    agents,
+    routines: [],
+  }
+  const keyInPartialWindow = scope.botProposalKey(proposalCodeAReformatted, rosterData.agents, rosterData.routines)
+  const partialWithBotsTree = renderWith(coldHost, { code: proposalCodeAReformatted, streaming: false })
+  assert.equal(
+    partialWithBotsTree.props['data-phase'],
+    'done',
+    'persisted done + partial:true + routines:[] hits isDone immediately without regressing to idle',
+  )
+  assert.match(partialWithBotsTree.props.className, /is-done/)
+  assert.match(textOf(partialWithBotsTree), /✓ 已创建/)
+  assert.deepEqual(
+    collectNodes(partialWithBotsTree, n => n.type === 'Button').map(textOf),
+    ['伙伴设置', '已创建 · 打开对话'],
+    'partial:true window falls back to persisted sessionId while main_session_id is warming up',
+  )
+
+  // Full roster & routinesCatalog arrive -> proposalKey is 100% unchanged and restores isDone with 0 extra getItem calls!
   rosterData = savedRoster
+  const keyInFullWindow = scope.botProposalKey(proposalCodeAReformatted, rosterData.agents, rosterData.routines)
+  assert.equal(keyInPartialWindow, keyInFullWindow, 'proposalKey never drifts when routines transitions from [] to routinesCatalog')
   const restoredTree = renderWith(coldHost, { code: proposalCodeAReformatted, streaming: false })
   assert.equal(restoredTree.props['data-phase'], 'done', 'restores done state once authoritative data.bots arrives')
   assert.equal(getItemCalls, 1, 'subsequent renders read from module memory cache without calling getItem again')
@@ -774,6 +810,18 @@ test('BotProposalCard persists done & partial-failure states across restart via 
   for (const fn of storageListeners) fn({ key: 'kode.dsh.botProposalsDone:v1' })
   assert.equal(renderWith(coldHost, { code: proposalCodeA, streaming: false }).props['data-phase'], 'done')
   assert.equal(getItemCalls - getBeforeRerenders, 1, 'storage event triggers single lazy reload on next read')
+
+  // FinalReview P2: Also verify bare routine id (no explicit cron in JSON) persisted under full catalog hits isDone under partial:true + routines:[]
+  scope.saveBotProposalDone(scope.botProposalKey(bareRoutineProposal, savedRoster.agents), 'bot_nagisa_1', 'sess_bot_nagisa_1_main')
+  rosterData = { bots: [{ id: 'bot_nagisa_1', name: '小渚-Mate', main_session_id: null }], partial: true, agents, routines: [] }
+  const barePartialHost = createCardInstance()
+  assert.equal(
+    renderWith(barePartialHost, { code: bareRoutineProposal, streaming: false }).props['data-phase'],
+    'done',
+    'bare routine proposal persisted under full catalog hits isDone during partial:true + routines:[] window',
+  )
+  barePartialHost.unmount()
+  rosterData = savedRoster
 
   // 2b) If server reports main_session_id: null (and !data.partial), restored card still shows isDone with single 打开伙伴 button
   rosterData = {
