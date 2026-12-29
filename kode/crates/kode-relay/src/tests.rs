@@ -707,34 +707,55 @@ async fn model_quota_tunnels_force_and_maps_legacy_desktop_response() {
 
 #[tokio::test]
 async fn media_seek_streams_only_the_requested_bytes_from_the_desktop() {
+    use reqwest::Method;
     let h = harness().await;
     let mut agent = h.agent(ALICE, "desk").await;
     let mut phone = h.phone(ALICE_PHONE, "desk").await;
     agent.expect_gate(true, json!([session(4, "files")])).await;
     let _ = next_json(&mut phone).await;
-    let response = tokio::spawn({
-        let request = h.http.get(format!("{}/api/v1/sessions/1/media?path=clip.mp4", h.base))
-            .bearer_auth(ALICE_PHONE).header(DEVICE_HEADER, "desk")
-            .header("Range", "bytes=4-5");
-        async move {
-            let response = request.send().await.unwrap();
-            assert_eq!(response.status(), 206);
-            assert_eq!(response.headers()["content-range"], "bytes 4-5/60000000");
-            assert_eq!(response.bytes().await.unwrap(), &b"ef"[..]);
-        }
-    });
-    for (offset, data) in [(0, "YWJjZA=="), (4, "ZWZn")] {
-        let request = agent.frame().await;
-        assert_eq!(request["kind"], kode_relay_protocol::SETUP_KIND_FILE_PREVIEW);
-        assert_eq!(request["payload"]["local_session_id"], 4);
-        assert_eq!(request["payload"]["media"], true);
-        assert_eq!(request["payload"]["offset"], offset);
-        agent.send(json!({"type":"setup.result", "request_id":request["request_id"],
+    let url = format!("{}/api/v1/sessions/1/media?path=clip.mp4", h.base);
+    let request = |method| h.http.request(method, &url)
+        .bearer_auth(ALICE_PHONE).header(DEVICE_HEADER, "desk");
+    for (range, offset, data) in [("bytes=0-1", 0, "YWI="), ("bytes=59999998-", 59_999_998, "ZWY=")] {
+        let request = request(Method::GET).header("Range", range);
+        let response = tokio::spawn(async move { request.send().await.unwrap() });
+        let frame = agent.frame().await;
+        assert_eq!(frame["kind"], kode_relay_protocol::SETUP_KIND_FILE_PREVIEW);
+        assert_eq!(frame["payload"]["local_session_id"], 4);
+        assert_eq!(frame["payload"]["media"], true);
+        assert_eq!(frame["payload"]["offset"], offset);
+        assert_eq!(frame["payload"]["chunk_limit"], if offset == 0 { 2 } else { kode_relay_protocol::IMAGE_CHUNK_BYTES });
+        agent.send(json!({"type":"setup.result", "request_id":frame["request_id"],
             "boot_id":"boot-1", "status":200, "body":{
-                "mime":"video/mp4", "size":60_000_000, "offset":offset, "data":data
+                "mime":"video/mp4", "size":60_000_000, "offset":offset, "data":data, "mtime":"1.00000000"
             }})).await;
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.headers()["content-range"], format!("bytes {offset}-{}/60000000", offset + 1));
+        assert_eq!(response.bytes().await.unwrap(), if offset == 0 { &b"ab"[..] } else { &b"ef"[..] });
     }
-    response.await.unwrap();
+    let etag = kode_relay_protocol::media::weak_etag(60_000_000, "1.00000000").unwrap();
+    for (request, status) in [
+        (request(Method::HEAD).header("Range", "bytes=0-1"), 206),
+        (request(Method::GET).header("If-None-Match", &etag), 304),
+    ] {
+        let response = tokio::spawn(async move { request.send().await.unwrap() });
+        let frame = agent.frame().await;
+        assert_eq!(frame["payload"]["operation"], "stat");
+        assert_eq!(frame["payload"]["offset"], 0);
+        assert!(frame["payload"]["chunk_limit"].is_null());
+        agent.send(json!({"type":"setup.result", "request_id":frame["request_id"],
+            "boot_id":"boot-1", "status":200, "body":{
+                "mime":"video/mp4", "size":60_000_000, "kind":"video", "mtimeMs":1000,"etag":etag
+            }})).await;
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()["etag"], etag);
+        if status == 206 {
+            assert_eq!(response.headers()["content-length"], "2");
+        }
+        assert!(response.bytes().await.unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

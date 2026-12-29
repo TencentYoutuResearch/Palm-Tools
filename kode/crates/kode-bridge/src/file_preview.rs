@@ -3,6 +3,7 @@ mod artifacts;
 pub(crate) mod remote;
 pub(crate) use artifacts::sensitive;
 use base64::Engine;
+use kode_relay_protocol::media::{self as media_protocol, ReadOptions};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -113,6 +114,7 @@ fn chunk(
     offset: u64,
     media: bool,
     download: bool,
+    options: ReadOptions,
 ) -> Result<Value, (u16, &'static str)> {
     let path = roots.resolve(raw)?;
     let mime = if download {
@@ -191,12 +193,13 @@ fn chunk(
         return Err((404, "not a regular file"));
     }
     let mut file = open_preview_file(&path)?;
-    let size = file
-        .metadata()
-        .map_err(|_| (404, "file unavailable"))?
-        .len();
+    let metadata = file.metadata().map_err(|_| (404, "file unavailable"))?;
+    let size = metadata.len();
     if !media && size > kode_relay_protocol::MAX_ATTACHMENT_BYTES {
         return Err((413, "file exceeds preview limit"));
+    }
+    if media && (options.stat_only == Some(true) || (offset > size && options.chunk_limit.is_some())) {
+        return Ok(json!({"mime":mime,"offset":offset,"size":size,"mtime":media_protocol::modified_stamp(&metadata)}));
     }
     if offset > size {
         return Err((400, "invalid offset"));
@@ -222,12 +225,12 @@ fn chunk(
     }
     file.seek(SeekFrom::Start(offset))
         .map_err(|_| (400, "invalid offset"))?;
-    let mut bytes =
-        vec![0; (size - offset).min(kode_relay_protocol::IMAGE_CHUNK_BYTES as u64) as usize];
+    let limit = options.chunk_limit.unwrap_or(u64::MAX).min(kode_relay_protocol::IMAGE_CHUNK_BYTES as u64);
+    let mut bytes = vec![0; (size - offset).min(limit) as usize];
     file.read_exact(&mut bytes)
         .map_err(|_| (409, "file changed during preview"))?;
     Ok(
-        json!({"mime":mime,"offset":offset,"size":size,"data":base64::engine::general_purpose::STANDARD.encode(&bytes),"complete":offset+bytes.len() as u64==size}),
+        json!({"mime":mime,"offset":offset,"size":size,"mtime":media_protocol::modified_stamp(&metadata),"data":base64::engine::general_purpose::STANDARD.encode(&bytes),"complete":offset+bytes.len() as u64==size}),
     )
 }
 
@@ -243,7 +246,7 @@ pub(crate) async fn read(ctx: &super::Ctx, payload: Value, owner: bool) -> (u16,
     };
     let path = payload["path"].as_str().unwrap_or("").to_owned();
     if let Some(operation @ ("stat" | "list")) = payload["operation"].as_str() {
-        return inspect_path(roots, path, operation == "list").await;
+        return inspect_path(roots, path, operation == "list", owner).await;
     }
     if payload["operation"].as_str() == Some("archive") {
         return crate::workspace_archive::relay_chunk(roots, id, path, payload).await;
@@ -251,7 +254,10 @@ pub(crate) async fn read(ctx: &super::Ctx, payload: Value, owner: bool) -> (u16,
     let offset = payload["offset"].as_u64().unwrap_or(0);
     let media = payload["media"].as_bool().unwrap_or(false);
     let download = payload["operation"].as_str() == Some("download");
-    match tokio::task::spawn_blocking(move || chunk(&roots, &path, offset, media, download)).await {
+    let Ok(options) = serde_json::from_value(payload) else {
+        return (400, json!({"detail":"invalid media read options"}));
+    };
+    match tokio::task::spawn_blocking(move || chunk(&roots, &path, offset, media, download, options)).await {
         Ok(Ok(body)) => (200, body),
         Ok(Err((status, detail))) => (status, json!({"detail":detail})),
         Err(_) => (500, json!({"detail":"file read failed"})),
@@ -496,18 +502,36 @@ fn describe(path: &Path, metadata: &fs::Metadata) -> Value {
             _ => "file",
         }
     };
-    json!({"name":path.file_name().map(|name| name.to_string_lossy()),"mime":mime,"kind":kind,"size":metadata.len()})
+    let mut description = json!({
+        "name": path.file_name().map(|name| name.to_string_lossy()),
+        "mime": mime,
+        "kind": kind,
+        "size": metadata.len(),
+    });
+    if metadata.is_file() {
+        if let Some(mtime) = media_protocol::modified_time(metadata)
+            .and_then(|time| u64::try_from(time.as_millis()).ok())
+        {
+            description["mtimeMs"] = json!(mtime);
+        }
+        if let Some(etag) = media_protocol::modified_stamp(metadata)
+            .and_then(|stamp| media_protocol::weak_etag(metadata.len(), &stamp))
+        {
+            description["etag"] = json!(etag);
+        }
+    }
+    description
 }
 
 pub(crate) async fn inspect(ctx: &super::Ctx, id: u64, raw: String, list: bool, owner: bool) -> Response {
     let Some(roots) = load_roots(ctx, id, owner).await else {
-        return StatusCode::NOT_FOUND.into_response();
+        return (StatusCode::NOT_FOUND, axum::Json(json!({"detail": "session unavailable"}))).into_response();
     };
-    let (status, value) = inspect_path(roots, raw, list).await;
+    let (status, value) = inspect_path(roots, raw, list, owner).await;
     (StatusCode::from_u16(status).unwrap(), axum::Json(value)).into_response()
 }
 
-async fn inspect_path(roots: SessionRoots, raw: String, list: bool) -> (u16, Value) {
+async fn inspect_path(roots: SessionRoots, raw: String, list: bool, owner: bool) -> (u16, Value) {
     let result = tokio::task::spawn_blocking(move || {
         let path = roots.resolve(&raw)?;
         let info = path.metadata().map_err(|_| (404, "file unavailable"))?;
@@ -516,7 +540,9 @@ async fn inspect_path(roots: SessionRoots, raw: String, list: bool) -> (u16, Val
         }
         if !list {
             let mut description = describe(&path, &info);
-            description["absolutePath"] = json!(path.to_string_lossy());
+            if owner {
+                description["absolutePath"] = json!(path.to_string_lossy());
+            }
             return Ok(description);
         }
         let mut entries = Vec::new();
@@ -554,6 +580,7 @@ pub(crate) async fn media(
     id: u64,
     raw: String,
     headers: HeaderMap,
+    head: bool,
     download: bool,
     owner: bool,
 ) -> Response {
@@ -576,14 +603,14 @@ pub(crate) async fn media(
             return Err((404, "not a regular file"));
         }
         let file = open_preview_file(&path)?;
-        let size = file
-            .metadata()
-            .map_err(|_| (404, "file unavailable"))?
-            .len();
-        Ok((file, size, mime, filename))
+        let metadata = file.metadata().map_err(|_| (404, "file unavailable"))?;
+        let size = metadata.len();
+        let etag = media_protocol::modified_stamp(&metadata)
+            .and_then(|mtime| media_protocol::weak_etag(size, &mtime));
+        Ok((file, size, mime, filename, etag))
     })
     .await;
-    let (file, size, mime, filename) = match opened {
+    let (file, size, mime, filename, etag) = match opened {
         Ok(Ok(opened)) => opened,
         Ok(Err((status, detail))) => {
             return (StatusCode::from_u16(status).unwrap(), detail).into_response();
@@ -593,20 +620,29 @@ pub(crate) async fn media(
     let mut response = Response::builder()
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_TYPE, mime)
-        .header(header::CACHE_CONTROL, "private, no-store")
+        .header(header::VARY, media_protocol::VARY)
         .header("x-content-type-options", "nosniff");
+    if let Some(etag) = etag {
+        response = response.header(header::ETAG, &etag).header(header::CACHE_CONTROL, media_protocol::REVALIDATE);
+        if headers.get_all(header::IF_NONE_MATCH).iter()
+            .any(|value| value.to_str().is_ok_and(|value| media_protocol::etag_matches(value, &etag)))
+        {
+            return response.status(304).body(Body::empty()).unwrap();
+        }
+    } else {
+        response = response.header(header::CACHE_CONTROL, media_protocol::NO_STORE);
+    }
     if download {
         response = response.header(
             header::CONTENT_DISPOSITION,
             kode_relay_protocol::media::download_disposition(&filename),
         );
     }
-    let (start, end) = if let Some(value) = headers.get(header::RANGE) {
-        match value
-            .to_str()
-            .ok()
-            .and_then(|value| kode_relay_protocol::media::range(value, size))
-        {
+    let mut ranges = headers.get_all(header::RANGE).iter();
+    let requested = ranges.next().filter(|_| ranges.next().is_none())
+        .and_then(|value| media_protocol::ByteRange::parse(value.to_str().ok()?));
+    let (start, end) = if let Some(requested) = requested {
+        match requested.resolve(size) {
             Some((start, end)) => {
                 response = response.status(206).header(
                     header::CONTENT_RANGE,
@@ -625,6 +661,10 @@ pub(crate) async fn media(
     } else {
         (0, size)
     };
+    let response = response.header(header::CONTENT_LENGTH, end - start);
+    if head {
+        return response.body(Body::empty()).unwrap();
+    }
     let mut file = tokio::fs::File::from_std(file);
     if file.seek(SeekFrom::Start(start)).await.is_err() {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -639,7 +679,6 @@ pub(crate) async fn media(
         Ok(Some((bytes, file)))
     });
     response
-        .header(header::CONTENT_LENGTH, end - start)
         .body(Body::from_stream(stream))
         .unwrap()
 }
@@ -659,6 +698,7 @@ mod tests {
                 0,
                 false,
                 false,
+                ReadOptions::default(),
             )
             .unwrap();
             assert_eq!(result["data"], "5L2g5aW9Cg==");
@@ -671,7 +711,8 @@ mod tests {
                     name,
                     0,
                     false,
-                    false
+                    false,
+                    ReadOptions::default(),
                 )
                 .unwrap_err()
                 .0,
@@ -687,20 +728,20 @@ mod tests {
         fs::create_dir(&workspace).unwrap();
         fs::write(workspace.join("report.md"), b"# Report").unwrap();
         let roots = SessionRoots::new(workspace.clone());
-        let chunk = super::chunk(&roots, "report.md", 2, false, false).unwrap();
+        let chunk = super::chunk(&roots, "report.md", 2, false, false, ReadOptions::default()).unwrap();
         assert_eq!(chunk["size"], 8);
         assert_eq!(chunk["offset"], 2);
         assert_eq!(chunk["complete"], true);
         assert_eq!(chunk["data"], "UmVwb3J0");
         assert_eq!(
-            super::chunk(&roots, "report.md", 9, false, false)
+            super::chunk(&roots, "report.md", 9, false, false, ReadOptions::default())
                 .unwrap_err()
                 .0,
             400
         );
         fs::write(tmp.path().join("outside.md"), b"private").unwrap();
         assert_eq!(
-            super::chunk(&roots, "../outside.md", 0, false, false)
+            super::chunk(&roots, "../outside.md", 0, false, false, ReadOptions::default())
                 .unwrap_err()
                 .0,
             403
@@ -710,13 +751,38 @@ mod tests {
             std::os::unix::fs::symlink(tmp.path().join("outside.md"), workspace.join("link.md"))
                 .unwrap();
             assert_eq!(
-                super::chunk(&roots, "link.md", 0, false, false)
+                super::chunk(&roots, "link.md", 0, false, false, ReadOptions::default())
                     .unwrap_err()
                     .0,
                 403
             );
         }
     }
+    #[test]
+    fn media_rpc_reads_only_the_requested_bytes_and_reports_metadata() {
+        let workspace = tempfile::tempdir().unwrap();
+        fs::write(workspace.path().join("clip.mp4"), b"abcdefgh").unwrap();
+        let roots = SessionRoots::new(workspace.path().to_owned());
+        let head = chunk(&roots, "clip.mp4", 0, true, false, ReadOptions {
+            stat_only: Some(true),
+            ..ReadOptions::default()
+        }).unwrap();
+        assert_eq!(head["size"], 8);
+        assert_eq!(head["mime"], "video/mp4");
+        assert!(head.get("data").is_none());
+        for (offset, expected) in [(0, "YWI="), (6, "Z2g=")] {
+            let part = chunk(&roots, "clip.mp4", offset, true, false, ReadOptions {
+                chunk_limit: Some(2),
+                ..ReadOptions::default()
+            }).unwrap();
+            assert_eq!(part["offset"], offset);
+            assert_eq!(part["data"], expected);
+            assert_eq!(part["mtime"], head["mtime"]);
+        }
+        let legacy = chunk(&roots, "clip.mp4", 0, true, false, ReadOptions::default()).unwrap();
+        assert_eq!(legacy["data"], "YWJjZGVmZ2g=");
+    }
+
     #[tokio::test]
     async fn mobile_preview_authorizes_bot_and_local_session_tree_workspaces() {
         use crate::messaging::{session_tree, Config, Hub};
@@ -836,6 +902,34 @@ mod tests {
         assert_eq!(preview(0, outside.join("external.js")).await.0, 200);
         assert_eq!(preview(1, outside.join("external.png")).await.0, 200);
         assert_eq!(preview(0, PathBuf::from("remote.md")).await.0, 404);
+        for operation in [None, Some("stat"), Some("download")] {
+            let (status, _) = remote::file(&ctx, json!({
+                "local_session_id": id(0), "path": outside.join("external.js"),
+                "media": true, "operation": operation,
+            })).await;
+            assert_eq!(status, 403, "{operation:?}");
+        }
+        for operation in ["list", "archive"] {
+            let (status, _) = remote::file(&ctx, json!({
+                "local_session_id": id(0), "path": outside, "operation": operation,
+                "archive_id": uuid::Uuid::new_v4().to_string(),
+            })).await;
+            assert_eq!(status, 403, "{operation}");
+        }
+        let attachment_root = crate::attachments::root();
+        fs::create_dir_all(&attachment_root).unwrap();
+        let attachment = tempfile::Builder::new().suffix(".mp4").tempfile_in(attachment_root).unwrap();
+        fs::write(attachment.path(), b"abc").unwrap();
+        let (status, part) = remote::file(&ctx, json!({
+            "local_session_id": id(0), "path": attachment.path(), "media": true,
+        })).await;
+        assert_eq!(status, 200, "{part}");
+        assert_eq!(part["data"], "YWJj");
+        let (status, restricted_stat) = remote::file(&ctx, json!({
+            "local_session_id": id(0), "path": "precedence.md", "operation": "stat",
+        })).await;
+        assert_eq!(status, 200);
+        assert!(restricted_stat.get("absolutePath").is_none());
         let (_, precedence) = read(&ctx, json!({
             "local_session_id": id(0), "path": "precedence.md", "operation": "stat"
         }), true).await;
@@ -861,7 +955,7 @@ mod tests {
             }), true).await.0, 403);
         }
 
-        let response = media(&ctx, id(1), "clip.mp4".into(), HeaderMap::new(), false, true).await;
+        let response = media(&ctx, id(1), "clip.mp4".into(), HeaderMap::new(), false, false, true).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_TYPE], "video/mp4");
         assert_eq!(
@@ -922,10 +1016,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
-        let url = format!(
-            "http://{}/api/v1/sessions/{id}/media",
-            listener.local_addr().unwrap()
-        );
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let url = format!("{base}/api/v1/sessions/{id}/media");
         let router = crate::build_router(ctx);
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let http = reqwest::Client::new();
@@ -953,7 +1045,30 @@ mod tests {
             result.headers()[header::CONTENT_RANGE],
             format!("bytes {}-{}/{size}", size - 4, size - 1)
         );
+        let etag = result.headers()[header::ETAG].clone();
+        assert_eq!(result.headers()[header::CACHE_CONTROL], media_protocol::REVALIDATE);
         assert_eq!(result.bytes().await.unwrap(), &b"tail"[..]);
+        let result = request("clip.mp4")
+            .bearer_auth("test-token")
+            .header(header::IF_NONE_MATCH, etag.clone())
+            .header(header::RANGE, "bytes=0-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), 304);
+        assert_eq!(result.headers()[header::ETAG], etag);
+        assert!(result.bytes().await.unwrap().is_empty());
+        let head = http.head(&url)
+            .query(&[("path", "clip.mp4")])
+            .bearer_auth("test-token")
+            .header(header::RANGE, "bytes=0-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head.status(), 206);
+        assert_eq!(head.headers()[header::CONTENT_LENGTH], "2");
+        assert_eq!(head.headers()[header::ETAG], etag);
+        assert!(head.bytes().await.unwrap().is_empty());
         let result = request("clip.mp4")
             .bearer_auth("test-token")
             .header(header::RANGE, format!("bytes={size}-"))
@@ -970,6 +1085,19 @@ mod tests {
                 .query(&[("path", path)])
                 .bearer_auth("test-token")
         };
+        let unavailable = http
+            .get(format!("{base}/api/v1/sessions/{}/fs-stat", u64::MAX))
+            .query(&[("path", "clip.mp4")])
+            .bearer_auth("test-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unavailable.status(), StatusCode::NOT_FOUND);
+        assert_eq!(unavailable.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(
+            unavailable.json::<Value>().await.unwrap(),
+            json!({"detail": "session unavailable"})
+        );
         let info: Value = workspace_api("stat", "clip.mp4")
             .send()
             .await
@@ -1008,6 +1136,26 @@ mod tests {
             "attachment; filename*=UTF-8''clip.mp4"
         );
         assert_eq!(download.bytes().await.unwrap(), &b"tail"[..]);
+        assert_eq!(info["etag"], etag.to_str().unwrap());
+        let previous_mtime = info["mtimeMs"].as_u64().unwrap();
+        video.seek(SeekFrom::Start(size - 4)).unwrap();
+        video.write_all(b"next").unwrap();
+        video.set_modified(
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(previous_mtime + 2000),
+        ).unwrap();
+        let updated: Value = workspace_api("stat", "clip.mp4")
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(updated["size"], size);
+        assert!(updated["mtimeMs"].as_u64().unwrap() > previous_mtime);
+        assert_ne!(updated["etag"], info["etag"]);
+        let replaced = request("clip.mp4")
+            .bearer_auth("test-token")
+            .header(header::IF_NONE_MATCH, etag)
+            .header(header::RANGE, "bytes=-4")
+            .send().await.unwrap();
+        assert_eq!(replaced.status(), 206);
+        assert_eq!(replaced.headers()[header::ETAG], updated["etag"].as_str().unwrap());
+        assert_eq!(replaced.bytes().await.unwrap(), &b"next"[..]);
         task.abort();
     }
 }
