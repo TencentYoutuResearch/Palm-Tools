@@ -101,6 +101,60 @@ test('mobile input follows the host busy-send setting and only steers a running,
   assert.equal(prompts.at(-1).mode, 'steer')
 })
 
+test('forget_restart and explicit input clear persisted recovery quarantine', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-bridge-recovery-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'state.restart.json')
+  await writeFile(file, JSON.stringify({ closed: true }))
+  await writeFile(`${file}.discovery-v1.json`, JSON.stringify({ recentSince: null, pending: ['closed'], checkedResumeFailures: true }))
+  await writeFile(`${file}.recovery-v1.json`, JSON.stringify({
+    version: 1,
+    failures: { closed: { fingerprint: 'abc', quarantined: true, generation: 0 } },
+    generations: {},
+  }))
+  const bridge = new RuntimeBridge({}, {}, { restartFile: file })
+  assert.deepEqual(
+    await bridge.execute({ id: 'forget-closed', session_id: 'closed', kind: 'forget_restart', payload: {} }),
+    { accepted: true, removed: true },
+  )
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {})
+  assert.deepEqual(JSON.parse(await readFile(`${file}.discovery-v1.json`, 'utf8')).pending, [])
+  assert.deepEqual(JSON.parse(await readFile(`${file}.recovery-v1.json`, 'utf8')).failures, {})
+
+  const agent = {
+    id: 'session-1',
+    status: 'idle',
+    options: { provider: 'kode-agent-codex-main' },
+    session: { header: { cwd: '/tmp' }, requestHeader: () => ({ config: {} }), snapshotEvents: () => [] },
+    ctx: { sessionProjections: { stateOf: () => undefined } },
+  }
+  const profile = { id: 'codex-main', type: 'codex' }
+  const services = {
+    kodeAgents: {
+      profiles: { list: () => [profile], binding: () => ({ profile }) },
+      adapter: { supportsSteering: () => false },
+    },
+    agents: { get: id => id === 'session-1' ? agent : undefined },
+    sessionController: { prompt: async () => ({ accepted: true }) },
+    settings: { describe: () => [] },
+  }
+  await writeFile(`${file}.recovery-v1.json`, JSON.stringify({
+    version: 1,
+    failures: { 'session-1': { fingerprint: 'def', quarantined: true, generation: 0 } },
+    generations: {},
+  }))
+  const retry = new RuntimeBridge({ get: key => services[key] }, {}, { restartFile: file })
+  await retry.execute({
+    id: 'manual-retry',
+    session_id: 'session-1',
+    kind: 'input',
+    payload: { text: 'Retry this session' },
+  })
+  const recovery = JSON.parse(await readFile(`${file}.recovery-v1.json`, 'utf8'))
+  assert.deepEqual(recovery.failures, {})
+  assert.equal(recovery.generations['session-1'], 1)
+})
+
 test('runtime queue projection and operations leave relay work untouched', async () => {
   const pending = { id: 'pending', content: [{ type: 'text', text: 'first' }], source: { kind: 'user' } }
   const relay = { id: 'relay', content: [{ type: 'text', text: 'private' }], source: { kind: 'agent-message', form: 'relay' } }

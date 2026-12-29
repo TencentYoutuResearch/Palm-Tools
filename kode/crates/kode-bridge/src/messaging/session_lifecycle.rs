@@ -2694,6 +2694,71 @@ pub fn note_task_finished(hub: &super::Hub, session_uuid: Option<&str>, session_
     mark_done(hub, &expand_ids(hub, &ids))
 }
 
+/// Terminal lifecycle states never belong in startup auto-resume. Return the
+/// strongest reason so the Host can drop stale restart intent and discovery
+/// entries before it tries to inspect a transcript.
+pub fn terminal_recovery_reason(hub: &super::Hub, seeds: &[String]) -> Result<Option<&'static str>> {
+    let ids = expand_ids(hub, seeds);
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let document = hub.store.document(DOCUMENT)?;
+    let states = state_document(&document["value"]);
+    if ids.iter().any(|id| states.get(id).is_some_and(|row| row.state() == State::Purged)) {
+        return Ok(Some("lifecycle_purged"));
+    }
+    if ids.iter().any(|id| states.get(id).is_some_and(|row| row.state() == State::Archived)) {
+        return Ok(Some("lifecycle_archived"));
+    }
+    if ids.iter().any(|id| states.get(id).is_some_and(|row| row.state() == State::Done)) {
+        return Ok(Some("lifecycle_done"));
+    }
+    Ok(None)
+}
+
+/// A closed board task no longer owns startup recovery. Tell its live DSH
+/// Host to drop the durable intent now; the next boot still filters terminal
+/// tasks/lifecycle state if the Host was offline when this was sent.
+pub fn forget_restart_intent(
+    hub: &super::Hub,
+    session_uuid: Option<&str>,
+    session_id: Option<u64>,
+    request_id: &str,
+) {
+    let Some(ctx) = hub.ctx.upgrade() else { return };
+    let local = session_id
+        .filter(|id| ctx.runtimes.snapshot(*id).is_some_and(|dto| dto["runtime"] == "dsh"))
+        .or_else(|| {
+            session_uuid
+                .filter(|id| !id.is_empty())
+                .and_then(|id| {
+                    ctx.runtimes
+                        .find("dsh", id)
+                        .or_else(|| {
+                            let aliases = ctx.runtimes.expand_aliases(id, &[]);
+                            ctx.runtimes.resolve_any("dsh", id, &aliases)
+                        })
+                        .filter(|local| {
+                            ctx.runtimes
+                                .snapshot(*local)
+                                .is_some_and(|dto| dto["runtime"] == "dsh")
+                        })
+                })
+        });
+    let Some(local) = local else { return };
+    let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+    let request_id = request_id.to_owned();
+    handle.spawn(async move {
+        if let Err(error) = ctx
+            .runtimes
+            .command_direct(local, "forget_restart", json!({}), &request_id)
+            .await
+        {
+            tracing::debug!(%error, session_id = local, "restart intent cleanup command skipped");
+        }
+    });
+}
+
 /// Children of an archived parent are done too, so they do not wait for the
 /// idle timeout; the existing cascade archives them on the same pass.
 pub fn note_archived(hub: &super::Hub) -> Result<bool> {

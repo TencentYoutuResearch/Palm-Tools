@@ -538,6 +538,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         // the context that explained why the task was waiting.
         task.reason = original_reason;
     }
+    let was_closed = task.closed.is_some();
     task.closed = match (task.status.as_str(), task.closed) {
         ("done" | "cancelled", Some(at)) => Some(at),
         ("done" | "cancelled", None) => Some(now),
@@ -550,6 +551,14 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         hub.store.lifecycle_wake.send_replace(());
         if let Err(error) = crate::messaging::session_lifecycle::note_task_finished(hub, task.session_uuid.as_deref(), task.session_id) {
             tracing::debug!(%error, "task completion signal skipped");
+        }
+        if !was_closed || was != task.status {
+            crate::messaging::session_lifecycle::forget_restart_intent(
+                hub,
+                task.session_uuid.as_deref(),
+                task.session_id,
+                &format!("restart.forget.{}.{now}", task.id),
+            );
         }
     }
     if task.status == BotTaskStatus::Done.as_str() && was != task.status && task.kind != "proposal" {
@@ -700,6 +709,12 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
     task.closed = Some(now);
     task.updated = now;
     store.save_task(&task)?;
+    crate::messaging::session_lifecycle::forget_restart_intent(
+        hub,
+        task.session_uuid.as_deref(),
+        task.session_id,
+        &format!("restart.forget.{}.{now}", task.id),
+    );
     attention::post_to_main(hub, &task.bot, message, format!("task.{}.{}", task.id, task.status), None);
     hub.ext.watches.changed(hub);
     Ok(task)
@@ -715,7 +730,7 @@ fn notice_key(task: &TaskRecord, topic: &str, payload: &Value, seq: u64) -> Stri
 
 /// A turn, a question or an exit of a conversation doing a task.
 pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq: u64) {
-    if !matches!(topic, "session.turn_completed" | "session.awaiting" | "session.awaiting_cleared" | "session.exited") {
+    if !matches!(topic, "session.turn_completed" | "session.awaiting" | "session.awaiting_cleared" | "session.resume_failed" | "session.exited") {
         return;
     }
     let store = &hub.ext.store;
@@ -732,6 +747,10 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
         let previous_activity = task.last_activity;
         task.last_activity = now;
         let said = |p: &Value| p["final_message"]["text"].as_str().unwrap_or_default().chars().take(1500).collect::<String>();
+        let resume_failed = topic == "session.resume_failed"
+            || (topic == "session.turn_completed"
+                && payload["outcome"] == "interrupted"
+                && payload["reason"] == "resume_failed");
         let mut message = match topic {
             "session.awaiting" => {
                 task.status = BotTaskStatus::Waiting.as_str().into();
@@ -757,7 +776,38 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
             }
             _ => None,
         };
-        let key = notice_key(&task, topic, payload, seq);
+        if resume_failed {
+            task.status = BotTaskStatus::Waiting.as_str().into();
+            task.reason = format!("「{title}」续跑失败");
+            let error = payload["error"].as_str().unwrap_or("原因未知");
+            message = Some(format!(
+                "【任务 · {}】应用重启后续跑失败：无法让执行它的会话「{title}」继续：{error}\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手；确认后就更新任务状态。",
+                task.title
+            ));
+        }
+        let key = if resume_failed {
+            let fingerprint = payload["fingerprint"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    super::store::digest(payload["error"].as_str().unwrap_or_default())[..16].to_owned()
+                });
+            let attempt = payload["attempt"].as_u64().unwrap_or_else(|| {
+                if topic == "session.resume_failed" {
+                    0
+                } else {
+                    payload["turn_id"]
+                        .as_str()
+                        .filter(|turn| !turn.is_empty())
+                        .and_then(|turn| turn.rsplit(':').next())
+                        .and_then(|turn| turn.parse::<u64>().ok())
+                        .unwrap_or(seq)
+                }
+            });
+            format!("task.{}.resume.{fingerprint}.{attempt}", task.id)
+        } else {
+            notice_key(&task, topic, payload, seq)
+        };
         if topic == "session.turn_completed" && payload["outcome"] == "idle" {
             // A child that already sent its own conclusion with
             // `kode_sessions_send` does not need the board to echo it. Only

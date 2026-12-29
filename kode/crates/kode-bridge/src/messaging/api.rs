@@ -148,6 +148,7 @@ pub(super) fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/messaging/runtime/release", post(runtime_release))
         .route("/api/v1/messaging/runtime/settle", post(runtime_settle))
         .route("/api/v1/messaging/runtime/resume-failed", post(runtime_resume_failed))
+        .route("/api/v1/messaging/runtime/recovery-check", post(runtime_recovery_check))
         .route("/api/v1/messaging/runtime/command", post(runtime_command))
         .route("/api/v1/messaging/runtime/request", post(runtime_request))
         .route("/api/v1/messaging/runtime/sessions", get(runtime_sessions))
@@ -1304,11 +1305,70 @@ async fn runtime_settle(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RuntimeResumeFailure { runtime:String, session_id:String, error:String, boot:u64 }
-async fn runtime_resume_failed(State(hub): State<Arc<Hub>>, h: HeaderMap, Json(input): Json<RuntimeResumeFailure>) -> Result<Json<serde_json::Value>> {
+#[derive(Default, Deserialize)]
+struct RuntimeResumeQuery { #[serde(default)] attempt: u64 }
+async fn runtime_resume_failed(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Query(query): Query<RuntimeResumeQuery>,
+    Json(input): Json<RuntimeResumeFailure>,
+) -> Result<Json<serde_json::Value>> {
     admin(&hub,&h)?; let ctx=hub.ctx.upgrade().ok_or_else(||Error(StatusCode::SERVICE_UNAVAILABLE,"backend stopping".into()))?;
     let Some(id) = ctx.runtimes.find(&input.runtime,&input.session_id) else { return Err(Error(StatusCode::NOT_FOUND,"unknown session".into())) };
-    super::ext::relay::resume_failed(&hub, id, &input.error, input.boot)?;
+    super::ext::relay::resume_failed(&hub, id, &input.error, input.boot, query.attempt)?;
     Ok(Json(json!({"ok":true})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeRecoveryCheck { runtime: String, session_ids: Vec<String> }
+
+/// Tell a Host which restart candidates belong to terminal tasks or lifecycle
+/// records. The Host drops these scheduling entries before reading transcripts.
+async fn runtime_recovery_check(
+    State(hub): State<Arc<Hub>>,
+    h: HeaderMap,
+    Json(input): Json<RuntimeRecoveryCheck>,
+) -> Result<Json<serde_json::Value>> {
+    admin(&hub, &h)?;
+    let ctx = hub.ctx.upgrade().ok_or_else(|| Error(StatusCode::SERVICE_UNAVAILABLE, "backend stopping".into()))?;
+    if input.runtime.is_empty() || input.runtime.len() > 64 || input.session_ids.len() > 2000 {
+        return Err(Error(StatusCode::BAD_REQUEST, "invalid recovery check".into()));
+    }
+    let mut blocked = Vec::new();
+    for id in input.session_ids.iter().filter(|id| !id.is_empty() && id.len() <= 160) {
+        let aliases = ctx.runtimes.expand_aliases(id, &[]);
+        let local = ctx.runtimes.resolve_any(&input.runtime, id, &aliases);
+        let mut keys = vec![id.clone()];
+        keys.extend(aliases);
+        if let Some(local) = local {
+            keys.push(format!("kode:runtime:gui:{local}"));
+            if let Some(dto) = ctx.runtimes.snapshot(local) {
+                for field in ["runtime_session_id", "session_uuid", "native_thread_id"] {
+                    if let Some(value) = dto[field].as_str().filter(|value| !value.is_empty()) {
+                        keys.push(value.to_owned());
+                    }
+                }
+            }
+        }
+        keys.sort();
+        keys.dedup();
+        let open = hub.ext.store.has_open_session_task_matching(local, &keys).unwrap_or(false);
+        let closed = (!open && hub.ext.store.has_closed_session_task_matching(local, &keys).unwrap_or(false))
+            .then_some("task_closed");
+        let lifecycle = super::session_lifecycle::terminal_recovery_reason(&hub, &keys)
+            .ok()
+            .flatten();
+        let reason = match lifecycle {
+            Some(reason @ ("lifecycle_purged" | "lifecycle_archived")) => Some(reason),
+            _ if closed.is_some() => closed,
+            other => other,
+        };
+        if let Some(reason) = reason {
+            blocked.push(json!({"session_id": id, "reason": reason}));
+        }
+    }
+    Ok(Json(json!({"blocked": blocked})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
