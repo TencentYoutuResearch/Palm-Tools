@@ -32,7 +32,7 @@ pub(in crate::messaging) fn review_delivery(
     hub: &Hub,
     reply: &mut Message,
 ) -> anyhow::Result<bool> {
-    if reply.source.node_id == hub.node_id() && reply.source.session_id == pa_audit::NOTICE {
+    if hub.is_local_node(Some(&reply.source.node_id)) && reply.source.session_id == pa_audit::NOTICE {
         return pa_audit::board_claim(hub, reply).or_else(|error| {
             tracing::warn!(%error,"PA board review withheld");
             Ok(true)
