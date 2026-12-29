@@ -45,18 +45,18 @@ export function pageOperation({ action, expected, ref, snapshotId, text, directi
     ? (snapshot?.snapshotId === ref.snapshotId ? snapshot.targets[ref.index]?.deref() : undefined)
     : document.activeElement
   if (!(element instanceof HTMLElement) || !element.isConnected || ref && (!visible(element) || identity(element).identity !== ref.identity)) return { changed: true }
-  if (element.matches(':disabled, [aria-disabled=true]')) return { error: 'The browser control is disabled.' }
+  if (element.matches(':disabled, [aria-disabled=true]')) return { error: '该浏览器控件已禁用，无法操作。' }
   if (action === 'click') {
-    if (!ref || element.matches('input[type=file]')) return { error: 'The selected browser control cannot be clicked.' }
+    if (!ref || element.matches('input[type=file]')) return { error: '所选浏览器控件无法点击（不支持点击文件上传控件或无效控件）。' }
     element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     element.focus({ preventScroll: true })
     element.click()
     return { ok: true }
   }
   if (!element.matches('textarea:not([readonly]), input:not([readonly]):is([type=text],[type=password],[type=email],[type=search],[type=url],[type=tel],[type=number],:not([type])), [contenteditable=true]')) {
-    return { error: 'Select an editable browser control before typing.' }
+    return { error: '请先选中可编辑的输入框后再输入内容。' }
   }
   element.focus()
-  if (!document.execCommand('insertText', false, text)) return { error: 'The browser control did not accept the text.' }
+  if (!document.execCommand('insertText', false, text)) return { error: '该浏览器控件未能接受输入的文本。' }
   return { ok: true }
 }

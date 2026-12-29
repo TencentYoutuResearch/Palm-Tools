@@ -76,24 +76,26 @@ function pageOperation({ action, expected, ref, snapshotId, text, direction }) {
   const snapshot = window[registry];
   const element = ref ? snapshot?.snapshotId === ref.snapshotId ? snapshot.targets[ref.index]?.deref() : void 0 : document.activeElement;
   if (!(element instanceof HTMLElement) || !element.isConnected || ref && (!visible(element) || identity(element).identity !== ref.identity)) return { changed: true };
-  if (element.matches(":disabled, [aria-disabled=true]")) return { error: "The browser control is disabled." };
+  if (element.matches(":disabled, [aria-disabled=true]")) return { error: "\u8BE5\u6D4F\u89C8\u5668\u63A7\u4EF6\u5DF2\u7981\u7528\uFF0C\u65E0\u6CD5\u64CD\u4F5C\u3002" };
   if (action === "click") {
-    if (!ref || element.matches("input[type=file]")) return { error: "The selected browser control cannot be clicked." };
+    if (!ref || element.matches("input[type=file]")) return { error: "\u6240\u9009\u6D4F\u89C8\u5668\u63A7\u4EF6\u65E0\u6CD5\u70B9\u51FB\uFF08\u4E0D\u652F\u6301\u70B9\u51FB\u6587\u4EF6\u4E0A\u4F20\u63A7\u4EF6\u6216\u65E0\u6548\u63A7\u4EF6\uFF09\u3002" };
     element.scrollIntoView({ block: "nearest", inline: "nearest" });
     element.focus({ preventScroll: true });
     element.click();
     return { ok: true };
   }
   if (!element.matches("textarea:not([readonly]), input:not([readonly]):is([type=text],[type=password],[type=email],[type=search],[type=url],[type=tel],[type=number],:not([type])), [contenteditable=true]")) {
-    return { error: "Select an editable browser control before typing." };
+    return { error: "\u8BF7\u5148\u9009\u4E2D\u53EF\u7F16\u8F91\u7684\u8F93\u5165\u6846\u540E\u518D\u8F93\u5165\u5185\u5BB9\u3002" };
   }
   element.focus();
-  if (!document.execCommand("insertText", false, text)) return { error: "The browser control did not accept the text." };
+  if (!document.execCommand("insertText", false, text)) return { error: "\u8BE5\u6D4F\u89C8\u5668\u63A7\u4EF6\u672A\u80FD\u63A5\u53D7\u8F93\u5165\u7684\u6587\u672C\u3002" };
   return { ok: true };
 }
 
 // packages/browser/agent-page.js
 var endpoint = "/api/kode/browser-agent";
+var BACKGROUND_WORKER_SESSION_ID = "__kode_desktop_background__";
+var SESSION_ID_RE = /^[\w-]{1,160}$/;
 var captureLimit = Math.ceil(4 * 1024 * 1024 / 3) * 4;
 var keyCodes = {
   Enter: "Enter",
@@ -105,6 +107,51 @@ var keyCodes = {
   ArrowLeft: "Left",
   ArrowRight: "Right"
 };
+var STAGE_LABELS = {
+  navigate: "\u9875\u9762\u5BFC\u822A",
+  snapshot: "\u83B7\u53D6\u9875\u9762\u5FEB\u7167",
+  click: "\u70B9\u51FB\u9875\u9762\u63A7\u4EF6",
+  type: "\u8F93\u5165\u9875\u9762\u6587\u672C",
+  press: "\u53D1\u9001\u952E\u76D8\u6309\u952E",
+  scroll: "\u6EDA\u52A8\u9875\u9762",
+  screenshot: "\u622A\u53D6\u9875\u9762\u753B\u9762",
+  browser: "\u6D4F\u89C8\u5668\u64CD\u4F5C"
+};
+var STRUCTURED_CODE_RE = /^(?:AUTH_REQUIRED|CAPTCHA_REQUIRED|NAV_TIMEOUT|NO_TAB|NO_HOST_BROWSER|INVALID_URL|FORBIDDEN_ORIGIN)/;
+function stageLabel(stage) {
+  return STAGE_LABELS[stage] ?? "\u6D4F\u89C8\u5668\u64CD\u4F5C";
+}
+function stripElectronIpcPrefix(message) {
+  return String(message ?? "").replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "").trim();
+}
+function isTimeoutLike(error, message) {
+  return error?.name === "TimeoutError" || /signal timed out|timed?\s*out/i.test(message);
+}
+function isAbortLike(error, message) {
+  return error?.name === "AbortError" || /\babort(?:ed)?\b/i.test(message);
+}
+function formatBrowserError(error, { stage = "browser", url = "" } = {}) {
+  const raw = stripElectronIpcPrefix(error?.message ?? "");
+  const code = typeof error?.code === "string" ? error.code : "";
+  const urlSuffix = url ? `\uFF08\u5F53\u524D\u5730\u5740\uFF1A${url}\uFF09` : "";
+  if (STRUCTURED_CODE_RE.test(raw)) return raw.slice(0, 400);
+  if (isTimeoutLike(error, raw)) {
+    return `NAV_TIMEOUT\uFF1A${stageLabel(stage)}\u8D85\u65F6${urlSuffix}\uFF0C\u9875\u9762\u52A0\u8F7D\u8FC7\u6162\u6216\u7B49\u5F85\u8BA4\u8BC1\u54CD\u5E94\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u624B\u52A8\u6253\u5F00\u9875\u9762\u540E\u91CD\u8BD5\u3002`.slice(0, 400);
+  }
+  if (isAbortLike(error, raw)) {
+    return `NAV_TIMEOUT\uFF1A${stageLabel(stage)}\u5DF2\u4E2D\u65AD\u6216\u8D85\u65F6${urlSuffix}\uFF0C\u8BF7\u91CD\u8BD5\u3002`.slice(0, 400);
+  }
+  if (code && STRUCTURED_CODE_RE.test(code)) {
+    return `${code}\uFF1A${raw || `${stageLabel(stage)}\u5931\u8D25`}${urlSuffix}`.slice(0, 400);
+  }
+  if (raw && /[\u4e00-\u9fff]/.test(raw)) {
+    return raw.slice(0, 400);
+  }
+  return `\u4FA7\u680F\u6D4F\u89C8\u5668${stageLabel(stage)}\u672A\u80FD\u5B8C\u6210${urlSuffix}\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002`.slice(0, 400);
+}
+function computeStepTimeoutMs(expiresAt) {
+  return Math.min(2e4, Math.max(1500, expiresAt - Date.now() - 1500));
+}
 function wait(ms, signal) {
   return new Promise((resolve) => {
     if (signal.aborted) {
@@ -128,14 +175,66 @@ async function until(read, signal) {
   }
   signal.throwIfAborted();
 }
+function raceWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve(promise).then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      }
+    );
+  });
+}
 function pageUrl(element) {
   const url = element.getURL();
-  if (!URL.canParse(url) || !["http:", "https:"].includes(new URL(url).protocol)) throw new Error("Open an HTTP(S) page in the sidebar browser first.");
+  if (!URL.canParse(url) || !["http:", "https:"].includes(new URL(url).protocol)) {
+    throw new Error("NO_TAB\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5C1A\u672A\u6253\u5F00\u6709\u6548\u7684 HTTP(S) \u9875\u9762\uFF0C\u8BF7\u5148\u8C03\u7528 navigate \u8BBF\u95EE\u76EE\u6807\u7F51\u5740\u3002");
+  }
   return url;
 }
 function activeTab(sidebar, sessionId) {
-  if (sidebar.commandTarget(null)?.sessionId !== sessionId) throw new Error("The sidebar is no longer showing this session.");
-  return sidebar.active();
+  if (sidebar.commandTarget?.(null)?.sessionId !== sessionId) {
+    throw new Error("\u4FA7\u680F\u5F53\u524D\u5DF2\u5207\u6362\u81F3\u5176\u4ED6\u4F1A\u8BDD\uFF0C\u8BF7\u91CD\u65B0\u64CD\u4F5C\u3002");
+  }
+  return sidebar.active?.();
+}
+function findSessionBrowserTab(sidebar, pages, selection) {
+  const active = activeTab(sidebar, selection.sessionId);
+  if (active?.kind === "browser") return active;
+  const sessionPages = pages.get(selection.sessionId);
+  const tabsInSession = typeof sidebar.tabsIn === "function" ? sidebar.tabsIn(selection.sessionId) : void 0;
+  if (Array.isArray(tabsInSession)) {
+    const mountedMatch = tabsInSession.find((tab) => tab?.kind === "browser" && sessionPages?.get(tab.id)?.host === selection.host);
+    if (mountedMatch) return mountedMatch;
+    const anyBrowser = tabsInSession.find((tab) => tab?.kind === "browser");
+    if (anyBrowser) return anyBrowser;
+  }
+  if (sessionPages) {
+    for (const [id, entry] of sessionPages.entries()) {
+      if (entry?.host === selection.host) return { id, kind: "browser" };
+    }
+  }
+  const openTabs = sidebar.openTabs?.getSnapshot?.();
+  if (Array.isArray(openTabs)) {
+    const openMatch = openTabs.find((tab) => tab?.sessionId === selection.sessionId && tab?.kind === "browser" && tab?.tabId);
+    if (openMatch) return { id: openMatch.tabId, kind: "browser" };
+  }
+  return void 0;
+}
+function ensureExpanded(sidebar) {
+  if (typeof sidebar.isExpanded === "function" && !sidebar.isExpanded()) {
+    sidebar.toggleExpanded?.();
+    return true;
+  }
+  return false;
 }
 function guestFor(page) {
   const { frame } = page;
@@ -143,8 +242,13 @@ function guestFor(page) {
     return {
       key: page,
       live: () => frame.agentReady,
-      loading: () => frame.getSnapshot().loading,
+      loading: () => {
+        const state = frame.getSnapshot();
+        if (state?.navState) return !state.navState.domReady && Boolean(state.loading);
+        return Boolean(state?.loading);
+      },
       url: () => frame.getSnapshot().target?.url,
+      authSignal: () => frame.getSnapshot()?.navState?.authSignal ?? null,
       evaluate: (input) => frame.agent("page", { input }),
       screenshot: (expected) => frame.agent("screenshot", { expected }),
       press: (keyCode, phase, expected) => frame.agent("key", { keyCode, phase, expected })
@@ -157,6 +261,7 @@ function guestFor(page) {
     live: () => frame.element === element && element.isConnected,
     loading: () => element.isLoading(),
     url: () => pageUrl(element),
+    authSignal: () => null,
     evaluate: (input) => element.executeJavaScript(`(${pageOperation.toString()})(${JSON.stringify(input)})`, false),
     async screenshot() {
       const image = await element.capturePage();
@@ -166,126 +271,283 @@ function guestFor(page) {
     press: (keyCode, phase) => element.sendInputEvent({ type: phase, keyCode })
   };
 }
+function validateNavigateUrl(rawUrl, parseAddress) {
+  const raw = typeof rawUrl === "string" && rawUrl.length <= 8192 && URL.canParse(rawUrl) ? new URL(rawUrl) : void 0;
+  if (!raw || !["http:", "https:"].includes(raw.protocol) || raw.username || raw.password) {
+    throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u4EC5\u652F\u6301\u4E0D\u542B\u8D26\u53F7\u5BC6\u7801\u7684 HTTP(S) \u7F51\u5740\u3002");
+  }
+  const origin = typeof globalThis.location?.origin === "string" ? globalThis.location.origin : void 0;
+  const target = parseAddress ? parseAddress(raw.href, origin) : { ok: true, target: { kind: raw.protocol === "https:" ? "https" : "http", url: raw.href, title: raw.hostname } };
+  if (!target?.ok) {
+    throw new Error("\u8BE5\u7F51\u5740\u65E0\u6CD5\u5728\u4FA7\u680F\u6D4F\u89C8\u5668\u4E2D\u8BBF\u95EE\uFF08\u4E0D\u652F\u6301\u8BBF\u95EE DSH \u81EA\u8EAB\u5730\u5740\u6216\u53D7\u9650\u534F\u8BAE\uFF09\u3002");
+  }
+  return target.target ?? { kind: raw.protocol === "https:" ? "https" : "http", url: raw.href, title: raw.hostname };
+}
 async function runCommand(sidebar, pages, selection, command) {
-  const { request, expiresAt } = command;
-  if (!request || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error("The browser request expired.");
-  const signal = AbortSignal.any([selection.signal, AbortSignal.timeout(Math.max(1, Math.min(12e3, expiresAt - Date.now())))]);
-  const selected = activeTab(sidebar, selection.sessionId);
-  let tabId = selected?.id;
-  if (selection.tabId !== tabId) {
-    selection.tabId = tabId;
-    selection.snapshot = void 0;
-  }
-  const current = () => {
-    signal.throwIfAborted();
-    const active = activeTab(sidebar, selection.sessionId);
-    if (tabId && active?.id !== tabId) {
+  const { request, expiresAt } = command ?? {};
+  const ctxState = { stage: request?.action ?? "browser", url: typeof request?.url === "string" ? request.url : "" };
+  try {
+    if (!request || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+      throw new Error("NAV_TIMEOUT\uFF1A\u6D4F\u89C8\u5668\u8BF7\u6C42\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+    }
+    const stepTimeoutMs = computeStepTimeoutMs(expiresAt);
+    const signal = AbortSignal.any([selection.signal, AbortSignal.timeout(stepTimeoutMs)]);
+    let selected = activeTab(sidebar, selection.sessionId);
+    let tabId = selected?.id;
+    if (selection.tabId !== tabId) {
+      selection.tabId = tabId;
       selection.snapshot = void 0;
-      throw new Error("The selected sidebar browser tab changed. Take a new snapshot.");
     }
-    return active;
-  };
-  const boundPage = () => {
-    const entry = pages.get(selection.sessionId)?.get(tabId);
-    return entry?.host === selection.host ? entry.page : void 0;
-  };
-  if (request.action === "navigate") {
-    const raw = typeof request.url === "string" && request.url.length <= 8192 && URL.canParse(request.url) ? new URL(request.url) : void 0;
-    if (!raw || !["http:", "https:"].includes(raw.protocol) || raw.username || raw.password) throw new Error("Enter an HTTP(S) address without embedded credentials.");
-    const target = selection.parseAddress(raw.href, location.origin);
-    if (!target.ok) throw new Error("This address is unavailable in the sidebar browser.");
-    if (selected?.kind !== "browser") {
-      sidebar.openTab("browser", { params: { url: target.target.url } });
-      tabId = void 0;
-      const opened = await until(() => {
-        const tab = current();
-        return tab?.kind === "browser" ? tab : void 0;
-      }, signal);
-      selection.tabId = tabId = opened.id;
-      if (!sidebar.isExpanded()) sidebar.toggleExpanded();
-    } else {
-      if (!sidebar.isExpanded()) sidebar.toggleExpanded();
-      const page2 = await until(() => {
+    const current = () => {
+      signal.throwIfAborted();
+      const active = activeTab(sidebar, selection.sessionId);
+      if (tabId && active?.id !== tabId) {
+        selection.snapshot = void 0;
+        throw new Error("\u5F53\u524D\u9009\u4E2D\u7684\u4FA7\u680F\u6D4F\u89C8\u5668\u6807\u7B7E\u9875\u5DF2\u5207\u6362\uFF0C\u8BF7\u91CD\u65B0\u83B7\u53D6\u9875\u9762\u5FEB\u7167\u3002");
+      }
+      return active;
+    };
+    const boundPage = () => {
+      const entry = pages.get(selection.sessionId)?.get(tabId);
+      return entry?.host === selection.host ? entry.page : void 0;
+    };
+    if (request.action === "navigate") {
+      const target = validateNavigateUrl(request.url, selection.parseAddress);
+      ctxState.url = target.url;
+      ensureExpanded(sidebar);
+      const existing = findSessionBrowserTab(sidebar, pages, selection);
+      if (!existing) {
+        sidebar.openTab("browser", { params: { url: target.url } });
+        tabId = void 0;
+        const opened = await until(() => {
+          const tab = current();
+          return tab?.kind === "browser" ? tab : void 0;
+        }, signal);
+        selection.tabId = tabId = opened.id;
+        ensureExpanded(sidebar);
+      } else {
+        if (selected?.id !== existing.id && typeof sidebar.focus === "function") {
+          sidebar.focus(existing.id);
+          await until(() => activeTab(sidebar, selection.sessionId)?.id === existing.id, signal);
+        }
+        selection.tabId = tabId = existing.id;
+        ensureExpanded(sidebar);
+        const page2 = await until(() => {
+          current();
+          return boundPage();
+        }, signal);
+        page2.frame.loadUrl(target);
+      }
+      selection.snapshot = void 0;
+      return await until(() => {
         current();
-        return boundPage();
+        const page2 = boundPage();
+        const state = page2?.frame.getSnapshot();
+        if (state?.target?.url) ctxState.url = state.target.url;
+        if (state?.navState?.authSignal) {
+          throw new Error(state.navState.authSignal.message);
+        }
+        if (state?.error) {
+          const desc = state.error.description ? `\uFF08${state.error.description}\uFF09` : "";
+          throw new Error(`\u4FA7\u680F\u6D4F\u89C8\u5668\u65E0\u6CD5\u52A0\u8F7D\u9875\u9762${desc}\u3002`);
+        }
+        const live = Boolean(page2 && guestFor(page2)?.live());
+        if (!live || state?.address !== "observed") return;
+        if (state.navState) {
+          if (state.navState.domReady && state.navState.settled) {
+            return { url: state.target.url, title: state.target.title };
+          }
+          return;
+        }
+        if (!state.loading) return { url: state.target.url, title: state.target.title };
       }, signal);
-      page2.frame.loadUrl(target.target);
     }
-    selection.snapshot = void 0;
-    return until(() => {
+    if (!["snapshot", "click", "type", "press", "scroll", "screenshot"].includes(request.action)) {
+      throw new Error("\u4E0D\u652F\u6301\u7684\u4FA7\u680F\u6D4F\u89C8\u5668\u64CD\u4F5C\u3002");
+    }
+    let autoRevealed = false;
+    if (selected?.kind !== "browser") {
+      const existing = findSessionBrowserTab(sidebar, pages, selection);
+      if (!existing) {
+        throw new Error("NO_TAB\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5C1A\u672A\u6253\u5F00\u6D4F\u89C8\u5668\u9875\u9762\uFF0C\u8BF7\u5148\u8C03\u7528 navigate \u8BBF\u95EE\u76EE\u6807\u7F51\u5740\u3002");
+      }
+      ensureExpanded(sidebar);
+      if (typeof sidebar.focus === "function") {
+        sidebar.focus(existing.id);
+        await until(() => activeTab(sidebar, selection.sessionId)?.id === existing.id, signal);
+      }
+      selected = activeTab(sidebar, selection.sessionId) ?? existing;
+      tabId = existing.id;
+      if (selection.tabId !== tabId) {
+        selection.tabId = tabId;
+        selection.snapshot = void 0;
+      }
+      autoRevealed = true;
+    } else if (ensureExpanded(sidebar)) {
+      autoRevealed = true;
+    }
+    signal.throwIfAborted();
+    let page = boundPage();
+    let guest = page && guestFor(page);
+    if (autoRevealed && !guest?.live()) {
+      await until(() => {
+        current();
+        page = boundPage();
+        guest = page && guestFor(page);
+        return Boolean(guest?.live());
+      }, signal);
+    }
+    const authSignal = guest?.authSignal?.();
+    if (authSignal) throw new Error(authSignal.message);
+    if (!guest?.live() || guest.loading()) {
+      throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u4ECD\u5728\u52A0\u8F7D\u4E2D\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+    }
+    const url = guest.url();
+    if (!url) {
+      throw new Error("NO_TAB\uFF1A\u5F53\u524D\u4F1A\u8BDD\u5C1A\u672A\u6253\u5F00\u6709\u6548\u7684 HTTP(S) \u9875\u9762\uFF0C\u8BF7\u5148\u8C03\u7528 navigate \u8BBF\u95EE\u76EE\u6807\u7F51\u5740\u3002");
+    }
+    ctxState.url = url;
+    const assertPage = () => {
       current();
-      const page2 = boundPage();
-      const state = page2?.frame.getSnapshot();
-      if (state?.error) throw new Error("The sidebar browser could not load the page.");
-      if (page2 && state?.address === "observed" && !state.loading && guestFor(page2)?.live()) return { url: state.target.url, title: state.target.title };
-    }, signal);
-  }
-  if (!["snapshot", "click", "type", "press", "scroll", "screenshot"].includes(request.action)) throw new Error("Unknown sidebar browser request.");
-  if (selected?.kind !== "browser" || !sidebar.isExpanded()) throw new Error("Open the sidebar browser in this session first.");
-  signal.throwIfAborted();
-  const page = boundPage();
-  const guest = page && guestFor(page);
-  if (!guest?.live() || guest.loading()) throw new Error("The sidebar browser is still loading.");
-  const url = guest.url();
-  if (!url) throw new Error("Open an HTTP(S) page in the sidebar browser first.");
-  const assertPage = () => {
-    current();
-    if (!sidebar.isExpanded() || boundPage() !== page || !guest.live() || guest.url() !== url) {
-      throw new Error("The sidebar browser page changed.");
+      if (typeof sidebar.isExpanded === "function" && !sidebar.isExpanded() || boundPage() !== page || !guest.live() || guest.url() !== url) {
+        throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5DF2\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u83B7\u53D6\u5FEB\u7167\u6216\u91CD\u8BD5\u3002");
+      }
+    };
+    if (request.action === "screenshot") {
+      const { changed, data, mimeType } = await raceWithSignal(guest.screenshot({ url }), signal);
+      assertPage();
+      if (changed) throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5DF2\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u622A\u56FE\u3002");
+      if (typeof data !== "string" || !data || data.length > captureLimit || mimeType !== "image/png") {
+        throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u622A\u56FE\u4E3A\u7A7A\u6216\u8D85\u8FC7\u5927\u5C0F\u9650\u5236\u3002");
+      }
+      return { data, mimeType };
     }
-  };
-  if (request.action === "screenshot") {
-    const { changed, data, mimeType } = await guest.screenshot({ url });
-    assertPage();
-    if (changed) throw new Error("The sidebar browser page changed.");
-    if (typeof data !== "string" || !data || data.length > captureLimit || mimeType !== "image/png") throw new Error("The sidebar screenshot was empty or too large.");
-    return { data, mimeType };
+    const snapshot = selection.snapshot;
+    const reference = snapshot?.refs.get(request.ref);
+    if (request.action === "click" && (!reference || snapshot.guest !== guest.key || snapshot.url !== url)) {
+      throw new Error("\u8BF7\u5148\u91CD\u65B0\u83B7\u53D6\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5FEB\u7167\u540E\u518D\u64CD\u4F5C\u8BE5\u63A7\u4EF6\u3002");
+    }
+    if (request.action === "type" && (typeof request.text !== "string" || !request.text || request.text.length > 16384)) {
+      throw new Error("\u6D4F\u89C8\u5668\u8F93\u5165\u6587\u672C\u4E0D\u80FD\u4E3A\u7A7A\u4E14\u4E0D\u80FD\u8D85\u8FC7 16,384 \u4E2A\u5B57\u7B26\u3002");
+    }
+    if (request.action === "scroll" && !["up", "down"].includes(request.direction)) {
+      throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u6EDA\u52A8\u65B9\u5411\u4EC5\u652F\u6301 up \u6216 down\u3002");
+    }
+    if (request.action === "press" && !Object.hasOwn(keyCodes, request.key)) {
+      throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u8BE5\u6309\u952E\u3002");
+    }
+    const expected = reference ? { url, documentId: snapshot.documentId } : { url };
+    const snapshotId = request.action === "snapshot" ? crypto.randomUUID() : void 0;
+    const args = { action: request.action, expected, ref: reference, snapshotId, text: request.text, direction: request.direction };
+    const result = await raceWithSignal(guest.evaluate(args), signal);
+    if (request.action === "click") current();
+    else assertPage();
+    if (result?.changed) throw new Error("\u6D4F\u89C8\u5668\u63A7\u4EF6\u5DF2\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u83B7\u53D6\u9875\u9762\u5FEB\u7167\u3002");
+    if (result?.error) throw new Error(result.error);
+    if (request.action === "snapshot") {
+      if (result?.url !== url || !Number.isFinite(result.documentId) || !Array.isArray(result.elements)) {
+        throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5DF2\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u83B7\u53D6\u5FEB\u7167\u3002");
+      }
+      const refs = /* @__PURE__ */ new Map();
+      const elements = result.elements.map(({ identity, label, role }, index) => {
+        const ref = crypto.randomUUID();
+        refs.set(ref, { index, identity, snapshotId });
+        return { ref, label, role };
+      });
+      selection.snapshot = { refs, documentId: result.documentId, url, guest: guest.key };
+      return { url, title: result.title, text: result.text, elements };
+    }
+    if (request.action === "press") {
+      const keyCode = keyCodes[request.key];
+      const pressed = await raceWithSignal(guest.press(keyCode, "keyDown", expected), signal);
+      if (pressed?.changed) throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5DF2\u53D1\u751F\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+      if (guest.live()) await raceWithSignal(guest.press(keyCode, "keyUp", expected), signal);
+    }
+    return { ok: true };
+  } catch (error) {
+    throw new Error(formatBrowserError(error, ctxState));
   }
-  const snapshot = selection.snapshot;
-  const reference = snapshot?.refs.get(request.ref);
-  if (request.action === "click" && (!reference || snapshot.guest !== guest.key || snapshot.url !== url)) throw new Error("Take a new sidebar browser snapshot before using this control.");
-  if (request.action === "type" && (typeof request.text !== "string" || !request.text || request.text.length > 16384)) throw new Error("A browser text value of at most 16,384 characters is required.");
-  if (request.action === "scroll" && !["up", "down"].includes(request.direction)) throw new Error("Choose up or down to scroll the sidebar browser.");
-  if (request.action === "press" && !Object.hasOwn(keyCodes, request.key)) throw new Error("The sidebar browser does not support this key.");
-  const expected = reference ? { url, documentId: snapshot.documentId } : { url };
-  const snapshotId = request.action === "snapshot" ? crypto.randomUUID() : void 0;
-  const args = { action: request.action, expected, ref: reference, snapshotId, text: request.text, direction: request.direction };
-  const result = await guest.evaluate(args);
-  if (request.action === "click") current();
-  else assertPage();
-  if (result?.changed) throw new Error("The browser control changed. Take a new snapshot.");
-  if (result?.error) throw new Error(result.error);
-  if (request.action === "snapshot") {
-    if (result?.url !== url || !Number.isFinite(result.documentId) || !Array.isArray(result.elements)) throw new Error("The sidebar browser page changed.");
-    const refs = /* @__PURE__ */ new Map();
-    const elements = result.elements.map(({ identity, label, role }, index) => {
-      const ref = crypto.randomUUID();
-      refs.set(ref, { index, identity, snapshotId });
-      return { ref, label, role };
-    });
-    selection.snapshot = { refs, documentId: result.documentId, url, guest: guest.key };
-    return { url, title: result.title, text: result.text, elements };
+}
+async function runBackgroundCommand(worker, command) {
+  const { request, expiresAt } = command ?? {};
+  const ctxState = { stage: request?.action ?? "browser", url: typeof request?.url === "string" ? request.url : "" };
+  try {
+    const native = globalThis.kodeDesktop?.browser;
+    if (typeof native?.request !== "function") {
+      throw new Error("NO_HOST_BROWSER\uFF1A\u5F53\u524D\u73AF\u5883\u672A\u8FDE\u63A5\u5230\u684C\u9762\u5BBF\u4E3B\u6D4F\u89C8\u5668\u3002");
+    }
+    if (!request || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+      throw new Error("NAV_TIMEOUT\uFF1A\u540E\u53F0\u6D4F\u89C8\u5668\u8BF7\u6C42\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u91CD\u8BD5\u3002");
+    }
+    const targetSessionId = command.sessionId ?? request.sessionId;
+    if (typeof targetSessionId !== "string" || !SESSION_ID_RE.test(targetSessionId)) {
+      throw new Error("\u540E\u53F0\u6D4F\u89C8\u5668\u76EE\u6807\u4F1A\u8BDD\u6807\u8BC6\u65E0\u6548\u3002");
+    }
+    const ephemeral = Boolean(command.ephemeral ?? request.ephemeral);
+    if (!["navigate", "snapshot", "click", "type", "press", "scroll", "screenshot"].includes(request.action)) {
+      throw new Error("\u4E0D\u652F\u6301\u7684\u540E\u53F0\u6D4F\u89C8\u5668\u64CD\u4F5C\u3002");
+    }
+    const stepTimeoutMs = computeStepTimeoutMs(expiresAt);
+    const signal = AbortSignal.any([worker.signal, AbortSignal.timeout(stepTimeoutMs)]);
+    const payload = {
+      sessionId: targetSessionId,
+      ephemeral,
+      op: request.action,
+      timeoutMs: stepTimeoutMs
+    };
+    if (request.action === "navigate") {
+      const target = validateNavigateUrl(request.url, worker.parseAddress);
+      ctxState.url = target.url;
+      payload.url = target.url;
+    } else if (request.action === "click") {
+      if (typeof request.ref !== "string" || !request.ref) throw new Error("\u8BF7\u5148\u91CD\u65B0\u83B7\u53D6\u6D4F\u89C8\u5668\u9875\u9762\u5FEB\u7167\u540E\u518D\u64CD\u4F5C\u8BE5\u63A7\u4EF6\u3002");
+      payload.ref = request.ref;
+    } else if (request.action === "type") {
+      if (typeof request.text !== "string" || !request.text || request.text.length > 16384) {
+        throw new Error("\u6D4F\u89C8\u5668\u8F93\u5165\u6587\u672C\u4E0D\u80FD\u4E3A\u7A7A\u4E14\u4E0D\u80FD\u8D85\u8FC7 16,384 \u4E2A\u5B57\u7B26\u3002");
+      }
+      payload.text = request.text;
+    } else if (request.action === "press") {
+      if (!Object.hasOwn(keyCodes, request.key)) throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u8BE5\u6309\u952E\u3002");
+      payload.key = request.key;
+    } else if (request.action === "scroll") {
+      if (!["up", "down"].includes(request.direction)) throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u6EDA\u52A8\u65B9\u5411\u4EC5\u652F\u6301 up \u6216 down\u3002");
+      payload.direction = request.direction;
+    }
+    const result = await raceWithSignal(native.request("background", payload), signal);
+    if (request.action === "navigate") {
+      return { url: result.url, title: result.title };
+    }
+    if (request.action === "screenshot") {
+      if (typeof result?.data !== "string" || !result.data || result.data.length > captureLimit || result.mimeType !== "image/png") {
+        throw new Error("\u540E\u53F0\u6D4F\u89C8\u5668\u622A\u56FE\u4E3A\u7A7A\u6216\u8D85\u8FC7\u5927\u5C0F\u9650\u5236\u3002");
+      }
+      return { data: result.data, mimeType: result.mimeType };
+    }
+    return result ?? { ok: true };
+  } catch (error) {
+    throw new Error(formatBrowserError(error, ctxState));
   }
-  if (request.action === "press") {
-    const keyCode = keyCodes[request.key];
-    const pressed = await guest.press(keyCode, "keyDown", expected);
-    if (pressed?.changed) throw new Error("The sidebar browser page changed.");
-    if (guest.live()) await guest.press(keyCode, "keyUp", expected);
-  }
-  return { ok: true };
 }
 async function send(selection, action, data, signal) {
   const fetchPage = selection.transport ? (url, init) => selection.transport.fetch(url, init, selection.host) : fetch;
+  const payload = {
+    action,
+    sessionId: selection.sessionId,
+    clientId: selection.clientId,
+    ...selection.scope ? { scope: selection.scope } : {},
+    ...data
+  };
   const response = await fetchPage(endpoint, {
     method: "POST",
     credentials: "same-origin",
     cache: "no-store",
     headers: { "content-type": "application/json", "x-kode-browser-agent": "1" },
-    body: JSON.stringify({ action, sessionId: selection.sessionId, clientId: selection.clientId, ...data }),
+    body: JSON.stringify(payload),
     signal,
     keepalive: action === "release"
   });
-  if (!response.ok) throw Object.assign(new Error("The sidebar browser connection is unavailable."), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u8FDE\u63A5\u5F53\u524D\u4E0D\u53EF\u7528\u3002"), { status: response.status });
   return action === "poll" ? response.json() : void 0;
 }
 async function execute(sidebar, pages, selection, command) {
@@ -293,9 +555,28 @@ async function execute(sidebar, pages, selection, command) {
   try {
     completed = { result: await runCommand(sidebar, pages, selection, command) };
   } catch (error) {
-    completed = { error: typeof error?.message === "string" ? error.message.slice(0, 400) : "The sidebar browser operation did not complete." };
+    completed = { error: formatBrowserError(error, { stage: command?.request?.action, url: command?.request?.url }) };
   }
-  if (!selection.signal.aborted) await send(selection, "result", { id: command.id, ...completed }, AbortSignal.any([selection.signal, AbortSignal.timeout(12e3)]));
+  if (!selection.signal.aborted) {
+    await send(selection, "result", { id: command.id, ...completed }, AbortSignal.any([selection.signal, AbortSignal.timeout(12e3)]));
+  }
+}
+async function executeBackground(worker, command) {
+  let completed;
+  try {
+    completed = { result: await runBackgroundCommand(worker, command) };
+  } catch (error) {
+    completed = { error: formatBrowserError(error, { stage: command?.request?.action, url: command?.request?.url }) };
+  }
+  if (!worker.signal.aborted) {
+    const targetSessionId = command?.sessionId ?? command?.request?.sessionId;
+    await send(
+      worker,
+      "result",
+      { id: command.id, ...targetSessionId ? { targetSessionId } : {}, ...completed },
+      AbortSignal.any([worker.signal, AbortSignal.timeout(12e3)])
+    );
+  }
 }
 var heartbeatMs = 2e4;
 var streamGraceMs = 4e3;
@@ -329,14 +610,23 @@ function wakeChannel(selection) {
   const service = selection.notifications?.();
   return typeof service?.onBrowserAgentCommand === "function" && typeof service.onStreamState === "function" && typeof service.supports === "function" ? service : void 0;
 }
-async function listen(sidebar, pages, selection) {
+async function listenLoop(selection, onCommand) {
   const { signal } = selection;
   const service = wakeChannel(selection), bell = alarm(signal);
   const ready = () => Boolean(service?.supports(selection.host, "browser_agent_command"));
+  const isBackground = selection.scope === "background";
   let legacy = false, blocking, switching = false;
   const offCommand = service?.onBrowserAgentCommand((host, event) => {
-    if (host !== selection.host || event?.sessionId !== selection.sessionId) return;
-    if (event.clientId != null && event.clientId !== selection.clientId) return;
+    if (host !== selection.host) return;
+    if (isBackground) {
+      const matchesClient = event?.clientId != null && event.clientId === selection.clientId;
+      const matchesScope = event?.scope === "background" || event?.sessionId === selection.sessionId;
+      if (!matchesClient && !matchesScope) return;
+      if (event?.clientId != null && !matchesClient) return;
+    } else {
+      if (event?.sessionId !== selection.sessionId) return;
+      if (event.clientId != null && event.clientId !== selection.clientId) return;
+    }
     bell.wake();
   });
   const offState = service?.onStreamState((host) => {
@@ -365,7 +655,7 @@ async function listen(sidebar, pages, selection) {
             if (reply?.nonBlocking !== true) legacy = true;
             const command2 = reply?.command;
             if (!command2 || typeof command2.id !== "string") break;
-            await execute(sidebar, pages, selection, command2);
+            await onCommand(command2);
             if (legacy) break;
           }
           continue;
@@ -376,7 +666,7 @@ async function listen(sidebar, pages, selection) {
         blocking = void 0;
         if (signal.aborted) return;
         if (!command || typeof command.id !== "string") continue;
-        await execute(sidebar, pages, selection, command);
+        await onCommand(command);
       } catch (error) {
         blocking = void 0;
         due = true;
@@ -385,13 +675,20 @@ async function listen(sidebar, pages, selection) {
           switching = false;
           continue;
         }
-        await wait([403, 404].includes(error.status) ? 3e4 : 1800, signal);
+        const delayMs = [403, 404].includes(error?.status) ? 3e4 : error?.status === 409 && isBackground ? 5e3 : 1800;
+        await wait(delayMs, signal);
       }
     }
   } finally {
     offCommand?.();
     offState?.();
   }
+}
+function listen(sidebar, pages, selection) {
+  return listenLoop(selection, (command) => execute(sidebar, pages, selection, command));
+}
+function listenBackground(worker) {
+  return listenLoop(worker, (command) => executeBackground(worker, command));
 }
 function installSidebarBrowserAgent(ctx, parseAddress) {
   const pages = /* @__PURE__ */ new Map();
@@ -404,9 +701,18 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
     const notifications = () => scope.get?.("kodeNotifications") ?? scope.kodeNotifications ?? ctx.get?.("kodeNotifications") ?? ctx.kodeNotifications;
     activeTransport = transport;
     let selection;
+    let backgroundWorker;
     const clear = () => {
       const active = selection;
       selection = void 0;
+      if (!active) return;
+      active.controller.abort();
+      void send(active, "release", {}, AbortSignal.timeout(5e3)).catch(() => {
+      });
+    };
+    const clearBackground = () => {
+      const active = backgroundWorker;
+      backgroundWorker = void 0;
       if (!active) return;
       active.controller.abort();
       void send(active, "release", {}, AbortSignal.timeout(5e3)).catch(() => {
@@ -418,7 +724,7 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       const state = statusStore.getSnapshot()?.get?.(sessionId);
       return Boolean(state?.running);
     };
-    const sync = () => {
+    const syncForeground = () => {
       const host = transport.current;
       const browserVisible = document.visibilityState === "visible" && !transport.getSnapshot().switching;
       const candidate = browserVisible ? current.getSnapshot().key : void 0;
@@ -430,19 +736,45 @@ function installSidebarBrowserAgent(ctx, parseAddress) {
       selection = { controller, signal: controller.signal, clientId: crypto.randomUUID(), sessionId, host, transport, parseAddress, notifications };
       void listen(ctx.sidebarRight, pages, selection);
     };
-    resync = sync;
-    const stopSession = current.subscribe(sync);
-    const stopStatus = statusStore?.subscribe?.(sync);
-    const stopHost = transport.subscribe(sync);
-    document.addEventListener("visibilitychange", sync);
-    sync();
+    const syncBackground = () => {
+      const hasNative = typeof globalThis.kodeDesktop?.browser?.request === "function";
+      const host = transport.current;
+      const connected = hasNative && Boolean(host) && !transport.getSnapshot().switching;
+      if (connected && backgroundWorker?.host === host) return;
+      clearBackground();
+      if (!connected) return;
+      const controller = new AbortController();
+      backgroundWorker = {
+        controller,
+        signal: controller.signal,
+        clientId: crypto.randomUUID(),
+        sessionId: BACKGROUND_WORKER_SESSION_ID,
+        scope: "background",
+        host,
+        transport,
+        parseAddress,
+        notifications
+      };
+      void listenBackground(backgroundWorker);
+    };
+    const syncAll = () => {
+      syncForeground();
+      syncBackground();
+    };
+    resync = syncForeground;
+    const stopSession = current.subscribe(syncForeground);
+    const stopStatus = statusStore?.subscribe?.(syncForeground);
+    const stopHost = transport.subscribe(syncAll);
+    document.addEventListener("visibilitychange", syncForeground);
+    syncAll();
     return () => {
-      if (resync === sync) resync = void 0;
+      if (resync === syncForeground) resync = void 0;
       stopSession();
       stopStatus?.();
       stopHost();
-      document.removeEventListener("visibilitychange", sync);
+      document.removeEventListener("visibilitychange", syncForeground);
       clear();
+      clearBackground();
       if (activeTransport === transport) activeTransport = void 0;
     };
   }, "kode.browser-agent"));
@@ -643,7 +975,7 @@ function createBrowserPage(options) {
       return ready && !disposed && Boolean(root);
     },
     agent(kind, data) {
-      if (!frame.agentReady) throw new Error("The sidebar browser page is unavailable.");
+      if (!frame.agentReady) throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5F53\u524D\u4E0D\u53EF\u7528\u3002");
       return api("agent", { kind, ...data });
     },
     subscribe: (listener) => {
@@ -853,13 +1185,13 @@ function createBrowserPage(options) {
 }
 function createNativeBrowserPage(options, native) {
   const id = crypto.randomUUID(), listeners = /* @__PURE__ */ new Set();
-  let snapshot = { target: void 0, address: "empty", loading: false, canGoBack: false, canGoForward: false, error: void 0, sandboxEnabled: true };
+  let snapshot = { target: void 0, address: "empty", loading: false, canGoBack: false, canGoForward: false, error: void 0, sandboxEnabled: true, navState: void 0 };
   let host, disposed = false, created = false, chain = Promise.resolve(), revision = 0, frameRequest, observer, mutations, intersection, lastRect;
   const publish = (patch) => {
     snapshot = { ...snapshot, ...patch };
     for (const listener of listeners) listener();
   };
-  const failure = (error) => publish({ loading: false, error: { code: -1, description: error.message || String(error) } });
+  const failure = (error) => publish({ loading: false, error: { code: -1, description: error?.message || "\u4FA7\u680F\u6D4F\u89C8\u5668\u64CD\u4F5C\u5931\u8D25\u3002" } });
   function update(value) {
     if (!value || disposed) return;
     if (value.focusAddress) {
@@ -872,7 +1204,15 @@ function createNativeBrowserPage(options, native) {
       if (["http:", "https:"].includes(url.protocol)) target = { kind: url.protocol === "https:" ? "https" : "http", url: url.href, title: value.title || url.hostname };
     } catch {
     }
-    publish({ target: target ?? snapshot.target, address: target ? "observed" : snapshot.address, loading: Boolean(value.loading), canGoBack: Boolean(value.canGoBack), canGoForward: Boolean(value.canGoForward), error: value.error ? { code: -1, description: value.error } : void 0 });
+    publish({
+      target: target ?? snapshot.target,
+      address: target ? "observed" : snapshot.address,
+      loading: Boolean(value.loading),
+      canGoBack: Boolean(value.canGoBack),
+      canGoForward: Boolean(value.canGoForward),
+      navState: value.navState ?? snapshot.navState,
+      error: value.error ? { code: -1, description: value.error } : void 0
+    });
     if (target) options.persist({ entries: [target], index: 0, request: { revision: ++revision, target }, navigation: { status: "known", revision }, failure: void 0 });
   }
   const stop = native.onState((value) => {
@@ -918,19 +1258,19 @@ function createNativeBrowserPage(options, native) {
   }
   const frame = {
     getSnapshot: () => snapshot,
-    // This native user-facing browser has no agent-control privileges.
     get agentReady() {
-      return false;
+      return created && !disposed && Boolean(host);
     },
-    agent() {
-      throw new Error("Agent control is unavailable for the native sidebar browser.");
+    agent(kind, data = {}) {
+      if (!frame.agentReady) throw new Error("\u4FA7\u680F\u6D4F\u89C8\u5668\u9875\u9762\u5F53\u524D\u4E0D\u53EF\u7528\u3002");
+      return request("agent", { kind, ...data });
     },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     loadUrl(target) {
-      publish({ target, address: "requested", loading: true, error: void 0 });
+      publish({ target, address: "requested", loading: true, error: void 0, navState: void 0 });
       chain = chain.catch(() => {
       }).then(async () => {
         if (disposed) return;

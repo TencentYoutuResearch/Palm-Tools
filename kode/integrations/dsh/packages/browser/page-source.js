@@ -100,7 +100,7 @@ export function createBrowserPage(options) {
     getSnapshot: () => snapshot,
     get agentReady() { return ready && !disposed && Boolean(root) },
     agent(kind, data) {
-      if (!frame.agentReady) throw new Error('The sidebar browser page is unavailable.')
+      if (!frame.agentReady) throw new Error('侧栏浏览器页面当前不可用。')
       return api('agent', { kind, ...data })
     },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },
@@ -196,16 +196,24 @@ export function createBrowserPage(options) {
  * existing authenticated frame transport. */
 function createNativeBrowserPage(options, native) {
   const id = crypto.randomUUID(), listeners = new Set()
-  let snapshot = { target: undefined, address: 'empty', loading: false, canGoBack: false, canGoForward: false, error: undefined, sandboxEnabled: true }
+  let snapshot = { target: undefined, address: 'empty', loading: false, canGoBack: false, canGoForward: false, error: undefined, sandboxEnabled: true, navState: undefined }
   let host, disposed = false, created = false, chain = Promise.resolve(), revision = 0, frameRequest, observer, mutations, intersection, lastRect
   const publish = patch => { snapshot = { ...snapshot, ...patch }; for (const listener of listeners) listener() }
-  const failure = error => publish({ loading: false, error: { code: -1, description: error.message || String(error) } })
+  const failure = error => publish({ loading: false, error: { code: -1, description: error?.message || '侧栏浏览器操作失败。' } })
   function update(value) {
     if (!value || disposed) return
     if (value.focusAddress) { host?.parentElement?.querySelector('input')?.focus(); return }
     let target
     try { const url = new URL(value.url); if (['http:', 'https:'].includes(url.protocol)) target = { kind: url.protocol === 'https:' ? 'https' : 'http', url: url.href, title: value.title || url.hostname } } catch {}
-    publish({ target: target ?? snapshot.target, address: target ? 'observed' : snapshot.address, loading: Boolean(value.loading), canGoBack: Boolean(value.canGoBack), canGoForward: Boolean(value.canGoForward), error: value.error ? { code: -1, description: value.error } : undefined })
+    publish({
+      target: target ?? snapshot.target,
+      address: target ? 'observed' : snapshot.address,
+      loading: Boolean(value.loading),
+      canGoBack: Boolean(value.canGoBack),
+      canGoForward: Boolean(value.canGoForward),
+      navState: value.navState ?? snapshot.navState,
+      error: value.error ? { code: -1, description: value.error } : undefined,
+    })
     if (target) options.persist({ entries: [target], index: 0, request: { revision: ++revision, target }, navigation: { status: 'known', revision }, failure: undefined })
   }
   const stop = native.onState(value => { if (value.id === id) update(value) })
@@ -243,12 +251,14 @@ function createNativeBrowserPage(options, native) {
   }
   const frame = {
     getSnapshot: () => snapshot,
-    // This native user-facing browser has no agent-control privileges.
-    get agentReady() { return false },
-    agent() { throw new Error('Agent control is unavailable for the native sidebar browser.') },
+    get agentReady() { return created && !disposed && Boolean(host) },
+    agent(kind, data = {}) {
+      if (!frame.agentReady) throw new Error('侧栏浏览器页面当前不可用。')
+      return request('agent', { kind, ...data })
+    },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },
     loadUrl(target) {
-      publish({ target, address: 'requested', loading: true, error: undefined })
+      publish({ target, address: 'requested', loading: true, error: undefined, navState: undefined })
       chain = chain.catch(() => {}).then(async () => {
         if (disposed) return
         if (!created) {

@@ -14,7 +14,7 @@ function observable(first) {
   }
 }
 
-test('sidebar polling owns its host and tab, discards old references, and stops when hidden', { timeout: 3000 }, async t => {
+test('sidebar polling owns its host and tab, discards old references, reports Chinese errors, and stops when hidden', { timeout: 3000 }, async t => {
   const url = 'https://example.com/'
   const current = observable({ key: 'session-a' })
   const hostState = observable({ current: 'local', switching: false })
@@ -101,7 +101,7 @@ test('sidebar polling owns its host and tab, discards old references, and stops 
 
   a.abort()
   bind('session-a', { tabId: 'tab-a', signal: new AbortController().signal }, fakePage('reopened page'))
-  assert.match((await send({ action: 'click', ref })).error, /new sidebar browser snapshot/)
+  assert.match((await send({ action: 'click', ref })).error, /重新获取侧栏浏览器页面快照/)
   const reopened = (await send({ action: 'snapshot' })).result
   assert.equal(reopened.title, 'reopened page')
   const writing = new Promise(resolve => { writeStarted = resolve })
@@ -109,13 +109,13 @@ test('sidebar polling owns its host and tab, discards old references, and stops 
   await writing
   tab = { id: 'tab-b', kind: 'browser' }
   finishWrite({ ok: true })
-  assert.match((await write).error, /tab changed/)
-  assert.match((await send({ action: 'click', ref: reopened.elements[0].ref })).error, /new sidebar browser snapshot/)
+  assert.match((await write).error, /标签页已切换/)
+  assert.match((await send({ action: 'click', ref: reopened.elements[0].ref })).error, /重新获取侧栏浏览器页面快照/)
   assert.equal((await send({ action: 'snapshot' })).result.title, 'second tab')
-  assert.match((await send({ action: 'screenshot' })).error, /browser page changed/)
+  assert.match((await send({ action: 'screenshot' })).error, /页面已发生变化/)
   pressChanged = true
-  assert.match((await send({ action: 'press', key: 'Enter' })).error, /browser page changed/)
-  assert.match((await send({ action: 'press', key: 'Enter' }, Date.now() - 1)).error, /expired/)
+  assert.match((await send({ action: 'press', key: 'Enter' })).error, /页面已发生变化/)
+  assert.match((await send({ action: 'press', key: 'Enter' }, Date.now() - 1)).error, /NAV_TIMEOUT.*已过期/)
 
   const oldClient = calls[0].clientId
   hostState.set({ current: 'ssh-test', switching: true })
@@ -134,29 +134,325 @@ test('sidebar polling owns its host and tab, discards old references, and stops 
   assert.equal(calls.at(-1).host, 'ssh-test')
 })
 
-test('fixed DOM operations select the original element after reorder and reject detached or stale references', () => {
+test('navigate expands sidebar first, non-navigation auto-focuses/expands existing browser tab, and missing tab reports NO_TAB', { timeout: 4000 }, async t => {
+  const current = observable({ key: 'session-nav' })
+  const hostState = observable({ current: 'local', switching: false })
+  const doc = new EventTarget()
+  doc.visibilityState = 'visible'
+  Object.defineProperties(globalThis, {
+    document: { value: doc, configurable: true },
+    location: { value: new URL('https://dsh.example/'), configurable: true },
+  })
+  let pendingPoll, resolveResult, cleanup
+  const transport = {
+    get current() { return hostState.getSnapshot().current },
+    getSnapshot: hostState.getSnapshot,
+    subscribe: hostState.subscribe,
+    async fetch(_path, init) {
+      const body = JSON.parse(init.body)
+      if (body.action === 'poll') {
+        return new Promise((resolve, reject) => {
+          const abort = () => { pendingPoll = undefined; reject(init.signal.reason) }
+          init.signal.addEventListener('abort', abort, { once: true })
+          pendingPoll = command => {
+            init.signal.removeEventListener('abort', abort)
+            resolve(Response.json({ command }))
+          }
+        })
+      }
+      if (body.action === 'result') resolveResult(body)
+      return new Response(null, { status: 204 })
+    },
+  }
+
+  let expanded = false
+  let active = { id: 'tab-files', kind: 'files' }
+  const tabs = [active]
   const events = []
-  class Button {
+  let boundRef
+  const sidebarRight = {
+    commandTarget: () => ({ sessionId: 'session-nav' }),
+    active: () => active,
+    tabsIn: () => tabs,
+    isExpanded: () => expanded,
+    toggleExpanded() { expanded = !expanded; events.push(`toggleExpanded:${expanded}`) },
+    focus(tabId) {
+      events.push(`focus:${tabId}`)
+      const found = tabs.find(item => item.id === tabId)
+      if (found) active = found
+    },
+    openTab(kind, opts) {
+      events.push(`openTab:${kind}:expanded=${expanded}`)
+      const next = { id: 'tab-browser-1', kind }
+      tabs.push(next)
+      active = next
+      const url = opts.params.url
+      const page = {
+        frame: {
+          agentReady: true,
+          getSnapshot: () => ({
+            address: 'observed',
+            target: { url, title: 'Opened' },
+            loading: false,
+            navState: { statusCode: 200, initialUrl: url, finalUrl: url, redirectChain: [], domReady: true, settled: true, authSignal: null },
+          }),
+          loadUrl(target) { events.push(`loadUrl:${target.url}`) },
+          agent(_kind, data) {
+            if (data.input?.action === 'snapshot') return { title: 'Opened', text: 'OK', url, documentId: 7, elements: [] }
+            return { ok: true }
+          },
+        },
+      }
+      boundRef('session-nav', { tabId: next.id, signal: new AbortController().signal }, page)
+    },
+  }
+  const scope = {
+    uiSession: { adapter: { current } }, kodeTransport: transport,
+    effect(install) { cleanup = install() },
+  }
+  boundRef = installSidebarBrowserAgent(
+    { inject(_names, install) { install(scope) }, sidebarRight },
+    href => ({ ok: true, target: { kind: 'https', url: href, title: new URL(href).hostname } }),
+  )
+  t.after(() => { cleanup?.(); delete globalThis.document; delete globalThis.location })
+
+  const send = async (request, expiresAt = Date.now() + 8000) => {
+    while (!pendingPoll) await new Promise(resolve => setImmediate(resolve))
+    const delivered = new Promise(resolve => { resolveResult = resolve })
+    const poll = pendingPoll
+    pendingPoll = undefined
+    poll({ id: 'cmd-1', request, expiresAt })
+    return delivered
+  }
+
+  // 1. Snapshot with no browser tab reports Chinese NO_TAB
+  const noTab = await send({ action: 'snapshot' })
+  assert.equal(noTab.error, 'NO_TAB：当前会话尚未打开浏览器页面，请先调用 navigate 访问目标网址。')
+
+  // 2. Navigate expands sidebar BEFORE calling openTab
+  const nav = await send({ action: 'navigate', url: 'https://example.org/docs' })
+  assert.deepEqual(nav.result, { url: 'https://example.org/docs', title: 'Opened' })
+  assert.equal(events[0], 'toggleExpanded:true')
+  assert.equal(events[1], 'openTab:browser:expanded=true')
+
+  // 3. Collapse sidebar & switch active tab to files; snapshot auto-switches back to browser tab and expands
+  expanded = false
+  active = tabs[0]
+  const snap = await send({ action: 'snapshot' })
+  assert.equal(snap.result.title, 'Opened')
+  assert.equal(expanded, true)
+  assert.equal(active.id, 'tab-browser-1')
+  assert.ok(events.includes('focus:tab-browser-1'))
+})
+
+test('timeouts never leak raw DOMException: signal timed out and convert to Chinese NAV_TIMEOUT with stage and URL', { timeout: 5000 }, async t => {
+  const current = observable({ key: 'session-timeout' })
+  const hostState = observable({ current: 'local', switching: false })
+  const doc = new EventTarget()
+  doc.visibilityState = 'visible'
+  Object.defineProperties(globalThis, {
+    document: { value: doc, configurable: true },
+    location: { value: new URL('https://dsh.example/'), configurable: true },
+  })
+  let pendingPoll, resolveResult, cleanup
+  const transport = {
+    get current() { return hostState.getSnapshot().current },
+    getSnapshot: hostState.getSnapshot,
+    subscribe: hostState.subscribe,
+    async fetch(_path, init) {
+      const body = JSON.parse(init.body)
+      if (body.action === 'poll') {
+        return new Promise((resolve, reject) => {
+          const abort = () => { pendingPoll = undefined; reject(init.signal.reason) }
+          init.signal.addEventListener('abort', abort, { once: true })
+          pendingPoll = command => {
+            init.signal.removeEventListener('abort', abort)
+            resolve(Response.json({ command }))
+          }
+        })
+      }
+      if (body.action === 'result') resolveResult(body)
+      return new Response(null, { status: 204 })
+    },
+  }
+  const sidebarRight = {
+    commandTarget: () => ({ sessionId: 'session-timeout' }),
+    active: () => ({ id: 'tab-t', kind: 'browser' }),
+    isExpanded: () => true,
+  }
+  const scope = {
+    uiSession: { adapter: { current } }, kodeTransport: transport,
+    effect(install) { cleanup = install() },
+  }
+  const bind = installSidebarBrowserAgent(
+    { inject(_names, install) { install(scope) }, sidebarRight },
+    href => ({ ok: true, target: { kind: 'https', url: href, title: 'Slow' } }),
+  )
+  bind('session-timeout', { tabId: 'tab-t', signal: new AbortController().signal }, {
+    frame: {
+      agentReady: true,
+      getSnapshot: () => ({ target: { url: 'https://slow.example.com/' }, loading: false }),
+      loadUrl() {},
+      agent() {
+        return Promise.reject(new DOMException('The signal has been aborted: signal timed out', 'TimeoutError'))
+      },
+    },
+  })
+  t.after(() => { cleanup?.(); delete globalThis.document; delete globalThis.location })
+
+  while (!pendingPoll) await new Promise(resolve => setImmediate(resolve))
+  const delivered = new Promise(resolve => { resolveResult = resolve })
+  const poll = pendingPoll
+  pendingPoll = undefined
+  poll({ id: 'cmd-timeout', request: { action: 'snapshot' }, expiresAt: Date.now() + 5000 })
+  const res = await delivered
+  assert.match(res.error, /^NAV_TIMEOUT：获取页面快照超时（当前地址：https:\/\/slow\.example\.com\/）/)
+  assert.ok(!/DOMException|signal timed out/i.test(res.error))
+})
+
+test('desktop host-level background worker persists across visibilityState hidden and routes offscreen commands with ephemeral flag', { timeout: 4000 }, async t => {
+  const current = observable({ key: 'session-fg' })
+  const hostState = observable({ current: 'local', switching: false })
+  const doc = new EventTarget()
+  doc.visibilityState = 'hidden'
+  const nativeCalls = []
+  Object.defineProperties(globalThis, {
+    document: { value: doc, configurable: true },
+    location: { value: new URL('http://127.0.0.1:43100/'), configurable: true },
+    kodeDesktop: {
+      value: {
+        browser: {
+          async request(action, data) {
+            nativeCalls.push({ action, ...data })
+            if (data.op === 'navigate') return { url: data.url, title: 'Offscreen Title' }
+            if (data.op === 'snapshot') return { url: 'https://public.example.com/', title: 'Offscreen Title', text: 'Hi', elements: [] }
+            return { ok: true }
+          },
+          onState: () => () => {},
+        },
+      },
+      configurable: true,
+    },
+  })
+  const calls = []
+  let bgPoll, resolveBgResult, cleanup
+  const transport = {
+    get current() { return hostState.getSnapshot().current },
+    getSnapshot: hostState.getSnapshot,
+    subscribe: hostState.subscribe,
+    async fetch(_path, init, host) {
+      const body = JSON.parse(init.body)
+      calls.push({ host, ...body })
+      if (body.action === 'poll' && body.scope === 'background') {
+        return new Promise((resolve, reject) => {
+          const abort = () => { bgPoll = undefined; reject(init.signal.reason) }
+          init.signal.addEventListener('abort', abort, { once: true })
+          bgPoll = command => {
+            init.signal.removeEventListener('abort', abort)
+            resolve(Response.json({ command }))
+          }
+        })
+      }
+      if (body.action === 'result' && body.scope === 'background') resolveBgResult(body)
+      return new Response(null, { status: 204 })
+    },
+  }
+  const scope = {
+    uiSession: { adapter: { current } }, kodeTransport: transport,
+    effect(install) { cleanup = install() },
+  }
+  installSidebarBrowserAgent(
+    { inject(_names, install) { install(scope) }, sidebarRight: {} },
+    (href, origin) => new URL(href).origin === origin ? { ok: false } : { ok: true, target: { kind: 'https', url: href, title: new URL(href).hostname } },
+  )
+  t.after(() => {
+    cleanup?.()
+    delete globalThis.document
+    delete globalThis.location
+    delete globalThis.kodeDesktop
+  })
+
+  // Even while document.visibilityState === 'hidden', background worker registers immediately!
+  while (!bgPoll) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.filter(c => c.scope === 'background' && c.action === 'poll').length, 1)
+  assert.equal(calls.filter(c => !c.scope).length, 0, 'foreground lease must stay inactive while hidden')
+
+  // Toggling visibilityState hidden -> visible -> hidden must NOT release the background worker
+  doc.visibilityState = 'visible'
+  doc.dispatchEvent(new Event('visibilitychange'))
+  doc.visibilityState = 'hidden'
+  doc.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(calls.filter(c => c.scope === 'background' && c.action === 'release').length, 0)
+
+  // Route non-foreground WeCom session with ephemeral: true
+  const delivered = new Promise(resolve => { resolveBgResult = resolve })
+  const deliver = bgPoll
+  bgPoll = undefined
+  deliver({
+    id: 'bg-cmd-1',
+    sessionId: 'wecom-ext-42',
+    ephemeral: true,
+    request: { action: 'navigate', url: 'https://public.example.com/' },
+    expiresAt: Date.now() + 20000,
+  })
+  const res = await delivered
+  assert.deepEqual(res.result, { url: 'https://public.example.com/', title: 'Offscreen Title' })
+  assert.equal(res.targetSessionId, 'wecom-ext-42')
+  assert.equal(nativeCalls[0].action, 'background')
+  assert.equal(nativeCalls[0].sessionId, 'wecom-ext-42')
+  assert.equal(nativeCalls[0].ephemeral, true)
+  assert.ok(nativeCalls[0].timeoutMs > 15000 && nativeCalls[0].timeoutMs <= 20000)
+
+  // Application origin is blocked even in background worker
+  while (!bgPoll) await new Promise(resolve => setImmediate(resolve))
+  const blocked = new Promise(resolve => { resolveBgResult = resolve })
+  const deliverBlocked = bgPoll
+  bgPoll = undefined
+  deliverBlocked({
+    id: 'bg-cmd-2',
+    sessionId: 'wecom-ext-42',
+    ephemeral: true,
+    request: { action: 'navigate', url: 'http://127.0.0.1:43100/private' },
+    expiresAt: Date.now() + 20000,
+  })
+  const blockedRes = await blocked
+  assert.match(blockedRes.error, /不支持访问 DSH 自身地址/)
+
+  // Host switching releases the background worker cleanly
+  hostState.set({ current: 'ssh-1', switching: true })
+  assert.equal(calls.filter(c => c.scope === 'background' && c.action === 'release').length, 1)
+})
+
+test('fixed DOM operations select the original element after reorder, reject detached/stale refs, and return Chinese errors', () => {
+  const events = []
+  class ElementMock {
     id = ''
     isConnected = true
     localName = 'button'
     innerText = 'Duplicate'
+    disabled = false
+    fileInput = false
     constructor(key) { this.key = key }
     click() { events.push(this.key) }
     getAttribute() { return null }
     getClientRects() { return [{}] }
     closest() { return null }
-    matches(selector) { return selector.startsWith('a[href]') }
+    matches(selector) {
+      if (selector.includes(':disabled')) return this.disabled
+      if (selector === 'input[type=file]') return this.fileInput
+      return selector.startsWith('a[href]')
+    }
     scrollIntoView() {}
     focus() {}
   }
-  const first = new Button('first'), second = new Button('second')
-  let elements = [first, second]
+  const first = new ElementMock('first'), second = new ElementMock('second')
+  const fileEl = new ElementMock('file'); fileEl.fileInput = true
+  let elements = [first, second, fileEl]
   const url = 'https://example.com/'
   const context = vm.createContext({
-    location: { href: url }, performance: { timeOrigin: 53 }, HTMLElement: Button,
+    location: { href: url }, performance: { timeOrigin: 53 }, HTMLElement: ElementMock,
     window: {}, getComputedStyle: () => ({ visibility: 'visible' }), NodeFilter: { SHOW_ELEMENT: 1 },
-    document: { body: {}, createTreeWalker: () => {
+    document: { body: {}, activeElement: first, createTreeWalker: () => {
       const iterator = elements[Symbol.iterator]()
       return { nextNode: () => iterator.next().value }
     } },
@@ -164,9 +460,15 @@ test('fixed DOM operations select the original element after reorder and reject 
   const invoke = vm.runInContext('(' + pageOperation.toString() + ')', context)
   const snapshot = invoke({ action: 'snapshot', expected: { url }, snapshotId: 'first-snapshot' })
   const ref = { index: 0, identity: snapshot.elements[0].identity, snapshotId: 'first-snapshot' }
-  elements = [second, first]
+  const fileRef = { index: 2, identity: snapshot.elements[2].identity, snapshotId: 'first-snapshot' }
+  elements = [second, first, fileEl]
   assert.equal(invoke({ action: 'click', expected: { url, documentId: 53 }, ref }).ok, true)
   assert.deepEqual(events, ['first'])
+  assert.match(invoke({ action: 'click', expected: { url, documentId: 53 }, ref: fileRef }).error, /不支持点击文件上传控件/)
+  assert.match(invoke({ action: 'type', expected: { url }, text: 'abc' }).error, /可编辑的输入框/)
+  first.disabled = true
+  assert.match(invoke({ action: 'click', expected: { url, documentId: 53 }, ref }).error, /已禁用/)
+  first.disabled = false
   first.isConnected = false
   assert.equal(invoke({ action: 'click', expected: { url }, ref }).changed, true)
   invoke({ action: 'snapshot', expected: { url }, snapshotId: 'second-snapshot' })
