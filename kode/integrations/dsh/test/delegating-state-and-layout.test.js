@@ -555,8 +555,8 @@ test('Scheme B violet double-core dot styles stay on partner sidebar and usage-i
   const islandCss = readFileSync(new URL('../packages/chat/usage-island.css', import.meta.url), 'utf8')
   assert.doesNotMatch(islandCss, /\.kode-island-host>i\b/)
   assert.doesNotMatch(islandCss, /\.kode-n1-top-dot\b/)
-  assert.match(islandCss, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-rim\{[^}]*kode-notch-aura-stream 2\.1s linear infinite/)
-  assert.match(islandCss, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-wash\{[^}]*kode-notch-aura-stream-wash 2\.1s linear infinite/)
+  assert.match(islandCss, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-rim::before\{[^}]*kode-notch-aura-stream 2\.1s linear infinite/)
+  assert.match(islandCss, /:is\(\.kode-token-notch,\.kode-n1-top-strip\)\[data-state=delegating\]>\.kode-notch-aura-wash::before\{[^}]*kode-notch-aura-stream-wash 2\.1s linear infinite/)
   assert.doesNotMatch(islandCss, /kode-notch-aura-stream-dual/)
 })
 
