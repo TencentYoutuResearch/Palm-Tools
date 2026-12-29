@@ -353,7 +353,7 @@ test('chat history auto-loads an older page at the top and on mobile pull-down',
   }
 })
 
-test('historical chat entries hide adjacent ACP wrappers for direct calls in the same turn', () => {
+test('historical chat entries pair ACP wrappers one-to-one by turn and arguments', () => {
   const helpers = source.slice(source.indexOf('function locationCoordinates'), source.indexOf('//#endregion', source.indexOf('function historicalKodeWrappers')))
   const scope = vm.createContext({})
   vm.runInContext(helpers, scope)
@@ -366,17 +366,27 @@ test('historical chat entries hide adjacent ACP wrappers for direct calls in the
     key, kind: 'tool-call', location: { kind: 'step', turn: { turn }, step: { step: 1 } },
     data: { root: { call: { name, argsRaw: JSON.stringify(args) } } },
   })
-  const wrap = (key, title, fields = {}, turn) => node(key, 'kode_native_commandExecution', { title, ...fields }, turn)
+  const wrap = (key, name, args, { server = 'kode', turn = 1, failed = false } = {}) => {
+    const wrapper = node(key, 'kode_native_commandExecution', { title: 'MCP Tool ' + name, input: { server, tool: name, arguments: args } }, turn)
+    wrapper.data.root.isError = failed
+    return wrapper
+  }
+  const create = 'kode_sessions_create', send = 'kode_sessions_send'
   const nodes = [
-    wrap('create-wrapper', 'MCP Tool kode_sessions_create'),
-    node('create', 'kode_sessions_create', {}),
-    wrap('send-wrapper', 'MCP Tool kode_sessions_send'),
-    node('send', 'kode_sessions_send', {}),
-    wrap('external', 'MCP Tool kode_sessions_send', { input: { server: 'external' } }),
-    node('external-neighbor', 'kode_sessions_send', {}),
-    wrap('older-turn', 'MCP Tool kode_sessions_send'),
-    node('new-turn', 'kode_sessions_send', {}, 2),
-    wrap('standalone', 'MCP Tool kode_sessions_create', {}, 2),
+    wrap('create-wrapper', create, { title: 'First', nested: { b: 2, a: 1 } }),
+    wrap('send-wrapper', send, { session_id: 'peer' }),
+    node('create', create, { nested: { a: 1, b: 2 }, title: 'First' }),
+    node('send', send, { session_id: 'peer' }),
+    node('second-create', create, { title: 'Second' }),
+    node('second-send', send, { session_id: 'another-peer' }),
+    wrap('external', send, { session_id: 'peer' }, { server: 'external' }),
+    node('external-neighbor', send, { session_id: 'peer' }),
+    wrap('older-turn', send, { session_id: 'peer' }),
+    node('new-turn', send, { session_id: 'peer' }, 2),
+    wrap('mismatched', create, { title: 'Different' }, { turn: 2 }),
+    wrap('failed', create, { title: 'Same' }, { turn: 2, failed: true }),
+    node('independent', create, { title: 'Same' }, 2),
+    wrap('standalone', create, { title: 'Standalone' }, { turn: 2 }),
   ]
   const order = nodes.map(node => node.key)
   const nodeStore = new Map(nodes.map(node => [node.key, node]))

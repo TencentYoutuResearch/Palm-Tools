@@ -10482,11 +10482,33 @@ function kodeMcpCommandTool(item) {
   if (servers.some(server => server !== 'kode')) return null
   const titleTool = /^MCP Tool (kode_[a-z0-9_]+)$/.exec(item.title)?.[1]
   const names = [item.tool, item.name, item.ToolName, input?.tool, input?.name, input?.ToolName].filter(Boolean)
-  if (titleTool && names.every(name => name === titleTool || name === 'call_mcp_tool' || name === 'mcp__kode__' + titleTool)) return titleTool
+  if (titleTool && names.length) {
+    const qualified = 'mcp__kode__' + titleTool
+    if ((servers.length || names.includes(qualified)) &&
+        names.every(name => name === titleTool || name === 'call_mcp_tool' || name === qualified)) return titleTool
+  }
   if (!servers.length || !names.includes('call_mcp_tool')) return null
   const tools = names.filter(name => name !== 'call_mcp_tool').map(name => String(name).replace(/^mcp__kode__/, ''))
   const tool = tools[0]
   return /^kode_[a-z0-9_]+$/.test(tool) && tools.every(name => name === tool) ? tool : null
+}
+function kodeToolFingerprint(name, args) {
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args) } catch { return null }
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+  const normalize = value => Array.isArray(value) ? value.map(normalize)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, normalize(value[key])]))
+      : value
+  return JSON.stringify([name, normalize(args)])
+}
+function kodeMcpCommandFingerprint(item) {
+  const name = kodeMcpCommandTool(item)
+  if (!name) return null
+  let input = item.input ?? item.rawInput
+  if (typeof input === 'string') input = JSON.parse(input)
+  return kodeToolFingerprint(name, input?.arguments ?? input?.args ?? item.arguments ?? item.args)
 }
 function sessionToolFields(root) {
   const call = root?.call ?? root;
@@ -10526,21 +10548,32 @@ function isTopLevelSessionTool(root) {
 }
 function historicalKodeWrappers(order, nodes) {
   const duplicates = new Set();
-  for (let index = 1; index < order.length; index++) {
-    const direct = nodes.get(order[index]);
-    if (direct?.kind !== "tool-call") continue;
-    const root = direct.data.root;
-    const name = root?.call?.name ?? root?.name;
-    if (name !== "kode_sessions_create" && name !== "kode_sessions_send") continue;
-    const wrapper = nodes.get(order[index - 1]);
-    if (wrapper?.kind !== "tool-call") continue;
-    const turn = locationCoordinates(direct.location).turn;
-    if (turn === undefined || turn !== locationCoordinates(wrapper.location).turn) continue;
-    const { toolName, readArg } = sessionToolFields(wrapper.data.root);
-    if (toolName !== "kode_native_commandExecution") continue;
-    const item = Object.fromEntries(["title", "command", "input", "rawInput", "server", "ServerName", "tool", "name", "ToolName"]
-      .map(key => [key, readArg(key)]));
-    if (kodeMcpCommandTool(item) === name) duplicates.add(wrapper.key);
+  const pending = new Map();
+  for (const nodeKey of order) {
+    const node = nodes.get(nodeKey);
+    if (node?.kind !== "tool-call") continue;
+    const turn = locationCoordinates(node.location).turn;
+    if (turn === undefined) continue;
+    const root = node.data.root;
+    const { toolName, readArg } = sessionToolFields(root);
+    if (toolName === "kode_native_commandExecution" && !root.isError) {
+      const item = Object.fromEntries(["title", "command", "input", "rawInput", "server", "ServerName", "tool", "name", "ToolName", "arguments", "args"]
+        .map(key => [key, readArg(key)]));
+      const fingerprint = kodeMcpCommandFingerprint(item);
+      if (!fingerprint) continue;
+      const key = JSON.stringify([turn, fingerprint]);
+      const wrappers = pending.get(key) ?? [];
+      wrappers.push(nodeKey);
+      pending.set(key, wrappers);
+    } else if (toolName === "kode_sessions_create" || toolName === "kode_sessions_send") {
+      const fingerprint = kodeToolFingerprint(toolName, root.call?.argsRaw ?? root.argsRaw);
+      if (!fingerprint) continue;
+      const key = JSON.stringify([turn, fingerprint]);
+      const wrappers = pending.get(key);
+      const wrapper = wrappers?.pop();
+      if (wrapper !== undefined) duplicates.add(wrapper);
+      if (!wrappers?.length) pending.delete(key);
+    }
   }
   return duplicates;
 }

@@ -447,7 +447,7 @@ test('reopens an ACP runtime when newly registered tools arrive after a tool-les
 })
 
 test('Antigravity logs ACP wrappers only when no local MCP handler owns the call', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'kode-acp-mcp-wrappers-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'kode-acp-mcp-wrappers-')))
   const acp = fileURLToPath(new URL('./fixture-acp-server.js', import.meta.url))
   const profiles = await new AgentProfiles(join(root, 'agents.json')).open([
     { id: 'agy-fixture', name: 'Antigravity fixture', type: 'antigravity', executable: process.execPath, args: [acp] },
@@ -455,11 +455,19 @@ test('Antigravity logs ACP wrappers only when no local MCP handler owns the call
   const events = [], executed = [], native = []
   const session = { header: { cwd: root }, snapshotEvents: () => events, append: (type, data) => events.push({ type, data, seq: events.length }) }
   const agent = { id: 'acp-mcp-wrappers', session, ctx: { parallel: async () => {}, get: () => undefined, tools: {
-    execute: async ({ name }) => { executed.push(name); return { isError: false, content: [{ type: 'text', text: 'ok' }] } },
+    execute: async ({ name, arguments: args }) => {
+      executed.push(name)
+      if (args.title === 'Second') throw new Error('Fixture handler failure after logging')
+      return { isError: false, content: [{ type: 'text', text: 'ok' }] }
+    },
   } } }
   const ctx = { agents: { get: () => agent }, sessionProjections: { stateOf: (s, key) => key === 'kodeTurnBoundary' ? { lastTurn: 1, lastStepBoundary: { kind: 'start', step: 1 } } : undefined } }
   const adapter = new AgentRuntimeAdapter(ctx, profiles, { recordNative: (_session, record) => native.push(record.event), integrationSettings: async () => ({ messaging_enabled: true, memory_enabled: false }) })
-  const names = ['kode_sessions_create', 'kode_sessions_send']
+  adapter.resolveProfile = async profile => ({ ...profile,
+    botCapabilities: { skills: new Map([['test', { root, description: 'Fixture skill' }]]), servers: new Map() },
+  })
+  await writeFile(join(root, 'SKILL.md'), 'Fixture skill content')
+  const names = ['kode_sessions_create', 'kode_sessions_send', 'kode_name_session']
   try {
     await consume(adapter.stream({
       sessionId: agent.id, provider: profileRoute('agy-fixture'), model: 'fixture-fast',
@@ -467,10 +475,14 @@ test('Antigravity logs ACP wrappers only when no local MCP handler owns the call
       tools: names.map(name => ({ name, description: name, parameters: { type: 'object' } })),
       signal: AbortSignal.timeout(10000),
     }))
-    assert.deepEqual(executed, names)
-    assert.equal(native.filter(event => event.method === 'item/started').length, 5)
+    assert.deepEqual(executed, ['kode_sessions_create', 'kode_sessions_create', 'kode_sessions_send'])
+    assert.equal(native.filter(event => event.method === 'item/started').length, 9)
     const calls = events.filter(event => event.type === 'tool/call').map(event => event.data)
-    assert.deepEqual(calls.map(call => call.name), [...names, 'exec_command', 'kode_native_commandExecution', 'kode_native_commandExecution'])
+    assert.deepEqual(calls.map(call => call.name), [...executed, 'exec_command', ...Array(5).fill('kode_native_commandExecution')])
+    const wrappers = calls.filter(call => call.name === 'kode_native_commandExecution').map(call => JSON.parse(call.arguments))
+    assert.deepEqual(wrappers.map(item => item.input?.arguments?.title ?? item.input?.tool ?? item.title), [
+      'kode_sessions_create', 'MCP Tool kode_sessions_create', 'No callback', 'Fixture title', 'kode_skill_read',
+    ])
     const results = events.filter(event => event.type === 'tool/result')
     assert.deepEqual(results.map(event => event.data.message.toolCallId).sort(), calls.map(call => call.callId).sort())
   } finally { await adapter.close(); await rm(root, { recursive: true, force: true }) }

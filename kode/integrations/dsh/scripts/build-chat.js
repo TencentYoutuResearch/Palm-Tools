@@ -4,7 +4,7 @@ import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { readWorkbenchUi } from './read-workbench-ui.js'
-import { kodeMcpCommandTool, resolveKodeSessionTool } from '../src/session-tool-name.js'
+import { kodeMcpCommandTool, kodeMcpCommandFingerprint, kodeToolFingerprint, resolveKodeSessionTool } from '../src/session-tool-name.js'
 import { dirname, join } from 'node:path'
 // The runtime uses the installed DSH release. The checked-in chat adapter is
 // regenerated from its own pinned MIT source, whose peer versions may differ.
@@ -44,6 +44,8 @@ replace(`				groupTree: options.groupTree,
 		}
 ${resolveKodeSessionTool.toString()}
 ${kodeMcpCommandTool.toString()}
+${kodeToolFingerprint.toString()}
+${kodeMcpCommandFingerprint.toString()}
 function sessionToolFields(root) {
   const call = root?.call ?? root;
   const toolName = call?.name ?? root?.name;
@@ -82,21 +84,32 @@ function isTopLevelSessionTool(root) {
 }
 function historicalKodeWrappers(order, nodes) {
   const duplicates = new Set();
-  for (let index = 1; index < order.length; index++) {
-    const direct = nodes.get(order[index]);
-    if (direct?.kind !== "tool-call") continue;
-    const root = direct.data.root;
-    const name = root?.call?.name ?? root?.name;
-    if (name !== "kode_sessions_create" && name !== "kode_sessions_send") continue;
-    const wrapper = nodes.get(order[index - 1]);
-    if (wrapper?.kind !== "tool-call") continue;
-    const turn = locationCoordinates(direct.location).turn;
-    if (turn === undefined || turn !== locationCoordinates(wrapper.location).turn) continue;
-    const { toolName, readArg } = sessionToolFields(wrapper.data.root);
-    if (toolName !== "kode_native_commandExecution") continue;
-    const item = Object.fromEntries(["title", "command", "input", "rawInput", "server", "ServerName", "tool", "name", "ToolName"]
-      .map(key => [key, readArg(key)]));
-    if (kodeMcpCommandTool(item) === name) duplicates.add(wrapper.key);
+  const pending = new Map();
+  for (const nodeKey of order) {
+    const node = nodes.get(nodeKey);
+    if (node?.kind !== "tool-call") continue;
+    const turn = locationCoordinates(node.location).turn;
+    if (turn === undefined) continue;
+    const root = node.data.root;
+    const { toolName, readArg } = sessionToolFields(root);
+    if (toolName === "kode_native_commandExecution" && !root.isError) {
+      const item = Object.fromEntries(["title", "command", "input", "rawInput", "server", "ServerName", "tool", "name", "ToolName", "arguments", "args"]
+        .map(key => [key, readArg(key)]));
+      const fingerprint = kodeMcpCommandFingerprint(item);
+      if (!fingerprint) continue;
+      const key = JSON.stringify([turn, fingerprint]);
+      const wrappers = pending.get(key) ?? [];
+      wrappers.push(nodeKey);
+      pending.set(key, wrappers);
+    } else if (toolName === "kode_sessions_create" || toolName === "kode_sessions_send") {
+      const fingerprint = kodeToolFingerprint(toolName, root.call?.argsRaw ?? root.argsRaw);
+      if (!fingerprint) continue;
+      const key = JSON.stringify([turn, fingerprint]);
+      const wrappers = pending.get(key);
+      const wrapper = wrappers?.pop();
+      if (wrapper !== undefined) duplicates.add(wrapper);
+      if (!wrappers?.length) pending.delete(key);
+    }
   }
   return duplicates;
 }`)
