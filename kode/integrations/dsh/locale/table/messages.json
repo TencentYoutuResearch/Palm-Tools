@@ -28656,6 +28656,14 @@
       "ru": "Вручную",
       "pt": "Manual"
     },
+    "退出无痕 / 返回主线": {
+      "en": "Exit incognito / Return to main chat",
+      "ja": "シークレットを終了 / メインに戻る",
+      "fr": "Quitter la navigation privée / Revenir au fil principal",
+      "es": "Salir del modo incógnito / Volver al chat principal",
+      "ru": "Выйти из инкогнито / Вернуться в основной чат",
+      "pt": "Sair do modo anônimo / Voltar à conversa principal"
+    },
     "无痕会话": {
       "en": "Incognito chat",
       "ja": "シークレットチャット",

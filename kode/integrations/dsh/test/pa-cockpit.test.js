@@ -533,7 +533,7 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
           + '<nav class="kode-pa-tabs"><button class="kode-pa-tab" aria-selected="true">对话</button>'
           + '<button class="kode-pa-tab">收件箱 <span class="kode-pa-tab-count">3</span></button>'
           + '<button class="kode-pa-tab">伙伴</button><button class="kode-pa-tab">偏好与标准</button></nav></div>'
-          + '<div class="kode-pa-topbar-right"><span class="kode-pa-device-summary">已连 2 台设备</span></div></header>'
+          + '<div class="kode-pa-topbar-right"><span class="kode-pa-device-summary">已连 2 台设备</span><button class="kode-pa-incognito-btn">退出无痕 / 返回主线</button></div></header>'
           + '<div class="kode-pa-body"><div class="kode-pa-tab-scroll"><div class="kode-pa-tab-inner">'
           + '<div class="kode-pa-taste-grid"><div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">' + 'longtoken'.repeat(24) + '</div></div>'
           + '<div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">克制极简</div></div></div>'
@@ -541,9 +541,9 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
           + '<div class="kode-pa-composer-dock"><div class="kode-pa-composer-shell">'
           + '<textarea class="kode-pa-textarea"></textarea>'
           + '<div class="kode-pa-comp-bar"><div class="kode-pa-comp-left">'
-          + '<label class="kode-pa-chip-picker"><select class="kode-pa-chip-select"><option>Antigravity</option></select></label>'
-          + '<label class="kode-pa-chip-picker ghost"><select class="kode-pa-chip-select"><option>Claude Sonnet 4.5</option></select></label>'
-          + '</div><div class="kode-pa-comp-right"><button class="kode-pa-send-btn">↑</button></div></div>'
+          + '<button class="kode-pa-chip-picker ghost"><span>Antigravity</span></button></div>'
+          + '<div class="kode-pa-comp-right"><button class="kode-pa-chip-picker ghost"><span>Claude Sonnet 4.5</span></button>'
+          + '<button class="kode-pa-chip-picker ghost"><span>High</span></button><button class="kode-pa-send-btn">↑</button></div></div>'
           + '</div></div></div></div>'
         const state = [...document.querySelectorAll('iframe')].flatMap(frame => {
           const doc = frame.contentDocument
@@ -733,8 +733,11 @@ test('incognito keeps the main draft separate and busy Enter preserves IME handl
   assert.match(source, /'aria-pressed': Boolean\(incognito\)/)
   assert.match(source, /composerShouldSubmitOnEnter\(event, composition\)[\s\S]{0,450}event.metaKey \|\| event.ctrlKey/)
   for (const mode of ['queue', 'steer']) assert.equal(mod.buildPaMessageRequest({ text: 'ok', clientMsgId: '1', mode }).mode, mode)
-  assert.match(source, /'aria-expanded': traceOpen/)
-  assert.match(source, /prefers-reduced-motion: no-preference/)
+  assert.match(source, /incognito \? kodeT\('退出无痕 \/ 返回主线'\)/)
+  assert.match(source, /h\(DisclosureRow, [\s\S]{0,240}onToggle: \(\) => setOpen/)
+  assert.match(source, /h\(TextShimmer, { active: true }/)
+  assert.doesNotMatch(source, /kode-pa-streaming-caret|kode-pa-assistant-head|paSvgIcon/)
+  assert.match(source, /prefers-reduced-motion: reduce/)
   assert.equal((source.match(/className: 'kode-pa-btn-sec', onClick: \(\) => openMemoryPage/g) ?? []).length, 2)
 })
 

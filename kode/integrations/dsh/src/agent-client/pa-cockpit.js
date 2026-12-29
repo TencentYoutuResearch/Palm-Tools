@@ -73,26 +73,25 @@
 
   const PA_STYLES = `
   :root {
-    --pa-canvas: var(--dsw-alias-bg-canvas, #FFFFFF);
-    --pa-sidebar: var(--dsw-alias-bg-sidebar, #F9FAFB);
-    --pa-surface: var(--dsw-alias-bg-surface, #FFFFFF);
-    --pa-subtle: var(--dsw-alias-bg-surface-l2, #F5F6F8);
+    --pa-canvas: var(--dsw-alias-bg-base, #FFFFFF);
+    --pa-sidebar: var(--dsw-alias-bg-base, #F9FAFB);
+    --pa-surface: var(--dsw-specific-input-major, #FFFFFF);
+    --pa-subtle: var(--dsw-specific-bubble, #F5F6F8);
     --pa-subtle-hover: #ECEFF4;
-    --pa-user-bubble: #EEF3FC;
-    --pa-user-bubble-border: rgba(65, 118, 230, 0.14);
-    --pa-ink: var(--dsw-alias-text-primary, #0F1115);
-    --pa-ink-2: var(--dsw-alias-text-secondary, #52575E);
-    --pa-muted: var(--dsw-alias-text-tertiary, #81858C);
-    --pa-faint: #98A2B3;
-    --pa-border: rgba(15, 17, 21, 0.08);
-    --pa-border-strong: rgba(15, 17, 21, 0.14);
-    --pa-divider: rgba(15, 17, 21, 0.07);
-    --pa-primary: #0F1115;
+    --pa-user-bubble: var(--dsw-specific-bubble, #EEF3FC);
+    --pa-ink: var(--dsw-alias-label-primary, #0F1115);
+    --pa-ink-2: var(--dsw-alias-label-secondary, #52575E);
+    --pa-muted: var(--dsw-alias-label-tertiary, #81858C);
+    --pa-faint: var(--dsw-alias-label-caption, #98A2B3);
+    --pa-border: var(--dsw-alias-border-l2, rgba(15, 17, 21, 0.08));
+    --pa-border-strong: var(--dsw-alias-border-l3, rgba(15, 17, 21, 0.14));
+    --pa-divider: var(--dsw-alias-border-l1, rgba(15, 17, 21, 0.07));
+    --pa-primary: var(--dsw-alias-label-primary, #0F1115);
     --pa-on-primary: #FFFFFF;
-    --pa-accent: #3B66F5;
+    --pa-accent: var(--dsw-alias-state-business-primary, #3B66F5);
     --pa-accent-ink: #FFFFFF;
     --pa-accent-soft: rgba(59, 102, 245, 0.10);
-    --pa-accent-border: rgba(59, 102, 245, 0.22);
+    --pa-accent-border: var(--dsw-alias-border-l4, rgba(59, 102, 245, 0.22));
     --pa-nebula-glow: rgba(59, 102, 245, 0.24);
     --pa-card-glass-bg: linear-gradient(135deg, rgba(238, 243, 254, 0.90) 0%, rgba(255, 255, 255, 0.88) 65%, rgba(244, 248, 255, 0.94) 100%);
     --pa-card-glass-bg-selected: linear-gradient(135deg, rgba(231, 239, 255, 0.96) 0%, rgba(248, 251, 255, 0.94) 65%, rgba(238, 244, 255, 0.98) 100%);
@@ -103,35 +102,34 @@
     --pa-dot-online: #3B66F5;
     --pa-dot-amber: #D97706;
     --pa-dot-neutral: #81858C;
-    --pa-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-    --pa-composer-shadow: 0 2px 12px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 17, 21, 0.10);
+    --pa-card-shadow: var(--dsw-elevation-soft, 0 1px 2px rgba(15, 23, 42, 0.04));
+    --pa-composer-shadow: var(--dsw-elevation-soft, 0 2px 12px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 17, 21, 0.10));
     --pa-composer-focus: 0 4px 18px rgba(65, 118, 230, 0.10), 0 0 0 1.5px rgba(65, 118, 230, 0.34);
-    --pa-popover-shadow: 0 10px 28px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 17, 21, 0.08);
-    --pa-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-    --pa-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+    --pa-popover-shadow: var(--dsw-elevation-panel, 0 10px 28px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 17, 21, 0.08));
+    --pa-font: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif);
+    --pa-mono: var(--ds-font-family-code, "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace);
   }
 
   body[data-ds-dark-theme] {
-    --pa-canvas: var(--dsw-alias-bg-canvas, #151517);
-    --pa-sidebar: var(--dsw-alias-bg-sidebar, #1B1B1C);
-    --pa-surface: var(--dsw-alias-bg-surface, #1D1E22);
-    --pa-subtle: var(--dsw-alias-bg-surface-l2, #232428);
+    --pa-canvas: var(--dsw-alias-bg-base, #151517);
+    --pa-sidebar: var(--dsw-alias-bg-base, #1B1B1C);
+    --pa-surface: var(--dsw-specific-input-major, #1D1E22);
+    --pa-subtle: var(--dsw-specific-bubble, #232428);
     --pa-subtle-hover: #2B2D33;
-    --pa-user-bubble: #232B3A;
-    --pa-user-bubble-border: rgba(122, 170, 255, 0.18);
-    --pa-ink: var(--dsw-alias-text-primary, #F5F6F8);
-    --pa-ink-2: var(--dsw-alias-text-secondary, #A3A9B5);
-    --pa-muted: var(--dsw-alias-text-tertiary, #747B88);
-    --pa-faint: #5F687A;
-    --pa-border: rgba(255, 255, 255, 0.08);
-    --pa-border-strong: rgba(255, 255, 255, 0.14);
-    --pa-divider: rgba(255, 255, 255, 0.07);
-    --pa-primary: #F5F6F8;
+    --pa-user-bubble: var(--dsw-specific-bubble, #2C2C2E);
+    --pa-ink: var(--dsw-alias-label-primary, #F5F6F8);
+    --pa-ink-2: var(--dsw-alias-label-secondary, #A3A9B5);
+    --pa-muted: var(--dsw-alias-label-tertiary, #747B88);
+    --pa-faint: var(--dsw-alias-label-caption, #5F687A);
+    --pa-border: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.08));
+    --pa-border-strong: var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.14));
+    --pa-divider: var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.07));
+    --pa-primary: var(--dsw-alias-label-primary, #F5F6F8);
     --pa-on-primary: #111214;
-    --pa-accent: #8AB4F8;
+    --pa-accent: var(--dsw-alias-state-business-primary, #8AB4F8);
     --pa-accent-ink: #0A1633;
     --pa-accent-soft: rgba(138, 180, 248, 0.14);
-    --pa-accent-border: rgba(138, 180, 248, 0.28);
+    --pa-accent-border: var(--dsw-alias-border-l4, rgba(138, 180, 248, 0.28));
     --pa-nebula-glow: rgba(138, 180, 248, 0.34);
     --pa-card-glass-bg: linear-gradient(135deg, rgba(138, 180, 248, 0.13) 0%, rgba(23, 31, 46, 0.86) 58%, rgba(28, 39, 58, 0.90) 100%);
     --pa-card-glass-bg-selected: linear-gradient(135deg, rgba(138, 180, 248, 0.20) 0%, rgba(27, 37, 56, 0.92) 58%, rgba(33, 46, 69, 0.95) 100%);
@@ -142,10 +140,10 @@
     --pa-dot-online: #8AB4F8;
     --pa-dot-amber: #F5B942;
     --pa-dot-neutral: #6E7480;
-    --pa-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.30);
-    --pa-composer-shadow: 0 4px 18px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.11);
+    --pa-card-shadow: var(--dsw-elevation-soft, 0 1px 2px rgba(0, 0, 0, 0.30));
+    --pa-composer-shadow: var(--dsw-elevation-soft, 0 4px 18px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.11));
     --pa-composer-focus: 0 6px 22px rgba(0, 0, 0, 0.40), 0 0 0 1.5px rgba(122, 170, 255, 0.38);
-    --pa-popover-shadow: 0 12px 32px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.10);
+    --pa-popover-shadow: var(--dsw-elevation-panel, 0 12px 32px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.10));
   }
 
   .kode-pa-badge {
@@ -175,7 +173,7 @@
     background: var(--pa-canvas);
     color: var(--pa-ink);
     font-family: var(--pa-font);
-    font-size: 13.5px;
+    font-size: var(--dsh-content-font-size, 14px);
     line-height: 1.55;
     overflow: hidden;
   }
@@ -189,7 +187,7 @@
     flex: none;
     height: 48px;
     padding: 0 20px;
-    border-bottom: 1px solid var(--pa-divider);
+    border-bottom: .5px solid var(--pa-divider);
     background: var(--pa-canvas);
     display: flex;
     align-items: center;
@@ -260,7 +258,7 @@
     bottom: 0;
     height: 2px;
     border-radius: 2px 2px 0 0;
-    background: var(--pa-ink);
+    background: var(--pa-accent);
   }
   .kode-pa-tab-count {
     display: inline-flex;
@@ -425,8 +423,10 @@
   }
   .kode-pa-welcome-title {
     margin: 0;
-    font-size: 19px;
-    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font: 500 26px/32px var(--pa-font);
     letter-spacing: -0.02em;
     color: var(--pa-ink);
   }
@@ -484,18 +484,25 @@
     align-items: flex-end;
     gap: 5px;
   }
-  .kode-pa-user-bubble {
-    max-width: 78%;
-    padding: 10px 15px;
-    border-radius: 16px 16px 4px 16px;
+  .kode-pa-turn-user .kode-pa-user-bubble {
+    box-sizing: border-box;
+    max-width: min(525px, 70.2%);
     background: var(--pa-user-bubble);
-    border: 1px solid var(--pa-user-bubble-border);
-    color: var(--pa-ink);
-    font-size: 13.5px;
-    line-height: 1.6;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    border-radius: var(--dsw-radius-xl, 20px);
+    border: 0;
   }
+  .kode-pa-turn-user .kode-attachment-previews { max-width: 100%; justify-content: flex-end; }
+  .kode-pa-turn-user .kode-attachment-chip {
+    box-sizing: border-box;
+    width: 240px;
+    max-width: 100%;
+    height: 64px;
+    padding: 12px;
+    border-radius: var(--dsw-radius-lg, 16px);
+    background: var(--pa-surface);
+    border: 1px solid var(--pa-border);
+  }
+  .kode-pa-turn-user .kode-attachment-chip span:last-child { overflow: hidden; text-overflow: ellipsis; }
   .kode-pa-user-prop-tag {
     display: inline-flex;
     align-items: center;
@@ -512,128 +519,22 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 10px;
     width: 100%;
     min-width: 0;
   }
 
-  /* Collapsible Thinking & Tool Call Chip */
-  .kode-pa-trace-wrap {
-    width: 100%;
-    max-width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .kode-pa-trace-chip {
-    display: inline-flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 7px;
-    max-width: 100%;
-    padding: 6px 11px;
-    border-radius: 10px;
+  .kode-pa-process { width: 100%; color: var(--pa-muted); margin-bottom: 10px; }
+  .kode-pa-process-head { padding-bottom: 6px; border-bottom: .5px solid var(--pa-divider); }
+  .kode-pa-thinking { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .kode-pa-io {
+    margin: 6px 0;
+    padding: 12px 16px;
+    border-radius: var(--dsw-radius-lg, 16px);
     background: var(--pa-subtle);
-    border: 1px solid var(--pa-border);
     color: var(--pa-ink-2);
-    font-size: 12px;
-    line-height: 1.35;
-    cursor: pointer;
-    text-align: left;
-    align-self: flex-start;
-    transition: background 120ms ease, border-color 120ms ease;
-  }
-  .kode-pa-trace-chip:hover {
-    background: var(--pa-subtle-hover);
-    border-color: var(--pa-border-strong);
-  }
-  .kode-pa-trace-sparkle {
-    color: var(--pa-accent);
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-  }
-  .kode-pa-trace-tool {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 6px;
-    border-radius: 5px;
-    background: var(--pa-canvas);
-    border: 1px solid var(--pa-border);
-    color: var(--pa-ink-2);
-    font-family: var(--pa-mono);
-    font-size: 11px;
-    max-width: 220px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .kode-pa-trace-chevron {
-    color: var(--pa-muted);
-    display: inline-flex;
-    align-items: center;
-    transition: transform 140ms ease;
-  }
-  .kode-pa-trace-chip[aria-expanded="true"] .kode-pa-trace-chevron {
-    transform: rotate(180deg);
-  }
-  .kode-pa-trace-drawer {
-    padding: 10px 13px;
-    border-radius: 10px;
-    background: var(--pa-subtle);
-    border: 1px solid var(--pa-border);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--pa-ink-2);
-  }
-  .kode-pa-trace-thinking {
-    margin: 0;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    line-height: 1.55;
-    color: var(--pa-ink-2);
-  }
-  .kode-pa-trace-tool-row {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding-top: 6px;
-    border-top: 1px solid var(--pa-divider);
-  }
-  .kode-pa-trace-tool-row:first-child {
-    padding-top: 0;
-    border-top: 0;
-  }
-  .kode-pa-trace-tool-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-family: var(--pa-mono);
-    font-size: 11.5px;
-    color: var(--pa-ink);
-  }
-  .kode-pa-trace-tool-status {
-    font-family: var(--pa-font);
-    font-size: 11px;
-    color: var(--pa-muted);
-  }
-  .kode-pa-trace-tool-pre {
-    margin: 0;
-    padding: 6px 8px;
-    border-radius: 7px;
-    background: var(--pa-canvas);
-    border: 1px solid var(--pa-divider);
-    font-family: var(--pa-mono);
-    font-size: 11px;
-    line-height: 1.45;
-    color: var(--pa-ink-2);
-    max-height: 140px;
+    font: 12px/1.5 var(--pa-mono);
     overflow: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    max-height: 320px;
   }
 
   /* Pure Whitespace Assistant Markdown Body */
@@ -641,45 +542,14 @@
     width: 100%;
     min-width: 0;
     color: var(--pa-ink);
-    font-size: 14px;
+    font-size: var(--dsh-content-font-size, 14px);
     line-height: 1.7;
     overflow-wrap: anywhere;
   }
-  .kode-pa-assistant-body p { margin: 0 0 10px; }
-  .kode-pa-assistant-body p:last-child { margin-bottom: 0; }
-  .kode-pa-assistant-body ul, .kode-pa-assistant-body ol {
-    margin: 6px 0 10px;
-    padding-left: 20px;
-  }
-  .kode-pa-assistant-body li { margin: 4px 0; }
-  .kode-pa-assistant-body code {
-    font-family: var(--pa-mono);
-    font-size: 12px;
-    padding: 1px 5px;
-    border-radius: 5px;
-    background: var(--pa-subtle);
-  }
-  .kode-pa-md-plain {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-  .kode-pa-streaming-caret {
-    display: inline-block;
-    width: 6px;
-    height: 14px;
-    margin-left: 3px;
-    vertical-align: -2px;
-    border-radius: 2px;
-    background: var(--pa-accent);
-    animation: kode-pa-blink 1s steps(2, start) infinite;
-  }
-  @keyframes kode-pa-blink {
-    0%, 49% { opacity: 1; }
-    50%, 100% { opacity: 0.2; }
-  }
-
   /* Assistant Footer Metadata & Hover Actions */
   .kode-pa-assistant-meta {
+    margin: 16px 0 0 -6px;
+    margin: 16px 0 0 -6px;
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -699,8 +569,8 @@
     opacity: 1;
   }
   .kode-pa-icon-act {
-    width: 24px;
-    height: 24px;
+    width: 28px;
+    height: 28px;
     border: 0;
     border-radius: 6px;
     background: transparent;
@@ -732,10 +602,22 @@
   }
 
   /* Native DSH Composer Dock */
+  .kode-pa-chat-panel[data-empty=true] { justify-content: safe center; overflow-y: auto; }
+  .kode-pa-chat-panel[data-empty=true] .kode-pa-chat-scroll { flex: none; overflow: visible; }
+  .kode-pa-chat-panel[data-empty=true] .kode-pa-textarea { min-height: 52px; }
   .kode-pa-composer-dock {
+    position: relative;
     flex: none;
-    padding: 8px 24px 18px;
+    padding: 8px 8px 18px;
     background: var(--pa-canvas);
+  }
+  .kode-pa-chat-panel[data-empty=false] .kode-pa-composer-dock::before {
+    content: "";
+    position: absolute;
+    inset: -36px 0 auto;
+    height: 36px;
+    pointer-events: none;
+    background: linear-gradient(transparent, var(--pa-canvas));
   }
   .kode-pa-inflight-bar {
     max-width: 760px;
@@ -857,10 +739,11 @@
   }
   .kode-pa-composer-shell {
     position: relative;
-    max-width: 760px;
+    box-sizing: border-box;
+    max-width: 792px;
     width: 100%;
     margin: 0 auto;
-    border-radius: 18px;
+    border-radius: 28px;
     background: var(--pa-surface);
     box-shadow: var(--pa-composer-shadow);
     padding: 13px 14px 10px;
@@ -881,13 +764,14 @@
     outline: none;
     background: transparent;
     color: var(--pa-ink);
-    font-size: 13.5px;
+    font-size: var(--dsh-content-font-size, 14px);
     line-height: 1.55;
     padding: 0 2px;
   }
   .kode-pa-textarea::placeholder { color: var(--pa-muted); }
 
   .kode-pa-comp-bar {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -902,25 +786,22 @@
     flex-wrap: wrap;
   }
   .kode-pa-comp-right {
+    margin-left: auto;
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     display: flex;
     align-items: center;
     gap: 6px;
     flex: none;
   }
-  .kode-pa-comp-hint {
-    font-size: 11px;
-    line-height: 1.3;
-    color: var(--pa-muted);
-    white-space: nowrap;
-  }
-
   .kode-pa-plus-wrap {
     position: relative;
     display: inline-flex;
   }
   .kode-pa-comp-icon-btn {
-    width: 28px;
-    height: 28px;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
     border: 1px solid var(--pa-border);
     background: transparent;
@@ -1126,43 +1007,9 @@
     border-color: var(--pa-accent-border);
     box-shadow: 0 0 0 2px var(--pa-accent-soft);
   }
-  .kode-pa-chip-icon {
-    display: inline-flex;
-    align-items: center;
-    color: var(--pa-muted);
-    flex: none;
-  }
-  .kode-pa-chip-select {
-    appearance: none;
-    -webkit-appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--pa-ink);
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 1.3;
-    padding: 0 15px 0 0;
-    margin: 0;
-    max-width: 150px;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    outline: none;
-    cursor: pointer;
-  }
-  .kode-pa-chip-select:disabled {
-    opacity: 0.55;
-    cursor: default;
-  }
-  .kode-pa-chip-chevron {
-    position: absolute;
-    right: 7px;
-    pointer-events: none;
-    color: var(--pa-muted);
-    display: inline-flex;
-    align-items: center;
-  }
+  .kode-pa-chip-picker span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kode-pa-chip-picker:disabled { opacity: .55; }
+  .kode-pa-chip-picker svg { flex: none; }
 
   .kode-pa-voice-hint {
     font-size: 11px;
@@ -1182,12 +1029,12 @@
   }
 
   .kode-pa-send-btn {
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
     border: 0;
-    background: var(--pa-primary);
-    color: var(--pa-on-primary);
+    background: var(--pa-accent);
+    color: var(--pa-accent-ink);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -2225,14 +2072,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .kode-pa-assistant-head {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--pa-ink-2);
-  }
   .kode-pa-identity-row {
     display: flex;
     align-items: center;
@@ -2342,7 +2181,6 @@
     .kode-pa-device-summary { display: none; }
     .kode-pa-chat-scroll { padding: 16px 14px 12px; }
     .kode-pa-composer-dock { padding: 8px 14px 14px; }
-    .kode-pa-comp-hint { display: none; }
     .kode-pa-tab-scroll { padding: 16px 14px 22px; }
     .kode-pa-suggestions { grid-template-columns: minmax(0, 1fr); }
     .kode-pa-board-grid { grid-template-columns: minmax(0, 1fr); }
@@ -2370,15 +2208,31 @@
   .kode-pa-compact-row summary {cursor:pointer;text-align:center}
   .kode-pa-compact-row[data-phase=degraded] {background:var(--pa-amber-soft);border:1px solid var(--pa-amber-border)}
   .kode-pa-compact-row[data-phase=reinjected] summary {color:var(--pa-ok);background:var(--pa-ok-soft)}
-  .kode-pa-inbox-pill {height:30px;border:0;border-radius:999px;background:#8882;color:inherit;cursor:pointer;padding:0 12px;align-self:center}
-  .kode-pa-action-card {border:1px solid var(--pa-incognito-border);border-radius:12px;padding:10px 12px;margin:6px 0;overflow-wrap:anywhere}
-  .kode-pa-trace-chip {box-sizing:border-box;height:30px;white-space:nowrap;overflow:hidden;flex-wrap:nowrap}
-  .kode-pa-trace-drawer {border-left:2px solid var(--pa-incognito-border);padding-left:14px}
-  .kode-pa-queue-dock span {flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-  @keyframes pa-breathe {50% {opacity:.35;transform:scale(.86)}}
-  @media (prefers-reduced-motion: no-preference) {
-    .kode-pa-trace-chip[data-live=true] .kode-pa-trace-sparkle {animation:pa-breathe 1.6s ease-in-out infinite}
+  .kode-pa-topbar { padding-inline-start: max(16px, var(--dsh-frame-leading-clearance, 0px)); }
+  .kode-pa-inbox-pill {
+    align-self: center;
+    flex: none;
+    z-index: 1;
+    padding: 6px 14px;
+    border: .5px solid var(--pa-border);
+    border-radius: 999px;
+    background: var(--pa-surface);
+    box-shadow: var(--pa-card-shadow);
+    color: var(--pa-ink-2);
+    cursor: pointer;
   }
+  .kode-pa-inbox-pill:hover { color: var(--pa-accent); }
+  .kode-pa-queue-dock {
+    box-sizing: border-box;
+    max-width: 792px;
+    margin: 0 auto -20px;
+    padding: 8px 18px 26px;
+    border-radius: 24px 24px 0 0;
+    background: color-mix(in srgb, var(--pa-subtle) 78%, transparent);
+    backdrop-filter: blur(18px);
+  }
+  .kode-pa-action-card {border:1px solid var(--pa-incognito-border);border-radius:12px;padding:10px 12px;margin:6px 0;overflow-wrap:anywhere}
+  .kode-pa-queue-dock span {flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
   @media (prefers-reduced-motion: reduce) {
     .kode-pa-page *, .kode-pa-switch, .kode-pa-switch::after { transition: none; animation: none; }
   }
@@ -3440,20 +3294,6 @@
   }
   function PaNavIcon({ size = sidebarIconSize } = {}) { return paIcon(size) }
 
-  function paSvgIcon(d, size = 14) {
-    return h('svg', {
-      width: size,
-      height: size,
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      strokeWidth: 1.8,
-      strokeLinecap: 'round',
-      strokeLinejoin: 'round',
-      'aria-hidden': true,
-    }, ...(Array.isArray(d) ? d : [d]).map((path, idx) => h('path', { key: idx, d: path })))
-  }
-
   function PaAvatar({ avatar, size = 28, preview = false, orb = true, compact = false }) {
     const custom = typeof avatar === 'string' && avatar.trim() ? avatar.trim() : null
     const radius = size >= 44 ? 13 : size >= 34 ? 10 : size >= 26 ? 8.5 : 6.5
@@ -3544,7 +3384,7 @@
               'aria-label': kodeT('{n} 条待处理事项', { n: pendingCount }),
             }, pendingCount > 99 ? '99+' : String(pendingCount)),
             h('span', { className: 'kode-pa-sidebar-chevron', 'aria-hidden': true },
-              paSvgIcon('M9 18l6-6-6-6', 13))))))
+              h(IconChevronRightOutlineRegular, { size: 16 }))))))
   }
 
   function PaPendingBadge() {
@@ -3595,14 +3435,31 @@
     return kodeT(map[status] ?? status ?? '待拍板')
   }
 
-  function PaAssistantTurn({ turn, sessionId, addReference, fallbackModel, busy, onRetry, identity }) {
-    const [traceOpen, setTraceOpen] = useState(false)
-    const [copied, setCopied] = useState(false)
-    const senderName = identity?.name || 'PA'
-    const senderAvatar = identity?.avatar ?? null
-    const tools = turn.tools.filter(tool => !tool.relayTool)
-    const communications = turn.tools.filter(tool => tool.relayTool)
-    const live = turn.streaming || tools.some(tool => tool.status === 'running')
+  function PaRuntimeMenu({ value, items, fallback, disabled, onSelect, ...attributes }) {
+    const [open, setOpen] = useState(false)
+    const label = items.find(item => item.id === value)?.label || value || fallback
+    return h(Menu, {
+      open: open && !disabled, portal: true, side: 'top', selectedId: value, items,
+      onClose: () => setOpen(false),
+      onSelect: id => { setOpen(false); onSelect(id) },
+      anchor: h('button', {
+        ...attributes, type: 'button', className: 'kode-pa-chip-picker ghost', title: label,
+        disabled: disabled || !items.length, 'aria-haspopup': 'menu', 'aria-expanded': open,
+        onClick: () => setOpen(current => !current),
+      }, h('span', null, label), h(IconChevronDownOutlineRegular, { size: 16 })),
+    })
+  }
+
+  function PaProcessRow({ title, icon, running, children, header = false }) {
+    const [open, setOpen] = useState(false)
+    return h(DisclosureRow, {
+      icon: h(icon, { size: 16 }), title, open, running, expandable: React.Children.toArray(children).length > 0,
+      expandOnRowClick: true, onToggle: () => setOpen(value => !value),
+      rowClassName: header ? 'kode-pa-process-head' : undefined,
+    }, children)
+  }
+
+  function PaTurnProcess({ turn, tools, live }) {
     const [now, setNow] = useState(Date.now)
     useEffect(() => {
       if (!live) return
@@ -3615,6 +3472,26 @@
       turn.thinking.length > 0 ? kodeT('已思考') : '',
       toolCount > 0 ? kodeT('调用 {n} 个工具', { n: toolCount }) : '',
     ].filter(Boolean).join(' · ')
+    if (!hasTrace) return null
+    const title = live
+      ? [tools.at(-1)?.name || kodeT('运行中'), kodeT('第 {n} 步', { n: toolCount + 1 }), Math.max(0, Math.floor((now - (turn.ts || now)) / 1000)) + 's'].join(' · ')
+      : traceSummary || kodeT('已完成')
+    return h('div', { className: 'kode-pa-process' },
+      h(PaProcessRow, { title, header: true, icon: IconSparkleRegular, running: live },
+        turn.thinking.length > 0 && h(PaProcessRow, { title: kodeT('已思考'), icon: IconSparkleRegular },
+          h('div', { className: 'kode-pa-thinking' }, turn.thinking.join('\n\n'))),
+        ...tools.map(tool => h(PaProcessRow, {
+          key: tool.id, title: tool.name, icon: IconApiOutlineRegular, running: tool.status === 'running',
+        }, ...[['IN', tool.input], ['OUT', tool.output]].filter(([, value]) => value !== undefined)
+          .map(([label, value]) => h('pre', { key: label, className: 'kode-pa-io' },
+            label, '\n', typeof value === 'string' ? value : JSON.stringify(value, null, 2)))))))
+  }
+
+  function PaAssistantTurn({ turn, sessionId, addReference, fallbackModel, busy, onRetry }) {
+    const [copied, setCopied] = useState(false)
+    const tools = turn.tools.filter(tool => !tool.relayTool)
+    const communications = turn.tools.filter(tool => tool.relayTool)
+    const live = turn.streaming || tools.some(tool => tool.status === 'running')
     const clock = paFormatClock(turn.ts)
     const modelLabel = turn.model || fallbackModel || ''
 
@@ -3628,45 +3505,20 @@
     }
 
     return h('div', { className: 'kode-pa-turn-assistant' },
-      h('div', { className: 'kode-pa-assistant-head' },
-        h(PaAvatar, { avatar: senderAvatar, size: 20, orb: true, compact: true }),
-        h('span', null, senderName)),
       ...communications.map(({ id, relayTool: step, status }) => h('div', { key: id, className: 'kode-pa-communication kode-pa-action-card' },
         h('strong', null, step.op === 'dispatch' ? kodeT(step.mode === 'task' ? '派单' : '询问') : kodeT('会话通信')),
         h('span', null, step.partner || step.bot_id || step.address || step.session_id || step.target),
         h('span', null, step.summary || step.message || step.title || step.content || step.query),
         h('small', null, paStatusText(status)))),
-      hasTrace && h('div', { className: 'kode-pa-trace-wrap' },
-        h('button', {
-          type: 'button',
-          className: 'kode-pa-trace-chip', 'data-live': Boolean(live),
-          'aria-expanded': traceOpen,
-          onClick: () => setTraceOpen(open => !open),
-        },
-          h('span', { className: 'kode-pa-trace-sparkle' }, paSvgIcon('M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z', 13)),
-          h('span', null, live ? [tools.at(-1)?.name || kodeT('运行中'), kodeT('第 {n} 步', { n: toolCount + 1 }), Math.max(0, Math.floor((now - (turn.ts || now)) / 1000)) + 's'].join(' · ') : traceSummary || kodeT('已完成')),
-          ...tools.slice(0, 3).map(tool => h('span', { key: tool.id, className: 'kode-pa-trace-tool' }, tool.name)),
-          tools.length > 3 && h('span', { className: 'kode-pa-trace-tool' }, `+${tools.length - 3}`),
-          h('span', { className: 'kode-pa-trace-chevron' }, paSvgIcon('M6 9l6 6 6-6', 12))),
-        traceOpen && h('div', { className: 'kode-pa-trace-drawer' },
-          turn.thinking.length > 0 && h('p', { className: 'kode-pa-trace-thinking' }, turn.thinking.join('\n\n')),
-          ...tools.map(tool => h('div', { key: tool.id, className: 'kode-pa-trace-tool-row' },
-            h('div', { className: 'kode-pa-trace-tool-head' },
-              h('span', null, tool.name),
-              h('span', { className: 'kode-pa-trace-tool-status' }, tool.status === 'running' ? kodeT('运行中') : kodeT('已完成'))),
-            tool.input !== undefined && h('pre', { className: 'kode-pa-trace-tool-pre' },
-              typeof tool.input === 'string' ? tool.input : JSON.stringify(tool.input, null, 2)),
-            tool.output !== undefined && h('pre', { className: 'kode-pa-trace-tool-pre' },
-              typeof tool.output === 'string' ? tool.output : JSON.stringify(tool.output, null, 2)))))),
-
+      h(PaTurnProcess, { turn, tools, live }),
       (turn.text || turn.streaming) && h('div', { className: 'kode-pa-assistant-body' },
         turn.text
           ? (sessionId && typeof RemoteMediaMarkdown === 'function'
               ? h(RemoteMediaMarkdown, { text: turn.text, streaming: turn.streaming, file: { host: 'local', sessionId },
                   preview: file => openConversationPreview({ ...file, addReference }), addReference })
-              : h('div', { className: 'kode-pa-md-plain' }, turn.text))
+              : h(MarkdownText, { text: turn.text, streaming: turn.streaming, labels: markdownLabels, omitHtml: true }))
           : null,
-        turn.streaming && h('span', { className: 'kode-pa-streaming-caret', 'aria-hidden': true })),
+        turn.streaming && h(TextShimmer, { active: true }, kodeT('运行中'))),
 
       !turn.streaming && turn.text && h('div', { className: 'kode-pa-assistant-meta' },
         h('span', { className: 'kode-pa-msg-actions' },
@@ -3677,7 +3529,7 @@
             'aria-label': kodeT('重试'),
             disabled: busy,
             onClick: () => onRetry(turn.retryPrompt),
-          }, paSvgIcon(['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5h5'], 13)),
+          }, h(IconRefreshOutlineRegular, { size: 16 })),
           h('button', {
             type: 'button',
             className: 'kode-pa-icon-act',
@@ -3685,8 +3537,8 @@
             'aria-label': copied ? kodeT('已复制') : kodeT('复制'),
             onClick: copyText,
           }, copied
-            ? paSvgIcon('M5 13l4 4L19 7', 13)
-            : paSvgIcon(['M9 9h10v10H9z', 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1'], 13))),
+            ? h(IconCheckOutlineRegular, { size: 16 })
+            : h(IconCopyOutlineRegular, { size: 16 }))),
         (clock || modelLabel) && h('span', null, [clock, modelLabel].filter(Boolean).join(' · '))))
   }
 
@@ -5254,7 +5106,7 @@
 
     return h('div', { className: incognito ? 'kode-pa-page is-incognito' : 'kode-pa-page' },
       // Plan A Native Isomorphic Top Header Bar (clean, zero topbar selects)
-      h('header', { className: 'kode-pa-topbar' },
+      h('header', { className: 'kode-pa-topbar', 'data-window-drag': '' },
         h('div', { className: 'kode-pa-topbar-left' },
           h('span', { className: 'kode-pa-brand' },
             h(PaAvatar, { avatar: paIdentity.avatar, size: 22, orb: true, compact: true }),
@@ -5281,10 +5133,11 @@
             className: 'kode-pa-incognito-btn',
             'data-pa-action': 'incognito-toggle', 'aria-pressed': Boolean(incognito),
             disabled: submitting || rotating || unavailable,
-            title: kodeT('无痕会话'),
+            'data-window-drag-exclude': '',
+            title: incognito ? kodeT('退出无痕 / 返回主线') : kodeT('无痕会话'),
             onClick: () => void toggleIncognito(),
-          }, paSvgIcon(['M2 12h20', 'M5 12l3-8h8l3 8', 'M5 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0', 'M13 16a3 3 0 1 0 6 0a3 3 0 1 0-6 0'], 15),
-            h('span', null, incognito ? kodeT('无痕') : kodeT('无痕会话'))))),
+          }, h(IconShieldOutlineRegular, { size: 16 }),
+            h('span', null, incognito ? kodeT('退出无痕 / 返回主线') : kodeT('无痕会话'))))),
       incognito && activeTab === 'chat' && h('div', { className: 'kode-pa-incognito-banner' },
         kodeT('不参与记忆提炼与 PA 活动记录'),
         h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: toggleIncognito }, kodeT('回到主线'))),
@@ -5295,7 +5148,7 @@
 
       h('div', { className: 'kode-pa-body' },
         // Tab 1: Native-Style PA Chat View
-        activeTab === 'chat' && h('section', { className: 'kode-pa-chat-panel', role: 'tabpanel', 'aria-label': kodeT('对话') },
+        activeTab === 'chat' && h('section', { className: 'kode-pa-chat-panel', 'data-empty': !timelineTurns.length, role: 'tabpanel', 'aria-label': kodeT('对话') },
           contextProposal && h('div', { className: 'kode-pa-context-strip' },
             h('span', null, kodeT('已关联提案：{title}', { title: proposalDisplayTitle(contextProposal) })),
             h('div', { className: 'kode-pa-context-strip-actions' },
@@ -5351,8 +5204,11 @@
                             const split = splitPaUserMessage(turn.text, incognito ? files.privateMedia : null)
                             return h('div', { key: turn.id, className: 'kode-pa-turn-user' },
                               turn.proposalId && h('span', { className: 'kode-pa-user-prop-tag' }, kodeT('关联提案 #{id}', { id: turn.proposalId })),
-                              h('div', { className: 'kode-pa-user-bubble' }, split.text,
-                                split.attachments.length > 0 && h(AttachmentPreviews, { attachments: split.attachments, side: 'user', sessionId: activePaSessionId })))
+                              split.attachments.length > 0 && h(AttachmentPreviews, {
+                                attachments: split.attachments, side: 'user', sessionId: activePaSessionId,
+                                renderFileIcon: item => h(FileTypeIcon, item.kind === 'directory' ? { kind: 'folder' } : { path: item.name }),
+                              }),
+                              split.text && h(UserMessageBubble, { className: 'kode-pa-user-bubble' }, split.text))
                           }
                           if (turn.kind === 'notice') {
                             return h('div', { key: turn.id, className: 'kode-pa-inline-notice', role: 'status' }, turn.text)
@@ -5364,13 +5220,12 @@
                             addReference: file => setDraft(value => value + ' @"' + (file.path ?? file) + '" '),
                             fallbackModel: displayModelName,
                             busy,
-                            identity: paIdentity,
                             onRetry: prompt => void sendMessage(prompt),
                           })
                         })
                       : h('div', { className: 'kode-pa-welcome-hero' },
-                          h(PaAvatar, { avatar: paIdentity.avatar, size: 48, preview: true, orb: true }),
-                          h('h2', { className: 'kode-pa-welcome-title' }, paIdentity.name),
+                          h('h2', { className: 'kode-pa-welcome-title' },
+                            h(PaAvatar, { avatar: paIdentity.avatar, size: 32, preview: true, orb: true }), paIdentity.name),
                           h('p', { className: 'kode-pa-welcome-sub' },
                             loading
                               ? kodeT('正在同步状态…')
@@ -5392,12 +5247,13 @@
                         h('small', null, paFormatClock(compact.at_ms), ' · ', compact.summary)),
                       compact.phase === 'degraded' && h('button', { className: 'kode-pa-btn-sec', onClick: () => void paRequest('/reconcile', { method: 'POST' }).then(() => loadAll(proposalFilter)).catch(error => setNotice({ tone: 'warn', text: paErrorMessage(error, kodeT) })) }, kodeT('重试重注'))))),
 
+                !incognito && !contextProposal && totalPendingCount > 0 && h('button', {
+                  type: 'button', className: 'kode-pa-inbox-pill',
+                  onClick: () => { setProposalFilter('pending'); setActiveTab('inbox') },
+                }, kodeT('收件箱有 {n} 条待处理 · 去处理 →', { n: totalPendingCount })),
+
                 // Native DSH Composer Dock
                 h('div', { className: 'kode-pa-composer-dock' },
-                  !incognito && !contextProposal && totalPendingCount > 0 && h('button', {
-                    type: 'button', className: 'kode-pa-inbox-pill',
-                    onClick: () => { setProposalFilter('pending'); setActiveTab('inbox') },
-                  }, kodeT('收件箱有 {n} 条待处理 · 去处理 →', { n: totalPendingCount })),
                   !incognito && paOfflineQueueCount(paState) > 0 && h('small', { role: 'status' },
                     kodeT('{n} 条消息离线排队中，主设备恢复在线后自动派发', { n: paOfflineQueueCount(paState) })),
                   ...queue.map(item => h('div', { key: item.id ?? item.item_id, className: 'kode-pa-queue-dock' },
@@ -5571,7 +5427,7 @@
                         } }),
                         h('button', { type: 'button', className: 'kode-pa-comp-icon-btn', title: kodeT('添加附件'),
                           disabled: submitting || rotating, onClick: () => picker.current?.click(),
-                        }, paSvgIcon(['M21 11L12 20a6 6 0 01-8-8l10-10a4 4 0 016 6L10 18a2 2 0 01-3-3l9-9'], 16)),
+                        }, h(IconPaperclipOutlineRegular, { size: 16 })),
                         // + quick insert menu
                         !incognito && h('div', { className: 'kode-pa-plus-wrap', ref: plusWrapRef },
                           h('button', {
@@ -5581,7 +5437,7 @@
                             'aria-label': kodeT('快捷插入上下文或指令'),
                             'aria-expanded': plusMenuOpen,
                             onClick: () => setPlusMenuOpen(open => !open),
-                          }, paSvgIcon(['M12 5v14', 'M5 12h14'], 14)),
+                          }, h(IconPlusOutlineRegular, { size: 16 })),
                           plusMenuOpen && h('div', { className: 'kode-pa-plus-menu', role: 'menu' },
                             h('button', {
                               type: 'button',
@@ -5620,56 +5476,27 @@
                                   h('option', { value: '' }, kodeT('自动选择主设备')),
                                   ...devices.map(d => h('option', { key: d.device_id, value: d.device_id }, d.device_id))))))),
 
-                        // Runtime (Backend) lightweight native chip selector
-                        h('label', { className: 'kode-pa-chip-picker', title: `${kodeT('运行时')} · ${effectiveBackend || kodeT('默认运行时')}` },
-                          h('span', { className: 'kode-pa-chip-icon' }, paSvgIcon(['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z', 'M12 8v4l2.5 2.5'], 13)),
-                          h('select', {
-                            className: 'kode-pa-chip-select',
-                            'data-pa-runtime': 'backend',
-                            'aria-label': kodeT('切换运行时'),
-                            value: effectiveBackend,
-                            disabled: incognito || runtimeBusy || unavailable || (!backendCatalog.options.length && !effectiveBackend),
-                            onChange: event => void applyRuntimeUpdate({ backendKey: event.target.value }),
-                          },
-                            backendCatalog.options.length > 0
-                              ? backendCatalog.options.map(item => h('option', { key: item.key, value: item.key }, item.label))
-                              : h('option', { value: '' }, kodeT('默认运行时'))),
-                          h('span', { className: 'kode-pa-chip-chevron', 'aria-hidden': 'true' }, paSvgIcon('M6 9l6 6 6-6', 11))),
-
-                        // Model lightweight native chip selector
-                        h('label', { className: 'kode-pa-chip-picker ghost', title: `${kodeT('模型')} · ${effectiveModel || kodeT('默认模型')}` },
-                          h('select', {
-                            className: 'kode-pa-chip-select',
-                            'data-pa-runtime': 'model',
-                            'aria-label': kodeT('切换模型'),
-                            value: effectiveModel,
-                            disabled: incognito || runtimeBusy || unavailable || (!modelCatalog.options.length && !effectiveModel),
-                            onChange: event => void applyRuntimeUpdate({ backendKey: effectiveBackend || undefined, model: event.target.value }),
-                          },
-                            modelCatalog.options.length > 0
-                              ? modelCatalog.options.map(item => h('option', { key: item.id, value: item.id }, item.label))
-                              : h('option', { value: '' }, kodeT('默认模型'))),
-                          h('span', { className: 'kode-pa-chip-chevron', 'aria-hidden': 'true' }, paSvgIcon('M6 9l6 6 6-6', 11))),
-
-                        // Reasoning effort chip: ids come from the selected model's advertised catalog.
-                        h('label', { className: 'kode-pa-chip-picker ghost', title: [kodeT('推理强度'), effectiveEffort || kodeT('默认')].join(' · ') },
-                          h('span', { className: 'kode-pa-chip-icon' }, paSvgIcon(['M5 16h14', 'M8 12h8', 'M11 8h2'], 13)),
-                          h('select', {
-                            className: 'kode-pa-chip-select',
-                            'data-pa-runtime': 'effort',
-                            'aria-label': kodeT('推理强度'),
-                            value: effectiveEffort,
-                            disabled: incognito || runtimeBusy || unavailable || !effortCatalog.options.length,
-                            onChange: event => void applyRuntimeUpdate({
-                              reasoningEffort: event.target.value || effortCatalog.defaultEffort,
-                            }),
-                          },
-                            ...effortCatalog.options.map(item => h('option', { key: item.id, value: item.id }, item.label))),
-                          h('span', { className: 'kode-pa-chip-chevron', 'aria-hidden': 'true' }, paSvgIcon('M6 9l6 6 6-6', 11))),
-
-                        h('span', { className: 'kode-pa-comp-hint' }, kodeT('Enter 发送 · Shift+Enter 换行'))),
+                        h(PaRuntimeMenu, {
+                          'data-pa-runtime': 'backend', 'aria-label': kodeT('切换运行时'),
+                          value: effectiveBackend, fallback: kodeT('默认运行时'),
+                          items: backendCatalog.options.map(({ key, label }) => ({ id: key, label })),
+                          disabled: incognito || runtimeBusy || unavailable,
+                          onSelect: backendKey => void applyRuntimeUpdate({ backendKey }),
+                        })),
 
                       h('div', { className: 'kode-pa-comp-right' },
+                        h(PaRuntimeMenu, {
+                          'data-pa-runtime': 'model', 'aria-label': kodeT('切换模型'),
+                          value: effectiveModel, fallback: kodeT('默认模型'), items: modelCatalog.options,
+                          disabled: incognito || runtimeBusy || unavailable,
+                          onSelect: model => void applyRuntimeUpdate({ backendKey: effectiveBackend || undefined, model }),
+                        }),
+                        h(PaRuntimeMenu, {
+                          'data-pa-runtime': 'effort', 'aria-label': kodeT('推理强度'),
+                          value: effectiveEffort, fallback: kodeT('默认'), items: effortCatalog.options,
+                          disabled: incognito || runtimeBusy || unavailable,
+                          onSelect: id => void applyRuntimeUpdate({ reasoningEffort: id || effortCatalog.defaultEffort }),
+                        }),
                         voiceStatus && h('span', { className: 'kode-pa-voice-hint', role: 'status' }, voiceStatus),
                         h('button', {
                           type: 'button',
@@ -5681,7 +5508,7 @@
                           onClick: () => void toggleVoiceInput(),
                         }, typeof IconMicrophoneOutlineRegular !== 'undefined' && IconMicrophoneOutlineRegular
                           ? h(IconMicrophoneOutlineRegular, { size: 17 })
-                          : paSvgIcon(['M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z', 'M19 10v2a7 7 0 0 1-14 0v-2', 'M12 19v3'], 15)),
+                          : h(IconMicrophoneOutlineRegular, { size: 16 })),
                         isRunning && h('button', {
                               type: 'button',
                               className: 'kode-pa-send-btn stop',
@@ -5697,7 +5524,7 @@
                               'aria-label': isRunning ? kodeT('排队发送') : kodeT('发送'),
                               disabled: submitting || files.blocked || (!draft.trim() && !files.items.length),
                               onClick: () => void sendMessage(),
-                            }, paSvgIcon(['M12 19V5', 'M6 11l6-6 6 6'], 15))))))))),
+                            }, h(IconPaperPlaneOutlineRegular, { size: 16 }))))))))),
 
         // Tab 2: Inbox (PA Proposals + Local Pending Proposals/Tasks)
         activeTab === 'inbox' && h('section', { className: 'kode-pa-tab-scroll', role: 'tabpanel', 'aria-label': kodeT('收件箱') },
