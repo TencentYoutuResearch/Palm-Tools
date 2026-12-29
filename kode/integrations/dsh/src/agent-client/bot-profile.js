@@ -826,7 +826,7 @@
       !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
         h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession, isLocalHost, host: targetHost })))
   }
-  function botBannerStyle(library, bot, host = 'local') {
+  function botBannerStyle(library, bot, host = 'local', width = 320) {
     const raw = (bot?.banner ?? '').trim()
     if (raw === 'none') return null
     if (raw.startsWith('preset:')) {
@@ -840,7 +840,7 @@
     const art = botArtwork(library, bot)
     const img = art?.banner ?? art?.background
     if (img) {
-      const sized = typeof artworkMediaUrl === 'function' ? artworkMediaUrl(img, { width: 320, explicit: true }) : img
+      const sized = typeof artworkMediaUrl === 'function' ? artworkMediaUrl(img, { width, explicit: true }) : img
       return { kind: 'image', url: sceneUrl(sized, host) }
     }
     return null
@@ -1883,7 +1883,9 @@
     const picker = useRef(null)
     const profile = botProfile(draft)
     const selected = botArtwork(library, draft)
+    const selectedAvatarId = selected?.id ?? draft.avatar ?? null
     const [hoveredAvatarId, setHoveredAvatarId] = useState(null)
+    const [focusedAvatarId, setFocusedAvatarId] = useState(null)
     const still = localArtworkUrl(selected?.background), video = localArtworkUrl(selected?.backgroundVideo)
     const mode = display === 'motion' && !video ? 'still' : display
     const choose = avatarId => {
@@ -1943,16 +1945,16 @@
             type: 'button',
             key: avatar.id,
             className: 'kode-avatar-choice',
-            'aria-pressed': draft.avatar === avatar.id,
+            'aria-pressed': selectedAvatarId === avatar.id,
             disabled: working,
             title: avatar.name,
             onMouseEnter: () => setHoveredAvatarId(avatar.id),
             onMouseLeave: () => setHoveredAvatarId(prev => prev === avatar.id ? null : prev),
-            onFocus: () => setHoveredAvatarId(avatar.id),
-            onBlur: () => setHoveredAvatarId(prev => prev === avatar.id ? null : prev),
+            onFocus: () => setFocusedAvatarId(avatar.id),
+            onBlur: () => setFocusedAvatarId(prev => prev === avatar.id ? null : prev),
             onClick: () => choose(avatar.id),
           },
-            h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: Boolean(draft.avatar === avatar.id || hoveredAvatarId === avatar.id) }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name)))),
+            h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: Boolean(selectedAvatarId === avatar.id || hoveredAvatarId === avatar.id || focusedAvatarId === avatar.id) }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name)))),
           ...(!library.loaded ? [0, 1, 2].map(index => h('span', { className: 'kode-avatar-choice kode-skeleton', key: 'pending-' + index, 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' })))) : [])),
         h('div', { className: 'kode-avatar-actions' },
           h(Button, { variant: 'outline', disabled: working, onClick: () => generate(false) }, h(IconPlusOutlineRegular, { size: 16 }), '创建头像与背景'),
@@ -2967,7 +2969,7 @@
                     h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: busy, onClick: async () => { if (await run({ action: 'delete', id: bot.id })) { setConfirmDelete(false); onDeleted?.(); closeSettings() } } }, busy ? '删除中…' : '确认删除'))
                 : h(Button, { size: 'sm', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: () => setConfirmDelete(true) }, '删除伙伴')))))
     const settingsLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(draft.avatar)) : null
-    const topbarBanner = settingsLibrary && typeof botBannerStyle === 'function' ? botBannerStyle(settingsLibrary, draft) : null
+    const topbarBanner = settingsLibrary && typeof botBannerStyle === 'function' ? botBannerStyle(settingsLibrary, draft, 'local', 960) : null
     const topbarStyle = topbarBanner?.kind === 'image'
       ? { '--kode-bot-banner-img': `url(${JSON.stringify(topbarBanner.url)})` }
       : topbarBanner?.kind === 'gradient' ? { '--kode-bot-banner-bg': topbarBanner.css } : undefined

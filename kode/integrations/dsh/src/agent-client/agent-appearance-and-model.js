@@ -2,7 +2,7 @@
     const library = useAvatarLibrary(), avatars = library.loaded ? library.avatars : null
     const [error, setError] = useState(''), [busy, setBusy] = useState(false), [background, setBackground] = useBackgroundPreference()
     const [selectedId, setSelectedId] = useState(profile.avatar?.id ?? null), [display, setDisplay] = useState(background)
-    const [hoveredId, setHoveredId] = useState(null)
+    const [hoveredId, setHoveredId] = useState(null), [focusedId, setFocusedId] = useState(null)
     const [renaming, setRenaming] = useState(false), [nameDraft, setNameDraft] = useState('')
     const [clip, setClip] = useState(null), [failedVideo, setFailedVideo] = useState(null), picker = useRef(null)
     useEffect(() => { void loadAvatars(true) }, [])
@@ -86,10 +86,10 @@
             title: avatar.name,
             onMouseEnter: () => setHoveredId(avatar.id),
             onMouseLeave: () => setHoveredId(prev => prev === avatar.id ? null : prev),
-            onFocus: () => setHoveredId(avatar.id),
-            onBlur: () => setHoveredId(prev => prev === avatar.id ? null : prev),
+            onFocus: () => setFocusedId(avatar.id),
+            onBlur: () => setFocusedId(prev => prev === avatar.id ? null : prev),
             onClick: () => select(avatar.id),
-          }, h(AgentAvatar, { profile: { ...profile, avatar }, host, size: 36, preview: Boolean(selected?.id === avatar.id || hoveredId === avatar.id) }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name), (avatar.background || avatar.backgroundVideo) && h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, role: 'img', 'aria-label': '有配套背景' }, h('title', null, '有配套背景'), h('rect', { x: 1.5, y: 2, width: 13, height: 12, rx: 2 }), h('path', { d: 'm2 11 3.5-3.5L9 11l2-2 3 3M10 5.5h.01', strokeLinecap: 'round', strokeLinejoin: 'round' }))))),
+          }, h(AgentAvatar, { profile: { ...profile, avatar }, host, size: 36, preview: Boolean(selected?.id === avatar.id || hoveredId === avatar.id || focusedId === avatar.id) }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name), (avatar.background || avatar.backgroundVideo) && h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, role: 'img', 'aria-label': '有配套背景' }, h('title', null, '有配套背景'), h('rect', { x: 1.5, y: 2, width: 13, height: 12, rx: 2 }), h('path', { d: 'm2 11 3.5-3.5L9 11l2-2 3 3M10 5.5h.01', strokeLinecap: 'round', strokeLinejoin: 'round' }))))),
           // Library still loading: hold a row of choice-sized slots inside the same grid.
           ...(!avatars && !error ? [0, 1, 2].map(index => h('span', { className: 'kode-avatar-choice kode-skeleton', key: 'pending-' + index, 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' })))) : [])),
         !avatars && !error && h(LoadingStatus, { label: '正在读取头像' }),

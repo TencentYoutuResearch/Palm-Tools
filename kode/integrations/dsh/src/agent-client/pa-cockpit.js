@@ -4137,6 +4137,7 @@
     const [busy, setBusy] = useState('load')
     const [notice, setNotice] = useState('')
     const [hoveredAvatarId, setHoveredAvatarId] = useState(null)
+    const [focusedAvatarId, setFocusedAvatarId] = useState(null)
     const library = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(true) : { loaded: true, avatars: [], error: '' }
     const file = files[name]
     const updateFile = data => setFiles(previous => ({ ...previous, [data.name]: data }))
@@ -4272,6 +4273,9 @@
     })
     const time = ms => ms ? new Date(ms).toLocaleString() : '—'
     const currentAvatar = config?.avatar ?? null
+    const resolvedCurrentAvatarId = (typeof findAvatarArtwork === 'function'
+      ? findAvatarArtwork(library.avatars, currentAvatar)
+      : library.avatars?.find?.(row => row.id === currentAvatar || row.aliases?.includes(currentAvatar)))?.id ?? currentAvatar
     const openPersonalization = () => {
       try {
         if (typeof openSettings === 'function' && avatarContext?.slots) {
@@ -4319,17 +4323,17 @@
               type: 'button',
               key: avatar.id,
               className: 'kode-avatar-choice',
-              'aria-pressed': currentAvatar === avatar.id,
+              'aria-pressed': resolvedCurrentAvatarId === avatar.id,
               disabled: !!busy,
               title: avatar.name,
               onMouseEnter: () => setHoveredAvatarId(avatar.id),
               onMouseLeave: () => setHoveredAvatarId(prev => prev === avatar.id ? null : prev),
-              onFocus: () => setHoveredAvatarId(avatar.id),
-              onBlur: () => setHoveredAvatarId(prev => prev === avatar.id ? null : prev),
+              onFocus: () => setFocusedAvatarId(avatar.id),
+              onBlur: () => setFocusedAvatarId(prev => prev === avatar.id ? null : prev),
               onClick: () => void perform('identity', () => saveIdentity({ avatar: avatar.id })),
             },
               typeof AgentAvatar === 'function'
-                ? h(AgentAvatar, { profile: { type: 'custom', avatar }, host: 'local', size: 36, preview: Boolean(currentAvatar === avatar.id || hoveredAvatarId === avatar.id) })
+                ? h(AgentAvatar, { profile: { type: 'custom', avatar }, host: 'local', size: 36, preview: Boolean(resolvedCurrentAvatarId === avatar.id || hoveredAvatarId === avatar.id || focusedAvatarId === avatar.id) })
                 : h(PaAvatar, { avatar: avatar.id, size: 36, orb: true }),
               h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name))))),
           h('div', { className: 'kode-pa-avatar-actions' },

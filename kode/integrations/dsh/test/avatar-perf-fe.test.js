@@ -165,18 +165,73 @@ test('P0-3: AvatarChoices enables preview animation ONLY for selected or hovered
   tree = render()
   assert.deepEqual(animatedIds(tree), ['Avatar 3'])
 
-  // Focusing Avatar 12 enables preview on Avatar 12; blurring clears it.
+  // Focusing Avatar 12 enables preview on Avatar 12; mouseEnter + mouseLeave on Avatar 12 MUST NOT clear keyboard focus preview!
   const btn12 = gridItems(tree).find(b => b.props.title === 'Avatar 12')
   btn12.props.onFocus()
   tree = render()
   assert.deepEqual(animatedIds(tree), ['Avatar 3', 'Avatar 12'])
+  btn12.props.onMouseEnter()
+  btn12.props.onMouseLeave()
+  tree = render()
+  assert.deepEqual(animatedIds(tree), ['Avatar 3', 'Avatar 12'], 'mouse leave must not clear keyboard focus preview')
   btn12.props.onBlur()
   tree = render()
   assert.deepEqual(animatedIds(tree), ['Avatar 3'])
 
-  // BotAppearanceInline & PaAlterView also gate grid preview on selected || hovered/focused.
-  assert.match(botProfileSource, /preview: Boolean\(draft\.avatar === avatar\.id \|\| hoveredAvatarId === avatar\.id\)/)
-  assert.match(paSource, /preview: Boolean\(currentAvatar === avatar\.id \|\| hoveredAvatarId === avatar\.id\)/)
+  // BotAppearanceInline & PaAlterView resolve renamed aliases to canonical IDs and split hover vs focus state.
+  assert.match(botProfileSource, /const selectedAvatarId = selected\?\.id \?\? draft\.avatar \?\? null/)
+  assert.match(botProfileSource, /'aria-pressed': selectedAvatarId === avatar\.id/)
+  assert.match(botProfileSource, /preview: Boolean\(selectedAvatarId === avatar\.id \|\| hoveredAvatarId === avatar\.id \|\| focusedAvatarId === avatar\.id\)/)
+  assert.match(paSource, /const resolvedCurrentAvatarId =[\s\S]*?findAvatarArtwork\(library\.avatars, currentAvatar\)[\s\S]*?\?\.id \?\? currentAvatar/)
+  assert.match(paSource, /'aria-pressed': resolvedCurrentAvatarId === avatar\.id/)
+  assert.match(paSource, /preview: Boolean\(resolvedCurrentAvatarId === avatar\.id \|\| hoveredAvatarId === avatar\.id \|\| focusedAvatarId === avatar\.id\)/)
+
+  // Runtime check: BotAppearanceInline matches renamed alias to canonical ID for aria-pressed & preview, and keeps focus preview on mouse leave.
+  const botInlineHooks = createHookRunner()
+  const botInlineSlice = between(botProfileSource, '  function BotAppearanceInline(', '  /** 资料卡横幅:')
+  const { BotAppearanceInline } = evalSnippet(botInlineSlice, {
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    useState: botInlineHooks.useState,
+    useRef: botInlineHooks.useRef,
+    useAvatarLibrary: () => ({
+      loaded: true,
+      avatars: [
+        { id: 'gallery/kanade-v2', aliases: ['gallery/kanade-old'], name: 'Kanade' },
+        { id: 'gallery/fox', aliases: [], name: 'Fox' },
+      ],
+      error: '',
+    }),
+    useBackgroundPreference: () => ['still', () => {}],
+    botProfile: d => ({ type: 'custom', avatar: d.avatar ? { id: d.avatar } : null }),
+    botArtwork: (lib, d) => lib.avatars.find(a => a.id === d.avatar || a.aliases?.includes(d.avatar)),
+    localArtworkUrl: v => v,
+    AgentAvatar: 'AgentAvatar',
+    BackgroundVideo: 'BackgroundVideo',
+    SettingsTag: 'SettingsTag',
+    Button: 'Button',
+    Failure: 'Failure',
+    LoadingStatus: 'LoadingStatus',
+    SkeletonBar: 'SkeletonBar',
+    IconPlusOutlineRegular: 'IconPlus',
+    kodeT: s => s,
+  }, ['BotAppearanceInline'])
+  const renderBotInline = () => {
+    botInlineHooks.reset()
+    return BotAppearanceInline({ bot: { id: 'b1' }, draft: { name: 'Bot', avatar: 'gallery/kanade-old' }, busy: false, onChange: async () => {} })
+  }
+  let botTree = renderBotInline()
+  const kanadeBtn = flatten(botTree).find(n => n.type === 'button' && n.props?.title === 'Kanade')
+  const foxBtn = flatten(botTree).find(n => n.type === 'button' && n.props?.title === 'Fox')
+  assert.equal(kanadeBtn.props['aria-pressed'], true, 'alias draft.avatar resolves to canonical aria-pressed')
+  assert.equal(flatten(kanadeBtn).find(n => n.type === 'AgentAvatar').props.preview, true, 'alias draft.avatar resolves to canonical preview')
+  assert.equal(flatten(foxBtn).find(n => n.type === 'AgentAvatar').props.preview, false)
+  foxBtn.props.onFocus()
+  foxBtn.props.onMouseEnter()
+  foxBtn.props.onMouseLeave()
+  botTree = renderBotInline()
+  const foxAfterLeave = flatten(botTree).find(n => n.type === 'button' && n.props?.title === 'Fox')
+  assert.equal(flatten(foxAfterLeave).find(n => n.type === 'AgentAvatar').props.preview, true, 'BotAppearanceInline preserves focus preview after mouseLeave')
+  botInlineHooks.cleanup()
   hooks.cleanup()
 })
 
@@ -387,7 +442,7 @@ test('P1-6: w= width tiers for botBannerStyle (320), SidebarAgentAvatar (80), an
     '/api/kode/avatars/background?avatar=k&v=1&w=1280',
   )
 
-  // botBannerStyle explicitly requests w=320
+  // botBannerStyle explicitly requests w=320 by default (sidebar rows) and supports custom width (960 for wide settings topbar)
   const banner = narrowEnv.botBannerStyle(
     { avatars: [{ id: 'gallery/kanade', banner: '/api/kode/avatars/background?avatar=gallery%2Fkanade&variant=banner&v=1' }] },
     { avatar: 'gallery/kanade' },
@@ -395,6 +450,15 @@ test('P1-6: w= width tiers for botBannerStyle (320), SidebarAgentAvatar (80), an
   )
   assert.equal(banner.kind, 'image')
   assert.match(banner.url, /[?&]w=320(?:&|$)/)
+  const wideBanner = narrowEnv.botBannerStyle(
+    { avatars: [{ id: 'gallery/kanade', banner: '/api/kode/avatars/background?avatar=gallery%2Fkanade&variant=banner&v=1' }] },
+    { avatar: 'gallery/kanade' },
+    'local',
+    960,
+  )
+  assert.equal(wideBanner.kind, 'image')
+  assert.match(wideBanner.url, /[?&]w=960(?:&|$)/)
+  assert.match(botProfileSource, /topbarBanner\s*=[\s\S]*?botBannerStyle\(settingsLibrary,\s*draft,\s*'local',\s*960\)/)
 
   // SidebarAgentAvatar passes mediaWidth: 80 and AgentAvatar appends w=80
   const sidebarMatches = modelSource.match(/SidebarAgentAvatar[\s\S]*?return null\n  \}/)
