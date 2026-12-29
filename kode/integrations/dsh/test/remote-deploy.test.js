@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, mkdir, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { readAgentClientSource } from '../scripts/build-agent-client.js'
+import { registerHooks } from 'node:module'
 import { CORE_STEP_MAP, deploymentHost, shellQuote, bootstrapScript, runProcess, deployRemote, DEPLOY_STEPS } from '../src/remote-deploy.js'
 import { ProjectHosts } from '../src/project-hosts.js'
 import { UnifiedHosts, hostFromRecord } from '../src/unified-hosts.js'
@@ -222,10 +222,35 @@ test('SSH deployment plugin archive can load project-hosts.js and unified-hosts.
   await runProcess('tar', replay)
   await runProcess('tar', ['-xzf', archive, '-C', extracted])
   await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(extracted, 'node_modules'), 'dir')
+  // The desktop plugin ships a built client and no development dependencies.
+  const pluginUrl = pathToFileURL(await realpath(extracted) + '/').href
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'esbuild' && context.parentURL?.startsWith(pluginUrl)) {
+        throw Object.assign(new Error('esbuild is not installed'), { code: 'ERR_MODULE_NOT_FOUND' })
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+  t.after(() => hooks.deregister())
+  await mkdir(join(extracted, 'lib'))
+  await writeFile(join(extracted, 'lib/agent-client.js'), 'packaged client')
   const mod = await import(pathToFileURL(join(extracted, 'src/project-hosts.js')).href)
   assert.equal(typeof mod.registerProjectHosts, 'function')
   const unified = await import(pathToFileURL(join(extracted, 'src/unified-hosts.js')).href)
   assert.equal(typeof unified.UnifiedHosts, 'function')
+
+  const packaged = await import(new URL('src/remote-deploy.js', pluginUrl))
+  let client
+  const inspectPayload = async (command, args) => {
+    if (command === 'tar' && args[0] === '-czf' && args.at(-1) === '.') {
+      client = await readFile(join(args.at(-2), 'plugin/lib/agent-client.js'), 'utf8')
+    }
+    return run(command, args)
+  }
+  await packaged.deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }),
+    { backendClient: mockClient([]) }, { run: inspectPayload, progress() {} })
+  assert.equal(client, 'packaged client')
 })
 
 test('a failed deployment short circuits the step list instead of showing later green checks', async () => {
