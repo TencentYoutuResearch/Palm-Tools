@@ -130,6 +130,11 @@ body[data-ds-dark-theme] .kode-relay-badge[data-badge=reply]{--kode-badge:#3fb95
 body[data-ds-dark-theme] .kode-relay-badge[data-badge=ring]{box-shadow:0 0 0 1.5px var(--kode-badge-seam,var(--dsw-alias-bg-layer-1)),inset 0 0 0 1.75px #7d8590}
 .kode-panel-meta{color:var(--dsw-alias-label-tertiary)}
 [data-kode-panel-row][data-kode-compact] [data-row-part=detail]{width:100%;min-width:0;max-width:none;justify-self:end;text-align:right}
+[data-kode-panel-row][data-kode-compact]:has(.kode-pa-switch)>[data-row-part=body]{align-items:center;height:28px;min-height:28px;padding:0}
+[data-kode-panel-row][data-kode-compact]:has(.kode-pa-switch)>[data-row-part=body]>[data-row-part=icon]{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px}
+[data-kode-panel-row][data-kode-compact]:has(.kode-pa-switch) [data-row-part=lines]{align-items:center}
+[data-kode-panel-row][data-kode-compact]:has(.kode-pa-switch) .kode-panel-split-toggle{align-items:center;line-height:20px}
+[data-kode-panel-row][data-kode-compact]:has(.kode-pa-switch) [data-row-part=detail]{display:inline-flex;align-items:center;justify-content:flex-end;line-height:0}
 [data-kode-panel-row][data-kode-compact] [data-row-part=detail]:has(>.kode-relay-peer){min-width:min(7em,45%);font-size:12px;color:var(--dsw-alias-label-secondary)}
 /* B: a quiet From / To label keeps the direction readable next to the peer; the name alone truncates. */
 .kode-relay-peer{display:flex;justify-content:flex-end;align-items:center;gap:4px;min-width:0}
