@@ -389,6 +389,15 @@
     display: flex;
     flex-direction: column;
   }
+  .kode-pa-turn-rail {
+    position: sticky;
+    top: 0;
+    flex: none;
+    height: 0;
+    margin-inline: -24px;
+    z-index: 7;
+    --dsh-composer-height: 0px;
+  }
   .kode-pa-chat-column {
     max-width: 760px;
     width: 100%;
@@ -4252,6 +4261,72 @@
             report && h(PanelMarkdown, { text: paReportMarkdown(report.markdown), className: 'kode-pa-report' })))))
   }
 
+  function paRailItems(turns, privateMedia) {
+    return turns.filter(row => row.kind === 'user').map((row, index) => {
+      const { text, attachments } = splitPaUserMessage(row.text, privateMedia)
+      return {
+        turn: index + 1,
+        anchor: { kind: 'loaded' },
+        prompt: 'Turn ' + (index + 1),
+        response: text.trim().replace(/\s+/g, ' ').slice(0, 240) || attachments[0]?.name || '',
+      }
+    })
+  }
+
+  function paVisibleTurn(scroll, anchors) {
+    if (scroll.scrollTop > 0 && scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 1) return anchors.length
+    const edge = scroll.getBoundingClientRect().top + 25
+    let low = 0, high = anchors.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if (anchors[mid].getBoundingClientRect().top <= edge) low = mid + 1
+      else high = mid
+    }
+    return Math.max(1, low)
+  }
+
+  function PaTurnRail({ turns, privateMedia, scrollRef }) {
+    const items = useMemo(() => paRailItems(turns, privateMedia), [turns, privateMedia])
+    const [activeTurn, setActiveTurn] = useState(1)
+    const rail = useRef(null)
+    useEffect(() => {
+      const scroll = scrollRef.current
+      if (!rail.current || !scroll) return
+      const anchors = scroll.querySelectorAll('.kode-pa-turn-user')
+      const update = () => setActiveTurn(paVisibleTurn(scroll, anchors))
+      const resize = new ResizeObserver(() => {
+        rail.current?.style.setProperty('--dsh-conversation-viewport-height', scroll.clientHeight + 'px')
+        update()
+      })
+      resize.observe(scroll)
+      resize.observe(scroll.querySelector('.kode-pa-chat-column'))
+      scroll.addEventListener('scroll', update)
+      return () => {
+        resize.disconnect()
+        scroll.removeEventListener('scroll', update)
+      }
+    }, [items, scrollRef])
+    if (items.length < 2) return null
+    // A mixed-version host may still have the previous chat bundle.
+    let TurnNavigator
+    try { TurnNavigator = require('@kode/dsh-chat').TurnNavigator } catch { return null }
+    if (!TurnNavigator) return null
+    return h('div', { className: 'kode-pa-turn-rail', ref: rail },
+      h(TurnNavigator, {
+        items, activeTurn,
+        t: (_, params) => params ? 'Turn ' + params.turn : 'Turns',
+        onNavigate: item => {
+          const scroll = scrollRef.current
+          const target = scroll.querySelectorAll('.kode-pa-turn-user')[item.turn - 1]
+          if (!target) return
+          scroll.scrollTo({
+            top: scroll.scrollTop + target.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 24,
+            behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+          })
+        },
+      }))
+  }
+
   function KodePaPage({ sessions, openSession } = {}) {
     const [activeTab, setActiveTab] = useState('chat')
     const [paState, setPaState] = useState(null)
@@ -5389,6 +5464,10 @@
                     })
                   },
                 },
+                  h(PaTurnRail, {
+                    key: activePaSessionId, turns: timelineTurns, scrollRef: chatScrollRef,
+                    privateMedia: incognito ? files.privateMedia : null,
+                  }),
                   h('div', { className: 'kode-pa-chat-column' },
                     timelineTurns.length > 0
                       ? timelineTurns.map(turn => {

@@ -16128,6 +16128,7 @@ const icon = (0, react_jsx_runtime.jsxs)("svg", { width: 18, height: 18, viewBox
 		}
 		//#endregion
 		exports.EMPTY_CHAT_SNAPSHOT = EMPTY_CHAT_SNAPSHOT;
+		exports.TurnNavigator = TurnNavigator;
 		exports.apply = apply;
 		exports.inject = inject;
 		exports.isRunningTool = isRunningTool;
