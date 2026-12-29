@@ -374,8 +374,6 @@
       onMouseEnter,
       onMouseLeave,
     },
-      h('button', { type: 'button', className: 'kode-bot-pop-top-gear', disabled: busy, onClick: event => { event.stopPropagation(); onEdit?.() } },
-        h(IconSettingsOutlineRegular, { size: 13, 'aria-hidden': true }), '伙伴设置'),
       h('div', { role: 'button', tabIndex: 0, className: 'kode-bot-popover-edit', title: '点击打开伙伴设置', onClick: onEdit, onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onEdit() } } },
         h(BotNameplate, { bot, library, live: true },
           h('p', { className: 'kode-secondary' }, `${conns ? kodeT('已接 {n} 个连接器 · ', { n: conns }) : ''}${open ? kodeT('跟踪 {n} 个任务 · ', { n: open }) : ''}${watches ? kodeT('关注与定时 {n} 项 · ', { n: watches }) : ''}${kodeT('{n} 个会话', { n: bot.sessions?.length ?? 0 })}`))),

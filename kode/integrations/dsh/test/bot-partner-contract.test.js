@@ -253,7 +253,9 @@ test('the stable 设置 slot is filtered per conversation and unifies all bot se
   assert.match(source, /\['identity', '身份'\][\s\S]*?\['appearance', '外观'\][\s\S]*?\['runtime', '模型与运行'\][\s\S]*?\['delegation', '委派'\][\s\S]*?\['memory', '记忆'\][\s\S]*?\['channels', '连接渠道'\][\s\S]*?\['skills', '插件与技能'\][\s\S]*?\['routines', '关注与定时'\][\s\S]*?\['advanced', '更多'\]/)
   assert.doesNotMatch(source, /h\(AdvancedSection,\s*\{[^}]*title:\s*'伙伴设置'/, 'redundant AdvancedSection 伙伴设置 is removed from BotsPage')
   assert.doesNotMatch(source, /kode-bot-settings-foot/, 'legacy bottom footer bar is removed in favor of Plan A sticky topbar')
-  assert.match(source, /className: 'kode-bot-pop-top-gear'/, 'BotProfilePopover exposes explicit top-right ⚙ 伙伴设置 capsule')
+  const popoverSection = source.slice(source.indexOf('  function BotProfilePopover('), source.indexOf('  // Orca-style quick scratch creator'))
+  assert.doesNotMatch(source, /kode-bot-pop-top-gear/, 'BotProfilePopover removes redundant top-right 伙伴设置 capsule and unused CSS')
+  assert.match(popoverSection, /className: 'kode-bot-popover-actions'[\s\S]*?onClick: onEdit[\s\S]*?'伙伴设置'/, 'BotProfilePopover retains explicit 伙伴设置 button in bottom actions bar')
   assert.match(source, /className: 'kode-identity-settings-btn'/, 'right panel partner identity exposes explicit ⚙ 设置 capsule')
 })
 
@@ -899,7 +901,7 @@ test('same-session click on BotProfilePopover entries switches to kode-bot-setti
     assert.equal(harness.findAll(nestTree, n => n.props?.className === 'kode-bot-gear').length, 0)
     assert.equal(harness.findAll(nestTree, n => n.props?.className?.includes?.('kode-bot-pin')).length, 1)
 
-    // 2. Click every BotProfilePopover entry: top gear, card body, footer 看板 / 连接器 / 伙伴设置, and notice bar
+    // 2. Click every BotProfilePopover entry: card body, footer 看板 / 连接器 / 伙伴设置, and notice bar (no top gear)
     const popTree = harness.renderPopover(bots[0], {
       onMessage: () => {},
       onBoard: () => void harness.scope.openBotSettings(bots[0], 'automation'),
@@ -909,17 +911,19 @@ test('same-session click on BotProfilePopover entries switches to kode-bot-setti
       onClose: () => {},
     })
 
-    const topGear = harness.findAll(popTree, n => n.props?.className === 'kode-bot-pop-top-gear')[0]
+    assert.equal(harness.findAll(popTree, n => n.props?.className === 'kode-bot-pop-top-gear').length, 0, 'BotProfilePopover does not render top-right 伙伴设置 button')
     const cardBody = harness.findAll(popTree, n => n.props?.className === 'kode-bot-popover-edit')[0]
     const noticeBar = harness.findAll(popTree, n => n.props?.className === 'kode-bot-popover-notice')[0]
-    const buttons = harness.findAll(popTree, n => n.type === 'Button')
+    const actionsBar = harness.findAll(popTree, n => n.props?.className === 'kode-bot-popover-actions')[0]
+    assert.ok(actionsBar, 'BotProfilePopover renders bottom actions bar')
+    const buttons = harness.findAll(actionsBar, n => n.type === 'Button')
     const boardBtn = buttons.find(b => b.children.includes('看板'))
     const connectorsBtn = buttons.find(b => b.children.includes('连接器'))
     const footerSettingsBtn = buttons.find(b => b.children.includes('伙伴设置'))
-    assert.ok(topGear && cardBody && noticeBar && boardBtn && connectorsBtn && footerSettingsBtn)
+    assert.ok(cardBody && noticeBar && boardBtn && connectorsBtn && footerSettingsBtn)
 
-    // Top gear -> identity switches active view to kode-bot-settings via actions.setView
-    topGear.props.onClick({ stopPropagation() {} })
+    // Footer 伙伴设置 -> identity switches active view to kode-bot-settings via actions.setView
+    footerSettingsBtn.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(harness.openViewCalls.length, 0)
     harness.renderBridge('m1', { omitPropsSessionId: true })
