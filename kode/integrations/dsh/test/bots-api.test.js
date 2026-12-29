@@ -20,7 +20,9 @@ test('partner workspace candidates exclude canonical descendants of an aliased i
   const home = join(bots, 'bot_fixture')
   await Promise.all([mkdir(builder, { recursive: true }), mkdir(home, { recursive: true }), mkdir(project)])
   await symlink(bots, alias, 'junction')
-  const rows = [builder, home, join(root, 'deleted-worktree'), project].map(path => ({ path }))
+  const pa = join(root, '.kode', 'pa')
+  await mkdir(pa, { recursive: true })
+  const rows = [builder, home, pa, join(root, 'deleted-worktree'), project].map(path => ({ path }))
   assert.deepEqual(botWorkspaceCandidates({ root: alias }, rows), [{ path: project }])
 })
 

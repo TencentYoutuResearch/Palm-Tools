@@ -5,10 +5,10 @@ import { guardViewport, terminalTasks } from '../src/lib/terminal_tasks.ts'
 
 test('workspace grouping hides partner internals but preserves unrelated workspaces', () => {
   const hidden = (cwd: string) => isBotInternalPath(cwd, '/parts', ['/separate/bot_home'])
-  for (const path of ['/home/test/.kode/plugins/bots/.builder', '/parts/bot_12ab/src', '/separate/bot_home', 'C:\\Users\\test\\.kode\\plugins\\bots\\bot_12ab']) {
+  for (const path of ['/home/test/.kode/pa', '/home/test/.kode/plugins/bots/.builder', '/parts/bot_12ab/src', '/separate/bot_home', 'C:\\Users\\test\\.kode\\plugins\\bots\\bot_12ab']) {
     assert.equal(hidden(path), true, path)
   }
-  for (const path of ['/parts-other', '/home/test/project/bot_12ab', '/separate/bot_home-old']) {
+  for (const path of ['/home/test/.kode/palm', '/parts-other', '/home/test/project/bot_12ab', '/separate/bot_home-old']) {
     assert.equal(hidden(path), false, path)
   }
 })

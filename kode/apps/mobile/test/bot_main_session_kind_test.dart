@@ -30,6 +30,8 @@ void main() {
       // session: the main conversation only gets `subtask` (bot home) and the
       // newest adopted helper has both `parent_session_id` and `child_kind`.
       final api = _BotApi([
+        SessionDto.fromJson({'id': 201, 'title': 'Legacy PA', 'cwd': '/work/palm-tools', 'pa_main': true}),
+        SessionDto.fromJson({'id': 202, 'title': 'Home PA', 'cwd': '/home/me/.kode/pa'}),
         SessionDto(
           id: 100,
           backendKey: 'claude',
@@ -94,6 +96,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.text('Legacy PA'), findsNothing);
+      expect(find.text('Home PA'), findsNothing);
       // The partner card represents the main conversation, not the newest
       // adopted helper, so its meta line keeps the main conversation's model.
       expect(find.textContaining('claude-sonnet'), findsOneWidget);

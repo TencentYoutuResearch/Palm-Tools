@@ -445,12 +445,13 @@ fn aggregate(hub: &Arc<Hub>, dry: bool) -> Result<Value> {
     let mut repositories = HashMap::new();
     let mut unique = BTreeMap::new();
     let threshold = c["architecture_smell_fix_threshold"].as_u64().unwrap_or(2) as usize;
+    let home = ensure_pa_home(hub)?;
     for row in crate::node_directory::local_workspaces(Some(hub)).1 {
         let Some(path) = row["path"].as_str() else {
             continue;
         };
         let dir = Path::new(path);
-        if !dir.is_absolute() || !dir.join(".git").exists() || pa_local::private(&profile, "", "", path) {
+        if dir.starts_with(&home) || dir.canonicalize().is_ok_and(|p| p.starts_with(&home)) || !dir.is_absolute() || !dir.join(".git").exists() || pa_local::private(&profile, "", "", path) {
             continue;
         }
         let Ok(common) = super::worktrees::repository_common_dir(dir) else {

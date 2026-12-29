@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { memoryTools } from '../src/integration-api.js'
@@ -10,6 +10,7 @@ import { MEMORY_PREVIEW_CHARS, memoryLanguageInstruction, memoryPreview, memoryP
 test('prompt prefers the inherited scope and canonicalizes bot homes and worktrees', t => {
   const directory = mkdtempSync(join(tmpdir(), 'kode-memory-routing-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
+  assert.match(memoryPromptInput({ cwd: join(homedir(), '.kode', 'pa') }).text, /scope=`bot:pa`/)
   const primary = join(directory, 'project')
   const checkout = join(directory, 'project-helper')
   const gitdir = join(primary, '.git', 'worktrees', 'project-helper')

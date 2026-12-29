@@ -61,6 +61,30 @@ fn seed(dir: &Path, name: &str, text: &str) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn internal_path(path: &Path) -> bool {
+    path.ancestors().any(|p| p.ends_with(".kode/pa"))
+        || std::env::var_os("KODE_PA_HOME").filter(|v| !v.is_empty()).is_some_and(|p| path.starts_with(p))
+}
+
+pub(super) fn sync_rules(dir: &Path) -> Result<()> {
+    let legacy = managed(&read(dir, "AGENT.md")?);
+    let current = bot_prompt::read_safe_rule_file(dir, dir, "AGENTS.md").map_err(io)?;
+    // Preserve any native instructions that predate the managed mirror.
+    const BEGIN: &str = "<!-- kode:pa-rules:start -->";
+    const END_RULES: &str = "<!-- kode:pa-rules:end -->";
+    let original = current.as_deref().unwrap_or_default();
+    let custom = original.strip_prefix(BEGIN)
+        .and_then(|body| body.rsplit_once(END_RULES))
+        .map_or(original, |(_, suffix)| suffix);
+    let next = format!("{BEGIN}\n{legacy}\n{END_RULES}{custom}");
+    bot_prompt::write_if_changed_atomic(dir, "AGENTS.md", &next, current.as_deref()).map_err(io)?;
+    let claude = bot_prompt::read_safe_rule_file(dir, dir, "CLAUDE.md").map_err(io)?.unwrap_or_default();
+    if !claude.lines().any(|line| line.trim() == "@AGENTS.md") {
+        write(dir, "CLAUDE.md", &format!("@AGENTS.md\n{claude}"))?;
+    }
+    Ok(())
+}
+
 pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
     let base = hub
         .config
@@ -99,10 +123,12 @@ pub(super) fn ensure_pa_home(hub: &Hub) -> Result<PathBuf> {
         "SOP.md",
         "# 场景 → 用户原因 (Why) → 替身判断与验收 SOP\n",
     )?;
-    // Only AGENT.md and SOP.md are seeded. MEMORY.md, CLAUDE.md and the old
-    // signal queue are legacy files: existing trees stay readable (and the
-    // Git sync keeps them for compatibility), but nothing creates them again.
-    seed(&dir, "AGENT.md", &managed(""))?;
+    // Keep the existing editor and sync protocol authoritative.
+    if !dir.join("AGENT.md").try_exists().map_err(io)? {
+        let prior = bot_prompt::read_safe_rule_file(&dir, &dir, "AGENTS.md").map_err(io)?.unwrap_or_default();
+        seed(&dir, "AGENT.md", &managed(&prior))?;
+    }
+    sync_rules(&dir)?;
     Ok(dir)
 }
 pub(super) fn config(dir: &Path) -> Result<Value> {
@@ -184,6 +210,7 @@ pub(super) fn change(
             return Err(error);
         }
     }
+    if name == "AGENT.md" { sync_rules(dir)?; }
     document(dir, name)
 }
 pub(super) fn prompt(hub: &Hub) -> String {

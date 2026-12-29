@@ -105,13 +105,13 @@ export function botWorkspaceCandidates(roster, workspaces, worktreeRoot, worktre
     try { return realpathSync(path) } catch { return resolve(path) }
   }
   const roots = [DEFAULT_WORKTREE_ROOT, expandWorktreeRoot(worktreeRoot),
-    roster.root, roster.default_root, join(homedir(), '.kode/plugins/bots')].filter(Boolean).map(canonical)
+    roster.root, roster.default_root, process.env.KODE_PA_HOME, join(homedir(), '.kode/pa'), join(homedir(), '.kode/plugins/bots')].filter(Boolean).map(canonical)
   const home = canonical(homedir())
   return workspaces.filter(row => {
     if (!row.path || Object.hasOwn(worktreeParents, row.id)) return false
     if (!isDirectory(row.path)) return false
     const path = canonical(row.path)
-    if (path === home || path === dirname(path)) return false
+    if (/(?:^|[\\/])\.kode[\\/]pa(?:[\\/]|$)/.test(path) || path === home || path === dirname(path)) return false
     return !roots.some(root => {
       const child = relative(root, path)
       return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep))

@@ -41,7 +41,7 @@ impl Default for Config {
         }
     }
 }
-const IGNORE:&str="*\n!.gitignore\n!AGENT.md\n!CLAUDE.md\n!MEMORY.md\n!SOP.md\n!pa.json\n!avatars/\n!avatars/*\n!reflections/\n!reflections/*.json\n!reflections/*.md\n!state/\n!state/profile.json\n!state/revisions.json\n!state/proposals.json\nsignal_queue.jsonl\n.sync-*.json\n.conflict-*.json\n.private/\n";
+const IGNORE:&str="*\n!.gitignore\n!AGENT.md\n!AGENTS.md\n!CLAUDE.md\n!MEMORY.md\n!SOP.md\n!pa.json\n!avatars/\n!avatars/*\n!reflections/\n!reflections/*.json\n!reflections/*.md\n!state/\n!state/profile.json\n!state/revisions.json\n!state/proposals.json\nsignal_queue.jsonl\n.sync-*.json\n.conflict-*.json\n.private/\n";
 
 fn safe_dir(root: &Path, name: &str) -> Result<PathBuf> {
     let path = root.join(name);
@@ -90,7 +90,7 @@ fn allowed(path: &str) -> bool {
     match path.split_once('/') {
         None => matches!(
             path,
-            ".gitignore" | "AGENT.md" | "CLAUDE.md" | "MEMORY.md" | "SOP.md" | "pa.json"
+            ".gitignore" | "AGENT.md" | "AGENTS.md" | "CLAUDE.md" | "MEMORY.md" | "SOP.md" | "pa.json"
         ),
         Some(("state", file)) => {
             matches!(file, "profile.json" | "revisions.json" | "proposals.json")
@@ -201,7 +201,7 @@ impl Repo<'_> {
             }
             paths.push(path);
         }
-        // CLAUDE.md and MEMORY.md are allowed for old trees but no longer
+        // Native rule mirrors are optional for older trees and MEMORY.md is not
         // seeded, so a complete tree has six required paths.
         const REQUIRED: [&str; 6] = [
             "AGENT.md", "SOP.md", "pa.json", "state/profile.json",
@@ -214,9 +214,9 @@ impl Repo<'_> {
     }
     fn commit(&self) -> Result<()> {
         // `git add` fails on a pathspec that matches nothing. New homes have
-        // no CLAUDE.md/MEMORY.md; legacy ones keep them staged read-only.
+        // no MEMORY.md; legacy ones keep them staged read-only.
         let candidates = [
-            ".gitignore", "AGENT.md", "CLAUDE.md", "MEMORY.md", "SOP.md",
+            ".gitignore", "AGENT.md", "AGENTS.md", "CLAUDE.md", "MEMORY.md", "SOP.md",
             "pa.json", "state", "avatars", "reflections",
         ];
         let present: Vec<&str> = candidates
@@ -375,7 +375,8 @@ fn import(dir: &Path, hub: &Hub) -> Result<()> {
     )?;
     pa_local::restore_git_profile(hub, profile)?;
     persist(dir, &c)?;
-    write(dir, "AGENT.md", &agent)
+    write(dir, "AGENT.md", &agent)?;
+    super::pa_home::sync_rules(dir)
 }
 // Compare destinations only. Never rewrite the transport used by Git.
 fn repository_identity(remote: &str) -> String {

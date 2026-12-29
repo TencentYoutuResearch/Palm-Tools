@@ -410,6 +410,7 @@ class SessionDto {
   final String? botId;
   final String? botName;
   final String? botTagline;
+  final bool paMain;
   final String? botKind;
   final String? avatarId;
   final String? banner;
@@ -458,6 +459,7 @@ class SessionDto {
     this.botId,
     this.botName,
     this.botTagline,
+    this.paMain = false,
     this.botKind,
     this.avatarId,
     this.banner,
@@ -509,6 +511,7 @@ class SessionDto {
     botId: j['bot_id'] as String?,
     botName: j['bot_name'] as String?,
     botTagline: j['bot_tagline'] as String?,
+    paMain: j['pa_main'] == true,
     botKind: j['bot_kind'] as String?,
     avatarId: j['avatar_id'] as String?,
     banner: j['banner'] as String?,
@@ -565,6 +568,7 @@ class SessionDto {
     botId: botId,
     botName: botName,
     botTagline: botTagline,
+    paMain: paMain,
     botKind: botKind,
     avatarId: avatarId,
     banner: banner,

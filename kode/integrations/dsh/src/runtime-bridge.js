@@ -1465,7 +1465,8 @@ export class RuntimeBridge {
         ? { provider, model: selection.model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) }
         : { provider, model: hint, ...(preference?.reasoningEffort ? { reasoningEffort: preference.reasoningEffort } : {}) }
       const registry = this.service('workspaceRegistry')
-      const workspace = await registry.resolveByPath(payload.cwd) ?? await registry.create(payload.cwd)
+      const paHome = payload.pa_main === true || payload.cwd === process.env.KODE_PA_HOME || /[\\/]\.kode[\\/]pa[\\/]*$/.test(payload.cwd)
+      const workspace = await registry.resolveByPath(payload.cwd) ?? await registry.create(payload.cwd, paHome ? payload.title?.trim() || 'PA' : undefined)
       // The backend request id also names the session. An uncertain creation is
       // inspected/reused, never replaced by a fresh CLI thread.
       const prefix = payload.publish_empty_session === true ? 'mobile-open' : 'mobile'

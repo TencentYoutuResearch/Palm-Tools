@@ -1088,6 +1088,7 @@
     const map = new Map<string, TabInfo[]>()
     const homes = Object.values(botRoster.homes ?? {})
     for (const t of $tabs) {
+      if (t.pa_main) continue
       if (t.endpointId?.kind !== 'remote' && (
         (botRoster.bots ?? []).some((bot) => tabMatchesBot(t, bot)) || isBotInternalPath(t.cwd, botRoster.root, homes)
       )) continue

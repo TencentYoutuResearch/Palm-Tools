@@ -1,3 +1,17 @@
+  function hidePaWorkspace(summary, byId, folders, sessions) {
+    const state = summary?.state?.pa_state
+    const cursor = String(state?.active_session_cursor ?? '')
+    const home = summary?.config?.home_dir?.replace(/\\/g, '/').replace(/\/+$/, '')
+    if (home) folders.add(home)
+    if (state?.runtime_session_id) sessions.add(state.runtime_session_id)
+    for (const [id, row] of Object.entries(byId)) {
+      if (row?.pa_main || (cursor && String(row?.sharedSessionId ?? row?.shared_session_id ?? id) === cursor)) {
+        sessions.add(id)
+        for (const alias of [row?.session_uuid, row?.runtime_session_id]) if (alias) sessions.add(alias)
+      }
+    }
+  }
+
   async function projectCall(body) {
     const response = await fetch(`/api/kode/project-hosts?current=${encodeURIComponent(transport?.current ?? 'local')}`, { credentials: 'same-origin', cache: 'no-store', ...(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) })
     const value = await parseHostJson(response)
@@ -1115,6 +1129,7 @@
     const devices = useAccountDevices()
     const [remoteCreation, setRemoteCreation] = useState(null)
     const treeRoot = React.useRef(null)
+    const paDirectorySummary = usePaSummary()
     const data = useWorkspaceDirectory(), [error, setError] = useState(''), [notice, setNotice] = useState(null), [busy, setBusy] = useState(false), [resumeTarget, setResumeTarget] = useState(null), [resumeQuery, setResumeQuery] = useState(''), [resumeStatusFilter, setResumeStatusFilter] = useState('all'), [resumeSort, setResumeSort] = useState({ key: 'updatedAt', dir: 'desc' })
     const lifecycle = useSessionLifecycle()
     const linkedSessions = useLinkedSessions()
@@ -1307,13 +1322,18 @@
         ...botChildSessions(bot, rosterLinkedSessions).map(row => row.id),
       ]).filter(Boolean)
       const botSessions = new Set(rawBotSessionIds)
-      const normalizeBotFolder = value => (typeof value === 'string' ? value.replace(/\/+$/, '') : '')
+      const normalizeBotFolder = value => (typeof value === 'string' ? value.replace(/\\/g, '/').replace(/\/+$/, '') : '')
       const botRoot = normalizeBotFolder(bots.data?.root)
       const botFolders = new Set((bots.data?.bots ?? []).flatMap(bot => [
         bot.home,
         !bot.home && botRoot && bot.id ? `${botRoot}/${bot.id}` : null,
         !bot.default_cwd && bot.workspace,
       ]).map(normalizeBotFolder).filter(Boolean))
+      hidePaWorkspace(paDirectorySummary, byId, botFolders, botSessions)
+      for (const item of items) {
+        const path = normalizeBotFolder(item.path)
+        if (/\/\.kode\/pa$/.test(path)) botFolders.add(path)
+      }
       const workspaceOwnsHost = workspace => routes.get(workspace.workspaceId)?.hostId ?? currentHost
       const populated = items.filter(workspace => !(workspaceOwnsHost(workspace) === currentHost && botFolders.has(normalizeBotFolder(workspace.path))))
         .map(workspace => botSessions.size ? { ...workspace, sessionIds: workspace.sessionIds.filter(id => !botSessions.has(id)) } : workspace)
@@ -1322,7 +1342,7 @@
           return row && !row.blank && row.origin !== 'subagent' && (archivedFilter !== 'default' || !archivedSessionIds.has(id))
         }))
       return { memberRows, sessions: { ...source, ids: [...ids].filter(id => !botSessions.has(id)), byId }, workspaces: { ...workspaceSource, items: populated, archivedSessionIds: [...archivedSessionIds], pinnedSessionIds }, routes, remoteRows }
-    }, [source, nativeSessions, workspaceSource, data, archivedFilter, bots.data, rememberHost, currentHost, priorSessionIds, ownsNativeCatalog, linkedSessions])
+    }, [source, nativeSessions, workspaceSource, data, archivedFilter, paDirectorySummary, bots.data, rememberHost, currentHost, priorSessionIds, ownsNativeCatalog, linkedSessions])
     const lifecycleTree = lifecycle.settledHost === currentHost && !lifecycle.error ? lifecycle.tree : null
     const decorated = React.useMemo(() => applyLifecycleTree(merged.sessions, lifecycleTree, archivedFilter), [merged.sessions, lifecycleTree, archivedFilter])
     // The lifecycle view never adds a group of its own: every archived id it

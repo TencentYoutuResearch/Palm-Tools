@@ -34,6 +34,7 @@ import { shouldOfferTcodexExitRecovery } from './session_exit_guard'
 import { isWindowsUserAgent } from './platform'
 
 export interface TabInfo {
+  pa_main?: boolean
   sharedRuntime?: boolean
   migratedAt?: number
   migrationHadTurn?: boolean
@@ -418,7 +419,7 @@ const sharedPersistSignature = (list: TabInfo[]) =>
     .filter((tab) => tab.sharedRuntime && tab.exited == null && tab.status !== 'exited')
     .map((tab) => `${tab.backendKey}\0${tab.sessionId ?? ''}\0${tab.dshSessionId ?? ''}\0${tab.cwd ?? ''}\0${tab.title}\0${tab.model}`)
     .join('\n')
-type SharedSession = { id: number; runtime: string; runtime_session_id: string; native_thread_id?: string; session_uuid?: string; backend_key: string; title: string; model: string; status: string; cwd?: string; execution_cwd?: string; tokens?: { total?: number } }
+type SharedSession = { pa_main?: boolean; id: number; runtime: string; runtime_session_id: string; native_thread_id?: string; session_uuid?: string; backend_key: string; title: string; model: string; status: string; cwd?: string; execution_cwd?: string; tokens?: { total?: number } }
 // The workbench can list saved sessions while their DSH host is offline.
 export const dshOnline = writable(false)
 async function sharedSessions(): Promise<SharedSession[]> {
@@ -429,7 +430,7 @@ async function sharedSessions(): Promise<SharedSession[]> {
 function sharedTab(row: SharedSession): TabInfo {
   const nativeThreadId = runtimeNativeThread(row)
   return {
-    id: row.id, sharedRuntime: true, dshSessionId: row.runtime_session_id, transportKind: 'acp',
+    id: row.id, pa_main: row.pa_main, sharedRuntime: true, dshSessionId: row.runtime_session_id, transportKind: 'acp',
     backendKey: row.backend_key, title: row.title, model: row.model, cwd: row.execution_cwd ?? row.cwd, nativeThreadId,
     sessionId: nativeThreadId ?? row.runtime_session_id, tokens: row.tokens?.total,
     status: row.status === 'busy' ? 'busy' : row.status === 'starting' ? 'starting' : 'idle',
