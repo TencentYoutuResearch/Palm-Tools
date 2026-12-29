@@ -254,6 +254,7 @@ export function registerWorktreeApi(ctx, config = {}) {
     ledgerCache.clear()
     inflightLedgers.clear()
   }
+  const disposeInvalidation = ctx.on?.('kode/worktree-ledger-invalidated', invalidateLedgerCache)
   const makeSend = res => (status, value) => {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
     res.end(JSON.stringify(value))
@@ -431,5 +432,5 @@ export function registerWorktreeApi(ctx, config = {}) {
       send(200, { ...result, workspaceId: checkout.id, projectId: parents[checkout.id] })
     } catch (error) { send(error?.httpStatus ?? 400, { error: error.message }) }
   } })
-  return async () => { disposeLedger(); disposeAction(); disposeWorktrees(); await creator.close() }
+  return async () => { disposeInvalidation?.(); disposeLedger(); disposeAction(); disposeWorktrees(); await creator.close() }
 }

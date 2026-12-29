@@ -57,6 +57,12 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
     return provider.spawnTerminal(spec)
   } })
   let hubRead, hubSnapshot, hubExpires = 0
+  function invalidateHub() {
+    hubRead = undefined
+    hubSnapshot = undefined
+    hubExpires = 0
+  }
+  const disposeInvalidation = ctx.on?.('kode/agent-hub-invalidated', invalidateHub)
   function readHub() {
     if (hubExpires > Date.now()) return hubSnapshot
     if (hubRead) return hubRead
@@ -129,8 +135,7 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
           const before = scoped ? changedScope(await hub.read(), input) : undefined
           try { value = await hub.change(input) }
           finally {
-            hubRead = undefined
-            hubExpires = 0
+            invalidateHub()
             if (installs.includes(input.action)) {
               const after = changedScope(value, input)
               const owners = input.action === 'resolve-skill-conflict' ? input.botId
@@ -220,5 +225,5 @@ export function registerAgentHubApi(ctx, { hub, backend, service }) {
       return send(res, 200, { supported: true, goal: goalSnapshot(agent.session) })
     } catch (error) { return send(res, error.status ?? 400, { error: error.message }) }
   } })
-  return () => { access.close(); unregister?.(); return terminal.close() }
+  return () => { disposeInvalidation?.(); access.close(); unregister?.(); return terminal.close() }
 }

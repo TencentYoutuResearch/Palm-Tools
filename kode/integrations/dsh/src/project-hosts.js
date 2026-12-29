@@ -85,18 +85,39 @@ export class ProjectHosts {
     this.hosts = []; this.portals = new Map(); this.pending = new Map(); this.closingPortals = new Map(); this.saving = Promise.resolve(); this.closed = false; this.directoryCache = new Map(); this.directoryJobs = new Map(); this.dirtyDirectories = new Set()
     this.unified = config.backendClient ? new UnifiedHosts(config.backendClient) : undefined
     this.document = this.unified
+    this.hostsGeneration = 0
     this.localDirectoryJobs = new Map()
     this.saved = new Map()
     this.deployments = new Map()
   }
-  async load() {
+  async load({ cached = false } = {}) {
+    while (!cached || !(this.hostsLoadedUntil > Date.now())) {
+      const generation = this.hostsGeneration
+      if (!this.hostsLoading) {
+        this.hostsLoading = this.refreshHosts(generation).finally(() => { this.hostsLoading = undefined })
+      }
+      const refreshed = await this.hostsLoading
+      if (refreshed === this.hostsGeneration) return
+    }
+  }
+  invalidateHosts() {
+    this.hostsGeneration += 1
+    this.hostsLoadedUntil = 0
+  }
+  async refreshHosts(generation) {
     if (this.unified) {
       const state = await this.unified.read()
+      if (generation !== this.hostsGeneration) return generation
       const previous = this.hosts; this.hosts = state
       for (const host of previous) { const next = state.find(row => row.id === host.id); if (!next || next.token !== host.token || next.remote_port !== host.remote_port || next.host !== host.host) await this.disconnect(host.id) }
-      return
+    } else {
+      try {
+        const state = JSON.parse(await readFile(this.file, 'utf8'))
+        if (generation === this.hostsGeneration) this.hosts = state
+      } catch (e) { if (e.code !== 'ENOENT') throw e }
     }
-    try { this.hosts = JSON.parse(await readFile(this.file, 'utf8')) } catch (e) { if (e.code !== 'ENOENT') throw e }
+    if (generation === this.hostsGeneration) this.hostsLoadedUntil = Date.now() + 2000
+    return generation
   }
   async workspaceCatalog() {
     if (!this.config.backendClient) throw new Error('Kode workspace backend is required')
@@ -127,15 +148,6 @@ export class ProjectHosts {
       const temp = `${this.file}.${process.pid}.tmp`
       await writeFile(temp, JSON.stringify(this.hosts), { mode: 0o600 }); await rename(temp, this.file)
     }); return this.saving
-  }
-  async loadForRead() {
-    if (this.hostsLoadedUntil > Date.now()) return
-    if (!this.hostsLoading) {
-      this.hostsLoading = this.load().then(() => {
-        this.hostsLoadedUntil = Date.now() + 2000
-      }).finally(() => { this.hostsLoading = undefined })
-    }
-    await this.hostsLoading
   }
   async directory(current = 'local', { deferCold = false } = {}) {
     const client = this.config.backendClient
@@ -211,14 +223,7 @@ export class ProjectHosts {
         const job = this.localRecoveryJob
         return job && job.id === query.get('recovery') ? json(res, 200, job) : json(res, 404, { error: '找不到此次服务重启，请重新连接。' })
       }
-      if (this.document) {
-        if (req.method === 'GET') await this.loadForRead()
-        else {
-          await this.hostsLoading
-          this.hostsLoadedUntil = 0
-          await this.load()
-        }
-      }
+      if (this.document) await this.load({ cached: req.method === 'GET' })
       if (req.method === 'GET') {
         if (query.has('deployment')) return this.deploymentResponse(req, res, query.get('deployment'), query.get('events') === '1')
         if (query.get('view') === 'directory') return json(res, 200, await this.directory(current, { deferCold: query.get('fast') === '1' }))
@@ -305,7 +310,8 @@ export class ProjectHosts {
         const host = validateHost(input, this.hosts[index])
         if (this.unified) {
           await this.disconnect(host.id)
-          await this.unified.upsert(host); await this.load()
+          try { await this.unified.upsert(host) } finally { this.invalidateHosts() }
+          await this.load()
           return json(res, 200, { id: this.hosts.find(row => row.node_id === host.node_id || row.host === host.host)?.id ?? host.id, ...this.view(current) })
         }
         if (index >= 0) { await this.disconnect(host.id); this.hosts[index] = host } else this.hosts.push(host)
@@ -314,8 +320,12 @@ export class ProjectHosts {
       if (input.action === 'delete') {
         if (current !== 'local' && input.id === current) throw new Error('请先切换到此计算机，再移除当前主机。')
         const host = this.hosts.find(row => row.id === input.id)
-        if (this.unified) { if (!host) throw new Error('主机不存在，请刷新后重试。'); await this.disconnect(input.id); await this.unified.remove(host.node_id ?? host.id); await this.load() }
-        else { await this.disconnect(input.id); this.hosts = this.hosts.filter(row => row.id !== input.id); await this.save() }
+        if (this.unified) {
+          if (!host) throw new Error('主机不存在，请刷新后重试。')
+          await this.disconnect(input.id)
+          try { await this.unified.remove(host.node_id ?? host.id) } finally { this.invalidateHosts() }
+          await this.load()
+        } else { await this.disconnect(input.id); this.hosts = this.hosts.filter(row => row.id !== input.id); await this.save() }
         return json(res, 200, this.view(current))
       }
       if (input.action === 'connect') {
@@ -368,6 +378,7 @@ export class ProjectHosts {
         const deployed = await (this.config.deployRemote ?? deployRemote)(host, this.config, { signal: job.controller.signal, progress })
         job.controller.signal.throwIfAborted()
         progress('save', 'running', '保存主机并检查连接')
+        if (this.unified) this.invalidateHosts()
         await this.load()
         const same = this.hosts.find(row => row.node_id === deployed.node_id || row.id === deployed.node_id) ?? previous ?? this.hosts.find(row => row.host === host.host && row.port === host.port)
         const record = this.unified ? (same ?? { ...deployed, id: deployed.node_id ?? randomUUID() }) : { ...deployed, id: same?.id ?? randomUUID() }

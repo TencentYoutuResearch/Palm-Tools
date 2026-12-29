@@ -315,6 +315,7 @@ export function installSessionCreator(ctx, backend, nodeId) {
           ...(input.task_id ? { task_id: input.task_id } : {}),
           request_id: `sc-${key.slice(0, 32)}`,
         })
+        ctx.emit?.('kode/worktree-ledger-invalidated')
         const wtPath = wtCreated.path ?? wtCreated.worktree?.path
         if (!wtPath) throw new Error('Backend did not return a worktree path')
         const checkout = (await registry.resolveByPath?.(wtPath)) ?? await registry.create(wtPath)
