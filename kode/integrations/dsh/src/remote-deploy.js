@@ -1,6 +1,7 @@
 /** DSH is a frontend: the shared bridge deployment job does all core work.
  * Only the DSH web install step remains here, and it uses the bridge's
  * admin exec/upload primitives (no ssh argv, no remote orchestration). */
+import { buildAgentClient } from '../scripts/build-agent-client.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
@@ -111,28 +112,13 @@ async function resolveDshVersion(config) {
   }
   return DEFAULT_DSH_VERSION
 }
-// Installed hosts ship the compiled client without the development toolchain.
-// Source checkouts rebuild so local changes are included in the SSH payload.
-async function stageAgentClient(outputDir) {
-  try {
-    import.meta.resolve('esbuild')
-  } catch (error) {
-    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
-    await mkdir(outputDir, { recursive: true })
-    await copyFile(join(pluginRoot, 'lib/agent-client.js'), join(outputDir, 'agent-client.js'))
-    return
-  }
-  const { buildAgentClient } = await import('../scripts/build-agent-client.js')
-  await buildAgentClient(outputDir)
-}
-
 async function buildPayload(local, { signal, run, dshVersion }) {
   const bundle = join(local, 'bundle')
   await mkdir(join(bundle, 'plugin'), { recursive: true })
   const sourceArchive = join(local, 'plugin.tar.gz')
   await run('tar', ['-czf', sourceArchive, ...tarCreateFlags, '--exclude=node_modules', '--exclude=assets/remote', '-C', pluginRoot, 'package.json', 'src', 'assets', 'packages', 'locale', 'scripts/build-remote.js', 'scripts/build-agent-client.js', 'scripts/i18n-table.js', 'scripts/repair-inbox-history.py', 'cordis.patch.yml', 'cordis.remote.patch.yml', 'README.md'], { signal, env: tarCreateEnv })
   await run('tar', ['-xzf', sourceArchive, '-C', join(bundle, 'plugin')], { signal })
-  await stageAgentClient(join(bundle, 'plugin/lib'))
+  await buildAgentClient(join(bundle, 'plugin/lib'))
   const manifestPath = join(bundle, 'plugin/package.json'), manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
   if (manifest.bundledDependencies?.length) {
     for (const entry of await readdir(join(bundle, 'plugin/packages'), { withFileTypes: true })) {

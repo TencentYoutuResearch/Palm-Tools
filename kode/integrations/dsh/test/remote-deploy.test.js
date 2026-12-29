@@ -222,7 +222,7 @@ test('SSH deployment plugin archive can load project-hosts.js and unified-hosts.
   await runProcess('tar', replay)
   await runProcess('tar', ['-xzf', archive, '-C', extracted])
   await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(extracted, 'node_modules'), 'dir')
-  // The desktop plugin ships a built client and no development dependencies.
+  // Rebuild from the shipped sources without development dependencies.
   const pluginUrl = pathToFileURL(await realpath(extracted) + '/').href
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -233,8 +233,6 @@ test('SSH deployment plugin archive can load project-hosts.js and unified-hosts.
     },
   })
   t.after(() => hooks.deregister())
-  await mkdir(join(extracted, 'lib'))
-  await writeFile(join(extracted, 'lib/agent-client.js'), 'packaged client')
   const mod = await import(pathToFileURL(join(extracted, 'src/project-hosts.js')).href)
   assert.equal(typeof mod.registerProjectHosts, 'function')
   const unified = await import(pathToFileURL(join(extracted, 'src/unified-hosts.js')).href)
@@ -250,7 +248,7 @@ test('SSH deployment plugin archive can load project-hosts.js and unified-hosts.
   }
   await packaged.deployRemote(deploymentHost({ name: 'Builder', host: 'builder.example' }),
     { backendClient: mockClient([]) }, { run: inspectPayload, progress() {} })
-  assert.equal(client, 'packaged client')
+  assert.match(client, /transport\.archiveFolders/)
 })
 
 test('a failed deployment short circuits the step list instead of showing later green checks', async () => {
