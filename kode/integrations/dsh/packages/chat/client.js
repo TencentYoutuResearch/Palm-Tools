@@ -21,15 +21,20 @@ window.__ModuleLoader__.load({
   return { used, total, ...coordinate }
 }
 
+const KODE_CONTEXT_USAGE_KIND = 'kode-context-usage'
+const KODE_CONTEXT_USAGE_ID = 'context'
+// Conversation assembler keys are encoded as kind length, kind, then id.
+const KODE_CONTEXT_USAGE_KEY = `${KODE_CONTEXT_USAGE_KIND.length}:${KODE_CONTEXT_USAGE_KIND}${KODE_CONTEXT_USAGE_ID}`
+
 /** Retain native context telemetry as a hidden Chat node, including on older Hosts. */
 function registerKodeContextUsage(ctx) {
   const sample = (event, previous) => nativeContextUsage(event, previous)
   ctx.uiConversation.events.register({
-    kind: 'kode-context-usage', target: 'chat',
-    match: { 'plugin:kode/native-event': event => sample(event) ? { id: 'context', role: 'start' } : null },
+    kind: KODE_CONTEXT_USAGE_KIND, target: 'chat',
+    match: { 'plugin:kode/native-event': event => sample(event) ? { id: KODE_CONTEXT_USAGE_ID, role: 'start' } : null },
     start: (_context, match) => ({ seq: match.event.seq, usage: sample(match.event) }),
     update: (context, match) => context.state.seq > match.event.seq ? context.state : { seq: match.event.seq, usage: sample(match.event, context.state.usage) },
-    buildViewNode: context => chatNode(context, 'kode-context-usage', context.state.seq, context.state.usage, { visibility: 'hidden', groupTree: 'turn' }),
+    buildViewNode: context => chatNode(context, KODE_CONTEXT_USAGE_KIND, context.state.seq, context.state.usage, { visibility: 'hidden', groupTree: 'turn' }),
   })
 }
 /** Multiple native replies may share a canonical step while tools are in flight.
@@ -2798,12 +2803,13 @@ var module = { exports: {} };
 			const historyEdits = useProjection("kodeHistoryEdits");
 			const visible = (key) => historySeqVisible(historyEdits, nodeStore.get(key)?.anchorSeq);
 			const order = (0, react.useMemo)(() => historyEdits?.length ? rawOrder.filter(visible) : rawOrder, [rawOrder, historyEdits, nodeStore]);
+			const duplicateWrappers = (0, react.useMemo)(() => historicalKodeWrappers(order, nodeStore), [order, nodeStore]);
 			const entries = (0, react.useMemo)(() => {
-				if (!groupedView) return order.map(key => ({ kind: "node", key }));
-				if (!historyEdits?.length) return groupedView.entries;
-				return groupedView.entries.filter(entry => entry.kind === "node" ? visible(entry.key) :
+				if (!groupedView) return order.filter(key => !duplicateWrappers.has(key)).map(key => ({ kind: "node", key }));
+				if (!historyEdits?.length && !duplicateWrappers.size) return groupedView.entries;
+				return groupedView.entries.filter(entry => entry.kind === "node" ? !duplicateWrappers.has(entry.key) && visible(entry.key) :
 					groupedView.groupSource(entry.key)?.getSnapshot()?.members.some(member => visible(member.key)));
-			}, [groupedView, order, historyEdits, nodeStore]);
+			}, [groupedView, order, historyEdits, nodeStore, duplicateWrappers]);
 			const deferCompletedTurns = usePresentation((policy) => policy.collapseTiming === "next-input");
 			const transcriptView = usePresentation((policy) => policy.mode);
 			const navigation = useChat((s) => s.navigation.items());
@@ -10243,8 +10249,7 @@ if (turn?.status !== "closed") return null;
 			const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null;
 			const projectedContext = useProjection("kodeContextUsage");
 const contextNodes = useChat(snapshot => snapshot.nodes);
-const contextKey = useChat(snapshot => snapshot.nodes.values().find(node => node.kind === "kode-context-usage")?.key);
-const contextSource = contextNodes.source(contextKey ?? "kode-context-unavailable");
+const contextSource = contextNodes.source(KODE_CONTEXT_USAGE_KEY);
 const sampledContext = (0, react.useSyncExternalStore)(contextSource.subscribe, contextSource.getSnapshot)?.data;
 const nativeContext = sampledContext && (sampledContext.seq ?? -1) >= (projectedContext?.seq ?? -1) ? sampledContext : projectedContext ?? sampledContext;
 const pressure = useProjection("contextPressure");
@@ -10467,10 +10472,47 @@ function resolveKodeSessionTool(toolName, fields) {
   }
   return matched
 }
-function isTopLevelSessionTool(root) {
+function kodeMcpCommandTool(item) {
+  let input = item.input ?? item.rawInput
+  if (typeof input === 'string') {
+    try { input = JSON.parse(input) } catch { return null }
+  }
+  if ([item.command, input?.command, input?.cmd].some(value => typeof value === 'string')) return null
+  const servers = [item.server, item.ServerName, input?.server, input?.ServerName].filter(Boolean)
+  if (servers.some(server => server !== 'kode')) return null
+  const titleTool = /^MCP Tool (kode_[a-z0-9_]+)$/.exec(item.title)?.[1]
+  const names = [item.tool, item.name, item.ToolName, input?.tool, input?.name, input?.ToolName].filter(Boolean)
+  if (titleTool && names.length) {
+    const qualified = 'mcp__kode__' + titleTool
+    if ((servers.length || names.includes(qualified)) &&
+        names.every(name => name === titleTool || name === 'call_mcp_tool' || name === qualified)) return titleTool
+  }
+  if (!servers.length || !names.includes('call_mcp_tool')) return null
+  const tools = names.filter(name => name !== 'call_mcp_tool').map(name => String(name).replace(/^mcp__kode__/, ''))
+  const tool = tools[0]
+  return /^kode_[a-z0-9_]+$/.test(tool) && tools.every(name => name === tool) ? tool : null
+}
+function kodeToolFingerprint(name, args) {
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args) } catch { return null }
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+  const normalize = value => Array.isArray(value) ? value.map(normalize)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, normalize(value[key])]))
+      : value
+  return JSON.stringify([name, normalize(args)])
+}
+function kodeMcpCommandFingerprint(item) {
+  const name = kodeMcpCommandTool(item)
+  if (!name) return null
+  let input = item.input ?? item.rawInput
+  if (typeof input === 'string') input = JSON.parse(input)
+  return kodeToolFingerprint(name, input?.arguments ?? input?.Arguments ?? input?.args ?? item.arguments ?? item.Arguments ?? item.args)
+}
+function sessionToolFields(root) {
   const call = root?.call ?? root;
   const toolName = call?.name ?? root?.name;
-  if (toolName === "ask_user_question") return true;
   let parsedRaw;
   const readRaw = () => {
     if (parsedRaw !== undefined) return parsedRaw;
@@ -10498,7 +10540,42 @@ function isTopLevelSessionTool(root) {
     const fallback = readRaw();
     return fallback && Object.hasOwn(fallback, key) ? fallback[key] : undefined;
   };
-  return ["send", "create"].includes(resolveKodeSessionTool(toolName, readArg));
+  return { toolName, readArg };
+}
+function isTopLevelSessionTool(root) {
+  const { toolName, readArg } = sessionToolFields(root);
+  return toolName === "ask_user_question" || ["send", "create"].includes(resolveKodeSessionTool(toolName, readArg));
+}
+function historicalKodeWrappers(order, nodes) {
+  const duplicates = new Set();
+  const pending = new Map();
+  for (const nodeKey of order) {
+    const node = nodes.get(nodeKey);
+    if (node?.kind !== "tool-call") continue;
+    const turn = locationCoordinates(node.location).turn;
+    if (turn === undefined) continue;
+    const root = node.data.root;
+    const { toolName, readArg } = sessionToolFields(root);
+    if (toolName === "kode_native_commandExecution" && !root.isError) {
+      const item = Object.fromEntries(["title", "command", "input", "rawInput", "server", "ServerName", "tool", "name", "ToolName", "arguments", "Arguments", "args"]
+        .map(key => [key, readArg(key)]));
+      const fingerprint = kodeMcpCommandFingerprint(item);
+      if (!fingerprint) continue;
+      const key = JSON.stringify([turn, fingerprint]);
+      const wrappers = pending.get(key) ?? [];
+      wrappers.push(nodeKey);
+      pending.set(key, wrappers);
+    } else if (toolName === "kode_sessions_create" || toolName === "kode_sessions_send") {
+      const fingerprint = kodeToolFingerprint(toolName, root.call?.argsRaw ?? root.argsRaw);
+      if (!fingerprint) continue;
+      const key = JSON.stringify([turn, fingerprint]);
+      const wrappers = pending.get(key);
+      const wrapper = wrappers?.pop();
+      if (wrapper !== undefined) duplicates.add(wrapper);
+      if (!wrappers?.length) pending.delete(key);
+    }
+  }
+  return duplicates;
 }
 		//#endregion
 		//#region lib/types/client/conversation-nodes/event-projection.js

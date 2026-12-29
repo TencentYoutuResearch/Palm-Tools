@@ -352,3 +352,47 @@ test('chat history auto-loads an older page at the top and on mobile pull-down',
     assert.match(text, /overscroll-behavior-y:contain/)
   }
 })
+
+test('historical chat entries pair ACP wrappers one-to-one by turn and arguments', () => {
+  const helpers = source.slice(source.indexOf('function locationCoordinates'), source.indexOf('//#endregion', source.indexOf('function historicalKodeWrappers')))
+  const scope = vm.createContext({})
+  vm.runInContext(helpers, scope)
+  const entriesStart = source.indexOf('const duplicateWrappers =')
+  const entriesEnd = source.indexOf('const deferCompletedTurns', entriesStart)
+  const selectEntries = vm.compileFunction(source.slice(entriesStart, entriesEnd) + 'return entries;', [
+    'order', 'nodeStore', 'historicalKodeWrappers', 'groupedView', 'historyEdits', 'visible', 'react',
+  ])
+  const node = (key, name, args, turn = 1) => ({
+    key, kind: 'tool-call', location: { kind: 'step', turn: { turn }, step: { step: 1 } },
+    data: { root: { call: { name, argsRaw: JSON.stringify(args) } } },
+  })
+  const wrap = (key, name, args, { server = 'kode', turn = 1, failed = false } = {}) => {
+    const wrapper = node(key, 'kode_native_commandExecution', { title: 'MCP Tool ' + name, input: { ServerName: server, ToolName: name, Arguments: args } }, turn)
+    wrapper.data.root.isError = failed
+    return wrapper
+  }
+  const create = 'kode_sessions_create', send = 'kode_sessions_send'
+  const nodes = [
+    wrap('create-wrapper', create, { title: 'First', nested: { b: 2, a: 1 } }),
+    node('send-wrapper', 'kode_native_commandExecution', { title: 'MCP Tool ' + send, ServerName: 'kode', ToolName: send, Arguments: { session_id: 'peer' } }),
+    node('create', create, { nested: { a: 1, b: 2 }, title: 'First' }),
+    node('send', send, { session_id: 'peer' }),
+    node('second-create', create, { title: 'Second' }),
+    node('second-send', send, { session_id: 'another-peer' }),
+    wrap('external', send, { session_id: 'peer' }, { server: 'external' }),
+    node('external-neighbor', send, { session_id: 'peer' }),
+    wrap('older-turn', send, { session_id: 'peer' }),
+    node('new-turn', send, { session_id: 'peer' }, 2),
+    wrap('mismatched', create, { title: 'Different' }, { turn: 2 }),
+    wrap('failed', create, { title: 'Same' }, { turn: 2, failed: true }),
+    node('independent', create, { title: 'Same' }, 2),
+    wrap('standalone', create, { title: 'Standalone' }, { turn: 2 }),
+  ]
+  const order = nodes.map(node => node.key)
+  const nodeStore = new Map(nodes.map(node => [node.key, node]))
+  const grouped = { entries: order.map(key => ({ key, kind: 'node' })) }
+  for (const groupedView of [undefined, grouped]) {
+    const entries = selectEntries(order, nodeStore, scope.historicalKodeWrappers, groupedView, [], () => true, { useMemo: compute => compute() })
+    assert.deepEqual(entries.map(entry => entry.key), order.filter(key => !['create-wrapper', 'send-wrapper'].includes(key)))
+  }
+})
