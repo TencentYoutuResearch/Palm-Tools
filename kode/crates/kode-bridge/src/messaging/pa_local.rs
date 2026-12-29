@@ -18,7 +18,7 @@ use super::Hub;
 use crate::{ApiError, Ctx};
 
 mod experience;
-pub(crate) use experience::{incognito, incognito_message, close_incognito, reconcile, register_incognito, is_incognito};
+pub(crate) use experience::{private_upload, private_preview, incognito, incognito_message, close_incognito, reconcile, register_incognito, is_incognito};
 pub(super) use experience::learn;
 use experience::*;
 
@@ -361,6 +361,28 @@ fn active_contact(contact: &kode_relay_protocol::PaPartnerContact) -> bool {
     !matches!(contact.status.as_str(), "completed" | "replied" | "rejected" | "expired")
 }
 
+fn workspace_names(rows: &[Value]) -> Vec<String> {
+    use kode_relay_protocol::pa_display_name;
+    use std::path::Path;
+
+    let mut seen = std::collections::HashSet::new();
+    rows.iter().filter_map(|row| {
+        if row["is_worktree"] == true || row["parent_workspace_id"].is_string() {
+            return None;
+        }
+        let path = row["path"].as_str().unwrap_or_default().replace('\\', "/");
+        if ["/kode/worktrees/", "/tmp/", ".kode-trash-"].iter().any(|part| path.contains(part))
+            || (!path.is_empty() && super::worktrees::linked_root(Path::new(&path)).is_some())
+        {
+            return None;
+        }
+        let name = row["name"].as_str().and_then(pa_display_name).or_else(|| {
+            pa_display_name(Path::new(&path).file_name()?.to_str()?)
+        })?;
+        seen.insert(name.to_owned()).then(|| name.to_owned())
+    }).collect()
+}
+
 pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     use kode_relay_protocol::{PaPartnerSummary, PaPartnerTask};
 
@@ -369,9 +391,12 @@ pub(crate) fn device_summary(ctx: &Ctx, device_id: &str) -> DeviceStateSummary {
     let mut summary = DeviceStateSummary {
         device_id: device_id.into(),
         online: true,
-        workspaces: workspaces.into_iter()
-            .filter_map(|row| row["name"].as_str().or_else(|| row["id"].as_str()).map(str::to_owned))
-            .collect(),
+        device_name: hub.iter().map(|h| h.node_id()).chain([device_id])
+            .filter_map(|id| ctx.hosts.get(id))
+            .find_map(|host| kode_relay_protocol::pa_display_name(&host.display_name).map(str::to_owned))
+            .or_else(|| kode_relay_protocol::pa_display_name(&crate::cloud_sync::host_name()).map(str::to_owned)),
+        os_arch: Some(crate::cloud_sync::node_os_arch()),
+        workspaces: workspace_names(&workspaces),
         ..Default::default()
     };
     let Some(hub) = hub else { return summary };
@@ -685,7 +710,10 @@ pub(crate) async fn state(Extension(ctx): Extension<Arc<Ctx>>) -> Result<Json<Va
 
 #[derive(Deserialize)]
 pub(crate) struct MessageRequest {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<kode_relay_protocol::PaAttachmentRef>,
     mode: Option<String>,
+    #[serde(default)]
     text: String,
     client_msg_id: String,
     context_proposal_id: Option<String>,
@@ -699,7 +727,7 @@ pub(crate) async fn message(
     Extension(ctx): Extension<Arc<Ctx>>,
     Json(input): Json<MessageRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    if input.text.trim().is_empty()
+    if (input.text.trim().is_empty() && input.attachments.is_empty())
         || input.text.len() > 64 * 1024
         || input.client_msg_id.trim().is_empty()
         || input.client_msg_id.len() > 200
@@ -709,6 +737,7 @@ pub(crate) async fn message(
     let local = LocalStore::open(&ctx)?;
     kode_relay_protocol::InputMode::parse(input.mode.as_deref()).map_err(ApiError::BadRequest)?;
     let proposed = PaInboxMessage {
+        attachments: input.attachments,
         mode: input.mode,
         message_id: uuid::Uuid::new_v4().to_string(),
         client_msg_id: input.client_msg_id,
@@ -719,10 +748,29 @@ pub(crate) async fn message(
         model: input.model,
         reasoning_effort: input.reasoning_effort,
     };
+    if !proposed.attachments.is_empty() {
+        crate::attachments::validate(&crate::attachments::root(), &proposed.attachments)?;
+        if local.hub.is_none() { return Err(ApiError::BadRequest("pa_attachments_offline".into())); }
+    }
     let id = enqueue(&local.store, proposed.clone()).await?;
     let mut proposed = proposed;
     proposed.message_id = id.clone();
     let receipt = match &local.hub {
+        Some(hub) if !proposed.attachments.is_empty() => {
+            match dispatch(&ctx, hub, &proposed).await {
+                Ok(receipt) => Some(receipt),
+                Err(error) => {
+                    // Host files expire. Do not let a failed upload turn into a delayed send.
+                    let _write = WRITES.lock().await;
+                    let (revision, mut state) = load(&local.store)?;
+                    if !state.receipts.contains_key(&id) {
+                        state.inbox.retain(|item| item.message_id != id);
+                        save(&local.store, revision, &state)?;
+                    }
+                    return Err(error);
+                }
+            }
+        }
         Some(hub) => dispatch(&ctx, hub, &proposed).await.ok(),
         None => None,
     };
@@ -932,11 +980,16 @@ async fn compile_pa_system_prompt(ctx: &Ctx, profile: &PaCognitiveProfile) -> St
     }).unwrap_or_default();
     devices.retain(|device| device.device_id != local.device_id);
     devices.insert(0, local);
-    let roster = devices.into_iter().map(|device| json!({
-        "device_id": device.device_id,
-        "online": device.online,
-        "partners": device.partners,
-    })).collect::<Vec<_>>();
+    let roster = devices.into_iter().map(|device| {
+        let mut row = json!({"online": device.online, "partners": device.partners});
+        if uuid::Uuid::parse_str(device.device_id.trim()).is_err() {
+            row["device_id"] = json!(device.device_id);
+        }
+        if let Some(name) = device.device_name.as_deref().and_then(kode_relay_protocol::pa_display_name) {
+            row["device_name"] = json!(name);
+        }
+        row
+    }).collect::<Vec<_>>();
     let proposals = hub.as_ref().and_then(|hub| super::ext::pa_proposals(hub, true).ok())
         .unwrap_or_default().into_iter().take(5).map(|proposal| json!({
             "id": proposal.id, "category": proposal.category,
@@ -1080,6 +1133,7 @@ async fn apply_runtime(
 async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result<Value, ApiError> {
     use crate::hosted_sessions as hosted;
     let _dispatch = DISPATCH.lock().await;
+    crate::attachments::validate(&crate::attachments::root(), &message.attachments)?;
     sync_profile(ctx, &hub.store).await?;
     let state = {
         let _write = WRITES.lock().await;
@@ -1131,7 +1185,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
         let Json(mut session) = hosted::get_session_route(Extension(ctx.clone()), Path(id.clone())).await?;
         let send = |mode| hosted::post_input_route(
             Extension(ctx.clone()), Path(id.clone()),
-            Json(crate::InputReq { text: Some(prompt.clone()), bytes_b64: None, mode }),
+            Json(crate::InputReq { attachments: message.attachments.clone(), text: Some(prompt.clone()), bytes_b64: None, mode }),
         );
         let fallback = message.mode.as_deref() == Some("steer") && session["steering_available"] == false;
         let mut sent = send(if fallback { Some("queue".into()) } else { message.mode.clone() }).await;
@@ -1166,6 +1220,7 @@ async fn dispatch(ctx: &Arc<Ctx>, hub: &Hub, message: &PaInboxMessage) -> Result
                 "idempotency_key": format!("pa-message-{}", message.message_id),
                 "title": super::pa_identity::name(ctx),
                 "prompt": prompt,
+                "attachments": message.attachments,
                 "backend_key": routed_key(&backend, runtime),
                 "runtime": runtime.unwrap_or("headless"),
                 "model": model,
@@ -1214,7 +1269,7 @@ async fn enqueue(store: &super::store::Store, message: PaInboxMessage) -> Result
         .iter()
         .find(|old| old.client_msg_id == message.client_msg_id)
     {
-        if old.text != message.text || old.mode != message.mode
+        if old.attachments != message.attachments || old.text != message.text || old.mode != message.mode
             || old.target_device_id != message.target_device_id
             || old.context_proposal_id != message.context_proposal_id
             || old.backend_key != message.backend_key
@@ -1978,6 +2033,26 @@ mod tests {
     use kode_relay_protocol::PaPrivateScopeKind;
 
     #[test]
+    fn workspace_labels_skip_ids_duplicates_and_ephemeral_paths() {
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let linked = tempfile::tempdir_in(".").unwrap();
+        std::fs::write(linked.path().join(".git"), "gitdir: elsewhere").unwrap();
+        let rows = [
+            json!({"id": id}), json!({"name": id, "path": "/projects/zeta"}),
+            json!({"name": " alpha ", "path": "/projects/beta"}),
+            json!({"name": "local-id", "path": "/projects/zeta"}),
+            json!({"path": format!("/projects/{id}")}),
+            json!({"name": "linked", "path": linked.path()}),
+            json!({"name": "child", "parent_workspace_id": id}),
+            json!({"name": "marked", "is_worktree": true}),
+            json!({"path": "/private/tmp/temp"}), json!({"path": "/tmp/temp"}),
+            json!({"path": "/home/.local/share/kode/worktrees/foo"}),
+            json!({"path": "/projects/.kode-trash-old"}),
+        ];
+        assert_eq!(workspace_names(&rows), ["zeta", "alpha"]);
+    }
+
+    #[test]
     fn pa_local_effective_tokens_exclude_cached_input() {
         assert_eq!(effective_tokens(&crate::TokensDto {
             total: 140, input: 100, output: 40, cached: 60,
@@ -2290,6 +2365,7 @@ pub(crate) async fn review_local(
     let proposal = super::ext::pa_review(hub, id, &input.action, input.expected_version)?;
     if input.action == "discuss_with_pa" {
         let proposed = PaInboxMessage {
+            attachments: vec![],
             mode: None,
             message_id: uuid::Uuid::new_v4().to_string(),
             client_msg_id: uuid::Uuid::new_v4().to_string(),
@@ -2499,6 +2575,7 @@ pub(super) async fn deliver_git_delta(ctx: Arc<Ctx>, hub: Arc<Hub>) -> Result<()
         Extension(ctx),
         Path(id.clone()),
         Json(crate::InputReq {
+            attachments: vec![],
             text: Some(delta),
             bytes_b64: None,
             mode: None,

@@ -434,6 +434,8 @@ test('each 伙伴 binds its own WeCom bot: routing by bot, first sender adopted,
   assert.deepEqual(spec.on, { topic: 'wecom/mention', match: { bot_id: 'aib-alpha' } })
   assert.equal(spec.policy.permission, 'default')
   assert.equal(spec.policy.coalesce_secs, 0)
+  assert.equal(spec.policy.carry_last_summary, false)
+  assert.match(spec.do, /仅回答当前企微消息/)
   assert.equal(spec.policy.post_to_wecom, undefined, 'replies go back to the chat the message came from')
   assert.equal(a.wecom.phase, 'connected')
 

@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { buildAgentClient, stageAgentClient } from './build-agent-client.js'
+
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const targets = {
   'darwin-arm64': 'aarch64-apple-darwin',
@@ -42,6 +44,7 @@ await run(process.execPath, [join(root, 'scripts/build-remote.js'), '--target', 
 const destination = join(root, 'dist')
 await rm(destination, { recursive: true, force: true })
 await mkdir(destination, { recursive: true })
+await buildAgentClient()
 const staging = await mkdtemp(join(tmpdir(), 'kode-dsh-bundle-'))
 const packageRoot = join(staging, 'package')
 const includedRoots = new Set(['assets', 'locale', 'packages', 'scripts', 'src'])
@@ -65,6 +68,7 @@ try {
   // the private UI packages as bundled dependencies instead of local links.
   const manifestPath = join(packageRoot, 'package.json')
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  await stageAgentClient(packageRoot, manifest)
   manifest.bundledDependencies = []
   for (const [name, spec] of Object.entries(manifest.dependencies)) {
     if (!spec.startsWith('file:packages/')) continue

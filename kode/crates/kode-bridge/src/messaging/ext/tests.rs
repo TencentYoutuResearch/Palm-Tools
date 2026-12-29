@@ -1519,7 +1519,7 @@ async fn a_helper_a_restart_cut_off_is_reported_to_its_parent_and_still_conclude
         {"key":"log:9","kind":"session.status","payload":{"status":"idle","restart_interrupted":"resume_failed","error":"no rollout found for thread id 7"}}
     ]));
     let blocked = messages_to(&s, &lead.principal, "the failed continuation", |m| m.source.session_id == failed.key).await;
-    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：no rollout found for thread id 7\n下次应用启动时 Kode 会再试一次；也可以用 kode_sessions_send 让它继续，或重新派发、自行接手。");
+    assert_eq!(blocked.content, "【子会话受阻 · 调研-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：no rollout found for thread id 7\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手。");
 
     // With automatic continuation off, the receipt does not promise one.
     crate::messaging::integrations::change(&s.hub, crate::messaging::integrations::Change { auto_resume_interrupted: Some(false), ..Default::default() }).unwrap();
@@ -1551,28 +1551,163 @@ async fn a_helper_turn_that_ends_without_a_conclusion_is_reported_as_blocked() {
 }
 
 #[tokio::test]
-async fn a_continuation_the_host_could_not_run_is_reported_once_per_host_boot() {
+async fn a_continuation_the_host_could_not_run_is_deduplicated_by_error_fingerprint() {
     let s = server().await;
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let _host = host(s.ctx.clone(), recorded.clone());
     let lead = lead(&s).await;
     let helper = dispatch(&s, &lead, "resume-1").await;
     let url = format!("{}/api/v1/messaging/runtime/resume-failed", s.url);
-    let report = |session: &str, boot: u64| reqwest::Client::new().post(&url).bearer_auth(ADMIN)
+    let report = |session: &str, boot: u64, attempt: u64| reqwest::Client::new().post(format!("{url}?attempt={attempt}")).bearer_auth(ADMIN)
         .json(&json!({"runtime":"gui","session_id":session,"error":"cannot open the session","boot":boot}));
     assert_eq!(reqwest::Client::new().post(&url).json(&json!({"runtime":"gui","session_id":helper.native,"error":"e","boot":1})).send().await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED);
-    assert_eq!(report("gui:unknown", 1).send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
-    report(&helper.native, 7).send().await.unwrap().error_for_status().unwrap();
+    assert_eq!(report("gui:unknown", 1, 0).send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
+    report(&helper.native, 7, 0).send().await.unwrap().error_for_status().unwrap();
     let receipt = messages_to(&s, &lead.principal, "the unfinished continuation", |m| m.source.session_id == helper.key).await;
     assert_eq!(receipt.in_reply_to.as_deref(), Some(helper.assignment.as_str()));
-    assert_eq!(receipt.content, "【子会话受阻 · 调研-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：cannot open the session\n下次应用启动时 Kode 会再试一次；也可以用 kode_sessions_send 让它继续，或重新派发、自行接手。");
+    assert_eq!(receipt.content, "【子会话受阻 · 调研-构建】应用重启后 Kode 试图让「Fixture」继续被中断的这一轮，但没有成功：cannot open the session\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手。");
     assert_eq!(s.hub.ext.store.last_lifecycle_event(helper.id).unwrap().unwrap().kind, "session.resume_failed", "the attempt is part of the session's event log");
-    // The same boot reporting again is the same attempt; a later boot is a new one.
-    report(&helper.native, 7).send().await.unwrap().error_for_status().unwrap();
+    // A new Host boot with the same error fingerprint is still the same failure.
+    report(&helper.native, 8, 0).send().await.unwrap().error_for_status().unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(reports(&s, &helper).len(), 1);
-    report(&helper.native, 8).send().await.unwrap().error_for_status().unwrap();
-    messages_to(&s, &lead.principal, "the second boot's attempt", |m| m.source.session_id == helper.key && reports(&s, &helper).len() == 2).await;
+    assert_eq!(s.hub.ext.store.last_resume_failure(helper.id).unwrap().unwrap()["attempt"], 0);
+    // An explicit retry advances the attempt and may notify again.
+    report(&helper.native, 9, 1).send().await.unwrap().error_for_status().unwrap();
+    messages_to(&s, &lead.principal, "the explicit retry", |m| m.source.session_id == helper.key && reports(&s, &helper).len() == 2).await;
+}
+
+#[tokio::test]
+async fn an_open_task_uses_the_task_channel_and_a_closed_task_never_falls_back_to_the_helper() {
+    let s = server().await;
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let _host = host(s.ctx.clone(), recorded.clone());
+    let lead = lead(&s).await;
+    let helper = dispatch(&s, &lead, "task-channel").await;
+    let (_, roster) = super::super::bots::roster(&s.hub).unwrap();
+    let bot = roster.bots[0].id.clone();
+    let (status, task) = tasks(&s, json!({"action":"upsert","task":{
+        "bot":bot,"title":"Board task","session":{"runtime":"gui","session_id":helper.native}
+    }})).await;
+    assert!(status.is_success(), "{task}");
+    let task_id = task["task"]["id"].as_str().unwrap().to_owned();
+    let url = format!("{}/api/v1/messaging/runtime/resume-failed?attempt=0", s.url);
+    let report = |error: &str| reqwest::Client::new().post(&url).bearer_auth(ADMIN)
+        .json(&json!({"runtime":"gui","session_id":helper.native,"error":error,"boot":11}));
+    report("board resume failure").send().await.unwrap().error_for_status().unwrap();
+    let notice = messages_to(&s, &lead.principal, "the board resume failure", |m| m.content.contains("board resume failure")).await;
+    assert!(notice.content.contains("【任务 · Board task】"), "{}", notice.content);
+    assert!(notice.content.contains("续跑失败"), "{}", notice.content);
+    let task_notices = s.hub.store.messages().unwrap().into_iter()
+        .filter(|m| m.content.contains("board resume failure")).count();
+    assert_eq!(task_notices, 1, "the open task gets one task-channel notice");
+    assert_eq!(s.hub.ext.store.last_resume_failure(helper.id).unwrap().unwrap()["fingerprint"].as_str().map(str::len), Some(16));
+
+    let (status, _) = tasks(&s, json!({"action":"upsert","task":{"id":task_id,"status":"cancelled"}})).await;
+    assert!(status.is_success());
+    report("after board cancel").send().await.unwrap().error_for_status().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(s.hub.store.messages().unwrap().iter().all(|m| !m.content.contains("after board cancel")),
+        "a closed board task must not fall back to the historical helper channel");
+}
+
+#[tokio::test]
+async fn restart_recovery_check_blocks_closed_tasks_and_terminal_lifecycle_states() {
+    let s = server().await;
+    let work = tempfile::tempdir().unwrap();
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude"}), work.path()).await;
+    let bot = kit["saved_id"].as_str().unwrap().to_owned();
+    let workspaces = s.hub.store.document("workspaces").unwrap();
+    let workspace_revision = workspaces["revision"].as_u64().unwrap_or(0);
+    let mut workspace_value = workspaces["value"].clone();
+    if !workspace_value.is_object() {
+        workspace_value = json!({
+            "version": 2,
+            "tables": {"workspaces": {}},
+            "global": {"initialized": true, "workspaceIds": [], "archivedSessionIds": [], "pinnedSessionIds": []}
+        });
+    }
+    if !workspace_value["global"].is_object() {
+        workspace_value["global"] = json!({"initialized": true, "workspaceIds": [], "archivedSessionIds": [], "pinnedSessionIds": []});
+    }
+    workspace_value["global"]["archivedSessionIds"] = json!(["dsh:archived"]);
+    s.hub.store.save_document("workspaces", workspace_revision, workspace_value).unwrap();
+    let lifecycle = s.hub.store.document("session-lifecycle").unwrap();
+    let revision = lifecycle["revision"].as_u64().unwrap_or(0);
+    s.hub.store.save_document("session-lifecycle", revision, json!({
+        "version": 2,
+        "sessions": {
+            "dsh:done": {"state":"done"},
+            "dsh:archived": {"state":"archived"},
+            "dsh:purged": {"state":"purged"}
+        }
+    })).unwrap();
+
+    let (_, closed) = tasks(&s, json!({"action":"upsert","task":{
+        "bot":bot,"title":"Closed task","session":{"runtime":"dsh","session_id":"dsh:closed"}
+    }})).await;
+    let closed_id = closed["task"]["id"].as_str().unwrap().to_owned();
+    let (status, _) = tasks(&s, json!({"action":"upsert","task":{"id":closed_id,"status":"cancelled"}})).await;
+    assert!(status.is_success());
+    let (status, _) = tasks(&s, json!({"action":"upsert","task":{
+        "bot":bot,"title":"Open task","session":{"runtime":"dsh","session_id":"dsh:open"}
+    }})).await;
+    assert!(status.is_success());
+
+    let response: Value = reqwest::Client::new()
+        .post(format!("{}/api/v1/messaging/runtime/recovery-check", s.url))
+        .bearer_auth(ADMIN)
+        .json(&json!({
+            "runtime":"dsh",
+            "session_ids":["dsh:closed","dsh:done","dsh:archived","dsh:purged","dsh:open","dsh:ordinary"]
+        }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let blocked: std::collections::HashMap<String, String> = response["blocked"].as_array().unwrap().iter()
+        .map(|row| (row["session_id"].as_str().unwrap().to_owned(), row["reason"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(blocked.get("dsh:closed").map(String::as_str), Some("task_closed"));
+    assert_eq!(blocked.get("dsh:done").map(String::as_str), Some("lifecycle_done"));
+    assert_eq!(blocked.get("dsh:archived").map(String::as_str), Some("lifecycle_archived"));
+    assert_eq!(blocked.get("dsh:purged").map(String::as_str), Some("lifecycle_purged"));
+    assert!(!blocked.contains_key("dsh:open"), "open tasks stay recoverable: {response}");
+    assert!(!blocked.contains_key("dsh:ordinary"), "ordinary sessions stay recoverable: {response}");
+}
+
+#[tokio::test]
+async fn closing_a_board_task_tells_its_dsh_host_to_forget_restart_intent() {
+    let s = server().await;
+    let work = tempfile::tempdir().unwrap();
+    let kit = legacy_bot(&s, json!({"name":"Kit","backend_key":"claude"}), work.path()).await;
+    let bot = kit["saved_id"].as_str().unwrap().to_owned();
+    publish_runtime(&s, "dsh", "dsh:1", json!({"title":"DSH task","status":"idle"}), json!([])).await;
+    let commands = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let watched = commands.clone();
+    let ctx = s.ctx.clone();
+    let host = tokio::spawn(async move {
+        loop {
+            let batch = ctx.runtimes.claim_wait("dsh", BOOT, std::time::Duration::from_secs(3)).await.unwrap();
+            for command in batch["commands"].as_array().unwrap() {
+                watched.lock().push(command.clone());
+                ctx.runtimes.settle("dsh", BOOT, command["id"].as_str().unwrap(), json!({"value":{"accepted":true}})).unwrap();
+            }
+        }
+    });
+    let (_, task) = tasks(&s, json!({"action":"upsert","task":{
+        "bot":bot,"title":"Close me","session":{"runtime":"dsh","session_id":"dsh:1"}
+    }})).await;
+    let id = task["task"]["id"].as_str().unwrap().to_owned();
+    let (status, _) = tasks(&s, json!({"action":"upsert","task":{"id":id,"status":"cancelled"}})).await;
+    assert!(status.is_success());
+    for _ in 0..60 {
+        if commands.lock().iter().any(|command| command["kind"] == "forget_restart") { break }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    host.abort();
+    let cleared = commands.lock().iter().any(|command| {
+        command["kind"] == "forget_restart"
+            && command["session_id"] == s.ctx.runtimes.snapshot(task["task"]["session_id"].as_u64().unwrap()).unwrap()["runtime_session_id"]
+    });
+    assert!(cleared, "closing the task sends forget_restart to DSH: {:?}", *commands.lock());
 }
 
 #[tokio::test]

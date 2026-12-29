@@ -490,6 +490,7 @@ class ApiClient {
   /// returns the absolute path a message can reference.
   Future<String> uploadAttachment(
     File file, {
+    int? privateId,
     required String name,
     void Function(double progress)? onProgress,
     CancelToken? cancelToken,
@@ -517,7 +518,9 @@ class ApiClient {
           );
         }
         final resp = await _dio.post(
-          '/api/v1/attachments',
+          privateId == null
+              ? '/api/v1/attachments'
+              : '/api/v1/pa/incognito/$privateId/attachments',
           data: {
             'upload_id': uploadId,
             'name': name,
@@ -1309,11 +1312,16 @@ class ApiClient {
   Future<PaMessageReceipt> sendIncognito(
     int id,
     String text,
-    String? mode,
-  ) async {
+    String? mode, {
+    List<Map<String, dynamic>> attachments = const [],
+  }) async {
     final r = await _dio.post(
       '/api/v1/pa/incognito/$id/messages',
-      data: {'text': text, 'mode': ?mode},
+      data: {
+        'text': text,
+        'mode': ?mode,
+        if (attachments.isNotEmpty) 'attachments': attachments,
+      },
     );
     _check(r);
     return PaMessageReceipt.fromJson(Map<String, dynamic>.from(r.data));
@@ -1342,6 +1350,7 @@ class ApiClient {
 
   /// `POST /api/v1/pa/messages` — accepts 200 (dispatched) or 202 (queued_offline).
   Future<PaMessageReceipt> sendPaMessage({
+    List<Map<String, dynamic>> attachments = const [],
     String? mode,
     required String text,
     required String clientMsgId,
@@ -1354,6 +1363,7 @@ class ApiClient {
     final resp = await _dio.post(
       '/api/v1/pa/messages',
       data: {
+        if (attachments.isNotEmpty) 'attachments': attachments,
         'text': text,
         'client_msg_id': clientMsgId,
         'mode': ?mode,

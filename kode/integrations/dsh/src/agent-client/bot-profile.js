@@ -798,6 +798,7 @@
     const collapsed = useBotsCollapsed()
     const style = useBotsSidebarStyle()
     const autoSort = typeof useBotsAutoSort === 'function' ? useBotsAutoSort() : true
+    const activityEnabled = typeof useActivityEnabled === 'function' ? useActivityEnabled() : false
     const { data, error } = useBots(targetHost)
     const watchesStoreForHost = isLocalHost && typeof watchesStore === 'object' && watchesStore ? watchesStore : emptyBotsWatchesStore
     const watches = useSyncExternalStore(watchesStoreForHost.subscribe, watchesStoreForHost.getSnapshot).data
@@ -905,7 +906,7 @@
         } else if (bot.main_session_recoverable) void recoverPartnerConversation(bot, openSession, targetHost)
         else if (isLocalHost) openBotStart?.(bot.id)
       }
-      const railSummaryBadge = pendingBadge || (totalUnseen > 0
+      const railSummaryBadge = pendingBadge || (!activityEnabled && totalUnseen > 0
         ? h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen))
         : activityDot)
       return h('section', {
@@ -932,7 +933,7 @@
               pinned: bot.pinned === true,
               avatar: typeof BotAvatar === 'function' ? h(BotAvatar, { bot, size: 28, status: state, host: targetHost }) : h('span', { className: 'kode-bot-avatar' }, (bot.name || '?').slice(0, 1)),
               pending: botPending.length > 0 ? { kind: botPending[0].kind } : null,
-              unread,
+              unread: activityEnabled ? 0 : unread,
               onOpen: () => openCompactBot(bot),
             })
             return pinDivider ? [pinDivider, item] : [item]
@@ -976,8 +977,8 @@
         }, h('span', { className: 'kode-bots-section-chevron', 'aria-hidden': true }, h(IconChevronDownOutlineRegular, { size: 15 }))),
         collapsed && h('span', { className: 'kode-bots-section-status' },
           pendingBadge,
-          totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
-          !pendingBadge && totalUnseen === 0 && activityDot),
+          !activityEnabled && totalUnseen > 0 && h('span', { className: 'kode-bot-badge', title: kodeT('{n} 条伙伴通知', { n: totalUnseen }) }, totalUnseen > 99 ? '99+' : String(totalUnseen)),
+          !pendingBadge && (activityEnabled || totalUnseen === 0) && activityDot),
         h('div', { className: 'kode-bots-header-actions', 'data-kode-bots-header-actions': '', onMouseDown: event => event.stopPropagation() },
           h('button', {
             type: 'button', className: 'kode-bots-header-button', title: styleLabel, 'aria-label': styleLabel, 'aria-pressed': style === 'rail',
@@ -1385,6 +1386,7 @@
         : [])
     const style = useBotsSidebarStyle()
     const autoSort = typeof useBotsAutoSort === 'function' ? useBotsAutoSort() : true
+    const activityEnabled = typeof useActivityEnabled === 'function' ? useActivityEnabled() : false
     const rawCurrentSessionId = useCurrentSessionId()
     const currentSessionId = isLocalHost ? rawCurrentSessionId : undefined
     const [hovered, setHovered] = useState(null)
@@ -1620,7 +1622,7 @@
       subtitleTitle: row.snippet || undefined,
       pending: row.pending.length > 0 ? { kind: row.pending[0].kind, count: row.pending.length } : null,
       onPendingClick: row.pending.length > 0 ? (event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) }) : undefined,
-      unread: row.unread,
+      unread: activityEnabled ? 0 : row.unread,
       pinButton: pinButton(row),
       onOpen: () => openBot(row.bot),
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
@@ -1636,7 +1638,7 @@
       avatar: h(BotAvatar, { bot: row.bot, size: 36, status: row.state, host }),
       pending: row.pending.length > 0 ? { kind: row.pending[0].kind, count: row.pending.length } : null,
       onPendingClick: row.pending.length > 0 ? (event => { event.stopPropagation(); clearHoverTimers(); setHovered(null); openSession(row.pending[0].id) }) : undefined,
-      unread: row.unread,
+      unread: activityEnabled ? 0 : row.unread,
       onOpen: () => openBot(row.bot),
       onMouseEnter: event => scheduleHoverOpen(row.bot.id, event.currentTarget),
       onMouseLeave: scheduleHoverClose,

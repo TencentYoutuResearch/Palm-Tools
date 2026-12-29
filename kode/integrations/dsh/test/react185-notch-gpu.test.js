@@ -645,7 +645,7 @@ test('P0-7: DirectoryFlow, RelayTrigger, integration-hub, mentions, worktrees-pa
   const islandReact = { ...hooks.React, useId: () => 'island-1', useLayoutEffect: hooks.useEffect }
   hooks.runRender(() => renderUsageIsland(islandReact, {}, {}, {}))
   hooks.runRender(() => renderUsageIsland(islandReact, {}, {}, {}))
-  assert.equal(hooks.stats().subscribes, 2, 'fallback appearance/activity subscribes do not churn on re-render')
+  assert.equal(hooks.stats().subscribes, 3, 'fallback locale/appearance/activity subscribes do not churn on re-render')
 })
 
 test('P1: usage-island.css and rebuilt packages/chat/client.js animate notch aura via GPU translate3d only', () => {

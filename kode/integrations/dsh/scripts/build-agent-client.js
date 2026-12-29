@@ -4,7 +4,7 @@ import { queueOrigin } from '../src/queue-steering.js'
 import { relayPattern } from '../src/relay-pattern.js'
 import { resolveKodeSessionTool } from '../src/session-tool-name.js'
 import { check, dictionaries, readTable } from './i18n-table.js'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -41,6 +41,13 @@ export async function buildAgentClient(outputDir = defaultOutputDir) {
   const source = await readAgentClientSource()
   await mkdir(outputDir, { recursive: true })
   await writeFile(join(outputDir, 'agent-client.js'), source)
+}
+
+// Staging has no build dependencies. Pack exactly the client built at the source root.
+export async function stageAgentClient(packageRoot, manifest) {
+  await mkdir(join(packageRoot, 'lib'), { recursive: true })
+  await copyFile(join(defaultOutputDir, 'agent-client.js'), join(packageRoot, 'lib/agent-client.js'))
+  delete manifest.scripts.prepack
 }
 
 if (import.meta.main) await buildAgentClient()

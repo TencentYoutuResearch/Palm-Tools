@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } = React
   const CARD_SECTIONS = 'conversation.session.panel.section'
   const CARD_ENVIRONMENT = 'conversation.session.panel.environment.row'
-  const { ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, useModalLayer, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, extractMarkdownPlainText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconAgentPresetOutlineRegular, IconAgentPresetOutlineMedium, IconSparkleRegular, IconSparkleMedium, IconShieldOutlineRegular, IconShieldOutlineMedium, IconNewChatOutlineMedium, IconHubOutlineMedium, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconBranchOutlineMedium, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconDataOutlineMedium, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconRemoteConnectionOutlineMedium, IconPersonalizationOutlineRegular, IconPersonalizationOutlineMedium, IconArchiveOutlineMedium, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconUserOutlineMedium, IconRefreshOutlineRegular, IconDownloadOutlineRegular, IconSettingsOutlineRegular, IconSettingsOutlineMedium, IconCheckCircleOutlineRegular, IconTrashOutlineRegular, IconSlidersTwoOutlineRegular, IconChecklistOutlineRegular, IconHubOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
+  const { UserMessageBubble, DisclosureRow, TextShimmer, FileTypeIcon, IconEyeOffOutlineRegular, IconCopyOutlineRegular, IconPaperclipOutlineRegular, ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, useModalLayer, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, extractMarkdownPlainText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconAgentPresetOutlineRegular, IconAgentPresetOutlineMedium, IconSparkleRegular, IconSparkleMedium, IconShieldOutlineRegular, IconShieldOutlineMedium, IconNewChatOutlineMedium, IconHubOutlineMedium, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconBranchOutlineMedium, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconDataOutlineMedium, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconRemoteConnectionOutlineMedium, IconPersonalizationOutlineRegular, IconPersonalizationOutlineMedium, IconArchiveOutlineMedium, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconUserOutlineMedium, IconRefreshOutlineRegular, IconDownloadOutlineRegular, IconSettingsOutlineRegular, IconSettingsOutlineMedium, IconCheckCircleOutlineRegular, IconTrashOutlineRegular, IconSlidersTwoOutlineRegular, IconChecklistOutlineRegular, IconHubOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
   // MarkdownDelegateProvider reads these lazily; getters keep the object identity stable
   // while every read observes the active locale instead of the boot-time language.
   const markdownToolbarLabels = { get codeLabel() { return kodeT('代码') }, get wrapLabel() { return kodeT('自动换行') }, get unwrapLabel() { return kodeT('取消自动换行') } }
@@ -40,7 +40,9 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     static getDerivedStateFromError() { return { failed: true } }
     render() { return this.state.failed ? this.props.fallback : this.props.children }
   } : ({ children }) => children
+  // @include composer-attachments.js
   // @include pa-cockpit.js
+  // @include activity-center.js
   let openHubPage
   // @include bots-page.js
   // @include capability-hub.js
@@ -534,6 +536,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
     installProposalInboxStyles(ctx)
     installPaCockpitStyles(ctx)
     // @include memory-graph-styles.js
+    // @include activity-center-styles.js
     ctx.slots.inject('conversation.hero.agentPreset', () => ctx.slots.register({ name: 'conversation.hero.agentPreset', id: 'kode-agent', inject: sessionId => ({ sessionId, sessions: ctx.sessions, remote: ctx.remote, slots: ctx.slots }) }, AgentControl))
     ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, HeroBrandMark))
     ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, SidebarBrandMark))
@@ -573,15 +576,16 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       }
       openBotChat = openBotSession
       scope.slots.inject('main', () => {
-        const KodePaMainPage = () => h(KodePaPage, {
-          sessions: scope.sessions,
-          openSession: openBotSession,
-        })
+        const KodePaMainPage = () => h(KodePaPage, { sessions: scope.sessions })
         return scope.slots.register({ name: 'main', key: 'kode-pa' }, KodePaMainPage)
       })
       scope.slots.inject('main', () => {
         const KodeMemoryMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeMemoryPage, { slots: scope.slots, openSession: openBotSession }))
         return scope.slots.register({ name: 'main', key: 'kode-memory' }, KodeMemoryMainPage)
+      })
+      scope.slots.inject('main', () => {
+        const KodeActivityMainPage = () => h('div', { className: 'kode-settings-main kode-activity-main' }, h(ActivityPage, { slots: scope.slots, openSession: openBotSession }))
+        return scope.slots.register({ name: 'main', key: 'kode-activity' }, KodeActivityMainPage)
       })
       scope.slots.inject('main', () => {
         const KodeHubMainPage = () => h('div', { className: 'kode-settings-main' }, h(KodeHubPage, {
@@ -603,6 +607,8 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'schedules' }, () => h('span', { className: 'kode-schedules-marker', hidden: true })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'plugins' }, () => h('span', { className: 'kode-plugins-marker', hidden: true })))
       scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-memory' }, MemoryPendingBadge))
+      scope.slots.inject('sidebar.panellist.trailing', () => scope.slots.register({ name: 'sidebar.panellist.trailing', id: 'kode-activity' }, ActivityBadge))
+      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-activity', order: 5.4, label: () => kodeT('活动提醒') }, ActivityNavIcon))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: () => kodeT('共享记忆') }, MemoryNavIcon))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-hub', order: 5.7, label: () => kodeT('插件与技能') }, HubNavIcon))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-resume', order: 5.9, label: () => kodeT('导入会话') }, ImportNavIcon))

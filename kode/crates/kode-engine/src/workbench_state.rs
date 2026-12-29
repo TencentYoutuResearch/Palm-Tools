@@ -111,8 +111,15 @@ pub async fn connection() -> anyhow::Result<(reqwest::Client, String, String)> {
             if desktop_owned {
                 let running: Value = response.json().await?;
                 if replace_running_service(&running, &own) {
-                    stop_service(&client, &node_url(&config.url), token.trim(), &running).await;
-                    start_service = true;
+                    #[cfg(windows)]
+                    {
+                        start_service = stop_windows_service(&config, &running).await?;
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        stop_service(&client, &node_url(&config.url), token.trim(), &running).await;
+                        start_service = true;
+                    }
                 }
             }
         }
@@ -246,6 +253,25 @@ fn replace_running_service(running: &Value, _own: &std::path::Path) -> bool {
         _ => false,
     }
 }
+#[cfg(windows)]
+async fn stop_windows_service(config: &Connection, running: &Value) -> anyhow::Result<bool> {
+    let pid = running["pid"].as_u64().and_then(|v| u32::try_from(v).ok());
+    let Some(pid) = pid.filter(|&p| p > 1 && p != std::process::id()) else {
+        tracing::warn!("cannot verify old workbench PID, keeping current service");
+        return Ok(false);
+    };
+    let Some(config_path) = config.server_config.clone() else { return Ok(false) };
+    let token_path = config.token_file.clone();
+    let executable = std::path::PathBuf::from(running["executable"].as_str().unwrap_or_default());
+    tokio::task::spawn_blocking(move || {
+        windows_upgrade::stop(pid, &executable, &config_path, &token_path)
+    }).await?
+}
+
+#[cfg(any(windows, test))]
+mod windows_upgrade;
+
+#[cfg(not(windows))]
 async fn stop_service(client: &reqwest::Client, node: &str, token: &str, running: &Value) {
     let Some(pid) = running["pid"].as_u64() else {
         return;

@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../l10n/app_strings.dart';
 import '../../protocol/protocol.dart' show SessionImageRef;
 import '../../state/pa_providers.dart';
 import '../../state/providers.dart';
@@ -171,40 +170,23 @@ class PaEntryCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     final dark = colors.brightness == Brightness.dark;
 
     final paStateAsync = ref.watch(paStateProvider);
     final identity = ref.watch(paIdentityProvider);
-    final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
-    final memoryPendingCount = ref.watch(memoryPendingCountProvider);
+    final botTasks = ref.watch(botTasksProvider).valueOrNull ?? const [];
+
 
     final stateResult = paStateAsync.valueOrNull;
     final stateData = stateResult?.data;
     final unsupported = stateResult?.unsupported == true;
 
-    final paPendingCount = unsupported
-        ? 0
-        : (stateData?.pendingProposalsCount ?? 0);
-    final totalPendingCount =
-        paPendingCount + botTaskPendingCount + memoryPendingCount;
+    final totalPendingCount = paReviewCount(unsupported ? null : stateData, botTasks);
     final onlineCount = stateData?.onlineDeviceCount ?? 0;
     final isOnline =
         !unsupported &&
         (onlineCount > 0 || (stateData != null && stateData.devices.isEmpty));
-
-    final String summaryLine;
-    if (unsupported && totalPendingCount == 0) {
-      summaryLine = s.paUnsupportedShort;
-    } else if (totalPendingCount > 0) {
-      summaryLine = s.paEntryStatusPending(
-        identity.sopRulesCount,
-        totalPendingCount,
-      );
-    } else {
-      summaryLine = s.paEntryStatusReady(identity.sopRulesCount);
-    }
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
@@ -282,16 +264,6 @@ class PaEntryCard extends ConsumerWidget {
                               ),
                             ],
                           ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          summaryLine,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: colors.onSurfaceVariant,
-                          ),
                         ),
                       ],
                     ),

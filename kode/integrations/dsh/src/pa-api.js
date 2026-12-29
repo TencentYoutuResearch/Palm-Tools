@@ -30,6 +30,9 @@ async function readJsonBody(req, limit = MAX_BODY_BYTES) {
 export function resolvePaBackendRoute(method, pathname, searchParams) {
   if (!pathname.startsWith(PREFIX + '/')) return null
   const tail = pathname.slice(PREFIX.length + 1)
+  if (method === 'POST' && (tail === 'attachments' || /^incognito\/\d+\/attachments(?:\/preview)?$/.test(tail))) {
+    return { method, path: tail === 'attachments' ? '/api/v1/attachments' : '/api/v1/pa/' + tail, hasBody: true, chunk: true }
+  }
   if (method === 'POST' && ['incognito', 'reconcile'].includes(tail)) {
     return { method, path: '/api/v1/pa/' + tail, hasBody: false }
   }
@@ -141,7 +144,7 @@ export function registerPaApi(ctx, backend, { initialPublishWaitMs = DEFAULT_INI
       const route = resolvePaBackendRoute(req.method || 'GET', url.pathname, url.searchParams)
       if (!route) return send(404, { error: 'Unknown PA route' })
       try {
-        const body = route.hasBody ? await readJsonBody(req) : undefined
+        const body = route.hasBody ? await readJsonBody(req, route.chunk ? 3 * 1024 * 1024 : MAX_BODY_BYTES) : undefined
         const result = await backend.request(route.method, route.path, body)
         if (route.method === 'POST' && route.path === '/api/v1/pa/incognito' && result?.incognito_session_id) {
           const matchedIncognitoRuntimeId = findRuntimeSessionId(ctx.get?.('kodeRuntimeBridge')?.ids, String(result.incognito_session_id).trim())

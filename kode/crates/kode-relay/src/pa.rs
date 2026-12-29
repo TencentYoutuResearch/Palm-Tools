@@ -27,10 +27,7 @@ pub(crate) async fn state(
             .is_some_and(|(device, id)| device.sessions.live(id).is_some())
     });
     for summary in &mut devices {
-        summary.online = tenant
-            .devices
-            .get(&summary.device_id)
-            .is_some_and(|device| device.agent.is_some());
+        refresh_device(summary, tenant.devices.get(&summary.device_id));
     }
     for summary in &mut devices {
         for contact in &mut summary.active_contacts {
@@ -216,7 +213,10 @@ fn storage_error(error: anyhow::Error) -> ApiError {
 
 #[derive(serde::Deserialize)]
 pub(crate) struct MessageRequest {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<kode_relay_protocol::PaAttachmentRef>,
     mode: Option<String>,
+    #[serde(default)]
     text: String,
     client_msg_id: String,
     context_proposal_id: Option<String>,
@@ -271,7 +271,7 @@ fn send_message(
     use axum::http::StatusCode;
     use kode_relay_protocol::{PaInboxMessage, ServerFrame};
 
-    if request.text.trim().is_empty()
+    if (request.text.trim().is_empty() && request.attachments.is_empty())
         || request.text.len() > crate::MAX_TEXT_BYTES
         || request.client_msg_id.trim().is_empty()
         || request.client_msg_id.len() > 200
@@ -289,7 +289,16 @@ fn send_message(
     }
     let now = now_ms() as i64;
     kode_relay_protocol::InputMode::parse(request.mode.as_deref()).map_err(ApiError::BadRequest)?;
+    if !request.attachments.is_empty() {
+        let (state, _, _, _) = db.read_pa_state(&caller.user_id, now).map_err(storage_error)?;
+        let online = state.primary_device_id.as_ref().is_some_and(|id| {
+            request.target_device_id.as_ref().is_none_or(|target| target == id)
+                && tenant.devices.get(id).is_some_and(|device| device.agent.is_some())
+        });
+        if !online { return Err(ApiError::BadRequest("pa_attachments_offline".into())); }
+    }
     let desired = PaInboxMessage {
+        attachments: request.attachments,
         mode: request.mode,
         message_id: uuid::Uuid::new_v4().to_string(),
         client_msg_id: request.client_msg_id,
@@ -304,7 +313,7 @@ fn send_message(
         .queue_pa_message(&caller.user_id, &desired, now)
         .map_err(storage_error)?;
     if stored.client_msg_id == desired.client_msg_id
-        && (stored.text != desired.text || stored.mode != desired.mode
+        && (stored.attachments != desired.attachments || stored.text != desired.text || stored.mode != desired.mode
             || stored.target_device_id != desired.target_device_id
             || stored.context_proposal_id != desired.context_proposal_id
             || stored.backend_key != desired.backend_key
@@ -526,6 +535,7 @@ pub(crate) async fn review(
         let (code, Json(mut message)) = send_message(
             &caller,
             MessageRequest {
+                attachments: vec![],
                 mode: None,
                 text: format!(
                     "Discuss proposal {}. Evidence: {}",
@@ -843,4 +853,38 @@ pub(crate) async fn restore(
             .map_err(storage_error)?;
     }
     Ok(Json(json!({"restored":true})))
+}
+
+fn refresh_device(
+    summary: &mut kode_relay_protocol::DeviceStateSummary,
+    device: Option<&crate::tenant::Device>,
+) {
+    use kode_relay_protocol::pa_display_name;
+    summary.online = device.is_some_and(|d| d.agent.is_some());
+    if summary.device_name.as_deref().and_then(pa_display_name).is_none() {
+        summary.device_name = device.and_then(|d| pa_display_name(&d.name)).map(str::to_owned);
+    }
+    if summary.os_arch.as_deref().unwrap_or_default().trim().is_empty() {
+        summary.os_arch = device.and_then(|d| d.profile.os_arch.clone());
+    }
+}
+
+#[test]
+fn offline_device_enriches_cached_summary_without_replacing_valid_labels() {
+    let mut device = crate::tenant::Device::new("Studio".into(), 0);
+    device.profile.os_arch = Some("macos-arm64".into());
+    let mut cached = kode_relay_protocol::DeviceStateSummary {
+        device_name: Some("local-abc".into()), online: true, ..Default::default()
+    };
+    refresh_device(&mut cached, Some(&device));
+    assert!(!cached.online);
+    assert_eq!(cached.device_name.as_deref(), Some("Studio"));
+    assert_eq!(cached.os_arch, device.profile.os_arch);
+    device.name = "Other".into();
+    refresh_device(&mut cached, Some(&device));
+    assert_eq!(cached.device_name.as_deref(), Some("Studio"));
+    device.name = "12345678-1234-1234-1234-123456789abc".into();
+    cached.device_name = None;
+    refresh_device(&mut cached, Some(&device));
+    assert_eq!(cached.device_name, None);
 }

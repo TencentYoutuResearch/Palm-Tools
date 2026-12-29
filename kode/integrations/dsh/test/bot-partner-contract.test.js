@@ -357,7 +357,9 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
     { id: 'b2', name: 'Beta', main_session_id: 'm2', last_active_at: 10 },
   ]
   const statuses = new Map([['m2', { pendingInteraction: { kind: 'approval' } }]])
+  const uiSession = { sessionStatus: { subscribe: () => () => {}, getSnapshot: () => statuses } }
   const watches = { runs: [{ bot: 'b1', status: 'running' }] }
+  let activityEnabled = false
   const scope = {
     kodeT: (key, params) => params ? key.replace(/\{(\w+)\}/g, (m, n) => n in params ? String(params[n]) : m) : key,
     h,
@@ -368,6 +370,7 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
     useRef: value => ({ current: value }),
     useEffect: () => {},
     useSyncExternalStore: (_, read) => read(),
+    useActivityEnabled: () => activityEnabled,
     emptyAvatarSubscribe: () => () => {},
     emptyAvatarStatuses: new Map(),
     useBots: () => ({ data: { bots }, error: '' }),
@@ -387,6 +390,7 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
     PendingBadge: 'pending',
     createPortal: (child, target) => ({ child, target, children: [] }),
     avatarContext: {
+      get: name => name === 'uiSession' ? uiSession : undefined,
       sessions: {
         list: {
           subscribe: () => () => {},
@@ -468,7 +472,21 @@ test('partner sidebar header layout toggle switches BotsNest between sections ca
   assert.equal(storage.get('kode.dsh.botsSidebarStyle'), 'sections')
   assert.equal(headerActions().children[0].props['aria-pressed'], false)
   assert.equal(renderNest().props.className, 'kode-bots-list is-sections')
+
+  // Activity reminder capability owns the global unread badge; legacy numeric partner counts step aside.
+  const collapsedStatus = () => findAll(renderSection(), n => n.props?.className === 'kode-bots-section-status')[0]
+  assert.equal(findAll(renderNest(), n => n.props?.className === 'kode-bot-badge').length, 1, 'sections roster keeps legacy unread before activity capability')
+  findAll(renderSection(), n => n.props?.className === 'kode-bots-section-header')[0].props.onClick({ target: { closest: () => null } })
+  assert.equal(findAll(collapsedStatus(), n => n.props?.className === 'kode-bot-badge').length, 1, 'collapsed header keeps legacy unread before activity capability')
+  findAll(renderSection(), n => n.props?.className === 'kode-bots-section-header')[0].props.onClick({ target: { closest: () => null } })
+  activityEnabled = true
+  assert.equal(findAll(renderNest(), n => n.props?.className === 'kode-bot-badge').length, 0, 'sections roster drops the second unread count once activity reminders are live')
+  assert.equal(findAll(renderNest(), n => n.type === 'pending').length, 1, 'sections roster keeps pending interaction markers')
+  findAll(renderSection(), n => n.props?.className === 'kode-bots-section-header')[0].props.onClick({ target: { closest: () => null } })
+  assert.equal(findAll(collapsedStatus(), n => n.props?.className === 'kode-bot-badge').length, 0, 'collapsed header drops its legacy unread count once activity reminders are live')
+  assert.equal(findAll(collapsedStatus(), n => n.type === 'pending').length, 1, 'collapsed header keeps pending interaction markers')
 })
+
 
 /** Mini React + DSH host harness using real SessionSnapshot ({ sessionId }, no id) and props.actions.setView. */
 function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCall, openViewTrap } = {}) {

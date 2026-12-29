@@ -31,6 +31,7 @@ const KINDS: &[&str] = &[
     BotTaskKind::Outbound.as_str(),
     BotTaskKind::Proposal.as_str(),
 ];
+const NEEDS_USER_REMIND_MS: u64 = 24 * 3_600_000;
 /// No word from the conversation doing a task for this long raises it.
 pub const STALL_MS: u64 = 2 * 3_600_000;
 const RECENT_CLOSED_MS: u64 = 7 * 24 * 3_600_000;
@@ -528,6 +529,9 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         task.last_activity = now;
         task.nudged = now;
     }
+    if task.status == BotTaskStatus::NeedsUser.as_str() && was != task.status {
+        task.nudged = now;
+    }
     let is_user_decision = task.kind == BotTaskKind::Task.as_str()
         && was == BotTaskStatus::NeedsUser.as_str()
         && (task.status == BotTaskStatus::InProgress.as_str()
@@ -537,6 +541,7 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         // the context that explained why the task was waiting.
         task.reason = original_reason;
     }
+    let was_closed = task.closed.is_some();
     task.closed = match (task.status.as_str(), task.closed) {
         ("done" | "cancelled", Some(at)) => Some(at),
         ("done" | "cancelled", None) => Some(now),
@@ -549,6 +554,14 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         hub.store.lifecycle_wake.send_replace(());
         if let Err(error) = crate::messaging::session_lifecycle::note_task_finished(hub, task.session_uuid.as_deref(), task.session_id) {
             tracing::debug!(%error, "task completion signal skipped");
+        }
+        if !was_closed || was != task.status {
+            crate::messaging::session_lifecycle::forget_restart_intent(
+                hub,
+                task.session_uuid.as_deref(),
+                task.session_id,
+                &format!("restart.forget.{}.{now}", task.id),
+            );
         }
     }
     if task.status == BotTaskStatus::Done.as_str() && was != task.status && task.kind != "proposal" {
@@ -699,6 +712,12 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
     task.closed = Some(now);
     task.updated = now;
     store.save_task(&task)?;
+    crate::messaging::session_lifecycle::forget_restart_intent(
+        hub,
+        task.session_uuid.as_deref(),
+        task.session_id,
+        &format!("restart.forget.{}.{now}", task.id),
+    );
     attention::post_to_main(hub, &task.bot, message, format!("task.{}.{}", task.id, task.status), None);
     hub.ext.watches.changed(hub);
     Ok(task)
@@ -714,7 +733,7 @@ fn notice_key(task: &TaskRecord, topic: &str, payload: &Value, seq: u64) -> Stri
 
 /// A turn, a question or an exit of a conversation doing a task.
 pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq: u64) {
-    if !matches!(topic, "session.turn_completed" | "session.awaiting" | "session.awaiting_cleared" | "session.exited") {
+    if !matches!(topic, "session.turn_completed" | "session.awaiting" | "session.awaiting_cleared" | "session.resume_failed" | "session.exited") {
         return;
     }
     let store = &hub.ext.store;
@@ -731,6 +750,10 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
         let previous_activity = task.last_activity;
         task.last_activity = now;
         let said = |p: &Value| p["final_message"]["text"].as_str().unwrap_or_default().chars().take(1500).collect::<String>();
+        let resume_failed = topic == "session.resume_failed"
+            || (topic == "session.turn_completed"
+                && payload["outcome"] == "interrupted"
+                && payload["reason"] == "resume_failed");
         let mut message = match topic {
             "session.awaiting" => {
                 task.status = BotTaskStatus::Waiting.as_str().into();
@@ -756,7 +779,38 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
             }
             _ => None,
         };
-        let key = notice_key(&task, topic, payload, seq);
+        if resume_failed {
+            task.status = BotTaskStatus::Waiting.as_str().into();
+            task.reason = format!("「{title}」续跑失败");
+            let error = payload["error"].as_str().unwrap_or("原因未知");
+            message = Some(format!(
+                "【任务 · {}】应用重启后续跑失败：无法让执行它的会话「{title}」继续：{error}\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手；确认后就更新任务状态。",
+                task.title
+            ));
+        }
+        let key = if resume_failed {
+            let fingerprint = payload["fingerprint"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    super::store::digest(payload["error"].as_str().unwrap_or_default())[..16].to_owned()
+                });
+            let attempt = payload["attempt"].as_u64().unwrap_or_else(|| {
+                if topic == "session.resume_failed" {
+                    0
+                } else {
+                    payload["turn_id"]
+                        .as_str()
+                        .filter(|turn| !turn.is_empty())
+                        .and_then(|turn| turn.rsplit(':').next())
+                        .and_then(|turn| turn.parse::<u64>().ok())
+                        .unwrap_or(seq)
+                }
+            });
+            format!("task.{}.resume.{fingerprint}.{attempt}", task.id)
+        } else {
+            notice_key(&task, topic, payload, seq)
+        };
         if topic == "session.turn_completed" && payload["outcome"] == "idle" {
             // A child that already sent its own conclusion with
             // `kode_sessions_send` does not need the board to echo it. Only
@@ -858,6 +912,14 @@ fn migrate_local_dispatch_links(hub: &Hub, snapshots: &[Value]) {
     }
 }
 
+fn reminder_at(status: &str, since: u64, now: u64) -> Option<u64> {
+    if status != BotTaskStatus::NeedsUser.as_str() {
+        return None;
+    }
+    let intervals = now.saturating_sub(since) / NEEDS_USER_REMIND_MS;
+    (intervals > 0).then_some(since + intervals * NEEDS_USER_REMIND_MS)
+}
+
 /// Raise tasks that ran past their due time or whose conversation went quiet.
 pub(super) fn check(hub: &Hub, now: u64) {
     let store = &hub.ext.store;
@@ -935,20 +997,43 @@ pub(super) fn check(hub: &Hub, now: u64) {
         }
         let overdue = task.due.is_some_and(|due| due <= now && task.nudged < due);
         let stalled = task.status == BotTaskStatus::InProgress.as_str() && task.session_id.is_some() && now.saturating_sub(task.last_activity) >= STALL_MS && now.saturating_sub(task.nudged) >= STALL_MS;
-        if !overdue && !stalled {
+        let since = if task.nudged == 0 { task.updated } else { task.nudged };
+        let reminder = reminder_at(&task.status, since, now).filter(|_| !overdue);
+        if !overdue && !stalled && reminder.is_none() {
             continue;
         }
         let hours = now.saturating_sub(task.last_activity) / 3_600_000;
         let (headline, message) = if overdue {
             ("任务已到期", format!("【任务到期 · {}】这个任务的截止时间已到，状态还是「{}」。请看看进展，能推进就推进；推进不了就告诉用户原因和新的预计时间{USER_REPLY_TASK_HINT}。", task.title, status_label(&task.status)))
+        } else if reminder.is_some() {
+            let drift = if remote_node(hub, task.payload["session_node_id"].as_str()).is_none() {
+                crate::messaging::worktrees::task_checkout(hub, &task.id)
+                    .or_else(|| {
+                        let dto = ctx.as_ref()?.runtimes.snapshot(task.session_id?)?;
+                        Some(std::path::PathBuf::from(dto["cwd"].as_str()?))
+                    })
+                    .and_then(|cwd| crate::messaging::worktrees::main_drift(&cwd))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            ("任务需要确认", format!("【待确认 · {}】{}{}{USER_REPLY_TASK_HINT}", task.title, task.reason, drift))
         } else {
             ("任务卡住", format!("【任务卡住 · {}】执行它的会话已经 {hours} 小时没有动静。请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话标为 needs_user 并告诉用户{USER_REPLY_TASK_HINT}。", task.title))
         };
-        task.nudged = now;
-        let _ = store.save_task(&task);
+        let next = reminder.unwrap_or(now);
+        match store.claim_reminder(&task, next) {
+            Ok(true) => task.nudged = next,
+            Ok(false) => continue,
+            Err(error) => {
+                tracing::warn!(%error, task_id = %task.id, "could not persist reminder");
+                continue;
+            }
+        }
         // Replaying a tick after a crash must not mint a new key: `nudged`
         // is the durable watermark that gates these reminders.
         let key = if overdue { format!("task.{}.due.{}", task.id, task.due.unwrap_or(now)) }
+            else if reminder.is_some() { format!("task.{}.needs_user_remind.{}", task.id, task.nudged) }
             else { format!("task.{}.stall.{}", task.id, task.nudged) };
         attention::post_to_main(hub, &task.bot, message, key.clone(), None);
         attention::notify(hub, &task.bot, &key, headline, &task.title, "warning", task.session_id, Some(&task.title));
@@ -1089,6 +1174,18 @@ pub(in crate::messaging) fn remote_digest_source(hub: &Hub, task: &str) -> Optio
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn needs_user_reminders_use_stable_daily_boundaries() {
+        let day = NEEDS_USER_REMIND_MS;
+        assert_eq!(reminder_at("waiting", 10, day + 10), None);
+        assert_eq!(reminder_at("needs_user", 10, day + 9), None);
+        let first = reminder_at("needs_user", 10, day + 15).unwrap();
+        assert_eq!(first, day + 10);
+        assert_eq!(reminder_at("needs_user", first, day + 15), None);
+        assert_eq!(reminder_at("needs_user", first, first + day), Some(first + day));
+        assert_eq!(reminder_at("needs_user", 10, 3 * day + 12), Some(3 * day + 10));
+    }
 
     #[test]
     fn dependency_validation_rejects_cycles_and_self_edges() {

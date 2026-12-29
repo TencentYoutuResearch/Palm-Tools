@@ -205,7 +205,7 @@ void main() {
   );
 
   testWidgets(
-    'sessions badge follows live memory events, review and library search',
+    'memory events stay out of PA task counts during review and library search',
     (tester) async {
       final api = MemoryApi();
       final events = StreamController<Envelope>();
@@ -228,17 +228,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      // Top bar no longer carries a standalone memory icon; PA Hub aggregates it.
+      // Top bar no longer carries a standalone memory icon; memory review stays separate from tasks.
       expect(find.byKey(const ValueKey('sessions-memory-button')), findsNothing);
       final paEntry = find.byKey(const ValueKey('pa-entry-card'));
       expect(paEntry, findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('pa-entry-pending-badge')),
-          matching: find.text('1'),
-        ),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('pa-entry-pending-badge')), findsNothing);
       events.add(
         Envelope.fromJson({
           'type': 'memory.pending',
@@ -248,13 +242,7 @@ void main() {
         }),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('pa-entry-pending-badge')),
-          matching: find.text('3'),
-        ),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('pa-entry-pending-badge')), findsNothing);
       await tester.tap(paEntry);
       await tester.pumpAndSettle();
       // PA's standards tab no longer mixes in shared memory review; it only

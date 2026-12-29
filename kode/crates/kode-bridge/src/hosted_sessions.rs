@@ -403,6 +403,8 @@ pub(crate) struct HostedRequest<T> {
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct DshOptions {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<kode_relay_protocol::PaAttachmentRef>,
     #[serde(skip)]
     create_request_id: Option<String>,
     fast: Option<bool>,
@@ -484,6 +486,8 @@ pub(crate) async fn create_runtime_session(
         payload["reasoning_effort"] = json!(effort);
     }
     let create_request_id = options.create_request_id.clone();
+    let attachments = options.attachments.clone();
+    crate::attachments::validate(&crate::attachments::root(), &attachments)?;
     options.apply(&mut payload);
     if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
         payload["title"] = json!(t);
@@ -492,6 +496,8 @@ pub(crate) async fn create_runtime_session(
         payload["system_prompt"] = json!(sp);
     }
     if runtime == "gui" {
+        let mut prompt = prompt.map(str::to_owned);
+        crate::attachments::append_paths(&mut prompt, &attachments);
         if let Some(p) = prompt.filter(|s| !s.trim().is_empty()) {
             payload["prompt"] = json!(p);
         }
@@ -521,13 +527,15 @@ pub(crate) async fn create_runtime_session(
 
     let mut input_unconfirmed = false;
     let sent_initial_prompt = if runtime == "dsh" {
-        if let Some(initial) = prompt.map(text_input_body).filter(|s| !s.is_empty()) {
+        if let Some(initial) = prompt.or_else(|| (!attachments.is_empty()).then_some("")).map(text_input_body).filter(|s| !s.is_empty() || !attachments.is_empty()) {
             let prompt_req_id = create_request_id.as_ref().map(|id| format!("{id}:input"))
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             // `create_runtime_session` already owns the new session's exact
             // identity; going through the migration resolver here can mistake
             // a blank DSH reservation for an in-flight mode switch.
-            match ctx.runtimes.command_direct(public_id, "input", json!({ "text": initial }), &prompt_req_id).await {
+            let mut input = input_payload(initial, None);
+            if !attachments.is_empty() { input["attachments"] = json!(attachments); }
+            match ctx.runtimes.command_direct(public_id, "input", input, &prompt_req_id).await {
                 Ok(_) => true,
                 Err(error) if create_request_id.is_some() => {
                     // Creation is confirmed. A failed or uncertain first input
@@ -831,6 +839,10 @@ async fn create_hosted_inner(
     }
 
     options.check_runtime(false)?;
+    if !options.attachments.is_empty() {
+        crate::attachments::validate(&crate::attachments::root(), &options.attachments)?;
+        crate::attachments::append_paths(&mut req.prompt, &options.attachments);
+    }
     let Json(mut local_dto) = create_session(Extension(ctx.clone()), Json(req)).await?;
     let mut value =
         serde_json::to_value(&local_dto).map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -1158,21 +1170,25 @@ pub(crate) async fn post_input_route(
     let mode = kode_relay_protocol::InputMode::parse(req.mode.as_deref())
         .map_err(ApiError::BadRequest)?;
     match resolve_session_target(&ctx, &target, Some("input")).await? {
-        SessionTarget::Local(id) => post_input(Extension(ctx), Path(id), Json(req)).await.map(IntoResponse::into_response),
+        SessionTarget::Local(id) => {
+            let mut req = req;
+            crate::attachments::append_paths(&mut req.text, &req.attachments);
+            post_input(Extension(ctx), Path(id), Json(req)).await.map(IntoResponse::into_response)
+        },
         SessionTarget::Runtime { id, .. } => {
             if req.bytes_b64.is_some() {
                 return Err(ApiError::BadRequest(
                     "Runtime sessions accept structured text input only".into(),
                 ));
             }
-            let text = req
-                .text
-                .as_deref()
-                .map(text_input_body)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| ApiError::BadRequest("text is required".into()))?;
+            crate::attachments::validate(&crate::attachments::root(), &req.attachments)?;
+            let text = text_input_body(req.text.as_deref().unwrap_or_default());
+            if text.is_empty() && req.attachments.is_empty() {
+                return Err(ApiError::BadRequest("text is required".into()));
+            }
             let rid = uuid::Uuid::new_v4().to_string();
-            let payload = input_payload(text, mode);
+            let mut payload = input_payload(text, mode);
+            if !req.attachments.is_empty() { payload["attachments"] = json!(req.attachments); }
             let receipt = ctx.runtimes
                 .command_direct(id, "input", payload, &rid)
                 .await

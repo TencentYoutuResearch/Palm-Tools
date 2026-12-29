@@ -118,6 +118,7 @@ test('native Desktop forwards single-click island dismiss on panel blur, owner f
     showInactive() {},
     hide() {},
     close() { this.emit('closed') },
+    destroy() { this.emit('closed') },
     webContents: Object.assign(new EventEmitter(), {
       setWindowOpenHandler() {},
       isLoadingMainFrame: () => false,
@@ -158,9 +159,28 @@ test('native Desktop forwards single-click island dismiss on panel blur, owner f
   await new Promise(r => setTimeout(r, 10))
   assert.deepEqual(sent.at(-1), { channel: 'kode-desktop:island-dismiss', payload: { reason: 'blur' } })
 
-  // Closing child releases owner webContents focus listener cleanly
-  const beforeClose = sent.length
-  child.close()
+  const beforeNavigation = sent.length
+  child.webContents.emit('did-start-navigation', { url: 'about:blank', isMainFrame: true })
+  child.webContents.emit('did-start-navigation', {}, 'https://example.org/', false, false)
+  assert.equal(sent.length, beforeNavigation)
+  child.webContents.emit('did-start-navigation', {}, 'https://example.org/', false, true)
+  child.webContents.emit('did-navigate', {}, 'https://example.org/')
+  assert.equal(desktop.islands.has(owner), false)
+  assert.deepEqual(sent.slice(beforeNavigation), [
+    { channel: 'kode-desktop:island-dismiss', payload: { reason: 'navigation' } },
+  ])
   ownerWebContents.emit('focus')
-  assert.equal(sent.length, beforeClose, 'closing island cleans up owner webContents focus listener')
+  assert.equal(sent.length, beforeNavigation + 1, 'navigation releases owner focus listener')
+
+  const replacement = Object.assign(new EventEmitter(), child, {
+    webContents: Object.assign(new EventEmitter(), {
+      setWindowOpenHandler() {}, isLoadingMainFrame: () => false, executeJavaScript: async () => {},
+    }),
+  })
+  desktop.childCreated(owner, replacement, { frameName: 'kode-token-island' })
+  child.webContents.emit('did-navigate', {}, 'https://example.org/')
+  assert.equal(desktop.islands.get(owner).child, replacement)
+  replacement.webContents.emit('did-navigate', { url: 'https://example.org/' })
+  assert.equal(desktop.islands.has(owner), false)
+  assert.equal(sent.length, beforeNavigation + 2)
 })

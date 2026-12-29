@@ -272,6 +272,13 @@ fn helper_reported_since(hub: &Hub, session: u64, child: &str, parent: &str, sin
     hub.store.last_report_any(&sources, &targets).ok().flatten().is_some_and(|at| at >= since)
 }
 
+/// A session may have been a helper before it became a board task. Closed and
+/// cancelled tasks still own that history, so they must not fall back to the
+/// original helper relay after the task channel stops observing them.
+fn session_has_task(hub: &Hub, session: u64) -> bool {
+    hub.ext.store.has_any_session_task(session).is_ok_and(|found| found)
+}
+
 /// A helper's turn ended: unless it already wrote back to the conversation
 /// that dispatched it, its conclusion goes there as a reply to the
 /// assignment. A turn that ended without one is reported as blocked instead,
@@ -285,7 +292,7 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
     if !exited && !idle && !interrupted && !resume_failed {
         return;
     }
-    if hub.ext.store.has_session_task(session).unwrap_or(false) {
+    if session_has_task(hub, session) {
         return;
     }
     let child = hub.ext.store.state(&format!("{HELPER_PREFIX}rt:{session}")).ok().flatten().and_then(|v| v.as_str().map(str::to_owned)).or_else(|| session_principal(hub, session));
@@ -341,9 +348,19 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
             let resume = if crate::messaging::integrations::settings(hub).is_ok_and(|s| s.auto_resume_interrupted) { "应用启动后 Kode 会让它续跑，完成后会再回报" } else { "自动续跑已关闭，可以用 kode_sessions_send 让它继续" };
             format!("【子会话受阻 · {base}】应用重启打断了执行它的会话「{name}」的这一轮，它还没有结论。\n{resume}；如果它一直没有回报，请重新派发或自行接手。")
         };
-        (text, format!("helper.{session}.{turn}"))
+        if payload["reason"] == "resume_failed" {
+            let fingerprint = super::store::digest(payload["error"].as_str().unwrap_or_default())[..16].to_owned();
+            (text, format!("helper.{session}.resume.{fingerprint}.{turn}"))
+        } else {
+            (text, format!("helper.{session}.{turn}"))
+        }
     } else if resume_failed {
-        (resume_failed_text(base, &name, payload["error"].as_str().unwrap_or("原因未知")), format!("helper.{session}.resume.{}", payload["boot"].as_u64().unwrap_or(0)))
+        let fingerprint = payload["fingerprint"].as_str().unwrap_or("unknown");
+        let attempt = payload["attempt"].as_u64().unwrap_or(0);
+        (
+            resume_failed_text(base, &name, payload["error"].as_str().unwrap_or("原因未知")),
+            format!("helper.{session}.resume.{fingerprint}.{attempt}"),
+        )
     } else {
         let text = match (exited, said.is_empty()) {
             (true, true) => "（这个会话已经结束，没有留下结论。）".to_owned(),
@@ -368,16 +385,35 @@ pub(super) fn observe_helper(hub: &Hub, session: u64, topic: &str, payload: &Val
 }
 
 fn resume_failed_text(base: &str, name: &str, error: &str) -> String {
-    format!("【子会话受阻 · {base}】应用重启后 Kode 试图让「{name}」继续被中断的这一轮，但没有成功：{error}\n下次应用启动时 Kode 会再试一次；也可以用 kode_sessions_send 让它继续，或重新派发、自行接手。")
+    format!("【子会话受阻 · {base}】应用重启后 Kode 试图让「{name}」继续被中断的这一轮，但没有成功：{error}\nKode 已记录这次失败；可以先用 kode_sessions_send 让它继续，或重新派发、自行接手。")
 }
 
 /// A Host could not continue a session that a restart had interrupted. The
 /// attempt leaves no turn in the session's log, so it enters the event log
 /// here and reaches the parent through the dispatcher like every turn end.
-pub(in crate::messaging) fn resume_failed(hub: &Hub, session: u64, error: &str, boot: u64) -> anyhow::Result<()> {
+pub(in crate::messaging) fn resume_failed(
+    hub: &Hub,
+    session: u64,
+    error: &str,
+    boot: u64,
+    attempt: u64,
+) -> anyhow::Result<bool> {
     let error: String = error.chars().take(300).collect();
-    hub.ext.append(session, "session.resume_failed", json!({"error":error,"boot":boot}))?;
-    Ok(())
+    let fingerprint = super::store::digest(&error)[..16].to_owned();
+    if let Some(prior) = hub.ext.store.last_resume_failure(session)? {
+        if prior["fingerprint"].as_str() == Some(fingerprint.as_str())
+            && prior["attempt"].as_u64().unwrap_or(0) == attempt
+        {
+            return Ok(false);
+        }
+    }
+    hub.ext.append(session, "session.resume_failed", json!({
+        "error":error,
+        "boot":boot,
+        "fingerprint":fingerprint,
+        "attempt":attempt,
+    }))?;
+    Ok(true)
 }
 
 /// A delegated session that is not running and has told its parent nothing
@@ -414,10 +450,8 @@ pub(super) fn check_with(hub: &Hub, now: u64, host_now: u64, orphan_ms: u64, orp
     for (child, mut record) in helpers {
         let (Some(parent), Some(assignment)) = (record["parent"].as_str().map(str::to_owned), record["assignment"].as_str().map(str::to_owned)) else { continue };
         let Some(ids) = sessions.get(&child) else { continue };
-        // A helper doing a board task is raised through the task instead.
-        if record["exit_notified"] == true
-            || ids.iter().any(|id| hub.ext.store.has_session_task(*id).unwrap_or(false))
-        {
+        // A helper that ever did a board task is raised through the task instead.
+        if record["exit_notified"] == true || ids.iter().any(|id| session_has_task(hub, *id)) {
             continue;
         }
         // A session whose Host is offline or whose process is gone is not running, whatever its last status said.

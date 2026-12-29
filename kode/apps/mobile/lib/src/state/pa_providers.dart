@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api_client.dart';
+import '../protocol/bot_tasks.dart';
 import '../protocol/pa.dart';
 import '../protocol/protocol.dart' show SessionImageRef;
 import 'providers.dart';
@@ -612,6 +613,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
   }
 
   Future<PaMessageReceipt?> send({
+    List<Map<String, dynamic>> attachments = const [],
     String? mode,
     required String text,
     PaProposal? contextProposal,
@@ -621,7 +623,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
     String? reasoningEffort,
   }) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty) return null;
+    if (trimmed.isEmpty && attachments.isEmpty) return null;
     final api = ref.read(apiClientProvider);
     if (api == null) return null;
     final preferred = ref.read(paPreferredModelProvider);
@@ -631,7 +633,10 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
     final clientMsgId = ApiClient.newRequestId();
     final pending = PaChatEntry(
       clientMsgId: clientMsgId,
-      text: trimmed,
+      text: [
+        if (trimmed.isNotEmpty) trimmed,
+        for (final file in attachments) 'Attached file: ${file["path"]}',
+      ].join('\n'),
       status: 'sending',
       contextProposalId: contextProposal?.id,
       contextProposalTitle: contextProposal?.title,
@@ -640,6 +645,7 @@ class PaChatNotifier extends Notifier<List<PaChatEntry>> {
     state = [...state, pending];
     try {
       final receipt = await api.sendPaMessage(
+        attachments: attachments,
         mode: mode,
         text: trimmed,
         clientMsgId: clientMsgId,
@@ -745,3 +751,10 @@ final paIdentityProvider = Provider<PaIdentity>((ref) {
     sopRulesCount: paState?.sopRulesCount ?? 0,
   );
 });
+
+/// A local proposal is also exposed as a bot task with the same ID.
+int paReviewCount(PaStateResponse? state, List<BotTask> tasks) {
+  final ids = state?.snapshot.pendingProposals.toSet() ?? <String>{};
+  return (state?.pendingProposalsCount ?? 0) +
+      tasks.where((t) => t.status == BotTaskStatus.needsUser && !ids.contains(t.id)).length;
+}

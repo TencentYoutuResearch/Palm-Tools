@@ -68,6 +68,7 @@ class PaCockpitScreen extends ConsumerStatefulWidget {
 class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   late PaCockpitTab _tab;
   bool _chatVisited = false;
+  bool _showReflections = false;
   UnifiedTaskFilter _taskFilter = UnifiedTaskFilter.pending;
   PaProposal? _contextProposal;
   PaMentionDraft? _pendingMention;
@@ -286,21 +287,17 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(paIncognitoProvider);
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     final stateAsync = ref.watch(paStateProvider);
     final proposalsAsync = ref.watch(paProposalsProvider);
-    final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
+    final botTasks = ref.watch(botTasksProvider).valueOrNull ?? const [];
     final stateResult = stateAsync.valueOrNull;
     final stateData = stateResult?.data;
     final paUnsupported =
         stateResult?.unsupported == true ||
         proposalsAsync.valueOrNull?.unsupported == true;
-    final paPendingCount = paUnsupported
-        ? 0
-        : (stateData?.pendingProposalsCount ?? 0);
-    final tasksPendingCount = paPendingCount + botTaskPendingCount;
+    final tasksPendingCount = paReviewCount(paUnsupported ? null : stateData, botTasks);
     final devices = stateData?.devices ?? const <PaDeviceSummary>[];
 
     final tasksLabel = tasksPendingCount > 0
@@ -364,6 +361,11 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                         child: paUnsupported
                       ? _PaUnsupportedCard(onRetry: _refreshAll)
                       : PaChatStreamView(
+                          reviewCount: tasksPendingCount,
+                          onReview: () => setState(() {
+                            _taskFilter = UnifiedTaskFilter.pending;
+                            _tab = PaCockpitTab.tasks;
+                          }),
                           contextProposal: _contextProposal,
                           onClearContextProposal: () =>
                               setState(() => _contextProposal = null),
@@ -409,6 +411,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   }) {
     final dark = colors.brightness == Brightness.dark;
     final identity = ref.watch(paIdentityProvider);
+    final incognito = ref.watch(paIncognitoProvider) != null;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 14, 6),
       child: Row(
@@ -440,16 +443,30 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  identity.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                    color: colors.onSurface,
-                    letterSpacing: -0.2,
-                  ),
+                Wrap(
+                  spacing: 5,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      identity.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: colors.onSurface,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    if (incognito)
+                      Text(
+                        s.paIncognitoActive,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
                 ),
                 if (devices.isNotEmpty && MediaQuery.sizeOf(context).width < 480)
                   Tooltip(
@@ -542,33 +559,50 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                     ),
                   ),
                 ),
-                if (showNewTopic) ...[
-                  IconButton(
-                    key: const ValueKey('pa-incognito-button'),
-                    tooltip: ref.watch(paIncognitoProvider) == null
-                        ? s.paIncognito
-                        : s.paReturnMain,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 36,
-                      height: 36,
-                    ),
-                    padding: EdgeInsets.zero,
-                    onPressed: _rotatingTopic ? null : _toggleIncognito,
-                    icon: _rotatingTopic
-                        ? SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 1.8,
-                              color: colors.primary,
+                if (showNewTopic || incognito) ...[
+                  if (incognito)
+                    Tooltip(
+                      message: s.paExitIncognitoHint,
+                      child: TextButton.icon(
+                        key: const ValueKey('pa-incognito-button'),
+                        onPressed: _rotatingTopic ? null : _toggleIncognito,
+                        style: TextButton.styleFrom(
+                          foregroundColor: colors.onSurface,
+                          backgroundColor: colors.surfaceContainerHighest,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 28),
+                          shape: const StadiumBorder(),
+                          textStyle: const TextStyle(fontSize: 12),
+                        ),
+                        icon: const Icon(Icons.close_rounded, size: 12),
+                        label: Text(s.paExitIncognito),
+                      ),
+                    )
+                  else
+                    IconButton(
+                      key: const ValueKey('pa-incognito-button'),
+                      tooltip: s.paIncognito,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: _rotatingTopic ? null : _toggleIncognito,
+                      icon: _rotatingTopic
+                          ? SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                                color: colors.primary,
+                              ),
+                            )
+                          : Icon(
+                              Icons.visibility_off_outlined,
+                              size: 17,
+                              color: colors.onSurface,
                             ),
-                          )
-                        : Icon(
-                            Icons.visibility_off_outlined,
-                            size: 17,
-                            color: colors.onSurface,
-                          ),
-                  ),
+                    ),
                   Container(
                     width: 0.7,
                     height: 16,
@@ -609,11 +643,14 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     final proposalsAsync = ref.watch(paProposalsProvider);
     final botTasksAsync = ref.watch(botTasksProvider);
 
-    final allBotTasks = botTasksAsync.valueOrNull ?? const <BotTask>[];
     final paProposals = paUnsupported
         ? const <PaProposal>[]
         : (proposalsAsync.valueOrNull?.data ?? const <PaProposal>[]);
 
+    final proposalIds = paProposals.map((p) => p.id).toSet();
+    final allBotTasks = (botTasksAsync.valueOrNull ?? const <BotTask>[])
+        .where((t) => !proposalIds.contains(t.id))
+        .toList(growable: false);
     final pendingPa = paProposals
         .where((p) => p.isPending)
         .toList(growable: false);
@@ -632,7 +669,16 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     final waitingTotal = waitingBotTasks.length;
     final allTotal = paProposals.length + allBotTasks.length;
 
+    final reflections = pendingPa.where((p) {
+      final evidence = p.payload['evidence'];
+      return p.id.startsWith('task-pa-') &&
+          (p.category == 'architecture_smell' || p.category == 'verification_dod') &&
+          evidence is Map && evidence['commits'] is List;
+    }).toSet();
+    final canFold = _taskFilter == UnifiedTaskFilter.pending && reflections.length > 1;
     final visibleProposals = switch (_taskFilter) {
+      UnifiedTaskFilter.pending when canFold && !_showReflections =>
+        pendingPa.where((p) => !reflections.contains(p)).toList(growable: false),
       UnifiedTaskFilter.pending => pendingPa,
       UnifiedTaskFilter.inProgress => const <PaProposal>[],
       UnifiedTaskFilter.waiting => const <PaProposal>[],
@@ -718,12 +764,19 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
             ],
           ),
         ),
+        if (canFold)
+          TextButton.icon(
+            key: const ValueKey('pa-toggle-reflections'),
+            icon: Icon(_showReflections ? Icons.expand_less : Icons.expand_more),
+            label: Text(chipLabel(s.alter.daily, reflections.length)),
+            onPressed: () => setState(() => _showReflections = !_showReflections),
+          ),
         Expanded(
           child: isInitialLoading
               ? const Center(child: CircularProgressIndicator())
               : RefreshIndicator(
                   onRefresh: _refreshAll,
-                  child: visibleProposals.isEmpty && visibleBotTasks.isEmpty
+                  child: !canFold && visibleProposals.isEmpty && visibleBotTasks.isEmpty
                       ? ListView(
                           physics: const AlwaysScrollableScrollPhysics(),
                           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
@@ -1386,18 +1439,6 @@ class _PaDeviceCard extends StatelessWidget {
                   ],
                 ),
               ),
-          ],
-          if (device.workspaces.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              device.workspaces.join(' · '),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                color: colors.onSurfaceVariant,
-              ),
-            ),
           ],
         ],
       ),

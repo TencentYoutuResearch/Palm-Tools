@@ -728,6 +728,14 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRecord> {
 }
 
 impl Store {
+    // A concurrent decision or another tick must win over an obsolete reminder.
+    pub(super) fn claim_reminder(&self, task: &TaskRecord, next: u64) -> Result<bool> {
+        Ok(self.db.lock().execute(
+            "UPDATE bot_tasks SET nudged=?1 WHERE id=?2 AND nudged=?3 AND status=?4 AND updated=?5",
+            params![next, task.id, task.nudged, task.status, task.updated],
+        )? == 1)
+    }
+
     pub fn save_task(&self, task: &TaskRecord) -> Result<()> {
         Self::write_task(&self.db.lock(), task)
     }
@@ -905,12 +913,69 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// A board task owns the session's completion report even after closing.
-    pub(super) fn has_session_task(&self, session: u64) -> Result<bool> {
+    /// Any task still naming this session, including done/cancelled history.
+    pub fn has_any_session_task(&self, session: u64) -> Result<bool> {
         Ok(self.db.lock().query_row(
             "SELECT EXISTS(SELECT 1 FROM bot_tasks WHERE session_id=?1)",
-            [session], |row| row.get(0),
+            [session],
+            |row| row.get(0),
         )?)
+    }
+
+    fn session_task_matches(
+        &self,
+        numeric_id: Option<u64>,
+        session_keys: &[String],
+        closed: bool,
+    ) -> Result<bool> {
+        let mut conditions = Vec::new();
+        let mut values = Vec::new();
+        if let Some(id) = numeric_id {
+            conditions.push("session_id=?".to_owned());
+            values.push(rusqlite::types::Value::Integer(id as i64));
+        }
+        let keys: Vec<_> = session_keys
+            .iter()
+            .filter(|key| !key.is_empty())
+            .cloned()
+            .collect();
+        if !keys.is_empty() {
+            let placeholders = std::iter::repeat("?")
+                .take(keys.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            conditions.push(format!("session_uuid IN ({placeholders})"));
+            values.extend(keys.into_iter().map(rusqlite::types::Value::Text));
+        }
+        if conditions.is_empty() {
+            return Ok(false);
+        }
+        let closed = if closed { "closed IS NOT NULL" } else { "closed IS NULL" };
+        let sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM bot_tasks WHERE ({}) AND {closed})",
+            conditions.join(" OR "),
+        );
+        Ok(self.db.lock().query_row(
+            &sql,
+            rusqlite::params_from_iter(values),
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn has_open_session_task_matching(
+        &self,
+        numeric_id: Option<u64>,
+        session_keys: &[String],
+    ) -> Result<bool> {
+        self.session_task_matches(numeric_id, session_keys, false)
+    }
+
+    pub fn has_closed_session_task_matching(
+        &self,
+        numeric_id: Option<u64>,
+        session_keys: &[String],
+    ) -> Result<bool> {
+        self.session_task_matches(numeric_id, session_keys, true)
     }
 
     pub fn has_open_session_task(&self, numeric_id: Option<u64>, session_key: &str) -> Result<bool> {
@@ -950,6 +1015,16 @@ impl Store {
             [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         ).optional()?;
         row.map(|(seq, kind, payload, ts)| Ok(Event { seq, session_id: session, kind, payload: serde_json::from_str(&payload)?, ts })).transpose()
+    }
+
+    pub fn last_resume_failure(&self, session: u64) -> Result<Option<Value>> {
+        let payload: Option<String> = self.db.lock().query_row(
+            "SELECT payload FROM ext_events WHERE session_id=?1 AND kind='session.resume_failed'
+             ORDER BY seq DESC LIMIT 1",
+            [session],
+            |row| row.get(0),
+        ).optional()?;
+        payload.map(|payload| Ok(serde_json::from_str(&payload)?)).transpose()
     }
 
     /// Conversations whose latest lifecycle event is a question still open:
