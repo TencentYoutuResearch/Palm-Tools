@@ -2460,6 +2460,19 @@
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
   }
+  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-suggestion-card,
+  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-action-card,
+  .kode-pa-chat-panel[data-kode-scene][data-kode-scene-motion] .kode-pa-composer-shell,
+  .kode-pa-page[data-kode-scene-motion] .kode-pa-section {
+    background: color-mix(in srgb, var(--pa-surface) 95%, transparent);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  [data-slot="root"]:has(.kode-scene-video[data-scene-mode="motion"]) .kode-pa-sidebar-card {
+    background: color-mix(in srgb, var(--pa-surface) 94%, transparent);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
   @media (prefers-reduced-motion: reduce) {
     .kode-pa-page *, .kode-pa-switch, .kode-pa-switch::after { transition: none; animation: none; }
   }
@@ -4123,6 +4136,8 @@
     const [report, setReport] = useState(null)
     const [busy, setBusy] = useState('load')
     const [notice, setNotice] = useState('')
+    const [hoveredAvatarId, setHoveredAvatarId] = useState(null)
+    const [focusedAvatarId, setFocusedAvatarId] = useState(null)
     const library = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(true) : { loaded: true, avatars: [], error: '' }
     const file = files[name]
     const updateFile = data => setFiles(previous => ({ ...previous, [data.name]: data }))
@@ -4258,6 +4273,9 @@
     })
     const time = ms => ms ? new Date(ms).toLocaleString() : '—'
     const currentAvatar = config?.avatar ?? null
+    const resolvedCurrentAvatarId = (typeof findAvatarArtwork === 'function'
+      ? findAvatarArtwork(library.avatars, currentAvatar)
+      : library.avatars?.find?.(row => row.id === currentAvatar || row.aliases?.includes(currentAvatar)))?.id ?? currentAvatar
     const openPersonalization = () => {
       try {
         if (typeof openSettings === 'function' && avatarContext?.slots) {
@@ -4305,13 +4323,17 @@
               type: 'button',
               key: avatar.id,
               className: 'kode-avatar-choice',
-              'aria-pressed': currentAvatar === avatar.id,
+              'aria-pressed': resolvedCurrentAvatarId === avatar.id,
               disabled: !!busy,
               title: avatar.name,
+              onMouseEnter: () => setHoveredAvatarId(avatar.id),
+              onMouseLeave: () => setHoveredAvatarId(prev => prev === avatar.id ? null : prev),
+              onFocus: () => setFocusedAvatarId(avatar.id),
+              onBlur: () => setFocusedAvatarId(prev => prev === avatar.id ? null : prev),
               onClick: () => void perform('identity', () => saveIdentity({ avatar: avatar.id })),
             },
               typeof AgentAvatar === 'function'
-                ? h(AgentAvatar, { profile: { type: 'custom', avatar }, host: 'local', size: 36, preview: true })
+                ? h(AgentAvatar, { profile: { type: 'custom', avatar }, host: 'local', size: 36, preview: Boolean(resolvedCurrentAvatarId === avatar.id || hoveredAvatarId === avatar.id || focusedAvatarId === avatar.id) })
                 : h(PaAvatar, { avatar: avatar.id, size: 36, orb: true }),
               h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name))))),
           h('div', { className: 'kode-pa-avatar-actions' },
@@ -5293,12 +5315,17 @@
     const paAvatarLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(paIdentity.avatar)) : { avatars: [], loaded: false }
     const [paBgDisplay] = typeof useBackgroundPreference === 'function' ? useBackgroundPreference() : ['still']
     const paArtwork = paBgDisplay !== 'off' && paIdentity.avatar
-      ? (paAvatarLibrary?.avatars?.find?.(item => item.id === paIdentity.avatar || item.aliases?.includes(paIdentity.avatar)) ?? null)
+      ? ((typeof findAvatarArtwork === 'function'
+        ? findAvatarArtwork(paAvatarLibrary?.avatars, paIdentity.avatar)
+        : paAvatarLibrary?.avatars?.find?.(item => item.id === paIdentity.avatar || item.aliases?.includes(paIdentity.avatar))) ?? null)
       : null
-    const paBgImage = typeof localArtworkUrl === 'function' ? localArtworkUrl(paArtwork?.background) : (paArtwork?.background ?? null)
+    const paBgImage = typeof localArtworkUrl === 'function'
+      ? localArtworkUrl(paArtwork?.background, typeof sceneBackgroundOptions === 'function' ? sceneBackgroundOptions() : undefined)
+      : (paArtwork?.background ?? null)
     const paBgVideo = typeof localArtworkUrl === 'function' ? localArtworkUrl(paArtwork?.backgroundVideo) : (paArtwork?.backgroundVideo ?? null)
     const paHasScene = Boolean(!incognito && (paBgImage || paBgVideo))
     const paShowVideo = Boolean(paHasScene && paBgVideo && (paBgDisplay === 'motion' || !paBgImage))
+    const paMotionActive = Boolean(paShowVideo && paBgDisplay === 'motion')
     const totalPartnerCount = devices.reduce((sum, device) => sum + resolveDevicePartnerRoster(device).partners.length, 0)
     const botNameFor = task => botsSnap?.data?.bots?.find(bot => bot.id === task.bot)?.name ?? task.bot ?? paIdentity.name
     const displayModelName = modelCatalog.options.find(opt => opt.id === (streamState.latestModel || effectiveModel))?.label
@@ -5306,7 +5333,10 @@
       || effectiveModel
       || ''
 
-    return h('div', { className: incognito ? 'kode-pa-page is-incognito' : 'kode-pa-page' },
+    return h('div', {
+      className: incognito ? 'kode-pa-page is-incognito' : 'kode-pa-page',
+      'data-kode-scene-motion': activeTab === 'chat' && paMotionActive ? '' : undefined,
+    },
       // Plan A Native Isomorphic Top Header Bar (clean, zero topbar selects)
       h('header', { className: 'kode-pa-topbar' },
         h('div', { className: 'kode-pa-topbar-left' },
@@ -5354,13 +5384,14 @@
           role: 'tabpanel',
           'aria-label': kodeT('对话'),
           'data-kode-scene': paHasScene ? '' : undefined,
+          'data-kode-scene-motion': paMotionActive ? '' : undefined,
           style: paHasScene && paBgImage ? { '--kode-scene-image': `url(${JSON.stringify(paBgImage)})` } : undefined,
         },
           paShowVideo && typeof BackgroundVideo === 'function' && h('div', {
             className: 'kode-scene-video kode-pa-scene-video',
             'data-scene-mode': paBgDisplay === 'motion' ? 'motion' : 'still',
             'aria-hidden': true,
-          }, h(BackgroundVideo, { key: paBgVideo, src: paBgVideo, poster: paBgImage, animate: paBgDisplay === 'motion' })),
+          }, h(BackgroundVideo, { key: paBgVideo, src: paBgVideo, poster: paBgImage, animate: paBgDisplay === 'motion', reuse: true })),
           contextProposal && h('div', { className: 'kode-pa-context-strip' },
             h('span', null, kodeT('已关联提案：{title}', { title: proposalDisplayTitle(contextProposal) })),
             h('div', { className: 'kode-pa-context-strip-actions' },

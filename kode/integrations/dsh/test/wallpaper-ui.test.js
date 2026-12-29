@@ -858,9 +858,9 @@ test('BackgroundVideo uses preload=auto and autoPlay when animate=true, recovers
   assert.equal(props['data-play-error'], 'MediaError(4)')
   assert.ok(calls.includes('onFailure'))
 
-  // Still mode (animate=false) keeps preload=metadata with poster and autoPlay=false
+  // Still mode (animate=false) with poster uses preload=none and autoPlay=false
   props = render(false)
-  assert.equal(props.preload, 'metadata')
+  assert.equal(props.preload, 'none')
   assert.equal(props.autoPlay, false)
   assert.equal(props['data-playing'], 'false')
   hooks.cleanup()
@@ -1089,6 +1089,8 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
         contentIsolation: getComputedStyle(content).isolation,
         motionOpacity: parseFloat(getComputedStyle(video).opacity),
         motionFilter: getComputedStyle(video).filter,
+        motionContain: getComputedStyle(video).contain,
+        motionTransform: getComputedStyle(video).transform,
         motionScrim: getComputedStyle(layer, '::after').backgroundImage,
         stillOpacity: parseFloat(getComputedStyle(stillVideo).opacity),
       }
@@ -1127,7 +1129,9 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
     assert.equal(report.lightStyle.layerMask, 'none', 'motion layer has no side-feather mask')
     assert.ok(Math.abs(report.lightStyle.stillOpacity - 0.24) < 0.02, `still opacity remains 0.24 (got ${report.lightStyle.stillOpacity})`)
     assert.ok(report.lightStyle.motionOpacity >= 0.55 && report.lightStyle.motionOpacity <= 0.65, `light motion opacity in 0.55..0.65 (got ${report.lightStyle.motionOpacity})`)
-    assert.match(report.lightStyle.motionFilter, /contrast\(/)
+    assert.equal(report.lightStyle.motionFilter, 'none', 'motion video avoids per-frame CSS filter to stay on hardware video overlay')
+    assert.equal(report.lightStyle.motionContain, 'strict', 'motion video isolates layout/paint via contain: strict')
+    assert.notEqual(report.lightStyle.motionTransform, 'none', 'motion video promotes dedicated compositor layer via translateZ(0)')
     assert.match(report.lightStyle.motionScrim, /linear-gradient/, 'light mode applies readability scrim')
     assert.ok(report.darkStyle.motionOpacity >= 0.55 && report.darkStyle.motionOpacity <= 0.65, `dark motion opacity in 0.55..0.65 (got ${report.darkStyle.motionOpacity})`)
     assert.match(report.darkStyle.motionScrim, /linear-gradient/, 'dark mode applies readability scrim')

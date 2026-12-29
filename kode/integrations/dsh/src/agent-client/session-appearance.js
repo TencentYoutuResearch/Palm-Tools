@@ -1,7 +1,33 @@
-  const AVATAR_RETRY_DELAYS = [400, 1000, 2500, 5000], AVATAR_FORCE_COOLDOWN_MS = 400
-  let avatarSnapshot = { avatars: [], loaded: false, error: '' }, avatarPending, avatarRetryTimer, avatarRetryAttempt = 0, avatarRecoveryInstalled = false, avatarLastLoadedAt = 0
+  const AVATAR_RETRY_DELAYS = [400, 1000, 2500, 5000], AVATAR_FORCE_COOLDOWN_MS = 400, AVATAR_FOCUS_REVALIDATE_MS = 5 * 60 * 1000
+  let avatarSnapshot = { avatars: [], loaded: false, error: '' }, avatarPending, avatarRetryTimer, avatarRetryAttempt = 0, avatarRecoveryInstalled = false, avatarLastLoadedAt = 0, avatarPayloadDigest = ''
   const avatarListeners = new Set(), avatarSubscribe = fn => { avatarListeners.add(fn); return () => avatarListeners.delete(fn) }
   const avatarSnapshotOf = () => avatarSnapshot
+  const avatarLookupCache = new WeakMap()
+  function getAvatarLookupMap(avatars) {
+    if (!Array.isArray(avatars) || !avatars.length) return null
+    let map = avatarLookupCache.get(avatars)
+    if (map) return map
+    map = new Map()
+    for (const row of avatars) {
+      if (!row) continue
+      if (row.id != null && !map.has(row.id)) map.set(row.id, row)
+      if (Array.isArray(row.aliases)) {
+        for (const alias of row.aliases) {
+          if (alias != null && !map.has(alias)) map.set(alias, row)
+        }
+      }
+    }
+    avatarLookupCache.set(avatars, map)
+    return map
+  }
+  function findAvatarArtwork(avatars, id) {
+    if (!id) return undefined
+    return getAvatarLookupMap(avatars)?.get(id)
+  }
+  function avatarsNeedFocusRefresh(now = Date.now(), maxAgeMs = AVATAR_FOCUS_REVALIDATE_MS) {
+    if (!avatarSnapshot.loaded) return true
+    return avatarLastLoadedAt <= 0 || (now - avatarLastLoadedAt) >= maxAgeMs
+  }
   function clearAvatarRetry() { if (avatarRetryTimer !== undefined) { clearTimeout(avatarRetryTimer); avatarRetryTimer = undefined } }
   function scheduleAvatarRetry() {
     if (avatarSnapshot.loaded || avatarRetryTimer !== undefined || avatarRetryAttempt >= AVATAR_RETRY_DELAYS.length) return
@@ -32,17 +58,38 @@
     if (avatarSnapshot.loaded && !shouldForce) return avatarSnapshot
     if (avatarSnapshot.loaded && shouldForce && !bypass && avatarLastLoadedAt > 0 && (Date.now() - avatarLastLoadedAt) < AVATAR_FORCE_COOLDOWN_MS) return avatarSnapshot
     avatarPending = (async () => {
+      let changed = false
       try {
         const response = await fetchHost(bypass ? '/api/kode/avatars?force=1' : '/api/kode/avatars', { credentials: 'same-origin', cache: 'no-cache' }, 'local')
-        if (response.status === 304 && avatarSnapshot.loaded) { clearAvatarRetry(); avatarRetryAttempt = 0; avatarLastLoadedAt = Date.now(); return avatarSnapshot }
+        if (response.status === 304 && avatarSnapshot.loaded) {
+          clearAvatarRetry(); avatarRetryAttempt = 0; avatarLastLoadedAt = Date.now()
+          if (avatarSnapshot.error) {
+            avatarSnapshot = { ...avatarSnapshot, error: '' }
+            changed = true
+          }
+          return avatarSnapshot
+        }
         const value = await parseHostJson(response); if (!response.ok) throw new Error(value.error)
         clearAvatarRetry(); avatarRetryAttempt = 0; avatarLastLoadedAt = Date.now()
-        avatarSnapshot = { avatars: value.avatars, loaded: true, canRename: value.canRename === true, error: '' }
+        const canRename = value.canRename === true
+        const nextDigest = JSON.stringify([canRename, value.avatars])
+        if (!avatarSnapshot.loaded || avatarSnapshot.error || nextDigest !== avatarPayloadDigest) {
+          avatarPayloadDigest = nextDigest
+          avatarSnapshot = { avatars: value.avatars, loaded: true, canRename, error: '' }
+          changed = true
+        }
       } catch (error) {
-        avatarSnapshot = { ...avatarSnapshot, loaded: avatarSnapshot.loaded, error: error?.message ?? '' }
+        const nextError = error?.message ?? ''
+        if (avatarSnapshot.error !== nextError || !avatarSnapshot.loaded) {
+          avatarSnapshot = { ...avatarSnapshot, loaded: avatarSnapshot.loaded, error: nextError }
+          changed = true
+        }
         if (!avatarSnapshot.loaded) scheduleAvatarRetry()
       }
-      finally { avatarPending = undefined; for (const listener of avatarListeners) listener() }
+      finally {
+        avatarPending = undefined
+        if (changed) for (const listener of avatarListeners) listener()
+      }
       return avatarSnapshot
     })()
     return avatarPending
@@ -99,6 +146,51 @@
     return [display, setBackgroundDisplay]
   }
   const emptyAvatarStatuses = new Map(), emptyAvatarSnapshot = () => emptyAvatarStatuses, emptyAvatarSubscribe = () => () => {}
+  const sessionTreeChildrenCache = new WeakMap()
+  function getSessionTreeChildrenByParent(links) {
+    if (!Array.isArray(links) || !links.length) return null
+    let byParent = sessionTreeChildrenCache.get(links)
+    if (byParent) return byParent
+    byParent = new Map()
+    for (const link of links) {
+      const parent = link?.parent, child = link?.child
+      if (!parent || !child || parent === child || link.archived) continue
+      const key = String(parent)
+      let list = byParent.get(key)
+      if (!list) { list = []; byParent.set(key, list) }
+      list.push(child)
+    }
+    sessionTreeChildrenCache.set(links, byParent)
+    return byParent
+  }
+  const dirSessionsByIdCache = new WeakMap()
+  function getDirSessionsById(directorySessions) {
+    if (!directorySessions) return null
+    if (directorySessions instanceof Map) return directorySessions
+    if (!Array.isArray(directorySessions)) return directorySessions
+    let map = dirSessionsByIdCache.get(directorySessions)
+    if (map) return map
+    map = new Map()
+    for (const row of directorySessions) {
+      if (row?.id != null && !map.has(row.id)) map.set(row.id, row)
+    }
+    dirSessionsByIdCache.set(directorySessions, map)
+    return map
+  }
+  const dirHostSessionsCache = new WeakMap()
+  function getDirectoryHostSessions(dirSnap, hostId) {
+    if (!dirSnap || !Array.isArray(dirSnap.hosts)) return undefined
+    const targetId = hostId ?? dirSnap.current
+    let byHost = dirHostSessionsCache.get(dirSnap.hosts)
+    if (!byHost) {
+      byHost = new Map()
+      for (const host of dirSnap.hosts) {
+        if (host?.id != null && !byHost.has(host.id)) byHost.set(host.id, host.sessions)
+      }
+      dirHostSessionsCache.set(dirSnap.hosts, byHost)
+    }
+    return byHost.get(targetId)
+  }
   function sessionEntryWorking(id, statuses, byId, directorySessions) {
     const live = statuses?.get?.(id)
     if (live?.pendingInteraction) return true
@@ -106,22 +198,16 @@
     const catalogRow = byId?.[id]
     if (catalogRow?.pendingInteraction) return true
     if (typeof catalogRow?.running === 'boolean') return catalogRow.running
-    const dirRow = Array.isArray(directorySessions)
-      ? directorySessions.find(row => row?.id === id)
-      : directorySessions?.[id]
+    const dirLookup = getDirSessionsById(directorySessions)
+    const dirRow = dirLookup instanceof Map ? dirLookup.get(id) : dirLookup?.[id]
     if (dirRow?.pendingInteraction) return true
     return dirRow?.running === true
   }
   function sessionHasWorkingDescendant(sessionId, statuses, byId, links, directorySessions) {
     if (!sessionId || !Array.isArray(links) || !links.length) return false
-    const byParent = new Map()
-    for (const link of links) {
-      const parent = link?.parent, child = link?.child
-      if (!parent || !child || parent === child || link.archived) continue
-      const key = String(parent)
-      if (!byParent.has(key)) byParent.set(key, [])
-      byParent.get(key).push(child)
-    }
+    const byParent = getSessionTreeChildrenByParent(links)
+    if (!byParent || !byParent.size) return false
+    const dirLookup = getDirSessionsById(directorySessions)
     const start = String(sessionId)
     const seen = new Set([start])
     const queue = [start]
@@ -130,7 +216,7 @@
         const key = String(child)
         if (seen.has(key)) continue
         seen.add(key)
-        if (sessionEntryWorking(child, statuses, byId, directorySessions)) return true
+        if (sessionEntryWorking(child, statuses, byId, dirLookup)) return true
         queue.push(key)
       }
     }
@@ -140,28 +226,31 @@
     const rendered = useSessionStatus?.(snapshot => snapshot.get(sessionId))
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     const catalog = avatarContext?.sessions?.list
-    const subscribe = listener => {
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(listener => {
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       tree?.add?.(listener)
       const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
       return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
-    }
-    return useSyncExternalStore(subscribe, () => {
+    }, [source, catalog])
+    const getSnapshot = stabilize(() => {
       const statuses = source?.getSnapshot?.() ?? emptyAvatarStatuses
       const status = statuses.get(sessionId)
       const byId = catalog?.getSnapshot?.()?.byId
       const catalogRunning = byId?.[sessionId]?.running
       const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
-      const dirSessions = dirSnap?.hosts?.find?.(host => host.id === dirSnap.current)?.sessions
-      const dirRunning = dirSessions?.find?.(row => row?.id === sessionId)?.running
+      const dirSessions = getDirectoryHostSessions(dirSnap, dirSnap?.current)
+      const dirLookup = getDirSessionsById(dirSessions)
+      const dirRunning = (dirLookup instanceof Map ? dirLookup.get(sessionId) : dirLookup?.[sessionId])?.running
       if (rendered?.pendingInteraction ?? status?.pendingInteraction) return 'awaiting'
       const running = rendered?.running ?? catalogRunning ?? status?.running ?? dirRunning
       if (running === true) return 'running'
       const links = typeof sessionTreeStore === 'object' && Array.isArray(sessionTreeStore?.links) ? sessionTreeStore.links : undefined
-      if (links?.length && sessionHasWorkingDescendant(sessionId, statuses, byId, links, dirSessions)) return 'delegating'
+      if (links?.length && sessionHasWorkingDescendant(sessionId, statuses, byId, links, dirLookup)) return 'delegating'
       return running === false ? 'idle' : undefined
-    })
+    }, [sessionId, rendered?.pendingInteraction, rendered?.running, source, catalog])
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   // Map component states to gallery animation buckets (Scheme B):
   // running -> running[0..4] (focused work), delegating -> running[8..12] (tea/listening standby at 360ms),
@@ -279,7 +368,7 @@
       }
     }
   }
-  function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false, compact = false }) {
+  function AgentAvatar({ profile, host, size = 20, status = 'idle', preview = false, compact = false, mediaWidth }) {
     const retryDelayMs = 1200, maxLoadRetries = 1
     const isUnversionedAvatarMediaUrl = candidate => typeof candidate === 'string' && candidate.includes('/api/kode/avatars/media?') && candidate.includes('avatar=') && !/[?&]v=/.test(candidate)
     const [failedStage, setFailedStage] = useState(0), [frame, setFrame] = useState(0), [reducedMotion, setReducedMotion] = useState(false), [settledUrl, setSettledUrl] = useState(null), element = React.useRef(null)
@@ -287,8 +376,13 @@
     const [retryState, setRetryState] = useState({ key: '', attempts: 0 })
     const frameControlRef = React.useRef(null)
     useEffect(() => observeAvatar(element.current, setVisible), [])
-    const library = useAvatarLibrary(Boolean(profile?.avatar?.id))
-    const artwork = library.avatars.find(row => row.id === profile?.avatar?.id || row.aliases?.includes(profile?.avatar?.id))
+    const avatarId = profile?.avatar?.id
+    const library = useAvatarLibrary(Boolean(avatarId))
+    const artwork = avatarId
+      ? (typeof findAvatarArtwork === 'function'
+        ? findAvatarArtwork(library.avatars, avatarId)
+        : library.avatars.find(row => row.id === avatarId || row.aliases?.includes(avatarId)))
+      : undefined
     const animationStatus = avatarAnimationStatus(status), frames = avatarAnimationFrames(artwork, status)
     const frameKey = frames.join('|'), stepDivisor = animationStatus === 'delegating' ? 2 : 1
     // Compact / <=20px avatars (e.g. 20px subagents stack, 18px panel child rows, 20px sidebar) stay on static frame 0.
@@ -306,7 +400,12 @@
     }, [animated])
     useEffect(() => { setFrame(0) }, [frameKey, animationStatus, preview])
     const typeFallback = profile?.type && profile.type !== 'custom' ? `/api/kode/avatars/media?type=${encodeURIComponent(profile.type)}&state=idle` : null
-    const sizeForMedia = src => (size > 80 && src && src !== typeFallback && typeof artworkMediaUrl === 'function') ? artworkMediaUrl(src, { width: Math.ceil(size * 2) }) : src
+    const sizeForMedia = src => {
+      if (!src || src === typeFallback || typeof artworkMediaUrl !== 'function') return src
+      if (Number(mediaWidth) > 0) return artworkMediaUrl(src, { width: mediaWidth, explicit: true })
+      if (size > 80) return artworkMediaUrl(src, { width: Math.ceil(size * 2) })
+      return src
+    }
     const isLocalHost = !host || host === 'local'
     const rawProfileUrl = profile?.avatar?.url ?? null
     const deferredFallbackUrl = profile?.avatar?.fallbackUrl ?? (profile?.avatar?.id ? `/api/kode/avatars/media?avatar=${encodeURIComponent(profile.avatar.id)}&state=idle` : null)
@@ -385,6 +484,21 @@
     const large = !compact && size >= 56
     return h('span', { ref: element, className: 'kode-agent-avatar', style: { width: size, height: size, ...(compact ? {} : { '--kode-avatar-dot': `${size <= 24 ? 7 : size <= 32 ? 9 : large ? 16 : 11}px` }) }, 'data-avatar-state': status, 'data-avatar-compact': compact ? '' : undefined, 'data-avatar-size': large ? 'lg' : undefined, 'data-avatar-artwork': artworkKind, 'aria-hidden': true },
       h('span', { className: 'kode-agent-avatar-art' }, art), marked && h('span', { className: 'kode-agent-avatar-face' }), marked && h('span', { className: 'kode-agent-avatar-dot' }))
+  }
+  function areAgentAvatarPropsEqual(prev, next) {
+    if (prev.host !== next.host || prev.size !== next.size || prev.status !== next.status
+      || prev.preview !== next.preview || prev.compact !== next.compact || prev.mediaWidth !== next.mediaWidth) return false
+    const a = prev.profile, b = next.profile
+    if (a === b) return true
+    if (!a || !b) return false
+    if (a.type !== b.type || a.monogram !== b.monogram) return false
+    const aa = a.avatar, ba = b.avatar
+    if (aa === ba) return true
+    if (!aa || !ba) return false
+    return aa.id === ba.id && aa.url === ba.url && aa.fallbackUrl === ba.fallbackUrl && aa.animations === ba.animations
+  }
+  if (typeof React !== 'undefined' && typeof React.memo === 'function') {
+    AgentAvatar = React.memo(AgentAvatar, areAgentAvatarPropsEqual)
   }
   async function stageAvatarPrompt(sessionId, host, backgroundOnly, avatarId, forBot) {
     if ((host ?? transport?.current ?? 'local') !== 'local' || (transport?.current ?? 'local') !== 'local') throw new Error('请先切换到此计算机的会话；头像和背景保存在此计算机的共享素材库。')
@@ -570,14 +684,65 @@
       concurrency: MAX_IMAGE_DECODE_CONCURRENCY,
     }
   }
-  function BackgroundVideo({ src, poster, animate, onFailure, onTiming }) {
-    const ref = React.useRef(null), syncRef = React.useRef(null), onTimingRef = React.useRef(undefined)
+  function BackgroundVideo({ src, poster, animate, onFailure, onTiming, reuse = false }) {
+    const canReuseDom = Boolean(reuse && typeof HTMLVideoElement === 'function' && typeof document !== 'undefined' && typeof document.createElement === 'function')
+    const ref = React.useRef(null), syncRef = React.useRef(null), onTimingRef = React.useRef(undefined), onFailureRef = React.useRef(undefined), anchorRef = React.useRef(undefined)
     onTimingRef.current = onTiming
+    onFailureRef.current = onFailure
     const [ready, setReady] = useState(false)
     const [playing, setPlaying] = useState(false)
     const [playError, setPlayError] = useState('')
+    const preloadMode = animate ? 'auto' : (poster ? 'none' : 'metadata')
+    if (canReuseDom && ref.current) {
+      if (poster) { if (ref.current.poster !== poster) ref.current.poster = poster }
+      else if (ref.current.hasAttribute?.('poster')) ref.current.removeAttribute('poster')
+      if (ref.current.preload !== preloadMode) ref.current.preload = preloadMode
+    }
     useEffect(() => {
-      const video = ref.current
+      let video = ref.current
+      let pooledDom = false
+      let pool = null
+      const releaseVideo = el => {
+        if (!el) return
+        try { el.pause?.() } catch {}
+        try { el.removeAttribute?.('src'); el.load?.() } catch {}
+      }
+      const syncDomAttrs = (el, nextReady, nextPlaying, nextError) => {
+        if (!pooledDom || !el) return
+        if (nextReady) el.setAttribute?.('data-frame-ready', 'true')
+        else el.removeAttribute?.('data-frame-ready')
+        el.setAttribute?.('data-playing', nextPlaying ? 'true' : 'false')
+        if (nextError) el.setAttribute?.('data-play-error', nextError)
+        else el.removeAttribute?.('data-play-error')
+      }
+      if (canReuseDom) {
+        const container = anchorRef.current?.parentElement
+        if (!container) return
+        pool = BackgroundVideo._pool ??= new Map()
+        const cached = src ? pool.get(src) : undefined
+        if (cached) {
+          pool.delete(src)
+          if (cached.timer !== undefined) clearTimeout(cached.timer)
+          video = cached.el
+        } else {
+          video = document.createElement('video')
+          video.muted = true
+          video.loop = true
+          video.playsInline = true
+          video.setAttribute?.('aria-hidden', 'true')
+          if (src) video.src = src
+        }
+        video.muted = true
+        video.autoplay = Boolean(animate)
+        video.loop = true
+        video.playsInline = true
+        video.preload = preloadMode
+        if (poster) video.poster = poster
+        else video.removeAttribute?.('poster')
+        if (video.parentElement !== container) container.appendChild(video)
+        ref.current = video
+        pooledDom = true
+      }
       if (!video) return
       let active = true
       const alreadyReady = video.readyState >= 2
@@ -585,6 +750,7 @@
       setReady(alreadyReady)
       setPlaying(alreadyPlaying)
       setPlayError('')
+      syncDomAttrs(video, alreadyReady, alreadyPlaying, '')
       if (alreadyReady) onTimingRef.current?.('loadeddata', { readyState: video.readyState, immediateReady: true })
       if (video.readyState >= 3) onTimingRef.current?.('canplay', { readyState: video.readyState, immediateReady: true })
       if (alreadyPlaying) onTimingRef.current?.('playing', { readyState: video.readyState, immediateReady: true })
@@ -600,37 +766,89 @@
               void attempt.then(() => {
                 if (!active) return
                 setPlayError('')
-                if (video.readyState >= 2) setReady(true)
-                if (video.paused !== true) {
+                const nextReady = video.readyState >= 2
+                const nextPlaying = video.paused !== true
+                if (nextReady) setReady(true)
+                if (nextPlaying) {
                   setPlaying(true)
                   onTimingRef.current?.('playing', { readyState: video.readyState })
                 }
+                syncDomAttrs(video, nextReady || video.hasAttribute?.('data-frame-ready'), nextPlaying, '')
               }, error => {
                 if (!active) return
                 const errorKind = error?.name || error?.message || 'PlayError'
                 setPlaying(false)
                 setPlayError(errorKind)
+                syncDomAttrs(video, video.readyState >= 2, false, errorKind)
                 onTimingRef.current?.('video-error', { errorKind: error?.name || 'PlayError', readyState: video.readyState })
               })
             } else if (video.paused === false) {
               setPlayError('')
               if (video.readyState >= 2) setReady(true)
               setPlaying(true)
+              syncDomAttrs(video, video.readyState >= 2, true, '')
               onTimingRef.current?.('playing', { readyState: video.readyState })
             }
           } catch (error) {
             const errorKind = error?.name || error?.message || 'PlayError'
             setPlaying(false)
             setPlayError(errorKind)
+            syncDomAttrs(video, video.readyState >= 2, false, errorKind)
             onTimingRef.current?.('video-error', { errorKind: error?.name || 'PlayError', readyState: video.readyState })
           }
         } else {
           video.pause?.()
           setPlaying(false)
           setPlayError('')
+          syncDomAttrs(video, video.readyState >= 2, false, '')
         }
       }
       syncRef.current = update
+      const onDomLoadedMetadata = () => {
+        if (video.readyState >= 2) { setReady(true); syncDomAttrs(video, true, video.paused === false, '') }
+        update()
+      }
+      const onDomLoadedData = () => {
+        onTimingRef.current?.('loadeddata', { readyState: video.readyState })
+        setReady(true)
+        syncDomAttrs(video, true, video.paused === false, '')
+        update()
+      }
+      const onDomCanPlay = () => {
+        onTimingRef.current?.('canplay', { readyState: video.readyState })
+        setReady(true)
+        syncDomAttrs(video, true, video.paused === false, '')
+        update()
+      }
+      const onDomPlaying = () => {
+        setReady(true)
+        setPlaying(true)
+        setPlayError('')
+        syncDomAttrs(video, true, true, '')
+        onTimingRef.current?.('playing', { readyState: video.readyState })
+      }
+      const onDomPause = () => {
+        setPlaying(false)
+        syncDomAttrs(video, video.readyState >= 2, false, '')
+      }
+      const onDomError = () => {
+        const code = video.error?.code
+        const kind = code ? `MediaError(${code})` : 'MediaError'
+        setReady(false)
+        setPlaying(false)
+        setPlayError(kind)
+        syncDomAttrs(video, false, false, kind)
+        onTimingRef.current?.('video-error', { errorKind: kind, readyState: video.readyState })
+        onFailureRef.current?.()
+      }
+      if (pooledDom) {
+        video.addEventListener?.('loadedmetadata', onDomLoadedMetadata)
+        video.addEventListener?.('loadeddata', onDomLoadedData)
+        video.addEventListener?.('canplay', onDomCanPlay)
+        video.addEventListener?.('playing', onDomPlaying)
+        video.addEventListener?.('pause', onDomPause)
+        video.addEventListener?.('error', onDomError)
+      }
       const observer = typeof IntersectionObserver === 'function' && new IntersectionObserver(([entry]) => {
         visible = entry.isIntersecting
         update()
@@ -647,9 +865,49 @@
         observer && observer.disconnect()
         document.removeEventListener('visibilitychange', update)
         reduced.removeEventListener('change', update)
+        if (pooledDom) {
+          video.removeEventListener?.('loadedmetadata', onDomLoadedMetadata)
+          video.removeEventListener?.('loadeddata', onDomLoadedData)
+          video.removeEventListener?.('canplay', onDomCanPlay)
+          video.removeEventListener?.('playing', onDomPlaying)
+          video.removeEventListener?.('pause', onDomPause)
+          video.removeEventListener?.('error', onDomError)
+        }
         video.pause?.()
+        if (pooledDom) {
+          video.remove?.()
+          if (ref.current === video) ref.current = null
+          if (src && video.readyState >= 1 && pool) {
+            if (pool.has(src)) {
+              const prev = pool.get(src)
+              if (prev?.timer !== undefined) clearTimeout(prev.timer)
+              releaseVideo(prev?.el)
+              pool.delete(src)
+            }
+            while (pool.size >= 2) {
+              const oldestKey = pool.keys().next().value
+              const oldest = pool.get(oldestKey)
+              if (oldest?.timer !== undefined) clearTimeout(oldest.timer)
+              releaseVideo(oldest?.el)
+              pool.delete(oldestKey)
+            }
+            const timer = typeof setTimeout === 'function'
+              ? setTimeout(() => {
+                const entry = pool.get(src)
+                if (entry?.el === video) {
+                  pool.delete(src)
+                  releaseVideo(video)
+                }
+              }, 5000)
+              : undefined
+            timer?.unref?.()
+            pool.set(src, { el: video, timer })
+          } else {
+            releaseVideo(video)
+          }
+        }
       }
-    }, [src, animate])
+    }, [src, animate, canReuseDom])
     const syncPlayback = () => {
       if (ref.current?.readyState >= 2) setReady(true)
       if (typeof syncRef.current === 'function') syncRef.current()
@@ -682,7 +940,10 @@
       setPlaying(false)
       setPlayError(kind)
       onTimingRef.current?.('video-error', { errorKind: kind, readyState: ref.current?.readyState })
-      onFailure?.()
+      onFailureRef.current?.()
+    }
+    if (canReuseDom) {
+      return h('span', { ref: anchorRef, hidden: true, 'aria-hidden': true })
     }
     return h('video', {
       ref,
@@ -692,7 +953,7 @@
       autoPlay: Boolean(animate),
       loop: true,
       playsInline: true,
-      preload: animate || !poster ? 'auto' : 'metadata',
+      preload: preloadMode,
       'aria-hidden': true,
       'data-frame-ready': ready || undefined,
       'data-playing': playing ? 'true' : 'false',
@@ -704,6 +965,12 @@
       onPause: handlePause,
       onError: handleError,
     })
+  }
+  function sceneBackgroundOptions() {
+    const vw = typeof window !== 'undefined' ? Number(window.innerWidth) || 0 : 0
+    const dpr = typeof window !== 'undefined' ? Math.min(2, Math.max(1, Number(window.devicePixelRatio) || 1)) : 1
+    if (vw <= 0) return { width: 960, explicit: true }
+    return { width: (vw * dpr) > 1280 ? 1280 : 960, explicit: true }
   }
   function localArtworkUrl(url, options) {
     const sized = options && typeof artworkMediaUrl === 'function' ? artworkMediaUrl(url, options) : url
@@ -797,8 +1064,10 @@
         if (typeof loadAvatars === 'function') void loadAvatars()
         return
       }
-      const artwork = avatarSnapshot.avatars?.find?.(item => item.id === id || item.aliases?.includes(id))
-      const posterUrl = localArtworkUrl(artwork?.background)
+      const artwork = typeof findAvatarArtwork === 'function'
+        ? findAvatarArtwork(avatarSnapshot.avatars, id)
+        : avatarSnapshot.avatars?.find?.(item => item.id === id || item.aliases?.includes(id))
+      const posterUrl = localArtworkUrl(artwork?.background, typeof sceneBackgroundOptions === 'function' ? sceneBackgroundOptions() : undefined)
       if (posterUrl && typeof preloadDecodedImage === 'function') void preloadDecodedImage(posterUrl)
     }
   }
@@ -1097,8 +1366,12 @@
         clearSessionAvatarHint(host, sessionId)
       }
     }, [host, sessionId, avatarState.authoritative, avatarState.avatarId, isPartnerMain, bot?.id])
-    const artwork = display !== 'off' && avatarId ? library.avatars.find(item => item.id === avatarId || item.aliases?.includes(avatarId)) : null
-    const background = localArtworkUrl(artwork?.background), video = localArtworkUrl(artwork?.backgroundVideo)
+    const artwork = display !== 'off' && avatarId
+      ? (typeof findAvatarArtwork === 'function'
+        ? findAvatarArtwork(library.avatars, avatarId)
+        : library.avatars.find(item => item.id === avatarId || item.aliases?.includes(avatarId)))
+      : null
+    const background = localArtworkUrl(artwork?.background, typeof sceneBackgroundOptions === 'function' ? sceneBackgroundOptions() : undefined), video = localArtworkUrl(artwork?.backgroundVideo)
     useEffect(() => {
       if (!background) { setDisplayedBackground(null); return }
       if (typeof Image !== 'function' || !displayedBackground || displayedBackground === background) {
@@ -1158,7 +1431,7 @@
     return h(React.Fragment, null,
       h('span', { ref: anchorRef, hidden: true, 'aria-hidden': true }),
       showVideo && createPortal(h('div', { className: 'kode-scene-video', 'data-scene-mode': display === 'motion' ? 'motion' : 'still', 'aria-hidden': true },
-        h(BackgroundVideo, { key: video, src: video, poster: activeBackground, animate: display === 'motion', onTiming: handleVideoTiming })), root))
+        h(BackgroundVideo, { key: video, src: video, poster: activeBackground, animate: display === 'motion', reuse: true, onTiming: handleVideoTiming })), root))
   }
   function ConversationSessionHost({ native, sessions, ...props }) {
     const hookSessionId = props.useSession?.(state => state?.sessionId ?? state?.id)

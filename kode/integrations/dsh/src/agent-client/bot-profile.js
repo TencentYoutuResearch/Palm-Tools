@@ -120,14 +120,33 @@
   // Avatars change outside this view (Kode settings, a generation session,
   // another window): a bot wearing one the library has not seen reloads it,
   // and coming back to the window rereads both the roster and the library.
-  let botsWatchingFocus = false, botsFocusAt = 0, botsCatalogCleanup, botsCatalogTimer, botsDirtyWhileHidden = false, botsCatalogForce = false
+  let botsWatchingFocus = false, botsFocusAt = 0, botsAvatarFocusAt = 0, botsCatalogCleanup, botsCatalogTimer, botsDirtyWhileHidden = false, botsAvatarsDirtyWhileHidden = false, botsCatalogForce = false
+  const BOTS_AVATAR_FOCUS_REVALIDATE_MS = 5 * 60 * 1000
   function followBotsFreshness() {
     if (!botsWatchingFocus) {
       botsWatchingFocus = true
+      const avatarsDue = now => (
+        typeof avatarsNeedFocusRefresh === 'function'
+          ? avatarsNeedFocusRefresh(now, BOTS_AVATAR_FOCUS_REVALIDATE_MS)
+          : (typeof avatarSnapshot === 'object' && !avatarSnapshot.loaded) || (now - botsAvatarFocusAt) >= BOTS_AVATAR_FOCUS_REVALIDATE_MS
+      )
+      const markAvatarsDirty = () => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          botsAvatarsDirtyWhileHidden = true
+          return
+        }
+        botsAvatarFocusAt = Date.now()
+        void loadAvatars(true)
+      }
       const reread = () => {
         if (typeof document !== 'undefined' && document.hidden) return
         const now = Date.now()
         const focusDue = now - botsFocusAt >= 30_000
+        if (botsAvatarsDirtyWhileHidden) {
+          botsAvatarsDirtyWhileHidden = false
+          botsAvatarFocusAt = now
+          void loadAvatars(true)
+        }
         if (botsDirtyWhileHidden) {
           botsDirtyWhileHidden = false
           botsCatalogForce = false
@@ -135,7 +154,10 @@
           botsCatalogTimer = undefined
           botsFocusAt = now
           void refreshBots()
-          if (focusDue) void loadAvatars(true)
+          if (focusDue && avatarsDue(now)) {
+            botsAvatarFocusAt = now
+            void loadAvatars(true)
+          }
           return
         }
         if (botsSnapshot.data?.partial) {
@@ -145,9 +167,13 @@
         if (!focusDue) return
         botsFocusAt = now
         void refreshBots({ minIntervalMs: 30_000 })
-        void loadAvatars(true)
+        if (avatarsDue(now)) {
+          botsAvatarFocusAt = now
+          void loadAvatars(true)
+        }
       }
       window.addEventListener?.('focus', reread)
+      window.addEventListener?.('kode-avatars-changed', markAvatarsDirty)
       document.addEventListener?.('visibilitychange', reread)
     }
     const list = typeof avatarContext !== 'undefined' ? avatarContext?.sessions?.list : undefined
@@ -225,21 +251,22 @@
   }
   botsListeners.add(() => {
     const bots = botsSnapshot.data?.bots ?? []
-    if (avatarSnapshot.loaded && !avatarPending && bots.some(bot => bot.avatar && !avatarSnapshot.avatars.some(row => row.id === bot.avatar || row.aliases?.includes(bot.avatar)))) void loadAvatars(true)
+    if (avatarSnapshot.loaded && !avatarPending && bots.some(bot => bot.avatar && !(typeof findAvatarArtwork === 'function' ? findAvatarArtwork(avatarSnapshot.avatars, bot.avatar) : avatarSnapshot.avatars.some(row => row.id === bot.avatar || row.aliases?.includes(bot.avatar))))) void loadAvatars(true)
   })
   // Rows that only decorate a session read the roster without fetching it;
   // the sidebar's 伙伴 group keeps it fresh.
-  function useBotsData(host) { return useSyncExternalStore(host && host !== 'local' ? fn => { remoteBotsListeners.add(fn); return () => remoteBotsListeners.delete(fn) } : botsStore.subscribe, () => getBotsSnapshot(host)).data }
+  const remoteBotsSubscribe = fn => { remoteBotsListeners.add(fn); return () => remoteBotsListeners.delete(fn) }
+  function useBotsData(host) {
+    const targetHost = host && host !== 'local' ? host : 'local'
+    const subscribe = targetHost === 'local' ? botsStore.subscribe : remoteBotsSubscribe
+    const getSnapshot = (typeof useCallback === 'function' ? useCallback : fn => fn)(() => getBotsSnapshot(targetHost), [targetHost])
+    return useSyncExternalStore(subscribe, getSnapshot).data
+  }
   function useBots(host) {
     const targetHost = host && host !== 'local' ? host : 'local'
-    const snapshot = useSyncExternalStore(
-      fn => {
-        const listeners = targetHost === 'local' ? botsListeners : remoteBotsListeners
-        listeners.add(fn)
-        return () => listeners.delete(fn)
-      },
-      () => getBotsSnapshot(targetHost),
-    )
+    const subscribe = targetHost === 'local' ? botsStore.subscribe : remoteBotsSubscribe
+    const getSnapshot = (typeof useCallback === 'function' ? useCallback : fn => fn)(() => getBotsSnapshot(targetHost), [targetHost])
+    const snapshot = useSyncExternalStore(subscribe, getSnapshot)
     useEffect(() => {
       if (targetHost === 'local') { followBotsFreshness(); followBotNotifications(); void refreshBots() }
       else void refreshBots({ host: targetHost })
@@ -585,13 +612,32 @@
     if (ids.some(id => id !== bot?.main_session_id && running(id))) return 'delegating'
     return undefined
   }
+  const botsByIdCache = new WeakMap()
+  function findBotById(bots, id) {
+    if (!id || !Array.isArray(bots) || !bots.length) return undefined
+    let map = botsByIdCache.get(bots)
+    if (!map) {
+      map = new Map()
+      for (const row of bots) {
+        if (row?.id != null && !map.has(row.id)) map.set(row.id, row)
+      }
+      botsByIdCache.set(bots, map)
+    }
+    return map.get(id)
+  }
   function botVisualState(bot, statuses, catalogById, watches, links, dirSessions) {
     const resolvedDirSessions = dirSessions ?? (typeof workspaceDirectoryStore === 'object'
       ? (() => {
         const dirSnap = workspaceDirectoryStore?.getSnapshot?.()
-        return dirSnap?.hosts?.find?.(host => host.id === 'local')?.sessions
+        return typeof getDirectoryHostSessions === 'function'
+          ? getDirectoryHostSessions(dirSnap, 'local')
+          : dirSnap?.hosts?.find?.(host => host.id === 'local')?.sessions
       })()
       : undefined)
+    const dirLookup = typeof getDirSessionsById === 'function'
+      ? getDirSessionsById(resolvedDirSessions)
+      : (Array.isArray(resolvedDirSessions) ? new Map(resolvedDirSessions.filter(row => row?.id != null).map(row => [row.id, row])) : resolvedDirSessions)
+    const dirRowOf = id => (dirLookup instanceof Map ? dirLookup.get(id) : dirLookup?.[id])
     const directIds = botSessionIds(bot, catalogById)
     const ids = botLinkedSessionIds(bot, catalogById, links)
     const isPending = id => Boolean(statuses?.get?.(id)?.pendingInteraction ?? catalogById?.[id]?.pendingInteraction)
@@ -599,7 +645,7 @@
       const live = statuses?.get?.(id)
       if (live && typeof live.running === 'boolean') return live.running
       if (typeof catalogById?.[id]?.running === 'boolean') return catalogById[id].running
-      return resolvedDirSessions?.find?.(row => row?.id === id)?.running === true
+      return dirRowOf(id)?.running === true
     }
     if (directIds.some(isPending)) return 'awaiting'
     const mainId = bot?.main_session_id
@@ -611,7 +657,7 @@
       statuses?.get?.(mainId)?.completionUnread
       ?? catalogById?.[mainId]?.completionUnread
       ?? catalogById?.[mainId]?.completed
-      ?? resolvedDirSessions?.find?.(row => row?.id === mainId)?.completed,
+      ?? dirRowOf(mainId)?.completed,
     )
     if (mainDone || botNotificationUnread(bot, watches) > 0) return 'done'
     return 'idle'
@@ -645,13 +691,13 @@
     // Local link/status sources never decorate a remote host's roster.
     const rosterLinks = isLocalHost ? undefined : []
     const rosterDirSessions = isLocalHost ? undefined : []
-    const subscribe = listener => {
+    const subscribe = (typeof useCallback === 'function' ? useCallback : fn => fn)(listener => {
       const a = source?.subscribe?.(listener), b = catalog?.subscribe?.(listener)
       const tree = typeof sessionTreeStore === 'object' ? sessionTreeStore?.listeners : undefined
       tree?.add?.(listener)
       const dir = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.subscribe?.(listener) : undefined
       return () => { a?.(); b?.(); tree?.delete?.(listener); dir?.() }
-    }
+    }, [source, catalog])
     // The sidebar badges only depend on unread/pending/activity facts for the roster.
     // Native list updates for unrelated sessions no longer rerender the section.
     useSyncExternalStore(subscribe, () => {
@@ -780,7 +826,7 @@
       !collapsed && h('div', { ref: bindScrollerRef, className: 'kode-bots-section-body', 'data-kode-bots-list-area': '' },
         h(BotsNest, { collapsed, data, error, watches, statuses, catalogById, openSession, isLocalHost, host: targetHost })))
   }
-  function botBannerStyle(library, bot, host = 'local') {
+  function botBannerStyle(library, bot, host = 'local', width = 320) {
     const raw = (bot?.banner ?? '').trim()
     if (raw === 'none') return null
     if (raw.startsWith('preset:')) {
@@ -793,12 +839,20 @@
     }
     const art = botArtwork(library, bot)
     const img = art?.banner ?? art?.background
-    if (img) return { kind: 'image', url: sceneUrl(img, host) }
+    if (img) {
+      const sized = typeof artworkMediaUrl === 'function' ? artworkMediaUrl(img, { width, explicit: true }) : img
+      return { kind: 'image', url: sceneUrl(sized, host) }
+    }
     return null
   }
   // A bot wears a Kode avatar (animated by its main conversation's state),
   // else its Agent's icon.
-  function botArtwork(library, bot) { return bot?.avatar ? library.avatars.find(row => row.id === bot.avatar || row.aliases?.includes(bot.avatar)) : undefined }
+  function botArtwork(library, bot) {
+    if (!bot?.avatar) return undefined
+    return typeof findAvatarArtwork === 'function'
+      ? findAvatarArtwork(library.avatars, bot.avatar)
+      : library.avatars.find(row => row.id === bot.avatar || row.aliases?.includes(bot.avatar))
+  }
   function sceneUrl(path, host = 'local') { return path && (transport ? transport.path(path, host) : path) }
   function botOfSession(data, sessionId, catalogById, links) {
     if (!sessionId || !Array.isArray(data?.bots) || !data.bots.length) return undefined
@@ -1008,7 +1062,9 @@
     if (!value) return { type, avatar: null }
     if (value.startsWith('data:image/')) return { type, avatar: { id: value, url: value } }
     const snap = typeof avatarSnapshot === 'object' ? avatarSnapshot : null
-    const artwork = snap?.avatars?.find?.(row => row.id === value || row.aliases?.includes(value))
+    const artwork = typeof findAvatarArtwork === 'function'
+      ? findAvatarArtwork(snap?.avatars, value)
+      : snap?.avatars?.find?.(row => row.id === value || row.aliases?.includes(value))
     if (artwork) return { type, avatar: artwork }
     const fallbackUrl = `/api/kode/avatars/media?avatar=${encodeURIComponent(value)}&state=idle`
     // Avoid firing an unversioned request before the local avatar library resolves its canonical versioned URL.
@@ -1018,8 +1074,9 @@
   function useBotAvatarStatus(bot, enabled = true, host = 'local') {
     const source = avatarContext?.get?.('uiSession')?.sessionStatus
     const catalog = avatarContext?.sessions?.list
-    const remote = host && host !== 'local'
-    const subscribe = listener => {
+    const remote = Boolean(host && host !== 'local')
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(listener => {
       // A remote roster has no local status, catalog or watch feed: its badge
       // state comes from the remote roster's own unread/activity fields.
       if (!enabled || remote) return () => {}
@@ -1033,22 +1090,29 @@
         ? botsStore?.subscribe?.(listener)
         : (typeof botsListeners === 'object' ? (botsListeners?.add?.(listener), () => botsListeners?.delete?.(listener)) : undefined)
       return () => { a?.(); b?.(); tree?.delete?.(listener); watches?.delete?.(listener); dir?.(); roster?.() }
-    }
+    }, [enabled, remote, source, catalog])
     // Snapshot is a primitive: unrelated session changes no longer rerender
     // every partner's avatar or restart its animation.
-    return useSyncExternalStore(subscribe, () => {
+    const getSnapshot = stabilize(() => {
       if (!enabled || !bot || remote) return 'idle'
       const rosterSnap = typeof botsStore === 'object'
         ? botsStore?.getSnapshot?.()
         : (typeof botsSnapshot === 'object' ? botsSnapshot : undefined)
-      const rosterBot = bot.id ? rosterSnap?.data?.bots?.find?.(row => row?.id === bot.id) : undefined
+      const rosterBot = bot.id
+        ? (typeof findBotById === 'function'
+          ? findBotById(rosterSnap?.data?.bots, bot.id)
+          : rosterSnap?.data?.bots?.find?.(row => row?.id === bot.id))
+        : undefined
       const currentBot = rosterBot && rosterBot !== bot ? { ...bot, ...rosterBot } : bot
       const statuses = source?.getSnapshot?.(), byId = catalog?.getSnapshot?.()?.byId ?? {}
       const watches = typeof watchesSnapshot === 'object' ? watchesSnapshot?.data : undefined
       const dirSnap = typeof workspaceDirectoryStore === 'object' ? workspaceDirectoryStore?.getSnapshot?.() : undefined
-      const dirSessions = dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
+      const dirSessions = typeof getDirectoryHostSessions === 'function'
+        ? getDirectoryHostSessions(dirSnap, dirSnap?.current ?? 'local')
+        : dirSnap?.hosts?.find?.(host => host.id === (dirSnap.current ?? 'local'))?.sessions
       return botVisualState(currentBot, statuses, byId, watches, undefined, dirSessions)
-    })
+    }, [enabled, bot, remote, source, catalog])
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   function BotAvatar({ bot, size = 32, preview = false, showStatus = true, status: explicitStatus, host = 'local' }) {
     const liveStatus = useBotAvatarStatus(bot, showStatus && explicitStatus === undefined, host)
@@ -1058,12 +1122,24 @@
   /** The session currently shown in the conversation view, when the catalog reports one. */
   function useCurrentSessionId() {
     const catalog = avatarContext?.sessions?.list
-    const subscribe = listener => (catalog?.subscribe ? catalog.subscribe(listener) : emptyAvatarSubscribe(listener))
-    return useSyncExternalStore(subscribe, () => {
-      const byId = catalog?.getSnapshot?.()?.byId ?? {}
-      for (const [id, row] of Object.entries(byId)) if ((row?.retainedBy?.mainView ?? 0) > 0) return id
-      return undefined
-    })
+    const stabilize = typeof useCallback === 'function' ? useCallback : fn => fn
+    const subscribe = stabilize(
+      listener => (catalog?.subscribe ? catalog.subscribe(listener) : emptyAvatarSubscribe(listener)),
+      [catalog],
+    )
+    const getSnapshot = stabilize(() => {
+      const byId = catalog?.getSnapshot?.()?.byId
+      if (!byId || typeof byId !== 'object') return undefined
+      const cache = useCurrentSessionId._cache ??= new WeakMap()
+      if (cache.has(byId)) return cache.get(byId)
+      let found
+      for (const [id, row] of Object.entries(byId)) {
+        if ((row?.retainedBy?.mainView ?? 0) > 0) { found = id; break }
+      }
+      cache.set(byId, found)
+      return found
+    }, [catalog])
+    return useSyncExternalStore(subscribe, getSnapshot)
   }
   function botChildSessions(bot, links) {
     const main = bot.main_session_id
@@ -1807,6 +1883,9 @@
     const picker = useRef(null)
     const profile = botProfile(draft)
     const selected = botArtwork(library, draft)
+    const selectedAvatarId = selected?.id ?? draft.avatar ?? null
+    const [hoveredAvatarId, setHoveredAvatarId] = useState(null)
+    const [focusedAvatarId, setFocusedAvatarId] = useState(null)
     const still = localArtworkUrl(selected?.background), video = localArtworkUrl(selected?.backgroundVideo)
     const mode = display === 'motion' && !video ? 'still' : display
     const choose = avatarId => {
@@ -1862,8 +1941,20 @@
         h('div', { className: 'kode-avatar-grid kode-bot-avatar-grid', 'aria-label': '伙伴头像与配套背景' },
           h('button', { type: 'button', className: 'kode-avatar-choice', 'aria-pressed': !draft.avatar, disabled: working, onClick: () => choose(null) },
             h(AgentAvatar, { profile: { ...profile, avatar: null }, host: 'local', size: 36 }), h('span', { className: 'kode-avatar-caption' }, 'Agent 图标')),
-          ...library.avatars.map(avatar => h('button', { type: 'button', key: avatar.id, className: 'kode-avatar-choice', 'aria-pressed': draft.avatar === avatar.id, disabled: working, title: avatar.name, onClick: () => choose(avatar.id) },
-            h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: true }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name)))),
+          ...library.avatars.map(avatar => h('button', {
+            type: 'button',
+            key: avatar.id,
+            className: 'kode-avatar-choice',
+            'aria-pressed': selectedAvatarId === avatar.id,
+            disabled: working,
+            title: avatar.name,
+            onMouseEnter: () => setHoveredAvatarId(avatar.id),
+            onMouseLeave: () => setHoveredAvatarId(prev => prev === avatar.id ? null : prev),
+            onFocus: () => setFocusedAvatarId(avatar.id),
+            onBlur: () => setFocusedAvatarId(prev => prev === avatar.id ? null : prev),
+            onClick: () => choose(avatar.id),
+          },
+            h(AgentAvatar, { profile: { ...profile, avatar }, host: 'local', size: 36, preview: Boolean(selectedAvatarId === avatar.id || hoveredAvatarId === avatar.id || focusedAvatarId === avatar.id) }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name)))),
           ...(!library.loaded ? [0, 1, 2].map(index => h('span', { className: 'kode-avatar-choice kode-skeleton', key: 'pending-' + index, 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' })))) : [])),
         h('div', { className: 'kode-avatar-actions' },
           h(Button, { variant: 'outline', disabled: working, onClick: () => generate(false) }, h(IconPlusOutlineRegular, { size: 16 }), '创建头像与背景'),
@@ -2878,7 +2969,7 @@
                     h(Button, { size: 'sm', variant: 'primary', className: 'kode-delete', disabled: busy, onClick: async () => { if (await run({ action: 'delete', id: bot.id })) { setConfirmDelete(false); onDeleted?.(); closeSettings() } } }, busy ? '删除中…' : '确认删除'))
                 : h(Button, { size: 'sm', variant: 'outline', className: 'kode-delete', disabled: busy, onClick: () => setConfirmDelete(true) }, '删除伙伴')))))
     const settingsLibrary = typeof useAvatarLibrary === 'function' ? useAvatarLibrary(Boolean(draft.avatar)) : null
-    const topbarBanner = settingsLibrary && typeof botBannerStyle === 'function' ? botBannerStyle(settingsLibrary, draft) : null
+    const topbarBanner = settingsLibrary && typeof botBannerStyle === 'function' ? botBannerStyle(settingsLibrary, draft, 'local', 960) : null
     const topbarStyle = topbarBanner?.kind === 'image'
       ? { '--kode-bot-banner-img': `url(${JSON.stringify(topbarBanner.url)})` }
       : topbarBanner?.kind === 'gradient' ? { '--kode-bot-banner-bg': topbarBanner.css } : undefined
