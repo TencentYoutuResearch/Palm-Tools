@@ -3,9 +3,7 @@
 本文件描述桌面端最新定稿（v2）。侧栏入口与页面标题继续沿用「活动提醒」，与线上实现一致；
 「活动中心」是需求与设计过程中的功能名称。
 
-v1 的 `desktop-unified.html` / `desktop-unified.png` 已降为历史稿，不再作为最新实现依据；
-保留用于对照。旧 `desktop-wecom-*` / `activity-center-wecom-*` 的企微专用草稿卡也已被
-v2 的「插件自定义活动项」示例替代。
+v2 使用插件自定义活动项展示企微回复草稿。
 
 ## 顶部筛选
 
@@ -67,40 +65,6 @@ v2 的「插件自定义活动项」示例替代。
 - 内容区两列网格，同行卡片顶部对齐；宽度低于 720px 时单列。
 - 文字不裁切、不重叠；标题和正文自然换行，长内容在抽屉正文内独立滚动。
 
-## 文件
-
-### 最新定稿（v2）
-
-- `desktop-activity-v2.html`：可打开、可交互的最新桌面设计稿。默认「待你处理」视图；可切换
-  「已处理」、插件三态（待确认 / needs-review / 已过期）、抽屉（异步任务 / 插件）及空态演
-  示，并内置实时草稿字数统计与 0 / 99+ 角标规则。
-- `desktop-activity-v2.png`：待你处理视图全窗（2x，2880×2404）：阻塞项置顶 + 异步伙伴任务 +
-  插件自定义活动项。
-- `desktop-activity-v2-processed.png`：已处理视图（2x，2880×1684）：4 条示例 + 加载更多。
-- `desktop-activity-v2-drawer.png`：插件自定义活动项抽屉（2x，2880×2404）：固定头尾、正文
-  独立滚动、问题标题/目标群 meta、可编辑回复草稿（实时字数）与完整上下文、28px 按钮。
-- `desktop-activity-v2-task-drawer.png`：异步伙伴任务抽屉（2x，2880×2404），证明与插件抽屉
-  共用同一个 600px 抽屉壳，且背景列表对应卡片保持高亮锚定。
-- `desktop-activity-v2-plugin-needs-review.png` / `desktop-activity-v2-plugin-expired.png`：
-  插件示例的 `needs-review`（玫瑰色警示色条与复核提示）与 `已过期`（灰态色条与禁用动作）
-  状态（2x，2880×2404）。
-- `desktop-activity-v2-narrow.png`：窄屏单列验证（2x，1800×3376）。
-
-### 仍在沿用的基线
-
-- `task-detail-drawer.png` / `task-detail-drawer.html`：右侧 600px 抽屉壳基线，v2 的异步任务
-  抽屉和插件抽屉均沿用该壳（固定头尾、正文独立滚动、摘要纯文本、按钮 28px）。
-- `conversation-unified.png` / `conversation-unified.html`：会话内异步待办审批锚点设计稿，
-  仍是独立表面；v2 的阻塞项会跳回该原生会话卡片。
-
-### 历史稿
-
-- `desktop-unified.png` / `desktop-unified.html`：v1 桌面最终稿，**已降为历史稿**。
-- `desktop-compact.*`、`desktop-wide.*`、`desktop.*`、`desktop-wecom-detail.png`、
-  `desktop-wecom-needs-review.png` 及 `../activity-center-wecom-*.png`：历史探索稿/旧企微专用稿。
-- `mobile.*`、`tui.*`：移动端与 TUI 参考稿；移动端保持 `upstream/main` 线上体验，本轮不改。
-
-`final/` 下其余未被以上清单引用的文件属于历史探索稿，不属于最新交付。
 
 ## UI 审核发现与优化记录（v2 Review）
 
@@ -129,11 +93,8 @@ v2 的「插件自定义活动项」示例替代。
 
 ## 验证
 
-- 所有 PNG 由 `desktop-activity-v2.html` 在 Chrome headless 中真实渲染并截取，设备像素比 2x。
 - DOM 断言：0 横向溢出；卡片/抽屉文字无裁切、无重叠、头部单行对齐；所有卡片与抽屉按钮高度
   28px；抽屉宽 600px、正文 `overflow-y: auto` 且打开时 `aria-hidden="false"`；两列网格同行
   顶部对齐；窄屏（900px / 600px）单列；顶部筛选仅两项且不含「全部」/任务状态 chips；已处理
   4 行均带结果标签、时间与「回到原会话」，无撤销按钮；插件三种状态、实时草稿字数、空态（0
   隐藏角标）、100+ 显示 `99+` 及超长无断行标题/URL 压力测试均通过。
-- 本轮只产出设计稿（HTML/PNG/README），不改产品代码、不同步 SpecOps；待用户确认后再进入
-  SpecOps 与实现。

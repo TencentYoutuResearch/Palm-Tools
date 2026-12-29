@@ -68,7 +68,7 @@ ActivityItem 扩展点由插件提供内容与 action handler；已处理只做�
   不参与角标、不提供撤销；最近解除事件只做只读记录，不建第二真相源。
 - 角标只统计待你处理（阻塞会话项 + `bot_tasks.status=needs_user` + 插件 pending 项），
   0 隐藏、1..99 精确、100+ 显示 `99+`、琥珀色；已处理不计入。
-- 视觉以 `docs/design/activity-center/final/desktop-activity-v2.html/.png` 为准：两列
+- 视觉以 `docs/design/activity-center/final/README.md` 为准：两列
   网格、同行顶部对齐、`12px` 间距/圆角、左侧 `3px` 色条、28px 按钮、窄屏单列，
   文字不裁切不重叠。旧 `desktop-unified.*` 为 v1 历史稿。
 - 可靠性项：阻塞项 pending 变更实时刷新（不能只靠 15s 轮询）、pending 时间戳稳定不抖、
