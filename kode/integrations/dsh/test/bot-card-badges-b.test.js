@@ -31,10 +31,67 @@ function extractCss(rawStylesJs) {
   return rawStylesJs.slice(bodyStart, bodyEnd)
 }
 
+function parseRgba(str) {
+  const raw = String(str || '').trim()
+  const rgb = raw.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/)
+  if (rgb) return { r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]), a: rgb[4] === undefined ? 1 : Number(rgb[4]) }
+  const srgb = raw.match(/color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)/)
+  if (srgb) return { r: Number(srgb[1]) * 255, g: Number(srgb[2]) * 255, b: Number(srgb[3]) * 255, a: srgb[4] === undefined ? 1 : Number(srgb[4]) }
+  return null
+}
+
 function parseRgb(str) {
-  const m = String(str || '').match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/)
-  if (!m) return null
-  return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]) }
+  return parseRgba(str)
+}
+
+function compositeOver(fg, bg) {
+  const a = Math.max(0, Math.min(1, fg.a))
+  return {
+    r: fg.r * a + bg.r * (1 - a),
+    g: fg.g * a + bg.g * (1 - a),
+    b: fg.b * a + bg.b * (1 - a),
+    a: 1,
+  }
+}
+
+function relativeLuminance({ r, g, b }) {
+  const lin = c => {
+    const s = c / 255
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+function contrastRatio(fg, bg) {
+  const l1 = relativeLuminance(fg)
+  const l2 = relativeLuminance(bg)
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+}
+
+function extractMediaBlocks(cssText, query) {
+  const marker = `@media${query}{`
+  const blocks = []
+  let pos = 0
+  while (pos < cssText.length) {
+    const start = cssText.indexOf(marker, pos)
+    if (start < 0) break
+    let depth = 0
+    let end = -1
+    for (let i = start + marker.length - 1; i < cssText.length; i++) {
+      if (cssText[i] === '{') depth++
+      else if (cssText[i] === '}') {
+        depth--
+        if (depth === 0) {
+          end = i
+          break
+        }
+      }
+    }
+    if (end < 0) break
+    blocks.push(cssText.slice(start + marker.length, end))
+    pos = end + 1
+  }
+  return blocks
 }
 
 test('Scheme B static contract: zero .kode-bot-busy, amber plan-review, achromatic Pin and rail/narrow selection rings, fixed 50px height', () => {
@@ -59,6 +116,13 @@ test('Scheme B static contract: zero .kode-bot-busy, amber plan-review, achromat
   assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bots-rail-avatar-btn\.is-selected \.kode-bot-avatar-frame\{box-shadow:0 0 0 2px #eef2fa\}/)
   assert.match(stylesSource, /\.kode-bots-list\.is-rail \.kode-bot-rail-item\.is-selected \.kode-bot-avatar-frame\{box-shadow:0 0 0 2px #182235\}/)
   assert.match(stylesSource, /body\[data-ds-dark-theme\] \.kode-bots-list\.is-rail \.kode-bot-rail-item\.is-selected \.kode-bot-avatar-frame\{box-shadow:0 0 0 2px #eef2fa\}/)
+
+  // Exact @media(hover:none) block check: reveals .kode-bot-pin while hiding both .kode-pin-inline and .kode-bot-time
+  const hoverNoneBlocks = extractMediaBlocks(extractCss(stylesSource), '(hover:none)')
+  const pinHoverNoneBlock = hoverNoneBlocks.find(block => block.includes('.kode-bot-pin'))
+  assert.ok(pinHoverNoneBlock, '@media(hover:none) block covering .kode-bot-pin must exist')
+  assert.match(pinHoverNoneBlock, /\.kode-bot-line>\.kode-bot-pin\{opacity:1;pointer-events:auto\}/)
+  assert.match(pinHoverNoneBlock, /\.kode-bot-line \.kode-bot-time,\.kode-bot-line \.kode-pin-inline\{opacity:0\}/)
 })
 
 test('Scheme B component contract: wide single-slot Pending > Unread, inline pin, rail micro-pin, narrow pin group divider, zero busy dot', () => {
@@ -234,7 +298,7 @@ test('headless Chrome: Scheme B dark & light × wide/rail/narrow × short/long �
     const wideCard = ({ id, name, state, pinned, selected, time, banner, trailingHtml }) => `
       <div class="kode-bot-line" id="line-${id}" data-bot-state="${state}"${selected ? ' data-selected="true"' : ''}${pinned ? ' data-pinned="true"' : ''}>
         <div class="kode-bot-aura-glow" aria-hidden="true"><div class="kode-bot-outer-aura"></div></div>
-        <div class="kode-bot-row kode-bot-item${banner ? ` has-banner is-${banner}` : ''}${selected ? ' is-selected' : ''}" id="row-${id}"${banner === 'gradient' ? ' style="--kode-bot-banner-bg:linear-gradient(105deg,rgba(88,101,242,.24),rgba(168,85,247,.52))"' : ''}>
+        <div class="kode-bot-row kode-bot-item${banner ? ` has-banner is-${banner}` : ''}${selected ? ' is-selected' : ''}" id="row-${id}"${banner === 'gradient' ? ' style="--kode-bot-banner-bg:linear-gradient(105deg,rgba(88,101,242,.24),rgba(168,85,247,.52))"' : banner === 'image' ? ' style="--kode-bot-banner-img:linear-gradient(115deg,#0e1118 0%,#1f2940 52%,#111827 100%)"' : ''}>
           <button type="button" class="kode-bot-open" aria-label="${name}"></button>
           <span class="kode-bot-avatar-frame">${avatarHtml(32, state)}</span>
           <span class="kode-bot-meta">
@@ -304,6 +368,9 @@ test('headless Chrome: Scheme B dark & light × wide/rail/narrow × short/long �
   <div class="sidebar-wide">
     <div class="kode-bots-list is-sections" id="wide-list">
       ${wideCard({ id: 'short-pin-done', name: '小满', state: 'done', pinned: true, selected: false, time: '15:14', banner: 'gradient', trailingHtml: '<span class="kode-bot-badge" id="badge-done">3</span>' })}
+      ${wideCard({ id: 'img-banner-done', name: '青岚', state: 'done', pinned: false, selected: true, time: '15:20', banner: 'image', trailingHtml: '<span class="kode-bot-badge" id="badge-done-img">5</span>' })}
+      ${wideCard({ id: 'img-banner-plan', name: '岚影', state: 'awaiting', pinned: true, selected: false, time: '15:22', banner: 'image', trailingHtml: '<button type="button" class="kode-pending-badge" id="pending-plan-banner" data-kind="plan-review">计划待审</button>' })}
+      ${wideCard({ id: 'img-banner-idle', name: '白芷', state: 'idle', pinned: false, selected: false, time: '15:18', banner: 'gradient', trailingHtml: '<span class="kode-bot-badge" id="badge-idle-banner">4</span>' })}
       ${wideCard({ id: 'long-pin-sel', name: '星澜 · 首席系统架构与自动化巡检伙伴超长标题测试', state: 'running', pinned: true, selected: true, time: '15:38', banner: 'gradient', trailingHtml: '' })}
       ${wideCard({ id: 'long-pin-notime', name: '苏白 · 研发助理超长标题无时间戳测试场景', state: 'idle', pinned: true, selected: false, time: '', banner: null, trailingHtml: '<span class="kode-bot-badge" id="badge-idle">2</span>' })}
       ${wideCard({ id: 'plan-review', name: '阿澈 · 发布官', state: 'awaiting', pinned: false, selected: false, time: '15:29', banner: null, trailingHtml: '<button type="button" class="kode-pending-badge" id="pending-plan" data-kind="plan-review">计划待审</button>' })}
@@ -411,9 +478,16 @@ test('headless Chrome: Scheme B dark & light × wide/rail/narrow × short/long �
         }
         const planColor = getComputedStyle(document.getElementById('pending-plan')).color;
         const planBg = getComputedStyle(document.getElementById('pending-plan')).backgroundColor;
+        const planBannerColor = getComputedStyle(document.getElementById('pending-plan-banner')).color;
+        const planBannerBg = getComputedStyle(document.getElementById('pending-plan-banner')).backgroundColor;
         const doneBadgeColor = getComputedStyle(document.getElementById('badge-done')).color;
+        const doneBadgeBg = getComputedStyle(document.getElementById('badge-done')).backgroundColor;
+        const doneImgBadgeColor = getComputedStyle(document.getElementById('badge-done-img')).color;
+        const doneImgBadgeBg = getComputedStyle(document.getElementById('badge-done-img')).backgroundColor;
         const idleBadgeColor = getComputedStyle(document.getElementById('badge-idle')).color;
         const idleBadgeBg = getComputedStyle(document.getElementById('badge-idle')).backgroundColor;
+        const idleBannerColor = getComputedStyle(document.getElementById('badge-idle-banner')).color;
+        const idleBannerBg = getComputedStyle(document.getElementById('badge-idle-banner')).backgroundColor;
         const railSelShadow = getComputedStyle(document.getElementById('rail-sel-frame')).boxShadow;
         const narrowSelShadow = getComputedStyle(document.getElementById('narrow-sel-frame')).boxShadow;
         const railDoneBg = getComputedStyle(document.getElementById('rail-done-badge')).backgroundColor;
@@ -431,7 +505,9 @@ test('headless Chrome: Scheme B dark & light × wide/rail/narrow × short/long �
 
         return {
           busyCount, cards,
-          planColor, planBg, doneBadgeColor, idleBadgeColor, idleBadgeBg,
+          planColor, planBg, planBannerColor, planBannerBg,
+          doneBadgeColor, doneBadgeBg, doneImgBadgeColor, doneImgBadgeBg,
+          idleBadgeColor, idleBadgeBg, idleBannerColor, idleBannerBg,
           railSelShadow, narrowSelShadow, railDoneBg, narrowDoneBg,
           railPinRect, railPlanRect, railPlanDotRect, railDonePinRect, railDoneBadgeRect,
           narrowPinnedRect, narrowSepRect, narrowUnpinnedRect,
@@ -439,6 +515,27 @@ test('headless Chrome: Scheme B dark & light × wide/rail/narrow × short/long �
       })()`)
 
       assert.equal(snapshot.busyCount, 0, `${theme}: zero .kode-bot-busy nodes`)
+
+      // WCAG AA effective contrast assertions (>= 4.5:1) after alpha compositing over dark image, preset:blurple, and bright backdrops
+      const bannerBackdrops = [
+        { name: 'dark-image(#0e1118)', rgb: { r: 14, g: 17, b: 24, a: 1 } },
+        { name: 'preset:blurple(#5865f2)', rgb: { r: 88, g: 101, b: 242, a: 1 } },
+        { name: 'bright-highlight(#eef2f9)', rgb: { r: 238, g: 242, b: 249, a: 1 } },
+      ]
+      const assertBannerContrast = (label, fgStr, bgStr) => {
+        const fg = parseRgba(fgStr)
+        const bg = parseRgba(bgStr)
+        assert.ok(fg && bg, `${theme}/${label}: valid RGBA colors (${fgStr} on ${bgStr})`)
+        for (const backdrop of bannerBackdrops) {
+          const effBg = compositeOver(bg, backdrop.rgb)
+          const ratio = contrastRatio(fg, effBg)
+          assert.ok(ratio >= 4.5, `${theme}/${label} over ${backdrop.name}: WCAG contrast must be >= 4.5:1, got ${ratio.toFixed(2)}:1 (fg=${fgStr}, bg=${bgStr})`)
+        }
+      }
+      assertBannerContrast('done+unread(gradient-banner)', snapshot.doneBadgeColor, snapshot.doneBadgeBg)
+      assertBannerContrast('done+unread(dark-image-banner)', snapshot.doneImgBadgeColor, snapshot.doneImgBadgeBg)
+      assertBannerContrast('plan-review(dark-image-banner)', snapshot.planBannerColor, snapshot.planBannerBg)
+      assertBannerContrast('idle+unread(gradient-banner)', snapshot.idleBannerColor, snapshot.idleBannerBg)
 
       // Semantic color assertions
       const planRgb = parseRgb(snapshot.planColor)
@@ -576,6 +673,29 @@ test('headless Chrome: Scheme B dark & light × wide/rail/narrow × short/long �
       assert.equal(focusState.timeOpacity, 0, `${theme}: focus-within hides .kode-bot-time`)
       assert.ok(Math.abs(focusState.height - 50) <= 0.5, `${theme}: focus-within keeps 50px height`)
     }
+
+    // Real CDP @media(hover:none) touch-device verification: .kode-bot-pin stays visible while .kode-pin-inline & .kode-bot-time hide
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 420, height: 900, deviceScaleFactor: 2, mobile: true })
+    await cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
+    await new Promise(r => setTimeout(r, 50))
+    const touchState = await evalJs(`(() => {
+      const hoverNoneMatches = window.matchMedia('(hover: none)').matches;
+      const pin = document.getElementById('pin-long-pin-sel');
+      const inlinePin = document.getElementById('inline-pin-long-pin-sel');
+      const time = document.getElementById('time-long-pin-sel');
+      return {
+        hoverNoneMatches,
+        pinOpacity: Number(getComputedStyle(pin).opacity),
+        pinPointer: getComputedStyle(pin).pointerEvents,
+        inlinePinOpacity: Number(getComputedStyle(inlinePin).opacity),
+        timeOpacity: Number(getComputedStyle(time).opacity),
+      };
+    })()`)
+    assert.equal(touchState.hoverNoneMatches, true, 'CDP mobile+touch emulation activates @media(hover:none)')
+    assert.equal(touchState.pinOpacity, 1, '@media(hover:none) shows interactive .kode-bot-pin at rest')
+    assert.equal(touchState.pinPointer, 'auto', '@media(hover:none) makes .kode-bot-pin clickable at rest')
+    assert.equal(touchState.inlinePinOpacity, 0, '@media(hover:none) hides .kode-pin-inline so two pins never coexist')
+    assert.equal(touchState.timeOpacity, 0, '@media(hover:none) hides .kode-bot-time cleanly behind .kode-bot-pin')
   } finally {
     try { ws?.close() } catch {}
     await chrome.close()

@@ -634,10 +634,12 @@ body[data-ds-dark-theme] .kode-bots-activity-dot[data-status=delegating]{--kode-
 .kode-bots-activity-dot[data-status=awaiting]{background:#f0bd55;animation:kode-beacon-double-dot 2000ms ease-in-out infinite}
 .kode-bots-activity-dot[data-status=done]{background:#65c799;animation:kode-serene-twinkle-dot 3600ms ease-in-out infinite}
 .kode-motion-paused .kode-workspace-status,.kode-motion-paused .kode-workspace-status[data-status],.kode-motion-paused .kode-bots-activity-dot[data-status]{animation-play-state:paused}
-.kode-pending-badge{box-sizing:border-box;flex:none;display:inline-flex;align-items:center;justify-content:center;height:15px;padding:0 6px;border:.5px solid rgba(217,119,6,.28);border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 62%,rgba(217,119,6,.16));color:#b45309;font-size:10px;font-weight:600;line-height:14px;white-space:nowrap}
-body[data-ds-dark-theme] .kode-pending-badge{border-color:rgba(247,173,49,.34);background:color-mix(in srgb,var(--dsw-alias-bg-base,#141518) 58%,rgba(247,173,49,.19));color:#fbbf48}
-.kode-pending-badge[data-kind=plan-review],.kode-pending-badge[data-kind=question]{border-color:rgba(217,119,6,.28);background:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 62%,rgba(217,119,6,.16));color:#b45309}
-body[data-ds-dark-theme] .kode-pending-badge[data-kind=plan-review],body[data-ds-dark-theme] .kode-pending-badge[data-kind=question]{border-color:rgba(247,173,49,.34);background:color-mix(in srgb,var(--dsw-alias-bg-base,#141518) 58%,rgba(247,173,49,.19));color:#fbbf48}
+.kode-pending-badge{box-sizing:border-box;flex:none;display:inline-flex;align-items:center;justify-content:center;height:15px;padding:0 6px;border:.5px solid rgba(217,119,6,.32);border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 88%,#f59e0b);color:#b45309;font-size:10px;font-weight:600;line-height:14px;white-space:nowrap}
+body[data-ds-dark-theme] .kode-pending-badge{border-color:rgba(247,173,49,.36);background:color-mix(in srgb,var(--dsw-alias-bg-base,#141518) 84%,#f7ad31);color:#fbbf48}
+.kode-pending-badge[data-kind=plan-review],.kode-pending-badge[data-kind=question]{border-color:rgba(217,119,6,.32);background:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 88%,#f59e0b);color:#b45309}
+body[data-ds-dark-theme] .kode-pending-badge[data-kind=plan-review],body[data-ds-dark-theme] .kode-pending-badge[data-kind=question]{border-color:rgba(247,173,49,.36);background:color-mix(in srgb,var(--dsw-alias-bg-base,#141518) 84%,#f7ad31);color:#fbbf48}
+.kode-bot-row.has-banner .kode-pending-badge,.kode-bot-row.has-banner .kode-pending-badge[data-kind=plan-review],.kode-bot-row.has-banner .kode-pending-badge[data-kind=question]{border-color:rgba(217,119,6,.42);background:color-mix(in srgb,rgba(255,255,255,.96) 88%,#f59e0b);color:#92400e;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+body[data-ds-dark-theme] .kode-bot-row.has-banner .kode-pending-badge,body[data-ds-dark-theme] .kode-bot-row.has-banner .kode-pending-badge[data-kind=plan-review],body[data-ds-dark-theme] .kode-bot-row.has-banner .kode-pending-badge[data-kind=question]{border-color:rgba(247,173,49,.42);background:color-mix(in srgb,rgba(17,19,24,.94) 84%,#f7ad31);color:#fbbf48}
 [data-row-key^="session:"] span:has(.kode-pending-badge)>span[aria-hidden="true"]:first-child{display:none}
 .kode-pending-badge[role=button]{cursor:pointer}
 button.kode-pending-badge{font-family:inherit;cursor:pointer}
@@ -2475,12 +2477,12 @@ body[data-ds-dark-theme] .kode-bot-row.has-banner .kode-pin-inline{color:rgba(23
 .kode-bot-meta-bottom .kode-bot-sub{flex:1;min-width:0}
 .kode-bot-time{flex:none;margin-left:auto;min-width:18px;text-align:right;font-size:11px;line-height:14px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums;transition:opacity 120ms ease}
 body[data-ds-dark-theme] .kode-bot-badge{border-color:rgba(255,255,255,.12);background:rgba(255,255,255,.13);color:#eef2f9}
-.kode-bot-row.has-banner .kode-bot-badge{background:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 74%,rgba(15,23,42,.08));backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
-body[data-ds-dark-theme] .kode-bot-row.has-banner .kode-bot-badge{background:color-mix(in srgb,var(--dsw-alias-bg-base,#141518) 72%,rgba(255,255,255,.13))}
-.kode-bot-line[data-bot-state=done] .kode-bot-badge{border-color:rgba(22,163,74,.28);background:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 58%,rgba(22,163,74,.14));color:#15803d}
-body[data-ds-dark-theme] .kode-bot-line[data-bot-state=done] .kode-bot-badge{border-color:rgba(78,209,126,.34);background:color-mix(in srgb,var(--dsw-alias-bg-base,#141518) 58%,rgba(78,209,126,.17));color:#6ee7a0}
-.kode-bot-line[data-bot-state=done]>.kode-bot-row.has-banner .kode-bot-badge{background:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 76%,rgba(22,163,74,.14));backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
-body[data-ds-dark-theme] .kode-bot-line[data-bot-state=done]>.kode-bot-row.has-banner .kode-bot-badge{background:color-mix(in srgb,var(--dsw-alias-bg-base,#141518) 74%,rgba(78,209,126,.17))}
+.kode-bot-row.has-banner .kode-bot-badge{border-color:rgba(15,23,42,.18);background:color-mix(in srgb,rgba(255,255,255,.95) 92%,#0f172a);color:#1e293b;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+body[data-ds-dark-theme] .kode-bot-row.has-banner .kode-bot-badge{border-color:rgba(255,255,255,.18);background:color-mix(in srgb,rgba(17,19,24,.94) 88%,#ffffff);color:#eef2f9}
+.kode-bot-line[data-bot-state=done] .kode-bot-badge{border-color:rgba(22,163,74,.32);background:color-mix(in srgb,var(--dsw-alias-bg-base,#ffffff) 88%,#22c55e);color:#15803d}
+body[data-ds-dark-theme] .kode-bot-line[data-bot-state=done] .kode-bot-badge{border-color:rgba(78,209,126,.36);background:color-mix(in srgb,var(--dsw-alias-bg-base,#141518) 84%,#22c55e);color:#6ee7a0}
+.kode-bot-line[data-bot-state=done]>.kode-bot-row.has-banner .kode-bot-badge{border-color:rgba(22,163,74,.42);background:color-mix(in srgb,rgba(255,255,255,.96) 88%,#22c55e);color:#166534;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+body[data-ds-dark-theme] .kode-bot-line[data-bot-state=done]>.kode-bot-row.has-banner .kode-bot-badge{border-color:rgba(78,209,126,.42);background:color-mix(in srgb,rgba(17,19,24,.94) 84%,#22c55e);color:#6ee7a0}
 .kode-bot-pin{position:absolute;right:8px;top:7px;z-index:4;display:inline-grid;place-items:center;width:18px;height:18px;padding:0;border:0;border-radius:5px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);cursor:pointer;opacity:0;pointer-events:none;transition:color 120ms ease,background 120ms ease,opacity 120ms ease}
 .kode-bot-line:is(:hover,:focus-within)>.kode-bot-pin{opacity:1;pointer-events:auto}
 .kode-bot-line:is(:hover,:focus-within) .kode-bot-time,.kode-bot-line:is(:hover,:focus-within) .kode-pin-inline{opacity:0}
