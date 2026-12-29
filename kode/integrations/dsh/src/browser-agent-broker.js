@@ -13,16 +13,24 @@ function fail(status, message) {
 const messages = {
   AUTH_REQUIRED: '页面需要登录，请在浏览器中完成登录后重试。',
   CAPTCHA_REQUIRED: '页面需要人工完成验证码，请验证后重试。',
+  NAV_FORBIDDEN: '目标页面拒绝访问（HTTP 403）。',
+  NAV_NETWORK: '无法连接目标页面，请检查网址、网络或代理设置后重试。',
+  NAV_CERTIFICATE: '目标页面的 HTTPS 证书或 TLS 连接异常。',
+  OP_TIMEOUT: '浏览器操作超时，请稍后重试。',
   NAV_TIMEOUT: '浏览器导航超时，请稍后重试。',
   NO_TAB: '当前会话没有可用的浏览器标签页，请先打开网页。',
   NO_HOST_BROWSER: '当前主机没有可用的浏览器，请安装 Chrome 或 Chromium 后重试。',
 }
 
 export function browserError(code, details = {}) {
-  return Object.assign(fail(code === 'NAV_TIMEOUT' ? 504 : 409, messages[code]), { code, ...details })
+  return Object.assign(fail(['NAV_TIMEOUT', 'OP_TIMEOUT'].includes(code) ? 504 : 409, messages[code]), { code, ...details })
 }
 
-function remoteError(error) {
+function timeoutCode(action) {
+  return action === 'navigate' ? 'NAV_TIMEOUT' : 'OP_TIMEOUT'
+}
+
+function remoteError(error, action) {
   if (typeof error === 'object' && error && Object.hasOwn(messages, error.code)) {
     const details = {}
     if (error.code === 'AUTH_REQUIRED') {
@@ -32,24 +40,37 @@ function remoteError(error) {
       }
       if (typeof error.loginHost === 'string' && /^[a-z0-9.-]{1,253}$/i.test(error.loginHost)) details.loginHost = error.loginHost
     }
-    return browserError(error.code, details)
+    return browserError(['NAV_TIMEOUT', 'OP_TIMEOUT'].includes(error.code) ? timeoutCode(action) : error.code, details)
+  }
+  if (typeof error === 'string') {
+    const message = error.trim()
+    if (/^(?:signal timed out|(?:NAV|OP)_TIMEOUT[:：])/i.test(message)) return browserError(timeoutCode(action))
+    const safe = message.replace(/https?:\/\/[^\s，。；）]+/gi, '[网址]')
+    if (safe.length <= 400 && /[\u3400-\u9fff]/.test(safe) &&
+        !/[?=&\p{Cc}\p{Cf}]/u.test(safe) && !/cookie|token|authorization|bearer|password|凭据|密钥/i.test(safe)) {
+      return fail(400, safe)
+    }
   }
   return fail(400, '侧栏浏览器操作失败，请检查当前页面后重试。')
 }
+
+export const OWNER_BROWSER_INPUT = 'plugin:kode/browser-owner-input'
+export const DESKTOP_BROWSER_LEASE = '__kode_desktop_background__'
 
 export function isOwnerBrowserSession(agent, findSession) {
   const seen = new Set()
   let session = agent.session
   while (session?.header && typeof session.snapshotEvents === 'function') {
     const { id, parentSession, origin, channel, source } = session.header
-    if (channel || source || (session.header.isSeeded && !parentSession) || seen.has(id ?? session)) return false
+    if (channel || source || session.header.isSeeded || seen.has(id ?? session)) return false
     seen.add(id ?? session)
-    // WeCom watch deliveries can be relayed or formatted as prompt text.
-    const inputs = session.snapshotEvents().filter(event => event.type === 'user/message')
-    if (inputs.some(({ data }) => !['user', 'human'].includes(data?.source?.kind) ||
-        data.source.channel || data.source.chat_type ||
-        data.content?.some?.(part => part.type === 'text' && /wecom\/(?:mention|message)|（chat_id=[^）]+）收到/i.test(part.text)))) return false
-    if (!parentSession) return !id?.startsWith?.('wecom:') && origin === undefined && inputs.length > 0
+    const events = session.snapshotEvents()
+    if (events.some(event => ['plugin:kode/bot-runtime', 'plugin:kode/browser-external-input'].includes(event.type))) return false
+    const approved = new Set(events.filter(event => event.type === OWNER_BROWSER_INPUT).map(event => event.data.inputId))
+    const inputs = events.filter(event => event.type === 'user/message')
+    if (inputs.some(({ data }) => data?.source?.kind !== 'user' || !data.id ||
+        !approved.has(data.id) || Object.keys(data.source).some(key => key !== 'kind' && key !== 'rpcId'))) return false
+    if (!parentSession) return origin === undefined && inputs.length > 0
     if (origin !== 'subagent' && origin !== 'side') return false
     session = findSession(String(parentSession))
   }
@@ -88,7 +109,7 @@ export function createBrowserAgentBroker({
   }
 
   function wake(lease) {
-    for (const fn of wakeListeners) try { fn({ sessionId: lease.sessionId, clientId: lease.clientId }) } catch {}
+    for (const fn of wakeListeners) try { fn({ sessionId: lease.sessionId, clientId: lease.clientId, ...(lease.scope === 'background' ? { scope: lease.scope } : {}) }) } catch {}
   }
 
   function dispatch(lease) {
@@ -101,6 +122,7 @@ export function createBrowserAgentBroker({
 
   function poll(sessionId, clientId, signal, { nonBlocking = false, scope } = {}) {
     if (closed || signal?.aborted) throw fail(503, '侧栏浏览器连接已关闭。')
+    if (scope === 'background' && sessionId !== DESKTOP_BROWSER_LEASE || scope !== 'background' && sessionId === DESKTOP_BROWSER_LEASE) throw fail(400, '后台浏览器租约无效。')
     const slots = scope === 'background' ? background : bySession
     let lease = slots.get(sessionId)
     if (lease && lease.clientId !== clientId) throw fail(409, '另一个窗口正在操作此会话的侧栏浏览器。')
@@ -155,12 +177,18 @@ export function createBrowserAgentBroker({
       if (lease) return commandFor(lease, request, cancel, sessionId, ephemeral)
       if (!executor) throw browserError('NO_HOST_BROWSER')
       const deadline = AbortSignal.timeout(commandMs)
+      const operationSignal = AbortSignal.any([cancel, deadline])
       try {
-        return await executor.execute(sessionId, request, {
-          ephemeral, signal: AbortSignal.any([cancel, deadline]),
+        return await new Promise((resolve, reject) => {
+          const abort = () => reject(operationSignal.reason)
+          operationSignal.addEventListener('abort', abort, { once: true })
+          Promise.resolve().then(() => {
+            operationSignal.throwIfAborted()
+            return executor.execute(sessionId, request, { ephemeral, signal: operationSignal })
+          }).then(resolve, reject).finally(() => operationSignal.removeEventListener('abort', abort))
         })
       } catch (error) {
-        if (deadline.aborted && !cancel.aborted) throw browserError('NAV_TIMEOUT')
+        if (deadline.aborted && !cancel.aborted) throw browserError(timeoutCode(request.action))
         throw error
       }
     })
@@ -176,12 +204,12 @@ export function createBrowserAgentBroker({
   function commandFor(lease, request, signal, sessionId, ephemeral) {
     clearTimeout(lease.expiry)
     return new Promise((resolve, reject) => {
-      const command = { id: randomUUID(), request, sessionId, ephemeral, expiresAt: Date.now() + commandMs }
+      const command = { id: randomUUID(), request, sessionId, ...(lease.scope === 'background' ? { targetSessionId: sessionId, leaseSessionId: lease.sessionId } : {}), ephemeral, expiresAt: Date.now() + commandMs }
       // A delivered command owns the lease until its acknowledgement or deadline.
       const abort = () => {
         if (!lease.pending?.delivered) finish(signal.reason)
       }
-      const timer = setTimeout(() => finish(browserError('NAV_TIMEOUT')), commandMs)
+      const timer = setTimeout(() => finish(browserError(timeoutCode(request.action))), commandMs)
       function finish(error, result) {
         clearTimeout(timer)
         signal?.removeEventListener('abort', abort)
@@ -197,10 +225,12 @@ export function createBrowserAgentBroker({
     })
   }
 
-  function result(sessionId, clientId, id, value, error) {
+  function result(sessionId, clientId, id, value, error, targetSessionId, scope) {
     const lease = byClient.get(clientId)
     if (lease?.sessionId !== sessionId || lease?.clientId !== clientId || !lease.pending?.delivered || lease.pending.command.id !== id) return false
-    lease.pending.finish(error ? remoteError(error) : undefined, value)
+    if ((scope !== undefined && scope !== lease.scope) ||
+        (targetSessionId !== undefined && targetSessionId !== lease.pending.command.sessionId)) return false
+    lease.pending.finish(error ? remoteError(error, lease.pending.command.request.action) : undefined, value)
     return true
   }
 
@@ -252,7 +282,11 @@ export function registerBrowserAgentApi(ctx, broker) {
     }
     if (Number(req.headers['content-length']) > MAX_RESULT_BYTES) return send(413, { error: '侧栏浏览器响应过大。' })
     try {
-      const { action, sessionId, clientId, id, result, error, nonBlocking, waitMs, scope } = await readInput(req)
+      const { action, sessionId, clientId, id, result, error, nonBlocking, waitMs, scope, leaseSessionId, targetSessionId } = await readInput(req)
+      if ((targetSessionId !== undefined && (typeof targetSessionId !== 'string' || !SESSION_ID.test(targetSessionId))) ||
+          (leaseSessionId !== undefined && (typeof leaseSessionId !== 'string' || !SESSION_ID.test(leaseSessionId)))) {
+        return send(400, { error: '侧栏浏览器租约或目标会话无效。' })
+      }
       if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId) || typeof clientId !== 'string' || !CLIENT_ID.test(clientId)) {
         return send(400, { error: '侧栏浏览器会话无效。' })
       }
@@ -277,7 +311,8 @@ export function registerBrowserAgentApi(ctx, broker) {
         const hasResult = result !== null && typeof result === 'object' && !Array.isArray(result)
         const hasError = (typeof error === 'string' && error.length > 0) || (error && typeof error === 'object' && !Array.isArray(error) && typeof error.code === 'string')
         if (hasResult === Boolean(hasError)) return send(400, { error: '侧栏浏览器结果无效。' })
-        if (!broker.result(sessionId, clientId, id, result, hasError ? error : undefined)) return send(409, { error: '侧栏浏览器操作已结束。' })
+        if (!broker.result(leaseSessionId ?? sessionId, clientId, id, result, hasError ? error : undefined,
+          targetSessionId ?? (leaseSessionId && sessionId !== leaseSessionId ? sessionId : undefined), scope)) return send(409, { error: '侧栏浏览器操作已结束。' })
         return send(200, {})
       }
       return send(400, { error: '不支持的侧栏浏览器操作。' })

@@ -727,7 +727,7 @@ export async function registerProjectHosts(ctx, config, browserAgent) {
       let body = ''; for await (const part of req) { body += part; if (Buffer.byteLength(body) > 65536) throw new Error('Request too large') }
       const creator = ctx.get('kodeSessionCreator'); if (!creator) throw new Error('Session creator unavailable')
       const { delegationRoute, ...input } = JSON.parse(body)
-      json(res, 200, await creator.create(input, undefined, delegationRoute))
+      json(res, 200, await creator.create(input, undefined, delegationRoute, { ownerInteractive: !delegationRoute && req.headers['sec-fetch-site'] !== 'cross-site' }))
     } catch (error) { json(res, 400, { error: error.message }) }
   } }), 'kode.session-create-api')
   ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/api/kode/transport', handler: async (req, res, peer) => {

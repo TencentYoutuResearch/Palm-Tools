@@ -97,16 +97,34 @@ class Devtools extends EventEmitter {
     super(); this.socket = socket; this.pending = new Map(); this.next = 0
     socket.addEventListener('message', event => {
       let data; try { data = JSON.parse(event.data) } catch { return }
-      if (data.id) { const pending = this.pending.get(data.id); if (!pending) return; this.pending.delete(data.id); clearTimeout(pending.timer); data.error ? pending.reject(new Error(data.error.message)) : pending.resolve(data.result) }
-      else if (data.method) this.emit('event', data)
+      if (data.id) {
+        const pending = this.pending.get(data.id)
+        if (data.error) pending?.finish(new Error('浏览器拒绝执行此操作。'))
+        else pending?.finish(undefined, data.result)
+      } else if (data.method) this.emit('event', data)
     })
-    socket.addEventListener('close', () => { for (const request of this.pending.values()) { clearTimeout(request.timer); request.reject(new Error('侧栏浏览器连接已关闭。')) }; this.pending.clear(); this.emit('closed') })
+    socket.addEventListener('close', () => {
+      for (const request of this.pending.values()) request.finish(new Error('侧栏浏览器连接已关闭。'))
+      this.emit('closed')
+    })
   }
-  call(method, params = {}, sessionId) {
+  call(method, params = {}, sessionId, signal) {
+    signal?.throwIfAborted()
     return new Promise((resolve, reject) => {
-      const id = ++this.next, timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`浏览器响应超时：${method}`)) }, 15000)
-      this.pending.set(id, { resolve, reject, timer })
-      try { this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })) } catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error) }
+      const id = ++this.next
+      const abort = () => finish(signal.reason)
+      const timer = setTimeout(() => finish(new Error(`浏览器响应超时：${method}`)), 15000)
+      const finish = (error, result) => {
+        this.pending.delete(id)
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', abort)
+        if (error) reject(error)
+        else resolve(result)
+      }
+      this.pending.set(id, { finish })
+      signal?.addEventListener('abort', abort, { once: true })
+      try { this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })) }
+      catch (error) { finish(error) }
     })
   }
 }
@@ -116,7 +134,7 @@ const loginHost = /^(?:passport|sso|login|auth|oauth|accounts)\.|^bcp\.passport\
 const challengeProbe = `(() => {
   const visible = selector => [...document.querySelectorAll(selector)].some(node => node.getClientRects().length)
   if (visible('iframe[src*="captcha"],iframe[src*="challenges.cloudflare.com"],.g-recaptcha,.cf-turnstile,input[name*="captcha"]')) return 'CAPTCHA_REQUIRED'
-  if (visible('input[type="password"],img[alt*="扫码"],img[alt*="登录"],canvas[id*="qrcode"],img[src*="qrcode"]')) return 'AUTH_REQUIRED'
+  if (/登录|登入|sign[ -]?in|log[ -]?in|authenticate/i.test(document.title) && visible('input[type="password"],img[alt*="扫码"],img[alt*="登录"],canvas[id*="qrcode"],img[src*="qrcode"]')) return 'AUTH_REQUIRED'
 })()`
 
 function observeNavigation(page, method, params) {
@@ -128,7 +146,7 @@ function observeNavigation(page, method, params) {
     nav.domReady = undefined
     if (params.redirectResponse && nav.redirects.length < 16) {
       const previous = URL.canParse(params.redirectResponse.url) ? new URL(params.redirectResponse.url) : undefined
-      nav.redirects.push({ host: previous?.hostname, status: params.redirectResponse.status })
+      nav.redirects.push({ from: previous?.hostname, to: params.request.url })
     }
     nav.changedAt = Date.now()
     nav.status = params.redirectResponse?.status
@@ -142,9 +160,9 @@ function observeNavigation(page, method, params) {
 
 export class SidebarBrowserHost {
   constructor(config = {}) {
-    this.background = new Map(); this.backgroundCreating = new Set(); this.config = config; this.pages = new Map(); this.creating = new Map(); this.closed = false
+    this.operations = new Map(); this.contextDisposals = new Map(); this.background = new Map(); this.backgroundCreating = new Set(); this.config = config; this.pages = new Map(); this.creating = new Map(); this.closed = false
     this.profile = config.browserProfileDirectory ?? join(homedir(), '.local/share/kode/sidebar-browser')
-    this.sweep = setInterval(() => { for (const page of this.pages.values()) if (!this.creating.has(page.id) && !page.busy && !page.listeners.size && Date.now() - page.touched > (config.browserPageIdleMs ?? 90000)) void this.remove(page.id).catch(() => {}) }, config.browserSweepMs ?? 30000); this.sweep.unref()
+    this.sweep = setInterval(() => { for (const page of this.pages.values()) if (!this.creating.has(page.id) && !page.busy && !page.listeners.size && Date.now() - page.touched > (config.browserPageIdleMs ?? 90000)) void this.remove(page.id).catch(() => {}); void this.retryDisposals() }, config.browserSweepMs ?? 30000); this.sweep.unref()
   }
   async launch() {
     if (this.closed) throw new Error('浏览器服务正在关闭。')
@@ -213,10 +231,10 @@ export class SidebarBrowserHost {
     if (page.background) return
     if (method === 'Page.frameStoppedLoading' && params.frameId === page.frameId || method === 'Page.navigatedWithinDocument' && params.frameId === page.frameId || method === 'Page.frameNavigated' && !params.frame.parentId) await this.update(page)
   }
-  async capture(page, size = page.size) {
-    const metrics = await this.rpc.call('Page.getLayoutMetrics', {}, page.sessionId)
+  async capture(page, size = page.size, call = (method, params) => this.rpc.call(method, params, page.sessionId)) {
+    const metrics = await call('Page.getLayoutMetrics', {})
     const viewport = metrics.cssVisualViewport ?? metrics.visualViewport
-    return this.rpc.call('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, fromSurface: true, captureBeyondViewport: false, clip: { x: viewport?.pageX ?? 0, y: viewport?.pageY ?? 0, ...size, scale: 1 } }, page.sessionId)
+    return call('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, fromSurface: true, captureBeyondViewport: false, clip: { x: viewport?.pageX ?? 0, y: viewport?.pageY ?? 0, ...size, scale: 1 } })
   }
   // Chromium screencasts can remain at CSS resolution on Retina displays.
   // Use their dirty signals to request bounded, serial backing-surface captures.
@@ -249,9 +267,9 @@ export class SidebarBrowserHost {
     if (delay) page.frameTimer = setTimeout(flush, delay)
     else flush()
   }
-  async update(page) {
+  async update(page, call = (method, params) => this.rpc.call(method, params, page.sessionId)) {
     const navigation = page.navigation ?? 0
-    const history = await this.rpc.call('Page.getNavigationHistory', {}, page.sessionId)
+    const history = await call('Page.getNavigationHistory', {})
     if ((page.navigation ?? 0) !== navigation) return page.state
     const entry = history.entries[history.currentIndex]
     page.state = { url: entry?.url ?? page.state.url, title: entry?.title || entry?.url || '', loading: false, canGoBack: history.entries.slice(0, history.currentIndex).some(entry => /^https?:\/\//.test(entry.url)), canGoForward: history.entries.slice(history.currentIndex + 1).some(entry => /^https?:\/\//.test(entry.url)) }
@@ -267,7 +285,9 @@ export class SidebarBrowserHost {
     if (this.pages.has(input.id)) { const page = this.pages.get(input.id); page.touched = Date.now(); return { id: page.id, ...page.state } }
     if (this.pages.size + [...this.creating.keys()].filter(id => !this.pages.has(id)).length >= 6) throw new Error('侧栏浏览器最多同时打开 6 个网页，请先关闭不需要的标签页。')
     const url = browserUrl(input.url), size = viewportSize(input.width, input.height)
+    const { signal } = input
     let rpc = await this.launch(), target, browserContextId
+    signal?.throwIfAborted()
     if (this.closed) throw new Error('浏览器服务正在关闭。')
     const allocate = async () => {
       if (input.background && input.ephemeral) {
@@ -276,11 +296,12 @@ export class SidebarBrowserHost {
         if (!browserContextId) throw browserError('NO_HOST_BROWSER')
       }
       try {
+        signal?.throwIfAborted()
         return await rpc.call('Target.createTarget', {
           url: 'about:blank', background: true, ...(browserContextId ? { browserContextId } : {}),
         })
       } catch (error) {
-        if (browserContextId) await rpc.call('Target.disposeBrowserContext', { browserContextId }).catch(() => {})
+        if (browserContextId) await this.disposeContext(rpc, browserContextId)
         browserContextId = undefined
         throw error
       }
@@ -289,28 +310,34 @@ export class SidebarBrowserHost {
     catch (error) {
       // Recover only a dead browser control channel; network/page errors never
       // restart the browser or any Agent process. Retry allocation just once.
-      if (!/响应超时|连接已关闭/.test(error.message) || this.closed) throw error
+      if (signal?.aborted || !/响应超时|连接已关闭/.test(error.message) || this.closed) throw error
       await this.recover(rpc)
       rpc = await this.launch()
       target = await allocate()
     }
     try {
-      const attached = await rpc.call('Target.attachToTarget', { targetId: target.targetId, flatten: true })
+      signal?.throwIfAborted()
+      const attached = await rpc.call('Target.attachToTarget', { targetId: target.targetId, flatten: true }, undefined, signal)
       const page = { id: input.id, background: input.background, browserContextId, targetId: target.targetId, sessionId: attached.sessionId, size, pixelRatio: viewportPixelRatio(input.pixelRatio, size), listeners: new Set(), touched: Date.now(), state: { url, title: new URL(url).hostname, loading: true, canGoBack: false, canGoForward: false } }
       this.pages.set(page.id, page)
-      await rpc.call('Page.enable', {}, page.sessionId)
-      await rpc.call('Emulation.setDeviceMetricsOverride', { ...size, screenWidth: size.width, screenHeight: size.height, deviceScaleFactor: page.pixelRatio, mobile: false }, page.sessionId)
+      await rpc.call('Page.enable', {}, page.sessionId, signal)
+      await rpc.call('Emulation.setDeviceMetricsOverride', { ...size, screenWidth: size.width, screenHeight: size.height, deviceScaleFactor: page.pixelRatio, mobile: false }, page.sessionId, signal)
 
-      await rpc.call('Network.enable', {}, page.sessionId)
+      await rpc.call('Network.enable', {}, page.sessionId, signal)
       if (input.background) {
-        const { frameTree } = await rpc.call('Page.getFrameTree', {}, page.sessionId)
+        const { frameTree } = await rpc.call('Page.getFrameTree', {}, page.sessionId, signal)
         page.frameId = frameTree.frame.id
         return { id: page.id, ...page.state }
       }
       const response = await rpc.call('Page.navigate', { url }, page.sessionId)
       if (response.errorText) throw new Error('侧栏浏览器无法打开此网页。')
       return { id: page.id, ...page.state }
-    } catch (error) { await rpc.call('Target.closeTarget', { targetId: target.targetId }).catch(() => {}); if (browserContextId) await rpc.call('Target.disposeBrowserContext', { browserContextId }).catch(() => {}); this.pages.delete(input.id); throw error }
+    } catch (error) {
+      this.pages.delete(input.id)
+      if (browserContextId) void this.disposeContext(rpc, browserContextId)
+      else void rpc.call('Target.closeTarget', { targetId: target.targetId }).catch(() => {})
+      throw error
+    }
   }
   async navigateBackground(page, url, call, signal) {
     page.snapshot = undefined
@@ -318,21 +345,32 @@ export class SidebarBrowserHost {
     const nav = page.observation = { url: target.href, changedAt: Date.now(), redirects: [] }
     try {
       const pending = call('Page.navigate', { url: target.href })
-      let navigationFailed = false
-      void pending.then(result => { navigationFailed = Boolean(result.errorText) }, () => { navigationFailed = true })
+      let navigationError
+      void pending.then(result => {
+        if (result.errorText) {
+          navigationError = /ERR_TIMED_OUT|ERR_CONNECTION_TIMED_OUT/.test(result.errorText) ? browserError('NAV_TIMEOUT')
+            : /ERR_CERT_|ERR_SSL_/.test(result.errorText) ? browserError('NAV_CERTIFICATE')
+              : browserError('NAV_NETWORK')
+        }
+      }, error => { navigationError = error })
       while (true) {
         signal.throwIfAborted()
         const current = URL.canParse(nav.url) ? new URL(nav.url) : target
         const authError = () => browserError('AUTH_REQUIRED', {
           url: target.origin + target.pathname, loginHost: current.hostname,
         })
-        if ([401, 403, 407].includes(nav.status)) throw authError()
-        const changedHost = current.hostname !== target.hostname
+        if ([401, 407].includes(nav.status)) throw authError()
+        const redirectedToIdp = nav.redirects.some(({ from, to }) => {
+          if (!URL.canParse(to)) return false
+          const destination = new URL(to)
+          return from !== destination.hostname && (loginHost.test(destination.hostname) || loginPath.test(destination.pathname))
+        })
         const hasCallback = [...current.searchParams.keys()].some(key => /redirect|return|callback|continue|service/i.test(key))
-        if ((changedHost && loginHost.test(current.hostname)) || (loginPath.test(current.pathname) && hasCallback)) {
-          throw authError()
+        if (redirectedToIdp || (loginPath.test(current.pathname) && hasCallback)) throw authError()
+        if (navigationError) {
+          if (nav.status === 403) throw browserError('NAV_FORBIDDEN')
+          throw navigationError
         }
-        if (navigationFailed) throw browserError('NAV_TIMEOUT')
         if (nav.domReady && Date.now() - Math.max(nav.domReady, nav.changedAt) >= 1500) {
           const changedAt = nav.changedAt
           const { result } = await call('Runtime.evaluate', { expression: challengeProbe, returnByValue: true })
@@ -340,7 +378,8 @@ export class SidebarBrowserHost {
           if (changedAt !== nav.changedAt) continue
           if (result?.value === 'AUTH_REQUIRED') throw authError()
           if (result?.value === 'CAPTCHA_REQUIRED') throw browserError('CAPTCHA_REQUIRED')
-          await this.update(page)
+          if (nav.status === 403) throw browserError('NAV_FORBIDDEN')
+          await this.update(page, call)
           signal.throwIfAborted()
           if (changedAt !== nav.changedAt) continue
           return { url: page.state.url, title: page.state.title }
@@ -354,19 +393,28 @@ export class SidebarBrowserHost {
       page.observation = undefined
     }
   }
-  async execute(sessionId, request, { ephemeral, signal }) {
+  execute(sessionId, request, options) {
+    const pending = this.operations.get(sessionId) ?? Promise.resolve()
+    const job = pending.catch(() => {}).then(() => this.executeBackground(sessionId, request, options))
+    this.operations.set(sessionId, job)
+    void job.finally(() => {
+      if (this.operations.get(sessionId) === job) this.operations.delete(sessionId)
+    }).catch(() => {})
+    return job
+  }
+  async executeBackground(sessionId, request, { ephemeral, signal }) {
     signal.throwIfAborted()
     let id = this.background.get(sessionId)
     let page = this.pages.get(id)
     try {
       if (page && Boolean(page.browserContextId) !== ephemeral) {
-        await this.remove(id)
+        void this.remove(id)
         page = undefined
       }
       if (!page && request.action === 'navigate') {
         id = randomUUID()
         this.backgroundCreating.add(id)
-        try { await this.create({ id, url: request.url, background: true, ephemeral }) }
+        try { await this.create({ id, url: request.url, background: true, ephemeral, signal }) }
         finally { this.backgroundCreating.delete(id) }
         page = this.pages.get(id)
         this.background.set(sessionId, id)
@@ -377,7 +425,7 @@ export class SidebarBrowserHost {
       const rpc = this.rpc
       const call = (method, params) => {
         signal.throwIfAborted()
-        return rpc.call(method, params, page.sessionId)
+        return rpc.call(method, params, page.sessionId, signal)
       }
       if (request.action === 'navigate') {
         page.challenge = undefined
@@ -422,7 +470,7 @@ export class SidebarBrowserHost {
       if (page) {
         page.busy = false
         page.touched = Date.now()
-        if (signal.aborted) await this.remove(id)
+        if (signal.aborted) void this.remove(id)
       }
     }
   }
@@ -494,7 +542,7 @@ export class SidebarBrowserHost {
     if (!before.ok) return key && input.phase === 'keyUp' && before.changed ? { ok: true } : before
     if (screenshot) {
       const world = page.agentWorld
-      const { data } = await this.capture(page)
+      const { data } = await this.capture(page, page.size, call)
       const after = await verify()
       if (!after.ok) return after
       if (page.agentWorld !== world) return { changed: true }
@@ -526,13 +574,30 @@ export class SidebarBrowserHost {
     })().finally(() => { this.recovering = undefined })
     return this.recovering
   }
+  async disposeContext(rpc, browserContextId) {
+    if (!rpc || this.contextDisposals.has(browserContextId)) return
+    this.contextDisposals.set(browserContextId, { rpc, pending: true })
+    try {
+      await rpc.call('Target.disposeBrowserContext', { browserContextId }, undefined, AbortSignal.timeout(1000))
+      this.contextDisposals.delete(browserContextId)
+    } catch {
+      this.contextDisposals.set(browserContextId, { rpc, pending: false })
+    }
+  }
+  async retryDisposals() {
+    await Promise.all([...this.contextDisposals].map(([id, entry]) => {
+      if (entry.pending) return
+      this.contextDisposals.delete(id)
+      if (entry.rpc === this.rpc) return this.disposeContext(entry.rpc, id)
+    }))
+  }
   async remove(id) {
     const page = this.pages.get(id); if (!page) return; clearTimeout(page.frameTimer); clearTimeout(page.captureTimer); this.pages.delete(id); this.publish(page, { type: 'closed' }); const rpc = this.rpc
     for (const [sessionId, tabId] of this.background) if (tabId === id) this.background.delete(sessionId)
-    if (page.browserContextId) await rpc?.call('Target.disposeBrowserContext', { browserContextId: page.browserContextId }).catch(() => {})
+    if (page.browserContextId) await this.disposeContext(rpc, page.browserContextId)
     else await rpc?.call('Target.closeTarget', { targetId: page.targetId }).catch(() => {})
   }
-  async close() { this.closed = true; clearInterval(this.sweep); await this.recovering; await this.ready?.catch(() => {}); await Promise.allSettled([...this.creating.values()]); await Promise.allSettled([...this.pages.keys()].map(id => this.remove(id))); await this.rpc?.call('Browser.close').catch(() => {}); this.rpc?.socket.close(); if (this.child?.exitCode === null) this.child.kill('SIGTERM') }
+  async close() { this.closed = true; clearInterval(this.sweep); await this.recovering; await this.ready?.catch(() => {}); await Promise.allSettled([...this.creating.values()]); await Promise.allSettled([...this.pages.keys()].map(id => this.remove(id))); await this.retryDisposals(); await this.rpc?.call('Browser.close').catch(() => {}); this.rpc?.socket.close(); if (this.child?.exitCode === null) this.child.kill('SIGTERM') }
 }
 
 export function registerBrowserApi(ctx, config = {}) {

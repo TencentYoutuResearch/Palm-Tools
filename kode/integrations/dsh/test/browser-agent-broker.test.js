@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
-import { createBrowserAgentBroker, isOwnerBrowserSession, registerBrowserAgentApi } from '../src/browser-agent-broker.js'
+import { createBrowserAgentBroker, DESKTOP_BROWSER_LEASE, OWNER_BROWSER_INPUT, isOwnerBrowserSession, registerBrowserAgentApi } from '../src/browser-agent-broker.js'
 
 const session = 'session-first'
 const otherSession = 'session-second'
@@ -52,7 +52,7 @@ test('disconnect, release, cancellation and deadline clean up commands without r
 
   const expired = broker.call({ id: session }, snapshot)
   const { command } = await broker.poll(session, client)
-  await assert.rejects(expired, { status: 504 })
+  await assert.rejects(expired, { code: 'OP_TIMEOUT', status: 504 })
   assert.equal(broker.result(session, client, command.id, {}), false)
   const pending = broker.call({ id: session }, snapshot)
   await broker.poll(session, client)
@@ -98,31 +98,70 @@ test('the HTTP bridge admits only DSH owner requests and routes a complete round
 
 test('external WeCom relay bypasses the foreground and uses isolated background routes', async t => {
   const calls = []
-  const owner = { header: {}, snapshotEvents: () => [{ type: 'user/message', data: { source: { kind: 'user' } } }] }
+  const owner = { header: {}, snapshotEvents: () => [
+    { type: OWNER_BROWSER_INPUT, data: { inputId: 'owner-input' } },
+    { type: 'user/message', data: { id: 'owner-input', source: { kind: 'user' } } },
+  ] }
   const external = { header: {}, snapshotEvents: () => [{
     type: 'user/message', data: { source: { kind: 'agent-message', form: 'relay' }, content: [{ type: 'text', text: '（chat_id=group）收到' }] },
   }] }
   const child = { header: { origin: 'subagent', parentSession: 'parent' }, snapshotEvents: () => [] }
   assert.equal(isOwnerBrowserSession({ session: child }, () => owner), true)
   assert.equal(isOwnerBrowserSession({ session: child }, () => external), false)
+  for (const body of ['（chat_id=）收到消息', 'kode.team/mention：消息', '普通文本']) {
+    const unknown = { header: {}, snapshotEvents: () => [
+      { type: 'user/message', data: { id: 'unknown', source: { kind: 'user' }, content: [{ type: 'text', text: body }] } },
+    ] }
+    assert.equal(isOwnerBrowserSession({ session: unknown }, () => undefined), false)
+  }
   const broker = createBrowserAgentBroker({
     isTrusted: agent => isOwnerBrowserSession(agent, () => undefined),
     fallbackExecutor: { execute(id, request, { ephemeral }) { calls.push({ id, ephemeral }); return {} } },
   })
   t.after(() => broker.close())
   broker.poll(session, client, undefined, { nonBlocking: true })
-  const worker = broker.poll('worker', otherClient, undefined, { scope: 'background' })
+  const worker = broker.poll(DESKTOP_BROWSER_LEASE, otherClient, undefined, { scope: 'background' })
   const answer = broker.call({ id: session, session: external }, snapshot)
   const { command } = await worker
   assert.equal(command.sessionId, session)
   assert.equal(command.ephemeral, true)
+  assert.equal(command.targetSessionId, session)
+  assert.equal(command.leaseSessionId, DESKTOP_BROWSER_LEASE)
+  assert.equal(broker.result(DESKTOP_BROWSER_LEASE, otherClient, command.id, {}, undefined, otherSession, 'background'), false)
   assert.equal(broker.poll(session, client, undefined, { nonBlocking: true }).command, null)
-  assert.equal(broker.result('worker', otherClient, command.id, undefined, {
+  assert.equal(broker.result(DESKTOP_BROWSER_LEASE, otherClient, command.id, undefined, {
     code: 'AUTH_REQUIRED', url: 'https://app.example/?ticket=secret', loginHost: 'bcp.passport.woa.com',
   }), true)
   await assert.rejects(answer, { code: 'AUTH_REQUIRED', url: 'https://app.example/', loginHost: 'bcp.passport.woa.com', message: /需要登录/ })
-  broker.release('worker', otherClient)
+  broker.release(DESKTOP_BROWSER_LEASE, otherClient)
   await broker.call({ id: session, session: external }, snapshot)
   await broker.call({ id: otherSession, session: owner }, snapshot)
   assert.deepEqual(calls, [{ id: session, ephemeral: true }, { id: otherSession, ephemeral: false }])
+})
+
+test('renderer errors preserve actionable Chinese and classify timeouts by action', async t => {
+  const broker = createBrowserAgentBroker({ isTrusted: () => true })
+  t.after(() => broker.close())
+  for (const [action, error, expected] of [
+    ['snapshot', '页面已变化，请重新 snapshot。', { message: '页面已变化，请重新 snapshot。' }],
+    ['navigate', '无法打开 https://example.test/?token=secret 请重试。', { message: '无法打开 [网址] 请重试。' }],
+    ['snapshot', 'signal timed out', { code: 'OP_TIMEOUT' }],
+    ['navigate', 'signal timed out', { code: 'NAV_TIMEOUT' }],
+  ]) {
+    const answer = broker.call({ id: session }, { action })
+    const { command } = await broker.poll(session, client)
+    broker.result(session, client, command.id, undefined, error)
+    await assert.rejects(answer, expected)
+  }
+})
+
+test('fallback deadline rejects even while the executor unwinds', async t => {
+  const broker = createBrowserAgentBroker({
+    commandMs: 20,
+    fallbackExecutor: { execute: () => new Promise(() => {}) },
+  })
+  t.after(() => broker.close())
+  const clock = setTimeout(() => {}, 1000)
+  t.after(() => clearTimeout(clock))
+  await assert.rejects(broker.call({ id: session }, snapshot), { code: 'OP_TIMEOUT' })
 })

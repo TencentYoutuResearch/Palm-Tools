@@ -163,10 +163,10 @@ export function registerSessionNotifications(ctx, { waitMs = 250, backend = null
     })().finally(() => { if (boardLoop === lifetime) boardLoop = undefined })
   }
   const features = ['directory_changed', ...(browserAgent?.onWake ? ['browser_agent_command'] : []), ...(boardEnabled ? ['watches_changed'] : [])]
-  const stopWake = browserAgent?.onWake?.(({ sessionId, clientId }) => {
+  const stopWake = browserAgent?.onWake?.(({ sessionId, clientId, scope }) => {
     // A wake-up signal only: the command itself stays in the broker until the
     // owning renderer polls for it with its own client ID.
-    if (!closed) broadcastNamed('browser_agent_command', { sessionId, clientId })
+    if (!closed) broadcastNamed('browser_agent_command', { sessionId, clientId, ...(scope ? { scope } : {}) })
   })
   const notice = (kind, fields, agent, key) => ({ kind, ...fields, key, id: key,
     title: clipNotificationText(String(ctx.get?.('sessionTitle')?.get(agent.session)?.title ?? agent.session.header.title ?? '').trim() || '未命名会话', 80),

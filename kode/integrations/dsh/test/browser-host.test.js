@@ -302,3 +302,93 @@ test('background targets isolate sessions and detect main-document SSO failures 
   for (const id of host.background.values()) await host.remove(id)
   assert.equal(calls.filter(call => call.method === 'Target.disposeBrowserContext').length, 2)
 })
+
+test('background navigation classifies status, probe and network failures independently', async t => {
+  const host = new SidebarBrowserHost()
+  t.after(() => host.close())
+  const url = 'https://app.example/settings/password'
+  for (const [status, probe, errorText, code] of [
+    [403, undefined, undefined, 'NAV_FORBIDDEN'],
+    [407, undefined, undefined, 'AUTH_REQUIRED'],
+    [200, 'CAPTCHA_REQUIRED', undefined, 'CAPTCHA_REQUIRED'],
+    [200, undefined, undefined, undefined],
+    [undefined, undefined, 'net::ERR_NAME_NOT_RESOLVED', 'NAV_NETWORK'],
+  ]) {
+    const page = { id: 'test', background: true, frameId: 'main', sessionId: 'test', listeners: new Set(), state: { url } }
+    host.pages.set(page.id, page)
+    const start = Date.now()
+    let probeAt
+    const call = async method => {
+      if (method === 'Page.navigate') {
+        await host.event({ method: 'Network.responseReceived', sessionId: page.sessionId, params: {
+          frameId: 'main', type: 'Document', response: { url, status },
+        } })
+        await host.event({ method: 'Page.domContentEventFired', sessionId: page.sessionId, params: {} })
+        return { errorText }
+      }
+      if (method === 'Runtime.evaluate') {
+        probeAt = Date.now()
+        return { result: { value: probe } }
+      }
+      if (method === 'Page.getNavigationHistory') return { entries: [{ url }], currentIndex: 0 }
+      return {}
+    }
+    const result = host.navigateBackground(page, url, call, AbortSignal.timeout(3000))
+    if (code) await assert.rejects(result, { code })
+    else assert.equal((await result).url, url)
+    if (status === 200 || status === 403) assert.ok(probeAt - start >= 1500)
+  }
+})
+
+test('failed context disposal remains queued for retry', async t => {
+  const host = new SidebarBrowserHost()
+  t.after(() => host.close())
+  let attempts = 0
+  host.rpc = { socket: { close() {} }, async call(method) {
+    if (method === 'Target.disposeBrowserContext' && ++attempts === 1) throw new Error('temporary failure')
+    return {}
+  } }
+  host.pages.set('tab', { id: 'tab', browserContextId: 'isolated', listeners: new Set() })
+  await host.remove('tab')
+  assert.equal(host.contextDisposals.has('isolated'), true)
+  await host.retryDisposals()
+  assert.equal(attempts, 2)
+  assert.equal(host.contextDisposals.size, 0)
+})
+
+test('cancellation disposes the isolated target and a partition change uses a fresh target', async t => {
+  const host = new SidebarBrowserHost()
+  t.after(() => host.close())
+  let targets = 0
+  const disposed = []
+  const navigated = []
+  const rpc = host.rpc = {
+    socket: { close() {} },
+    async call(method, params, sessionId, signal) {
+      if (method === 'Target.createBrowserContext') return { browserContextId: 'ctx' }
+      if (method === 'Target.createTarget') return { targetId: 'tab-' + ++targets }
+      if (method === 'Target.attachToTarget') return { sessionId: params.targetId }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
+      if (method === 'Target.disposeBrowserContext') { disposed.push(params.browserContextId); return {} }
+      if (method === 'Page.navigate') {
+        navigated.push(sessionId)
+        if (sessionId === 'tab-1') return { errorText: 'net::ERR_NAME_NOT_RESOLVED' }
+        return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      }
+      return {}
+    },
+  }
+  host.launch = async () => rpc
+  const request = { action: 'navigate', url: 'https://example.test/' }
+  await assert.rejects(host.execute('A', request, { ephemeral: false, signal: AbortSignal.timeout(1000) }), { code: 'NAV_NETWORK' })
+  const cancel = new AbortController()
+  const result = host.execute('A', request, { ephemeral: true, signal: cancel.signal })
+  await new Promise(resolve => setImmediate(resolve))
+  const start = Date.now()
+  cancel.abort()
+  await assert.rejects(result, { name: 'AbortError' })
+  assert.ok(Date.now() - start < 500)
+  assert.deepEqual(navigated, ['tab-1', 'tab-2'])
+  assert.deepEqual(disposed, ['ctx'])
+  assert.equal(host.pages.size, 0)
+})
