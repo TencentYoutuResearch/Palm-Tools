@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use chrono::{Local, NaiveDate};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::Path,
     process::Command,
@@ -178,11 +178,8 @@ fn is_fix(subject: &str, revert: bool) -> bool {
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| matches!(word, "fix" | "patch" | "hotfix" | "bug"))
 }
-fn hotspots(root: &str, threshold: usize, since: u64) -> Vec<Value> {
+fn hotspots(root: &str, threshold: usize, since: u64) -> Vec<(String, Value)> {
     let dir = Path::new(root);
-    if !dir.is_absolute() || !dir.join(".git").exists() {
-        return vec![];
-    }
     let Ok(mut child) = Command::new("git")
         .current_dir(dir)
         .args([
@@ -283,7 +280,11 @@ fn hotspots(root: &str, threshold: usize, since: u64) -> Vec<Value> {
             found.entry((scope.to_owned(),key)).or_insert_with(||json!({"category":"architecture_smell","workspace":root,"module":module,"commits":commits,"diagnosis":DIAGNOSIS}));
         }
     }
-    found.into_values().collect()
+    // Keep the full ordered streak for identity, even when the preview stops at 12.
+    found
+        .into_iter()
+        .map(|((_, streak), smell)| (streak, smell))
+        .collect()
 }
 
 #[derive(serde::Serialize)]
@@ -353,6 +354,75 @@ fn plain(v: &Value) -> String {
         .replace('|', "\\|")
         .replace(['\n', '\r'], " ")
 }
+
+fn legacy_key(category: &str, smell: &Value) -> String {
+    let key = if category == "verification_dod" {
+        json!(["dod", smell["workspace"], smell["module"]])
+    } else {
+        json!([smell["workspace"], smell["module"]])
+    };
+    hash(&key.to_string())
+}
+
+fn commit_preview(smell: &Value) -> Vec<&str> {
+    smell["commits"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["commit"].as_str())
+        .collect()
+}
+
+fn proposal_key(category: &str, identity: &str) -> String {
+    hash(&json!([category, identity]).to_string())
+}
+
+// Resolve old path-based keys in memory. Never migrate or refresh a pending
+// card just because a different checkout now represents the same evidence.
+fn pending_keys(
+    hub: &Hub,
+    repositories: &HashMap<String, std::path::PathBuf>,
+    unique: &BTreeMap<String, Value>,
+) -> Result<HashSet<String>> {
+    let mut keys = HashSet::new();
+    for proposal in ext::pa_proposals(hub, true)? {
+        let category = proposal.category.as_str();
+        let old = &proposal.payload["evidence"];
+        let Some(key) = proposal.payload["dedup_key"].as_str() else {
+            continue;
+        };
+        if !matches!(category, "architecture_smell" | "verification_dod") {
+            continue;
+        }
+        if key != legacy_key(category, old) {
+            keys.insert(key.to_owned());
+            continue;
+        }
+        // Legacy cards stored at most 12 SHAs. If the checkout disappeared,
+        // only accept an unambiguous match, never open a path from a card.
+        let repo = old["workspace"]
+            .as_str()
+            .and_then(|path| repositories.get(path));
+        let preview = commit_preview(old);
+        let mut matches = unique.iter().filter(|(_, smell)| {
+            old["module"] == smell["module"]
+                && repo.is_none_or(|r| {
+                    smell["workspace"]
+                        .as_str()
+                        .and_then(|p| repositories.get(p))
+                        == Some(r)
+                })
+                && preview == commit_preview(smell)
+        });
+        if let Some((identity, _)) = matches.next() {
+            if matches.next().is_none() {
+                keys.insert(proposal_key(category, identity));
+            }
+        }
+    }
+    Ok(keys)
+}
+
 fn aggregate(hub: &Arc<Hub>, dry: bool) -> Result<Value> {
     let since = now_ms().saturating_sub(DAY);
     let profile = pa_local::reflection_profile(hub).ok_or_else(|| io("missing profile"))?;
@@ -371,24 +441,32 @@ fn aggregate(hub: &Arc<Hub>, dry: bool) -> Result<Value> {
         token_ledger.push(item);
     }
     token_ledger.sort_by_key(|v| std::cmp::Reverse(v["rework_wasted_tokens"].as_u64()));
-    let mut smells = vec![];
+    let mut repositories = HashMap::new();
+    let mut unique = BTreeMap::new();
+    let threshold = c["architecture_smell_fix_threshold"].as_u64().unwrap_or(2) as usize;
     for row in crate::node_directory::local_workspaces(Some(hub)).1 {
         let Some(path) = row["path"].as_str() else {
             continue;
         };
-        if pa_local::private(&profile, "", "", path) {
+        let dir = Path::new(path);
+        if !dir.is_absolute() || !dir.join(".git").exists() || pa_local::private(&profile, "", "", path) {
             continue;
         }
-        smells.extend(hotspots(
-            path,
-            c["architecture_smell_fix_threshold"].as_u64().unwrap_or(2) as usize,
-            since,
-        ));
+        let Ok(common) = super::worktrees::repository_common_dir(dir) else {
+            continue;
+        };
+        // Scan every branch, but count shared history only once per repository.
+        for (streak, smell) in hotspots(path, threshold, since) {
+            let identity = hash(&json!([common, smell["module"], streak]).to_string());
+            unique.entry(identity).or_insert(smell);
+        }
+        repositories.insert(path.to_owned(), common);
     }
     let mut proposals = 0;
     if !dry {
-        for smell in &smells {
-            let key = hash(&json!([smell["workspace"], smell["module"]]).to_string());
+        let keys = pending_keys(hub, &repositories, &unique)?;
+        for (identity, smell) in &unique {
+            let key = proposal_key("architecture_smell", identity);
             let evidence = smell["commits"]
                 .as_array()
                 .unwrap()
@@ -407,7 +485,7 @@ fn aggregate(hub: &Arc<Hub>, dry: bool) -> Result<Value> {
                 plain(&smell["module"]),
                 DIAGNOSIS
             );
-            if ext::architecture_proposal(
+            if !keys.contains(&key) && ext::architecture_proposal(
                 hub,
                 &key,
                 &detail,
@@ -419,13 +497,13 @@ fn aggregate(hub: &Arc<Hub>, dry: bool) -> Result<Value> {
             // only as an approval-gated DoD patch. `verification_dod` proposals
             // apply their `config` through the existing review path; nothing
             // here writes SOP.md or a JSON rule line on its own.
-            let dod_key = hash(&json!(["dod", smell["workspace"], smell["module"]]).to_string());
+            let dod_key = proposal_key("verification_dod", identity);
             let rule = format!(
                 "{} 出现连续返工/修补提交。派单前写明验收标准，完成前逐项提供测试或复查证据。",
                 plain(&smell["module"])
             );
             let dod_detail = format!("验收规则补丁提案 · {}\n{DIAGNOSIS}\n{evidence}", plain(&smell["module"]));
-            if ext::architecture_proposal(
+            if !keys.contains(&dod_key) && ext::architecture_proposal(
                 hub,
                 &dod_key,
                 &dod_detail,
@@ -439,6 +517,7 @@ fn aggregate(hub: &Arc<Hub>, dry: bool) -> Result<Value> {
             }
         }
     }
+    let smells: Vec<_> = unique.into_values().collect();
     let date = Local::now().format("%Y-%m-%d").to_string();
     let summary = json!({"date":date,"generated_at_ms":now_ms(),"summary":format!("{} 个连续返工/修补热点，{} 条待拍板提案，SOP 未自动改写",smells.len(),proposals),"architecture_smells_count":smells.len(),"sop_updates_count":0,"auto_dispatches_count":0,"proposals_created_count":proposals,"total_effective_tokens":effective,"rework_wasted_tokens":wasted});
     let audit = json!({"uncached_input":uncached,"output":output,"rework":wasted,"repeat_patch_clusters":smells.len()});
@@ -616,3 +695,6 @@ fn classification_and_table_cells() {
     }
     assert_eq!(plain(&json!("a|b\nc")), "a\\|b c");
 }
+
+#[cfg(test)]
+mod worktree_tests;
