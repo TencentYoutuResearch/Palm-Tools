@@ -40,43 +40,9 @@ import '../sessions/transcript_turns.dart';
 import '../sessions/transcript_widgets.dart';
 import '../sessions/voice_input_effects.dart';
 import '../theme.dart';
-import 'pa_dispatches_sheet.dart';
+
 import 'pa_entry_card.dart';
 import 'pa_runtime_sheet.dart';
-
-Map<String, dynamic> _messagePayload(Map<String, dynamic> source) {
-  final data = Map<String, dynamic>.of(source);
-  if (data['role'] != 'user' || data['relay'] is Map) return data;
-  final text = (data['text'] as String? ?? '')
-      .replaceAll(
-        RegExp(
-          r'<(pa-profile-delta|pa-profile-full|pa-task-reconcile|pa-reflection)\b[^>]*>[\s\S]*?</\1>\s*',
-        ),
-        '',
-      )
-      .replaceFirst(RegExp(r'^Proposal context:[^\r\n]*(?:\r?\n\s*|$)'), '');
-  data['text'] = text;
-  if (!text.startsWith('Kode session message ')) return data;
-  final head = RegExp(
-    r'^Kode session message \S+ from (\S+?)(?: \(reply to ([^)]+)\))?:\r?\n',
-  ).firstMatch(text);
-  if (head == null) return data;
-  final body = text
-      .substring(head.end)
-      .split(
-        RegExp(
-          r'\r?\n(?:This is a reply:|If the peer asked for work,|Reply using kode_sessions_send|This is a Kode notice \(|<kode-memory|\[Kode delegation rule)',
-        ),
-      )
-      .first
-      .trim();
-  data['relay'] = {
-    'from_session': head[1]!.split('/').last,
-    'reply_to': head[2],
-    'content': body,
-  };
-  return data;
-}
 
 class _PaTranscriptItem {
   final String key;
@@ -113,16 +79,12 @@ typedef _PaMentionCandidate = ({
 class PaChatStreamView extends ConsumerStatefulWidget {
   const PaChatStreamView({
     super.key,
-    this.reviewCount = 0,
-    this.onReview,
     this.contextProposal,
     this.onClearContextProposal,
     this.pendingMention,
     this.onMentionConsumed,
   });
 
-  final int reviewCount;
-  final VoidCallback? onReview;
   final PaProposal? contextProposal;
   final VoidCallback? onClearContextProposal;
   final PaMentionDraft? pendingMention;
@@ -697,7 +659,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           key: 'm-${env.payload['id'] ?? env.ts}',
           type: 'message',
           ts: env.ts,
-          payload: _messagePayload(env.payload),
+          payload: visibleMessagePayload(env.payload),
         );
         if (incoming.payload['role'] == 'user' &&
             incoming.payload['text'] == '' &&
@@ -724,7 +686,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               key: old.key,
               type: old.type,
               ts: old.ts,
-              payload: merged,
+              payload: sessionToolPayload(merged),
             ),
           );
         } else {
@@ -733,7 +695,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               key: key,
               type: 'tool_use',
               ts: env.ts,
-              payload: Map<String, dynamic>.from(env.payload),
+              payload: sessionToolPayload(env.payload),
             ),
           );
         }
@@ -1021,6 +983,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
   }
 
   Future<void> _chooseRuntime({
+    bool showBackends = false,
     required int? activeSessionId,
     required String? resolvedBackendKey,
     required String currentModel,
@@ -1064,6 +1027,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               floating: true,
               prominent: true,
               child: PaRuntimeSheet(
+                showBackends: showBackends,
                 initialBackendKey: resolvedBackendKey,
                 initialModel: currentModel,
                 initialReasoningEffort: currentEffort,
@@ -1301,7 +1265,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     final mentionCandidates = _mentionMenuOpen
         ? _filteredMentionCandidates(devices)
         : const <_PaMentionCandidate>[];
-    final hasAnyPartners = devices.any((d) => d.partners.isNotEmpty);
+
     final summary = activeSessionId == null
         ? null
         : ref.watch(
@@ -1636,37 +1600,10 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                   ),
               ],
             ),
-        if (privateId == null)
-          _PaChatDispatchesSlot(
-            devices: devices,
-            activeSessionId: activeSessionId,
-            fetchedSession: fetched,
-            onOpenSession: _openTargetSession,
-          ),
         if (privateId == null && offlineCount > 0)
           Text(
             s.paOfflineQueue(offlineCount),
             style: Theme.of(context).textTheme.bodySmall,
-          ),
-        if (privateId == null &&
-            widget.contextProposal == null &&
-            widget.reviewCount > 0)
-          Center(
-            child: GlassSurface(
-              radius: 999,
-              blur: false,
-              subtle: true,
-              child: SizedBox(
-                height: 30,
-                child: TextButton(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                  onPressed: widget.onReview,
-                  child: Text(s.paReviewInbox(widget.reviewCount)),
-                ),
-              ),
-            ),
           ),
         if (privateId == null && widget.contextProposal != null)
           Padding(
@@ -1759,13 +1696,15 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                 ),
                 Row(
                   children: [
-                    IconButton(
-                      key: const ValueKey('pa-attach'),
-                      icon: const Icon(Icons.attach_file),
-                      tooltip: s.paAddAttachments,
-                      onPressed: _sending
-                          ? null
-                          : () {
+                    SizedBox.square(
+                      dimension: 32,
+                      child: PopupMenuButton<String>(
+                        key: const ValueKey('pa-plus'),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.add, size: 20),
+                        onSelected: (value) {
+                          switch (value) {
+                            case 'attach':
                               if (privateId == null && _primaryOffline) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
@@ -1775,48 +1714,44 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                                 return;
                               }
                               _pickFiles(files);
-                            },
-                    ),
-                    if (privateId == null)
-                      Tooltip(
-                        message: s.paMentionTriggerTooltip,
-                        child: InkWell(
-                          key: const ValueKey('pa-chat-mention-button'),
-                          borderRadius: BorderRadius.circular(14),
-                          onTap: _toggleMentionPicker,
-                          child: Container(
-                            width: 28,
-                            height: 28,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: _mentionMenuOpen
-                                  ? colors.primary.withValues(
-                                      alpha: dark ? .24 : .14,
-                                    )
-                                  : (hasAnyPartners
-                                        ? (dark
-                                              ? Colors.white.withValues(
-                                                  alpha: .06,
-                                                )
-                                              : colors.onSurface.withValues(
-                                                  alpha: .05,
-                                                ))
-                                        : Colors.transparent),
-                            ),
-                            child: Text(
-                              '@',
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w700,
-                                color: _mentionMenuOpen
-                                    ? colors.primary
-                                    : colors.onSurfaceVariant,
-                              ),
-                            ),
+
+                              break;
+                            case 'mention':
+                              _toggleMentionPicker();
+                              break;
+                            case 'cli':
+                              _chooseRuntime(
+                                showBackends: true,
+                                activeSessionId: activeSessionId,
+                                resolvedBackendKey: resolvedBackendKey,
+                                currentModel: model,
+                                currentEffort: effort,
+                              );
+                              break;
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            key: const ValueKey('pa-attach'),
+                            value: 'attach',
+                            enabled: !_sending,
+                            child: Text(s.paAddAttachments),
                           ),
-                        ),
+                          if (privateId == null)
+                            PopupMenuItem(
+                              key: const ValueKey('pa-chat-mention-button'),
+                              value: 'mention',
+                              child: Text('@ ${s.paMentionTriggerTooltip}'),
+                            ),
+                          PopupMenuItem(
+                            key: const ValueKey('pa-cli'),
+                            value: 'cli',
+                            enabled: !_modelApplying,
+                            child: Text('CLI · ${s.paRuntimeBackendSection}'),
+                          ),
+                        ],
                       ),
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: TextField(
@@ -1930,7 +1865,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                                   if (backendLabel != null) ...[
                                     ConstrainedBox(
                                       constraints: const BoxConstraints(
-                                        maxWidth: 130,
+                                        maxWidth: 90,
                                       ),
                                       child: Text(
                                         backendLabel,
@@ -2206,6 +2141,9 @@ class _PaMessageBubble extends StatelessWidget {
       final isQueuedOffline = localStatus == 'queued_offline';
       final isFailed = localStatus == 'failed';
       final statusLabel = switch (localStatus) {
+        'return' ||
+        'pass' ||
+        'decision' => s.paContactStatusLabel(localStatus!),
         'sending' => s.paStatusSending,
         'dispatched' => s.paStatusDispatched,
         'queued_offline' => s.paStatusQueuedOfflineDetail,
@@ -2700,58 +2638,6 @@ class _PaMentionPickerPanel extends StatelessWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-/// Isolated slot that aggregates active partner contacts, partner tasks, and
-/// child sessions / subagents without rebuilding the parent PA transcript on
-/// unrelated session updates.
-class _PaChatDispatchesSlot extends ConsumerWidget {
-  const _PaChatDispatchesSlot({
-    required this.devices,
-    required this.activeSessionId,
-    required this.fetchedSession,
-    required this.onOpenSession,
-  });
-
-  final List<PaDeviceSummary> devices;
-  final int? activeSessionId;
-  final SessionDto? fetchedSession;
-  final ValueChanged<int> onOpenSession;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final sessions = activeSessionId == null
-        ? const <SessionDto>[]
-        : ref.watch(
-            sessionsProvider.select(
-              (asyncValue) => asyncValue.valueOrNull ?? const <SessionDto>[],
-            ),
-          );
-    SessionDto? activeSession = fetchedSession;
-    if (activeSessionId != null) {
-      for (final item in sessions) {
-        if (item.id == activeSessionId) {
-          activeSession = item;
-          break;
-        }
-      }
-    }
-    final items = paDispatchItemsFor(
-      devices: devices,
-      activeSession: activeSession,
-      activeSessionId: activeSessionId,
-      sessions: sessions,
-    );
-    if (!items.any((item) => item.active)) return const SizedBox.shrink();
-    return PaActiveDispatchesBar(
-      items: items,
-      onTap: () => showPaDispatchesSheet(
-        context,
-        items: items,
-        onOpenSession: onOpenSession,
       ),
     );
   }

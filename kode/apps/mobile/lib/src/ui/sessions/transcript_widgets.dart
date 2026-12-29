@@ -12,6 +12,46 @@ import 'session_images_view.dart';
 import 'transcript_turns.dart';
 import 'visible_clock.dart';
 
+Map<String, dynamic> sessionToolPayload(Map<String, dynamic> payload) {
+  if (payload['relay_tool'] is Map) return payload;
+  Object? raw = payload['input'] ?? payload['rawInput'];
+  if (raw is String) {
+    try {
+      raw = jsonDecode(raw);
+    } on FormatException {
+      return payload;
+    }
+  }
+  final input = raw is Map ? raw : const {};
+  String? op;
+  for (final source in [payload, input]) {
+    if (source['command'] is String || source['cmd'] is String) return payload;
+    for (final server in [
+      source['server'],
+      source['ServerName'],
+      source['server_name'],
+    ]) {
+      if (server != null && server != 'kode') return payload;
+    }
+    for (final key in ['ToolName', 'tool_name', 'tool', 'name']) {
+      final name = source[key];
+      if (name is! String) continue;
+      final match = RegExp(
+        r'^(?:mcp__kode__)?kode_sessions_([a-z_]+)$',
+      ).firstMatch(name);
+      if (match == null) continue;
+      if (op != null && op != match[1]) return payload;
+      op = match[1];
+    }
+  }
+  if (op == null) return payload;
+  final args = input['arguments'] ?? input['Arguments'] ?? input;
+  return {
+    ...payload,
+    'relay_tool': {if (args is Map) ...args, 'op': op},
+  };
+}
+
 IconData activityIcon(ToolActivity activity) => switch (activity) {
   ToolActivity.read => Icons.description_outlined,
   ToolActivity.search => Icons.search_rounded,

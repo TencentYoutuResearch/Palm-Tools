@@ -28,11 +28,13 @@ class PaRuntimeSheet extends StatefulWidget {
     required this.initialBackendKey,
     required this.initialModel,
     this.initialReasoningEffort,
+    this.showBackends = true,
     required this.loadBackends,
     required this.loadModels,
     this.quotaForBackend,
   });
 
+  final bool showBackends;
   final String? initialBackendKey;
   final String initialModel;
   final String? initialReasoningEffort;
@@ -106,7 +108,9 @@ class _PaRuntimeSheetState extends State<PaRuntimeSheet> {
               visualDensity: VisualDensity.compact,
               contentPadding: const EdgeInsets.fromLTRB(18, 0, 10, 0),
               title: Text(
-                s.paRuntimeSheetTitle,
+                widget.showBackends
+                    ? s.paRuntimeSheetTitle
+                    : s.paRuntimeModelSection,
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                   fontSize: 17,
                   fontWeight: FontWeight.w700,
@@ -156,7 +160,8 @@ class _PaRuntimeSheetState extends State<PaRuntimeSheet> {
                     );
                   }
 
-                  final activeBackendKey = _selectedBackendKey ??
+                  final activeBackendKey =
+                      _selectedBackendKey ??
                       (backends.any((b) => b.key == widget.initialBackendKey)
                           ? widget.initialBackendKey!
                           : backends.first.key);
@@ -169,9 +174,11 @@ class _PaRuntimeSheetState extends State<PaRuntimeSheet> {
                     builder: (context, modelSnap) {
                       final modelsDone =
                           modelSnap.connectionState == ConnectionState.done;
-                      final catalogue =
-                          modelsDone && !modelSnap.hasError ? modelSnap.data : null;
-                      final selectedModel = _selectedModel ??
+                      final catalogue = modelsDone && !modelSnap.hasError
+                          ? modelSnap.data
+                          : null;
+                      final selectedModel =
+                          _selectedModel ??
                           (catalogue == null
                               ? null
                               : (!backendChanged
@@ -207,99 +214,100 @@ class _PaRuntimeSheetState extends State<PaRuntimeSheet> {
                               shrinkWrap: true,
                               padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
                               children: [
-                                // Upper section: Backend (Runtime / Agent)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    4,
-                                    2,
-                                    4,
-                                    6,
-                                  ),
-                                  child: Text(
-                                    s.paRuntimeBackendSection,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: colors.onSurfaceVariant,
-                                      letterSpacing: 0.2,
-                                    ),
-                                  ),
-                                ),
-                                for (final backend in backends)
+                                if (widget.showBackends) ...[
                                   Padding(
-                                    padding: const EdgeInsets.only(bottom: 4),
-                                    child: _BackendOptionTile(
-                                      key: ValueKey(
-                                        'pa-backend-option-${backend.key}',
+                                    padding: const EdgeInsets.fromLTRB(
+                                      4,
+                                      2,
+                                      4,
+                                      6,
+                                    ),
+                                    child: Text(
+                                      s.paRuntimeBackendSection,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: colors.onSurfaceVariant,
+                                        letterSpacing: 0.2,
                                       ),
-                                      backendKey: backend.key,
-                                      label: _backendDisplayLabel(backend),
-                                      selected: backend.key == activeBackendKey,
-                                      onTap: () {
-                                        if (backend.key == activeBackendKey) {
-                                          return;
-                                        }
-                                        setState(() {
-                                          _selectedBackendKey = backend.key;
-                                          _selectedModel = null;
-                                          _selectedEffort = null;
-                                        });
-                                      },
                                     ),
                                   ),
-                                if (backendChanged) ...[
-                                  const SizedBox(height: 6),
-                                  GlassSurface(
-                                    key: const ValueKey(
-                                      'pa-runtime-rotate-hint',
-                                    ),
-                                    radius: 12,
-                                    blur: false,
-                                    subtle: true,
-                                    borderColor: colors.primary.withValues(
-                                      alpha: dark ? .30 : .22,
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 11,
-                                      vertical: 8,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Icon(
-                                          Icons.auto_awesome_rounded,
-                                          size: 14,
-                                          color: colors.primary,
+                                  for (final backend in backends)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 4),
+                                      child: _BackendOptionTile(
+                                        key: ValueKey(
+                                          'pa-backend-option-${backend.key}',
                                         ),
-                                        const SizedBox(width: 7),
-                                        Expanded(
-                                          child: Text(
-                                            s.paRuntimeRotateHint,
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              height: 1.35,
-                                              color: colors.onSurface
-                                                  .withValues(alpha: .88),
+                                        backendKey: backend.key,
+                                        label: _backendDisplayLabel(backend),
+                                        selected:
+                                            backend.key == activeBackendKey,
+                                        onTap: () {
+                                          if (backend.key == activeBackendKey) {
+                                            return;
+                                          }
+                                          setState(() {
+                                            _selectedBackendKey = backend.key;
+                                            _selectedModel = null;
+                                            _selectedEffort = null;
+                                          });
+                                        },
+                                      ),
+                                    ),
+                                  if (backendChanged) ...[
+                                    const SizedBox(height: 6),
+                                    GlassSurface(
+                                      key: const ValueKey(
+                                        'pa-runtime-rotate-hint',
+                                      ),
+                                      radius: 12,
+                                      blur: false,
+                                      subtle: true,
+                                      borderColor: colors.primary.withValues(
+                                        alpha: dark ? .30 : .22,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 11,
+                                        vertical: 8,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            Icons.auto_awesome_rounded,
+                                            size: 14,
+                                            color: colors.primary,
+                                          ),
+                                          const SizedBox(width: 7),
+                                          Expanded(
+                                            child: Text(
+                                              s.paRuntimeRotateHint,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                height: 1.35,
+                                                color: colors.onSurface
+                                                    .withValues(alpha: .88),
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                      ],
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 10,
+                                    ),
+                                    child: Divider(
+                                      height: 1,
+                                      color: colors.onSurface.withValues(
+                                        alpha: .08,
+                                      ),
                                     ),
                                   ),
                                 ],
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 10,
-                                  ),
-                                  child: Divider(
-                                    height: 1,
-                                    color: colors.onSurface.withValues(
-                                      alpha: .08,
-                                    ),
-                                  ),
-                                ),
-                                // Lower section: Models for selected Backend
                                 Padding(
                                   padding: const EdgeInsets.fromLTRB(
                                     4,
@@ -547,11 +555,7 @@ class _BackendOptionTile extends StatelessWidget {
                     ),
                   ),
                   if (selected)
-                    Icon(
-                      Icons.check_rounded,
-                      color: colors.primary,
-                      size: 19,
-                    ),
+                    Icon(Icons.check_rounded, color: colors.primary, size: 19),
                 ],
               ),
             ),

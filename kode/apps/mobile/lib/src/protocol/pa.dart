@@ -221,6 +221,7 @@ class PaPartnerSummary {
 }
 
 class PaDeviceSummary {
+  final String? osArch;
   final String? deviceName;
   final String deviceId;
   final bool online;
@@ -231,6 +232,7 @@ class PaDeviceSummary {
   final Object? quotas;
 
   const PaDeviceSummary({
+    this.osArch,
     this.deviceName,
     required this.deviceId,
     required this.online,
@@ -242,6 +244,7 @@ class PaDeviceSummary {
   });
 
   factory PaDeviceSummary.fromJson(Map<String, dynamic> j) => PaDeviceSummary(
+    osArch: _nonEmptyString(j['os_arch']),
     deviceName: _deviceName(j),
     deviceId: j['device_id'] as String? ?? '',
     online: j['online'] as bool? ?? false,
@@ -1130,6 +1133,7 @@ class PaConfigInfo {
   final SessionImageRef? avatarImage;
   final int sopRulesCount;
   final String homeDir;
+  final bool auditGithubPrs;
   final bool autoAuditOnDelivery;
   final bool reflectionEnabled;
   final String reflectionCron;
@@ -1149,6 +1153,7 @@ class PaConfigInfo {
       avatarImage = SessionImageRef.tryParse(j['avatar_image']),
       sopRulesCount = (j['sop_rules_count'] as num?)?.toInt() ?? 0,
       homeDir = j['home_dir'] as String? ?? '',
+      auditGithubPrs = j['audit_github_prs'] == true,
       autoAuditOnDelivery = j['auto_audit_on_delivery'] == true,
       reflectionEnabled = j['reflection_enabled'] as bool? ?? false,
       reflectionCron = j['reflection_cron'] as String? ?? '0 23 * * *',
