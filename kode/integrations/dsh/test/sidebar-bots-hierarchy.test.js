@@ -184,7 +184,8 @@ function loadClientHarness({ storage = new Map(), bots = [], botsRoot = null, se
     EventTarget,
     console,
   }
-  vm.runInNewContext(source, sandbox)
+  const client = source.replace('  function hidePaWorkspace(', '  globalThis.hidePaWorkspace = hidePaWorkspace;\n  function hidePaWorkspace(')
+  vm.runInNewContext(client, sandbox)
   const plugin = mod.factory(id => {
     if (id === 'react') return React
     if (id === 'react-dom') return { createPortal: (child, target, key) => ({ type: '__portal__', child, target, key, props: {}, children: [child] }) }
@@ -198,6 +199,7 @@ function loadClientHarness({ storage = new Map(), bots = [], botsRoot = null, se
     services,
     registered,
     nativeWorkspaceEntry,
+    hidePaWorkspace: sandbox.hidePaWorkspace,
     panelSelections,
     openedSessions,
     beginRender,
@@ -704,7 +706,7 @@ test('Feat-BotHome UI: workspace sidebar folds bot.home (and root/id fallback) o
 })
 
 test('PA cursor, runtime and marked aliases stay outside ordinary workspaces', () => {
-  const hide = vm.runInNewContext(source.slice(source.indexOf('  function hidePaWorkspace'), source.indexOf('  async function projectCall(body)')) + '\nhidePaWorkspace')
+  const { hidePaWorkspace: hide } = loadClientHarness()
   const folders = new Set(), sessions = new Set()
   hide({ config: { home_dir: '/custom/pa/' }, state: { pa_state: { active_session_cursor: '7', runtime_session_id: 'native' } } },
     { legacy: { sharedSessionId: 7 }, marked: { pa_main: true, session_uuid: 'uuid' }, sibling: {} }, folders, sessions)
