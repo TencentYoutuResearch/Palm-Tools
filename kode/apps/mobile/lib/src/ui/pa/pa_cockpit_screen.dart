@@ -287,7 +287,6 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(paIncognitoProvider);
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     final stateAsync = ref.watch(paStateProvider);
@@ -412,6 +411,7 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   }) {
     final dark = colors.brightness == Brightness.dark;
     final identity = ref.watch(paIdentityProvider);
+    final incognito = ref.watch(paIncognitoProvider) != null;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 14, 6),
       child: Row(
@@ -443,16 +443,30 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  identity.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                    color: colors.onSurface,
-                    letterSpacing: -0.2,
-                  ),
+                Wrap(
+                  spacing: 5,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      identity.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: colors.onSurface,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    if (incognito)
+                      Text(
+                        s.paIncognitoActive,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
                 ),
                 if (devices.isNotEmpty && MediaQuery.sizeOf(context).width < 480)
                   Tooltip(
@@ -545,33 +559,50 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
                     ),
                   ),
                 ),
-                if (showNewTopic) ...[
-                  IconButton(
-                    key: const ValueKey('pa-incognito-button'),
-                    tooltip: ref.watch(paIncognitoProvider) == null
-                        ? s.paIncognito
-                        : s.paReturnMain,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 36,
-                      height: 36,
-                    ),
-                    padding: EdgeInsets.zero,
-                    onPressed: _rotatingTopic ? null : _toggleIncognito,
-                    icon: _rotatingTopic
-                        ? SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 1.8,
-                              color: colors.primary,
+                if (showNewTopic || incognito) ...[
+                  if (incognito)
+                    Tooltip(
+                      message: s.paExitIncognitoHint,
+                      child: TextButton.icon(
+                        key: const ValueKey('pa-incognito-button'),
+                        onPressed: _rotatingTopic ? null : _toggleIncognito,
+                        style: TextButton.styleFrom(
+                          foregroundColor: colors.onSurface,
+                          backgroundColor: colors.surfaceContainerHighest,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 28),
+                          shape: const StadiumBorder(),
+                          textStyle: const TextStyle(fontSize: 12),
+                        ),
+                        icon: const Icon(Icons.close_rounded, size: 12),
+                        label: Text(s.paExitIncognito),
+                      ),
+                    )
+                  else
+                    IconButton(
+                      key: const ValueKey('pa-incognito-button'),
+                      tooltip: s.paIncognito,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: _rotatingTopic ? null : _toggleIncognito,
+                      icon: _rotatingTopic
+                          ? SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                                color: colors.primary,
+                              ),
+                            )
+                          : Icon(
+                              Icons.visibility_off_outlined,
+                              size: 17,
+                              color: colors.onSurface,
                             ),
-                          )
-                        : Icon(
-                            Icons.visibility_off_outlined,
-                            size: 17,
-                            color: colors.onSurface,
-                          ),
-                  ),
+                    ),
                   Container(
                     width: 0.7,
                     height: 16,

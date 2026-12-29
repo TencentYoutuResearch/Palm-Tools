@@ -131,7 +131,7 @@ test('PA pending badge total merges PA and local inbox tasks, and profile/review
 test('ordinary and bot sessions have no privacy controls while PA retains incognito', async () => {
   const panel = await readFile(new URL('../src/agent-client/session-panel.js', import.meta.url), 'utf8')
   assert.doesNotMatch(panel + source, /kode-pa-privacy|SessionPaPrivacy|私密会话|private_scopes/)
-  assert.match(source, /'aria-pressed': Boolean\(incognito\)/)
+  assert.doesNotMatch(source, /'aria-pressed': Boolean\(incognito\)/)
 })
 
 test('PA error messages degrade gracefully on 404 and 409 conflicts', () => {
@@ -529,11 +529,11 @@ test('PA Plan A native topbar, runtime controls, inbox, and memory grid fit ligh
       <script>
         const markup = '<div class="kode-pa-page" style="height:100vh">'
           + '<header class="kode-pa-topbar">'
-          + '<div class="kode-pa-topbar-left"><span class="kode-pa-brand"><span>PA</span></span>'
+          + '<div class="kode-pa-topbar-left"><span class="kode-pa-brand"><span>PA</span><span class="kode-pa-incognito-status">无痕中</span></span>'
           + '<nav class="kode-pa-tabs"><button class="kode-pa-tab" aria-selected="true">对话</button>'
           + '<button class="kode-pa-tab">收件箱 <span class="kode-pa-tab-count">3</span></button>'
           + '<button class="kode-pa-tab">伙伴</button><button class="kode-pa-tab">偏好与标准</button></nav></div>'
-          + '<div class="kode-pa-topbar-right"><span class="kode-pa-device-summary">已连 2 台设备</span><button class="kode-pa-incognito-btn">退出无痕 / 返回主线</button></div></header>'
+          + '<div class="kode-pa-topbar-right"><span class="kode-pa-device-summary">已连 2 台设备</span><button class="kode-pa-incognito-btn">退出无痕</button></div></header>'
           + '<div class="kode-pa-body"><div class="kode-pa-tab-scroll"><div class="kode-pa-tab-inner">'
           + '<div class="kode-pa-taste-grid"><div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">' + 'longtoken'.repeat(24) + '</div></div>'
           + '<div class="kode-pa-taste-slot"><div class="kode-pa-ts-val">克制极简</div></div></div>'
@@ -738,10 +738,13 @@ test('incognito keeps the main draft separate and busy Enter preserves IME handl
   assert.match(source, /mainDraft.current = \{ draft, messages: localMessages/)
   assert.match(source, /setDraft\(saved\?\.draft/)
   assert.doesNotMatch(source, /kode-pa-new-topic-btn|rotatePaThread/)
-  assert.match(source, /'aria-pressed': Boolean\(incognito\)/)
+  assert.match(source, /IconEyeOffOutlineRegular, { size: 12 }\), kodeT\('无痕中'\)/)
   assert.match(source, /composerShouldSubmitOnEnter\(event, composition\)[\s\S]{0,450}event.metaKey \|\| event.ctrlKey/)
   for (const mode of ['queue', 'steer']) assert.equal(mod.buildPaMessageRequest({ text: 'ok', clientMsgId: '1', mode }).mode, mode)
-  assert.match(source, /incognito \? kodeT\('退出无痕 \/ 返回主线'\)/)
+  assert.match(source, /incognito \? kodeT\('退出无痕'\) : kodeT\('无痕会话'\)/)
+  assert.match(source, /incognito \? h\(IconCloseOutlineRegular, { size: 14 }\) : h\(IconEyeOffOutlineRegular, { size: 16 }\)/)
+  assert.match(source, /退出无痕会话并返回主线（临时记录将被清除）/)
+  assert.doesNotMatch(source, /kodeT\('回到主线'\)/)
   assert.match(source, /h\(DisclosureRow, [\s\S]{0,240}onToggle: \(\) => setOpen/)
   assert.match(source, /h\(TextShimmer, { active: true }/)
   assert.doesNotMatch(source, /kode-pa-streaming-caret|kode-pa-assistant-head|paSvgIcon/)

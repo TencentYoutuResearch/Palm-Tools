@@ -1443,31 +1443,11 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             key: const ValueKey('pa-incognito-banner'),
             color: colors.surfaceContainerHighest,
             padding: const EdgeInsets.all(8),
-            child: Row(
-              children: [
-                const Icon(Icons.visibility_off_outlined, size: 16),
-                const SizedBox(width: 8),
-                Expanded(child: Text(s.paPrivateSessionSubtitle)),
-                TextButton(
-                  onPressed: () async {
-                    try {
-                      await ref
-                          .read(apiClientProvider)!
-                          .endPaIncognito(privateId);
-                      if (mounted) {
-                        ref.read(paIncognitoProvider.notifier).setSession(null);
-                      }
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(
-                          context,
-                        ).showSnackBar(SnackBar(content: Text('$e')));
-                      }
-                    }
-                  },
-                  child: Text(s.paReturnMain),
-                ),
-              ],
+            width: double.infinity,
+            child: Text(
+              s.paPrivateSessionSubtitle,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
         if (compact != null)

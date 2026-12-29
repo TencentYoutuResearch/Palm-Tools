@@ -297,7 +297,7 @@
     height: 28px;
     padding: 0 10px;
     border-radius: 8px;
-    border: 1px solid var(--pa-border);
+    border: .5px solid var(--pa-border);
     background: transparent;
     color: var(--pa-ink-2);
     font-size: 12px;
@@ -2204,8 +2204,28 @@
   .kode-pa-page.is-incognito { --pa-canvas: var(--pa-incognito-bg); --pa-surface: var(--pa-incognito-surface); background:var(--pa-incognito-bg) }
   .is-incognito .kode-pa-composer-shell { border:1px dashed var(--pa-incognito-border) }
   .kode-pa-incognito-banner,.kode-pa-queue-dock,.kode-pa-rule-meta {display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:4px 12px;font-size:12px}
-  .kode-pa-incognito-banner {height:34px;box-sizing:border-box;justify-content:center;color:var(--pa-incognito-ink);background:var(--pa-incognito-soft)}
-  .kode-pa-incognito-btn[aria-pressed=true],.kode-pa-source {border-radius:99px;background:var(--pa-incognito-soft);padding:3px 9px}
+  .kode-pa-incognito-banner {
+    box-sizing: border-box;
+    min-height: 32px;
+    flex: none;
+    justify-content: center;
+    text-align: center;
+    color: var(--pa-incognito-ink);
+    background: var(--pa-incognito-soft);
+  }
+  .kode-pa-incognito-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--pa-incognito-soft);
+    color: var(--pa-incognito-ink);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .kode-pa-incognito-status svg { width: 12px; height: 12px; color: inherit; }
+  .kode-pa-source {border-radius:99px;background:var(--pa-incognito-soft);padding:3px 9px}
   .kode-pa-compact-row {display:flex;align-items:center;gap:10px;margin:14px 0;font-size:12px;color:var(--pa-muted)}
   .kode-pa-compact-row:before,.kode-pa-compact-row:after {content:"";height:1px;flex:1;background:var(--pa-incognito-border)}
   .kode-pa-compact-row details {max-width:85%;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -5282,7 +5302,9 @@
         h('div', { className: 'kode-pa-topbar-left' },
           h('span', { className: 'kode-pa-brand' },
             h(PaAvatar, { avatar: paIdentity.avatar, size: 22, orb: true, compact: true }),
-            h('span', { className: 'kode-pa-brand-name' }, paIdentity.name)),
+            h('span', { className: 'kode-pa-brand-name' }, paIdentity.name),
+            incognito && h('span', { className: 'kode-pa-incognito-status' },
+              h(IconEyeOffOutlineRegular, { size: 12 }), kodeT('无痕中'))),
           h('nav', { className: 'kode-pa-tabs', role: 'tablist', 'aria-label': kodeT('PA 视图') },
             ...PA_TABS.map(tab => h('button', {
               key: tab.id,
@@ -5303,16 +5325,15 @@
           h('button', {
             type: 'button',
             className: 'kode-pa-incognito-btn',
-            'data-pa-action': 'incognito-toggle', 'aria-pressed': Boolean(incognito),
+            'data-pa-action': 'incognito-toggle',
             disabled: submitting || rotating || unavailable,
             'data-window-drag-exclude': '',
-            title: incognito ? kodeT('退出无痕 / 返回主线') : kodeT('无痕会话'),
+            title: incognito ? kodeT('退出无痕会话并返回主线（临时记录将被清除）') : kodeT('无痕会话'),
             onClick: () => void toggleIncognito(),
-          }, h(IconShieldOutlineRegular, { size: 16 }),
-            h('span', null, incognito ? kodeT('退出无痕 / 返回主线') : kodeT('无痕会话'))))),
+          }, incognito ? h(IconCloseOutlineRegular, { size: 14 }) : h(IconEyeOffOutlineRegular, { size: 16 }),
+            h('span', null, incognito ? kodeT('退出无痕') : kodeT('无痕会话'))))),
       incognito && activeTab === 'chat' && h('div', { className: 'kode-pa-incognito-banner' },
-        kodeT('不参与记忆提炼与 PA 活动记录'),
-        h('button', { type: 'button', className: 'kode-pa-btn-sec', onClick: toggleIncognito }, kodeT('回到主线'))),
+        kodeT('当前为无痕会话 · 不参与记忆提炼与活动记录，退出后自动清除')),
 
       notice && h('div', { className: 'kode-pa-notice', 'data-tone': notice.tone || 'info', role: 'status' },
         h('span', null, notice.text),

@@ -67,7 +67,9 @@ test('PA composer wires the shared guard, composition events and the multiline c
   assert.match(pa, /h\(UserMessageBubble, [^\n]+, split.text\)/, 'preserve multiline text in the DSH bubble')
   assert.match(pa, /h\(AttachmentPreviews,[\s\S]{0,350}h\(FileTypeIcon,[\s\S]{0,200}h\(UserMessageBubble,/)
   assert.equal((pa.match(/h\(PaRuntimeMenu,/g) || []).length, 3)
-  assert.ok(table.messages['退出无痕 / 返回主线']?.en)
+  for (const key of ['无痕中', '退出无痕', '退出无痕会话并返回主线（临时记录将被清除）', '当前为无痕会话 · 不参与记忆提炼与活动记录，退出后自动清除']) {
+    for (const lang of ['en', 'ja', 'es', 'fr', 'de', 'ru', 'pt']) assert.ok(table.messages[key]?.[lang])
+  }
   assert.match(pa, /Math\.min\(180, Math\.max\(44, el\.scrollHeight\)\)/, 'multiline auto-height')
   assert.match(remote, /onCompositionStart: composition\.onCompositionStart/, 'remote textarea reuses the same guard')
   assert.match(remote, /composerShouldSubmitOnEnter\(event, composition\)/)
