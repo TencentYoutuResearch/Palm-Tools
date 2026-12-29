@@ -71,7 +71,7 @@ export function registerBrowserAgentTools(agent, broker) {
       let result
       try { result = await broker.call(agent, request, signal) } catch (error) {
         signal?.throwIfAborted()
-        if (!['FORBIDDEN_ORIGIN', 'INVALID_URL', 'AUTH_REQUIRED', 'CAPTCHA_REQUIRED', 'NAV_TIMEOUT', 'OP_TIMEOUT', 'NAV_FORBIDDEN', 'NAV_NETWORK', 'NAV_CERTIFICATE', 'NO_TAB', 'NO_HOST_BROWSER'].includes(error.code)) throw error
+        if (!['FORBIDDEN_ORIGIN', 'INVALID_URL', 'AUTH_REQUIRED', 'CAPTCHA_REQUIRED', 'BROWSER_USE_FAILED', 'NAV_TIMEOUT', 'OP_TIMEOUT', 'NAV_FORBIDDEN', 'NAV_NETWORK', 'NAV_CERTIFICATE', 'NO_TAB', 'NO_HOST_BROWSER'].includes(error.code)) throw error
         const { code, message, url, loginHost, visibility, authRequired } = error
         const hint = authRequired && visibility === 'background'
           ? ' 已发送侧栏验证提示，请点击「去登录」并完成验证后重试。'
