@@ -100,17 +100,18 @@ test('1A: the default partner is gone from every client include', () => {
   assert.doesNotMatch(source, /data\.default_bot/)
 })
 
-test('sidebar partner cards remove pin/group headers, support rail/sections layouts without pin, use round avatar frame, preserve banner on select and flush-align timestamps', () => {
+test('sidebar partner cards use unified dynamic sort with top-right pin button, remove top-right gear button, keep round avatar frame, preserve banner on select and flush-align timestamps', () => {
   const botsNest = source.slice(source.indexOf('  function BotsNest('), source.indexOf('  function BotModelPicker('))
-  assert.doesNotMatch(source, /\.kode-bot-pin(?![a-z0-9-])|className:\s*'kode-bot-pin(?![a-z0-9-])|kode-bot-group-label|切换为置顶头像轨样式|切换为分区卡片样式|action: 'set_pinned'|pinButton|IconPinGlyph/)
-  assert.doesNotMatch(botsNest, /全部伙伴|groupLabel|已置顶|pinnedRows|regularRows/, 'sidebar BotsNest renders partners flat without pin splits or group labels')
+  assert.doesNotMatch(source, /\.kode-bot-gear|className:\s*'kode-bot-gear'|kode-bot-group-label|切换为置顶头像轨样式|切换为分区卡片样式/)
+  assert.doesNotMatch(botsNest, /全部伙伴|groupLabel|已置顶|pinnedRows|regularRows/, 'sidebar BotsNest renders partners flat without split group labels')
   assert.doesNotMatch(source, /\.kode-bot-row\.is-selected::before/, 'selected state never hijacks ::before used by banner images')
   assert.match(botsNest, /const body = style === 'rail'\s*\? \(rows\.length > 0/)
-  assert.match(botsNest, /: rows\.map\(card\)/, 'cards render in the host roster order')
-  assert.doesNotMatch(botsNest, /byActivity|botLastActiveAt\(b\.bot\)/, 'card positions never follow activity')
+  assert.match(botsNest, /: rows\.map\(card\)/, 'cards render sorted rows')
+  assert.match(botsNest, /action: 'set_pinned', id: bot\.id, pinned: nextPinned/)
+  assert.match(botsNest, /sortSidebarBots\(/)
   const sidebar = source.slice(source.indexOf('  function BotsSidebarSection('), source.indexOf('  const BOT_VIEW_FIELDS'))
-  assert.match(sidebar, /const ordered = bots/, 'narrow rail avatars render in the host roster order')
-  assert.doesNotMatch(sidebar, /byActivity|sort\(\(a, b\) => botLastActiveAt\(b\) - botLastActiveAt\(a\)\)/, 'no sidebar layout sorts partners by time')
+  assert.match(sidebar, /sortSidebarBots\(\s*list,\s*bot => compactEntryById\.get\(bot\.id\)/, 'narrow rail avatars share unified sortSidebarBots order')
+  assert.match(sidebar, /liveBotLastActiveAt\(bot, rows, dirSessions\)/, 'sidebar external store snapshot tracks live activity timestamps')
   assert.match(source, /\.kode-bot-avatar-frame\{[^}]*border-radius:50%;corner-shape:round/)
   assert.match(source, /\.kode-bot-row\{[^}]*border-radius:var\(--dsw-radius-md,8px\);corner-shape:round/)
   assert.match(source, /\.kode-bot-row\.is-selected:not\(\.has-banner\)\{background:var\(--dsw-alias-bg-module-platform\);color:var\(--dsw-alias-label-primary\)\}/)
@@ -132,9 +133,9 @@ test('sidebar partner cards remove pin/group headers, support rail/sections layo
   assert.match(source, /\.kode-bot-meta-top\{position:relative;display:flex;align-items:center;gap:6px;min-width:0\}/)
   assert.match(source, /\.kode-bot-time\{flex:none;margin-left:auto;/)
   assert.match(source, /\.kode-bot-line\{position:relative;display:flex;align-items:center;gap:2px\}/)
-  assert.match(source, /\.kode-bot-gear\{position:absolute;right:8px;top:7px;z-index:2;/)
-  assert.match(source, /\.kode-bot-line:not\(:hover\):not\(:focus-within\)>\.kode-bot-gear\{display:none\}/)
-  assert.match(source, /\.kode-bot-line:hover \.kode-bot-time,\.kode-bot-line:focus-within \.kode-bot-time\{opacity:0\}/)
+  assert.match(source, /\.kode-bot-pin\{position:absolute;right:8px;top:7px;z-index:4;/)
+  assert.match(source, /\.kode-bot-line:not\(:hover\):not\(:focus-within\)>\.kode-bot-pin:not\(\[aria-pressed=true\]\)\{opacity:0;pointer-events:none\}/)
+  assert.match(source, /\.kode-bot-line:not\(\[data-pinned=true\]\):hover \.kode-bot-time,\.kode-bot-line:not\(\[data-pinned=true\]\):focus-within \.kode-bot-time\{opacity:0\}/)
 })
 
 test('2A: the second line prefers the server preview and marks who sent it', () => {
@@ -777,17 +778,36 @@ function createBotSettingsHostHarness({ bots, initialSessionId = null, onBotsCal
   }
 }
 
-test('sidebar .kode-bot-gear and PendingBadge are non-nested sibling buttons inside .kode-bot-line', () => {
+test('sidebar .kode-bot-pin replaces .kode-bot-gear as non-nested sibling button, toggles set_pinned without opening chat, guards concurrency and rolls back on failure', async () => {
+  const calls = []
+  let failPin = false
+  let pendingResolver = null
+  const initialBots = [
+    { id: 'b1', name: 'Alpha', main_session_id: 'm1', sessions: [{ id: 'm1' }], last_active_at: 10, pinned: false },
+    { id: 'b2', name: 'Beta', main_session_id: 'm2', sessions: [{ id: 'm2' }], last_active_at: 20, pinned: false },
+  ]
   const harness = createBotSettingsHostHarness({
-    bots: [{ id: 'b1', name: 'Alpha', main_session_id: 'm1', sessions: [{ id: 'm1' }], last_active_at: 10 }],
+    bots: initialBots,
     initialSessionId: 'm1',
+    onBotsCall: async body => {
+      calls.push(body)
+      if (body?.action === 'set_pinned') {
+        if (pendingResolver) return pendingResolver
+        if (failPin) throw new Error('置顶保存失败')
+        return {
+          bots: initialBots.map(row => row.id === body.id ? { ...row, pinned: body.pinned, pinned_at: body.pinned ? 500 : null } : row),
+        }
+      }
+      return { bots: initialBots }
+    },
   })
   try {
-    const nestTree = harness.renderBotsNest()
+    let nestTree = harness.renderBotsNest()
+    assert.equal(harness.findAll(nestTree, n => n.props?.className === 'kode-bot-gear').length, 0, 'sidebar card no longer renders top-right settings gear button')
     const lines = harness.findAll(nestTree, n => n.props?.className === 'kode-bot-line')
-    assert.equal(lines.length, 1)
+    assert.equal(lines.length, 2)
     const directChildren = lines[0].children
-    assert.equal(directChildren.length, 3, '.kode-bot-line has outer aura glow, .kode-bot-row container and sibling .kode-bot-gear')
+    assert.equal(directChildren.length, 3, '.kode-bot-line has outer aura glow, .kode-bot-row container and sibling .kode-bot-pin')
     assert.equal(directChildren[0].props.className, 'kode-bot-aura-glow')
     assert.equal(directChildren[0].props['aria-hidden'], true)
     assert.equal(directChildren[0].children[0].props.className, 'kode-bot-outer-aura')
@@ -796,18 +816,66 @@ test('sidebar .kode-bot-gear and PendingBadge are non-nested sibling buttons ins
     const openBtn = harness.findAll(directChildren[1], n => n.type === 'button' && n.props?.className === 'kode-bot-open')
     assert.equal(openBtn.length, 1, '.kode-bot-row contains an overlay primary .kode-bot-open button')
     assert.equal(directChildren[2].type, 'button')
-    assert.equal(directChildren[2].props.className, 'kode-bot-gear')
-    const allButtons = harness.findAll(lines[0], n => n.type === 'button')
-    for (const btn of allButtons) {
-      const nested = harness.findAll(btn, n => n !== btn && (n.type === 'button' || n.props?.role === 'button'))
-      assert.equal(nested.length, 0, 'no <button> contains a nested <button> or role=button')
+    assert.equal(directChildren[2].props.className, 'kode-bot-pin')
+    assert.equal(directChildren[2].props['aria-pressed'], false)
+    assert.equal(directChildren[2].props['aria-label'], '置顶')
+    assert.equal(directChildren[2].props.title, '置顶')
+    for (const line of lines) {
+      const allButtons = harness.findAll(line, n => n.type === 'button')
+      for (const btn of allButtons) {
+        const nested = harness.findAll(btn, n => n !== btn && (n.type === 'button' || n.props?.role === 'button'))
+        assert.equal(nested.length, 0, 'no <button> contains a nested <button> or role=button')
+      }
     }
+
+    // Beta (last_active_at=20) sorts before Alpha (last_active_at=10); click Alpha's Pin button while checking concurrency guard
+    const alphaLine = lines.find(l => harness.findAll(l, n => n.props?.className === 'kode-bot-name')[0]?.children?.includes('Alpha'))
+    const alphaPin = harness.findAll(alphaLine, n => n.props?.className?.includes?.('kode-bot-pin'))[0]
+    let stopped = false, prevented = false
+    const deferred = Promise.withResolvers()
+    pendingResolver = deferred.promise
+    alphaPin.props.onClick({ stopPropagation: () => { stopped = true }, preventDefault: () => { prevented = true } })
+    // Second rapid click while in-flight is ignored
+    alphaPin.props.onClick({ stopPropagation() {}, preventDefault() {} })
+    assert.equal(stopped, true)
+    assert.equal(prevented, true)
+    assert.equal(harness.openSessionCalls.length, 0, 'pin click never opens conversation')
+    assert.equal(calls.length, 1, 'concurrent duplicate pin click is debounced')
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), { action: 'set_pinned', id: 'b1', pinned: true })
+
+    deferred.resolve({
+      bots: initialBots.map(row => row.id === 'b1' ? { ...row, pinned: true, pinned_at: 500 } : row),
+    })
+    pendingResolver = null
+    await new Promise(resolve => setImmediate(resolve))
+    nestTree = harness.renderBotsNest()
+    const pinnedLines = harness.findAll(nestTree, n => n.props?.className === 'kode-bot-line')
+    assert.equal(harness.findAll(pinnedLines[0], n => n.props?.className === 'kode-bot-name')[0].children[0], 'Alpha', 'pinned Alpha rises to first position')
+    const pinnedBtn = harness.findAll(pinnedLines[0], n => n.props?.className?.includes?.('kode-bot-pin'))[0]
+    assert.equal(pinnedBtn.props['aria-pressed'], true)
+    assert.equal(pinnedBtn.props['aria-label'], '取消置顶')
+    assert.equal(pinnedBtn.props.title, '取消置顶')
+
+    // Failure case on Beta: rolls back optimistic state (aria-pressed stays false) and renders error feedback
+    failPin = true
+    const betaPin = harness.findAll(pinnedLines[1], n => n.props?.className?.includes?.('kode-bot-pin'))[0]
+    betaPin.props.onClick({ stopPropagation() {}, preventDefault() {} })
+    await new Promise(resolve => setImmediate(resolve))
+    nestTree = harness.renderBotsNest()
+    const betaLineAfterFail = harness.findAll(nestTree, n => n.props?.className === 'kode-bot-line')
+      .find(l => harness.findAll(l, n => n.props?.className === 'kode-bot-name')[0]?.children?.includes('Beta'))
+    const betaPinAfterFail = harness.findAll(betaLineAfterFail, n => n.props?.className?.includes?.('kode-bot-pin'))[0]
+    assert.equal(betaPinAfterFail.props['aria-pressed'], false, 'failed pin never leaves button mislabeled as pinned')
+    assert.equal(betaPinAfterFail.props['aria-label'], '置顶')
+    const alertNode = harness.findAll(nestTree, n => n.props?.role === 'alert')[0]
+    assert.ok(alertNode, 'failed pin renders error feedback')
+    assert.match(alertNode.children.join(''), /置顶保存失败/)
   } finally {
     harness.unmountAll()
   }
 })
 
-test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries switches to kode-bot-settings via actions.setView and selects sub-tab', async () => {
+test('same-session click on BotProfilePopover entries switches to kode-bot-settings via actions.setView and selects sub-tab while sidebar card keeps only Pin button', async () => {
   const bots = [
     {
       id: 'b1', name: 'Alpha', agent: 'claude', main_session_id: 'm1',
@@ -826,20 +894,10 @@ test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries
     assert.equal(harness.hasSettingsTab(), true)
     assert.equal(harness.getActiveView('m1'), 'chat')
 
-    // 1. Click sidebar .kode-bot-gear on the active partner session
+    // 1. Sidebar card has Pin button and no top-right settings gear button
     const nestTree = harness.renderBotsNest()
-    const gearBtn = harness.findAll(nestTree, n => n.props?.className === 'kode-bot-gear')[0]
-    assert.ok(gearBtn)
-    gearBtn.props.onClick({ stopPropagation() {} })
-    await new Promise(resolve => setImmediate(resolve))
-
-    assert.equal(harness.openViewCalls.length, 0)
-    harness.renderBridge('m1', { omitPropsSessionId: true })
-    assert.equal(harness.getActiveView('m1'), 'kode-bot-settings')
-    assert.deepEqual(harness.setViewCalls.at(-1), { sessionId: 'm1', viewId: 'kode-bot-settings' })
-    harness.renderActiveSettingsView()
-    assert.equal(harness.renderedSettingsPages.at(-1).botId, 'b1')
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'identity')
+    assert.equal(harness.findAll(nestTree, n => n.props?.className === 'kode-bot-gear').length, 0)
+    assert.equal(harness.findAll(nestTree, n => n.props?.className?.includes?.('kode-bot-pin')).length, 1)
 
     // 2. Click every BotProfilePopover entry: top gear, card body, footer 看板 / 连接器 / 伙伴设置, and notice bar
     const popTree = harness.renderPopover(bots[0], {
@@ -860,6 +918,17 @@ test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries
     const footerSettingsBtn = buttons.find(b => b.children.includes('伙伴设置'))
     assert.ok(topGear && cardBody && noticeBar && boardBtn && connectorsBtn && footerSettingsBtn)
 
+    // Top gear -> identity switches active view to kode-bot-settings via actions.setView
+    topGear.props.onClick({ stopPropagation() {} })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(harness.openViewCalls.length, 0)
+    harness.renderBridge('m1', { omitPropsSessionId: true })
+    assert.equal(harness.getActiveView('m1'), 'kode-bot-settings')
+    assert.deepEqual(harness.setViewCalls.at(-1), { sessionId: 'm1', viewId: 'kode-bot-settings' })
+    harness.renderActiveSettingsView()
+    assert.equal(harness.renderedSettingsPages.at(-1).botId, 'b1')
+    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'identity')
+
     // Notice bar -> automation (normalized to routines)
     noticeBar.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
@@ -871,12 +940,6 @@ test('same-session click on sidebar .kode-bot-gear and BotProfilePopover entries
     await new Promise(resolve => setImmediate(resolve))
     harness.renderActiveSettingsView()
     assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'channels')
-
-    // Top gear -> identity
-    topGear.props.onClick({ stopPropagation() {} })
-    await new Promise(resolve => setImmediate(resolve))
-    harness.renderActiveSettingsView()
-    assert.equal(harness.renderedSettingsPages.at(-1).initialTab, 'identity')
 
     // Footer 看板 -> automation (normalized to routines)
     boardBtn.props.onClick()

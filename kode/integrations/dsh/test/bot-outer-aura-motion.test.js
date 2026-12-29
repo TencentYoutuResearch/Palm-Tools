@@ -279,11 +279,11 @@ test('BotsNest mounts Scheme 1 outer aura DOM, data-bot-state, data-selected, an
 
   const lines = findAll(tree, n => n.props?.className === 'kode-bot-line')
   assert.equal(lines.length, 5)
-  assert.deepEqual(lines.map(n => n.props['data-bot-state']), ['awaiting', 'delegating', 'running', 'done', 'idle'])
-  assert.equal(lines[2].props['data-selected'], 'true', 'running selected card carries both data-bot-state=running and data-selected=true')
+  assert.deepEqual(lines.map(n => n.props['data-bot-state']), ['done', 'awaiting', 'delegating', 'running', 'idle'])
+  assert.equal(lines[3].props['data-selected'], 'true', 'running selected card carries both data-bot-state=running and data-selected=true')
   assert.equal(lines[0].props['data-selected'], undefined)
 
-  for (const [idx, expectedState] of ['awaiting', 'delegating', 'running', 'done', 'idle'].entries()) {
+  for (const [idx, expectedState] of ['done', 'awaiting', 'delegating', 'running', 'idle'].entries()) {
     const line = lines[idx]
     assert.equal(line.children[0].props.className, 'kode-bot-aura-glow')
     assert.equal(line.children[0].props['aria-hidden'], true)
@@ -341,7 +341,7 @@ test('unified CSS declares v6 C1 180° point-symmetric card counter-flow, GPU po
   assert.match(stylesSource, /@keyframes kode-bot-pointer-ghost\{0%,14%\{transform:translate3d\(0,-50%,0\) scaleY\(\.96\);opacity:0\}38%\{transform:translate3d\(1\.3px,-50%,0\) scaleY\(1\);opacity:\.38\}78%,100%\{transform:translate3d\(3px,-50%,0\) scaleY\(1\.03\);opacity:0\}\}/)
   assert.match(stylesSource, /\.kode-motion-paused \.kode-bot-line\[data-selected=true\]::before,\.kode-motion-paused \.kode-bot-line\[data-selected=true\]::after\{animation-play-state:paused !important\}/)
   assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-line\[data-selected=true\]::before,\.kode-bot-line\[data-selected=true\]::after\{animation:none !important;will-change:auto\}\.kode-bot-line\[data-selected=true\]::before\{opacity:0 !important\}\}/)
-  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]>\.kode-bot-gear\{right:9px\}/)
+  assert.match(stylesSource, /\.kode-bot-line\[data-selected=true\]>\.kode-bot-pin\{right:9px\}/)
   assert.match(stylesSource, /\.kode-bot-item\.has-banner\.is-image\.is-selected::before\{opacity:\.9;filter:brightness\(1\.04\) saturate\(1\.06\)\}/)
   assert.match(stylesSource, /\.kode-bots-list\.is-sections \.kode-bot-item\.has-banner\.is-image:not\(\.is-selected\)::before\{opacity:\.42\}/)
   assert.match(stylesSource, /@media\(prefers-reduced-motion:reduce\)\{\.kode-bot-line,\.kode-bot-row,\.kode-bot-item\.has-banner\.is-image::before,\.kode-bots-list\.is-sections \.kode-bot-line \.kode-agent-avatar-art\{transition:none\}\}/)
@@ -422,7 +422,7 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
             <span class="kode-bot-meta-bottom"><span class="kode-bot-sub">${state}</span></span>
           </span>
         </div>
-        <button type="button" class="kode-bot-gear" aria-label="settings">G</button>
+        <button type="button" class="kode-bot-pin" aria-pressed="false" aria-label="置顶">P</button>
       </div>`
 
     const railItemHtml = (id, state, selected = false) => `
@@ -1102,7 +1102,7 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
                       <span class="kode-bot-meta-bottom"><span class="kode-bot-sub">sub</span>\${st === 'awaiting' ? '<button type="button" class="kode-pending-badge" id="solo-pending-awaiting">待确认</button>' : ''}</span>
                     </span>
                   </div>
-                  <button type="button" class="kode-bot-gear" id="solo-gear-\${st}" aria-label="gear">G</button>
+                  <button type="button" class="kode-bot-pin" id="solo-pin-\${st}" aria-pressed="false" aria-label="置顶">P</button>
                 </div>
               \`).join('')}
             </div>
@@ -1160,10 +1160,10 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
             const mainBoxRight = rr.right + 2.75 + 7 + mainPeakTx;
             const ghostBoxRight = rr.right + 3.75 + 5 + ghostPeakTx;
             const openBtn = document.getElementById('solo-open-' + st);
-            const gear = document.getElementById('solo-gear-' + st);
+            const pin = document.getElementById('solo-pin-' + st);
             openBtn.focus();
-            const gr = gear.getBoundingClientRect();
-            const gearHit = document.elementFromPoint(gr.left + gr.width / 2, gr.top + gr.height / 2);
+            const gr = pin.getBoundingClientRect();
+            const pinHit = document.elementFromPoint(gr.left + gr.width / 2, gr.top + gr.height / 2);
             let pendingHit = true;
             if (st === 'awaiting') {
               const pb = document.getElementById('solo-pending-awaiting');
@@ -1188,7 +1188,7 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
               selImgOpacity,
               unselImgOpacity,
               selImgMask,
-              gearHit: gearHit?.id === 'solo-gear-' + st,
+              pinHit: pinHit?.id === 'solo-pin-' + st,
               pendingHit,
               timeOpacityOnFocus: parseFloat(getComputedStyle(timeEl).opacity),
             };
@@ -1211,9 +1211,9 @@ test('headless Chrome: Plan A outer aura has 0px background occlusion, orbits on
           assert.ok(Math.abs(entry.ghostPeakTx - 3) < 0.05, `${sbMode}/${theme}/${st} ghost A2 echo reaches +3px peak excursion (got ${entry.ghostPeakTx})`)
           assert.equal(entry.notchUnclipped, true, `${sbMode}/${theme}/${st} A2 main (+1.75px, clearance=${entry.mainPeakClearance}px) & ghost (+3px, clearance=${entry.ghostPeakClearance}px) stay unclipped inside 16px right gutter`)
           assert.ok(entry.heightDelta < 0.05, `${sbMode}/${theme}/${st} switching active partner causes 0px vertical height jitter (delta=${entry.heightDelta})`)
-          assert.equal(entry.gearHit, true, `${sbMode}/${theme}/${st} selected card hover/focus gear button stays clickable`)
+          assert.equal(entry.pinHit, true, `${sbMode}/${theme}/${st} selected card hover/focus pin button stays clickable`)
           assert.equal(entry.pendingHit, true, `${sbMode}/${theme}/${st} selected card PendingBadge stays clickable`)
-          assert.equal(entry.timeOpacityOnFocus, 0, `${sbMode}/${theme}/${st} timestamp hides when gear gains focus`)
+          assert.equal(entry.timeOpacityOnFocus, 0, `${sbMode}/${theme}/${st} timestamp hides when unpinned card gains focus`)
         }
         assert.ok(scrollAudit[sbMode][theme].running.selImgOpacity > scrollAudit[sbMode][theme].running.unselImgOpacity + 0.35,
           `${sbMode}/${theme} selected image banner is distinctly brighter than receded unselected card (${scrollAudit[sbMode][theme].running.selImgOpacity} vs ${scrollAudit[sbMode][theme].running.unselImgOpacity})`)

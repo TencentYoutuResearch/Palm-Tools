@@ -279,6 +279,7 @@
   }
   function SidebarLayoutSettingsBody() {
     const workspacesHidden = useSidebarWorkspacesHidden()
+    const botsAutoSort = useBotsAutoSort()
     return h(React.Fragment, null,
       h(SettingsTitle, { icon: IconFolderCloseRegular, note: '控制侧边栏一级区块的展示方式，与侧边栏标题栏操作实时同步。' }, '侧边栏布局'),
       h('div', { className: 'kode-settings-card' },
@@ -291,6 +292,16 @@
             role: 'switch',
             checked: !workspacesHidden,
             onChange: event => setSidebarWorkspacesHidden(!event.target.checked),
+          })),
+        h('label', { className: 'kode-integration-row' },
+          h('span', null,
+            h('strong', null, '伙伴按状态自动排序'),
+            h('span', { className: 'kode-config-note' }, '开启后，未置顶伙伴按已完成/未读、审批中、运行中与最新活动自动上浮；关闭后保持固定顺序。')),
+          h('input', {
+            type: 'checkbox',
+            role: 'switch',
+            checked: botsAutoSort,
+            onChange: event => setBotsAutoSort(event.target.checked),
           }))))
   }
   const settingsSections = [
