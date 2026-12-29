@@ -12,6 +12,8 @@ function fail(status, message) {
 }
 
 const messages = {
+  FORBIDDEN_ORIGIN: '侧栏浏览器不允许访问此来源。',
+  INVALID_URL: '请输入有效的 HTTP(S) 网址。',
   AUTH_REQUIRED: '页面需要登录，请在浏览器中完成登录后重试。',
   CAPTCHA_REQUIRED: '页面需要人工完成验证码，请验证后重试。',
   NAV_FORBIDDEN: '目标页面拒绝访问（HTTP 403）。',
@@ -34,12 +36,13 @@ function timeoutCode(action) {
 function remoteError(error, action) {
   if (typeof error === 'object' && error && Object.hasOwn(messages, error.code)) {
     const details = {}
-    if (error.code === 'AUTH_REQUIRED') {
-      if (typeof error.url === 'string' && URL.canParse(error.url)) {
-        const url = new URL(error.url)
-        if (['http:', 'https:'].includes(url.protocol)) details.url = url.origin + url.pathname
-      }
-      if (typeof error.loginHost === 'string' && /^[a-z0-9.-]{1,253}$/i.test(error.loginHost)) details.loginHost = error.loginHost
+    if (typeof error.url === 'string' && URL.canParse(error.url)) {
+      const url = new URL(error.url)
+      if (['http:', 'https:'].includes(url.protocol)) details.url = url.origin + url.pathname
+    }
+    if (['AUTH_REQUIRED', 'CAPTCHA_REQUIRED'].includes(error.code) && typeof error.loginHost === 'string' &&
+        /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(error.loginHost)) {
+      details.loginHost = error.loginHost
     }
     return browserError(['NAV_TIMEOUT', 'OP_TIMEOUT'].includes(error.code) ? timeoutCode(action) : error.code, details)
   }

@@ -165,3 +165,22 @@ test('fallback deadline rejects even while the executor unwinds', async t => {
   t.after(() => clearTimeout(clock))
   await assert.rejects(broker.call({ id: session }, snapshot), { code: 'OP_TIMEOUT' })
 })
+
+test('structured renderer errors retain only permitted navigation metadata', async t => {
+  const broker = createBrowserAgentBroker({ isTrusted: () => true })
+  t.after(() => broker.close())
+  for (const code of ['FORBIDDEN_ORIGIN', 'INVALID_URL', 'CAPTCHA_REQUIRED', 'NAV_TIMEOUT']) {
+    const answer = broker.call({ id: session }, { action: 'navigate' })
+    const { command } = await broker.poll(session, client)
+    const loginHost = 'login.example.test'
+    assert.equal(broker.result(session, client, command.id, undefined, {
+      code, loginHost, url: 'https://user:password@example.test/path?token=secret#fragment',
+    }), true)
+    await assert.rejects(answer, error => {
+      assert.equal(error.code, code)
+      assert.equal(error.url, 'https://example.test/path')
+      assert.equal(error.loginHost, code === 'CAPTCHA_REQUIRED' ? loginHost : undefined)
+      return true
+    })
+  }
+})
