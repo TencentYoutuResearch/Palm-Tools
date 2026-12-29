@@ -1110,7 +1110,24 @@ void main() {
   testWidgets(
     'Plan A single PA Hub entry aggregates counts and opens 4-tab Cockpit',
     (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       final api = _FakePaApi();
+      for (final category in ['architecture_smell', 'verification_dod']) {
+        api.proposals.insert(0, PaProposal(
+          id: 'task-pa-$category',
+          category: category,
+          status: 'pending',
+          version: 1,
+          payload: {'title': 'Review $category', 'evidence': {'commits': ['fix']}},
+        ));
+      }
+      api.botTasks.insert(0, BotTask.fromJson({
+        'id': api.proposals.first.id,
+        'kind': BotTaskKind.proposal,
+        'status': BotTaskStatus.needsUser,
+        'title': 'Duplicate local proposal',
+      }));
       final router = GoRouter(
         initialLocation: '/sessions',
         routes: [
@@ -1146,7 +1163,7 @@ void main() {
       );
       expect(find.byKey(const ValueKey('partners-task-board')), findsNothing);
 
-      // PA entry card aggregates 2 PA proposals + 1 BotTask, excluding shared memory.
+      // PA entry card aggregates 4 PA proposals + 1 BotTask, excluding shared memory.
       expect(find.byKey(const ValueKey('pa-entry-card')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('pa-entry-pending-badge')),
@@ -1155,7 +1172,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('pa-entry-pending-badge')),
-          matching: find.text('3'),
+          matching: find.text('5'),
         ),
         findsOneWidget,
       );
@@ -1165,7 +1182,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('pa-entry-card')));
       await tester.pumpAndSettle();
 
-      // 4-segment glass capsule: 对话 / 任务 3 / 伙伴 / 偏好与标准
+      // 4-segment glass capsule: 对话 / 任务 5 / 伙伴 / 偏好与标准
       expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsOneWidget);
       expect(find.byKey(const ValueKey('pa-seg-chat')), findsOneWidget);
       expect(find.byKey(const ValueKey('pa-seg-tasks')), findsOneWidget);
@@ -1177,9 +1194,16 @@ void main() {
         findsNothing,
       );
 
+      expect(find.text('Duplicate local proposal'), findsNothing);
       // Unified Tasks tab shows BOTH PA proposals and Bot Tasks together.
       expect(find.text('清理 13 个滞留 worktree'), findsOneWidget);
       expect(find.text('重构 SessionsScreen 与统一中枢路由'), findsOneWidget);
+
+      final toggle = find.byKey(const ValueKey('pa-toggle-reflections'));
+      expect(find.text('Review verification_dod'), findsNothing);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('Review verification_dod'), findsOneWidget);
 
       // Filter chips switch between 进行中, 等待中, 全部.
       await tester.tap(

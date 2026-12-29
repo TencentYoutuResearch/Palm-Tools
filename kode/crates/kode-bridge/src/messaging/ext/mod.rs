@@ -1037,7 +1037,7 @@ mod workspace_clone;
 pub(super) fn pa_open_tasks(hub: &Hub) -> Vec<store::TaskRecord> {
     hub.ext.store.tasks(None, u64::MAX).unwrap_or_default()
         .into_iter()
-        .filter(|task| matches!(task.status.as_str(), "in_progress" | "needs_user"))
+        .filter(|task| task.kind != "proposal" && matches!(task.status.as_str(), "in_progress" | "needs_user"))
         .collect()
 }
 

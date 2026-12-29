@@ -175,18 +175,14 @@ class PaEntryCard extends ConsumerWidget {
 
     final paStateAsync = ref.watch(paStateProvider);
     final identity = ref.watch(paIdentityProvider);
-    final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
+    final botTasks = ref.watch(botTasksProvider).valueOrNull ?? const [];
 
 
     final stateResult = paStateAsync.valueOrNull;
     final stateData = stateResult?.data;
     final unsupported = stateResult?.unsupported == true;
 
-    final paPendingCount = unsupported
-        ? 0
-        : (stateData?.pendingProposalsCount ?? 0);
-    final totalPendingCount =
-        paPendingCount + botTaskPendingCount;
+    final totalPendingCount = paReviewCount(unsupported ? null : stateData, botTasks);
     final onlineCount = stateData?.onlineDeviceCount ?? 0;
     final isOnline =
         !unsupported &&

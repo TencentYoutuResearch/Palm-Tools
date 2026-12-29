@@ -2402,7 +2402,17 @@
   }
 
   function paInboxReviewCount(state, localTasks) {
-    return paPendingTotal(state) + new Set((localTasks ?? []).map(task => task.id)).size
+    const ids = new Set(state?.snapshot?.pending_proposals ?? [])
+    const local = new Set((localTasks ?? []).map(task => task.id))
+    for (const id of ids) local.delete(id)
+    return paPendingTotal(state) + local.size
+  }
+
+  function isPaReflection(row) {
+    const proposal = row.payload?.proposal ?? row.payload
+    return row.id?.startsWith('task-pa-') &&
+      ['architecture_smell', 'verification_dod'].includes(row.category ?? proposal?.category) &&
+      Array.isArray(proposal?.evidence?.commits)
   }
 
   function buildTasteSlotUpdate(profile, slotKey, value) {
@@ -4282,6 +4292,7 @@
     const [inboxConflict, setInboxConflict] = useState(null)
     const [memoryConflict, setMemoryConflict] = useState(null)
     const [inFlightExpanded, setInFlightExpanded] = useState(false)
+    const [showReflections, setShowReflections] = useState(false)
     const [proposalFilter, setProposalFilter] = useState('pending')
     const [loading, setLoading] = useState(true)
     const [unavailable, setUnavailable] = useState(false)
@@ -5227,6 +5238,9 @@
     const paProposalIds = new Set(proposals.map(row => row.id))
     const localInboxTasks = (typeof waitingInboxTasks === 'function' ? waitingInboxTasks(watchesSnap?.data?.tasks) : [])
       .filter(task => !paProposalIds.has(task.id))
+    const reflectionCount = proposalFilter === 'pending'
+      ? proposals.filter(isPaReflection).length + localInboxTasks.filter(isPaReflection).length : 0
+    const visible = row => reflectionCount < 2 || showReflections || !isPaReflection(row)
     const totalPendingCount = paInboxReviewCount(unavailable ? null : paState, localInboxTasks)
     const paSummary = usePaSummary()
     const paIdentity = resolvePaIdentity(paState ?? paSummary.state, paSummary.config)
@@ -5725,9 +5739,15 @@
                   onClick: () => setInboxConflict(null),
                 }, '×'))),
 
+            reflectionCount > 1 && h('button', {
+              type: 'button', className: 'kode-pa-btn-sec',
+              'aria-expanded': showReflections,
+              onClick: () => setShowReflections(value => !value),
+            }, showReflections ? '▾ ' : '▸ ', kodeT('每日深度复盘'), ' · ', reflectionCount),
+
             (proposals.length > 0 || localInboxTasks.length > 0)
               ? h('div', { className: 'kode-pa-list' },
-                  ...proposals.map(proposal => {
+                  ...proposals.filter(visible).map(proposal => {
                     const isPending = proposal.status === 'pending'
                     const isDiscussing = contextProposal?.id === proposal.id
                     const categoryBadge = resolvePaProposalCategoryBadge(proposal)
@@ -5762,7 +5782,7 @@
                           h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewProposal(proposal, 'trust_category_l3') }, kodeT('信任此类')),
                           h('button', { type: 'button', className: 'kode-pa-btn-txt', disabled: busy, onClick: () => void reviewProposal(proposal, 'ignore_demote') }, kodeT('忽略降权')))))
                   }),
-                  ...localInboxTasks.map(task => {
+                  ...localInboxTasks.filter(visible).map(task => {
                     const localProposal = task.payload?.proposal
                     const approvalVerb = localProposal ? 'approve_once' : task.kind === 'plan' ? 'approve' : 'upsert'
                     const isDiscussing = contextProposal?.id === task.id

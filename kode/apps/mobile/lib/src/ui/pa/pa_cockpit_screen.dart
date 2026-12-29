@@ -68,6 +68,7 @@ class PaCockpitScreen extends ConsumerStatefulWidget {
 class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
   late PaCockpitTab _tab;
   bool _chatVisited = false;
+  bool _showReflections = false;
   UnifiedTaskFilter _taskFilter = UnifiedTaskFilter.pending;
   PaProposal? _contextProposal;
   PaMentionDraft? _pendingMention;
@@ -291,16 +292,13 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     final colors = Theme.of(context).colorScheme;
     final stateAsync = ref.watch(paStateProvider);
     final proposalsAsync = ref.watch(paProposalsProvider);
-    final botTaskPendingCount = ref.watch(botTasksPendingCountProvider);
+    final botTasks = ref.watch(botTasksProvider).valueOrNull ?? const [];
     final stateResult = stateAsync.valueOrNull;
     final stateData = stateResult?.data;
     final paUnsupported =
         stateResult?.unsupported == true ||
         proposalsAsync.valueOrNull?.unsupported == true;
-    final paPendingCount = paUnsupported
-        ? 0
-        : (stateData?.pendingProposalsCount ?? 0);
-    final tasksPendingCount = paPendingCount + botTaskPendingCount;
+    final tasksPendingCount = paReviewCount(paUnsupported ? null : stateData, botTasks);
     final devices = stateData?.devices ?? const <PaDeviceSummary>[];
 
     final tasksLabel = tasksPendingCount > 0
@@ -614,11 +612,14 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     final proposalsAsync = ref.watch(paProposalsProvider);
     final botTasksAsync = ref.watch(botTasksProvider);
 
-    final allBotTasks = botTasksAsync.valueOrNull ?? const <BotTask>[];
     final paProposals = paUnsupported
         ? const <PaProposal>[]
         : (proposalsAsync.valueOrNull?.data ?? const <PaProposal>[]);
 
+    final proposalIds = paProposals.map((p) => p.id).toSet();
+    final allBotTasks = (botTasksAsync.valueOrNull ?? const <BotTask>[])
+        .where((t) => !proposalIds.contains(t.id))
+        .toList(growable: false);
     final pendingPa = paProposals
         .where((p) => p.isPending)
         .toList(growable: false);
@@ -637,7 +638,16 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
     final waitingTotal = waitingBotTasks.length;
     final allTotal = paProposals.length + allBotTasks.length;
 
+    final reflections = pendingPa.where((p) {
+      final evidence = p.payload['evidence'];
+      return p.id.startsWith('task-pa-') &&
+          (p.category == 'architecture_smell' || p.category == 'verification_dod') &&
+          evidence is Map && evidence['commits'] is List;
+    }).toSet();
+    final canFold = _taskFilter == UnifiedTaskFilter.pending && reflections.length > 1;
     final visibleProposals = switch (_taskFilter) {
+      UnifiedTaskFilter.pending when canFold && !_showReflections =>
+        pendingPa.where((p) => !reflections.contains(p)).toList(growable: false),
       UnifiedTaskFilter.pending => pendingPa,
       UnifiedTaskFilter.inProgress => const <PaProposal>[],
       UnifiedTaskFilter.waiting => const <PaProposal>[],
@@ -723,12 +733,19 @@ class _PaCockpitScreenState extends ConsumerState<PaCockpitScreen> {
             ],
           ),
         ),
+        if (canFold)
+          TextButton.icon(
+            key: const ValueKey('pa-toggle-reflections'),
+            icon: Icon(_showReflections ? Icons.expand_less : Icons.expand_more),
+            label: Text(chipLabel(s.alter.daily, reflections.length)),
+            onPressed: () => setState(() => _showReflections = !_showReflections),
+          ),
         Expanded(
           child: isInitialLoading
               ? const Center(child: CircularProgressIndicator())
               : RefreshIndicator(
                   onRefresh: _refreshAll,
-                  child: visibleProposals.isEmpty && visibleBotTasks.isEmpty
+                  child: !canFold && visibleProposals.isEmpty && visibleBotTasks.isEmpty
                       ? ListView(
                           physics: const AlwaysScrollableScrollPhysics(),
                           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),

@@ -197,6 +197,7 @@ async fn alter_ego_local_documents_and_review() {
     assert_eq!(resource(&hub, "files/SOP.md", None).unwrap()["content"], sop_before);
     assert!(!fs::read_to_string(dir.join("SOP.md")).unwrap().contains("本地优先"));
     let proposals = ext::pa_proposals(&hub, true).unwrap();
+    assert!(ext::pa_open_tasks(&hub).is_empty());
     let smell = proposals.iter().find(|p| p.category == "architecture_smell").unwrap();
     assert!(smell.evidence.contains("fix: a"));
     let dod = proposals.iter().find(|p| p.category == "verification_dod").unwrap();

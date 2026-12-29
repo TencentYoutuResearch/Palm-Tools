@@ -28,7 +28,7 @@ export {
   PA_EVOLUTION_CATEGORY_LABELS,
   PA_STYLES,
   paPendingTotal, paOfflineQueueCount,
-  paInboxReviewCount,
+  paInboxReviewCount, isPaReflection,
   buildTasteSlotUpdate,
   buildDodRulesUpdate,
   paReviewPayload,
@@ -754,4 +754,14 @@ test('partner cards hide workspace IDs and sidebar stays single-line', () => {
   const id = 'de211275-0000-4000-9000-0123456789ab'
   assert.equal(mod.collectPaMentionItems([{ device_id: 'pc', workspaces: [id] }]).length, 0)
   assert.match(source, /kode-pa-sidebar-badge/)
+})
+
+test('PA counts a mirrored proposal once and distinguishes daily fixes from other DoD reviews', () => {
+  const state = { pending_proposals_count: 2, snapshot: { pending_proposals: ['a', 'b'] } }
+  assert.equal(mod.paInboxReviewCount(state, [{ id: 'a' }, { id: 'c' }]), 3)
+  const proposal = { category: 'verification_dod', evidence: { commits: [{}] } }
+  assert.ok(mod.isPaReflection({ id: 'task-pa-a', payload: { proposal } }))
+  assert.ok(mod.isPaReflection({ id: 'task-pa-b', category: 'architecture_smell', payload: proposal }))
+  assert.ok(!mod.isPaReflection({ id: 'task-pa-c', category: 'verification_dod', payload: { evidence: [] } }))
+  assert.ok(!mod.isPaReflection({ id: 'manual', payload: proposal }))
 })
