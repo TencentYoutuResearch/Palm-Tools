@@ -505,7 +505,7 @@ test('P2 fixes: integration-hub Cancel button has type=button, BotSessionsSectio
   assert.match(stylesSource, /\.kode-git-row-actions\{[^}]*opacity:0;pointer-events:none;/)
   assert.match(stylesSource, /\.kode-git-row:hover \.kode-git-row-actions,\.kode-git-row\.is-selected \.kode-git-row-actions,\.kode-git-row:focus-within \.kode-git-row-actions,\.kode-git-row\.is-confirming \.kode-git-row-actions\{opacity:1;pointer-events:auto\}/)
   assert.match(stylesSource, /@media\(hover:none\)\{[\s\S]*\.kode-bots-header-actions,\.kode-worktrees-header-actions,\.kode-git-row-actions\{opacity:1;pointer-events:auto\}/)
-  assert.match(stylesSource, /@media\(hover:none\)\{[\s\S]*\.kode-bot-line:not\(:hover\):not\(:focus-within\)>\.kode-bot-pin:not\(\[aria-pressed=true\]\)\{opacity:1;pointer-events:auto\}/)
+  assert.match(stylesSource, /@media\(hover:none\)\{[\s\S]*\.kode-bot-line>\.kode-bot-pin\{opacity:1;pointer-events:auto\}[\s\S]*\.kode-bot-line \.kode-bot-time,\.kode-bot-line \.kode-pin-inline\{opacity:0\}/)
 })
 
 const CHROME_PATH = resolveChrome()
