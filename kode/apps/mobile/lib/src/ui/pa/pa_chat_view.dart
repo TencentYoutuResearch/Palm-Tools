@@ -16,6 +16,10 @@ import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/api_client.dart';
+import '../../protocol/attachments.dart';
+import '../../storage/attachment_previews.dart';
+import '../sessions/attachment_views.dart';
+import '../sessions/composer_attachments.dart';
 import '../../l10n/app_strings.dart';
 import '../../protocol/pa.dart';
 import '../../protocol/protocol.dart';
@@ -43,7 +47,15 @@ import 'pa_runtime_sheet.dart';
 Map<String, dynamic> _messagePayload(Map<String, dynamic> source) {
   final data = Map<String, dynamic>.of(source);
   if (data['role'] != 'user' || data['relay'] is Map) return data;
-  final text = data['text'] as String? ?? '';
+  final text = (data['text'] as String? ?? '')
+      .replaceAll(
+        RegExp(
+          r'<(pa-profile-delta|pa-profile-full|pa-task-reconcile|pa-reflection)\b[^>]*>[\s\S]*?</\1>\s*',
+        ),
+        '',
+      )
+      .replaceFirst(RegExp(r'^Proposal context:[^\r\n]*(?:\r?\n\s*|$)'), '');
+  data['text'] = text;
   if (!text.startsWith('Kode session message ')) return data;
   final head = RegExp(
     r'^Kode session message \S+ from (\S+?)(?: \(reply to ([^)]+)\))?:\r?\n',
@@ -101,12 +113,16 @@ typedef _PaMentionCandidate = ({
 class PaChatStreamView extends ConsumerStatefulWidget {
   const PaChatStreamView({
     super.key,
+    this.reviewCount = 0,
+    this.onReview,
     this.contextProposal,
     this.onClearContextProposal,
     this.pendingMention,
     this.onMentionConsumed,
   });
 
+  final int reviewCount;
+  final VoidCallback? onReview;
   final PaProposal? contextProposal;
   final VoidCallback? onClearContextProposal;
   final PaMentionDraft? pendingMention;
@@ -117,6 +133,36 @@ class PaChatStreamView extends ConsumerStatefulWidget {
 }
 
 class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
+  late final _mainFiles = ComposerAttachments(
+    () => ref.read(apiClientProvider),
+  );
+  ComposerAttachments? _privateFiles;
+
+  bool get _primaryOffline {
+    final state = ref.read(paStateProvider).valueOrNull?.data;
+    final primary = state?.paState.primaryDeviceId;
+    return state != null &&
+        state.devices.isNotEmpty &&
+        !state.devices.any(
+          (device) =>
+              device.online && (primary == null || primary == device.deviceId),
+        );
+  }
+
+  Future<void> _pickFiles(ComposerAttachments files) async {
+    final picked = await pickComposerAttachments(
+      context,
+      limit: files.remaining,
+    );
+    if (!mounted || files != (_privateFiles ?? _mainFiles)) return;
+    final error = await files.addAll(picked);
+    if (mounted && error != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error)));
+    }
+  }
+
   static const double _bottomThreshold = 60;
   static const int _historyLimit = 1000;
 
@@ -208,6 +254,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     _wsSub?.close();
     _liveFlushTimer?.cancel();
     _pendingEvents.clear();
+    _mainFiles.dispose();
+    _privateFiles?.dispose();
     _chatCtrl.dispose();
     _chatFocus.dispose();
     _scrollCtrl.dispose();
@@ -651,6 +699,11 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           ts: env.ts,
           payload: _messagePayload(env.payload),
         );
+        if (incoming.payload['role'] == 'user' &&
+            incoming.payload['text'] == '' &&
+            incoming.payload['relay'] == null) {
+          break;
+        }
         _upsert(incoming);
         break;
       case 'tool_use':
@@ -846,9 +899,27 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     if (_listening) {
       await _dictation.stop();
     }
+    if (!mounted) return;
     final text = _chatCtrl.text.trim();
-    if (text.isEmpty || _sending) return;
     final privateId = ref.read(paIncognitoProvider);
+    final files = privateId == null ? _mainFiles : _privateFiles;
+    if (files != null &&
+        !files.isEmpty &&
+        privateId == null &&
+        _primaryOffline) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppStrings.of(context).paAttachmentsOffline)),
+      );
+      return;
+    }
+    if (files == null ||
+        (text.isEmpty && files.isEmpty) ||
+        _sending ||
+        files.uploading ||
+        files.failed) {
+      return;
+    }
+    final attachments = files.references;
     final mode = _running ? (steer ? 'steer' : 'queue') : null;
     final contextProposal = widget.contextProposal;
     final targetDeviceId = _targetDeviceId;
@@ -867,13 +938,20 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     _scrollToBottom();
     try {
       if (privateId != null) {
-        await ref.read(apiClientProvider)!.sendIncognito(privateId, text, mode);
+        await ref
+            .read(apiClientProvider)!
+            .sendIncognito(privateId, text, mode, attachments: attachments);
         if (mounted && ref.read(paIncognitoProvider) == privateId) {
+          files.commit(privateId);
           setState(
             () => _privateEntries.add(
               PaChatEntry(
                 clientMsgId: ApiClient.newRequestId(),
-                text: text,
+                text: [
+                  text,
+                  for (final file in attachments)
+                    'Attached file: ${file["path"]}',
+                ].where((v) => v != '').join('\n'),
                 status: 'dispatched',
                 createdAt: DateTime.now(),
                 sessionId: privateId,
@@ -886,6 +964,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       final receipt = await ref
           .read(paChatProvider.notifier)
           .send(
+            attachments: attachments,
             mode: mode,
             text: text,
             contextProposal: contextProposal,
@@ -896,6 +975,9 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                 ? preferred?.reasoningEffort
                 : null,
           );
+      if (mounted && receipt != null && attachments.isNotEmpty) {
+        files.commit(receipt.sessionId ?? 0);
+      }
       if (mounted && receipt?.sessionId != null) {
         if (ref.read(paIncognitoProvider) == null) {
           _bindSession(receipt!.sessionId);
@@ -1176,6 +1258,8 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
     });
 
     ref.listen<int?>(paIncognitoProvider, (old, next) {
+      _privateFiles?.dispose();
+      _privateFiles = null;
       if (next != null) {
         _mainDraft = _chatCtrl.text;
         _savedOffset = _scrollCtrl.hasClients ? _scrollCtrl.offset : 0;
@@ -1186,6 +1270,17 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
       }
     });
     final privateId = ref.watch(paIncognitoProvider);
+    final files = privateId == null
+        ? _mainFiles
+        : (_privateFiles ??= ComposerAttachments(
+            () => ref.read(apiClientProvider),
+            privateId: privateId,
+          ));
+    final offlineCount = ref.watch(
+      paStateProvider.select(
+        (v) => v.valueOrNull?.data?.pendingInboxCount ?? 0,
+      ),
+    );
     final compact = privateId == null
         ? (_compact ??
               ref.watch(paStateProvider).valueOrNull?.data?.compactStatus)
@@ -1348,31 +1443,11 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             key: const ValueKey('pa-incognito-banner'),
             color: colors.surfaceContainerHighest,
             padding: const EdgeInsets.all(8),
-            child: Row(
-              children: [
-                const Icon(Icons.visibility_off_outlined, size: 16),
-                const SizedBox(width: 8),
-                Expanded(child: Text(s.paPrivateSessionSubtitle)),
-                TextButton(
-                  onPressed: () async {
-                    try {
-                      await ref
-                          .read(apiClientProvider)!
-                          .endPaIncognito(privateId);
-                      if (mounted) {
-                        ref.read(paIncognitoProvider.notifier).setSession(null);
-                      }
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(
-                          context,
-                        ).showSnackBar(SnackBar(content: Text('$e')));
-                      }
-                    }
-                  },
-                  child: Text(s.paReturnMain),
-                ),
-              ],
+            width: double.infinity,
+            child: Text(
+              s.paPrivateSessionSubtitle,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
         if (compact != null)
@@ -1568,6 +1643,31 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
             fetchedSession: fetched,
             onOpenSession: _openTargetSession,
           ),
+        if (privateId == null && offlineCount > 0)
+          Text(
+            s.paOfflineQueue(offlineCount),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        if (privateId == null &&
+            widget.contextProposal == null &&
+            widget.reviewCount > 0)
+          Center(
+            child: GlassSurface(
+              radius: 999,
+              blur: false,
+              subtle: true,
+              child: SizedBox(
+                height: 30,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  onPressed: widget.onReview,
+                  child: Text(s.paReviewInbox(widget.reviewCount)),
+                ),
+              ),
+            ),
+          ),
         if (privateId == null && widget.contextProposal != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
@@ -1639,6 +1739,11 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                ListenableBuilder(
+                  listenable: files,
+                  builder: (_, _) =>
+                      ComposerAttachmentStrip(attachments: files),
+                ),
                 VoiceFeedbackTransition(
                   listening: _listening,
                   hasError: _speechError != null,
@@ -1654,6 +1759,24 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
                 ),
                 Row(
                   children: [
+                    IconButton(
+                      key: const ValueKey('pa-attach'),
+                      icon: const Icon(Icons.attach_file),
+                      tooltip: s.paAddAttachments,
+                      onPressed: _sending
+                          ? null
+                          : () {
+                              if (privateId == null && _primaryOffline) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(s.paAttachmentsOffline),
+                                  ),
+                                );
+                                return;
+                              }
+                              _pickFiles(files);
+                            },
+                    ),
                     if (privateId == null)
                       Tooltip(
                         message: s.paMentionTriggerTooltip,
@@ -1945,6 +2068,7 @@ class _PaChatStreamViewState extends ConsumerState<PaChatStreamView> {
           );
         }
         return _PaMessageBubble(
+          privatePreviews: _privateFiles?.privatePreviews,
           role: item.payload['role'] as String? ?? 'assistant',
           text: item.payload['text'] as String? ?? '',
           streaming: item.payload['streaming'] == true,
@@ -1984,6 +2108,7 @@ class _PaMessageBubble extends StatelessWidget {
     this.turnDurationMs,
     this.localStatus,
     this.contextProposalTitle,
+    this.privatePreviews,
     this.onOpenLink,
   });
 
@@ -1994,6 +2119,7 @@ class _PaMessageBubble extends StatelessWidget {
   final int? turnDurationMs;
   final String? localStatus;
   final String? contextProposalTitle;
+  final Map<String, AttachmentPreview>? privatePreviews;
   final MessageMarkdownCache markdownCache;
   final ValueChanged<String>? onOpenLink;
 
@@ -2073,6 +2199,10 @@ class _PaMessageBubble extends StatelessWidget {
     final dark = colors.brightness == Brightness.dark;
 
     if (role == 'user') {
+      final message = splitAttachmentMessage(
+        text,
+        privatePaths: privatePreviews?.keys.toSet() ?? const {},
+      );
       final isQueuedOffline = localStatus == 'queued_offline';
       final isFailed = localStatus == 'failed';
       final statusLabel = switch (localStatus) {
@@ -2142,14 +2272,20 @@ class _PaMessageBubble extends StatelessWidget {
                         ),
                         const SizedBox(height: 4),
                       ],
-                      Text(
-                        text,
-                        style: TextStyle(
-                          fontSize: 14,
-                          height: 1.45,
-                          color: colors.onSurface,
+                      if (message.attachments.isNotEmpty)
+                        MessageAttachments(
+                          attachments: message.attachments,
+                          privatePreviews: privatePreviews,
                         ),
-                      ),
+                      if (message.text.isNotEmpty)
+                        Text(
+                          message.text,
+                          style: TextStyle(
+                            fontSize: 14,
+                            height: 1.45,
+                            color: colors.onSurface,
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -2609,7 +2745,7 @@ class _PaChatDispatchesSlot extends ConsumerWidget {
       activeSessionId: activeSessionId,
       sessions: sessions,
     );
-    if (items.isEmpty) return const SizedBox.shrink();
+    if (!items.any((item) => item.active)) return const SizedBox.shrink();
     return PaActiveDispatchesBar(
       items: items,
       onTap: () => showPaDispatchesSheet(

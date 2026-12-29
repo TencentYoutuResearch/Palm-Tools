@@ -30,7 +30,7 @@ function recoveryPanel(host, capabilities, fetcher = async () => new Response('{
   let retried = 0
   const settings = { request: () => new Promise(resolve => pending.push(resolve)), retry: () => retried++ }
   states[0] = { current: 'local', hosts: [], ...capabilities }
-  return { render() { cursor = 0; return window.recoveryPanel({ host, settings }) }, pending, retried: () => retried }
+  return { window, render() { cursor = 0; return window.recoveryPanel({ host, settings }) }, pending, retried: () => retried }
 }
 function descendants(node) { return !node || typeof node !== 'object' ? [] : [node, ...(node.children ?? []).flat(Infinity).flatMap(descendants)] }
 function textOf(node) { return node == null || typeof node === 'boolean' ? '' : typeof node === 'object' ? (node.children ?? []).map(textOf).join(' ') : String(node) }
@@ -263,5 +263,20 @@ for (const matchingIdentity of [true, false]) test(`detached worker relaunches t
   } finally {
     for (const child of [worker, parent, backend]) if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('manual reconnect asks the desktop to resolve local DSH only and falls back on older shells', async () => {
+  for (const host of ['local', 'remote']) {
+    const panel = recoveryPanel(host, {})
+    const calls = []
+    panel.window.kodeHost = { request: async action => calls.push(action) }
+    const click = () => descendants(panel.render()).find(node => textOf(node) === '重新连接').props.onClick()
+    await click()
+    assert.deepEqual(calls, host === 'local' ? ['reconnect-local-dsh'] : [])
+    assert.equal(panel.retried(), host === 'local' ? 0 : 1)
+    panel.window.kodeHost.request = async () => { throw new Error('unsupported') }
+    await click()
+    assert.equal(panel.retried(), host === 'local' ? 1 : 2)
   }
 })

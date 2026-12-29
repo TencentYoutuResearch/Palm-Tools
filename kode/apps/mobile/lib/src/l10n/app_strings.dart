@@ -110,6 +110,15 @@ class AppStrings {
   String get paTitle => 'PA';
   String get paTabChat => _zh ? '对话' : 'Chat';
   String get paTabInbox => _zh ? '待拍板' : 'Inbox';
+  String get paAttachmentsOffline => _zh
+      ? '主设备离线时暂不支持发送附件'
+      : 'Attachments are unavailable while the primary device is offline';
+  String get paAddAttachments => _zh ? '添加附件' : 'Add attachments';
+  String paOfflineQueue(int n) => _zh
+      ? '$n 条消息离线排队中，主设备恢复在线后自动派发'
+      : '$n messages queued until the primary device reconnects';
+  String paReviewInbox(int n) =>
+      _zh ? '收件箱有 $n 条待处理 · 去处理 →' : '$n pending in Inbox · Review →';
   String get paTabTasks => _zh ? '任务' : 'Tasks';
   String get paTabPartners => _zh ? '伙伴' : 'Partners';
   String get paTabStandards => _zh ? '偏好与标准' : 'Preferences & Standards';
@@ -143,7 +152,11 @@ class AppStrings {
   String get paActiveThreads => _zh ? '活跃主线' : 'Active Threads';
   String get paEpisodes => _zh ? '蒸馏记录' : 'Distilled Episodes';
   String get paIncognito => _zh ? '无痕会话' : 'Incognito chat';
-  String get paReturnMain => _zh ? '回到主线' : 'Return to main chat';
+  String get paIncognitoActive => _zh ? '无痕中' : 'Incognito';
+  String get paExitIncognito => _zh ? '退出无痕' : 'Exit incognito';
+  String get paExitIncognitoHint => _zh
+      ? '退出无痕会话并返回主线（临时记录将被清除）'
+      : 'Exit incognito and return to the main chat. Temporary history will be cleared.';
   String get paAutoEmpty => _zh
       ? '使用中自动沉淀，无需手动填写'
       : 'Preferences are learned as you work. No setup needed.';
@@ -165,7 +178,9 @@ class AppStrings {
   };
   String get paPrivateSession => _zh ? '私密会话' : 'Private Session';
   String get paPrivateSessionSubtitle =>
-      _zh ? '不参与记忆提炼与 PA 活动记录' : 'Excluded from memory extraction and PA activity logs';
+      _zh
+      ? '当前为无痕会话 · 不参与记忆提炼与活动记录，退出后自动清除'
+      : 'Incognito chat · Excluded from memory and activity logs. History clears on exit.';
   String get paEntryDefaultSubtitle =>
       _zh ? '随时对话、拍板提案或查看伙伴进度' : 'Chat, review proposals, or check partners';
   String paEntryStatusPending(int sopCount, int pendingCount) => _zh

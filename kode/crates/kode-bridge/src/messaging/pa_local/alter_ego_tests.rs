@@ -184,7 +184,7 @@ async fn alter_ego_local_documents_and_review() {
     let (status, report) = run(false).await;
     assert_eq!(status, 200, "{report}");
     assert_eq!(report["summary"]["rework_wasted_tokens"], 70);
-    assert_eq!(report["summary"]["proposals_created_count"], 2);
+    assert_eq!(report["summary"]["proposals_created_count"], 0);
     assert_eq!(report["summary"]["sop_updates_count"], 0);
     assert!(report["digest"].to_string().len() <= 8192);
     assert!(report["markdown"].as_str().unwrap().contains("四维 Token"));
@@ -197,14 +197,10 @@ async fn alter_ego_local_documents_and_review() {
     assert_eq!(resource(&hub, "files/SOP.md", None).unwrap()["content"], sop_before);
     assert!(!fs::read_to_string(dir.join("SOP.md")).unwrap().contains("本地优先"));
     let proposals = ext::pa_proposals(&hub, true).unwrap();
-    let smell = proposals.iter().find(|p| p.category == "architecture_smell").unwrap();
-    assert!(smell.evidence.contains("fix: a"));
-    let dod = proposals.iter().find(|p| p.category == "verification_dod").unwrap();
-    assert!(dod.payload["config"][0]["rule"].as_str().unwrap().contains("验收"));
+    assert!(ext::pa_open_tasks(&hub).is_empty());
+    assert!(proposals.is_empty());
+    assert_eq!(report["pre_review"][0]["outcome"], "reject");
     assert_eq!(run(false).await.1["summary"]["proposals_created_count"], 0);
-    ext::pa_review(&hub, &dod.id, "approve_once", None).unwrap();
-    assert_eq!(hub.store.document("pa-dod").unwrap()["value"][0]["rule"], dod.payload["config"][0]["rule"]);
-    ext::pa_review(&hub, &smell.id, "approve_once", None).unwrap();
 }
 
 #[tokio::test]

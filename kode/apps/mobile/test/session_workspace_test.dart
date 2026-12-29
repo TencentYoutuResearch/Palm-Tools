@@ -38,6 +38,7 @@ class _Api extends ApiClient {
   @override
   Future<String> uploadAttachment(
     File file, {
+    int? privateId,
     required String name,
     void Function(double progress)? onProgress,
     CancelToken? cancelToken,

@@ -88,6 +88,7 @@ test('journal work precedes legacy discovery and later boots retry only unreadab
   const root = await mkdtemp(join(tmpdir(), 'kode-restart-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const file = join(root, 'restart.json')
+  let clock = Date.now()
   await writeFile(file, '{"saved":true}')
   await writeFile(`${file}.discovery-v1.json`, '{"recentSince":null,"pending":[null]}')
   const calls = [], warnings = [], listed = Promise.withResolvers(), releaseList = Promise.withResolvers(), stopped = new AbortController()
@@ -108,7 +109,7 @@ test('journal work precedes legacy discovery and later boots retry only unreadab
   }, logger: { warn: message => warnings.push(message) } }
   const backend = { call: async () => ({ auto_resume_interrupted: true }) }
   const restore = async () => {
-    const service = new RestartResume(ctx, backend, file); await service.load(); await service.recover(stopped.signal)
+    const service = new RestartResume(ctx, backend, file, { now: () => clock }); await service.load(); await service.recover(stopped.signal)
   }
   const firstBoot = restore()
   await Promise.race([listed.promise, firstBoot])
@@ -119,6 +120,9 @@ test('journal work precedes legacy discovery and later boots retry only unreadab
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { saved: true }, 'keep the legacy intent format')
   await writeFile(file, '{}')
   calls.length = 0
+  await restore()
+  assert.deepEqual(calls, [], 'an immediately restarted Host respects the retry backoff')
+  clock += 61_000
   await restore()
   assert.deepEqual(calls, ['inspect:retry'])
   calls.length = 0
@@ -300,13 +304,17 @@ test('a continuation that failed before its first step is reported as such, with
   assert.equal(lastTurnInterruption([start, end({ kind: 'error', error: { code: 'NATIVE_AGENT', message: 'network failed' } })]), undefined, 'an ordinary error is not a restart')
 })
 
-test('a session Kode could not continue is reported to Kode once per boot, and a failed report only warns', async t => {
+test('a session Kode could not continue is reported with a stable error fingerprint, and a failed report only warns', async t => {
   const root = await mkdtemp(join(tmpdir(), 'kode-restart-report-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const file = join(root, 'restart.json'), calls = [], warnings = []
   await writeFile(file, JSON.stringify({ stuck: true, broken: true }))
   const backend = { call: async (path, body) => {
-    if (path.endsWith('/resume-failed')) { calls.push(body); if (body.session_id === 'broken') throw new Error('bridge offline') }
+    if (path.startsWith('/api/v1/messaging/runtime/resume-failed')) {
+      calls.push({ body, attempt: Number(new URL(path, 'http://kode').searchParams.get('attempt')) })
+      if (body.session_id === 'broken') throw new Error('bridge offline')
+    }
+    if (path === '/api/v1/messaging/runtime/recovery-check') return { blocked: [] }
     return { auto_resume_interrupted: true }
   } }
   const ctx = { agents: { get: () => undefined }, sessionController: { inspect: async () => ({ events: [start] }), resolveAgent: async id => ({ error: { message: `cannot open ${id}` } }) },
@@ -315,8 +323,8 @@ test('a session Kode could not continue is reported to Kode once per boot, and a
   await service.load()
   await service.recover(new AbortController().signal)
   assert.deepEqual(calls, [
-    { runtime: 'dsh', session_id: 'stuck', error: 'cannot open stuck', boot: service.bootTime },
-    { runtime: 'dsh', session_id: 'broken', error: 'cannot open broken', boot: service.bootTime },
+    { body: { runtime: 'dsh', session_id: 'stuck', error: 'cannot open stuck', boot: service.bootTime }, attempt: 0 },
+    { body: { runtime: 'dsh', session_id: 'broken', error: 'cannot open broken', boot: service.bootTime }, attempt: 0 },
   ])
   assert.deepEqual(warnings, [
     'Kode could not continue interrupted session %s: %s stuck cannot open stuck',
@@ -324,4 +332,195 @@ test('a session Kode could not continue is reported to Kode once per boot, and a
     'Kode could not report the unfinished resume of session %s: %s broken bridge offline',
   ])
   assert.deepEqual(service.records, { stuck: true, broken: true }, 'a failed continuation is retried at the next boot')
+})
+
+test('terminal tasks and lifecycle states are dropped before inspect or resume', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-terminal-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'restart.json')
+  await writeFile(file, JSON.stringify({ 'task-cancelled': true, 'lifecycle-done': true, normal: true }))
+  await writeFile(`${file}.discovery-v1.json`, JSON.stringify({
+    recentSince: null,
+    pending: ['pending-cancelled', 'pending-done'],
+    checkedResumeFailures: true,
+  }))
+  const inspected = [], queued = [], blocked = new Set(['task-cancelled', 'lifecycle-done', 'pending-cancelled', 'pending-done'])
+  const backend = { call: async (path, body) => {
+    if (path === '/api/v1/messaging/runtime/recovery-check') {
+      return { blocked: body.session_ids.filter(id => blocked.has(id)).map(session_id => ({ session_id, reason: 'terminal' })) }
+    }
+    return { auto_resume_interrupted: true }
+  } }
+  const ctx = {
+    agents: { get: () => undefined },
+    sessionController: {
+      inspect: async id => { inspected.push(id); return { events: [start] } },
+      resolveAgent: async id => ({
+        agent: {
+          status: 'idle', inbox: { nextTurn: [], nextStep: [] },
+          followup: () => queued.push(id), session: {}, ctx: { parallel: async () => {} },
+        },
+      }),
+    },
+    logger: { warn: message => assert.fail(message) },
+  }
+  const service = new RestartResume(ctx, backend, file)
+  await service.load()
+  await service.recover(new AbortController().signal)
+  assert.deepEqual(inspected, ['normal'])
+  assert.deepEqual(queued, ['normal'])
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { normal: true })
+  assert.deepEqual(JSON.parse(await readFile(`${file}.discovery-v1.json`, 'utf8')).pending, [])
+})
+
+test('a corrupt session log is quarantined once while an ordinary interrupted session still resumes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-quarantine-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'restart.json')
+  await writeFile(file, JSON.stringify({ corrupt: true, normal: true }))
+  const inspected = [], queued = [], reports = []
+  const backend = { call: async (path, body) => {
+    if (path.startsWith('/api/v1/messaging/runtime/resume-failed')) { reports.push(body); return { ok: true } }
+    if (path === '/api/v1/messaging/runtime/recovery-check') return { blocked: [] }
+    return { auto_resume_interrupted: true }
+  } }
+  const ctx = {
+    agents: { get: () => undefined },
+    sessionController: {
+      inspect: async id => {
+        inspected.push(id)
+        if (id === 'corrupt') {
+          throw Object.assign(new Error('stored log is corrupt: SessionFormatError: tool/result broken'), { name: 'SessionFormatError' })
+        }
+        return { events: [start] }
+      },
+      resolveAgent: async () => ({
+        agent: {
+          status: 'idle', inbox: { nextTurn: [], nextStep: [] },
+          followup: () => queued.push('normal'), session: {}, ctx: { parallel: async () => {} },
+        },
+      }),
+    },
+    logger: { warn: () => {} },
+  }
+  const first = new RestartResume(ctx, backend, file)
+  await first.load()
+  await first.recover(new AbortController().signal)
+  assert.deepEqual(inspected, ['corrupt', 'normal'])
+  assert.deepEqual(queued, ['normal'])
+  assert.equal(reports.length, 1)
+  assert.match(reports[0].error, /stored log is corrupt/)
+  assert.deepEqual(first.records, { normal: true })
+  const quarantined = JSON.parse(await readFile(`${file}.recovery-v1.json`, 'utf8'))
+  assert.equal(quarantined.failures.corrupt.permanent, true)
+  assert.equal(quarantined.failures.corrupt.quarantined, true)
+  assert.match(quarantined.failures.corrupt.fingerprint, /^[0-9a-f]{16}$/)
+
+  await first.status({ id: 'normal', status: 'idle', session: { snapshotEvents: () => [start, end({ kind: 'completed' })] } })
+  inspected.length = 0
+  const second = new RestartResume(ctx, backend, file)
+  await second.load()
+  await second.recover(new AbortController().signal)
+  assert.deepEqual(inspected, [], 'a quarantined corrupt log is not read again on the next boot')
+  assert.equal(reports.length, 1, 'the same permanent failure does not notify again')
+})
+
+test('transient failures back off, report once per fingerprint, and stop after bounded attempts', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-backoff-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'restart.json')
+  let clock = 10_000_000
+  await writeFile(file, JSON.stringify({ retry: true }))
+  let inspections = 0
+  const reports = []
+  const backend = { call: async (path, body) => {
+    if (path.startsWith('/api/v1/messaging/runtime/resume-failed')) { reports.push(body); return { ok: true } }
+    if (path === '/api/v1/messaging/runtime/recovery-check') return { blocked: [] }
+    return { auto_resume_interrupted: true }
+  } }
+  const ctx = {
+    agents: { get: () => undefined },
+    sessionController: {
+      inspect: async () => { inspections += 1; throw new Error('temporary storage error') },
+      resolveAgent: async () => ({ error: { message: 'unexpected' } }),
+    },
+    logger: { warn: () => {} },
+  }
+  const boot = async () => {
+    const service = new RestartResume(ctx, backend, file, { now: () => clock })
+    await service.load()
+    await service.recover(new AbortController().signal)
+  }
+  await boot()
+  assert.equal(inspections, 1)
+  assert.equal(reports.length, 1)
+  await boot()
+  assert.equal(inspections, 1, 'an immediate restart does not retry inside the backoff window')
+  clock += 61_000
+  await boot()
+  assert.equal(inspections, 2)
+  assert.equal(reports.length, 1, 'the same session and error fingerprint is not notified again')
+  clock += 3_600_001
+  await boot()
+  assert.equal(inspections, 3)
+  assert.equal(reports.length, 1)
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {}, 'the third failure quarantines and clears intent')
+  const recovery = JSON.parse(await readFile(`${file}.recovery-v1.json`, 'utf8'))
+  assert.equal(recovery.failures.retry.quarantined, true)
+  await boot()
+  assert.equal(inspections, 3, 'quarantined transient failures are not retried on later boots')
+})
+
+test('an explicit manual retry clears quarantine and reports with a new attempt', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-manual-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'restart.json')
+  await writeFile(file, JSON.stringify({ corrupt: true }))
+  const reports = []
+  const backend = { call: async (path, body) => {
+    if (path.startsWith('/api/v1/messaging/runtime/resume-failed')) {
+      reports.push({ body, attempt: Number(new URL(path, 'http://kode').searchParams.get('attempt')) })
+      return { ok: true }
+    }
+    if (path === '/api/v1/messaging/runtime/recovery-check') return { blocked: [] }
+    return { auto_resume_interrupted: true }
+  } }
+  const ctx = {
+    agents: { get: () => undefined },
+    sessionController: {
+      inspect: async () => { throw Object.assign(new Error('stored log is corrupt: SessionFormatError: broken'), { name: 'SessionFormatError' }) },
+      resolveAgent: async () => ({ error: { message: 'unexpected' } }),
+    },
+    logger: { warn: () => {} },
+  }
+  const service = new RestartResume(ctx, backend, file)
+  await service.load()
+  await service.recover(new AbortController().signal)
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].attempt, 0)
+  await service.retry('corrupt', new AbortController().signal)
+  assert.equal(reports.length, 2)
+  assert.equal(reports[1].attempt, 1)
+  const recovery = JSON.parse(await readFile(`${file}.recovery-v1.json`, 'utf8'))
+  assert.equal(recovery.generations.corrupt, 1)
+  assert.equal(recovery.failures.corrupt.generation, 1)
+})
+
+test('forget removes restart intent, discovery pending and quarantine state', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-restart-forget-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, 'restart.json')
+  await writeFile(file, JSON.stringify({ closed: true }))
+  await writeFile(`${file}.discovery-v1.json`, JSON.stringify({ recentSince: null, pending: ['closed'], checkedResumeFailures: true }))
+  await writeFile(`${file}.recovery-v1.json`, JSON.stringify({
+    version: 1,
+    failures: { closed: { fingerprint: 'abc', quarantined: true, generation: 0 } },
+    generations: {},
+  }))
+  const service = new RestartResume({ logger: {} }, { call: async () => ({ auto_resume_interrupted: true }) }, file)
+  await service.load()
+  assert.equal(await service.forget('closed'), true)
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {})
+  assert.deepEqual(JSON.parse(await readFile(`${file}.discovery-v1.json`, 'utf8')).pending, [])
+  assert.deepEqual(JSON.parse(await readFile(`${file}.recovery-v1.json`, 'utf8')).failures, {})
 })

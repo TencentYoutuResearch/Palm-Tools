@@ -136,3 +136,27 @@ test('--main rejects a base_sha that is not the commit main names', t => {
   assert.equal(check(['--body', body(base)]), 0, 'without --main the base is not compared');
   assert.equal(check(['--body', body('0123456789abcdef0123456789abcdef01234567'), '--main', 'HEAD']), 1, 'a base that names no commit fails');
 })
+
+test('Draft only warns even in strict mode, ready feature PRs fail', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'kode-ready-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const event = join(dir, 'event.json');
+  const args = ['--event', event, '--strict'];
+  for (const draft of [true, false]) {
+    writeFileSync(event, JSON.stringify({ pull_request: { title: 'feat: new API', draft, body: '' } }));
+    assert.equal(main(args, {}), draft ? 0 : 1);
+    assert.match(capture(args), draft ? /::warning/ : /::error/);
+  }
+});
+
+test('shared Rust consumers and closure commands apply independently of title', () => {
+  for (const name of ['memory', 'core', 'protocol', 'relay-protocol']) {
+    const paths = ['kode/crates/kode-' + name + '/src/lib.rs'];
+    assert.equal(evaluateBody(complete, 'feat: API', paths).missing.length, 2);
+    for (const command of ['node scripts/verify.mjs', 'cargo check --workspace', 'cargo test --features kode-cli/desktop-engine']) {
+      const body = complete.replace('git diff --check', command).replace('## Release Note', 'Consumers: CLI\n## Release Note');
+      assert.equal(evaluateBody(body, 'feat: API', paths).ok, true);
+    }
+  }
+  assert.equal(evaluateBody(complete, '', ['kode/crates/kode-cli/src/main.rs']).missing.length, 1);
+});

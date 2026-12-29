@@ -55,6 +55,9 @@ pub(crate) async fn incognito(
 
 #[derive(Deserialize)]
 pub(crate) struct PrivateInput {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<kode_relay_protocol::PaAttachmentRef>,
+    #[serde(default)]
     text: String,
     mode: Option<String>,
 }
@@ -66,13 +69,17 @@ pub(crate) async fn incognito_message(
     if !OWNERS.read().contains_key(&id) || !ctx.sessions.lock().contains_key(&id) {
         return Err(ApiError::NotFound("Unknown private session".into()));
     }
-    if input.text.trim().is_empty() || input.text.len() > 65536 {
+    if (input.text.trim().is_empty() && input.attachments.is_empty()) || input.text.len() > 65536 {
         return Err(ApiError::BadRequest("Invalid text".into()));
+    }
+    if !input.attachments.is_empty() {
+        with_private_root(id, |root| crate::attachments::validate(root, &input.attachments))??;
     }
     crate::hosted_sessions::post_input_route(
         Extension(ctx),
         Path(id.to_string()),
         Json(crate::InputReq {
+            attachments: input.attachments,
             text: Some(input.text),
             bytes_b64: None,
             mode: input.mode,
@@ -292,6 +299,7 @@ pub(crate) async fn reconcile(
         Extension(ctx.clone()),
         Path(key),
         Json(crate::InputReq {
+            attachments: vec![],
             text: Some(prompt),
             bytes_b64: None,
             mode: Some("queue".into()),
@@ -390,6 +398,81 @@ pub(in crate::messaging) async fn learn(hub: &Hub, session: &str, quote: &str, e
         }),
     )
     .await;
+}
+
+// Keep the read guard throughout I/O so a late chunk cannot recreate a closed TempDir.
+fn with_private_root<T>(id: u64, f: impl FnOnce(&std::path::Path) -> T) -> Result<T, ApiError> {
+    let dirs = PRIVATE_DIRS.read();
+    let dir = dirs
+        .get(&id)
+        .ok_or_else(|| ApiError::NotFound("Unknown private session".into()))?;
+    Ok(f(&dir.path().join("attachments")))
+}
+
+pub(crate) async fn private_upload(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<u64>,
+    headers: axum::http::HeaderMap,
+    Json(payload): Json<Value>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if !crate::owner_request(&ctx, &headers) {
+        return Err(ApiError::Forbidden("owner required".into()));
+    }
+    let (status, body) = tokio::task::spawn_blocking(move || {
+        with_private_root(id, |root| {
+            crate::attachments::receive_in(root, payload, std::time::SystemTime::now())
+        })
+    })
+    .await
+    .map_err(fail)??;
+    Ok((StatusCode::from_u16(status).unwrap(), Json(body)))
+}
+
+pub(crate) async fn private_preview(
+    Extension(ctx): Extension<Arc<Ctx>>,
+    Path(id): Path<u64>,
+    headers: axum::http::HeaderMap,
+    Json(file): Json<kode_relay_protocol::PaAttachmentRef>,
+) -> Result<Json<Value>, ApiError> {
+    use base64::Engine;
+    if !crate::owner_request(&ctx, &headers) {
+        return Err(ApiError::Forbidden("owner required".into()));
+    }
+    tokio::task::spawn_blocking(move || {
+        with_private_root(id, |root| {
+            crate::attachments::validate(root, std::slice::from_ref(&file))?;
+            let data = std::fs::read(file.path).map_err(fail)?;
+            Ok(Json(
+                json!({"data":base64::engine::general_purpose::STANDARD.encode(data)}),
+            ))
+        })
+    })
+    .await
+    .map_err(fail)??
+}
+
+#[tokio::test]
+async fn private_attachment_lifetime() {
+    let id = u64::MAX - 9;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("attachments/abcdefgh/a.png");
+    PRIVATE_DIRS.write().insert(id, dir);
+    let upload = || {
+        with_private_root(id, |root| {
+            crate::attachments::receive_in(
+                root,
+                json!({"upload_id":"abcdefgh","name":"a.png","size":1,"offset":0,"data":"YQ=="}),
+                std::time::SystemTime::now(),
+            )
+        })
+    };
+    assert_eq!(upload().unwrap().0, 200);
+    assert_eq!(std::fs::read(&path).unwrap(), b"a");
+    register_incognito(id, None);
+    let ctx = crate::build_test_ctx(Default::default(), "test".into());
+    let _ = close_incognito(Extension(ctx), Path(id)).await.unwrap();
+    assert!(upload().is_err());
+    assert!(!path.exists());
 }
 
 #[cfg(test)]

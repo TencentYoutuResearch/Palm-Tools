@@ -28,7 +28,7 @@ async function readUpstream() {
 }
 const upstream = await readUpstream()
 let source = upstream.source
-function replace(from, to) { if (!source.includes(from)) throw new Error(`Pinned Chat contract changed: ${from}`); source = source.replace(from, to) }
+function replace(from, to) { if (!source.includes(from)) throw new Error(`Pinned Chat contract changed: ${from}`); source = source.replace(from, () => to) }
 replace('id: "@deepseek-ai/dsh-client-ui-chat",','id: "@kode/dsh-chat",')
 // Imported relay messages have no live inbox claim, so remain Context nodes.
 replace('node.kind !== "context" || node.data.content.some', 'node.kind !== "context" || (node.data.source?.kind === "agent-message" && node.data.source?.form === "relay") || node.data.content.some')
@@ -298,6 +298,8 @@ replace(`\t\t\tctx.slots.inject("conversation.composer.dock", function* () {
 \t\t\t\t\tinject: statPillInject
 \t\t\t\t}, UsagePill);
 \t\t\t});`)
+// Share the rail with PA without applying the chat plugin a second time.
+replace('exports.apply = apply;', 'exports.TurnNavigator = TurnNavigator;\n\t\texports.apply = apply;')
 // Turn rail sits left of the transcript: short marks that fisheye open around
 // the pointer, with the preview card to their right.
 {

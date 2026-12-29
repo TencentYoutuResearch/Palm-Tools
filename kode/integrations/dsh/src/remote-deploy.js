@@ -1,6 +1,7 @@
 /** DSH is a frontend: the shared bridge deployment job does all core work.
  * Only the DSH web install step remains here, and it uses the bridge's
  * admin exec/upload primitives (no ssh argv, no remote orchestration). */
+import { buildAgentClient } from '../scripts/build-agent-client.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
@@ -8,7 +9,6 @@ import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
-import { buildAgentClient } from '../scripts/build-agent-client.js'
 
 const pluginRoot = fileURLToPath(new URL('..', import.meta.url))
 const DEFAULT_DSH_VERSION = '0.2.3-alpha.4'

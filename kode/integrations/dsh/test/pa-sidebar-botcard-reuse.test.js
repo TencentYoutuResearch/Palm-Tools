@@ -461,9 +461,9 @@ test('PaSidebarCard reuses Scheme B DOM across wide sections, wide rail, and nar
   assert.equal(avatar.props.size, 32)
   assert.equal(avatar.props.status, 'awaiting')
 
-  // Subtitle & PendingBadge (plan-review, count 2; unread badge suppressed)
+  // Keep the main PA row single-line while retaining the shared review badge.
   const sub = findAll(wideTree, n => n.props?.className === 'kode-bot-sub')[0]
-  assert.equal(sub.children[0], '已沉淀 8 条 SOP · 3 项提案待审')
+  assert.equal(sub.children[0], '')
   const pendingNode = findAll(wideTree, n => n.type === 'PendingBadge')[0]
   assert.ok(pendingNode, 'renders amber PendingBadge')
   assert.equal(pendingNode.props.kind, 'plan-review')

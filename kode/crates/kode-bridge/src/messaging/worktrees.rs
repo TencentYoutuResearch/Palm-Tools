@@ -601,6 +601,11 @@ fn key(path: &Path) -> String {
     normal(path).to_string_lossy().into_owned()
 }
 
+/// Canonical repository identity shared by the primary and linked checkouts.
+pub(super) fn repository_common_dir(path: &Path) -> Result<PathBuf> {
+    Repo::common_dir(path)
+}
+
 /// Public spelling of a worktree path for tool callers (same normalization
 /// the ledger and `git worktree list` use).
 pub fn normalize_worktree_key(path: &str) -> String {
@@ -804,6 +809,34 @@ fn read_ledger(hub: &Hub) -> Result<(u64, Value)> {
         }
     }
     Ok((revision, value))
+}
+
+/// Inspect committed history against local refs without fetching or switching branches.
+pub(super) fn main_drift(cwd: &Path) -> Option<String> {
+    let root = linked_root(cwd)?;
+    let base = ["refs/remotes/github/main", "refs/remotes/origin/main", "refs/heads/main"]
+        .into_iter().find(|name| git(&root, &["rev-parse", "--verify", name]).is_ok())?;
+    let behind = git(&root, &["rev-list", "--count", &format!("HEAD..{base}")]).ok()?.trim().parse::<u64>().ok()?;
+    let state = if behind == 0 {
+        "clean"
+    } else {
+        match run(&root, &["merge-tree", "--write-tree", "HEAD", base]).ok()?.code {
+            Some(0) => "clean",
+            Some(1) => "conflicts",
+            _ => "unknown",
+        }
+    };
+    Some(format!(" {base}: behind by {behind}, merge: {state}."))
+}
+
+/// A parked task may outlive its runtime. Resolve its managed checkout without a repository scan.
+pub(super) fn task_checkout(hub: &Hub, task_id: &str) -> Option<PathBuf> {
+    let (_, ledger) = read_ledger(hub).ok()?;
+    ledger["worktrees"].as_object()?.iter().find_map(|(path, row)| {
+        let path = Path::new(path);
+        (row["task_id"].as_str() == Some(task_id) && path.is_absolute() && path.join(".git").is_file())
+            .then(|| path.to_owned())
+    })
 }
 
 /// Preview only current, Kode-managed linked checkouts of an authorized repository.

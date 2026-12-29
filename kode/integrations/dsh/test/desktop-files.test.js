@@ -68,3 +68,13 @@ test('unsafe paths and oversized files fail before reading bytes', async () => {
   await assert.rejects(archiveFolders([{ name: '..' }], () => true), /无效/)
   await assert.rejects(archiveFolders([{ name: 'big', file: resolve => resolve({ size: 34e6 }) }], () => true), /32 MiB/)
 })
+
+test('composer archives allow 50 MiB and honor cancellation during the last read', async () => {
+  let active = true
+  const entry = { name: 'last', file: resolve => resolve({
+    size: 34e6,
+    async arrayBuffer() { active = false; return new ArrayBuffer(0) },
+  }) }
+  await assert.rejects(archiveFolders([entry], () => active, 50), /已取消/)
+  await assert.rejects(archiveFolders([{ name: 'big', file: resolve => resolve({ size: 53e6 }) }], () => true, 50), /50 MiB/)
+})

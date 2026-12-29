@@ -6,6 +6,52 @@ const idleIslandActivity = { state: 'idle', label: '全局：所有会话空闲'
 // Trailing room below the HUD so its rounded corners and shadow are never clipped.
 const hudGutter = 8
 
+// This file is inlined into the Chat bundle, whose `h` is plain
+// React.createElement, so its copy never sees the Client's kodeTextProps
+// wrapper in src/agent-client.js. The workbench bindings pass the same `kode`
+// locale here: exact Chinese sources in display props/children are dictionary
+// keys, while composite copy goes through kodeT with {name} placeholders.
+const interpolateIsland = (template, params) => params
+  ? template.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match)
+  : template
+let islandTranslate = interpolateIsland
+const kodeT = (key, params) => islandTranslate(key, params)
+const KODE_TEXT_PROPS = new Set(['title', 'aria-label', 'ariaLabel', 'placeholder', 'label', 'alt',
+  'closeLabel', 'description', 'submenuBackLabel', 'text', 'empty', 'emptyText', 'emptyMessage',
+  'note', 'hint', 'summary', 'detail', 'tagline', 'subtitle', 'helpText', 'disabledReason',
+  'clearLabel', 'searchLabel', 'selectedLabel', 'backLabel'])
+const KODE_DATA_FIELDS = new Set([...KODE_TEXT_PROPS, 'children'])
+function islandTextData(value, depth = 0) {
+  if (typeof value === 'string') return islandTranslate(value)
+  if (depth > 2 || !value || typeof value !== 'object' || value.$$typeof || value.nodeType) return value
+  let result
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const translated = islandTextData(value[i], depth + 1)
+      if (translated !== value[i]) (result ??= value.slice())[i] = translated
+    }
+  } else {
+    for (const [key, entry] of Object.entries(value)) {
+      if (!KODE_DATA_FIELDS.has(key)) continue
+      const translated = islandTextData(entry, depth + 1)
+      if (translated !== entry) (result ??= { ...value })[key] = translated
+    }
+  }
+  return result ?? value
+}
+function islandTextProps(props, hasChildren) {
+  if (!props || typeof props !== 'object') return props
+  let result
+  for (const [key, value] of Object.entries(props)) {
+    if (!KODE_TEXT_PROPS.has(key) && !(key === 'children' && !hasChildren)) continue
+    const translated = islandTextData(value)
+    if (translated !== value) (result ??= { ...props })[key] = translated
+  }
+  return result ?? props
+}
+const islandH = createElement => (type, props, ...children) => createElement(type,
+  islandTextProps(props, children.length > 0), ...children.map(child => islandTextData(child)))
+
 // The native window has square corners; CSS owns only the two bottom corners.
 // Paint through the camera clearance, so the real cutout and wings form one bar.
 // The notch button never becomes the 3-column grid itself: WebKit degrades a
@@ -238,7 +284,9 @@ export function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, r
       period: 'month',
       timeline,
       max,
-      meta: `本月 ${timeline.length} 天（已过 ${elapsedDays} 天 · 活跃 ${activeDays} 天） · 峰值 ${usageNumber(max)}`,
+      meta: kodeT('本月 {days} 天（已过 {elapsed} 天 · 活跃 {active} 天） · 峰值 {peak}', {
+        days: timeline.length, elapsed: elapsedDays, active: activeDays, peak: usageNumber(max),
+      }),
     }
   }
 
@@ -263,8 +311,8 @@ export function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, r
       const { timeline, max } = buildFromDailyTimeline(dailySnapshot.timeline, startDate, endDate)
       const activeDays = timeline.filter(item => item.total > 0).length
       const meta = range
-        ? `共 ${timeline.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
-        : `近 ${Math.ceil(timeline.length / 7)} 周 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+        ? kodeT('共 {days} 天 · 活跃 {active} 天 · 峰值 {peak}', { days: timeline.length, active: activeDays, peak: usageNumber(max) })
+        : kodeT('近 {weeks} 周 · 活跃 {active} 天 · 峰值 {peak}', { weeks: Math.ceil(timeline.length / 7), active: activeDays, peak: usageNumber(max) })
       return { period: 'all', timeline, max, meta }
     }
 
@@ -292,8 +340,8 @@ export function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, r
     const max = Math.max(1, ...items.map(item => item.total))
     const activeDays = items.filter(item => item.total > 0).length
     const meta = range
-      ? `共 ${items.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
-      : `近 ${Math.ceil(items.length / 7)} 周 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`
+      ? kodeT('共 {days} 天 · 活跃 {active} 天 · 峰值 {peak}', { days: items.length, active: activeDays, peak: usageNumber(max) })
+      : kodeT('近 {weeks} 周 · 活跃 {active} 天 · 峰值 {peak}', { weeks: Math.ceil(items.length / 7), active: activeDays, peak: usageNumber(max) })
     return { period: 'all', timeline: items, max, meta }
   }
 
@@ -306,7 +354,7 @@ export function buildDshDotView(snapshot, dailySnapshot, period, bucketPeriod, r
     period: 'custom',
     timeline,
     max,
-    meta: `共 ${timeline.length} 天 · 活跃 ${activeDays} 天 · 峰值 ${usageNumber(max)}`,
+    meta: kodeT('共 {days} 天 · 活跃 {active} 天 · 峰值 {peak}', { days: timeline.length, active: activeDays, peak: usageNumber(max) }),
   }
 }
 
@@ -401,7 +449,7 @@ function quotaGroups(windows = [], backend = '', name = '') {
   for (const window of windows) {
     const groupName = (window.group || window.label?.match(/^(.+) · Weekly$/i)?.[1] || '').trim()
     const key = [backend.toLowerCase(), name.toLowerCase()].includes(groupName.toLowerCase()) ? '' : groupName
-    if (!groups.has(key)) groups.set(key, { key, label: quotaGroupNames[key.toLowerCase()] ?? (key || '通用'), other: [] })
+    if (!groups.has(key)) groups.set(key, { key, label: quotaGroupNames[key.toLowerCase()] ?? (key || kodeT('通用')), other: [] })
     const group = groups.get(key)
     const period = window.window_minutes === 300 ? 'short' : window.window_minutes === 10080 ? 'week' : null
     if (period && !group[period]) group[period] = window
@@ -423,9 +471,9 @@ function quotaRingStroke(remaining) {
 function formatQuotaReset(window, now = new Date()) {
   const date = new Date(window?.resets_at_ms)
   const hasReset = window?.resets_at_ms > 0 && Number.isFinite(date.getTime())
-  const resetTime = !hasReset ? '—' : date <= now ? '待刷新' : date.toDateString() === now.toDateString()
+  const resetTime = !hasReset ? '—' : date <= now ? kodeT('待刷新') : date.toDateString() === now.toDateString()
     ? islandClock.format(date) : (date.getMonth() + 1) + '/' + date.getDate() + ' ' + islandClock.format(date)
-  const resetHint = hasReset ? '重置时间 ' + date.toLocaleString('zh-CN', { hour12: false }) : '暂无重置时间'
+  const resetHint = hasReset ? kodeT('重置时间 {time}', { time: date.toLocaleString('zh-CN', { hour12: false }) }) : kodeT('暂无重置时间')
   return { date, hasReset, resetTime, resetHint }
 }
 
@@ -453,10 +501,10 @@ function accountWindowEntries(account) {
   for (const group of account.groups ?? []) {
     const prefix = isAgy ? `AGY · ${group.label}` : group.key ? group.label : ''
     if (group.short) entries.push({ key: `${group.key}:short`, shortLabel: isAgy ? `${group.label} 5h` : '5h', title: [prefix, '5h'].filter(Boolean).join(' · '), window: group.short })
-    if (group.week) entries.push({ key: `${group.key}:week`, shortLabel: isAgy ? `${group.label} 周` : '周', title: [prefix, '周'].filter(Boolean).join(' · '), window: group.week })
+    if (group.week) entries.push({ key: `${group.key}:week`, shortLabel: isAgy ? kodeT('{label} 周', { label: group.label }) : kodeT('周'), title: [prefix, kodeT('周')].filter(Boolean).join(' · '), window: group.week })
     group.other.forEach((window, index) => {
       const isMonthly = window.window_minutes === 43200 && (!window.label || window.label === 'Monthly')
-      const periodName = isMonthly ? '月度' : (window.label || window.id || '订阅额度')
+      const periodName = isMonthly ? kodeT('月度') : (window.label || window.id || kodeT('订阅额度'))
       entries.push({ key: `${group.key}:other:${index}`, shortLabel: periodName, title: [prefix, periodName].filter(Boolean).join(' · '), window })
     })
   }
@@ -479,28 +527,31 @@ function accountDotTone(account) {
 
 function quotaMissingMessage(backend) {
   const name = usageBackendNames[backend] ?? backend
-  return `${name}：本机额度接口未返回额度；请确认本机 CLI 已登录且当前账号支持额度查询。`
+  return kodeT('{name}：本机额度接口未返回额度；请确认本机 CLI 已登录且当前账号支持额度查询。', { name })
 }
 
 function formatAccountMeta(account) {
   const { credits, status, method } = account
-  const balance = credits?.unlimited ? '不限额' : credits?.balance != null ? '余额 ' + credits.balance : ''
-  const creditUsage = credits?.used != null && credits?.limit != null ? '积分 ' + credits.used + ' / ' + credits.limit : ''
-  return [account.plan, balance, creditUsage, quotaStatusNames[status] ?? (method === 'rollout_cache' ? '缓存' : '')].filter(Boolean).join(' · ')
+  const balance = credits?.unlimited ? kodeT('不限额') : credits?.balance != null ? kodeT('余额 {balance}', { balance: credits.balance }) : ''
+  const creditUsage = credits?.used != null && credits?.limit != null ? kodeT('积分 {used} / {limit}', { used: credits.used, limit: credits.limit }) : ''
+  return [account.plan, balance, creditUsage,
+    quotaStatusNames[status] ? kodeT(quotaStatusNames[status]) : (method === 'rollout_cache' ? kodeT('缓存') : '')].filter(Boolean).join(' · ')
 }
 
 function formatAccountHud(account, now = new Date()) {
-  if (account.unauth) return `${account.name} · 未读取到额度\n${quotaMissingMessage(account.backend)}`
+  if (account.unauth) return [kodeT('{name} · 未读取到额度', { name: account.name }), quotaMissingMessage(account.backend)].join('\n')
   const head = [account.name, formatAccountMeta(account)].filter(Boolean).join(' · ')
   const entries = accountWindowEntries(account)
   if (!entries.length) {
-    const note = account.message ? (quotaStatusNotes[account.message] ?? account.message) : quotaMissingMessage(account.backend)
+    const note = account.message ? kodeT(quotaStatusNotes[account.message] ?? account.message) : quotaMissingMessage(account.backend)
     return `${head}\n${note}`
   }
   const lines = entries.map(({ title, window }) => {
     const rem = Math.round(Math.max(0, Math.min(100, window.remaining_percent)))
     const { hasReset, resetTime } = formatQuotaReset(window, now)
-    return `${title}：剩 ${rem}%${hasReset ? `（${resetTime} 重置）` : ''}`
+    return kodeT('{title}：剩 {rem}%{reset}', {
+      title, rem, reset: hasReset ? kodeT('（{time} 重置）', { time: resetTime }) : '',
+    })
   })
   return [head, ...lines].join('\n')
 }
@@ -606,8 +657,8 @@ function renderC2QuotaHalo(h, item, snapshot, active = false, now = new Date(), 
   const custom = resolveQuotaRingSpec(item.backend, entries, preferences)
   const summaryEntries = custom ? [custom.outer, ...(custom.inner ? [custom.inner] : [])] : entries
   const ariaSummary = item.unauth
-    ? `${item.name} 暂无订阅额度`
-    : summaryEntries.map(e => `${e.title}剩余 ${Math.round(Math.max(0, Math.min(100, e.window.remaining_percent)))}%`).join('，')
+    ? kodeT('{name} 暂无订阅额度', { name: item.name })
+    : summaryEntries.map(e => kodeT('{title}剩余 {rem}%', { title: e.title, rem: Math.round(Math.max(0, Math.min(100, e.window.remaining_percent))) })).join('，')
   const hasDoubleRing = !item.unauth && (custom
     ? Boolean(custom.inner)
     : (((item.backend === 'antigravity' || item.backend === 'agy') && item.groups.some(g => [g.short, g.week, ...g.other].filter(Boolean).length > 1)) || entries.length >= 2))
@@ -632,21 +683,25 @@ function renderPaceMeter(h, entry, now) {
   const percent = Math.round(remaining) + '%'
   const tone = quotaTone(remaining)
   const { date, hasReset, resetTime, resetHint } = formatQuotaReset(window, now)
-  const counts = window.used != null && window.limit != null ? ' · 已用 ' + window.used.toLocaleString() + ' / ' + window.limit.toLocaleString() : ''
+  const counts = window.used != null && window.limit != null ? kodeT(' · 已用 {used} / {limit}', { used: window.used.toLocaleString(), limit: window.limit.toLocaleString() }) : ''
   const hasPace = hasReset && date > now && window.window_minutes > 0
   const pacePct = hasPace ? Math.max(0, Math.min(100, Math.round((window.resets_at_ms - now.getTime()) / (window.window_minutes * 60000) * 100))) : null
-  const hud = `${title} · 剩 ${percent}${counts}\n${resetHint}${pacePct !== null ? `\n周期剩余时间基准：${pacePct}%` : ''}`
-  const meterTitle = (window.label || title) + ' · ' + percent + ' 剩余' + counts
+  const hud = [
+    kodeT('{title} · 剩 {percent}', { title, percent }) + counts,
+    resetHint,
+    pacePct !== null ? kodeT('周期剩余时间基准：{pace}%', { pace: pacePct }) : '',
+  ].filter(Boolean).join('\n')
+  const meterTitle = (window.label || title) + kodeT(' · {percent} 剩余', { percent }) + counts
   return h('div', { key, className: 'kode-pace-meter', 'data-level': tone, 'data-kode-hud': hud, title: meterTitle },
     h('div', { className: 'kode-pace-head' },
       h('span', { className: 'kode-pace-label' }, title),
       h('span', { className: 'kode-pace-meta' },
-        h('strong', { className: 'kode-pace-value' }, '剩 ' + percent),
+        h('strong', { className: 'kode-pace-value' }, kodeT('剩 {percent}', { percent })),
         h('span', { className: 'kode-pace-reset', title: resetHint }, resetTime))),
     h('span', { className: 'kode-pace-track', role: 'meter', 'aria-label': title, 'aria-valuemin': 0, 'aria-valuemax': 100,
-      'aria-valuenow': remaining, 'aria-valuetext': percent + ' 剩余' + counts, title: meterTitle },
+      'aria-valuenow': remaining, 'aria-valuetext': kodeT('{percent} 剩余{counts}', { percent, counts }), title: meterTitle },
       h('i', { className: 'kode-pace-fill', style: { width: remaining + '%' } }),
-      pacePct !== null && h('i', { className: 'kode-pace-tick', style: { left: pacePct + '%' }, title: '周期剩余时间 ' + pacePct + '%', 'aria-hidden': true })))
+      pacePct !== null && h('i', { className: 'kode-pace-tick', style: { left: pacePct + '%' }, title: kodeT('周期剩余时间 {pace}%', { pace: pacePct }), 'aria-hidden': true })))
 }
 
 const islandIconPaths = {
@@ -727,17 +782,20 @@ function renderQuotaTabsStrip(h, accounts, allAccounts, { snapshot, now, validTa
     accounts.length === 0 && allAccounts.length > 0 && h('span', { className: 'kode-quota-note' }, '已隐藏全部订阅额度项'),
     accounts.length > 1 && h('button', { key: 'all', type: 'button', role: 'tab', className: 'kode-n1-tab kode-n1-tab-all',
       'aria-selected': validTab === 'all', 'aria-label': '全部并排',
-      'data-kode-hud': updatedText ? `全部并排\n${updatedText}` : '全部并排\n同时对比查看全部本机订阅额度',
+      'data-kode-hud': [kodeT('全部并排'), updatedText || kodeT('同时对比查看全部本机订阅额度')].join('\n'),
       title: updatedText || '并排查看全部本机订阅',
       onClick: () => setQuotaTab('all') }, renderIslandIcon(h, 'grid'), '全部并排'),
     canManage && h('button', {
       key: 'manage', type: 'button', className: 'kode-n1-manage-btn',
       'aria-expanded': cliPickerOpen, 'aria-haspopup': 'dialog',
-      'aria-label': hiddenCount > 0 ? `显示项（已隐藏 ${hiddenCount} 项）` : '显示项',
-      'data-kode-hud': hiddenCount > 0 ? `显示项设置（已隐藏 ${hiddenCount} 项）\n选择在刘海和此处显示的本机订阅 CLI` : '显示项设置\n选择在刘海和此处显示的本机订阅 CLI',
-      title: hiddenCount > 0 ? `选择在刘海和此处显示的本机订阅 CLI（已隐藏 ${hiddenCount} 项）` : '选择在刘海和此处显示的本机订阅 CLI',
+      'aria-label': hiddenCount > 0 ? kodeT('显示项（已隐藏 {count} 项）', { count: hiddenCount }) : '显示项',
+      'data-kode-hud': [
+        hiddenCount > 0 ? kodeT('显示项设置（已隐藏 {count} 项）', { count: hiddenCount }) : kodeT('显示项设置'),
+        kodeT('选择在刘海和此处显示的本机订阅 CLI'),
+      ].join('\n'),
+      title: hiddenCount > 0 ? kodeT('选择在刘海和此处显示的本机订阅 CLI（已隐藏 {count} 项）', { count: hiddenCount }) : '选择在刘海和此处显示的本机订阅 CLI',
       onClick: () => { setCliPickerOpen(value => !value) },
-    }, renderIslandIcon(h, 'gear'), hiddenCount > 0 ? `显示项·${hiddenCount}` : '显示项'))
+    }, renderIslandIcon(h, 'gear'), hiddenCount > 0 ? kodeT('显示项·{count}', { count: hiddenCount }) : '显示项'))
 }
 
 function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageRows = [], quotaTab = null, setQuotaTab = () => {}, loading = false, onRetry = null, resolveAvatar = null, preferences = defaultIslandAppearance, onUpdatePreferences = null, cliPickerOpen = false, setCliPickerOpen = () => {}, options = {}) {
@@ -755,7 +813,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
   const detectedKeys = allAccounts.map(account => canonicalQuotaKey(account.backend))
   const hiddenCount = allAccounts.length - accounts.length
   const now = new Date()
-  const updatedText = snapshot?.fetched_at_ms > 0 ? islandClock.format(snapshot.fetched_at_ms) + ' 更新' : ''
+  const updatedText = snapshot?.fetched_at_ms > 0 ? kodeT('{time} 更新', { time: islandClock.format(snapshot.fetched_at_ms) }) : ''
   const validTab = (quotaTab === 'all' && accounts.length > 1) || accounts.some(a => a.backend === quotaTab)
     ? quotaTab : accounts[0]?.backend ?? null
   const chosen = accounts.find(account => account.backend === validTab) ?? null
@@ -836,17 +894,17 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
             className: 'kode-n1-ring-edit-btn',
             'aria-expanded': ringEditorOpen,
             'aria-haspopup': 'dialog',
-            'aria-label': `编辑 ${chosen.name} 圆环显示`,
-            title: `从 ${chosen.name} 的 ${chosenEntries.length} 项额度中选择 1~2 项上圆环`,
+            'aria-label': kodeT('编辑 {name} 圆环显示', { name: chosen.name }),
+            title: kodeT('从 {name} 的 {count} 项额度中选择 1~2 项上圆环', { name: chosen.name, count: chosenEntries.length }),
             onClick: () => { setRingEditorOpen(value => !value); if (!ringEditorOpen) setCliPickerOpen(false) },
           }, renderIslandIcon(h, 'pencil'), ringEditorOpen ? '收起编辑' : '编辑圆环'),
           h('button', { type: 'button', className: 'kode-n1-filter-btn', 'aria-pressed': selectedBackend === chosen.backend,
-            onClick: () => selectBackend(chosen.backend), title: '筛选 ' + chosen.name + ' 的 token 用量' },
+            onClick: () => selectBackend(chosen.backend), title: kodeT('筛选 {name} 的 token 用量', { name: chosen.name }) },
             renderIslandIcon(h, 'funnel'),
-            selectedBackend === chosen.backend ? '已筛 ' + chosen.name : '筛选用量'))),
-      ringEditorOpen && canEditRings && h('div', { className: 'kode-n1-ring-popover', role: 'dialog', 'aria-label': `${chosen.name} 双圈解剖` },
+            selectedBackend === chosen.backend ? kodeT('已筛 {name}', { name: chosen.name }) : '筛选用量'))),
+      ringEditorOpen && canEditRings && h('div', { className: 'kode-n1-ring-popover', role: 'dialog', 'aria-label': kodeT('{name} 双圈解剖', { name: chosen.name }) },
         h('div', { className: 'kode-n1-ring-pop-head' },
-          h('strong', null, `${chosen.name} 双圈解剖（${chosenEntries.length} 选 1~2）`),
+          h('strong', null, kodeT('{name} 双圈解剖（{count} 选 1~2）', { name: chosen.name, count: chosenEntries.length })),
           h('button', { type: 'button', className: 'kode-n1-cli-done', onClick: () => setRingEditorOpen(false) }, renderIslandIcon(h, 'check'), '完成')),
         h('div', { className: 'kode-n1-ring-anatomy' },
           h('div', { className: 'kode-n1-ring-zoom' },
@@ -854,7 +912,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
             renderBackendAvatar(h, chosen.backend, snapshot, chosenDoubleRing ? 28 : 34, null, resolveAvatar)),
           h('div', { className: 'kode-n1-ring-fields' },
             h('div', { className: 'kode-n1-ring-locked' },
-              h('span', null, `中心图标 · ${chosen.name}`),
+              h('span', null, kodeT('中心图标 · {name}', { name: chosen.name })),
               h('small', null, '已锁定不可改')),
             h('label', { className: 'kode-n1-ring-field' },
               h('span', { className: 'kode-n1-ring-tag', 'data-ring': 'outer' }, '外圈'),
@@ -863,7 +921,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
                 value: selectedOuterKey,
                 onChange: event => onUpdatePreferences(buildQuotaRingPatch(preferences, chosen.backend, 'outer', event.target.value, chosenEntries)),
               }, ...chosenEntries.map(entry => h('option', { key: entry.key, value: entry.key },
-                `${entry.title}（剩 ${Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent)))}%）`)))),
+                kodeT('{title}（剩 {rem}%）', { title: entry.title, rem: Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent))) }))))),
             h('label', { className: 'kode-n1-ring-field' },
               h('span', { className: 'kode-n1-ring-tag', 'data-ring': 'inner' }, '内圈'),
               h('select', {
@@ -873,7 +931,7 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
               },
               h('option', { value: 'none' }, '（留空 · 仅显示单圈）'),
               ...chosenEntries.map(entry => h('option', { key: entry.key, value: entry.key },
-                `${entry.title}（剩 ${Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent)))}%）`))))))),
+                kodeT('{title}（剩 {rem}%）', { title: entry.title, rem: Math.round(Math.max(0, Math.min(100, entry.window.remaining_percent))) })))))))),
       (() => {
         const entries = accountWindowEntries(chosen)
         return h(
@@ -891,14 +949,23 @@ function renderQuota(h, snapshot, failed, selectBackend, selectedBackend, usageR
 function renderDshUsageSummary(h, totals, exact) {
   const hasCost = Number.isFinite(totals.cost_usd) && totals.cost_usd > 0
   const costText = hasCost ? formatUsageCost(totals.cost_usd) : null
-  const hud = `精确 Token 统计（本机 + SSH）\n总计：${exact(totals.total_tokens)}（${exact(totals.requests)} 次请求）${hasCost ? ` · 预估费用 ${formatUsageCostExact(totals.cost_usd)}` : ''}\n输入 ${exact(totals.input_tokens)} · 输出 ${exact(totals.output_tokens)} · 缓存 ${exact(totals.cached_tokens)}`
+  const hud = [
+    kodeT('精确 Token 统计（本机 + SSH）'),
+    kodeT('总计：{total}（{requests} 次请求）{cost}', {
+      total: exact(totals.total_tokens), requests: exact(totals.requests),
+      cost: hasCost ? kodeT(' · 预估费用 {cost}', { cost: formatUsageCostExact(totals.cost_usd) }) : '',
+    }),
+    kodeT('输入 {input} · 输出 {output} · 缓存 {cached}', {
+      input: exact(totals.input_tokens), output: exact(totals.output_tokens), cached: exact(totals.cached_tokens),
+    }),
+  ].join('\n')
   return h('dl', { className: 'kode-token-totals', 'data-kode-hud': hud },
     ...[['总计', 'total_tokens'], ['输入', 'input_tokens'], ['输出', 'output_tokens'], ['缓存', 'cached_tokens']].map(([label, key]) =>
       h('div', { key, 'data-metric': key },
-        h('dt', null, key === 'total_tokens' ? label + ' · ' + exact(totals.requests) + ' 次请求' : label),
+        h('dt', null, key === 'total_tokens' ? kodeT('{label} · {count} 次请求', { label: kodeT(label), count: exact(totals.requests) }) : label),
         h('dd', { title: key === 'total_tokens' && hasCost ? `${exact(totals[key])} · ${formatUsageCostExact(totals.cost_usd)}` : exact(totals[key]) },
           usageNumber(totals[key]),
-          key === 'total_tokens' && costText && h('span', { className: 'kode-token-cost-pill', title: '预估 API 折算费用 ' + formatUsageCostExact(totals.cost_usd) }, costText)))))
+          key === 'total_tokens' && costText && h('span', { className: 'kode-token-cost-pill', title: kodeT('预估 API 折算费用 {cost}', { cost: formatUsageCostExact(totals.cost_usd) }) }, costText)))))
 }
 
 export function isAllGroupsSelected(groups, selected) {
@@ -912,8 +979,8 @@ export function renderDshTopFilters(h, groups, total, dimension, selected, selec
   const label = usageDimensions[dimension]
   const hasGroups = groups.length > 0
   const allSelected = isAllGroupsSelected(groups, selected)
-  const actionLabel = allSelected ? '全不选' : '全选'
-  const actionHint = allSelected ? '取消全选当前维度下的全部筛选项' : '全选当前维度下的全部筛选项'
+  const actionLabel = kodeT(allSelected ? '全不选' : '全选')
+  const actionHint = kodeT(allSelected ? '取消全选当前维度下的全部筛选项' : '全选当前维度下的全部筛选项')
   return h('div', { className: 'kode-dsh-filter-head' },
     h('div', { className: 'kode-token-dimensions' },
       h('div', { className: 'kode-token-dim-group', role: 'group', 'aria-label': '统计维度' },
@@ -933,10 +1000,15 @@ export function renderDshTopFilters(h, groups, total, dimension, selected, selec
           else selectDimension(dimension)
         },
       }, renderIslandIcon(h, 'checkAll'), actionLabel)),
-    groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': '选择' + label + '，支持多选' },
+    groups.length > 0 && h('div', { className: 'kode-token-filters', role: 'group', 'aria-label': kodeT('选择{dimension}，支持多选', { dimension: kodeT(label) }) },
       ...groups.map(group => {
         const share = total ? Math.round(group.total_tokens / total * 100) + '%' : '0%'
-        const hud = `${group.label} · 占比 ${share}\n总计 ${exact(group.total_tokens)} · 输入 ${exact(group.input_tokens)} · 输出 ${exact(group.output_tokens)} · 缓存 ${exact(group.cached_tokens)}`
+        const hud = [
+          kodeT('{label} · 占比 {share}', { label: group.label, share }),
+          kodeT('总计 {total} · 输入 {input} · 输出 {output} · 缓存 {cached}', {
+            total: exact(group.total_tokens), input: exact(group.input_tokens), output: exact(group.output_tokens), cached: exact(group.cached_tokens),
+          }),
+        ].join('\n')
         return h('button', { key: group.key, type: 'button', 'aria-pressed': selected === null || selected.includes(group.key),
           onClick: () => toggle(group.key), title: group.label + ' · ' + exact(group.total_tokens) + ' tokens', 'data-kode-hud': hud },
           dimension === 'backend'
@@ -956,7 +1028,7 @@ export function renderUsageTable(h, rows, total, dimension, selected, exact, has
       h('th', { scope: 'row', title: row.label }, row.label, h('small', null, total ? Math.round(row.total_tokens / total * 100) + '%' : '0%')),
       ...columns.map(([, key]) => h('td', { key, title: key === 'cost_usd' ? formatUsageCostExact(row[key]) : exact(row[key]) },
         key === 'cost_usd' ? formatUsageCost(row[key]) : usageNumber(row[key]))))))))
-    : h('p', { className: 'kode-token-empty' }, hasGroups && selected?.length === 0 ? '请选择要统计的' + label + '。' : '这个时间段暂无 CLI 用量记录。')
+    : h('p', { className: 'kode-token-empty' }, hasGroups && selected?.length === 0 ? kodeT('请选择要统计的{dimension}。', { dimension: kodeT(label) }) : '这个时间段暂无 CLI 用量记录。')
 }
 
 function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, unit, startLabel, endLabel, chartTime, rangeStart, rangeEnd, exact, headerExtra = null) {
@@ -964,9 +1036,9 @@ function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, un
   const paths = usageAreaPaths(view)
   return h('section', { className: 'kode-token-stack' },
     h('div', { className: 'kode-island-section-head' },
-      h('span', { className: 'kode-token-chart-meta', title: rangeLabel }, '峰值 ', usageNumber(view.max), ' · 按', unit),
+      h('span', { className: 'kode-token-chart-meta', title: rangeLabel }, kodeT('峰值 {peak} · 按{unit}', { peak: usageNumber(view.max), unit })),
       headerExtra),
-    h('svg', { viewBox: '0 0 560 112', preserveAspectRatio: 'none', role: 'img', 'aria-label': `${rangeLabel}，按${dimensionLabel}堆积面积折线用量` },
+    h('svg', { viewBox: '0 0 560 112', preserveAspectRatio: 'none', role: 'img', 'aria-label': kodeT('{range}，按{dimension}堆积面积折线用量', { range: rangeLabel, dimension: dimensionLabel }) },
       h('defs', null, ...paths.map((layer, idx) => h('linearGradient', { key: layer.key, id: `${panelId}-grad-${idx}`, x1: '0', y1: '0', x2: '0', y2: '1' },
         h('stop', { offset: '0%', stopColor: layer.color, stopOpacity: '0.52' }),
         h('stop', { offset: '100%', stopColor: layer.color, stopOpacity: '0.09' })))),
@@ -976,7 +1048,10 @@ function renderStackedAreaChart(h, view, panelId, rangeLabel, dimensionLabel, un
         h('path', { key: `${layer.key}:line`, d: layer.line, fill: 'none', stroke: layer.color, strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', vectorEffect: 'non-scaling-stroke' }),
       ]),
       ...timeline.map((bucket, index) => {
-        const hud = `${bucket.key} · 合计 ${exact(bucket.total)} tokens\n${bucket.layers.filter(l => l.value > 0).map(layer => `${layer.label}：${exact(layer.value)}`).join('\n')}`
+        const hud = [
+          kodeT('{key} · 合计 {total} tokens', { key: bucket.key, total: exact(bucket.total) }),
+          ...bucket.layers.filter(l => l.value > 0).map(layer => `${layer.label}：${exact(layer.value)}`),
+        ].join('\n')
         return h('rect', { key: bucket.key, x: Math.max(0, (index - .5) * 560 / Math.max(1, timeline.length - 1)), y: 0, width: timeline.length === 1 ? 560 : (index === 0 || index === timeline.length - 1 ? 280 : 560) / (timeline.length - 1), height: 112, tabIndex: 0, 'aria-label': `${bucket.key}，${exact(bucket.total)} tokens`, 'data-kode-hud': hud, fill: 'transparent' }, h('title', null, hud))
       })),
     h('div', { className: 'kode-token-chart-labels' }, h('span', { title: startLabel }, chartTime(rangeStart)), h('span', { title: endLabel }, chartTime(rangeEnd))),
@@ -998,13 +1073,32 @@ const usageClientCache = new Map()
 const usageClientInflight = new Map()
 
 const noopIslandSubscribe = () => () => {}
+const getDefaultLocaleRevision = () => 0
 const getDefaultIslandAppearance = () => defaultIslandAppearance
 const getDesktopIdleActivity = () => desktopIdleActivity
 const getIdleIslandActivity = () => idleIslandActivity
 
-export function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop } = {}) {
+function safeNativeDocument(popup) {
+  try {
+    if (!popup || popup.closed) return null
+    const doc = popup.document
+    return doc?.body && (!doc.URL || doc.URL === 'about:blank') ? doc : null
+  } catch { return null }
+}
+
+// A WindowProxy can change origin between render, effect setup and cleanup.
+function nativeListener(popup, type, listener) {
+  try { popup?.addEventListener?.(type, listener) } catch {}
+  return () => { try { popup?.removeEventListener?.(type, listener) } catch {} }
+}
+
+export function renderUsageIsland(react, react_dom, icons, { activity, appearance, desktop, locale } = {}) {
+  islandTranslate = typeof locale?.t === 'function' ? locale.t : interpolateIsland
+  // Dictionary registration and language switches bump the locale revision;
+  // the native popup is a separate React tree and must refresh with them.
+  react.useSyncExternalStore(locale?.subscribe ?? noopIslandSubscribe, locale?.revision ?? getDefaultLocaleRevision)
   const resolveAvatar = desktop?.resolveAvatar ?? null
-  const h = react.createElement
+  const h = islandH(react.createElement)
   const storedPreferences = react.useSyncExternalStore(appearance?.subscribe ?? noopIslandSubscribe, appearance?.getSnapshot ?? getDefaultIslandAppearance)
   const [localPrefOverride, setLocalPrefOverride] = react.useState(null)
   const preferences = localPrefOverride ? { ...storedPreferences, ...localPrefOverride } : storedPreferences
@@ -1179,15 +1273,41 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   react.useEffect(() => {
     if (!enabled) { setNativeWindow(null); setOpen(false); setPresent(false); return }
     if (desktop || !globalThis.kodeDesktop?.island) return
-    const popup = window.open('about:blank', 'kode-token-island', 'popup,width=250,height=28')
-    if (!popup) return
-    try {
-      popup.document.title = 'Kode 用量'
-      setNativeWindow(popup)
-    } catch { popup.close(); return }
-    return () => popup.close()
+    let popup, timer, disposed = false, delay = 250
+    const close = () => {
+      try { popup?.close() } catch {}
+      popup = null
+    }
+    const recover = () => {
+      if (disposed || timer != null) return
+      setNativeWindow(null)
+      close()
+      timer = setTimeout(launch, delay)
+      delay = Math.min(5000, delay * 2)
+    }
+    function launch() {
+      timer = null
+      try {
+        popup = window.open('about:blank', 'kode-token-island', 'popup,width=250,height=28')
+        const doc = safeNativeDocument(popup)
+        if (!doc) return recover()
+        doc.title = kodeT('Kode 用量')
+        setNativeWindow({ popup, doc, recover, screen: popup.screen })
+      } catch { recover() }
+    }
+    const off = globalThis.kodeDesktop.onIslandDismiss?.(payload => {
+      if (payload?.reason === 'navigation') recover()
+    })
+    launch()
+    return () => {
+      disposed = true
+      off?.()
+      clearTimeout(timer)
+      close()
+    }
   }, [enabled])
-  const cameraDocument = nativeWindow?.document ?? (typeof document !== 'undefined' ? document : null)
+  const nativeDoc = safeNativeDocument(nativeWindow?.popup)
+  const cameraDocument = nativeDoc ?? (typeof document !== 'undefined' ? document : null)
   const readMenuCamera = () => {
     if (typeof desktop?.isNotched === 'boolean') return desktop.isNotched
     const rootEl = cameraDocument?.documentElement
@@ -1197,14 +1317,14 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const hasCamera = readMenuCamera()
   react.useEffect(() => {
     const rootEl = cameraDocument?.documentElement
-    const Observer = nativeWindow?.MutationObserver ?? globalThis.MutationObserver
+    const Observer = globalThis.MutationObserver
     if (!rootEl || typeof Observer !== 'function') return
     const observer = new Observer(() => setCameraSync(value => value + 1))
     observer.observe(rootEl, { attributes: true, attributeFilter: ['data-kode-menu-camera'] })
     return () => observer.disconnect()
   }, [cameraDocument, nativeWindow])
   const bucketPeriod = usagePeriod(period, range?.since, range?.until)
-  const tokenPeriodLabel = { today: '今日', month: '本月', all: '全部', custom: '所选范围' }[followRange ? period : tokenPeriod]
+  const tokenPeriodLabel = kodeT({ today: '今日', month: '本月', all: '全部', custom: '所选范围' }[followRange ? period : tokenPeriod])
   const meter = result?.tokenPeriod === tokenPeriod && (!followRange || (result.period === period && result.range === range)) ? result.meter : null
   const snapshot = result?.period === period && result?.range === range ? result.snapshot : null
   const allHaloItems = buildQuotaHaloItems(quota, snapshot?.rows ?? meter?.rows ?? [])
@@ -1311,7 +1431,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
       globalThis.kodeDesktop?.resizeIsland({
         width: open ? 640 : collapsedWidth,
         wing: collapsedWing,
-        height: open ? Math.min(820, nativeWindow.screen.availHeight - 32) : 28,
+        height: open ? Math.min(820, (nativeWindow.screen?.availHeight ?? 852) - 32) : 28,
         hudHeight: hud,
       })
     }
@@ -1327,7 +1447,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     if (!enabled) return
     let alive = true, pending = false, lastLoadedAt = 0, wasHidden = false
     const controller = new AbortController()
-    const visible = () => Boolean(desktop) || !document.hidden || Boolean(nativeWindow && !nativeWindow.closed && !nativeWindow.document.hidden)
+    const visible = () => Boolean(desktop) || !document.hidden || Boolean(nativeDoc && !nativeDoc.hidden)
     const readCached = (periodKey, start, end, bypassCache) => {
       const cacheKey = `${desktop ? 'd' : 'w'}:${periodKey}:${start ?? ''}:${end ?? ''}`
       const hit = !bypassCache ? usageClientCache.get(cacheKey) : null
@@ -1377,13 +1497,13 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
       if (!lastLoadedAt || (Date.now() - lastLoadedAt) >= ISLAND_WAKE_THROTTLE_MS) void load(false)
     }
     document.addEventListener('visibilitychange', onVisibility)
-    nativeWindow?.document.addEventListener('visibilitychange', onVisibility)
-    nativeWindow?.addEventListener('focus', onFocus)
+    nativeDoc?.addEventListener('visibilitychange', onVisibility)
+    const offFocus = nativeListener(nativeWindow?.popup, 'focus', onFocus)
     return () => {
       alive = false; controller.abort(); clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
-      nativeWindow?.document.removeEventListener('visibilitychange', onVisibility)
-      nativeWindow?.removeEventListener('focus', onFocus)
+      nativeDoc?.removeEventListener('visibilitychange', onVisibility)
+      offFocus()
     }
   }, [enabled, tokenPeriod, period, bucketPeriod, range, open, refresh, nativeWindow])
   react.useEffect(() => {
@@ -1400,23 +1520,23 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     const onNativeBlur = () => dismissFromExternal('blur')
     const onNativeDocMouseLeave = () => scheduleHoverClose()
     document.addEventListener?.('pointerdown', dismissOutsidePointer, true)
-    nativeWindow?.document?.addEventListener?.('pointerdown', dismissOutsidePointer, true)
-    nativeWindow?.document?.documentElement?.addEventListener?.('mouseleave', onNativeDocMouseLeave)
-    nativeWindow?.addEventListener?.('blur', onNativeBlur)
+    nativeDoc?.addEventListener?.('pointerdown', dismissOutsidePointer, true)
+    nativeDoc?.documentElement?.addEventListener?.('mouseleave', onNativeDocMouseLeave)
+    const offBlur = nativeListener(nativeWindow?.popup, 'blur', onNativeBlur)
     const offDesktopDismiss = nativeWindow ? globalThis.kodeDesktop?.onIslandDismiss?.(dismissFromExternal) : null
     return () => {
       document.removeEventListener?.('pointerdown', dismissOutsidePointer, true)
-      nativeWindow?.document?.removeEventListener?.('pointerdown', dismissOutsidePointer, true)
-      nativeWindow?.document?.documentElement?.removeEventListener?.('mouseleave', onNativeDocMouseLeave)
-      nativeWindow?.removeEventListener?.('blur', onNativeBlur)
+      nativeDoc?.removeEventListener?.('pointerdown', dismissOutsidePointer, true)
+      nativeDoc?.documentElement?.removeEventListener?.('mouseleave', onNativeDocMouseLeave)
+      offBlur()
       if (typeof offDesktopDismiss === 'function') offDesktopDismiss()
     }
   }, [open, nativeWindow])
   const rangeEnd = range?.until ?? snapshot?.until_ms ?? Date.now()
   const rangeStart = range?.since ?? usageDefaultStart(snapshot, bucketPeriod, rangeEnd)
   const view = usageView(snapshot, bucketPeriod, dimension, selected, new Date(rangeEnd), rangeStart), { totals, rows, timeline } = view
-  const dimensionLabel = usageDimensions[dimension]
-  const unit = bucketPeriod === 'today' ? '小时' : bucketPeriod === 'month' ? '天' : '月'
+  const dimensionLabel = kodeT(usageDimensions[dimension])
+  const unit = kodeT(bucketPeriod === 'today' ? '小时' : bucketPeriod === 'month' ? '天' : '月')
   const formatTime = value => new Date(value).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
   const startLabel = formatTime(rangeStart), endLabel = formatTime(rangeEnd)
   const chartTime = value => {
@@ -1425,7 +1545,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     if (bucketPeriod === 'all') return date.getFullYear() + '/' + (date.getMonth() + 1)
     return (date.getMonth() + 1) + '/' + date.getDate()
   }
-  const rangeLabel = `${startLabel} — ${endLabel} · 按${unit}`
+  const rangeLabel = kodeT('{start} — {end} · 按{unit}', { start: startLabel, end: endLabel, unit })
   const startInput = rangeInputs.start ?? usageDateTime(rangeStart), endInput = rangeInputs.end ?? usageDateTime(rangeEnd)
   const startValue = new Date(startInput).getTime(), endValue = new Date(endInput).getTime()
   const rangeValid = Number.isFinite(startValue) && Number.isFinite(endValue) && startValue >= 0 && startValue <= endValue && endValue <= Date.now()
@@ -1453,7 +1573,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     setSelected(quotaBackend === backend ? null : [backend])
   }
   const compact = compactQuota(quota, preferences)
-  const compactQuotaLabel = compact ? `；本机订阅最低剩余 ${Math.round(Math.max(0, Math.min(100, compact.window.remaining_percent)))}%` : ''
+  const compactQuotaLabel = compact ? kodeT('；本机订阅最低剩余 {rem}%', { rem: Math.round(Math.max(0, Math.min(100, compact.window.remaining_percent))) }) : ''
   const now = new Date()
   const activeHaloBackend = open ? (quotaTab && quotaTab !== 'all' ? quotaTab : quotaBackend) : quotaBackend
   const dualVisualSupported = period === 'month' || period === 'all' || period === 'custom'
@@ -1487,11 +1607,11 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     h('button', { type: 'button', 'aria-pressed': activeVisualMode === 'dots', onClick: () => setVisualMode('dots') }, '点阵'),
     h('button', { type: 'button', 'aria-pressed': activeVisualMode === 'area', onClick: () => setVisualMode('area') }, '累积图'))
   const infoHudText = [
-    '统计与额度说明',
-    '· 本机订阅：余量越用越少（>35% 绿，16%–35% 黄，≤15% 红）',
-    '· Token 用量：聚合本机与 SSH 设备 CLI 历史记录',
-    '· 每 30 秒自动刷新，不等同于当前对话上下文窗口占用',
-    ...(snapshot?.warnings ?? []).map(w => '· 提示：' + w),
+    kodeT('统计与额度说明'),
+    kodeT('· 本机订阅：余量越用越少（>35% 绿，16%–35% 黄，≤15% 红）'),
+    kodeT('· Token 用量：聚合本机与 SSH 设备 CLI 历史记录'),
+    kodeT('· 每 30 秒自动刷新，不等同于当前对话上下文窗口占用'),
+    ...(snapshot?.warnings ?? []).map(w => kodeT('· 提示：{warning}', { warning: w })),
   ].join('\n')
   const updateHud = event => {
     clearLeaveTimer()
@@ -1548,13 +1668,19 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     : (meter?.rows ?? []).reduce((sum, row) => sum + (Number.isFinite(row.cost_usd) ? row.cost_usd : 0), 0)
   const meterCostText = formatUsageCost(meterCost)
   const tokenNotchHud = tokenMetric === 'cost'
-    ? `${tokenPeriodLabel}预估 API 折算费用（本机 + SSH）\n费用：${formatUsageCostExact(meterCost)}（共 ${exact(meter?.totals?.total_tokens)} tokens）`
-    : `${tokenPeriodLabel} Token 汇总（本机 + SSH）\n总计 ${exact(meter?.totals?.total_tokens)} tokens${meterCost > 0 ? ` · 预估费用 ${formatUsageCostExact(meterCost)}` : ''}`
+    ? [
+      kodeT('{period}预估 API 折算费用（本机 + SSH）', { period: tokenPeriodLabel }),
+      kodeT('费用：{cost}（共 {total} tokens）', { cost: formatUsageCostExact(meterCost), total: exact(meter?.totals?.total_tokens) }),
+    ].join('\n')
+    : [
+      kodeT('{period} Token 汇总（本机 + SSH）', { period: tokenPeriodLabel }),
+      kodeT('总计 {total} tokens{cost}', { total: exact(meter?.totals?.total_tokens), cost: meterCost > 0 ? kodeT(' · 预估费用 {cost}', { cost: formatUsageCostExact(meterCost) }) : '' }),
+    ].join('\n')
   const tokenReadout = tokenMetric === 'none' ? null
     : tokenMetric === 'cost'
       ? h('span', { className: 'kode-island-token-stack', 'data-metric': 'cost', 'data-kode-hud': tokenNotchHud },
         h('strong', { className: 'kode-island-cost-value' }, meterCostText),
-        h('span', { className: 'kode-island-period-label' }, `${tokenPeriodLabel}费用`))
+        h('span', { className: 'kode-island-period-label' }, kodeT('{period}费用', { period: tokenPeriodLabel })))
       : tokenMetric === 'tokens_cost'
         ? h('span', { className: 'kode-island-token-stack', 'data-metric': 'tokens_cost', 'data-kode-hud': tokenNotchHud },
           h('strong', null, usageNumber(meter?.totals?.total_tokens)),
@@ -1570,7 +1696,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   const quotaAccountsVisible = quotaAccountsAll.filter(account => isQuotaBackendVisible(account.backend, preferences))
   const validHoistedTab = (quotaTab === 'all' && quotaAccountsVisible.length > 1) || quotaAccountsVisible.some(a => a.backend === quotaTab)
     ? quotaTab : quotaAccountsVisible[0]?.backend ?? null
-  const updatedTextTop = quota?.fetched_at_ms > 0 ? islandClock.format(quota.fetched_at_ms) + ' 更新' : ''
+  const updatedTextTop = quota?.fetched_at_ms > 0 ? kodeT('{time} 更新', { time: islandClock.format(quota.fetched_at_ms) }) : ''
   const hiddenCountTop = quotaAccountsAll.length - quotaAccountsVisible.length
   const canManageTop = quotaAccountsAll.length > 0
 
@@ -1691,6 +1817,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
   }, [open, present, hoistedTabs, hasCamera, collapsedWidth])
 
   const notchState = ['ongoing', 'running', 'delegating', 'awaiting', 'done'].includes(status?.state) ? status.state : 'idle'
+  const statusLabel = kodeT(status?.label)
   const content = h('div', { className: 'kode-token-rail', 'data-dsh': 'true', 'data-hoisted': hoistedTabs && open ? 'true' : undefined, ref: root,
     onPointerEnter: onRailPointerEnter,
     onPointerOver: updateHud,
@@ -1703,8 +1830,14 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
     h('button', { type: 'button', ref: trigger, className: 'kode-token-notch', 'data-state': notchState, 'aria-expanded': open, 'aria-controls': panelId,
       onPointerEnter: onRailPointerEnter,
       onClick: onNotchClick,
-      title: `${status.label} · 本机和 SSH 设备的${tokenPeriodLabel} CLI 用量${meter?.warnings?.length ? '（部分统计不可用）' : ''}`,
-      'aria-label': `${status.label}；${tokenPeriodLabel} tokens：${usageNumber(meter?.totals?.total_tokens)}${meterCost > 0 ? `，预估费用：${meterCostText}` : ''}${compactQuotaLabel}` },
+      title: kodeT('{status} · 本机和 SSH 设备的{period} CLI 用量{warning}', {
+        status: statusLabel, period: tokenPeriodLabel,
+        warning: meter?.warnings?.length ? kodeT('（部分统计不可用）') : '',
+      }),
+      'aria-label': kodeT('{status}；{period} Token 用量：{total}{cost}{quota}', {
+        status: statusLabel, period: tokenPeriodLabel, total: usageNumber(meter?.totals?.total_tokens),
+        cost: meterCost > 0 ? kodeT('，预估费用：{cost}', { cost: meterCostText }) : '', quota: compactQuotaLabel,
+      }) },
       h('span', { className: 'kode-notch-aura-wash', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-notch-aura-rim', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-token-notch-grid' },
@@ -1715,7 +1848,7 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
         h('span', { className: 'kode-island-usage' },
           ...rightHalos.map(item => renderC2QuotaHalo(h, item, quota, activeHaloBackend === item.backend, now, resolveAvatar, preferences)),
           tokenReadout))),
-    present && hoistedTabs && h('div', { className: 'kode-n1-top-strip', 'data-open': open, 'data-state': notchState, 'aria-label': status.label, title: status.label },
+    present && hoistedTabs && h('div', { className: 'kode-n1-top-strip', 'data-open': open, 'data-state': notchState, 'aria-label': statusLabel, title: statusLabel },
       h('span', { className: 'kode-notch-aura-wash', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-notch-aura-rim', 'aria-hidden': 'true' }),
       h('span', { className: 'kode-n1-top-left' },
@@ -1746,16 +1879,16 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
             disabled: loading,
             'data-loading': loading ? 'true' : undefined,
             'aria-label': loading ? '正在刷新数据' : '刷新数据',
-            'data-kode-hud': '刷新数据\n立即拉取最新订阅额度与 Token 用量',
-            title: '刷新数据',
+            'data-kode-hud': [kodeT('刷新数据'), kodeT('立即拉取最新订阅额度与 Token 用量')].join('\n'),
+            title: kodeT('刷新数据'),
             onClick: () => setRefresh(value => value + 1),
           }, renderIslandIcon(h, 'refresh', 13)),
           h('button', {
             type: 'button',
             className: 'kode-token-close',
             'aria-label': '收起 token 统计',
-            'data-kode-hud': '收起面板 (Esc)',
-            title: '收起面板 (Esc)',
+            'data-kode-hud': kodeT('收起面板 (Esc)'),
+            title: kodeT('收起面板 (Esc)'),
             onClick: () => { closeIsland({ suppressHover: 'none', cooldownMs: ISLAND_HOVER_COOLDOWN_CLOSE_MS }); trigger.current?.focus?.() },
           }, renderIslandIcon(h, 'close', 13)))),
       h('div', { id: panelId + '-range', className: 'kode-token-start', role: 'group', 'aria-label': '统计时间范围', hidden: !(showRange || period === 'custom') },
@@ -1780,13 +1913,23 @@ export function renderUsageIsland(react, react_dom, icons, { activity, appearanc
               period: dotView.period, timeline: dotView.timeline, viewMax: dotView.max, exact, chartTime, inline: true, renderIcon: renderIslandIcon }))
           : h('p', { className: 'kode-token-error', role: 'status' }, '此主机需更新 Kode 服务后才能显示历史点阵。')),
         h('details', { className: 'kode-token-disclosure kode-token-table-drawer' },
-          h('summary', null, '用量明细表', h('small', null, `${dimensionLabel} · ${rows.length} 项`)),
+          h('summary', null, '用量明细表', h('small', null, kodeT('{dimension} · {count} 项', { dimension: dimensionLabel, count: rows.length }))),
           renderUsageTable(h, rows, totals.total_tokens, dimension, selected, exact, view.groups.length > 0),
           h(IslandRawDetails, { react, snapshot, dimension, selected, backendNames: usageBackendNames, format: usageNumber, renderIcon: renderIslandIcon })),
         snapshot.warnings?.length > 0 && h('details', { className: 'kode-token-disclosure' },
-          h('summary', null, '统计状态', h('small', null, snapshot.warnings.length + ' 条提示')),
+          h('summary', null, '统计状态', h('small', null, kodeT('{count} 条提示', { count: snapshot.warnings.length }))),
           ...snapshot.warnings.map((warning, i) => h('p', { key: i, className: 'kode-token-error' }, warning))))),
     hudState && h('div', { ref: hudNode, className: 'kode-island-hud', role: 'tooltip', style: { left: hudState.left + 'px', top: hudState.top + 'px' } },
       ...hudState.text.split('\n').map((line, index) => h('div', { key: index, className: index === 0 ? 'kode-island-hud-title' : 'kode-island-hud-line' }, line))))
-  return !enabled ? null : nativeWindow ? react_dom.createPortal(h(react.Fragment, null, h('style', { 'data-kode-native-island': '' }, (document.querySelector('[data-kode-workbench]')?.textContent ?? '') + nativeIslandStyle), content), nativeWindow.document.body) : content
+  let portal = null
+  if (enabled && nativeDoc && nativeDoc === nativeWindow?.doc) {
+    try {
+      portal = react_dom.createPortal(h(react.Fragment, null, h('style', { 'data-kode-native-island': '' }, (document.querySelector('[data-kode-workbench]')?.textContent ?? '') + nativeIslandStyle), content), nativeDoc.body)
+    } catch { /* Recover after commit, outside React render. */ }
+  }
+  const failed = enabled && nativeWindow && !portal
+  react.useEffect(() => {
+    if (failed) nativeWindow.recover()
+  }, [failed, nativeWindow])
+  return !enabled ? null : nativeWindow ? portal : content
 }

@@ -67,6 +67,10 @@ pub struct DeviceStateSummary {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub config_versions: std::collections::BTreeMap<String, i64>,
     pub device_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_arch: Option<String>,
     pub online: bool,
     pub workspaces: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -87,6 +91,18 @@ pub struct DeviceStateSummary {
     pub runtime: Option<PaRuntimeConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_revision: Option<String>,
+}
+
+/// Keep opaque routing identifiers out of PA device and workspace labels.
+pub fn pa_display_name(value: &str) -> Option<&str> {
+    let name = value.trim();
+    let id = name.trim_start_matches("urn:uuid:").trim_matches(['{', '}']);
+    let uuid = matches!(id.len(), 32 | 36)
+        && id.bytes().filter(|b| b.is_ascii_hexdigit()).count() == 32
+        && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    let internal = ["local-", "node-", "device-", "workspace-", "ws-", "session-"]
+        .iter().any(|prefix| name.starts_with(prefix));
+    (!name.is_empty() && !uuid && !internal).then_some(name)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -340,7 +356,17 @@ pub struct PaConfigSyncPatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaAttachmentRef {
+    pub path: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaInboxMessage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<PaAttachmentRef>,
     #[serde(default)]
     pub mode: Option<String>,
     pub message_id: String,
@@ -441,6 +467,18 @@ impl PaCognitiveProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_device_summary_omits_absent_labels() {
+        let payload = serde_json::json!({
+            "device_id": "desktop", "online": false, "workspaces": [],
+            "partner_tasks": [], "quotas": null
+        });
+        let summary: DeviceStateSummary = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(summary.device_name, None);
+        assert_eq!(summary.os_arch, None);
+        assert_eq!(serde_json::to_value(summary).unwrap(), payload);
+    }
 
     #[test]
     fn legacy_pa_inbox_and_ack_frames_decode_without_session_selection() {
@@ -600,4 +638,19 @@ fn pa_file_limits_exclude_only_the_canonical_persona() {
     assert!(valid_pa_content("AGENT.md", &agent));
     assert!(!valid_pa_content("SOP.md", &agent));
     assert!(!valid_pa_content("AGENT.md", &(agent + "x")));
+}
+
+#[test]
+fn pa_inbox_attachment_only_and_legacy_messages_roundtrip() {
+    let mut wire = serde_json::json!({"message_id":"m","client_msg_id":"c","text":""});
+    let legacy: PaInboxMessage = serde_json::from_value(wire.clone()).unwrap();
+    assert!(legacy.attachments.is_empty());
+    assert!(serde_json::to_value(legacy).unwrap().get("attachments").is_none());
+    wire["attachments"] = serde_json::json!([{
+        "name":"pic.png","path":"/tmp/kode-attachments/abcdefgh/pic.png",
+        "mime":"image/png","size":123
+    }]);
+    let msg: PaInboxMessage = serde_json::from_value(wire.clone()).unwrap();
+    assert!(msg.text.is_empty());
+    assert_eq!(serde_json::to_value(msg).unwrap()["attachments"], wire["attachments"]);
 }

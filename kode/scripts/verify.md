@@ -44,9 +44,20 @@ that cannot merge.
 Pull request bodies should carry a structured validation section so reviewers
 can see what was actually run. `kode/scripts/check-pr-local-validation.mjs`
 checks it from the pull request event payload in the lightweight PR job. The
-check is advisory: missing fields become `::warning::` annotations and a step
-summary record, never a blocked merge. `--strict` turns them into a failure
-for local use.
+check warns on drafts and blocks incomplete ready PRs of every type, including
+features. Moving a draft to ready runs the check again. Use `--strict --diff-base
+github/main` locally. Changes to kode-memory, kode-core, kode-protocol or
+kode-relay-protocol require a Consumers line. Rust changes require a command
+using verify.mjs, --workspace or desktop-engine.
+
+From kode, run `node scripts/verify.mjs --pre-pr --tier auto --ratchet`.
+Lint checks all features and targets outside kode-gui, then checks kode-gui
+separately for Tauri changes. For desktop and protocol changes, include
+`cargo test --locked -p kode-engine -p kode-cli --features desktop-engine`
+and `cargo test --locked -p kode-protocol` as applicable.
+After tests pass, before parking code in needs_user for manual review, run
+`git push` and `gh pr create --draft --base main` (or reuse the existing PR).
+Record the link on the task and in the worktree checkpoint.
 
     ## Local validation
 

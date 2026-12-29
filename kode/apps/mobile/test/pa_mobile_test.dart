@@ -465,6 +465,7 @@ class _FakePaApi extends ApiClient {
 
   @override
   Future<PaMessageReceipt> sendPaMessage({
+    List<Map<String, dynamic>> attachments = const [],
     String? mode,
     required String text,
     required String clientMsgId,
@@ -1109,7 +1110,24 @@ void main() {
   testWidgets(
     'Plan A single PA Hub entry aggregates counts and opens 4-tab Cockpit',
     (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       final api = _FakePaApi();
+      for (final category in ['architecture_smell', 'verification_dod']) {
+        api.proposals.insert(0, PaProposal(
+          id: 'task-pa-$category',
+          category: category,
+          status: 'pending',
+          version: 1,
+          payload: {'title': 'Review $category', 'evidence': {'commits': ['fix']}},
+        ));
+      }
+      api.botTasks.insert(0, BotTask.fromJson({
+        'id': api.proposals.first.id,
+        'kind': BotTaskKind.proposal,
+        'status': BotTaskStatus.needsUser,
+        'title': 'Duplicate local proposal',
+      }));
       final router = GoRouter(
         initialLocation: '/sessions',
         routes: [
@@ -1145,7 +1163,7 @@ void main() {
       );
       expect(find.byKey(const ValueKey('partners-task-board')), findsNothing);
 
-      // PA entry card aggregates 2 PA proposals + 1 BotTask + 1 Shared Memory = 4.
+      // PA entry card aggregates 4 PA proposals + 1 BotTask, excluding shared memory.
       expect(find.byKey(const ValueKey('pa-entry-card')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('pa-entry-pending-badge')),
@@ -1154,17 +1172,17 @@ void main() {
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('pa-entry-pending-badge')),
-          matching: find.text('4'),
+          matching: find.text('5'),
         ),
         findsOneWidget,
       );
       expect(find.byKey(const ValueKey('pa-entry-hub-strip')), findsNothing);
-      expect(find.text('已沉淀 0 条 SOP · 4 项提案待审'), findsOneWidget);
+      expect(find.text('已沉淀 0 条 SOP · 3 项提案待审'), findsNothing);
 
       await tester.tap(find.byKey(const ValueKey('pa-entry-card')));
       await tester.pumpAndSettle();
 
-      // 4-segment glass capsule: 对话 / 任务 3 / 伙伴 / 偏好与标准
+      // 4-segment glass capsule: 对话 / 任务 5 / 伙伴 / 偏好与标准
       expect(find.byKey(const ValueKey('pa-cockpit-segments')), findsOneWidget);
       expect(find.byKey(const ValueKey('pa-seg-chat')), findsOneWidget);
       expect(find.byKey(const ValueKey('pa-seg-tasks')), findsOneWidget);
@@ -1176,9 +1194,16 @@ void main() {
         findsNothing,
       );
 
+      expect(find.text('Duplicate local proposal'), findsNothing);
       // Unified Tasks tab shows BOTH PA proposals and Bot Tasks together.
       expect(find.text('清理 13 个滞留 worktree'), findsOneWidget);
       expect(find.text('重构 SessionsScreen 与统一中枢路由'), findsOneWidget);
+
+      final toggle = find.byKey(const ValueKey('pa-toggle-reflections'));
+      expect(find.text('Review verification_dod'), findsNothing);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('Review verification_dod'), findsOneWidget);
 
       // Filter chips switch between 进行中, 等待中, 全部.
       await tester.tap(
@@ -1443,10 +1468,18 @@ void main() {
     },
   );
 
-  testWidgets(
-    'Session detail settings sheet toggles Private Session via private_scopes',
-    (tester) async {
+  for (final kind in ['Session', 'Partner']) {
+    testWidgets('$kind actions omit Private Session', (tester) async {
       final api = _FakePaApi();
+      if (kind == 'Partner') {
+        api.sessionsById[42] = SessionDto.fromJson({
+          'id': 42,
+          'title': 'Builder',
+          'bot_id': 'bot-builder',
+          'backend_key': 'claude',
+          'status': 'idle',
+        });
+      }
       final router = GoRouter(
         initialLocation: '/sessions/42',
         routes: [
@@ -1464,25 +1497,15 @@ void main() {
       await tester.tap(moreBtn);
       await tester.pumpAndSettle();
 
-      final switchFinder = find.byKey(const ValueKey('session-private-switch'));
-      expect(switchFinder, findsOneWidget);
-      expect(find.text('私密会话'), findsOneWidget);
-      expect(find.text('不参与记忆提炼与 PA 活动记录'), findsOneWidget);
-
-      await tester.tap(switchFinder);
-      await tester.pumpAndSettle();
-
-      expect(api.profileUpdates.length, 1);
-      final scopes =
-          api.profileUpdates.first['private_scopes'] as List<PaPrivateScope>;
+      expect(find.text('Rename session'), findsOneWidget);
       expect(
-        scopes.any(
-          (s) => s.scopeKind == 'session' && s.scopeId == '42' && s.paPrivate,
-        ),
-        isTrue,
+        find.byKey(const ValueKey('session-private-switch')),
+        findsNothing,
       );
-    },
-  );
+      expect(find.text('私密会话'), findsNothing);
+      expect(api.profileUpdates, isEmpty);
+    });
+  }
 
   testWidgets(
     'PA Chat renders live streaming assistant replies, deduplicates user echoes, and switches session model',
@@ -1898,8 +1921,10 @@ void main() {
   );
 
   testWidgets(
-    'PA Chat New Topic rotates thread, clears stream, shows welcome quick prompts',
+    'PA incognito status and exit persist across tabs and restore main chat',
     (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       final api = _FakePaApi()
         ..activeSessionCursor = '77'
         ..historyBySession = {
@@ -1939,12 +1964,27 @@ void main() {
 
       expect(api.rotateThreadCalls, isEmpty);
       expect(find.byKey(const ValueKey('pa-incognito-banner')), findsOneWidget);
+      expect(find.text('无痕中'), findsOneWidget);
+      expect(find.text('退出无痕'), findsOneWidget);
+      expect(find.text('回到主线'), findsNothing);
+      expect(find.textContaining('退出后自动清除'), findsOneWidget);
+      expect(find.byIcon(Icons.close_rounded), findsWidgets);
       expect(
         find.byKey(const ValueKey('pa-chat-mention-button')),
         findsNothing,
       );
+      await tester.tap(find.text('伙伴').first);
+      await tester.pumpAndSettle();
+      expect(find.text('无痕中'), findsOneWidget);
+      expect(find.text('退出无痕'), findsOneWidget);
+      expect(find.byKey(const ValueKey('pa-incognito-banner')), findsNothing);
       await tester.tap(find.byKey(const ValueKey('pa-incognito-button')));
       await tester.pumpAndSettle();
+      expect(find.text('无痕中'), findsNothing);
+      expect(find.text('退出无痕'), findsNothing);
+      await tester.tap(find.text('对话').first);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('无痕会话'), findsOneWidget);
       expect(find.text('上一轮话题的详细讨论记录'), findsOneWidget);
     },
   );

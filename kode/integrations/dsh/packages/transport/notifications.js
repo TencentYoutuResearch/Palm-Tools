@@ -5,7 +5,7 @@ export function clipNotificationText(text, limit) {
   return text
 }
 
-export const sessionNoticeSubtitle = { completed: '本轮已完成', question: '等待你回答', approval: '等待你批准' }
+export const sessionNoticeSubtitle = { completed: '本轮已完成', question: '等待你回答', approval: '等待你批准', 'plan-review': '计划待审' }
 
 // Native IDs and groups are scoped to the view, not to the Host selected in that view.
 const nativeScope = (host, value) => `host:${JSON.stringify([host, value])}`
@@ -14,7 +14,7 @@ const nativeThread = (host, group) => host === 'local' ? {} : { threadIdentifier
 /** Browser notifications use Electron's native notification carrier in Desktop. */
 export function installSessionNotifications(ctx, transport, env = globalThis) {
   const storageKey = 'kode.session-notifications.v1', listeners = new Set(), runtimeListeners = new Set(), streams = new Map(), shown = new Map(), seen = new Set()
-  const botListeners = new Set(), stateListeners = new Set()
+  const botListeners = new Set(), stateListeners = new Set(), pendingListeners = new Set()
   const namedListeners = new Map(['directory_changed', 'watches_changed', 'browser_agent_command'].map(name => [name, new Set()]))
   let preferences = { completed: true, waiting: true, silentSubsessions: true }
   try { const saved = JSON.parse(env.localStorage?.getItem(storageKey) ?? '{}'); for (const key of ['completed', 'waiting', 'silentSubsessions']) if (typeof saved?.[key] === 'boolean') preferences[key] = saved[key] } catch {}
@@ -78,8 +78,11 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
       if (typeof event.bot !== 'string' || typeof botKey !== 'string' || !botKey || typeof event.title !== 'string' || typeof event.body !== 'string') return
       // Embedded Kode handles its local keyed feed in the main process and desktop-only reports in the GUI.
       if (host === 'local' && env.window?.kodeHost && (event.notification_id || event.desktop_only === true)) return
-    } else if (!event || typeof event.sessionId !== 'string' || typeof event.key !== 'string' || !['completed', 'question', 'approval', 'resolved'].includes(event.kind)) return
+    } else if (!event || typeof event.sessionId !== 'string' || typeof event.key !== 'string' || !['completed', 'question', 'approval', 'plan-review', 'resolved'].includes(event.kind)) return
     const key = `${host}:${botNotice ? botKey : event.key}`
+    if (!botNotice && ['question', 'approval', 'plan-review', 'resolved'].includes(event.kind)) {
+      for (const fn of pendingListeners) try { fn(host, event) } catch {}
+    }
     if (event.kind === 'resolved') { close(key); return }
     // Older Hosts used the SSE cursor as JSON id; their bot notice ID is the keyed ID.
     const id = (botNotice && !event.group ? botKey : event.id) ?? (botNotice ? botKey : event.key)
@@ -197,6 +200,8 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot,
     onRuntimesChanged: fn => { runtimeListeners.add(fn); return () => runtimeListeners.delete(fn) },
     onBotNotifications: fn => { botListeners.add(fn); return () => botListeners.delete(fn) },
+    /** `fn(host, event)` for pending interaction add/update/resolve events. */
+    onPendingChanged: fn => { pendingListeners.add(fn); return () => pendingListeners.delete(fn) },
     /** `fn(host, { revision })`; revision 0 marks a fresh connection to that Host. */
     onDirectoryChanged: named(namedListeners.get('directory_changed')),
     /** `fn(host, { revision })` when the partner watch/run/task board changes. */
@@ -234,6 +239,6 @@ export function installSessionNotifications(ctx, transport, env = globalThis) {
   const onFocus = () => publish()
   env.window.addEventListener('focus', onFocus)
   ctx.provide('kodeNotifications', service)
-  ctx.effect(() => () => { stopNativeClicks?.(); unsubscribe(); env.window.removeEventListener('focus', onFocus); for (const entry of streams.values()) entry.events.close(); streams.clear(); for (const key of shown.keys()) close(key); listeners.clear(); runtimeListeners.clear(); botListeners.clear(); stateListeners.clear(); for (const set of namedListeners.values()) set.clear() }, 'kode.notifications')
+  ctx.effect(() => () => { stopNativeClicks?.(); unsubscribe(); env.window.removeEventListener('focus', onFocus); for (const entry of streams.values()) entry.events.close(); streams.clear(); for (const key of shown.keys()) close(key); listeners.clear(); runtimeListeners.clear(); botListeners.clear(); stateListeners.clear(); pendingListeners.clear(); for (const set of namedListeners.values()) set.clear() }, 'kode.notifications')
   return service
 }

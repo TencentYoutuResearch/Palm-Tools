@@ -338,7 +338,7 @@ test('partner replies route local file URLs through Markdown file links', () => 
 test('[data-chat-aside] keeps inline-size containment so ui-session-panel can dock', () => {
   const workbench = readFileSync(new URL('../packages/chat/workbench-ui.js', import.meta.url), 'utf8')
   const builder = readFileSync(new URL('../scripts/build-chat.js', import.meta.url), 'utf8')
-  assert.match(source, /\[data-chat-aside\]\{[^}]*container-type:\s*inline-size/)
+  assert.match(source, /\[data-chat-aside\]\s*\{[^}]*container-type:\s*inline-size/)
   assert.match(workbench, /\[data-chat-aside\]\{[^}]*container-type:\s*inline-size/)
   assert.match(builder, /\[data-chat-aside\]\s*\{[^}]*container-type:\s*inline-size/)
 })

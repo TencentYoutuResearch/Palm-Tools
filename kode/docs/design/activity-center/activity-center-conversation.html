@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kode 会话内异步待办 · 审批锚点</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --page: #070908;
+      --window: #101412;
+      --side: #0c0f0d;
+      --panel: #171c19;
+      --module: #101512;
+      --input: #0d110f;
+      --border: #2a322c;
+      --border-strong: #3b463e;
+      --text: #eef2ed;
+      --secondary: #aab3ab;
+      --muted: #7f8a81;
+      --green: #9fe870;
+      --primary: #38c99a;
+      --primary-ink: #071a14;
+      --amber: #ffb859;
+      --blue: #70b6ff;
+      --violet: #ab9aff;
+      --cyan: #4dd9bd;
+      --rose: #ff809a;
+      --green-soft: rgba(56, 201, 154, .14);
+      --amber-soft: rgba(255, 184, 89, .15);
+      --blue-soft: rgba(112, 182, 255, .15);
+      --violet-soft: rgba(171, 154, 255, .15);
+      --cyan-soft: rgba(77, 217, 189, .15);
+      --rose-soft: rgba(255, 128, 154, .15);
+      --font: "Avenir Next", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 1120px; background: var(--page); color: var(--text); font: 13px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
+    button { font: inherit; color: inherit; cursor: pointer; }
+    svg { display: block; }
+    .stage { max-width: 1360px; margin: 0 auto; padding: 20px 24px 22px; }
+    .demo-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 13px; }
+    .demo-head h1 { margin: 0 0 4px; font-size: 18px; font-weight: 700; }
+    .demo-head p { margin: 0; color: var(--secondary); font-size: 12px; }
+    .demo-tag { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); font: 11px/16px var(--mono); }
+    .window { display: flex; flex-direction: column; height: 660px; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--window); box-shadow: 0 20px 60px rgba(0, 0, 0, .32); }
+    .topbar { flex: none; display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 18px; border-bottom: 1px solid var(--border); background: #0d110f; }
+    .dots { display: inline-flex; gap: 6px; }
+    .dots i { width: 9px; height: 9px; border-radius: 50%; background: #f26d6d; }
+    .dots i:nth-child(2) { background: #e5b34c; }
+    .dots i:nth-child(3) { background: #67c36f; }
+    .crumb { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 11.5px; }
+    .crumb strong { color: var(--secondary); font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .top-spacer { flex: 1; }
+    .panel-chip { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px; color: var(--secondary); font-size: 11px; white-space: nowrap; }
+    .panel-chip b { color: var(--text); font-weight: 650; }
+    .panel-chip .sep { color: var(--border-strong); }
+    .thread-scroll { flex: 1; min-height: 0; overflow: hidden; padding: 18px 22px 10px; }
+    .thread { width: min(820px, 100%); margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .msg-row { display: flex; gap: 10px; align-items: flex-start; }
+    .msg-row.user { justify-content: flex-end; }
+    .avatar { flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: #27442f; color: var(--green); font-size: 11px; font-weight: 800; }
+    .bubble { max-width: 78%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); font-size: 12.5px; line-height: 1.55; }
+    .msg-row.user .bubble { border-color: rgba(112, 182, 255, .28); background: rgba(112, 182, 255, .09); }
+    .msg-who { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; color: var(--secondary); font-size: 11px; }
+    .msg-who strong { color: var(--text); font-weight: 650; }
+    .msg-time { color: var(--muted); font: 10px/14px var(--mono); }
+    .tool-line { display: flex; align-items: center; gap: 8px; margin-left: 36px; padding: 7px 10px; border: 1px dashed var(--border-strong); border-radius: 8px; color: var(--secondary); font: 11px/16px var(--mono); background: rgba(255, 255, 255, .015); }
+    .tool-line .ok { color: var(--green); }
+    .thread-card-row { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: start; }
+
+    /* Shared Memory card tokens and structure, reused directly in the conversation. */
+    .kode-memory-page {
+      --dsw-alias-border-l2: var(--border);
+      --dsw-alias-border-l3: #374139;
+      --dsw-alias-settings-card-fill: var(--panel);
+      --dsw-alias-bg-module-platform: var(--module);
+      --dsw-alias-bg-base: var(--input);
+      --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, .06);
+      --dsw-alias-label-primary: var(--text);
+      --dsw-alias-label-secondary: var(--secondary);
+      --dsw-alias-label-tertiary: var(--muted);
+      --dsw-alias-label-caption: #6f7971;
+      --dsw-alias-state-business-primary: var(--blue);
+      --dsw-alias-state-warning-primary: var(--amber);
+      --dsw-alias-state-success-primary: var(--primary);
+      --dsw-alias-state-error-primary: var(--rose);
+      --kode-mem-purple: var(--violet);
+      --kode-mem-purple-soft: var(--violet-soft);
+      --kode-mem-cyan: var(--cyan);
+      --kode-mem-cyan-soft: var(--cyan-soft);
+      --kode-mem-rose: var(--rose);
+      --kode-mem-rose-soft: var(--rose-soft);
+      --kode-mem-blue: var(--blue);
+      --kode-mem-blue-soft: var(--blue-soft);
+      --kode-mem-amber: var(--amber);
+      --kode-mem-amber-soft: var(--amber-soft);
+      --kode-mem-green: var(--primary);
+      --kode-mem-green-soft: var(--green-soft);
+    }
+    .kode-memory-page .kode-memory-card { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 9px; min-width: 0; padding: 13px 15px 12px 17px; border-radius: 12px; border: 1px solid var(--border); background: var(--panel); cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }
+    .kode-memory-page .kode-memory-card::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--kode-mem-blue); }
+    .kode-memory-page .kode-memory-card[data-kind=gotcha]::before { background: var(--kode-mem-amber); }
+    .kode-memory-page .kode-memory-card[data-kind=invariant]::before { background: var(--kode-mem-purple); }
+    .kode-memory-page .kode-memory-card:hover { border-color: color-mix(in srgb, var(--text) 18%, var(--border)); }
+    .kode-memory-page .kode-memory-card[data-selected] { border-color: var(--kode-mem-blue); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--kode-mem-blue) 22%, transparent); }
+    .kode-memory-card-head { display: flex; align-items: center; gap: 6px 7px; flex-wrap: wrap; min-width: 0; font-size: 11.5px; color: var(--secondary); }
+    .kode-memory-scope { display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding: 1px 6px; border: .5px solid var(--border); border-radius: 5px; background: var(--module); color: var(--secondary); font-size: 11px; line-height: 16px; }
+    .mini-avatar { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 5px; background: #27442f; color: var(--green); font-size: 8px; font-weight: 800; flex: none; }
+    .kode-memory-kind-pill { display: inline-flex; align-items: center; min-height: 18px; padding: 1px 6px; border-radius: 5px; font-size: 11px; line-height: 16px; font-weight: 600; white-space: nowrap; }
+    .kode-memory-kind-pill[data-kind=gotcha] { background: var(--amber-soft); color: var(--amber); }
+    .kode-memory-kind-pill[data-kind=invariant] { background: var(--violet-soft); color: var(--violet); }
+    .kode-memory-health-pill { display: inline-flex; align-items: center; min-height: 18px; padding: 1px 6px; border-radius: 5px; font-size: 11px; line-height: 16px; font-weight: 600; white-space: nowrap; }
+    .kode-memory-health-pill[data-health=needs_review] { background: var(--amber-soft); color: var(--amber); }
+    .kode-memory-health-pill[data-health=neutral] { background: rgba(255, 255, 255, .06); color: var(--secondary); }
+    .kode-memory-meta { margin-left: auto; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .kode-memory-title { display: block; font-size: 14px; font-weight: 650; line-height: 1.42; color: var(--text); overflow-wrap: anywhere; }
+    .kode-memory-body { margin: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--module); color: var(--text); font-family: inherit; font-size: 12.8px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+    .kode-memory-rationale { margin: 0; font-size: 12px; line-height: 1.5; color: var(--secondary); overflow-wrap: anywhere; }
+    .kode-memory-rationale strong { color: var(--text); font-weight: 600; }
+    .kode-memory-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px 10px; flex-wrap: wrap; padding-top: 2px; margin-top: auto; }
+    .kode-memory-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .kode-memory-tag { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--muted); font-size: 11px; font-weight: 500; }
+    .kode-memory-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-inline-start: auto; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 7px; background: transparent; color: var(--text); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+    .btn.primary { border-color: var(--primary); background: var(--primary); color: var(--primary-ink); }
+    .btn.blue { border-color: color-mix(in srgb, var(--blue) 52%, transparent); background: var(--blue-soft); color: var(--blue); }
+    .btn.danger { border-color: color-mix(in srgb, var(--rose) 45%, transparent); background: transparent; color: var(--rose); }
+    .btn.sm { min-height: 27px; padding: 0 9px; font-size: 11px; }
+    .composer-area { flex: none; padding: 10px 16px 14px; border-top: 1px solid var(--border); background: #0d110f; }
+    .composer-inner { width: min(820px, 100%); margin: 0 auto; }
+    .queue-strip { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 8px; background: rgba(255, 255, 255, .02); color: var(--secondary); font-size: 11px; }
+    .queue-strip b { color: var(--text); font-weight: 600; }
+    .queue-strip .hint { margin-left: auto; color: var(--muted); }
+    .composer { display: flex; align-items: flex-end; gap: 8px; padding: 9px 10px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--input); }
+    .composer .placeholder { flex: 1; color: var(--muted); font-size: 12px; padding: 3px 0; }
+    .composer .send { display: inline-grid; place-items: center; width: 29px; height: 29px; border: 0; border-radius: 8px; background: var(--panel-hi, #1e241f); color: var(--secondary); }
+    .footnote { display: flex; align-items: flex-start; gap: 18px; margin-top: 10px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .footnote b { color: var(--secondary); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main class="stage">
+    <header class="demo-head">
+      <div>
+        <h1>会话内异步待办 · 审批锚点</h1>
+        <p>待办留在产生它的原文位置，既是活动提醒的定位锚点，也能在会话中直接审批；不 sticky，不改 TAPD/MR 面板。</p>
+      </div>
+      <span class="demo-tag">PROPOSAL · conversation-unified · activity-center</span>
+    </header>
+    <section class="window">
+      <header class="topbar">
+        <span class="dots"><i></i><i></i><i></i></span>
+        <span class="crumb">会话 / <strong>发布 Kode 0.2.3 测试版本</strong></span>
+        <span class="top-spacer"></span>
+        <span class="panel-chip">会话面板 <b>TAPD 2</b><span class="sep">·</span><b>MR 1</b></span>
+      </header>
+      <div class="thread-scroll">
+        <div class="thread kode-memory-page">
+          <div class="msg-row user">
+            <div class="bubble">发布前帮我确认一下回归结论，Android 这轮先不包含。</div>
+          </div>
+          <div class="msg-row">
+            <span class="avatar">K</span>
+            <div class="bubble">
+              <div class="msg-who"><strong>Kit</strong><span class="msg-time">12:41</span></div>
+              主路径回归完成，研发群那边生成了一条自动回复草稿。它不阻塞当前对话，你看到时可以直接确认发送。
+            </div>
+          </div>
+          <div class="tool-line"><span class="ok">✓</span> 运行回归摘要 <span class="msg-time">2.1s</span></div>
+          <div class="thread-card-row">
+            <span class="avatar">K</span>
+            <div class="kode-memory-card" data-kind="gotcha">
+              <div class="kode-memory-card-head">
+                <span class="kode-memory-scope"><span class="mini-avatar">K</span><span>伙伴 · Kit</span></span>
+                <span class="kode-memory-kind-pill" data-kind="gotcha">企微自动回复</span>
+                <span class="kode-memory-health-pill" data-health="needs_review">待确认</span>
+                <span class="kode-memory-meta">12:41</span>
+              </div>
+              <strong class="kode-memory-title">回复研发群 · 0.2.3 回归结论</strong>
+              <div class="kode-memory-body">问题：0.2.3 今天 18:00 前能给一下桌面回归结论吗？
+拟回复：收到，0.2.3 已完成 macOS 与 Windows x64 主路径回归；Android 不在本轮范围。我 17:30 前同步完整结论到群里。</div>
+              <p class="kode-memory-rationale"><strong>发送到：</strong>palm-device 研发群 · 确认前不会外发。</p>
+              <div class="kode-memory-card-footer">
+                <div class="kode-memory-tags"><span class="kode-memory-tag">#企微</span><span class="kode-memory-tag">#研发群</span><span class="kode-memory-tag">#异步</span></div>
+                <div class="kode-memory-actions">
+                  <button class="btn sm danger" type="button">暂不处理</button>
+                  <button class="btn sm primary" type="button">发送到群</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="msg-row">
+            <span class="avatar">K</span>
+            <div class="bubble">这条异步待办留在原文位置。你向下聊时它会自然离开视野；活动提醒里的「回到原始对话」会定位到这里。</div>
+          </div>
+        </div>
+      </div>
+      <div class="composer-area">
+        <div class="composer-inner">
+          <div class="queue-strip"><span>队列消息</span><b>1 条</b><span>· 发布后把结论同步到群里</span><span class="hint">等待当前步骤完成</span></div>
+          <div class="composer">
+            <span class="placeholder">继续给 Kit 发消息…</span>
+            <button class="send" type="button" aria-label="发送">↑</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <div class="footnote">
+      <span><b>锚点：</b>活动提醒点「回到原始对话」滚动到对应卡片并短暂高亮。</span>
+      <span><b>就地审批：</b>用户已在会话中看到时，直接在卡片右下角处理，不必绕到活动提醒。</span>
+      <span><b>不抢注意力：</b>卡片随对话滚动，同轮多条聚合为一张；不做 sticky、不新增看板、不改 TAPD/MR 面板。</span>
+    </div>
+  </main>
+</body>
+</html>

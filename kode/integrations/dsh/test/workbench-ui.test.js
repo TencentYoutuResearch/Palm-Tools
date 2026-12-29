@@ -406,10 +406,33 @@ test('DSH explains missing local Codex quota without deriving it from token usag
 test('token island is registered once on the application overlay rather than inside each session', async () => {
   const seats = [], entries = []
   const document = { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } }
-  const install = vm.runInNewContext(source + '\ninstallWorkbenchUi', { document })
+  let retry
+  const react = {
+    Component: class { setState(next) { this.state = next } },
+    createElement: (type, props) => ({ type, props }),
+  }
+  const install = vm.runInNewContext(source + '\ninstallWorkbenchUi', {
+    document, react, setTimeout(fn) { retry = fn; return 1 }, clearTimeout(id) { if (id === 1) retry = null },
+  })
   install({ inject(names, fn) { fn(this) }, get: () => null, effect: fn => fn(), slots: { inject: (seat, fn) => { seats.push(seat); if (seat === 'shell.overlay') fn() }, register: (options, component) => { entries.push({ options, component }); return () => {} } } })
   assert.equal(seats.filter(seat => seat === 'shell.overlay').length, 1)
   assert.equal(entries.length, 1); assert.equal(entries[0].options.id, 'kode-token-island')
+  // Descendant failures retry inside the registered overlay and stop on unmount.
+  const wrap = entries[0].component
+  const Boundary = wrap({}).type
+  assert.equal(wrap({}).type, Boundary)
+  const instance = new Boundary()
+  const component = instance.render().type
+  instance.state = Boundary.getDerivedStateFromError()
+  instance.componentDidCatch()
+  assert.equal(instance.render(), null)
+  retry()
+  assert.equal(instance.render().type, component)
+  instance.componentDidCatch()
+  instance.componentWillUnmount()
+  assert.equal(retry, null)
+  const built = await readFile(new URL('../packages/chat/client.js', import.meta.url), 'utf8')
+  assert.ok(built.includes('value.$$typeof || value.nodeType'))
   const embeddedEntries = []
   const embeddedInstall = vm.runInNewContext(source + '\ninstallWorkbenchUi', {
     document: { documentElement: { hasAttribute: name => name === 'data-kode-embed' }, createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } },
@@ -934,6 +957,8 @@ test('non-camera cold-start notch resists narrow-viewport flex squashing and rem
     useId: () => 'portal-remeasure',
     useSyncExternalStore: (_sub, get) => get(),
   }
+  let currentPopup, onDismiss
+  const retries = []
   const createPopup = () => ({
     closed: false,
     close() { this.closed = true },
@@ -948,13 +973,15 @@ test('non-camera cold-start notch resists narrow-viewport flex squashing and rem
   })
   const scope = {
     kodeDesktop: { island: true, resizeIsland(size) { resizes.push(size) } },
-    window: { open: () => createPopup() },
+    window: { open: () => (currentPopup = createPopup()) },
     react,
     react_dom: { createPortal: (content, target) => ({ portalTarget: target, children: [content] }) },
     document: { querySelector: () => null, hidden: false, addEventListener() {}, removeEventListener() {} },
     fetch: () => new Promise(() => {}),
     AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, Intl,
   }
+  scope.kodeDesktop.onIslandDismiss = cb => { onDismiss = cb; return () => { onDismiss = null } }
+  scope.setTimeout = (fn, ms) => [250, 500, 1000].includes(ms) ? retries.push(fn) : setTimeout(fn, ms)
   const renderUsageIsland = vm.runInNewContext(source + '\nrenderUsageIsland', scope)
   const appearance = { subscribe: () => () => {}, getSnapshot: () => ({ tokenIsland: enabled, tokenPeriod: 'today', tokenMetric: 'tokens' }) }
   const run = onBeforeEffects => {
@@ -998,6 +1025,25 @@ test('non-camera cold-start notch resists narrow-viewport flex squashing and rem
   })
   run()
   assert.equal(resizes.at(-1).width, 148, 're-enabling island remeasures fresh portal width (62 + 6 + 56 + 24)')
+  const originalPortal = scope.react_dom.createPortal
+  for (const failure of ['cross-origin', 'portal', 'navigation']) {
+    const stale = currentPopup
+    if (failure === 'cross-origin') {
+      Object.defineProperty(stale, 'document', { get() { throw new Error('SecurityError') } })
+      stale.removeEventListener = () => { throw new Error('SecurityError') }
+    } else if (failure === 'portal') {
+      scope.react_dom.createPortal = () => { throw new Error('detached container') }
+    } else {
+      onDismiss({ reason: 'navigation' })
+    }
+    assert.ok(!run()?.portalTarget)
+    assert.equal(stale.closed, true)
+    assert.equal(retries.length, 1)
+    scope.react_dom.createPortal = originalPortal
+    retries.shift()()
+    assert.equal(run().portalTarget, currentPopup.document.body)
+    assert.notEqual(currentPopup, stale)
+  }
   for (const value of state) value?.cleanup?.()
 })
 

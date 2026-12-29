@@ -2,8 +2,8 @@
  * Streams a 伙伴's answer to a WeCom mention instead of one late push.
  *
  * A mention to a connector-owned bot is acknowledged at once with a stream
- * reply on the incoming frame. The turn that takes the mention in (its input
- * names the chat) is linked to that stream: the assistant text refreshes the
+ * reply on the incoming frame. The turn that takes the mention in (a trusted
+ * watch notice bound to one input and turn) is linked to that stream: the assistant text refreshes the
  * stream while it is generated and the turn's last words finish it. A
  * wecom_message_send from the linked session to the same chat finishes it
  * instead. WeCom only keeps a stream open for a few minutes, so a slow run
@@ -20,19 +20,12 @@ const DRAFT_NOTE = '收到，回复整理好后需要管理员确认，确认后
 // WeCom caps stream content at 20480 bytes and a pushed markdown at 4096.
 const STREAM_BYTES = 20000
 const SEND_CHARS = 4000
-const MENTION = /（chat_id=([^）\s]+)）收到/g
-
 const textOf = content => typeof content === 'string' ? content : (content ?? []).filter(part => part?.type === 'text').map(part => part.text).join('\n')
 
 function clipBytes(text) {
   const buffer = Buffer.from(text)
   if (buffer.length <= STREAM_BYTES) return text
   return buffer.subarray(0, STREAM_BYTES).toString('utf8').replace(/�$/, '') + '\n\n…（内容过长，已截断）'
-}
-
-/** Chats named by the watch run text for `wecom/mention` events. */
-export function mentionedChats(message) {
-  return [...new Set([...textOf(message?.content).matchAll(MENTION)].map(match => match[1]))]
 }
 
 /** The last words of a turn: its latest assistant message with text. */
@@ -52,6 +45,7 @@ export class WeComReplyStreams {
   constructor({ now = Date.now, windowMs = 5 * 60_000, keepMs = 60 * 60_000, throttleMs = 800, sweepMs = 15_000, logger } = {}) {
     Object.assign(this, { now, windowMs, keepMs, throttleMs, sweepMs, logger })
     this.records = new Set()
+    this.turns = new Map()
     this.sweeper = null
   }
 
@@ -71,61 +65,63 @@ export class WeComReplyStreams {
     return record
   }
 
-  waiting(chatIds) {
-    return [...this.records].some(record => !record.agentId && chatIds.includes(record.chatId))
+  // Read only the bridge-generated header on a watch principal, never quoted
+  // content in a desktop prompt, peer reply or WeCom message body.
+  bindInput(agentId, notice, inputId) {
+    if (!inputId || !notice.source?.session_id?.startsWith('kode:notice:watch:') || notice.in_reply_to) return
+    const header = /^\[WeCom reply\] (.+)\n/.exec(notice.content)
+    if (!header) return
+    let route
+    try { route = JSON.parse(header[1]) } catch { return }
+    if (!route?.msg_id || !route.chat_id || !route.bot_id) return
+    const record = [...this.records].find(row => !row.inputId && row.msgId === route.msg_id && row.chatId === route.chat_id && row.botId === route.bot_id)
+    if (record) Object.assign(record, { inputId, agentId })
   }
 
-  /** Hand the open streams of these chats to the session answering them. */
-  link(agentId, chatIds, botId, { draft = null } = {}) {
-    const linked = []
-    for (const record of this.records) {
-      if (record.agentId || record.botId !== botId || !chatIds.includes(record.chatId)) continue
-      Object.assign(record, { agentId, draft })
-      linked.push(record)
-    }
-    return linked
-  }
-
-  linked(agentId) {
-    return [...this.records].filter(record => record.agentId === agentId)
-  }
-
-  progress(agentId, text, { working = false } = {}) {
-    for (const record of this.linked(agentId)) {
-      if (record.draft) continue
-      if (text?.trim()) record.text = text
-      record.working = working
-      this.schedule(record)
+  // A tool may await permissions, media or bot resolution across a turn boundary.
+  sendGuard(agentId) {
+    const state = this.turns.get(agentId)
+    return () => {
+      if (state?.mixed || state !== this.turns.get(agentId)) throw new Error('Cannot send a WeCom reply from a mixed or superseded turn')
     }
   }
 
-  /** The linked turn ended: its last words answer every stream it took. */
-  async complete(agentId, text, fallback) {
-    await Promise.all(this.linked(agentId).map(async record => {
-      const answer = text?.trim() ? text : record.text.trim() ? record.text : ''
-      if (record.draft && answer) {
-        await record.draft(record.chatId, answer)
-        return this.deliver(record, DRAFT_NOTE)
-      }
-      return this.deliver(record, answer || fallback)
-    }))
+  active(agentId) {
+    const state = this.turns.get(agentId)
+    if (state?.ready && !state.mixed && this.records.has(state.record)) return state.record
   }
 
-  /** wecom_message_send from the linked session answers its open stream. */
+  progress(record, text, { working = false } = {}) {
+    if (!this.records.has(record) || record.draft) return
+    if (text?.trim()) record.text = text
+    record.working = working
+    this.schedule(record)
+  }
+
+  async complete(record, text, fallback) {
+    if (!this.records.has(record)) return
+    const answer = text?.trim() ? text : record.text.trim() ? record.text : ''
+    if (record.draft && answer) {
+      await record.draft(record.chatId, answer)
+      return this.deliver(record, DRAFT_NOTE)
+    }
+    return this.deliver(record, answer || fallback)
+  }
+
   async answer(agentId, botId, chatId, content) {
-    const record = agentId && this.linked(agentId).find(row => row.botId === botId && row.chatId === chatId)
-    if (!record) return false
+    const record = this.active(agentId)
+    if (!record || record.botId !== botId || record.chatId !== chatId) return false
     await this.deliver(record, content)
     return true
   }
 
-  /** The linked session drafted its reply itself: tell the sender it waits for approval. */
   async drafted(agentId, chatId) {
-    await Promise.all(this.linked(agentId).filter(record => record.chatId === chatId).map(record => this.deliver(record, DRAFT_NOTE)))
+    const record = this.active(agentId)
+    if (record && record.chatId === chatId) await this.deliver(record, DRAFT_NOTE)
   }
 
   async deliver(record, text) {
-    this.records.delete(record)
+    if (!this.records.delete(record)) return
     clearTimeout(record.timer)
     if (record.live) {
       record.live = false
@@ -167,7 +163,7 @@ export class WeComReplyStreams {
         clearTimeout(record.timer)
         // No 伙伴 claimed the mention: say so instead of promising an answer
         // from a queue that has no consumer (the run never started).
-        const note = record.agentId ? '内容还在生成，完成后会单独发给你。' : '已收到，但暂时没有伙伴接手；请检查机器人的关注任务或主对话绑定。'
+        const note = record.claimed ? '内容还在生成，完成后会单独发给你。' : '已收到，但暂时没有伙伴接手；请检查机器人的关注任务或主对话绑定。'
         const content = record.text && !record.draft ? `${record.text}\n\n> ${note}` : note
         Promise.resolve().then(() => record.connection.replyStream(record.frame, record.streamId, clipBytes(content), true)).catch(() => {})
       }
@@ -185,6 +181,7 @@ export class WeComReplyStreams {
     this.stopSweeper()
     for (const record of this.records) clearTimeout(record.timer)
     this.records.clear()
+    this.turns.clear()
   }
 }
 
@@ -194,50 +191,73 @@ export class WeComReplyStreams {
  * `owner(agent)` resolves `{ bot, wecomBot }` for the session.
  */
 export function installWeComReplyStreams(ctx, streams, { owner, draft, logger }) {
-  const steps = new Map()
-  const linking = new Map()
-  const early = new Map()
-  const following = agentId => linking.has(agentId) || streams.linked(agentId).length > 0
+  const turns = streams.turns
+  const warn = error => logger?.warn?.('WeCom reply failed: %s', error.message)
+  const cancel = record => {
+    if (record) void streams.deliver(record, '本轮有其他消息插入，已停止自动回复。').catch(warn)
+  }
   const disposers = [
-    ctx.on('agent/inbox/claimed', ({ agent, message }) => {
-      const chats = mentionedChats(message)
-      if (!chats.length || !streams.waiting(chats)) return
-      const task = (linking.get(agent.id) ?? Promise.resolve()).then(async () => {
-        const found = await owner(agent)
-        if (!found?.wecomBot) return
-        const drafts = found.bot?.outbound === 'draft' ? (chatId, content) => draft(agent, found.bot, chatId, content) : null
-        if (streams.link(agent.id, chats, found.wecomBot, { draft: drafts }).length && early.has(agent.id)) streams.progress(agent.id, early.get(agent.id), { working: true })
-      }).catch(error => logger?.warn?.('WeCom stream link failed: %s', error.message))
-      linking.set(agent.id, task)
-      void task.finally(() => {
-        if (linking.get(agent.id) === task) { linking.delete(agent.id); early.delete(agent.id) }
-      })
-    }, { global: true }),
-    ctx.on('agent/assistant-stream', ({ agent, frame }) => {
-      if (frame.type === 'start') {
-        if (following(agent.id)) steps.set(frame.attemptId, { agentId: agent.id, assembler: new BlockAssembler() })
+    ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
+      const state = turns.get(agent.id)
+      if (!state || state.turn !== turn) return
+      const record = message.id && [...streams.records].find(row => row.agentId === agent.id && row.inputId === message.id)
+      // Claims can arrive together at step one or later as steering. Count
+      // even non-mentions, including those claimed before the watch input.
+      state.claims++
+      if (state.claims > 1 && (record || state.record)) {
+        state.mixed = true
+        cancel(state.record)
+        cancel(record)
         return
       }
-      const step = steps.get(frame.attemptId)
-      if (!step) return
+      if (!record) return
+      state.record = record
+      record.claimed = true
+      state.pending = Promise.resolve().then(() => owner(agent)).then(found => {
+        if (state.mixed || !streams.records.has(record) || found?.wecomBot !== record.botId) return
+        if (found.bot?.outbound === 'draft') record.draft = (chatId, content) => draft(agent, found.bot, chatId, content)
+        state.ready = true
+        if (state.early && !state.ended) streams.progress(record, state.early, { working: true })
+      }).catch(warn)
+    }, { global: true }),
+    ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+      const state = turns.get(agent.id)
+      if (!state?.record || state.mixed) return
+      if (frame.type === 'start') {
+        if (frame.turn === state.turn) state.step = { id: frame.attemptId, assembler: new BlockAssembler() }
+        return
+      }
+      const step = state.step
+      if (!step || step.id !== frame.attemptId) return
       if (frame.type === 'end') {
-        steps.delete(frame.attemptId)
-        streams.progress(step.agentId, '', { working: true })
+        state.step = null
+        if (state.ready) streams.progress(state.record, '', { working: true })
         return
       }
       if (frame.type !== 'chunk') return
       try { step.assembler.push(frame.chunk) } catch { return }
       const text = textOf(step.assembler.blocks())
-      if (linking.has(step.agentId) && text.trim()) early.set(step.agentId, text)
-      streams.progress(step.agentId, text)
+      if (state.ready) streams.progress(state.record, text)
+      else if (text.trim()) state.early = text
     }, { global: true }),
     ctx.on('session/event', (session, event) => {
-      if (event.type !== 'turn/end' || !following(session.id)) return
+      const state = turns.get(session.id)
+      const turn = event.data?.turn
+      if (event.type === 'turn/start' && Number.isInteger(turn)) {
+        if (state) { state.mixed = true; cancel(state.record) }
+        turns.set(session.id, { turn, claims: 0 })
+        return
+      }
+      if (event.type !== 'turn/end' || !state || state.turn !== turn) return
+      turns.delete(session.id)
+      if (!state.record || state.mixed) return
+      state.ended = true
       const failed = event.data?.reason?.kind && event.data.reason.kind !== 'completed'
       const fallback = failed ? '这次没能处理完，请稍后再试一次。' : '处理完了，没有需要回复的文字。'
-      void (linking.get(session.id) ?? Promise.resolve())
-        .then(() => streams.complete(session.id, finalText(session, event.data?.turn), fallback))
-        .catch(error => logger?.warn?.('WeCom stream reply failed: %s', error.message))
+      const text = finalText(session, turn)
+      void state.pending.then(() => {
+        if (state.ready) return streams.complete(state.record, text, fallback)
+      }).catch(warn)
     }),
   ]
   return () => { for (const dispose of disposers) dispose?.() }

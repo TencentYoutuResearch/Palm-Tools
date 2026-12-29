@@ -136,6 +136,16 @@ export class Desktop {
     child.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
     child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     child.webContents.on('will-navigate', event => event.preventDefault())
+    // will-navigate misses programmatic loads. Never reuse a navigated portal.
+    const checkNavigation = (event, url, _sameDocument, mainFrame) => {
+      if ((event.isMainFrame ?? mainFrame) === false || (event.url ?? url) === 'about:blank') return
+      if (this.islands.get(owner) !== record) return
+      this.islands.delete(owner)
+      child.destroy()
+      this.dismissIsland(owner, 'navigation')
+    }
+    child.webContents.on('did-start-navigation', checkNavigation)
+    child.webContents.on('did-navigate', (event, url) => checkNavigation(event, url))
     const onChildBlur = () => this.dismissIsland(owner, 'blur')
     const onOwnerWebContentsFocus = () => this.dismissIsland(owner, 'owner-focus')
     child.on('blur', onChildBlur)

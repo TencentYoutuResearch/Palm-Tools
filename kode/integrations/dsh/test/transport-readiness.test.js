@@ -1,3 +1,4 @@
+import { archiveFolders } from '../packages/transport/desktop-files.js'
 import { createModelCatalogReader } from '../packages/transport/model-catalog.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -90,7 +91,7 @@ for (const [page, carrier, expected] of [
  class Socket { constructor(url) { this.url = new URL(url) } }
  let installed
  const ctx = {
-  AbortController, URL, createModelCatalogReader, waitForSessionService, installInterfacePreferences, installSessionNotifications() {},
+  AbortController, URL, createModelCatalogReader, archiveFolders, waitForSessionService, installInterfacePreferences, installSessionNotifications() {},
   __DSH_TRANSPORT__: carrier,
   window: { location: new URL(page) }, WebSocket: Socket,
   fetch: async () => ({status:200, ok:true}),
@@ -127,7 +128,7 @@ test('transport re-pulls interface preferences after waitForSessionService resol
     return { status: 200, ok: true, json: async () => ({}) }
   }
   const ctx = {
-    AbortController, URL, createModelCatalogReader,
+    AbortController, URL, createModelCatalogReader, archiveFolders,
     waitForSessionService: (fetcher, signal) => waitForSessionService(fetcher, signal, { timeoutMs: 2000, retryMs: 5 }),
     installInterfacePreferences: (targetCtx) => installInterfacePreferences(targetCtx, {
       fetch,
@@ -146,6 +147,7 @@ test('transport re-pulls interface preferences after waitForSessionService resol
   await ctx.apply(ctx)
   await new Promise(resolve => setImmediate(resolve))
   await new Promise(resolve => setImmediate(resolve))
+  assert.equal(provided.get('kodeTransport')?.archiveFolders, archiveFolders)
   assert.ok(prefCalls >= 2, 'interface preferences pulled before readiness and refreshed after session-ready')
   assert.equal(provided.get('kodeInterface')?.getSnapshot()?.avatarBackground, 'motion')
   for (const dispose of effects) dispose()

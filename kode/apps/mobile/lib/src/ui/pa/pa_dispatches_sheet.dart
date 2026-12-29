@@ -203,7 +203,8 @@ class PaActiveDispatchesBar extends StatelessWidget {
     final s = AppStrings.of(context);
     final colors = Theme.of(context).colorScheme;
     final activeItems = items.where((i) => i.active).toList(growable: false);
-    final primary = activeItems.isNotEmpty ? activeItems.first : items.first;
+    if (activeItems.isEmpty) return const SizedBox.shrink();
+    final primary = activeItems.first;
     final statusColor = paDispatchStatusColor(colors, primary.status);
 
     final label = activeItems.isNotEmpty && primary.partnerName.isNotEmpty

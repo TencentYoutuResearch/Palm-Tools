@@ -195,6 +195,10 @@ KODE_ELECTRON_PACKAGE_PROFILE=dev ./run.sh electron-package
 ./run.sh clippy
 
 # 单独跑核心 crate
+node scripts/verify.mjs --pre-pr --tier auto --ratchet
+cargo check --locked --workspace --exclude kode-gui --all-features --all-targets
+cargo test --locked -p kode-engine -p kode-cli --features desktop-engine -- --test-threads=1
+cargo test --locked -p kode-protocol
 cargo test -p kode-core -- --test-threads=1
 cargo test -p kode-bridge -- --test-threads=1
 cargo test -p kode-memory -- --test-threads=1
@@ -251,3 +255,7 @@ flutter test
 ## 同步说明
 
 `AGENTS.md` 和 `CLAUDE.md` 都是指向本文件的相对软链。只维护 `CODEBUDDY.md` 这一份内容,避免多个 agent 入口漂移。
+
+### 等待人工点验
+
+代码首轮单测通过后，进入 `needs_user` 前先 `git push` 并用 `gh pr create --draft --base main` 创建 Draft PR，已有 PR 则复用。将链接同时记入任务和 worktree 备注。转 Ready 前补齐 Local validation，公共 Rust crate 改动需列明 Consumers。

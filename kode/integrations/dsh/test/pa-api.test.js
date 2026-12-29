@@ -525,3 +525,32 @@ test('registerPaApi awaits cold-start runtimeBridge.ensureInitialPublish with bo
   assert.equal(readyRes.body.pa_state.active_runtime_session_id, 'dsh-pa-late-42')
   assert.equal(readyRes.body.pa_state.active_runtime_ids_pending, undefined)
 })
+
+test('owner attachment chunks pass through BackendClient without widening message or read access', async () => {
+  const paths = []
+  const chunk = { data: 'a'.repeat(512 * 1024) }
+  const client = new BackendClient('http://localhost', 'owner-token', {
+    fetch: async (url, init) => {
+      assert.equal(init.headers.authorization, 'Bearer owner-token')
+      assert.deepEqual(JSON.parse(init.body), chunk)
+      paths.push(new URL(url).pathname)
+      return new Response('{}')
+    },
+  })
+  let handler
+  registerPaApi({ webServer: { register(entry) { handler = entry.handler } } }, client)
+  const post = async (tail, kind = 'owner') => {
+    const req = Object.assign(Readable.from([JSON.stringify(chunk)]), {
+      method: 'POST', url: '/api/kode/pa/' + tail, headers: {},
+    })
+    const res = { setHeader() {}, end() {} }
+    await handler(req, res, { principal: { kind } })
+    return res.statusCode
+  }
+  assert.equal(await post('attachments'), 200)
+  assert.equal(await post('incognito/17/attachments'), 200)
+  assert.equal(await post('messages'), 413)
+  assert.equal(await post('attachments', 'guest'), 403)
+  await assert.rejects(client.request('GET', '/api/v1/attachments'), /unsupported backend path/)
+  assert.deepEqual(paths, ['/api/v1/attachments', '/api/v1/pa/incognito/17/attachments'])
+})

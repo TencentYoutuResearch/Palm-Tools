@@ -471,7 +471,13 @@ impl ExtensionHost {
                 crate::runtime::block_on(api_grant(&grant_for, &capabilities, &tools))
             }) as Box<dyn FnOnce() -> Result<Vec<(String, String)>, String>>
         });
+        let on_exit = self.app.lock().clone().filter(|_| id == "kode.new-ui").map(|app| {
+            Box::new(move |pid: u32| {
+                let _ = app.emit("extension-backend-exited", serde_json::json!({"id": "kode.new-ui", "pid": pid}));
+            }) as Box<dyn FnOnce(u32) + Send>
+        });
         self.backends.ensure(backend::Launch {
+            on_exit,
             manifest: &manifest,
             dir: &dir,
             data_dir: &data_dir,
@@ -932,7 +938,7 @@ mod tests {
 
 /// Resolve a declared, enabled view in the engine, not in a desktop shell.
 #[derive(serde::Serialize)]
-pub struct ResolvedView { pub url: String, pub contribution: manifest::ViewSpec }
+pub struct ResolvedView { pub pid: u32, pub url: String, pub contribution: manifest::ViewSpec }
 pub async fn extension_resolve_view(app: AppHandle, extension: String, view: String) -> Result<ResolvedView, String> {
     blocking(app, move |host, version| {
         let (manifest, _) = host.active(&extension, version).map_err(|e| format!("{e:#}"))?;
@@ -940,7 +946,7 @@ pub async fn extension_resolve_view(app: AppHandle, extension: String, view: Str
         let running = host.ensure_backend(&extension, version)?;
         let mut url = backend::validate_url(&running.url)?;
         if contribution.path != "/" { url.set_path(&contribution.path); }
-        Ok(ResolvedView { url: url.to_string(), contribution })
+        Ok(ResolvedView { pid: running.pid, url: url.to_string(), contribution })
     }).await
 }
 impl ExtensionHost {

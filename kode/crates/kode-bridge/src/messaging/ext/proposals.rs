@@ -675,6 +675,10 @@ pub(super) fn review_at_version(
         } else {
             "approve_once"
         });
+        task.payload["proposal"]["user_review"] = json!({
+            "outcome": if ignored { "reject" } else { "approve" },
+            "reason": task.payload["proposal"]["action_taken"], "at_ms": task.updated
+        });
         store.save_proposal_decision(&task, &[])?;
         return Ok(task);
     }

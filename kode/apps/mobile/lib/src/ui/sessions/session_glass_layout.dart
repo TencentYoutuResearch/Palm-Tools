@@ -51,6 +51,27 @@ class _SessionGlassLayoutState extends State<SessionGlassLayout> {
     return Stack(
       fit: StackFit.expand,
       children: [
+        // Fade the wallpaper independently so its outlines disappear before
+        // the final message ends, without washing out the message itself.
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: IgnorePointer(
+            child: Column(
+              children: [
+                const _EdgeFade(height: 56, top: false),
+                ColoredBox(
+                  color: Theme.of(context).scaffoldBackgroundColor,
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: _composerHeight + 20,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
         widget.transcriptBuilder(
           EdgeInsets.fromLTRB(16, _headerHeight + 14, 16, _composerHeight + 20),
         ),
