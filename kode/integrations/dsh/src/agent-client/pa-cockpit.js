@@ -2480,6 +2480,16 @@
     }
   }
 
+  function paDeviceDisplayName(device) {
+    const uuid = /^(?:urn:uuid:)?\{?(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\}?$/i
+    for (const value of [device.device_name, device.name, device.label, device.hostname]) {
+      const name = typeof value === 'string' ? value.trim() : ''
+      if (name && !uuid.test(name) && !/^(local|node|device)-[a-f0-9-]{16,}$/i.test(name)) return name
+    }
+    const id = String(device.device_id ?? '').trim()
+    return id.length > 12 ? id.slice(0, 8) + '…' : id || 'Device'
+  }
+
   function resolveDevicePartnerRoster(device) {
     const partners = Array.isArray(device?.partners)
       ? device.partners
@@ -5578,7 +5588,8 @@
                     return h('section', { key: device.device_id, className: 'kode-pa-board-card', 'data-pa-device': device.device_id },
                       h('div', { className: 'kode-pa-board-head' },
                         h('span', { className: 'kode-pa-dev-node' },
-                          h('strong', null, device.device_id),
+                          h('strong', null, paDeviceDisplayName(device)),
+                          device.os_arch && h('span', { className: 'kode-pa-board-count' }, device.os_arch),
                           partners.length > 0 && h('span', { className: 'kode-pa-board-count' }, kodeT('{n} 位伙伴', { n: partners.length }))),
                         h('span', { className: `kode-pa-dev-status ${device.online ? 'online' : ''}`.trim() },
                           h('span', { className: `kode-pa-dot ${device.online ? '' : 'offline'}`.trim() }),
