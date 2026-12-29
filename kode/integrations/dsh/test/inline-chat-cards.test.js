@@ -431,6 +431,608 @@ test('A1 BotProposalCard covers all 6 states, persists promoted workspaces, avoi
   assert.ok(dispatchedEvents.includes('kode-bot-profile'))
 })
 
+test('BotProposalCard persists done & partial-failure states across restart via cached localStorage + authoritative data.bots validation, preserves partial:true rosters, handles in-flight & live deletions, aligns trimmed/resolved backend_key, and avoids render-phase storage IO', async () => {
+  const storageMap = new Map()
+  let storageThrowRead = false
+  let storageThrowWrite = false
+  let inRenderPhase = false
+  let getItemCalls = 0
+  let setItemCalls = 0
+  const storageListeners = new Set()
+
+  const localStorageMock = {
+    getItem(key) {
+      getItemCalls++
+      if (storageThrowRead) throw new Error('SecurityError: storage disabled')
+      return storageMap.has(key) ? storageMap.get(key) : null
+    },
+    setItem(key, value) {
+      assert.equal(inRenderPhase, false, 'localStorage.setItem must never be invoked synchronously during render')
+      setItemCalls++
+      if (storageThrowWrite) throw new Error('QuotaExceededError: storage full')
+      storageMap.set(key, String(value))
+    },
+  }
+
+  // Two-phase React component host: queues useEffect during render and flushes after render returns
+  function createCardInstance() {
+    const states = []
+    const effects = []
+    const pendingEffects = []
+    let sIdx = 0
+    let eIdx = 0
+    return {
+      begin() {
+        sIdx = 0
+        eIdx = 0
+        pendingEffects.length = 0
+      },
+      useState(init) {
+        const i = sIdx++
+        if (!(i in states)) states[i] = typeof init === 'function' ? init() : init
+        return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next }]
+      },
+      useEffect(fn, deps) {
+        const i = eIdx++
+        const prev = effects[i]
+        const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, k) => !Object.is(d, prev.deps[k]))
+        if (changed) pendingEffects.push({ i, fn, deps })
+      },
+      flushEffects() {
+        const batch = pendingEffects.splice(0, pendingEffects.length)
+        for (const { i, fn, deps } of batch) {
+          effects[i]?.cleanup?.()
+          effects[i] = { deps, cleanup: fn() }
+        }
+      },
+      unmount() {
+        pendingEffects.length = 0
+        for (const item of effects) item?.cleanup?.()
+        effects.length = 0
+      },
+    }
+  }
+
+  const agents = [
+    { backend_key: 'claude', name: 'Claude Code', type: 'claude' },
+    { backend_key: 'codex', name: 'Codex', type: 'codex' },
+  ]
+  const routinesCatalog = [
+    { id: 'morning', name: '每日晨间巡检', cron: '30 9 * * 1-5', instructions: '巡检主干' },
+    { id: 'nightly', name: '夜间回归汇总', cron: '0 22 * * 1-5', instructions: '回归汇总' },
+  ]
+
+  let rosterData = { bots: [], agents, routines: routinesCatalog }
+  let activeHost = createCardInstance()
+  let nextBotNum = 1
+  let throwOnOpenChat = false
+  let failConnectorMessage = ''
+  let failGreetMessage = ''
+  const openedChats = []
+  const openedPages = []
+  const dispatchedEvents = []
+  let requestedProfileId
+  const pendingUpserts = []
+  const pendingGreets = []
+
+  const scope = {
+    h,
+    kodeT,
+    React: { Fragment: 'fragment' },
+    localStorage: localStorageMock,
+    useState: init => activeHost.useState(init),
+    useEffect: (fn, deps) => activeHost.useEffect(fn, deps),
+    window: {
+      dispatchEvent: evt => dispatchedEvents.push(evt.type),
+      addEventListener: (type, fn) => { if (type === 'storage') storageListeners.add(fn) },
+    },
+    CustomEvent: class CustomEvent { constructor(type) { this.type = type } },
+    get requestedBotProfile() { return requestedProfileId },
+    set requestedBotProfile(val) { requestedProfileId = val },
+    BOT_CEILINGS: [
+      { value: 'plan', label: '只做计划' },
+      { value: 'default', label: '改动前询问' },
+      { value: 'acceptEdits', label: '可以改文件' },
+      { value: 'bypassPermissions', label: '完全访问' },
+    ],
+    BOT_BANNER_PRESETS: [{ id: 'preset:aurora', css: 'linear-gradient(120deg,#5865f2,#a855f7)' }],
+    toneMeta: id => ({ id: id || 'colleague', label: id === 'direct' ? '干练直接' : '靠谱同事' }),
+    ceilingLabel: value => ({ acceptEdits: '可以改文件', default: '改动前询问' })[value] ?? value,
+    cronLabel: expr => expr,
+    botProfile: bot => ({ type: bot.agent_type || 'custom', name: bot.name, avatar: null }),
+    AgentAvatar: 'AgentAvatar',
+    BotSkillChips: 'BotSkillChips',
+    BotConnectorChips: 'BotConnectorChips',
+    Button: 'Button',
+    Failure: 'Failure',
+    IconLoadingOutlineRegular: 'IconLoading',
+    botsSnapshot: { get data() { return rosterData } },
+    useBots: () => ({ data: rosterData }),
+    openBotChat: id => {
+      if (throwOnOpenChat) throw new Error('navigation temporarily unavailable')
+      openedChats.push(id)
+    },
+    openBotsPage: () => openedPages.push(requestedProfileId),
+    publishBots(next) {
+      if (next?.data) {
+        rosterData = {
+          ...rosterData,
+          ...next.data,
+          agents: next.data.agents ?? agents,
+          routines: next.data.routines ?? routinesCatalog,
+        }
+      }
+    },
+    publishWatches() {},
+    watchSpec: draft => draft,
+    routineDraft: (r, extra) => ({ ...r, ...extra }),
+    watchesCall: async () => ({ watches: [] }),
+    botsCall: async body => {
+      if (body.action === 'upsert') {
+        await new Promise(resolve => { pendingUpserts.push(resolve) })
+        const id = `bot_nagisa_${nextBotNum++}`
+        const created = { id, name: body.bot.name, main_session_id: null }
+        const bots = [...(rosterData?.bots ?? []), created]
+        return { saved_id: id, bots }
+      }
+      if (body.action === 'connector_upsert' && failConnectorMessage) {
+        throw new Error(failConnectorMessage)
+      }
+      if (body.action === 'greet') {
+        await new Promise(resolve => { pendingGreets.push(resolve) })
+        if (failGreetMessage) throw new Error(failGreetMessage)
+        const sessionId = `sess_${body.id}_main`
+        rosterData = {
+          ...rosterData,
+          bots: (rosterData?.bots ?? []).map(b => (b.id === body.id ? { ...b, main_session_id: sessionId } : b)),
+        }
+        return { sessionId }
+      }
+      return { bots: rosterData?.bots ?? [] }
+    },
+  }
+  compileA1ProposalScope(scope)
+
+  const renderWith = (host, props) => {
+    activeHost = host
+    host.begin()
+    let tree
+    inRenderPhase = true
+    try {
+      tree = scope.BotProposalCard(props)
+    } finally {
+      inRenderPhase = false
+    }
+    host.flushEffects()
+    assertValidReactTree(tree)
+    assert.equal(hasNestedButtons(tree), false)
+    return tree
+  }
+
+  // 0) P2-1: Whitespace-padded & resolved backend_key alignment between botProposal and botProposalKey
+  const paddedCodexCode = JSON.stringify({ name: '小渚-Agent核验', backend_key: '  codex \n' })
+  const cleanCodexCode = JSON.stringify({ name: '小渚-Agent核验', backend_key: 'codex' })
+  const cleanClaudeCode = JSON.stringify({ name: '小渚-Agent核验', backend_key: 'claude' })
+  const fallbackClaudeCode = JSON.stringify({ name: '小渚-Agent核验', backend_key: '  unavailable-agent  ' })
+  const blankBackendCode = JSON.stringify({ name: '小渚-Agent核验', backend_key: '   ' })
+  const omittedBackendCode = JSON.stringify({ name: '小渚-Agent核验' })
+
+  const parsedPaddedCodex = scope.botProposal(paddedCodexCode, agents)
+  assert.equal(parsedPaddedCodex.bot.backend_key, 'codex', 'botProposal trims backend_key before matching agents')
+  assert.equal(parsedPaddedCodex.agentMissing, false)
+  assert.equal(
+    scope.botProposalKey(paddedCodexCode, agents),
+    scope.botProposalKey(cleanCodexCode, agents),
+    'padded codex backend_key hashes identically to trimmed codex',
+  )
+  assert.notEqual(
+    scope.botProposalKey(paddedCodexCode, agents),
+    scope.botProposalKey(cleanClaudeCode, agents),
+    'codex and claude never share a proposalKey',
+  )
+  const parsedFallbackClaude = scope.botProposal(fallbackClaudeCode, agents)
+  assert.equal(parsedFallbackClaude.bot.backend_key, 'claude')
+  assert.equal(parsedFallbackClaude.agentMissing, true)
+  assert.equal(
+    scope.botProposalKey(fallbackClaudeCode, agents),
+    scope.botProposalKey(cleanClaudeCode, agents),
+    'proposalKey strictly reflects the actual resolved storable backend_key',
+  )
+  const parsedBlankBackend = scope.botProposal(blankBackendCode, agents)
+  assert.equal(parsedBlankBackend.bot.backend_key, 'claude')
+  assert.equal(parsedBlankBackend.agentMissing, false, 'whitespace-only backend_key treats as omitted rather than missing')
+  assert.equal(
+    scope.botProposalKey(blankBackendCode, agents),
+    scope.botProposalKey(omittedBackendCode, agents),
+  )
+
+  const baseSpec = {
+    name: '小渚-Mate',
+    tagline: '负责日常巡检与对话跟进',
+    persona: '你是小渚，贴心可靠的协作伙伴。',
+    backend_key: 'claude',
+    model: 'claude-sonnet-4-5',
+    tone: 'colleague',
+    permission_ceiling: 'acceptEdits',
+    workspaces: ['/Users/dev/work/kode'],
+    skills: [{ slug: 'smart-code-review', name: 'smart-code-review' }],
+    connectors: [{ type: 'wecom', name: '企微研发群', config: { room: 'dev', notify: true } }],
+    routines: [{ id: 'morning', cron: '30 9 * * 1-5' }],
+  }
+  const proposalCodeA = JSON.stringify(baseSpec, null, 2)
+  // Re-ordered JSON keys, padded backend_key, legacy default_cwd form, and trailing CRLF/newline
+  const proposalCodeAReformatted = `\r\n${JSON.stringify({
+    routines: [{ cron: '30 9 * * 1-5', id: 'morning' }],
+    connectors: [{ config: { notify: true, room: 'dev' }, name: '企微研发群', type: 'wecom' }],
+    skills: [{ name: 'smart-code-review', slug: 'smart-code-review' }],
+    default_cwd: '/Users/dev/work/kode',
+    permission_ceiling: 'acceptEdits',
+    tone: 'colleague',
+    model: 'claude-sonnet-4-5',
+    backend_key: '  claude  ',
+    persona: '  你是小渚，贴心可靠的协作伙伴。  ',
+    tagline: '负责日常巡检与对话跟进',
+    name: '  小渚-Mate ',
+  })}\n\n`
+  assert.equal(
+    scope.botProposalKey(proposalCodeA, agents, routinesCatalog),
+    scope.botProposalKey(proposalCodeAReformatted, agents, routinesCatalog),
+    'canonical proposalKey is invariant to whitespace, padded backend_key, trailing newlines, key order, and legacy default_cwd',
+  )
+
+  // 1) In-memory creation + multi-card sync + code formatting change mid-flight + openBotChat error isolation
+  const cardHost1 = createCardInstance()
+  const cardHost2 = createCardInstance()
+  let tree1 = renderWith(cardHost1, { code: proposalCodeA, streaming: false })
+  let tree2 = renderWith(cardHost2, { code: proposalCodeAReformatted, streaming: false })
+  assert.equal(tree1.props['data-phase'], 'idle')
+  assert.equal(tree2.props['data-phase'], 'idle')
+
+  throwOnOpenChat = true
+  collectNodes(tree2, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+  tree1 = renderWith(cardHost1, { code: proposalCodeAReformatted, streaming: false })
+  tree2 = renderWith(cardHost2, { code: proposalCodeA, streaming: false })
+  assert.equal(tree1.props['data-phase'], 'working', 'sibling card with identical canonical proposal syncs to working')
+  assert.equal(tree2.props['data-phase'], 'working')
+
+  pendingUpserts.shift()()
+  await new Promise(r => setTimeout(r, 15))
+  const persistedMidGreet = scope.readBotProposalDone(scope.botProposalKey(proposalCodeA))
+  assert.equal(persistedMidGreet?.botId, 'bot_nagisa_1', 'persists botId immediately after upsert before greet finishes')
+
+  pendingGreets.shift()()
+  await new Promise(r => setTimeout(r, 15))
+  throwOnOpenChat = false
+
+  tree1 = renderWith(cardHost1, { code: proposalCodeAReformatted, streaming: false })
+  tree2 = renderWith(cardHost2, { code: proposalCodeA, streaming: false })
+  assert.equal(tree1.props['data-phase'], 'done', 'openBotChat error never rolls back done phase to idle')
+  assert.equal(tree2.props['data-phase'], 'done')
+  assert.match(tree1.props.className, /is-done/)
+  assert.match(textOf(tree1), /✓ 已创建/)
+  assert.deepEqual(collectNodes(tree1, n => n.type === 'Button').map(textOf), ['伙伴设置', '已创建 · 打开对话'])
+
+  // P1 check in memory: partial:true empty roster NEVER deletes in-memory or persisted record
+  const savedRoster = rosterData
+  rosterData = { bots: [], partial: true, agents, routines: routinesCatalog }
+  const memPartialTree = renderWith(cardHost1, { code: proposalCodeA, streaming: false })
+  assert.equal(memPartialTree.props['data-phase'], 'done', 'in-memory done run survives partial:true empty roster')
+  assert.equal(scope.readBotProposalDone(scope.botProposalKey(proposalCodeA))?.botId, 'bot_nagisa_1')
+  rosterData = savedRoster
+
+  cardHost1.unmount()
+  cardHost2.unmount()
+
+  // 2) Simulate restart / refresh / session remount + P1 ({ bots: [], partial: true }) + P3-1 (render-time cache, 0 repeated getItem/setItem)
+  scope.clearBotProposalRuns()
+  getItemCalls = 0
+  setItemCalls = 0
+
+  // 2a) Cold start: null -> { bots: [], partial: true } -> authoritative { bots: [bot_nagisa_1], partial: false }
+  const coldHost = createCardInstance()
+  rosterData = null
+  const loadingTree = renderWith(coldHost, { code: proposalCodeAReformatted, streaming: false })
+  assert.match(loadingTree.props.className, /is-loading/)
+  assert.equal(getItemCalls, 0, 'loading state before data does not touch localStorage')
+  assert.equal(setItemCalls, 0)
+
+  // P1: { bots: [], partial: true } must NOT delete the valid persisted mapping!
+  rosterData = { bots: [], partial: true, agents, routines: [] }
+  renderWith(coldHost, { code: proposalCodeAReformatted, streaming: false })
+  assert.equal(getItemCalls, 1, 'lazy-loads localStorage exactly once into module cache')
+  assert.equal(setItemCalls, 0, 'partial:true empty roster must NOT write or delete localStorage')
+  assert.ok(storageMap.get('kode.dsh.botProposalsDone:v1')?.includes('bot_nagisa_1'), 'persisted bot_nagisa_1 remains intact across partial:true empty roster')
+
+  // FinalReview P2: Real cold-start partial view has roster bots loaded while routines catalog is still []!
+  // proposalKey must remain identical between routines:[] and full routinesCatalog so isDone hits immediately.
+  const bareRoutineProposal = JSON.stringify({ ...baseSpec, routines: ['morning'] })
+  assert.equal(
+    scope.botProposalKey(proposalCodeA, agents, []),
+    scope.botProposalKey(proposalCodeA, agents, routinesCatalog),
+    'proposalKey with custom routine cron stays identical when routines catalog transitions from [] to full catalog',
+  )
+  assert.equal(
+    scope.botProposalKey(bareRoutineProposal, agents, []),
+    scope.botProposalKey(bareRoutineProposal, agents, routinesCatalog),
+    'proposalKey with catalog-default routine stays identical when routines catalog transitions from [] to full catalog',
+  )
+  rosterData = {
+    bots: [{ id: 'bot_nagisa_1', name: '小渚-Mate', main_session_id: null }],
+    partial: true,
+    agents,
+    routines: [],
+  }
+  const keyInPartialWindow = scope.botProposalKey(proposalCodeAReformatted, rosterData.agents, rosterData.routines)
+  const partialWithBotsTree = renderWith(coldHost, { code: proposalCodeAReformatted, streaming: false })
+  assert.equal(
+    partialWithBotsTree.props['data-phase'],
+    'done',
+    'persisted done + partial:true + routines:[] hits isDone immediately without regressing to idle',
+  )
+  assert.match(partialWithBotsTree.props.className, /is-done/)
+  assert.match(textOf(partialWithBotsTree), /✓ 已创建/)
+  assert.deepEqual(
+    collectNodes(partialWithBotsTree, n => n.type === 'Button').map(textOf),
+    ['伙伴设置', '已创建 · 打开对话'],
+    'partial:true window falls back to persisted sessionId while main_session_id is warming up',
+  )
+
+  // Full roster & routinesCatalog arrive -> proposalKey is 100% unchanged and restores isDone with 0 extra getItem calls!
+  rosterData = savedRoster
+  const keyInFullWindow = scope.botProposalKey(proposalCodeAReformatted, rosterData.agents, rosterData.routines)
+  assert.equal(keyInPartialWindow, keyInFullWindow, 'proposalKey never drifts when routines transitions from [] to routinesCatalog')
+  const restoredTree = renderWith(coldHost, { code: proposalCodeAReformatted, streaming: false })
+  assert.equal(restoredTree.props['data-phase'], 'done', 'restores done state once authoritative data.bots arrives')
+  assert.equal(getItemCalls, 1, 'subsequent renders read from module memory cache without calling getItem again')
+  assert.match(restoredTree.props.className, /is-done/)
+  assert.match(textOf(restoredTree), /✓ 已创建/)
+  const restoredBtns = collectNodes(restoredTree, n => n.type === 'Button')
+  assert.deepEqual(restoredBtns.map(textOf), ['伙伴设置', '已创建 · 打开对话'])
+  restoredBtns[0].props.onClick()
+  assert.equal(openedPages.at(-1), 'bot_nagisa_1')
+  assert.ok(dispatchedEvents.includes('kode-bot-profile'))
+  restoredBtns[1].props.onClick()
+  assert.equal(openedChats.at(-1), 'sess_bot_nagisa_1_main')
+
+  // P3-1: Repeated re-renders & mounting another card perform 0 localStorage.getItem and 0 localStorage.setItem calls
+  const getBeforeRerenders = getItemCalls
+  const setBeforeRerenders = setItemCalls
+  for (let i = 0; i < 5; i++) {
+    assert.equal(renderWith(coldHost, { code: proposalCodeA, streaming: false }).props['data-phase'], 'done')
+  }
+  const extraMountHost = createCardInstance()
+  assert.equal(renderWith(extraMountHost, { code: proposalCodeA, streaming: false }).props['data-phase'], 'done')
+  extraMountHost.unmount()
+  assert.equal(getItemCalls - getBeforeRerenders, 0, 'repeated re-renders perform 0 localStorage.getItem calls')
+  assert.equal(setItemCalls - setBeforeRerenders, 0, 'repeated re-renders perform 0 localStorage.setItem calls')
+
+  // P3-1: Cross-tab window 'storage' event invalidates cache so next read reloads from localStorage once
+  for (const fn of storageListeners) fn({ key: 'kode.dsh.botProposalsDone:v1' })
+  assert.equal(renderWith(coldHost, { code: proposalCodeA, streaming: false }).props['data-phase'], 'done')
+  assert.equal(getItemCalls - getBeforeRerenders, 1, 'storage event triggers single lazy reload on next read')
+
+  // FinalReview P2: Also verify bare routine id (no explicit cron in JSON) persisted under full catalog hits isDone under partial:true + routines:[]
+  scope.saveBotProposalDone(scope.botProposalKey(bareRoutineProposal, savedRoster.agents), 'bot_nagisa_1', 'sess_bot_nagisa_1_main')
+  rosterData = { bots: [{ id: 'bot_nagisa_1', name: '小渚-Mate', main_session_id: null }], partial: true, agents, routines: [] }
+  const barePartialHost = createCardInstance()
+  assert.equal(
+    renderWith(barePartialHost, { code: bareRoutineProposal, streaming: false }).props['data-phase'],
+    'done',
+    'bare routine proposal persisted under full catalog hits isDone during partial:true + routines:[] window',
+  )
+  barePartialHost.unmount()
+  rosterData = savedRoster
+
+  // 2b) If server reports main_session_id: null (and !data.partial), restored card still shows isDone with single 打开伙伴 button
+  rosterData = {
+    ...rosterData,
+    partial: false,
+    bots: [{ id: 'bot_nagisa_1', name: '小渚-Mate', main_session_id: null }],
+  }
+  const restoredNoMain = renderWith(coldHost, { code: proposalCodeA, streaming: false })
+  assert.equal(restoredNoMain.props['data-phase'], 'done')
+  assert.deepEqual(collectNodes(restoredNoMain, n => n.type === 'Button').map(textOf), ['已创建 · 打开伙伴'])
+  rosterData = savedRoster
+  coldHost.unmount()
+
+  // 3) P2-2: Partial failure `failed` list persists across restart (with & without greet sessionId)
+  const partialFailCode = JSON.stringify({
+    name: '小渚-部分失败持久化',
+    backend_key: 'claude',
+    connectors: [{ type: 'wecom', name: '企微值班群' }],
+  })
+  failConnectorMessage = '未配置企微机器人凭证'
+  failGreetMessage = ''
+  const partialHost = createCardInstance()
+  let partialTree = renderWith(partialHost, { code: partialFailCode, streaming: false })
+  collectNodes(partialTree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+  pendingUpserts.shift()()
+  await new Promise(r => setTimeout(r, 15))
+  pendingGreets.shift()()
+  await new Promise(r => setTimeout(r, 15))
+  failConnectorMessage = ''
+
+  partialTree = renderWith(partialHost, { code: partialFailCode, streaming: false })
+  assert.equal(partialTree.props['data-phase'], 'done')
+  assert.match(partialTree.props.className, /is-warn/)
+  partialHost.unmount()
+
+  // Simulate full restart -> clear proposalRuns & memory cache -> verify partial failure warning & retry actions restore!
+  scope.clearBotProposalRuns()
+  const partialRestoredHost = createCardInstance()
+  const partialRestoredTree = renderWith(partialRestoredHost, { code: partialFailCode, streaming: false })
+  assert.equal(partialRestoredTree.props['data-phase'], 'done')
+  assert.match(partialRestoredTree.props.className, /is-warn/, 'restores is-warn card tone after restart')
+  assert.match(textOf(partialRestoredTree), /已创建 · 部分失败/, 'restores partial failure badge after restart')
+  assert.match(textOf(partialRestoredTree), /伙伴已创建，可在伙伴设置中重试失败项/)
+  const restoredFailureNotice = collectNodes(partialRestoredTree, n => n.type === 'Failure')[0]
+  assert.ok(restoredFailureNotice, 'restores Failure details list after restart')
+  assert.match(restoredFailureNotice.props.text, /连接器 企微值班群（未配置企微机器人凭证）/)
+  assert.deepEqual(collectNodes(partialRestoredTree, n => n.type === 'Button').map(textOf), ['伙伴设置', '已创建 · 打开对话'])
+  partialRestoredHost.unmount()
+
+  // 4) Same-name, different-config proposals NEVER false-positive to isDone!
+  const distinctVariants = [
+    ['persona', { ...baseSpec, persona: '你是小渚，但只负责前端样式走查。' }],
+    ['tagline', { ...baseSpec, tagline: '完全不同的定位描述' }],
+    ['model', { ...baseSpec, model: 'claude-opus-4-6' }],
+    ['backend_key', { ...baseSpec, backend_key: 'codex' }],
+    ['permission_ceiling', { ...baseSpec, permission_ceiling: 'plan' }],
+    ['tone', { ...baseSpec, tone: 'direct' }],
+    ['outbound', { ...baseSpec, outbound: 'draft' }],
+    ['workspaces', { ...baseSpec, workspaces: ['/Users/dev/work/other-repo'] }],
+    ['skills', { ...baseSpec, skills: [{ slug: 'release-audit', name: 'release-audit' }] }],
+    ['connectors', { ...baseSpec, connectors: [{ type: 'wecom', name: '企微研发群', config: { room: 'ops', notify: true } }] }],
+    ['routines', { ...baseSpec, routines: [{ id: 'nightly' }] }],
+  ]
+  for (const [diffField, variantSpec] of distinctVariants) {
+    assert.equal(variantSpec.name, baseSpec.name, 'variant shares the exact same partner name')
+    const variantCode = JSON.stringify(variantSpec)
+    assert.notEqual(
+      scope.botProposalKey(variantCode, agents, routinesCatalog),
+      scope.botProposalKey(proposalCodeA, agents, routinesCatalog),
+      `same-name proposal differing in ${diffField} must produce a distinct proposalKey`,
+    )
+    const variantHost = createCardInstance()
+    const variantTree = renderWith(variantHost, { code: variantCode, streaming: false })
+    assert.equal(variantTree.props['data-phase'], 'idle', `same-name proposal differing in ${diffField} must stay idle`)
+    assert.equal(
+      textOf(collectNodes(variantTree, n => n.type === 'Button' && n.props?.variant === 'primary')[0]),
+      '创建伙伴并打招呼',
+    )
+    variantHost.unmount()
+  }
+
+  // 5) Authoritative deletion -> cleans stale localStorage entry in useEffect (never in render), returns to idle, and allows re-creation!
+  rosterData = { ...rosterData, partial: false, bots: [{ id: 'bot_unrelated', name: '其他伙伴', main_session_id: 'sess_other' }] }
+  const afterDeleteHost = createCardInstance()
+  let afterDeleteTree = renderWith(afterDeleteHost, { code: proposalCodeA, streaming: false })
+  assert.equal(afterDeleteTree.props['data-phase'], 'idle', 'deleted partner falls back to idle')
+  assert.doesNotMatch(afterDeleteTree.props.className, /is-done|is-warn/)
+  assert.match(textOf(afterDeleteTree), /待确认/)
+  assert.equal(
+    scope.readBotProposalDone(scope.botProposalKey(proposalCodeA)),
+    null,
+    'stale persisted record for deleted partner is cleaned by post-render effect',
+  )
+
+  // Re-create the partner from the same proposal card after deletion ("不误伤删除后重建")
+  const recreateBtn = collectNodes(afterDeleteTree, n => n.type === 'Button' && n.props?.variant === 'primary')[0]
+  assert.equal(textOf(recreateBtn), '创建伙伴并打招呼')
+  assert.equal(recreateBtn.props.disabled, false)
+  recreateBtn.props.onClick()
+  pendingUpserts.shift()()
+  await new Promise(r => setTimeout(r, 15))
+  pendingGreets.shift()()
+  await new Promise(r => setTimeout(r, 15))
+
+  afterDeleteTree = renderWith(afterDeleteHost, { code: proposalCodeA, streaming: false })
+  assert.equal(afterDeleteTree.props['data-phase'], 'done', 're-creating after deletion succeeds cleanly')
+  const recreatedId = scope.readBotProposalDone(scope.botProposalKey(proposalCodeA))?.botId
+  assert.ok(recreatedId, 're-created partner id is persisted')
+
+  // Live deletion in the SAME session WITHOUT clearing proposalRuns also resets back to idle!
+  rosterData = { ...rosterData, partial: false, bots: [] }
+  const liveDeletedTree = renderWith(afterDeleteHost, { code: proposalCodeA, streaming: false })
+  assert.equal(liveDeletedTree.props['data-phase'], 'idle', 'live deletion in memory also resets card to idle')
+  assert.equal(scope.readBotProposalDone(scope.botProposalKey(proposalCodeA)), null)
+  afterDeleteHost.unmount()
+
+  // 6) P2-3: Deleting partner WHILE creation (greet / skill install) is still in-flight rolls back to idle and allows re-creation!
+  const inFlightDeleteCode = JSON.stringify({
+    name: '小渚-创建中删除验证',
+    backend_key: 'claude',
+  })
+  const inFlightKey = scope.botProposalKey(inFlightDeleteCode, agents, routinesCatalog)
+  const inFlightHost = createCardInstance()
+  let inFlightTree = renderWith(inFlightHost, { code: inFlightDeleteCode, streaming: false })
+  const openChatCountBefore = openedChats.length
+
+  collectNodes(inFlightTree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+  inFlightTree = renderWith(inFlightHost, { code: inFlightDeleteCode, streaming: false })
+  assert.equal(inFlightTree.props['data-phase'], 'working')
+
+  // Upsert completes -> bot exists in roster and onCreated persists it
+  pendingUpserts.shift()()
+  await new Promise(r => setTimeout(r, 15))
+  const inFlightBotId = scope.readBotProposalDone(inFlightKey)?.botId
+  assert.ok(inFlightBotId, 'botId persisted right after upsert')
+
+  // User deletes the newly upserted bot BEFORE greet resolves!
+  rosterData = {
+    ...rosterData,
+    partial: false,
+    bots: (rosterData.bots ?? []).filter(b => b.id !== inFlightBotId),
+  }
+  failGreetMessage = '这个伙伴已不存在'
+  pendingGreets.shift()()
+  await new Promise(r => setTimeout(r, 15))
+  failGreetMessage = ''
+
+  inFlightTree = renderWith(inFlightHost, { code: inFlightDeleteCode, streaming: false })
+  assert.equal(inFlightTree.props['data-phase'], 'idle', 'partner deleted mid-creation must reset to idle instead of locking in done')
+  assert.equal(scope.readBotProposalDone(inFlightKey), null, 'mid-creation deletion cleans up persisted record')
+  assert.equal(openedChats.length, openChatCountBefore, 'mid-creation deletion never navigates to deleted partner chat')
+
+  // Can immediately re-create from the same card!
+  collectNodes(inFlightTree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+  pendingUpserts.shift()()
+  await new Promise(r => setTimeout(r, 15))
+  pendingGreets.shift()()
+  await new Promise(r => setTimeout(r, 15))
+  inFlightTree = renderWith(inFlightHost, { code: inFlightDeleteCode, streaming: false })
+  assert.equal(inFlightTree.props['data-phase'], 'done', 're-creation after mid-flight deletion succeeds')
+  assert.ok(scope.readBotProposalDone(inFlightKey)?.botId)
+  inFlightHost.unmount()
+
+  // 7) LRU capacity limit (128): touching p_0 keeps p_0 alive and evicts p_1 when p_128 is saved
+  storageMap.clear()
+  scope.resetBotProposalDoneCache()
+  const lruCodes = Array.from({ length: 129 }, (_, idx) => JSON.stringify({
+    name: 'LRU伙伴',
+    backend_key: 'claude',
+    persona: `LRU 配置序号 #${idx}`,
+  }))
+  const lruBots = lruCodes.map((_, idx) => ({ id: `bot_lru_${idx}`, name: 'LRU伙伴', main_session_id: `sess_lru_${idx}` }))
+  rosterData = { ...rosterData, partial: false, bots: lruBots }
+  for (let i = 0; i < 128; i++) {
+    scope.saveBotProposalDone(scope.botProposalKey(lruCodes[i]), `bot_lru_${i}`, `sess_lru_${i}`)
+  }
+  const lruTouchHost = createCardInstance()
+  const touchedTree = renderWith(lruTouchHost, { code: lruCodes[0], streaming: false })
+  assert.equal(touchedTree.props['data-phase'], 'done')
+  lruTouchHost.unmount()
+
+  scope.saveBotProposalDone(scope.botProposalKey(lruCodes[128]), 'bot_lru_128', 'sess_lru_128')
+  const storedRaw = JSON.parse(storageMap.get('kode.dsh.botProposalsDone:v1'))
+  assert.equal(Object.keys(storedRaw).length, 128, 'persisted map never exceeds 128 entries')
+  assert.equal(scope.readBotProposalDone(scope.botProposalKey(lruCodes[0]))?.botId, 'bot_lru_0', 'recently mounted entry survives LRU eviction')
+  assert.equal(scope.readBotProposalDone(scope.botProposalKey(lruCodes[1])), null, 'least-recently-used entry is evicted')
+  assert.equal(scope.readBotProposalDone(scope.botProposalKey(lruCodes[128]))?.botId, 'bot_lru_128', 'newest entry is stored')
+
+  // 8) Corrupted storage JSON & throwing localStorage (read/write errors) degrade gracefully without crashing
+  storageMap.set('kode.dsh.botProposalsDone:v1', '{corrupted-json')
+  scope.resetBotProposalDoneCache()
+  const corruptHost = createCardInstance()
+  assert.equal(renderWith(corruptHost, { code: proposalCodeA, streaming: false }).props['data-phase'], 'idle')
+  corruptHost.unmount()
+
+  storageThrowRead = true
+  storageThrowWrite = true
+  scope.resetBotProposalDoneCache()
+  const throwHost = createCardInstance()
+  let throwTree = renderWith(throwHost, { code: proposalCodeA, streaming: false })
+  assert.equal(throwTree.props['data-phase'], 'idle')
+  collectNodes(throwTree, n => n.type === 'Button' && n.props?.variant === 'primary')[0].props.onClick()
+  pendingUpserts.shift()()
+  await new Promise(r => setTimeout(r, 15))
+  pendingGreets.shift()()
+  await new Promise(r => setTimeout(r, 15))
+  throwTree = renderWith(throwHost, { code: proposalCodeA, streaming: false })
+  assert.equal(throwTree.props['data-phase'], 'done', 'in-memory creation still succeeds when localStorage throws')
+  throwHost.unmount()
+})
+
 test('kode_sessions_create reuses section.kode-relay + RelayToggle with distinct delegated send icon, peer jump, concise detail/meta, failure fallback, prototype safety, and native ACP/MCP server isolation', () => {
   const opened = []
   let expanded = false

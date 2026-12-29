@@ -751,7 +751,8 @@ pub(super) const TASK_BOARD_TURN_PROMPT: &str = concat!(
     "Before moving tested code to needs_user for manual review, run git push and gh pr create --draft --base main (or reuse the existing PR), then record its URL in the task and worktree checkpoint. Keep its status current: planned, in_progress, waiting or needs_user (with a reason), then done when complete. ",
     "Pass the task_id to kode_sessions_create when dispatching to a Host that supports task binding. ",
     "When a plan needs approval, use bot_plan_propose and use the step tasks created on approval. ",
-    "Skip cards for simple one-turn answers. Use bot_schedule_upsert for recurring reminders and kode_progress_snapshot before reporting progress."
+    "Skip cards for simple one-turn answers. Use bot_schedule_upsert for recurring reminders and kode_progress_snapshot before reporting progress. ",
+    "When talking to the user, refer to tasks by their title/content instead of raw `task-...` IDs (keep `task_id` strictly for tool calls unless the user asks for it)."
 );
 
 pub fn effective_prompt_from_docs(bot: &Bot, voices_doc: &Value, connectors_doc: &Value) -> String {

@@ -22,6 +22,7 @@ import { agentDefaults, builtinProfiles } from './agent-defaults.js'
 import { appendPluginRecord } from './session-store-compat.js'
 import { z } from 'zod'
 import { BackendAgentProfiles } from './backend-state.js'
+import { kodeMcpCommandFingerprint, kodeToolFingerprint } from './session-tool-name.js'
 import { nativeToolDescriptor, executeNativeTool, nativeToolContent } from './native-tools.js'
 import { mountNativeCommands } from './native-commands.js'
 import { humanInput, terminalOnlyCommands } from './native-commands.js'
@@ -742,6 +743,15 @@ export class AgentRuntimeAdapter {
         const callId = callIdentity(request.turnId, request.callId)
         this.logCall(agent, callId, request.tool, request.arguments)
         nativeCalls.add(callId)
+        if (runtime.proxy?.definition.name === 'kode') {
+          const key = kodeToolFingerprint(request.tool, request.arguments)
+          if (key) {
+            const calls = runtime.localMcpCalls ??= new Map()
+            const observed = calls.get(key) ?? []
+            observed.push({ turnId: request.turnId, time: performance.now() })
+            calls.set(key, observed)
+          }
+        }
         const result = await executeNativeTool(agent.ctx.tools, { callId, name: request.tool, arguments: request.arguments, agent, signal })
         signal.throwIfAborted()
         const attachments = agent.ctx.get?.('attachments') ?? this.ctx.get?.('attachments')
@@ -898,6 +908,15 @@ export class AgentRuntimeAdapter {
     this.stepPreparers ??= new Map()
     if (options.prepareStep) this.stepPreparers.set(agent.id, options.prepareStep)
     let runtime, profile, completed = false
+    const pendingMcpItems = new Map()
+    const flushMcpItems = () => {
+      for (const [callId, { item }] of pendingMcpItems) {
+        const descriptor = nativeToolDescriptor(item)
+        this.logCall(agent, callId, descriptor.name, descriptor.args)
+        runtime.nativeCalls.add(callId)
+      }
+      pendingMcpItems.clear()
+    }
     try {
       profile = this.profiles.binding(agent.id)?.profile ?? this.profile(options.provider)
       options = await this.compatibleEffort(profile, options)
@@ -1217,15 +1236,36 @@ export class AgentRuntimeAdapter {
         if (item && ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageView', 'collabAgentToolCall'].includes(item.type)) {
           yield* closeSegment()
           const callId = runtime.callIdentity(params.turnId, item.id)
-          const descriptor=nativeToolDescriptor(item)
-          if (method === 'item/started' && !runtime.nativeCalls.has(callId)) { this.logCall(agent, callId, descriptor.name, descriptor.args); runtime.nativeCalls.add(callId) }
+          // Wait until completion to correlate the wrapper with a durable
+          // local call. Local handlers that skip logCall contribute no evidence.
+          const alreadyLogged = runtime.nativeCalls.has(callId)
+          const key = item.type === 'commandExecution' && runtime.proxy?.definition.name === 'kode'
+            && !alreadyLogged && kodeMcpCommandFingerprint(item)
+          if (method === 'item/started' && key) {
+            pendingMcpItems.set(callId, { item, time: performance.now() })
+            continue
+          }
+          const pending = method === 'item/completed' ? pendingMcpItems.get(callId) : undefined
+          if (pending) pendingMcpItems.delete(callId)
+          if (method === 'item/completed' && !alreadyLogged && key) {
+            const calls = runtime.localMcpCalls?.get(key)
+            const earliest = (pending?.time ?? performance.now()) - 1000
+            const match = calls?.findIndex(call => call.turnId === params.turnId && call.time >= earliest) ?? -1
+            if (match >= 0) {
+              calls.splice(match, 1)
+              continue
+            }
+          }
+          const descriptor = nativeToolDescriptor(item)
+          if (method === 'item/started' && !alreadyLogged) { this.logCall(agent, callId, descriptor.name, descriptor.args); runtime.nativeCalls.add(callId) }
           if (method === 'item/completed') {
-            if (!runtime.nativeCalls.has(callId)) this.logCall(agent, callId, descriptor.name, descriptor.args)
+            if (!alreadyLogged) this.logCall(agent, callId, descriptor.name, descriptor.args)
             this.logResult(agent, callId, [{ type: 'text', text: item.kind || item.input ? JSON.stringify(item) : item.aggregatedOutput ?? JSON.stringify(item) }], ['failed', 'declined'].includes(item.status))
             runtime.nativeCalls.delete(callId)
           }
         }
       }
+      flushMcpItems()
       for (const callId of runtime.nativeCalls) this.logResult(agent, callId, [{ type: 'text', text: 'The Agent ended its turn without reporting the operation outcome.' }], true)
       runtime.nativeCalls.clear()
       yield* closeSegment()
@@ -1258,13 +1298,17 @@ export class AgentRuntimeAdapter {
       }
       throw error
     } finally {
-      if (runtime) runtime.observing = false
+      if (runtime) {
+        runtime.observing = false
+        runtime.localMcpCalls?.clear()
+      }
       this.busy.delete(agent.id)
       this.stepPreparers.delete(agent.id)
       if (completed && runtime?.extensionsStale) await this.closeSession(agent.id)
       if (!completed) {
         if (runtime) {
           await runtime.close(); this.live.delete(agent.id)
+          flushMcpItems()
           for (const callId of runtime.nativeCalls) this.logResult(agent, callId, [{ type: 'text', text: 'Native operation interrupted; its outcome may be uncertain. Inspect the workspace before retrying.' }], true)
           runtime.nativeCalls.clear()
         }

@@ -36,6 +36,9 @@ const NEEDS_USER_REMIND_MS: u64 = 24 * 3_600_000;
 pub const STALL_MS: u64 = 2 * 3_600_000;
 const RECENT_CLOSED_MS: u64 = 7 * 24 * 3_600_000;
 pub(super) const MAX_OPEN: usize = 200;
+/// Shared reminder appended to task/plan/scheduler notices so models speak
+/// task titles/content to the user instead of raw `task-...` IDs.
+pub(super) const USER_REPLY_TASK_HINT: &str = "（说任务标题/内容，不要直接报 task_id）";
 
 pub fn status_label(status: &str) -> &'static str {
     match BotTaskStatus::from_str(status) {
@@ -588,12 +591,12 @@ pub(super) fn save_task_input(hub: &Hub, input: Input) -> Result<TaskRecord> {
         };
         let message = if accepted {
             format!(
-                "【用户已同意 · {}】{note}任务 task_id={} 已进入进行中，请继续推进；需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；完成后用 bot_task_update 更新状态并向用户汇报。",
+                "【用户已同意 · {}】{note}任务已进入进行中。\n请继续推进（task_id={}）：需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；完成后用 bot_task_update 更新状态并向用户汇报{USER_REPLY_TASK_HINT}。",
                 task.title, task.id
             )
         } else {
             format!(
-                "【用户已拒绝 · {}】{note}任务 task_id={} 已取消，请按用户意见调整；需要的话重新提出计划或与用户确认。",
+                "【用户已拒绝 · {}】{note}任务已取消。\n请按用户意见调整（task_id={}）；需要的话重新提出计划或与用户确认{USER_REPLY_TASK_HINT}。",
                 task.title, task.id
             )
         };
@@ -683,7 +686,7 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
         task.status = BotTaskStatus::Done.as_str().into();
         task.reason = "已批准".into();
         format!(
-            "【计划已批准 · {}】{said}任务板上已建好这些任务：\n{}\n请按顺序推进：需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；随时用 bot_task_update 更新状态，完成后向用户汇报。",
+            "【计划已批准 · {}】{said}任务板上已建好这些任务：\n{}\n请按顺序推进：需要别的会话做的，用 kode_sessions_create 派发并填上对应 task_id；随时用 bot_task_update 更新状态，完成后向用户汇报{USER_REPLY_TASK_HINT}。",
             task.title,
             created.join("\n")
         )
@@ -694,7 +697,7 @@ fn approve(hub: &Hub, id: &str, note: &str, approved: bool) -> Result<TaskRecord
         if task.payload["pending_action"].is_object() {
             task.payload["pending_action"]["approved"] = json!(false);
         }
-        format!("【{what} · {}】{said}请按用户的意见调整；需要的话重新起草或重新提出计划。", task.title)
+        format!("【{what} · {}】{said}请按用户的意见调整；需要的话重新起草或重新提出计划{USER_REPLY_TASK_HINT}。", task.title)
     };
     // A policy step-up approval releases the exact recorded action (never a
     // re-typed one); the bot re-issues the tool and the gate sees `approved`.
@@ -759,7 +762,7 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
                 task.status = BotTaskStatus::Waiting.as_str().into();
                 task.reason = format!("「{title}」在等人处理");
                 let asked = payload["summary"].as_str().unwrap_or_default();
-                Some(format!("【任务 · {}】执行它的会话「{title}」在等人处理：{asked}\n能直接回答的，用 kode_sessions_send 回复它；需要用户决定的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户。", task.title))
+                Some(format!("【任务 · {}】执行它的会话「{title}」在等人处理：{asked}\n能直接回答的，用 kode_sessions_send 回复它；需要用户决定的，用 bot_task_update 把任务标为 needs_user 并说明，再告诉用户{USER_REPLY_TASK_HINT}。", task.title))
             }
             "session.awaiting_cleared" if task.status == BotTaskStatus::Waiting.as_str() => {
                 task.status = BotTaskStatus::InProgress.as_str().into();
@@ -767,7 +770,7 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
                 None
             }
             "session.turn_completed" if payload["outcome"] == "idle" && !said(payload).trim().is_empty() => Some(format!(
-                "【任务 · {}】执行它的会话「{title}」完成了一轮，它说：\n{}\n请核对：完成了就用 bot_task_update 标为 done 并向用户汇报结论；没完成就继续跟进。",
+                "【任务 · {}】执行它的会话「{title}」完成了一轮，它说：\n{}\n请核对：完成了就用 bot_task_update 标为 done 并向用户汇报结论{USER_REPLY_TASK_HINT}；没完成就继续跟进。",
                 task.title,
                 said(payload)
             )),
@@ -775,7 +778,7 @@ pub(super) fn observe(hub: &Hub, session: u64, topic: &str, payload: &Value, seq
                 task.status = BotTaskStatus::Waiting.as_str().into();
                 task.reason = format!("「{title}」已结束");
                 let last = store.last_final_message(session).ok().flatten().and_then(|m| m["text"].as_str().map(|t| t.chars().take(1500).collect::<String>())).unwrap_or_default();
-                Some(format!("【任务 · {}】执行它的会话「{title}」已经结束。{}\n请判断任务是否完成并更新状态；没完成的话重新派发或告诉用户。", task.title, if last.is_empty() { String::new() } else { format!("它最后说：\n{last}\n") }))
+                Some(format!("【任务 · {}】执行它的会话「{title}」已经结束。{}\n请判断任务是否完成并更新状态；没完成的话重新派发或告诉用户{USER_REPLY_TASK_HINT}。", task.title, if last.is_empty() { String::new() } else { format!("它最后说：\n{last}\n") }))
             }
             _ => None,
         };
@@ -1004,7 +1007,7 @@ pub(super) fn check(hub: &Hub, now: u64) {
         }
         let hours = now.saturating_sub(task.last_activity) / 3_600_000;
         let (headline, message) = if overdue {
-            ("任务已到期", format!("【任务到期 · {}】这个任务的截止时间已到，状态还是「{}」。请看看进展，能推进就推进；推进不了就告诉用户原因和新的预计时间。", task.title, status_label(&task.status)))
+            ("任务已到期", format!("【任务到期 · {}】这个任务的截止时间已到，状态还是「{}」。请看看进展，能推进就推进；推进不了就告诉用户原因和新的预计时间{USER_REPLY_TASK_HINT}。", task.title, status_label(&task.status)))
         } else if reminder.is_some() {
             let drift = if remote_node(hub, task.payload["session_node_id"].as_str()).is_none() {
                 crate::messaging::worktrees::task_checkout(hub, &task.id)
@@ -1017,9 +1020,9 @@ pub(super) fn check(hub: &Hub, now: u64) {
             } else {
                 String::new()
             };
-            ("任务需要确认", format!("【待确认 · {}】{}{}", task.title, task.reason, drift))
+            ("任务需要确认", format!("【待确认 · {}】{}{}{USER_REPLY_TASK_HINT}", task.title, task.reason, drift))
         } else {
-            ("任务卡住", format!("【任务卡住 · {}】执行它的会话已经 {hours} 小时没有动静。请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话标为 needs_user 并告诉用户。", task.title))
+            ("任务卡住", format!("【任务卡住 · {}】执行它的会话已经 {hours} 小时没有动静。请用 kode_sessions_send 问问进展或换个办法推进；需要用户的话标为 needs_user 并告诉用户{USER_REPLY_TASK_HINT}。", task.title))
         };
         let next = reminder.unwrap_or(now);
         match store.claim_reminder(&task, next) {

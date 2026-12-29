@@ -505,7 +505,7 @@ test('P2 fixes: integration-hub Cancel button has type=button, BotSessionsSectio
   assert.match(stylesSource, /\.kode-git-row-actions\{[^}]*opacity:0;pointer-events:none;/)
   assert.match(stylesSource, /\.kode-git-row:hover \.kode-git-row-actions,\.kode-git-row\.is-selected \.kode-git-row-actions,\.kode-git-row:focus-within \.kode-git-row-actions,\.kode-git-row\.is-confirming \.kode-git-row-actions\{opacity:1;pointer-events:auto\}/)
   assert.match(stylesSource, /@media\(hover:none\)\{[\s\S]*\.kode-bots-header-actions,\.kode-worktrees-header-actions,\.kode-git-row-actions\{opacity:1;pointer-events:auto\}/)
-  assert.match(stylesSource, /@media\(hover:none\)\{[\s\S]*\.kode-bot-line:not\(:hover\):not\(:focus-within\)>\.kode-bot-gear\{display:inline-grid\}/)
+  assert.match(stylesSource, /@media\(hover:none\)\{[\s\S]*\.kode-bot-line>\.kode-bot-pin\{opacity:1;pointer-events:auto\}[\s\S]*\.kode-bot-line \.kode-bot-time,\.kode-bot-line \.kode-pin-inline\{opacity:0\}/)
 })
 
 const CHROME_PATH = resolveChrome()
@@ -630,7 +630,7 @@ test('headless Chrome: 212px narrow macOS sidebar collapsed hover keeps all Work
               </span>
             </span>
           </div>
-          <button type="button" class="kode-bot-gear" id="bot-gear">G</button>
+          <button type="button" class="kode-bot-pin" id="bot-pin" aria-pressed="false" aria-label="置顶">P</button>
         </div>
       </div>
 
@@ -741,7 +741,7 @@ test('headless Chrome: 212px narrow macOS sidebar collapsed hover keeps all Work
         openHitSelf: openHit === openEl,
         openRect: { width: openRect.width, height: openRect.height },
         cardPending: hitOf('card-pending'),
-        gear: hitOf('bot-gear'),
+        pin: hitOf('bot-pin'),
         railPending: hitOf('rail-pending'),
       };
     })()`)
@@ -750,7 +750,7 @@ test('headless Chrome: 212px narrow macOS sidebar collapsed hover keeps all Work
     assert.equal(partnerAudit.openHitSelf, true, '.kode-bot-open receives clicks across banner card')
     assert.ok(partnerAudit.openRect.height >= 44, '.kode-bot-open covers full card height even with banner')
     assert.equal(partnerAudit.cardPending.hitSelf, true, 'card PendingBadge button hits itself')
-    assert.equal(partnerAudit.gear.hitSelf, true, 'card gear button hits itself on hover')
+    assert.equal(partnerAudit.pin.hitSelf, true, 'card pin button hits itself on hover')
     assert.equal(partnerAudit.railPending.hitSelf, true, 'rail PendingBadge button hits itself')
   } finally {
     try { ws?.close() } catch {}

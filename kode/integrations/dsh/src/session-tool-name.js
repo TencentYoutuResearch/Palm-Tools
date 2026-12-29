@@ -84,3 +84,48 @@ export function resolveKodeSessionTool(toolName, fields) {
   }
   return matched
 }
+
+// ACP represents some MCP invocations as commandExecution items. Require an
+// MCP envelope and reject explicit shell commands or another server's tools.
+export function kodeMcpCommandTool(item) {
+  let input = item.input ?? item.rawInput
+  if (typeof input === 'string') {
+    try { input = JSON.parse(input) } catch { return null }
+  }
+  if ([item.command, input?.command, input?.cmd].some(value => typeof value === 'string')) return null
+  const servers = [item.server, item.ServerName, input?.server, input?.ServerName].filter(Boolean)
+  if (servers.some(server => server !== 'kode')) return null
+  const titleTool = /^MCP Tool (kode_[a-z0-9_]+)$/.exec(item.title)?.[1]
+  const names = [item.tool, item.name, item.ToolName, input?.tool, input?.name, input?.ToolName].filter(Boolean)
+  if (titleTool && names.length) {
+    const qualified = 'mcp__kode__' + titleTool
+    if ((servers.length || names.includes(qualified)) &&
+        names.every(name => name === titleTool || name === 'call_mcp_tool' || name === qualified)) return titleTool
+  }
+  if (!servers.length || !names.includes('call_mcp_tool')) return null
+  const tools = names.filter(name => name !== 'call_mcp_tool').map(name => String(name).replace(/^mcp__kode__/, ''))
+  const tool = tools[0]
+  return /^kode_[a-z0-9_]+$/.test(tool) && tools.every(name => name === tool) ? tool : null
+}
+
+// Full JSON arguments are required. Missing arguments are ambiguous, while an
+// explicitly supplied empty object is a valid invocation.
+export function kodeToolFingerprint(name, args) {
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args) } catch { return null }
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+  const normalize = value => Array.isArray(value) ? value.map(normalize)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, normalize(value[key])]))
+      : value
+  return JSON.stringify([name, normalize(args)])
+}
+
+export function kodeMcpCommandFingerprint(item) {
+  const name = kodeMcpCommandTool(item)
+  if (!name) return null
+  let input = item.input ?? item.rawInput
+  if (typeof input === 'string') input = JSON.parse(input)
+  return kodeToolFingerprint(name, input?.arguments ?? input?.Arguments ?? input?.args ?? item.arguments ?? item.Arguments ?? item.args)
+}

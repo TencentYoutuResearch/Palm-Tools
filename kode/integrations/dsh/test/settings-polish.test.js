@@ -214,7 +214,9 @@ test('partner sidebar switches between sections cards and compact rail grid with
   const avatars = nodes(railContainer).filter(node => node.type === 'avatar')
   assert.deepEqual(avatars.map(node => node.props.size), [36, 36])
   assert.equal(text(nodes(railItems[0]).find(node => node.props?.className === 'kode-bot-badge')), '2')
-  assert.ok(nodes(railItems[0]).find(node => node.props?.className === 'kode-bot-busy'))
+  assert.equal(nodes(railItems[0]).find(node => node.props?.className === 'kode-bot-busy'), undefined, 'rail removes redundant .kode-bot-busy blue dot')
+  assert.ok(nodes(railItems[0]).find(node => node.props?.className === 'kode-bot-rail-pin'), 'pinned rail item shows subtle top-left micro-pin')
+  assert.equal(nodes(railItems[1]).find(node => node.props?.className === 'kode-bot-rail-pin'), undefined)
   assert.ok(nodes(railItems[1]).find(node => node.type === 'pending'))
   const openBtn = nodes(railItems[0]).find(node => node.props?.className === 'kode-bot-rail-open')
   openBtn.props.onClick()
@@ -580,10 +582,10 @@ test('Agent settings tucks default model and session isolation into each Agent s
     assert.equal(all.some(n => n.type === 'AgentModelDefaults'), false, 'no AgentModelDefaults rendered while collapsed')
     assert.equal(all.some(n => n.type === 'input' && n.props.type === 'checkbox'), false, 'no native checkbox in Agent settings')
 
-    // DSH retains 模型设置 navigation button and opens its default model inside 设置
+    // DSH upgrades 模型设置 to 模型与账号 sub-settings entry and opens its default model inside 设置
     const dshModelsBtn = all.find(n => n.type === 'Button' && n.props['aria-label'] === '编辑 DeepSeek Harness')
     assert.ok(dshModelsBtn)
-    assert.equal(text(dshModelsBtn), '模型设置')
+    assert.equal(text(dshModelsBtn), '模型与账号')
     dshModelsBtn.props.onClick()
     assert.deepEqual(navigated, ['models'])
 

@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
   const { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } = React
   const CARD_SECTIONS = 'conversation.session.panel.section'
   const CARD_ENVIRONMENT = 'conversation.session.panel.environment.row'
-  const { UserMessageBubble, DisclosureRow, TextShimmer, FileTypeIcon, IconEyeOffOutlineRegular, IconCopyOutlineRegular, IconPaperclipOutlineRegular, ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, extractMarkdownPlainText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconAgentPresetOutlineRegular, IconAgentPresetOutlineMedium, IconSparkleRegular, IconSparkleMedium, IconShieldOutlineMedium, IconNewChatOutlineMedium, IconHubOutlineMedium, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconBranchOutlineMedium, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconPersonalizationOutlineRegular, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconRefreshOutlineRegular, IconDownloadOutlineRegular, IconSettingsOutlineRegular, IconCheckCircleOutlineRegular, IconTrashOutlineRegular, IconSlidersTwoOutlineRegular, IconChecklistOutlineRegular, IconHubOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
+  const { UserMessageBubble, DisclosureRow, TextShimmer, FileTypeIcon, IconEyeOffOutlineRegular, IconCopyOutlineRegular, IconPaperclipOutlineRegular, ReferenceChip, UserTextRun, IconMicrophoneOutlineRegular, Menu, Modal, Button, Toast, Tooltip, useModalLayer, MarkdownDelegateProvider, useMarkdownDelegate, MarkdownText, extractMarkdownPlainText, TerminalBlock, FishLogo, BrandWordmark, StateDot, IconApiOutlineRegular, IconEditOutlineRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconAgentPresetOutlineRegular, IconAgentPresetOutlineMedium, IconSparkleRegular, IconSparkleMedium, IconShieldOutlineRegular, IconShieldOutlineMedium, IconNewChatOutlineMedium, IconHubOutlineMedium, MenuItemButton, IconFolderCloseRegular, IconFolderOpenRegular, IconPlusOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconMailReadOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconCloseOutlineRegular, IconGoalOutlineRegular, IconCheckOutlineRegular, IconClockOutlineRegular, IconSearchOutlineRegular, IconLoadingOutlineRegular, IconUsersOutlineRegular, IconWarningOutlineRegular, IconBranchOutlineRegular, IconBranchOutlineMedium, IconChevronRightOutlineRegular, IconDatabaseOutlineRegular, IconDataOutlineMedium, IconSkillOutlineRegular, IconLinkOutlineRegular, IconGaugeOutlineRegular, IconInfoOutlineRegular, IconRemoteConnectionOutlineRegular, IconRemoteConnectionOutlineMedium, IconPersonalizationOutlineRegular, IconPersonalizationOutlineMedium, IconArchiveOutlineMedium, IconPluginPinwheelOutlineRegular, IconUserOutlineRegular, IconUserOutlineMedium, IconRefreshOutlineRegular, IconDownloadOutlineRegular, IconSettingsOutlineRegular, IconSettingsOutlineMedium, IconCheckCircleOutlineRegular, IconTrashOutlineRegular, IconSlidersTwoOutlineRegular, IconChecklistOutlineRegular, IconHubOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
   // MarkdownDelegateProvider reads these lazily; getters keep the object identity stable
   // while every read observes the active locale instead of the boot-time language.
   const markdownToolbarLabels = { get codeLabel() { return kodeT('代码') }, get wrapLabel() { return kodeT('自动换行') }, get unwrapLabel() { return kodeT('取消自动换行') } }
@@ -120,19 +120,56 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
         // Prefer the notification stream the window already holds; a separate
         // `/api/kode/runtimes` EventSource would take another of the page's six
         // HTTP/1.1 connections from media and API reads.
+        const DIRECTORY_CHANGED_DEBOUNCE_MS = 200
+        const DIRECTORY_CHANGED_MAX_WAIT_MS = 600
         let revision = 0
-        const align = () => {
+        let alignTimer, alignBurstStart = 0, pendingNamesRefresh = false
+        const cancelAlignTimer = () => {
+          if (alignTimer !== undefined) {
+            clearTimeout(alignTimer)
+            alignTimer = undefined
+          }
+          alignBurstStart = 0
+        }
+        const disposeAlignTimer = () => {
+          cancelAlignTimer()
+          pendingNamesRefresh = false
+        }
+        const runAlign = () => {
+          const shouldRefreshNames = pendingNamesRefresh
+          cancelAlignTimer()
+          pendingNamesRefresh = false
           void refreshWorkspaceDirectory({ invalidated: true })
           void refreshSessionTree({ force: true, invalidated: true })
+          if (shouldRefreshNames && typeof nameListeners !== 'undefined' && nameListeners.size && !globalThis.document?.hidden) {
+            void refreshNames({ minIntervalMs: NAMES_EVENT_THROTTLE_MS })
+          }
+        }
+        const align = () => { runAlign() }
+        const scheduleAlign = ({ names = false } = {}) => {
+          if (names) pendingNamesRefresh = true
+          const now = Date.now()
+          if (!alignBurstStart) alignBurstStart = now
+          const remaining = DIRECTORY_CHANGED_MAX_WAIT_MS - (now - alignBurstStart)
+          if (alignTimer !== undefined) {
+            clearTimeout(alignTimer)
+            alignTimer = undefined
+          }
+          if (remaining <= 0) {
+            runAlign()
+            return
+          }
+          alignTimer = setTimeout(runAlign, Math.min(DIRECTORY_CHANGED_DEBOUNCE_MS, remaining))
         }
         const visible = () => { if (!document.hidden) align() }
         const wakeEvents = ['focus', 'online', 'kode-system-resume']
         for (const event of wakeEvents) globalThis.window?.addEventListener?.(event, align)
         globalThis.document?.addEventListener?.('visibilitychange', visible)
-        const changed = next => {
-          if (!Number.isSafeInteger(next) || next <= revision) return
+        const changed = (next, options) => {
+          if (!Number.isSafeInteger(next) || next <= revision) return false
           revision = next
-          align()
+          scheduleAlign(options)
+          return true
         }
         let directory, stopDirectory, deadline, reconnect, heartbeatTimeouts = 0
         const openDirectory = () => {
@@ -151,9 +188,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           source.addEventListener('directory_changed', event => {
             expectHeartbeat()
             const next = JSON.parse(event.data).revision
-            const advanced = Number.isSafeInteger(next) && next > revision
-            changed(next)
-            if (advanced && nameListeners.size && !document.hidden) void refreshNames({ minIntervalMs: NAMES_EVENT_THROTTLE_MS })
+            changed(next, { names: true })
           })
           expectHeartbeat()
         }
@@ -168,6 +203,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
           openDirectory()
         }
         return () => {
+          disposeAlignTimer()
           if (deadline !== undefined) clearTimeout(deadline)
           if (reconnect !== undefined) clearTimeout(reconnect)
           for (const event of wakeEvents) globalThis.window?.removeEventListener?.(event, align)
@@ -255,6 +291,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       return snap.activeDeviceId ? null : h(native, props)
     })
     wrapSlot(ctx, 'main.conversation', entry => typeof entry.component === 'function', native => props => h(ConversationNavigation, { ...props, native }))
+    wrapSlot(ctx, 'sidebar.settings', entry => typeof entry.component === 'function', native => props => h(KodeSettingsShell, { ...props, native, ctx }))
     wrapSlot(ctx, 'settings.launcher', entry => typeof entry.component === 'function', native => props => h(KodeAccountLauncher, { ...props, native, slots: ctx.slots }))
     ctx.slots.inject('sidebar.session.action', () => ctx.slots.register(
       { name: 'sidebar.session.action', id: 'kode-device-switcher' }, SidebarSessionActions))
@@ -419,7 +456,11 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       // Official renderers may already own these keys. Shadow them at a
       // separate priority so either activation order and hot reload are valid.
       yield ctx.slots.register({ name: 'tool.call.toolview', key: 'subagent_native', priority: -10 }, NativeSubagentTool)
-      for (const key of ['exec_command', 'apply_patch', 'kode_native_commandExecution', 'kode_native_mcpToolCall', 'kode_native_fileChange', 'kode_native_operation']) {
+      for (const key of [
+        'exec_command', 'apply_patch', 'kode_native_commandExecution', 'kode_native_mcpToolCall', 'kode_native_fileChange', 'kode_native_operation',
+        'mcp__kode__kode_sessions_list', 'mcp__kode__kode_sessions_create', 'mcp__kode__kode_sessions_send', 'mcp__kode__kode_sessions_read', 'mcp__kode__kode_sessions_wait',
+        'mcp__kode__sessions_list', 'mcp__kode__sessions_create', 'mcp__kode__sessions_send', 'mcp__kode__sessions_read', 'mcp__kode__sessions_wait',
+      ]) {
         yield ctx.slots.register({ name: 'tool.call.toolview', key, priority: -10, inject: sessionId => ({ sessions: ctx.sessions, sessionId }) }, NativeOperationTool)
       }
     })
@@ -535,10 +576,7 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       }
       openBotChat = openBotSession
       scope.slots.inject('main', () => {
-        const KodePaMainPage = () => h(KodePaPage, {
-          sessions: scope.sessions,
-          openSession: openBotSession,
-        })
+        const KodePaMainPage = () => h(KodePaPage, { sessions: scope.sessions })
         return scope.slots.register({ name: 'main', key: 'kode-pa' }, KodePaMainPage)
       })
       scope.slots.inject('main', () => {
@@ -573,12 +611,9 @@ window.__ModuleLoader__.load({ id: '@kode/dsh', factory(require) {
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-activity', order: 5.4, label: () => kodeT('活动提醒') }, ActivityNavIcon))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-memory', order: 5.5, label: () => kodeT('共享记忆') }, MemoryNavIcon))
       scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-hub', order: 5.7, label: () => kodeT('插件与技能') }, HubNavIcon))
+      scope.slots.inject('sidebar.panellist', () => scope.slots.register({ name: 'sidebar.panellist', id: 'kode-resume', order: 5.9, label: () => kodeT('导入会话') }, ImportNavIcon))
+      scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-resume' }, () => h(KodeResumePage, { layout: scope.layout })))
       if (kodeEmbedded()) {
-        const KodeMoreItems = ({ onDismiss }) => h(MenuItemButton, {
-          icon: glyph(IMPORT_GLYPH), onSelect: () => { onDismiss?.(); scope.layout.selectPanel('kode-resume') },
-        }, '导入会话')
-        scope.slots.inject('sidebar.panellist.actions', () => scope.slots.register({ name: 'sidebar.panellist.actions', id: 'kode-entries', order: -10 }, KodeMoreItems))
-        scope.slots.inject('main', () => scope.slots.register({ name: 'main', key: 'kode-resume' }, () => h(KodeResumePage, { layout: scope.layout })))
         // Kode's extension panels follow the installed extensions and their badges.
         let panelSlots = []
         const showPanels = panels => {

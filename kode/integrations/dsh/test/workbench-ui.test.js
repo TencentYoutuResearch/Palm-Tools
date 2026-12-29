@@ -665,7 +665,7 @@ test('all icon and avatar status dots opt into corner-shape:round so global supe
     '\\.kode-wt-dot',
     '\\.kode-panel-symbol-dot',
     '\\.kode-bot-session-unread',
-    '\\.kode-bot-busy',
+    '\\.kode-bot-rail-pin',
     '\\.kode-bot-nameplate-avatar',
     '\\.kode-bot-avatar',
     '\\.kode-bot-template-glyph',

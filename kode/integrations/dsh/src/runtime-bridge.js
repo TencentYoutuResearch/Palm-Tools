@@ -68,6 +68,7 @@ const PUBLISH_CHUNK_MAX_EVENTS = 128
 // Periodic work comes after command admission. Bound cold history replay so
 // the local UI and command mailbox get a chance between batches.
 const BACKGROUND_COLD_BATCH = 1
+const BACKGROUND_COLD_INTERVAL_MS = 2000
 const STARTUP_DIRECTORY_TTL_MS = 30_000
 const NON_INITIAL_DIRECTORY_TTL_MS = 5_000
 const POLICY_CHECK_INTERVAL_MS = 10_000
@@ -250,6 +251,7 @@ export class RuntimeBridge {
     dtoJsonCacheMaxBytes = KNOWN_DTO_JSON_MAX_BYTES,
     restartFile = '',
   } = {}) {
+    this.backgroundColdNextAt = 0
     this.ctx = ctx; this.backend = backend; this.runtime = runtime; this.intervalMs = intervalMs
     this.restartFile = restartFile
     this.idlePublishIntervalMs = idlePublishIntervalMs ?? Math.max(intervalMs, 5000)
@@ -364,7 +366,7 @@ export class RuntimeBridge {
       const budgetAt = coldHistoryNextBudgetAt()
       if (budgetAt > now) earliest = Math.max(earliest, budgetAt)
     }
-    return earliest
+    return Math.max(earliest, this.backgroundColdNextAt)
   }
   hasDueColdBackfill(now = Date.now()) {
     if (!this.initialPublishDone || !this.known || !(this.lastDirectoryItems instanceof Map)) return false
@@ -587,6 +589,8 @@ export class RuntimeBridge {
     return snap
   }
   async publishSnapshot({ directoryOnly = false, coldLimit = Infinity, priorityIds = [], dirtyOnly = false, dirtyIds = [], coldOnly = false, listMaxAgeMs, source } = {}) {
+    const pacedCold = Number.isFinite(coldLimit)
+    if (pacedCold && Date.now() < this.backgroundColdNextAt) coldLimit = 0
     const requestedDirty = new Set([...this.dirtyIds, ...dirtyIds, ...priorityIds])
     this.dirtyIds.clear()
     this.dirty = false
@@ -1092,12 +1096,17 @@ export class RuntimeBridge {
       else this.extra.delete(id)
     }
     let firstError = null
+    let backgroundColdAttempted = false
     for (const item of work) {
       this.stop.signal.throwIfAborted()
       const { row, agent, stamp, getStampHash, unchanged, priority, previewOnly, legacyPreview } = item
       if (unchanged || item.skipped || item.deferred) {
         if (canColdBackfill && unchanged && !item.legacyPreview) this.coldQueue.delete(row.sessionId)
         continue
+      }
+      if (pacedCold && !agent && !priority && !previewOnly) {
+        backgroundColdAttempted = true
+        this.backgroundColdNextAt = Date.now() + BACKGROUND_COLD_INTERVAL_MS
       }
       if (!legacyPreview) this.coldStamps.delete(row.sessionId)
       if (!agent) this.liveState.delete(row.sessionId)
@@ -1333,6 +1342,7 @@ export class RuntimeBridge {
     } else if (!canIncremental && !canColdBackfill && !items.length) {
       await this.call('publish', { runtime: this.runtime, boot_id: this.bootId, sessions: [] })
     }
+    if (backgroundColdAttempted) this.backgroundColdNextAt = Date.now() + BACKGROUND_COLD_INTERVAL_MS
     if (firstError) {
       this.dirty = true
       for (const id of requestedDirty) this.dirtyIds.add(id)
@@ -1559,7 +1569,7 @@ export class RuntimeBridge {
     if (kind === 'bot_report') {
       if (typeof payload.session_id !== 'string' || !payload.session_id.trim()) throw new Error('Bot main session identity required')
       if (typeof payload.text !== 'string' || !payload.text.trim()) throw new Error('Report text required')
-      return this.prompt(payload.session_id, id, { ...payload, mode: 'queue' })
+      return this.prompt(payload.session_id, id, { ...payload, mode: 'queue', report_kind: ['watch', 'subtask', 'system'].includes(payload.report_kind) ? payload.report_kind : 'system' })
     }
     if (kind === 'import_session') {
       // Kode GUI hands over a native session it has just stopped running in a
@@ -1656,7 +1666,9 @@ export class RuntimeBridge {
         this.markDirty(sessionId, { structural: true })
       }
       const mode = this.inputMode(sessionId, payload)
-      const accepted = await this.prompt(sessionId, id, { ...payload, mode })
+      const accepted = payload.report_kind === undefined
+        ? await controller.prompt({ sessionId, requestId: id, mode, content: [{ type: 'text', text: payload.text }] }, this.stop.signal)
+        : await this.prompt(sessionId, id, payload)
       this.coldStamps.delete(sessionId)
       this.markDirty(sessionId)
       const agent = this.service('agents')?.get?.(sessionId)
@@ -1773,7 +1785,7 @@ export class RuntimeBridge {
     const { agent, error } = await controller.resolveAgent(sessionId)
     if (error) throw new Error(error.message)
     const title = typeof payload.report_title === 'string' && payload.report_title.trim() ? payload.report_title.trim().slice(0, 120) : 'Kode 通知'
-    agent.followup({ id: requestId, role: 'user', source: { kind: 'agent-message', form: 'relay', reportKind: payload.report_kind, title,
+    agent.followup({ id: requestId, role: 'user', source: { kind: 'agent-message', form: 'relay', reportKind: ['watch', 'subtask', 'system'].includes(payload.report_kind) ? payload.report_kind : 'system', title,
       ...(typeof payload.report_session === 'string' ? { reportSource: payload.report_session } : {}) }, content })
     await agent.ctx.parallel?.('session/flush', agent.session)
     return { accepted: true }

@@ -7,11 +7,129 @@
   const PARTNER_WAITING_TASK_STATUSES = ['waiting', 'planned']
   const PARTNER_DONE_RUN_STATUSES = ['done', 'failed']
 
+  /** Normalize numeric or ISO timestamp values into positive epoch milliseconds. */
+  function botTimestampMs(value) {
+    if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : 0
+    if (typeof value === 'string' && value.trim()) {
+      const numeric = Number(value)
+      if (Number.isFinite(numeric) && numeric > 0) return numeric
+      const parsed = Date.parse(value)
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+    }
+    return 0
+  }
+
   /** Most recent activity across the bot's sessions, falling back to the roster's own stamp. */
   function botLastActiveAt(bot) {
     const stamps = [bot?.last_active_at, bot?.updated_at, ...(bot?.sessions ?? []).map(row => row?.last_active_at ?? row?.updated_at)]
       .map(value => Number(value)).filter(value => Number.isFinite(value) && value > 0)
     return stamps.length ? Math.max(...stamps) : 0
+  }
+
+  const liveDirSessionsCache = new WeakMap()
+  function resolveLiveDirSessions(dirSessions) {
+    if (!dirSessions) return null
+    if (dirSessions instanceof Map) return dirSessions
+    if (!Array.isArray(dirSessions)) return dirSessions
+    let map = liveDirSessionsCache.get(dirSessions)
+    if (!map) {
+      map = new Map()
+      for (const row of dirSessions) {
+        if (row?.id != null && !map.has(row.id)) map.set(row.id, row)
+      }
+      liveDirSessionsCache.set(dirSessions, map)
+    }
+    return map
+  }
+
+  /** Live activity timestamp combining roster stamps with catalog/directory session updatedAt. */
+  function liveBotLastActiveAt(bot, catalogById, dirSessions) {
+    let latest = botLastActiveAt(bot)
+    const dirLookup = resolveLiveDirSessions(dirSessions)
+    for (const id of botSessionIds(bot, catalogById)) {
+      const catalogRow = catalogById?.[id]
+      const dirRow = dirLookup instanceof Map ? dirLookup.get(id) : dirLookup?.[id]
+      for (const candidate of [
+        catalogRow?.updatedAt, catalogRow?.updated_at, catalogRow?.last_active_at,
+        dirRow?.updatedAt, dirRow?.updated_at, dirRow?.last_active_at,
+      ]) {
+        const ms = botTimestampMs(candidate)
+        if (ms > latest) latest = ms
+      }
+    }
+    return latest
+  }
+
+  /** Status priority bucket: 1 = done/unread, 2 = awaiting/pending/attention, 3 = running/delegating/busy, 4 = idle. */
+  function sidebarBotStatusBucket(state, status) {
+    if (state === 'done' || (status?.unreadCount ?? 0) > 0) return 1
+    if (state === 'awaiting' || (status?.pendingCount ?? 0) > 0 || (status?.attentionCount ?? 0) > 0) return 2
+    if (state === 'running' || state === 'delegating' || Boolean(status?.busy)) return 3
+    return 4
+  }
+
+  /** Unified sidebar sort across narrow rail, wide cards and wide compact rail.
+   *  When opts.autoSort !== false (default):
+   *    Bucket 0: pinned (pinned_at desc -> status bucket 1-4 -> live updatedAt desc -> rosterIndex)
+   *    Bucket 1: done / unread
+   *    Bucket 2: awaiting / pending / attention
+   *    Bucket 3: running / delegating / busy
+   *    Bucket 4: idle
+   *    Within buckets 1-4: liveBotLastActiveAt desc -> rosterIndex asc.
+   *  When opts.autoSort === false:
+   *    Static order: pinned > pinned_at desc > rosterIndex asc.
+   *  Optional opts.lockedIds freezes existing item positions during hover/focus. */
+  function sortSidebarBots(bots, getEntry, opts = {}) {
+    if (!Array.isArray(bots) || bots.length <= 1) return Array.isArray(bots) ? [...bots] : []
+    const autoSort = opts?.autoSort !== false
+    const catalogById = opts?.catalogById
+    const dirSessions = opts?.dirSessions
+    const decorated = bots.map((item, rosterIndex) => {
+      const entry = typeof getEntry === 'function' ? (getEntry(item, rosterIndex) ?? {}) : {}
+      const bot = entry.bot ?? item
+      const status = entry.status
+      const state = entry.state
+      const pinned = bot?.pinned === true
+      const statusBucket = autoSort ? sidebarBotStatusBucket(state, status) : 4
+      const bucket = pinned ? 0 : (autoSort ? statusBucket : 1)
+      const pinnedAt = pinned ? botTimestampMs(bot?.pinned_at) : 0
+      const lastActiveAt = autoSort
+        ? (typeof entry.lastActiveAt === 'number' && Number.isFinite(entry.lastActiveAt)
+          ? entry.lastActiveAt
+          : liveBotLastActiveAt(bot, catalogById, dirSessions))
+        : 0
+      return { item, id: bot?.id, bucket, statusBucket, pinnedAt, lastActiveAt, rosterIndex }
+    })
+    decorated.sort((a, b) => {
+      if (a.bucket !== b.bucket) return a.bucket - b.bucket
+      if (a.bucket === 0) {
+        if (a.pinnedAt !== b.pinnedAt) return b.pinnedAt - a.pinnedAt
+        if (!autoSort) return a.rosterIndex - b.rosterIndex
+        if (a.statusBucket !== b.statusBucket) return a.statusBucket - b.statusBucket
+      }
+      if (autoSort && a.lastActiveAt !== b.lastActiveAt) return b.lastActiveAt - a.lastActiveAt
+      return a.rosterIndex - b.rosterIndex
+    })
+    const lockedIds = opts?.lockedIds
+    if (Array.isArray(lockedIds) && lockedIds.length > 0) {
+      const byId = new Map()
+      for (const row of decorated) {
+        if (row.id != null && !byId.has(row.id)) byId.set(row.id, row.item)
+      }
+      const frozen = []
+      const placed = new Set()
+      for (const id of lockedIds) {
+        if (byId.has(id) && !placed.has(id)) {
+          frozen.push(byId.get(id))
+          placed.add(id)
+        }
+      }
+      for (const row of decorated) {
+        if (!placed.has(row.id)) frozen.push(row.item)
+      }
+      return frozen
+    }
+    return decorated.map(row => row.item)
   }
 
   /** Everything waiting for you, across all bots: needs_user plans, drafted

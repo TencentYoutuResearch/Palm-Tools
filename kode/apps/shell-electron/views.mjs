@@ -7,6 +7,7 @@ import {
   FIRST_INTERACTION_EVENTS,
   RENDERER_ERROR_EVENTS,
   WALLPAPER_DIAGNOSTIC_EVENT,
+  allowConsoleErrorDiagnostic,
   allowWallpaperDiagnostic,
   createViewDiagnostics,
   diagnosticRoute,
@@ -259,8 +260,10 @@ export class Views {
     contents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
       this.log('did-fail-load', current, { phase: 'electron-load', ...viewTiming(current, this.now()), code, mainFrame })
     })
-    contents.on('console-message', ({ level, message, lineNumber }) => {
-      if (level === 'error') this.log('console-error', current, { ...rendererError(message), line: lineNumber })
+    contents.on('console-message', ({ level, message, lineNumber, sourceId }) => {
+      if (level === 'error' && allowConsoleErrorDiagnostic(current, this.now())) {
+        this.log('console-error', current, { ...rendererError(message, sourceId), line: lineNumber })
+      }
     })
     const allowed = candidate => { try { return new URL(candidate).origin === current.origin } catch { return false } }
     contents.on('will-navigate', (event, candidate) => { if (!allowed(event.url ?? candidate)) event.preventDefault() })

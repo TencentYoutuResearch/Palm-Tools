@@ -93,6 +93,7 @@
   }
   const RESUME_PROFILE_KEY = 'kode.resumeProfile'
   const IMPORT_GLYPH = 'M8 2.5v7M5.2 6.8 8 9.6l2.8-2.8M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2'
+  function ImportNavIcon({ size = sidebarIconSize } = {}) { return glyph(IMPORT_GLYPH, size) }
   // Closed conversations come back through resume, as in Kode's terminals.
   function KodeResumePage({ layout }) {
     useEffect(() => {

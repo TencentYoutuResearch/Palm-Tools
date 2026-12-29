@@ -28,6 +28,7 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
   const react = {
     Component: class { constructor(props) { this.props = props } },
     Fragment: 'Fragment',
+    memo: (type, compare = null) => ({ $$typeof: Symbol.for('react.memo'), type, compare }),
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }),
     useState(initial) {
       const slotKey = `${activeKey}#${hookCursor++}`
@@ -62,14 +63,19 @@ function createHarness({ historyEvents = [], devices = [], sessions = [], links 
     if (node == null || typeof node === 'boolean') return null
     if (typeof node === 'string' || typeof node === 'number') return node
     if (Array.isArray(node)) return node.map((item, idx) => expandWithPath(item, `${path}.${idx}`)).filter(v => v !== null)
-    if (typeof node.type === 'function') {
-      const compKey = `${path}:${node.type.name || 'fn'}:${node.props?.key ?? ''}`
+    const fnType = typeof node.type === 'function'
+      ? node.type
+      : (node.type && typeof node.type === 'object' && node.type.$$typeof === Symbol.for('react.memo') && typeof node.type.type === 'function'
+        ? node.type.type
+        : null)
+    if (fnType) {
+      const compKey = `${path}:${fnType.name || 'fn'}:${node.props?.key ?? ''}`
       const prevKey = activeKey, prevCursor = hookCursor
       activeKey = compKey; hookCursor = 0
       try {
-        return expandWithPath(node.type.prototype?.render
-          ? new node.type({ ...node.props, children: node.children }).render()
-          : node.type(node.children?.length ? { ...node.props, children: node.children.length === 1 ? node.children[0] : node.children } : node.props), compKey)
+        return expandWithPath(fnType.prototype?.render
+          ? new fnType({ ...node.props, children: node.children }).render()
+          : fnType(node.children?.length ? { ...node.props, children: node.children.length === 1 ? node.children[0] : node.children } : node.props), compKey)
       } finally {
         activeKey = prevKey; hookCursor = prevCursor
       }
@@ -1739,4 +1745,48 @@ test('headless Chrome: Proposal A popover panel renders compact tags, sticky hea
     ws?.close()
     await chrome.close()
   }
+})
+
+test('SubagentsPill calls useAvatarRules and useAvatarLibrary in parallel on local host without waiting for rules length, and gates both on remote host', async () => {
+  const pillSource = await readFile(new URL('../src/agent-client/subagents-pill.js', import.meta.url), 'utf8')
+  const start = pillSource.indexOf('  function SubagentsPill(')
+  const end = pillSource.indexOf('  function sessionTreeChildLinks(', start)
+  assert.ok(start > 0 && end > start, 'found SubagentsPill function')
+  const slice = pillSource.slice(start, end)
+
+  const run = (activeDeviceId) => {
+    const calls = { rules: [], library: [] }
+    const scope = {
+      Date,
+      Map,
+      Set,
+      h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+      useState: init => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect: () => {},
+      useWorkspaceDirectory: () => ({ current: 'local', hosts: [{ id: 'local', sessions: [] }] }),
+      useBotsData: () => ({ bots: [], agents: [] }),
+      devicesSnapshot: { activeDeviceId },
+      useAvatarRules: (host, enabled) => { calls.rules.push([host, enabled]); return { rules: [], loaded: false } },
+      useAvatarLibrary: enabled => { calls.library.push(enabled); return { avatars: [], loaded: false } },
+      isActiveEntry: () => false,
+      subagentDoneStamp: () => '',
+      subagentPillEntryState: () => 'idle',
+      resolveSubagentAvatar: () => ({ hasAgentIdentity: false, resolvedProfile: null }),
+      aggregateSubagentsPillState: () => 'idle',
+      subagentPillLeading: () => ({ isStack: false, node: null }),
+      kodeT: s => s,
+    }
+    const keys = Object.keys(scope)
+    const SubagentsPill = new Function('globalThis', ...keys, `${slice}\nreturn SubagentsPill`)(scope, ...keys.map(k => scope[k]))
+    SubagentsPill({ entries: [], onOpenSession: () => {} })
+    return calls
+  }
+
+  const localCalls = run(null)
+  assert.deepEqual(localCalls.rules, [['local', true]])
+  assert.deepEqual(localCalls.library, [true], 'local SubagentsPill invokes useAvatarLibrary(true) in parallel even when avatarRules.rules is empty')
+
+  const remoteCalls = run('remote-dev-1')
+  assert.deepEqual(remoteCalls.rules, [['local', false]])
+  assert.deepEqual(remoteCalls.library, [false], 'remote host keeps both avatar hooks disabled')
 })

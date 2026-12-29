@@ -15,6 +15,7 @@ const appearanceSource = await readFile(new URL('../src/agent-client/session-app
 const modelSource = await readFile(new URL('../src/agent-client/agent-appearance-and-model.js', import.meta.url), 'utf8')
 const botProfileSource = await readFile(new URL('../src/agent-client/bot-profile.js', import.meta.url), 'utf8')
 const stylesSource = await readFile(new URL('../src/agent-client/styles.js', import.meta.url), 'utf8')
+const paSource = await readFile(new URL('../src/agent-client/pa-cockpit.js', import.meta.url), 'utf8')
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
@@ -202,17 +203,20 @@ test('BackgroundVideo recovers play() after AbortError on loadeddata, canplay, a
   const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
   const video = {
     readyState: 0,
+    paused: true,
+    ended: false,
     play() {
       attempts += 1
       calls.push(`play#${attempts}`)
-      if (attempts === 1) {
+      if (attempts <= 3) {
         const err = new Error('The play() request was interrupted: paused to save power')
         err.name = 'AbortError'
         return Promise.reject(err)
       }
+      this.paused = false
       return Promise.resolve()
     },
-    pause() { calls.push('pause') },
+    pause() { this.paused = true; calls.push('pause') },
   }
   const hooks = createHookRunner()
   const scope = {
@@ -242,16 +246,24 @@ test('BackgroundVideo recovers play() after AbortError on loadeddata, canplay, a
   assert.deepEqual(calls, ['play#1'], 'initial play attempted even when rejected with AbortError')
 
   props.onLoadedData()
+  await settle()
   props = render()
   assert.equal(props['data-frame-ready'], true, 'onLoadedData marks frame ready')
   assert.deepEqual(calls, ['play#1', 'play#2'], 'onLoadedData retries play()')
 
   props.onCanPlay()
+  await settle()
   assert.deepEqual(calls, ['play#1', 'play#2', 'play#3'], 'onCanPlay retries play()')
 
   assert.equal(typeof winListeners.get('focus'), 'function', 'registers window focus listener')
   winListeners.get('focus')()
+  await settle()
   assert.deepEqual(calls, ['play#1', 'play#2', 'play#3', 'play#4'], 'window.focus retries play()')
+
+  // Once video is already playing (!video.paused), repeated canplay/focus must NOT call play() again.
+  props.onCanPlay()
+  winListeners.get('focus')()
+  assert.deepEqual(calls, ['play#1', 'play#2', 'play#3', 'play#4'], 'deduplicates play() when already playing')
 
   hooks.cleanup()
   assert.equal(winListeners.has('focus'), false, 'cleanup removes window focus listener')
@@ -427,6 +439,13 @@ test('macOS [data-conversation-content] uses background-color and preserves back
   assert.ok(videoRule, 'found .kode-scene-video rule')
   assert.match(videoRule[1], /(?:^|;)inset:0(?:;|$)/)
   assert.doesNotMatch(videoRule[1], /mask-image|--kode-scene-width/)
+  const videoElRule = css.match(/\.kode-scene-video>video\{([^}]*)\}/)
+  assert.ok(videoElRule, 'found .kode-scene-video>video rule')
+  assert.match(videoElRule[1], /(?:^|;)opacity:1(?:;|$)/)
+  assert.match(videoElRule[1], /(?:^|;)filter:none(?:;|$)/)
+  const scrimRule = css.match(/\.kode-scene-video::after\{([^}]*)\}/)
+  assert.ok(scrimRule, 'found .kode-scene-video::after static scrim rule')
+  assert.match(scrimRule[1], /--kode-scene-opacity/)
 
   // 2. Real headless Chrome widescreen computed-style verification when Chrome is available.
   const chrome = resolveChrome()
@@ -842,7 +861,8 @@ test('BackgroundVideo uses preload=auto and autoPlay when animate=true, recovers
   assert.equal(props['data-frame-ready'], true)
   assert.equal(props['data-playing'], 'true')
 
-  // NotAllowedError surfaced on data-play-error
+  // NotAllowedError surfaced on data-play-error when retrying from paused state
+  video.paused = true
   props.onLoadedMetadata()
   await settle()
   props = render(true)
@@ -858,9 +878,9 @@ test('BackgroundVideo uses preload=auto and autoPlay when animate=true, recovers
   assert.equal(props['data-play-error'], 'MediaError(4)')
   assert.ok(calls.includes('onFailure'))
 
-  // Still mode (animate=false) keeps preload=metadata with poster and autoPlay=false
+  // Still mode (animate=false) with poster uses preload=none and autoPlay=false
   props = render(false)
-  assert.equal(props.preload, 'metadata')
+  assert.equal(props.preload, 'none')
   assert.equal(props.autoPlay, false)
   assert.equal(props['data-playing'], 'false')
   hooks.cleanup()
@@ -945,6 +965,10 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
     automationMask: '',
     pluginMask: '',
   })
+  const paStylesStart = paSource.indexOf('  const PA_STYLES = `')
+  const paStylesEnd = paSource.indexOf('  function installPaCockpitStyles(', paStylesStart)
+  assert.ok(paStylesStart > 0 && paStylesEnd > paStylesStart, 'found PA_STYLES in pa-cockpit.js')
+  const paCss = new Function(`${paSource.slice(paStylesStart, paStylesEnd)}\nreturn PA_STYLES`)()
 
   const dir = await mkdtemp(join(tmpdir(), 'kode-wallpaper-motion-'))
   const videoPath = join(dir, 'loop.mp4')
@@ -979,29 +1003,48 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
 <head>
 <meta charset="utf-8">
 <style>
-  :root { --dsw-alias-bg-base: rgb(255, 255, 255); --dsw-alias-border-l2: rgb(210, 210, 210); --dsh-chat-content-width: 880px; }
-  body[data-ds-dark-theme] { --dsw-alias-bg-base: rgb(24, 25, 28); --dsw-alias-border-l2: rgb(60, 62, 68); }
+  :root { --dsw-alias-bg-base: rgb(255, 255, 255); --dsw-alias-bg-canvas: rgb(244, 246, 250); --dsw-alias-border-l2: rgb(210, 210, 210); --dsh-chat-content-width: 880px; --dsw-mask-blur: blur(12px); }
+  body[data-ds-dark-theme] { --dsw-alias-bg-base: rgb(24, 25, 28); --dsw-alias-bg-canvas: rgb(16, 20, 32); --dsw-alias-border-l2: rgb(60, 62, 68); }
   body { margin: 0; }
   [data-conversation-content] { width: 1400px; height: 600px; }
+  .kode-pa-chat-panel { width: 1200px; height: 500px; }
 </style>
 <style>${css}</style>
+<style>${paCss}</style>
 </head>
 <body>
-  <div id="content" data-conversation-content data-kode-scene style="--kode-scene-image: url('/poster.svg')">
-    <div data-conversation-scroll>
-      <span data-slot="conversation.session" style="display: contents">
-        <div id="views">Chat messages</div>
-        <span id="bg-anchor" hidden></span>
-      </span>
-      <div id="composer-seat" data-composer-seat>
-        <div id="input-overlay" data-slot="conversation.input.overlay">Composer</div>
+  <div data-slot="root">
+    <div id="content" data-conversation-content data-kode-scene style="--kode-scene-image: url('/poster.svg')">
+      <div data-conversation-scroll>
+        <span data-slot="conversation.session" style="display: contents">
+          <div id="views">Chat messages</div>
+          <span id="bg-anchor" hidden></span>
+        </span>
+        <div id="composer-seat" data-composer-seat>
+          <div id="input-overlay" data-slot="conversation.input.overlay">Composer</div>
+        </div>
+      </div>
+      <div id="motion-layer" class="kode-scene-video" data-scene-mode="motion" aria-hidden="true">
+        <video id="motion-video" muted autoplay loop playsinline preload="auto" poster="/poster.svg" data-playing="false"></video>
+      </div>
+      <div id="still-layer" class="kode-scene-video" data-scene-mode="still" aria-hidden="true">
+        <video id="still-video" muted loop playsinline preload="metadata" poster="/poster.svg" data-frame-ready="true" data-playing="false"></video>
       </div>
     </div>
-    <div id="motion-layer" class="kode-scene-video" data-scene-mode="motion" aria-hidden="true">
-      <video id="motion-video" muted autoplay loop playsinline preload="auto" poster="/poster.svg" data-playing="false"></video>
+    <div class="kode-pa-page">
+      <section id="pa-panel" class="kode-pa-chat-panel" data-kode-scene style="--kode-scene-image: url('/poster.svg')">
+        <div id="pa-motion-layer" class="kode-scene-video kode-pa-scene-video" data-scene-mode="motion" aria-hidden="true">
+          <video id="pa-motion-video" muted loop playsinline preload="metadata" poster="/poster.svg" data-frame-ready="true" data-playing="true"></video>
+        </div>
+        <div id="pa-still-layer" class="kode-scene-video kode-pa-scene-video" data-scene-mode="still" aria-hidden="true">
+          <video id="pa-still-video" muted loop playsinline preload="metadata" poster="/poster.svg" data-frame-ready="true" data-playing="false"></video>
+        </div>
+      </section>
     </div>
-    <div id="still-layer" class="kode-scene-video" data-scene-mode="still" aria-hidden="true">
-      <video id="still-video" muted loop playsinline preload="metadata" poster="/poster.svg" data-frame-ready="true" data-playing="false"></video>
+  </div>
+  <div data-document-portal>
+    <div class="kode-settings-overlay">
+      <div id="settings-mask" class="kode-settings-mask"></div>
     </div>
   </div>
 </body>
@@ -1055,6 +1098,8 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
       const stillVideo = document.getElementById('still-video')
       const content = document.getElementById('content')
       const beforeReadyVisibility = getComputedStyle(layer).visibility
+      const beforeReadyBgImage = getComputedStyle(layer).backgroundImage
+      const beforeReadyVideoVisibility = getComputedStyle(video).visibility
 
       const hasRealVideo = ${JSON.stringify(hasRealVideo)}
       if (hasRealVideo) {
@@ -1079,26 +1124,65 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
 
       const contentRect = content.getBoundingClientRect()
       const layerRect = layer.getBoundingClientRect()
+      const stillLayer = document.getElementById('still-layer')
+      const paMotionLayer = document.getElementById('pa-motion-layer')
+      const paMotionVideo = document.getElementById('pa-motion-video')
+      const paStillLayer = document.getElementById('pa-still-layer')
+      const paStillVideo = document.getElementById('pa-still-video')
+      const settingsMask = document.getElementById('settings-mask')
+      const readThemeSnapshot = () => {
+        const motionAfter = getComputedStyle(layer, '::after')
+        const stillAfter = getComputedStyle(stillLayer, '::after')
+        const paMotionAfter = getComputedStyle(paMotionLayer, '::after')
+        const paStillAfter = getComputedStyle(paStillLayer, '::after')
+        return {
+          motionOpacity: parseFloat(getComputedStyle(video).opacity),
+          motionFilter: getComputedStyle(video).filter,
+          motionContain: getComputedStyle(video).contain,
+          motionTransform: getComputedStyle(video).transform,
+          motionScrim: motionAfter.backgroundImage,
+          motionScrimZ: motionAfter.zIndex,
+          motionScrimPointerEvents: motionAfter.pointerEvents,
+          stillOpacity: parseFloat(getComputedStyle(stillVideo).opacity),
+          stillFilter: getComputedStyle(stillVideo).filter,
+          stillScrimColor: stillAfter.backgroundColor,
+          stillScrimZ: stillAfter.zIndex,
+          paMotionBg: getComputedStyle(paMotionLayer).backgroundColor,
+          paMotionZ: getComputedStyle(paMotionLayer).zIndex,
+          paMotionOpacity: parseFloat(getComputedStyle(paMotionVideo).opacity),
+          paMotionFilter: getComputedStyle(paMotionVideo).filter,
+          paMotionScrim: paMotionAfter.backgroundImage,
+          paMotionScrimZ: paMotionAfter.zIndex,
+          paStillOpacity: parseFloat(getComputedStyle(paStillVideo).opacity),
+          paStillFilter: getComputedStyle(paStillVideo).filter,
+          paStillScrimColor: paStillAfter.backgroundColor,
+        }
+      }
+
+      // Portal settings mask sits directly under body > [data-document-portal], sibling of [data-slot="root"].
+      const settingsMaskStillBackdrop = getComputedStyle(settingsMask).backdropFilter
+      content.setAttribute('data-kode-scene-motion', '')
+      const settingsMaskMotionBackdrop = getComputedStyle(settingsMask).backdropFilter
+      content.removeAttribute('data-kode-scene-motion')
+
       const lightStyle = {
         layerVisibility: getComputedStyle(layer).visibility,
+        videoVisibility: getComputedStyle(video).visibility,
         layerZIndex: getComputedStyle(layer).zIndex,
         layerLeft: layerRect.left - contentRect.left,
         layerWidth: layerRect.width,
         layerMask: getComputedStyle(layer).maskImage || getComputedStyle(layer).webkitMaskImage,
         contentWidth: contentRect.width,
         contentIsolation: getComputedStyle(content).isolation,
-        motionOpacity: parseFloat(getComputedStyle(video).opacity),
-        motionFilter: getComputedStyle(video).filter,
-        motionScrim: getComputedStyle(layer, '::after').backgroundImage,
-        stillOpacity: parseFloat(getComputedStyle(stillVideo).opacity),
+        ...readThemeSnapshot(),
       }
 
+      content.style.setProperty('--kode-scene-opacity', '12%')
+      const lightDimmedStyle = readThemeSnapshot()
+      content.style.removeProperty('--kode-scene-opacity')
+
       document.body.setAttribute('data-ds-dark-theme', '')
-      const darkStyle = {
-        motionOpacity: parseFloat(getComputedStyle(video).opacity),
-        motionScrim: getComputedStyle(layer, '::after').backgroundImage,
-        stillOpacity: parseFloat(getComputedStyle(stillVideo).opacity),
-      }
+      const darkStyle = readThemeSnapshot()
 
       // Simulate approval/ask-user takeover replacing conversation.composer and unmounting conversation.input.overlay
       const composerSeat = document.getElementById('composer-seat')
@@ -1112,11 +1196,49 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
         readyState: video.readyState,
       }
 
-      return { beforeReadyVisibility, lightStyle, darkStyle, afterTakeover }
+      return { beforeReadyVisibility, beforeReadyBgImage, beforeReadyVideoVisibility, settingsMaskStillBackdrop, settingsMaskMotionBackdrop, lightStyle, lightDimmedStyle, darkStyle, afterTakeover }
     })()`)
 
-    assert.equal(report.beforeReadyVisibility, 'hidden', 'hidden before first video frame is ready')
-    assert.equal(report.lightStyle.layerVisibility, 'visible', 'becomes visible once data-frame-ready / data-playing is set')
+    const extractAlphas = cssValue => [...String(cssValue ?? '').matchAll(/(?:\/\s*([0-9.]+)\s*\)|rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\))/g)]
+      .map(m => Number(m[1] ?? m[2]))
+    const extractSrgbStops = cssValue => [...String(cssValue ?? '').matchAll(/color\(srgb\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s*\/\s*([0-9.]+)\)/g)]
+      .map(m => [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])])
+
+    // P2: body:has([data-kode-scene-motion]) downgrades .kode-settings-mask even across sibling [data-document-portal].
+    assert.equal(report.settingsMaskStillBackdrop, 'blur(12px)', 'portal .kode-settings-mask preserves --dsw-mask-blur when motion scene is inactive')
+    assert.equal(report.settingsMaskMotionBackdrop, 'none', 'portal .kode-settings-mask under body > [data-document-portal] downgrades backdrop-filter:none when [data-kode-scene-motion] is active')
+
+    // P3: PA cockpit inherits --kode-scene-base: var(--pa-canvas) into .kode-pa-scene-video & ::after scrim (distinct from --dsw-alias-bg-base).
+    assert.equal(report.lightStyle.paMotionOpacity, 1, 'PA motion <video> stays strictly opacity:1')
+    assert.equal(report.lightStyle.paMotionFilter, 'none', 'PA motion <video> stays strictly filter:none')
+    assert.equal(report.lightStyle.paStillOpacity, 1, 'PA still <video> stays strictly opacity:1')
+    assert.equal(report.lightStyle.paStillFilter, 'none', 'PA still <video> stays strictly filter:none')
+    assert.equal(report.lightStyle.paMotionZ, '0', 'PA scene video stacks at z-index:0 inside PA chat panel')
+    assert.equal(report.lightStyle.paMotionScrimZ, '1', 'PA scene ::after scrim sits above PA <video>')
+    assert.equal(report.lightStyle.paMotionBg, 'rgb(244, 246, 250)', 'PA light video backdrop inherits --pa-canvas instead of --dsw-alias-bg-base')
+    assert.equal(report.darkStyle.paMotionBg, 'rgb(16, 20, 32)', 'PA dark video backdrop inherits --pa-canvas instead of --dsw-alias-bg-base')
+    const paLightStill = extractSrgbStops(report.lightStyle.paStillScrimColor)[0]
+    assert.ok(paLightStill, `parsed PA light still scrim sRGB color: ${report.lightStyle.paStillScrimColor}`)
+    assert.ok(Math.abs(paLightStill[0] - 244 / 255) < 0.01 && Math.abs(paLightStill[2] - 250 / 255) < 0.01 && Math.abs(paLightStill[3] - 0.76) < 0.02,
+      `PA light still ::after scrim uses --pa-canvas (244,246,250) at 0.76 alpha (got ${report.lightStyle.paStillScrimColor})`)
+    const paLightMotionStops = extractSrgbStops(report.lightStyle.paMotionScrim)
+    assert.equal(paLightMotionStops.length, 4, `expected 4 sRGB stops in PA light motion scrim: ${report.lightStyle.paMotionScrim}`)
+    assert.ok(Math.abs(paLightMotionStops[0][0] - 244 / 255) < 0.01 && Math.abs(paLightMotionStops[0][3] - 0.44) < 0.02,
+      `PA light motion edge uses --pa-canvas at 0.44 alpha (got ${report.lightStyle.paMotionScrim})`)
+    assert.ok(Math.abs(paLightMotionStops[1][0] - 244 / 255) < 0.01 && Math.abs(paLightMotionStops[1][3] - 0.60) < 0.02,
+      `PA light motion center uses --pa-canvas at 0.60 alpha (got ${report.lightStyle.paMotionScrim})`)
+    const paDarkMotionStops = extractSrgbStops(report.darkStyle.paMotionScrim)
+    assert.equal(paDarkMotionStops.length, 4, `expected 4 sRGB stops in PA dark motion scrim: ${report.darkStyle.paMotionScrim}`)
+    assert.ok(Math.abs(paDarkMotionStops[0][0] - 16 / 255) < 0.01 && Math.abs(paDarkMotionStops[0][2] - 32 / 255) < 0.01 && Math.abs(paDarkMotionStops[0][3] - 0.38) < 0.02,
+      `PA dark motion edge uses --pa-canvas (16,20,32) at 0.38 alpha (got ${report.darkStyle.paMotionScrim})`)
+    assert.ok(Math.abs(paDarkMotionStops[1][0] - 16 / 255) < 0.01 && Math.abs(paDarkMotionStops[1][2] - 32 / 255) < 0.01 && Math.abs(paDarkMotionStops[1][3] - 0.53) < 0.02,
+      `PA dark motion center uses --pa-canvas (16,20,32) at 0.53 alpha (got ${report.darkStyle.paMotionScrim})`)
+
+    assert.equal(report.beforeReadyVisibility, 'visible', 'scene layer stays visible at frame 0 so static --kode-scene-image + motion scrim show immediately')
+    assert.match(report.beforeReadyBgImage, /poster\.svg/, 'scene layer paints static --kode-scene-image before first video frame is ready')
+    assert.equal(report.beforeReadyVideoVisibility, 'hidden', 'unready <video> stays hidden until data-frame-ready / data-playing')
+    assert.equal(report.lightStyle.layerVisibility, 'visible', 'scene layer remains visible once data-frame-ready / data-playing is set')
+    assert.equal(report.lightStyle.videoVisibility, 'visible', '<video> reveals immediately once data-frame-ready / data-playing is set')
     assert.equal(report.lightStyle.layerZIndex, '-1')
     assert.equal(report.lightStyle.contentIsolation, 'isolate')
     assert.equal(report.lightStyle.contentWidth, 1400)
@@ -1125,12 +1247,46 @@ test('headless Chrome: dynamic video wallpaper plays with preload=auto, raises o
     assert.equal(report.lightStyle.layerWidth, report.lightStyle.contentWidth,
       `motion layer covers 100% of [data-conversation-content] width (got ${report.lightStyle.layerWidth} of ${report.lightStyle.contentWidth})`)
     assert.equal(report.lightStyle.layerMask, 'none', 'motion layer has no side-feather mask')
-    assert.ok(Math.abs(report.lightStyle.stillOpacity - 0.24) < 0.02, `still opacity remains 0.24 (got ${report.lightStyle.stillOpacity})`)
-    assert.ok(report.lightStyle.motionOpacity >= 0.55 && report.lightStyle.motionOpacity <= 0.65, `light motion opacity in 0.55..0.65 (got ${report.lightStyle.motionOpacity})`)
-    assert.match(report.lightStyle.motionFilter, /contrast\(/)
+
+    // Hardware overlay contract: <video> itself strictly stays opacity: 1 and filter: none in both still and motion modes.
+    assert.equal(report.lightStyle.stillOpacity, 1, `still <video> stays strictly opacity:1 (got ${report.lightStyle.stillOpacity})`)
+    assert.equal(report.lightStyle.stillFilter, 'none', 'still <video> stays strictly filter:none')
+    assert.equal(report.lightStyle.motionOpacity, 1, `light motion <video> stays strictly opacity:1 (got ${report.lightStyle.motionOpacity})`)
+    assert.equal(report.lightStyle.motionFilter, 'none', 'motion video avoids per-frame CSS filter to stay on hardware video overlay')
+    assert.equal(report.lightStyle.motionContain, 'strict', 'motion video isolates layout/paint via contain: strict')
+    assert.notEqual(report.lightStyle.motionTransform, 'none', 'motion video promotes dedicated compositor layer via translateZ(0)')
+
+    // Independent static ::after scrim handles dimming & readability in light mode.
+    assert.equal(report.lightStyle.stillScrimZ, '1', 'still ::after scrim sits above <video>')
+    const lightStillAlpha = extractAlphas(report.lightStyle.stillScrimColor)[0]
+    assert.ok(Math.abs(lightStillAlpha - 0.76) < 0.02, `light still ::after scrim dims by 76% at 24% scene opacity (got ${lightStillAlpha} from ${report.lightStyle.stillScrimColor})`)
+
+    assert.equal(report.lightStyle.motionScrimZ, '1', 'motion ::after scrim sits above <video>')
+    assert.equal(report.lightStyle.motionScrimPointerEvents, 'none', 'motion ::after scrim never intercepts pointer events')
     assert.match(report.lightStyle.motionScrim, /linear-gradient/, 'light mode applies readability scrim')
-    assert.ok(report.darkStyle.motionOpacity >= 0.55 && report.darkStyle.motionOpacity <= 0.65, `dark motion opacity in 0.55..0.65 (got ${report.darkStyle.motionOpacity})`)
+    const lightMotionAlphas = extractAlphas(report.lightStyle.motionScrim)
+    assert.equal(lightMotionAlphas.length, 4, `expected 4 gradient stops in light motion scrim: ${report.lightStyle.motionScrim}`)
+    assert.ok(Math.abs(lightMotionAlphas[0] - 0.44) < 0.02, `light edge scrim ~0.44 (got ${lightMotionAlphas[0]})`)
+    assert.ok(Math.abs(lightMotionAlphas[1] - 0.60) < 0.02, `light center scrim ~0.60 (got ${lightMotionAlphas[1]})`)
+
+    // Lowering --kode-scene-opacity to 12% deepens the static ::after scrim without touching <video> opacity/filter.
+    assert.equal(report.lightDimmedStyle.motionOpacity, 1, 'motion <video> stays opacity:1 when --kode-scene-opacity changes')
+    assert.equal(report.lightDimmedStyle.stillOpacity, 1, 'still <video> stays opacity:1 when --kode-scene-opacity changes')
+    const dimmedStillAlpha = extractAlphas(report.lightDimmedStyle.stillScrimColor)[0]
+    assert.ok(Math.abs(dimmedStillAlpha - 0.88) < 0.02, `still ::after scrim responds to --kode-scene-opacity:12% (got ${dimmedStillAlpha})`)
+    const dimmedMotionAlphas = extractAlphas(report.lightDimmedStyle.motionScrim)
+    assert.ok(dimmedMotionAlphas[0] > lightMotionAlphas[0] + 0.2, `motion edge scrim deepens at --kode-scene-opacity:12% (${lightMotionAlphas[0]} -> ${dimmedMotionAlphas[0]})`)
+    assert.ok(dimmedMotionAlphas[1] > lightMotionAlphas[1] + 0.15, `motion center scrim deepens at --kode-scene-opacity:12% (${lightMotionAlphas[1]} -> ${dimmedMotionAlphas[1]})`)
+
+    // Dark mode preserves <video> opacity:1 / filter:none and applies dark readability gradient scrim.
+    assert.equal(report.darkStyle.motionOpacity, 1, `dark motion <video> stays strictly opacity:1 (got ${report.darkStyle.motionOpacity})`)
+    assert.equal(report.darkStyle.motionFilter, 'none', 'dark motion <video> stays strictly filter:none')
+    assert.equal(report.darkStyle.stillOpacity, 1, `dark still <video> stays strictly opacity:1 (got ${report.darkStyle.stillOpacity})`)
     assert.match(report.darkStyle.motionScrim, /linear-gradient/, 'dark mode applies readability scrim')
+    const darkMotionAlphas = extractAlphas(report.darkStyle.motionScrim)
+    assert.equal(darkMotionAlphas.length, 4, `expected 4 gradient stops in dark motion scrim: ${report.darkStyle.motionScrim}`)
+    assert.ok(Math.abs(darkMotionAlphas[0] - 0.38) < 0.02, `dark edge scrim ~0.38 (got ${darkMotionAlphas[0]})`)
+    assert.ok(Math.abs(darkMotionAlphas[1] - 0.53) < 0.02, `dark center scrim ~0.53 (got ${darkMotionAlphas[1]})`)
 
     assert.equal(report.afterTakeover.inputOverlayPresent, false, 'composer takeover unmounted conversation.input.overlay')
     assert.equal(report.afterTakeover.anchorStillConnected, true, 'conversation.session background anchor survives composer takeover')
@@ -1667,4 +1823,691 @@ test('wallpaper timing records all 7 sanitized stages, caps buffer at 64, forwar
     browserScope.markWallpaperSessionOpened('local', 'browser-sess', { hintUsed: false })
   })
   assert.equal(browserScope.getWallpaperTimings().length, 1)
+})
+
+test('ConversationBackground wires throttled onFailure avatar catalog refresh for stale video URL recovery', () => {
+  const bgSlice = appearanceSource.slice(appearanceSource.indexOf('  function localArtworkUrl('))
+  const hooks = createHookRunner()
+  const portals = []
+  const attrs = new Map()
+  const styleProps = new Map()
+  const rootEl = {
+    style: { setProperty: (k, v) => styleProps.set(k, v), removeProperty: k => styleProps.delete(k) },
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: k => attrs.delete(k),
+  }
+  const loadCalls = []
+  let now = 1_000_000
+  const scope = {
+    Date: { now: () => now },
+    React: { Fragment: 'fragment' },
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    createPortal: (node, target) => { portals.push({ node, target }); return { type: 'portal', node, target } },
+    useState: hooks.useState,
+    useEffect: hooks.useEffect,
+    useCallback: hooks.useCallback,
+    transport: null,
+    BackgroundVideo: 'BackgroundVideo',
+    loadAvatars: opts => { loadCalls.push({ force: Boolean(opts?.force) }); return Promise.resolve({ loaded: true, avatars: [] }) },
+    useDirectory: () => ({ data: { currentProfile: { id: 'claude', avatar: { id: 'gallery/kanade' } } } }),
+    useAvatarLibrary: () => ({ loaded: true, avatars: [{ id: 'gallery/kanade', background: '/k.webp', backgroundVideo: '/k.mp4?v=stale' }] }),
+    useBackgroundPreference: () => ['motion', () => {}],
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [] }),
+    useBotsData: () => ({ bots: [] }),
+    useAvatarRules: () => ({ rules: [], loaded: true }),
+    useSessionTreeLinks: () => [],
+    botOfSession: () => undefined,
+  }
+  Object.assign(scope, new Function('globalThis', ...Object.keys(scope), `${bgSlice}\nreturn { ConversationBackground }`)(scope, ...Object.values(scope)))
+
+  const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
+  hooks.resetCursor()
+  const first = scope.ConversationBackground({ sessionId: 's-stale', sessions })
+  first.children[0].props.ref({ closest: selector => selector === '[data-conversation-content]' ? rootEl : null })
+  portals.length = 0
+  hooks.resetCursor()
+  scope.ConversationBackground({ sessionId: 's-stale', sessions })
+
+  const videoNode = flatten(portals[0].node).find(n => n.type === 'BackgroundVideo')
+  assert.equal(typeof videoNode?.props?.onFailure, 'function', 'ConversationBackground passes onFailure callback to BackgroundVideo')
+
+  // First video failure forces catalog refresh.
+  videoNode.props.onFailure()
+  assert.deepEqual(loadCalls, [{ force: true }])
+
+  // Repeated failures for the same URL within 30s cooldown are throttled.
+  now += 10_000
+  videoNode.props.onFailure()
+  assert.equal(loadCalls.length, 1, 'throttles repeated failures for same URL within 30s cooldown')
+
+  // After 30s cooldown expires, failure triggers a fresh catalog check again.
+  now += 25_000
+  videoNode.props.onFailure()
+  assert.equal(loadCalls.length, 2, 'allows catalog refresh again once cooldown elapses')
+  hooks.cleanup()
+})
+
+test('ConversationBackground resolves single scene root on first render via layout effect, switches displayedBackground immediately across sessions without decode-queue blocking, and avoids flash-clearing --kode-scene-image', async () => {
+  const bgSlice = appearanceSource.slice(appearanceSource.indexOf('  function localArtworkUrl('))
+  const hooks = createHookRunner()
+  const styleOps = []
+  const styleProps = new Map()
+  const attrs = new Map()
+  const rootEl = {
+    style: {
+      setProperty: (k, v) => { styleOps.push(['set', k, v]); styleProps.set(k, v) },
+      removeProperty: k => { styleOps.push(['remove', k]); styleProps.delete(k) },
+    },
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: k => attrs.delete(k),
+  }
+  const portals = []
+  let preloadCalls = 0
+  let currentSessionId = 's-a'
+  const avatars = [
+    { id: 'gallery/alpha', background: '/alpha.webp', backgroundVideo: '/alpha.mp4' },
+    { id: 'gallery/beta', background: '/beta.webp', backgroundVideo: '/beta.mp4' },
+  ]
+  const bySession = {
+    's-a': { currentProfile: { id: 'a', avatar: { id: 'gallery/alpha' } } },
+    's-b': { currentProfile: { id: 'b', avatar: { id: 'gallery/beta' } } },
+    's-none': { currentProfile: { id: 'c', avatar: { id: null } } },
+  }
+  const layoutEffectsRun = []
+  const scope = {
+    Date,
+    Image: class MockImage {},
+    preloadDecodedImage: () => { preloadCalls += 1; return new Promise(() => {}) }, // intentionally never resolves to prove switch does not block!
+    document: { querySelectorAll: selector => selector === '[data-conversation-content]' ? [rootEl] : [] },
+    React: { Fragment: 'fragment', useLayoutEffect: (fn, deps) => { layoutEffectsRun.push(deps); return hooks.useEffect(fn, deps) } },
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    createPortal: (node, target) => { portals.push({ node, target }); return { type: 'portal', node, target } },
+    useState: hooks.useState,
+    useEffect: hooks.useEffect,
+    useRef: hooks.useRef,
+    useCallback: hooks.useCallback,
+    transport: null,
+    BackgroundVideo: 'BackgroundVideo',
+    useDirectory: () => ({ data: bySession[currentSessionId] }),
+    useAvatarLibrary: () => ({ loaded: true, avatars }),
+    useBackgroundPreference: () => ['motion', () => {}],
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [] }),
+    useBotsData: () => ({ bots: [] }),
+    useAvatarRules: () => ({ rules: [], loaded: true }),
+    useSessionTreeLinks: () => [],
+    botOfSession: () => undefined,
+  }
+  Object.assign(scope, new Function('globalThis', ...Object.keys(scope), `${bgSlice}\nreturn { ConversationBackground }`)(scope, ...Object.values(scope)))
+
+  const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
+  const render = () => {
+    portals.length = 0
+    hooks.resetCursor()
+    return scope.ConversationBackground({ sessionId: currentSessionId, sessions })
+  }
+
+  // First render immediately resolves root synchronously (no second render needed!) and mounts video portal + --kode-scene-image.
+  render()
+  assert.equal(portals.length, 1, 'video portal mounts on very first render without waiting for anchorRef setState')
+  assert.equal(styleProps.get('--kode-scene-image'), 'url("/alpha.webp")')
+  assert.equal(attrs.has('data-kode-scene'), true)
+  assert.equal(attrs.has('data-kode-scene-motion'), true)
+  assert.ok(layoutEffectsRun.length > 0, 'scene styles apply via useLayoutEffect')
+
+  // Switch session A -> B: must IMMEDIATELY show B's background and poster without waiting on preloadDecodedImage, and NEVER remove --kode-scene-image in between!
+  styleOps.length = 0
+  currentSessionId = 's-b'
+  render()
+  const videoB = flatten(portals[0].node).find(n => n.type === 'BackgroundVideo')
+  assert.equal(videoB.props.src, '/beta.mp4')
+  assert.equal(videoB.props.poster, '/beta.webp', 'session B receives its own poster immediately on frame 0 instead of session A')
+  assert.equal(styleProps.get('--kode-scene-image'), 'url("/beta.webp")')
+  assert.equal(preloadCalls, 0, 'switching sessions bypasses 3-concurrency preloadDecodedImage queue')
+  assert.equal(styleOps.some(op => op[0] === 'remove' && op[1] === '--kode-scene-image'), false, 'switching A -> B must never flash-clear --kode-scene-image')
+
+  // Switch session B -> session with no wallpaper: immediately clears --kode-scene-image & data-kode-scene.
+  currentSessionId = 's-none'
+  render()
+  assert.equal(styleProps.has('--kode-scene-image'), false, 'clears scene image when target session has no wallpaper')
+  assert.equal(attrs.has('data-kode-scene'), false, 'clears data-kode-scene when target session has no wallpaper')
+  assert.equal(attrs.has('data-kode-scene-motion'), false)
+
+  hooks.cleanup()
+})
+
+test('BackgroundVideo avoids aborting pending play() on transient focus jitter and retries AbortError with strict upper bound', async () => {
+  const videoSlice = appearanceSource.slice(
+    appearanceSource.indexOf('  const canAnimate ='),
+    appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
+  ) + appearanceSource.slice(
+    appearanceSource.indexOf('  function BackgroundVideo('),
+    appearanceSource.indexOf('  function localArtworkUrl('),
+  )
+
+  // Part A: transient blur -> focus while play() is pending must NOT call video.pause() or trigger AbortError.
+  let focused = true
+  let resolvePlay
+  const events = []
+  const winListeners = new Map()
+  const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
+  const videoA = {
+    readyState: 3,
+    paused: true,
+    ended: false,
+    play() {
+      events.push('play')
+      return new Promise(resolve => { resolvePlay = () => { this.paused = false; resolve() } })
+    },
+    pause() { this.paused = true; events.push('pause') },
+  }
+  const hooksA = createHookRunner()
+  const scopeA = {
+    React: { useRef: initial => { const r = hooksA.useRef(initial); if (r.current === null) r.current = videoA; return r } },
+    useState: hooksA.useState,
+    useEffect: hooksA.useEffect,
+    window: {
+      matchMedia: () => reduced,
+      addEventListener: (type, fn) => winListeners.set(type, fn),
+      removeEventListener: (type, fn) => { if (winListeners.get(type) === fn) winListeners.delete(type) },
+    },
+    document: {
+      hidden: false,
+      hasFocus: () => focused,
+      documentElement: { hasAttribute: () => false },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    navigator: {},
+    h: (_type, props) => props,
+  }
+  Object.assign(scopeA, new Function('globalThis', ...Object.keys(scopeA), `${videoSlice}\nreturn { BackgroundVideo }`)(scopeA, ...Object.values(scopeA)))
+  hooksA.resetCursor()
+  scopeA.BackgroundVideo({ src: '/jitter.mp4', animate: true })
+  assert.deepEqual(events, ['play'])
+
+  // Transient blur while play() is pending -> MUST NOT call pause()!
+  focused = false
+  winListeners.get('blur')()
+  assert.deepEqual(events, ['play'], 'blur during pending play() defers pause instead of aborting play()')
+
+  // Focus returns before play() resolves -> play() resolves cleanly without pausing!
+  focused = true
+  winListeners.get('focus')()
+  resolvePlay()
+  await settle()
+  assert.equal(events.includes('pause'), false, 'focus recovery cancels deferred pause without calling pause()')
+
+  // If still blurred when a pending play() resolves, it pauses cleanly AFTER resolution.
+  events.length = 0
+  videoA.paused = true
+  let resolveSecondPlay
+  videoA.play = () => { events.push('play2'); return new Promise(resolve => { resolveSecondPlay = () => { videoA.paused = false; resolve() } }) }
+  winListeners.get('focus')()
+  focused = false
+  winListeners.get('blur')()
+  assert.deepEqual(events, ['play2'])
+  resolveSecondPlay()
+  await settle()
+  assert.deepEqual(events, ['play2', 'pause'], 'executes deferred pause once play() resolves while still blurred')
+  hooksA.cleanup()
+
+  // Part B: repeated AbortError with readyState >= 2 retries via next frame up to bounded limit (3 retries = 4 total play calls), never infinite loop.
+  let abortPlays = 0
+  const rafQueue = []
+  const videoB = {
+    readyState: 3,
+    paused: true,
+    ended: false,
+    play() {
+      abortPlays += 1
+      const err = new Error('interrupted')
+      err.name = 'AbortError'
+      return Promise.reject(err)
+    },
+    pause() { this.paused = true },
+  }
+  const hooksB = createHookRunner()
+  const scopeB = {
+    React: { useRef: initial => { const r = hooksB.useRef(initial); if (r.current === null) r.current = videoB; return r } },
+    useState: hooksB.useState,
+    useEffect: hooksB.useEffect,
+    requestAnimationFrame: fn => { rafQueue.push(fn); return rafQueue.length },
+    cancelAnimationFrame: () => {},
+    window: { matchMedia: () => reduced, addEventListener() {}, removeEventListener() {} },
+    document: {
+      hidden: false,
+      hasFocus: () => true,
+      documentElement: { hasAttribute: () => false },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    navigator: {},
+    h: (_type, props) => props,
+  }
+  Object.assign(scopeB, new Function('globalThis', ...Object.keys(scopeB), `${videoSlice}\nreturn { BackgroundVideo }`)(scopeB, ...Object.values(scopeB)))
+  hooksB.resetCursor()
+  scopeB.BackgroundVideo({ src: '/abort.mp4', animate: true })
+  for (let i = 0; i < 10; i++) {
+    await settle()
+    const next = rafQueue.shift()
+    if (next) next()
+  }
+  assert.equal(abortPlays, 4, 'initial play + at most 3 bounded AbortError retries (no infinite loop)')
+  assert.equal(rafQueue.length, 0)
+  hooksB.cleanup()
+})
+
+test('BackgroundVideo deduplicates play() while playPending or !video.paused and ignores initial 0x0 portal IntersectionObserver false callback', async () => {
+  const videoSlice = appearanceSource.slice(
+    appearanceSource.indexOf('  const canAnimate ='),
+    appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
+  ) + appearanceSource.slice(
+    appearanceSource.indexOf('  function BackgroundVideo('),
+    appearanceSource.indexOf('  function localArtworkUrl('),
+  )
+
+  let ioCallback = null
+  class MockIntersectionObserver {
+    constructor(cb) { ioCallback = cb }
+    observe() {}
+    disconnect() {}
+  }
+  let resolvePlay = null
+  const events = []
+  const winListeners = new Map()
+  const docListeners = new Map()
+  const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
+  const video = {
+    readyState: 3,
+    paused: true,
+    ended: false,
+    play() {
+      events.push('play')
+      return new Promise(resolve => {
+        resolvePlay = () => {
+          this.paused = false
+          resolve()
+        }
+      })
+    },
+    pause() {
+      this.paused = true
+      events.push('pause')
+    },
+  }
+  const hooks = createHookRunner()
+  const scope = {
+    IntersectionObserver: MockIntersectionObserver,
+    React: { useRef: initial => { const r = hooks.useRef(initial); if (r.current === null) r.current = video; return r } },
+    useState: hooks.useState,
+    useEffect: hooks.useEffect,
+    window: {
+      matchMedia: () => reduced,
+      addEventListener: (type, fn) => winListeners.set(type, fn),
+      removeEventListener: (type, fn) => { if (winListeners.get(type) === fn) winListeners.delete(type) },
+    },
+    document: {
+      hidden: false,
+      hasFocus: () => true,
+      documentElement: { hasAttribute: () => false },
+      addEventListener: (type, fn) => docListeners.set(type, fn),
+      removeEventListener: (type, fn) => { if (docListeners.get(type) === fn) docListeners.delete(type) },
+    },
+    navigator: {},
+    h: (_type, props) => props,
+  }
+  Object.assign(scope, new Function('globalThis', ...Object.keys(scope), `${videoSlice}\nreturn { BackgroundVideo }`)(scope, ...Object.values(scope)))
+
+  const render = () => {
+    hooks.resetCursor()
+    return scope.BackgroundVideo({ src: '/race.mp4', animate: true })
+  }
+  let props = render()
+  assert.deepEqual(events, ['play'], 'mount triggers initial play() once')
+
+  // 1. Initial IntersectionObserver callback right after portal append before layout (0x0 rect, isIntersecting: false)
+  //    MUST be ignored so it does NOT set deferredPause!
+  assert.equal(typeof ioCallback, 'function')
+  ioCallback([{ isIntersecting: false, boundingClientRect: { width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 } }])
+
+  // 2. Burst of media/focus/visibility/IO events while playPending === true MUST NOT call video.play() again.
+  props.onLoadedMetadata()
+  props.onLoadedData()
+  props.onCanPlay()
+  winListeners.get('focus')?.()
+  docListeners.get('visibilitychange')?.()
+  ioCallback([{ isIntersecting: true, boundingClientRect: { width: 1280, height: 720 } }])
+  assert.deepEqual(events, ['play'], 'no duplicate play() while playPending is true')
+
+  // 3. Resolve play() -> because the initial 0x0 IO false was ignored, deferredPause was NOT triggered and video stays playing!
+  resolvePlay()
+  await settle()
+  props = render()
+  assert.deepEqual(events, ['play'], 'initial 0x0 IO false did not trigger deferredPause')
+  assert.equal(video.paused, false)
+  assert.equal(props['data-playing'], 'true')
+
+  // 4. Subsequent events while !video.paused MUST NOT call video.play() again.
+  props.onLoadedData()
+  props.onCanPlay()
+  winListeners.get('focus')?.()
+  docListeners.get('visibilitychange')?.()
+  ioCallback([{ isIntersecting: true, boundingClientRect: { width: 1280, height: 720 } }])
+  assert.deepEqual(events, ['play'], 'no duplicate play() while !video.paused')
+
+  // 5. Subsequent real non-intersecting IO callback (after initial callback) pauses normally.
+  ioCallback([{ isIntersecting: false, boundingClientRect: { width: 1280, height: 720, top: -900 } }])
+  assert.deepEqual(events, ['play', 'pause'], 'real offscreen IO callback pauses playback')
+  hooks.cleanup()
+})
+
+test('wallpaper diagnostics resolves relative URLs for cacheLikely, propagates pooledHit to playing, and records video-src-set before loadeddata/canplay on pool hit', async () => {
+  const fullSlice = appearanceSource.slice(
+    appearanceSource.indexOf('  const canAnimate ='),
+    appearanceSource.indexOf('  function syncAvatarAnimationTimer('),
+  ) + appearanceSource.slice(
+    appearanceSource.indexOf('  function BackgroundVideo('),
+  )
+
+  const origin = 'http://127.0.0.1:48974'
+  const relVideoUrl = '/api/kode/avatars/background?avatar=gallery%2Fkanade&variant=video&v=7'
+  const absVideoUrl = `${origin}${relVideoUrl}`
+  const otherVideoUrl = '/api/kode/avatars/background?avatar=gallery%2Ffox&variant=video&v=2'
+
+  let nowMs = 1000
+  const resourceEntries = new Map([
+    // Resource Timing stores entries by full resolved URL, NOT relative path!
+    [absVideoUrl, [{ transferSize: 0, decodedBodySize: 262144, duration: 4 }]],
+  ])
+  const queriedNames = []
+  let createdVideos = 0
+
+  class FakePooledVideoElement {
+    constructor() {
+      createdVideos += 1
+      this.readyState = 4
+      this.paused = true
+      this.ended = false
+      this.muted = true
+      this.loop = true
+      this.playsInline = true
+      this.preload = 'auto'
+      this.src = ''
+      this.poster = ''
+      this.parentElement = null
+      this.attrs = new Map()
+      this.listeners = new Map()
+      this.removedSrc = 0
+      this.loadCalls = 0
+      this.playDelayResolve = null
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)) }
+    hasAttribute(k) { return this.attrs.has(k) }
+    removeAttribute(k) { if (k === 'src') this.removedSrc += 1; this.attrs.delete(k) }
+    addEventListener(type, fn) { this.listeners.set(type, fn) }
+    removeEventListener(type) { this.listeners.delete(type) }
+    play() {
+      return new Promise(resolve => {
+        this.playDelayResolve = () => {
+          this.paused = false
+          resolve()
+        }
+      })
+    }
+    pause() { this.paused = true }
+    load() { this.loadCalls += 1 }
+    remove() {
+      if (this.parentElement) {
+        const idx = this.parentElement.children.indexOf(this)
+        if (idx >= 0) this.parentElement.children.splice(idx, 1)
+        this.parentElement = null
+      }
+    }
+  }
+
+  // Mini React commit harness reproducing real React 18/19 hook order:
+  // 1) Render parent ConversationBackground -> portal child BackgroundVideo
+  // 2) Commit layout effects (child -> parent) BEFORE passive effects (child -> parent)!
+  function createComponentState() {
+    return { states: [], refs: [], layoutEffects: [], passiveEffects: [], callbacks: [] }
+  }
+  const sameDeps = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]))
+  let activeComp = null
+  let activeCursors = null
+  let pendingLayoutQueue = []
+  let pendingPassiveQueue = []
+
+  const rootContainer = {
+    children: [],
+    style: { setProperty() {}, removeProperty() {} },
+    setAttribute() {},
+    removeAttribute() {},
+    appendChild(el) { el.parentElement = this; this.children.push(el) },
+  }
+  const videoPortalContainer = {
+    children: [],
+    appendChild(el) { el.parentElement = this; this.children.push(el) },
+  }
+
+  let currentSessionId = 's-kanade'
+  const avatars = [
+    { id: 'gallery/kanade', background: '/kanade.webp', backgroundVideo: relVideoUrl },
+    { id: 'gallery/fox', background: '/fox.webp', backgroundVideo: otherVideoUrl },
+  ]
+  const bySession = {
+    's-kanade': { currentProfile: { id: 'k', avatar: { id: 'gallery/kanade' } } },
+    's-fox': { currentProfile: { id: 'f', avatar: { id: 'gallery/fox' } } },
+  }
+  const reduced = { matches: false, addEventListener() {}, removeEventListener() {} }
+
+  const scope = {
+    URL,
+    Date,
+    Math,
+    setTimeout: fn => ({ fn, unref() {} }),
+    clearTimeout() {},
+    location: { href: `${origin}/workspace/s-kanade` },
+    performance: {
+      now: () => nowMs,
+      getEntriesByName: name => {
+        queriedNames.push(name)
+        return resourceEntries.get(name) ?? []
+      },
+    },
+    HTMLVideoElement: FakePooledVideoElement,
+    window: { matchMedia: () => reduced, addEventListener() {}, removeEventListener() {} },
+    document: {
+      hidden: false,
+      hasFocus: () => true,
+      documentElement: { hasAttribute: () => false },
+      querySelectorAll: sel => sel === '[data-conversation-content]' ? [rootContainer] : [],
+      createElement: tag => { assert.equal(tag, 'video'); return new FakePooledVideoElement() },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    navigator: {},
+    React: {
+      Fragment: 'fragment',
+      useRef: init => {
+        const comp = activeComp
+        const idx = activeCursors.r++
+        if (!(idx in comp.refs)) {
+          comp.refs[idx] = { current: init === undefined ? { parentElement: videoPortalContainer } : init }
+        }
+        return comp.refs[idx]
+      },
+      useLayoutEffect: (fn, deps) => {
+        const comp = activeComp
+        const idx = activeCursors.le++
+        const prev = comp.layoutEffects[idx]
+        if (!prev || !sameDeps(prev.deps, deps)) {
+          pendingLayoutQueue.push(() => {
+            prev?.cleanup?.()
+            const cleanup = fn()
+            comp.layoutEffects[idx] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+          })
+        }
+      },
+    },
+    useState: init => {
+      const comp = activeComp
+      const idx = activeCursors.s++
+      if (!(idx in comp.states)) comp.states[idx] = typeof init === 'function' ? init() : init
+      return [comp.states[idx], next => { comp.states[idx] = typeof next === 'function' ? next(comp.states[idx]) : next }]
+    },
+    useRef: init => scope.React.useRef(init),
+    useLayoutEffect: (fn, deps) => scope.React.useLayoutEffect(fn, deps),
+    useEffect: (fn, deps) => {
+      const comp = activeComp
+      const idx = activeCursors.pe++
+      const prev = comp.passiveEffects[idx]
+      if (!prev || !sameDeps(prev.deps, deps)) {
+        pendingPassiveQueue.push(() => {
+          prev?.cleanup?.()
+          const cleanup = fn()
+          comp.passiveEffects[idx] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+        })
+      }
+    },
+    useCallback: (fn, deps) => {
+      const comp = activeComp
+      const idx = activeCursors.c++
+      const prev = comp.callbacks[idx]
+      if (!prev || !sameDeps(prev.callbacks?.[idx]?.deps ?? prev?.deps, deps)) comp.callbacks[idx] = { fn, deps }
+      return comp.callbacks[idx].fn
+    },
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    createPortal: (node, target) => ({ type: 'portal', node, target }),
+    transport: null,
+    useDirectory: () => ({ data: bySession[currentSessionId] }),
+    useAvatarLibrary: () => ({ loaded: true, avatars }),
+    useBackgroundPreference: () => ['motion', () => {}],
+    useWorkspaceDirectory: () => ({ current: 'local', hosts: [] }),
+    useBotsData: () => ({ bots: [] }),
+    useAvatarRules: () => ({ rules: [], loaded: true }),
+    useSessionTreeLinks: () => [],
+    botOfSession: () => undefined,
+  }
+  Object.assign(scope, new Function(
+    'globalThis',
+    ...Object.keys(scope),
+    `${fullSlice}\nreturn { ConversationBackground, BackgroundVideo, isWallpaperUrlCacheLikely, clearWallpaperTimings, markWallpaperSessionOpened, getWallpaperTimings }`,
+  )(scope, ...Object.values(scope)))
+
+  // 1. Direct check on isWallpaperUrlCacheLikely: relative URL resolves against globalThis.location.href even when deltaMs > 40!
+  assert.equal(
+    scope.isWallpaperUrlCacheLikely(relVideoUrl, 180, false),
+    true,
+    'resolves relative URL to absolute URL before performance.getEntriesByName so disk/memory cache hits return true',
+  )
+  assert.equal(queriedNames.at(-1), absVideoUrl)
+
+  const parentComp = createComponentState()
+  let mountedChildKey = null
+  let mountedChildComp = null
+  const sessions = { list: { getSnapshot: () => ({ byId: {} }) } }
+
+  function unmountChild(comp) {
+    if (!comp) return
+    for (const entry of comp.layoutEffects) entry?.cleanup?.()
+    for (const entry of comp.passiveEffects) entry?.cleanup?.()
+  }
+
+  function renderTree() {
+    pendingLayoutQueue = []
+    pendingPassiveQueue = []
+    activeComp = parentComp
+    activeCursors = { s: 0, r: 0, le: 0, pe: 0, c: 0 }
+    const tree = scope.ConversationBackground({ sessionId: currentSessionId, sessions })
+    const parentLayouts = pendingLayoutQueue
+    const parentPassives = pendingPassiveQueue
+
+    const portal = flatten(tree).find(n => n?.type === 'portal')
+    const childVNode = portal ? flatten(portal.node).find(n => n?.type === scope.BackgroundVideo) : null
+    let childLayouts = []
+    let childPassives = []
+    if (childVNode) {
+      if (childVNode.props.key !== mountedChildKey) {
+        unmountChild(mountedChildComp)
+        mountedChildKey = childVNode.props.key
+        mountedChildComp = createComponentState()
+      }
+      pendingLayoutQueue = []
+      pendingPassiveQueue = []
+      activeComp = mountedChildComp
+      activeCursors = { s: 0, r: 0, le: 0, pe: 0, c: 0 }
+      scope.BackgroundVideo(childVNode.props)
+      childLayouts = pendingLayoutQueue
+      childPassives = pendingPassiveQueue
+    } else if (mountedChildComp) {
+      unmountChild(mountedChildComp)
+      mountedChildKey = null
+      mountedChildComp = null
+    }
+
+    // Real React commit phase order: ALL layout effects (child -> parent), THEN ALL passive effects (child -> parent)!
+    for (const run of [...childLayouts, ...parentLayouts]) run()
+    for (const run of [...childPassives, ...parentPassives]) run()
+  }
+
+  // 2. Cold mount s-kanade -> video-1 created (not pooledHit), finishes playing, then switch to s-fox -> parks video-1 in pool!
+  scope.clearWallpaperTimings()
+  scope.markWallpaperSessionOpened('local', 's-kanade')
+  nowMs += 10
+  renderTree()
+  assert.equal(createdVideos, 1)
+  const kanadeEl = videoPortalContainer.children[0]
+  nowMs += 90 // deltaMs = 90ms (> 40ms)
+  kanadeEl.playDelayResolve()
+  await settle()
+
+  const coldPlaying = scope.getWallpaperTimings().find(e => e.stage === 'playing')
+  assert.ok(coldPlaying, 'recorded cold playing event')
+  assert.equal(coldPlaying.pooledHit, undefined, 'cold mount does not set pooledHit')
+  assert.equal(coldPlaying.cacheLikely, true, 'cacheLikely is true via absolute URL match in Resource Timing even at deltaMs=90ms')
+
+  // Replace Resource Timing entry with transferSize > 0 (simulating initial cold HTTP 206 fetch in browser history)
+  resourceEntries.set(absVideoUrl, [{ transferSize: 524288, decodedBodySize: 524288, duration: 150 }])
+
+  // Switch away to s-fox so kanadeEl (readyState=4) is parked in BackgroundVideo._pool with preload='metadata'
+  currentSessionId = 's-fox'
+  nowMs += 200
+  scope.markWallpaperSessionOpened('local', 's-fox', { force: true })
+  renderTree()
+  assert.equal(scope.BackgroundVideo._pool.has(relVideoUrl), true, 'kanade video parked in pool')
+  assert.equal(kanadeEl.preload, 'metadata')
+
+  // 3. Switch back to s-kanade (POOL HIT!):
+  //    In React commit order, child BackgroundVideo passive useEffect runs BEFORE parent passive useEffect,
+  //    so parent useLayoutEffect MUST have already recorded video-src-set before loadeddata/canplay!
+  scope.clearWallpaperTimings()
+  currentSessionId = 's-kanade'
+  nowMs += 200
+  scope.markWallpaperSessionOpened('local', 's-kanade', { force: true })
+  nowMs += 5
+  renderTree()
+  assert.equal(kanadeEl.preload, 'auto', 'pool hit restores preload=auto')
+
+  // Resolve play() 75ms later (> 40ms delta, and Resource Timing has transferSize > 0)
+  nowMs += 75
+  kanadeEl.playDelayResolve()
+  await settle()
+
+  const hitTimings = scope.getWallpaperTimings()
+  const hitStages = [...hitTimings.map(e => e.stage)]
+  assert.deepEqual(
+    hitStages,
+    ['session-opened', 'avatar-library-ready', 'video-src-set', 'loadeddata', 'canplay', 'playing'],
+    `video-src-set strictly precedes loadeddata/canplay/playing on pool hit (got ${hitStages.join(' -> ')})`,
+  )
+  const hitPlaying = hitTimings.find(e => e.stage === 'playing')
+  assert.equal(hitPlaying?.pooledHit, true, 'pool hit propagates pooledHit=true to playing event')
+  assert.equal(hitPlaying?.cacheLikely, true, 'pool hit marks playing event cacheLikely=true even when play() resolves >40ms')
+  assert.equal(hitTimings.find(e => e.stage === 'loadeddata')?.pooledHit, true)
+  assert.equal(hitTimings.find(e => e.stage === 'canplay')?.pooledHit, true)
+
+  unmountChild(mountedChildComp)
+  for (const entry of parentComp.layoutEffects) entry?.cleanup?.()
+  for (const entry of parentComp.passiveEffects) entry?.cleanup?.()
+  scope.BackgroundVideo._pool?.clear()
 })

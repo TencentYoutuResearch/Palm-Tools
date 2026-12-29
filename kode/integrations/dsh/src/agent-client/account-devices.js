@@ -893,13 +893,29 @@
     return Boolean(devicesSnap?.activeDeviceId) || getTransportHostId(hostState) !== 'local'
   }
 
+  const DEFAULT_TRANSPORT_HOST_STATE = Object.freeze({ current: 'local', switching: false })
+  const fallbackTransportHostStates = new Map([['local', DEFAULT_TRANSPORT_HOST_STATE]])
+  function getFallbackTransportHostState(current) {
+    const key = current ?? 'local'
+    let cached = fallbackTransportHostStates.get(key)
+    if (!cached) {
+      cached = Object.freeze({ current: key, switching: false })
+      fallbackTransportHostStates.set(key, cached)
+    }
+    return cached
+  }
+  const subscribeTransportHostState = fn => (
+    typeof transport !== 'undefined' && typeof transport?.subscribe === 'function'
+      ? transport.subscribe(fn)
+      : emptyAvatarSubscribe(fn)
+  )
+  const getTransportHostStateSnapshot = () => (
+    typeof transport !== 'undefined'
+      ? (transport?.getSnapshot?.() ?? getFallbackTransportHostState(transport?.current))
+      : DEFAULT_TRANSPORT_HOST_STATE
+  )
   function useTransportHostState() {
-    return useSyncExternalStore(
-      fn => (typeof transport !== 'undefined' && typeof transport?.subscribe === 'function' ? transport.subscribe(fn) : emptyAvatarSubscribe(fn)),
-      () => (typeof transport !== 'undefined'
-        ? (transport?.getSnapshot?.() ?? { current: transport?.current ?? 'local', switching: false })
-        : { current: 'local', switching: false }),
-    )
+    return useSyncExternalStore(subscribeTransportHostState, getTransportHostStateSnapshot)
   }
 
   function pairedHost(device, hosts) {

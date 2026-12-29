@@ -39,7 +39,7 @@ function shellSectionOrders() {
   return orders.size ? orders : null
 }
 
-test('settings navigation: seven Kode rows with whole-number orders of their own, and Worktree and Shared memory resolve to their own rows', t => {
+test('settings navigation: six Kode rows with whole-number orders aligned to IA V2 groups, and Worktree aliases merge into Sessions & Worktrees', t => {
   const scope = {
     h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     React: { Fragment: 'fragment' }, kodeT,
@@ -51,16 +51,13 @@ test('settings navigation: seven Kode rows with whole-number orders of their own
 
   const rows = scope.parts.kodeSettingsSections
   assert.deepEqual(Array.from(rows, row => [row.id, row.section, row.order, row.label]), [
-    ['kode-account', 'account', 1, '设备与账号'],
-    ['kode-agents', 'agents', 2, 'Agent 与模型'],
-    ['kode-collab', 'collab', 3, '委派'],
-    ['kode-worktrees', 'worktrees', 4, 'Worktree'],
+    ['kode-personalization', 'personalization', 1, '个性化'],
+    ['kode-account', 'account', 2, '设备与账号'],
+    ['kode-agents', 'agents', 3, 'Agent 与模型'],
+    ['kode-collab', 'collab', 4, '委派'],
     ['kode-memory', 'memory', 5, '记忆'],
-    ['kode-sessions', 'sessions', 6, '会话'],
-    ['kode-personalization', 'personalization', 7, '个性化'],
+    ['kode-sessions', 'sessions', 6, '会话与 Worktree'],
   ])
-  const sessionsRow = rows.find(row => row.id === 'kode-sessions')
-  assert.equal(sessionsRow.labelKey, '会话（设置导航）', 'kode-sessions uses dedicated plural nav key without polluting singular 会话')
   const orders = Array.from(rows, row => row.order)
   for (const order of orders) assert.ok(Number.isInteger(order), `order ${order} is a whole number`)
   assert.deepEqual([...orders].sort((a, b) => a - b), orders, 'rows are listed in ascending order')
@@ -68,12 +65,13 @@ test('settings navigation: seven Kode rows with whole-number orders of their own
   // The page heading of each row comes from the same table the section component looks its title up in.
   assert.deepEqual(Array.from(scope.parts.settingsSections, ([section]) => section), Array.from(rows, row => row.section))
   for (const row of rows) assert.equal(scope.parts.resolveSettingsSection(row.section), row.section, `${row.section} is its own section`)
-  assert.equal(scope.parts.resolveSettingsSection('kode-worktrees'), 'worktrees', 'worktrees no longer fall back to collaboration')
-  assert.equal(scope.parts.resolveSettingsSection('kode-memory'), 'memory', 'memory no longer falls back to collaboration')
-  // Older links keep resolving: the former combined page, its aliases, and notifications moved to general.
+  assert.equal(scope.parts.resolveSettingsSection('kode-worktrees'), 'sessions', 'worktrees merge into sessions')
+  assert.equal(scope.parts.resolveSettingsSection('worktree'), 'sessions', 'singular worktree alias merges into sessions')
+  assert.equal(scope.parts.resolveSettingsSection('kode-memory'), 'memory', 'memory stays its own section')
+  // Older links keep resolving: the former combined page, worktree aliases, and notifications moved to general.
   for (const [input, expected] of [
     ['kode-integrations', 'kode-collab'], ['kode-delegation', 'kode-collab'], ['kode-messaging', 'kode-collab'],
-    ['kode-worktrees', 'kode-worktrees'], ['kode-worktree', 'kode-worktrees'], ['kode-memory', 'kode-memory'], ['kode-digest', 'kode-memory'],
+    ['kode-worktrees', 'kode-sessions'], ['kode-worktree', 'kode-sessions'], ['kode-memory', 'kode-memory'], ['kode-digest', 'kode-memory'],
     ['notifications', 'general'], ['kode-notifications', 'general'],
   ]) assert.equal(scope.parts.resolveExternalSettingsSection(input), expected, `resolveExternalSettingsSection(${input})`)
 

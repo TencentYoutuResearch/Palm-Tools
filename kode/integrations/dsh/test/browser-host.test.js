@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SidebarBrowserHost, browserUrl, viewportSize, viewportPixelRatio, screencastOptions, registerBrowserApi } from '../src/browser-host.js'
@@ -12,7 +13,7 @@ test('browser API denies nonowners before launching or dispatching any browser a
   const dispose = registerBrowserApi({ webServer: { register(value) { handler = value.handler; return () => {} } }, connection: { admit: () => ({ peer: { principal: { kind: 'agent' } } }) } })
   let status, body
   await handler({ method: 'POST', headers: { 'content-type': 'application/json' } }, { writeHead(value) { status = value }, end(value) { body = JSON.parse(value) } })
-  assert.equal(status, 403); assert.equal(body.error, 'Host owner required'); await dispose()
+  assert.equal(status, 403); assert.equal(body.error, '需要主机所有者权限。'); await dispose()
 })
 test('browser follows blank popup targets using their announced URL and releases closed targets', async () => {
   const host = new SidebarBrowserHost(), events = [], calls = []
@@ -34,7 +35,7 @@ test('browser create failures release their target and concurrent retries share 
   } })
   const input = { id: '0123456789abcdef', url: 'https://example.invalid' }
   const first = host.create(input), second = host.create(input)
-  assert.equal(first, second); await assert.rejects(first, /ERR_NAME_NOT_RESOLVED/)
+  assert.equal(first, second); await assert.rejects(first, /无法打开此网页/)
   assert.equal(host.pages.size, 0); assert.equal(host.creating.size, 0)
   assert.equal(calls.filter(([method]) => method === 'Target.closeTarget').length, 1)
   await host.close()
@@ -252,4 +253,148 @@ test('browser agent screenshot and keyboard are limited to the expected page', a
     const events = calls.filter(({ method }) => method === 'Input.dispatchKeyEvent')
     assert.deepEqual(events, [{ method: 'Input.dispatchKeyEvent', sessionId: 'sidebar-guest', params: { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 } }])
   } finally { await host.close() }
+})
+
+test('background targets isolate sessions and detect main-document SSO failures before load completes', async t => {
+  const host = new SidebarBrowserHost()
+  t.after(() => host.close())
+  const calls = []
+  let contexts = 0
+  let targets = 0
+  const original = 'https://app.example/start?secret=token'
+  const login = 'https://bcp.passport.woa.com/login?callback=app'
+  const rpc = host.rpc = {
+    socket: { close() {} },
+    async call(method, params, sessionId) {
+      calls.push({ method, params, sessionId })
+      if (method === 'Target.createBrowserContext') return { browserContextId: 'ctx-' + ++contexts }
+      if (method === 'Target.createTarget') return { targetId: 'tab-' + ++targets }
+      if (method === 'Target.attachToTarget') return { sessionId: params.targetId }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-' + sessionId } } }
+      if (method === 'Page.navigate') {
+        const emit = (method, data) => host.event({
+          method, sessionId, params: { frameId: 'main-' + sessionId, type: 'Document', ...data },
+        })
+        await emit('Network.requestWillBeSent', { request: { url: original } })
+        if (sessionId === 'tab-1') {
+          await emit('Network.requestWillBeSent', { request: { url: login }, redirectResponse: { url: original, status: 302 } })
+        } else {
+          await emit('Network.responseReceived', { response: { url: original, status: 401 } })
+        }
+        return new Promise(() => {})
+      }
+      return {}
+    },
+  }
+  host.launch = async () => rpc
+  for (const [sessionId, loginHost] of [['A', 'bcp.passport.woa.com'], ['B', 'app.example']]) {
+    const start = Date.now()
+    await assert.rejects(host.execute(sessionId, { action: 'navigate', url: original }, {
+      ephemeral: true, signal: AbortSignal.timeout(3000),
+    }), { code: 'AUTH_REQUIRED', message: /需要登录/, loginHost, url: 'https://app.example/start' })
+    assert.ok(Date.now() - start < 3000)
+  }
+  assert.deepEqual(calls.filter(call => call.method === 'Target.createTarget').map(call => call.params), [
+    { url: 'about:blank', background: true, browserContextId: 'ctx-1' },
+    { url: 'about:blank', background: true, browserContextId: 'ctx-2' },
+  ])
+  assert.equal(calls.filter(call => call.method === 'Network.enable').length, 2)
+  assert.ok(!calls.some(call => call.method === 'Page.bringToFront'))
+  for (const id of host.background.values()) await host.remove(id)
+  assert.equal(calls.filter(call => call.method === 'Target.disposeBrowserContext').length, 2)
+})
+
+test('background navigation classifies status, probe and network failures independently', async t => {
+  const host = new SidebarBrowserHost()
+  t.after(() => host.close())
+  const url = 'https://app.example/settings/password'
+  for (const [status, probe, errorText, code] of [
+    [403, undefined, undefined, 'NAV_FORBIDDEN'],
+    [407, undefined, undefined, 'AUTH_REQUIRED'],
+    [200, 'CAPTCHA_REQUIRED', undefined, 'CAPTCHA_REQUIRED'],
+    [200, undefined, undefined, undefined],
+    [undefined, undefined, 'net::ERR_NAME_NOT_RESOLVED', 'NAV_NETWORK'],
+  ]) {
+    const page = { id: 'test', background: true, frameId: 'main', sessionId: 'test', listeners: new Set(), state: { url } }
+    host.pages.set(page.id, page)
+    const start = Date.now()
+    let probeAt
+    const call = async (method, params) => {
+      if (method === 'Page.navigate') {
+        await host.event({ method: 'Network.responseReceived', sessionId: page.sessionId, params: {
+          frameId: 'main', type: 'Document', response: { url, status },
+        } })
+        await host.event({ method: 'Page.domContentEventFired', sessionId: page.sessionId, params: {} })
+        return { errorText }
+      }
+      if (method === 'Runtime.evaluate') {
+        probeAt = Date.now()
+        const value = status === 200 ? runInNewContext(params.expression, { document: {
+          title: '账户设置 · 修改密码',
+          querySelectorAll: selector => selector.includes(probe ? '.cf-turnstile' : 'input[type="password"]') ? [{ getClientRects: () => [{}] }] : [],
+        } }) : probe
+        assert.equal(value, probe)
+        return { result: { value } }
+      }
+      if (method === 'Page.getNavigationHistory') return { entries: [{ url }], currentIndex: 0 }
+      return {}
+    }
+    const result = host.navigateBackground(page, url, call, AbortSignal.timeout(3000))
+    if (code) await assert.rejects(result, { code })
+    else assert.equal((await result).url, url)
+    if (status === 200 || status === 403) assert.ok(probeAt - start >= 1500)
+  }
+})
+
+test('failed context disposal remains queued for retry', async t => {
+  const host = new SidebarBrowserHost()
+  t.after(() => host.close())
+  let attempts = 0
+  host.rpc = { socket: { close() {} }, async call(method) {
+    if (method === 'Target.disposeBrowserContext' && ++attempts === 1) throw new Error('temporary failure')
+    return {}
+  } }
+  host.pages.set('tab', { id: 'tab', browserContextId: 'isolated', listeners: new Set() })
+  await host.remove('tab')
+  assert.equal(host.contextDisposals.has('isolated'), true)
+  await host.retryDisposals()
+  assert.equal(attempts, 2)
+  assert.equal(host.contextDisposals.size, 0)
+})
+
+test('cancellation disposes the isolated target and a partition change uses a fresh target', async t => {
+  const host = new SidebarBrowserHost()
+  t.after(() => host.close())
+  let targets = 0
+  const disposed = []
+  const navigated = []
+  const rpc = host.rpc = {
+    socket: { close() {} },
+    async call(method, params, sessionId, signal) {
+      if (method === 'Target.createBrowserContext') return { browserContextId: 'ctx' }
+      if (method === 'Target.createTarget') return { targetId: 'tab-' + ++targets }
+      if (method === 'Target.attachToTarget') return { sessionId: params.targetId }
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
+      if (method === 'Target.disposeBrowserContext') { disposed.push(params.browserContextId); return {} }
+      if (method === 'Page.navigate') {
+        navigated.push(sessionId)
+        if (sessionId === 'tab-1') return { errorText: 'net::ERR_NAME_NOT_RESOLVED' }
+        return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      }
+      return {}
+    },
+  }
+  host.launch = async () => rpc
+  const request = { action: 'navigate', url: 'https://example.test/' }
+  await assert.rejects(host.execute('A', request, { ephemeral: false, signal: AbortSignal.timeout(1000) }), { code: 'NAV_NETWORK' })
+  const cancel = new AbortController()
+  const result = host.execute('A', request, { ephemeral: true, signal: cancel.signal })
+  await new Promise(resolve => setImmediate(resolve))
+  const start = Date.now()
+  cancel.abort()
+  await assert.rejects(result, { name: 'AbortError' })
+  assert.ok(Date.now() - start < 500)
+  assert.deepEqual(navigated, ['tab-1', 'tab-2'])
+  assert.deepEqual(disposed, ['ctx'])
+  assert.equal(host.pages.size, 0)
 })

@@ -44,7 +44,7 @@ async fn session_policy_summarizes_only_recent_open_tasks_for_the_session_bot() 
     bots(&s, json!({"action":"adopt","session":"board-owner","id":bot})).await;
     let first = get(&s, &owner, "session-tools/catalog").await;
     let prompt = first["taskBoard"]["prompt"].as_str().unwrap();
-    assert!(prompt.contains("bot_task_update") && prompt.contains("task_id"));
+    assert!(prompt.contains("bot_task_update") && prompt.contains("task_id") && prompt.contains("raw `task-...` IDs"));
     assert_eq!(first["taskBoard"]["openTasks"], json!([]));
     assert_eq!(first["delegationEnabled"], false);
 

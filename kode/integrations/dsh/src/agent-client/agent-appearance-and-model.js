@@ -2,6 +2,7 @@
     const library = useAvatarLibrary(), avatars = library.loaded ? library.avatars : null
     const [error, setError] = useState(''), [busy, setBusy] = useState(false), [background, setBackground] = useBackgroundPreference()
     const [selectedId, setSelectedId] = useState(profile.avatar?.id ?? null), [display, setDisplay] = useState(background)
+    const [hoveredId, setHoveredId] = useState(null), [focusedId, setFocusedId] = useState(null)
     const [renaming, setRenaming] = useState(false), [nameDraft, setNameDraft] = useState('')
     const [clip, setClip] = useState(null), [failedVideo, setFailedVideo] = useState(null), picker = useRef(null)
     useEffect(() => { void loadAvatars(true) }, [])
@@ -25,7 +26,7 @@
     }
     const generate = async backgroundOnly => { setBusy(true); setError(''); try { await stageAvatarPrompt(sessionId, host, backgroundOnly, selected?.id ?? selectedId, bot); onGenerated?.() } catch (error) { setError(error.message) } finally { setBusy(false) } }
     const local = (host ?? transport?.current ?? 'local') === 'local' && (transport?.current ?? 'local') === 'local'
-    const selected = avatars?.find(row => row.id === selectedId || row.aliases?.includes(selectedId)), previewProfile = { ...profile, avatar: selected ?? (selectedId === profile.avatar?.id ? profile.avatar : null) }
+    const selected = typeof findAvatarArtwork === 'function' ? findAvatarArtwork(avatars, selectedId) : avatars?.find(row => row.id === selectedId || row.aliases?.includes(selectedId)), previewProfile = { ...profile, avatar: selected ?? (selectedId === profile.avatar?.id ? profile.avatar : null) }
     const still = localArtworkUrl(selected?.background)
     const video = clip?.url ?? localArtworkUrl(selected?.backgroundVideo)
     const mode = display === 'motion' && !video ? 'still' : display
@@ -76,7 +77,19 @@
         clip && h('p', { className: 'kode-config-note kode-background-filename', title: clip.file.name }, clip.file.name),
         h('div', { className: 'kode-avatar-grid', 'aria-label': '会话头像' },
           h('button', { type: 'button', className: 'kode-avatar-choice', 'aria-pressed': !selectedId, disabled: busy, onClick: () => select(null) }, h(AgentAvatar, { profile: { ...profile, avatar: null }, host, size: 36 }), h('span', { className: 'kode-avatar-caption' }, '默认图标')),
-          ...(avatars ?? []).map(avatar => h('button', { type: 'button', key: avatar.id, className: 'kode-avatar-choice', 'aria-pressed': selected?.id === avatar.id, disabled: busy, title: avatar.name, onClick: () => select(avatar.id) }, h(AgentAvatar, { profile: { ...profile, avatar }, host, size: 36, preview: true }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name), (avatar.background || avatar.backgroundVideo) && h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, role: 'img', 'aria-label': '有配套背景' }, h('title', null, '有配套背景'), h('rect', { x: 1.5, y: 2, width: 13, height: 12, rx: 2 }), h('path', { d: 'm2 11 3.5-3.5L9 11l2-2 3 3M10 5.5h.01', strokeLinecap: 'round', strokeLinejoin: 'round' }))))),
+          ...(avatars ?? []).map(avatar => h('button', {
+            type: 'button',
+            key: avatar.id,
+            className: 'kode-avatar-choice',
+            'aria-pressed': selected?.id === avatar.id,
+            disabled: busy,
+            title: avatar.name,
+            onMouseEnter: () => setHoveredId(avatar.id),
+            onMouseLeave: () => setHoveredId(prev => prev === avatar.id ? null : prev),
+            onFocus: () => setFocusedId(avatar.id),
+            onBlur: () => setFocusedId(prev => prev === avatar.id ? null : prev),
+            onClick: () => select(avatar.id),
+          }, h(AgentAvatar, { profile: { ...profile, avatar }, host, size: 36, preview: Boolean(selected?.id === avatar.id || hoveredId === avatar.id || focusedId === avatar.id) }), h('span', { className: 'kode-avatar-caption' }, h('span', null, avatar.name), (avatar.background || avatar.backgroundVideo) && h('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, role: 'img', 'aria-label': '有配套背景' }, h('title', null, '有配套背景'), h('rect', { x: 1.5, y: 2, width: 13, height: 12, rx: 2 }), h('path', { d: 'm2 11 3.5-3.5L9 11l2-2 3 3M10 5.5h.01', strokeLinecap: 'round', strokeLinejoin: 'round' }))))),
           // Library still loading: hold a row of choice-sized slots inside the same grid.
           ...(!avatars && !error ? [0, 1, 2].map(index => h('span', { className: 'kode-avatar-choice kode-skeleton', key: 'pending-' + index, 'aria-hidden': true }, h('span', { className: 'kode-skeleton-avatar', 'data-size': '36' }), h('span', { className: 'kode-avatar-caption' }, h(SkeletonBar, { width: '3em' })))) : [])),
         !avatars && !error && h(LoadingStatus, { label: '正在读取头像' }),
@@ -549,7 +562,7 @@
         : partnerStatus === 'delegating' || status === 'delegating' ? 'delegating'
         : status === 'done' || partnerStatus === 'done' ? 'done'
         : (status ?? 'idle')
-      return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size: 20, status: resolvedStatus })
+      return h(AgentAvatar, { profile: botProfile(bot), host: 'local', size: 20, mediaWidth: 80, status: resolvedStatus })
     }
     const botSession = bot ? bot.sessions?.find(item => String(item?.id) === String(sessionId)) : undefined
     for (const host of data.hosts ?? []) {
@@ -568,7 +581,7 @@
           })
           : row.agent
         const resolved = profile?.avatar ? profile : (row.agent.avatar ? { ...profile, avatar: row.agent.avatar } : profile)
-        return h(AgentAvatar, { profile: resolved, host: host.id, size: 20, status: status ?? (row.running ? 'running' : 'idle') })
+        return h(AgentAvatar, { profile: resolved, host: host.id, size: 20, mediaWidth: 80, status: status ?? (row.running ? 'running' : 'idle') })
       }
     }
     if (botSession && (botSession.agent || botSession.agent_id || botSession.agent_type || botSession.model)) {
@@ -585,7 +598,7 @@
           avatars: avatarLibrary?.avatars,
         })
         : agentInfo.profile
-      return h(AgentAvatar, { profile, host: 'local', size: 20, status: status ?? 'idle' })
+      return h(AgentAvatar, { profile, host: 'local', size: 20, mediaWidth: 80, status: status ?? 'idle' })
     }
     return null
   }
@@ -1069,12 +1082,13 @@
   function avatarRuleCustomModeLabel(mode) {
     return { contains: '包含', prefix: '前缀', exact: '精确' }[mode] ?? '包含'
   }
-  const emptyAvatarRulesDir = { data: null }
+  const emptyAvatarRulesDir = Object.freeze({ data: null })
+  const getEmptyAvatarRulesDir = () => emptyAvatarRulesDir
   function AvatarRulesSettings({ host = 'local', profiles: providedProfiles }) {
     const rulesState = useAvatarRules(host)
     const library = useAvatarLibrary()
     const dirStore = typeof directory === 'function' ? directory(undefined, host, true) : null
-    const dirSnapshot = useSyncExternalStore(dirStore ? dirStore.subscribe : emptyAvatarSubscribe, () => dirStore?.getSnapshot?.() ?? emptyAvatarRulesDir)
+    const dirSnapshot = useSyncExternalStore(dirStore?.subscribe ?? emptyAvatarSubscribe, dirStore?.getSnapshot ?? getEmptyAvatarRulesDir)
     useEffect(() => { if (!providedProfiles && dirStore) void dirStore.load() }, [providedProfiles, dirStore])
     const baseProfiles = providedProfiles ?? dirSnapshot.data?.profiles ?? AVATAR_RULE_BUILTIN_AGENTS
     const agentOptions = useMemo(() => {

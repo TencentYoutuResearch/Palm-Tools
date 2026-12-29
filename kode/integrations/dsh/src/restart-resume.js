@@ -1,3 +1,4 @@
+import { appendPluginRecord } from './session-store-compat.js'
 import { readSessionList } from './session-list-read.js'
 /** Persist execution intent, not the set of open tabs. Recovery runs once per Host boot. */
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
@@ -322,7 +323,9 @@ export class RestartResume {
         if (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return true
         if (!agent.isKodeNativeAgent && agent.options?.provider?.startsWith('kode-agent-')) throw new Error('会话仍由旧执行器持有，请重新启动 Desktop 以释放旧实例。')
         if (agent.session.snapshotEvents && !interruptedByRestart(agent.session.snapshotEvents())) { await this.clearScheduling(id); return true }
-        agent.followup({ id: randomUUID(), role: 'user', source: { kind: 'system' }, content: [{ type: 'text', text: resumeReminder }] })
+        const inputId = randomUUID()
+        if (agent.session.header) appendPluginRecord(agent.session, 'plugin:kode/browser-internal-input', { inputId })
+        agent.followup({ id: inputId, role: 'user', source: { kind: 'system' }, content: [{ type: 'text', text: resumeReminder }] })
         if (id in this.failures) { delete this.failures[id]; await this.saveFailures() }
         nextAdmission = performance.now() + 1500
         await agent.ctx.parallel('session/flush', agent.session)

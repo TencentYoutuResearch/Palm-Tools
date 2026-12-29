@@ -41,12 +41,19 @@ test('task board prompt formats optional entries and can be removed from replaye
   assert.equal(taskBoardInput({ catalog: {} }), undefined)
   const empty = taskBoardInput({ codex: true, catalog: { taskBoard: { ...board, openTasks: [] } } })
   assert.match(empty.text, /^\[Kode task board rule for this turn\]\nFor the direct user task/)
+  assert.match(empty.text, /refer to tasks by their title\/content instead of raw `task-\.\.\.` IDs/)
   assert.doesNotMatch(empty.text, /Recent open tasks/)
   assert.equal(empty.annotations, undefined)
+
+  const preloaded = taskBoardInput({
+    catalog: { taskBoard: { prompt: `${board.prompt} Avoid raw \`task-...\` IDs in user replies.`, openTasks: [] } },
+  })
+  assert.equal(preloaded.text.match(/raw `task-\.\.\.` IDs/g)?.length, 1)
 
   const part = taskBoardInput({ steering: true, catalog: { taskBoard: board } })
   assert.deepEqual(part.annotations, { audience: ['assistant'] })
   assert.ok(part.text.includes(`- task-1 [waiting] ${JSON.stringify(task.title)} ("QA results")`))
+  assert.match(part.text, /refer to tasks by their title\/content instead of raw `task-\.\.\.` IDs/)
   assert.match(part.text, /direct user message just added/)
   assert.equal(stripTaskBoardInput(`Original message\n${part.text}\nNext message\n${empty.text}`), 'Original message\nNext message')
   assert.equal(stripTaskBoardInput(part.text), '')

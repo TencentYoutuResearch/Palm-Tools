@@ -4,6 +4,7 @@ import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { readWorkbenchUi } from './read-workbench-ui.js'
+import { kodeMcpCommandTool, kodeMcpCommandFingerprint, kodeToolFingerprint, resolveKodeSessionTool } from '../src/session-tool-name.js'
 import { dirname, join } from 'node:path'
 // The runtime uses the installed DSH release. The checked-in chat adapter is
 // regenerated from its own pinned MIT source, whose peer versions may differ.
@@ -32,15 +33,92 @@ replace('id: "@deepseek-ai/dsh-client-ui-chat",','id: "@kode/dsh-chat",')
 // Imported relay messages have no live inbox claim, so remain Context nodes.
 replace('node.kind !== "context" || node.data.content.some', 'node.kind !== "context" || (node.data.source?.kind === "agent-message" && node.data.source?.form === "relay") || node.data.content.some')
 // Treat communication as a conversation row on both sides of a delivery.
-replace('groupTree: options.groupTree,', `groupTree: (kind === "context" || kind === "turn-trigger") && data.source?.kind === "agent-message" && data.source?.senderSessionId?.startsWith("kode:") && data.source?.form === "relay"
-                    ? "input" : kind === "tool-call" && ["kode_sessions_send", "ask_user_question"].includes((data.root?.call ?? data.root)?.name)
-                    ? "turn" : options.groupTree,`)
+replace(`				groupTree: options.groupTree,
+				data
+			};
+		}`, `				groupTree: (kind === "context" || kind === "turn-trigger") && data.source?.kind === "agent-message" && data.source?.senderSessionId?.startsWith("kode:") && data.source?.form === "relay"
+                    ? "input" : kind === "tool-call" && isTopLevelSessionTool(data.root)
+                    ? "turn" : options.groupTree,
+				data
+			};
+		}
+${resolveKodeSessionTool.toString()}
+${kodeMcpCommandTool.toString()}
+${kodeToolFingerprint.toString()}
+${kodeMcpCommandFingerprint.toString()}
+function sessionToolFields(root) {
+  const call = root?.call ?? root;
+  const toolName = call?.name ?? root?.name;
+  let parsedRaw;
+  const readRaw = () => {
+    if (parsedRaw !== undefined) return parsedRaw;
+    parsedRaw = null;
+    const raw = call?.argsRaw ?? root?.argsRaw;
+    if (typeof raw === "string") {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) parsedRaw = parsed;
+      } catch {}
+    } else if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      parsedRaw = raw;
+    }
+    return parsedRaw;
+  };
+  const args = root?.args ?? call?.args;
+  const hasArgsReader = typeof args?.value === "function" || typeof args?.text === "function";
+  const plainArgs = !hasArgsReader && args && typeof args === "object" && !Array.isArray(args) ? args : null;
+  const readArg = (key) => {
+    const value = typeof args?.value === "function" ? args.value(key) : undefined;
+    if (value !== undefined) return value;
+    const text = typeof args?.text === "function" ? args.text(key) : undefined;
+    if (text !== undefined) return text;
+    if (plainArgs && Object.hasOwn(plainArgs, key)) return plainArgs[key];
+    const fallback = readRaw();
+    return fallback && Object.hasOwn(fallback, key) ? fallback[key] : undefined;
+  };
+  return { toolName, readArg };
+}
+function isTopLevelSessionTool(root) {
+  const { toolName, readArg } = sessionToolFields(root);
+  return toolName === "ask_user_question" || ["send", "create"].includes(resolveKodeSessionTool(toolName, readArg));
+}
+function historicalKodeWrappers(order, nodes) {
+  const duplicates = new Set();
+  const pending = new Map();
+  for (const nodeKey of order) {
+    const node = nodes.get(nodeKey);
+    if (node?.kind !== "tool-call") continue;
+    const turn = locationCoordinates(node.location).turn;
+    if (turn === undefined) continue;
+    const root = node.data.root;
+    const { toolName, readArg } = sessionToolFields(root);
+    if (toolName === "kode_native_commandExecution" && !root.isError) {
+      const item = Object.fromEntries(["title", "command", "input", "rawInput", "server", "ServerName", "tool", "name", "ToolName", "arguments", "Arguments", "args"]
+        .map(key => [key, readArg(key)]));
+      const fingerprint = kodeMcpCommandFingerprint(item);
+      if (!fingerprint) continue;
+      const key = JSON.stringify([turn, fingerprint]);
+      const wrappers = pending.get(key) ?? [];
+      wrappers.push(nodeKey);
+      pending.set(key, wrappers);
+    } else if (toolName === "kode_sessions_create" || toolName === "kode_sessions_send") {
+      const fingerprint = kodeToolFingerprint(toolName, root.call?.argsRaw ?? root.argsRaw);
+      if (!fingerprint) continue;
+      const key = JSON.stringify([turn, fingerprint]);
+      const wrappers = pending.get(key);
+      const wrapper = wrappers?.pop();
+      if (wrapper !== undefined) duplicates.add(wrapper);
+      if (!wrappers?.length) pending.delete(key);
+    }
+  }
+  return duplicates;
+}`)
 // Stable user-bubble seat for scene-aware appearance without matching generated classes.
 replace('className: MessageItem_module_css_default.bubble,', 'className: MessageItem_module_css_default.bubble, "data-kode-user-bubble": true,')
 // Keep history editing separate from the generated renderer and preserve its native bubble/actions.
 const historyEdit = await readFile(new URL('../packages/chat/history-edit.js', import.meta.url), 'utf8')
 const workbenchUi = await readWorkbenchUi()
-replace('function UserStyleBubble(', () => historyEdit + '\n' + workbenchUi + '\nfunction UserStyleBubble(')
+replace('function UserStyleBubble(', historyEdit + '\n' + workbenchUi + '\nfunction UserStyleBubble(')
 // History stays append-only. Render the active transcript and hide replaced
 // ranges from the native turn navigator and process groups.
 replace('return isAppendSurfaceEvent(event) && !isCompactionCheckpoint(event) ? {',
@@ -53,12 +131,13 @@ replace('const entries = (0, react.useMemo)(() => groupedEntries ?? order.map((k
 			const historyEdits = useProjection("kodeHistoryEdits");
 			const visible = (key) => historySeqVisible(historyEdits, nodeStore.get(key)?.anchorSeq);
 			const order = (0, react.useMemo)(() => historyEdits?.length ? rawOrder.filter(visible) : rawOrder, [rawOrder, historyEdits, nodeStore]);
+			const duplicateWrappers = (0, react.useMemo)(() => historicalKodeWrappers(order, nodeStore), [order, nodeStore]);
 			const entries = (0, react.useMemo)(() => {
-				if (!groupedView) return order.map(key => ({ kind: "node", key }));
-				if (!historyEdits?.length) return groupedView.entries;
-				return groupedView.entries.filter(entry => entry.kind === "node" ? visible(entry.key) :
+				if (!groupedView) return order.filter(key => !duplicateWrappers.has(key)).map(key => ({ kind: "node", key }));
+				if (!historyEdits?.length && !duplicateWrappers.size) return groupedView.entries;
+				return groupedView.entries.filter(entry => entry.kind === "node" ? !duplicateWrappers.has(entry.key) && visible(entry.key) :
 					groupedView.groupSource(entry.key)?.getSnapshot()?.members.some(member => visible(member.key)));
-			}, [groupedView, order, historyEdits, nodeStore]);`)
+			}, [groupedView, order, historyEdits, nodeStore, duplicateWrappers]);`)
 replace('const turnNavigationItems = useChat((s) => s.navigation.items());\n\t\t\tconst turnOutline = useProjection("turnOutline");',
   `const navigation = useChat((s) => s.navigation.items());
 			const turnNavigationItems = (0, react.useMemo)(() => historyEdits?.length ?
@@ -161,8 +240,7 @@ replace('node.data.step !== spec.answerStep) hasExternalProcess = true;', 'node.
   if (!pill.includes(oldIcon)) throw new Error('Pinned activity icon changed')
   pill = pill.replace(oldIcon, `const projectedContext = useProjection("kodeContextUsage");
 const contextNodes = useChat(snapshot => snapshot.nodes);
-const contextKey = useChat(snapshot => snapshot.nodes.values().find(node => node.kind === "kode-context-usage")?.key);
-const contextSource = contextNodes.source(contextKey ?? "kode-context-unavailable");
+const contextSource = contextNodes.source(KODE_CONTEXT_USAGE_KEY);
 const sampledContext = (0, react.useSyncExternalStore)(contextSource.subscribe, contextSource.getSnapshot)?.data;
 const nativeContext = sampledContext && (sampledContext.seq ?? -1) >= (projectedContext?.seq ?? -1) ? sampledContext : projectedContext ?? sampledContext;
 const pressure = useProjection("contextPressure");
