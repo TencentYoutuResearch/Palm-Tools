@@ -914,8 +914,19 @@ export function registerAvatarApi(ctx, appearance) {
           const canRemux = underRoot && !underBundled && cacheDir
           if (version?.startsWith(`${VIDEO_REMUX_VERSION}-`)) {
             const cached = canRemux && await cachedBackgroundVideo(path, cacheDir, info)
-            if (!cached || cached.version !== version) return send(404, { error: 'Background unavailable' })
-            return await streamBackgroundVideo(req, res, cached.path, { version, remux: true })
+            if (cached && cached.version === version) {
+              try {
+                return await streamBackgroundVideo(req, res, cached.path, { version, remux: true })
+              } catch (error) {
+                // The cache may be pruned between lookup and open.
+                if (error.code !== 'ENOENT') throw error
+              }
+            }
+            res.writeHead(307, {
+              'cache-control': 'no-store',
+              location: `/api/kode/avatars/background?avatar=${encodeURIComponent(id)}&variant=video&v=${sourceVersion}`,
+            })
+            return res.end()
           }
           if (version?.startsWith('source-') && version !== sourceVersion) {
             return send(404, { error: 'Background unavailable' })

@@ -721,7 +721,24 @@ test('catalog gives remux bytes their own immutable URL and preserves the origin
 
   const cached = await resolveBackgroundVideo(path, cacheDir)
   await unlink(cached.path)
-  assert.equal((await get(remuxUrl)).status, 404)
+  for (const method of ['GET', 'HEAD']) {
+    const redirect = await get(remuxUrl, { method, redirect: 'manual', headers: { range: 'bytes=0-7' } })
+    assert.equal(redirect.status, 307)
+    assert.equal(redirect.headers.get('cache-control'), 'no-store')
+    assert.equal(redirect.headers.get('location'), sourceUrl)
+    assert.equal(await redirect.text(), '')
+  }
+  const redirectedHead = await get(remuxUrl, { method: 'HEAD' })
+  assert.equal(redirectedHead.status, 200)
+  assert.equal(redirectedHead.headers.get('etag'), sourceTag)
+  assert.equal(await redirectedHead.text(), '')
+  const redirectedRange = await get(remuxUrl, { headers: { range: 'bytes=0-7' } })
+  assert.equal(redirectedRange.status, 206)
+  assert.equal(redirectedRange.headers.get('etag'), sourceTag)
+  assert.deepEqual(Buffer.from(await redirectedRange.arrayBuffer()), tailMoovVideo.subarray(0, 8))
+  const redirectedStaleRange = await get(remuxUrl, { headers: { range: 'bytes=0-7', 'if-range': remuxTag } })
+  assert.equal(redirectedStaleRange.status, 200)
+  assert.deepEqual(Buffer.from(await redirectedStaleRange.arrayBuffer()), tailMoovVideo)
   assert.equal(await catalog(), sourceUrl)
 })
 
@@ -744,6 +761,36 @@ test('faststart without audio skips remux, while faststart with audio is eligibl
   await resolveBackgroundVideo(silent, cacheDir, exec, signal)
   await resolveBackgroundVideo(audio, cacheDir, exec, signal)
   assert.deepEqual(calls, [audio])
+})
+
+test('MP4 box inspection safely skips truncated, terminal, oversized and over-budget layouts', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'kode-video-boxes-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const terminalMedia = mp4Box('mdat', mp4Box('moov'))
+  terminalMedia.writeUInt32BE(0)
+  const extended = Buffer.alloc(16)
+  extended.writeUInt32BE(1)
+  extended.write('free', 4)
+  extended.writeBigUInt64BE(0xffffffffffffffffn, 8)
+  const cases = {
+    'truncated-header': Buffer.concat([mp4Box('mdat'), Buffer.from([0, 0, 0, 8])]),
+    'truncated-body': tailMoovVideo.subarray(0, -1),
+    'size-zero': terminalMedia,
+    'oversized-extended-box': Buffer.concat([extended, tailMoovVideo]),
+    'box-budget': Buffer.concat([...Array(1024).fill(mp4Box('free')), tailMoovVideo]),
+  }
+  const cacheDir = join(root, 'thumbs')
+  const signal = new AbortController().signal
+  const invocations = []
+  const exec = async (...args) => { invocations.push(args) }
+  for (const [name, bytes] of Object.entries(cases)) {
+    const path = join(root, `${name}.mp4`)
+    await writeFile(path, bytes)
+    // Await background completion so the invocation assertion covers the parser.
+    assert.equal((await resolveBackgroundVideo(path, cacheDir, exec, signal)).path, path, name)
+  }
+  assert.deepEqual(invocations, [])
+  assert.equal(existsSync(cacheDir), false)
 })
 
 test('deleted disk-only thumbnails regenerate', async t => {
